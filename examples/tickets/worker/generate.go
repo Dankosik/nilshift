@@ -99,7 +99,7 @@ type outcome struct {
 	failure string
 }
 
-func (a attempt) snapshot(ctx context.Context, pool *pgxpool.Pool) (outcome, error) {
+func (a *attempt) snapshot(ctx context.Context, pool *pgxpool.Pool) (outcome, error) {
 	rows, err := pool.Query(ctx, `SELECT statement_timestamp(),t.ticket_id,t.title
 		FROM app.ticket_members m LEFT JOIN app.tickets t ON t.tenant_id=m.tenant_id AND t.status=$3
 		WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.active AND m.can_export
@@ -108,7 +108,7 @@ func (a attempt) snapshot(ctx context.Context, pool *pgxpool.Pool) (outcome, err
 		return outcome{}, err
 	}
 	defer rows.Close()
-	buf := bytes.NewBuffer([]byte(export.CSVHeader))
+	buf := bytes.NewBufferString(export.CSVHeader)
 	writer := csv.NewWriter(buf)
 	var at time.Time
 	for rows.Next() {
@@ -145,7 +145,7 @@ var (
 	errSuperseded = errors.New("superseded")
 )
 
-func (a attempt) publish(ctx context.Context, tx pgx.Tx, result outcome) error {
+func (a *attempt) publish(ctx context.Context, tx pgx.Tx, result outcome) error {
 	var current bool
 	if err := tx.QueryRow(ctx, `SELECT status='pending' AND generation=$3 FROM app.ticket_exports
 		WHERE export_id=$1 AND river_job_id=$2 FOR UPDATE`, a.exportID, a.jobID, a.generation).Scan(&current); err != nil {
@@ -179,7 +179,9 @@ func (a attempt) publish(ctx context.Context, tx pgx.Tx, result outcome) error {
 }
 
 func (w *Generate) resolve(ctx context.Context, a attempt, err error) error {
-	if !errors.Is(err, postgres.ErrCommitUnknown) && !errors.Is(err, errExpired) {
+	if errors.Is(err, postgres.ErrCommitUnknown) {
+		slog.WarnContext(ctx, "ticket export commit unconfirmed", "reason", "job_commit_unknown", "job_id", a.jobID, "generation", a.generation)
+	} else if !errors.Is(err, errExpired) {
 		return err
 	}
 	read, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
