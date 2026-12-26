@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,7 +29,6 @@ const (
 	providerName     = "resend"
 	defaultBaseURL   = "https://api.resend.com"
 	maxResponseBytes = 64 << 10
-	maxRetryAfter    = time.Hour
 )
 
 var ErrConfig = configerr.New(providerName)
@@ -182,7 +182,7 @@ func (t *noReplayBoundedTransport) RoundTrip(req *http.Request) (*http.Response,
 
 func classifyError(ctx context.Context, err error) error {
 	if rl, ok := errors.AsType[*resendapi.RateLimitError](err); ok {
-		return &mail.RateLimitError{RetryAfter: parseRetryAfter(rl.RetryAfter)}
+		return providerLimit(ctx, rl)
 	}
 	if apiErr, ok := errors.AsType[*resendapi.ResendError](err); ok {
 		if apiErr.StatusCode == http.StatusConflict && apiErr.Name == "concurrent_idempotent_requests" {
@@ -203,20 +203,19 @@ func classifyError(ctx context.Context, err error) error {
 }
 
 func parseRetryAfter(raw string) time.Duration {
-	raw = strings.TrimSpace(raw)
+	raw = strings.Trim(raw, " \t")
 	if raw == "" {
 		return 0
 	}
-	if secs, err := strconv.ParseInt(raw, 10, 64); err == nil {
-		if secs <= 0 {
-			return 0
+	if strings.Trim(raw, "0123456789") == "" {
+		secs, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || secs > math.MaxInt64/uint64(time.Second) {
+			return math.MaxInt64
 		}
-		return time.Duration(min(secs, int64(maxRetryAfter/time.Second))) * time.Second
+		return time.Duration(secs) * time.Second
 	}
 	if when, err := http.ParseTime(raw); err == nil {
-		if d := time.Until(when); d > 0 {
-			return min(d, maxRetryAfter)
-		}
+		return max(0, time.Until(when))
 	}
 	return 0
 }

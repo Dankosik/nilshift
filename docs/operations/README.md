@@ -56,6 +56,14 @@ Inspect authoritative state before authorizing any repair—never mutate queue r
 * **Subscriber quarantine and redrive:** Inspect open quarantine rows through read-only diagnostic views and check broker streams and consumer advisories when investigating exhausted or missed final deliveries. Fix root causes before replaying quarantined records transactionally through the affected subscriber's inbox redrive path so business effects, deduplication receipts, and quarantine closure commit atomically.
 * **Independent store rollback:** Whenever any database, broker stream, or durable consumer may have rolled back or diverged in time, stop writers and follow [Independent restore](restore.md).
 
+### Ticket export recovery
+
+Use the read-only ticket export diagnostics alongside the River leader and backlog views. If the leader is absent or due work is accumulating, restore compatible workers before interpreting pending age. All Tickets workers can lead and run both generation and periodic maintenance. Leader acquisition starts a fresh scan. A missed scan leaves obligations in the database.
+
+An export owns its outcome. A missing or mismatched job, a parked job without a release path, or a terminal job without publication warrants investigation. Check the publication lease before acting. A late queue completion can coexist with a live generation. Let River recover interrupted attempts and let reconciliation close stranded exports after the lease ends. Never infer failure from age alone. For an unknown commit, verify the product row on the primary. A final failure requires a new user request.
+
+Track cleanup delay separately. Expiry ends download access immediately. Maintenance releases expired bytes in batches and preserves the decision and receipt. Treat premature loss as a storage incident. Do not regenerate a file under the old identity.
+
 ### Mail acceptance and duplicate risk
 
 Configure mail providers with a lowercase DNS name or a canonical destination IP. Supply the SMTP host and port separately. For Resend, use an HTTPS base URL without credentials, query or fragment. When startup reports a provider and field, check that setting at its source and keep its value out of logs.
@@ -66,12 +74,20 @@ Mail concurrency applies per worker process. Account for all replicas when sizin
 
 Choose the transport according to the product's tolerance for duplicates.
 
-* **Resend HTTP** uses the delivery ID as the idempotency key. [Resend documents a 24-hour window](https://resend.com/docs/dashboard/emails/idempotency-keys) for returning the original acceptance on an identical request. Keep the same account, sender settings, recipient, template version, inputs and rendered content across retries and rollouts. Preparation runs again. While Resend reports another request in progress for the same key, the delivery stays pending. The worker counts the request and defers the next check within the delivery window without spending a failure attempt. Changed parameters under the same key cause a terminal conflict. Rate limits and unconfirmed submissions still consume attempts. After the window, the same key can send another message. Keep the entire retry horizon within that window if relying on deduplication.
+* **Resend HTTP** uses the delivery ID as the idempotency key. [Resend documents a 24-hour window](https://resend.com/docs/dashboard/emails/idempotency-keys) for returning the original acceptance on an identical request. Keep the same account, sender settings, recipient, template version, inputs and rendered content across retries and rollouts. Preparation runs again. An in-flight request for the same key or an explicit temporary rate limit with a positive `Retry-After` keeps delivery pending without spending a failure attempt. Repeated short waits back off. If the requested wait outlasts the delivery window, the worker wakes to expire the delivery. Changed parameters under the same key cause a terminal conflict. Unconfirmed submissions still consume attempts. After the window, the same key can send another message. Keep the entire retry horizon within that window if relying on deduplication.
 * **SMTP** derives Message-ID from the delivery ID and sender domain for correlation. If the relay accepts the message and its final reply is lost, a retry can submit a second copy with the same Message-ID. [SMTP acceptance](https://www.rfc-editor.org/rfc/rfc5321.html#section-6.1) provides no general deduplication guarantee.
 
-For an uncertain result, use the read-only mail backlog to correlate the delivery ID, deadline, reason code and queue state. Include expired mandatory notices for the product's source kinds. Keep addresses, message bodies, raw job data and provider replies out of incident reports.
+Check provider limit counts and requested delays against pending mail deadlines. Sustained throttling can put delivery at risk even when the queue reports no failed attempts. Unknown limits and throttling without a usable delay consume failure attempts. A daily or monthly quota refusal also triggers a capacity alert on first observation. Check remaining allowance, reset time and traffic across replicas before intervening. Alert resolution only means the observation window has cleared.
 
-1. Check the original submission against the provider or relay records. Leave eligible retries to the existing job within its attempt limit, including any provider retry delay. A missing or discarded job requires investigation.
+For [invitation resends](release.md#invitation-resends), the command receipt and original `202` confirm acceptance into the queue. `Location` identifies the invitation. Loss of the creator's membership alone leaves accepted mail eligible. Revoking the invitation before preparation cancels the delivery without a provider call on that attempt.
+
+Use the read-only mail backlog to correlate pending and failed deliveries with queue state. Include expired mandatory notices for the product's source kinds. The view omits `cancelled` deliveries with reason `revoked`. River can show `completed` for these. With authorized read access, check the delivery record by delivery ID for status, reason, deadline and completion time. Escalate missing access or evidence to the data owner. An empty queue cannot establish whether the provider accepted a message.
+
+To pause all mail, stop all relevant workers and disable restarts. This also pauses initial emails. Already prepared calls can still proceed. Account for active attempts, preserve queued work and deadlines, then resume with compatible workers.
+
+For an uncertain result, keep addresses, message bodies, raw job data and provider replies out of incident reports.
+
+1. Reconcile the original submission and any stored provider receipt against provider or relay records. Leave eligible retries to the existing job within its attempt limit, including any provider retry delay. A missing or discarded job requires investigation.
 2. Stop further sends when permission is revoked or `send_by` expires. Each preparation checks current eligibility. A revocation after that check or a deadline after dispatch cannot recall an in-flight message. Escalate an unmet mandatory notice to its owner.
 3. If acceptance is uncertain, parameters changed or the deduplication window may have elapsed, escalate before authorizing any additional send. Preserve the original evidence. Never rotate the key, switch transports or extend the deadline to bypass a refusal.
 

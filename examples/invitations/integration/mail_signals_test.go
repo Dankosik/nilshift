@@ -218,12 +218,37 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 		check(t, err)
 	})
 
-	t.Run("exhausted_429_triggers_metric_and_backlog", func(t *testing.T) {
+	t.Run("temporary_limit_preserves_last_attempt", func(t *testing.T) {
+		_, id := createInvitation(t, "throttled@example.test")
+		_, err := admin.Exec(ctx, "UPDATE app.river_job SET max_attempts=1 WHERE args->>'delivery_id'=$1", id)
+		check(t, err)
+		mailSrv.queue(id, stubMailAction{status: 429, errorName: "rate_limit_exceeded", retryAfter: "7200"})
+		runWorkerUntil(t, `SELECT state='scheduled' OR finalized_at IS NOT NULL
+			FROM app.river_job WHERE args->>'delivery_id'=$1`, id)
+		counts := collectJobAttempts(t, reader)
+		if counts[jobAttemptKey{queue: "mail", kind: "mail_send_v1", outcome: "snoozed", exhausted: "false"}] != 1 ||
+			counts[jobAttemptKey{queue: "mail", kind: "mail_send_v1", outcome: "failed", exhausted: "true"}] != 0 {
+			t.Fatalf("unexpected throttle signals: %v", counts)
+		}
+		expect(t, admin, `SELECT d.status='pending' AND d.attempt_count=1 AND d.last_error_code IS NULL
+			AND j.state='scheduled' AND j.attempt=0 AND coalesce(cardinality(j.errors),0)=0
+			AND j.scheduled_at >= j.attempted_at + interval '2 hours'
+			FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
+		_, err = admin.Exec(ctx, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE args->>'delivery_id'=$1", id)
+		check(t, err)
+		runWorkerUntil(t, `SELECT d.status='sent' AND d.attempt_count=2 AND j.state='completed' AND j.attempt=1
+			FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
+		if mailSrv.callsFor(id) != 2 {
+			t.Fatal("expected a retry with the same delivery key")
+		}
+	})
+
+	t.Run("exhausted_quota_triggers_metric_and_backlog", func(t *testing.T) {
 		_, delID := createInvitation(t, "exhausted-429@example.test")
 		_, err := admin.Exec(ctx, `UPDATE app.river_job SET max_attempts = 2
 			WHERE kind = 'mail_send_v1' AND queue = 'mail' AND args @> jsonb_build_object('delivery_id', $1::text)`, delID)
 		check(t, err)
-		throttle := stubMailAction{status: 429, errorName: "rate_limit_exceeded", retryAfter: "60"}
+		throttle := stubMailAction{status: 429, errorName: "daily_quota_exceeded", retryAfter: "60"}
 		mailSrv.queue(delID, throttle, throttle)
 
 		const settled = `SELECT EXISTS(
@@ -247,7 +272,7 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 		}
 		backlog := queryMailBacklogRO(t, ctx, roConn, "invitation")
 		if len(backlog) != 1 || backlog[0].DeliveryID != delID || backlog[0].Status != "pending" || backlog[0].AttemptCount != 2 ||
-			backlog[0].LastErrorCode == nil || *backlog[0].LastErrorCode != "mail_rate_limited" ||
+			backlog[0].LastErrorCode == nil || *backlog[0].LastErrorCode != "mail_daily_quota_exceeded" ||
 			backlog[0].JobState == nil || *backlog[0].JobState != "discarded" ||
 			backlog[0].MatchedJobID == nil {
 			t.Fatalf("unexpected exhausted 429 backlog row: %+v", backlog)
@@ -257,5 +282,23 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 			WHERE job_id = $1`, *backlog[0].MatchedJobID)
 		expect(t, roConn, `SELECT oldest_due IS NULL FROM diagnostics.river_backlog
 			WHERE queue='mail' AND kind='mail_send_v1' AND job_state='discarded'`)
+	})
+
+	t.Run("other_limits_use_bounded_retries", func(t *testing.T) {
+		for _, tc := range []struct{ name, delay, code string }{
+			{"monthly_quota_exceeded", "60", "mail_monthly_quota_exceeded"},
+			{"unknown_limit", "60", "mail_rate_limited"},
+			{"rate_limit_exceeded", "invalid", "mail_rate_limited"},
+			{"rate_limit_exceeded", "", "mail_rate_limited"},
+		} {
+			_, id := createInvitation(t, "limited@example.test")
+			_, err := admin.Exec(ctx, "UPDATE app.river_job SET max_attempts=1 WHERE args->>'delivery_id'=$1", id)
+			check(t, err)
+			mailSrv.queue(id, stubMailAction{status: 429, errorName: tc.name, retryAfter: tc.delay})
+			runWorkerUntil(t, `SELECT state='scheduled' OR finalized_at IS NOT NULL
+				FROM app.river_job WHERE args->>'delivery_id'=$1`, id)
+			expect(t, admin, `SELECT j.state='discarded' AND j.attempt=1 AND d.last_error_code=$2
+				FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id, tc.code)
+		}
 	})
 }

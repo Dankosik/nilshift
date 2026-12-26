@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"encoding/pem"
 	"errors"
 	"io"
 	"maps"
@@ -39,6 +40,8 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/jobs/jobstest"
+	"example.com/backend/internal/platform/mail"
+	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
@@ -338,6 +341,7 @@ func emitPlatformMetricsSchema(t *testing.T) map[string]map[string]bool {
 	emitRPCMetrics(t)
 	idempotency.RecordOutcome(t.Context(), "invitations.create", idempotency.OutcomeCreated)
 	jobstest.EmitAttemptMetrics(t.Context())
+	emitMailLimit(t)
 	stopPool := emitPostgresMetrics(t)
 	defer stopPool()
 
@@ -441,6 +445,8 @@ func emitPlatformMetricsSchema(t *testing.T) map[string]map[string]bool {
 		"db_pool_empty_wait_seconds_total",
 		"jobs_attempts_total",
 		"jobs_attempt_duration_seconds_bucket",
+		"mail_provider_limits_total",
+		"mail_provider_retry_after_seconds_bucket",
 		"go_memory_used_bytes",
 		"go_memory_limit_bytes",
 		"go_memory_gc_goal_bytes",
@@ -470,6 +476,33 @@ func emitPlatformMetricsSchema(t *testing.T) map[string]map[string]bool {
 	}
 
 	return schema
+}
+
+func emitMailLimit(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "7200")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"name":"daily_quota_exceeded","message":"quota"}`)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	ca, key := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "key")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte("re_test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client, err := resend.New(resend.Config{BaseURL: srv.URL, APIKeyFile: key, CAFile: ca, From: "sender@example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	if _, err := client.Send(t.Context(), mail.Message{DeliveryID: "test", To: "recipient@example.test", Subject: "Test", Text: "Test"}); !errors.Is(err, mail.ErrDailyQuota) {
+		t.Fatalf("quota response: %v", err)
+	}
 }
 
 func emitWebMetrics(t *testing.T) {

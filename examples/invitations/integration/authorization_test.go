@@ -106,7 +106,7 @@ func openInvitations(t *testing.T, pool *pgxpool.Pool, mail bool, hook svc.Enque
 				}
 				return hook(ctx, tx, mail.InvitationID)
 			}, nil
-		})
+		}, false)
 	}
 	opened, err := profile.Open(pool)
 	check(t, err)

@@ -11,6 +11,9 @@ paths:
       description: |
         Only the original creator with current read and create permissions can
         resend an invitation while access remains active. Send no body or query.
+        When new resends are disabled, a new request returns 403 forbidden
+        without consuming the key or quota. Authorized replays remain available
+        and previously queued email is unaffected.
         One new resend per invitation is allowed each minute, starting immediately
         after creation. A 429 rate_limited response consumes no key or quota.
         Save the invitation ID and key before sending. After a lost reply or
