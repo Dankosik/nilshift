@@ -25,7 +25,7 @@ check-typescript:
     bash dev/typescript/run.sh
 
 fmt:
-    golangci-lint fmt ./... ./examples/notes/integration/testdata/notes ./tests/fixtures/probe/testdata/images ./tests/integration/testdata/probe
+    golangci-lint fmt ./... ./examples/invitations/testdata/integration ./examples/notes/integration/testdata/notes ./tests/fixtures/probe/testdata/images ./tests/integration/testdata/probe
     taplo fmt
     git ls-files --cached --others --exclude-standard -z '*.sh' | xargs -0 shfmt -w -i 2 -ci --
 
@@ -58,8 +58,8 @@ lint-static: lint-docs
 
 lint-go:
     golangci-lint config verify
-    @diff=$(golangci-lint fmt --diff ./... ./examples/notes/integration/testdata/notes ./tests/fixtures/probe/testdata/images ./tests/integration/testdata/probe); if [[ -n "$diff" ]]; then printf 'Run just fmt to format\n%s\n' "$diff" >&2; exit 1; fi
-    golangci-lint run --allow-parallel-runners --timeout=6m --build-tags=integration,keycloak,typescript ./... ./tests/fixtures/probe/testdata/images ./tests/integration/testdata/probe
+    @diff=$(golangci-lint fmt --diff ./... ./examples/invitations/testdata/integration ./examples/notes/integration/testdata/notes ./tests/fixtures/probe/testdata/images ./tests/integration/testdata/probe); if [[ -n "$diff" ]]; then printf 'Run just fmt to format\n%s\n' "$diff" >&2; exit 1; fi
+    golangci-lint run --allow-parallel-runners --timeout=6m --build-tags=integration,keycloak,typescript ./... ./examples/invitations/testdata/integration ./tests/fixtures/probe/testdata/images ./tests/integration/testdata/probe
 
 lint: lint-static lint-go
 
