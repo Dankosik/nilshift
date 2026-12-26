@@ -547,6 +547,9 @@ func TestMountedRequestsLogOnlySafeFields(t *testing.T) {
 				web.Problem(w, 503)
 			case "dependency":
 				web.DependencyUnavailable(w)
+			case "expired":
+				w.Header().Set("Location", "/secret")
+				web.Problem(w, http.StatusGone)
 			case "broken":
 				w.Header().Set("Location", "/secret")
 				web.JSON(w, 201, brokenReply{})
@@ -572,6 +575,7 @@ func TestMountedRequestsLogOnlySafeFields(t *testing.T) {
 		{"POST", "/example/unknown", "POST", "/example/{id}", 500, "outcome_unknown"},
 		{"POST", "/example/unavailable", "POST", "/example/{id}", 503, "unavailable"},
 		{"POST", "/example/dependency", "POST", "/example/{id}", 503, "dependency_unavailable"},
+		{"POST", "/example/expired", "POST", "/example/{id}", 410, "gone"},
 	} {
 		r := httptest.NewRequest(tc.method, tc.target, strings.NewReader("secret"))
 		r.Header.Set("Authorization", "secret")

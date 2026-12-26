@@ -1,0 +1,446 @@
+openapi: 3.0.3
+info:
+  title: Ticket exports
+  version: 1.0.0
+  description: |
+    Each API instance serves one configured tenant and resolves the verified
+    issuer and subject to a local user. A new session for the same identity
+    keeps ownership. All operations require current membership and access to
+    the entire source dataset. Lost access or a missing scope gives 403
+    forbidden without metadata or payload conflicts. For an authorized
+    reader, a missing export or one owned by someone else gives 404 not_found.
+    Send no query parameters. Neither GET accepts a body or Idempotency-Key.
+    Keep one wait budget for requests and delays. Stop waiting on an invalid
+    delay or exhaustion of the budget and keep any known link for later GETs.
+paths:
+  /v1/ticket-exports:
+    post:
+      operationId: startTicketExport
+      summary: Accept a CSV export or recover its original receipt
+      description: |
+        This demo guarantees at least 24 hours of replay from first send.
+        Before sending, persist tenant, identity, key, format, filters, first
+        send time and replay_until (first send time plus 86400 seconds).
+        Receipts and export metadata have no automatic cleanup.
+        After a lost reply or 500 outcome_unknown, replay only the same
+        request in the same scope with the same key. Check before each send,
+        including after a wait. Never extend replay_until. Stop automatic POSTs
+        if the original deadline is unknown, uncertain or reached.
+        A concurrent request can recover the winning receipt or receive a
+        technical error such as 503 dependency_unavailable. If explicitly
+        given 409 idempotency_in_progress, wait before replaying.
+        On 422 idempotency_payload_mismatch reconcile the original intent.
+        When admission is paused a new key gets 503 unavailable without
+        Location or saved work. Authorized replays still return the original
+        acceptance. Replay never renews a file or schedules a second export.
+      security:
+        - bearerAuth: [exports.read, exports.create]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartTicketExportRequest'
+            example:
+              format: csv
+              filters:
+                status: closed
+      responses:
+        '202':
+          description: |
+            Original receipt, including on replay after finalization. Verify
+            that Location identifies export_id on this API, persist it and
+            use only GET thereafter, even past the replay deadline.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Location:
+              required: true
+              schema:
+                type: string
+                pattern: '^/v1/ticket-exports/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+              example: /v1/ticket-exports/019a0000-0000-7000-8000-000000000002
+            Retry-After:
+              required: true
+              description: Wait this many seconds before the first GET.
+              schema:
+                $ref: '#/components/schemas/PollDelay'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AcceptedTicketExport'
+              example:
+                export_id: 019a0000-0000-7000-8000-000000000002
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '408':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '415':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '502':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/ticket-exports/{id}:
+    get:
+      operationId: getTicketExport
+      summary: Read the current outcome and file availability
+      description: |
+        Poll only while pending. Success and failure are final. File expiry
+        preserves success. A reader without exports.download still sees
+        availability and expiry. Never construct an omitted download path.
+      security:
+        - bearerAuth: [exports.read]
+      parameters:
+        - $ref: '#/components/parameters/ExportID'
+      responses:
+        '200':
+          description: Current state visible to the owner.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Retry-After:
+              description: Required only for pending. Wait this many seconds before the next GET.
+              schema:
+                $ref: '#/components/schemas/PollDelay'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketExport'
+              examples:
+                pending:
+                  value:
+                    status: pending
+                downloadable:
+                  value:
+                    status: succeeded
+                    snapshot_at: '2026-12-26T14:00:00Z'
+                    finalized_at: '2026-12-26T14:00:12Z'
+                    result:
+                      availability: available
+                      expires_at: '2026-12-27T14:00:12Z'
+                      download_path: /v1/ticket-exports/019a0000-0000-7000-8000-000000000002/file
+                readOnly:
+                  value:
+                    status: succeeded
+                    snapshot_at: '2026-12-26T14:00:00Z'
+                    finalized_at: '2026-12-26T14:00:12Z'
+                    result:
+                      availability: available
+                      expires_at: '2026-12-27T14:00:12Z'
+                failed:
+                  value:
+                    status: failed
+                    failure_code: execution_lost
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '502':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/ticket-exports/{id}/file:
+    get:
+      operationId: downloadTicketExport
+      summary: Download the published CSV as its owner
+      description: |
+        Check access on every download, including previously saved links.
+        Missing exports.download gives 403 forbidden even after expiry.
+        On 409 conflict (pending or failed), read the export state. On
+        410 gone the result has expired, even if bytes still exist. Offer
+        a new export only by explicit user choice. Temporary read failures
+        can return 503 dependency_unavailable before transfer begins.
+        Keep the resource link. Discard incomplete transfers.
+      security:
+        - bearerAuth: [exports.read, exports.download]
+      parameters:
+        - $ref: '#/components/parameters/ExportID'
+      responses:
+        '200':
+          description: Complete UTF-8 CSV file.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Content-Length:
+              required: true
+              schema:
+                type: integer
+                minimum: 0
+            Content-Disposition:
+              required: true
+              schema:
+                type: string
+                enum: ['attachment; filename="tickets.csv"']
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '410':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '502':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: openIdConnect
+      openIdConnectUrl: https://127.0.0.1:9443/realms/test/.well-known/openid-configuration
+      description: |
+        Send a Bearer access token for this API. Use discovery for the
+        configured issuer when replacing the demo realm.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Send one nonzero UUID in double quotes, including both quotes in the header value.
+      schema:
+        type: string
+        pattern: '^"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"$'
+        not:
+          enum: ['"00000000-0000-0000-0000-000000000000"']
+        example: '"019a0000-0000-7000-8000-000000000001"'
+    ExportID:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+  headers:
+    NoStore:
+      required: true
+      schema:
+        type: string
+        enum: [no-store]
+  responses:
+    Unauthorized:
+      description: Authenticate again only as the original caller in the original tenant.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+            enum: [Bearer]
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    MethodNotAllowed:
+      description: Check the allowed methods.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        Allow:
+          required: true
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Problem:
+      description: RFC 9457 problem details without Location. Use status and code together.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Identifier:
+      type: string
+      format: uuid
+      x-go-type: string
+      pattern: '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+      not:
+        enum: ['00000000-0000-0000-0000-000000000000']
+    PollDelay:
+      type: integer
+      minimum: 1
+      example: 1
+    StartTicketExportRequest:
+      type: object
+      additionalProperties: false
+      required: [format, filters]
+      properties:
+        format:
+          type: string
+          enum: [csv]
+        filters:
+          $ref: '#/components/schemas/TicketFilters'
+    TicketFilters:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [open, closed]
+    AcceptedTicketExport:
+      type: object
+      additionalProperties: false
+      required: [export_id]
+      properties:
+        export_id:
+          $ref: '#/components/schemas/Identifier'
+    TicketExport:
+      oneOf:
+        - $ref: '#/components/schemas/PendingTicketExport'
+        - $ref: '#/components/schemas/SucceededTicketExport'
+        - $ref: '#/components/schemas/FailedTicketExport'
+    PendingTicketExport:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [pending]
+    SucceededTicketExport:
+      type: object
+      additionalProperties: false
+      required: [status, snapshot_at, finalized_at, result]
+      properties:
+        status:
+          type: string
+          enum: [succeeded]
+        snapshot_at:
+          description: Time the publishing attempt read the source snapshot.
+          type: string
+          format: date-time
+        finalized_at:
+          type: string
+          format: date-time
+        result:
+          $ref: '#/components/schemas/TicketExportResult'
+    TicketExportResult:
+      type: object
+      additionalProperties: false
+      required: [availability, expires_at]
+      properties:
+        availability:
+          description: Expired at or after expires_at. Unavailable indicates confirmed early loss.
+          type: string
+          enum: [available, expired, unavailable]
+          x-enum-varnames: [FileAvailable, FileExpired, FileUnavailable]
+        expires_at:
+          type: string
+          format: date-time
+        download_path:
+          description: Present exactly when available and authorized for download.
+          type: string
+          pattern: '^/v1/ticket-exports/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/file$'
+      not:
+        required: [download_path]
+        properties:
+          availability:
+            enum: [expired, unavailable]
+    FailedTicketExport:
+      type: object
+      additionalProperties: false
+      required: [status, failure_code]
+      properties:
+        status:
+          type: string
+          enum: [failed]
+        failure_code:
+          type: string
+          enum: [attempts_exhausted, execution_lost, result_too_large, access_revoked]
+    KnownProblemCode:
+      type: string
+      enum:
+        - invalid_request
+        - unauthorized
+        - forbidden
+        - not_found
+        - method_not_allowed
+        - request_timeout
+        - conflict
+        - idempotency_in_progress
+        - gone
+        - too_large
+        - unsupported_media_type
+        - idempotency_payload_mismatch
+        - internal
+        - outcome_unknown
+        - invalid_reply
+        - unavailable
+        - dependency_unavailable
+        - timeout
+    Problem:
+      description: |
+        Preserve the original request for reconciliation. Persist a stop
+        to automatic POSTs on forbidden, payload mismatch, 500 internal,
+        503 unavailable or dependency_unavailable, 504 timeout, or any
+        unfamiliar outcome. A new login must respect that decision.
+      type: object
+      additionalProperties: false
+      required: [status, code, title]
+      properties:
+        status:
+          type: integer
+          format: int32
+        code:
+          x-go-type: string
+          anyOf:
+            - $ref: '#/components/schemas/KnownProblemCode'
+            - type: string
+        title:
+          description: Display text only.
+          type: string
