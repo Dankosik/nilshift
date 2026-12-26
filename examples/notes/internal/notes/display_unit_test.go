@@ -161,7 +161,6 @@ func TestPreviewWithoutCache(t *testing.T) {
 	if _, err := view.Show(canceled, 1, func() bool { return true }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled Show = %v, want context.Canceled", err)
 	}
-	view.Invalidate(t.Context(), 1, EditResult{Revision: 2, Changed: true})
 }
 
 func TestZeroPreviewUsesImmutableNotes(t *testing.T) {
@@ -186,7 +185,7 @@ func TestPreviewCacheAside(t *testing.T) {
 		loads.Add(1)
 		return want, nil
 	}
-	key := displayKey(1, 42)
+	const key = "local:notes:display:immutable:v2:1:public:ru:42"
 	allow := func() bool { return true }
 
 	got, err := view.Show(t.Context(), 42, allow)
@@ -280,11 +279,13 @@ func TestPreviewCacheAside(t *testing.T) {
 	hook.mu.Unlock()
 	hook.takeCmds()
 
-	view.Invalidate(t.Context(), 42, EditResult{Revision: 3, Changed: false})
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	view.invalidate(canceled, 42)
 	if cmds := hook.takeCmds(); len(cmds) != 0 {
-		t.Fatalf("unchanged invalidate touched cache: %v", cmds)
+		t.Fatalf("canceled invalidation touched cache: %v", cmds)
 	}
-	view.Invalidate(t.Context(), 42, EditResult{Revision: 4, Changed: true})
+	view.invalidate(t.Context(), 42)
 	if cmds := hook.takeCmds(); !slices.Equal(cmds, []string{"del"}) {
 		t.Fatalf("changed invalidate cmds = %v, want [del]", cmds)
 	}
@@ -294,7 +295,7 @@ func TestPreviewCacheAside(t *testing.T) {
 	if err != nil || got != want {
 		t.Fatalf("draining show = (%+v, %v)", got, err)
 	}
-	view.Invalidate(t.Context(), 42, EditResult{Revision: 5, Changed: true})
+	view.invalidate(t.Context(), 42)
 	if cmds := hook.takeCmds(); !slices.Equal(cmds, []string{"get"}) {
 		t.Fatalf("draining should skip SET and DEL, got cmds=%v", cmds)
 	}

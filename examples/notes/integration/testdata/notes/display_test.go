@@ -7,12 +7,14 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
@@ -26,6 +28,7 @@ type previewTrace struct {
 	reader      *pgxpool.Pool
 	events      []string
 	afterSelect func()
+	beforeDel   func(context.Context)
 }
 
 func (p *previewTrace) setReader(reader *pgxpool.Pool) {
@@ -95,6 +98,9 @@ func (*previewTrace) ProcessPipelineHook(next goredis.ProcessPipelineHook) gored
 func (p *previewTrace) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 	return func(ctx context.Context, cmd goredis.Cmder) error {
 		name := cmd.Name()
+		if name == "del" && p.beforeDel != nil {
+			p.beforeDel(ctx)
+		}
 		if reader := p.readerPool(); name == "set" && reader != nil && reader.Stat().AcquiredConns() != 0 {
 			p.appendEvent("lease")
 		}
@@ -165,7 +171,6 @@ type previewEnv struct {
 	admin    *goredis.Client
 	trace    *previewTrace
 	before   Note
-	after    Note
 }
 
 func newDisplayCache(t *testing.T) *goredis.Client {
@@ -233,7 +238,7 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 	adminOpts.Password = string(adminPassword)
 	admin := goredis.NewClient(&adminOpts)
 	t.Cleanup(func() { _ = admin.Close() })
-	if cache.Del(ctx, displayKey(1, 140), displayKey(1, 141)).Err() != nil {
+	if cache.Del(ctx, "local:notes:display:v2:1:public:ru:140", "local:notes:display:v2:1:public:ru:141").Err() != nil {
 		t.Fatal("cache setup failed")
 	}
 	trace.setReader(reader)
@@ -248,7 +253,6 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 		admin:    admin,
 		trace:    trace,
 		before:   Note{Title: "before", Revision: 1},
-		after:    Note{Title: "after", Revision: 2},
 	}
 }
 
@@ -264,35 +268,52 @@ func TestPreview(t *testing.T) {
 }
 
 func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
-	key := displayKey(1, 140)
-	if e.witness.Set(ctx, key, "", time.Minute).Err() != nil {
-		t.Fatal("could not seed an empty display")
+	const key = "local:notes:display:v2:1:public:ru:140"
+	if _, err := e.observer.Exec(ctx, "UPDATE app.note SET revision=7 WHERE space_id=1 AND id=140"); err != nil {
+		t.Fatal("could not prepare prior revision")
 	}
-	edit := Edit{ID: 140, Actor: 7, Expected: 1, Op: [16]byte{140}, Title: "after"}
-	editor := Notes{DB: e.writer, SpaceID: 1}
+	if e.witness.Del(ctx, key).Err() != nil {
+		t.Fatal("could not clear the display")
+	}
+	prior := Note{Title: "before", Revision: 7}
+	current := Note{Title: "after", Revision: 8}
+	edit := Edit{ID: 140, Actor: 7, Expected: 7, Op: [16]byte{140}, Title: "after"}
 	view := NewPreview(e.notes, e.cache)
+	editor := Notes{DB: e.writer, SpaceID: 1, preview: view}
 	e.trace.reset()
+	e.trace.beforeDel = func(delCtx context.Context) {
+		deadline, ok := delCtx.Deadline()
+		if !ok || time.Until(deadline) > writeTimeout || e.writer.Stat().AcquiredConns() != 0 {
+			t.Error("DEL lacked a short deadline or held the writer connection")
+		}
+		var committed bool
+		err := e.observer.QueryRow(ctx, `SELECT revision=8 AND title='after'
+			AND EXISTS(SELECT FROM app.edit WHERE space_id=1 AND actor=7 AND op=$1 AND note_id=140 AND expected=7 AND title='after')
+			FROM app.note WHERE space_id=1 AND id=140`, edit.Op).Scan(&committed)
+		if err != nil || !committed {
+			t.Error("change and receipt were not visible before DEL")
+		}
+	}
+	defer func() { e.trace.beforeDel = nil }()
 	e.trace.setAfterSelect(func() {
+		if e.witness.Set(ctx, key, `{"id":140,"title":"before","revision":7}`, displayTTL).Err() != nil {
+			t.Error("could not warm the display before rename")
+			return
+		}
 		result, err := editor.Rename(ctx, edit)
-		if err != nil || result != (EditResult{Revision: 2, Changed: true}) {
+		if err != nil || result != (EditResult{Revision: 8, Changed: true}) {
 			t.Error("concurrent edit failed")
 			return
 		}
-		var committed bool
-		if err := e.observer.QueryRow(ctx, "SELECT revision=2 AND title='after' FROM app.note WHERE space_id=1 AND id=140").Scan(&committed); err != nil || !committed {
-			t.Error("expected a committed change before invalidation")
-			return
-		}
-		view.Invalidate(ctx, edit.ID, result)
 		if !errors.Is(e.witness.Get(ctx, key).Err(), goredis.Nil) {
 			t.Error("invalidation did not remove the old value")
 		}
 	})
-	e.trace.show(t, ctx, view, 140, e.before, nil, "get source del set")
+	e.trace.show(t, ctx, view, 140, prior, nil, "get source del set")
 	raw, err := e.witness.Get(ctx, key).Bytes()
 	var cached displayNote
 	if err != nil || json.Unmarshal(raw, &cached, json.RejectUnknownMembers(true)) != nil ||
-		cached.ID != 140 || cached.Revision != 1 || cached.Title != "before" {
+		cached.ID != 140 || cached.Revision != 7 || cached.Title != "before" {
 		t.Fatal("late fill lost the original cached value")
 	}
 	pttl, err := e.admin.PTTL(ctx, key).Result()
@@ -300,27 +321,39 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 		t.Fatal("late fill exceeded bounded TTL")
 	}
 	replay, err := editor.Rename(ctx, edit)
-	if err != nil || replay != (EditResult{Revision: 2}) {
+	if err != nil || replay != (EditResult{Revision: 8}) {
 		t.Fatal("expected the original receipt")
 	}
-	view.Invalidate(ctx, edit.ID, replay)
-	e.trace.show(t, ctx, view, 140, e.before, nil, "get")
-	staleWrite := Edit{ID: 140, Actor: 7, Expected: 1, Op: [16]byte{141}, Title: "from-stale"}
-	if got, err := editor.Rename(ctx, staleWrite); !errors.Is(err, ErrVersionConflict) || got != (EditResult{}) {
-		t.Fatal("stale cached revision authorized a protected rename")
-	}
+	e.trace.show(t, ctx, view, 140, prior, nil, "get")
+	s := ServiceContext{Notes: editor, Preview: view, Actor: 7, allowed: func() bool { return true }}
+	s.Config.MaxBytes = 4096
+	stale := postNote(t, s.rename, `{"id":140,"expected":7,"title":"from-stale","op":"0c836250-c340-4b2a-9e48-ffde4cac1191"}`)
+	assertProblem(t, stale, http.StatusConflict, "version_conflict")
 	var intact bool
-	if err := e.observer.QueryRow(ctx, `SELECT revision=2 AND title='after'
-		AND NOT EXISTS(SELECT FROM app.edit WHERE space_id=1 AND actor=7 AND op=$1)
-		FROM app.note WHERE space_id=1 AND id=140`, staleWrite.Op).Scan(&intact); err != nil || !intact {
+	if err := e.observer.QueryRow(ctx, `SELECT revision=8 AND title='after'
+		AND (SELECT count(*)=1 FROM app.edit WHERE space_id=1 AND note_id=140)
+		FROM app.note WHERE space_id=1 AND id=140`).Scan(&intact); err != nil || !intact {
 		t.Fatal("rejected stale rename altered committed state")
 	}
-	if got, err := e.notes.Get(ctx, 140); err != nil || got != e.after {
+	if got, err := editor.Get(ctx, 140); err != nil || got != current {
 		t.Fatal("authoritative read followed the late fill")
 	}
-	e.trace.takeEvents()
-	time.Sleep(pttl + 50*time.Millisecond)
-	e.trace.show(t, ctx, view, 140, e.after, nil, "get source set")
+	if ttl, err := e.admin.PTTL(ctx, key).Result(); err != nil || ttl <= 0 || ttl > pttl {
+		t.Fatal("stale display lost or extended its TTL")
+	}
+	if _, err := backoff.Retry(ctx, func() (struct{}, error) {
+		err := e.witness.Get(ctx, key).Err()
+		if errors.Is(err, goredis.Nil) {
+			return struct{}{}, nil
+		}
+		if err != nil {
+			return struct{}{}, backoff.Permanent(err)
+		}
+		return struct{}{}, errors.New("late fill has not expired")
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(50*time.Millisecond)), backoff.WithMaxElapsedTime(3*time.Second)); err != nil {
+		t.Fatal("late fill did not expire")
+	}
+	e.trace.show(t, ctx, view, 140, current, nil, "get source set")
 }
 
 type dialSignalHook struct {
@@ -512,7 +545,7 @@ func (e *previewEnv) pools(t *testing.T, ctx context.Context) {
 		t.Fatal("single pool login failed")
 	}
 	cached := Note{Title: "cached", Revision: 9}
-	key := displayKey(1, 141)
+	const key = "local:notes:display:v2:1:public:ru:141"
 	data, err := json.Marshal(displayNote{ID: 141, Title: cached.Title, Revision: cached.Revision})
 	if err != nil || e.witness.Set(ctx, key, data, time.Minute).Err() != nil {
 		t.Fatal("cache seed failed")

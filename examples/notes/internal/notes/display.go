@@ -37,16 +37,21 @@ const (
 )
 
 type Preview struct {
-	spaceID  int64
-	cache    *redis.Client
-	draining func() bool
-	load     func(context.Context, int64) (Note, error)
-	group    singleflight.Group
-	inFlight sync.WaitGroup
+	spaceID   int64
+	immutable bool
+	cache     *redis.Client
+	draining  func() bool
+	load      func(context.Context, int64) (Note, error)
+	group     singleflight.Group
+	inFlight  sync.WaitGroup
 }
 
-func displayKey(space, id int64) string {
-	return fmt.Sprintf("local:notes:display:v2:%d:public:ru:%d", space, id)
+func (p *Preview) displayKey(id int64) string {
+	namespace := "local:notes:display:"
+	if p.immutable {
+		namespace += "immutable:"
+	}
+	return fmt.Sprintf("%sv2:%d:public:ru:%d", namespace, p.spaceID, id)
 }
 
 func NewPreview(notes Notes, cache *redis.Client) *Preview {
@@ -54,7 +59,7 @@ func NewPreview(notes Notes, cache *redis.Client) *Preview {
 }
 
 func newPreview(notes Notes, cache *redis.Client, draining func() bool) *Preview {
-	return &Preview{spaceID: notes.SpaceID, load: notes.loadDisplay, cache: cache, draining: draining}
+	return &Preview{spaceID: notes.SpaceID, immutable: notes.DB == nil, load: notes.loadDisplay, cache: cache, draining: draining}
 }
 
 func (p *Preview) isDraining() bool {
@@ -77,7 +82,7 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 	if err := ctx.Err(); err != nil {
 		return Note{}, err
 	}
-	key := displayKey(p.spaceID, id)
+	key := p.displayKey(id)
 	note, disposition := p.getCached(ctx, key, id)
 	var err error
 	if disposition != cacheHit {
@@ -173,11 +178,11 @@ func (p *Preview) setCached(ctx context.Context, key string, id int64, note Note
 	_ = p.cache.Set(setCtx, key, raw, displayTTL).Err()
 }
 
-func (p *Preview) Invalidate(ctx context.Context, id int64, result EditResult) {
-	if p == nil || !result.Changed || p.cache == nil || p.isDraining() {
+func (p *Preview) invalidate(ctx context.Context, id int64) {
+	if p == nil || p.cache == nil || ctx.Err() != nil || p.isDraining() {
 		return
 	}
 	delCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	_ = p.cache.Del(delCtx, displayKey(p.spaceID, id)).Err()
+	_ = p.cache.Del(delCtx, p.displayKey(id)).Err()
 }

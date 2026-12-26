@@ -70,6 +70,7 @@ func newServiceContext(parent context.Context, c Config, spaceID, actor int64, a
 		s.cache = cache
 	}
 	s.Preview = newPreview(s.Notes, s.cache, draining)
+	s.Notes.preview = s.Preview
 	return s, nil
 }
 

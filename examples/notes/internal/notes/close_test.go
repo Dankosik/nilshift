@@ -28,7 +28,7 @@ func TestCloseDetachedPreview(t *testing.T) {
 				unblock := sync.OnceFunc(func() { close(release) })
 				defer unblock()
 				if stage == "before_load" {
-					view.group.DoChan(displayKey(1, 1), func() (any, error) {
+					view.group.DoChan(view.displayKey(1), func() (any, error) {
 						<-release
 						return (Notes{}).Get(t.Context(), 1)
 					})

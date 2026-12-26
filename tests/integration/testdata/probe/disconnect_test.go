@@ -136,13 +136,16 @@ func observeCommit(t *testing.T, observer *pgx.Conn, blocker uint32, role string
 		blocker, role)
 }
 
-func uncertain(t *testing.T, id int, unfinished bool) {
+func uncertain(t *testing.T, id int, unfinished bool, beforeWrite func()) {
 	t.Helper()
 	reqCtx, cancelReq := context.WithCancel(t.Context())
 	f := relay(t)
 	operator := session(t, "postgres")
 	observer := session(t, "postgres")
 	execSQL(t, operator, "INSERT INTO app.note(space_id,id,title) VALUES(1,$1,'prior')", id)
+	if beforeWrite != nil {
+		beforeWrite()
+	}
 	commitBarrier(t, operator, "edit")
 	body := change(id, 1, id, "persisted")
 	result := make(chan reply, 1)
@@ -175,8 +178,8 @@ func uncertain(t *testing.T, id int, unfinished bool) {
 	execSQL(t, operator, "DROP TRIGGER commit_barrier ON app.edit; DROP FUNCTION app.commit_barrier()")
 }
 
-func TestCommitLoss(t *testing.T) { uncertain(t, 30, false) }
-func TestInFlight(t *testing.T)   { uncertain(t, 31, true) }
+func TestCommitLoss(t *testing.T) { uncertain(t, 30, false, nil) }
+func TestInFlight(t *testing.T)   { uncertain(t, 31, true, nil) }
 
 func TestReconcile(t *testing.T) {
 	const restarted = "http://127.0.0.1:8085"

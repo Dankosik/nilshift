@@ -134,9 +134,6 @@ func (s *ServiceContext) serveRename(
 	case err != nil:
 		web.Error(w, err)
 	default:
-		if s.Preview != nil {
-			s.Preview.Invalidate(r.Context(), req.ID, result)
-		}
 		web.JSON(w, http.StatusOK, struct {
 			Revision int64 `json:"revision"`
 		}{Revision: result.Revision})

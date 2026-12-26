@@ -82,11 +82,23 @@ func TestCache(t *testing.T) {
 	a, b := l.serve(t), l.another(t, "8083", false)
 	l.probe(t, "TestCacheReplicasReady")
 	beforeA, beforeB := instance(t, a), instance(t, b)
-	t.Run("display", func(t *testing.T) { l.probe(t, "TestDisplay") })
+	t.Run("display", func(t *testing.T) {
+		cfg := readNotesConfig(t, l.configPath)
+		cfg.ListenOn = "127.0.0.1:8086"
+		cfg.Postgres = nil
+		cfg.ImmutableSource = true
+		path := l.scratch + "/immutable.yaml"
+		writeNotesConfig(t, path, cfg)
+		immutable := l.prepareService(t, path)
+		docker(t, "start", immutable)
+		l.probe(t, "TestDisplay")
+		stop(t, immutable)
+	})
 	t.Run("revoked", func(t *testing.T) { l.probe(t, "TestRevoked", withAccessGrant()) })
 	write(t, l.scratch+"/notes_app/access", []byte("allow"))
 	t.Run("pause", func(t *testing.T) { l.probe(t, "TestPause") })
 	t.Run("deniedWrites", func(t *testing.T) { l.probe(t, "TestCacheWriteFailure") })
+	t.Run("commitLoss", func(t *testing.T) { l.disconnect(t, "TestCacheCommitLoss") })
 	t.Run("preview", func(t *testing.T) {
 		l.probe(t, "TestPreview", withRepoBinary(), withSubtests("mixed_gets", "late_set", "contention", "contention/valkey_unavailable", "contention/no_cache", "pools"))
 	})

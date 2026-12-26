@@ -26,6 +26,7 @@ type Notes struct {
 	DB           *pgxpool.Pool
 	SpaceID      int64
 	displaySlots chan struct{}
+	preview      *Preview
 }
 
 func postgresNotes(pool *pgxpool.Pool, spaceID int64) Notes {
