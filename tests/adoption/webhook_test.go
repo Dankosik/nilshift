@@ -22,10 +22,13 @@ func TestWebhookAdoption(t *testing.T) {
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, rel), filepath.Join(dir, rel), map[string]bool{"testdata": true})
 	}
 	adoptiontest.CopyTreeSkip(t, "testdata/webhook", filepath.Join(dir, "sync"), nil)
+	const async = "tests/integration/webhook"
+	adoptiontest.CopyTreeSkip(t, filepath.Join(root, async), filepath.Join(dir, async), nil)
 	rewriteProduct(t, dir)
 	run(t, dir, "go", "mod", "tidy")
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-tags=integration", "-deps", "-test", "./sync"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/riverqueue/", "github.com/stripe/", "github.com/nats-io/")
-	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "-tags=integration", "./sync"},
+	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-p=1", "-count=1", "-tags=integration", "-run=^(TestLocalEffect|TestWebhook)$", "./sync", "./" + async},
+		adoptiontest.RequiredTest{Package: "example.org/acme/" + async, Test: "TestWebhook/http_matrix"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/sync", Test: "TestLocalEffect"})
 }

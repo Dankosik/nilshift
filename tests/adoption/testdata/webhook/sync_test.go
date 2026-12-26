@@ -33,7 +33,9 @@ func TestLocalEffect(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	migrator, err := postgres.NewMigrationPool(ctx, "counter", cluster.Config("counter_migrator"))
+	cfg := cluster.Config("counter_migrator")
+	cfg.MaxConns = 1
+	migrator, err := postgres.NewMigrationPool(ctx, "counter", cfg)
 	check(err)
 	defer migrator.Close()
 	_, err = migrator.Exec(ctx, `CREATE TABLE app.receipts (source text, event_id text, PRIMARY KEY(source, event_id));
