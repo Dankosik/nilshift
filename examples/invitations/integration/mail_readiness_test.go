@@ -238,7 +238,8 @@ func TestLocalMailReadiness(t *testing.T) {
 	var job int64
 	check(t, admin.QueryRow(ctx, "SELECT id FROM app.river_job WHERE args->>'delivery_id'=$1", delivery).Scan(&job))
 	awaitSQLOrDone(t, ctx, admin, p.Done(), p.Wait, 15*time.Second, 15*time.Millisecond,
-		"SELECT state='retryable' AND attempt=1 FROM app.river_job WHERE id=$1", job)
+		`SELECT state IN ('available', 'retryable') AND attempt=1 AND cardinality(errors)=1
+		FROM app.river_job WHERE id=$1`, job)
 	accepted, ok := provider.byKey(delivery)
 	if !ok || provider.callsFor(delivery) != 1 {
 		t.Fatal("provider did not accept the first attempt")
