@@ -37,11 +37,7 @@ func run(file string, allowed func() bool) (err error) {
 	if err != nil {
 		return err
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/notes/get", svcCtx.get)
-	mux.HandleFunc("POST /v1/notes/display", svcCtx.display)
-	mux.HandleFunc("POST /v1/notes/rename", svcCtx.rename)
-	server, err := web.New(c.Server(), mux, web.WithNoStore(), web.WithReady(svcCtx.Ready))
+	server, err := svcCtx.server()
 	if err != nil {
 		return errors.Join(err, svcCtx.Close(ctx))
 	}
@@ -55,7 +51,13 @@ func run(file string, allowed func() bool) (err error) {
 	if err := server.Serve(ctx); err != nil {
 		return err
 	}
-	svcCtx.Preview.Wait()
-	slog.Info("notes shutdown", slog.String("phase", "users_done"))
 	return nil
+}
+
+func (s *ServiceContext) server() (*web.Server, error) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/notes/get", s.get)
+	mux.HandleFunc("POST /v1/notes/display", s.display)
+	mux.HandleFunc("POST /v1/notes/rename", s.rename)
+	return web.New(s.Config.Server(), mux, web.WithNoStore(), web.WithReady(s.Ready))
 }

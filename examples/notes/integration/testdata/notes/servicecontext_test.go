@@ -1,6 +1,6 @@
 //go:build integration
 
-package notes_test
+package legacy_test
 
 import (
 	"context"

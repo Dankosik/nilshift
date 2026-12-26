@@ -82,8 +82,8 @@ func (l *lab) prepare(t *testing.T) {
 	l.app = l.scratch + "/notes"
 	l.compile(t, l.checkout, l.app, "build", "-tags=integration", "./examples/notes/integration")
 	l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./examples/notes/cmd/migrate")
-	check(t, os.CopyFS(l.checkout+notes+"/internal/notes", os.DirFS(l.checkout+notes+"/integration/testdata/notes")))
-	l.compile(t, l.checkout, l.scratch+"/repository", "test", "-c", "-tags=integration", "./examples/notes/internal/notes")
+	check(t, os.CopyFS(l.checkout+notes+"/integration/legacy", os.DirFS(l.checkout+notes+"/integration/testdata/notes")))
+	l.compile(t, l.checkout, l.scratch+"/repository", "test", "-c", "-tags=integration", "./examples/notes/integration/legacy")
 	l.prepareCase(t)
 }
 

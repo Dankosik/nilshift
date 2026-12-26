@@ -12,9 +12,9 @@ import (
 
 var (
 	ErrAdmissionClosed       = errors.New("ticket export admission closed")
-	ErrForbidden             = errors.New("ticket export forbidden")
-	ErrInvalid               = errors.New("invalid ticket export")
-	ErrNotFound              = errors.New("ticket export not found")
+	ErrForbidden             = errors.New("tickets operation forbidden")
+	ErrInvalid               = errors.New("invalid tickets request")
+	ErrNotFound              = errors.New("tickets resource not found")
 	ErrDependencyTimeout     = errors.New("tickets database timed out")
 	ErrDependencyUnavailable = errors.New("tickets database unavailable")
 	errQuery                 = errors.New("tickets query failed")
@@ -26,6 +26,12 @@ func mapError(ctx context.Context, err error) postgres.Result {
 		return postgres.Result{Outcome: "unavailable", Cause: "admission_closed", Err: ErrAdmissionClosed}
 	case errors.Is(err, ErrForbidden):
 		return postgres.Result{Outcome: "denied", Cause: "denied", Err: ErrForbidden}
+	case errors.Is(err, ErrVersionConflict):
+		return postgres.Result{Outcome: "conflict", Cause: "version_conflict", Err: ErrVersionConflict}
+	case errors.Is(err, ErrUnassigned):
+		return postgres.Result{Outcome: "conflict", Cause: "unassigned", Err: ErrUnassigned}
+	case errors.Is(err, ErrAssigneeUnchanged):
+		return postgres.Result{Outcome: "conflict", Cause: "assignee_unchanged", Err: ErrAssigneeUnchanged}
 	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, ErrNotFound):
 		return postgres.Result{Outcome: "not_found", Cause: "not_found", Err: ErrNotFound}
 	case errors.Is(err, idempotency.ErrUnresolved):

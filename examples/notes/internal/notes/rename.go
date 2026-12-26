@@ -42,7 +42,7 @@ type EditResult struct {
 func (n Notes) Rename(parent context.Context, who Identity, edit Edit) (EditResult, error) {
 	op, cancel := budget.OperationContext(parent, renameBudget)
 	defer cancel()
-	return n.db().Write(op, nil, func(ctx context.Context, tx pgx.Tx) (EditResult, bool, error) {
+	result, err := n.db().Write(op, nil, func(ctx context.Context, tx pgx.Tx) (EditResult, bool, error) {
 		member, err := who.LockEditor(ctx, tx)
 		if err != nil {
 			return EditResult{}, false, err
@@ -50,6 +50,10 @@ func (n Notes) Rename(parent context.Context, who Identity, edit Edit) (EditResu
 		result, err := save(ctx, tx, member, edit)
 		return result, result.Changed, err
 	})
+	if err == nil && result.Changed && n.Invalidate != nil {
+		n.Invalidate(op, edit.ID)
+	}
+	return result, err
 }
 
 func save(ctx context.Context, tx pgx.Tx, member Member, edit Edit) (EditResult, error) {

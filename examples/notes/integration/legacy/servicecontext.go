@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 
 	"example.com/backend/examples/notes/internal/display"
@@ -15,30 +16,44 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )
 
 type Config struct {
 	service.LocalConfig `yaml:",inline"`
-	Postgres            postgres.Config `yaml:"Postgres"`
-	Cache               *redis.Config   `yaml:"Cache"`
+	Postgres            postgres.Config   `yaml:"Postgres"`
+	Cache               *redis.Config     `yaml:"Cache"`
+	Telemetry           *telemetry.Config `yaml:"Telemetry"`
 }
 
 type ServiceContext struct {
-	Config  Config
-	Notes   notes.Notes
-	allowed func() bool
-	Preview *display.Preview
-	Cache   *goredis.Client
+	Config                Config
+	Notes                 store
+	allowed               func() bool
+	Preview               *display.Preview
+	Cache                 *goredis.Client
+	telemetry             *telemetry.Handle
+	unregisterPoolMetrics func()
 }
 
 var alice = notes.Identity{Issuer: "https://notes.test", Subject: "alice"}
 
-func Preview(store notes.Notes, cache *goredis.Client, draining func() bool) *display.Preview {
-	return display.New("v2:1", cache, draining, func(ctx context.Context, id int64) (display.Note, error) {
-		n, err := store.Get(ctx, alice, id)
-		return display.Note{Title: n.Title, Revision: n.Revision}, err
-	})
+type store struct {
+	notes.Notes
+	display.Source
+}
+
+func postgresNotes(pool *pgxpool.Pool) store {
+	var s store
+	s.DB = pool
+	s.Source = display.PostgresSource(pool.Stat().MaxConns(), s.readDisplay)
+	return s
+}
+
+func (s store) readDisplay(ctx context.Context, id int64) (display.Note, error) {
+	n, err := s.Get(ctx, alice, id)
+	return display.Note{Title: n.Title, Revision: n.Revision}, err
 }
 
 func Open(parent context.Context, c Config, allowed func() bool) (*ServiceContext, error) {
@@ -54,9 +69,17 @@ func Open(parent context.Context, c Config, allowed func() bool) (*ServiceContex
 	if err != nil {
 		return nil, err
 	}
-	s := &ServiceContext{Config: c, Notes: notes.Notes{DB: pool}, allowed: allowed}
+	s := &ServiceContext{Config: c, Notes: postgresNotes(pool), allowed: allowed}
 	if err := s.Notes.Check(ctx); err != nil {
 		return nil, errors.Join(err, s.Close(parent))
+	}
+	if c.Telemetry != nil && c.Telemetry.Enabled {
+		tel, err := telemetry.Start(parent, "notes", *c.Telemetry)
+		if err != nil {
+			return nil, errors.Join(err, s.Close(parent))
+		}
+		s.telemetry = tel
+		s.unregisterPoolMetrics = postgres.ObservePool(pool, "app")
 	}
 	if c.Cache != nil {
 		cache, err := redis.NewClient(*c.Cache)
@@ -65,7 +88,8 @@ func Open(parent context.Context, c Config, allowed func() bool) (*ServiceContex
 		}
 		s.Cache = cache
 	}
-	s.Preview = Preview(s.Notes, s.Cache, func() bool { return parent.Err() != nil })
+	s.Preview = s.Notes.Preview(s.Cache, func() bool { return parent.Err() != nil })
+	s.Notes.Invalidate = s.Preview.Invalidate
 	return s, nil
 }
 
@@ -84,14 +108,12 @@ func (s *ServiceContext) Close(parent context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), web.CleanupTimeout)
 	defer cancel()
-	s.Preview.Wait()
-	var err error
-	if s.Cache != nil {
-		if err = s.Cache.Close(); err != nil {
-			slog.Error("notes shutdown", slog.String("phase", "cache_close_failed"))
-		} else {
-			slog.Info("notes shutdown", slog.String("phase", "cache_closed"))
-		}
+	err := s.Preview.Close(ctx, s.telemetry)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if s.unregisterPoolMetrics != nil {
+		s.unregisterPoolMetrics()
 	}
 	if s.Notes.DB != nil {
 		if closeErr := postgres.ClosePool(ctx, s.Notes.DB); closeErr != nil {

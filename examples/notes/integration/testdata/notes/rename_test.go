@@ -1,6 +1,6 @@
 //go:build integration
 
-package notes
+package legacy
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/examples/notes/internal/notes"
 	"example.com/backend/internal/platform/postgres"
 )
 
@@ -205,13 +206,11 @@ func (r *renameTrace) TraceQueryEnd(ctx context.Context, c *pgx.Conn, data pgx.T
 	}
 }
 
-var alice = Identity{Issuer: "https://notes.test", Subject: "alice"}
-
 type rollbackEnv struct {
 	observer *pgx.Conn
 	pool     *pgxpool.Pool
 	trace    *renameTrace
-	notes    Notes
+	notes    notes.Notes
 }
 
 func setupRollbackEnv(t *testing.T, ctx context.Context) *rollbackEnv {
@@ -255,7 +254,7 @@ func setupRollbackEnv(t *testing.T, ctx context.Context) *rollbackEnv {
 		observer: observer,
 		pool:     pool,
 		trace:    trace,
-		notes:    Notes{DB: pool},
+		notes:    notes.Notes{DB: pool},
 	}
 }
 
@@ -276,7 +275,7 @@ func (e *rollbackEnv) verifyAcquireTimeoutAndCommitReserve(t *testing.T, ctx con
 		defer slog.SetDefault(prev)
 		note, err := e.notes.Get(call, alice, 1)
 		events := logs.snapshot()
-		if !errors.Is(err, context.Canceled) || note != (Note{}) || e.pool.Stat().AcquiredConns() != 0 ||
+		if !errors.Is(err, context.Canceled) || note != (notes.Note{}) || e.pool.Stat().AcquiredConns() != 0 ||
 			!slices.Contains(events, "before_get=canceled") {
 			t.Fatalf("interrupted read returned outcome=%T, events=%v", err, events)
 		}
@@ -284,9 +283,9 @@ func (e *rollbackEnv) verifyAcquireTimeoutAndCommitReserve(t *testing.T, ctx con
 	e.trace.reset(renameTraceConfig{})
 	short, stop := context.WithTimeout(ctx, 400*time.Millisecond)
 	before := e.pool.Stat().AcquireCount()
-	empty, failure := e.notes.Rename(short, alice, Edit{ID: 60, Expected: 1, Op: [16]byte{61}, Title: "short"})
+	empty, failure := e.notes.Rename(short, alice, notes.Edit{ID: 60, Expected: 1, Op: [16]byte{61}, Title: "short"})
 	stop()
-	if !errors.Is(failure, context.DeadlineExceeded) || empty != (EditResult{}) || e.pool.Stat().AcquireCount() != before || len(e.trace.snapshot().commands) != 0 {
+	if !errors.Is(failure, context.DeadlineExceeded) || empty != (notes.EditResult{}) || e.pool.Stat().AcquireCount() != before || len(e.trace.snapshot().commands) != 0 {
 		t.Fatal("started work without the commit reserve")
 	}
 }
@@ -304,23 +303,23 @@ func (e *rollbackEnv) verifyScopedReceipts(t *testing.T, ctx context.Context) {
 		prev := slog.Default()
 		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 		defer slog.SetDefault(prev)
-		got, err := e.notes.Rename(call, alice, Edit{ID: 60, Expected: 1, Op: [16]byte{62}, Title: "pending"})
+		got, err := e.notes.Rename(call, alice, notes.Edit{ID: 60, Expected: 1, Op: [16]byte{62}, Title: "pending"})
 		events := logs.snapshot()
-		if !errors.Is(err, context.Canceled) || got != (EditResult{}) || !e.trace.snapshot().rolledBack ||
+		if !errors.Is(err, context.Canceled) || got != (notes.EditResult{}) || !e.trace.snapshot().rolledBack ||
 			!slices.Contains(events, "before_commit=canceled") {
 			t.Fatalf("interrupted write returned outcome=%T, events=%v", err, events)
 		}
 	})
 	for _, scope := range []struct {
-		who      Identity
+		who      notes.Identity
 		expected int64
 		title    string
 	}{
 		{alice, 1, "first"},
-		{Identity{Issuer: "https://other.test", Subject: "alice"}, 1, "other space"},
-		{Identity{Issuer: alice.Issuer, Subject: "bob"}, 2, "other actor"},
+		{notes.Identity{Issuer: "https://other.test", Subject: "alice"}, 1, "other space"},
+		{notes.Identity{Issuer: alice.Issuer, Subject: "bob"}, 2, "other actor"},
 	} {
-		input := Edit{ID: 60, Expected: scope.expected, Op: [16]byte{60}, Title: scope.title}
+		input := notes.Edit{ID: 60, Expected: scope.expected, Op: [16]byte{60}, Title: scope.title}
 		got, err := e.notes.Rename(ctx, scope.who, input)
 		if err != nil || !got.Changed || got.Revision != scope.expected+1 {
 			t.Fatalf("independent operation failed, outcome=%T changed=%t", err, got.Changed)
@@ -329,19 +328,19 @@ func (e *rollbackEnv) verifyScopedReceipts(t *testing.T, ctx context.Context) {
 		if err != nil || repeated.Changed || repeated.Revision != got.Revision {
 			t.Fatal("replay chose a receipt from another scope")
 		}
-		if note, err := e.notes.Get(ctx, scope.who, 60); err != nil || note != (Note{Title: scope.title, Revision: got.Revision}) {
+		if note, err := e.notes.Get(ctx, scope.who, 60); err != nil || note != (notes.Note{Title: scope.title, Revision: got.Revision}) {
 			t.Fatal("read returned another space or revision")
 		}
 	}
-	reader := Identity{Issuer: alice.Issuer, Subject: "reader"}
-	if note, err := e.notes.Get(ctx, reader, 60); err != nil || note != (Note{Title: "other actor", Revision: 3}) {
+	reader := notes.Identity{Issuer: alice.Issuer, Subject: "reader"}
+	if note, err := e.notes.Get(ctx, reader, 60); err != nil || note != (notes.Note{Title: "other actor", Revision: 3}) {
 		t.Fatal("reader could not read the latest version")
 	}
-	if got, err := e.notes.Rename(ctx, reader, Edit{ID: 60, Expected: 3, Op: [16]byte{60}, Title: "not allowed"}); !errors.Is(err, ErrPermission) || got != (EditResult{}) {
+	if got, err := e.notes.Rename(ctx, reader, notes.Edit{ID: 60, Expected: 3, Op: [16]byte{60}, Title: "not allowed"}); !errors.Is(err, notes.ErrPermission) || got != (notes.EditResult{}) {
 		t.Fatal("reader received a write result")
 	}
 	for _, id := range []int64{60, 61} {
-		if note, err := e.notes.Get(ctx, Identity{}, id); !errors.Is(err, ErrPermission) || note != (Note{}) {
+		if note, err := e.notes.Get(ctx, notes.Identity{}, id); !errors.Is(err, notes.ErrPermission) || note != (notes.Note{}) {
 			t.Fatal("missing membership disclosed a note or its absence")
 		}
 	}
@@ -388,7 +387,7 @@ type rollbackCase struct {
 func (e *rollbackEnv) runRollbackCase(t *testing.T, ctx context.Context, index int, tc rollbackCase) {
 	t.Helper()
 	id := int64(40 + index)
-	edit := Edit{ID: id, Expected: 1, Op: [16]byte{byte(id)}, Title: tc.name}
+	edit := notes.Edit{ID: id, Expected: 1, Op: [16]byte{byte(id)}, Title: tc.name}
 	call, stop := context.WithCancel(ctx)
 	defer stop()
 	var cfg renameTraceConfig
@@ -408,18 +407,18 @@ func (e *rollbackEnv) runRollbackCase(t *testing.T, ctx context.Context, index i
 		edit.Title = tc.state
 	}
 	e.trace.reset(cfg)
-	var got EditResult
+	var got notes.EditResult
 	var failure error
 	var caught any
 	func() {
 		defer func() { caught = recover() }()
 		got, failure = e.notes.Rename(call, alice, edit)
 	}()
-	if tc.name == "stale" && (!errors.Is(call.Err(), context.Canceled) || !errors.Is(failure, ErrVersionConflict)) {
+	if tc.name == "stale" && (!errors.Is(call.Err(), context.Canceled) || !errors.Is(failure, notes.ErrVersionConflict)) {
 		t.Fatal("cancellation during rollback replaced an established revision conflict")
 	}
-	if caught != wantPanic || got != (EditResult{}) || !errors.Is(failure, tc.want) {
-		t.Fatalf("unexpected outcome %T, panic=%t, provisional result=%t", failure, caught != nil, got != (EditResult{}))
+	if caught != wantPanic || got != (notes.EditResult{}) || !errors.Is(failure, tc.want) {
+		t.Fatalf("unexpected outcome %T, panic=%t, provisional result=%t", failure, caught != nil, got != (notes.EditResult{}))
 	}
 	if tc.name == "timeout" {
 		if kind, cause := postgres.Classify(ctx, failure); kind != postgres.Timeout || cause != pgerrcode.QueryCanceled {
@@ -446,7 +445,7 @@ func (e *rollbackEnv) runRollbackCase(t *testing.T, ctx context.Context, index i
 	got, failure = e.notes.Rename(bounded, alice, edit)
 	finish()
 	snap = e.trace.snapshot()
-	if failure != nil || got != (EditResult{Revision: 2, Changed: true}) || snap.pid != pid ||
+	if failure != nil || got != (notes.EditResult{Revision: 2, Changed: true}) || snap.pid != pid ||
 		strings.Join(snap.commands, " ") != "BEGIN SELECT INSERT SELECT UPDATE COMMIT" {
 		t.Fatal("expected one successful write on the same connection")
 	}
@@ -457,14 +456,14 @@ func (e *rollbackEnv) runRollbackCase(t *testing.T, ctx context.Context, index i
 		e.trace.reset(renameTraceConfig{disconnect: true})
 		got, failure = e.notes.Rename(ctx, alice, edit)
 		snap = e.trace.snapshot()
-		if failure != nil || got != (EditResult{Revision: 2}) || !snap.bounded || snap.rolledBack ||
+		if failure != nil || got != (notes.EditResult{Revision: 2}) || !snap.bounded || snap.rolledBack ||
 			strings.Join(snap.commands, " ") != "BEGIN SELECT INSERT SELECT ROLLBACK" || e.pool.Ping(ctx) != nil {
 			t.Fatal("cleanup failure changed the replay outcome or exhausted the pool")
 		}
 		e.trace.reset(renameTraceConfig{})
 		got, failure = e.notes.Rename(ctx, alice, edit)
 		snap = e.trace.snapshot()
-		if failure != nil || got != (EditResult{Revision: 2}) || snap.pid == pid || !snap.rolledBack ||
+		if failure != nil || got != (notes.EditResult{Revision: 2}) || snap.pid == pid || !snap.rolledBack ||
 			strings.Join(snap.commands, " ") != "BEGIN SELECT INSERT SELECT ROLLBACK" {
 			t.Fatal("expected a replay on a replacement connection")
 		}
@@ -490,10 +489,10 @@ func TestRollback(t *testing.T) {
 	for i, tc := range []rollbackCase{
 		{"panic", "", "ROLLBACK", nil},
 		{"cancel", "", "ROLLBACK", context.Canceled},
-		{"stale", "", "ROLLBACK", ErrVersionConflict},
-		{"update", pgerrcode.LockNotAvailable, "ROLLBACK", ErrUnavailable},
-		{"timeout", pgerrcode.QueryCanceled, "ROLLBACK", ErrTimeout},
-		{"aborted", pgerrcode.DivisionByZero, "SELECT COMMIT", ErrAborted},
+		{"stale", "", "ROLLBACK", notes.ErrVersionConflict},
+		{"update", pgerrcode.LockNotAvailable, "ROLLBACK", notes.ErrUnavailable},
+		{"timeout", pgerrcode.QueryCanceled, "ROLLBACK", notes.ErrTimeout},
+		{"aborted", pgerrcode.DivisionByZero, "SELECT COMMIT", notes.ErrAborted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env.runRollbackCase(t, ctx, i, tc)

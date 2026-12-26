@@ -144,24 +144,13 @@ func TestValkey(t *testing.T) {
 	}
 }
 
-func TestImmutable(t *testing.T) {
+func TestNotesCollectorOutage(t *testing.T) {
 	ctx := t.Context()
 	awaitReady(t, api)
-	op := operator(t)
-	const sql = `{"id":1,"title":"sql","revision":2}`
-	if op.Set(ctx, key(1), sql, time.Minute).Err() != nil {
-		t.Fatal("failed to warm public SQL cache")
-	}
-	request(ctx, api, display, item(1)).expect(t, 200, `{"title":"local","revision":1}`)
-	if got, err := op.Get(ctx, key(1)).Result(); err != nil || got != sql {
-		t.Fatal("immutable display overwrote SQL key")
-	}
-	if got, err := op.Get(ctx, "local:notes:display:immutable:1:public:ru:1").Result(); err != nil || got != `{"id":1,"title":"local","revision":1}` {
-		t.Fatal("missing separate immutable fill")
-	}
-	if op.Del(ctx, key(1)).Err() != nil {
-		t.Fatal("SQL cache cleanup failed")
-	}
+	request(ctx, api, display, item(111)).expect(t, 200, representation(111))
+	request(ctx, api, rename, change(111, 1, 111, "collector-offline-title")).expect(t, 200, `{"revision":2}`)
+	request(ctx, api, display, item(111)).expect(t, 200, `{"title":"collector-offline-title","revision":2}`)
+	get(ctx, api, "/readyz").expect(t, 200, "")
 }
 
 func TestNoCache(t *testing.T) {
@@ -185,6 +174,17 @@ func TestNoCache(t *testing.T) {
 	time.Sleep(55 * time.Millisecond)
 	request(ctx, api, display, item(110)).expect(t, 200, `{"title":"nocache","revision":2}`)
 	get(ctx, api, "/readyz").expect(t, 200, "")
+}
+
+func TestOfflineStartup(t *testing.T) {
+	awaitReady(t, api)
+	observer := session(t, "postgres")
+	before := reads(t, observer)
+	request(t.Context(), api, display, item(5)).expect(t, 200, representation(5))
+	if reads(t, observer) != before+1 {
+		t.Fatal("unavailable cache at startup did not fall back to one source read")
+	}
+	get(t.Context(), api, "/readyz").expect(t, 200, "")
 }
 
 func readsCtx(t *testing.T, ctx context.Context, c *pgx.Conn) int {
@@ -258,10 +258,31 @@ func TestDisplay(t *testing.T) {
 			t.Fatal("invalid entry was not repaired into a warm cache hit")
 		}
 	}
+	const immutable = "http://127.0.0.1:8086"
+	const localKey = "local:notes:display:immutable:v2:1:public:ru:1"
+	awaitReady(t, immutable)
+	local := request(ctx, immutable, display, item(1))
+	local.expect(t, 200, `{"title":"local","revision":1}`)
+	if local.header.Get("Cache-Control") != "no-store" {
+		t.Fatal("missing Cache-Control no-store on immutable display")
+	}
+	copyBefore, err := op.Get(ctx, localKey).Result()
+	if err != nil || copyBefore != `{"id":1,"title":"local","revision":1}` || op.Del(ctx, key(1)).Err() != nil {
+		t.Fatal("missing isolated immutable display or failed to clear PostgreSQL display")
+	}
+	request(ctx, replica, display, item(1)).expect(t, 200, representation(1))
+	request(ctx, immutable, display, item(1)).expect(t, 200, `{"title":"local","revision":1}`)
+	if op.Get(ctx, key(1)).Err() != nil {
+		t.Fatal("missing restored PostgreSQL display")
+	}
+	before := writes(t, op)[1]
 	body := change(1, 1, 100, "revised")
 	request(ctx, replica, rename, body).expect(t, 200, `{"revision":2}`)
-	if !errors.Is(op.Get(ctx, key(1)).Err(), redis.Nil) {
-		t.Fatal("successful new write did not delete the display")
+	if writes(t, op)[1] != before+1 || !errors.Is(op.Get(ctx, key(1)).Err(), redis.Nil) {
+		t.Fatal("successful new write did not delete the display exactly once")
+	}
+	if after, err := op.Get(ctx, localKey).Result(); err != nil || after != copyBefore {
+		t.Fatal("PostgreSQL invalidation removed the immutable display")
 	}
 	request(ctx, api, display, item(1)).expect(t, 200, `{"title":"revised","revision":2}`)
 	current, err := op.Get(ctx, key(1)).Result()
@@ -269,11 +290,51 @@ func TestDisplay(t *testing.T) {
 		t.Fatal("missing new display")
 	}
 	request(ctx, replica, rename, body).expect(t, 200, `{"revision":2}`)
+	request(ctx, api, rename, change(1, 1, 100, "mismatch")).expect(t, 422, "idempotency_payload_mismatch")
 	request(ctx, api, rename, change(1, 1, 101, "rejected")).expect(t, 409, "version_conflict")
-	if after, err := op.Get(ctx, key(1)).Result(); err != nil || after != current {
-		t.Fatal("replay or conflict invalidated the fresh display")
+	if after, err := op.Get(ctx, key(1)).Result(); err != nil || after != current || writes(t, op)[1] != before+1 {
+		t.Fatal("replay, mismatch or conflict invalidated the fresh display")
 	}
+	assertSQL(t, observer, `SELECT count(*)=1 FROM app.edit WHERE space_id=1 AND note_id=1`)
 	checkACL(t, op)
+}
+
+func TestCacheCommitLoss(t *testing.T) {
+	const id = 130
+	ctx := t.Context()
+	op := operator(t)
+	observer := session(t, "postgres")
+	var before int
+	var old string
+	uncertain(t, id, false, func() {
+		if op.Del(ctx, key(id)).Err() != nil {
+			t.Fatal("could not prepare commit-loss cache")
+		}
+		request(ctx, faultAPI, display, item(id)).expect(t, 200, `{"title":"prior","revision":1}`)
+		var err error
+		old, err = op.Get(ctx, key(id)).Result()
+		if err != nil {
+			t.Fatal("missing warm display before commit loss")
+		}
+		before = writes(t, op)[1]
+	})
+	if writes(t, op)[1] != before {
+		t.Fatal("unknown commit invalidated the display")
+	}
+	request(ctx, replica, rename, change(id, 1, id, "persisted")).expect(t, 200, `{"revision":2}`)
+	request(ctx, api, "/v1/notes/get", item(id)).expect(t, 200, `{"title":"persisted","revision":2}`)
+	assertSQL(t, observer, `SELECT revision=2 AND title='persisted' AND (SELECT count(*)=1 FROM app.edit WHERE note_id=$1)
+		FROM app.note WHERE space_id=1 AND id=$1`, id)
+	if got, err := op.Get(ctx, key(id)).Result(); err != nil || got != old || writes(t, op)[1] != before {
+		t.Fatal("replay invalidated or replaced the prior display")
+	}
+	if ttl, err := op.PTTL(ctx, key(id)).Result(); err != nil || ttl <= 0 || ttl > 2*time.Second {
+		t.Fatal("retained display lacked a finite TTL")
+	}
+	request(ctx, replica, rename, change(id, 2, id+1, "confirmed")).expect(t, 200, `{"revision":3}`)
+	if writes(t, op)[1] != before+1 || !errors.Is(op.Get(ctx, key(id)).Err(), redis.Nil) {
+		t.Fatal("confirmed change did not invalidate the warm display once")
+	}
 }
 
 func TestRevoked(t *testing.T) {
@@ -348,6 +409,8 @@ func TestCacheWriteFailure(t *testing.T) {
 		t.Fatal("expected denied SET after TTL expiry")
 	}
 	request(ctx, replica, rename, req).expect(t, 200, `{"revision":2}`)
+	get(ctx, replica, "/readyz").expect(t, 200, "")
+	get(ctx, api, "/readyz").expect(t, 200, "")
 	entries, err := op.Do(ctx, "ACL", "LOG", 10).Slice()
 	if err != nil || len(entries) != 2 {
 		t.Fatal("expected only the two deliberate cache denials")

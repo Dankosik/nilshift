@@ -91,7 +91,6 @@ func (s *ServiceContext) rename(w http.ResponseWriter, r *http.Request) {
 		notes.Problem(r.Context(), w, err)
 		return
 	}
-	s.Preview.Invalidate(r.Context(), req.ID, result.Changed)
 	web.JSON(w, http.StatusOK, struct {
 		Revision int64 `json:"revision"`
 	}{Revision: result.Revision})
