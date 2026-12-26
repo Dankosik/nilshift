@@ -71,16 +71,20 @@ func TestTraceMetadataInjectsAndPreservesExistingFields(t *testing.T) {
 	wantTP := correlation.Traceparent(ctx)
 
 	existing := &rivertype.JobInsertParams{Metadata: []byte(`{"traceparent":"keep","custom":1,"sequence":9007199254740993,"nested":{"count":9007199254740993,"u64":18446744073709551615,"tag":"preserve"}}`)}
+	withRef := &rivertype.JobInsertParams{Metadata: []byte(`{"op_ref":"fedcba9876543210"}`)}
 	empty := &rivertype.JobInsertParams{}
 	riverDefault := &rivertype.JobInsertParams{Metadata: []byte(`{}`)}
 	mw := river.JobInsertMiddlewareFunc(injectTraceMetadata)
 	called := false
-	_, err := mw.InsertMany(ctx, []*rivertype.JobInsertParams{empty, existing, riverDefault}, func(context.Context) ([]*rivertype.JobInsertResult, error) {
+	_, err := mw.InsertMany(ctx, []*rivertype.JobInsertParams{empty, existing, withRef, riverDefault}, func(context.Context) ([]*rivertype.JobInsertResult, error) {
 		called = true
 		return nil, nil
 	})
 	if err != nil || !called {
 		t.Fatalf("InsertMany failed: %v (called=%v)", err, called)
+	}
+	if want := `{"op_ref":"fedcba9876543210","traceparent":"` + wantTP + `"}`; string(withRef.Metadata) != want {
+		t.Fatalf("metadata with existing operation reference = %s, want %s", withRef.Metadata, want)
 	}
 	var gotEmpty map[string]any
 	if err := json.Unmarshal(empty.Metadata, &gotEmpty); err != nil {
