@@ -171,9 +171,8 @@ func assertNoLeader(t *testing.T, db *pgx.Conn) {
 }
 
 func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
-	c := pgtest.Start(t)
-	c.Provision(t, ordersRoot, "orders", "app,worker")
-	db := adminConn(t, c)
+	env := newTelemetryEnv(t)
+	c, db := env.c, env.db
 
 	t.Run("retained_kind_canceled", func(t *testing.T) {
 		_, err := db.Exec(t.Context(), "TRUNCATE app.river_job, app.river_leader, app.river_queue")
@@ -479,6 +478,8 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		workerPool.Close()
 		awaitWorkerSessionsClosed(t, db)
 	})
+
+	t.Run("readiness", env.testReadiness)
 }
 
 type telemetryJobArgs struct {

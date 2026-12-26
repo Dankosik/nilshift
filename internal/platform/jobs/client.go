@@ -152,18 +152,7 @@ func (runner Runner) Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) e
 		return err
 	}
 	periodic := len(r.periodic) != 0
-	access := func(check context.Context) error {
-		if err := checkWorkerAccess(check, pool, periodic); err != nil {
-			if errors.Is(err, ErrAccess) {
-				return err
-			}
-			return startupError(check, err)
-		}
-		if runner.CheckAccess != nil {
-			return runner.CheckAccess(check)
-		}
-		return nil
-	}
+	access := func(check context.Context) error { return runner.access(check, pool, periodic) }
 	signal := worker.NewReadiness(ctx)
 	if err := runner.preflight(startup, access, signal.Ready); err != nil {
 		signal.Close()
@@ -176,9 +165,10 @@ func (runner Runner) Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) e
 	err = client.Start(life)
 	interrupt()
 	startErr := startup.Err()
-	cancelStartup()
 	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
-	if err = obs.Observe(life, "river_start", start, err); err != nil {
+	err = obs.Observe(startup, "river_start", start, err)
+	cancelStartup()
+	if err != nil {
 		signal.Close()
 		if startErr != nil {
 			return startErr
@@ -198,6 +188,10 @@ func (runner Runner) Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) e
 	}
 	drained := signal.Close()
 	stop()
+	return drain(stopped, drained, totalDrain, startErr)
+}
+
+func drain(stopped, drained <-chan struct{}, totalDrain time.Duration, startErr error) error {
 	timer := time.NewTimer(totalDrain)
 	defer timer.Stop()
 	select {
@@ -211,6 +205,19 @@ func (runner Runner) Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) e
 	case <-timer.C:
 		return ErrDrainTimeout
 	}
+}
+
+func (runner Runner) access(ctx context.Context, pool *pgxpool.Pool, periodic bool) error {
+	if err := checkWorkerAccess(ctx, pool, periodic); err != nil {
+		if errors.Is(err, ErrAccess) {
+			return err
+		}
+		return startupError(ctx, err)
+	}
+	if runner.CheckAccess != nil {
+		return runner.CheckAccess(ctx)
+	}
+	return nil
 }
 
 func running(stopped <-chan struct{}) bool {
