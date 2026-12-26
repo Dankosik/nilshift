@@ -438,6 +438,48 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 		})
 	})
 
+	t.Run("late_join_after_both_leave", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			view := NewPreview(Notes{SpaceID: 1}, nil)
+			var loads atomic.Int32
+			view.load = func(ctx context.Context, id int64) (Note, error) {
+				if loads.Add(1) == 1 {
+					<-ctx.Done()
+					return Note{}, ctx.Err()
+				}
+				return (Notes{}).Get(ctx, id)
+			}
+			allow := func() bool { return true }
+			start := time.Now()
+			early, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 2)
+			for range 2 {
+				go func() {
+					_, err := view.Show(early, 1, allow)
+					done <- err
+				}()
+				synctest.Wait()
+			}
+			cancel()
+			for range 2 {
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Fatalf("early reader got %v", err)
+				}
+			}
+			time.Sleep(400 * time.Millisecond)
+			_, err := view.Show(t.Context(), 1, allow)
+			if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != sharedLoadTimeout || loads.Load() != 1 {
+				t.Fatalf("late reader: elapsed=%v loads=%d err=%v", time.Since(start), loads.Load(), err)
+			}
+			view.Wait()
+			got, err := view.Show(t.Context(), 1, allow)
+			if err != nil || got != (Note{Title: "local", Revision: 1}) || loads.Load() != 2 {
+				t.Fatalf("fresh read after timeout: note=%+v loads=%d err=%v", got, loads.Load(), err)
+			}
+		})
+	})
+
 	t.Run("waiter_cancel_and_revocation_during_flight", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			release := make(chan struct{})

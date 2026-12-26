@@ -88,7 +88,7 @@ func TestCache(t *testing.T) {
 	t.Run("pause", func(t *testing.T) { l.probe(t, "TestPause") })
 	t.Run("deniedWrites", func(t *testing.T) { l.probe(t, "TestCacheWriteFailure") })
 	t.Run("preview", func(t *testing.T) {
-		l.probe(t, "TestPreview", withRepoBinary(), withSubtests("late_set", "contention", "contention/valkey_unavailable", "contention/no_cache", "pools"))
+		l.probe(t, "TestPreview", withRepoBinary(), withSubtests("mixed_gets", "late_set", "contention", "contention/valkey_unavailable", "contention/no_cache", "pools"))
 	})
 	stop(t, cache)
 	t.Run("outage", func(t *testing.T) {

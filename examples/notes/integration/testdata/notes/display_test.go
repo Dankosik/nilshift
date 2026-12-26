@@ -257,6 +257,7 @@ func TestPreview(t *testing.T) {
 	defer cancel()
 	env := setupPreviewEnv(t, ctx)
 
+	t.Run("mixed_gets", func(t *testing.T) { env.mixedGets(t, ctx) })
 	t.Run("late_set", func(t *testing.T) { env.lateSet(t, ctx) })
 	t.Run("contention", func(t *testing.T) { env.contention(t, ctx) })
 	t.Run("pools", func(t *testing.T) { env.pools(t, ctx) })
