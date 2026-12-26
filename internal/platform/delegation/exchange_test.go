@@ -8,12 +8,14 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 
 	"example.com/backend/internal/platform/delegation"
 	identity "example.com/backend/internal/platform/identity/bearer"
@@ -192,20 +194,18 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 		!strings.Contains(logs.String(), `"delegated":"[redacted]"`) {
 		t.Fatalf("missing slog redaction on exchange types: %s", logs.String())
 	}
-	if !strings.Contains(logs.String(), `"outcome":"accepted"`) {
+	if !strings.Contains(logs.String(), `"outcome":"accepted"`) || !strings.Contains(logs.String(), `"target":"invitations"`) {
 		t.Fatalf("missing accepted exchange log: %s", logs.String())
 	}
 	spans := recorder.Ended()
-	hasExchangeEvent := false
-	for _, s := range spans {
-		for _, ev := range s.Events() {
-			if ev.Name == "delegation exchange" {
-				hasExchangeEvent = true
-			}
-		}
+	if len(spans) == 0 || spans[len(spans)-1].Name() != "exchange" {
+		t.Fatal("missing exchange span")
 	}
-	if !hasExchangeEvent {
-		t.Fatal("missing delegation exchange span event")
+	events := spans[len(spans)-1].Events()
+	if len(events) != 1 || events[0].Name != "delegation exchange" ||
+		!slices.Contains(events[0].Attributes, attribute.String("target", "invitations")) ||
+		!slices.Contains(events[0].Attributes, attribute.String("outcome", "accepted")) {
+		t.Fatal("missing successful exchange event with configured target")
 	}
 	observed := logs.String() + fmt.Sprint(spans)
 	for _, sensitive := range []string{secret, subjectRaw, exchangedRaw, "private-user", "private-sid"} {
@@ -233,11 +233,24 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	if _, err := ex.Exchange(sessionlessCtx, "invitations", "invitations.get"); !errors.Is(err, identity.ErrInvalid) {
 		t.Fatalf("sessionless subject = %v, want ErrInvalid", err)
 	}
+	logs.Reset()
+	unknownCtx, span := otel.Tracer("test").Start(ctx, "unknown target")
+	_, err = ex.Exchange(unknownCtx, "private-unconfigured-name", "invitations.get")
+	span.End()
+	if !errors.Is(err, delegation.ErrExchangeDenied) {
+		t.Fatalf("unknown target = %v, want ErrExchangeDenied", err)
+	}
+	spans = recorder.Ended()
+	events = spans[len(spans)-1].Events()
+	if !strings.Contains(logs.String(), `"target":"unknown"`) ||
+		len(events) != 1 || !slices.Contains(events[0].Attributes, attribute.String("target", "unknown")) ||
+		strings.Contains(logs.String()+fmt.Sprint(events), "private-unconfigured-name") {
+		t.Fatal("unknown target must be reported without the caller's target name")
+	}
 	for _, bad := range []struct {
 		target string
 		scopes []string
 	}{
-		{"unknown", []string{"invitations.get"}},
 		{"invitations", nil},
 		{"invitations", []string{"openid"}},
 		{"invitations", []string{"offline_access"}},
@@ -387,7 +400,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			}
 			logged := logs.String()
 			if strings.Count(logged, `"msg":"delegation exchange"`) != 1 ||
-				!strings.Contains(logged, `"outcome":"`+tc.outcome+`"`) {
+				!strings.Contains(logged, `"outcome":"`+tc.outcome+`"`) || !strings.Contains(logged, `"target":"invitations"`) {
 				t.Fatalf("want exactly one exchange log with outcome %q, got %s", tc.outcome, logged)
 			}
 			spans := recorder.Ended()
@@ -396,8 +409,8 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			}
 			events := spans[len(spans)-1].Events()
 			if len(events) != 1 || events[0].Name != "delegation exchange" ||
-				len(events[0].Attributes) != 1 || events[0].Attributes[0].Key != "outcome" ||
-				events[0].Attributes[0].Value.AsString() != tc.outcome {
+				len(events[0].Attributes) != 2 || !slices.Contains(events[0].Attributes, attribute.String("outcome", tc.outcome)) ||
+				!slices.Contains(events[0].Attributes, attribute.String("target", "invitations")) {
 				t.Fatalf("want exactly one exchange span event with outcome %q, got %+v", tc.outcome, events)
 			}
 		})

@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -151,13 +153,11 @@ func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 			case ctx.Err() != nil && errors.Is(err, context.Canceled):
 				return nil, status.Error(codes.Canceled, "canceled")
 			case errors.Is(err, context.DeadlineExceeded):
-				identity.RecordAuthSourceError(ctx, identity.AuthSourceTimeout)
-				slog.WarnContext(ctx, "delegated authentication", slog.String("outcome", string(identity.AuthSourceTimeout)))
+				recordAuthSourceError(ctx, identity.AuthSourceTimeout, peerDNS, info.FullMethod)
 				peer.MarkUncommitted(ctx)
 				return nil, status.Error(codes.DeadlineExceeded, "deadline exceeded")
 			case errors.Is(err, identity.ErrUnavailable):
-				identity.RecordAuthSourceError(ctx, identity.AuthSourceUnavailable)
-				slog.WarnContext(ctx, "delegated authentication", slog.String("outcome", string(identity.AuthSourceUnavailable)))
+				recordAuthSourceError(ctx, identity.AuthSourceUnavailable, peerDNS, info.FullMethod)
 				peer.MarkUncommitted(ctx)
 				return nil, status.Error(codes.Unavailable, "unavailable")
 			default:
@@ -170,4 +170,12 @@ func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 		}
 		return handle(context.WithValue(ctx, callerKey{}, verified), req)
 	}
+}
+
+func recordAuthSourceError(ctx context.Context, reason identity.AuthSourceReason, peerDNS, method string) {
+	identity.RecordAuthSourceError(ctx, reason)
+	slog.LogAttrs(ctx, slog.LevelWarn, "delegated authentication",
+		slog.String("outcome", string(reason)), slog.String("peer", peerDNS), slog.String("method", method))
+	trace.SpanFromContext(ctx).AddEvent("delegated authentication", trace.WithAttributes(
+		attribute.String("outcome", string(reason)), attribute.String("peer", peerDNS), attribute.String("method", method)))
 }
