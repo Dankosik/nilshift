@@ -24,13 +24,14 @@
 
 ### Design for reuse
 
-* **Build bricks and chassis proactively, filtered by the overnight-agent test:** Expand the platform library ahead of upcoming products for common technical pipelines, repeatable multi-brick assembly, and frequent external SaaS adapters, keeping a package only when it saves an overnight agent from writing technical plumbing or missing a real failure mode ([ADR 001](../decisions/001-stdlib-foundation.md)).
-* **Place new code in the right layer:**
-  * **Layer 1 (independent standard bricks):** Isolated technical transports, storage/broker/cache clients, and thin SaaS adapters. Keep Layer 1 free of dependencies on Layer 2 or unrelated bricks so unused capabilities link zero bytes.
-  * **Layer 2 (thin assembly chassis):** Repeatable multi-brick wiring (process lifecycles, receipt-based idempotency orchestration, outbox/inbox runners, fail-closed route guards) that removes boilerplate across services while keeping business-facing boundaries on standard Go types, introducing no custom engines, and preserving a direct escape hatch to Layer 1.
-  * **Product services:** Domain rules, authorization policies, schemas, and divergent business failure semantics stay local to callers.
-* **Revisit constraints before writing workarounds:** Follow the selection order (Go stdlib → mature library / official SDK → thin glue). When enforcing a local rule requires heavy adapters, reflection, or banning stdlib, challenge the rule before adding custom glue.
-* **Weigh total cost and delete obsolete paths:** Respect process seams (keep one-shot migration commands isolated from long-running server lifecycles). nilshift has no backward-compatibility obligation to independent copies ([ADR 003](../decisions/003-distribution.md)). Remove superseded code, config, tests, CI rules, and docs completely.
+Imagine another product that needs the same technical guarantee. What infrastructure would its developers have to design, implement and test again? A single realistic use case can justify solving that problem in the platform.
+
+* **Products choose the policy.** Keep domain rules, permissions, schemas, queries and business consequences of failure in the service. When a workflow needs different guarantees, identify the difference that warrants using Layer 1 directly.
+* **The platform implements the mechanism.** Keep Layer 1 bricks independent of Layer 2 and unrelated capabilities. Use Layer 2 for repeatable assembly. For example, a product decides which reads may share a result and sets the concurrency limit. A shared loader should enforce that limit and track unfinished work even after the first reader disconnects.
+* **Remove complexity before moving it.** Reuse existing packages, Go primitives or mature libraries where they suffice. Challenge constraints that force heavy adapters. Keep ordinary Go types and direct access to the underlying bricks. Avoid custom engines and helpers that make each caller reconstruct the workflow through configuration or callbacks ([ADR 001](../decisions/001-stdlib-foundation.md)).
+* **Retire superseded paths.** Respect process boundaries such as one-shot migrations and long-running servers. Remove obsolete code, configuration, tests, CI rules and docs together ([ADR 003](../decisions/003-distribution.md)).
+
+Review the resulting call site. Show which platform component provides the guarantee and which decisions the product still owns. Running a copied example verifies that application. If a new service would still have to reproduce the infrastructure, report the remaining gap. An example fix or additional verification can be a valid result on its own.
 
 ### Code, contracts, and documentation rules
 

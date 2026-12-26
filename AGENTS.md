@@ -2,6 +2,8 @@
 
 nilshift is a Go backend framework for developers and coding agents. Products own a copy of the source. Design each addition so the next service can start with a user-facing feature and reuse the infrastructure for one service or many.
 
+**Examples verify the platform and reveal gaps in its design.** Keep each example to the smallest realistic scenario that exercises the guarantee. When another product would have to recreate the same infrastructure, remove unnecessary work, reuse an existing solution or provide the missing mechanism in the platform. Simplify the example around that solution and keep business decisions visible.
+
 ## Product principles
 
 * **Two-layer platform (standard bricks + thin assembly chassis):**
@@ -11,13 +13,14 @@ nilshift is a Go backend framework for developers and coding agents. Products ow
 * **Default assembly rule:** When building a new product, start at Layer 2 and drop to Layer 1 only when business semantics genuinely diverge. When evolving nilshift, move repeatable multi-brick glue into Layer 2 whenever it passes all three guardrails.
 * **Selection order:** Go stdlib, then mature libraries and official SDKs (including thin adapters for common SaaS such as email, storage, or payments), then thin platform glue only for concrete production invariants missing out of the box.
 * **High rigor without absurdity:** Protect commercial invariants (atomic transactions, idempotency, redacted diagnostics, bounded waits, graceful shutdown) without multi-hundred-line workarounds around standard libraries. When a local constraint forces heavy glue or banning a stdlib package, challenge the constraint first.
-* **Overnight-agent test:** Build reusable bricks and chassis helpers proactively for future products, keeping only what saves an agent from rewriting technical plumbing or missing a real failure mode. If a helper requires scattering proprietary calls inside business handlers or mirroring a library's full API, move the behavior to an automatic boundary or delete it.
+* **Overnight-agent test.** Assume `examples/` is unavailable. Can an agent with a product brief, the service guide and the platform deliver the same guarantees without rebuilding the infrastructure? Build ahead of demand when a concrete scenario shows what work or failure the next service avoids. If a helper requires scattering proprietary calls inside business handlers or mirroring a library's full API, move the behavior to an automatic boundary or delete it.
 * **Full-platform copy, binary-level modularity:** Adopting products copy the full platform once and wire only what each executable needs ([ADR 003](docs/decisions/003-distribution.md)); Layer 1 never depends on Layer 2. Delete obsolete paths completely. nilshift makes no backward-compatibility promise to independent copies.
 
 ## Where to read next
 
 * Building a new product backend → [Building a service](docs/building-a-service.md) (primary guide alongside the platform packages; examples verify the platform).
 * Choosing or replacing a library or brick → [ADR 001](docs/decisions/001-stdlib-foundation.md) and [Technology stack](docs/technology.md).
+* Designing or reviewing a capability, or changing an example → [Design for reuse](docs/development/contributing.md#design-for-reuse).
 * Changing platform packages, boundaries, or tests → [Contributing](docs/development/contributing.md).
 
 ## Engineering skills
