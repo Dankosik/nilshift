@@ -107,17 +107,23 @@ func TestPreviewCanceledSubscribers(t *testing.T) {
 		if _, ok := finished["notes_cache_command_duration_seconds"]; ok {
 			t.Error("disabled cache counted commands")
 		}
-		events := map[string]int64{}
-		for _, point := range oteltest.IntSumPoints(t, finished, "notes_display_events_total") {
-			event, _ := point.Attributes.Value("display.event")
-			events[event.AsString()] = point.Value
-		}
+		events := displayCounts(t, finished)
 		if !maps.Equal(events, map[string]int64{"reader": 2, "disabled": 2, "load": 1, "source": 1, "canceled": 2}) {
 			t.Errorf("display events = %v", events)
 		}
 		checkDisplayWork(t, pending, 2, 1)
 		checkDisplayWork(t, finished, 0, 0)
 	})
+}
+
+func displayCounts(t *testing.T, metrics map[string]metricdata.Metrics) map[string]int64 {
+	t.Helper()
+	events := map[string]int64{}
+	for _, point := range oteltest.IntSumPoints(t, metrics, "notes_display_events_total") {
+		event, _ := point.Attributes.Value("display.event")
+		events[event.AsString()] = point.Value
+	}
+	return events
 }
 
 func checkDisplayWork(t *testing.T, metrics map[string]metricdata.Metrics, subscriptions, loads int64) {

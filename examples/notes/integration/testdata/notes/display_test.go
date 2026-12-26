@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -19,9 +20,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/redis"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 type previewTrace struct {
@@ -225,12 +228,42 @@ func TestPreview(t *testing.T) {
 	defer cancel()
 	env := setupPreviewEnv(t, ctx)
 
-	t.Run("mixed_gets", func(t *testing.T) { env.mixedGets(t, ctx) })
-	t.Run("late_set", func(t *testing.T) { env.lateSet(t, ctx) })
+	t.Run("mixed_gets", func(t *testing.T) {
+		reader := oteltest.RecordMetrics(t)
+		before := env.reads(t, ctx)
+		env.mixedGets(t, ctx)
+		metrics := oteltest.CollectMetrics(t, reader)
+		checkCommands(t, metrics, map[string]uint64{"get/miss": 2, "get/error": 2, "set/ok": 1})
+		counts := displayCounts(t, metrics)
+		if !maps.Equal(counts, map[string]int64{"reader": 4, "load": 2, "source": 2}) || env.reads(t, ctx)-before != 2 {
+			t.Fatalf("expected one SELECT per pair of readers, got %v", counts)
+		}
+	})
+	t.Run("late_set", func(t *testing.T) {
+		reader := oteltest.RecordMetrics(t)
+		env.lateSet(t, ctx)
+		checkCommands(t, oteltest.CollectMetrics(t, reader), map[string]uint64{"get/miss": 2, "get/hit": 1, "set/ok": 2, "del/ok": 1})
+	})
 	t.Run("contention", func(t *testing.T) { env.contention(t, ctx) })
 	t.Run("pools", func(t *testing.T) { env.pools(t, ctx) })
 	t.Run("admission", func(t *testing.T) { env.admission(t, ctx) })
 	t.Run("canceled_rename", func(t *testing.T) { env.canceledRename(t, ctx) })
+}
+
+func checkCommands(t *testing.T, metrics map[string]metricdata.Metrics, want map[string]uint64) {
+	t.Helper()
+	got := map[string]uint64{}
+	for _, point := range oteltest.HistogramPoints(t, metrics, "notes_cache_command_duration_seconds") {
+		cmd, _ := point.Attributes.Value("cache.command")
+		outcome, _ := point.Attributes.Value("cache.outcome")
+		if point.Attributes.Len() != 2 || point.Sum <= 0 {
+			t.Error("unexpected cache command attributes or missing duration")
+		}
+		got[cmd.AsString()+"/"+outcome.AsString()] = point.Count
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("cache commands = %v, want %v", got, want)
+	}
 }
 
 func (e *previewEnv) canceledRename(t *testing.T, ctx context.Context) {
@@ -377,7 +410,17 @@ func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
 
 	t.Run("valkey_unavailable", func(t *testing.T) { e.checkReserve(t, ctx, deadCache, 144) })
 	t.Run("no_cache", func(t *testing.T) { e.checkReserve(t, ctx, nil, 145) })
-	t.Run("recovery", func(t *testing.T) { e.recoverCache(t, ctx) })
+	t.Run("recovery", func(t *testing.T) {
+		reader := oteltest.RecordMetrics(t)
+		before := e.reads(t, ctx)
+		e.recoverCache(t, ctx)
+		metrics := oteltest.CollectMetrics(t, reader)
+		checkCommands(t, metrics, map[string]uint64{"get/timeout": 3, "get/invalid": 2, "get/miss": 1, "get/hit": 2, "set/ok": 1})
+		counts := displayCounts(t, metrics)
+		if !maps.Equal(counts, map[string]int64{"reader": 8, "load": 6, "source": 3, "postgres_rejected": 3}) || e.reads(t, ctx)-before != 3 {
+			t.Fatalf("expected three SELECTs during recovery, got %v", counts)
+		}
+	})
 }
 
 func (e *previewEnv) pools(t *testing.T, ctx context.Context) {

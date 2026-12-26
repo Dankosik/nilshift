@@ -118,7 +118,11 @@ Telemetry:
 	t.Run("revoked", func(t *testing.T) { l.probe(t, "TestRevoked", withAccessGrant()) })
 	write(t, l.scratch+"/notes_app/access", []byte("allow"))
 	t.Run("pause", func(t *testing.T) { l.probe(t, "TestPause") })
-	t.Run("deniedWrites", func(t *testing.T) { l.probe(t, "TestCacheWriteFailure") })
+	t.Run("deniedWrites", func(t *testing.T) {
+		l.probe(t, "TestCacheWriteFailure")
+		requireCacheFailure(t, a, "set", "denied")
+		requireCacheFailure(t, b, "del", "denied")
+	})
 	t.Run("commitLoss", func(t *testing.T) { l.disconnect(t, "TestCacheCommitLoss") })
 	t.Run("preview", func(t *testing.T) {
 		l.probe(t, "TestPreview", withRepoBinary(), withExtraMounts(
@@ -131,6 +135,7 @@ Telemetry:
 	stop(t, cache)
 	t.Run("outage", func(t *testing.T) {
 		logs := l.probe(t, "TestOffline")
+		requireCacheFailure(t, a, "get", "error")
 		reports := displayLoadPattern.FindAllString(logs, -1)
 		if len(reports) != 2 {
 			t.Fatal("missing display load results")
@@ -186,6 +191,23 @@ Telemetry:
 	})
 	stop(t, cache)
 	check(t, probe.StopPostgres(l.pg))
+}
+
+func requireCacheFailure(t *testing.T, app, command, outcome string) {
+	t.Helper()
+	logs := docker(t, "logs", app)
+	assertLogsRedacted(t, logs, "local:notes:", "NOPERM", "connection refused", probe.Marker)
+	for line := range strings.Lines(logs) {
+		var event struct {
+			Msg     string `json:"msg"`
+			Command string `json:"command"`
+			Outcome string `json:"outcome"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Msg == "notes cache" && event.Command == command && event.Outcome == outcome {
+			return
+		}
+	}
+	t.Fatalf("missing cache failure %s/%s in Notes logs", command, outcome)
 }
 
 func checkCacheLogs(t *testing.T, logs string) {

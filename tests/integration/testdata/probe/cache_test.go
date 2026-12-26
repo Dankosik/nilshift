@@ -398,6 +398,8 @@ func TestCacheWriteFailure(t *testing.T) {
 		t.Fatal("expected denied SET after TTL expiry")
 	}
 	request(ctx, replica, rename, req).expect(t, 200, `{"revision":2}`)
+	get(ctx, replica, "/readyz").expect(t, 200, "")
+	get(ctx, api, "/readyz").expect(t, 200, "")
 	entries, err := op.Do(ctx, "ACL", "LOG", 10).Slice()
 	if err != nil || len(entries) != 2 {
 		t.Fatal("expected only the two deliberate cache denials")

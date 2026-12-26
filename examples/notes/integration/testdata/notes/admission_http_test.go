@@ -19,6 +19,7 @@ import (
 
 	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 const (
@@ -65,11 +66,23 @@ func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
 	server := serveNotes(t, s)
 	defer server.Close()
 	t.Run("route", func(t *testing.T) {
+		reader := oteltest.RecordMetrics(t)
 		gate := &slowGets{previewTrace: e.trace, entered: make(chan struct{}, routeLimit), release: make(chan struct{})}
 		cache.AddHook(gate)
 		e.routeFull(t, server, gate)
+		counts := displayCounts(t, oteltest.CollectMetrics(t, reader))
+		if counts["route_rejected"] != 1 || counts["postgres_rejected"] != 0 {
+			t.Fatalf("expected one route refusal, got %v", counts)
+		}
 	})
-	t.Run("source", func(t *testing.T) { e.sourceFull(t, server) })
+	t.Run("source", func(t *testing.T) {
+		reader := oteltest.RecordMetrics(t)
+		e.sourceFull(t, server)
+		counts := displayCounts(t, oteltest.CollectMetrics(t, reader))
+		if counts["route_rejected"] != 0 || counts["postgres_rejected"] != 1 {
+			t.Fatalf("expected one database refusal, got %v", counts)
+		}
+	})
 	t.Run("single_http", func(t *testing.T) {
 		small := *s
 		small.Config.MaxConcurrent = 1
