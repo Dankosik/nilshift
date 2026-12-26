@@ -28,11 +28,11 @@ func TestStorageConfiguration(t *testing.T) {
 			_, err := app.Mount(http.NewServeMux(), nil, cfg, scope)
 			return err
 		})
-		defer resources.Close()
-		if err != nil {
-			return err
+		if err == nil {
+			err = resources.CheckAccess(t.Context())
 		}
-		return resources.CheckAccess(t.Context())
+		resources.Close()
+		return err
 	}
 	if err := os.WriteFile(cfg.S3.AccessKeyIDFile, []byte("access"), 0o600); err != nil {
 		t.Fatal(err)

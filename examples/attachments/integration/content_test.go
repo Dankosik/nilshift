@@ -110,7 +110,7 @@ func (r *replica) transfer(t *testing.T, proxy *seaweed.Proxy) {
 		got, err := r.client.Do(req.WithContext(httptrace.WithClientTrace(t.Context(), trace)))
 		check(t, err)
 		check(t, got.Body.Close())
-		if read.Load() || !got.Close || got.StatusCode != 404 {
+		if read.Load() || !got.Close || got.StatusCode != http.StatusNotFound {
 			t.Fatal("unauthorized upload not rejected before body")
 		}
 	}
@@ -131,7 +131,7 @@ func (r *replica) transfer(t *testing.T, proxy *seaweed.Proxy) {
 	req.ContentLength = -1
 	r.send(t, req, 413, "too_large")
 	r.send(t, r.put(t, id, "ab"), 422, "content_mismatch")
-	r.send(t, r.put(t, id, "abd"), 422, "content_mismatch")
+	r.send(t, r.put(t, id, "xyz"), 422, "content_mismatch")
 	req = r.put(t, id, "ab")
 	req.ContentLength = 3
 	if got := probe.SendWith(r.client, req, 4096); got.Err == nil {
@@ -143,7 +143,7 @@ func (r *replica) transfer(t *testing.T, proxy *seaweed.Proxy) {
 	}
 	body := probe.Marker + strings.Repeat("\x00\xff", 1<<19)[:(1<<20)-len(probe.Marker)]
 	sum := sha256.Sum256([]byte(body))
-	metadata := fmt.Sprintf(`{"filename":"fixture.bin","size":1048576,"sha256":"%s"}`, base64.StdEncoding.EncodeToString(sum[:]))
+	metadata := fmt.Sprintf(`{"filename":"fixture.bin","size":1048576,"sha256":%q}`, base64.StdEncoding.EncodeToString(sum[:]))
 	first := r.send(t, r.post(t, "author", r.ticket, uuid.New().String(), metadata), 201, "")
 	var created api.Created
 	check(t, json.Unmarshal(first.Body, &created))
@@ -174,14 +174,14 @@ func (r *replica) replayContent(t *testing.T, proxy *seaweed.Proxy) {
 			r.ageUpload(t, id)
 		}
 		r.send(t, r.put(t, id, "abc"), 204, "")
-		r.send(t, r.put(t, id, "abd"), 422, "content_mismatch")
+		r.send(t, r.put(t, id, "xyz"), 422, "content_mismatch")
 		r.send(t, r.put(t, id, ""), 422, "content_mismatch")
 	}
 	for _, id := range []string{open, verified} {
 		r.ageUpload(t, id)
 		for range 2 {
 			r.send(t, r.put(t, id, "abc"), 410, "upload_expired")
-			r.send(t, r.put(t, id, "abd"), 410, "upload_expired")
+			r.send(t, r.put(t, id, "xyz"), 410, "upload_expired")
 			r.exec(t, "UPDATE app.attachment_upload SET state='expired' WHERE upload_id=$1 AND state<>'expired'", id)
 		}
 	}

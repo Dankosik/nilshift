@@ -9,9 +9,9 @@ S3:
   Endpoint: https://127.0.0.1:8333
   Region: us-east-1
   Bucket: private-attachments
-  CAFile: /Users/daniil/Projects/Opensource/nilshift-pa2-04/examples/attachments//config/storage.crt
-  AccessKeyIDFile: /Users/daniil/Projects/Opensource/nilshift-pa2-04/examples/attachments//config/storage-access
-  SecretAccessKeyFile: /Users/daniil/Projects/Opensource/nilshift-pa2-04/examples/attachments//config/storage-secret
+  CAFile: /config/storage.crt
+  AccessKeyIDFile: /config/storage-access
+  SecretAccessKeyFile: /config/storage-secret
   RequestTimeoutMillis: 1500
 TLS:
   CertFile: /config/server.crt
