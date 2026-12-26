@@ -4,7 +4,9 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations/internal/svc"
+	"example.com/backend/examples/invitations/jobs/mailapi"
 	"example.com/backend/examples/invitations/jobs/producer"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
@@ -23,9 +26,8 @@ import (
 func TestInvitationResend(t *testing.T) {
 	s := newDispatchSuite(t)
 	ctx := t.Context()
-	actor := svc.Actor{TenantID: uuid.New().String(), PrincipalID: uuid.New().String()}
-	s.exec(t, `INSERT INTO app.team_members (team_id,account_id,active,can_invite,can_read_invitations)
-		VALUES ($1,$2,true,true,true)`, actor.TenantID, actor.PrincipalID)
+	site := seedSite(t, openDB(t, s.cluster))
+	actor := svc.Actor{TenantID: site.team, PrincipalID: site.account}
 	opened, err := svc.WithMail(producer.Attach).Open(s.app)
 	check(t, err)
 	t.Cleanup(opened.Close)
@@ -104,11 +106,45 @@ func TestInvitationResend(t *testing.T) {
 		AND (SELECT count(*) FROM app.mail_deliveries)=2 AND (SELECT count(*) FROM app.river_job)=2
 		AND requested_at<=clock_timestamp()-interval '60 seconds' FROM app.invitation_resends`)
 	s.exec(t, "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO invitations_app")
+	calls := s.mailSrv.callsTotal()
+	if calls != 3 {
+		t.Fatalf("provider calls before cleanup = %d, want one initial send and two resend attempts", calls)
+	}
+	removeCompletedMailJob(t, s.admin, first)
+	removeCompletedMailJob(t, s.admin, second)
+	api := site.serveProfile(t, mailapi.Mount())
+	postAsAdmin := func(path, body string) *http.Request {
+		t.Helper()
+		r := request(t, api, http.MethodPost, path, body)
+		r.Header.Set("Idempotency-Key", `"`+key+`"`)
+		return site.signed(t, r, "admin")
+	}
+	if got := create(t, api, postAsAdmin(collection, payload)); got != id {
+		t.Fatal("create replay returned a different invitation after mail job cleanup")
+	}
+	send(t, api, postAsAdmin(collection, `{"email":"alex@EXAMPLE.TEST"}`), 422, "idempotency_payload_mismatch").hides(t, id)
+	replay := send(t, api, postAsAdmin(collection+"/"+id+"/resends", ""), 202, "")
+	var got svc.ResendAccepted
+	check(t, json.Unmarshal(replay.body, &got, json.RejectUnknownMembers(true)))
+	if got != accepted || s.mailSrv.callsTotal() != calls {
+		t.Fatal("late resend replay changed the original acceptance or contacted the provider")
+	}
+	s.assertSQL(t, `SELECT (SELECT count(*) FROM app.request_receipt)=2
+		AND NOT EXISTS(SELECT FROM app.river_job)
+		AND (SELECT count(*)=2 AND bool_and(delivery_id IN ($1,$2) AND status='sent') FROM app.mail_deliveries)
+		AND requested_at<=clock_timestamp()-interval '60 seconds' FROM app.invitation_resends`, first, second)
 	race := s.concurrentResends(t, actor, id, [2]string{next, next})
 	check(t, race[0].err)
 	check(t, race[1].err)
 	if race[1].outcome != idempotency.OutcomeReplayedRace || race[0].accepted != race[1].accepted || race[0].accepted == accepted {
 		t.Fatalf("same key = %+v", race)
+	}
+	var third string
+	check(t, s.admin.QueryRow(ctx, `SELECT delivery_id FROM app.mail_deliveries
+		WHERE source_id=$1 AND delivery_key=$2`, id, "invitation:resend:"+race[0].accepted.RequestID).Scan(&third))
+	s.runUntil(t, s.client, `SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1`, third)
+	if _, ok := s.mailSrv.byKey(third); !ok || third == first || third == second || s.mailSrv.callsFor(third) != 1 || s.mailSrv.callsTotal() != calls+1 {
+		t.Fatal("new resend must add exactly one independent send")
 	}
 	s.exec(t, "UPDATE app.invitation_resends SET requested_at=clock_timestamp()-interval '60 seconds'")
 	race = s.concurrentResends(t, actor, id, [2]string{uuid.New().String(), uuid.New().String()})
@@ -116,16 +152,16 @@ func TestInvitationResend(t *testing.T) {
 		t.Fatalf("different keys = %+v", race)
 	}
 	s.assertSQL(t, `SELECT (SELECT count(*) FROM app.request_receipt)=4
-		AND (SELECT count(*) FROM app.mail_deliveries)=4 AND (SELECT count(*) FROM app.river_job)=4`)
+		AND (SELECT count(*) FROM app.mail_deliveries)=4 AND (SELECT count(*) FROM app.river_job)=2`)
 	s.exec(t, "UPDATE app.invitation_resends SET requested_at=clock_timestamp()-interval '60 seconds'")
 	s.lostResendCommit(t, service, actor, id)
 	s.exec(t, "UPDATE app.invitations SET access_revoked=true")
 	requireRefusal(actor, key, id, svc.ErrReplayDenied)
 	requireRefusal(actor, key, missingID, svc.ErrReplayDenied)
 	requireRefusal(actor, uuid.New().String(), id, svc.ErrForbidden)
-	s.runUntil(t, s.client, `SELECT count(*)=3 AND bool_and(status='cancelled' AND last_error_code='revoked')
-		FROM app.mail_deliveries WHERE delivery_id NOT IN ($1,$2)`, first, second)
-	if s.mailSrv.callsTotal() != 3 {
+	s.runUntil(t, s.client, `SELECT count(*)=2 AND bool_and(status='cancelled' AND last_error_code='revoked')
+		FROM app.mail_deliveries WHERE delivery_id NOT IN ($1,$2,$3)`, first, second, third)
+	if s.mailSrv.callsTotal() != calls+1 {
 		t.Fatal("revoked invitation contacted provider")
 	}
 }

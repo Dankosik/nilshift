@@ -24,6 +24,7 @@ import (
 	"example.com/backend/examples/invitations/internal/notice"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/examples/invitations/jobs/intent"
+	"example.com/backend/examples/invitations/jobs/mailapi"
 	"example.com/backend/examples/invitations/jobs/prepare"
 	"example.com/backend/examples/invitations/jobs/producer"
 	platform "example.com/backend/internal/platform/jobs"
@@ -197,6 +198,40 @@ func (s *dispatchSuite) createInvitation(t *testing.T, invID, recipient string) 
 	return createInvitationWithMail(t, t.Context(), s.app, s.admin, s.enqueue, invID, recipient)
 }
 
+func removeCompletedMailJob(t *testing.T, admin *pgx.Conn, deliveryID string) {
+	t.Helper()
+	tag, err := admin.Exec(t.Context(), `DELETE FROM app.river_job j USING app.mail_deliveries d
+		WHERE j.kind=$1 AND j.queue=$2 AND j.state='completed' AND j.id=d.river_job_id
+		AND d.delivery_id=$3 AND d.status='sent' AND d.provider_message_id IS NOT NULL`,
+		mailenqueue.Kind, mailenqueue.Queue, deliveryID)
+	check(t, err)
+	if tag.RowsAffected() != 1 {
+		t.Fatal("expected one completed mail job for a confirmed send")
+	}
+}
+
+func (s *dispatchSuite) replayableInvitation(t *testing.T) (string, func(time.Time)) {
+	t.Helper()
+	site := seedSite(t, openDB(t, s.cluster))
+	api := site.serveProfile(t, mailapi.Mount())
+	submit := func() string {
+		t.Helper()
+		return create(t, api, site.signed(t, post(t, api, payload), "admin"))
+	}
+	invitationID := submit()
+	var id string
+	check(t, s.admin.QueryRow(t.Context(), "SELECT delivery_id FROM app.mail_deliveries WHERE source_id=$1", invitationID).Scan(&id))
+	return id, func(deadline time.Time) {
+		t.Helper()
+		if submit() != invitationID {
+			t.Fatal("terminal delivery replay returned another invitation")
+		}
+		s.assertSQL(t, `SELECT count(*)=1 AND bool_and(delivery_id=$1 AND send_by=$2)
+			AND (SELECT count(*) FROM app.river_job WHERE args->>'delivery_id'=$1::text)=1
+			FROM app.mail_deliveries WHERE source_id=$3`, id, deadline, invitationID)
+	}
+}
+
 func (s *dispatchSuite) runUntil(t *testing.T, sender mailworker.Sender, cond string, args ...any) {
 	t.Helper()
 	var ok bool
@@ -326,10 +361,42 @@ func (s *dispatchSuite) testSMTPDispatch(t *testing.T) {
 				FROM app.mail_deliveries WHERE delivery_id=$1`, id, wantID, tc.want)
 		})
 	}
+
+	t.Run("acceptedBeforeExpiry", func(t *testing.T) {
+		before := len(srv.Messages())
+		id, replay := s.replayableInvitation(t)
+		received := srv.HoldNextReply()
+		done, errFn, stop := startBackground(t, t.Context(), func(ctx context.Context) error {
+			return s.mailWorker.Run(ctx, s.pool, client, 1, 2*time.Second)
+		})
+		select {
+		case <-received:
+		case <-done:
+			t.Fatalf("worker stopped before acceptance: %v", errFn())
+		case <-time.After(10 * time.Second):
+			t.Fatal("SMTP relay did not accept DATA")
+		}
+		var deadline time.Time
+		check(t, s.admin.QueryRow(t.Context(), `UPDATE app.mail_deliveries SET send_by=clock_timestamp()
+			WHERE delivery_id=$1 AND status='pending' RETURNING send_by`, id).Scan(&deadline))
+		awaitSQLOrDone(t, t.Context(), s.admin, done, errFn, 15*time.Second, 25*time.Millisecond,
+			`SELECT EXISTS(SELECT FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
+				WHERE d.delivery_id=$1 AND d.status='cancelled' AND d.last_error_code='expired' AND j.state='completed')`, id)
+		check(t, stop())
+		replay(deadline)
+		s.assertSQL(t, `SELECT status='cancelled' AND provider_message_id IS NULL AND attempt_count=1
+			FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+		if len(srv.Messages()) != before+1 {
+			t.Fatal("expected one SMTP acceptance despite local cancellation")
+		}
+	})
 }
 
 func (s *dispatchSuite) testChangedPayloadAfterLostReply(t *testing.T) {
-	id := s.createInvitation(t, uuid.New().String(), "drift@example.test")
+	id, replay := s.replayableInvitation(t)
+	var deadline time.Time
+	check(t, s.admin.QueryRow(t.Context(), "SELECT send_by FROM app.mail_deliveries WHERE delivery_id=$1", id).Scan(&deadline))
+	calls := s.mailSrv.callsTotal()
 	s.mailSrv.queue(id, stubMailAction{dropAfterAccept: true})
 	drift := *s
 	var prepared atomic.Int32
@@ -341,7 +408,8 @@ func (s *dispatchSuite) testChangedPayloadAfterLostReply(t *testing.T) {
 		return p, err
 	}
 	drift.runUntil(t, s.client, `SELECT status <> 'pending' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
-	if _, ok := s.mailSrv.byKey(id); !ok || s.mailSrv.callsFor(id) != 2 {
+	replay(deadline)
+	if _, ok := s.mailSrv.byKey(id); !ok || s.mailSrv.callsFor(id) != 2 || s.mailSrv.callsTotal() != calls+2 {
 		t.Fatal("expected acceptance followed by one retry with the original key")
 	}
 	s.assertSQL(t, `SELECT status='failed' AND provider_message_id IS NULL AND attempt_count=2
