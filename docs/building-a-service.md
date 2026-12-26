@@ -28,6 +28,7 @@ Start with what must survive a successful commit. A file importer that finishes 
 | React independently to a fact | Use a durable JetStream consumer. Commit the inbox receipt, local decision and any required follow-up together before acknowledging. Add River only for queued follow-up work |
 | End-user sign-in | OIDC/OAuth2 Bearer verification for APIs and browser OIDC sessions for web apps, wired through the server's fail-closed auth boundary |
 | Optional display cache | Valkey direct client for small, public, delay-tolerant reads outside authorization and write correctness |
+| Private attachments | Bounded HTTP bodies and a [versioned object store](architecture/attachments.md). The product owns access, confirmation and cleanup decisions in PostgreSQL |
 | Common external SaaS (email, payments) | Thin provider adapters over official SDKs or standard protocols with explicit delivery and reconciliation rules |
 
 **Choose one settlement mode per Payments database.** Run the matching migrator and worker. The `local` profile records a payment fact. When Inventory depends on payment outcomes, choose `events` to commit the fact and publication job together and run the relay. Workers and relays check the database mode before starting River. Only the release owner can select the mode for an [existing database](operations/README.md#payments-settlement-mode).
