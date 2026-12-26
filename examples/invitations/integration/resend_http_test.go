@@ -3,6 +3,7 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/web/webtest"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -106,27 +108,33 @@ func TestResendHTTP(t *testing.T) {
 	send(t, api, bad, 400, "invalid_request")
 	site.count(t, 1)
 
-	lost := httptest.NewTestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		api.Config.Handler.ServeHTTP(httptest.NewRecorder(), r)
-		panic(http.ErrAbortHandler)
-	}))
-	lost.Start()
-	dropped := site.signed(t, request(t, lost, http.MethodPost, path, ""), "admin")
-	if resp, err := lost.Client().Do(dropped); err == nil {
-		resp.Body.Close()
-		t.Fatal("expected a lost response")
-	}
-	var requestID string
-	check(t, site.Admin.QueryRow(t.Context(), `SELECT response->>'request_id' FROM app.request_receipt
-		WHERE operation='invitations.resend' AND http_status=202`).Scan(&requestID))
-	replay := send(t, api, resend(path, ""), 202, "")
+	lost, err := webtest.LoseReply(api.Config.Handler, resend(path, ""))
+	check(t, err)
 	var accepted struct {
 		RequestID    string `json:"request_id"`
 		InvitationID string `json:"invitation_id"`
 	}
-	check(t, json.Unmarshal(replay.body, &accepted, json.RejectUnknownMembers(true)))
-	if accepted.RequestID != requestID || accepted.InvitationID != id || replay.header.Get("Location") != collection+"/"+id {
-		t.Fatalf("replayed a different acceptance: %s %v", replay.body, replay.header)
+	if lost.StatusCode != http.StatusAccepted || lost.Header.Get("Location") != collection+"/"+id ||
+		json.Unmarshal(lost.Body, &accepted, json.RejectUnknownMembers(true)) != nil || accepted.RequestID == "" || accepted.InvitationID != id {
+		t.Fatalf("invalid resend acceptance before disconnect (HTTP %d)", lost.StatusCode)
+	}
+	requestID := accepted.RequestID
+	resendJob := func() int64 {
+		t.Helper()
+		var jobID int64
+		check(t, site.Admin.QueryRow(t.Context(), `SELECT j.id FROM app.request_receipt r
+			JOIN app.mail_deliveries d ON d.delivery_key='invitation:resend:' || (r.response->>'request_id')
+			JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
+			WHERE r.operation='invitations.resend' AND r.http_status=202 AND r.response=$1::jsonb
+			AND d.source_id=$2 AND d.status='pending' AND j.kind='mail_send_v1' AND j.queue='mail'
+			AND (SELECT count(*) FROM app.request_receipt)=2 AND (SELECT count(*) FROM app.mail_deliveries)=2
+			AND (SELECT count(*) FROM app.river_job)=2`, lost.Body, id).Scan(&jobID))
+		return jobID
+	}
+	jobID := resendJob()
+	replay := send(t, api, resend(path, ""), 202, "")
+	if !bytes.Equal(replay.body, lost.Body) || replay.header.Get("Location") != lost.Header.Get("Location") || resendJob() != jobID {
+		t.Fatal("replay changed the accepted resend or its delivery job")
 	}
 	again := resend(path, "")
 	again.Header.Set("Idempotency-Key", `"`+uuid.New().String()+`"`)
