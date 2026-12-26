@@ -84,7 +84,7 @@ Telemetry:
 		waitLog(t, app, "telemetry delivery failed")
 		l.probe(t, "TestNotesCollectorOutage")
 		logs := stop(t, app)
-		assertLogsRedacted(t, logs, probe.Marker, "127.0.0.1:4318")
+		assertLogsRedacted(t, logs, probe.Marker, "collector-offline-title", "127.0.0.1:4318")
 		if !slices.Equal(notesShutdownPhases(t, logs), []string{"users_done", "cache_closed", "telemetry_stopped", "postgres_closed", "logger_closing"}) {
 			t.Fatal("collector outage changed Notes shutdown order")
 		}
