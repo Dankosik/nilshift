@@ -185,18 +185,18 @@ func TestReceiptReplay(t *testing.T) {
 	peer, err := pgxpool.New(ctx, pg.DSN("calc_app"))
 	check(t, err)
 	t.Cleanup(peer.Close)
-	check(t, idempotency.CheckReplay(ctx, peer))
+	check(t, idempotency.CheckLookupAccess(ctx, peer))
 	func() {
 		sql(t, observer, `REVOKE SELECT ON app.request_receipt FROM calc_app;
 			GRANT SELECT (tenant_id, principal_id, idempotency_key, comparison_version,
 				intent, response_version, http_status, response, accepted_at) ON app.request_receipt TO calc_app`)
 		defer sqlCleanup(t, observer, "GRANT SELECT ON app.request_receipt TO calc_app")
 		check(t, peer.Ping(ctx))
-		if idempotency.CheckReplay(ctx, peer) == nil {
+		if idempotency.CheckLookupAccess(ctx, peer) == nil {
 			t.Fatal("replay admitted without access to the operation column")
 		}
 	}()
-	check(t, idempotency.CheckReplay(ctx, peer))
+	check(t, idempotency.CheckLookupAccess(ctx, peer))
 
 	scope := idempotency.Scope{TenantID: uuid.New().String(), PrincipalID: uuid.New().String(), Operation: "reserve", Key: uuid.New().String()}
 	match := func(quantity int) idempotency.Match {
