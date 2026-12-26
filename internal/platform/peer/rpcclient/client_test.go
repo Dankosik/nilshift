@@ -370,6 +370,24 @@ func TestClientValidationRejectsAddressMismatchAndInvalidInputs(t *testing.T) {
 		})
 	}
 
+	t.Run("tls/minimum_caller_timeout", func(t *testing.T) {
+		caller := validTLS
+		target := Target{Target: "rates.test:8444", TimeoutMillis: 25}
+		caller.TimeoutMillis = 100
+		conn, err := ConnectTLS("rates", caller, target, files, "server.test")
+		if err != nil {
+			t.Fatalf("100ms caller rejected: %v", err)
+		}
+		_ = conn.Close()
+		caller.TimeoutMillis = 99
+		if conn, err := ConnectTLS("rates", caller, target, files, "server.test"); conn != nil || err == nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			t.Fatal("accepted 99ms caller")
+		}
+	})
+
 	t.Run("tls/timeout_overflow", func(t *testing.T) {
 		caller := validTLS
 		caller.TimeoutMillis = math.MaxInt64
