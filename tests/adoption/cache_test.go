@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,26 @@ func TestCache(t *testing.T) {
 	if !t.Run("client", func(t *testing.T) { l.probe(t, "TestValkey", withHosts()) }) {
 		return
 	}
+	t.Run("collectorOutage", func(t *testing.T) {
+		path := l.scratch + "/collector.yaml"
+		write(t, path, append(read(t, l.configPath), []byte(`
+Telemetry:
+  Enabled: true
+  Endpoint: 127.0.0.1:4318
+  CAFile: /run/notes/ca.crt
+  SampleRatio: 1
+  ExportIntervalMillis: 100
+`)...))
+		app := l.prepareService(t, path)
+		docker(t, "start", app)
+		waitLog(t, app, "telemetry delivery failed")
+		l.probe(t, "TestNotesCollectorOutage")
+		logs := stop(t, app)
+		assertLogsRedacted(t, logs, probe.Marker, "127.0.0.1:4318")
+		if !slices.Equal(notesShutdownPhases(t, logs), []string{"users_done", "cache_closed", "telemetry_stopped", "postgres_closed", "logger_closing"}) {
+			t.Fatal("collector outage changed Notes shutdown order")
+		}
+	})
 	t.Run("close", func(t *testing.T) {
 		l.probe(t, "TestCloseClients",
 			withRepoBinary(),
@@ -204,8 +225,7 @@ func TestCacheAdoption(t *testing.T) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/valkey.conf"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
-	copyInstrumentation(t, root, dir)
-	for _, pkg := range []string{"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "postgres", "redis"} {
+	for _, pkg := range []string{"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "postgres", "redis", "telemetry"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	for _, sub := range [][]string{{"cmd", "notes"}, {"internal", "notes"}, {"etc"}} {
@@ -228,6 +248,8 @@ func TestCacheAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientRejectsInvalidConfig"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientAppliesCustomTimeouts"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCacheAside"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCacheFailureSignals"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCanceledSubscribers"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestDisplayAdmissionAfterCancellation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestCloseDetachedPreview"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewSingleflightCoalescingAndCancellation"},

@@ -144,6 +144,15 @@ func TestValkey(t *testing.T) {
 	}
 }
 
+func TestNotesCollectorOutage(t *testing.T) {
+	ctx := t.Context()
+	awaitReady(t, api)
+	request(ctx, api, display, item(111)).expect(t, 200, representation(111))
+	request(ctx, api, rename, change(111, 1, 111, probe.Marker)).expect(t, 200, `{"revision":2}`)
+	request(ctx, api, display, item(111)).expect(t, 200, fmt.Sprintf(`{"title":%q,"revision":2}`, probe.Marker))
+	get(ctx, api, "/readyz").expect(t, 200, "")
+}
+
 func TestNoCache(t *testing.T) {
 	ctx := t.Context()
 	awaitReady(t, api)

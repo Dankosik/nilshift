@@ -12,23 +12,27 @@ import (
 	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )
 
 type Config struct {
 	service.LocalConfig `yaml:",inline"`
-	Postgres            *postgres.Config `yaml:"Postgres"`
-	Cache               *redis.Config    `yaml:"Cache"`
-	ImmutableSource     bool             `yaml:"ImmutableSource"`
+	Postgres            *postgres.Config  `yaml:"Postgres"`
+	Cache               *redis.Config     `yaml:"Cache"`
+	Telemetry           *telemetry.Config `yaml:"Telemetry"`
+	ImmutableSource     bool              `yaml:"ImmutableSource"`
 }
 
 type ServiceContext struct {
-	Config  Config
-	Notes   Notes
-	Actor   int64
-	allowed func() bool
-	Preview *Preview
-	cache   *goredis.Client
+	Config      Config
+	Notes       Notes
+	Actor       int64
+	allowed     func() bool
+	Preview     *Preview
+	cache       *goredis.Client
+	telemetry   *telemetry.Handle
+	stopMetrics func()
 }
 
 func NewServiceContext(c Config, spaceID, actor int64, allowed func() bool) (*ServiceContext, error) {
@@ -61,6 +65,14 @@ func newServiceContext(parent context.Context, c Config, spaceID, actor int64, a
 		if err := s.Notes.Check(ctx); err != nil {
 			return nil, errors.Join(err, s.Close(parent))
 		}
+	}
+	if c.Telemetry != nil && c.Telemetry.Enabled {
+		tel, err := telemetry.Start(parent, "notes", *c.Telemetry)
+		if err != nil {
+			return nil, errors.Join(err, s.Close(parent))
+		}
+		s.telemetry = tel
+		s.stopMetrics = postgres.ObservePool(s.Notes.DB, "app")
 	}
 	if c.Cache != nil {
 		cache, err := redis.NewClient(*c.Cache)
@@ -116,6 +128,17 @@ func (s *ServiceContext) Close(parent context.Context) error {
 		slog.Error("notes shutdown", slog.String("phase", "cache_close_failed"))
 	} else if s.cache != nil {
 		slog.Info("notes shutdown", slog.String("phase", "cache_closed"))
+	}
+	if s.telemetry != nil {
+		deadline, _ := ctx.Deadline()
+		if timeout := time.Until(deadline) / 2; timeout > 0 {
+			outcome := "ok"
+			if s.telemetry.Shutdown(timeout) != nil {
+				outcome = "failed"
+			}
+			slog.Info("notes shutdown", slog.String("phase", "telemetry_stopped"), slog.String("outcome", outcome))
+		}
+		s.stopMetrics()
 	}
 	if s.Notes.DB != nil {
 		if closeErr := postgres.ClosePool(ctx, s.Notes.DB); closeErr != nil {
