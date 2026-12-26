@@ -57,6 +57,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		"internal/platform/tlsroots",
 		"internal/platform/web",
 		"internal/platform/webhook/ingest",
+		"internal/platform/webhook/stripe",
 		"internal/platform/worker",
 	}
 	for _, rel := range platformDirs {
@@ -152,7 +153,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		outBin := filepath.Join(binDir, b.name)
 		runInDir(t, dir, "go", "build", "-mod=readonly", "-o", outBin, b.pkg)
 		modules := adoptiontest.Binary(t, outBin)
-		modules.Reject(t, "github.com/nats-io/")
+		modules.Reject(t, "github.com/nats-io/", "github.com/stripe/stripe-go/")
 		if modules.Has("github.com/pressly/goose/v3") != (b.name == "payments-migrate") {
 			t.Fatalf("unexpected Goose dependency in %s", b.name)
 		}
