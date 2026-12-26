@@ -3,7 +3,6 @@ package svc
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,7 +21,9 @@ const invitationSQL = `SELECT i.id, i.email, i.team_id, i.created_by, i.access_r
 	JOIN app.team_members m ON m.team_id=i.team_id AND m.account_id=$2
 	WHERE i.team_id=$1 AND i.id=$3`
 
-const mailSourceSQL = `SELECT id::text, email, access_revoked FROM app.invitations WHERE id=$1`
+const mailSourceProjection = `SELECT id::text, email, access_revoked FROM app.invitations`
+
+const mailSourceSQL = mailSourceProjection + " WHERE id=$1"
 
 type MailSource struct {
 	ID            string
@@ -63,9 +64,13 @@ func (inv Invitations) Get(parent context.Context, actor Actor, id string) (api.
 }
 
 func (inv Invitations) CheckMailSource(ctx context.Context) error {
-	start := time.Now()
-	_, err := inv.DB.Exec(ctx, mailSourceSQL+" LIMIT 0", nil)
-	return inv.observer().Observe(ctx, "ready", start, err)
+	return inv.observer().CheckPredicate(ctx, "ready", `SELECT NOT pg_is_in_recovery()
+		AND NOT EXISTS (`+mailSourceProjection+` WHERE false)
+		AND count(*) = 3 FROM pg_catalog.pg_attribute
+		WHERE attrelid = 'app.invitations'::regclass AND attnotnull AND NOT attisdropped
+		AND ((attname = 'id' AND atttypid = 'uuid'::regtype)
+			OR (attname = 'email' AND atttypid = 'text'::regtype)
+			OR (attname = 'access_revoked' AND atttypid = 'boolean'::regtype))`)
 }
 
 func (inv Invitations) MailSource(parent context.Context, id string) (MailSource, error) {

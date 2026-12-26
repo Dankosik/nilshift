@@ -266,7 +266,7 @@ func TestOperationSingleConnection(t *testing.T) {
 	assert(t, admin, "SELECT array_agg(id ORDER BY id) = ARRAY[1,2] FROM app.effects")
 }
 
-func TestPoolCheckTargetOnceAndTimeouts(t *testing.T) {
+func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
 	c := pgtest.Start(t)
 	c.Provision(t, fixture+"/orders", "orders", "app,worker")
 	owner := connect(t, c.AdminDSN("orders"))
@@ -302,13 +302,8 @@ func TestPoolCheckTargetOnceAndTimeouts(t *testing.T) {
 	sql(t, owner, "GRANT TEMP ON DATABASE orders TO orders_app")
 	defer sqlCleanup(t, owner, "REVOKE TEMP ON DATABASE orders FROM orders_app")
 
-	conn2, err := pool.Acquire(ctx)
-	check(t, err)
-	defer conn2.Release()
-	var pid2 int32
-	check(t, conn2.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid2))
-	if pid2 == pid1 {
-		t.Fatalf("expected second distinct backend connection while conn1 held, got same pid %d", pid1)
+	if err := pool.Ping(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("second connection with widened privilege got %T, want ErrTarget", err)
 	}
 
 	otherCfg := cfg
@@ -323,6 +318,15 @@ func TestPoolCheckTargetOnceAndTimeouts(t *testing.T) {
 
 	sql(t, owner, "REVOKE TEMP ON DATABASE orders FROM orders_app")
 	check(t, freshPool.Ping(ctx))
+	conn2, err := pool.Acquire(ctx)
+	check(t, err)
+	defer conn2.Release()
+	var pid2 int32
+	check(t, conn2.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid2))
+	if pid2 == pid1 {
+		t.Fatalf("expected second distinct backend connection while conn1 held, got same pid %d", pid1)
+	}
+
 	assertWriteTimeouts := func(t *testing.T, conn *pgxpool.Conn, obs postgres.Observer, wantLock, wantStmt string) {
 		t.Helper()
 		var lock, stmt, isolation string
@@ -380,6 +384,49 @@ func TestPoolCheckTargetOnceAndTimeouts(t *testing.T) {
 		}
 		assertWriteTimeouts(t, conn1, postgres.Observer{Pool: pool, Message: "timeout_check"}, "820ms", "930ms")
 	})
+}
+
+func TestPoolPrimaryWriteRequirements(t *testing.T) {
+	c := pgtest.Start(t)
+	c.Prepare(t, "orders", "app,worker")
+	admin := connect(t, c.AdminDSN("orders"))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	app := openPool(t, c, "orders_app")
+	worker := openPool(t, c, "orders_worker")
+	sql(t, admin, "ALTER DATABASE orders SET default_transaction_read_only = on")
+	defer sqlCleanup(t, admin, "ALTER DATABASE orders RESET default_transaction_read_only")
+	for _, pool := range []*pgxpool.Pool{app, worker} {
+		pool.Reset()
+		if err := pool.Ping(ctx); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("writer reconnect to read-only primary got %T, want ErrTarget", err)
+		}
+	}
+	cfg := c.Config("orders_migrator")
+	cfg.MaxConns = 1
+	migrator, err := postgres.NewMigrationPool(ctx, "orders", cfg)
+	check(t, err)
+	defer migrator.Close()
+	if err := migrator.Ping(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("migrator on read-only primary got %T, want ErrTarget", err)
+	}
+	sql(t, admin, "ALTER DATABASE orders RESET default_transaction_read_only")
+	check(t, app.Ping(ctx))
+	check(t, worker.Ping(ctx))
+	check(t, migrator.Ping(ctx))
+	migrator.Reset()
+	if err := migrator.Ping(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("replacement migrator session got %T, want ErrTarget", err)
+	}
+
+	sql(t, admin, "REVOKE EXECUTE ON FUNCTION pg_catalog.pg_is_in_recovery() FROM PUBLIC")
+	app.Reset()
+	err = app.Ping(ctx)
+	sql(t, admin, "GRANT EXECUTE ON FUNCTION pg_catalog.pg_is_in_recovery() TO PUBLIC")
+	if kind, cause := postgres.Classify(ctx, err); kind != postgres.Unavailable || cause != pgerrcode.InsufficientPrivilege {
+		t.Fatalf("target query failure classified as %v/%s, want unavailable/42501", kind, cause)
+	}
+	check(t, app.Ping(ctx))
 }
 
 type task struct{}

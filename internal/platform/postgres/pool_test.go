@@ -203,12 +203,16 @@ func TestNewMigrationPoolRequiresOneMigratorSession(t *testing.T) {
 
 func requirePoolRefusal(t *testing.T, ctx context.Context, owner string, cfg postgres.Config, want error) {
 	t.Helper()
-	pool, err := postgres.NewPool(ctx, owner, cfg)
-	if pool != nil {
-		pool.Close()
-	}
-	if pool != nil || !errors.Is(err, want) {
-		t.Errorf("NewPool returned handle=%t, error=%v, want nil and %v", pool != nil, err, want)
+	for _, open := range []func(context.Context, string, postgres.Config) (*pgxpool.Pool, error){
+		postgres.NewPool, postgres.NewPrimaryReadPool,
+	} {
+		pool, err := open(ctx, owner, cfg)
+		if pool != nil {
+			pool.Close()
+		}
+		if pool != nil || !errors.Is(err, want) {
+			t.Errorf("application pool returned handle=%t, error=%v, want nil and %v", pool != nil, err, want)
+		}
 	}
 }
 

@@ -121,12 +121,24 @@ func formatPGMillis(ms int) string {
 	return strconv.Itoa(ms) + "ms"
 }
 
+type sessionProfile uint8
+
+const (
+	writePrimary sessionProfile = iota
+	readPrimary
+	migratePrimary
+)
+
 func NewPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	return runtimePool(ctx, owner, owner+"_app", cfg)
+	return runtimePool(ctx, owner, owner+"_app", writePrimary, cfg)
+}
+
+func NewPrimaryReadPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
+	return runtimePool(ctx, owner, owner+"_app", readPrimary, cfg)
 }
 
 func NewWorkerPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	return runtimePool(ctx, owner, owner+"_worker", cfg)
+	return runtimePool(ctx, owner, owner+"_worker", writePrimary, cfg)
 }
 
 func ClosePool(ctx context.Context, pool *pgxpool.Pool) error {
@@ -193,7 +205,7 @@ func acquireError(ctx, wait context.Context) error {
 	return wait.Err()
 }
 
-func runtimePool(ctx context.Context, owner, login string, cfg Config) (*pgxpool.Pool, error) {
+func runtimePool(ctx context.Context, owner, login string, profile sessionProfile, cfg Config) (*pgxpool.Pool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -209,18 +221,10 @@ func runtimePool(ctx context.Context, owner, login string, cfg Config) (*pgxpool
 	params["lock_timeout"] = formatPGMillis(timeouts.lockMillis)
 	params["statement_timeout"] = formatPGMillis(timeouts.statementMillis)
 	params["idle_in_transaction_session_timeout"] = formatPGMillis(timeouts.idleInTxMillis)
-	var verified atomic.Bool
-	check := checkTarget(owner, login, false)
+	check := checkTarget(owner, login, profile)
 	poolCfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		conn.PgConn().CustomData()[writeOptionsKey] = timeouts.write
-		if verified.Load() {
-			return nil
-		}
-		if err := check(ctx, conn); err != nil {
-			return err
-		}
-		verified.Store(true)
-		return nil
+		return check(ctx, conn)
 	}
 	return pgxpool.NewWithConfig(ctx, poolCfg)
 }
@@ -283,7 +287,7 @@ func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.P
 		}
 		return nil
 	}
-	check := checkTarget(owner, owner+"_migrator", true)
+	check := checkTarget(owner, owner+"_migrator", migratePrimary)
 	pool.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		if err := check(ctx, conn); err != nil {
 			return err
@@ -368,7 +372,7 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	return pool, nil
 }
 
-func checkTarget(database, user string, migrator bool) func(context.Context, *pgx.Conn) error {
+func checkTarget(database, user string, profile sessionProfile) func(context.Context, *pgx.Conn) error {
 	return func(parent context.Context, conn *pgx.Conn) error {
 		ctx, cancel := context.WithTimeout(parent, 250*time.Millisecond)
 		defer cancel()
@@ -377,7 +381,7 @@ func checkTarget(database, user string, migrator bool) func(context.Context, *pg
 			AND session_user::text = $2 AND current_user::text = $2
 			AND current_setting('search_path') = 'app, pg_temp'
 			AND current_schemas(false) = ARRAY['app']::name[]
-			AND NOT pg_is_in_recovery() AND NOT current_setting('transaction_read_only')::boolean
+			AND NOT pg_is_in_recovery() AND ($4 OR NOT current_setting('transaction_read_only')::boolean)
 			AND r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
 			AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
 			AND d.datdba <> r.oid AND has_database_privilege(d.oid, 'CONNECT')
@@ -393,11 +397,14 @@ func checkTarget(database, user string, migrator bool) func(context.Context, *pg
 			AND has_schema_privilege('migrations', 'CREATE') = $3
 			FROM pg_catalog.pg_roles r
 			JOIN pg_catalog.pg_database d ON d.datname = current_database()
-			WHERE r.rolname = session_user`, database, user, migrator).Scan(&ok)
-		if err != nil || !ok {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
+			WHERE r.rolname = session_user`, database, user, profile == migratePrimary, profile == readPrimary).Scan(&ok)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		if !ok {
 			return ErrTarget
 		}
 		return nil
