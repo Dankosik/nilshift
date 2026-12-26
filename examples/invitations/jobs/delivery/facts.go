@@ -105,32 +105,46 @@ func (o Observation) Inspect(ctx context.Context, tx pgx.Tx) (Decision, error) {
 	}
 	n := o.notice
 	source := o.recipients.SourceID()
-	var id string
+	var candidates []string
 	var tag *string
 	if n.DeliveryID != "" {
 		tag = &n.DeliveryID
 	}
-	err := tx.QueryRow(ctx, `SELECT d.delivery_id FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
-		WHERE a.source_id=$1 AND d.delivery_id=coalesce(
+	err := tx.QueryRow(ctx, `SELECT ARRAY(
+		SELECT d.delivery_id::text FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
+		WHERE a.source_id=$1 AND d.delivery_id IN (
 			(SELECT delivery_id FROM app.resend_bindings WHERE source_id=$1 AND email_id=$2),$3::uuid)
-		FOR UPDATE OF d`, source, n.EmailID, tag).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
+		ORDER BY d.delivery_id FOR UPDATE OF d)`, source, n.EmailID, tag).Scan(&candidates)
+	if err != nil {
+		return Decision{}, err
+	}
+	if len(candidates) == 0 {
 		if n.DeliveryID == "" && o.recovery.Outcome == Waiting {
 			return o.recovery, nil
 		}
 		return Decision{Outcome: Blocked, Reason: "no_authorized_attempt"}, nil
 	}
-	if err != nil {
-		return Decision{}, err
+	if len(candidates) > 1 {
+		for _, id := range candidates {
+			if err := hold(ctx, tx, id, "tag_conflict"); err != nil {
+				return Decision{}, err
+			}
+		}
+		return Decision{Outcome: Blocked, Reason: "tag_conflict"}, nil
 	}
+	return o.inspectLocked(ctx, tx, candidates[0])
+}
+
+func (o Observation) inspectLocked(ctx context.Context, tx pgx.Tx, id string) (Decision, error) {
+	n := o.notice
 	var recipient resendhook.Witness
 	var provider, localID, holdReason, boundID string
 	var delivered bool
-	err = tx.QueryRow(ctx, `SELECT a.recipient,coalesce(d.provider_name,''),coalesce(d.provider_message_id,''),coalesce(a.hold_reason,''),
+	err := tx.QueryRow(ctx, `SELECT a.recipient,coalesce(d.provider_name,''),coalesce(d.provider_message_id,''),coalesce(a.hold_reason,''),
 		coalesce(b.email_id,''), EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1)
 		FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
 		LEFT JOIN app.resend_bindings b USING(delivery_id)
-		WHERE delivery_id=$1 AND a.source_id=$2`, id, source).Scan(&recipient, &provider, &localID, &holdReason, &boundID, &delivered)
+		WHERE delivery_id=$1 AND a.source_id=$2`, id, o.recipients.SourceID()).Scan(&recipient, &provider, &localID, &holdReason, &boundID, &delivered)
 	if err != nil {
 		return Decision{}, err
 	}
