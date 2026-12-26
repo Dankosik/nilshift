@@ -8,8 +8,8 @@ import (
 )
 
 func TestLoadsCheckedInConfig(t *testing.T) {
-	var c config.Config
-	if err := local.Load("../../etc/quotes.yaml", &c); err != nil {
+	c, err := local.Load[config.Config]("../../etc/quotes.yaml")
+	if err != nil {
 		t.Fatalf("load quotes.yaml: %v", err)
 	}
 	if c.ListenOn != "127.0.0.1:8080" || c.Peers.Rates.Target != "127.0.0.1:8081" {

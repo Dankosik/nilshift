@@ -14,101 +14,25 @@ import (
 )
 
 func TestCheckedInExampleYAMLConfigsDecode(t *testing.T) {
-	root := filepath.Join("..", "..")
-	localCases := []struct {
-		rel    string
-		decode func(path string) error
-	}{
-		{
-			rel: "examples/rpc/catalog/etc/catalog.yaml",
-			decode: func(path string) error {
-				var c local.Config
-				return local.Load(path, &c)
-			},
-		},
-		{
-			rel: "examples/booking/jobs/cmd/worker/worker.yaml",
-			decode: func(path string) error {
-				var c resendworker.Config
-				return local.Load(path, &c)
-			},
-		},
-		{
-			rel: "examples/invitations/jobs/cmd/worker/worker.yaml",
-			decode: func(path string) error {
-				var c resendworker.Config
-				return local.Load(path, &c)
-			},
-		},
-		{
-			rel: "examples/invitations/events/cmd/worker/worker.yaml",
-			decode: func(path string) error {
-				var c relay.Config
-				return local.Load(path, &c)
-			},
-		},
-		{
-			rel: "examples/invitations/events/cmd/mail-source/source.yaml",
-			decode: func(path string) error {
-				var c mailserver.Config
-				return local.Load(path, &c)
-			},
-		},
-		{
-			rel: "examples/invitations/events/mail/cmd/worker/worker.yaml",
-			decode: func(path string) error {
-				var c mailworker.Config
-				return local.Load(path, &c)
-			},
-		},
-		{
-			rel: "examples/invitations/events/mail/cmd/subscriber/subscriber.yaml",
-			decode: func(path string) error {
-				var c runner.Config
-				return local.Load(path, &c)
-			},
-		},
-		{
-			rel: "examples/inventory/events/cmd/subscriber/subscriber.yaml",
-			decode: func(path string) error {
-				var c runner.Config
-				return local.Load(path, &c)
-			},
-		},
-		{
-			rel: "examples/payments/events/cmd/relay/relay.yaml",
-			decode: func(path string) error {
-				var c relay.Config
-				return local.Load(path, &c)
-			},
-		},
-		{
-			rel: "examples/messaging/orders/etc/orders-jobs.yaml",
-			decode: func(path string) error {
-				var c jobs.Config
-				return local.Load(path, &c)
-			},
-		},
-		{
-			rel: "examples/messaging/orders/etc/orders-worker.yaml",
-			decode: func(path string) error {
-				var c relay.Config
-				return local.Load(path, &c)
-			},
-		},
-		{
-			rel: "examples/messaging/audit/etc/audit.yaml",
-			decode: func(path string) error {
-				var c runner.Config
-				return local.Load(path, &c)
-			},
-		},
-	}
-	for _, tc := range localCases {
-		t.Run(tc.rel, func(t *testing.T) {
-			if err := tc.decode(filepath.Join(root, tc.rel)); err != nil {
-				t.Fatalf("load %s: %v", tc.rel, err)
-			}
-		})
-	}
+	checkExampleConfig[local.Config](t, "examples/rpc/catalog/etc/catalog.yaml")
+	checkExampleConfig[resendworker.Config](t, "examples/booking/jobs/cmd/worker/worker.yaml")
+	checkExampleConfig[resendworker.Config](t, "examples/invitations/jobs/cmd/worker/worker.yaml")
+	checkExampleConfig[relay.Config](t, "examples/invitations/events/cmd/worker/worker.yaml")
+	checkExampleConfig[mailserver.Config](t, "examples/invitations/events/cmd/mail-source/source.yaml")
+	checkExampleConfig[mailworker.Config](t, "examples/invitations/events/mail/cmd/worker/worker.yaml")
+	checkExampleConfig[runner.Config](t, "examples/invitations/events/mail/cmd/subscriber/subscriber.yaml")
+	checkExampleConfig[runner.Config](t, "examples/inventory/events/cmd/subscriber/subscriber.yaml")
+	checkExampleConfig[relay.Config](t, "examples/payments/events/cmd/relay/relay.yaml")
+	checkExampleConfig[jobs.Config](t, "examples/messaging/orders/etc/orders-jobs.yaml")
+	checkExampleConfig[relay.Config](t, "examples/messaging/orders/etc/orders-worker.yaml")
+	checkExampleConfig[runner.Config](t, "examples/messaging/audit/etc/audit.yaml")
+}
+
+func checkExampleConfig[T any](t *testing.T, rel string) {
+	t.Helper()
+	t.Run(rel, func(t *testing.T) {
+		if _, err := local.Load[T](filepath.Join("..", "..", rel)); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

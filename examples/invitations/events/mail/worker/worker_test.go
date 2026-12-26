@@ -171,8 +171,8 @@ func TestPrepareRemoteOutcomes(t *testing.T) {
 }
 
 func TestWorkerConfigLoadsExampleYAML(t *testing.T) {
-	var cfg Config
-	if err := local.Load("../cmd/worker/worker.yaml", &cfg); err != nil {
+	cfg, err := local.Load[Config]("../cmd/worker/worker.yaml")
+	if err != nil {
 		t.Fatalf("worker.yaml failed to load: %v", err)
 	}
 	if cfg.Postgres.Database != "mail" || cfg.Postgres.User != "mail_worker" ||

@@ -8,8 +8,8 @@ import (
 )
 
 func TestLoadsCheckedInConfig(t *testing.T) {
-	var c notes.Config
-	if err := local.Load("../../etc/notes.yaml", &c); err != nil {
+	c, err := local.Load[notes.Config]("../../etc/notes.yaml")
+	if err != nil {
 		t.Fatalf("load notes.yaml: %v", err)
 	}
 	if c.Postgres == nil || c.Postgres.Database != "notes" || c.Cache == nil || c.Cache.User != "notes_display" {

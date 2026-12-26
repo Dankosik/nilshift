@@ -16,31 +16,31 @@ import (
 
 const maxConfigBytes = 1 << 20
 
-func Load[T any](file string, config *T) error {
-	if config == nil || reflect.TypeFor[T]().Kind() != reflect.Struct {
-		return errors.New("expected a non-nil pointer to a configuration struct")
+func Load[T any](file string) (T, error) {
+	var zero T
+	if reflect.TypeFor[T]().Kind() != reflect.Struct {
+		return zero, errors.New("expected a configuration struct")
 	}
 	if ext := strings.ToLower(filepath.Ext(file)); ext != ".yaml" && ext != ".yml" {
-		return errors.New("expected a .yaml or .yml configuration")
+		return zero, errors.New("expected a .yaml or .yml configuration")
 	}
 	data, err := regfile.Read(file, maxConfigBytes)
 	if errors.Is(err, regfile.ErrNotRegular) {
-		return errors.New("expected a regular configuration file")
+		return zero, errors.New("expected a regular configuration file")
 	}
 	if err != nil {
-		return err
+		return zero, err
 	}
-	var fresh T
-	if err := decodeStrictMapping(data, &fresh); err != nil {
-		return err
+	var cfg T
+	if err := decodeStrictMapping(data, &cfg); err != nil {
+		return zero, err
 	}
-	if v, ok := any(&fresh).(interface{ Validate() error }); ok {
+	if v, ok := any(&cfg).(interface{ Validate() error }); ok {
 		if err := v.Validate(); err != nil {
-			return err
+			return zero, err
 		}
 	}
-	*config = fresh
-	return nil
+	return cfg, nil
 }
 
 func decodeStrictMapping(data []byte, target any) error {

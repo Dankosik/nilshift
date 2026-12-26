@@ -30,8 +30,8 @@ func main() {
 }
 
 func serve(ctx context.Context, configFile, addr string) error {
-	var cfg bearerapi.Config
-	if err := local.Load(configFile, &cfg); err != nil {
+	cfg, err := local.Load[bearerapi.Config](configFile)
+	if err != nil {
 		return err
 	}
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)

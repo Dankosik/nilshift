@@ -53,8 +53,8 @@ func run(file string) (err error) {
 	runCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var c config
-	if err := local.Load(file, &c); err != nil {
+	c, err := local.Load[config](file)
+	if err != nil {
 		return err
 	}
 	service, err := svc.New(runCtx, c.Config, c.Peers.Catalog, c.Postgres)

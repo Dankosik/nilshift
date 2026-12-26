@@ -299,8 +299,8 @@ func (e *bookingMailEnv) runWorkerUntil(t *testing.T, maxWorkers int, cond strin
 }
 
 func TestBookingMailDelivery(t *testing.T) {
-	var checkedInWorker resendworker.Config
-	check(t, local.Load("../jobs/cmd/worker/worker.yaml", &checkedInWorker))
+	checkedInWorker, err := local.Load[resendworker.Config]("../jobs/cmd/worker/worker.yaml")
+	check(t, err)
 	if checkedInWorker.Postgres.Database != "booking" || checkedInWorker.Postgres.User != "booking_worker" ||
 		checkedInWorker.MaxWorkers != 2 || checkedInWorker.Mail.BaseURL != "https://127.0.0.1:9444" {
 		t.Fatalf("unexpected booking worker.yaml config: %+v", checkedInWorker)

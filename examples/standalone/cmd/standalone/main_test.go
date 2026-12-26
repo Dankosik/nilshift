@@ -7,8 +7,8 @@ import (
 )
 
 func TestLoadsCheckedInConfig(t *testing.T) {
-	var c local.Config
-	if err := local.Load("../../etc/standalone.yaml", &c); err != nil {
+	c, err := local.Load[local.Config]("../../etc/standalone.yaml")
+	if err != nil {
 		t.Fatalf("load standalone.yaml: %v", err)
 	}
 	if c.ListenOn != "127.0.0.1:8082" || c.MaxBytes != 4096 {

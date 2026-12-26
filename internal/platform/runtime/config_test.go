@@ -18,7 +18,7 @@ type ownerConfig struct {
 	} `yaml:"Display"`
 }
 
-func (c ownerConfig) Validate() error { return c.Peers.Rates.Validate(c.Config) }
+func (c *ownerConfig) Validate() error { return c.Peers.Rates.Validate(c.Config) }
 
 func TestServerConfig(t *testing.T) {
 	const valid = `Profile: local
@@ -67,14 +67,17 @@ Display:
 			if err := os.WriteFile(file, []byte(tc.input), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			var c ownerConfig
-			err := Load(file, &c)
+			c, err := Load[ownerConfig](file)
 			want := Peer{Target: "127.0.0.1:8081", TimeoutMillis: 500}
 			if (err == nil) != tc.accept || err == nil && (c.MaxBytes != 512 || c.Display.Prefix != "public" || c.Peers.Rates != want) {
 				t.Errorf("%s: config=%+v err=%v", tc.name, c, err)
 			}
 		})
 	}
+}
+
+type limitConfig struct {
+	Limit int `yaml:"Limit"`
 }
 
 func TestLoadReportsYAMLFailureWithoutInput(t *testing.T) {
@@ -92,10 +95,7 @@ func TestLoadReportsYAMLFailureWithoutInput(t *testing.T) {
 		if err := os.WriteFile(file, []byte(tc.input), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		var cfg struct {
-			Limit int `yaml:"Limit"`
-		}
-		if err := Load(file, &cfg); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
+		if _, err := Load[limitConfig](file); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
 			t.Errorf("Load(%q) = %v, want safe diagnostic containing %q", tc.input, err, tc.want)
 		}
 	}
@@ -104,6 +104,11 @@ func TestLoadReportsYAMLFailureWithoutInput(t *testing.T) {
 func TestLoadNestedSettings(t *testing.T) {
 	type target struct {
 		Address string `yaml:"Host"`
+	}
+	type settings struct {
+		Group struct {
+			Targets []target `yaml:"Targets"`
+		} `yaml:"Group"`
 	}
 	file := filepath.Join(t.TempDir(), "service.yml")
 	for _, tc := range []struct {
@@ -121,12 +126,7 @@ func TestLoadNestedSettings(t *testing.T) {
 		if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		var c struct {
-			Group struct {
-				Targets []target `yaml:"Targets"`
-			} `yaml:"Group"`
-		}
-		err := Load(file, &c)
+		c, err := Load[settings](file)
 		if (err == nil) != tc.valid || err == nil && (len(c.Group.Targets) != 1 || c.Group.Targets[0].Address != "example.org") {
 			t.Errorf("%s: config=%+v err=%v", tc.entry, c, err)
 		}
@@ -138,25 +138,19 @@ func TestLoadRejectsOversizeConfigWithoutPublishing(t *testing.T) {
 	if err := os.WriteFile(file, []byte("Limit: 10\n#"+strings.Repeat("x", 1<<20)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := struct {
-		Limit int `yaml:"Limit"`
-	}{Limit: 5}
-	if err := Load(file, &cfg); err == nil || strings.Contains(err.Error(), file) || cfg.Limit != 5 {
+	cfg, err := Load[limitConfig](file)
+	if err == nil || strings.Contains(err.Error(), file) || cfg.Limit != 0 {
 		t.Fatalf("oversized YAML returned %v, limit=%d", err, cfg.Limit)
 	}
 }
 
 func TestLoadRequiresRegularNonEmptyYAMLMapping(t *testing.T) {
-	type limitConfig struct {
-		Limit int `yaml:"Limit"`
-	}
 	for _, ext := range []string{".yaml", ".yml"} {
 		file := filepath.Join(t.TempDir(), "service"+ext)
 		if err := os.WriteFile(file, []byte("Limit: 10\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		var c limitConfig
-		if err := Load(file, &c); err != nil || c.Limit != 10 {
+		if c, err := Load[limitConfig](file); err != nil || c.Limit != 10 {
 			t.Fatalf("Load(%s) = (%+v, %v), want Limit=10", ext, c, err)
 		}
 	}
@@ -165,8 +159,7 @@ func TestLoadRequiresRegularNonEmptyYAMLMapping(t *testing.T) {
 		if err := os.WriteFile(file, []byte(input), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		var c limitConfig
-		if err := Load(file, &c); err == nil {
+		if _, err := Load[limitConfig](file); err == nil {
 			t.Errorf("accepted non-mapping or empty document %q", input)
 		}
 	}
@@ -179,8 +172,7 @@ func TestLoadRequiresRegularNonEmptyYAMLMapping(t *testing.T) {
 		if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		var c limitConfig
-		if Load(file, &c) == nil {
+		if _, err := Load[limitConfig](file); err == nil {
 			t.Errorf("accepted %q input", ext)
 		}
 	}
@@ -188,11 +180,10 @@ func TestLoadRequiresRegularNonEmptyYAMLMapping(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	var c limitConfig
-	if Load(dir, &c) == nil {
+	if _, err := Load[limitConfig](dir); err == nil {
 		t.Error("accepted directory named dir.yaml")
 	}
-	if Load(filepath.Join(t.TempDir(), "missing.yaml"), &c) == nil {
+	if _, err := Load[limitConfig](filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
 		t.Error("accepted missing file")
 	}
 }
@@ -216,10 +207,7 @@ MaxBytes: 4096
 		if err := os.WriteFile(file, []byte(input), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		var c struct {
-			Server `yaml:",inline"`
-		}
-		if err := Load(file, &c); (err == nil) != (input == valid) {
+		if _, err := Load[Server](file); (err == nil) != (input == valid) {
 			t.Errorf("config %q: %v", input, err)
 		}
 	}
@@ -303,20 +291,18 @@ func TestPeerValidate(t *testing.T) {
 }
 
 func TestLoadRejectsInvalidTargets(t *testing.T) {
-	type limitConfig struct {
-		Limit int `yaml:"Limit"`
-	}
 	file := filepath.Join(t.TempDir(), "service.yaml")
 	if err := os.WriteFile(file, []byte("Limit: 10\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var valid limitConfig
-	if err := Load(file, &valid); err != nil || valid.Limit != 10 {
+	if valid, err := Load[limitConfig](file); err != nil || valid.Limit != 10 {
 		t.Fatalf("Load valid target = (%+v, %v), want Limit=10", valid, err)
 	}
-	var typedNil *limitConfig
-	if Load(file, typedNil) == nil || Load(file, new(int)) == nil || Load(file, new(map[string]any)) == nil {
-		t.Error("Load accepted a nil or non-struct target")
+	if c, err := Load[*limitConfig](file); err == nil || c != nil {
+		t.Errorf("Load accepted a pointer: %v, %v", c, err)
+	}
+	if c, err := Load[map[string]int](file); err == nil || c != nil {
+		t.Errorf("Load accepted a map: %v, %v", c, err)
 	}
 }
 
@@ -372,24 +358,15 @@ MaxBytes: 512
 			if err := os.WriteFile(file, []byte(tc.input), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			initial := optionalConfig{
-				Profile:  "sentinel",
-				MaxBytes: 999,
-				Labels:   map[string]string{"Keep": "yes"},
-			}
-			c := initial
-			err := Load(file, &c)
+			c, err := Load[optionalConfig](file)
 			if (err == nil) != tc.accept {
 				t.Fatalf("Load = %v, want accept=%t (config=%+v)", err, tc.accept, c)
 			}
 			if !tc.accept {
-				if !reflect.DeepEqual(c, initial) {
-					t.Fatalf("failed Load mutated target: got %+v, want %+v", c, initial)
+				if !reflect.DeepEqual(c, optionalConfig{}) {
+					t.Fatalf("failed Load returned partial configuration: %+v", c)
 				}
 				return
-			}
-			if c.Labels["Keep"] != "" {
-				t.Fatal("Load merged configuration with previous state")
 			}
 			if (c.Optional != nil) != tc.wantOpt {
 				t.Fatalf("Optional = %+v, want present=%t", c.Optional, tc.wantOpt)

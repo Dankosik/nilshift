@@ -53,8 +53,8 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 	if c.Postgres == nil || c.Telemetry == nil || c.Run == nil {
 		return ErrRegistry
 	}
-	var cfg C
-	if err := worker.LoadConfig(ctx, c.Owner+"-jobs", c.ConfigFile, args, &cfg); err != nil {
+	cfg, err := worker.LoadConfig[C](ctx, c.Owner+"-jobs", c.ConfigFile, args)
+	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {

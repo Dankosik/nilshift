@@ -9,8 +9,8 @@ import (
 )
 
 func TestLoadsCheckedInConfig(t *testing.T) {
-	var c config
-	if err := local.Load("../../../etc/orders.yaml", &c); err != nil {
+	c, err := local.Load[config]("../../../etc/orders.yaml")
+	if err != nil {
 		t.Fatalf("load orders.yaml: %v", err)
 	}
 	if c.ListenOn != "127.0.0.1:8080" || c.Peers.Catalog.Target != "127.0.0.1:8090" || c.Postgres.Database != "orders" {

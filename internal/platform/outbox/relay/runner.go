@@ -131,8 +131,8 @@ func (r Runner) execute(ctx context.Context, args []string, stderr io.Writer, de
 	if err := r.validateProcess(); err != nil {
 		return r.report(stderr, err)
 	}
-	var cfg Config
-	if err := worker.LoadConfig(ctx, r.ServiceName, defaultConfig, args, &cfg); err != nil {
+	cfg, err := worker.LoadConfig[Config](ctx, r.ServiceName, defaultConfig, args)
+	if err != nil {
 		return r.report(stderr, err)
 	}
 	return r.report(stderr, r.runProcess(ctx, cfg))

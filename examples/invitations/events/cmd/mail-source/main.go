@@ -75,8 +75,8 @@ func run(file string) error {
 }
 
 func runWithContext(ctx context.Context, file string) error {
-	var c mailserver.Config
-	if err := local.Load(file, &c); err != nil {
+	c, err := local.Load[mailserver.Config](file)
+	if err != nil {
 		return errConfig
 	}
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)

@@ -38,8 +38,8 @@ func run(file string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var c local.Config
-	if err := local.Load(file, &c); err != nil {
+	c, err := local.Load[local.Config](file)
+	if err != nil {
 		return err
 	}
 

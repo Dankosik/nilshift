@@ -39,15 +39,14 @@ func TestWorkerConfigBeforeStartup(t *testing.T) {
 		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		var cfg payworker.WorkerConfig
-		if err := local.Load(file, &cfg); !errors.Is(err, jobs.ErrConfig) {
+		if _, err := local.Load[payworker.WorkerConfig](file); !errors.Is(err, jobs.ErrConfig) {
 			t.Errorf("%s loaded with error %v, want invalid config", raw, err)
 		}
 	}
 	if err := os.WriteFile(file, []byte("MaxWorkers: 0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := local.Load(file, new(payworker.WorkerConfig)); err != nil {
+	if _, err := local.Load[payworker.WorkerConfig](file); err != nil {
 		t.Fatalf("default concurrency rejected: %v", err)
 	}
 	if cmd := payworker.WorkerCommand(file, nil); cmd.Run != nil {

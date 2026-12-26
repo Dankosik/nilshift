@@ -16,8 +16,8 @@ import (
 
 func loadConfig(t *testing.T) bearerapi.Config {
 	t.Helper()
-	var c bearerapi.Config
-	if err := local.Load(filepath.Join("..", "..", "cmd", "api", "booking.yaml"), &c); err != nil {
+	c, err := local.Load[bearerapi.Config](filepath.Join("..", "..", "cmd", "api", "booking.yaml"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	return c

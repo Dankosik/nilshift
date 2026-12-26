@@ -203,12 +203,11 @@ func (s Subscriber) execute(ctx context.Context, env execEnv) int {
 	if s.validate() != nil {
 		return s.fail(env.stderr, ErrConfig)
 	}
-	var cfg Config
-	if err := worker.LoadConfig(ctx, s.ServiceName, env.defaultConfig, env.args, &cfg); err != nil {
+	cfg, err := worker.LoadConfig[Config](ctx, s.ServiceName, env.defaultConfig, env.args)
+	if err != nil {
 		return s.fail(env.stderr, err)
 	}
-	err := ctx.Err()
-	if err == nil {
+	if err = ctx.Err(); err == nil {
 		err = env.run(ctx, cfg)
 	}
 	if ctx.Err() != nil && env.waitStopNotice != nil {

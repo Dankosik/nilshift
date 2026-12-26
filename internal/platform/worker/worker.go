@@ -135,18 +135,20 @@ func CommandLabel(serviceName, fallback string) string {
 	return strings.ReplaceAll(serviceName, "-", " ")
 }
 
-func LoadConfig[C any](ctx context.Context, serviceName, defaultFile string, args []string, cfg *C) error {
+func LoadConfig[C any](ctx context.Context, serviceName, defaultFile string, args []string) (C, error) {
+	var zero C
 	file, err := local.ParseConfigFlag(serviceName, defaultFile, args)
 	if err != nil {
-		return ErrConfig
+		return zero, ErrConfig
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return zero, err
 	}
-	if local.Load(file, cfg) != nil {
-		return ErrConfig
+	cfg, err := local.Load[C](file)
+	if err != nil {
+		return zero, ErrConfig
 	}
-	return nil
+	return cfg, nil
 }
 
 func Main(exec func(ctx context.Context, args []string, stderr io.Writer) int) {

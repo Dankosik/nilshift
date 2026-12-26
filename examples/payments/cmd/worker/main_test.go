@@ -11,8 +11,8 @@ import (
 
 func TestLoadsCheckedInConfig(t *testing.T) {
 	t.Parallel()
-	var c payworker.WorkerConfig
-	if err := local.Load("worker.yaml", &c); err != nil {
+	c, err := local.Load[payworker.WorkerConfig]("worker.yaml")
+	if err != nil {
 		t.Fatalf("load worker.yaml: %v", err)
 	}
 	if c.Postgres.Database != "payments" || c.MaxWorkers != 2 {
