@@ -170,10 +170,10 @@ func (r Runner) checkStartupAccess(parent, startup context.Context, pool *pgxpoo
 	return parent.Err()
 }
 
-type accessFailure struct{ category, cause error }
+type accessError struct{ category, cause error }
 
-func (e accessFailure) Error() string   { return e.category.Error() }
-func (e accessFailure) Unwrap() []error { return []error{e.category, e.cause} }
+func (e accessError) Error() string   { return e.category.Error() }
+func (e accessError) Unwrap() []error { return []error{e.category, e.cause} }
 
 func classifyAccessError(parent, startup context.Context, err error) error {
 	if parentErr := parent.Err(); parentErr != nil {
@@ -183,7 +183,7 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 		return err
 	}
 	if postgres.IsInsufficientPrivilege(err) {
-		return accessFailure{jobs.ErrAccess, err}
+		return accessError{jobs.ErrAccess, err}
 	}
 	if errors.Is(err, outbox.ErrInvalid) {
 		return jobs.ErrRegistry
@@ -191,7 +191,7 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 	if startup.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return jobs.ErrStartup
 	}
-	return accessFailure{jobs.ErrStartup, err}
+	return accessError{jobs.ErrStartup, err}
 }
 
 func reason(err error) string {

@@ -88,7 +88,7 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 	}
 	var closePool func()
 	var started bool
-	defer func() {
+	defer func() { //nolint:contextcheck // detached telemetry flush during shutdown
 		if errors.Is(err, ErrDrainTimeout) {
 			return
 		}
