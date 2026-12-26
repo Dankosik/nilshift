@@ -66,8 +66,8 @@ func main() {
 	flags := flag.NewFlagSet("catalog", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	file := flags.String("f", "", "service configuration")
-	if err := flags.Parse(os.Args[1:]); err != nil || flags.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "catalog", configerr.New("config").Field("", "invalid_flags"))
+	if err := service.ParseFlags(flags, os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "catalog", err)
 		os.Exit(1)
 	}
 	if err := run(*file); err != nil {

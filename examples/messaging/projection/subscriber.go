@@ -19,7 +19,7 @@ func (s *Store) Run(ctx context.Context, consumer js.Consumer, logical, generati
 	if s == nil || s.pool == nil || s.inserter == nil {
 		return configerr.ErrAssembly
 	}
-	if _, _, err := inbox.CheckSubscription(consumer, logical, generation); err != nil {
+	if err := inbox.ValidateSubscription(consumer, logical, generation); err != nil {
 		return err
 	}
 	subscriber, err := inbox.NewSubscriber(ctx, s.pool)

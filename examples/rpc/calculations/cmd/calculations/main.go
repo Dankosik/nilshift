@@ -14,7 +14,6 @@ import (
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
-	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -25,15 +24,7 @@ func main() {
 		err = run(file)
 	}
 	if err != nil {
-		if errors.Is(err, web.ErrListen) {
-			fmt.Fprintln(os.Stderr, "calculations listen_failed")
-		} else {
-			reason, ok := configerr.Diagnostic(err)
-			if !ok {
-				reason = "startup or shutdown failed"
-			}
-			fmt.Fprintln(os.Stderr, "calculations", reason)
-		}
+		fmt.Fprintln(os.Stderr, "calculations", service.LocalStartupReason(err, web.ErrListen))
 		os.Exit(1)
 	}
 }

@@ -36,3 +36,13 @@ func TestDetailsRequireTypedMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestFileReasonDistinguishesWrappedInvalidContent(t *testing.T) {
+	invalid := errors.New("invalid contents")
+	if got := configerr.FileReason(fmt.Errorf("private: %w", invalid), invalid); got != configerr.Invalid {
+		t.Errorf("wrapped invalid contents: got %q, want invalid", got)
+	}
+	if got := configerr.FileReason(errors.New("invalid contents"), invalid); got != configerr.Unreadable {
+		t.Errorf("unrelated file error: got %q, want unreadable", got)
+	}
+}
