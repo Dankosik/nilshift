@@ -175,6 +175,9 @@ func TestClientReservedStage(t *testing.T) {
 		stage, finish := WithReserve(parent, 300*time.Millisecond)
 		defer finish()
 		check(stage, 700*time.Millisecond)
+		nested, finishNested := WithReserve(stage, 100*time.Millisecond)
+		defer finishNested()
+		check(nested, 600*time.Millisecond)
 		preview, stop := context.WithTimeout(stage, 120*time.Millisecond)
 		defer stop()
 		check(preview, 120*time.Millisecond)
@@ -187,6 +190,11 @@ func TestClientReservedStage(t *testing.T) {
 		unreserved, closeStage := WithReserve(short, 0)
 		defer closeStage()
 		check(unreserved, 50*time.Millisecond)
+		noDeadline, closeParent := WithReserve(t.Context(), 300*time.Millisecond)
+		defer closeParent()
+		later, closeLater := context.WithTimeout(noDeadline, 100*time.Millisecond)
+		defer closeLater()
+		check(later, 50*time.Millisecond)
 	})
 }
 
@@ -349,7 +357,6 @@ func TestClientValidationRejectsAddressMismatchAndInvalidInputs(t *testing.T) {
 		{"unspecified_self_v6", validTLS, Target{Target: "[::1]:8443", TimeoutMillis: 400}, "server.test"},
 		{"unspecified_self_localhost", validTLS, Target{Target: "localhost:8443", TimeoutMillis: 400}, "server.test"},
 		{"loopback_self_localhost", Caller{ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, MaxBytes: 4096}, Target{Target: "localhost:8443", TimeoutMillis: 400}, "server.test"},
-		{"timeout_overflow", Caller{ListenOn: "127.0.0.1:8443", TimeoutMillis: math.MaxInt64, MaxBytes: 4096}, Target{Target: "rates.test:8444", TimeoutMillis: 400}, "server.test"},
 		{"wildcard_server", validTLS, Target{Target: "rates.test:8444", TimeoutMillis: 400}, "*.test"},
 		{"missing_reserve", validTLS, Target{Target: "rates.test:8444", TimeoutMillis: 1000}, "server.test"},
 	} {
@@ -362,6 +369,37 @@ func TestClientValidationRejectsAddressMismatchAndInvalidInputs(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("tls/minimum_caller_timeout", func(t *testing.T) {
+		caller := validTLS
+		target := Target{Target: "rates.test:8444", TimeoutMillis: 25}
+		caller.TimeoutMillis = 100
+		conn, err := ConnectTLS("rates", caller, target, files, "server.test")
+		if err != nil {
+			t.Fatalf("100ms caller rejected: %v", err)
+		}
+		_ = conn.Close()
+		caller.TimeoutMillis = 99
+		if conn, err := ConnectTLS("rates", caller, target, files, "server.test"); conn != nil || err == nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			t.Fatal("accepted 99ms caller")
+		}
+	})
+
+	t.Run("tls/timeout_overflow", func(t *testing.T) {
+		caller := validTLS
+		caller.TimeoutMillis = math.MaxInt64
+		conn, err := ConnectTLS("rates", caller, Target{Target: "rates.test:8444", TimeoutMillis: 400}, files, "server.test")
+		if conn != nil {
+			_ = conn.Close()
+			t.Fatal("accepted overflowing caller timeout")
+		}
+		if err == nil || !strings.Contains(err.Error(), "TimeoutMillis") || strings.Contains(err.Error(), "ShutdownWaitMillis") {
+			t.Fatalf("want only caller timeout diagnostic, got %v", err)
+		}
+	})
 
 	for _, tc := range []struct {
 		name       string
