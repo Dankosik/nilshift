@@ -145,6 +145,41 @@ func checkPost(t *testing.T, r *http.Request, msg mail.Message) {
 	}
 }
 
+func TestResponseHeadersAndIdleConnections(t *testing.T) {
+	msg := mail.Message{DeliveryID: "one", To: "alice@example.test", Subject: "Hello", Text: "Alice"}
+	var address atomic.Value
+	_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		address.Store(r.RemoteAddr)
+		w.Header().Set("X-Trace", strings.Repeat("a", 17<<10))
+		_, _ = w.Write([]byte(`{"id":"receipt"}`))
+	})
+	client, err := resend.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	if client.Timeout() != 2*time.Second {
+		t.Fatalf("sender timeout = %v", client.Timeout())
+	}
+	send := func() {
+		t.Helper()
+		if receipt, err := client.Send(t.Context(), msg); err != nil || receipt.MessageID != "receipt" {
+			t.Fatalf("send: %+v, %v", receipt, err)
+		}
+	}
+	send()
+	first := address.Load()
+	send()
+	if address.Load() != first {
+		t.Fatal("idle connection was not reused")
+	}
+	client.CloseIdleConnections()
+	send()
+	if address.Load() == first {
+		t.Fatal("idle connection remained open")
+	}
+}
+
 func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 	sample := mail.Message{
 		DeliveryID:      "019ff8c0-7248-795e-8260-53bec31e66a1",
@@ -290,8 +325,13 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 				accepted.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Retry-After", tc.header)
+				w.Header().Set("Ratelimit-Limit", "10")
+				w.Header().Set("Ratelimit-Remaining", "0")
+				w.Header().Set("Ratelimit-Reset", "1")
+				w.Header().Set("X-Request-ID", sample.DeliveryID)
+				w.Header().Set("Via", "1.1 edge, 1.1 origin")
 				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write([]byte(`{"name":"rate_limit_exceeded","message":"slow down"}`))
+				_, _ = w.Write([]byte(`{"name":"rate_limit_exceeded","message":"re_rate_canary"}`))
 			})
 			client, err := resend.New(cfg)
 			if err != nil {

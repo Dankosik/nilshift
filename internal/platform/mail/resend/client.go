@@ -3,12 +3,10 @@ package resend
 import (
 	"cmp"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,6 +16,7 @@ import (
 	resendapi "github.com/resend/resend-go/v4"
 
 	"example.com/backend/internal/platform/endpoint"
+	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
@@ -26,9 +25,10 @@ import (
 )
 
 const (
-	providerName     = "resend"
-	defaultBaseURL   = "https://api.resend.com"
-	maxResponseBytes = 64 << 10
+	providerName           = "resend"
+	defaultBaseURL         = "https://api.resend.com"
+	maxResponseHeaderBytes = 10 << 20
+	maxResponseBytes       = 64 << 10
 )
 
 var ErrConfig = configerr.New(providerName)
@@ -49,11 +49,10 @@ func (Config) GoString() string { return "resend.Config{[redacted]}" }
 func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 type Client struct {
-	sdk       *resendapi.Client
-	transport *http.Transport
-	from      string
-	replyTo   string
-	timeout   time.Duration
+	sdk        *resendapi.Client
+	httpClient *http.Client
+	from       string
+	replyTo    string
 }
 
 func (Client) String() string { return "[redacted]" }
@@ -88,43 +87,34 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
-	baseTransport := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          16,
-		MaxIdleConnsPerHost:   8,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   min(timeout, 5*time.Second),
-		ResponseHeaderTimeout: timeout,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
-	}
-	httpClient := &http.Client{
-		Transport:     &noReplayBoundedTransport{base: baseTransport, maxBytes: maxResponseBytes},
-		Timeout:       timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	httpClient, err := httpclient.New(*baseURL, roots, httpclient.Limits{
+		Timeout:                timeout,
+		MaxResponseHeaderBytes: maxResponseHeaderBytes,
+		MaxResponseBytes:       maxResponseBytes,
+	})
+	if err != nil {
+		return nil, ErrConfig.Field("CAFile")
 	}
 	sdk := resendapi.NewCustomClient(httpClient, apiKey)
 	sdk.BaseURL = baseURL
 	return &Client{
-		sdk:       sdk,
-		transport: baseTransport,
-		from:      cfg.From,
-		replyTo:   cfg.ReplyTo,
-		timeout:   timeout,
+		sdk:        sdk,
+		httpClient: httpClient,
+		from:       cfg.From,
+		replyTo:    cfg.ReplyTo,
 	}, nil
 }
 
 func (c *Client) Timeout() time.Duration {
-	if c == nil {
+	if c == nil || c.httpClient == nil {
 		return 0
 	}
-	return c.timeout
+	return c.httpClient.Timeout
 }
 
 func (c *Client) CloseIdleConnections() {
-	if c != nil && c.transport != nil {
-		c.transport.CloseIdleConnections()
+	if c != nil && c.httpClient != nil {
+		c.httpClient.CloseIdleConnections()
 	}
 }
 
@@ -162,22 +152,6 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 		return mail.Receipt{}, mail.ErrRetryable
 	}
 	return receipt, nil
-}
-
-type noReplayBoundedTransport struct {
-	base     *http.Transport
-	maxBytes int64
-}
-
-func (t *noReplayBoundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	clone := req.Clone(req.Context())
-	clone.GetBody = nil
-	resp, err := t.base.RoundTrip(clone)
-	if err != nil {
-		return nil, err
-	}
-	resp.Body = http.MaxBytesReader(nil, resp.Body, t.maxBytes)
-	return resp, nil
 }
 
 func classifyError(ctx context.Context, err error) error {
