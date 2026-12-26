@@ -214,7 +214,7 @@ func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Deli
 		if err != nil {
 			return false, err
 		}
-		found, err := inbox.Match(ctx, tx, d.LogicalConsumer, id)
+		found, err := d.Match(ctx, tx, id)
 		if err != nil {
 			return false, err
 		}
@@ -246,7 +246,7 @@ func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Deli
 			if outcome == nil {
 				return false, nil
 			}
-			found, err = inbox.Match(ctx, tx, d.LogicalConsumer, id)
+			found, err = d.Match(ctx, tx, id)
 			if err != nil {
 				return false, err
 			}

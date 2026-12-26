@@ -96,28 +96,29 @@ func (s *Store) Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		original, applied, err := loadRetainedChange(ctx, tx, d.LogicalConsumer, id)
+		original, applied, err := loadRetainedChange(ctx, tx, d, id)
 		if err != nil || applied {
 			return err
 		}
-		d = original
+		d.Generation, d.Sequence = original.Generation, original.Sequence
+		d.Message = original.Message
 	}
 	return s.advance(ctx, tx, d, id, payload)
 }
 
-func loadRetainedChange(ctx context.Context, tx pgx.Tx, logical string, id event.Identity) (inbox.Delivery, bool, error) {
+func loadRetainedChange(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity) (inbox.Delivery, bool, error) {
 	var raw []byte
 	var status string
 	err := tx.QueryRow(ctx, `SELECT delivery, status FROM app.projection_changes
 		WHERE logical_consumer=$1 AND event_id=$2 AND entity=$3 AND revision=$4 FOR UPDATE`,
-		logical, id.ID, id.Entity, id.Revision).Scan(&raw, &status)
+		d.LogicalConsumer, id.ID, id.Entity, id.Revision).Scan(&raw, &status)
 	if errors.Is(err, pgx.ErrNoRows) || status == "conflict" {
 		return inbox.Delivery{}, false, inbox.ErrConflict
 	}
 	if err != nil {
 		return inbox.Delivery{}, false, err
 	}
-	original, ok := retainedDelivery(raw, logical)
+	original, ok := retainedDelivery(raw, d.LogicalConsumer)
 	if !ok {
 		return inbox.Delivery{}, false, inbox.ErrConflict
 	}
@@ -126,7 +127,7 @@ func loadRetainedChange(ctx context.Context, tx pgx.Tx, logical string, id event
 		return inbox.Delivery{}, false, inbox.ErrConflict
 	}
 	if status == "applied" {
-		found, err := inbox.Match(ctx, tx, logical, id)
+		found, err := d.Match(ctx, tx, id)
 		if err == nil && !found {
 			return inbox.Delivery{}, false, inbox.ErrConflict
 		}
@@ -156,7 +157,7 @@ func (s *Store) advance(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id eve
 			return inbox.ErrConflict
 		}
 	}
-	return inbox.ApplyTx(ctx, tx, d, id, func(ctx context.Context, tx pgx.Tx) error {
+	return d.ApplyTx(ctx, tx, id, func() error {
 		tag, err := tx.Exec(ctx, `INSERT INTO app.projection AS p
 			(logical_consumer, entity, product_id, quantity, revision) VALUES ($1,$2,$3,$4,$5)
 			ON CONFLICT (logical_consumer,entity) DO UPDATE SET
@@ -199,7 +200,7 @@ func (*Store) Match(ctx context.Context, tx pgx.Tx, d inbox.Delivery) (bool, err
 	if err != nil {
 		return false, err
 	}
-	if found, err := inbox.Match(ctx, tx, d.LogicalConsumer, id); err != nil || !found {
+	if found, err := d.Match(ctx, tx, id); err != nil || !found {
 		return false, err
 	}
 	var continuation string

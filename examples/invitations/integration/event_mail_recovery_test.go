@@ -187,16 +187,14 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 		var caseID uuid.UUID
 		check(t, admin.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine WHERE stream_sequence=3").Scan(&caseID))
 
-		err = inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, caseID, func(workCtx context.Context, workTx pgx.Tx, del inbox.Delivery) error {
-				if _, matchErr := mailsub.Match(workCtx, workTx, del); matchErr != nil {
-					return matchErr
-				}
-				return apply(workCtx, workTx, del)
-			})
+		err = inbox.Redrive(ctx, pool, caseID, func(workCtx context.Context, workTx pgx.Tx, del inbox.Delivery) error {
+			if _, matchErr := mailsub.Match(workCtx, workTx, del); matchErr != nil {
+				return matchErr
+			}
+			return apply(workCtx, workTx, del)
 		})
 		if !errors.Is(err, inbox.ErrConflict) {
-			t.Fatalf("RedriveTx with conflicting delivery = %v, want inbox.ErrConflict", err)
+			t.Fatalf("Redrive with conflicting delivery = %v, want inbox.ErrConflict", err)
 		}
 		expect(t, admin, `SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1`, caseID)
 	})
@@ -355,13 +353,11 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 			mailsub.LogicalConsumer, seq1).Scan(&case1))
 
 		callsBefore := s.mailSrv.callsTotal()
-		check(t, inbox.Transact(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, case1, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
-				if _, err := mailsub.Match(ctx, tx, d); err != nil {
-					return err
-				}
-				return applyFn(ctx, tx, d)
-			})
+		check(t, inbox.Redrive(ctx, s.mailWorkerPool, case1, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
+			if _, err := mailsub.Match(ctx, tx, d); err != nil {
+				return err
+			}
+			return applyFn(ctx, tx, d)
 		}))
 		expect(t, s.mailAdmin, `SELECT (SELECT count(*)=1 FROM app.inbox WHERE event_id=$1)
 			AND (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$2)
@@ -375,11 +371,9 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 			t.Fatalf("unexpected delivered email after redrive: ok=%v msg=%+v calls=%d", ok, sent, s.mailSrv.callsTotal())
 		}
 
-		err = inbox.Transact(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, case1, applyFn)
-		})
+		err = inbox.Redrive(ctx, s.mailWorkerPool, case1, applyFn)
 		if !errors.Is(err, inbox.ErrQuarantineClosed) {
-			t.Fatalf("second RedriveTx = %v, want ErrQuarantineClosed", err)
+			t.Fatalf("second Redrive = %v, want ErrQuarantineClosed", err)
 		}
 		if s.mailSrv.callsTotal() != callsBefore+1 {
 			t.Fatalf("repeat redrive caused extra email sends: %d", s.mailSrv.callsTotal()-callsBefore)
@@ -412,9 +406,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 		})
 		wg.Go(func() {
 			<-startRace
-			redriveErr = inbox.Transact(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
-				return inbox.RedriveTx(ctx, tx, case2, applyFn)
-			})
+			redriveErr = inbox.Redrive(ctx, s.mailWorkerPool, case2, applyFn)
 		})
 		close(startRace)
 		wg.Wait()
@@ -458,9 +450,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 		var dupCase uuid.UUID
 		check(t, s.mailAdmin.QueryRow(ctx, `SELECT quarantine_id FROM app.inbox_quarantine
 			WHERE logical_consumer=$1 AND stream_generation='g1' AND stream_sequence=99`, mailsub.LogicalConsumer).Scan(&dupCase))
-		check(t, inbox.Transact(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, dupCase, applyFn)
-		}))
+		check(t, inbox.Redrive(ctx, s.mailWorkerPool, dupCase, applyFn))
 		expect(t, s.mailAdmin, `SELECT count(*)=1 FROM app.inbox WHERE event_id=$1`, dupEvt2.String())
 		expect(t, s.mailAdmin, `SELECT count(*)=1 AND bool_and(delivery_id=$1 AND send_by=$2 AND status='pending'
 			AND attempt_count=1 AND last_error_code='mail_retryable') FROM app.mail_deliveries WHERE source_id=$3`,

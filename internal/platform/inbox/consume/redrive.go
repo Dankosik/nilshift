@@ -6,6 +6,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/event"
 )
@@ -16,6 +17,12 @@ var (
 	ErrQuarantineNotFound = errors.New("inbox quarantine row not found")
 	ErrQuarantineClosed   = errors.New("inbox quarantine row already closed")
 )
+
+func Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID uuid.UUID, apply Apply) error {
+	return Transact(ctx, pool, func(tx pgx.Tx) error {
+		return RedriveTx(ctx, tx, quarantineID, apply)
+	})
+}
 
 func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Apply) error {
 	if quarantineID == uuid.Nil() || apply == nil {
@@ -36,8 +43,8 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply App
 		return err
 	}
 	if inserted {
-		claim := &redriveClaim{tx: tx, consumer: d.LogicalConsumer, identity: id}
-		ctx = context.WithValue(ctx, redriveKey{}, claim)
+		d.reservation = &redriveReceipt{tx: tx, consumer: d.LogicalConsumer, identity: id}
+		defer d.reservation.release()
 		if err := apply(ctx, tx, d); err != nil {
 			return err
 		}
@@ -54,30 +61,19 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply App
 	return nil
 }
 
-type redriveKey struct{}
-
-type redriveClaim struct {
+type redriveReceipt struct {
 	tx       pgx.Tx
 	consumer string
 	identity event.Identity
-	consumed bool
 }
 
-func pendingRedrive(ctx context.Context, db RowQuerier, consumer string, id event.Identity) *redriveClaim {
-	claim, _ := ctx.Value(redriveKey{}).(*redriveClaim)
-	if claim != nil && !claim.consumed && claim.tx == db && claim.consumer == consumer && claim.identity == id {
-		return claim
-	}
-	return nil
+func (r *redriveReceipt) release() {
+	*r = redriveReceipt{}
 }
 
-func consumeRedrive(ctx context.Context, tx pgx.Tx, consumer string, id event.Identity) bool {
-	claim := pendingRedrive(ctx, tx, consumer, id)
-	if claim == nil {
-		return false
-	}
-	claim.consumed = true
-	return true
+func (d Delivery) reserved(db RowQuerier, id event.Identity) bool {
+	r := d.reservation
+	return r != nil && r.tx != nil && r.tx == db && r.consumer == d.LogicalConsumer && r.identity == id
 }
 
 type redriveTarget struct {

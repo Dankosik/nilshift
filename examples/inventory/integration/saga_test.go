@@ -1226,10 +1226,8 @@ func (e *sagaEnv) testStaleR1OutcomeAfterR2TakesUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.Transact(ctx, e.invWorkerPool, func(tx pgx.Tx) error {
-		return inbox.RedriveTx(ctx, tx, conflictCaseID, apply)
-	}); !errors.Is(err, inbox.ErrConflict) {
-		t.Fatalf("RedriveTx of conflict quarantine returned %v, want inbox.ErrConflict", err)
+	if err := inbox.Redrive(ctx, e.invWorkerPool, conflictCaseID, apply); !errors.Is(err, inbox.ErrConflict) {
+		t.Fatalf("Redrive of conflict quarantine returned %v, want inbox.ErrConflict", err)
 	}
 
 	for i, tc := range []struct {
@@ -1266,15 +1264,13 @@ func (e *sagaEnv) testStaleR1OutcomeAfterR2TakesUnit(t *testing.T) {
 		if err := e.invAdmin.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine WHERE event_id = $1", evID).Scan(&caseID); err != nil {
 			t.Fatal(err)
 		}
-		if err := inbox.Transact(ctx, e.invWorkerPool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, caseID, func(workCtx context.Context, workTx pgx.Tx, del inbox.Delivery) error {
-				if _, matchErr := match(workCtx, workTx, del); matchErr != nil {
-					return matchErr
-				}
-				return apply(workCtx, workTx, del)
-			})
+		if err := inbox.Redrive(ctx, e.invWorkerPool, caseID, func(workCtx context.Context, workTx pgx.Tx, del inbox.Delivery) error {
+			if _, matchErr := match(workCtx, workTx, del); matchErr != nil {
+				return matchErr
+			}
+			return apply(workCtx, workTx, del)
 		}); !errors.Is(err, inbox.ErrConflict) {
-			t.Fatalf("RedriveTx of conflicting missing case %s returned %v, want inbox.ErrConflict", tc.name, err)
+			t.Fatalf("Redrive of conflicting missing case %s returned %v, want inbox.ErrConflict", tc.name, err)
 		}
 		var state string
 		if err := e.invAdmin.QueryRow(ctx, "SELECT resolution_state FROM app.inbox_quarantine WHERE quarantine_id = $1", caseID).Scan(&state); err != nil {
@@ -1434,15 +1430,11 @@ func (e *sagaEnv) testInboxQuarantineRedriveMissedRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.Transact(ctx, e.invWorkerPool, func(tx pgx.Tx) error {
-		return inbox.RedriveTx(ctx, tx, caseID, apply)
-	}); err != nil {
+	if err := inbox.Redrive(ctx, e.invWorkerPool, caseID, apply); err != nil {
 		t.Fatal(err)
 	}
-	if err := inbox.Transact(ctx, e.invWorkerPool, func(tx pgx.Tx) error {
-		return inbox.RedriveTx(ctx, tx, caseID, apply)
-	}); !errors.Is(err, inbox.ErrQuarantineClosed) {
-		t.Fatalf("second RedriveTx returned %v, want ErrQuarantineClosed", err)
+	if err := inbox.Redrive(ctx, e.invWorkerPool, caseID, apply); !errors.Is(err, inbox.ErrQuarantineClosed) {
+		t.Fatalf("second Redrive returned %v, want ErrQuarantineClosed", err)
 	}
 
 	e.assertInboxRow(t, ctx, eventID, r1.ID)
