@@ -1,0 +1,30 @@
+ListenOn: 127.0.0.1:8443
+TimeoutMillis: 3000
+ShutdownWaitMillis: 6000
+MaxBytes: 1048576
+MaxConcurrent: 8
+AcceptUploads: true
+UploadLifetimeSeconds: 900
+S3:
+  Endpoint: https://127.0.0.1:8333
+  Region: us-east-1
+  Bucket: private-attachments
+  CAFile: /config/storage.crt
+  AccessKeyIDFile: /config/storage-access
+  SecretAccessKeyFile: /config/storage-secret
+  RequestTimeoutMillis: 1500
+TLS:
+  CertFile: /config/server.crt
+  KeyFile: /config/server.key
+Identity:
+  Issuer: https://127.0.0.1:9443/realms/test
+  CAFile: /config/issuer.crt
+  ClientID: ticket-web
+  Audience: ticket-api
+Postgres:
+  Address: postgres.test:5432
+  Database: attachments
+  User: attachments_app
+  PasswordFile: /config/password
+  CAFile: /config/ca.crt
+  MaxConns: 8
