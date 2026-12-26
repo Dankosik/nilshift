@@ -57,7 +57,7 @@ func newServiceContext(parent context.Context, c Config, spaceID, actor int64, a
 		if err != nil {
 			return nil, err
 		}
-		s.Notes.DB = pool
+		s.Notes = postgresNotes(pool, spaceID)
 		if err := s.Notes.Check(ctx); err != nil {
 			return nil, errors.Join(err, s.Close(parent))
 		}

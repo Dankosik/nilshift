@@ -222,7 +222,7 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 	if writer.Ping(ctx) != nil || reader.Ping(ctx) != nil {
 		t.Fatal("application login failed")
 	}
-	notes := Notes{DB: reader, SpaceID: 1}
+	notes := postgresNotes(reader, 1)
 	cache, witness := newDisplayCache(t), newDisplayCache(t)
 	adminOpts := *witness.Options()
 	adminPassword, err := os.ReadFile("/run/probe/valkey_admin")
@@ -365,7 +365,7 @@ func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
 		t.Fatal("shared pool failed")
 	}
 	t.Cleanup(shared.Close)
-	sharedNotes := Notes{DB: shared, SpaceID: 1}
+	sharedNotes := postgresNotes(shared, 1)
 	if sharedNotes.Check(ctx) != nil {
 		t.Fatal("shared pool readiness check failed")
 	}
@@ -517,7 +517,7 @@ func (e *previewEnv) pools(t *testing.T, ctx context.Context) {
 		t.Fatal("cache seed failed")
 	}
 	e.trace.reset()
-	view := NewPreview(Notes{DB: single, SpaceID: 1}, e.cache)
+	view := NewPreview(postgresNotes(single, 1), e.cache)
 	busy, err := single.Acquire(ctx)
 	if err != nil {
 		t.Fatal("could not borrow the database connection")

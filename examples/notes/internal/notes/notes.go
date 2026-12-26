@@ -23,8 +23,27 @@ var (
 )
 
 type Notes struct {
-	DB      *pgxpool.Pool
-	SpaceID int64
+	DB           *pgxpool.Pool
+	SpaceID      int64
+	displaySlots chan struct{}
+}
+
+func postgresNotes(pool *pgxpool.Pool, spaceID int64) Notes {
+	const writeAndReadinessReserve = 2
+	limit := max(1, pool.Stat().MaxConns()-writeAndReadinessReserve)
+	return Notes{DB: pool, SpaceID: spaceID, displaySlots: make(chan struct{}, limit)}
+}
+
+func (n Notes) loadDisplay(ctx context.Context, id int64) (Note, error) {
+	if n.DB != nil {
+		select {
+		case n.displaySlots <- struct{}{}:
+			defer func() { <-n.displaySlots }()
+		default:
+			return Note{}, ErrUnavailable
+		}
+	}
+	return n.Get(ctx, id)
 }
 
 func (n Notes) db() postgres.Operation {

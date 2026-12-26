@@ -54,7 +54,7 @@ func NewPreview(notes Notes, cache *redis.Client) *Preview {
 }
 
 func newPreview(notes Notes, cache *redis.Client, draining func() bool) *Preview {
-	return &Preview{spaceID: notes.SpaceID, load: notes.Get, cache: cache, draining: draining}
+	return &Preview{spaceID: notes.SpaceID, load: notes.loadDisplay, cache: cache, draining: draining}
 }
 
 func (p *Preview) isDraining() bool {
