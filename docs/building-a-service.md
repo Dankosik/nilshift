@@ -77,7 +77,9 @@ Give each attempt a limited right to publish. A newer claim supersedes the older
 
 With Node and npm available, run `just generate-typescript <openapi.yaml> <client.d.ts>` for your service and use the generated paths with `openapi-fetch`. Regenerate when the service contract changes. The generator and compiler install in a temporary directory. Go builds and ordinary Go checks remain independent of Node. Run `just check-typescript` with local Docker to verify the examples against their HTTP services.
 
-Tickets persists the caller, tenant, intent, key and original replay deadline before sending. On restart, recover a missing receipt only within that window and under the same identity. Once the resource link is known, resume by reading it. Preserve a decision to stop automatic retries across sign-ins. A product owns secure storage, authentication and the waiting budget. Keep credentials and payment tokens out of logs and persisted client state. Treat generated types as compile-time checks. Reject monetary values outside JavaScript’s safe integer range or use an exact representation end to end.
+Tickets persists the caller, tenant, intent, key and original replay deadline before sending. On restart, recover a missing receipt only within that window and under the same identity. Once the resource link is known, resume by reading it. Preserve a decision to stop automatic retries across sign-ins.
+
+The product owns secure storage, authentication and the waiting budget. Supply the verified identity and access token from the same login and bind the API origin to the tenant. Keep credentials and payment tokens out of logs and persisted client state. Treat generated types as compile-time checks. Reject monetary values outside JavaScript’s safe integer range or use an exact representation end to end.
 
 ## 4. Morning handoff checklist
 

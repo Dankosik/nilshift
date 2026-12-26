@@ -17,7 +17,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -25,7 +25,7 @@ const (
 	comparisonV1  = 1
 	responseV1    = 1
 	commitReserve = 550 * time.Millisecond
-	WriteReserve  = commitReserve + correlation.CallerReserve
+	WriteReserve  = commitReserve + budget.CallerReserve
 )
 
 type Actor struct {

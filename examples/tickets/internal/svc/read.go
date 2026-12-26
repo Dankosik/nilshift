@@ -12,7 +12,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 var (
@@ -67,7 +67,7 @@ func (s Service) CheckAccess(ctx context.Context) error {
 }
 
 func (s Service) Authorize(parent context.Context, tenantID, issuer, subject string) (Actor, error) {
-	ctx, cancel := correlation.OperationContext(parent, readTimeout)
+	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	userID, err := export.Resolve(ctx, s.Pool, issuer, subject)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -96,7 +96,7 @@ type ExportStatus struct {
 }
 
 func (s Service) GetExport(parent context.Context, actor Actor, id string) (ExportStatus, error) {
-	ctx, cancel := correlation.OperationContext(parent, readTimeout)
+	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	return s.db().Read(ctx, "status", func(conn *pgx.Conn) (ExportStatus, error) {
 		var status ExportStatus
@@ -117,7 +117,7 @@ func visibilityError(state string, err error) error {
 }
 
 func (s Service) File(parent context.Context, actor Actor, id string) ([]byte, error) {
-	ctx, cancel := correlation.OperationContext(parent, readTimeout)
+	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	type file struct {
 		state   string
