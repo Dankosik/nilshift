@@ -146,7 +146,6 @@ func TestReasonErrorsImplementJobReason(t *testing.T) {
 		{payworker.ErrRejected, "payment_rejected"},
 		{payworker.ErrUnconfirmed, "payment_unconfirmed"},
 		{payworker.ErrInvalidReply, "payment_invalid_reply"},
-		{payworker.ErrProcessing, "payment_processing"},
 	} {
 		re, ok := errors.AsType[jobs.ReasonError](tc.err)
 		if !ok || re.JobReason() != tc.want || tc.err.Error() != tc.want {

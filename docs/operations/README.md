@@ -87,6 +87,8 @@ Rollback requires a build that enforces the declared mode and understands every 
 
 ### Overdue payments
 
+Confirmed processing keeps the reservation held. The settlement worker defers its next status inquiry without spending a retry attempt. It stops polling at the payment deadline and leaves the payment eligible for reconciliation. An inquiry already in flight can still establish a terminal result. A completed job alone does not establish settlement. Choose a polling interval that fits provider limits and the number of payments in flight.
+
 Payments owns manual review. Use the read-only saga view to count uncertain or processing payments past their payment deadline and find the oldest delay. An overdue payment without a live settlement job gets one automatic status inquiry, even if queue history is missing. A scan takes one unlocked payment at a time. Size the scan cadence against the product backlog and provider limits.
 
 The worker marks the payment for review before contacting the provider. If the inquiry is interrupted or inconclusive, keep the reservation held. After provider recovery, an authorized Payments operator can enqueue a reconciliation job through River with the original payment ID. This job only requests status. Verify the terminal fact, any required publication and the dependent reservation decision separately. Escalate missing or conflicting evidence to the provider.

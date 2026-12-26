@@ -182,6 +182,8 @@ type StartPaymentRequest struct {
 	// PayBySeconds Seconds allowed for the worker to claim dispatch in the database.
 	// Omit this field or send null or zero for the 900-second default.
 	// Once authorized, the provider call may start or finish after the deadline.
+	// After confirmed processing, the deadline ends routine status polling.
+	// Reconciliation may continue until the payment outcome is known.
 	PayBySeconds int64 `json:"pay_by_seconds"`
 
 	// PaymentToken At most 256 UTF-8 bytes, without control characters or surrounding whitespace.
