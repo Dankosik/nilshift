@@ -44,7 +44,9 @@ func cleanupConfig(t *testing.T, db database, s *seaweed.Server) cleanup.Config 
 
 func openCleanup(t *testing.T, cfg cleanup.Config) *cleanup.Reconciler {
 	t.Helper()
-	pool, err := postgres.NewWorkerPool(t.Context(), "attachments", cfg.Postgres)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool, err := postgres.NewWorkerPool(ctx, "attachments", cfg.Postgres)
 	check(t, err)
 	t.Cleanup(pool.Close)
 	worker, err := cleanup.Open(pool, cfg)
