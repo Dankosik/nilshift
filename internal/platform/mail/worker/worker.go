@@ -111,11 +111,15 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) err
 }
 
 func (*Worker) NextRetry(job *river.Job[mailenqueue.Args]) time.Time {
+	if !job.Args.RetryAt.After(time.Now()) {
+		return time.Time{}
+	}
 	return job.Args.RetryAt
 }
 
 type deliveryAttempt struct {
 	delivery     Delivery
+	dbSendBy     time.Time
 	sendDeadline time.Time
 }
 
@@ -290,6 +294,9 @@ func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue
 	}
 	if limit, ok := errors.AsType[*mail.RateLimitError](sendErr); ok && limit != nil && limit.RetryAfter > 0 {
 		job.Args.RetryAt = time.Now().Add(limit.RetryAfter)
+		if job.Args.RetryAt.After(attempt.dbSendBy) {
+			job.Args.RetryAt = attempt.dbSendBy
+		}
 		if limit.Kind == mail.RequestRate {
 			return w.deferSubmission(ctx, job, limit.RetryAfter)
 		}
@@ -346,7 +353,7 @@ func loadDelivery(ctx context.Context, db rowQuerier, id string, lock bool) (del
 		return deliveryRow{}, err
 	}
 	return deliveryRow{
-		attempt: deliveryAttempt{delivery: delivery, sendDeadline: queryStart.Add(sendBy.Sub(dbStatementStart))},
+		attempt: deliveryAttempt{delivery: delivery, dbSendBy: sendBy, sendDeadline: queryStart.Add(sendBy.Sub(dbStatementStart))},
 		status:  status,
 	}, nil
 }
