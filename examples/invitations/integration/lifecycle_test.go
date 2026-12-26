@@ -29,6 +29,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -36,7 +37,6 @@ import (
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/oidc"
-	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
 
@@ -451,7 +451,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 	})
 }
 
-func refuseStartup(t *testing.T, bin string, cfg app.Config, cause string, gate *pgtest.Gate) {
+func refuseStartup(t *testing.T, bin string, cfg app.Config, cause string, gate *postgrestest.Gate) {
 	t.Helper()
 	dir := t.TempDir()
 	cfgPath := writeJSONFile(t, dir, "service.yaml", cfg)
