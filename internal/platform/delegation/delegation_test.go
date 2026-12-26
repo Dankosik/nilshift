@@ -598,7 +598,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 		defer cancel()
 		_, err = health.NewHealthClient(conn).Check(ctx, &health.HealthCheckRequest{})
-		if !rpcclient.NotInvoked(err) {
+		if !rpcclient.StoppedBeforeDispatch(err) {
 			t.Fatalf("expected local refusal, got %v", err)
 		}
 		w := httptest.NewRecorder()
@@ -656,4 +656,30 @@ func TestWriteRPCProblems(t *testing.T) {
 			t.Fatalf("canceled parent wrote read problem: %s", w.Body.String())
 		}
 	})
+
+	for _, tc := range []struct {
+		name     string
+		op       delegation.RPCOperation
+		code     codes.Code
+		facts    delegation.RPCEvidence
+		wantHTTP int
+		wantCode string
+	}{
+		{"zero_operation", "", codes.Unavailable, delegation.RPCEvidence{}, 500, "outcome_unknown"},
+		{"unknown_operation", "other", codes.FailedPrecondition, delegation.RPCEvidence{}, 422, "idempotency_payload_mismatch"},
+		{"read_unknown_status", delegation.ReadOperation, codes.Unknown, delegation.RPCEvidence{}, 500, "internal"},
+		{"local_exhausted", delegation.WriteOperation, codes.ResourceExhausted, delegation.RPCEvidence{BeforeDispatch: true}, 502, "invalid_reply"},
+		{"local_exhausted_with_confirmation", delegation.WriteOperation, codes.ResourceExhausted, delegation.RPCEvidence{BeforeDispatch: true, OwnerConfirmedUncommitted: true}, 503, "dependency_unavailable"},
+		{"local_unavailable", delegation.WriteOperation, codes.Unavailable, delegation.RPCEvidence{BeforeDispatch: true}, 503, "dependency_unavailable"},
+		{"local_internal", delegation.WriteOperation, codes.Internal, delegation.RPCEvidence{BeforeDispatch: true}, 500, "internal"},
+		{"local_canceled", delegation.WriteOperation, codes.Canceled, delegation.RPCEvidence{BeforeDispatch: true}, 500, "internal"},
+		{"local_unknown_status", delegation.WriteOperation, codes.Unknown, delegation.RPCEvidence{BeforeDispatch: true}, 500, "outcome_unknown"},
+	} {
+		t.Run("formatter/"+tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/op", nil)
+			delegation.WriteRPCProblem(w, r, status.Error(tc.code, tc.code.String()), tc.op, tc.facts)
+			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
+		})
+	}
 }

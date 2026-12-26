@@ -35,22 +35,35 @@ func WriteExchangeProblem(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-type RPCOutcome struct {
-	Read         bool
-	BeforeInvoke bool
-	Expired      bool
-	Uncommitted  bool
+type RPCOperation string
+
+const (
+	ReadOperation  RPCOperation = "read"
+	WriteOperation RPCOperation = "write"
+)
+
+type RPCEvidence struct {
+	BeforeDispatch            bool
+	OwnerConfirmedUncommitted bool
+	Expired                   bool
 }
 
 func (e *Exchanger) WriteRPCWriteProblem(w http.ResponseWriter, r *http.Request, err error, creds Credentials, trailer metadata.MD) {
-	WriteRPCProblem(w, r, err, RPCOutcome{BeforeInvoke: rpcclient.NotInvoked(err), Expired: e.Expired(creds), Uncommitted: peer.Uncommitted(trailer)})
+	WriteRPCProblem(w, r, err, WriteOperation, RPCEvidence{
+		BeforeDispatch:            rpcclient.StoppedBeforeDispatch(err),
+		Expired:                   e.Expired(creds.Access),
+		OwnerConfirmedUncommitted: peer.Uncommitted(trailer),
+	})
 }
 
 func (e *Exchanger) WriteRPCReadProblem(w http.ResponseWriter, r *http.Request, err error, creds Credentials, trailer metadata.MD) {
-	WriteRPCProblem(w, r, err, RPCOutcome{Read: true, Expired: e.Expired(creds), Uncommitted: peer.Uncommitted(trailer)})
+	WriteRPCProblem(w, r, err, ReadOperation, RPCEvidence{
+		Expired:                   e.Expired(creds.Access),
+		OwnerConfirmedUncommitted: peer.Uncommitted(trailer),
+	})
 }
 
-func WriteRPCProblem(w http.ResponseWriter, r *http.Request, err error, outcome RPCOutcome) {
+func WriteRPCProblem(w http.ResponseWriter, r *http.Request, err error, op RPCOperation, facts RPCEvidence) {
 	if errors.Is(r.Context().Err(), context.Canceled) {
 		return
 	}
@@ -58,28 +71,43 @@ func WriteRPCProblem(w http.ResponseWriter, r *http.Request, err error, outcome 
 	switch {
 	case code == codes.InvalidArgument:
 		web.Problem(w, http.StatusBadRequest)
+		return
 	case code == codes.PermissionDenied:
 		web.Problem(w, http.StatusForbidden)
-	case code == codes.Unauthenticated && outcome.Expired:
+		return
+	case code == codes.Unauthenticated && facts.Expired:
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		web.Problem(w, http.StatusUnauthorized)
+		return
 	case code == codes.Unauthenticated:
 		web.DependencyUnavailable(w)
-	case outcome.Read && code == codes.NotFound:
+		return
+	case op == ReadOperation && code == codes.NotFound:
 		web.Problem(w, http.StatusNotFound)
-	case !outcome.Read && code == codes.FailedPrecondition:
+		return
+	case op != ReadOperation && code == codes.FailedPrecondition:
 		web.IdempotencyPayloadMismatch(w)
-	case !outcome.Read && !outcome.BeforeInvoke && !outcome.Uncommitted:
-		web.OutcomeUnknown(w)
-	case code == codes.DeadlineExceeded:
-		web.Problem(w, http.StatusGatewayTimeout)
-	case code == codes.ResourceExhausted && !outcome.Uncommitted:
-		web.Problem(w, http.StatusBadGateway)
-	case code == codes.Unavailable || code == codes.ResourceExhausted:
-		web.DependencyUnavailable(w)
-	case !outcome.Read && code != codes.Internal && code != codes.Canceled:
-		web.OutcomeUnknown(w)
-	default:
-		web.Problem(w, http.StatusInternalServerError)
+		return
 	}
+	if op == ReadOperation || facts.BeforeDispatch || facts.OwnerConfirmedUncommitted {
+		switch {
+		case code == codes.DeadlineExceeded:
+			web.Problem(w, http.StatusGatewayTimeout)
+			return
+		case code == codes.ResourceExhausted && !facts.OwnerConfirmedUncommitted:
+			web.Problem(w, http.StatusBadGateway)
+			return
+		case code == codes.Unavailable || code == codes.ResourceExhausted:
+			web.DependencyUnavailable(w)
+			return
+		case code == codes.Internal || code == codes.Canceled:
+			web.Problem(w, http.StatusInternalServerError)
+			return
+		}
+	}
+	if op == ReadOperation {
+		web.Problem(w, http.StatusInternalServerError)
+		return
+	}
+	web.OutcomeUnknown(w)
 }

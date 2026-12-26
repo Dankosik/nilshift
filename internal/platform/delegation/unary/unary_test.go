@@ -237,15 +237,15 @@ func TestWriteDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		stage     unary.Stage
-		kind      unary.Kind
+		kind      delegation.RPCOperation
 		confirmed bool
 		want      int
 		code      string
 	}{
-		{"local", unary.BeforeInvoke, unary.WriteOperation, false, 504, "timeout"},
-		{"possible", unary.RPC, unary.WriteOperation, false, 500, "outcome_unknown"},
-		{"confirmed", unary.RPC, unary.WriteOperation, true, 504, "timeout"},
-		{"read", unary.RPC, unary.ReadOperation, false, 504, "timeout"},
+		{"local", unary.BeforeDispatch, delegation.WriteOperation, false, 504, "timeout"},
+		{"possible", unary.RPC, delegation.WriteOperation, false, 500, "outcome_unknown"},
+		{"confirmed", unary.RPC, delegation.WriteOperation, true, 504, "timeout"},
+		{"read", unary.RPC, delegation.ReadOperation, false, 504, "timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent, cancel := context.WithTimeout(f.ctx, 600*time.Millisecond)
@@ -265,7 +265,7 @@ func TestWriteDelivery(t *testing.T) {
 			before := f.calls.Load()
 			reply, err := call(parent, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: tc.name})
 			failure, ok := errors.AsType[*unary.CallError](err)
-			if reply != nil || !ok || status.Code(err) != codes.DeadlineExceeded || failure.Stage != tc.stage || failure.Kind != tc.kind || failure.Uncommitted != tc.confirmed {
+			if reply != nil || !ok || status.Code(err) != codes.DeadlineExceeded || failure.Stage != tc.stage || failure.Kind != tc.kind || failure.OwnerConfirmedUncommitted != tc.confirmed {
 				t.Fatalf("unexpected result %+v, %+v", reply, err)
 			}
 			calls := int32(1)
@@ -422,7 +422,7 @@ func TestRefusalsBeforeClient(t *testing.T) {
 		}
 		return err
 	}
-	err := invoke(f.ctx, new(unary.Target[health.HealthClient]), "create", unary.BeforeInvoke)
+	err := invoke(f.ctx, new(unary.Target[health.HealthClient]), "create", unary.BeforeDispatch)
 	if !errors.Is(err, identity.ErrConfig) {
 		t.Fatal(err)
 	}
@@ -453,7 +453,7 @@ func TestRefusalsBeforeClient(t *testing.T) {
 				cancel()
 			}
 		})
-		err := invoke(ctx, target, "create", unary.BeforeInvoke)
+		err := invoke(ctx, target, "create", unary.BeforeDispatch)
 		if status.Code(err) != codes.Canceled {
 			t.Fatal(err)
 		}
@@ -464,7 +464,7 @@ func TestRefusalsBeforeClient(t *testing.T) {
 				f.iss.Clock.Add(30)
 			}
 		})
-		err := invoke(f.ctx, target, "create", unary.BeforeInvoke)
+		err := invoke(f.ctx, target, "create", unary.BeforeDispatch)
 		checkProblem(t, r, err, 401, "unauthorized")
 	})
 }
@@ -584,7 +584,7 @@ func TestConcurrentCalls(t *testing.T) {
 		wg.Go(func() {
 			reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: name})
 			failure, ok := errors.AsType[*unary.CallError](err)
-			if reply != nil || !ok || status.Code(err) != codes.Unavailable || failure.Uncommitted != (name == "private-user") {
+			if reply != nil || !ok || status.Code(err) != codes.Unavailable || failure.OwnerConfirmedUncommitted != (name == "private-user") {
 				t.Errorf("unexpected concurrent result for %q: %v, %v", name, reply, err)
 			}
 		})

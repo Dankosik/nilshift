@@ -22,25 +22,20 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-type (
-	Stage string
-	Kind  string
-)
+type Stage string
 
 const (
 	Exchange       Stage = "exchange"
-	BeforeInvoke   Stage = "before_invoke"
+	BeforeDispatch Stage = "before_invoke"
 	RPC            Stage = "rpc"
-	ReadOperation  Kind  = "read"
-	WriteOperation Kind  = "write"
 )
 
 type CallError struct {
-	Stage       Stage
-	Kind        Kind
-	Uncommitted bool
-	Expired     bool
-	cause       error
+	Stage                     Stage
+	Kind                      delegation.RPCOperation
+	OwnerConfirmedUncommitted bool
+	Expired                   bool
+	cause                     error
 }
 
 func (f *CallError) Error() string {
@@ -52,7 +47,7 @@ func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
 	evidence := "none"
 	if f.Stage != RPC {
 		evidence = "local"
-	} else if f.Uncommitted {
+	} else if f.OwnerConfirmedUncommitted {
 		evidence = "owner"
 	}
 	var fields []slog.Attr
@@ -78,16 +73,16 @@ func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
 type method[C, Q, R any] = func(C, context.Context, *Q, ...grpc.CallOption) (*R, error)
 
 func Read[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, invoke method[C, Q, R], req *Q) (*R, error) {
-	return call(ctx, target, scopes, invoke, req, ReadOperation)
+	return call(ctx, target, scopes, invoke, req, delegation.ReadOperation)
 }
 
 func Write[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, invoke method[C, Q, R], req *Q) (*R, error) {
-	return call(ctx, target, scopes, invoke, req, WriteOperation)
+	return call(ctx, target, scopes, invoke, req, delegation.WriteOperation)
 }
 
-func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, invoke method[C, Q, R], req *Q, kind Kind) (*R, error) {
+func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, invoke method[C, Q, R], req *Q, kind delegation.RPCOperation) (*R, error) {
 	if !target.Valid() || invoke == nil {
-		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: BeforeInvoke, cause: identity.ErrConfig})
+		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: BeforeDispatch, cause: identity.ErrConfig})
 	}
 	stage, cancel := rpcclient.WithReserve(ctx, budget.CallerReserve)
 	defer cancel()
@@ -99,13 +94,13 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 		})
 	}
 	outgoing := metadata.NewOutgoingContext(stage, nil)
-	if ex.Expired(creds) {
+	if ex.Expired(creds.Access) {
 		return nil, target.reportFailure(ctx, &CallError{
-			Kind: kind, Stage: BeforeInvoke, Expired: true, cause: status.Error(codes.Unauthenticated, "expired"),
+			Kind: kind, Stage: BeforeDispatch, Expired: true, cause: status.Error(codes.Unauthenticated, "expired"),
 		})
 	}
 	if err := stage.Err(); err != nil {
-		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: BeforeInvoke, cause: status.FromContextError(err).Err()})
+		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: BeforeDispatch, cause: status.FromContextError(err).Err()})
 	}
 	var trailer metadata.MD
 	reply, err := invoke(target.client, outgoing, req, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
@@ -113,13 +108,15 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 		return reply, nil
 	}
 	at := RPC
-	if rpcclient.NotInvoked(err) {
-		at = BeforeInvoke
+	if rpcclient.StoppedBeforeDispatch(err) {
+		at = BeforeDispatch
 	}
 	code := status.Code(err)
 	return nil, target.reportFailure(ctx, &CallError{
-		Kind: kind, Stage: at, Uncommitted: peer.Uncommitted(trailer),
-		Expired: ex.Expired(creds), cause: status.Error(code, code.String()),
+		Kind: kind, Stage: at,
+		OwnerConfirmedUncommitted: peer.Uncommitted(trailer),
+		Expired:                   ex.Expired(creds.Access),
+		cause:                     status.Error(code, code.String()),
 	})
 }
 
@@ -136,8 +133,9 @@ func WriteProblem(w http.ResponseWriter, r *http.Request, err error) {
 		delegation.WriteExchangeProblem(w, r, f)
 		return
 	}
-	delegation.WriteRPCProblem(w, r, f, delegation.RPCOutcome{
-		Read: f.Kind == ReadOperation, BeforeInvoke: f.Stage == BeforeInvoke,
-		Expired: f.Expired, Uncommitted: f.Uncommitted,
+	delegation.WriteRPCProblem(w, r, f, f.Kind, delegation.RPCEvidence{
+		BeforeDispatch:            f.Stage == BeforeDispatch,
+		Expired:                   f.Expired,
+		OwnerConfirmedUncommitted: f.OwnerConfirmedUncommitted,
 	})
 }

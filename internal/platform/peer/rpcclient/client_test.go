@@ -122,8 +122,8 @@ func TestClientReservesTimeForCaller(t *testing.T) {
 			if remaining != tc.want || status.Code(err) != codes.DeadlineExceeded || parent.Err() != nil {
 				t.Errorf("parent %s: budget %s, error %v, parent error %v", tc.parent, remaining, err, parent.Err())
 			}
-			if NotInvoked(err) != (tc.want == 0) {
-				t.Errorf("parent %s: NotInvoked = %t with %s available", tc.parent, NotInvoked(err), tc.want)
+			if StoppedBeforeDispatch(err) != (tc.want == 0) {
+				t.Errorf("parent %s: StoppedBeforeDispatch = %t with %s available", tc.parent, StoppedBeforeDispatch(err), tc.want)
 			}
 			var event struct {
 				Level     string `json:"level"`
@@ -216,11 +216,11 @@ func TestClientExpiredStageBeforeDispatch(t *testing.T) {
 					t.Fatal("sent a request after stage cancellation")
 					return nil
 				}, grpc.Trailer(&trailer))
-			if !NotInvoked(err) || !NotInvoked(fmt.Errorf("create invitation: %w", err)) || len(trailer) != 0 {
+			if !StoppedBeforeDispatch(err) || !StoppedBeforeDispatch(fmt.Errorf("create invitation: %w", err)) || len(trailer) != 0 {
 				t.Fatalf("want local refusal without trailers, got %v and %v", err, trailer)
 			}
 			plain := status.Error(want, ctx.Err().Error())
-			if !errors.Is(err, plain) || status.Convert(err).Message() != ctx.Err().Error() || NotInvoked(plain) {
+			if !errors.Is(err, plain) || status.Convert(err).Message() != ctx.Err().Error() || StoppedBeforeDispatch(plain) {
 				t.Fatalf("local refusal must preserve the status and remain distinct from it: %v", err)
 			}
 			var event struct {
@@ -308,7 +308,7 @@ func TestClientHealthLimitsAndCancellation(t *testing.T) {
 		t.Fatal("expected a request at the exact wire limit")
 	}
 	probe.SetServingStatus(req.GetService(), healthpb.HealthCheckResponse_SERVING)
-	if _, err := client.Check(t.Context(), req); err != nil || NotInvoked(err) {
+	if _, err := client.Check(t.Context(), req); err != nil || StoppedBeforeDispatch(err) {
 		t.Fatalf("at limit: %v", err)
 	}
 	req.Service += "x"
@@ -318,15 +318,15 @@ func TestClientHealthLimitsAndCancellation(t *testing.T) {
 	if _, err := client.List(t.Context(), &healthpb.HealthListRequest{}); status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("oversized response: %v", err)
 	}
-	if _, err := client.Check(t.Context(), &healthpb.HealthCheckRequest{Service: "unknown"}); status.Code(err) != codes.NotFound || NotInvoked(err) || strings.Contains(err.Error(), "unknown service") {
+	if _, err := client.Check(t.Context(), &healthpb.HealthCheckRequest{Service: "unknown"}); status.Code(err) != codes.NotFound || StoppedBeforeDispatch(err) || strings.Contains(err.Error(), "unknown service") {
 		t.Fatalf("expected redacted status, got %v", err)
 	}
 	var trailer metadata.MD
 	_, err = client.Check(t.Context(), &healthpb.HealthCheckRequest{Service: "timeout"}, grpc.Trailer(&trailer))
-	if status.Code(err) != codes.DeadlineExceeded || NotInvoked(err) || !slices.Equal(trailer.Get("write-outcome"), []string{"uncommitted"}) {
+	if status.Code(err) != codes.DeadlineExceeded || StoppedBeforeDispatch(err) || !slices.Equal(trailer.Get("write-outcome"), []string{"uncommitted"}) {
 		t.Fatalf("expected remote timeout with trailer, got %v and %v", err, trailer)
 	}
-	if _, err := client.Check(ctx, &healthpb.HealthCheckRequest{Service: "block"}); status.Code(err) != codes.Canceled || NotInvoked(err) {
+	if _, err := client.Check(ctx, &healthpb.HealthCheckRequest{Service: "block"}); status.Code(err) != codes.Canceled || StoppedBeforeDispatch(err) {
 		t.Fatalf("canceled request: %v", err)
 	}
 	select {
