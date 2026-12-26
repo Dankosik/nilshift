@@ -66,7 +66,7 @@ func Match(ctx context.Context, tx pgx.Tx, d inbox.Delivery) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	found, err := inbox.Match(ctx, tx, d.LogicalConsumer, id)
+	found, err := d.Match(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
@@ -97,7 +97,7 @@ func Match(ctx context.Context, tx pgx.Tx, d inbox.Delivery) (bool, error) {
 		return false, inbox.ErrConflict
 	}
 	if !found {
-		found, err = inbox.Match(ctx, tx, d.LogicalConsumer, id)
+		found, err = d.Match(ctx, tx, id)
 		if err != nil || !found {
 			return false, err
 		}

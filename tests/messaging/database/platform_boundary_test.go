@@ -87,7 +87,7 @@ func TestPublicationDecisions(t *testing.T) {
 						if err != nil {
 							return err
 						}
-						return inbox.ApplyTx(work, tx, d, id, func(work context.Context, tx pgx.Tx) error {
+						return d.ApplyTx(work, tx, id, func() error {
 							if _, err := inserter.InsertTx(work, tx, followUp{EventID: id.ID}, nil); err != nil {
 								return err
 							}

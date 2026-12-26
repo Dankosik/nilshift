@@ -23,6 +23,7 @@ type Delivery struct {
 	Sequence        uint64        `json:"Sequence"`
 	Message         event.Message `json:"Message"`
 	Final           bool          `json:"Final"`
+	reservation     *redriveReceipt
 }
 
 type Apply func(context.Context, pgx.Tx, Delivery) error
@@ -33,22 +34,23 @@ func Handle[T any](decode func(event.Message) (event.Identity, T, error), effect
 		if err != nil {
 			return err
 		}
-		return ApplyTx(ctx, tx, d, id, func(ctx context.Context, tx pgx.Tx) error {
+		return d.ApplyTx(ctx, tx, id, func() error {
 			return effect(ctx, tx, d, id, fact)
 		})
 	}
 }
 
-func ApplyTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, effect func(context.Context, pgx.Tx) error) error {
-	if consumeRedrive(ctx, tx, d.LogicalConsumer, id) {
-		return effect(ctx, tx)
+func (d Delivery) ApplyTx(ctx context.Context, tx pgx.Tx, id event.Identity, effect func() error) error {
+	if d.reserved(tx, id) {
+		d.reservation.release()
+		return effect()
 	}
 	inserted, err := recordReceiptTx(ctx, tx, d, id)
 	if err != nil {
 		return err
 	}
 	if inserted {
-		return effect(ctx, tx)
+		return effect()
 	}
 	deliveryLogger(d).InfoContext(ctx, "inbox_duplicate", slog.String("event_id", id.ID))
 	return nil
@@ -78,7 +80,7 @@ func recordReceiptTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identi
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	found, err := Match(ctx, tx, d.LogicalConsumer, id)
+	found, err := d.Match(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
@@ -92,14 +94,14 @@ type RowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func Match(ctx context.Context, db RowQuerier, logicalConsumer string, id event.Identity) (bool, error) {
-	if pendingRedrive(ctx, db, logicalConsumer, id) != nil {
+func (d Delivery) Match(ctx context.Context, db RowQuerier, id event.Identity) (bool, error) {
+	if d.reserved(db, id) {
 		return false, nil
 	}
 	var saved event.Identity
 	err := db.QueryRow(ctx, `SELECT event_id::text, subject, ce_source, ce_type, ce_subject,
         ce_time_raw, ce_dataschema, ce_entityrevision, ce_causationid, payload_sha256
-        FROM app.inbox WHERE logical_consumer=$1 AND event_id=$2`, logicalConsumer, id.ID).
+        FROM app.inbox WHERE logical_consumer=$1 AND event_id=$2`, d.LogicalConsumer, id.ID).
 		Scan(&saved.ID, &saved.Subject, &saved.Source, &saved.Type, &saved.Entity,
 			&saved.TimeRaw, &saved.Schema, &saved.Revision, &saved.CausationID, &saved.SHA256)
 	if errors.Is(err, pgx.ErrNoRows) {
