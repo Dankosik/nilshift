@@ -44,7 +44,13 @@ func (s Service) CheckSchema(ctx context.Context) error {
 	if _, err := s.Pool.Exec(ctx, metadataSQL+" LIMIT 0", nil, nil, nil); err != nil {
 		return err
 	}
-	_, err := s.Pool.Exec(ctx, fileSQL+" LIMIT 0", nil, nil, nil)
+	if _, err := s.Pool.Exec(ctx, fileSQL+" LIMIT 0", nil, nil, nil); err != nil {
+		return err
+	}
+	if _, err := s.Pool.Exec(ctx, currentTicketSQL+" LIMIT 0", nil, nil, nil); err != nil {
+		return err
+	}
+	_, err := s.Pool.Exec(ctx, assignmentHistorySQL+" LIMIT 0", nil, nil, nil, nil, nil)
 	return err
 }
 
@@ -55,7 +61,15 @@ func (s Service) CheckAccess(ctx context.Context) error {
 		AND has_table_privilege('app.ticket_exports', 'SELECT')
 		AND has_column_privilege('app.ticket_members', 'lock_anchor','UPDATE')
 		AND (SELECT bool_and(has_column_privilege('app.ticket_members',col,'SELECT'))
-		     FROM unnest(ARRAY['tenant_id','user_id','active','can_export']) col)
+		     FROM unnest(ARRAY['tenant_id','user_id','active','can_export','can_reassign','can_view','can_view_history']) col)
+		AND (SELECT bool_and(has_column_privilege('app.tickets',col,'SELECT'))
+		     FROM unnest(ARRAY['tenant_id','ticket_id','assignee_id','revision']) col)
+		AND has_column_privilege('app.tickets','assignee_id','UPDATE')
+		AND has_column_privilege('app.tickets','revision','UPDATE')
+		AND has_table_privilege('app.ticket_assignment_change','SELECT')
+		AND (SELECT bool_and(has_column_privilege('app.ticket_assignment_change',col,'INSERT'))
+		     FROM unnest(ARRAY['tenant_id','ticket_id','revision','actor_id','previous_assignee_id',
+		                       'new_assignee_id','intermediary_peer','intermediary_client_id']) col)
 		AND (SELECT bool_and(has_column_privilege('app.ticket_exports',col,'INSERT'))
 		     FROM unnest(ARRAY['export_id','tenant_id','user_id','intent_version','format','filter_status','river_job_id']) col)
 		AND has_table_privilege('app.request_receipt','INSERT')
@@ -66,7 +80,16 @@ func (s Service) CheckAccess(ctx context.Context) error {
 	return idempotency.CheckLookupAccess(ctx, s.Pool)
 }
 
-func (s Service) Authorize(parent context.Context, tenantID, issuer, subject string) (Actor, error) {
+type Permission uint8
+
+const (
+	CanExport Permission = iota + 1
+	CanReassign
+	CanView
+	CanViewHistory
+)
+
+func (s Service) Authorize(parent context.Context, tenantID, issuer, subject string, permission Permission) (Actor, error) {
 	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	userID, err := export.Resolve(ctx, s.Pool, issuer, subject)
@@ -76,16 +99,20 @@ func (s Service) Authorize(parent context.Context, tenantID, issuer, subject str
 	if err != nil {
 		return Actor{}, err
 	}
-	var allowed bool
-	err = s.Pool.QueryRow(ctx, `SELECT active AND can_export FROM app.ticket_members
-		WHERE tenant_id=$1 AND user_id=$2`, tenantID, userID).Scan(&allowed)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !allowed {
+	var canExport, canReassign, canView, canViewHistory bool
+	err = s.Pool.QueryRow(ctx, `SELECT can_export, can_reassign, can_view, can_view_history FROM app.ticket_members
+		WHERE tenant_id=$1 AND user_id=$2 AND active`, tenantID, userID).Scan(&canExport, &canReassign, &canView, &canViewHistory)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return Actor{}, ErrForbidden
 	}
 	if err != nil {
 		return Actor{}, err
 	}
-	return Actor{TenantID: tenantID, UserID: userID}, nil
+	if permission == CanExport && canExport || permission == CanReassign && canReassign ||
+		permission == CanView && canView || permission == CanViewHistory && canViewHistory {
+		return Actor{TenantID: tenantID, UserID: userID}, nil
+	}
+	return Actor{}, ErrForbidden
 }
 
 type ExportStatus struct {

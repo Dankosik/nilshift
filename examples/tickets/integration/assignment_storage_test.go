@@ -1,0 +1,149 @@
+//go:build integration
+
+package integration_test
+
+import (
+	"io/fs"
+	"testing"
+	"testing/fstest"
+	"uuid"
+
+	"example.com/backend/examples/tickets"
+	"example.com/backend/examples/tickets/internal/api"
+	"example.com/backend/examples/tickets/internal/svc"
+	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/tests/fixtures/pgtest"
+	"example.com/backend/tests/fixtures/tickettest"
+)
+
+func TestAssignmentUpgrade(t *testing.T) {
+	ctx := t.Context()
+	db := pgtest.Start(t)
+	db.Prepare(t, "tickets", "app,worker")
+	opts := tickets.Migrations()
+	opts.Config = db.Config("tickets_migrator")
+	legacy := opts
+	files := fstest.MapFS{}
+	for _, file := range []string{"00001_receipt.sql", "00002_river.sql", "00003_enqueue.sql", "00004_exports.sql"} {
+		data, err := fs.ReadFile(opts.Base.FS, "migrations/"+file)
+		tickettest.Check(t, err)
+		files[file] = &fstest.MapFile{Data: data}
+	}
+	legacy.Base = migrate.Input{FS: files}
+	_, err := migrate.Run(ctx, legacy)
+	tickettest.Check(t, err)
+	admin := tickettest.Connect(t, db.AdminDSN("tickets"))
+	tickettest.SeedExports(t, admin)
+
+	service := startService(t, db.Config("tickets_app"))
+	first := startInput{
+		actor:   svc.Actor{TenantID: tickettest.TenantID, UserID: tickettest.UserID},
+		key:     uuid.NewV7().String(),
+		request: api.StartTicketExportRequest{Format: api.Csv, Filters: api.TicketFilters{Status: api.Closed}},
+	}
+	worker := tickettest.StartWorker(t, db.Config("tickets_worker"))
+	ready := first.run(ctx, service).accepted(t, idempotency.OutcomeCreated)
+	waitPublished(t, admin, worker, ready)
+	checkCSV := func(id string) {
+		t.Helper()
+		csv, err := service.File(ctx, first.actor, id)
+		if err != nil || string(csv) != tickettest.ClosedCSV {
+			t.Fatalf("unexpected CSV for %s: %q, %v", id, csv, err)
+		}
+	}
+	checkCSV(ready)
+	tickettest.Check(t, worker.Stop())
+	next := first
+	next.key = uuid.NewV7().String()
+	pending := next.run(ctx, service).accepted(t, idempotency.OutcomeCreated)
+
+	applied, err := migrate.Run(ctx, opts)
+	if err != nil || applied == 0 {
+		t.Fatalf("expected assignment migration: applied=%d err=%v", applied, err)
+	}
+	applied, err = migrate.Run(ctx, opts)
+	if err != nil || applied != 0 {
+		t.Fatalf("repeat migration: applied=%d err=%v", applied, err)
+	}
+	var preserved bool
+	tickettest.Check(t, admin.QueryRow(ctx, `
+		SELECT count(*)=4 AND bool_and(assignee_id IS NULL AND revision=1)
+		  AND NOT EXISTS (TABLE app.ticket_assignment_change)
+		  AND (SELECT count(*)=4 AND bool_and(active AND can_export AND NOT can_view
+		       AND NOT can_reassign AND NOT can_view_history) FROM app.ticket_members)
+		FROM app.tickets`).Scan(&preserved))
+	if !preserved {
+		t.Fatal("migration changed existing membership or invented an assignment")
+	}
+	tickettest.Check(t, service.CheckAccess(ctx))
+	tickettest.Check(t, service.CheckSchema(ctx))
+	if first.run(ctx, service).accepted(t, idempotency.OutcomeReplayed) != ready ||
+		next.run(ctx, service).accepted(t, idempotency.OutcomeReplayed) != pending {
+		t.Fatal("migration changed export receipts")
+	}
+	checkCSV(ready)
+	worker = tickettest.StartWorker(t, db.Config("tickets_worker"))
+	waitPublished(t, admin, worker, pending)
+	checkCSV(pending)
+	checkObligations(t, admin, 2)
+}
+
+func TestAssignmentStorage(t *testing.T) {
+	ctx := t.Context()
+	db := tickettest.Start(t)
+	admin := tickettest.Connect(t, db.AdminDSN("tickets"))
+	tickettest.SeedAssignments(t, admin)
+	app := tickettest.Connect(t, db.DSN("tickets_app"))
+	worker := tickettest.Connect(t, db.DSN("tickets_worker"))
+	const (
+		tenant = tickettest.TenantID
+		insert = `INSERT INTO app.ticket_assignment_change
+			(tenant_id,ticket_id,revision,actor_id,previous_assignee_id,new_assignee_id,intermediary_peer,intermediary_client_id)
+			VALUES ($1,42,18,$2,$3,$4,$5,$6)`
+	)
+	expectStorageError(t, worker, "42501", "SELECT assignee_id FROM app.tickets")
+	expectStorageError(t, worker, "42501", "SELECT revision FROM app.tickets")
+	expectStorageError(t, worker, "42501", "SELECT can_reassign FROM app.ticket_members")
+	expectStorageError(t, worker, "42501", "SELECT actor_id FROM app.ticket_assignment_change")
+	expectStorageError(t, app, "42501", "UPDATE app.ticket_members SET can_reassign=true")
+	expectStorageError(t, app, "42501", "UPDATE app.ticket_assignment_change SET actor_id=gen_random_uuid()")
+	expectStorageError(t, app, "42501", "DELETE FROM app.ticket_assignment_change")
+	expectStorageError(t, app, "42501", "TRUNCATE app.ticket_assignment_change")
+	expectStorageError(t, app, "42501", `INSERT INTO app.ticket_assignment_change
+		(tenant_id,ticket_id,revision,actor_id,previous_assignee_id,new_assignee_id,recorded_at)
+		VALUES ($1,42,18,$2,$3,$4,now())`, tenant, tickettest.U7, tickettest.A, tickettest.B)
+	expectStorageError(t, app, "23514", "UPDATE app.tickets SET revision=0")
+	expectStorageError(t, app, "23503", "UPDATE app.tickets SET assignee_id=$1 WHERE tenant_id=$2",
+		tickettest.B, tickettest.OtherTenantID)
+	expectStorageError(t, app, "23503", insert, tickettest.OtherTenantID, tickettest.U7, tickettest.A, tickettest.B, nil, nil)
+	expectStorageError(t, app, "23514", insert, tenant, tickettest.U7, tickettest.A, tickettest.A, nil, nil)
+	for _, pair := range [][2]any{{"portal", nil}, {nil, "client"}, {"", "client"}, {"portal", " "}} {
+		expectStorageError(t, app, "23514", insert, tenant, tickettest.U7, tickettest.A, tickettest.B, pair[0], pair[1])
+	}
+
+	tx, err := app.Begin(ctx)
+	tickettest.Check(t, err)
+	var changed bool
+	tickettest.Check(t, tx.QueryRow(ctx, `
+		UPDATE app.tickets SET assignee_id=$2,revision=revision+1 WHERE tenant_id=$1 AND ticket_id=42
+		RETURNING old.assignee_id=$3 AND old.revision=17 AND new.assignee_id=$2 AND new.revision=18`,
+		tenant, tickettest.B, tickettest.A).Scan(&changed))
+	var recorded bool
+	tickettest.Check(t, tx.QueryRow(ctx, insert+` RETURNING recorded_at BETWEEN now() AND clock_timestamp()`,
+		tenant, tickettest.U7, tickettest.A, tickettest.B, "portal", "client").Scan(&recorded))
+	if !changed || !recorded {
+		t.Fatal("expected a transition from A/17 to B/18 and database time")
+	}
+	expectStorageError(t, app, "23505", insert, tenant, tickettest.U7, tickettest.A, tickettest.B, nil, nil)
+	tickettest.Check(t, tx.Rollback(ctx))
+	var intact bool
+	tickettest.Check(t, app.QueryRow(ctx, `
+		SELECT count(*)=2 AND bool_and((tenant_id=$1 AND assignee_id=$2 AND revision=17)
+			OR (tenant_id=$3 AND assignee_id=$4 AND revision=9))
+			AND NOT EXISTS (TABLE app.ticket_assignment_change)
+		FROM app.tickets WHERE ticket_id=42`, tenant, tickettest.A, tickettest.OtherTenantID, tickettest.C).Scan(&intact))
+	if !intact {
+		t.Fatal("unexpected state after rollback")
+	}
+}

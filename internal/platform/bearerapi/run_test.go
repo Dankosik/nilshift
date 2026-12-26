@@ -24,10 +24,12 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 	cfg.Identity.ClientID, cfg.Identity.Audience = "orders-web", "orders-api"
 	cfg.Identity.CAFile, cfg.Identity.Issuer = fix.CAFile, "https://issuer.example.org"
 	for name, mutate := range map[string]func(*bearerapi.Options){
-		"scope":   func(o *bearerapi.Options) { o.Scope = "orders.read orders.write" },
-		"service": func(o *bearerapi.Options) { o.ServiceName = "invalid name" },
-		"timeout": func(o *bearerapi.Options) { o.StartupTimeout = 0 },
-		"reserve": func(o *bearerapi.Options) { o.WriteReserve = 0 },
+		"missing_scope":   func(o *bearerapi.Options) { o.Scope = "" },
+		"ambiguous_scope": func(o *bearerapi.Options) { o.PerRouteScopes = true },
+		"scope":           func(o *bearerapi.Options) { o.Scope = "orders.read orders.write" },
+		"service":         func(o *bearerapi.Options) { o.ServiceName = "invalid name" },
+		"timeout":         func(o *bearerapi.Options) { o.StartupTimeout = 0 },
+		"reserve":         func(o *bearerapi.Options) { o.WriteReserve = 0 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			invalid := opts

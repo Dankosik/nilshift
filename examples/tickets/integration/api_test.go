@@ -46,7 +46,7 @@ func TestTicketExportAPI(t *testing.T) {
 		code   string
 	}{
 		{"", 401, "unauthorized"},
-		{site.Token(t, tickettest.Subject, "no-read", "exports.create"), 403, "forbidden"},
+		{site.Token(t, tickettest.Subject, "no-read", "exports.create exports.download"), 403, "forbidden"},
 		{site.Token(t, "unknown", "unknown", apiScopes), 403, "forbidden"},
 		{reader, 403, "forbidden"},
 	} {
@@ -232,7 +232,7 @@ func testInterruptedDownload(t *testing.T, site *apiFixture, token, id string) {
 		t.Fatalf("expected a truncated download, got %q with %v", body, err)
 	}
 	service := svc.Service{Pool: pool}
-	actor, err := service.Authorize(t.Context(), cfg.TenantID, site.Issuer, tickettest.Subject)
+	actor, err := service.Authorize(t.Context(), cfg.TenantID, site.Issuer, tickettest.Subject, svc.CanExport)
 	tickettest.Check(t, err)
 	_, err = site.Admin.Exec(t.Context(), `UPDATE app.ticket_members SET can_export=false
 		WHERE tenant_id=$1 AND user_id=$2`, actor.TenantID, actor.UserID)
