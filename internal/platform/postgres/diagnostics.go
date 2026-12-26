@@ -164,30 +164,15 @@ func (o Observer) observe(ctx context.Context, phase string, elapsed time.Durati
 	return cmp.Or(res.Err, err)
 }
 
-func (o Observer) report(ctx context.Context, phase string, elapsed time.Duration, err error) error {
-	switch phase {
-	case "commit":
-		if err != nil && o.MapCommit != nil {
-			res := o.MapCommit(err)
-			o.emit(ctx, phase, elapsed, res.Outcome, res.Cause)
-			return res.Err
-		}
-		_, outcome, cause := TechnicalOutcome(ctx, err)
-		o.emit(ctx, phase, elapsed, outcome, cause)
-		return err
-	case "rollback":
-		_, outcome, cause := TechnicalOutcome(ctx, err)
-		o.emit(ctx, phase, elapsed, outcome, cause)
-		return err
-	default:
-		if err != nil {
-			return o.observe(ctx, phase, elapsed, err)
-		}
-		if phase == "write" {
-			o.emit(ctx, phase, elapsed, "ok", "none")
-		}
-		return nil
+func (o Observer) observeCommit(ctx context.Context, elapsed time.Duration, err error) error {
+	if err != nil && o.MapCommit != nil {
+		res := o.MapCommit(err)
+		o.emit(ctx, commitPhase, elapsed, res.Outcome, res.Cause)
+		return cmp.Or(res.Err, err)
 	}
+	_, outcome, cause := TechnicalOutcome(ctx, err)
+	o.emit(ctx, commitPhase, elapsed, outcome, cause)
+	return err
 }
 
 func (o Observer) classify(ctx context.Context, err error) Result {
@@ -227,7 +212,7 @@ func (o Observer) emit(ctx context.Context, phase string, elapsed time.Duration,
 	))
 	metrics.operations.Add(ctx, 1, attrs)
 	metrics.duration.Record(ctx, elapsed.Seconds(), attrs)
-	if phase == "commit" {
+	if phase == commitPhase {
 		metrics.commits.Add(ctx, 1, metric.WithAttributes(attribute.String("db.outcome", outcome)))
 	}
 	if o.Message == "" {
