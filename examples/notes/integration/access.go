@@ -8,12 +8,14 @@ import (
 
 	"example.com/backend/examples/notes/internal/notes"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func main() {
 	file, err := service.ParseConfigFlag("notes", "", os.Args[1:])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "notes failed, check local configuration, database readiness and shutdown events")
+		reason, _ := configerr.Diagnostic(err)
+		fmt.Fprintln(os.Stderr, "notes", reason)
 		os.Exit(1)
 	}
 	notes.Main(file, 1, 7, allowed)

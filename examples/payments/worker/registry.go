@@ -11,6 +11,7 @@ import (
 	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func ResolveMaxWorkers(configured int) (int, error) {
@@ -19,7 +20,7 @@ func ResolveMaxWorkers(configured int) (int, error) {
 		maxWorkersLimit   = 10
 	)
 	if configured < 0 || configured > maxWorkersLimit {
-		return 0, jobs.ErrConfig
+		return 0, jobs.ErrConfig.Field("MaxWorkers", configerr.OutOfRange)
 	}
 	return cmp.Or(configured, defaultMaxWorkers), nil
 }

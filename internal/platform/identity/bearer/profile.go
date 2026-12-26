@@ -1,11 +1,12 @@
 package identity
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 type Profile struct {
@@ -14,8 +15,11 @@ type Profile struct {
 }
 
 func (p Profile) Validate() error {
-	if !validName(p.ClientID) || !validName(p.Audience) {
-		return fmt.Errorf("identity client and audience are required: %w", ErrConfig)
+	if !validName(p.ClientID) {
+		return ErrConfig.Field("ClientID", configerr.Invalid)
+	}
+	if !validName(p.Audience) {
+		return ErrConfig.Field("Audience", configerr.Invalid)
 	}
 	return nil
 }
@@ -26,8 +30,11 @@ type DelegatedProfile struct {
 }
 
 func (p DelegatedProfile) Validate() error {
-	if !ValidStrictName(p.DelegatorClientID) || !validName(p.Audience) {
-		return fmt.Errorf("delegated identity client and audience are required: %w", ErrConfig)
+	if !ValidStrictName(p.DelegatorClientID) {
+		return ErrConfig.Field("DelegatorClientID", configerr.Invalid)
+	}
+	if !validName(p.Audience) {
+		return ErrConfig.Field("Audience", configerr.Invalid)
 	}
 	return nil
 }

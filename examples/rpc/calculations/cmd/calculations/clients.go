@@ -14,6 +14,7 @@ import (
 	"example.com/backend/examples/rpc/gen/ratesv1"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -27,7 +28,7 @@ type config struct {
 
 func (c config) Validate() error {
 	if c.Peers.Rates.Target == c.Peers.Catalog.Target {
-		return errors.New("rates and catalog require distinct targets")
+		return configerr.New("calculations").Field("Peers", configerr.Conflict)
 	}
 	return errors.Join(c.Peers.Rates.Validate(c.LocalConfig), c.Peers.Catalog.Validate(c.LocalConfig))
 }

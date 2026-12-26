@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 var (
+	ErrConfig       = configerr.New("http")
 	ErrListen       = errors.New("listen_failed")
 	ErrServe        = errors.New("serve_failed")
 	ErrDrainTimeout = errors.New("http_drain_timeout")
@@ -52,7 +54,7 @@ func ValidateHTTPS(c service.Server) error {
 	setup := shutdownDelay + t.tlsAndHeaders
 	minimum := max(setup, t.write).Milliseconds() + (shutdownPoll + CleanupTimeout).Milliseconds()
 	if c.ShutdownWaitMillis < minimum {
-		return fmt.Errorf("ShutdownWaitMillis (%dms) must be at least %dms to cover HTTPS setup, response and cleanup", c.ShutdownWaitMillis, minimum)
+		return fmt.Errorf("HTTPS shutdown requires at least %dms for setup, response and cleanup: %w", minimum, ErrConfig.Field("ShutdownWaitMillis", configerr.Conflict))
 	}
 	return nil
 }

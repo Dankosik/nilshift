@@ -13,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 )
 
@@ -40,30 +41,34 @@ func TestRunValidatesBeforeOpeningPostgres(t *testing.T) {
 			c := validConfig()
 			mutate(&c)
 			err := bearerapi.Run(t.Context(), app.Options(), c, app.Mount(svc.NoDelivery))
-			if !errors.Is(err, bearerapi.ErrConfig) {
+			if !errors.Is(err, configerr.ErrInvalid) {
 				t.Fatalf("invalid configuration reached PostgreSQL: %v", err)
 			}
 			_, cause := bearerapi.Failure(err)
 			switch name {
 			case "http_issuer", "empty_client_id":
-				if !errors.Is(err, identity.ErrConfig) || cause != identity.ErrConfig.Error() {
+				field := "Issuer"
+				if name == "empty_client_id" {
+					field = "ClientID"
+				}
+				if !errors.Is(err, identity.ErrConfig) || cause != "configuration_invalid component=identity field="+field+" reason=invalid" {
 					t.Fatalf("identity configuration error: %v, cause=%s", err, cause)
 				}
 			case "invalid_telemetry":
-				if !errors.Is(err, telemetry.ErrConfig) || cause != telemetry.ErrConfig.Error() {
+				if !errors.Is(err, telemetry.ErrConfig) || cause != "configuration_invalid component=telemetry field=Endpoint reason=invalid" {
 					t.Fatalf("telemetry configuration error: %v, cause=%s", err, cause)
 				}
 			}
 		})
 	}
-	if err := bearerapi.Run(t.Context(), app.Options(), validConfig(), app.Mount(nil)); !errors.Is(err, bearerapi.ErrConfig) {
+	if err := bearerapi.Run(t.Context(), app.Options(), validConfig(), app.Mount(nil)); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatal("missing delivery profile did not prevent startup")
 	}
 	attach := func(*proc.Scope, *pgxpool.Pool) (svc.EnqueueMailTx, error) {
 		t.Fatal("attached mail before validating routes")
 		return nil, proc.ErrRegistration
 	}
-	if err := bearerapi.Run(t.Context(), app.Options(), app.MailConfig{Config: validConfig()}, app.MountWithMail(attach, nil)); !errors.Is(err, bearerapi.ErrConfig) {
+	if err := bearerapi.Run(t.Context(), app.Options(), app.MailConfig{Config: validConfig()}, app.MountWithMail(attach, nil)); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatal("missing resend registration did not prevent startup")
 	}
 	if err := bearerapi.Run(t.Context(), app.Options(), validConfig(), app.Mount(svc.NoDelivery)); !errors.Is(err, postgres.ErrConfig) {

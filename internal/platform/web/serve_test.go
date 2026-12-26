@@ -119,8 +119,8 @@ func TestHTTPSShutdownMinimum(t *testing.T) {
 			ListenOn: "127.0.0.1:8443", MaxBytes: 4096, MaxConcurrent: 1,
 			TimeoutMillis: tc.timeout, ShutdownWaitMillis: tc.minimum - 1,
 		}
-		if err := ValidateHTTPS(c); err == nil || !strings.Contains(err.Error(), tc.configured) || !strings.Contains(err.Error(), tc.required) {
-			t.Errorf("timeout %dms: want configured %s and minimum %s, got %v", tc.timeout, tc.configured, tc.required, err)
+		if err := ValidateHTTPS(c); !errors.Is(err, ErrConfig) || strings.Contains(err.Error(), tc.configured) || !strings.Contains(err.Error(), tc.required) {
+			t.Errorf("timeout %dms: want only the required minimum %s, got %v", tc.timeout, tc.required, err)
 		}
 		c.ShutdownWaitMillis = tc.minimum
 		if err := ValidateHTTPS(c); err != nil {

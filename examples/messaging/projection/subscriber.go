@@ -11,17 +11,16 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"example.com/backend/internal/platform/inbox/consume"
-	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func (s *Store) Run(ctx context.Context, consumer js.Consumer, logical, generation string) error {
 	if s == nil || s.pool == nil || s.inserter == nil {
-		return inbox.ErrConfig
+		return configerr.ErrAssembly
 	}
-	if info, _ := jetstream.CheckedPullInfo(consumer); info == nil ||
-		!inbox.ValidSubscriptionName(logical) || !inbox.ValidSubscriptionName(generation) {
-		return inbox.ErrConfig
+	if _, _, err := inbox.CheckSubscription(consumer, logical, generation); err != nil {
+		return err
 	}
 	subscriber, err := inbox.NewSubscriber(ctx, s.pool)
 	if err != nil {

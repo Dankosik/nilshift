@@ -45,6 +45,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -951,8 +952,15 @@ func TestStartFailureLeavesGlobalsUntouched(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tel, err := telemetry.Start(tc.ctx, "invitations", tc.cfg)
-			if !errors.Is(err, telemetry.ErrConfig) || tel != nil {
-				t.Fatalf("Start() = (%v, %v), want (nil, ErrConfig)", tel, err)
+			want := error(telemetry.ErrConfig)
+			if tc.ctx.Err() != nil {
+				want = tc.ctx.Err()
+				if errors.Is(err, configerr.ErrInvalid) {
+					t.Fatal("cancellation classified as invalid configuration")
+				}
+			}
+			if !errors.Is(err, want) || tel != nil {
+				t.Fatalf("Start() = (%v, %v), want (nil, %v)", tel, err, want)
 			}
 			if otel.GetTracerProvider() != sentinelTP {
 				t.Fatalf("failed Start mutated global TracerProvider: %T", otel.GetTracerProvider())

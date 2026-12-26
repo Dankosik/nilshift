@@ -15,6 +15,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
@@ -216,6 +217,8 @@ func TestInvitationDispatch(t *testing.T) {
 	t.Run("schemaAndAccessGuards", s.testSchemaAndAccessGuards)
 	t.Run("defaultMailConcurrency", s.testDefaultMailConcurrency)
 	t.Run("smtpDispatch", s.testSMTPDispatch)
+	t.Run("concurrentSubmission", s.testConcurrentSubmission)
+	t.Run("concurrentSubmissionExpires", s.testConcurrentSubmissionExpires)
 	t.Run("coreDispatchOutcomesAndRetries", s.testCoreDispatchOutcomesAndRetries)
 	t.Run("changedPayloadAfterLostReply", s.testChangedPayloadAfterLostReply)
 	t.Run("expiresDuringPreparation", s.testExpiresDuringPreparation)
@@ -274,6 +277,11 @@ func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 	if err == nil || worker.NextRetry(job).Before(earliest) || s.mailSrv.callsFor(id) != 1 {
 		t.Fatalf("failed attempt write returned %v with next retry %v", err, worker.NextRetry(job))
 	}
+	s.mailSrv.queue(id, stubMailAction{status: 409, errorName: "concurrent_idempotent_requests"})
+	err = worker.Work(ctx, job)
+	if _, cause := postgres.Classify(ctx, err); cause != pgerrcode.LockNotAvailable || !worker.NextRetry(job).IsZero() || s.mailSrv.callsFor(id) != 2 {
+		t.Fatalf("blocked in-progress write returned %v with next retry %v", err, worker.NextRetry(job))
+	}
 	check(t, lock.Rollback(ctx))
 	s.assertSQL(t, "SELECT status='pending' AND attempt_count=0 FROM app.mail_deliveries WHERE delivery_id=$1", id)
 }
@@ -325,6 +333,50 @@ func (s *dispatchSuite) testSMTPDispatch(t *testing.T) {
 			s.assertSQL(t, `SELECT provider_name='smtp' AND provider_message_id=$2 AND attempt_count=$3 AND last_error_code IS NULL
 				FROM app.mail_deliveries WHERE delivery_id=$1`, id, wantID, tc.want)
 		})
+	}
+}
+
+func (s *dispatchSuite) testConcurrentSubmission(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
+	logs := captureLogs(t)
+	id := s.createInvitation(t, uuid.New().String(), "concurrent@example.test")
+	s.exec(t, "UPDATE app.river_job SET max_attempts=1 WHERE args->>'delivery_id'=$1", id)
+	s.mailSrv.queue(id, stubMailAction{status: 409, errorName: "concurrent_idempotent_requests"})
+	s.runUntil(t, s.client, `SELECT state='scheduled' OR finalized_at IS NOT NULL
+		FROM app.river_job WHERE args->>'delivery_id'=$1`, id)
+	counts := collectJobAttempts(t, reader)
+	want := jobAttemptKey{queue: "mail", kind: "mail_send_v1", outcome: "snoozed", exhausted: "false"}
+	if len(counts) != 1 || counts[want] != 1 || !strings.Contains(logs.String(), `"reason":"job_snoozed"`) ||
+		!strings.Contains(logs.String(), `"outcome":"snoozed"`) || !strings.Contains(logs.String(), `"exhausted":false`) {
+		t.Fatalf("concurrent submission attempts: %v, logs: %s", counts, logs.String())
+	}
+	s.assertSQL(t, `SELECT d.status='pending' AND d.attempt_count=1 AND d.last_error_code IS NULL
+		AND d.provider_message_id IS NULL AND j.state='scheduled' AND j.attempt=0 AND coalesce(cardinality(j.errors),0)=0
+		FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
+
+	s.exec(t, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE args->>'delivery_id'=$1", id)
+	s.runUntil(t, s.client, `SELECT d.status='sent' AND d.attempt_count=2 AND j.state='completed' AND j.attempt=1
+		FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
+	receipt, accepted := s.mailSrv.byKey(id)
+	if !accepted || s.mailSrv.callsFor(id) != 2 {
+		t.Fatal("expected the same delivery key on both requests")
+	}
+	s.assertSQL(t, "SELECT provider_message_id=$2 FROM app.mail_deliveries WHERE delivery_id=$1", id, receipt.ID)
+}
+
+func (s *dispatchSuite) testConcurrentSubmissionExpires(t *testing.T) {
+	id := s.createInvitation(t, uuid.New().String(), "expired-concurrent@example.test")
+	s.exec(t, "UPDATE app.mail_deliveries SET send_by=clock_timestamp()+interval '15 seconds' WHERE delivery_id=$1", id)
+	s.mailSrv.queue(id, stubMailAction{status: 409, errorName: "concurrent_idempotent_requests"})
+	s.runUntil(t, s.client, `SELECT state='scheduled' FROM app.river_job WHERE args->>'delivery_id'=$1`, id)
+	s.assertSQL(t, `SELECT j.scheduled_at BETWEEN d.send_by - interval '1 second' AND d.send_by + interval '1 second'
+		FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
+	s.exec(t, "UPDATE app.mail_deliveries SET send_by=clock_timestamp() WHERE delivery_id=$1", id)
+	s.exec(t, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE args->>'delivery_id'=$1", id)
+	s.runUntil(t, s.client, `SELECT d.status='cancelled' AND d.last_error_code='expired' AND j.state='completed'
+		FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
+	if s.mailSrv.callsFor(id) != 1 {
+		t.Fatal("expired delivery contacted the provider again")
 	}
 }
 
@@ -548,15 +600,14 @@ func (s *dispatchSuite) testSchemaAndAccessGuards(t *testing.T) {
 func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 	ctx := t.Context()
 	const (
-		opRef         = "0123456789abcdef"
-		active        = "044bd3a3-4f66-4776-868f-258e951ef287"
-		revoked       = "f8106eae-a464-4341-b453-6148ab417382"
-		expired       = "6a73beed-d798-47d1-8105-42ed3eeae3fc"
-		lostReply     = "7e5cd30f-cea4-4c33-9bbc-247cd68a0522"
-		rejected422   = "ae5cd30f-cea4-4c33-9bbc-247cd68a0525"
-		retry429      = "be5cd30f-cea4-4c33-9bbc-247cd68a0526"
-		concurrent409 = "de5cd30f-cea4-4c33-9bbc-247cd68a0528"
-		exhaustedID   = "ee5cd30f-cea4-4c33-9bbc-247cd68a0529"
+		opRef       = "0123456789abcdef"
+		active      = "044bd3a3-4f66-4776-868f-258e951ef287"
+		revoked     = "f8106eae-a464-4341-b453-6148ab417382"
+		expired     = "6a73beed-d798-47d1-8105-42ed3eeae3fc"
+		lostReply   = "7e5cd30f-cea4-4c33-9bbc-247cd68a0522"
+		rejected422 = "ae5cd30f-cea4-4c33-9bbc-247cd68a0525"
+		retry429    = "be5cd30f-cea4-4c33-9bbc-247cd68a0526"
+		exhaustedID = "ee5cd30f-cea4-4c33-9bbc-247cd68a0529"
 	)
 
 	const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-01"
@@ -587,7 +638,6 @@ func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 	lostDelivery := s.createInvitation(t, lostReply, "lost@example.test")
 	rejectedDelivery := s.createInvitation(t, rejected422, "bad-422@example.test")
 	retryDelivery := s.createInvitation(t, retry429, "retry@example.test")
-	concurrentDelivery := s.createInvitation(t, concurrent409, "concurrent@example.test")
 	exhaustedDelivery := s.createInvitation(t, exhaustedID, "exhausted@example.test")
 
 	s.exec(t, "UPDATE app.invitations SET access_revoked=true WHERE id=$1", revoked)
@@ -597,7 +647,6 @@ func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 	s.mailSrv.queue(lostDelivery, stubMailAction{dropAfterAccept: true})
 	s.mailSrv.queue(rejectedDelivery, stubMailAction{status: 422, errorName: "validation_error"})
 	s.mailSrv.queue(retryDelivery, stubMailAction{status: 429, errorName: "rate_limit_exceeded", retryAfter: "1"})
-	s.mailSrv.queue(concurrentDelivery, stubMailAction{status: 409, errorName: "concurrent_idempotent_requests"})
 	s.mailSrv.queue(exhaustedDelivery, stubMailAction{status: 500, errorName: "application_error"})
 
 	s.runUntil(t, s.client, `SELECT (SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1)
@@ -606,9 +655,8 @@ func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 		AND (SELECT status='failed' AND last_error_code='mail_permanent' FROM app.mail_deliveries WHERE delivery_id=$4)
 		AND (SELECT status='sent' AND attempt_count=2 FROM app.mail_deliveries WHERE delivery_id=$5)
 		AND (SELECT state='discarded' FROM app.river_job WHERE args->>'delivery_id'=$6)
-		AND (SELECT state IN ('retryable', 'completed') AND attempt>=1 FROM app.river_job WHERE args->>'delivery_id'=$7)
-		AND (SELECT state IN ('retryable', 'completed') AND attempt>=1 FROM app.river_job WHERE args->>'delivery_id'=$8)`,
-		activeDelivery, revokedDelivery, expiredDelivery, rejectedDelivery, retryDelivery, exhaustedDelivery, lostDelivery, concurrentDelivery)
+		AND (SELECT state IN ('retryable', 'completed') AND attempt>=1 FROM app.river_job WHERE args->>'delivery_id'=$7)`,
+		activeDelivery, revokedDelivery, expiredDelivery, rejectedDelivery, retryDelivery, exhaustedDelivery, lostDelivery)
 
 	storedActive, ok := s.mailSrv.byKey(activeDelivery)
 	if !ok || len(storedActive.To) != 1 || storedActive.To[0] != "active@example.test" ||
@@ -620,10 +668,8 @@ func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 		t.Fatal("revoked or expired delivery contacted provider")
 	}
 
-	s.exec(t, `UPDATE app.river_job SET state='available', scheduled_at=now() WHERE args->>'delivery_id' IN ($1, $2) AND state='retryable'`, lostDelivery, concurrentDelivery)
-	s.runUntil(t, s.client, `SELECT (SELECT status='sent' AND attempt_count=2 FROM app.mail_deliveries WHERE delivery_id=$1)
-		AND (SELECT status='sent' AND attempt_count=2 FROM app.mail_deliveries WHERE delivery_id=$2)`,
-		lostDelivery, concurrentDelivery)
+	s.exec(t, `UPDATE app.river_job SET state='available', scheduled_at=now() WHERE args->>'delivery_id'=$1 AND state='retryable'`, lostDelivery)
+	s.runUntil(t, s.client, `SELECT status='sent' AND attempt_count=2 FROM app.mail_deliveries WHERE delivery_id=$1`, lostDelivery)
 	accepted, ok := s.mailSrv.byKey(lostDelivery)
 	if !ok || s.mailSrv.callsFor(lostDelivery) != 2 || s.mailSrv.callsFor(activeDelivery) != 1 {
 		t.Fatal("expected two POSTs with the lost delivery key and one for the normal delivery")

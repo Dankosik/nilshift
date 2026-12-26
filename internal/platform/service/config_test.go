@@ -1,11 +1,14 @@
 package service
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 type ownerConfig struct {
@@ -80,22 +83,42 @@ type limitConfig struct {
 	Limit int `yaml:"Limit"`
 }
 
+var errPrivateValidator = errors.New("private-validator-value")
+
+func (c limitConfig) Validate() error {
+	if c.Limit < 0 {
+		return errPrivateValidator
+	}
+	return nil
+}
+
+func TestLoadKeepsValidatorCausePrivate(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "private-config.yaml")
+	if err := os.WriteFile(file, []byte("Limit: -1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load[limitConfig](file)
+	if !errors.Is(err, configerr.ErrInvalid) || !errors.Is(err, errPrivateValidator) || cfg.Limit != 0 || strings.Contains(err.Error(), "private") {
+		t.Fatalf("unexpected validation result: %+v, %v", cfg, err)
+	}
+}
+
 func TestLoadReportsYAMLFailureWithoutInput(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "private-config.yaml")
 	for _, tc := range []struct{ input, want string }{
 		{"Limit: [private", "syntax"},
 		{"Limit: 1\n---\nLimit: [private", "syntax"},
-		{"# private", "non-empty mapping"},
+		{"# private", "empty_mapping"},
 		{"Limit: 1\n---\nprivate: 2", "multiple"},
-		{"private: 1\nprivate: 2", "duplicate key at line 2"},
-		{"Keys: [ {1: private} ]", "string key at line 1"},
-		{"<<: {Limit: private}", "merge key at line 1"},
+		{"private: 1\nprivate: 2", "duplicate_key line=2"},
+		{"Keys: [ {1: private} ]", "non_string_key line=1"},
+		{"<<: {Limit: private}", "merge_key line=1"},
 		{"Limit: private", "schema"},
 	} {
 		if err := os.WriteFile(file, []byte(tc.input), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Load[limitConfig](file); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
+		if _, err := Load[limitConfig](file); !errors.Is(err, configerr.ErrInvalid) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
 			t.Errorf("Load(%q) = %v, want safe diagnostic containing %q", tc.input, err, tc.want)
 		}
 	}

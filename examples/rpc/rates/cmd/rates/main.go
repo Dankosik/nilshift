@@ -15,20 +15,24 @@ import (
 	"example.com/backend/examples/rpc/rates"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func main() {
 	slog.SetDefault(service.NewLogger(os.Stdout))
 	file, err := service.ParseConfigFlag("rates", "examples/rpc/rates/etc/rates.yaml", os.Args[1:])
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "rates failed to start or close, check configuration and local ports")
-		os.Exit(1)
+	if err == nil {
+		err = run(file)
 	}
-	if err := run(file); err != nil {
+	if err != nil {
 		if errors.Is(err, peer.ErrListen) {
 			fmt.Fprintln(os.Stderr, "rates listen_failed")
 		} else {
-			fmt.Fprintln(os.Stderr, "rates failed to start or close, check configuration and local ports")
+			reason, ok := configerr.Diagnostic(err)
+			if !ok {
+				reason = "startup or shutdown failed"
+			}
+			fmt.Fprintln(os.Stderr, "rates", reason)
 		}
 		os.Exit(1)
 	}

@@ -17,13 +17,14 @@ import (
 	"go.opentelemetry.io/otel/semconv/v1.45.0/goconv"
 
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const runtimeScopeName = "example.com/backend/internal/platform/telemetry/runtime"
 
 func ObserveRuntime(provider metric.MeterProvider) (unregister func(), err error) {
 	if provider == nil {
-		return nil, fmt.Errorf("%w: missing meter provider", ErrConfig)
+		return nil, fmt.Errorf("%w: missing meter provider", configerr.ErrAssembly)
 	}
 	meter := provider.Meter(runtimeScopeName, metric.WithSchemaURL(semconv.SchemaURL))
 

@@ -17,6 +17,7 @@ import (
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const (
@@ -45,14 +46,30 @@ func NewSubscriber(ctx context.Context, pool *pgxpool.Pool) (*Subscriber, error)
 	return &Subscriber{pool: pool}, nil
 }
 
-func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsumer, generation string, apply Apply) error {
-	if s == nil || s.pool == nil {
-		return ErrConfig
+func CheckSubscription(consumer js.Consumer, logicalConsumer, generation string) (*js.ConsumerInfo, uint64, error) {
+	if consumer == nil {
+		return nil, 0, configerr.ErrAssembly
 	}
 	info, maxDeliver := jetstream.CheckedPullInfo(consumer)
-	if info == nil || apply == nil ||
-		!ValidSubscriptionName(logicalConsumer) || !ValidSubscriptionName(generation) {
-		return ErrConfig
+	if info == nil {
+		return nil, 0, ErrConfig.Field("Consumer", configerr.Invalid)
+	}
+	if !ValidSubscriptionName(logicalConsumer) {
+		return nil, 0, ErrConfig.Field("LogicalConsumer", configerr.Invalid)
+	}
+	if !ValidSubscriptionName(generation) {
+		return nil, 0, ErrConfig.Field("Generation", configerr.Invalid)
+	}
+	return info, maxDeliver, nil
+}
+
+func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsumer, generation string, apply Apply) error {
+	if s == nil || s.pool == nil || apply == nil {
+		return configerr.ErrAssembly
+	}
+	info, maxDeliver, err := CheckSubscription(consumer, logicalConsumer, generation)
+	if err != nil {
+		return err
 	}
 	if ctx.Err() != nil {
 		return nil

@@ -13,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -36,9 +37,13 @@ type Config struct {
 }
 
 func (c Config) Validate() error {
-	if !inbox.ValidSubscriptionName(c.LogicalConsumer) || !inbox.ValidSubscriptionName(c.Durable) ||
-		!inbox.ValidSubscriptionName(c.Generation) {
-		return ErrConfig
+	switch {
+	case !inbox.ValidSubscriptionName(c.LogicalConsumer):
+		return ErrConfig.Field("LogicalConsumer", configerr.Invalid)
+	case !inbox.ValidSubscriptionName(c.Durable):
+		return ErrConfig.Field("Durable", configerr.Invalid)
+	case !inbox.ValidSubscriptionName(c.Generation):
+		return ErrConfig.Field("Generation", configerr.Invalid)
 	}
 	return nil
 }
@@ -91,7 +96,7 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 		return err
 	}
 	if apply == nil {
-		return ErrConfig
+		return configerr.ErrAssembly
 	}
 	var subscriber *inbox.Subscriber
 	err = worker.Run(ctx, worker.Options{
@@ -159,9 +164,10 @@ func classifyStartupError(ctx, startup context.Context, err error) error {
 }
 
 func (s Subscriber) reason(err error) string {
+	if diagnostic, ok := configerr.Diagnostic(err); ok {
+		return diagnostic
+	}
 	switch {
-	case errors.Is(err, ErrConfig), errors.Is(err, worker.ErrConfig), errors.Is(err, jetstream.ErrConfig):
-		return ErrConfig.Error()
 	case errors.Is(err, ErrAccess):
 		return ErrAccess.Error()
 	case errors.Is(err, jetstream.ErrConsumer):
@@ -200,8 +206,8 @@ func (s Subscriber) fail(stderr io.Writer, err error) int {
 }
 
 func (s Subscriber) execute(ctx context.Context, env execEnv) int {
-	if s.validate() != nil {
-		return s.fail(env.stderr, ErrConfig)
+	if err := s.validate(); err != nil {
+		return s.fail(env.stderr, err)
 	}
 	cfg, err := worker.LoadConfig[Config](ctx, s.ServiceName, env.defaultConfig, env.args)
 	if err != nil {
@@ -225,7 +231,7 @@ func (s Subscriber) validate() error {
 		s.Stream == "" || strings.TrimSpace(s.Stream) != s.Stream ||
 		s.Subject == "" || strings.TrimSpace(s.Subject) != s.Subject ||
 		s.CheckAccess == nil || s.Apply == nil {
-		return ErrConfig
+		return configerr.ErrAssembly
 	}
 	return nil
 }

@@ -200,8 +200,8 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		name, key string
 		failure   error
 	}{
-		{"missingKey", dir + "/missing.key", web.ErrTrust},
-		{"wrongKey", dir + "/other.key", web.ErrTrust},
+		{"missingKey", dir + "/missing.key", web.ErrConfig},
+		{"wrongKey", dir + "/other.key", web.ErrConfig},
 		{"bind", c.TLS.KeyFile, web.ErrListen},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -256,10 +256,10 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		badPEM := dir + "/bad_issuer.pem"
 		check(t, os.WriteFile(badPEM, []byte("not pem"), 0o600))
 		for _, tc := range []struct {
-			name, caFile string
+			name, caFile, reason string
 		}{
-			{"missingCA", dir + "/missing_issuer.pem"},
-			{"invalidPEM", badPEM},
+			{"missingCA", dir + "/missing_issuer.pem", "unreadable"},
+			{"invalidPEM", badPEM, "invalid"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				cfg := c
@@ -272,7 +272,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 					t.Fatalf("bearerapi.Run(%s) = %v, want identity.ErrConfig", tc.name, err)
 				}
 				assertClosed(t)
-				refuseStartup(t, bin, cfg, "identity_config", nil)
+				refuseStartup(t, bin, cfg, "configuration_invalid component=identity field=CAFile reason="+tc.reason, nil)
 				assertClosed(t)
 				if jwksHits.Load() != 0 {
 					t.Fatalf("%s contacted issuer %d times", tc.name, jwksHits.Load())
@@ -407,7 +407,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		}
 		cfg := c
 		cfg.Postgres.User = "invitations_migrator"
-		refuse(cfg, "postgres_config")
+		refuse(cfg, "configuration_invalid component=postgres field=User reason=conflict")
 		cfg = c
 		cfg.Postgres.CAFile = c.Identity.CAFile
 		refuse(cfg, "postgres_unavailable")
@@ -475,7 +475,7 @@ func refuseStartupFile(t *testing.T, bin string, cfg app.Config, cfgPath, cause 
 	}
 	code, exited := proc.ExitCode()
 	if err == nil || !exited || code != 1 || !strings.Contains(logs, "phase=startup outcome=failed cause="+cause+"\n") ||
-		(cause != "postgres_config" && !strings.Contains(logs, "postgres_closed")) || strings.Contains(logs, "users_done") {
+		(cause != "configuration_invalid component=postgres field=User reason=conflict" && !strings.Contains(logs, "postgres_closed")) || strings.Contains(logs, "users_done") {
 		t.Fatalf("expected bounded startup failure %s, got err=%v exited=%t code=%d: %s", cause, err, exited, code, logs)
 	}
 }
