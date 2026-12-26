@@ -20,13 +20,13 @@ import (
 )
 
 const (
-	defaultPrepareTimeout = 1500 * time.Millisecond
-	MaxPrepareTimeout     = 3 * time.Second
-	maxWorkTimeout        = 8500 * time.Millisecond
-	persistTimeout        = 1500 * time.Millisecond
-	expiredReason         = "expired"
-	DefaultSoftStop       = 6 * time.Second
-	DefaultDrain          = 8 * time.Second
+	DefaultPrepareTimeout    = 1500 * time.Millisecond
+	MaxPrepareTimeout        = 3 * time.Second
+	persistTimeout           = 1500 * time.Millisecond
+	MaxPrepareAndSendTimeout = jobs.DefaultJobTimeout - persistTimeout
+	expiredReason            = "expired"
+	DefaultSoftStop          = 6 * time.Second
+	DefaultDrain             = 8 * time.Second
 )
 
 type Sender interface {
@@ -42,7 +42,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 
 func ValidateTimeouts(prepare, send time.Duration) error {
 	if prepare < 0 || prepare > MaxPrepareTimeout || send < 0 || send > mail.MaxSendTimeout ||
-		cmp.Or(prepare, defaultPrepareTimeout)+cmp.Or(send, mail.DefaultSendTimeout) > maxWorkTimeout {
+		cmp.Or(prepare, DefaultPrepareTimeout)+cmp.Or(send, mail.DefaultSendTimeout) > MaxPrepareAndSendTimeout {
 		return jobs.ErrRegistry
 	}
 	return nil
@@ -121,29 +121,13 @@ type deliveryRow struct {
 }
 
 func (w *Worker) prepareOrFinishAttempt(ctx context.Context, job *river.Job[mailenqueue.Args]) (*readyDelivery, error) {
-	if w.PrepareTx == nil {
-		var row deliveryRow
-		err := w.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
-			var err error
-			row, err = loadDelivery(ctx, conn, job.Args.DeliveryID, false)
-			return err
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, river.JobCancel(mail.ErrPermanent)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if row.canPrepare() {
-			return w.prepareRemote(ctx, job, row.attempt)
-		}
-		return nil, postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
-			return row.finishTx(ctx, tx, job)
-		})
+	if w.PrepareTx != nil {
+		return w.prepareWithTx(ctx, job)
 	}
+	return w.prepareRemote(ctx, job)
+}
+
+func (w *Worker) prepareWithTx(ctx context.Context, job *river.Job[mailenqueue.Args]) (*readyDelivery, error) {
 	var ready *readyDelivery
 	var jobErr error
 	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
@@ -158,7 +142,7 @@ func (w *Worker) prepareOrFinishAttempt(ctx context.Context, job *river.Job[mail
 		if !row.canPrepare() {
 			return row.finishTx(ctx, tx, job)
 		}
-		prepCtx, cancel := context.WithTimeout(ctx, cmp.Or(w.PrepareTimeout, defaultPrepareTimeout))
+		prepCtx, cancel := context.WithTimeout(ctx, cmp.Or(w.PrepareTimeout, DefaultPrepareTimeout))
 		prep, prepErr := w.PrepareTx(prepCtx, tx, row.attempt.delivery)
 		cancel()
 		decision, err := classifyPrepared(prep, prepErr)
@@ -191,8 +175,29 @@ func (row deliveryRow) finishTx(ctx context.Context, tx pgx.Tx, job *river.Job[m
 	return err
 }
 
-func (w *Worker) prepareRemote(ctx context.Context, job *river.Job[mailenqueue.Args], attempt deliveryAttempt) (*readyDelivery, error) {
-	prepCtx, cancel := context.WithTimeout(ctx, cmp.Or(w.PrepareTimeout, defaultPrepareTimeout))
+func (w *Worker) prepareRemote(ctx context.Context, job *river.Job[mailenqueue.Args]) (*readyDelivery, error) {
+	var row deliveryRow
+	err := w.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		var err error
+		row, err = loadDelivery(ctx, conn, job.Args.DeliveryID, false)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, river.JobCancel(mail.ErrPermanent)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !row.canPrepare() {
+		return nil, postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
+			return row.finishTx(ctx, tx, job)
+		})
+	}
+	attempt := row.attempt
+	prepCtx, cancel := context.WithTimeout(ctx, cmp.Or(w.PrepareTimeout, DefaultPrepareTimeout))
 	prep, prepErr := w.Prepare(prepCtx, attempt.delivery)
 	cancel()
 	if ctx.Err() == context.Canceled && errors.Is(prepErr, context.Canceled) {
