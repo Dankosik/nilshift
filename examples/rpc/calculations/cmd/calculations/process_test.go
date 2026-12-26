@@ -158,14 +158,23 @@ func serve(t, cleanupT *testing.T, addr string, register func(*grpc.Server)) *gr
 	return g
 }
 
-func address(t *testing.T) string {
+func calculationAddresses(t *testing.T) (string, string, string) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	listen := func() net.Listener {
+		t.Helper()
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
 	}
-	defer l.Close()
-	return l.Addr().String()
+	api := listen()
+	defer api.Close()
+	rates := listen()
+	defer rates.Close()
+	catalog := listen()
+	defer catalog.Close()
+	return api.Addr().String(), rates.Addr().String(), catalog.Addr().String()
 }
 
 func start(t *testing.T, addr, ratesAddr, catalogAddr string) (*exec.Cmd, *bytes.Buffer) {
@@ -362,7 +371,7 @@ func (h *calcHarness) recovered(t *testing.T) {
 }
 
 func TestCalculations(t *testing.T) {
-	addr, ratesAddr, catalogAddr := address(t), address(t), address(t)
+	addr, ratesAddr, catalogAddr := calculationAddresses(t)
 	cmd, procLogs := start(t, addr, ratesAddr, catalogAddr)
 	h := &calcHarness{
 		rootT:       t,
