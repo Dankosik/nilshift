@@ -345,14 +345,12 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 
 	t.Run("coalesces_concurrent_misses", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			client := goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
-			defer func() {
-				if err := client.Close(); err != nil {
-					t.Error(err)
+			client, hook := newHookedRedis(t)
+			hook.onSetCtx = func(ctx context.Context) {
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != 90*time.Millisecond {
+					t.Errorf("SET deadline for fast source: %v", deadline)
 				}
-			}()
-			hook := &cacheHook{values: map[string]string{}}
-			client.AddHook(hook)
+			}
 			release := make(chan struct{})
 			var loads atomic.Int32
 			want := Note{Title: "shared", Revision: 5}

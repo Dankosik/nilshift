@@ -68,17 +68,17 @@ func (e *previewEnv) mixedGets(t *testing.T, ctx context.Context) {
 	for _, leaderMiss := range []bool{true, false} {
 		cache := newDisplayCache(t)
 		afterGet := make(chan struct{})
-		cache.AddHook(&mixedGetTrace{previewTrace: e.trace, afterGet: afterGet})
 		view := NewPreview(e.notes, cache)
-		seed := func(miss bool) error {
-			if err := e.admin.Del(ctx, key).Err(); err != nil || miss {
+		seed := func(client *goredis.Client, miss bool) error {
+			if err := client.Del(ctx, key).Err(); err != nil || miss {
 				return err
 			}
 			return e.admin.Do(ctx, "LPUSH", key, "wrong-type").Err()
 		}
-		if seed(leaderMiss) != nil {
+		if seed(cache, leaderMiss) != nil {
 			t.Fatal("cannot prepare initiating GET")
 		}
+		cache.AddHook(&mixedGetTrace{previewTrace: e.trace, afterGet: afterGet})
 		e.trace.reset()
 		selected, release := make(chan struct{}), make(chan struct{})
 		e.trace.setAfterSelect(func() {
@@ -103,7 +103,7 @@ func (e *previewEnv) mixedGets(t *testing.T, ctx context.Context) {
 		case <-ctx.Done():
 			t.Fatal("initiator did not reach SELECT")
 		}
-		if seed(!leaderMiss) != nil {
+		if seed(e.admin, !leaderMiss) != nil {
 			t.Fatal("cannot prepare subscriber GET")
 		}
 		follower := &subscriptionContext{Context: ctx, afterGet: afterGet, joined: make(chan struct{})}
@@ -122,7 +122,8 @@ func (e *previewEnv) mixedGets(t *testing.T, ctx context.Context) {
 		if got := strings.Join(e.trace.takeEvents(), " "); got != want {
 			t.Fatalf("shared reads: got %q, want %q", got, want)
 		}
-		if filled, err := e.admin.Exists(ctx, key).Result(); err != nil || (filled == 1) != leaderMiss {
+		err := e.witness.Get(ctx, key).Err()
+		if leaderMiss && err != nil || !leaderMiss && !errors.Is(err, goredis.Nil) {
 			t.Fatal("cache contents disagree with initiating GET")
 		}
 	}
