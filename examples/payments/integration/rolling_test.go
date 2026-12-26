@@ -166,10 +166,16 @@ func TestPollingWorkerRollout(t *testing.T) {
 			check(t, err)
 			wake(rollingBack)
 			await(rollback, rollingBack, "p.inquiry_count=0 AND j.state='completed'")
+			var reviewID int64
 			check(t, postgres.Transact(ctx, app, func(tx pgx.Tx) error {
-				_, err := client.InsertTx(ctx, tx, payworker.ReconcileArgs{}, nil)
+				inserted, err := client.InsertTx(ctx, tx, payworker.ReconcileArgs{}, nil)
+				if err == nil {
+					reviewID = inserted.Job.ID
+				}
 				return err
 			}))
+			pgtest.AwaitSQLWhileRunning(t, db, rollback, 20*time.Second, 25*time.Millisecond,
+				"SELECT state='completed' FROM app.river_job WHERE id=$1", reviewID)
 			await(rollback, rollingBack, "p.last_error_code='payment_review' AND p.inquiry_count=1 AND p.poll_until<=now() AND p.outcome_event_id IS NULL")
 
 			check(t, os.WriteFile(filepath.Join(work, fresh+".settled"), nil, 0o600))
