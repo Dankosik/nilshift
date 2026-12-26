@@ -56,6 +56,16 @@ Inspect authoritative state before authorizing any repair—never mutate queue r
 * **Subscriber quarantine and redrive:** Inspect open quarantine rows through read-only diagnostic views and check broker streams and consumer advisories when investigating exhausted or missed final deliveries. Fix root causes before replaying quarantined records transactionally through the affected subscriber's inbox redrive path so business effects, deduplication receipts, and quarantine closure commit atomically.
 * **Independent store rollback:** Whenever any database, broker stream, or durable consumer may have rolled back or diverged in time, stop writers and follow [Independent restore](restore.md).
 
+### Ticket reassignment recovery
+
+Deploy export workers compatible with narrower grants before expanding the schema and updating roles. Install compatible readers, switch all assignment writers, then record when full coverage began. Include manual changes in that cutover. Earlier assignments may have no known author. On rollback, keep a compatible writer or close reassignment on both HTTP and RPC. Preserve readers for all retained receipt and history formats.
+
+After a lost reply or `500 outcome_unknown`, replay only the original tenant, employee, key, ticket, recipient and expected revision. Convert the quoted HTTP key to the same canonical lowercase UUID without quotes for RPC. The example has no automatic expiry. Recovery requires current access and lasts while both receipts and facts remain available in the same deployment. Stop automatic writes if retention or continuity is uncertain. After a version conflict, read the ticket and obtain a new decision before changing the precondition.
+
+With authorized access, verify the scoped receipt and original intent on the primary. Match its tenant, ticket and resulting revision to the history entry and verify the actor and transition. A replay returns that earlier decision even if the current assignment has changed. An `op_ref` identifies candidates only. A missing row or denied replay cannot prove rollback. If evidence conflicts, suspend automatic writes and reconcile against the primary. Keep keys, tokens and personal data out of diagnostics.
+
+Restore state, receipts and facts from one consistent database snapshot. Reapply subsequent deletions and reconcile any gaps before reopening writes. Recovery from lost replies and API restarts exercises retained data. It does not establish disaster recovery from backups.
+
 ### Ticket export recovery
 
 Use the read-only ticket export diagnostics alongside the River leader and backlog views. If the leader is absent or due work is accumulating, restore compatible workers before interpreting pending age. All Tickets workers can lead and run both generation and periodic maintenance. Leader acquisition starts a fresh scan. A missed scan leaves obligations in the database.

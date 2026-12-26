@@ -36,6 +36,8 @@ type server struct {
 	service               svc.Service
 	maxBytes              int64
 	start, read, download *web.ActorPolicy[caller]
+	reassign              *web.ActorPolicy[caller]
+	current, history      *web.ActorPolicy[caller]
 }
 
 func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, _ *proc.Scope) (bearerapi.Checks, error) {
@@ -44,7 +46,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, _ *proc.Scope) (b
 		return bearerapi.Checks{}, err
 	}
 	service := svc.Service{Pool: pool, Inserter: inserter, Accepting: cfg.Accepting}
-	policy := func(scopes ...string) *web.ActorPolicy[caller] {
+	policy := func(permission svc.Permission, scopes ...string) *web.ActorPolicy[caller] {
 		return &web.ActorPolicy[caller]{
 			Scopes: scopes,
 			Authorize: func(ctx context.Context) (caller, error) {
@@ -52,7 +54,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, _ *proc.Scope) (b
 				if !ok || !access.HasAllScopes(scopes) {
 					return caller{}, svc.ErrForbidden
 				}
-				actor, err := service.Authorize(ctx, cfg.TenantID, access.Issuer, access.Subject)
+				actor, err := service.Authorize(ctx, cfg.TenantID, access.Issuer, access.Subject, permission)
 				return caller{actor: actor, canDownload: access.HasScope(downloadScope)}, err
 			},
 			Problem: problem,
@@ -60,15 +62,54 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, _ *proc.Scope) (b
 	}
 	s := &server{
 		service: service, maxBytes: cfg.MaxBytes,
-		start: policy(ReadScope, "exports.create"), read: policy(ReadScope), download: policy(ReadScope, downloadScope),
+		start:    policy(svc.CanExport, ReadScope, "exports.create"),
+		read:     policy(svc.CanExport, ReadScope),
+		download: policy(svc.CanExport, ReadScope, downloadScope),
+		reassign: policy(svc.CanReassign, svc.ReassignScope),
+		current:  policy(svc.CanView, "tickets.read"),
+		history:  policy(svc.CanViewHistory, "tickets.history.read"),
 	}
 	routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
 	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
+		api.OperationGetTicket:            s.current.Route(),
+		api.OperationGetAssignmentHistory: s.history.Route(),
+		api.OperationReassignTicket:       s.reassign.Route(),
 		api.OperationStartTicketExport:    s.start.Route(),
 		api.OperationGetTicketExport:      s.read.Route(),
 		api.OperationDownloadTicketExport: s.download.Route(),
 	}))
 	return bearerapi.Checks{Schema: service.CheckSchema, Access: service.CheckAccess}, nil
+}
+
+func positiveInt64(raw string) (int64, error) {
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != raw {
+		return 0, svc.ErrInvalid
+	}
+	return n, nil
+}
+
+func (s *server) ReassignTicket(w http.ResponseWriter, r *http.Request, id api.TicketID, p api.ReassignTicketParams) {
+	ticketID, err := positiveInt64(id)
+	if err != nil || r.URL.RawQuery != "" {
+		web.Problem(w, http.StatusBadRequest)
+		return
+	}
+	httpcommand.RunJSON(s.reassign, w, r, p.IdempotencyKey, s.maxBytes,
+		func(ctx context.Context, c caller, key string, body api.ReassignTicketRequest) (svc.Change, error) {
+			revision, err := positiveInt64(body.ExpectedRevision)
+			if err != nil {
+				return svc.Change{}, err
+			}
+			change, _, err := s.service.Reassign(ctx, c.actor, key, svc.Reassignment{
+				TicketID: ticketID, AssigneeID: body.AssigneeID, ExpectedRevision: revision,
+			}, nil)
+			return change, err
+		}, func(w http.ResponseWriter, change svc.Change) {
+			web.JSON(w, http.StatusOK, api.TicketAssignment{
+				TicketID: strconv.FormatInt(change.TicketID, 10), AssigneeID: change.AssigneeID, Revision: strconv.FormatInt(change.Revision, 10),
+			})
+		})
 }
 
 func (s *server) StartTicketExport(w http.ResponseWriter, r *http.Request, p api.StartTicketExportParams) {
@@ -151,7 +192,11 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 		web.Problem(w, http.StatusForbidden)
 	case errors.Is(err, svc.ErrNotFound):
 		web.Problem(w, http.StatusNotFound)
-	case errors.Is(err, svc.ErrNotReady):
+	case errors.Is(err, svc.ErrVersionConflict):
+		web.VersionConflict(w)
+	case errors.Is(err, svc.ErrAssigneeUnchanged):
+		web.Conflict(w, "assignee_unchanged", "Ticket already assigned to this employee")
+	case errors.Is(err, svc.ErrNotReady), errors.Is(err, svc.ErrUnassigned):
 		web.Problem(w, http.StatusConflict)
 	case errors.Is(err, svc.ErrExpired):
 		web.Problem(w, http.StatusGone)
