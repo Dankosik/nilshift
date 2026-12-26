@@ -26,15 +26,15 @@ import (
 )
 
 type Server struct {
-	config   local.Server
-	identity *tls.Certificate
-	handler  http.Handler
-	otel     http.Handler
-	slots    chan struct{}
-	ready    []func(context.Context) bool
-	noStore  bool
-	wrapUp   time.Duration
-	serveCtx atomic.Pointer[context.Context]
+	config        local.Server
+	identity      *tls.Certificate
+	handler       http.Handler
+	otel          http.Handler
+	slots         chan struct{}
+	ready         []func(context.Context) bool
+	noStore       bool
+	shutdownDelay time.Duration
+	serveCtx      atomic.Pointer[context.Context]
 }
 
 type TLS struct {
@@ -208,13 +208,13 @@ func finishServer(
 
 	local.ConfigureTrace()
 	s := &Server{
-		config:   cfg,
-		identity: identity,
-		handler:  appHandler,
-		slots:    make(chan struct{}, max(cfg.MaxConcurrent, 1)),
-		ready:    ready,
-		noStore:  o.noStore,
-		wrapUp:   wrapUp,
+		config:        cfg,
+		identity:      identity,
+		handler:       appHandler,
+		slots:         make(chan struct{}, max(cfg.MaxConcurrent, 1)),
+		ready:         ready,
+		noStore:       o.noStore,
+		shutdownDelay: shutdownDelay,
 	}
 	otelOpts := []otelhttp.Option{
 		otelhttp.WithPropagators(propagation.TraceContext{}),
@@ -364,7 +364,7 @@ func (s *Server) serveApp(w http.ResponseWriter, r *http.Request, interrupted *e
 	}
 	defer release()
 	req := r
-	timeout := time.Duration(s.config.TimeoutMillis) * time.Millisecond
+	timeout := timeouts(s.config).request
 	if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > timeout {
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
