@@ -93,7 +93,7 @@ func New(cfg Config) (*Client, error) {
 		MaxResponseBytes:       maxResponseBytes,
 	})
 	if err != nil {
-		return nil, ErrConfig.Field("CAFile")
+		return nil, ErrConfig.Field("CAFile", configerr.Invalid)
 	}
 	sdk := resendapi.NewCustomClient(httpClient, apiKey)
 	sdk.BaseURL = baseURL

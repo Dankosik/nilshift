@@ -125,6 +125,9 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 				!ok || d.Component != "resend" || d.Field != tc.field || d.Reason == "" || err.Error() != d.String() {
 				t.Fatalf("New(%s) = %v, want resend.ErrConfig identifying only %s", tc.name, err, tc.field)
 			}
+			if tc.field == "BaseURL" && d.Reason != "invalid" {
+				t.Fatal("expected a safe reason for the invalid provider address")
+			}
 			if logBuf.Len() != 0 {
 				t.Fatal("New logged a configuration failure")
 			}
