@@ -9,6 +9,10 @@ import (
 	"example.com/backend/internal/platform/jobs"
 )
 
+func CheckLocalMode(ctx context.Context, pool *pgxpool.Pool) error {
+	return checkMode(ctx, pool, paymentstate.SettlementLocal)
+}
+
 func CheckEventsMode(ctx context.Context, pool *pgxpool.Pool) error {
 	return checkMode(ctx, pool, paymentstate.SettlementEvents)
 }

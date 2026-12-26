@@ -75,6 +75,27 @@ func (s Spec) Validate() error {
 }
 
 func StartTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec Spec) (string, error) {
+	return startTx(ctx, tx, client, spec, "")
+}
+
+const (
+	StripeQueue     = "stripe_payments"
+	StripeTestToken = "tok_stripe_visa"
+)
+
+type StripeArgs Args
+
+func (StripeArgs) Kind() string                 { return "stripe_settle_v1" }
+func (StripeArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: StripeQueue} }
+
+func StartStripeTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec Spec, accountID string) (string, error) {
+	if accountID == "" || spec.PaymentToken != StripeTestToken {
+		return "", ErrInvalid
+	}
+	return startTx(ctx, tx, client, spec, accountID)
+}
+
+func startTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec Spec, accountID string) (string, error) {
 	if tx == nil || client == nil {
 		return "", ErrInvalid
 	}
@@ -89,11 +110,18 @@ func StartTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec 
 	if spec.PaymentToken != "" {
 		tokenArg = new(spec.PaymentToken)
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO app.payments
-		(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency, payment_token, pay_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		paymentID, spec.TenantID, spec.PrincipalID, spec.ReservationID, spec.OrderID,
-		spec.AmountMinor, spec.Currency, tokenArg, spec.PayBy.UTC())
+	const insert = `INSERT INTO app.payments
+		(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency, payment_token, pay_by`
+	args := []any{paymentID, spec.TenantID, spec.PrincipalID, spec.ReservationID, spec.OrderID, spec.AmountMinor, spec.Currency, tokenArg, spec.PayBy.UTC()}
+	var job river.JobArgs = Args{PaymentID: paymentID}
+	query := insert + `) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE current_database()='payments'`
+	if accountID != "" {
+		query = insert + `,stripe_account) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,account_id
+            FROM app.stripe_profile WHERE current_database()='paystripe' AND account_id=$10 AND NOT live_mode`
+		args = append(args, accountID)
+		job = StripeArgs{PaymentID: paymentID}
+	}
+	tag, err := tx.Exec(ctx, query, args...)
 	if err != nil {
 		if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == pgerrcode.UniqueViolation &&
 			(pg.ConstraintName == "payments_reservation_unique_idx" || pg.ConstraintName == "payments_active_reservation_idx") {
@@ -101,7 +129,10 @@ func StartTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec 
 		}
 		return "", err
 	}
-	if _, err := client.InsertTx(ctx, tx, Args{PaymentID: paymentID}, nil); err != nil {
+	if tag.RowsAffected() != 1 {
+		return "", ErrInvalid
+	}
+	if _, err := client.InsertTx(ctx, tx, job, nil); err != nil {
 		return "", err
 	}
 	return paymentID, nil
