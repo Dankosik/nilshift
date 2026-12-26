@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,9 @@ import (
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
+
+	"example.com/backend/internal/platform/redis"
+	"example.com/backend/internal/platform/service"
 )
 
 const (
@@ -39,6 +43,37 @@ func (g *slowGets) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 		}
 		return record(ctx, cmd)
 	}
+}
+
+func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
+	t.Helper()
+	cfg, err := service.Load[Config]("/config/service.yaml")
+	if err != nil || cfg.MaxConcurrent != 32 || cfg.Postgres.MaxConns != e.reader.Stat().MaxConns() {
+		t.Fatal("expected the Notes HTTP and database limits")
+	}
+	if _, err := e.observer.Exec(ctx, `INSERT INTO app.note(space_id,id,title) SELECT 1,id,'initial' FROM generate_series(170,174) id`); err != nil {
+		t.Fatal("could not seed admission checks")
+	}
+	cache, err := redis.NewClient(*cfg.Cache)
+	if err != nil {
+		t.Fatal("admission cache configuration failed")
+	}
+	defer cache.Close()
+	s := &ServiceContext{Config: cfg, Notes: e.notes, Actor: 7, allowed: func() bool { return true }, Preview: NewPreview(e.notes, cache), cache: cache}
+	defer s.Preview.Wait()
+	handler, err := s.server()
+	if err != nil {
+		t.Fatal("could not mount Notes routes")
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	server.Client().Timeout = 3 * time.Second
+	t.Run("route", func(t *testing.T) {
+		gate := &slowGets{previewTrace: e.trace, entered: make(chan struct{}, routeLimit), release: make(chan struct{})}
+		cache.AddHook(gate)
+		e.routeFull(t, server, gate)
+	})
+	t.Run("source", func(t *testing.T) { e.sourceFull(t, server) })
 }
 
 func expectHTTP(t *testing.T, server *httptest.Server, path, body string, status int, want string) {
@@ -117,4 +152,41 @@ func (e *previewEnv) routeFull(t *testing.T, server *httptest.Server, gate *slow
 	release()
 	held.Wait()
 	expectHTTP(t, server, displayPath, `{"id":171}`, 200, `{"title":"changed","revision":2}`)
+}
+
+func (e *previewEnv) sourceFull(t *testing.T, server *httptest.Server) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var held sync.WaitGroup
+	var releases []func()
+	release := func() {
+		for _, resume := range releases {
+			resume()
+		}
+		held.Wait()
+	}
+	defer release()
+	beforeReads := e.reads(t, ctx)
+	for _, body := range []string{`{"id":172}`, `{"id":173}`} {
+		entered, resume := e.trace.holdSelect()
+		releases = append(releases, resume)
+		held.Go(func() { expectHTTP(t, server, displayPath, body, 200, initialCard) })
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("display did not reach SELECT")
+		}
+	}
+	before := e.reader.Stat()
+	e.trace.reset()
+	expectHTTP(t, server, displayPath, `{"id":174}`, 503, "unavailable")
+	after := e.reader.Stat()
+	if after.AcquiredConns() != 2 || before.AcquireCount() != after.AcquireCount() ||
+		before.CanceledAcquireCount() != after.CanceledAcquireCount() || e.reads(t, ctx)-beforeReads != 2 ||
+		!slices.Equal(e.trace.takeEvents(), []string{"get"}) {
+		t.Fatal("expected a GET and no further lease or SELECT while two source loads were held")
+	}
+	release()
+	expectHTTP(t, server, displayPath, `{"id":174}`, 200, initialCard)
 }
