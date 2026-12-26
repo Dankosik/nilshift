@@ -24,8 +24,17 @@ CREATE TABLE app.request_receipt (
 
 GRANT SELECT, INSERT ON app.request_receipt TO paystripe_app;
 
+CREATE TABLE app.stripe_profile (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    account_id text UNIQUE NOT NULL CHECK (account_id ~ '^acct_[a-zA-Z0-9_]+$'),
+    live_mode boolean NOT NULL DEFAULT false CHECK (NOT live_mode)
+);
+
+GRANT SELECT ON app.stripe_profile TO paystripe_app, paystripe_worker;
+
 CREATE TABLE app.payments (
     payment_id uuid PRIMARY KEY CHECK (payment_id <> '00000000-0000-0000-0000-000000000000'),
+    stripe_account text NOT NULL REFERENCES app.stripe_profile(account_id),
     tenant_id uuid NOT NULL CHECK (tenant_id <> '00000000-0000-0000-0000-000000000000'),
     principal_id uuid NOT NULL CHECK (principal_id <> '00000000-0000-0000-0000-000000000000'),
     reservation_id uuid NOT NULL CHECK (reservation_id <> '00000000-0000-0000-0000-000000000000'),
@@ -70,7 +79,7 @@ GRANT SELECT (
 ) ON app.payments TO paystripe_app;
 GRANT INSERT (
     payment_id, tenant_id, principal_id, reservation_id, order_id,
-    amount_minor, currency, payment_token, pay_by
+    amount_minor, currency, payment_token, pay_by, stripe_account
 ) ON app.payments TO paystripe_app;
 
 GRANT SELECT, UPDATE (
