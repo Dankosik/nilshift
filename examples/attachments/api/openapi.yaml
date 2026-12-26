@@ -228,6 +228,67 @@ paths:
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/tickets/{ticketID}/attachments/{attachmentID}/content:
+    get:
+      operationId: downloadAttachment
+      summary: Download a confirmed attachment as current ticket staff
+      description: |
+        Send no body or query parameters. Access and the confirmed version
+        are rechecked before sending headers. HEAD performs the same checks.
+        Range is ignored. Discard incomplete downloads and retry the full GET.
+      security:
+        - bearerAuth: [attachments.access]
+      parameters:
+        - name: ticketID
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Identifier'
+        - name: attachmentID
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Identifier'
+      responses:
+        '200':
+          description: The complete verified file.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Content-Disposition:
+              required: true
+              schema:
+                type: string
+                enum: ['attachment; filename="attachment.bin"']
+            X-Content-Type-Options:
+              required: true
+              schema:
+                type: string
+                enum: [nosniff]
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+                maxLength: 1048576
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
     bearerAuth:

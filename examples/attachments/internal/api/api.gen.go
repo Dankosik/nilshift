@@ -198,6 +198,9 @@ type CreateUploadJSONRequestBody = UploadRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// DownloadAttachment Download a confirmed attachment as current ticket staff
+	// (GET /v1/tickets/{ticketID}/attachments/{attachmentID}/content)
+	DownloadAttachment(w http.ResponseWriter, r *http.Request, ticketID Identifier, attachmentID Identifier)
 	// CreateUpload Reserve an upload for a ticket author
 	// (POST /v1/tickets/{ticketID}/uploads)
 	CreateUpload(w http.ResponseWriter, r *http.Request, ticketID Identifier, params CreateUploadParams)
@@ -220,6 +223,41 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// DownloadAttachment operation middleware
+func (siw *ServerInterfaceWrapper) DownloadAttachment(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "ticketID" -------------
+	var ticketID Identifier
+
+	err = runtime.BindStyledParameterWithOptions("simple", "ticketID", r.PathValue("ticketID"), &ticketID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "ticketID", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "attachmentID" -------------
+	var attachmentID Identifier
+
+	err = runtime.BindStyledParameterWithOptions("simple", "attachmentID", r.PathValue("attachmentID"), &attachmentID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "attachmentID", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DownloadAttachment(w, r, ticketID, attachmentID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // CreateUpload operation middleware
 func (siw *ServerInterfaceWrapper) CreateUpload(w http.ResponseWriter, r *http.Request) {
@@ -423,10 +461,11 @@ func (e *TooManyValuesForParamError) Error() string {
 }
 
 const (
-	OperationCreateUpload     = "createUpload"
-	OperationGetUpload        = "getUpload"
-	OperationPutUploadContent = "putUploadContent"
-	OperationConfirmUpload    = "confirmUpload"
+	OperationCreateUpload       = "createUpload"
+	OperationGetUpload          = "getUpload"
+	OperationPutUploadContent   = "putUploadContent"
+	OperationConfirmUpload      = "confirmUpload"
+	OperationDownloadAttachment = "downloadAttachment"
 )
 
 func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
@@ -434,4 +473,5 @@ func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, 
 	handle("GET /v1/uploads/{uploadID}", OperationGetUpload, []string{"attachments.access"}, w.GetUpload)
 	handle("PUT /v1/uploads/{uploadID}/content", OperationPutUploadContent, []string{"attachments.access", "uploads.write"}, w.PutUploadContent)
 	handle("POST /v1/uploads/{uploadID}/confirm", OperationConfirmUpload, []string{"attachments.access", "uploads.write"}, w.ConfirmUpload)
+	handle("GET /v1/tickets/{ticketID}/attachments/{attachmentID}/content", OperationDownloadAttachment, []string{"attachments.access"}, w.DownloadAttachment)
 }
