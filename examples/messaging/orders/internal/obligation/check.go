@@ -42,7 +42,7 @@ func Check(ctx context.Context, db RowQuerier, jobID int64, pub outbox.PublishEv
 	if err != nil {
 		return err
 	}
-	binding := pub.Binding()
+	binding := pub.BindingDigest()
 	if !bytes.Equal(stored, binding[:]) {
 		return ErrInvalid
 	}

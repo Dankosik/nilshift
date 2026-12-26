@@ -17,6 +17,7 @@ import (
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/runtime/strict"
 )
 
 const (
@@ -27,9 +28,9 @@ const (
 var ErrInvalid = errors.New("publication_invalid")
 
 type Recording struct {
-	EventID string
-	JobID   int64
-	Binding [32]byte
+	EventID       string
+	JobID         int64
+	BindingDigest [32]byte
 }
 
 type PublishEventV1 struct {
@@ -92,7 +93,7 @@ func producerHeaders(h map[string][]string, id string) bool {
 	return len(h["ce-id"]) == 1 && h["ce-id"][0] == id
 }
 
-func (pub PublishEventV1) Binding() [32]byte {
+func (pub PublishEventV1) BindingDigest() [32]byte {
 	canonical := pub
 	canonical.ApprovedTraceparent = ""
 	h := sha256.New()
@@ -129,7 +130,7 @@ func (pub PublishEventV1) message(parse func(event.Message) (event.Identity, err
 	}
 	headers := make(map[string][]string, len(pub.ImmutableAttributes)+1)
 	for key, values := range pub.ImmutableAttributes {
-		if strings.EqualFold(key, "traceparent") {
+		if strict.EqualFoldASCII(key, "traceparent") {
 			return event.Message{}, event.Identity{}, ErrInvalid
 		}
 		headers[key] = slices.Clone(values)
@@ -160,5 +161,5 @@ func Record(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], destin
 	if err != nil {
 		return Recording{}, err
 	}
-	return Recording{EventID: pub.EventID, JobID: result.Job.ID, Binding: pub.Binding()}, nil
+	return Recording{EventID: pub.EventID, JobID: result.Job.ID, BindingDigest: pub.BindingDigest()}, nil
 }

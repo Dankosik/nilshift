@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
+	js "github.com/nats-io/nats.go/jetstream"
 
-	broker "example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/postgres"
@@ -24,7 +24,7 @@ const startupTimeout = worker.StartupTimeout
 
 type Config struct {
 	Postgres  postgres.Config   `yaml:"Postgres"`
-	JetStream broker.Config     `yaml:"JetStream"`
+	JetStream jetstream.Config  `yaml:"JetStream"`
 	Telemetry *telemetry.Config `yaml:"Telemetry"`
 }
 
@@ -70,7 +70,7 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 			return r.checkStartupAccess(ctx, startup, pool)
 		},
 	}, func(runCtx context.Context, pool *pgxpool.Pool) (runErr error) {
-		client, err := broker.Open(runCtx, cfg.JetStream)
+		client, err := jetstream.Open(runCtx, cfg.JetStream)
 		if err != nil {
 			if ctxErr := runCtx.Err(); ctxErr != nil {
 				return ctxErr
@@ -96,7 +96,7 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 func (r Runner) RunWithPublisher(
 	ctx context.Context,
 	pool *pgxpool.Pool,
-	publish func(context.Context, string, *nats.Msg) (*jetstream.PubAck, error),
+	publish func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error),
 ) error {
 	if r.Register == nil || pool == nil || publish == nil {
 		return jobs.ErrRegistry
@@ -116,7 +116,7 @@ func (r Runner) RunWithPublisher(
 func (r Runner) runJobs(
 	ctx context.Context,
 	pool *pgxpool.Pool,
-	publish func(context.Context, string, *nats.Msg) (*jetstream.PubAck, error),
+	publish func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error),
 ) error {
 	w := &Worker{Publish: publish}
 	if r.Authorize != nil {
@@ -188,12 +188,12 @@ func reason(err error) string {
 		return reason
 	}
 	switch {
-	case errors.Is(err, broker.ErrConfig):
+	case errors.Is(err, jetstream.ErrConfig):
 		return jobs.ErrConfig.Error()
-	case errors.Is(err, broker.ErrUnavailable):
-		return broker.ErrUnavailable.Error()
-	case errors.Is(err, broker.ErrDrain):
-		return broker.ErrDrain.Error()
+	case errors.Is(err, jetstream.ErrUnavailable):
+		return jetstream.ErrUnavailable.Error()
+	case errors.Is(err, jetstream.ErrDrain):
+		return jetstream.ErrDrain.Error()
 	default:
 		return jobs.ErrStartup.Error()
 	}

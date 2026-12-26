@@ -236,7 +236,7 @@ func record(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], req Re
          publication_job_id, publication_binding)
         VALUES ($1,$2,'create_draft',$3,1,$4,1,$5,$6,$7,$8,$9,$10)`,
 		req.TenantID, req.PrincipalID, req.Key, req.Intent, http.StatusCreated, result,
-		result.DraftID, pub.EventID, pub.JobID, pub.Binding[:])
+		result.DraftID, pub.EventID, pub.JobID, pub.BindingDigest[:])
 	if err != nil {
 		return err
 	}
