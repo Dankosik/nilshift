@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json/v2"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -55,16 +57,31 @@ func openCleanup(t *testing.T, cfg cleanup.Config) *cleanup.Reconciler {
 	return worker
 }
 
-func interruptExpiration(t *testing.T, db database, s *seaweed.Server, cfg cleanup.Config) {
-	t.Helper()
+func TestExpiryCommitUnknown(t *testing.T) {
+	db := newDatabase(t)
+	due := object{key: "attachments/" + rand.Text(), id: rand.Text(), body: rand.Text()}
+	due.seed(t, db, "verified", true)
+	var requests atomic.Int64
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests.Add(1)
+		panic(http.ErrAbortHandler)
+	}))
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	check(t, os.WriteFile(dir+"/ca", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+	check(t, os.WriteFile(dir+"/access", []byte(rand.Text()), 0o600))
+	check(t, os.WriteFile(dir+"/secret", []byte(rand.Text()), 0o600))
 	gate := db.cluster.Gate(t, "attachments_worker")
-	cfg.Postgres = gate.Config
+	cfg := cleanup.Config{
+		Postgres: gate.Config, DeleteVersions: true,
+		S3: s3store.Config{
+			Endpoint: server.URL, CAFile: dir + "/ca", Region: seaweed.Region, Bucket: seaweed.Bucket,
+			AccessKeyIDFile: dir + "/access", SecretAccessKeyFile: dir + "/secret", RequestTimeoutMillis: 2000,
+		},
+	}
 	cfg.Postgres.LockTimeoutMillis = 8000
 	cfg.Postgres.StatementTimeoutMillis = 8000
 	cfg.Postgres.ConnectTimeoutMillis = 3000
-	proxy := s.Proxy(t, nil)
-	cfg.S3.Endpoint, cfg.S3.CAFile = proxy.Endpoint, proxy.CAFile
-	cfg.DeleteVersions = true
 	w := openCleanup(t, cfg)
 	db.exec(t, `CREATE FUNCTION app.hold_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN PERFORM pg_advisory_xact_lock(73); RETURN NEW; END $$;
@@ -88,8 +105,8 @@ func interruptExpiration(t *testing.T, db database, s *seaweed.Server, cfg clean
 	if err := <-done; !errors.Is(err, postgres.ErrCommitUnknown) {
 		t.Fatalf("expected unknown commit, got %v", err)
 	}
-	pgtest.AwaitSQL(t, observer, time.Second, time.Millisecond, `SELECT count(*)=2 FROM app.attachment_upload WHERE state='expired'`)
-	if _, err := w.Run(ctx, 1); err == nil || proxy.Requests.Load() != 0 {
+	pgtest.AwaitSQL(t, observer, time.Second, time.Millisecond, `SELECT count(*)=1 FROM app.attachment_upload WHERE state='expired'`)
+	if _, err := w.Run(ctx, 1); err == nil || requests.Load() != 0 {
 		t.Fatal("cleanup continued without the primary")
 	}
 }
@@ -288,14 +305,11 @@ func TestAttachmentCleanup(t *testing.T) {
 	retained := []object{neighbor, active, accepted, orphan, unknown}
 	candidates := []object{first, extra, late, last}
 
-	t.Run("commit interrupted", func(t *testing.T) {
-		interruptExpiration(t, db, s, cfg)
-	})
 	t.Run("report", func(t *testing.T) {
 		worker := openCleanup(t, cfg)
 		report, err := worker.Run(t.Context(), 1)
 		check(t, err)
-		if report.Complete || report.Pages != 1 {
+		if report.Complete || report.Pages != 1 || report.Expired != 2 {
 			t.Fatal("one page completed the scan")
 		}
 		pgtest.AwaitSQL(t, db.admin, time.Second, time.Millisecond, `SELECT completed_at IS NULL AND key_marker=$1 AND version_marker=$2 FROM app.attachment_scan`, first.key, extra.id)
