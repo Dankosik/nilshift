@@ -182,7 +182,7 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 		_, delID := createInvitation(t, "normal-signal@example.test")
 		expect(t, roConn, `SELECT status='pending' AND river_job_id IS NULL AND matched_job_id IS NOT NULL
 			AND job_state='available' FROM diagnostics.mail_backlog WHERE delivery_id=$1`, delID)
-		expect(t, roConn, `SELECT oldest_due IS NOT NULL AND job_count=1 FROM diagnostics.river_backlog
+		pgtest.AwaitSQL(t, roConn, time.Second, 10*time.Millisecond, `SELECT oldest_due IS NOT NULL AND job_count=1 FROM diagnostics.river_backlog
 			WHERE queue='mail' AND job_state='available'`)
 		runWorkerUntil(t, "SELECT status = 'sent' FROM app.mail_deliveries WHERE delivery_id = $1", delID)
 
