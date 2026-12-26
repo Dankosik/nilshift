@@ -9,7 +9,7 @@ SELECT 'unknown'::text AS coverage, NULL::bigint AS expected_count, NULL::bigint
 CREATE OR REPLACE VIEW diagnostics.outbox_invitations WITH (security_barrier = true) AS
 SELECT
     j.id AS job_id,
-    CASE WHEN j.args ->> 'event_id' ~ '^[0-9a-f-]{36}$' THEN (j.args ->> 'event_id')::uuid END AS event_id,
+    CASE WHEN pg_input_is_valid(j.args ->> 'event_id', 'pg_catalog.uuid') THEN (j.args ->> 'event_id')::uuid END AS event_id,
     j.state::text AS job_state,
     j.attempt,
     j.max_attempts,

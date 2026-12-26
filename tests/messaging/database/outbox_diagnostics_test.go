@@ -70,7 +70,20 @@ func TestOutboxCoverage(t *testing.T) {
 				'USD',now(),'declined','declined','provider_direct',gen_random_uuid(),now());
 			INSERT INTO app.payment_facts(payment_id,tenant_id,reservation_id,order_id,event_id,outcome,decline_code,evidence_source)
 			SELECT payment_id,tenant_id,reservation_id,order_id,outcome_event_id,status,decline_code,evidence_source FROM app.payments`)
-		const missing = `SELECT coverage='event_only' AND historical_coverage='unknown'
+		const unknown = `SELECT settlement_mode IS NOT DISTINCT FROM $1 AND coverage='unknown' AND historical_coverage='unknown'
+			AND expected_count IS NULL AND missing_count IS NULL FROM diagnostics.outbox_payments_coverage`
+		assertSQL(t, t.Context(), reader, unknown, "events")
+		sql(t, reader, "BEGIN READ ONLY; SET LOCAL app.payments_fact_history_mode = 'mixed'")
+		assertSQL(t, t.Context(), reader, unknown, "events")
+		sql(t, reader, "SET LOCAL app.payments_fact_history_mode = 'events'")
+		sql(t, db, "UPDATE app.settlement_mode SET mode='local'")
+		assertSQL(t, t.Context(), reader, unknown, "local")
+		sql(t, reader, "SET LOCAL app.payments_fact_history_mode = 'local'")
+		assert(t, reader, "SELECT coverage='not_required' AND expected_count=0 AND missing_count=0 FROM diagnostics.outbox_payments_coverage")
+		sql(t, db, "UPDATE app.settlement_mode SET mode='events'")
+		assertSQL(t, t.Context(), reader, unknown, "events")
+		sql(t, reader, "SET LOCAL app.payments_fact_history_mode = 'events'")
+		const missing = `SELECT coverage='event_only' AND historical_coverage='events'
 			AND expected_count=1 AND missing_count=1 FROM diagnostics.outbox_payments_coverage`
 		assert(t, reader, missing)
 		sql(t, db, `INSERT INTO app.river_job(queue,kind,max_attempts,args)
@@ -78,10 +91,14 @@ func TestOutboxCoverage(t *testing.T) {
 		assert(t, reader, missing)
 		sql(t, db, `UPDATE app.river_job SET args=args || '{"destination":"PAYMENTS"}'`)
 		assert(t, reader, "SELECT expected_count=1 AND missing_count=0 FROM diagnostics.outbox_payments_coverage")
-		sql(t, db, "DELETE FROM app.river_job; UPDATE app.settlement_mode SET mode='local'")
-		assert(t, reader, "SELECT coverage='not_required' AND expected_count=0 AND missing_count=0 FROM diagnostics.outbox_payments_coverage")
+		assert(t, reader, "SELECT event_id IS NOT NULL FROM diagnostics.outbox_payments")
+		sql(t, db, `UPDATE app.river_job SET args=args || jsonb_build_object('event_id',repeat('-',36))`)
+		assert(t, reader, "SELECT event_id IS NULL FROM diagnostics.outbox_payments")
+		assert(t, reader, missing)
+		sql(t, reader, "COMMIT")
+		assertSQL(t, t.Context(), reader, unknown, "events")
 		sql(t, db, "DELETE FROM app.settlement_mode")
-		assert(t, reader, "SELECT coverage='unknown' AND missing_count IS NULL FROM diagnostics.outbox_payments_coverage")
+		assertSQL(t, t.Context(), reader, unknown, nil)
 	})
 	t.Run("invitations", func(t *testing.T) {
 		c.Provision(t, "../../../examples/invitations/events", "invitations", "app,worker")
@@ -91,8 +108,11 @@ func TestOutboxCoverage(t *testing.T) {
 			VALUES ('publish','publish_event_v1',1,'{"destination":"INVITATIONS","payload_base64":"private_canary"}',
 				'{"publication":{"stream":"private_canary","sequence":"private_canary","duplicate":"private_canary"}}')`)
 		assert(t, reader, `SELECT to_jsonb(d)::text NOT LIKE '%private_canary%' FROM diagnostics.outbox_invitations d`)
-		sql(t, db, `UPDATE app.river_job SET metadata='{"publication":{"stream":"INVITATIONS","sequence":5,"duplicate":false}}'`)
-		assert(t, reader, `SELECT published_stream='INVITATIONS' AND published_sequence='5' AND published_duplicate='false'
+		sql(t, db, `UPDATE app.river_job SET args=args || jsonb_build_object('event_id', repeat('-',36))`)
+		assert(t, reader, "SELECT event_id IS NULL FROM diagnostics.outbox_invitations")
+		sql(t, db, `UPDATE app.river_job SET args=args || jsonb_build_object('event_id', gen_random_uuid()),
+			metadata='{"publication":{"stream":"INVITATIONS","sequence":5,"duplicate":false}}'`)
+		assert(t, reader, `SELECT event_id IS NOT NULL AND published_stream='INVITATIONS' AND published_sequence='5' AND published_duplicate='false'
 			FROM diagnostics.outbox_invitations`)
 		assert(t, reader, "SELECT coverage='unknown' AND missing_count IS NULL AND expected_count IS NULL FROM diagnostics.outbox_invitations_coverage")
 	})
