@@ -98,10 +98,10 @@ func (r *replica) authorConfirmation(t *testing.T) {
 	if result.AttachmentID != id || result.AttachmentPath != "/v1/tickets/"+r.ticket+"/attachments/"+id+"/content" {
 		t.Fatalf("unexpected confirmation: %s", first.Body)
 	}
-	confirmed := r.confirmedAt(t, id)
+	confirmed := r.confirmedAt(t, id, "v1")
 	r.ageUpload(t, id)
 	again := r.send(t, r.confirm(t, id), 200, "")
-	if string(again.Body) != string(first.Body) || !r.confirmedAt(t, id).Equal(confirmed) {
+	if string(again.Body) != string(first.Body) || !r.confirmedAt(t, id, "v1").Equal(confirmed) {
 		t.Fatal("confirmation replay changed the original decision")
 	}
 	for _, subject := range []string{"staff", "other", "foreign"} {
@@ -127,11 +127,11 @@ func (r *replica) ageUpload(t *testing.T, id string) {
  expires_at=expires_at-interval '1 day' WHERE upload_id=$1`, id)
 }
 
-func (r *replica) confirmedAt(t *testing.T, id string) time.Time {
+func (r *replica) confirmedAt(t *testing.T, id, version string) time.Time {
 	t.Helper()
 	var at time.Time
 	check(t, r.admin.QueryRow(t.Context(), `SELECT confirmed_at FROM app.attachment_upload
- WHERE upload_id=$1 AND state='confirmed' AND version_id='v1'`, id).Scan(&at))
+ WHERE upload_id=$1 AND state='confirmed' AND version_id=$2`, id, version).Scan(&at))
 	return at
 }
 
@@ -244,9 +244,21 @@ func (r *replica) lateConfirmation(t *testing.T) {
 }
 
 func (r *replica) commitConfirmation(t *testing.T, gate *pgtest.Gate) {
-	ctx := t.Context()
 	id := r.reserve(t)
 	r.verifyUpload(t, id)
+	at := r.interruptConfirmation(t, gate, id, "v1")
+	r.ageUpload(t, id)
+	again := r.send(t, r.confirm(t, id), 200, "")
+	var result api.Attachment
+	check(t, json.Unmarshal(again.Body, &result))
+	if result.AttachmentID != id || !r.confirmedAt(t, id, "v1").Equal(at) {
+		t.Fatal("retry changed the committed decision")
+	}
+}
+
+func (r *replica) interruptConfirmation(t *testing.T, gate *pgtest.Gate, id, version string) time.Time {
+	t.Helper()
+	ctx := t.Context()
 	observer := connect(t, r.cluster.AdminDSN("attachments"))
 	r.exec(t, `CREATE FUNCTION app.hold_confirmation() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN
@@ -279,14 +291,7 @@ func (r *replica) commitConfirmation(t *testing.T, gate *pgtest.Gate) {
 	defer gate.Release()
 	check(t, tx.Commit(ctx))
 	gate.Wait(t)
-	at := r.confirmedAt(t, id)
+	at := r.confirmedAt(t, id, version)
 	expectProblem(t, <-waiting, 500, "outcome_unknown")
-	gate.Release()
-	r.ageUpload(t, id)
-	again := r.send(t, r.confirm(t, id), 200, "")
-	var result api.Attachment
-	check(t, json.Unmarshal(again.Body, &result))
-	if result.AttachmentID != id || !r.confirmedAt(t, id).Equal(at) {
-		t.Fatal("retry changed the committed decision")
-	}
+	return at
 }
