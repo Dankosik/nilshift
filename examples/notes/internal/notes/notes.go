@@ -24,9 +24,7 @@ var (
 )
 
 type Notes struct {
-	DB            *pgxpool.Pool
-	SpaceID       int64
-	localIdentity Identity
+	DB *pgxpool.Pool
 }
 
 func (n Notes) db() postgres.Operation {
@@ -65,19 +63,6 @@ func (n Notes) Check(ctx context.Context) error {
 	}
 	_ = n.db().Observe(ctx, "ready", start, err)
 	return err
-}
-
-func (n Notes) localGet(parent context.Context, id int64) (Note, error) {
-	if n.DB == nil {
-		if err := parent.Err(); err != nil {
-			return Note{}, err
-		}
-		if id != 1 {
-			return Note{}, ErrNotFound
-		}
-		return Note{Title: "local", Revision: 1}, nil
-	}
-	return n.Get(parent, n.localIdentity, id)
 }
 
 func (n Notes) Get(parent context.Context, who Identity, id int64) (Note, error) {

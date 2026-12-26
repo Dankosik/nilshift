@@ -40,14 +40,13 @@ type notesCacheYAML struct {
 }
 
 type notesYAMLConfig struct {
-	Profile         string               `yaml:"Profile"`
-	ListenOn        string               `yaml:"ListenOn"`
-	TimeoutMillis   int64                `yaml:"TimeoutMillis"`
-	MaxConcurrent   int                  `yaml:"MaxConcurrent"`
-	MaxBytes        int64                `yaml:"MaxBytes"`
-	Postgres        *servicePostgresYAML `yaml:"Postgres,omitempty"`
-	Cache           *notesCacheYAML      `yaml:"Cache,omitempty"`
-	ImmutableSource bool                 `yaml:"ImmutableSource,omitempty"`
+	Profile       string               `yaml:"Profile"`
+	ListenOn      string               `yaml:"ListenOn"`
+	TimeoutMillis int64                `yaml:"TimeoutMillis"`
+	MaxConcurrent int                  `yaml:"MaxConcurrent"`
+	MaxBytes      int64                `yaml:"MaxBytes"`
+	Postgres      *servicePostgresYAML `yaml:"Postgres,omitempty"`
+	Cache         *notesCacheYAML      `yaml:"Cache,omitempty"`
 }
 
 func readNotesConfig(t *testing.T, path string) notesYAMLConfig {
@@ -102,14 +101,13 @@ func (l *lab) configure(t *testing.T, c composition) {
 	t.Helper()
 	l.secrets(t, "notes", c)
 	write(t, l.scratch+"/notes_app/access", []byte("allow"))
-	l.configPath = l.checkout + "/examples/notes/etc/notes.yaml"
+	l.configPath = l.checkout + "/examples/notes/integration/notes.yaml"
 	if c.Postgres && c.Cache {
 		return
 	}
 	cfg := readNotesConfig(t, l.configPath)
 	if !c.Postgres {
 		cfg.Postgres = nil
-		cfg.ImmutableSource = true
 	}
 	if !c.Cache {
 		cfg.Cache = nil

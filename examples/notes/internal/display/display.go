@@ -1,4 +1,4 @@
-package notes
+package display
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
+
+	"example.com/backend/examples/notes/internal/title"
 )
 
 const (
@@ -18,6 +20,17 @@ const (
 	sourceTimeout = 450 * time.Millisecond
 	writeTimeout  = 90 * time.Millisecond
 )
+
+var (
+	ErrPermission  = errors.New("display permission denied")
+	ErrUnavailable = errors.New("display unavailable")
+	ErrNotFound    = errors.New("display not found")
+)
+
+type Note struct {
+	Title    string `json:"title"`
+	Revision int64  `json:"revision"`
+}
 
 type displayNote struct {
 	ID       int64  `json:"id"`
@@ -34,7 +47,7 @@ const (
 )
 
 type Preview struct {
-	spaceID  int64
+	prefix   string
 	cache    *redis.Client
 	draining func() bool
 	load     func(context.Context, int64) (Note, error)
@@ -42,16 +55,22 @@ type Preview struct {
 	inFlight sync.WaitGroup
 }
 
-func displayKey(space, id int64) string {
-	return fmt.Sprintf("local:notes:display:v2:%d:public:ru:%d", space, id)
+func (p *Preview) key(id int64) string {
+	return fmt.Sprintf("local:notes:display:%s:public:ru:%d", p.prefix, id)
 }
 
-func NewPreview(notes Notes, cache *redis.Client) *Preview {
-	return newPreview(notes, cache, nil)
+func New(prefix string, cache *redis.Client, draining func() bool, load func(context.Context, int64) (Note, error)) *Preview {
+	return &Preview{prefix: prefix, load: load, cache: cache, draining: draining}
 }
 
-func newPreview(notes Notes, cache *redis.Client, draining func() bool) *Preview {
-	return &Preview{spaceID: notes.SpaceID, load: notes.localGet, cache: cache, draining: draining}
+func immutable(ctx context.Context, id int64) (Note, error) {
+	if err := ctx.Err(); err != nil {
+		return Note{}, err
+	}
+	if id != 1 {
+		return Note{}, ErrNotFound
+	}
+	return Note{Title: "local", Revision: 1}, nil
 }
 
 func (p *Preview) isDraining() bool {
@@ -74,7 +93,7 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 	if err := ctx.Err(); err != nil {
 		return Note{}, err
 	}
-	key := displayKey(p.spaceID, id)
+	key := p.key(id)
 	note, disposition := p.getCached(ctx, key, id)
 	if disposition == cacheHit {
 		if !allowed() {
@@ -103,7 +122,7 @@ func (p *Preview) waitForSharedLoad(ctx context.Context, key string, id int64, d
 		defer cancel()
 		load := p.load
 		if load == nil {
-			load = (Notes{}).localGet
+			load = immutable
 		}
 		loaded, err := load(loadCtx, id)
 		if err != nil {
@@ -149,7 +168,7 @@ func (p *Preview) getCached(ctx context.Context, key string, id int64) (Note, ca
 	}
 	var cached displayNote
 	if json.Unmarshal(raw, &cached, json.RejectUnknownMembers(true)) == nil &&
-		cached.ID == id && cached.Revision > 0 && validTitle(cached.Title) {
+		cached.ID == id && cached.Revision > 0 && title.Valid(cached.Title) {
 		return Note{Title: cached.Title, Revision: cached.Revision}, cacheHit
 	}
 	return Note{}, cacheRefill
@@ -165,11 +184,11 @@ func (p *Preview) setCached(ctx context.Context, key string, id int64, note Note
 	_ = p.cache.Set(setCtx, key, raw, displayTTL).Err()
 }
 
-func (p *Preview) Invalidate(ctx context.Context, id int64, result EditResult) {
-	if p == nil || !result.Changed || p.cache == nil || p.isDraining() {
+func (p *Preview) Invalidate(ctx context.Context, id int64, changed bool) {
+	if p == nil || !changed || p.cache == nil || p.isDraining() {
 		return
 	}
 	delCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	_ = p.cache.Del(delCtx, displayKey(p.spaceID, id)).Err()
+	_ = p.cache.Del(delCtx, p.key(id)).Err()
 }

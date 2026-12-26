@@ -1,0 +1,98 @@
+//go:build integration
+
+package legacy
+
+import (
+	"errors"
+	"math"
+	"net/http"
+
+	"example.com/backend/examples/notes/internal/display"
+	"example.com/backend/examples/notes/internal/notes"
+	"example.com/backend/examples/notes/internal/title"
+	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/web"
+)
+
+func decode[T any](s *ServiceContext, w http.ResponseWriter, r *http.Request, req *T) bool {
+	if !s.allowed() {
+		web.Problem(w, http.StatusForbidden)
+		return false
+	}
+	return web.Decode(w, r, s.Config.MaxBytes, req)
+}
+
+func (s *ServiceContext) readID(w http.ResponseWriter, r *http.Request) int64 {
+	var req struct {
+		ID int64 `json:"id"`
+	}
+	if !decode(s, w, r, &req) {
+		return 0
+	}
+	if req.ID < 1 {
+		web.Problem(w, http.StatusBadRequest)
+		return 0
+	}
+	return req.ID
+}
+
+func (s *ServiceContext) get(w http.ResponseWriter, r *http.Request) {
+	id := s.readID(w, r)
+	if id == 0 {
+		return
+	}
+	n, err := s.Notes.Get(r.Context(), alice, id)
+	if err != nil {
+		notes.Problem(r.Context(), w, err)
+		return
+	}
+	web.JSON(w, http.StatusOK, n)
+}
+
+func (s *ServiceContext) display(w http.ResponseWriter, r *http.Request) {
+	id := s.readID(w, r)
+	if id == 0 {
+		return
+	}
+	n, err := s.Preview.Show(r.Context(), id, s.allowed)
+	switch {
+	case errors.Is(err, display.ErrPermission):
+		web.Problem(w, http.StatusForbidden)
+	case errors.Is(err, display.ErrUnavailable):
+		web.Problem(w, http.StatusServiceUnavailable)
+	case err != nil:
+		notes.Problem(r.Context(), w, err)
+	default:
+		web.JSON(w, http.StatusOK, n)
+	}
+}
+
+func (s *ServiceContext) rename(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID       int64  `json:"id"`
+		Expected int64  `json:"expected"`
+		Title    string `json:"title"`
+		Op       string `json:"op"`
+	}
+	if !decode(s, w, r, &req) {
+		return
+	}
+	op, ok := strict.ParseUUID(req.Op)
+	if req.ID < 1 || req.Expected < 1 || req.Expected == math.MaxInt64 || !title.Valid(req.Title) || !ok {
+		web.Problem(w, http.StatusBadRequest)
+		return
+	}
+	result, err := s.Notes.Rename(r.Context(), alice, notes.Edit{ID: req.ID, Expected: req.Expected, Op: op, Title: req.Title})
+	if (err == nil && !result.Changed || errors.Is(err, notes.ErrPayloadMismatch)) && !s.allowed() {
+		web.Problem(w, http.StatusForbidden)
+		return
+	}
+	if err != nil {
+		notes.Problem(r.Context(), w, err)
+		return
+	}
+	s.Preview.Invalidate(r.Context(), req.ID, result.Changed)
+	web.JSON(w, http.StatusOK, struct {
+		Revision int64 `json:"revision"`
+	}{Revision: result.Revision})
+}

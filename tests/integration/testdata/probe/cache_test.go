@@ -144,6 +144,26 @@ func TestValkey(t *testing.T) {
 	}
 }
 
+func TestImmutable(t *testing.T) {
+	ctx := t.Context()
+	awaitReady(t, api)
+	op := operator(t)
+	const sql = `{"id":1,"title":"sql","revision":2}`
+	if op.Set(ctx, key(1), sql, time.Minute).Err() != nil {
+		t.Fatal("failed to warm public SQL cache")
+	}
+	request(ctx, api, display, item(1)).expect(t, 200, `{"title":"local","revision":1}`)
+	if got, err := op.Get(ctx, key(1)).Result(); err != nil || got != sql {
+		t.Fatal("immutable display overwrote SQL key")
+	}
+	if got, err := op.Get(ctx, "local:notes:display:immutable:1:public:ru:1").Result(); err != nil || got != `{"id":1,"title":"local","revision":1}` {
+		t.Fatal("missing separate immutable fill")
+	}
+	if op.Del(ctx, key(1)).Err() != nil {
+		t.Fatal("SQL cache cleanup failed")
+	}
+}
+
 func TestNoCache(t *testing.T) {
 	ctx := t.Context()
 	awaitReady(t, api)

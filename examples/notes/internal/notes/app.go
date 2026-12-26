@@ -2,60 +2,49 @@ package notes
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"log/slog"
 	"net/http"
-	"os"
-	"os/signal"
-	"syscall"
+	"time"
 
-	"example.com/backend/internal/platform/service"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	schema "example.com/backend/examples/notes"
+	"example.com/backend/examples/notes/internal/api"
+	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/web"
 )
 
-func Main(file string, spaceID, actor int64, allowed func() bool) {
-	slog.SetDefault(service.NewLogger(os.Stdout))
-	if err := run(file, spaceID, actor, allowed); err != nil {
-		fmt.Fprintln(os.Stderr, "notes", service.LocalStartupReason(err, web.ErrListen))
-		os.Exit(1)
-	}
+const scopeRead = "notes.read"
+
+func Options() bearerapi.Options {
+	return bearerapi.Options{Owner: "notes", ServiceName: "notes-api", StartupTimeout: 3 * time.Second, Scope: scopeRead, WriteReserve: renameCommitReserve}
 }
 
-func run(file string, spaceID, actor int64, allowed func() bool) (err error) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, _ *proc.Scope) (bearerapi.Checks, error) {
+	s := server{notes: Notes{DB: pool}, maxBytes: c.MaxBytes, reads: policy(scopeRead), writes: policy(scopeRead, "notes.write")}
+	routes := api.ServerInterfaceWrapper{Handler: &s, ErrorHandlerFunc: web.BindingError}
+	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
+		api.OperationGetNote:    s.reads.Route(),
+		api.OperationRenameNote: s.writes.Route(),
+	}))
+	return bearerapi.Checks{
+		Schema: func(ctx context.Context) error { return postgres.CheckPredicate(ctx, pool, schema.VerifySQL) },
+		Access: s.notes.Check,
+	}, nil
+}
 
-	c, err := service.Load[Config](file)
-	if err != nil {
-		return err
+func policy(scopes ...string) *web.ActorPolicy[Identity] {
+	return &web.ActorPolicy[Identity]{
+		Scopes: scopes,
+		Authorize: func(ctx context.Context) (Identity, error) {
+			caller, ok := identity.Caller(ctx)
+			if !ok || !caller.HasAllScopes(scopes) {
+				return Identity{}, ErrPermission
+			}
+			return Identity{Issuer: caller.Issuer, Subject: caller.Subject}, nil
+		},
+		Problem: Problem,
 	}
-
-	svcCtx, err := newServiceContext(ctx, c, spaceID, actor, allowed, func() bool { return ctx.Err() != nil })
-	if err != nil {
-		return err
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/notes/get", svcCtx.get)
-	mux.HandleFunc("POST /v1/notes/display", svcCtx.display)
-	if svcCtx.Notes.DB != nil {
-		mux.HandleFunc("POST /v1/notes/rename", svcCtx.rename)
-	}
-	server, err := web.New(c.Server(), mux, web.WithNoStore(), web.WithReady(svcCtx.Ready))
-	if err != nil {
-		return errors.Join(err, svcCtx.Close(ctx))
-	}
-	defer func() {
-		if errors.Is(err, web.ErrDrainTimeout) {
-			return
-		}
-		err = errors.Join(err, svcCtx.Close(ctx))
-		slog.Info("notes shutdown", slog.String("phase", "logger_closing"))
-	}()
-	if err := server.Serve(ctx); err != nil {
-		return err
-	}
-	svcCtx.Preview.Wait()
-	slog.Info("notes shutdown", slog.String("phase", "users_done"))
-	return nil
 }

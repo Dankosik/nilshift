@@ -1,4 +1,4 @@
-package notes
+package display
 
 import (
 	"context"
@@ -12,8 +12,6 @@ import (
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
-
-	"example.com/backend/internal/platform/postgres"
 )
 
 type cacheHook struct {
@@ -138,7 +136,7 @@ func TestPreviewWithoutCache(t *testing.T) {
 	if _, err := nilPreview.Show(t.Context(), 1, func() bool { return true }); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("nil Preview.Show = %v, want ErrUnavailable", err)
 	}
-	view := NewPreview(Notes{SpaceID: 1}, nil)
+	view := New("v2:1", nil, nil, immutable)
 	got, err := view.Show(t.Context(), 1, func() bool { return true })
 	if err != nil || got != (Note{Title: "local", Revision: 1}) {
 		t.Fatalf("cache-bypass show failed: got=%+v err=%v", got, err)
@@ -156,7 +154,7 @@ func TestPreviewWithoutCache(t *testing.T) {
 	if _, err := view.Show(canceled, 1, func() bool { return true }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled Show = %v, want context.Canceled", err)
 	}
-	view.Invalidate(t.Context(), 1, EditResult{Revision: 2, Changed: true})
+	view.Invalidate(t.Context(), 1, true)
 }
 
 func TestZeroPreviewUsesImmutableNotes(t *testing.T) {
@@ -176,12 +174,12 @@ func TestPreviewCacheAside(t *testing.T) {
 	var loads atomic.Int32
 	var draining atomic.Bool
 	want := Note{Title: "draft", Revision: 3}
-	view := newPreview(Notes{SpaceID: 1}, client, draining.Load)
+	view := New("v2:1", client, draining.Load, immutable)
 	view.load = func(context.Context, int64) (Note, error) {
 		loads.Add(1)
 		return want, nil
 	}
-	key := displayKey(1, 42)
+	key := view.key(42)
 	allow := func() bool { return true }
 
 	got, err := view.Show(t.Context(), 42, allow)
@@ -265,11 +263,11 @@ func TestPreviewCacheAside(t *testing.T) {
 	hook.mu.Unlock()
 	hook.takeCmds()
 
-	view.Invalidate(t.Context(), 42, EditResult{Revision: 3, Changed: false})
+	view.Invalidate(t.Context(), 42, false)
 	if cmds := hook.takeCmds(); len(cmds) != 0 {
 		t.Fatalf("unchanged invalidate touched cache: %v", cmds)
 	}
-	view.Invalidate(t.Context(), 42, EditResult{Revision: 4, Changed: true})
+	view.Invalidate(t.Context(), 42, true)
 	if cmds := hook.takeCmds(); !slices.Equal(cmds, []string{"del"}) {
 		t.Fatalf("changed invalidate cmds = %v, want [del]", cmds)
 	}
@@ -279,7 +277,7 @@ func TestPreviewCacheAside(t *testing.T) {
 	if err != nil || got != want {
 		t.Fatalf("draining show = (%+v, %v)", got, err)
 	}
-	view.Invalidate(t.Context(), 42, EditResult{Revision: 5, Changed: true})
+	view.Invalidate(t.Context(), 42, true)
 	if cmds := hook.takeCmds(); !slices.Equal(cmds, []string{"get"}) {
 		t.Fatalf("draining should skip SET and DEL, got cmds=%v", cmds)
 	}
@@ -299,7 +297,7 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 			release := make(chan struct{})
 			var loads atomic.Int32
 			want := Note{Title: "shared", Revision: 5}
-			view := NewPreview(Notes{SpaceID: 1}, client)
+			view := New("v2:1", client, nil, immutable)
 			view.load = func(context.Context, int64) (Note, error) {
 				loads.Add(1)
 				<-release
@@ -339,7 +337,7 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 			release := make(chan struct{})
 			var loads atomic.Int32
 			want := Note{Title: "resilient", Revision: 2}
-			view := NewPreview(Notes{SpaceID: 1}, nil)
+			view := New("v2:1", nil, nil, immutable)
 			view.load = func(ctx context.Context, _ int64) (Note, error) {
 				loads.Add(1)
 				select {
@@ -386,7 +384,7 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			release := make(chan struct{})
 			want := Note{Title: "guarded", Revision: 4}
-			view := NewPreview(Notes{SpaceID: 1}, nil)
+			view := New("v2:1", nil, nil, immutable)
 			view.load = func(context.Context, int64) (Note, error) {
 				<-release
 				return want, nil
@@ -443,7 +441,7 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 	t.Run("revocation_hides_not_found_from_flight", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			release := make(chan struct{})
-			view := NewPreview(Notes{SpaceID: 1}, nil)
+			view := New("v2:1", nil, nil, immutable)
 			view.load = func(context.Context, int64) (Note, error) {
 				<-release
 				return Note{}, ErrNotFound
@@ -486,7 +484,7 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 					t.Errorf("cache write stopped: %v", ctx.Err())
 				}
 			}
-			view := NewPreview(Notes{SpaceID: 1}, client)
+			view := New("v2:1", client, nil, immutable)
 			view.load = func(ctx context.Context, _ int64) (Note, error) {
 				deadline, _ := ctx.Deadline()
 				if got := time.Until(deadline); got != sourceTimeout || ctx.Value(requestKey{}) != requestValue {
@@ -544,7 +542,7 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 				return ctx.Err()
 			}
 			client.AddHook(hook)
-			view := NewPreview(Notes{SpaceID: 1}, client)
+			view := New("v2:1", client, nil, immutable)
 			view.load = func(ctx context.Context, _ int64) (Note, error) {
 				<-ctx.Done()
 				return Note{}, ctx.Err()
@@ -557,21 +555,4 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 			}
 		})
 	})
-}
-
-func TestNotesCheckAndNilAllowedFailClosed(t *testing.T) {
-	if err := (Notes{SpaceID: 1}).Check(t.Context()); !errors.Is(err, postgres.ErrTarget) {
-		t.Fatalf("Notes{DB: nil}.Check = %v, want ErrTarget", err)
-	}
-
-	cfg := Config{
-		Profile:       "local",
-		ListenOn:      "127.0.0.1:8080",
-		TimeoutMillis: 1600,
-		MaxBytes:      4096,
-		MaxConcurrent: 32,
-	}
-	if s, err := NewServiceContext(cfg, 1, 7, nil); s != nil || !errors.Is(err, ErrPermission) {
-		t.Fatalf("NewServiceContext(nil allowed) = (%v, %v), want (nil, ErrPermission)", s, err)
-	}
 }

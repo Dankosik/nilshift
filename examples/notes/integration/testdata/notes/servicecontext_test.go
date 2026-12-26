@@ -1,6 +1,6 @@
 //go:build integration
 
-package notes
+package notes_test
 
 import (
 	"context"
@@ -12,12 +12,13 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	goredis "github.com/redis/go-redis/v9"
 
+	"example.com/backend/examples/notes/integration/legacy"
 	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
 )
 
 func TestCloseClients(t *testing.T) {
-	c, err := service.Load[Config]("/config/service.yaml")
+	c, err := service.Load[legacy.Config]("/config/service.yaml")
 	if err != nil {
 		t.Fatal("missing service settings")
 	}
@@ -25,10 +26,10 @@ func TestCloseClients(t *testing.T) {
 	cacheConfig := *c.Cache
 	cacheConfig.User = "Invalid Role"
 	invalid.Cache = &cacheConfig
-	if partial, err := NewServiceContext(invalid, 1, 7, func() bool { return true }); !errors.Is(err, redis.ErrConfig) || partial != nil {
+	if partial, err := legacy.Open(t.Context(), invalid, func() bool { return true }); !errors.Is(err, redis.ErrConfig) || partial != nil {
 		t.Fatal("expected cache setup to reject an invalid cache role")
 	}
-	s, err := NewServiceContext(c, 1, 7, func() bool { return true })
+	s, err := legacy.Open(t.Context(), c, func() bool { return true })
 	if err != nil {
 		t.Fatal("client setup failed")
 	}
@@ -48,7 +49,7 @@ func TestCloseClients(t *testing.T) {
 	t.Cleanup(func() {
 		_ = waitClose()
 	})
-	pool, cache := s.Notes.DB, s.cache
+	pool, cache := s.Notes.DB, s.Cache
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	var sessions int

@@ -167,7 +167,7 @@ func (l *lab) upgrade(t *testing.T) {
 		}
 	}
 	next.scratch = t.TempDir()
-	next.configPath = next.checkout + "/examples/notes/etc/notes.yaml"
+	next.configPath = next.checkout + "/examples/notes/integration/notes.yaml"
 	for _, dir := range []string{"notes_app", "valkey"} {
 		check(t, os.CopyFS(next.scratch+"/"+dir, os.DirFS(l.scratch+"/"+dir)))
 	}

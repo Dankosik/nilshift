@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json/v2"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,6 +71,21 @@ func TestCache(t *testing.T) {
 	if !t.Run("client", func(t *testing.T) { l.probe(t, "TestValkey", withHosts()) }) {
 		return
 	}
+	t.Run("immutable", func(t *testing.T) {
+		bin := l.scratch + "/display"
+		l.compile(t, l.checkout, bin, "build", "./examples/notes/cmd/display")
+		cfg := readNotesConfig(t, l.configPath)
+		cfg.Postgres = nil
+		path := l.scratch + "/display.yaml"
+		writeNotesConfig(t, path, cfg)
+		id := l.start(t, "65532:65532", "/app", []string{
+			"--mount", bind(bin, "/app"), "--mount", bind(path, "/config/service.yaml"),
+			"--mount", bind(l.scratch+"/notes_app/ca.crt", "/run/notes/ca.crt"),
+			"--mount", bind(l.scratch+"/notes_app/cache", "/run/notes/cache"),
+		}, l.runtime, "-f", "/config/service.yaml")
+		l.probe(t, "TestImmutable")
+		stop(t, id)
+	})
 	t.Run("close", func(t *testing.T) {
 		l.probe(t, "TestCloseClients",
 			withRepoBinary(),
@@ -190,10 +206,10 @@ func TestCacheAdoption(t *testing.T) {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	copyInstrumentation(t, root, dir)
-	for _, pkg := range []string{"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "postgres", "redis"} {
+	for _, pkg := range []string{"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "redis"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
-	for _, sub := range [][]string{{"cmd", "notes"}, {"internal", "notes"}, {"etc"}} {
+	for _, sub := range [][]string{{"cmd", "display"}, {"internal", "display"}, {"internal", "title"}} {
 		dst := append([]string{dir, "services", "notes"}, sub...)
 		src := append([]string{root, "examples", "notes"}, sub...)
 		check(t, os.CopyFS(filepath.Join(dst...), os.DirFS(filepath.Join(src...))))
@@ -205,14 +221,36 @@ func TestCacheAdoption(t *testing.T) {
 	run(t, dir, "go", "mod", "verify")
 	verifyAdoptedCommands(t, dir, binDir, []adoptedCommandSpec{
 		{
-			name: "notes-with-tests",
-			pkg:  "./services/notes/cmd/notes",
+			name:       "display",
+			pkg:        "./services/notes/cmd/display",
+			forbidMods: []string{"github.com/jackc/pgx/v5", "github.com/coreos/go-oidc/v3"},
 		},
 	})
 	adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/redis/...", "./services/notes/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientRejectsInvalidConfig"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientAppliesCustomTimeouts"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCacheAside"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewSingleflightCoalescingAndCancellation"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestPreviewCacheAside"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestPreviewSingleflightCoalescingAndCancellation"},
 	)
+	path := dir + "/services/notes/cmd/display/display.yaml"
+	cfg := readNotesConfig(t, path)
+	cfg.ListenOn = freeLoopbackAddr(t)
+	writeNotesConfig(t, path, cfg)
+	url := "http://" + cfg.ListenOn
+	proc := startHostProc(t, hostProcConfig{readyURL: url}, binDir+"/display", "-f", path)
+	for _, route := range []string{"get", "display", "rename"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/v1/notes/"+route, strings.NewReader(`{"id":1}`))
+		check(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		res := probe.Send(req, 4096)
+		check(t, res.Err)
+		if route == "rename" {
+			if res.Status != 404 {
+				t.Fatal("immutable source exposed rename")
+			}
+		} else if res.Status != 200 || string(res.Body) != `{"title":"local","revision":1}` {
+			t.Fatalf("immutable %s failed: %d", route, res.Status)
+		}
+	}
+	stopHostProc(t, proc, "display")
 }

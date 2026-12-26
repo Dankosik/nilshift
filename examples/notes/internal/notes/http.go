@@ -5,142 +5,95 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"strings"
-	"unicode/utf8"
+	"strconv"
+	"uuid"
 
-	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/examples/notes/internal/api"
+	"example.com/backend/examples/notes/internal/title"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/web"
 )
 
-const maxTitleBytes = 512
-
-func validTitle(s string) bool {
-	return s != "" && len(s) <= maxTitleBytes && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+type server struct {
+	notes         Notes
+	maxBytes      int64
+	reads, writes *web.ActorPolicy[Identity]
 }
 
-func decodeNote[T any](s *ServiceContext, w http.ResponseWriter, r *http.Request, req *T) bool {
-	if s == nil || s.allowed == nil || !s.allowed() {
-		web.Problem(w, http.StatusForbidden)
-		return false
-	}
-	return web.Decode(w, r, s.Config.MaxBytes, req)
+func positive(raw string) (int64, bool) {
+	n, err := strconv.ParseInt(raw, 10, 64)
+	return n, err == nil && n > 0 && strconv.FormatInt(n, 10) == raw
 }
 
-func writeNote(w http.ResponseWriter, note Note) {
-	web.JSON(w, http.StatusOK, note)
-}
-
-func writeDisplayNote(w http.ResponseWriter, note Note) {
-	web.JSON(w, http.StatusOK, struct {
-		Title    string `json:"title"`
-		Revision int64  `json:"revision"`
-	}{Title: note.Title, Revision: note.Revision})
-}
-
-func (s *ServiceContext) get(w http.ResponseWriter, r *http.Request) {
-	s.serveRead(w, r, s.fetchNote, writeNote)
-}
-
-func (s *ServiceContext) fetchNote(ctx context.Context, id int64) (Note, error) {
-	return s.Notes.localGet(ctx, id)
-}
-
-func (s *ServiceContext) display(w http.ResponseWriter, r *http.Request) {
-	s.serveRead(w, r, s.showDisplay, writeDisplayNote)
-}
-
-func (s *ServiceContext) showDisplay(ctx context.Context, id int64) (Note, error) {
-	return s.Preview.Show(ctx, id, s.allowed)
-}
-
-func (s *ServiceContext) serveRead(
-	w http.ResponseWriter,
-	r *http.Request,
-	fetch func(context.Context, int64) (Note, error),
-	respond func(http.ResponseWriter, Note),
-) {
-	var req struct {
-		ID int64 `json:"id"`
-	}
-	if !decodeNote(s, w, r, &req) {
+func (s *server) GetNote(w http.ResponseWriter, r *http.Request, raw api.NoteID) {
+	who, ok := s.reads.RequireActor(w, r)
+	if !ok || !web.NoBody(w, r) {
 		return
 	}
-	if req.ID <= 0 {
+	id, ok := positive(raw)
+	if !ok || r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	note, err := fetch(r.Context(), req.ID)
-	switch {
-	case errors.Is(err, ErrPermission):
-		web.Problem(w, http.StatusForbidden)
-	case errors.Is(err, ErrNotFound):
-		web.Problem(w, http.StatusNotFound)
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrTimeout):
-		web.Problem(w, http.StatusGatewayTimeout)
-	case errors.Is(err, ErrUnavailable):
-		web.Problem(w, http.StatusServiceUnavailable)
-	case err != nil:
-		web.Error(w, err)
-	default:
-		respond(w, note)
-	}
-}
-
-func (s *ServiceContext) rename(w http.ResponseWriter, r *http.Request) {
-	s.serveRename(w, r, s.applyRename)
-}
-
-func (s *ServiceContext) applyRename(ctx context.Context, edit Edit) (EditResult, error) {
-	return s.Notes.Rename(ctx, s.Notes.localIdentity, edit)
-}
-
-func (s *ServiceContext) serveRename(
-	w http.ResponseWriter,
-	r *http.Request,
-	apply func(context.Context, Edit) (EditResult, error),
-) {
-	var req struct {
-		ID       int64  `json:"id"`
-		Expected int64  `json:"expected"`
-		Title    string `json:"title"`
-		Op       string `json:"op"`
-	}
-	if !decodeNote(s, w, r, &req) {
+	note, err := s.notes.Get(r.Context(), who, id)
+	if err != nil {
+		Problem(r.Context(), w, err)
 		return
 	}
-	op, ok := strict.ParseUUID(req.Op)
-	if req.ID < 1 || req.Expected < 1 || req.Expected == math.MaxInt64 || !validTitle(req.Title) || !ok {
+	web.JSON(w, http.StatusOK, api.Note{Title: note.Title, Revision: strconv.FormatInt(note.Revision, 10)})
+}
+
+func (s *server) RenameNote(w http.ResponseWriter, r *http.Request, raw api.NoteID, p api.RenameNoteParams) {
+	id, ok := positive(raw)
+	if !ok || r.URL.RawQuery != "" || hasPrecondition(r.Header) {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	result, err := apply(r.Context(), Edit{
-		ID: req.ID, Expected: req.Expected, Op: op, Title: req.Title,
-	})
-	replay := err == nil && !result.Changed
-	mismatch := errors.Is(err, ErrPayloadMismatch)
+	httpcommand.RunJSON(s.writes, w, r, p.IdempotencyKey, s.maxBytes,
+		func(ctx context.Context, who Identity, key string, body api.RenameNoteJSONRequestBody) (EditResult, error) {
+			expected, ok := positive(body.Expected)
+			if !ok || expected == math.MaxInt64 || !title.Valid(body.Title) {
+				return EditResult{}, web.StatusError(http.StatusBadRequest)
+			}
+			op, err := uuid.Parse(key)
+			if err != nil {
+				return EditResult{}, err
+			}
+			return s.notes.Rename(ctx, who, Edit{ID: id, Expected: expected, Title: body.Title, Op: op})
+		},
+		func(w http.ResponseWriter, result EditResult) {
+			web.JSON(w, http.StatusOK, api.RenameReceipt{
+				SavedRevision: strconv.FormatInt(result.Revision, 10), Href: "/v2/notes/" + raw, Replayed: !result.Changed,
+			})
+		})
+}
+
+func hasPrecondition(h http.Header) bool {
+	for _, name := range []string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If-Range"} {
+		if len(h.Values(name)) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func Problem(_ context.Context, w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrOutcomeUnknown):
 		web.OutcomeUnknown(w)
-	case errors.Is(err, ErrPermission), (replay || mismatch) && !s.allowed():
+	case errors.Is(err, ErrPermission):
 		web.Problem(w, http.StatusForbidden)
 	case errors.Is(err, ErrNotFound):
 		web.Problem(w, http.StatusNotFound)
 	case errors.Is(err, ErrVersionConflict):
 		web.VersionConflict(w)
-	case mismatch:
+	case errors.Is(err, ErrPayloadMismatch):
 		web.IdempotencyPayloadMismatch(w)
 	case errors.Is(err, ErrUnavailable):
 		web.Problem(w, http.StatusServiceUnavailable)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrTimeout):
 		web.Problem(w, http.StatusGatewayTimeout)
-	case err != nil:
-		web.Error(w, err)
 	default:
-		if s.Preview != nil {
-			s.Preview.Invalidate(r.Context(), req.ID, result)
-		}
-		web.JSON(w, http.StatusOK, struct {
-			Revision int64 `json:"revision"`
-		}{Revision: result.Revision})
+		web.Error(w, err)
 	}
 }
