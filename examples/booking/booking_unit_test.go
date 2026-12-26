@@ -26,6 +26,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 )
@@ -214,13 +215,23 @@ func TestNewProtectedAPIFailsClosedOnInvalidInputs(t *testing.T) {
 		resources.Close()
 		return err
 	}
-	for _, files := range [][]string{
-		nil, {filepath.Join(dir, "absent")}, {keyFile("zero", make([]byte, 32))},
-		{keyFile("long", append(key, '\n'))}, {valid, keyFile("short", key[:31])},
+	for _, tc := range []struct {
+		files  []string
+		reason string
+	}{
+		{nil, "required"},
+		{[]string{""}, "required"},
+		{[]string{filepath.Join(dir, "absent")}, "unreadable"},
+		{[]string{keyFile("zero", make([]byte, 32))}, "invalid"},
+		{[]string{keyFile("long", append(key, '\n'))}, "invalid"},
+		{[]string{valid, keyFile("short", key[:31])}, "invalid"},
 	} {
-		config.CursorKeyFiles = files
-		if err := mount(pool, nil); !errors.Is(err, bearerapi.ErrConfig) || strings.Contains(err.Error(), dir) {
-			t.Fatal("expected a safe configuration error before mounting routes")
+		config.CursorKeyFiles = tc.files
+		err := mount(pool, nil)
+		phase, cause := bearerapi.Failure(err)
+		if !errors.Is(err, configerr.ErrInvalid) || strings.Contains(err.Error(), dir) || phase != "startup" ||
+			cause != "configuration_invalid component=booking field=CursorKeyFiles reason="+tc.reason {
+			t.Fatalf("expected a safe cursor key diagnostic with reason %s before mounting routes", tc.reason)
 		}
 	}
 	config.CursorKeyFiles = []string{valid}

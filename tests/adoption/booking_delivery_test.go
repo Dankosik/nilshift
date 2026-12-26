@@ -142,7 +142,10 @@ func TestBookingAdoption(t *testing.T) {
 		t.Fatalf("duplicate booking configuration flags did not produce a safe startup rejection: %v", err)
 	}
 
-	token := provider.SignAccess(t, map[string]any{"sub": "employee", "scope": "booking.read booking.write"})
+	access := func(subject string) string {
+		return provider.SignAccess(t, map[string]any{"sub": subject, "scope": "booking.read booking.write"})
+	}
+	token := access("employee")
 	baseForbidden := []string{probe.Marker, token}
 	baseProc := startHostProc(t, hostProcConfig{
 		env:       cleanPGEnv(os.Environ()),
@@ -256,7 +259,9 @@ func TestBookingAdoption(t *testing.T) {
 		SELECT account_id, subject || '@example.test' FROM app.customers`)
 	check(t, err)
 
-	otherToken := provider.SignAccess(t, map[string]any{"sub": "colleague", "scope": "booking.read booking.write"})
+	provider.Advance(time.Since(provider.Now()))
+	token = access("employee")
+	otherToken := access("colleague")
 	keyR2, otherKey := uuid.New().String(), uuid.New().String()
 	jobsForbidden := []string{probe.Marker, token, otherToken, keyR2, otherKey, "employee@example.test", "colleague@example.test"}
 	jobsProc := startHostProc(t, hostProcConfig{

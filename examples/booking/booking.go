@@ -3,6 +3,7 @@ package booking
 import (
 	"context"
 	"net/http"
+	"slices"
 	"uuid"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,9 +16,12 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/regfile"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 type Delivery = svc.Delivery
+
+var errConfig = configerr.New("booking")
 
 type Config struct {
 	bearerapi.Config `yaml:",inline"`
@@ -25,8 +29,8 @@ type Config struct {
 }
 
 func (c Config) Validate() error {
-	if len(c.CursorKeyFiles) == 0 {
-		return bearerapi.ErrConfig
+	if len(c.CursorKeyFiles) == 0 || slices.Contains(c.CursorKeyFiles, "") {
+		return errConfig.Field("CursorKeyFiles", configerr.Required)
 	}
 	return nil
 }
@@ -39,13 +43,13 @@ func (c Config) cursors() (*cursor.Codec[uuid.UUID, pages.Binding], error) {
 	for i, file := range c.CursorKeyFiles {
 		key, err := regfile.Read(file, 32)
 		if err != nil {
-			return nil, bearerapi.ErrConfig
+			return nil, errConfig.Field("CursorKeyFiles", configerr.FileReason(err, regfile.ErrTooLarge))
 		}
 		keys[i] = key
 	}
 	codec, err := cursor.New[uuid.UUID, pages.Binding](keys[0], keys[1:]...)
 	if err != nil {
-		return nil, bearerapi.ErrConfig
+		return nil, errConfig.Field("CursorKeyFiles", configerr.Invalid)
 	}
 	return codec, nil
 }

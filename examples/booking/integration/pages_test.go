@@ -129,8 +129,12 @@ func TestBookingReservationPages(t *testing.T) {
 
 	codec, err := cursor.New[uuid.UUID, pages.Binding](o.key)
 	check(t, err)
-	member := svc.Staff{ID: account, Office: "west"}
-	binding := pages.For(member)
+	binding := pages.Binding{
+		Operation: "listReservations",
+		Order:     "reservation_id:asc:v1",
+		Account:   account,
+		Office:    "west",
+	}
 	id, err := codec.Open(next, binding)
 	check(t, err)
 	if id.String() != "10000000-0000-0000-0000-000000000100" {
