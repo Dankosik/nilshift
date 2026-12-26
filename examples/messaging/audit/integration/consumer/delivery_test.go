@@ -39,10 +39,10 @@ func once(ctx context.Context, sub js.Consumer, runner *inbox.Subscriber) error 
 	runCtx, stop := context.WithTimeout(ctx, 7*time.Second)
 	defer stop()
 	handled := false
-	err := runner.Run(runCtx, sub, logical, "g1", func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
+	err := runner.Run(runCtx, sub, logical, "g1", func(work context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
 		handled = true
 		stop()
-		return consumer.Apply(work, tx, d)
+		return consumer.Apply(work, tx, d, receipt)
 	})
 	if err != nil {
 		return err
@@ -106,7 +106,7 @@ func TestPullOne(t *testing.T) {
 			last = ack.Sequence
 		}
 		run, stop := context.WithTimeout(ctx, 5*time.Second)
-		err = runner.Run(run, sub, logical, "g1", func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
+		err = runner.Run(run, sub, logical, "g1", func(work context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
 			info, err := sub.Info(work)
 			check(t, err)
 			if info.NumAckPending != 1 || info.NumPending != last-d.Sequence || info.AckFloor.Stream+1 != d.Sequence {
@@ -116,7 +116,7 @@ func TestPullOne(t *testing.T) {
 			if d.Sequence == last {
 				stop()
 			}
-			return consumer.Apply(work, tx, d)
+			return consumer.Apply(work, tx, d, receipt)
 		})
 		stop()
 		check(t, err)
@@ -139,7 +139,7 @@ func TestPullOne(t *testing.T) {
 	check(t, err)
 	run, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
-	check(t, runner.Run(run, sub, logical, "g1", func(work context.Context, _ pgx.Tx, d inbox.Delivery) error {
+	check(t, runner.Run(run, sub, logical, "g1", func(work context.Context, _ pgx.Tx, d inbox.Delivery, _ inbox.Receipt) error {
 		if !d.Final || d.Sequence != ack.Sequence {
 			t.Fatalf("expected last attempt for sequence %d", ack.Sequence)
 		}

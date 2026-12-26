@@ -15,8 +15,8 @@ import (
 
 var applyHandler = inbox.Handle(drafted.Decode, record)
 
-func Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
-	return applyHandler(ctx, tx, d)
+func Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
+	return applyHandler(ctx, tx, d, receipt)
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {

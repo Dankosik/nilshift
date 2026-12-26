@@ -23,26 +23,29 @@ type Delivery struct {
 	Sequence        uint64        `json:"Sequence"`
 	Message         event.Message `json:"Message"`
 	Final           bool          `json:"Final"`
-	reservation     *redriveReceipt
 }
 
-type Apply func(context.Context, pgx.Tx, Delivery) error
+type Receipt struct {
+	reservation *redriveReceipt
+}
+
+type Apply func(context.Context, pgx.Tx, Delivery, Receipt) error
 
 func Handle[T any](decode func(event.Message) (event.Identity, T, error), effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error) Apply {
-	return func(ctx context.Context, tx pgx.Tx, d Delivery) error {
+	return func(ctx context.Context, tx pgx.Tx, d Delivery, receipt Receipt) error {
 		id, fact, err := decode(d.Message)
 		if err != nil {
 			return err
 		}
-		return d.ApplyTx(ctx, tx, id, func() error {
+		return receipt.ApplyTx(ctx, tx, d, id, func() error {
 			return effect(ctx, tx, d, id, fact)
 		})
 	}
 }
 
-func (d Delivery) ApplyTx(ctx context.Context, tx pgx.Tx, id event.Identity, effect func() error) error {
-	if d.reserved(tx, id) {
-		d.reservation.release()
+func (r Receipt) ApplyTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, effect func() error) error {
+	if r.reserved(tx, d, id) {
+		r.reservation.release()
 		return effect()
 	}
 	inserted, err := recordReceiptTx(ctx, tx, d, id)
@@ -80,7 +83,7 @@ func recordReceiptTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identi
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	found, err := d.Match(ctx, tx, id)
+	found, err := matchReceipt(ctx, tx, d.LogicalConsumer, id)
 	if err != nil {
 		return false, err
 	}
@@ -94,14 +97,18 @@ type RowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func (d Delivery) Match(ctx context.Context, db RowQuerier, id event.Identity) (bool, error) {
-	if d.reserved(db, id) {
+func (r Receipt) Match(ctx context.Context, db RowQuerier, d Delivery, id event.Identity) (bool, error) {
+	if r.reserved(db, d, id) {
 		return false, nil
 	}
+	return matchReceipt(ctx, db, d.LogicalConsumer, id)
+}
+
+func matchReceipt(ctx context.Context, db RowQuerier, consumer string, id event.Identity) (bool, error) {
 	var saved event.Identity
 	err := db.QueryRow(ctx, `SELECT event_id::text, subject, ce_source, ce_type, ce_subject,
         ce_time_raw, ce_dataschema, ce_entityrevision, ce_causationid, payload_sha256
-        FROM app.inbox WHERE logical_consumer=$1 AND event_id=$2`, d.LogicalConsumer, id.ID).
+        FROM app.inbox WHERE logical_consumer=$1 AND event_id=$2`, consumer, id.ID).
 		Scan(&saved.ID, &saved.Subject, &saved.Source, &saved.Type, &saved.Entity,
 			&saved.TimeRaw, &saved.Schema, &saved.Revision, &saved.CausationID, &saved.SHA256)
 	if errors.Is(err, pgx.ErrNoRows) {

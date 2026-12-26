@@ -205,16 +205,16 @@ func NewApply(sagaPrincipal uuid.UUID, authorize stock.Authorizer) (inbox.Apply,
 	}), nil
 }
 
-func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Delivery) (bool, error), error) {
+func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Delivery, inbox.Receipt) (bool, error), error) {
 	if sagaPrincipal == uuid.Nil() {
 		return nil, ErrConfig
 	}
-	return func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) (bool, error) {
+	return func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) (bool, error) {
 		id, fact, err := Decode(d.Message)
 		if err != nil {
 			return false, err
 		}
-		found, err := d.Match(ctx, tx, id)
+		found, err := receipt.Match(ctx, tx, d, id)
 		if err != nil {
 			return false, err
 		}
@@ -246,7 +246,7 @@ func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Deli
 			if outcome == nil {
 				return false, nil
 			}
-			found, err = d.Match(ctx, tx, id)
+			found, err = receipt.Match(ctx, tx, d, id)
 			if err != nil {
 				return false, err
 			}
