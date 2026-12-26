@@ -355,39 +355,6 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 	e.trace.show(t, ctx, view, 140, current, nil, "get source set")
 }
 
-type dialSignalHook struct {
-	mu      sync.Mutex
-	onError func()
-}
-
-func (h *dialSignalHook) set(fn func()) {
-	h.mu.Lock()
-	h.onError = fn
-	h.mu.Unlock()
-}
-
-func (h *dialSignalHook) DialHook(next goredis.DialHook) goredis.DialHook {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := next(ctx, network, addr)
-		if err != nil {
-			h.mu.Lock()
-			fn := h.onError
-			h.onError = nil
-			h.mu.Unlock()
-			if fn != nil {
-				fn()
-			}
-		}
-		return conn, err
-	}
-}
-
-func (*dialSignalHook) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook { return next }
-
-func (*dialSignalHook) ProcessPipelineHook(next goredis.ProcessPipelineHook) goredis.ProcessPipelineHook {
-	return next
-}
-
 func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
