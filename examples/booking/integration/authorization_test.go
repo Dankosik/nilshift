@@ -125,6 +125,10 @@ func newOffice(t *testing.T, dsn string) office {
 	}
 	api, err := newProtectedAPI(t, apiPool, trust, nil)
 	check(t, err)
+	first, err := apiPool.Acquire(ctx)
+	check(t, err)
+	defer first.Release()
+	check(t, apiPool.Ping(ctx))
 	return office{owner, p, api.ServeHTTP, role}
 }
 
