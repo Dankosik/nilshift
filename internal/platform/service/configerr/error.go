@@ -54,6 +54,10 @@ func New(name label) ComponentError { return ComponentError{name: name} }
 func (c ComponentError) Error() string { return string(c.name) + "_config" }
 func (ComponentError) Unwrap() error   { return ErrInvalid }
 
+func (c ComponentError) WithReason(reason label) error {
+	return issue{component: c, reason: reason}
+}
+
 func (c ComponentError) Field(name, reason label) error {
 	return issue{component: c, field: name, reason: reason}
 }
