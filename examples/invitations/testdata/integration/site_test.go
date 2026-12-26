@@ -150,17 +150,19 @@ func (s *site) createRequest(t *testing.T, address string) *http.Request {
 
 func requireCreated(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create returned HTTP %d, want 201", rec.Code)
+	resp := rec.Result()
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create returned HTTP %d, want 201", resp.StatusCode)
 	}
 	var result struct {
 		ID string `json:"id"`
 	}
-	if json.Unmarshal(rec.Body.Bytes(), &result, json.RejectUnknownMembers(true)) != nil {
+	if json.UnmarshalRead(resp.Body, &result, json.RejectUnknownMembers(true)) != nil {
 		t.Fatal("invalid invitation response")
 	}
 	id, err := uuid.Parse(result.ID)
-	if err != nil || id == uuid.Nil() || result.ID != id.String() || !slices.Equal(rec.Header().Values("Location"), []string{collection + "/" + result.ID}) {
+	if err != nil || id == uuid.Nil() || result.ID != id.String() || !slices.Equal(resp.Header.Values("Location"), []string{collection + "/" + result.ID}) {
 		t.Fatal("invalid invitation ID or Location")
 	}
 	return result.ID
