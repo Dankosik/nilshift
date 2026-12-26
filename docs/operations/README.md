@@ -103,13 +103,19 @@ The release owner chooses `local` for standalone settlement or `events` when set
 
 Rollback requires a build that enforces the declared mode and understands every retained obligation. If none is available, keep processing stopped and repair forward. Never reconnect an unchecked binary or edit the migration ledger to force a profile change.
 
+### Upgrading payment polling
+
+Drain all settlement and reconciliation workers and disable restarts of older binaries before migrating either settlement mode. Older workers use the dispatch deadline for polling and can start review too early or too late. Keep the existing settlement mode. Rehearse the migration on a populated copy and allow for a table lock while it preserves the original dispatch deadline for payments already processing outside manual review.
+
+Run the release migrator, refresh the diagnostic view and its owner's column grants, and verify the backlog before starting the new workers. If the lock times out, remove the contention and rerun the migrator. Once independent polling deadlines exist, recover with a compatible worker or repair forward. Keep older workers stopped.
+
 ### Overdue payments
 
 Confirmed processing keeps the reservation held. The settlement worker defers its next status inquiry without spending a retry attempt. A provider adapter can specify a positive delay with each processing response. Otherwise the worker uses the service default. Choose a delay that fits provider limits and the number of payments in flight.
 
-Routine polling stops at the payment deadline even when the requested delay is longer. The payment remains eligible for reconciliation. An inquiry already in flight can still establish a terminal result. A completed job alone does not establish settlement.
+The dispatch deadline limits authorization to send a charge. The first confirmed processing response opens a separate 15-minute polling window, even if the response arrives after that deadline. Later responses and restarts preserve the original window. The worker caps each delay at the time remaining. An inquiry already in flight can still establish a terminal result. A completed job alone does not establish settlement.
 
-Payments owns manual review. Use the read-only saga view to count uncertain or processing payments past their payment deadline and find the oldest delay. An overdue payment without a live settlement job gets one automatic status inquiry, even if queue history is missing. A scan takes one unlocked payment at a time. Size the scan cadence against the product backlog and provider limits.
+Payments owns manual review. The read-only saga view measures overdue time from the polling deadline when present and from the dispatch deadline for uncertain payments or cases that entered review without a polling window. An overdue payment without a live settlement job gets one automatic status inquiry, even if queue history is missing. A scan takes one unlocked payment at a time. Size the scan cadence against the product backlog and provider limits.
 
 The worker marks the payment for review before contacting the provider. If the inquiry is interrupted or inconclusive, keep the reservation held. After provider recovery, an authorized Payments operator can enqueue a reconciliation job through River with the original payment ID. This job only requests status. Verify the terminal fact, any required publication and the dependent reservation decision separately. Escalate missing or conflicting evidence to the provider.
 

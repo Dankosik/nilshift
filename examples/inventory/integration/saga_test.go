@@ -847,7 +847,7 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 	assertSignal(t, e.payAdmin, "SELECT NOT EXISTS (SELECT FROM app.river_job WHERE id=$1)", inquiryID)
 	for i, wantState := range []string{"cancelled", "completed"} {
 		e.assertPaymentRows(t, ctx, p1, "processing", 0, 0)
-		assertSignal(t, e.payAdmin, `SELECT last_error_code='payment_review' AND inquiry_count=$2
+		assertSignal(t, e.payAdmin, `SELECT last_error_code='payment_review' AND poll_until IS NULL AND inquiry_count=$2
 			AND provider_name=$3 AND provider_charge_id=$4 AND river_job_id=$5 AND outcome_event_id IS NULL
 			AND NOT EXISTS (SELECT FROM app.river_job WHERE kind='publish_event_v1')
 			FROM app.payments WHERE payment_id=$1`, p1, i+1, provName, chargeID, originalJob)
