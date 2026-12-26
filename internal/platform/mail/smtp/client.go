@@ -59,7 +59,7 @@ func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Client, error) {
 	if !validHost(cfg.Host) {
-		return nil, fmt.Errorf("Host: %w", ErrConfig)
+		return nil, fmt.Errorf("field Host: %w", ErrConfig)
 	}
 	defaultPort := defaultSTARTTLSPort
 	if cfg.ImplicitTLS {
@@ -67,29 +67,29 @@ func New(cfg Config) (*Client, error) {
 	}
 	port := cmp.Or(cfg.Port, defaultPort)
 	if port < 1 || port > 65535 {
-		return nil, fmt.Errorf("Port: %w", ErrConfig)
+		return nil, fmt.Errorf("field Port: %w", ErrConfig)
 	}
 	if (cfg.Username == "") != (cfg.PasswordFile == "") {
-		return nil, fmt.Errorf("Username and PasswordFile: %w", ErrConfig)
+		return nil, fmt.Errorf("field Username and PasswordFile: %w", ErrConfig)
 	}
 	if cfg.Username != "" && !strict.CleanText(cfg.Username) {
-		return nil, fmt.Errorf("Username: %w", ErrConfig)
+		return nil, fmt.Errorf("field Username: %w", ErrConfig)
 	}
 	from := mail.ParseSender(cfg.From)
 	if from == nil {
-		return nil, fmt.Errorf("From: %w", ErrConfig)
+		return nil, fmt.Errorf("field From: %w", ErrConfig)
 	}
 	replyTo := mail.ParseSender(cfg.ReplyTo)
 	if cfg.ReplyTo != "" && replyTo == nil {
-		return nil, fmt.Errorf("ReplyTo: %w", ErrConfig)
+		return nil, fmt.Errorf("field ReplyTo: %w", ErrConfig)
 	}
 	timeout, ok := mail.ResolveSendTimeoutMillis(cfg.RequestTimeoutMillis)
 	if !ok {
-		return nil, fmt.Errorf("RequestTimeoutMillis: %w", ErrConfig)
+		return nil, fmt.Errorf("field RequestTimeoutMillis: %w", ErrConfig)
 	}
 	roots, err := tlsroots.Load(cmp.Or(cfg.CAFile, tlsroots.System))
 	if err != nil {
-		return nil, fmt.Errorf("CAFile: %w", ErrConfig)
+		return nil, fmt.Errorf("field CAFile: %w", ErrConfig)
 	}
 	opts := []gomail.Option{
 		gomail.WithPort(port),
@@ -110,7 +110,7 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Username != "" {
 		pass, err := secretfile.Read(cfg.PasswordFile)
 		if err != nil || !strict.CleanText(pass) {
-			return nil, fmt.Errorf("PasswordFile: %w", ErrConfig)
+			return nil, fmt.Errorf("field PasswordFile: %w", ErrConfig)
 		}
 		opts = append(opts,
 			gomail.WithSMTPAuth(gomail.SMTPAuthAutoDiscover),

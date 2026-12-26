@@ -71,25 +71,25 @@ func New(cfg Config) (*Client, error) {
 func newClient(cfg Config) (*Client, error) {
 	baseURL, err := parseBaseURL(cmp.Or(cfg.BaseURL, defaultBaseURL))
 	if err != nil {
-		return nil, fmt.Errorf("BaseURL: %w", err)
+		return nil, fmt.Errorf("field BaseURL: %w", err)
 	}
 	if mail.ParseSender(cfg.From) == nil {
-		return nil, fmt.Errorf("From: %w", ErrConfig)
+		return nil, fmt.Errorf("field From: %w", ErrConfig)
 	}
 	if cfg.ReplyTo != "" && mail.ParseSender(cfg.ReplyTo) == nil {
-		return nil, fmt.Errorf("ReplyTo: %w", ErrConfig)
+		return nil, fmt.Errorf("field ReplyTo: %w", ErrConfig)
 	}
 	timeout, ok := mail.ResolveSendTimeoutMillis(cfg.RequestTimeoutMillis)
 	if !ok {
-		return nil, fmt.Errorf("RequestTimeoutMillis: %w", ErrConfig)
+		return nil, fmt.Errorf("field RequestTimeoutMillis: %w", ErrConfig)
 	}
 	apiKey, err := secretfile.Read(cfg.APIKeyFile)
 	if err != nil || !strict.CleanText(apiKey) {
-		return nil, fmt.Errorf("APIKeyFile: %w", ErrConfig)
+		return nil, fmt.Errorf("field APIKeyFile: %w", ErrConfig)
 	}
 	roots, err := tlsroots.Load(cmp.Or(cfg.CAFile, tlsroots.System))
 	if err != nil {
-		return nil, fmt.Errorf("CAFile: %w", ErrConfig)
+		return nil, fmt.Errorf("field CAFile: %w", ErrConfig)
 	}
 	baseTransport := &http.Transport{
 		Proxy:                 nil,

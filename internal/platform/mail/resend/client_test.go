@@ -100,7 +100,7 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 			cfg := valid
 			tc.mutate(&cfg)
 			client, err := resend.New(cfg)
-			if client != nil || !errors.Is(err, resend.ErrConfig) || err.Error() != tc.field+": resend_config" {
+			if client != nil || !errors.Is(err, resend.ErrConfig) || err.Error() != "field "+tc.field+": resend_config" {
 				t.Fatalf("New(%s) = %v, want resend.ErrConfig identifying only %s", tc.name, err, tc.field)
 			}
 			for _, canary := range []string{apiKey, cfg.APIKeyFile, cfg.CAFile, cfg.From, cfg.ReplyTo, "re_url_canary"} {
@@ -200,6 +200,17 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		if len(gotBody.Tags) != 2 || gotBody.Tags[0].Name != "delivery_id" || gotBody.Tags[0].Value != sample.DeliveryID ||
 			gotBody.Tags[1].Name != "template" || gotBody.Tags[1].Value != "invitation_v1" {
 			t.Fatalf("unexpected tags: %+v", gotBody.Tags)
+		}
+
+		override := sample
+		override.DeliveryID = "019ff8c0-7248-795e-8260-53bec31e66a2"
+		override.From = "Sender <sender@other.example.test>"
+		override.ReplyTo = "Reply <reply@other.example.test>"
+		if _, err := client.Send(t.Context(), override); err != nil {
+			t.Fatal(err)
+		}
+		if gotBody.From != override.From || gotBody.ReplyTo != override.ReplyTo {
+			t.Fatalf("sender overrides changed: %q, %q", gotBody.From, gotBody.ReplyTo)
 		}
 	})
 

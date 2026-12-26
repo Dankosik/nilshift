@@ -75,7 +75,7 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 			cfg := valid
 			tc.mutate(&cfg)
 			client, err := smtp.New(cfg)
-			if client != nil || !errors.Is(err, smtp.ErrConfig) || err.Error() != tc.field+": smtp_config" {
+			if client != nil || !errors.Is(err, smtp.ErrConfig) || err.Error() != "field "+tc.field+": smtp_config" {
 				t.Fatalf("New(%s) = %v, want smtp.ErrConfig identifying only %s", tc.name, err, tc.field)
 			}
 		})
