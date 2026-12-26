@@ -380,7 +380,7 @@ func runProtectedDrainChild(t *testing.T) {
 			web.Problem(w, http.StatusInternalServerError)
 			return
 		}
-		web.JSON(w, http.StatusOK, map[string]string{"id": r.PathValue("id"), "sub": caller.Subject}, "")
+		web.JSON(w, http.StatusOK, map[string]string{"id": r.PathValue("id"), "sub": caller.Subject})
 	})
 	mux.HandleFunc("POST /v1/items", func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := identity.Caller(r.Context())
@@ -422,7 +422,8 @@ func runProtectedDrainChild(t *testing.T) {
 			return
 		}
 		n := writes.Add(1)
-		web.JSON(w, http.StatusCreated, map[string]any{"name": body.Name, "writes": n}, "/v1/items/"+body.Name)
+		w.Header().Set("Location", "/v1/items/"+body.Name)
+		web.JSON(w, http.StatusCreated, map[string]any{"name": body.Name, "writes": n})
 	})
 	s, err := web.NewWithAuth(startup, srvCfg, mux, auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, web.WithTLS(files))
 	if err != nil {

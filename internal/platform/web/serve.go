@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log"
 	"log/slog"
 	"net"
@@ -23,20 +24,35 @@ var (
 const (
 	headerLimit    = time.Second
 	writeReserve   = 500 * time.Millisecond
-	wrapUp         = time.Second
+	shutdownDelay  = time.Second
 	shutdownPoll   = 550 * time.Millisecond
 	CleanupTimeout = time.Second
 )
+
+type serverTimeouts struct {
+	request, readHeader, write, tlsAndHeaders time.Duration
+}
+
+func timeouts(c local.Server) serverTimeouts {
+	request := time.Duration(c.TimeoutMillis) * time.Millisecond
+	header := min(request, headerLimit)
+	return serverTimeouts{
+		request:       request,
+		readHeader:    header,
+		write:         request + writeReserve,
+		tlsAndHeaders: 2 * header,
+	}
+}
 
 func ValidateHTTPS(c local.Server) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	timeout := time.Duration(c.TimeoutMillis) * time.Millisecond
-	setup := wrapUp + 2*min(timeout, headerLimit)
-	wait := time.Duration(c.ShutdownWaitMillis) * time.Millisecond
-	if wait-shutdownPoll-CleanupTimeout < max(setup, timeout+writeReserve) {
-		return errors.New("ShutdownWaitMillis cannot cover HTTPS setup, response and cleanup")
+	t := timeouts(c)
+	setup := shutdownDelay + t.tlsAndHeaders
+	minimum := max(setup, t.write).Milliseconds() + (shutdownPoll + CleanupTimeout).Milliseconds()
+	if c.ShutdownWaitMillis < minimum {
+		return fmt.Errorf("ShutdownWaitMillis (%dms) must be at least %dms to cover HTTPS setup, response and cleanup", c.ShutdownWaitMillis, minimum)
 	}
 	return nil
 }
@@ -49,18 +65,18 @@ func (redactedTransportLog) Write(p []byte) (int, error) {
 }
 
 func configureServer(server *http.Server, c local.Server) {
-	timeout := time.Duration(c.TimeoutMillis) * time.Millisecond
+	t := timeouts(c)
 	server.ErrorLog = log.New(redactedTransportLog{}, "", 0)
-	server.ReadHeaderTimeout = min(timeout, headerLimit)
-	server.ReadTimeout = timeout
-	server.WriteTimeout = timeout + writeReserve
+	server.ReadHeaderTimeout = t.readHeader
+	server.ReadTimeout = t.request
+	server.WriteTimeout = t.write
 	server.IdleTimeout = 30 * time.Second
 	server.MaxHeaderBytes = 16 << 10
 	server.MaxHeaderValueCount = 100
 	server.DisableGeneralOptionsHandler = true
 	router := server.Handler
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		ctx, cancel := context.WithTimeout(r.Context(), t.request)
 		defer cancel()
 		if r.ContentLength != 0 {
 			deadline, _ := ctx.Deadline()
@@ -70,7 +86,7 @@ func configureServer(server *http.Server, c local.Server) {
 		r.Header.Del("Tracestate")
 		r.Header.Del("Baggage")
 		router.ServeHTTP(w, r.WithContext(ctx))
-		if r.ProtoMajor == 1 && r.ContentLength != 0 && w.Header().Get("Connection") == "close" {
+		if hasHTTP1Body(r) && w.Header().Get("Connection") == "close" {
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
 		}
 	})
@@ -79,7 +95,7 @@ func configureServer(server *http.Server, c local.Server) {
 func (s *Server) httpServer() *http.Server {
 	server := &http.Server{
 		Handler:           s,
-		ReadHeaderTimeout: min(time.Duration(s.config.TimeoutMillis)*time.Millisecond, headerLimit),
+		ReadHeaderTimeout: timeouts(s.config).readHeader,
 	}
 	configureServer(server, s.config)
 	if s.identity != nil {
@@ -115,11 +131,10 @@ func (s *Server) Serve(ctx context.Context) error {
 }
 
 func shutdownBudget(c local.Server) time.Duration {
-	timeout := time.Duration(c.TimeoutMillis) * time.Millisecond
-	header := min(timeout, headerLimit)
-	budget := max(2*header, timeout+writeReserve) + shutdownPoll
+	t := timeouts(c)
+	budget := max(t.tlsAndHeaders, t.write) + shutdownPoll
 	wait := time.Duration(c.ShutdownWaitMillis) * time.Millisecond
-	return min(budget, max(writeReserve, wait-wrapUp-CleanupTimeout))
+	return min(budget, max(writeReserve, wait-shutdownDelay-CleanupTimeout))
 }
 
 func shutdownServer(parent context.Context, server *http.Server, budget time.Duration) error {
@@ -151,8 +166,8 @@ func (s *Server) serveBound(ctx context.Context, server *http.Server, listener n
 	watcher.Go(func() {
 		select {
 		case <-ctx.Done():
-			if s.wrapUp > 0 {
-				timer := time.NewTimer(s.wrapUp)
+			if s.shutdownDelay > 0 {
+				timer := time.NewTimer(s.shutdownDelay)
 				select {
 				case <-timer.C:
 				case <-serveDone:

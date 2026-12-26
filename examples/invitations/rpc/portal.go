@@ -115,7 +115,8 @@ func createPortalHandler(limit int64, target string, now func() time.Time, excha
 			web.Problem(w, http.StatusBadGateway)
 			return
 		}
-		web.JSON(w, http.StatusCreated, api.Created{ID: reply.GetId()}, "/v1/invitations/"+reply.GetId())
+		w.Header().Set("Location", "/v1/invitations/"+reply.GetId())
+		web.JSON(w, http.StatusCreated, api.Created{ID: reply.GetId()})
 	}
 }
 
@@ -165,6 +166,6 @@ func getPortalHandler(target string, now func() time.Time, exchanger *delegation
 			web.Problem(w, http.StatusBadGateway)
 			return
 		}
-		web.JSON(w, http.StatusOK, api.Invitation{ID: reply.GetId(), Email: reply.GetEmail()}, "")
+		web.JSON(w, http.StatusOK, api.Invitation{ID: reply.GetId(), Email: reply.GetEmail()})
 	}
 }

@@ -1,0 +1,89 @@
+package web
+
+import (
+	"encoding/json/v2"
+	"errors"
+	"net/http"
+)
+
+var problemCodes = map[int]string{
+	http.StatusBadRequest:            "invalid_request",
+	http.StatusUnauthorized:          "unauthorized",
+	http.StatusForbidden:             "forbidden",
+	http.StatusNotFound:              "not_found",
+	http.StatusMethodNotAllowed:      "method_not_allowed",
+	http.StatusRequestTimeout:        "request_timeout",
+	http.StatusConflict:              "conflict",
+	http.StatusRequestEntityTooLarge: "too_large",
+	http.StatusUnsupportedMediaType:  "unsupported_media_type",
+	http.StatusInternalServerError:   "internal",
+	http.StatusBadGateway:            "invalid_reply",
+	http.StatusServiceUnavailable:    "unavailable",
+	http.StatusGatewayTimeout:        "timeout",
+}
+
+type statusError interface {
+	error
+	HTTPStatus() int
+}
+
+type StatusError int
+
+func (s StatusError) Error() string   { return http.StatusText(int(s)) }
+func (s StatusError) HTTPStatus() int { return int(s) }
+
+func Error(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	if problem, ok := errors.AsType[statusError](err); ok {
+		status = problem.HTTPStatus()
+	}
+	Problem(w, status)
+}
+
+func Problem(w http.ResponseWriter, status int) {
+	if problemCodes[status] == "" {
+		status = http.StatusInternalServerError
+	}
+	if status == http.StatusRequestTimeout {
+		clear(w.Header())
+	}
+	writeProblem(w, status, problemCodes[status], http.StatusText(status))
+}
+
+func OutcomeUnknown(w http.ResponseWriter) {
+	writeProblem(w, http.StatusInternalServerError, "outcome_unknown", "Retry only the original request with the same operation key")
+}
+
+func IdempotencyPayloadMismatch(w http.ResponseWriter) {
+	writeProblem(w, http.StatusUnprocessableEntity, "idempotency_payload_mismatch", "The operation key is bound to another request")
+}
+
+func IdempotencyInProgress(w http.ResponseWriter) {
+	writeProblem(w, http.StatusConflict, "idempotency_in_progress", "Retry the same request later")
+}
+
+func VersionConflict(w http.ResponseWriter) {
+	writeProblem(w, http.StatusConflict, "version_conflict", "Check the latest version before retrying")
+}
+
+func RateLimited(w http.ResponseWriter) {
+	writeProblem(w, http.StatusTooManyRequests, "rate_limited", http.StatusText(http.StatusTooManyRequests))
+}
+
+func DependencyUnavailable(w http.ResponseWriter) {
+	writeProblem(w, http.StatusServiceUnavailable, "dependency_unavailable", "A dependency is unavailable")
+}
+
+func writeProblem(w http.ResponseWriter, status int, code, title string) {
+	if rw := observedResponse(w); rw != nil {
+		rw.setErrorCode(code)
+	}
+	w.Header().Del("Location")
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.MarshalWrite(w, struct { //nolint:errchkjson // HTTP response write failure is tracked by response.Write
+		Status int    `json:"status"`
+		Code   string `json:"code"`
+		Title  string `json:"title"`
+	}{Status: status, Code: code, Title: title})
+}

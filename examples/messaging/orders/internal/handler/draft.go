@@ -87,7 +87,7 @@ func createDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 		}
 		result, err := drafts.Create(r.Context(), req)
 		if err == nil {
-			web.JSON(w, http.StatusCreated, result, "")
+			web.JSON(w, http.StatusCreated, result)
 			return
 		}
 		if mismatch, ok := errors.AsType[*repository.MismatchError](err); ok {
@@ -97,7 +97,7 @@ func createDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 				return
 			}
 			idempotency.RecordOutcome(r.Context(), repository.CreateOperation, idempotency.OutcomeMismatch)
-			web.PayloadMismatch(w)
+			web.IdempotencyPayloadMismatch(w)
 			return
 		}
 		if errors.Is(err, repository.ErrUnknown) {
@@ -157,7 +157,7 @@ func cancelDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 		result, outcome, err := drafts.Store.Cancel(ctx, req)
 		if err == nil {
 			slog.InfoContext(ctx, "cancel draft", slog.String("op_outcome", string(outcome)))
-			web.JSON(w, http.StatusOK, result, "")
+			web.JSON(w, http.StatusOK, result)
 			return
 		}
 		slog.InfoContext(ctx, "cancel draft", slog.String("op_outcome", repository.CancelOperationOutcome(err)))

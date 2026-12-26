@@ -109,7 +109,7 @@ func (s *server) getReservation(w http.ResponseWriter, r *http.Request) {
 		problem(r.Context(), w, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, api.Reservation{ID: rawID, Room: room}, "")
+	web.JSON(w, http.StatusOK, api.Reservation{ID: rawID, Room: room})
 }
 
 func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, p api.CreateReservationParams) {
@@ -128,7 +128,8 @@ func (s *server) createReservation(ctx context.Context, member svc.Staff, key st
 }
 
 func writeCreated(w http.ResponseWriter, id string) {
-	web.JSON(w, http.StatusCreated, api.Created{ID: id}, "/v1/reservations/"+id)
+	w.Header().Set("Location", "/v1/reservations/"+id)
+	web.JSON(w, http.StatusCreated, api.Created{ID: id})
 }
 
 func problem(ctx context.Context, w http.ResponseWriter, err error) {
