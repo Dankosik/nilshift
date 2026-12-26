@@ -102,28 +102,28 @@ func (r Review) permitted(state string) bool {
 	}
 }
 
-func (review Review) record(ctx context.Context, tx pgx.Tx, sourceID string, inspect InspectTx) (string, error) {
+func (r Review) record(ctx context.Context, tx pgx.Tx, sourceID string, inspect InspectTx) (string, error) {
 	var state string
 	var jobID int64
-	err := tx.QueryRow(ctx, `SELECT state,coalesce(river_job_id,0)`+authorized+` FOR UPDATE OF e`, review.ReceiptID, sourceID).Scan(&state, &jobID)
+	err := tx.QueryRow(ctx, `SELECT state,coalesce(river_job_id,0)`+authorized+` FOR UPDATE OF e`, r.ReceiptID, sourceID).Scan(&state, &jobID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrReview
 	}
 	if err != nil {
 		return "", err
 	}
-	decision, err := review.replay(ctx, tx)
+	decision, err := r.replay(ctx, tx)
 	if err != nil || decision != "" {
 		return decision, err
 	}
-	if !review.permitted(state) {
+	if !r.permitted(state) {
 		return "", ErrReview
 	}
-	missing, err := review.stopped(ctx, tx, jobID)
+	missing, err := r.stopped(ctx, tx, jobID)
 	if err != nil {
 		return "", err
 	}
-	open, err := review.resolve(ctx, tx)
+	open, err := r.resolve(ctx, tx)
 	if err != nil {
 		return "", err
 	}
@@ -137,21 +137,22 @@ func (review Review) record(ctx context.Context, tx pgx.Tx, sourceID string, ins
 		if err != nil {
 			return "", err
 		}
-		decision, jobID, err = review.apply(ctx, tx, jobID, missing, assessment)
+		decision, jobID, err = r.apply(ctx, tx, jobID, missing, assessment)
 		if err != nil {
 			return "", err
 		}
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO app.webhook_actions
         (operation_id,receipt_id,conflict_id,evidence_id,action,decision,river_job_id)
-        VALUES($1,$2,nullif($3,'')::uuid,$4,$5,$6,nullif($7::bigint,0)) RETURNING decision`, review.OperationID,
-		review.ReceiptID, review.ConflictID, review.EvidenceID, review.Action, decision, jobID).Scan(&decision)
+        VALUES($1,$2,nullif($3,'')::uuid,$4,$5,$6,nullif($7::bigint,0)) RETURNING decision`, r.OperationID,
+		r.ReceiptID, r.ConflictID, r.EvidenceID, r.Action, decision, jobID).Scan(&decision)
 	return decision, err
 }
 
 func (r Review) replay(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}) (string, error) {
+},
+) (string, error) {
 	var decision string
 	var same bool
 	err := db.QueryRow(ctx, `SELECT decision, receipt_id=$2 AND evidence_id=$3 AND action=$4

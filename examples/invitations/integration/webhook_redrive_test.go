@@ -10,7 +10,6 @@ import (
 
 	"example.com/backend/examples/invitations/jobs/delivery"
 	"example.com/backend/examples/invitations/jobs/webhooks/worker"
-	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/webhook/ingest"
 )
 
@@ -33,7 +32,9 @@ func TestResendRedrive(t *testing.T) {
  RAISE EXCEPTION 'fact unavailable'; END $$;
  CREATE TRIGGER refuse_fact BEFORE INSERT ON app.mail_delivered
  FOR EACH ROW EXECUTE FUNCTION app.refuse_fact()`)
-	cfg := worker.Config{Config: resendworker.Config{MaxWorkers: 1, Mail: f.mailSrv.config("Invitations <no-reply@example.test>")}, Source: f.source}
+	cfg := worker.Config{Source: f.source}
+	cfg.MaxWorkers = 1
+	cfg.Mail = f.mailSrv.config("Invitations <no-reply@example.test>")
 	done, errFn, stop := startBackground(t, t.Context(), func(ctx context.Context) error { return worker.Run(ctx, f.pool, cfg) })
 	awaitSQLOrDone(t, t.Context(), f.admin, done, errFn, 15*time.Second, 20*time.Millisecond, `SELECT EXISTS(
  SELECT FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
