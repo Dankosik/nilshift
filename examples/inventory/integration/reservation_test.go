@@ -21,10 +21,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/examples/inventory"
 	"example.com/backend/examples/inventory/internal/handler"
 	"example.com/backend/examples/inventory/internal/stock"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -218,9 +220,41 @@ func waitBlocked(t *testing.T, admin *pgxpool.Pool, holderPID uint32, waiterRole
 func TestInventoryReservations(t *testing.T) {
 	w := newWarehouse(t)
 	t.Run("migration_and_access", w.testMigrationAndAccess)
+	t.Run("required_columns", w.testRequiredColumns)
 	t.Run("last_unit_contention", w.testLastUnitContention)
 	t.Run("confirm_and_release", w.testConfirmAndRelease)
 	t.Run("TestInventoryHTTPWorkflow", w.testInventoryHTTPWorkflow)
+}
+
+func (w *warehouse) testRequiredColumns(t *testing.T) {
+	ctx := t.Context()
+	store := stock.Store{DB: w.app, Authorize: allowAuthorizer}
+	opts := migrate.Options{
+		Owner: "inventory", Roles: []string{"app"}, Base: inventory.Migrations(),
+		Config: w.cluster.Config("inventory_migrator"),
+	}
+	check := func(change string, startupErr, migrationErr error) {
+		t.Helper()
+		if _, err := w.admin.Exec(ctx, change); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CheckStartup(ctx); !errors.Is(err, startupErr) {
+			t.Errorf("CheckStartup = %v, want %v", err, startupErr)
+		}
+		if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrationErr) {
+			t.Errorf("repeat migration = (%d, %v), want (0, %v)", n, err, migrationErr)
+		}
+	}
+	check("ALTER TABLE app.stock_item ALTER COLUMN available TYPE integer", postgres.ErrTarget, migrate.ErrPostconditions)
+	check("ALTER TABLE app.stock_item ALTER COLUMN available TYPE bigint", nil, nil)
+	check(`ALTER TABLE app.stock_item ALTER COLUMN available DROP NOT NULL;
+		INSERT INTO app.stock_item (tenant_id, sku, available) VALUES (gen_random_uuid(), 'legacy', NULL);
+		ALTER TABLE app.stock_item ADD CONSTRAINT available_required NOT NULL available NOT VALID`,
+		postgres.ErrTarget, migrate.ErrPostconditions)
+	check("UPDATE app.stock_item SET available = 1 WHERE available IS NULL", postgres.ErrTarget, migrate.ErrPostconditions)
+	check("ALTER TABLE app.stock_item VALIDATE CONSTRAINT available_required", nil, nil)
+	check("ALTER TABLE app.stock_item ADD COLUMN future_note text", nil, migrate.ErrPostconditions)
+	check("ALTER TABLE app.stock_item DROP COLUMN future_note", nil, nil)
 }
 
 func (w *warehouse) testMigrationAndAccess(t *testing.T) {
@@ -230,64 +264,92 @@ func (w *warehouse) testMigrationAndAccess(t *testing.T) {
 		t.Fatalf("repeat migration got %q (%v), want applied=0", string(out), err)
 	}
 
-	store := stock.Store{DB: w.app, Authorize: allowAuthorizer}
+	cfg := w.cluster.Config("inventory_app")
+	cfg.MaxConns = 1
+	poolCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	app, err := postgres.NewPool(poolCtx, "inventory", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	store := stock.Store{DB: app, Authorize: allowAuthorizer}
 	if err := store.CheckStartup(ctx); err != nil {
 		t.Fatalf("CheckStartup failed: %v", err)
 	}
-	if !store.Ready(ctx) {
-		t.Fatal("Ready = false, want true")
+	var backend int32
+	if err := app.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&backend); err != nil {
+		t.Fatal(err)
 	}
+	t.Run("canceled", func(t *testing.T) {
+		canceled, stop := context.WithCancel(t.Context())
+		stop()
+		if err := store.CheckStartup(canceled); !errors.Is(err, context.Canceled) {
+			t.Fatalf("CheckStartup = %v, want context.Canceled", err)
+		}
+		if store.Ready(canceled) || !store.Ready(t.Context()) {
+			t.Fatal("expected readiness only with a live context")
+		}
+	})
 
 	for _, tc := range []struct {
-		name   string
-		revoke string
-		grant  string
+		name    string
+		control *pgxpool.Pool
+		disable string
+		restore string
 	}{
-		{"update_available", "REVOKE UPDATE (available) ON app.stock_item FROM inventory_app", "GRANT UPDATE (available) ON app.stock_item TO inventory_app"},
-		{"select_evidence", "REVOKE SELECT (evidence_ref) ON app.stock_reservation_decision FROM inventory_app", "GRANT SELECT (evidence_ref) ON app.stock_reservation_decision TO inventory_app"},
-		{"insert_quantity", "REVOKE INSERT (quantity) ON app.stock_reservation FROM inventory_app", "GRANT INSERT (quantity) ON app.stock_reservation TO inventory_app"},
+		{"update_available", w.admin, "REVOKE UPDATE (available) ON app.stock_item FROM inventory_app", "GRANT UPDATE (available) ON app.stock_item TO inventory_app"},
+		{"select_evidence", w.admin, "REVOKE SELECT (evidence_ref) ON app.stock_reservation_decision FROM inventory_app", "GRANT SELECT (evidence_ref) ON app.stock_reservation_decision TO inventory_app"},
+		{"insert_quantity", w.admin, "REVOKE INSERT (quantity) ON app.stock_reservation FROM inventory_app", "GRANT INSERT (quantity) ON app.stock_reservation TO inventory_app"},
+		{"read_only_session", app, "SET default_transaction_read_only = on", "RESET default_transaction_read_only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			subCtx := t.Context()
-			if _, err := w.admin.Exec(subCtx, tc.revoke); err != nil {
+			ctx := t.Context()
+			actor := stock.Actor{TenantID: uuid.NewV7(), PrincipalID: uuid.NewV7()}
+			w.seed(t, actor.TenantID, tc.name, 3)
+			req := stock.ReserveRequest{OrderID: uuid.NewV7(), SKU: tc.name, Quantity: 1, Key: uuid.NewV7()}
+			if !store.Ready(ctx) {
+				t.Fatal("not ready before disabling access")
+			}
+			if _, outcome, err := store.Reserve(ctx, actor, req); err != nil || outcome != idempotency.OutcomeCreated {
+				t.Fatalf("initial reservation: outcome=%q err=%v", outcome, err)
+			}
+			req.Key, req.OrderID = uuid.NewV7(), uuid.NewV7()
+			if _, err := tc.control.Exec(ctx, tc.disable); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() {
-				cleanCtx, cancel := cleanupContext(t)
-				defer cancel()
-				_, _ = w.admin.Exec(cleanCtx, tc.grant)
-			})
-			if store.Ready(subCtx) {
-				t.Fatalf("Ready stayed true after %s", tc.revoke)
+			if store.Ready(ctx) {
+				t.Errorf("Ready stayed true after %s", tc.disable)
 			}
-			if _, err := w.admin.Exec(subCtx, tc.grant); err != nil {
+			var available int64
+			if err := app.QueryRow(ctx, "SELECT available FROM app.stock_item WHERE tenant_id = $1 AND sku = $2",
+				actor.TenantID, tc.name).Scan(&available); err != nil || available != 2 {
+				t.Errorf("stock read during outage: available=%d err=%v", available, err)
+			}
+			if _, _, err := store.Reserve(ctx, actor, req); !errors.Is(err, stock.ErrDependencyUnavailable) {
+				t.Errorf("Reserve after %s = %v, want dependency unavailable", tc.disable, err)
+			}
+			if _, err := tc.control.Exec(ctx, tc.restore); err != nil {
 				t.Fatal(err)
 			}
-			if !store.Ready(subCtx) {
-				t.Fatalf("Ready stayed false after %s", tc.grant)
+			w.assertConservation(t, actor.TenantID, tc.name, 3, 2)
+			if !store.Ready(ctx) {
+				t.Fatalf("Ready stayed false after %s", tc.restore)
+			}
+			res, outcome, err := store.Reserve(ctx, actor, req)
+			if err != nil || outcome != idempotency.OutcomeCreated {
+				t.Fatalf("reservation after recovery: outcome=%q err=%v", outcome, err)
+			}
+			if replay, out, err := store.Reserve(ctx, actor, req); err != nil || out != idempotency.OutcomeReplayed || replay.ID != res.ID {
+				t.Fatalf("replay after recovery: reservation=%v outcome=%q err=%v", replay.ID, out, err)
+			}
+			w.assertConservation(t, actor.TenantID, tc.name, 3, 1)
+			var current int32
+			if err := app.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&current); err != nil || current != backend {
+				t.Fatalf("recovered backend = %d, want %d: %v", current, backend, err)
 			}
 		})
 	}
-
-	t.Run("read_only_session", func(t *testing.T) {
-		subCtx := t.Context()
-		poolCtx, cancel := context.WithTimeout(subCtx, 10*time.Second)
-		defer cancel()
-		cfg := w.cluster.Config("inventory_app")
-		cfg.MaxConns = 1
-		roPool, err := postgres.NewPool(poolCtx, "inventory", cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(roPool.Close)
-		if _, err := roPool.Exec(subCtx, "SET default_transaction_read_only = on"); err != nil {
-			t.Fatal(err)
-		}
-		roStore := stock.Store{DB: roPool, Authorize: allowAuthorizer}
-		if roStore.Ready(subCtx) {
-			t.Fatal("Ready = true on read-only session")
-		}
-	})
 
 	t.Run("denied_dml", func(t *testing.T) {
 		subCtx := t.Context()

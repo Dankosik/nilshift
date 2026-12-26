@@ -20,9 +20,12 @@ func (s Store) CheckStartup(ctx context.Context) error {
 		return postgres.ErrTarget
 	}
 	start := time.Now()
-	var compatible bool
-	err := s.DB.QueryRow(ctx, `SELECT count(*) = 19 FROM pg_catalog.pg_attribute
-		WHERE attnotnull AND NOT attisdropped AND CASE attrelid
+	err := postgres.CheckAccess(ctx, s.DB, `SELECT count(*) = 19 FROM pg_catalog.pg_attribute
+		WHERE NOT attisdropped AND EXISTS (
+			SELECT FROM pg_catalog.pg_constraint
+			WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+				AND contype = 'n' AND conenforced AND convalidated
+		) AND CASE attrelid
 		WHEN 'app.stock_item'::regclass THEN
 			(attname = 'tenant_id' AND atttypid = 'uuid'::regtype)
 			OR (attname = 'sku' AND atttypid = 'text'::regtype)
@@ -36,10 +39,7 @@ func (s Store) CheckStartup(ctx context.Context) error {
 			(attname IN ('tenant_id', 'reservation_id', 'principal_id', 'request_key') AND atttypid = 'uuid'::regtype)
 			OR (attname IN ('outcome', 'reason', 'evidence_ref') AND atttypid = 'text'::regtype)
 			OR (attname = 'decided_at' AND atttypid = 'timestamptz'::regtype)
-		END`).Scan(&compatible)
-	if err == nil && !compatible {
-		err = postgres.ErrTarget
-	}
+		END`)
 	if err := s.db().Observe(ctx, "schema", start, err); err != nil {
 		return err
 	}
@@ -52,9 +52,8 @@ func (s Store) Ready(ctx context.Context) bool {
 
 func (s Store) checkAccess(ctx context.Context) error {
 	start := time.Now()
-	var ready bool
-	err := s.DB.QueryRow(ctx, `SELECT NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
+	err := postgres.CheckAccess(ctx, s.DB, `SELECT `+postgres.WritableSQL+`
+		AND NOT EXISTS (`+accessProjectionSQL+`)
 		AND has_column_privilege('app.stock_item', 'available', 'UPDATE')
 		AND has_column_privilege('app.stock_reservation', 'tenant_id', 'INSERT')
 		AND has_column_privilege('app.stock_reservation', 'reservation_id', 'INSERT')
@@ -69,12 +68,6 @@ func (s Store) checkAccess(ctx context.Context) error {
 		AND has_column_privilege('app.stock_reservation_decision', 'request_key', 'INSERT')
 		AND has_column_privilege('app.stock_reservation_decision', 'outcome', 'INSERT')
 		AND has_column_privilege('app.stock_reservation_decision', 'reason', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'evidence_ref', 'INSERT')`).Scan(&ready)
-	if err == nil && !ready {
-		err = postgres.ErrTarget
-	}
-	if err == nil {
-		_, err = s.DB.Exec(ctx, accessProjectionSQL)
-	}
+		AND has_column_privilege('app.stock_reservation_decision', 'evidence_ref', 'INSERT')`)
 	return s.db().Observe(ctx, "ready", start, err)
 }
