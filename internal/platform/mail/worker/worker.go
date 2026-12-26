@@ -111,11 +111,15 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) err
 }
 
 func (*Worker) NextRetry(job *river.Job[mailenqueue.Args]) time.Time {
+	if !job.Args.RetryAt.After(time.Now()) {
+		return time.Time{}
+	}
 	return job.Args.RetryAt
 }
 
 type deliveryAttempt struct {
 	delivery     Delivery
+	dbSendBy     time.Time
 	sendDeadline time.Time
 }
 
@@ -286,34 +290,43 @@ func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue
 		return river.JobCancel(mail.ErrPermanent)
 	}
 	if errors.Is(sendErr, mail.ErrInProgress) {
-		var pending bool
-		err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
-			tag, err := tx.Exec(ctx, `UPDATE app.mail_deliveries
-				SET attempt_count = attempt_count + 1, last_error_code = NULL, river_job_id = $2
-				WHERE delivery_id = $1 AND status = 'pending'`, deliveryID, jobID)
-			pending = tag.RowsAffected() == 1
-			return err
-		})
-		if err != nil || !pending {
-			return err
+		return w.deferSubmission(ctx, job, inProgressDelay)
+	}
+	if limit, ok := errors.AsType[*mail.RateLimitError](sendErr); ok && limit != nil && limit.RetryAfter > 0 {
+		job.Args.RetryAt = time.Now().Add(limit.RetryAfter)
+		if job.Args.RetryAt.After(attempt.dbSendBy) {
+			job.Args.RetryAt = attempt.dbSendBy
 		}
-		return river.JobSnooze(max(0, min(inProgressDelay, time.Until(attempt.sendDeadline))))
+		if limit.Kind == mail.RequestRate {
+			return w.deferSubmission(ctx, job, limit.RetryAfter)
+		}
 	}
-	code, delay := sendRetry(sendErr)
-	if delay > 0 {
-		job.Args.RetryAt = time.Now().Add(delay)
-	}
+	code := safeReason(sendErr, mail.ErrRetryable)
 	if err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error { return recordAttemptTx(ctx, tx, deliveryID, jobID, code) }); err != nil {
 		return err
 	}
 	return code
 }
 
-func sendRetry(err error) (reason.Error, time.Duration) {
-	if rl, ok := errors.AsType[*mail.RateLimitError](err); ok && rl != nil {
-		return mail.ErrRateLimited, rl.RetryAfter
+func (w *Worker) deferSubmission(ctx context.Context, job *river.Job[mailenqueue.Args], delay time.Duration) error {
+	var attempts int64
+	var deadline, now time.Time
+	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `UPDATE app.mail_deliveries
+			SET attempt_count = attempt_count + 1, last_error_code = NULL, river_job_id = $2
+			WHERE delivery_id = $1 AND status = 'pending'
+			RETURNING attempt_count, send_by, clock_timestamp()`, job.Args.DeliveryID, job.ID).Scan(&attempts, &deadline, &now)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil || attempts == 0 {
+		return err
 	}
-	return safeReason(err, mail.ErrRetryable), 0
+	backoff := time.Second << min(attempts-1, 4)
+	delay = max(delay, backoff)
+	return river.JobSnooze(max(0, min(delay, deadline.Sub(now))))
 }
 
 type rowQuerier interface {
@@ -340,7 +353,7 @@ func loadDelivery(ctx context.Context, db rowQuerier, id string, lock bool) (del
 		return deliveryRow{}, err
 	}
 	return deliveryRow{
-		attempt: deliveryAttempt{delivery: delivery, sendDeadline: queryStart.Add(sendBy.Sub(dbStatementStart))},
+		attempt: deliveryAttempt{delivery: delivery, dbSendBy: sendBy, sendDeadline: queryStart.Add(sendBy.Sub(dbStatementStart))},
 		status:  status,
 	}, nil
 }

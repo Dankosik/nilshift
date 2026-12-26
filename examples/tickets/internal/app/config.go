@@ -1,0 +1,19 @@
+package app
+
+import (
+	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/service/strict"
+)
+
+type Config struct {
+	bearerapi.Config `yaml:",inline"`
+	TenantID         string `yaml:"TenantID"`
+	Accepting        bool   `yaml:"Accepting"`
+}
+
+func (c Config) Validate() error {
+	if !strict.ValidUUID(c.TenantID) {
+		return bearerapi.ErrConfig
+	}
+	return nil
+}

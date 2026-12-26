@@ -1,0 +1,22 @@
+ListenOn: 127.0.0.1:8443
+TimeoutMillis: 2000
+ShutdownWaitMillis: 5000
+MaxBytes: 512
+MaxConcurrent: 8
+TenantID: 10000000-0000-4000-8000-000000000001
+Accepting: false
+TLS:
+  CertFile: /config/server.crt
+  KeyFile: /config/server.key
+Identity:
+  Issuer: https://127.0.0.1:9443/realms/test
+  CAFile: /config/issuer.crt
+  ClientID: tickets-web
+  Audience: tickets-api
+Postgres:
+  Address: postgres.test:5432
+  Database: tickets
+  User: tickets_app
+  PasswordFile: /config/password
+  CAFile: /config/ca.crt
+  MaxConns: 4
