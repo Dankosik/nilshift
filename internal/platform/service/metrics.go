@@ -9,6 +9,9 @@ const (
 	MetricGOMAXPROCS = "/sched/gomaxprocs:threads"
 	MetricGOGC       = "/gc/gogc:percent"
 	MetricGOMEMLIMIT = "/gc/gomemlimit:bytes"
+
+	gogcDisabled     = -1
+	memoryLimitUnset = math.MaxInt64
 )
 
 func ProcessorLimit(v metrics.Value) int64 {
@@ -24,7 +27,7 @@ func GOGCPercent(v metrics.Value) (int64, bool) {
 	}
 	percent := v.Uint64()
 	if percent > math.MaxInt64 {
-		return -1, true
+		return gogcDisabled, true
 	}
 	return int64(percent), true
 }
@@ -34,7 +37,7 @@ func ConfiguredMemoryLimit(v metrics.Value) (int64, bool) {
 		return 0, false
 	}
 	limit := v.Uint64()
-	if limit >= math.MaxInt64 {
+	if limit >= memoryLimitUnset {
 		return 0, false
 	}
 	return int64(limit), true
