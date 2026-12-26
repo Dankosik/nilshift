@@ -65,6 +65,16 @@ On replay, validate the saved response and check current access to the original 
 
 Use the direct HTTP path for a bodyless request. Keep generated routing and the same authorization policy, validate the bound key and resource identifier, reject unexpected input and map the operation result once. Publish the extension only to clients of an executable that mounts it.
 
+### Verify a write and its recovery
+
+Test the mounted route in the product module. Reuse the platform's test helpers for local identities, blocked writes and lost replies. Supply the request, permissions and expected effects. For invitation creation with local mail, give each case an isolated PostgreSQL database prepared by the product migrator. Connect over TLS as the application. Leave workers and queue cleanup off. Acceptance needs no broker or external identity provider.
+
+* **Check the first decision.** From a separate connection, take a consistent snapshot of all committed changes. Count every row before checking links. Filtering by the expected queue or delivery can hide an extra job. Expect one invitation, its receipt, one pending delivery and one available job targeting that delivery.
+* **Prove contention.** Send the same command twice with one key and two database sessions. Use a separate control connection to block writes until both sessions are waiting on the intended table. Release them, check both replies and verify that only one decision and its work committed.
+* **Recover a lost reply.** A missing row while a transaction is running cannot prove rollback. Within the guaranteed replay window, repeat the same authorized request with its original key. Once the first commit is visible, replay must return the same resource identity and preserve the entire snapshot, including job identities. If access lapses or the window is uncertain, stop and reconcile.
+
+Drop the completed HTTP response on loopback or the commit acknowledgement on a dedicated database connection. Start a worker to check execution and a real broker to check redelivery. Loopback and a simulated provider exercise local recovery. Verify production ingress and provider guarantees separately.
+
 ### Optional TypeScript client
 
 With Node and npm available, run `just generate-typescript <openapi.yaml> <client.d.ts>` for your service and use the generated paths with `openapi-fetch`. Regenerate when the service contract changes. The generator and compiler install in a temporary directory. Go builds and ordinary Go checks remain independent of Node. Run `just check-typescript` with local Docker to verify the examples against their HTTP services.
