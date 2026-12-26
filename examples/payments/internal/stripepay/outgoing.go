@@ -33,7 +33,7 @@ type executor struct {
 type step uint8
 
 const (
-	stop step = iota
+	_ step = iota
 	create
 	confirm
 	inquire
@@ -117,7 +117,7 @@ func (e executor) claim(ctx context.Context, job *river.Job[payenqueue.StripeArg
 		if err != nil || disputed || stopped {
 			return err
 		}
-		if status == paymentstate.StatusProcessing && pollEnded {
+		if status == paymentstate.StatusProcessing && (pollEnded || d.IntentID == "") {
 			return nil
 		}
 		if d.IntentID != "" {
@@ -141,13 +141,23 @@ func (e executor) claim(ctx context.Context, job *river.Job[payenqueue.StripeArg
 			if original != nil {
 				return ErrBindingConflict
 			}
+			tag, err := tx.Exec(ctx, `UPDATE app.payments SET status='uncertain',
+                uncertain_since=COALESCE(uncertain_since,clock_timestamp()),river_job_id=$2 WHERE payment_id=$1
+                AND pay_by>clock_timestamp() AND dispatch_count=0 AND
+                (uncertain_since IS NULL OR uncertain_since+interval '24 hours'>clock_timestamp())`, d.PaymentID, job.ID)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return stopTx(ctx, tx, d.PaymentID, "expired")
+			}
 			d.action = create
-			_, err = tx.Exec(ctx, `UPDATE app.payments SET status='uncertain',
-                uncertain_since=COALESCE(uncertain_since,clock_timestamp()),river_job_id=$2 WHERE payment_id=$1`, d.PaymentID, job.ID)
-			return err
+			return nil
 		}
 		tag, err := tx.Exec(ctx, `UPDATE app.stripe_dispatch SET confirm_authorized_at=clock_timestamp()
-            WHERE payment_id=$1 AND confirm_authorized_at IS NULL AND stop_reason IS NULL`, d.PaymentID)
+            WHERE payment_id=$1 AND confirm_authorized_at IS NULL AND stop_reason IS NULL
+            AND EXISTS (SELECT FROM app.payments WHERE payment_id=$1 AND pay_by>clock_timestamp()
+            AND status='uncertain' AND dispatch_count=0)`, d.PaymentID)
 		if err != nil {
 			return err
 		}

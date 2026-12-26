@@ -22,6 +22,14 @@ type Reader struct {
 }
 
 func NewReader(ctx context.Context, source stripehook.Source, apiKeyFile string, transport http.RoundTripper) (*Reader, error) {
+	client, err := newTestClient(ctx, source, apiKeyFile, transport)
+	if err != nil {
+		return nil, err
+	}
+	return &Reader{client: client, accountID: source.AccountID}, nil
+}
+
+func newTestClient(ctx context.Context, source stripehook.Source, apiKeyFile string, transport http.RoundTripper) (*stripe.Client, error) {
 	if source.LiveMode || !stripehook.ValidAccountID(source.AccountID) {
 		return nil, ErrAccount
 	}
@@ -30,11 +38,7 @@ func NewReader(ctx context.Context, source stripehook.Source, apiKeyFile string,
 	if err != nil || !ok || token == "" || !strict.CleanText(token) || strings.ContainsFunc(token, unicode.IsSpace) {
 		return nil, stripehook.ErrConfig.Field("APIKeyFile")
 	}
-	client, err := newClient(ctx, source.AccountID, key, transport)
-	if err != nil {
-		return nil, err
-	}
-	return &Reader{client: client, accountID: source.AccountID}, nil
+	return newClient(ctx, source.AccountID, key, transport)
 }
 
 func (r *Reader) Retrieve(ctx context.Context, b Binding) (payworker.ChargeResult, error) {

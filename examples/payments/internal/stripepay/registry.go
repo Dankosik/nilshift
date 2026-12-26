@@ -93,11 +93,11 @@ func Worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport
 		return nil, err
 	}
 	source := stripehook.Source{AccountID: cfg.AccountID}
-	client, err := NewReader(startup, source, cfg.WriteKeyFile, transport)
+	client, err := newTestClient(startup, source, cfg.WriteKeyFile, transport)
 	if err != nil {
 		return nil, err
 	}
-	e := executor{pool: pool, source: source, client: client.client, onSettled: settle}
+	e := executor{pool: pool, source: source, client: client, onSettled: settle}
 	jobs.Register(r, payenqueue.StripeQueue, count, river.WorkFunc(e.work))
 	jobs.RegisterMaintenance[payworker.ReconcileArgs](r)
 	return r, nil

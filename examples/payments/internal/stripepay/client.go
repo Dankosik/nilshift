@@ -20,6 +20,10 @@ type boundedTransport struct {
 }
 
 func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost {
+		req = req.Clone(req.Context())
+		req.GetBody = nil
+	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
 		return nil, err
