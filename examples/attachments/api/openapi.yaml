@@ -112,6 +112,72 @@ paths:
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/uploads/{uploadID}/content:
+    put:
+      operationId: putUploadContent
+      summary: Verify and bind one private version before confirmation
+      description: |
+        Send the exact bytes reserved by the author, without Content-Encoding
+        or an Idempotency-Key. The example accepts opaque bytes of any format.
+        Integrity checks do not scan for malware. Exceeding the reserved size
+        or server limit returns 413 too_large. An unsupported transfer returns
+        415 unsupported_media_type. A complete shorter file or a different
+        SHA-256 returns 422 content_mismatch.
+
+        After a lost reply or 500 outcome_unknown, GET the upload status.
+        Repeat only the same file and ID. A verified upload can be replayed
+        before expiry and a confirmed attachment at any time, without storage
+        access. Stop on 410 upload_expired.
+      security:
+        - bearerAuth: [attachments.access, uploads.write]
+      parameters:
+        - name: uploadID
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Identifier'
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+              maxLength: 1048576
+      responses:
+        '204':
+          description: The verified version is bound or an identical upload was replayed.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '408':
+          $ref: '#/components/responses/Problem'
+        '410':
+          $ref: '#/components/responses/UploadExpired'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '415':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/uploads/{uploadID}/confirm:
     post:
       operationId: confirmUpload
@@ -304,6 +370,7 @@ components:
         - request_timeout
         - conflict
         - upload_expired
+        - content_mismatch
         - idempotency_in_progress
         - too_large
         - unsupported_media_type

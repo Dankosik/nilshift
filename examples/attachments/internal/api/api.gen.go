@@ -16,6 +16,7 @@ import (
 // Defines values for KnownProblemCode.
 const (
 	KnownProblemCodeConflict                   KnownProblemCode = "conflict"
+	KnownProblemCodeContentMismatch            KnownProblemCode = "content_mismatch"
 	KnownProblemCodeDependencyUnavailable      KnownProblemCode = "dependency_unavailable"
 	KnownProblemCodeForbidden                  KnownProblemCode = "forbidden"
 	KnownProblemCodeIdempotencyInProgress      KnownProblemCode = "idempotency_in_progress"
@@ -40,6 +41,8 @@ const (
 func (e KnownProblemCode) Valid() bool {
 	switch e {
 	case KnownProblemCodeConflict:
+		return true
+	case KnownProblemCodeContentMismatch:
 		return true
 	case KnownProblemCodeDependencyUnavailable:
 		return true
@@ -204,6 +207,9 @@ type ServerInterface interface {
 	// ConfirmUpload Confirm a verified upload as its current author
 	// (POST /v1/uploads/{uploadID}/confirm)
 	ConfirmUpload(w http.ResponseWriter, r *http.Request, uploadID Identifier)
+	// PutUploadContent Verify and bind one private version before confirmation
+	// (PUT /v1/uploads/{uploadID}/content)
+	PutUploadContent(w http.ResponseWriter, r *http.Request, uploadID Identifier)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -321,6 +327,32 @@ func (siw *ServerInterfaceWrapper) ConfirmUpload(w http.ResponseWriter, r *http.
 	handler.ServeHTTP(w, r)
 }
 
+// PutUploadContent operation middleware
+func (siw *ServerInterfaceWrapper) PutUploadContent(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "uploadID" -------------
+	var uploadID Identifier
+
+	err = runtime.BindStyledParameterWithOptions("simple", "uploadID", r.PathValue("uploadID"), &uploadID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "uploadID", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PutUploadContent(w, r, uploadID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -391,13 +423,15 @@ func (e *TooManyValuesForParamError) Error() string {
 }
 
 const (
-	OperationCreateUpload  = "createUpload"
-	OperationGetUpload     = "getUpload"
-	OperationConfirmUpload = "confirmUpload"
+	OperationCreateUpload     = "createUpload"
+	OperationGetUpload        = "getUpload"
+	OperationPutUploadContent = "putUploadContent"
+	OperationConfirmUpload    = "confirmUpload"
 )
 
 func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
 	handle("POST /v1/tickets/{ticketID}/uploads", OperationCreateUpload, []string{"attachments.access", "uploads.write"}, w.CreateUpload)
 	handle("GET /v1/uploads/{uploadID}", OperationGetUpload, []string{"attachments.access"}, w.GetUpload)
+	handle("PUT /v1/uploads/{uploadID}/content", OperationPutUploadContent, []string{"attachments.access", "uploads.write"}, w.PutUploadContent)
 	handle("POST /v1/uploads/{uploadID}/confirm", OperationConfirmUpload, []string{"attachments.access", "uploads.write"}, w.ConfirmUpload)
 }

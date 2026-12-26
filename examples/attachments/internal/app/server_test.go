@@ -1,0 +1,54 @@
+package app_test
+
+import (
+	"errors"
+	"net/http"
+	"os"
+	"testing"
+
+	"example.com/backend/examples/attachments/internal/app"
+	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
+)
+
+func TestStorageConfiguration(t *testing.T) {
+	cfg, err := service.Load[app.Config]("../../cmd/api/attachments.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cfg.S3.AccessKeyIDFile = dir + "/access"
+	cfg.S3.SecretAccessKeyFile = dir + "/secret"
+	cfg.S3.CAFile = "system"
+	cfg.S3.Endpoint = "https://127.0.0.1:1"
+	mount := func() error {
+		resources, err := proc.Assemble(func(scope *proc.Scope) error {
+			_, err := app.Mount(http.NewServeMux(), nil, cfg, scope)
+			return err
+		})
+		defer resources.Close()
+		if err != nil {
+			return err
+		}
+		return resources.CheckAccess(t.Context())
+	}
+	if err := os.WriteFile(cfg.S3.AccessKeyIDFile, []byte("access"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(mount(), bearerapi.ErrConfig) {
+		t.Fatal("missing S3 secret accepted")
+	}
+	if err := os.WriteFile(cfg.S3.SecretAccessKeyFile, []byte("bad\nsecret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(mount(), bearerapi.ErrConfig) {
+		t.Fatal("malformed S3 secret accepted")
+	}
+	if err := os.WriteFile(cfg.S3.SecretAccessKeyFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mount(); err != nil {
+		t.Fatal(err)
+	}
+}

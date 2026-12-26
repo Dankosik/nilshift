@@ -16,6 +16,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/web"
 )
@@ -29,8 +30,9 @@ const (
 
 type Config struct {
 	bearerapi.Config      `yaml:",inline"`
-	AcceptUploads         bool  `yaml:"AcceptUploads"`
-	UploadLifetimeSeconds int32 `yaml:"UploadLifetimeSeconds"`
+	S3                    s3store.Config `yaml:"S3"`
+	AcceptUploads         bool           `yaml:"AcceptUploads"`
+	UploadLifetimeSeconds int32          `yaml:"UploadLifetimeSeconds"`
 }
 
 func (c Config) Validate() error {
@@ -43,11 +45,12 @@ func (c Config) Validate() error {
 func Options() bearerapi.Options {
 	return bearerapi.Options{
 		Owner: "attachments", ServiceName: "attachments", Scope: accessScope,
-		StartupTimeout: 3 * time.Second, WriteReserve: commitReserve + budget.CallerReserve,
+		StartupTimeout: 3 * time.Second, WriteReserve: writeTimeout + budget.CallerReserve,
 	}
 }
 
 type server struct {
+	files         *s3store.Store
 	db            postgres.Operation
 	writes, reads *web.ActorPolicy[identity.Access]
 	acceptUploads bool
@@ -55,8 +58,17 @@ type server struct {
 	maxBytes      int64
 }
 
-func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (bearerapi.Checks, error) {
+func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, scope *proc.Scope) (bearerapi.Checks, error) {
+	files, err := s3store.New(c.S3)
+	if err != nil {
+		return bearerapi.Checks{}, errors.Join(bearerapi.ErrConfig, err)
+	}
+	if err := scope.OnClose(files.CloseIdleConnections); err != nil {
+		files.CloseIdleConnections()
+		return bearerapi.Checks{}, err
+	}
 	s := &server{
+		files: files,
 		db: postgres.Operation{
 			Observer:       postgres.Observer{Pool: pool, Message: "attachments postgres"},
 			AcquireTimeout: 50 * time.Millisecond, SlowAcquireThreshold: 10 * time.Millisecond, CommitReserve: commitReserve,
@@ -68,7 +80,8 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (bea
 	routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
 	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
 		api.OperationCreateUpload: s.writes.Route(), api.OperationGetUpload: s.reads.Route(),
-		api.OperationConfirmUpload: s.writes.Route(),
+		api.OperationConfirmUpload:    s.writes.Route(),
+		api.OperationPutUploadContent: s.writes.Route(),
 	}))
 	return bearerapi.Checks{Schema: s.schema, Access: s.access}, nil
 }
@@ -91,15 +104,24 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	if pgproblem.Handle(ctx, w, err) {
 		return
 	}
-	if errors.Is(err, uploadExpired) {
-		w.Header().Set("Content-Type", "application/problem+json")
-		w.WriteHeader(http.StatusGone)
-		_ = json.MarshalWrite(w, api.Problem{
-			Status: http.StatusGone, Code: string(api.KnownProblemCodeUploadExpired), Title: "Upload expired",
-		})
+	var p api.Problem
+	switch {
+	case errors.Is(err, uploadExpired):
+		p = api.Problem{Status: http.StatusGone, Code: string(api.KnownProblemCodeUploadExpired), Title: "Upload expired"}
+	case errors.Is(err, errContentMismatch):
+		p = api.Problem{Status: http.StatusUnprocessableEntity, Code: string(api.KnownProblemCodeContentMismatch), Title: "Content does not match the upload"}
+	default:
+		web.Error(w, err)
 		return
 	}
-	web.Error(w, err)
+	body, marshalErr := json.Marshal(p)
+	if marshalErr != nil {
+		web.Problem(w, http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(int(p.Status))
+	_, _ = w.Write(body)
 }
 
 func (s *server) schema(ctx context.Context) error {
@@ -117,8 +139,8 @@ func (s *server) access(ctx context.Context) error {
  AND NOT current_setting('transaction_read_only')::boolean
  AND has_table_privilege('app.request_receipt','INSERT')
  AND has_table_privilege('app.attachment_upload','SELECT')
- AND has_column_privilege('app.attachment_upload','state','UPDATE')
- AND has_column_privilege('app.attachment_upload','confirmed_at','UPDATE')
+ AND (SELECT bool_and(has_column_privilege('app.attachment_upload',col,'UPDATE'))
+ FROM unnest(ARRAY['state','confirmed_at','version_id','size','sha256']) AS col)
  AND has_column_privilege('app.account','lock_anchor','UPDATE')
  AND has_column_privilege('app.ticket_member','lock_anchor','UPDATE')
  AND NOT EXISTS (

@@ -62,6 +62,12 @@ func newSite(t *testing.T) *site {
 	cfg.Identity.CAFile = dir + "/issuer.crt"
 	check(t, os.WriteFile(cfg.Identity.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.issuer.Certificate().Raw}), 0o600))
 	cfg.Postgres = s.cluster.Config("attachments_app")
+	cfg.S3.CAFile = cfg.Identity.CAFile
+	cfg.S3.Endpoint = "https://127.0.0.1:1"
+	cfg.S3.AccessKeyIDFile = dir + "/storage-access"
+	cfg.S3.SecretAccessKeyFile = dir + "/storage-secret"
+	check(t, os.WriteFile(cfg.S3.AccessKeyIDFile, []byte("offline-access"), 0o600))
+	check(t, os.WriteFile(cfg.S3.SecretAccessKeyFile, []byte("offline-secret"), 0o600))
 	s.config = cfg
 	s.seed(t)
 	return s
@@ -153,6 +159,10 @@ func (r *replica) send(t *testing.T, req *http.Request, status int, code string)
 		check(t, json.Unmarshal(res.Body, &problem, json.RejectUnknownMembers(true)))
 		if res.Media != "application/problem+json" || problem.Code != code || problem.Status != status || problem.Title == "" {
 			t.Fatalf("want %d %s, got %s", status, code, res.Body)
+		}
+	} else if status == http.StatusNoContent {
+		if len(res.Body) != 0 {
+			t.Fatal("204 carried content")
 		}
 	} else if res.Media != "application/json" {
 		t.Fatalf("unexpected media %s", res.Media)
