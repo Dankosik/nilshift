@@ -74,11 +74,19 @@ func RecordAuthSourceError(ctx context.Context, reason AuthSourceReason) {
 }
 
 func Bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) http.Handler, error) {
-	if trust == nil || trust.Issuer() == "" {
-		return nil, fmt.Errorf("bearer requires a trust source: %w", configerr.ErrAssembly)
-	}
 	if !ValidScope(scope) {
 		return nil, ErrConfig.Field("Scope", configerr.Invalid)
+	}
+	return bearer(trust, profile, scope)
+}
+
+func BearerForRoutes(trust *Trust, profile Profile) (func(http.Handler) http.Handler, error) {
+	return bearer(trust, profile, "")
+}
+
+func bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) http.Handler, error) {
+	if trust == nil || trust.Issuer() == "" {
+		return nil, fmt.Errorf("bearer requires a trust source: %w", configerr.ErrAssembly)
 	}
 	if err := profile.Validate(); err != nil {
 		return nil, err
@@ -172,7 +180,7 @@ func authenticateBearer(r *http.Request, trust *Trust, profile Profile, scope st
 		return bearerAuth{outcome: "expired", status: http.StatusUnauthorized}, true
 	case err != nil:
 		return bearerAuth{outcome: "invalid", status: http.StatusUnauthorized}, true
-	case !caller.HasScope(scope):
+	case scope != "" && !caller.HasScope(scope):
 		return bearerAuth{outcome: "insufficient_scope", status: http.StatusForbidden}, true
 	}
 	return bearerAuth{

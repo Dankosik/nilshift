@@ -42,10 +42,14 @@ type EditResult struct {
 func (n Notes) Rename(parent context.Context, edit Edit) (EditResult, error) {
 	op, cancel := budget.OperationContext(parent, renameBudget)
 	defer cancel()
-	return n.db().Write(op, nil, func(ctx context.Context, tx pgx.Tx) (EditResult, bool, error) {
+	result, err := n.db().Write(op, nil, func(ctx context.Context, tx pgx.Tx) (EditResult, bool, error) {
 		result, err := save(ctx, tx, n.SpaceID, edit)
 		return result, result.Changed, err
 	})
+	if err == nil && result.Changed {
+		n.preview.invalidate(op, edit.ID)
+	}
+	return result, err
 }
 
 func save(ctx context.Context, tx pgx.Tx, spaceID int64, edit Edit) (EditResult, error) {

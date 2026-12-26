@@ -5,12 +5,14 @@ package probe_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 	"github.com/pressly/goose/v3/lock"
+	"github.com/redis/go-redis/v9"
 
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -159,7 +161,9 @@ func TestUpgrade(t *testing.T) {
 
 func TestAdjacent(t *testing.T) {
 	const current = "http://127.0.0.1:8086"
+	const previous = "http://127.0.0.1:8085"
 	awaitReady(t, current)
+	awaitReady(t, previous)
 	op := session(t, "postgres")
 	ctx := t.Context()
 	request(ctx, current, "/v1/notes/get", `{"id":70}`).expect(t, 200, `{"title":"prior","revision":2,"subtitle":null}`)
@@ -180,9 +184,89 @@ func TestAdjacent(t *testing.T) {
 	execSQL(t, op, "REVOKE SELECT (subtitle) ON app.note FROM notes_app")
 	defer execCleanupSQL(t, op, "GRANT SELECT (subtitle) ON app.note TO notes_app")
 	get(ctx, current, "/readyz").expect(t, 503, "unavailable")
+	request(ctx, current, display, item(70)).expect(t, 200, public)
 	get(ctx, api, "/readyz").expect(t, 200, "")
 	execSQL(t, op, "GRANT SELECT (subtitle) ON app.note TO notes_app")
 	get(ctx, current, "/readyz").expect(t, 200, "")
+
+	cache := operator(t)
+	execSQL(t, op, `INSERT INTO app.note(space_id,id,title,subtitle)
+		SELECT 1,id,'item-'||id,'private' FROM generate_series(71,73) id`)
+	for _, trial := range []struct {
+		name, fill, read string
+		id               int
+	}{
+		{"forward", previous, current, 71},
+		{"rollback", current, previous, 72},
+	} {
+		t.Run(trial.name, func(t *testing.T) {
+			if n, err := cache.Exists(ctx, key(trial.id), key(73)).Result(); err != nil || n != 0 {
+				t.Fatal("expected cold shared and control keys")
+			}
+			before := reads(t, op)
+			request(ctx, trial.fill, display, item(trial.id)).expect(t, 200, representation(trial.id))
+			if ttl, err := cache.PTTL(ctx, key(trial.id)).Result(); err != nil || ttl <= 0 || reads(t, op) != before+1 {
+				t.Fatal("expected one SELECT and a shared copy")
+			}
+			execSQL(t, op, "BEGIN; LOCK TABLE app.note IN ACCESS EXCLUSIVE MODE")
+			defer execCleanupSQL(t, op, "ROLLBACK")
+			request(ctx, trial.read, display, item(trial.id)).expect(t, 200, representation(trial.id))
+			if reads(t, op) != before+1 {
+				t.Fatal("other binary read the source instead of the shared copy")
+			}
+			request(ctx, trial.read, display, item(73)).expect(t, 503, "unavailable")
+		})
+	}
+	request(ctx, current, display, item(73)).expect(t, 200, representation(73))
+}
+
+func TestCacheHistory(t *testing.T) {
+	const current = "http://127.0.0.1:8086"
+	const previous = "http://127.0.0.1:8085"
+	awaitReady(t, current)
+	awaitReady(t, previous)
+	ctx := t.Context()
+	op := session(t, "postgres")
+	old := openCache(t, cacheConfig())
+	clean := cacheConfig()
+	clean.Address = "127.0.0.1:6381"
+	retired := openCache(t, clean)
+	clean.PasswordFile = "/run/probe/restored_display"
+	fresh := openCache(t, clean)
+	const prior = `{"id":74,"title":"retired","revision":8}`
+	k := key(74)
+	if old.Set(ctx, k, prior, time.Minute).Err() != nil {
+		t.Fatal("cannot seed retired history")
+	}
+	if err := retired.Set(ctx, k, prior, time.Minute).Err(); err == nil || !strings.Contains(err.Error(), "WRONGPASS") {
+		t.Fatal("clean server did not reject retired credentials")
+	}
+	if !errors.Is(fresh.Get(ctx, k).Err(), redis.Nil) {
+		t.Fatal("restored history inherited a cached value")
+	}
+	execSQL(t, op, "INSERT INTO app.note(space_id,id,title) VALUES(1,74,'restored')")
+	const public = `{"title":"restored","revision":1}`
+	before := reads(t, op)
+	request(ctx, current, display, item(74)).expect(t, 200, public)
+	value, err := fresh.Get(ctx, k).Result()
+	if err != nil || reads(t, op) != before+1 {
+		t.Fatal("first display did not fill the clean server from the restored source")
+	}
+	const late = `{"id":74,"title":"late","revision":7}`
+	if old.Set(ctx, k, late, time.Minute).Err() != nil {
+		t.Fatal("retired server did not accept a late fill")
+	}
+	execSQL(t, op, "BEGIN; LOCK TABLE app.note IN ACCESS EXCLUSIVE MODE")
+	defer execCleanupSQL(t, op, "ROLLBACK")
+	for _, endpoint := range []string{current, previous} {
+		request(ctx, endpoint, display, item(74)).expect(t, 200, public)
+	}
+	if got, err := old.Get(ctx, k).Result(); err != nil || got != late {
+		t.Fatal("retired fill disappeared before rollback")
+	}
+	if got, err := fresh.Get(ctx, k).Result(); err != nil || got != value || reads(t, op) != before+1 {
+		t.Fatal("switch or rollback lost the clean copy")
+	}
 }
 
 func TestReturn(t *testing.T) {

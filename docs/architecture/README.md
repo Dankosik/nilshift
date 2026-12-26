@@ -40,7 +40,9 @@ Keep generated contract bindings separated from handwritten code, inject only th
 
 * **One database per service:** Services never read or write each other's tables directly or share migrations ([ADR 011](../decisions/011-postgres.md)). Cross-service reactions travel through explicit RPCs or durable events ([Messaging](messaging.md)).
 * **Atomic local state:** Commit business mutations, idempotency receipts, and local durable work in one database transaction. Classify commit failures explicitly into confirmed rollback versus unknown outcome so callers reconcile rather than repeating blindly.
-* **Optional non-authoritative cache:** Cache only small, public, delay-tolerant display reads with bounded staleness and reserved database capacity for writes and readiness ([ADR 008](../decisions/008-cache.md)).
+* **Optional display reads.** Only share small public projections across readers entitled to the same content. A cache entry expires relative to its insertion. Late fills and shared snapshots can outlive a commit, so confirmations use fresh direct reads ([ADR 008](../decisions/008-cache.md)).
+* **Separate capacity limits.** Bound display participants before cache access, including subscriptions left behind by canceled requests. All views using one database pool share a second limit on concurrent source reads. Release the connection and this capacity before filling the cache. Both limits still apply during outages and when caching is disabled.
+* **Shutdown.** Withdraw readiness and drain HTTP first. Skip new optional writes once draining is observed. One cleanup owner waits for detached loads and fills, closes the cache, flushes telemetry and closes PostgreSQL within one budget. If users outlast their drain or cleanup budget, exit with failure and keep their dependencies available until process exit.
 
 ## Complete means usable
 

@@ -253,7 +253,7 @@ func setupRollbackEnv(t *testing.T, ctx context.Context) *rollbackEnv {
 		observer: observer,
 		pool:     pool,
 		trace:    trace,
-		notes:    Notes{DB: pool, SpaceID: 1},
+		notes:    postgresNotes(pool, 1),
 	}
 }
 
@@ -313,7 +313,8 @@ func (e *rollbackEnv) verifyScopedReceipts(t *testing.T, ctx context.Context) {
 		space, actor, expected int64
 		title                  string
 	}{{1, 7, 1, "first"}, {2, 7, 1, "other space"}, {1, 8, 2, "other actor"}} {
-		scoped := Notes{DB: e.pool, SpaceID: scope.space}
+		scoped := e.notes
+		scoped.SpaceID = scope.space
 		input := Edit{ID: 60, Actor: scope.actor, Expected: scope.expected, Op: [16]byte{60}, Title: scope.title}
 		got, err := scoped.Rename(ctx, input)
 		if err != nil || !got.Changed || got.Revision != scope.expected+1 {
