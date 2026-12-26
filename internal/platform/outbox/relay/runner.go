@@ -5,30 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
+	js "github.com/nats-io/nats.go/jetstream"
 
-	broker "example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/postgres"
-	local "example.com/backend/internal/platform/runtime"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
 
 const startupTimeout = worker.StartupTimeout
 
-var errStartup = errors.New("job_startup_failed")
-
 type Config struct {
 	Postgres  postgres.Config   `yaml:"Postgres"`
-	JetStream broker.Config     `yaml:"JetStream"`
+	JetStream jetstream.Config  `yaml:"JetStream"`
 	Telemetry *telemetry.Config `yaml:"Telemetry"`
 }
 
@@ -36,7 +32,7 @@ type Runner struct {
 	Owner       string
 	ServiceName string
 	CheckAccess func(context.Context, *pgxpool.Pool) error
-	Authorize   func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error
+	Authorize   func(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) error
 	Register    func(*Worker) *jobs.Registry
 }
 
@@ -74,7 +70,7 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 			return r.checkStartupAccess(ctx, startup, pool)
 		},
 	}, func(runCtx context.Context, pool *pgxpool.Pool) (runErr error) {
-		client, err := broker.Open(runCtx, cfg.JetStream)
+		client, err := jetstream.Open(runCtx, cfg.JetStream)
 		if err != nil {
 			if ctxErr := runCtx.Err(); ctxErr != nil {
 				return ctxErr
@@ -92,7 +88,7 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 		return r.runJobs(runCtx, pool, client.Publish)
 	})
 	if errors.Is(err, worker.ErrStartup) {
-		return errStartup
+		return jobs.ErrStartup
 	}
 	return err
 }
@@ -100,7 +96,7 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 func (r Runner) RunWithPublisher(
 	ctx context.Context,
 	pool *pgxpool.Pool,
-	publish func(context.Context, string, *nats.Msg) (*jetstream.PubAck, error),
+	publish func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error),
 ) error {
 	if r.Register == nil || pool == nil || publish == nil {
 		return jobs.ErrRegistry
@@ -120,7 +116,7 @@ func (r Runner) RunWithPublisher(
 func (r Runner) runJobs(
 	ctx context.Context,
 	pool *pgxpool.Pool,
-	publish func(context.Context, string, *nats.Msg) (*jetstream.PubAck, error),
+	publish func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error),
 ) error {
 	w := &Worker{Publish: publish}
 	if r.Authorize != nil {
@@ -128,44 +124,29 @@ func (r Runner) runJobs(
 			return r.Authorize(workCtx, pool, jobID, pub)
 		}
 	}
-	return normalizeRunError(jobs.Run(ctx, pool, r.Register(w)))
+	return jobs.Run(ctx, pool, r.Register(w))
 }
 
 func (r Runner) execute(ctx context.Context, args []string, stderr io.Writer, defaultConfig string) int {
 	if err := r.validateProcess(); err != nil {
 		return r.report(stderr, err)
 	}
-	file, err := local.ParseConfigFlag(r.ServiceName, defaultConfig, args)
-	if err != nil {
-		return r.report(stderr, jobs.ErrConfig)
-	}
-	if err := ctx.Err(); err != nil {
-		return r.report(stderr, err)
-	}
 	var cfg Config
-	if local.Load(file, &cfg) != nil {
-		return r.report(stderr, jobs.ErrConfig)
+	if err := worker.LoadConfig(ctx, r.ServiceName, defaultConfig, args, &cfg); err != nil {
+		return r.report(stderr, err)
 	}
 	return r.report(stderr, r.runProcess(ctx, cfg))
 }
 
 func (r Runner) report(stderr io.Writer, err error) int {
-	return worker.ReportFailure(stderr, r.commandLabel(), err, reason)
+	return worker.ReportFailure(stderr, worker.CommandLabel(r.ServiceName, "relay"), err, reason)
 }
 
 func (r Runner) validateProcess() error {
-	if r.Owner == "" || strings.TrimSpace(r.Owner) != r.Owner ||
-		!telemetry.ValidServiceName(r.ServiceName) || r.Register == nil {
+	if !worker.ValidIdentity(r.Owner, r.ServiceName) || r.Register == nil {
 		return jobs.ErrRegistry
 	}
 	return nil
-}
-
-func (r Runner) commandLabel() string {
-	if !telemetry.ValidServiceName(r.ServiceName) {
-		return "relay"
-	}
-	return strings.ReplaceAll(r.ServiceName, "-", " ")
 }
 
 func (r Runner) checkStartupAccess(parent, startup context.Context, pool *pgxpool.Pool) error {
@@ -187,7 +168,7 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 	if parentErr := parent.Err(); parentErr != nil {
 		return parentErr
 	}
-	if errors.Is(err, jobs.ErrAccess) {
+	if errors.Is(err, jobs.ErrAccess) || errors.Is(err, jobs.ErrStartup) {
 		return err
 	}
 	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == pgerrcode.InsufficientPrivilege {
@@ -197,46 +178,23 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 		return jobs.ErrRegistry
 	}
 	if startup.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return errStartup
+		return jobs.ErrStartup
 	}
-	return fmt.Errorf("%w: %w", errStartup, err)
-}
-
-func normalizeRunError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, jobs.ErrRegistry) || errors.Is(err, jobs.ErrUnknownKind) ||
-		errors.Is(err, jobs.ErrDrainTimeout) || errors.Is(err, jobs.ErrAccess) ||
-		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
-	return fmt.Errorf("%w: %w", errStartup, err)
+	return fmt.Errorf("%w: %w", jobs.ErrStartup, err)
 }
 
 func reason(err error) string {
+	if reason, ok := jobs.KnownStartupReason(err); ok {
+		return reason
+	}
 	switch {
-	case errors.Is(err, jobs.ErrDrainTimeout):
-		return jobs.ErrDrainTimeout.Error()
-	case errors.Is(err, jobs.ErrRegistry):
-		return jobs.ErrRegistry.Error()
-	case errors.Is(err, jobs.ErrConfig), errors.Is(err, broker.ErrConfig):
+	case errors.Is(err, jetstream.ErrConfig):
 		return jobs.ErrConfig.Error()
-	case errors.Is(err, jobs.ErrAccess):
-		return jobs.ErrAccess.Error()
-	case errors.Is(err, jobs.ErrUnknownKind):
-		return jobs.StartupReason(jobs.ErrUnknownKind)
-	case errors.Is(err, broker.ErrUnavailable):
-		return broker.ErrUnavailable.Error()
-	case errors.Is(err, context.Canceled):
-		return "startup_canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "startup_timeout"
-	case errors.Is(err, errStartup), errors.Is(err, worker.ErrStartup):
-		return errStartup.Error()
-	case errors.Is(err, broker.ErrDrain):
-		return broker.ErrDrain.Error()
+	case errors.Is(err, jetstream.ErrUnavailable):
+		return jetstream.ErrUnavailable.Error()
+	case errors.Is(err, jetstream.ErrDrain):
+		return jetstream.ErrDrain.Error()
 	default:
-		return jobs.StartupReason(err)
+		return jobs.ErrStartup.Error()
 	}
 }

@@ -91,19 +91,19 @@ func CheckPullLimits(cfg js.ConsumerConfig) (maxDeliver uint64, ok bool) {
 	return uint64(limit), true
 }
 
-func CheckedPullInfo(consumer js.Consumer) (*js.ConsumerInfo, uint64) {
+func CheckedPullInfo(consumer js.Consumer) (info *js.ConsumerInfo, maxDeliver uint64) {
 	if consumer == nil {
 		return nil, 0
 	}
-	info := consumer.CachedInfo()
+	info = consumer.CachedInfo()
 	if info == nil {
 		return nil, 0
 	}
-	limit, ok := CheckPullLimits(info.Config)
+	maxDeliver, ok := CheckPullLimits(info.Config)
 	if !ok {
 		return nil, 0
 	}
-	return info, limit
+	return info, maxDeliver
 }
 
 func validLimits(cfg js.ConsumerConfig, spec ConsumerSpec) bool {

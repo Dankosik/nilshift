@@ -87,8 +87,18 @@ func TestRedriveTx(t *testing.T) {
 
 		check(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			return inbox.RedriveTx(ctx, tx, qID, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
+				id, _, err := drafted.Decode(d.Message)
+				if err != nil {
+					return err
+				}
+				if found, err := inbox.Match(ctx, tx, d.LogicalConsumer, id); err != nil || found {
+					t.Fatalf("receipt before apply = %t, %v", found, err)
+				}
 				if err := consumer.Apply(ctx, tx, d); err != nil {
 					return err
+				}
+				if found, err := inbox.Match(ctx, tx, d.LogicalConsumer, id); err != nil || !found {
+					t.Fatalf("receipt after apply = %t, %v", found, err)
 				}
 				return consumer.Apply(ctx, tx, d)
 			})

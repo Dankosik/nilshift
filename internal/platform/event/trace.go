@@ -8,6 +8,8 @@ import (
 	"example.com/backend/internal/platform/runtime/correlation"
 )
 
+const ScopeName = "messaging"
+
 type Attempt struct {
 	Name   string
 	Parent string
@@ -24,7 +26,7 @@ func (m Message) StartRetryAttempt(ctx context.Context, name string) (context.Co
 
 func StartAttempt(ctx context.Context, a Attempt) (context.Context, trace.Span) {
 	return correlation.StartAttempt(ctx, correlation.Attempt{
-		Scope:  "messaging",
+		Scope:  ScopeName,
 		Name:   a.Name,
 		Parent: a.Parent,
 		Retry:  a.Retry,

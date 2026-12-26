@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	js "github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -29,6 +30,17 @@ var (
 
 func ValidSubscriptionName(name string) bool {
 	return name != "" && strings.TrimSpace(name) == name
+}
+
+type Subscriber struct {
+	pool *pgxpool.Pool
+}
+
+func NewSubscriber(ctx context.Context, pool *pgxpool.Pool) (*Subscriber, error) {
+	if err := CheckInboxAccess(ctx, pool); err != nil {
+		return nil, err
+	}
+	return &Subscriber{pool: pool}, nil
 }
 
 func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsumer, generation string, apply Apply) error {
