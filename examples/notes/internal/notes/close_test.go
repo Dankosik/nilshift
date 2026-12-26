@@ -22,7 +22,7 @@ func TestCloseDetachedPreview(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				client, hook := newHookedRedis(t)
 				view := NewPreview(Notes{SpaceID: 1}, client)
-				s := &ServiceContext{Preview: view, allowed: func() bool { return true }, cache: client}
+				s := &ServiceContext{Notes: Notes{preview: view}, allowed: func() bool { return true }, cache: client}
 				s.Config.MaxBytes = 4096
 				release := make(chan struct{})
 				unblock := sync.OnceFunc(func() { close(release) })

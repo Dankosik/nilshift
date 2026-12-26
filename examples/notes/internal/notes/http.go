@@ -50,7 +50,7 @@ func (s *ServiceContext) display(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *ServiceContext) showDisplay(ctx context.Context, id int64) (Note, error) {
-	return s.Preview.Show(ctx, id, s.allowed)
+	return s.Notes.preview.Show(ctx, id, s.allowed)
 }
 
 func (s *ServiceContext) serveRead(

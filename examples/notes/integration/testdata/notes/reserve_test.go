@@ -239,25 +239,26 @@ func (d *delayedSet) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 	}
 }
 
-func (e *previewEnv) singleRelease(t *testing.T, ctx context.Context, source Notes) {
-	view := NewPreview(source, nil)
+func (e *previewEnv) singleRelease(t *testing.T, ctx context.Context, notes Notes) {
+	view := NewPreview(notes, nil)
 	defer view.Wait()
 	held, release := e.holdDisplay(t, ctx, view, 143)
 	defer release()
-	expectRefusal(t, ctx, source.DB, view, 142)
+	pool := notes.source.pool
+	expectRefusal(t, ctx, pool, view, 142)
 	release()
 	if res := <-held; res.err != nil || res.note != e.before {
 		t.Fatal("single-connection display did not complete")
 	}
 	e.trace.setAfterSelect(func() { panic("test read failure") })
-	if note, err := view.Show(ctx, 143, func() bool { return true }); err == nil || note != (Note{}) || source.DB.Stat().AcquiredConns() != 0 {
+	if note, err := view.Show(ctx, 143, func() bool { return true }); err == nil || note != (Note{}) || pool.Stat().AcquiredConns() != 0 {
 		t.Fatal("read panic leaked a lease or returned data")
 	}
 
 	cache := newDisplayCache(t)
 	gate := &delayedSet{previewTrace: e.trace, entered: make(chan struct{}), release: make(chan struct{})}
 	cache.AddHook(gate)
-	cached := NewPreview(source, cache)
+	cached := NewPreview(notes, cache)
 	defer cached.Wait()
 	unblock := sync.OnceFunc(func() { close(gate.release) })
 	defer unblock()
@@ -269,7 +270,7 @@ func (e *previewEnv) singleRelease(t *testing.T, ctx context.Context, source Not
 	case <-ctx.Done():
 		t.Fatal("display stopped before SET")
 	}
-	if source.DB.Stat().AcquiredConns() != 0 {
+	if pool.Stat().AcquiredConns() != 0 {
 		t.Fatal("SET retained a database lease")
 	}
 	if note, err := view.Show(ctx, 142, func() bool { return true }); err != nil || note != e.before {

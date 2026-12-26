@@ -3,16 +3,19 @@ package notes
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
 
+	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
@@ -38,7 +41,7 @@ func TestPreviewCacheFailureSignals(t *testing.T) {
 	view.load = func(context.Context, int64) (Note, error) {
 		return Note{Title: "private-title-marker", Revision: 1}, nil
 	}
-	s := ServiceContext{Config: cfg, Preview: view, allowed: func() bool { return true }}
+	s := ServiceContext{Config: cfg, Notes: Notes{preview: view}, allowed: func() bool { return true }}
 	server, err := s.server()
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +74,45 @@ func TestPreviewCacheFailureSignals(t *testing.T) {
 	want := attribute.NewSet(attribute.String("cache.command", "get"), attribute.String("cache.outcome", "error"))
 	if len(points) != 1 || points[0].Count != 1 || !points[0].Attributes.Equals(&want) {
 		t.Error("expected one failed GET and no SET")
+	}
+}
+
+func TestCacheWarningCauses(t *testing.T) {
+	var logs bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(service.NewLogger(&logs))
+	for _, tc := range []struct {
+		err     error
+		outcome string
+		cause   string
+	}{
+		{context.DeadlineExceeded, "timeout", "deadline"},
+		{redis.ErrPoolTimeout, "timeout", "pool_timeout"},
+		{os.ErrDeadlineExceeded, "timeout", "net_timeout"},
+		{errors.New("NOPERM private-marker"), "denied", "permission"},
+		{errors.New("WRONGPASS private-marker"), "denied", "authentication"},
+		{errors.New("private-marker"), "error", ""},
+	} {
+		t.Run(strings.TrimSuffix(tc.outcome+"/"+tc.cause, "/"), func(t *testing.T) {
+			logs.Reset()
+			client, hook := newHookedRedis(t)
+			hook.getErr = tc.err
+			view := NewPreview(Notes{SpaceID: 1}, client)
+			if note, err := view.Show(t.Context(), 1, func() bool { return true }); err != nil || note.Title != "local" {
+				t.Fatalf("cache failure changed display: note=%+v err=%v", note, err)
+			}
+			var event map[string]any
+			if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+				t.Fatalf("expected one warning: %v", err)
+			}
+			if event["level"] != "WARN" || event["msg"] != "notes cache" || event["command"] != "get" ||
+				event["outcome"] != tc.outcome || strings.Contains(logs.String(), "private-marker") {
+				t.Fatalf("unexpected cache warning: %s", logs.String())
+			}
+			if cause, present := event["cause"]; present != (tc.cause != "") || (present && cause != tc.cause) {
+				t.Fatalf("cause = %v, want %q", cause, tc.cause)
+			}
+		})
 	}
 }
 

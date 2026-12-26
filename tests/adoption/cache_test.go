@@ -82,7 +82,7 @@ func TestCache(t *testing.T) {
 		l.cachePasswords(t)
 		app := l.serve(t)
 		l.probe(t, "TestOfflineStartup")
-		requireCacheFailure(t, app, "get", "error")
+		requireCacheFailure(t, app, "get", "error", "")
 		stop(t, app)
 	})
 	cache := l.startCache(t)
@@ -141,8 +141,8 @@ Telemetry:
 	t.Run("pause", func(t *testing.T) { l.probe(t, "TestPause") })
 	t.Run("deniedWrites", func(t *testing.T) {
 		l.probe(t, "TestCacheWriteFailure")
-		requireCacheFailure(t, a, "set", "denied")
-		requireCacheFailure(t, b, "del", "denied")
+		requireCacheFailure(t, a, "set", "denied", "permission")
+		requireCacheFailure(t, b, "del", "denied", "permission")
 	})
 	t.Run("commitLoss", func(t *testing.T) { l.disconnect(t, "TestCacheCommitLoss") })
 	t.Run("preview", func(t *testing.T) {
@@ -158,7 +158,7 @@ Telemetry:
 	stop(t, cache)
 	t.Run("outage", func(t *testing.T) {
 		logs := l.probe(t, "TestOffline")
-		requireCacheFailure(t, a, "get", "error")
+		requireCacheFailure(t, a, "get", "error", "")
 		reports := displayLoadPattern.FindAllString(logs, -1)
 		if len(reports) != 2 {
 			t.Fatal("missing display load results")
@@ -216,7 +216,7 @@ Telemetry:
 	check(t, probe.StopPostgres(l.pg))
 }
 
-func requireCacheFailure(t *testing.T, app, command, outcome string) {
+func requireCacheFailure(t *testing.T, app, command, outcome, cause string) {
 	t.Helper()
 	logs := docker(t, "logs", app)
 	assertLogsRedacted(t, logs, "local:notes:", "NOPERM", "connection refused", probe.Marker)
@@ -225,12 +225,14 @@ func requireCacheFailure(t *testing.T, app, command, outcome string) {
 			Msg     string `json:"msg"`
 			Command string `json:"command"`
 			Outcome string `json:"outcome"`
+			Cause   string `json:"cause"`
 		}
-		if json.Unmarshal([]byte(line), &event) == nil && event.Msg == "notes cache" && event.Command == command && event.Outcome == outcome {
+		if json.Unmarshal([]byte(line), &event) == nil && event.Msg == "notes cache" &&
+			event.Command == command && event.Outcome == outcome && event.Cause == cause {
 			return
 		}
 	}
-	t.Fatalf("missing cache failure %s/%s in Notes logs", command, outcome)
+	t.Fatalf("missing cache failure %s/%s with cause %q in Notes logs", command, outcome, cause)
 }
 
 func checkCacheLogs(t *testing.T, logs string) {
@@ -294,6 +296,7 @@ func TestCacheAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientAppliesCustomTimeouts"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCacheAside"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCacheFailureSignals"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestCacheWarningCauses"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCanceledSubscribers"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestDisplayAdmissionAfterCancellation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestCloseDetachedPreview"},

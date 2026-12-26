@@ -127,7 +127,7 @@ func (p *previewTrace) show(t *testing.T, ctx context.Context, v *Preview, id in
 }
 
 type previewEnv struct {
-	writer   *pgxpool.Pool
+	writer   Notes
 	reader   *pgxpool.Pool
 	observer *pgx.Conn
 	notes    Notes
@@ -210,7 +210,7 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 	trace.setReader(reader)
 	cache.AddHook(trace)
 	return &previewEnv{
-		writer:   writer,
+		writer:   postgresNotes(writer, 1),
 		reader:   reader,
 		observer: observer,
 		notes:    notes,
@@ -269,7 +269,8 @@ func checkCommands(t *testing.T, metrics map[string]metricdata.Metrics, want map
 
 func (e *previewEnv) canceledRename(t *testing.T, ctx context.Context) {
 	view := NewPreview(e.notes, e.cache)
-	editor := Notes{DB: e.writer, SpaceID: 1, preview: view}
+	editor := e.writer
+	editor.preview = view
 	edit := Edit{ID: 142, Actor: 7, Expected: 1, Op: [16]byte{142}, Title: "after"}
 	e.trace.reset()
 	e.trace.show(t, ctx, view, edit.ID, e.before, nil, "get source set")
@@ -316,11 +317,12 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 	current := Note{Title: "after", Revision: 8}
 	edit := Edit{ID: 140, Actor: 7, Expected: 7, Op: [16]byte{140}, Title: "after"}
 	view := NewPreview(e.notes, e.cache)
-	editor := Notes{DB: e.writer, SpaceID: 1, preview: view}
+	editor := e.writer
+	editor.preview = view
 	e.trace.reset()
 	e.trace.beforeDel = func(delCtx context.Context) {
 		deadline, ok := delCtx.Deadline()
-		if !ok || time.Until(deadline) > writeTimeout || e.writer.Stat().AcquiredConns() != 0 {
+		if !ok || time.Until(deadline) > writeTimeout || e.writer.source.pool.Stat().AcquiredConns() != 0 {
 			t.Error("DEL lacked a short deadline or held the writer connection")
 		}
 		var committed bool
@@ -362,7 +364,7 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 		t.Fatal("expected the original receipt")
 	}
 	e.trace.show(t, ctx, view, 140, prior, nil, "get")
-	s := ServiceContext{Notes: editor, Preview: view, Actor: 7, allowed: func() bool { return true }}
+	s := ServiceContext{Notes: editor, Actor: 7, allowed: func() bool { return true }}
 	s.Config.MaxBytes = 4096
 	stale := postNote(t, s.rename, `{"id":140,"expected":7,"title":"from-stale","op":"0c836250-c340-4b2a-9e48-ffde4cac1191"}`)
 	assertProblem(t, stale, http.StatusConflict, "version_conflict")
@@ -430,7 +432,7 @@ func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
 }
 
 func (e *previewEnv) pools(t *testing.T, ctx context.Context) {
-	singleCfg := e.writer.Config()
+	singleCfg := e.writer.source.pool.Config()
 	singleCfg.MaxConns = 1
 	singleCfg.ConnConfig.Tracer = e.trace
 	single, err := pgxpool.NewWithConfig(ctx, singleCfg)

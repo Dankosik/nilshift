@@ -60,9 +60,9 @@ func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
 	}
 	defer cache.Close()
 	cache.AddHook(e.trace)
-	s := &ServiceContext{Config: cfg, Notes: e.notes, Actor: 7, allowed: func() bool { return true }, Preview: NewPreview(e.notes, cache), cache: cache}
-	s.Notes.preview = s.Preview
-	defer s.Preview.Wait()
+	s := &ServiceContext{Config: cfg, Notes: e.notes, Actor: 7, allowed: func() bool { return true }, cache: cache}
+	s.Notes.preview = NewPreview(s.Notes, cache)
+	defer s.Notes.preview.Wait()
 	server := serveNotes(t, s)
 	defer server.Close()
 	t.Run("route", func(t *testing.T) {

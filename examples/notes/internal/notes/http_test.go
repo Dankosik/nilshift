@@ -39,8 +39,7 @@ func TestReadHTTP(t *testing.T) {
 	view := NewPreview(Notes{SpaceID: 1}, nil)
 	allow := true
 	s := &ServiceContext{
-		Notes:   Notes{SpaceID: 1},
-		Preview: view,
+		Notes:   Notes{SpaceID: 1, preview: view},
 		allowed: func() bool { return allow },
 	}
 	s.Config.MaxBytes = 4096
@@ -86,7 +85,7 @@ func TestReadHTTP(t *testing.T) {
 	}
 	assertProblem(t, postNote(t, s.display, `{"id":1}`), http.StatusForbidden, "forbidden")
 	s.allowed = func() bool { return true }
-	s.Preview = nil
+	s.Notes.preview = nil
 	assertProblem(t, postNote(t, s.display, `{"id":1}`), http.StatusServiceUnavailable, "unavailable")
 
 	for _, tc := range []struct {

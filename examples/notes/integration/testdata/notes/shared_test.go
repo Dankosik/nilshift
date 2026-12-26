@@ -117,7 +117,8 @@ func (e *previewEnv) readers(t *testing.T, ctx context.Context) {
 					t.Fatal("cannot seed prior revision")
 				}
 				update = func() {
-					editor := Notes{DB: e.writer, SpaceID: 1, preview: view}
+					editor := e.writer
+					editor.preview = view
 					got, err := editor.Rename(ctx, Edit{ID: id, Actor: 7, Expected: 7, Op: [16]byte{tc.id}, Title: "after"})
 					if err != nil || got != (EditResult{Revision: 8, Changed: true}) {
 						t.Fatal("concurrent change did not commit")

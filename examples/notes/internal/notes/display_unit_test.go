@@ -197,7 +197,7 @@ func TestPreviewCacheAside(t *testing.T) {
 	}
 
 	got, err = view.Show(t.Context(), 42, allow)
-	if err != nil || got != want || loads.Load() != 1 || len(view.slots) != 0 {
+	if err != nil || got != want || loads.Load() != 1 || len(view.participantSlots) != 0 {
 		t.Fatalf("warm hit: got=%+v err=%v loads=%d", got, err, loads.Load())
 	}
 	if cmds := hook.takeCmds(); !slices.Equal(cmds, []string{"get"}) {
@@ -221,7 +221,7 @@ func TestPreviewCacheAside(t *testing.T) {
 	if cmds := hook.takeCmds(); !slices.Equal(cmds, []string{"get"}) {
 		t.Fatalf("warm revocation cmds = %v, want [get]", cmds)
 	}
-	if len(view.slots) != 0 {
+	if len(view.participantSlots) != 0 {
 		t.Fatal("revocation retained a display slot")
 	}
 
@@ -272,7 +272,7 @@ func TestPreviewCacheAside(t *testing.T) {
 			return true
 		})
 		cancelReq()
-		if !errors.Is(err, context.Canceled) || got != (Note{}) || loads.Load() != before || len(view.slots) != 0 {
+		if !errors.Is(err, context.Canceled) || got != (Note{}) || loads.Load() != before || len(view.participantSlots) != 0 {
 			t.Fatalf("canceled during GET (%v): note=%+v err=%v loads=%d", getErr, got, err, loads.Load()-before)
 		}
 	}
@@ -313,7 +313,7 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 			defer slog.SetDefault(logger)
 			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 			view := NewPreview(Notes{SpaceID: 1}, nil)
-			s := &ServiceContext{Preview: view, allowed: func() bool { return true }}
+			s := &ServiceContext{Notes: Notes{preview: view}, allowed: func() bool { return true }}
 			s.Config.MaxBytes = 4096
 			release := make(chan struct{})
 			var loads atomic.Int32
@@ -336,7 +336,7 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 				}
 			}
 			view.Wait()
-			if len(view.slots) != 0 {
+			if len(view.participantSlots) != 0 {
 				t.Fatal("shared panic retained display slots")
 			}
 			if loads.Load() != 1 || !bytes.Contains(logs.Bytes(), []byte("panic")) || bytes.Contains(logs.Bytes(), []byte(marker)) {
@@ -675,8 +675,8 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 				t.Fatalf("bounded timeouts: getExpired=%t err=%v elapsed=%v, want %v", getExpired.Load(), err, elapsed, getTimeout+sharedLoadTimeout)
 			}
 			view.load = (Notes{}).Get
-			if note, err := view.Show(t.Context(), 1, func() bool { return true }); err != nil || note.Title != "local" || len(view.slots) != 0 {
-				t.Fatalf("display after source timeout: note=%+v err=%v slots=%d", note, err, len(view.slots))
+			if note, err := view.Show(t.Context(), 1, func() bool { return true }); err != nil || note.Title != "local" || len(view.participantSlots) != 0 {
+				t.Fatalf("display after source timeout: note=%+v err=%v slots=%d", note, err, len(view.participantSlots))
 			}
 		})
 	})
@@ -684,7 +684,7 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 
 func TestNotesCheckAndNilAllowedFailClosed(t *testing.T) {
 	if err := (Notes{SpaceID: 1}).Check(t.Context()); !errors.Is(err, postgres.ErrTarget) {
-		t.Fatalf("Notes{DB: nil}.Check = %v, want ErrTarget", err)
+		t.Fatalf("Check without a pool = %v, want ErrTarget", err)
 	}
 
 	cfg := Config{

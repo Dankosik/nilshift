@@ -25,14 +25,13 @@ type Config struct {
 }
 
 type ServiceContext struct {
-	Config      Config
-	Notes       Notes
-	Actor       int64
-	allowed     func() bool
-	Preview     *Preview
-	cache       *goredis.Client
-	telemetry   *telemetry.Handle
-	stopMetrics func()
+	Config                Config
+	Notes                 Notes
+	Actor                 int64
+	allowed               func() bool
+	cache                 *goredis.Client
+	telemetry             *telemetry.Handle
+	unregisterPoolMetrics func()
 }
 
 func NewServiceContext(c Config, spaceID, actor int64, allowed func() bool) (*ServiceContext, error) {
@@ -72,7 +71,7 @@ func newServiceContext(parent context.Context, c Config, spaceID, actor int64, a
 			return nil, errors.Join(err, s.Close(parent))
 		}
 		s.telemetry = tel
-		s.stopMetrics = postgres.ObservePool(s.Notes.DB, "app")
+		s.unregisterPoolMetrics = postgres.ObservePool(s.Notes.source.pool, "app")
 	}
 	if c.Cache != nil {
 		cache, err := redis.NewClient(*c.Cache)
@@ -81,8 +80,7 @@ func newServiceContext(parent context.Context, c Config, spaceID, actor int64, a
 		}
 		s.cache = cache
 	}
-	s.Preview = newPreview(s.Notes, s.cache, draining)
-	s.Notes.preview = s.Preview
+	s.Notes.preview = newPreview(s.Notes, s.cache, draining)
 	return s, nil
 }
 
@@ -106,7 +104,7 @@ func (s *ServiceContext) Close(parent context.Context) error {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		s.Preview.Wait()
+		s.Notes.preview.Wait()
 		if ctx.Err() != nil {
 			return
 		}
@@ -131,17 +129,17 @@ func (s *ServiceContext) Close(parent context.Context) error {
 	}
 	if s.telemetry != nil {
 		deadline, _ := ctx.Deadline()
-		if timeout := time.Until(deadline) / 2; timeout > 0 {
+		if telemetryBudget := time.Until(deadline) / 2; telemetryBudget > 0 {
 			outcome := "ok"
-			if s.telemetry.Shutdown(timeout) != nil { //nolint:contextcheck // Flush after signal cancellation within the remaining cleanup budget.
+			if s.telemetry.Shutdown(telemetryBudget) != nil { //nolint:contextcheck // Flush after signal cancellation within the remaining cleanup budget.
 				outcome = "failed"
 			}
 			slog.Info("notes shutdown", slog.String("phase", "telemetry_stopped"), slog.String("outcome", outcome))
 		}
-		s.stopMetrics()
+		s.unregisterPoolMetrics()
 	}
-	if s.Notes.DB != nil {
-		if closeErr := postgres.ClosePool(ctx, s.Notes.DB); closeErr != nil {
+	if pool := s.Notes.source.pool; pool != nil {
+		if closeErr := postgres.ClosePool(ctx, pool); closeErr != nil {
 			slog.Error("notes shutdown", slog.String("phase", "postgres_close_failed"))
 			return errors.Join(err, closeErr)
 		}

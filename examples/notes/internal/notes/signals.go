@@ -31,14 +31,17 @@ var displayMetrics = otelmetric.Bind("example.com/backend/examples/notes", func(
 type displayEvent string
 
 const (
+	participantWork               = "participant"
 	routeRejected    displayEvent = "route_rejected"
 	postgresRejected displayEvent = "postgres_rejected"
 )
 
+func reportDisplayRejection(ctx context.Context, cause displayEvent) {
+	slog.WarnContext(ctx, "notes display overloaded", slog.String("cause", string(cause)))
+	countDisplay(ctx, cause)
+}
+
 func countDisplay(ctx context.Context, event displayEvent) {
-	if event == routeRejected || event == postgresRejected {
-		slog.WarnContext(ctx, "notes display overloaded", slog.String("cause", string(event)))
-	}
 	if m, err := displayMetrics(); err == nil {
 		m.events.Add(ctx, 1, metric.WithAttributes(attribute.String("display.event", string(event))))
 	}
@@ -52,30 +55,50 @@ func activeDisplay(ctx context.Context, work string, delta int64) {
 
 type cacheOutcome string
 
-func commandOutcome(err error) cacheOutcome {
-	switch {
-	case err == nil:
-		return "ok"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, redis.ErrPoolTimeout):
-		return "timeout"
-	case redis.IsPermissionError(err), redis.IsAuthError(err):
-		return "denied"
-	}
-	if e, ok := errors.AsType[net.Error](err); ok && e.Timeout() {
-		return "timeout"
-	}
-	return "error"
+const (
+	cacheInvalid cacheOutcome = "invalid"
+	cacheError   cacheOutcome = "error"
+	cacheTimeout cacheOutcome = "timeout"
+	cacheDenied  cacheOutcome = "denied"
+)
+
+type cacheSignal struct {
+	outcome cacheOutcome
+	cause   string
 }
 
-func recordCommand(ctx context.Context, command string, elapsed time.Duration, outcome cacheOutcome) {
-	switch outcome {
-	case "invalid", "error", "timeout", "denied":
-		slog.WarnContext(ctx, "notes cache", slog.String("command", command), slog.String("outcome", string(outcome)))
+func commandOutcome(err error) cacheSignal {
+	switch {
+	case err == nil:
+		return cacheSignal{outcome: "ok"}
+	case errors.Is(err, context.Canceled):
+		return cacheSignal{outcome: "canceled"}
+	case errors.Is(err, context.DeadlineExceeded):
+		return cacheSignal{outcome: cacheTimeout, cause: "deadline"}
+	case errors.Is(err, redis.ErrPoolTimeout):
+		return cacheSignal{outcome: cacheTimeout, cause: "pool_timeout"}
+	case redis.IsPermissionError(err):
+		return cacheSignal{outcome: cacheDenied, cause: "permission"}
+	case redis.IsAuthError(err):
+		return cacheSignal{outcome: cacheDenied, cause: "authentication"}
+	}
+	if e, ok := errors.AsType[net.Error](err); ok && e.Timeout() {
+		return cacheSignal{outcome: cacheTimeout, cause: "net_timeout"}
+	}
+	return cacheSignal{outcome: cacheError}
+}
+
+func recordCommand(ctx context.Context, command string, elapsed time.Duration, signal cacheSignal) {
+	switch signal.outcome {
+	case cacheInvalid, cacheError, cacheTimeout, cacheDenied:
+		attrs := []slog.Attr{slog.String("command", command), slog.String("outcome", string(signal.outcome))}
+		if signal.cause != "" {
+			attrs = append(attrs, slog.String("cause", signal.cause))
+		}
+		slog.LogAttrs(ctx, slog.LevelWarn, "notes cache", attrs...)
 	}
 	if m, err := displayMetrics(); err == nil {
 		m.commands.Record(ctx, elapsed.Seconds(), metric.WithAttributes(
-			attribute.String("cache.command", command), attribute.String("cache.outcome", string(outcome))))
+			attribute.String("cache.command", command), attribute.String("cache.outcome", string(signal.outcome))))
 	}
 }

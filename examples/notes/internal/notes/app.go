@@ -59,7 +59,7 @@ func (s *ServiceContext) server() (*web.Server, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/notes/get", s.get)
 	mux.HandleFunc("POST /v1/notes/display", s.display)
-	if s.Notes.DB != nil {
+	if s.Notes.source.pool != nil {
 		mux.HandleFunc("POST /v1/notes/rename", s.rename)
 	}
 	return web.New(s.Config.Server(), mux, web.WithNoStore(), web.WithReady(s.Ready))
