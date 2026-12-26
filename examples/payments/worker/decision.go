@@ -14,6 +14,7 @@ import (
 type DecisionKind string
 
 const (
+	DecisionReady          DecisionKind = "ready"
 	DecisionApplied        DecisionKind = "applied"
 	DecisionAlreadyApplied DecisionKind = "already_applied"
 	DecisionStale          DecisionKind = "stale"
@@ -49,15 +50,59 @@ type lockedPayment struct {
 	provider, chargeID, declineCode, eventID string
 }
 
-func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, onSettled OnSettledTx) (Decision, error) {
-	if tx == nil || onSettled == nil {
-		return Decision{}, jobs.ErrRegistry
-	}
+func lockPayment(ctx context.Context, tx pgx.Tx, id string) (lockedPayment, error) {
 	var p lockedPayment
 	err := tx.QueryRow(ctx, `SELECT status, dispatch_count, last_error_code IS NOT DISTINCT FROM $2,
 		COALESCE(provider_name,''), COALESCE(provider_charge_id,''), COALESCE(decline_code,''), COALESCE(outcome_event_id::text,'')
 		FROM app.payments WHERE payment_id=$1 FOR UPDATE`, id, paymentstate.ReviewCode).Scan(
 		&p.status, &p.dispatchCount, &p.underReview, &p.provider, &p.chargeID, &p.declineCode, &p.eventID)
+	return p, err
+}
+
+func InspectInquiryTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult) (Decision, error) {
+	if tx == nil {
+		return Decision{}, jobs.ErrRegistry
+	}
+	p, err := lockPayment(ctx, tx, id)
+	if err != nil {
+		return Decision{}, err
+	}
+	var disputed bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$1)", id).Scan(&disputed); err != nil {
+		return Decision{}, err
+	}
+	if disputed {
+		return Decision{Kind: DecisionBlocked}, nil
+	}
+	write := settlementWrite{evidenceSource: EvidenceProviderInquiry, inquiryIncrement: 1}
+	kind := p.decide(res, write)
+	switch kind {
+	case DecisionConflict:
+		if err := disputeTx(ctx, tx, id, res, write, p.eventID); err != nil {
+			return Decision{}, err
+		}
+	case DecisionAlreadyApplied:
+		var confirmed bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.payment_facts WHERE payment_id=$1 AND event_id=$2
+ AND outcome=$3 AND provider_name=$4 AND provider_charge_id=$5)`, id, p.eventID, p.status, p.provider, p.chargeID).Scan(&confirmed)
+		if err != nil {
+			return Decision{}, err
+		}
+		if !confirmed {
+			return Decision{Kind: DecisionInsufficient}, nil
+		}
+	case DecisionApplied:
+		kind = DecisionReady
+	default:
+	}
+	return Decision{Kind: kind, EventID: p.eventID}, nil
+}
+
+func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, onSettled OnSettledTx) (Decision, error) {
+	if tx == nil || onSettled == nil {
+		return Decision{}, jobs.ErrRegistry
+	}
+	p, err := lockPayment(ctx, tx, id)
 	if err != nil {
 		return Decision{}, err
 	}

@@ -12,7 +12,6 @@ import (
 	"example.com/backend/examples/invitations/jobs/webhooks/worker"
 	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/webhook/ingest"
-	"example.com/backend/tests/fixtures/pgtest"
 )
 
 func TestResendRedrive(t *testing.T) {
@@ -27,7 +26,7 @@ func TestResendRedrive(t *testing.T) {
 	if !ok {
 		t.Fatal("missing send")
 	}
-	op := pgtest.WebhookOperator(t, f.admin, recipients.SourceID())
+	op := f.cluster.WebhookOperator(t, f.admin, recipients.SourceID())
 	f.delivered(t, "msg_match", id, msg.ID, trackedRecipient)
 	f.exec(t, `UPDATE app.river_job SET max_attempts=1 WHERE kind='webhook_v1';
  CREATE FUNCTION app.refuse_fact() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN

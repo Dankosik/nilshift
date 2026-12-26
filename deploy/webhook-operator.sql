@@ -1,7 +1,8 @@
 DO $$
 DECLARE
-    login text := current_database() || '_webhook_operator';
+    login text := current_database() || '_operator';
 BEGIN
+    EXECUTE format('ALTER ROLE %I IN DATABASE %I SET search_path = app, pg_temp', login, current_database());
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), login);
     EXECUTE format('GRANT USAGE ON SCHEMA app TO %I', login);
     EXECUTE format('GRANT SELECT ON app.webhook_operators TO %I', login);

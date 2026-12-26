@@ -4,7 +4,10 @@ SELECT e.id AS receipt_id, current_database() AS owner, e.created_at, e.state, e
     coalesce(j.state::text, 'missing') AS job_state, j.attempt, j.max_attempts,
     CASE WHEN e.state = 'blocked' THEN
         CASE WHEN e.blocked_reason IN ('conflict', 'disputed', 'insufficient', 'unbound',
+            'binding_missing', 'binding_changed', 'payment_dispute', 'unsupported_projection',
+            'status_unconfirmed', 'status_unavailable', 'unsupported_delivery_projection',
             'no_authorized_attempt', 'missing_proof', 'invalid_source_or_projection',
+            'awaiting_binding', 'resend_unavailable', 'missing_binding',
             'send_conflict', 'recipient_conflict', 'tag_conflict', 'email_conflict')
             THEN e.blocked_reason ELSE 'product_review' END
         WHEN e.state = 'pending' THEN
