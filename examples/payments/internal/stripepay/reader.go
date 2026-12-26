@@ -36,7 +36,7 @@ func newTestClient(ctx context.Context, source stripehook.Source, apiKeyFile str
 	}
 	key, err := secretfile.Read(apiKeyFile)
 	if err != nil {
-		return nil, stripehook.ErrConfig.File("APIKeyFile", err, secretfile.ErrInvalid)
+		return nil, stripehook.ErrConfig.Field("APIKeyFile", configerr.FileReason(err, secretfile.ErrInvalid))
 	}
 	token, ok := strings.CutPrefix(key, "rk_test_")
 	if !ok || token == "" || !strict.CleanText(token) || strings.ContainsFunc(token, unicode.IsSpace) {

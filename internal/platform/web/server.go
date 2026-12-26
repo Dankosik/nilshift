@@ -21,9 +21,9 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
-	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/tlskeypair"
 	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltrace"
 )
@@ -243,18 +243,9 @@ func finishServer(
 }
 
 func loadServerCert(files TLS) (*tls.Certificate, error) {
-	const maxTLSFileBytes = 4 << 20
-	certPEM, err := regfile.Read(files.CertFile, maxTLSFileBytes)
+	cert, err := tlskeypair.Load(files.CertFile, files.KeyFile, ErrConfig)
 	if err != nil {
-		return nil, ErrConfig.Field("CertFile", configerr.Unreadable)
-	}
-	keyPEM, err := regfile.Read(files.KeyFile, maxTLSFileBytes)
-	if err != nil {
-		return nil, ErrConfig.Field("KeyFile", configerr.Unreadable)
-	}
-	cert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		return nil, ErrConfig.Field("CertFile/KeyFile", configerr.Invalid)
+		return nil, err
 	}
 	if !validServerLeaf(cert.Leaf, time.Now()) {
 		return nil, ErrConfig.Field("CertFile", configerr.Invalid)

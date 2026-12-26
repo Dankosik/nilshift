@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -108,8 +109,8 @@ func TestLoadReportsYAMLFailureWithoutInput(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{"Limit: [private", "syntax"},
 		{"Limit: 1\n---\nLimit: [private", "syntax"},
-		{"# private", "empty_mapping"},
-		{"Limit: 1\n---\nprivate: 2", "multiple"},
+		{"# private", "expected_nonempty_mapping"},
+		{"Limit: 1\n---\nprivate: 2", "multiple_documents"},
 		{"private: 1\nprivate: 2", "duplicate_key line=2"},
 		{"Keys: [ {1: private} ]", "non_string_key line=1"},
 		{"<<: {Limit: private}", "merge_key line=1"},
@@ -118,8 +119,9 @@ func TestLoadReportsYAMLFailureWithoutInput(t *testing.T) {
 		if err := os.WriteFile(file, []byte(tc.input), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Load[limitConfig](file); !errors.Is(err, configerr.ErrInvalid) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
-			t.Errorf("Load(%q) = %v, want safe diagnostic containing %q", tc.input, err, tc.want)
+		want := "configuration_invalid component=config reason=" + tc.want
+		if _, err := Load[limitConfig](file); !errors.Is(err, configerr.ErrInvalid) || err.Error() != want {
+			t.Errorf("Load(%q) = %v, want %q", tc.input, err, want)
 		}
 	}
 }
@@ -206,8 +208,10 @@ func TestLoadRequiresRegularNonEmptyYAMLMapping(t *testing.T) {
 	if _, err := Load[limitConfig](dir); err == nil {
 		t.Error("accepted directory named dir.yaml")
 	}
-	if _, err := Load[limitConfig](filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
-		t.Error("accepted missing file")
+	if _, err := Load[limitConfig](filepath.Join(t.TempDir(), "missing.yaml")); !errors.Is(err, regfile.ErrRead) || !errors.Is(err, configerr.ErrInvalid) {
+		t.Errorf("missing file must preserve the read cause and configuration category: %v", err)
+	} else if detail, ok := configerr.Diagnostic(err); !ok || detail != "configuration_invalid component=config reason=unreadable" {
+		t.Errorf("missing file diagnostic = %q, want a fieldless unreadable error", detail)
 	}
 }
 
@@ -258,6 +262,28 @@ func TestConfigValidateBounds(t *testing.T) {
 		if c.Validate() == nil {
 			t.Errorf("accepted %s: %+v", name, c)
 		}
+	}
+}
+
+func TestLocalTimeoutCeilingPrecedesListenerValidation(t *testing.T) {
+	peer := Peer{Target: "127.0.0.1:8081", TimeoutMillis: 1950}
+	server := LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 256, MaxConcurrent: 1}
+	caller := Caller{ListenOn: server.ListenOn, TimeoutMillis: 2000, MaxBytes: 256}
+	if err := server.Validate(); err != nil {
+		t.Fatalf("local server rejected ceiling: %v", err)
+	}
+	if err := peer.ValidateLocalCaller(caller); err != nil {
+		t.Fatalf("local peer rejected ceiling: %v", err)
+	}
+
+	server.ListenOn, server.TimeoutMillis = "invalid", 2001
+	caller.ListenOn, caller.TimeoutMillis = "invalid", 2001
+	const want = "TimeoutMillis must be 100..2000: configuration_invalid component=server field=TimeoutMillis reason=out_of_range"
+	if err := server.Validate(); !errors.Is(err, configerr.ErrInvalid) || err.Error() != want {
+		t.Errorf("local server validation = %v, want %q", err, want)
+	}
+	if err := peer.ValidateLocalCaller(caller); !errors.Is(err, configerr.ErrInvalid) || err.Error() != want {
+		t.Errorf("local peer validation = %v, want %q", err, want)
 	}
 }
 
@@ -402,30 +428,61 @@ MaxBytes: 512
 }
 
 func TestParseConfigFlag(t *testing.T) {
+	const (
+		invalid  = "configuration_invalid component=config reason=invalid_flags"
+		conflict = "configuration_invalid component=config field=-f reason=conflict"
+		required = "configuration_invalid component=config field=-f reason=required"
+	)
 	for _, tc := range []struct {
 		name        string
 		defaultFile string
 		args        []string
 		want        string
-		ok          bool
+		diagnostic  string
 	}{
-		{"uses_default", "etc/app.yaml", nil, "etc/app.yaml", true},
-		{"explicit_flag", "etc/app.yaml", []string{"-f", "custom.yaml"}, "custom.yaml", true},
-		{"explicit_equals_no_default", "", []string{"-f=custom.yaml"}, "custom.yaml", true},
-		{"missing_when_no_default", "", nil, "", false},
-		{"blank_default", "   ", nil, "", false},
-		{"blank_flag_value", "etc/app.yaml", []string{"-f", ""}, "", false},
-		{"whitespace_flag_value", "etc/app.yaml", []string{"-f", " \t "}, "", false},
-		{"duplicate_flag", "etc/app.yaml", []string{"-f", "a.yaml", "-f", "b.yaml"}, "", false},
-		{"extra_positional_arg", "etc/app.yaml", []string{"-f", "a.yaml", "extra"}, "", false},
-		{"positional_only", "etc/app.yaml", []string{"extra"}, "", false},
-		{"unknown_flag", "etc/app.yaml", []string{"-x", "1"}, "", false},
-		{"help_flag", "etc/app.yaml", []string{"-h"}, "", false},
+		{"uses_default", "etc/app.yaml", nil, "etc/app.yaml", ""},
+		{"explicit_flag", "etc/app.yaml", []string{"-f", "custom.yaml"}, "custom.yaml", ""},
+		{"explicit_equals_no_default", "", []string{"-f=custom.yaml"}, "custom.yaml", ""},
+		{"missing_when_no_default", "", nil, "", required},
+		{"blank_default", "   ", nil, "", required},
+		{"blank_flag_value", "etc/app.yaml", []string{"-f", ""}, "", required},
+		{"whitespace_flag_value", "etc/app.yaml", []string{"-f", " \t "}, "", required},
+		{"duplicate_flag", "etc/app.yaml", []string{"-f", "a.yaml", "-f", "b.yaml"}, "", conflict},
+		{"duplicate_precedes_blank_path", "etc/app.yaml", []string{"-f", "a.yaml", "-f="}, "", conflict},
+		{"syntax_precedes_duplicate", "etc/app.yaml", []string{"-f", "a.yaml", "-f=", "-private"}, "", invalid},
+		{"extra_positional_arg", "etc/app.yaml", []string{"-f", "a.yaml", "extra"}, "", invalid},
+		{"positional_only", "etc/app.yaml", []string{"extra"}, "", invalid},
+		{"unknown_flag", "etc/app.yaml", []string{"-x", "1"}, "", invalid},
+		{"help_flag", "etc/app.yaml", []string{"-h"}, "", invalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := ParseConfigFlag("sample", tc.defaultFile, tc.args)
-			if (err == nil) != tc.ok || got != tc.want {
-				t.Fatalf("ParseConfigFlag(%q, %q) = (%q, %v), want (%q, ok=%t)", tc.defaultFile, tc.args, got, err, tc.want, tc.ok)
+			if got != tc.want || (err == nil) != (tc.diagnostic == "") {
+				t.Fatalf("ParseConfigFlag(%q, %q) = (%q, %v), want (%q, %q)", tc.defaultFile, tc.args, got, err, tc.want, tc.diagnostic)
+			}
+			if err != nil && (!errors.Is(err, configerr.ErrInvalid) || err.Error() != tc.diagnostic) {
+				t.Errorf("ParseConfigFlag error = %v, want %q", err, tc.diagnostic)
+			}
+		})
+	}
+}
+
+func TestLocalStartupReason(t *testing.T) {
+	listenErr := errors.New("private listener cause")
+	configErr := configerr.New("server").Field("ListenOn", configerr.Invalid)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"listener_precedes_config", errors.Join(configErr, listenErr), "listen_failed"},
+		{"config", errors.Join(errors.New("private cleanup"), configErr), "configuration_invalid component=server field=ListenOn reason=invalid"},
+		{"assembly", errors.Join(configErr, configerr.ErrAssembly), "assembly_invalid"},
+		{"fallback", errors.New("private startup cause"), "startup or shutdown failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := LocalStartupReason(tc.err, listenErr); got != tc.want {
+				t.Errorf("LocalStartupReason = %q, want %q", got, tc.want)
 			}
 		})
 	}

@@ -192,6 +192,7 @@ func processingTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, w
 			poll_until = CASE
 				WHEN last_error_code = @review THEN poll_until
 				WHEN status = 'processing' THEN COALESCE(poll_until, pay_by)
+				WHEN @bridge THEN pay_by
 				ELSE clock_timestamp() + interval '15 minutes'
 			END,
 			last_error_code = CASE WHEN last_error_code = @review THEN last_error_code END,
@@ -204,6 +205,7 @@ func processingTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, w
 		"river_job_id":       write.jobID,
 		"inquiry_increment":  write.inquiryIncrement,
 		"review":             paymentstate.ReviewCode,
+		"bridge":             write.bridge,
 	}).Scan(&deadline, &dbNow, &underReview)
 	if err != nil || write.jobID == nil || underReview {
 		return time.Time{}, err

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -82,10 +83,7 @@ func runWithContext(ctx context.Context, file string) error {
 	defer cancel()
 	pool, err := postgres.NewPool(startup, "invitations", c.Postgres)
 	if err != nil {
-		if ctxErr := startup.Err(); ctxErr != nil {
-			return errors.Join(errPostgres, ctxErr)
-		}
-		return errors.Join(errPostgres, err)
+		return errors.Join(errPostgres, cmp.Or(startup.Err(), err))
 	}
 	defer func() {
 		if !errors.Is(err, peer.ErrDrainTimeout) {
@@ -94,10 +92,7 @@ func runWithContext(ctx context.Context, file string) error {
 	}()
 	server, err := mailserver.NewServer(startup, c.RPC, svc.Invitations{DB: pool})
 	if err != nil {
-		if ctxErr := startup.Err(); ctxErr != nil {
-			return errors.Join(errStartup, ctxErr)
-		}
-		return errors.Join(errStartup, err)
+		return errors.Join(errStartup, cmp.Or(startup.Err(), err))
 	}
 	defer server.Stop()
 	if err := startup.Err(); err != nil {

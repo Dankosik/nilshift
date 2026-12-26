@@ -38,7 +38,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, extra *proc.Scope) 
 	for i, path := range c.SigningSecretFiles {
 		secrets[i], err = secretfile.Read(path)
 		if err != nil {
-			return bearerapi.Checks{}, bearerapi.ErrConfig.File("SigningSecretFiles", err, secretfile.ErrInvalid)
+			return bearerapi.Checks{}, bearerapi.ErrConfig.Field("SigningSecretFiles", configerr.FileReason(err, secretfile.ErrInvalid))
 		}
 	}
 	endpoint, err := resendhook.New(recipients, secrets...)

@@ -24,11 +24,12 @@ type settlement struct {
 	onSettledTx OnSettledTx
 	status      func(context.Context, string) (ChargeResult, bool, error)
 	callTimeout time.Duration
+	bridge      bool
 }
 
 func (w *Worker) settlement() settlement {
 	return settlement{
-		pool: w.Pool, onSettledTx: w.OnSettledTx,
+		pool: w.Pool, onSettledTx: w.OnSettledTx, bridge: w.bridge,
 		status: w.Gateway.Status, callTimeout: cmp.Or(w.CallTimeout, defaultCallTimeout),
 	}
 }
@@ -44,11 +45,13 @@ type settlementWrite struct {
 	inquiryIncrement int64
 	jobID            *int64
 	preSendSnapshot  dispatchSnapshot
+	bridge           bool
 }
 
 func (s settlement) persist(ctx context.Context, id string, res ChargeResult, write settlementWrite, job *river.Job[payenqueue.Args]) error {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()
+	write.bridge = s.bridge
 	if job != nil {
 		write.jobID = &job.ID
 	}

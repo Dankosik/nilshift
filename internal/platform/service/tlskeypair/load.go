@@ -1,0 +1,25 @@
+package tlskeypair
+
+import (
+	"crypto/tls"
+
+	"example.com/backend/internal/platform/regfile"
+	"example.com/backend/internal/platform/service/configerr"
+)
+
+func Load(certFile, keyFile string, component configerr.ComponentError) (tls.Certificate, error) {
+	const maxFileBytes = 4 << 20
+	cert, err := regfile.Read(certFile, maxFileBytes)
+	if err != nil {
+		return tls.Certificate{}, component.Field("CertFile", configerr.Unreadable)
+	}
+	key, err := regfile.Read(keyFile, maxFileBytes)
+	if err != nil {
+		return tls.Certificate{}, component.Field("KeyFile", configerr.Unreadable)
+	}
+	pair, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		return tls.Certificate{}, component.Field("CertFile/KeyFile", configerr.Invalid)
+	}
+	return pair, nil
+}
