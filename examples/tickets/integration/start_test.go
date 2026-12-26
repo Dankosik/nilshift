@@ -1,0 +1,322 @@
+//go:build integration
+
+package integration_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+
+	"example.com/backend/examples/tickets/internal/api"
+	"example.com/backend/examples/tickets/internal/export"
+	"example.com/backend/examples/tickets/internal/svc"
+	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/tests/fixtures/pgtest"
+	"example.com/backend/tests/fixtures/tickettest"
+)
+
+type startInput struct {
+	actor   svc.Actor
+	key     string
+	request api.StartTicketExportRequest
+}
+
+type startResult struct {
+	receipt api.AcceptedTicketExport
+	outcome idempotency.Outcome
+	err     error
+}
+
+func (in startInput) run(ctx context.Context, service svc.Service) startResult {
+	receipt, outcome, err := service.StartExport(ctx, in.actor, in.key, in.request)
+	return startResult{receipt, outcome, err}
+}
+
+func (r startResult) accepted(t *testing.T, want idempotency.Outcome) string {
+	t.Helper()
+	if r.err != nil || r.outcome != want || r.receipt.ExportID == "" {
+		t.Fatalf("start = %+v %q %v, want acceptance with outcome %q", r.receipt, r.outcome, r.err, want)
+	}
+	return r.receipt.ExportID
+}
+
+func (r startResult) refused(t *testing.T, want error) {
+	t.Helper()
+	if !errors.Is(r.err, want) || r.receipt != (api.AcceptedTicketExport{}) || r.outcome != "" {
+		t.Fatalf("start = %+v %q %v, want only %v", r.receipt, r.outcome, r.err, want)
+	}
+}
+
+func checkStarts(t *testing.T, admin *pgx.Conn, want int) {
+	t.Helper()
+	var receipts, exports, jobs, linked int
+	tickettest.Check(t, admin.QueryRow(t.Context(), `SELECT
+		(SELECT count(*) FROM app.request_receipt),
+		(SELECT count(*) FROM app.ticket_exports),
+		(SELECT count(*) FROM app.river_job), count(*)
+		FROM app.request_receipt r
+		JOIN app.ticket_exports e ON e.export_id::text=r.response->>'export_id'
+			AND e.tenant_id=r.tenant_id AND e.user_id=r.principal_id
+		JOIN app.river_job j ON j.id=e.river_job_id
+		WHERE r.operation='tickets.export.start' AND r.response_version=1 AND r.http_status=202
+			AND r.comparison_version=1 AND e.intent_version=1 AND e.format='csv'
+			AND r.intent=jsonb_build_object('format','csv','filters',jsonb_build_object('status',e.filter_status))
+			AND j.kind=$1 AND j.queue=$2 AND j.args=jsonb_build_object('export_id',e.export_id)
+			AND j.state='available'`, export.GenerateArgs{}.Kind(), export.Queue).Scan(&receipts, &exports, &jobs, &linked))
+	if receipts != want || exports != want || jobs != want || linked != want {
+		t.Fatalf("receipts=%d exports=%d jobs=%d linked=%d, want %d each", receipts, exports, jobs, linked, want)
+	}
+}
+
+func startService(t *testing.T, cfg postgres.Config) svc.Service {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	pool, err := postgres.NewPool(ctx, "tickets", cfg)
+	tickettest.Check(t, err)
+	t.Cleanup(pool.Close)
+	tickettest.Check(t, pool.Ping(ctx))
+	inserter, err := enqueue.NewInserter()
+	tickettest.Check(t, err)
+	return svc.Service{Pool: pool, Inserter: inserter, Accepting: true}
+}
+
+func TestStartExport(t *testing.T) {
+	cluster := tickettest.Start(t)
+	admin := tickettest.Connect(t, cluster.AdminDSN("tickets"))
+	open := startService(t, cluster.Config("tickets_app"))
+	closed := open
+	closed.Accepting = false
+	caller := func(t *testing.T) svc.Actor {
+		t.Helper()
+		id, err := export.Resolve(t.Context(), open.Pool, tickettest.Issuer, tickettest.Subject)
+		tickettest.Check(t, err)
+		return svc.Actor{TenantID: tickettest.TenantID, UserID: id}
+	}
+	first := startInput{
+		actor: caller(t), key: uuid.NewV7().String(),
+		request: api.StartTicketExportRequest{Format: api.Csv, Filters: api.TicketFilters{Status: api.Closed}},
+	}
+	reset := func(t *testing.T) {
+		t.Helper()
+		_, err := admin.Exec(t.Context(), `TRUNCATE app.request_receipt, app.ticket_exports, app.river_job`)
+		tickettest.Check(t, err)
+	}
+
+	t.Run("admission", func(t *testing.T) {
+		ctx := t.Context()
+		id := first.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
+		retry := first
+		retry.actor = caller(t)
+		if retry.run(ctx, closed).accepted(t, idempotency.OutcomeReplayed) != id {
+			t.Fatal("session change or closed admission replaced the export")
+		}
+		retry.key = uuid.NewV7().String()
+		retry.run(ctx, closed).refused(t, svc.ErrAdmissionClosed)
+		checkStarts(t, admin, 1)
+		if retry.run(ctx, open).accepted(t, idempotency.OutcomeCreated) == id {
+			t.Fatal("a fresh key reused an export")
+		}
+		checkStarts(t, admin, 2)
+	})
+
+	t.Run("scope_and_revocation", func(t *testing.T) {
+		reset(t)
+		ctx := t.Context()
+		id := first.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
+		other := first
+		other.actor.TenantID = tickettest.OtherTenantID
+		tenantID := other.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
+		other.actor = svc.Actor{TenantID: tickettest.TenantID, UserID: tickettest.OtherUserID}
+		userID := other.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
+		if id == tenantID || id == userID || userID == tenantID {
+			t.Fatal("tenant or user scopes shared the same export")
+		}
+		changed := first
+		changed.request.Filters.Status = api.Open
+		changed.run(ctx, closed).refused(t, idempotency.ErrMismatch)
+		_, err := admin.Exec(ctx, `UPDATE app.ticket_members SET can_export=false WHERE tenant_id=$1 AND user_id=$2`, first.actor.TenantID, first.actor.UserID)
+		tickettest.Check(t, err)
+		first.run(ctx, open).refused(t, svc.ErrForbidden)
+		changed.run(ctx, closed).refused(t, svc.ErrForbidden)
+		changed.key = uuid.NewV7().String()
+		changed.run(ctx, open).refused(t, svc.ErrForbidden)
+		checkStarts(t, admin, 3)
+		_, err = admin.Exec(ctx, `UPDATE app.ticket_members SET can_export=true,active=false WHERE tenant_id=$1 AND user_id=$2`, first.actor.TenantID, first.actor.UserID)
+		tickettest.Check(t, err)
+		first.run(ctx, open).refused(t, svc.ErrForbidden)
+		_, err = admin.Exec(ctx, `UPDATE app.ticket_members SET active=true WHERE tenant_id=$1 AND user_id=$2`, first.actor.TenantID, first.actor.UserID)
+		tickettest.Check(t, err)
+		if first.run(ctx, open).accepted(t, idempotency.OutcomeReplayed) != id {
+			t.Fatal("restored membership lost access to the original receipt")
+		}
+		for _, foreign := range []string{tenantID, userID} {
+			_, err = admin.Exec(ctx, `UPDATE app.request_receipt SET response=jsonb_build_object('export_id',$3::text)
+				WHERE tenant_id=$1 AND principal_id=$2`, first.actor.TenantID, first.actor.UserID, foreign)
+			tickettest.Check(t, err)
+			first.run(ctx, open).refused(t, svc.ErrForbidden)
+		}
+	})
+
+	t.Run("invalid_receipts", func(t *testing.T) {
+		reset(t)
+		ctx := t.Context()
+		first.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
+		for _, sql := range []string{
+			`UPDATE app.request_receipt SET response_version=2`,
+			`UPDATE app.request_receipt SET response_version=1,comparison_version=2`,
+			`UPDATE app.request_receipt SET comparison_version=1,http_status=200`,
+			`UPDATE app.request_receipt SET http_status=202,intent='{"format":"csv","filters":{"status":"open"}}'`,
+			`UPDATE app.request_receipt SET intent='{"format":"csv","filters":{"status":"closed"}}',response='{}'`,
+		} {
+			_, err := admin.Exec(ctx, sql)
+			tickettest.Check(t, err)
+			first.run(ctx, open).refused(t, idempotency.ErrUnresolved)
+		}
+	})
+
+	t.Run("completed_and_expired", func(t *testing.T) {
+		reset(t)
+		ctx := t.Context()
+		id := first.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
+		_, err := admin.Exec(ctx, `UPDATE app.ticket_exports SET generation=1,status='succeeded',
+			snapshot_at=now(),finalized_at=now(),expires_at=now()+interval '24 hours',
+			result_bytes=$1::bytea,size_bytes=octet_length($1::bytea) WHERE export_id=$2`, []byte(tickettest.ClosedCSV), id)
+		tickettest.Check(t, err)
+		state := func() string {
+			var data string
+			tickettest.Check(t, admin.QueryRow(ctx, `SELECT to_jsonb(e)::text FROM app.ticket_exports e WHERE export_id=$1`, id).Scan(&data))
+			return data
+		}
+		unchanged := func() {
+			t.Helper()
+			before := state()
+			if first.run(ctx, open).accepted(t, idempotency.OutcomeReplayed) != id || state() != before {
+				t.Fatal("replay changed the acceptance or published export")
+			}
+		}
+		unchanged()
+		tickettest.Expire(t, admin, id)
+		unchanged()
+		_, err = admin.Exec(ctx, `UPDATE app.ticket_exports SET result_bytes=NULL,cleaned_at=clock_timestamp() WHERE export_id=$1`, id)
+		tickettest.Check(t, err)
+		unchanged()
+		checkStarts(t, admin, 1)
+	})
+
+	for _, tc := range []struct {
+		name                           string
+		closed, abort, timeout, cancel bool
+	}{
+		{name: "concurrent_replay"},
+		{name: "closed_after_commit", closed: true},
+		{name: "closed_after_rollback", closed: true, abort: true},
+		{name: "lock_timeout", timeout: true},
+		{name: "canceled_waiter", cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reset(t)
+			ctx := t.Context()
+			cfg := cluster.Config("tickets_app")
+			if tc.timeout {
+				cfg.WriteLockTimeoutMillis = 150
+			}
+			retry := startService(t, cfg)
+			retry.Accepting = !tc.closed
+			var wg sync.WaitGroup
+			defer wg.Wait()
+			lock, winner := holdStart(t, admin, &wg, first, open, tc.abort)
+			waiter := make(chan startResult, 1)
+			waitCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			wg.Go(func() { waiter <- first.run(waitCtx, retry) })
+			pgtest.AwaitSQL(t, admin, 2*time.Second, 5*time.Millisecond, `SELECT EXISTS(
+				SELECT FROM pg_locks waiter JOIN pg_locks winner ON winner.pid=ANY(pg_blocking_pids(waiter.pid))
+				WHERE waiter.locktype='transactionid' AND NOT waiter.granted
+				AND winner.locktype='advisory' AND NOT winner.granted)`)
+			if tc.timeout {
+				(<-waiter).refused(t, svc.ErrDependencyUnavailable)
+			} else if tc.cancel {
+				cancel()
+				(<-waiter).refused(t, context.Canceled)
+			}
+			tickettest.Check(t, lock.Rollback(ctx))
+			if tc.abort {
+				(<-winner).refused(t, postgres.ErrCommitAborted)
+				(<-waiter).refused(t, svc.ErrAdmissionClosed)
+				checkStarts(t, tickettest.Connect(t, cluster.AdminDSN("tickets")), 0)
+				return
+			}
+			id := (<-winner).accepted(t, idempotency.OutcomeCreated)
+			if tc.timeout || tc.cancel {
+				if first.run(ctx, open).accepted(t, idempotency.OutcomeReplayed) != id {
+					t.Fatal("retry after interrupted wait replaced the export")
+				}
+			} else if (<-waiter).accepted(t, idempotency.OutcomeReplayedRace) != id {
+				t.Fatal("concurrent retry returned a different export")
+			}
+			checkStarts(t, admin, 1)
+		})
+	}
+
+	t.Run("lost_commit_reply", func(t *testing.T) {
+		reset(t)
+		ctx := t.Context()
+		gate := cluster.Gate(t, "tickets_app")
+		gate.Config.MaxConns = 1
+		gated := startService(t, gate.Config)
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		defer gate.Drop()
+		lock, winner := holdStart(t, admin, &wg, first, gated, false)
+		gate.Hold()
+		tickettest.Check(t, lock.Rollback(ctx))
+		gate.Wait(t)
+		var committedID string
+		tickettest.Check(t, admin.QueryRow(ctx, `SELECT export_id FROM app.ticket_exports`).Scan(&committedID))
+		gate.Drop()
+		(<-winner).refused(t, postgres.ErrCommitUnknown)
+		if first.run(ctx, open).accepted(t, idempotency.OutcomeReplayed) != committedID {
+			t.Fatal("recovery after lost commit reply replaced the committed export")
+		}
+		checkStarts(t, admin, 1)
+	})
+}
+
+func holdStart(t *testing.T, admin *pgx.Conn, wg *sync.WaitGroup, input startInput, service svc.Service, abort bool) (pgx.Tx, <-chan startResult) {
+	t.Helper()
+	ctx := t.Context()
+	decision := "commit"
+	if abort {
+		decision = "abort"
+	}
+	_, err := admin.Exec(ctx, `CREATE OR REPLACE FUNCTION app.pause_export() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM pg_advisory_xact_lock(301);
+			IF TG_ARGV[0]='abort' THEN RAISE serialization_failure; END IF;
+			RETURN NEW;
+		END;
+		$$;
+		DROP TRIGGER IF EXISTS pause_export ON app.ticket_exports;
+		CREATE CONSTRAINT TRIGGER pause_export AFTER INSERT ON app.ticket_exports
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.pause_export('`+decision+`')`)
+	tickettest.Check(t, err)
+	lock, err := admin.Begin(ctx)
+	tickettest.Check(t, err)
+	t.Cleanup(func() { _ = postgres.Rollback(ctx, lock) })
+	_, err = lock.Exec(ctx, `SELECT pg_advisory_xact_lock(301)`)
+	tickettest.Check(t, err)
+	result := make(chan startResult, 1)
+	wg.Go(func() { result <- input.run(ctx, service) })
+	pgtest.AwaitSQL(t, admin, 2*time.Second, 5*time.Millisecond, `SELECT EXISTS (
+		SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted
+		AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
+	return lock, result
+}

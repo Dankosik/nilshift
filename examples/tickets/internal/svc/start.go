@@ -41,7 +41,9 @@ type Service struct {
 
 func (s Service) db() postgres.Operation {
 	return postgres.Operation{
-		Observer:             postgres.Observer{Pool: s.Pool, Message: "tickets postgres", MapError: mapError},
+		Pool:                 s.Pool,
+		Message:              "tickets postgres",
+		MapError:             mapError,
 		AcquireTimeout:       50 * time.Millisecond,
 		SlowAcquireThreshold: 10 * time.Millisecond,
 		CommitReserve:        commitReserve,
