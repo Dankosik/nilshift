@@ -23,7 +23,7 @@ done
 node --test "$stage/export.test.ts"
 node --test --test-timeout=30000 "$stage/edit.test.ts"
 export TYPESCRIPT_DIR="$stage"
-for service in invitations payments tickets; do
+for service in invitations payments tickets notes; do
   go run ./dev/checknoskip -- go test -race -count=1 -tags=integration,typescript \
     -run '^TestTypeScriptClient$' -timeout=3m "./examples/$service/integration"
 done
