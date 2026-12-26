@@ -145,26 +145,20 @@ func (s *Service) CheckAccess(ctx context.Context) error {
 	if s == nil || s.Pool == nil || s.Inserter == nil {
 		return ErrDependencyUnavailable
 	}
+	profile := "current_database()='payments'"
 	if s.stripeAccount != "" {
 		if err := paymentstate.CheckStripe(ctx, s.Pool, s.stripeAccount); err != nil {
-			return err
+			return cmp.Or(ctx.Err(), postgres.ErrTarget)
 		}
-		if err := postgres.CheckAccess(ctx, s.Pool, "SELECT has_column_privilege('app.payments','stripe_account','INSERT')"); err != nil {
-			return err
-		}
-	} else if err := postgres.CheckAccess(ctx, s.Pool, "SELECT current_database()='payments'"); err != nil {
-		return err
+		profile = "has_column_privilege('app.payments','stripe_account','INSERT')"
 	}
 	var ready bool
-	err := s.Pool.QueryRow(ctx, `SELECT NOT pg_is_in_recovery()
+	err := s.Pool.QueryRow(ctx, `SELECT `+profile+` AND NOT pg_is_in_recovery()
 		AND NOT current_setting('transaction_read_only')::boolean
 		AND has_table_privilege('app.request_receipt', 'INSERT')
 		AND `+payenqueue.InsertAccessSQL+readPaymentAccessSQL).Scan(&ready)
 	if err != nil || !ready {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		return postgres.ErrTarget
+		return cmp.Or(ctx.Err(), postgres.ErrTarget)
 	}
 	return idempotency.CheckLookupAccess(ctx, s.Pool)
 }
