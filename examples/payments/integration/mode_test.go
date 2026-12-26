@@ -41,12 +41,11 @@ func TestPollingDeadlineUpgrade(t *testing.T) {
 	ctx := t.Context()
 	c := pgtest.Start(t)
 	c.Prepare(t, "payments", "app,worker")
-	opts := payments.LocalMigrations()
-	opts.Config = c.Config("payments_migrator")
-	legacy := opts
+	legacy := payments.LocalMigrations()
+	legacy.Config = c.Config("payments_migrator")
 	history := fstest.MapFS{}
 	for _, file := range []string{"00001_river.sql", "00002_payment_review.sql", "00003_settlement_mode.sql"} {
-		data, err := fs.ReadFile(opts.Base.FS, "migrations/"+file)
+		data, err := fs.ReadFile(legacy.Base.FS, "migrations/"+file)
 		check(t, err)
 		history[file] = &fstest.MapFile{Data: data}
 	}
@@ -70,21 +69,28 @@ func TestPollingDeadlineUpgrade(t *testing.T) {
 			('declined', interval '-2 hours', 'final', NULL)
 		) AS old(status, delay, ref, reason)`)
 	check(t, err)
-	writer, err := db.Begin(ctx)
+	app := openPool(t, "payments", c.Config("payments_app"))
+	worker := openWorkerPool(t, "payments", c.Config("payments_worker"))
+	cmd := c.Migration(t, "..", "payments")
+	check(t, app.Ping(ctx))
+	writer, err := worker.Begin(ctx)
 	check(t, err)
 	defer func() { _ = postgres.Rollback(ctx, writer) }()
 	_, err = writer.Exec(ctx, "UPDATE app.payments SET inquiry_count=1 WHERE provider_charge_id='active'")
 	check(t, err)
-	blocked := opts
-	blocked.Config.LockTimeoutMillis = 250
-	if n, err := migrate.Run(ctx, blocked); n != 0 || err == nil {
-		t.Fatalf("migration under a competing write: applied=%d err=%v", n, err)
+	proc := probe.StartProcess(t, probe.ProcessConfig{Dir: cmd.Dir, Env: cmd.Env}, cmd.Path)
+	pgtest.AwaitSQLWhileRunning(t, db, proc, 5*time.Second, time.Millisecond, `SELECT EXISTS (
+		SELECT FROM pg_locks WHERE relation='app.payments'::regclass
+		AND mode='AccessExclusiveLock' AND NOT granted)`)
+	check(t, postgres.CheckPredicate(ctx, app, "SELECT count(payment_id)=4 FROM app.payments"))
+	if proc.Wait() == nil || strings.TrimSpace(proc.Stderr()) != "migration_failed" {
+		t.Fatalf("upgrade under a competing write: %q", proc.Output())
 	}
 	check(t, writer.Commit(ctx))
-	for _, want := range []int{1, 0} {
-		n, err := migrate.Run(ctx, opts)
-		if err != nil || n != want {
-			t.Fatalf("upgrade applied %d migrations, want %d: %v", n, want, err)
+	for _, want := range []string{"applied=1", "applied=0"} {
+		out, err := c.Migration(t, "..", "payments").CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("upgrade returned %q, want %q: %v", out, want, err)
 		}
 		var preserved bool
 		check(t, db.QueryRow(ctx, `SELECT count(*)=4 AND bool_and(CASE provider_charge_id

@@ -18,47 +18,19 @@ const (
 )
 
 var (
+	ErrPermission  = errors.New("note permission denied")
 	ErrNotFound    = errors.New("note not found")
 	ErrUnavailable = errors.New("notes unavailable")
 )
 
-type postgresNoteSource struct {
-	pool         *pgxpool.Pool
-	displaySlots chan struct{}
-}
-
 type Notes struct {
-	SpaceID int64
-	source  postgresNoteSource
-	preview *Preview
-}
-
-func postgresNotes(pool *pgxpool.Pool, spaceID int64) Notes {
-	const writeAndReadinessReserve = 2
-	limit := max(1, pool.Stat().MaxConns()-writeAndReadinessReserve)
-	return Notes{
-		SpaceID: spaceID,
-		source:  postgresNoteSource{pool: pool, displaySlots: make(chan struct{}, limit)},
-	}
-}
-
-func (n Notes) loadDisplay(ctx context.Context, id int64) (Note, error) {
-	if n.source.pool != nil {
-		select {
-		case n.source.displaySlots <- struct{}{}:
-			defer func() { <-n.source.displaySlots }()
-		default:
-			reportDisplayRejection(ctx, postgresRejected)
-			return Note{}, ErrUnavailable
-		}
-	}
-	countDisplay(ctx, "source")
-	return n.Get(ctx, id)
+	DB         *pgxpool.Pool
+	Invalidate func(context.Context, int64)
 }
 
 func (n Notes) db() postgres.Operation {
 	return postgres.Operation{
-		Pool:           n.source.pool,
+		Pool:           n.DB,
 		Message:        "notes postgres",
 		MapError:       mapNoteError,
 		MapCommit:      mapNoteCommit,
@@ -69,11 +41,13 @@ func (n Notes) db() postgres.Operation {
 
 func (n Notes) Check(ctx context.Context) error {
 	start := time.Now()
-	err := postgres.CheckAccess(ctx, n.source.pool, `SELECT `+postgres.WritableSQL+`
+	err := postgres.CheckAccess(ctx, n.DB, `SELECT `+postgres.WritableSQL+`
 		AND has_column_privilege('app.note', 'title', 'UPDATE')
 		AND has_column_privilege('app.note', 'revision', 'UPDATE')
 		AND has_table_privilege('app.edit', 'INSERT')
 		AND has_table_privilege('app.edit', 'SELECT')
+		AND has_column_privilege('app.space_member', 'lock_anchor', 'UPDATE')
+		AND NOT EXISTS (SELECT issuer, subject, space_id, actor FROM app.space_member WHERE false AND can_read AND can_edit)
 		AND NOT EXISTS (SELECT space_id, actor, op, note_id, expected, title FROM app.edit WHERE false)
 		AND NOT EXISTS (SELECT space_id, id, `+projection+` FROM app.note WHERE false)
 		AND `+projectionTypes)
@@ -81,31 +55,22 @@ func (n Notes) Check(ctx context.Context) error {
 	return err
 }
 
-func (n Notes) Get(parent context.Context, id int64) (Note, error) {
-	if n.source.pool == nil {
-		if err := parent.Err(); err != nil {
-			return Note{}, err
-		}
-		if id != 1 {
-			return Note{}, ErrNotFound
-		}
-		return Note{Title: "local", Revision: 1}, nil
-	}
+func (n Notes) Get(parent context.Context, who Identity, id int64) (Note, error) {
 	ctx, cancel := budget.OperationContext(parent, readBudget)
 	defer cancel()
-	note, err := n.db().Read(ctx, "get", func(conn *pgx.Conn) (Note, error) {
+	return n.db().Read(ctx, "get", func(conn *pgx.Conn) (Note, error) {
 		var note Note
-		err := note.scan(conn.QueryRow(ctx, `SELECT `+projection+` FROM app.note
-			WHERE space_id = $1 AND id = $2`, n.SpaceID, id))
+		err := note.scan(conn.QueryRow(ctx, `SELECT `+projection+` FROM app.note n
+			RIGHT JOIN (`+readableMember+`) m ON n.space_id = m.space_id AND n.id = $3`,
+			who.Issuer, who.Subject, id))
 		if ctx.Err() != nil {
 			return Note{}, ctx.Err()
 		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Note{}, ErrPermission
+		}
 		return note, err
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Note{}, ErrNotFound
-	}
-	return note, err
 }
 
 func mapNoteError(ctx context.Context, err error) postgres.Result {
@@ -124,7 +89,9 @@ func outcome(err error, kind postgres.Kind) string {
 	switch {
 	case err == nil:
 		return "ok"
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, ErrPermission):
+		return "forbidden"
+	case errors.Is(err, ErrNotFound):
 		return "not_found"
 	case kind == postgres.Target:
 		return "target_rejected"

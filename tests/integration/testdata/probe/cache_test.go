@@ -260,14 +260,27 @@ func TestDisplay(t *testing.T) {
 	}
 	const immutable = "http://127.0.0.1:8086"
 	const localKey = "local:notes:display:immutable:v2:1:public:ru:1"
+	appCalls := func() int64 {
+		t.Helper()
+		var calls int64
+		if err := observer.QueryRow(ctx, "SELECT coalesce(sum(calls),0)::bigint FROM public.pg_stat_statements WHERE userid='notes_app'::regrole").Scan(&calls); err != nil {
+			t.Fatal("cannot read application statement count")
+		}
+		return calls
+	}
+	beforeImmutable := appCalls()
 	awaitReady(t, immutable)
+	request(ctx, immutable, "/v1/notes/get", item(1)).expect(t, 200, `{"title":"local","revision":1}`)
 	local := request(ctx, immutable, display, item(1))
 	local.expect(t, 200, `{"title":"local","revision":1}`)
+	if appCalls() != beforeImmutable {
+		t.Fatal("immutable display accessed PostgreSQL")
+	}
 	if local.header.Get("Cache-Control") != "no-store" {
 		t.Fatal("missing Cache-Control no-store on immutable display")
 	}
 	copyBefore, err := op.Get(ctx, localKey).Result()
-	if err != nil || op.Del(ctx, key(1)).Err() != nil {
+	if err != nil || copyBefore != `{"id":1,"title":"local","revision":1}` || op.Del(ctx, key(1)).Err() != nil {
 		t.Fatal("missing isolated immutable display or failed to clear PostgreSQL display")
 	}
 	request(ctx, replica, display, item(1)).expect(t, 200, representation(1))

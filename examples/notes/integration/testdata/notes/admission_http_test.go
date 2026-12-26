@@ -1,6 +1,6 @@
 //go:build integration
 
-package notes
+package legacy
 
 import (
 	"context"
@@ -60,9 +60,10 @@ func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
 	}
 	defer cache.Close()
 	cache.AddHook(e.trace)
-	s := &ServiceContext{Config: cfg, Notes: e.notes, Actor: 7, allowed: func() bool { return true }, cache: cache}
-	s.Notes.preview = NewPreview(s.Notes, cache)
-	defer s.Notes.preview.Wait()
+	s := &ServiceContext{Config: cfg, Notes: e.notes, allowed: func() bool { return true }, Cache: cache}
+	s.Preview = s.Notes.Preview(cache, nil)
+	s.Notes.Invalidate = s.Preview.Invalidate
+	defer s.Preview.Wait()
 	server := serveNotes(t, s)
 	defer server.Close()
 	t.Run("route", func(t *testing.T) {

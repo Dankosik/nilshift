@@ -14,6 +14,12 @@ Isolate relational state per service and separate schema management strictly fro
 * **Idempotency receipts:** Elect a single winning writer via scoped database uniqueness; under Read Committed isolation, a losing concurrent transaction reads the committed winner in a subsequent statement and compares semantic intent before replaying or rejecting.
 * **Out-of-band serialized migrations:** Ship versioned SQL migrations and postcondition verification queries embedded inside a separate one-shot migrator command—never run DDL during API or worker startup and never link migration engines into request-serving binaries. Lint migration DDL statically in CI, and execute migrations under a single verified database session holding an advisory lock across applied-migration checksum verification, job-queue schema updates, append-only SQL migrations, invalid-index checks, and postcondition verification (including on no-op runs).
 
+## Rolling schema changes
+
+Keep the duration of exclusive table locks independent of the number of business rows wherever possible. A queued schema change can block later reads before it acquires the lock. Choose a migration lock wait below the serving clients' wait budget, or request the lock without waiting when the release can safely retry. This bounds acquisition only. PostgreSQL normally retains the lock until transaction end.
+
+Expand with a short, atomic change that includes the necessary grants. Keep the old representation readable and define which value wins during overlap. If readers can derive missing values safely, leave old rows in place. Otherwise backfill in separately committed, bounded batches that can resume without overwriting concurrent changes. Revisit skipped rows and verify completeness after old writers drain. Contract only after old readers, retries and rollback targets no longer depend on the previous representation.
+
 ## Reusing platform SQL
 
 Copy each selected platform schema or grant as a complete, newly numbered service migration at assembly time. Commit that snapshot and embed it in the migrator. This keeps the plan and the checksum ledger on the same files, with no second version registry or dependency on a later platform release. Keep a single service sequence across all inputs. Install tables before their grants and enable the River migration hook before granting queue access.

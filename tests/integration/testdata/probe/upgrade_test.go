@@ -73,10 +73,10 @@ func ddlWaiter(t *testing.T, terminate bool) {
 	if before != originalFields(t, observer) {
 		t.Fatal("aborted expansion changed data or edit keys")
 	}
-	assertSQL(t, observer, `SELECT NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='app.note'::regclass AND attname='subtitle')
-    AND to_regprocedure('app.subtitle_label()') IS NULL
-    AND (SELECT array_agg(version_id ORDER BY id)=ARRAY[0,1,2]::bigint[] AND bool_and(is_applied) FROM migrations.goose_db_version)
-    AND (SELECT array_agg(version ORDER BY version)=ARRAY[1,2]::bigint[] FROM migrations.applied_checksums)
+	assertSQL(t, observer, `SELECT NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='app.note'::regclass AND attname='byline')
+    AND to_regprocedure('app.byline_label()') IS NULL
+    AND (SELECT array_agg(version_id ORDER BY id)=ARRAY[0,1,2,3,4]::bigint[] AND bool_and(is_applied) FROM migrations.goose_db_version)
+    AND (SELECT array_agg(version ORDER BY version)=ARRAY[1,2,3,4]::bigint[] FROM migrations.applied_checksums)
     AND pg_try_advisory_xact_lock($1)`, lock.DefaultLockID)
 }
 
@@ -87,7 +87,7 @@ func originalFields(t *testing.T, c *pgx.Conn) string {
 	t.Helper()
 	var fields string
 	if err := c.QueryRow(t.Context(), `SELECT jsonb_build_array(
-  (SELECT jsonb_agg(jsonb_build_array(space_id,id,title,revision) ORDER BY space_id,id) FROM app.note),
+  (SELECT jsonb_agg(jsonb_build_array(space_id,id,title,revision,subtitle) ORDER BY space_id,id) FROM app.note),
   (SELECT jsonb_agg(to_jsonb(e) ORDER BY space_id,actor,op) FROM app.edit e))::text`).Scan(&fields); err != nil {
 		t.Fatal("cannot read original columns and keys")
 	}
@@ -145,14 +145,14 @@ func TestUpgrade(t *testing.T) {
 		t.Fatal("migration changed session between DDL and verification")
 	}
 	execSQL(t, gate, "ROLLBACK")
-	waitForSQL(t, observer, "SELECT EXISTS (SELECT FROM migrations.goose_db_version WHERE version_id=3 AND is_applied)")
+	waitForSQL(t, observer, "SELECT EXISTS (SELECT FROM migrations.goose_db_version WHERE version_id=5 AND is_applied)")
 	if before != originalFields(t, observer) {
 		t.Fatal("upgrade modified a previous value or key")
 	}
 	project("prior", 2)
 	assertSQL(t, old, "SELECT count(*)=1 FROM pg_prepared_statements WHERE name='old_projection'")
-	assertSQL(t, old, "SELECT subtitle IS NULL AND title='prior' AND revision=2 FROM app.note WHERE id=70 AND space_id=1")
-	assertSQL(t, observer, "SELECT array_agg(version_id ORDER BY id)=ARRAY[0,1,2,3]::bigint[] AND bool_and(is_applied) FROM migrations.goose_db_version")
+	assertSQL(t, old, "SELECT byline IS NULL AND title='prior' AND revision=2 FROM app.note WHERE id=70 AND space_id=1")
+	assertSQL(t, observer, "SELECT array_agg(version_id ORDER BY id)=ARRAY[0,1,2,3,4,5]::bigint[] AND bool_and(is_applied) FROM migrations.goose_db_version")
 	request(ctx, api, "/v1/notes/get", `{"id":70}`).expect(t, 200, `{"title":"prior","revision":2}`)
 	t.Log("expanded schema ready")
 	waitForSQL(t, observer, "SELECT revision=4 FROM app.note WHERE space_id=1 AND id=70")
@@ -166,20 +166,20 @@ func TestAdjacent(t *testing.T) {
 	awaitReady(t, previous)
 	op := session(t, "postgres")
 	ctx := t.Context()
-	request(ctx, current, "/v1/notes/get", `{"id":70}`).expect(t, 200, `{"title":"prior","revision":2,"subtitle":null}`)
-	execSQL(t, op, "UPDATE app.note SET subtitle='kept' WHERE space_id=1 AND id=70")
+	request(ctx, current, "/v1/notes/get", `{"id":70}`).expect(t, 200, `{"title":"prior","revision":2,"byline":null}`)
+	execSQL(t, op, "UPDATE app.note SET byline='kept' WHERE space_id=1 AND id=70")
 	request(ctx, current, rename, change(70, 2, 71, "next")).expect(t, 200, `{"revision":3}`)
-	execSQL(t, op, "REVOKE SELECT (subtitle) ON app.note FROM notes_app")
-	defer execCleanupSQL(t, op, "GRANT SELECT (subtitle) ON app.note TO notes_app")
+	execSQL(t, op, "REVOKE SELECT (byline) ON app.note FROM notes_app")
+	defer execCleanupSQL(t, op, "GRANT SELECT (byline) ON app.note TO notes_app")
 	get(ctx, current, "/readyz").expect(t, 503, "unavailable")
 	get(ctx, current, "/livez").expect(t, 200, "")
 	request(ctx, current, "/v1/notes/get", `{"id":70}`).expect(t, 503, "unavailable")
 	get(ctx, api, "/readyz").expect(t, 200, "")
 	request(ctx, api, "/v1/notes/get", `{"id":70}`).expect(t, 200, `{"title":"next","revision":3}`)
 	request(ctx, api, rename, change(70, 3, 72, "old again")).expect(t, 200, `{"revision":4}`)
-	execSQL(t, op, "GRANT SELECT (subtitle) ON app.note TO notes_app")
+	execSQL(t, op, "GRANT SELECT (byline) ON app.note TO notes_app")
 	get(ctx, current, "/readyz").expect(t, 200, "")
-	request(ctx, current, "/v1/notes/get", `{"id":70}`).expect(t, 200, `{"title":"old again","revision":4,"subtitle":"kept"}`)
+	request(ctx, current, "/v1/notes/get", `{"id":70}`).expect(t, 200, `{"title":"old again","revision":4,"byline":"kept"}`)
 	const public = `{"title":"old again","revision":4}`
 	cold := request(ctx, current, display, item(70))
 	execSQL(t, op, "BEGIN; LOCK TABLE app.note IN ACCESS EXCLUSIVE MODE")
@@ -189,11 +189,11 @@ func TestAdjacent(t *testing.T) {
 	t.Run("cold", func(t *testing.T) { cold.expect(t, 200, public) })
 	t.Run("warm", func(t *testing.T) { warm.expect(t, 200, public) })
 	request(ctx, current, rename, change(70, 1, 70, "prior")).expect(t, 200, `{"revision":2}`)
-	execSQL(t, op, "REVOKE SELECT (subtitle) ON app.note FROM notes_app")
+	execSQL(t, op, "REVOKE SELECT (byline) ON app.note FROM notes_app")
 	get(ctx, current, "/readyz").expect(t, 503, "unavailable")
 	request(ctx, current, display, item(70)).expect(t, 200, public)
 	get(ctx, api, "/readyz").expect(t, 200, "")
-	execSQL(t, op, "GRANT SELECT (subtitle) ON app.note TO notes_app")
+	execSQL(t, op, "GRANT SELECT (byline) ON app.note TO notes_app")
 	get(ctx, current, "/readyz").expect(t, 200, "")
 
 	cache := operator(t)
@@ -284,7 +284,7 @@ func TestReturn(t *testing.T) {
 	request(t.Context(), back, rename, change(70, 2, 71, "next")).expect(t, 200, `{"revision":3}`)
 	request(t.Context(), back, rename, change(70, 3, 72, "old again")).expect(t, 200, `{"revision":4}`)
 	observer := session(t, "postgres")
-	assertSQL(t, observer, `SELECT title='old again' AND revision=4 AND subtitle='kept'
+	assertSQL(t, observer, `SELECT title='old again' AND revision=4 AND byline='kept'
    AND (SELECT array_agg(expected ORDER BY expected)=ARRAY[1,2,3]::bigint[] FROM app.edit WHERE space_id=1 AND note_id=70 AND actor=7)
    FROM app.note WHERE space_id=1 AND id=70`)
 }

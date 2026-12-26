@@ -1,6 +1,6 @@
 //go:build integration
 
-package notes
+package legacy
 
 import (
 	"bytes"
@@ -14,22 +14,20 @@ import (
 	"testing"
 	"time"
 
+	"example.com/backend/examples/notes/internal/notes"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/web"
 )
 
 func TestNotesAccess(t *testing.T) {
 	ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
 	defer stop()
 	e := setupRollbackEnv(t, ctx)
-	s := ServiceContext{Notes: e.notes, Actor: 7, allowed: func() bool { return true }}
-	s.Notes.SpaceID = 2
+	s := ServiceContext{Notes: postgresNotes(e.pool), allowed: func() bool { return true }}
 	s.Config.LocalConfig = service.LocalConfig{
 		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1600, MaxBytes: 4096, MaxConcurrent: 1,
 	}
-	server, err := web.New(s.Config.Server(), http.HandlerFunc(s.rename), web.WithReady(s.Ready))
+	server, err := s.server()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +38,14 @@ func TestNotesAccess(t *testing.T) {
 		if w.Code != status {
 			t.Fatalf("%s returned %d, want %d", path, w.Code, status)
 		}
+	}
+	post := func(path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, r)
+		return w
 	}
 	var logs bytes.Buffer
 	prev := slog.Default()
@@ -65,24 +71,6 @@ func TestNotesAccess(t *testing.T) {
 		t.Fatal("ready without checking PostgreSQL")
 	}
 	t.Logf("warm readiness: sql=%d elapsed=%v pool_wait=%v", count, elapsed, e.pool.Stat().EmptyAcquireWaitTime()-stat.EmptyAcquireWaitTime())
-
-	cfg := s.Config
-	cfg.ImmutableSource = true
-	cfg.Cache = &redis.Config{
-		Address: "127.0.0.1:6380", User: "notes_display", MaxConns: 1,
-		PasswordFile: "/run/probe/notes_display", CAFile: "/run/probe/ca.crt",
-	}
-	base = calls()
-	local, err := NewServiceContext(cfg, 1, 7, s.allowed)
-	if err != nil {
-		t.Fatal("immutable source setup failed")
-	}
-	if local.Notes.source.pool != nil || !local.Ready(ctx) || postNote(t, local.get, `{"id":1}`).Code != 200 || calls() != base {
-		t.Error("immutable source depended on PostgreSQL")
-	}
-	if err := local.Close(ctx); err != nil {
-		t.Fatal("immutable source cleanup failed")
-	}
 
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -114,19 +102,27 @@ func TestNotesAccess(t *testing.T) {
 	if err := postgres.CheckAccess(ctx, e.pool, "SELECT $1::boolean", true); err != nil {
 		t.Fatal("parameterized check failed")
 	}
-	if _, err := e.observer.Exec(ctx, "INSERT INTO app.note(space_id,id,title) VALUES($1,151,'prior')", s.Notes.SpaceID); err != nil {
+	if _, err := e.observer.Exec(ctx, "INSERT INTO app.note(space_id,id,title) VALUES(1,161,'prior')"); err != nil {
 		t.Fatal("cannot seed note")
 	}
-	const edit = `{"id":151,"expected":1,"title":"private-title-canary","op":"69912b58-5237-40fa-a464-5a262bae2eef"}`
+	const edit = `{"id":161,"expected":1,"title":"private-title-canary","op":"69912b58-5237-40fa-a464-5a262bae2eef"}`
 	denied := func(state string) {
 		t.Helper()
 		logs.Reset()
 		probe("/readyz", 503)
 		probe("/livez", 200)
-		if w := postNote(t, s.get, `{"id":151}`); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"title":"prior","revision":1}` {
+		if w := post("/v1/notes/get", `{"id":161}`); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"title":"prior","revision":1}` {
 			t.Fatal("write refusal affected reads")
 		}
-		assertProblem(t, postNote(t, server.ServeHTTP, edit), 503, "unavailable")
+		w := post("/v1/notes/rename", edit)
+		var problem struct {
+			Status int    `json:"status"`
+			Code   string `json:"code"`
+		}
+		if w.Code != 503 || w.Header().Get("Content-Type") != "application/problem+json" ||
+			json.Unmarshal(w.Body.Bytes(), &problem) != nil || problem.Status != 503 || problem.Code != "unavailable" {
+			t.Fatalf("unexpected write refusal, HTTP %d", w.Code)
+		}
 		checkAccessDiagnostics(t, logs.String(), state)
 	}
 	if _, err := e.pool.Exec(ctx, "SET default_transaction_read_only=on"); err != nil {
@@ -145,10 +141,10 @@ func TestNotesAccess(t *testing.T) {
 		t.Fatal("cannot restore insert")
 	}
 	probe("/readyz", 200)
-	if w := postNote(t, server.ServeHTTP, edit); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"revision":2}` {
+	if w := post("/v1/notes/rename", edit); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"revision":2}` {
 		t.Fatal("write failed after recovery")
 	}
-	if got, err := s.Notes.Get(ctx, 151); err != nil || got != (Note{Title: "private-title-canary", Revision: 2}) || e.pool.Stat().AcquiredConns() != 0 {
+	if got, err := s.Notes.Get(ctx, alice, 161); err != nil || got != (notes.Note{Title: "private-title-canary", Revision: 2}) || e.pool.Stat().AcquiredConns() != 0 {
 		t.Fatal("missing committed change or leaked lease")
 	}
 }

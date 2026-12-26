@@ -324,6 +324,11 @@ func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 	if _, cause := postgres.Classify(ctx, err); cause != pgerrcode.LockNotAvailable || !worker.NextRetry(job).IsZero() || s.mailSrv.callsFor(id) != 3 {
 		t.Fatalf("blocked in-progress write returned %v with next retry %v", err, worker.NextRetry(job))
 	}
+	s.mailSrv.queue(id, stubMailAction{status: 429, errorName: "monthly_quota_exceeded", retryAfter: "7200"})
+	err = worker.Work(ctx, job)
+	if _, cause := postgres.Classify(ctx, err); cause != pgerrcode.LockNotAvailable || !worker.NextRetry(job).Equal(deadline) {
+		t.Fatalf("blocked quota write returned %v with next retry %v, want expiry at %v", err, worker.NextRetry(job), deadline)
+	}
 	check(t, lock.Rollback(ctx))
 	s.assertSQL(t, "SELECT status='pending' AND attempt_count=0 FROM app.mail_deliveries WHERE delivery_id=$1", id)
 	for _, seconds := range []int{1, 2, 4, 8, 16, 16} {

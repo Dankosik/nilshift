@@ -122,6 +122,14 @@ Keep receipt lookup open when refusing new obligations. Attempt limits or server
 
 If a required rollout source is unavailable, refuse new work with `503 dependency_unavailable` and keep replay independent of that source.
 
+### Save a reviewed revision
+
+Start with the command runner and its standard receipt when the tenant and caller have stable UUIDs and the product can prepare the result before the change. Include the target, reviewed revision and proposed change in the intent. **Check the revision only in the winning write.** An earlier check could reject a retry that should recover a successful save. The receipt confirms that save. Read the resource again for its current state.
+
+Notes uses a direct PostgreSQL transaction and its existing edit history as the sole receipt. Each accepted edit advances the revision once. For a stale edit, keep the draft, review the latest state and submit a new decision with a fresh key. See [Conditional editing and recovery](architecture/conditional-editing.md) for permissions, retention and upgrades.
+
+Protect the invariant shared by competing writers. Booking enforces room exclusivity across reservations because each reservation has its own identity. Services without conditional edits need no additional infrastructure.
+
 ### Distinguish replay, repair and a new request
 
 | Caller intent | Product decision | Durable effect |

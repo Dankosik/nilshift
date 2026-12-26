@@ -1,6 +1,6 @@
 //go:build integration
 
-package notes
+package legacy
 
 import (
 	"context"
@@ -22,10 +22,29 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"example.com/backend/examples/notes/internal/display"
+	"example.com/backend/examples/notes/internal/notes"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/redis"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
+
+type displayNote struct {
+	ID       int64  `json:"id"`
+	Title    string `json:"title"`
+	Revision int64  `json:"revision"`
+}
+
+func displayCounts(t *testing.T, metrics map[string]metricdata.Metrics) map[string]int64 {
+	t.Helper()
+	events := map[string]int64{}
+	for _, point := range oteltest.IntSumPoints(t, metrics, "notes_display_events_total") {
+		event, _ := point.Attributes.Value("display.event")
+		events[event.AsString()] = point.Value
+	}
+	return events
+}
 
 type previewTrace struct {
 	mu          sync.Mutex
@@ -117,7 +136,7 @@ func (p *previewTrace) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook
 	}
 }
 
-func (p *previewTrace) show(t *testing.T, ctx context.Context, v *Preview, id int64, want Note, wantErr error, events string) {
+func (p *previewTrace) show(t *testing.T, ctx context.Context, v *display.Preview, id int64, want display.Note, wantErr error, events string) {
 	t.Helper()
 	got, err := v.Show(ctx, id, func() bool { return true })
 	observed := p.takeEvents()
@@ -127,16 +146,16 @@ func (p *previewTrace) show(t *testing.T, ctx context.Context, v *Preview, id in
 }
 
 type previewEnv struct {
-	writer   Notes
+	writer   store
 	reader   *pgxpool.Pool
 	observer *pgx.Conn
-	notes    Notes
+	notes    store
 	cache    *goredis.Client
 	witness  *goredis.Client
 	admin    *goredis.Client
 	trace    *previewTrace
-	before   Note
-	after    Note
+	before   display.Note
+	after    display.Note
 }
 
 func newDisplayCache(t *testing.T) *goredis.Client {
@@ -201,7 +220,7 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 		defer conn.Release()
 	}
 	trace.reset()
-	notes := postgresNotes(reader, 1)
+	notes := postgresNotes(reader)
 	cache, witness := newDisplayCache(t), newDisplayCache(t)
 	adminOpts := *witness.Options()
 	adminPassword, err := os.ReadFile("/run/probe/valkey_admin")
@@ -218,7 +237,7 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 	trace.setReader(reader)
 	cache.AddHook(trace)
 	return &previewEnv{
-		writer:   postgresNotes(writer, 1),
+		writer:   postgresNotes(writer),
 		reader:   reader,
 		observer: observer,
 		notes:    notes,
@@ -226,8 +245,8 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 		witness:  witness,
 		admin:    admin,
 		trace:    trace,
-		before:   Note{Title: "before", Revision: 1},
-		after:    Note{Title: "after", Revision: 2},
+		before:   display.Note{Title: "before", Revision: 1},
+		after:    display.Note{Title: "after", Revision: 2},
 	}
 }
 
@@ -276,25 +295,25 @@ func checkCommands(t *testing.T, metrics map[string]metricdata.Metrics, want map
 }
 
 func (e *previewEnv) canceledRename(t *testing.T, ctx context.Context) {
-	view := NewPreview(e.notes, e.cache)
+	view := e.notes.Preview(e.cache, nil)
 	editor := e.writer
-	editor.preview = view
-	edit := Edit{ID: 142, Actor: 7, Expected: 1, Op: [16]byte{142}, Title: "after"}
+	editor.Invalidate = view.Invalidate
+	edit := notes.Edit{ID: 142, Expected: 1, Op: [16]byte{142}, Title: "after"}
 	e.trace.reset()
 	e.trace.show(t, ctx, view, edit.ID, e.before, nil, "get source set")
-	cancelAfter := func(phase string) (EditResult, error) {
+	cancelAfter := func(phase string) (notes.EditResult, error) {
 		call, cancel := context.WithCancel(ctx)
 		defer cancel()
 		logs := phaseLog{cancelAfter: phase, cancel: cancel}
 		defer slog.SetDefault(slog.Default())
 		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-		result, err := editor.Rename(call, edit)
+		result, err := editor.Rename(call, alice, edit)
 		if !errors.Is(call.Err(), context.Canceled) {
 			t.Fatalf("missed cancellation after %s", phase)
 		}
 		return result, err
 	}
-	if result, err := cancelAfter("write"); !errors.Is(err, context.Canceled) || result != (EditResult{}) {
+	if result, err := cancelAfter("write"); !errors.Is(err, context.Canceled) || result != (notes.EditResult{}) {
 		t.Fatal("canceled write exposed a provisional revision")
 	}
 	var rolledBack bool
@@ -304,11 +323,11 @@ func (e *previewEnv) canceledRename(t *testing.T, ctx context.Context) {
 		t.Fatal("canceled write was not rolled back")
 	}
 	e.trace.show(t, ctx, view, edit.ID, e.before, nil, "get")
-	if result, err := cancelAfter("commit"); err != nil || result != (EditResult{Revision: 2, Changed: true}) {
+	if result, err := cancelAfter("commit"); err != nil || result != (notes.EditResult{Revision: 2, Changed: true}) {
 		t.Fatal("cancellation after commit lost the confirmed revision")
 	}
 	e.trace.show(t, ctx, view, edit.ID, e.before, nil, "get")
-	if got, err := editor.Get(ctx, edit.ID); err != nil || got != e.after {
+	if got, err := editor.readDisplay(ctx, edit.ID); err != nil || got != e.after {
 		t.Fatal("direct read did not see the confirmed change")
 	}
 }
@@ -321,16 +340,16 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 	if e.witness.Del(ctx, key).Err() != nil {
 		t.Fatal("could not clear the display")
 	}
-	prior := Note{Title: "before", Revision: 7}
-	current := Note{Title: "after", Revision: 8}
-	edit := Edit{ID: 140, Actor: 7, Expected: 7, Op: [16]byte{140}, Title: "after"}
-	view := NewPreview(e.notes, e.cache)
+	prior := display.Note{Title: "before", Revision: 7}
+	current := display.Note{Title: "after", Revision: 8}
+	edit := notes.Edit{ID: 140, Expected: 7, Op: [16]byte{140}, Title: "after"}
+	view := e.notes.Preview(e.cache, nil)
 	editor := e.writer
-	editor.preview = view
+	editor.Invalidate = view.Invalidate
 	e.trace.reset()
 	e.trace.beforeDel = func(delCtx context.Context) {
 		deadline, ok := delCtx.Deadline()
-		if !ok || time.Until(deadline) > writeTimeout || e.writer.source.pool.Stat().AcquiredConns() != 0 {
+		if !ok || time.Until(deadline) > 90*time.Millisecond || e.writer.DB.Stat().AcquiredConns() != 0 {
 			t.Error("DEL lacked a short deadline or held the writer connection")
 		}
 		var committed bool
@@ -342,12 +361,12 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 		}
 	}
 	defer func() { e.trace.beforeDel = nil }()
-	follower := e.twoReaders(t, ctx, view, 140, false, func() {
-		if e.witness.Set(ctx, key, `{"id":140,"title":"before","revision":7}`, displayTTL).Err() != nil {
+	follower := e.twoReaders(t, ctx, view, e.cache, 140, false, func() {
+		if e.witness.Set(ctx, key, `{"id":140,"title":"before","revision":7}`, 2*time.Second).Err() != nil {
 			t.Fatal("could not warm the display before rename")
 		}
-		result, err := editor.Rename(ctx, edit)
-		if err != nil || result != (EditResult{Revision: 8, Changed: true}) {
+		result, err := editor.Rename(ctx, alice, edit)
+		if err != nil || result != (notes.EditResult{Revision: 8, Changed: true}) {
 			t.Fatal("concurrent edit failed")
 		}
 		if !errors.Is(e.witness.Get(ctx, key).Err(), goredis.Nil) {
@@ -364,25 +383,28 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 		t.Fatal("late fill lost the original cached value")
 	}
 	pttl, err := e.admin.PTTL(ctx, key).Result()
-	if err != nil || pttl <= 0 || pttl > displayTTL {
+	if err != nil || pttl <= 0 || pttl > 2*time.Second {
 		t.Fatal("late fill exceeded bounded TTL")
 	}
-	replay, err := editor.Rename(ctx, edit)
-	if err != nil || replay != (EditResult{Revision: 8}) {
+	replay, err := editor.Rename(ctx, alice, edit)
+	if err != nil || replay != (notes.EditResult{Revision: 8}) {
 		t.Fatal("expected the original receipt")
 	}
 	e.trace.show(t, ctx, view, 140, prior, nil, "get")
-	s := ServiceContext{Notes: editor, Actor: 7, allowed: func() bool { return true }}
-	s.Config.MaxBytes = 4096
-	stale := postNote(t, s.rename, `{"id":140,"expected":7,"title":"from-stale","op":"0c836250-c340-4b2a-9e48-ffde4cac1191"}`)
-	assertProblem(t, stale, http.StatusConflict, "version_conflict")
+	cfg, err := service.Load[Config]("/config/service.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := serveNotes(t, &ServiceContext{Config: cfg, Notes: editor, Preview: view, allowed: func() bool { return true }})
+	defer server.Close()
+	expectHTTP(t, server, "/v1/notes/rename", `{"id":140,"expected":7,"title":"from-stale","op":"0c836250-c340-4b2a-9e48-ffde4cac1191"}`, http.StatusConflict, "version_conflict")
 	var intact bool
 	if err := e.observer.QueryRow(ctx, `SELECT revision=8 AND title='after'
 		AND (SELECT count(*)=1 FROM app.edit WHERE space_id=1 AND note_id=140)
 		FROM app.note WHERE space_id=1 AND id=140`).Scan(&intact); err != nil || !intact {
 		t.Fatal("rejected stale rename altered committed state")
 	}
-	if got, err := editor.Get(ctx, 140); err != nil || got != current {
+	if got, err := editor.readDisplay(ctx, 140); err != nil || got != current {
 		t.Fatal("authoritative read followed the late fill")
 	}
 	if ttl, err := e.admin.PTTL(ctx, key).Result(); err != nil || ttl <= 0 || ttl > pttl {
@@ -440,7 +462,7 @@ func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
 }
 
 func (e *previewEnv) pools(t *testing.T, ctx context.Context) {
-	singleCfg := e.writer.source.pool.Config()
+	singleCfg := e.writer.DB.Config()
 	singleCfg.MaxConns = 1
 	singleCfg.ConnConfig.Tracer = e.trace
 	single, err := pgxpool.NewWithConfig(ctx, singleCfg)
@@ -451,15 +473,15 @@ func (e *previewEnv) pools(t *testing.T, ctx context.Context) {
 	if single.Ping(ctx) != nil {
 		t.Fatal("single pool login failed")
 	}
-	cached := Note{Title: "cached", Revision: 9}
+	cached := display.Note{Title: "cached", Revision: 9}
 	const key = "local:notes:display:v2:1:public:ru:141"
 	data, err := json.Marshal(displayNote{ID: 141, Title: cached.Title, Revision: cached.Revision})
 	if err != nil || e.witness.Set(ctx, key, data, time.Minute).Err() != nil {
 		t.Fatal("cache seed failed")
 	}
 	e.trace.reset()
-	source := postgresNotes(single, 1)
-	view := NewPreview(source, e.cache)
+	source := postgresNotes(single)
+	view := source.Preview(e.cache, nil)
 	busy, err := single.Acquire(ctx)
 	if err != nil {
 		t.Fatal("could not borrow the database connection")
@@ -475,7 +497,7 @@ func (e *previewEnv) pools(t *testing.T, ctx context.Context) {
 	e.trace.takeEvents()
 	timeouts := e.cache.PoolStats().Timeouts
 	canceled := single.Stat().CanceledAcquireCount()
-	e.trace.show(t, ctx, view, 141, Note{}, ErrUnavailable, "get")
+	e.trace.show(t, ctx, view, 141, display.Note{}, notes.ErrUnavailable, "get")
 	releaseBusy()
 	e.trace.show(t, ctx, view, 141, e.before, nil, "get source")
 	if single.Stat().CanceledAcquireCount() != canceled+1 || e.cache.PoolStats().Timeouts != timeouts+2 {

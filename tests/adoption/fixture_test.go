@@ -40,14 +40,13 @@ type notesCacheYAML struct {
 }
 
 type notesYAMLConfig struct {
-	Profile         string               `yaml:"Profile"`
-	ListenOn        string               `yaml:"ListenOn"`
-	TimeoutMillis   int64                `yaml:"TimeoutMillis"`
-	MaxConcurrent   int                  `yaml:"MaxConcurrent"`
-	MaxBytes        int64                `yaml:"MaxBytes"`
-	Postgres        *servicePostgresYAML `yaml:"Postgres,omitempty"`
-	Cache           *notesCacheYAML      `yaml:"Cache,omitempty"`
-	ImmutableSource bool                 `yaml:"ImmutableSource,omitempty"`
+	Profile       string               `yaml:"Profile"`
+	ListenOn      string               `yaml:"ListenOn"`
+	TimeoutMillis int64                `yaml:"TimeoutMillis"`
+	MaxConcurrent int                  `yaml:"MaxConcurrent"`
+	MaxBytes      int64                `yaml:"MaxBytes"`
+	Postgres      *servicePostgresYAML `yaml:"Postgres,omitempty"`
+	Cache         *notesCacheYAML      `yaml:"Cache,omitempty"`
 }
 
 func readNotesConfig(t *testing.T, path string) notesYAMLConfig {
@@ -78,30 +77,37 @@ func (l *lab) prepare(t *testing.T) {
 		check(t, os.CopyFS(l.checkout+"/"+dir, os.DirFS(l.root+"/"+dir)))
 	}
 	const notes = "/examples/notes"
-	check(t, os.Remove(l.checkout+notes+"/migrations/00003_subtitle.sql"))
-	write(t, l.checkout+notes+"/verify.sql", []byte("SELECT has_column_privilege('notes_app','app.note','title','SELECT');"))
 	run(t, l.checkout, "git", "init", "-q", "-b", "main")
 	l.commit(t)
 	l.app = l.scratch + "/notes"
 	l.compile(t, l.checkout, l.app, "build", "-tags=integration", "./examples/notes/integration")
 	l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./examples/notes/cmd/migrate")
-	check(t, os.CopyFS(l.checkout+notes+"/internal/notes", os.DirFS(l.checkout+notes+"/integration/testdata/notes")))
-	l.compile(t, l.checkout, l.scratch+"/repository", "test", "-c", "-tags=integration", "./examples/notes/internal/notes")
+	check(t, os.CopyFS(l.checkout+notes+"/integration/legacy", os.DirFS(l.checkout+notes+"/integration/testdata/notes")))
+	l.compile(t, l.checkout, l.scratch+"/repository", "test", "-c", "-tags=integration", "./examples/notes/integration/legacy")
 	l.prepareCase(t)
+}
+
+func (l *lab) seedMembers(t *testing.T) {
+	t.Helper()
+	l.assertDB(t, "SELECT NOT EXISTS (SELECT FROM app.space_member)")
+	l.psql(t, "notes", `INSERT INTO app.space_member(issuer,subject,space_id,actor,can_read,can_edit) VALUES
+    ('https://notes.test','alice',1,7,true,true),
+    ('https://notes.test','bob',1,8,true,true),
+    ('https://notes.test','reader',1,9,true,false),
+    ('https://other.test','alice',2,7,true,true);`)
 }
 
 func (l *lab) configure(t *testing.T, c composition) {
 	t.Helper()
 	l.secrets(t, "notes", c)
 	write(t, l.scratch+"/notes_app/access", []byte("allow"))
-	l.configPath = l.checkout + "/examples/notes/etc/notes.yaml"
+	l.configPath = l.checkout + "/examples/notes/integration/notes.yaml"
 	if c.Postgres && c.Cache {
 		return
 	}
 	cfg := readNotesConfig(t, l.configPath)
 	if !c.Postgres {
 		cfg.Postgres = nil
-		cfg.ImmutableSource = true
 	}
 	if !c.Cache {
 		cfg.Cache = nil
