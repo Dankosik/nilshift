@@ -197,7 +197,7 @@ func TestPreviewCacheAside(t *testing.T) {
 	}
 
 	got, err = view.Show(t.Context(), 42, allow)
-	if err != nil || got != want || loads.Load() != 1 {
+	if err != nil || got != want || loads.Load() != 1 || len(view.slots) != 0 {
 		t.Fatalf("warm hit: got=%+v err=%v loads=%d", got, err, loads.Load())
 	}
 	if cmds := hook.takeCmds(); !slices.Equal(cmds, []string{"get"}) {
@@ -220,6 +220,9 @@ func TestPreviewCacheAside(t *testing.T) {
 	}
 	if cmds := hook.takeCmds(); !slices.Equal(cmds, []string{"get"}) {
 		t.Fatalf("warm revocation cmds = %v, want [get]", cmds)
+	}
+	if len(view.slots) != 0 {
+		t.Fatal("revocation retained a display slot")
 	}
 
 	for _, bad := range []string{
@@ -269,7 +272,7 @@ func TestPreviewCacheAside(t *testing.T) {
 			return true
 		})
 		cancelReq()
-		if !errors.Is(err, context.Canceled) || got != (Note{}) || loads.Load() != before {
+		if !errors.Is(err, context.Canceled) || got != (Note{}) || loads.Load() != before || len(view.slots) != 0 {
 			t.Fatalf("canceled during GET (%v): note=%+v err=%v loads=%d", getErr, got, err, loads.Load()-before)
 		}
 	}
@@ -333,6 +336,9 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 				}
 			}
 			view.Wait()
+			if len(view.slots) != 0 {
+				t.Fatal("shared panic retained display slots")
+			}
 			if loads.Load() != 1 || !bytes.Contains(logs.Bytes(), []byte("panic")) || bytes.Contains(logs.Bytes(), []byte(marker)) {
 				t.Fatal("expected a single shared load and redacted panic diagnostic")
 			}
@@ -667,6 +673,10 @@ func TestPreviewSingleflightCoalescingAndCancellation(t *testing.T) {
 			elapsed := time.Since(start)
 			if !getExpired.Load() || !errors.Is(err, context.DeadlineExceeded) || elapsed != getTimeout+sharedLoadTimeout {
 				t.Fatalf("bounded timeouts: getExpired=%t err=%v elapsed=%v, want %v", getExpired.Load(), err, elapsed, getTimeout+sharedLoadTimeout)
+			}
+			view.load = (Notes{}).Get
+			if note, err := view.Show(t.Context(), 1, func() bool { return true }); err != nil || note.Title != "local" || len(view.slots) != 0 {
+				t.Fatalf("display after source timeout: note=%+v err=%v slots=%d", note, err, len(view.slots))
 			}
 		})
 	})

@@ -50,7 +50,7 @@ func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
 	if err != nil || cfg.MaxConcurrent != 32 || cfg.Postgres.MaxConns != e.reader.Stat().MaxConns() {
 		t.Fatal("expected the Notes HTTP and database limits")
 	}
-	if _, err := e.observer.Exec(ctx, `INSERT INTO app.note(space_id,id,title) SELECT 1,id,'initial' FROM generate_series(170,174) id`); err != nil {
+	if _, err := e.observer.Exec(ctx, `INSERT INTO app.note(space_id,id,title) SELECT 1,id,'initial' FROM generate_series(170,175) id`); err != nil {
 		t.Fatal("could not seed admission checks")
 	}
 	cache, err := redis.NewClient(*cfg.Cache)
@@ -62,19 +62,46 @@ func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
 	s := &ServiceContext{Config: cfg, Notes: e.notes, Actor: 7, allowed: func() bool { return true }, Preview: NewPreview(e.notes, cache), cache: cache}
 	s.Notes.preview = s.Preview
 	defer s.Preview.Wait()
-	handler, err := s.server()
-	if err != nil {
-		t.Fatal("could not mount Notes routes")
-	}
-	server := httptest.NewServer(handler)
+	server := serveNotes(t, s)
 	defer server.Close()
-	server.Client().Timeout = 3 * time.Second
 	t.Run("route", func(t *testing.T) {
 		gate := &slowGets{previewTrace: e.trace, entered: make(chan struct{}, routeLimit), release: make(chan struct{})}
 		cache.AddHook(gate)
 		e.routeFull(t, server, gate)
 	})
 	t.Run("source", func(t *testing.T) { e.sourceFull(t, server) })
+	t.Run("single_http", func(t *testing.T) {
+		small := *s
+		small.Config.MaxConcurrent = 1
+		single := serveNotes(t, &small)
+		defer single.Close()
+		entered, resume := e.trace.holdSelect()
+		var held sync.WaitGroup
+		defer held.Wait()
+		defer resume()
+		held.Go(func() { expectHTTP(t, single, displayPath, `{"id":175}`, 200, initialCard) })
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("single HTTP slot did not admit a display")
+		}
+		expectHTTP(t, single, "/readyz", "", 503, "unavailable")
+		expectHTTP(t, single, "/livez", "", 200, "")
+		resume()
+		held.Wait()
+		expectHTTP(t, single, "/readyz", "", 200, "")
+	})
+}
+
+func serveNotes(t *testing.T, s *ServiceContext) *httptest.Server {
+	t.Helper()
+	handler, err := s.server()
+	if err != nil {
+		t.Fatal("could not mount Notes routes")
+	}
+	server := httptest.NewServer(handler)
+	server.Client().Timeout = 3 * time.Second
+	return server
 }
 
 func expectHTTP(t *testing.T, server *httptest.Server, path, body string, status int, want string) {

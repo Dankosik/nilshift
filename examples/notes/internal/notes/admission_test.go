@@ -44,8 +44,14 @@ func TestDisplayAdmissionAfterCancellation(t *testing.T) {
 					t.Errorf("reader %d: %v, want %v", i+2, err, expected)
 				}
 			}
+			if got := len(view.slots); got != 8 {
+				t.Errorf("held %d slots, want one live and seven canceled readers", got)
+			}
 			close(release)
 			synctest.Wait()
+			if got := len(view.slots); got != 0 {
+				t.Errorf("held %d display slots after delivery", got)
+			}
 			if got := <-live; got != want {
 				t.Fatalf("live reader received %+v, want %+v", got, want)
 			}

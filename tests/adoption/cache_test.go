@@ -105,7 +105,7 @@ func TestCache(t *testing.T) {
 			"--mount", bind(l.configPath, "/config/service.yaml"),
 		), withSubtests("mixed_gets", "late_set",
 			"contention", "contention/valkey_unavailable", "contention/no_cache", "contention/recovery",
-			"pools", "pools/release", "admission", "admission/route", "admission/source", "canceled_rename"))
+			"pools", "pools/release", "admission", "admission/route", "admission/source", "admission/single_http", "canceled_rename"))
 	})
 	stop(t, cache)
 	t.Run("outage", func(t *testing.T) {
