@@ -105,6 +105,8 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 			"github.com/nats-io/",
 			"github.com/redis/go-redis/v9",
 			"github.com/resend/resend-go/v4",
+			"github.com/stripe/stripe-go/",
+			"github.com/svix/svix-webhooks",
 			"github.com/wneessen/go-mail",
 			"golang.org/x/oauth2",
 		)
@@ -179,6 +181,8 @@ func assertStandaloneModules(t *testing.T, full, selected *adoptedStandalone) {
 		"github.com/nats-io/nats.go",
 		"github.com/redis/go-redis/v9",
 		"github.com/resend/resend-go/v4",
+		"github.com/stripe/stripe-go/v87",
+		"github.com/svix/svix-webhooks",
 		"github.com/wneessen/go-mail",
 		"golang.org/x/oauth2",
 	} {
@@ -251,6 +255,8 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"github.com/nats-io/",
 		"github.com/redis/go-redis/v9",
 		"github.com/resend/resend-go/v4",
+		"github.com/stripe/stripe-go/",
+		"github.com/svix/svix-webhooks",
 		"github.com/wneessen/go-mail",
 		"golang.org/x/oauth2",
 	}
@@ -267,6 +273,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"internal/platform/peer",
 		"internal/platform/postgres",
 		"internal/platform/redis",
+		"internal/platform/webhook",
 		"internal/platform/worker",
 	}
 
