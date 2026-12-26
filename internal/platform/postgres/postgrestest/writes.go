@@ -1,0 +1,96 @@
+package postgrestest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"example.com/backend/internal/platform/postgres"
+)
+
+func ConcurrentWrites(parent context.Context, control *pgx.Conn, table pgx.Identifier, count int, write func(context.Context, int) error) error {
+	if count < 1 {
+		return errors.New("expected at least one writer")
+	}
+	barrierCtx, stop := context.WithTimeout(parent, 500*time.Millisecond)
+	defer stop()
+	tx, err := control.Begin(barrierCtx)
+	if err != nil {
+		return errors.Join(fmt.Errorf("begin write barrier (%s)", barrierFailure(barrierCtx, err)), barrierCtx.Err())
+	}
+	var workers sync.WaitGroup
+	writerCtx, cancelWriters := context.WithCancel(parent)
+	defer func() {
+		cancelWriters()
+		_ = postgres.Rollback(parent, tx)
+		workers.Wait()
+	}()
+	relation := table.Sanitize()
+	if _, err := tx.Exec(barrierCtx, "LOCK TABLE "+relation+" IN SHARE MODE"); err != nil {
+		return errors.Join(fmt.Errorf("hold writes to %s (%s)", relation, barrierFailure(barrierCtx, err)), barrierCtx.Err())
+	}
+	done := make(chan error, count)
+	for i := range count {
+		workers.Go(func() {
+			var failure error
+			defer func() {
+				if p := recover(); p != nil {
+					failure = fmt.Errorf("writer %d panicked (%T)", i, p)
+				}
+				done <- errors.Join(failure, writerCtx.Err())
+			}()
+			if err := write(writerCtx, i); err != nil {
+				failure = fmt.Errorf("writer %d failed (%T)", i, err)
+			}
+		})
+	}
+	if err := waitForBlockedWriters(barrierCtx, tx, relation, count, done); err != nil {
+		return err
+	}
+	if err := postgres.Rollback(writerCtx, tx); err != nil {
+		return fmt.Errorf("release writes to %s (%s)", relation, barrierFailure(writerCtx, err))
+	}
+	for range count {
+		if err := <-done; err != nil {
+			return err
+		}
+	}
+	return writerCtx.Err()
+}
+
+func barrierFailure(ctx context.Context, err error) string {
+	_, cause := postgres.Classify(context.WithoutCancel(ctx), err)
+	return fmt.Sprintf("%T, cause=%s", err, cause)
+}
+
+func waitForBlockedWriters(ctx context.Context, tx pgx.Tx, relation string, count int, done <-chan error) error {
+	const query = `SELECT count(DISTINCT pid) FROM pg_catalog.pg_locks
+		WHERE locktype = 'relation' AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+		AND relation = $1::text::regclass AND mode = 'RowExclusiveLock' AND NOT granted
+		AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	var waiting int
+	for {
+		if err := tx.QueryRow(ctx, query, relation).Scan(&waiting); err != nil {
+			return errors.Join(fmt.Errorf("observe writers on %s, last saw %d/%d (%s)", relation, waiting, count, barrierFailure(ctx, err)), ctx.Err())
+		}
+		if waiting > count {
+			return fmt.Errorf("unexpected writers on %s: %d blocked, want %d", relation, waiting, count)
+		}
+		if waiting == count {
+			return ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%d/%d writers blocked on %s: %w", waiting, count, relation, ctx.Err())
+		case err := <-done:
+			return errors.Join(fmt.Errorf("writer returned with %d/%d blocked on %s", waiting, count, relation), err)
+		case <-ticker.C:
+		}
+	}
+}
