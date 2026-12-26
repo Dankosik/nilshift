@@ -102,6 +102,42 @@ test("a missing body leaves the result unknown and a changed session hides a lat
   assert.equal(requests.length, 2);
 });
 
+test("the last revision is readable but cannot be the base of another save", async t => {
+  const { editor, replies, requests } = await site(t);
+  const client = notesClient(editor);
+  const last = { revision: "9223372036854775807", title: "Final" };
+  replies.push(
+    json({ ...receipt, savedRevision: last.revision, replayed: false }),
+    json(last),
+    json({ ...receipt, savedRevision: "9223372036854775808" }),
+  );
+  const allowed = client.prepare({ ...base, revision: "9223372036854775806" }, last.title);
+  assert.equal((await allowed.save()).action, "saved");
+  const read = await client.read();
+  assert.equal(read.action, "current");
+  assert.deepEqual(read.note, last);
+  const invalid = client.prepare(read.note, "Overflow");
+  assert.equal((await invalid.save()).action, "reconcile");
+  assert.equal((await client.recover(invalid.snapshot, "known")).action, "reconcile");
+  assert.deepEqual(requests.map(r => r.method), ["POST", "GET"]);
+});
+
+test("invalid serialized keys and titles stop before recovery", async t => {
+  const { editor, replies, requests } = await site(t);
+  const client = notesClient(editor);
+  const { snapshot } = client.prepare(base, "Ж".repeat(256));
+  replies.push(json(receipt));
+  for (const change of [
+    { key: '"00000000-0000-0000-0000-000000000000"' },
+    { title: "" }, { title: "a\0b" }, { title: "Ж".repeat(257) }, { title: "\ud800" },
+  ]) {
+    const invalid = JSON.stringify({ ...JSON.parse(snapshot), ...change });
+    assert.equal((await client.recover(invalid, "known")).action, "reconcile");
+  }
+  assert.equal(requests.length, 0);
+  assert.equal((await client.recover(snapshot, "known")).action, "saved");
+});
+
 test("a conflict preserves the reviewed base until an explicit new decision", async t => {
   const { editor, replies, requests } = await site(t);
   const client = notesClient(editor);

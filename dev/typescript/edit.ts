@@ -23,8 +23,15 @@ type Outcome =
   | { action: "saved"; status: 200; receipt: Receipt }
   | { action: ReturnType<typeof nextAction> | "sign-in" | "stop" | "correct-input"; status?: number };
 
-function positiveDecimal(value: string) {
-  return typeof value === "string" && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
+const maxInt64 = 9223372036854775807n;
+
+function positiveDecimal(value: string, maximum = maxInt64) {
+  return typeof value === "string" && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= maximum;
+}
+
+function validTitle(value: string) {
+  return typeof value === "string" && value.length > 0 && !/[\0\p{Surrogate}]/u.test(value) &&
+    new TextEncoder().encode(value).length <= 512;
 }
 
 function failure(status: number, problem?: components["schemas"]["Problem"]): Outcome {
@@ -73,7 +80,7 @@ export function notesClient({ trustedOrigins, baseUrl, id, session }: Editor) {
       if (action === "sign-in" || action === "stop") return { action, status } as const;
       return { action: "read-again", status } as const;
     }
-    if (!data || !positiveDecimal(data.revision) || typeof data.title !== "string") {
+    if (!data || !positiveDecimal(data.revision) || !validTitle(data.title)) {
       return { action: "reconcile", status } as const;
     }
     if (!current || BigInt(data.revision) > BigInt(current.revision)) current = Object.freeze(data);
@@ -87,8 +94,9 @@ export function notesClient({ trustedOrigins, baseUrl, id, session }: Editor) {
     const { base, title, key, deadline } = command;
     const remaining = deadline - Date.now();
     if (!Number.isSafeInteger(deadline) || remaining <= 0) return { action: "stop" };
-    if (!positiveDecimal(base?.revision) || typeof base.title !== "string" || typeof title !== "string" ||
-        typeof key !== "string" || !/^"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"$/.test(key)) {
+    if (!positiveDecimal(base?.revision, maxInt64 - 1n) || !validTitle(base.title) || !validTitle(title) ||
+        typeof key !== "string" || key === '"00000000-0000-0000-0000-000000000000"' ||
+        !/^"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"$/i.test(key)) {
       return { action: "reconcile" };
     }
     let status: number | undefined;
