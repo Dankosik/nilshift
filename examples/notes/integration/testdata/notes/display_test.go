@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -171,6 +172,7 @@ type previewEnv struct {
 	admin    *goredis.Client
 	trace    *previewTrace
 	before   Note
+	after    Note
 }
 
 func newDisplayCache(t *testing.T) *goredis.Client {
@@ -253,6 +255,7 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 		admin:    admin,
 		trace:    trace,
 		before:   Note{Title: "before", Revision: 1},
+		after:    Note{Title: "after", Revision: 2},
 	}
 }
 
@@ -265,6 +268,44 @@ func TestPreview(t *testing.T) {
 	t.Run("late_set", func(t *testing.T) { env.lateSet(t, ctx) })
 	t.Run("contention", func(t *testing.T) { env.contention(t, ctx) })
 	t.Run("pools", func(t *testing.T) { env.pools(t, ctx) })
+	t.Run("canceled_rename", func(t *testing.T) { env.canceledRename(t, ctx) })
+}
+
+func (e *previewEnv) canceledRename(t *testing.T, ctx context.Context) {
+	view := NewPreview(e.notes, e.cache)
+	editor := Notes{DB: e.writer, SpaceID: 1, preview: view}
+	edit := Edit{ID: 142, Actor: 7, Expected: 1, Op: [16]byte{142}, Title: "after"}
+	e.trace.reset()
+	e.trace.show(t, ctx, view, edit.ID, e.before, nil, "get source set")
+	cancelAfter := func(phase string) (EditResult, error) {
+		call, cancel := context.WithCancel(ctx)
+		defer cancel()
+		logs := phaseLog{cancelAfter: phase, cancel: cancel}
+		defer slog.SetDefault(slog.Default())
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		result, err := editor.Rename(call, edit)
+		if !errors.Is(call.Err(), context.Canceled) {
+			t.Fatalf("missed cancellation after %s", phase)
+		}
+		return result, err
+	}
+	if result, err := cancelAfter("write"); !errors.Is(err, context.Canceled) || result != (EditResult{}) {
+		t.Fatal("canceled write exposed a provisional revision")
+	}
+	var rolledBack bool
+	if err := e.observer.QueryRow(ctx, `SELECT revision=1 AND title='before'
+		AND NOT EXISTS(SELECT FROM app.edit WHERE space_id=1 AND note_id=142)
+		FROM app.note WHERE space_id=1 AND id=142`).Scan(&rolledBack); err != nil || !rolledBack {
+		t.Fatal("canceled write was not rolled back")
+	}
+	e.trace.show(t, ctx, view, edit.ID, e.before, nil, "get")
+	if result, err := cancelAfter("commit"); err != nil || result != (EditResult{Revision: 2, Changed: true}) {
+		t.Fatal("cancellation after commit lost the confirmed revision")
+	}
+	e.trace.show(t, ctx, view, edit.ID, e.before, nil, "get")
+	if got, err := editor.Get(ctx, edit.ID); err != nil || got != e.after {
+		t.Fatal("direct read did not see the confirmed change")
+	}
 }
 
 func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
