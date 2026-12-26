@@ -217,6 +217,7 @@ func (s *dispatchSuite) runUntil(t *testing.T, sender mailworker.Sender, cond st
 func TestInvitationDispatch(t *testing.T) {
 	s := newDispatchSuite(t)
 	t.Run("schemaAndAccessGuards", s.testSchemaAndAccessGuards)
+	t.Run("retryAfterLostReply", s.testRetryAfterLostReply)
 	t.Run("defaultMailConcurrency", s.testDefaultMailConcurrency)
 	t.Run("smtpDispatch", s.testSMTPDispatch)
 	t.Run("concurrentSubmission", s.testConcurrentSubmission)
@@ -704,6 +705,28 @@ func (s *dispatchSuite) testSchemaAndAccessGuards(t *testing.T) {
 		t.Fatalf("missing mail source grant: %v", err)
 	}
 	s.exec(t, "GRANT SELECT ON app.invitation_mail_source TO invitations_worker")
+}
+
+func (s *dispatchSuite) testRetryAfterLostReply(t *testing.T) {
+	invitation := uuid.New().String()
+	delivery := s.createInvitation(t, invitation, "lost@example.test")
+	var job int64
+	check(t, s.admin.QueryRow(t.Context(), `SELECT id FROM app.river_job
+		WHERE args->>'delivery_id'=$1 AND state='available' AND attempt=0`, delivery).Scan(&job))
+	before := s.mailSrv.callsTotal()
+	s.mailSrv.queue(delivery, stubMailAction{dropAfterAccept: true})
+	s.runUntil(t, s.client, `SELECT EXISTS (
+		SELECT FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
+		WHERE d.delivery_id=$1 AND d.status='sent' AND j.state='completed')`, delivery)
+	accepted, ok := s.mailSrv.byKey(delivery)
+	if !ok || s.mailSrv.callsFor(delivery) != 2 || s.mailSrv.callsTotal() != before+2 {
+		t.Fatal("expected exactly two POSTs with the original delivery key")
+	}
+	s.assertSQL(t, `SELECT count(*)=1 AND bool_and(d.delivery_id=$2 AND d.status='sent' AND d.attempt_count=2
+			AND d.provider_name='resend' AND d.provider_message_id=$3 AND d.last_error_code IS NULL
+			AND d.river_job_id=$4 AND j.id=$4 AND j.state='completed' AND j.attempt=2)
+		FROM app.mail_deliveries d LEFT JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
+		WHERE d.source_id=$1`, invitation, delivery, accepted.ID, job)
 }
 
 func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {

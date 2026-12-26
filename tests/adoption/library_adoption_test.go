@@ -119,6 +119,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		{Package: module + "/internal/platform/telemetry/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
 		{Package: module + "/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
 		{Package: module + "/internal/platform/web", Test: "TestLocalServer"},
+		{Package: module + "/internal/platform/web/webtest", Test: "TestLoseReply"},
 		{Package: module + "/" + standaloneProductApp + "/cmd/standalone", Test: "TestLoadsCheckedInConfig"},
 		{Package: module + "/" + standaloneProductApp + "/internal/handler", Test: "TestHTTPOperation"},
 	}
@@ -209,6 +210,7 @@ func assertStandaloneExecutedTests(t *testing.T, full, selected *adoptedStandalo
 			strings.HasPrefix(rel, "internal/platform/service/") ||
 			strings.HasPrefix(rel, "internal/platform/telemetry/") ||
 			rel == "internal/platform/web" ||
+			strings.HasPrefix(rel, "internal/platform/web/") ||
 			strings.HasPrefix(rel, standaloneProductApp+"/")
 	}
 	fullTests := make(map[adoptiontest.RequiredTest]bool)
@@ -269,6 +271,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"internal/platform/peer",
 		"internal/platform/postgres",
 		"internal/platform/redis",
+		"internal/platform/web/webtest",
 		"internal/platform/worker",
 	}
 
@@ -279,7 +282,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		deps := adoptiontest.Paths(product.deps)
 		mods := adoptiontest.Paths(product.mods)
 		deps.Reject(t, forbiddenModules...)
-		deps.Reject(t, product.module+"/internal/platform/telemetry")
+		deps.Reject(t, "testing", product.module+"/internal/platform/telemetry")
 		mods.Reject(t, forbiddenModules...)
 		if !deps.Has(product.module + "/internal/platform/httpapi") {
 			t.Fatalf("%s Standalone does not use the product's HTTP runner", product.name)

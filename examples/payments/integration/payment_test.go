@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -33,6 +32,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/web/webtest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -146,40 +146,36 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 	}
 	_, err = admin.Exec(ctx, "ALTER TABLE app.payments DROP CONSTRAINT private_failure")
 	check(t, err)
-	lost := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		srv.ServeHTTP(httptest.NewRecorder(), r)
-		panic(http.ErrAbortHandler)
-	}))
-	defer lost.Close()
-	raw, err := json.Marshal(payload)
+	lost, err := webtest.LoseReply(srv, paymentRequest(t, baseURL, idemKey, payload))
 	check(t, err)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, lost.URL+"/v1/payments", bytes.NewReader(raw))
-	check(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", `"`+idemKey+`"`)
-	if resp, err := lost.Client().Do(req); err == nil {
-		_ = resp.Body.Close()
-		t.Fatal("expected a lost acceptance")
-	}
-	var originalID string
-	check(t, admin.QueryRow(ctx, "SELECT payment_id::text FROM app.payments WHERE reservation_id=$1", resID).Scan(&originalID))
-	st, body, location := postPayment(t, baseURL, idemKey, payload)
-	if st != http.StatusAccepted {
-		t.Fatalf("POST /v1/payments = %d %s, want 202", st, body)
-	}
 	var accepted api.AcceptedPayment
-	check(t, json.Unmarshal(body, &accepted, json.RejectUnknownMembers(true)))
-	if accepted.PaymentID != originalID || !accepted.Status.Valid() || accepted.Status != "pending" || location != "/v1/payments/"+originalID ||
+	if lost.StatusCode != http.StatusAccepted || lost.Header.Get("Retry-After") != "1" ||
+		json.Unmarshal(lost.Body, &accepted, json.RejectUnknownMembers(true)) != nil || !accepted.Status.Valid() ||
+		accepted.Status != "pending" || lost.Header.Get("Location") != "/v1/payments/"+accepted.PaymentID ||
 		accepted.ReservationID != resID || accepted.OrderID == nil || *accepted.OrderID != orderID {
-		t.Fatalf("recovered acceptance = %+v Location=%q", accepted, location)
+		t.Fatalf("invalid payment acceptance before disconnect (HTTP %d)", lost.StatusCode)
+	}
+	originalID := accepted.PaymentID
+	settlementJob := func() int64 {
+		t.Helper()
+		var id int64
+		check(t, admin.QueryRow(ctx, `SELECT j.id FROM app.payments p
+			JOIN app.request_receipt r ON r.response->>'payment_id'=p.payment_id::text
+			JOIN app.river_job j ON j.args->>'payment_id'=p.payment_id::text
+			WHERE p.reservation_id=$1 AND p.status='pending' AND r.response=$2::jsonb
+			AND r.operation='payment.start' AND r.http_status=202 AND r.idempotency_key=$3
+			AND j.queue='payments' AND j.kind='payment_settle_v1' AND j.state='available' AND j.attempt=0
+			AND (SELECT count(*) FROM app.payments)=1 AND (SELECT count(*) FROM app.request_receipt)=1
+			AND (SELECT count(*) FROM app.river_job)=1`, resID, lost.Body, idemKey).Scan(&id))
+		return id
+	}
+	jobID := settlementJob()
+	st, body, location := postPayment(t, baseURL, idemKey, payload)
+	if st != http.StatusAccepted || !bytes.Equal(body, lost.Body) || location != lost.Header.Get("Location") || settlementJob() != jobID {
+		t.Fatalf("replay changed the accepted payment or its settlement job (HTTP %d)", st)
 	}
 	assertPayment(t, baseURL+location, "pending", "1")
 	reader := pgtest.DiagnosticReader(t, admin, "payments_saga.sql")
-	var jobID int64
-	var state string
-	check(t, admin.QueryRow(ctx, `SELECT id, state::text FROM app.river_job
-		WHERE queue='payments' AND kind='payment_settle_v1' AND args->>'payment_id'=$1`,
-		accepted.PaymentID).Scan(&jobID, &state))
 	t.Run("queued_before_worker_startup", func(t *testing.T) {
 		ctx := t.Context()
 		_, err := admin.Exec(ctx, `INSERT INTO app.river_job (kind,queue,args,max_attempts,metadata) VALUES
@@ -194,7 +190,7 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 			AND strpos(to_jsonb(p)::text, $4)=0
 			AND NOT (to_jsonb(p) ?| ARRAY['payment_token','args','metadata','errors'])) IS TRUE
 			FROM diagnostics.payments_saga p WHERE payment_id=$1`,
-			accepted.PaymentID, jobID, state, payload["payment_token"]).Scan(&visible))
+			accepted.PaymentID, jobID, "available", payload["payment_token"]).Scan(&visible))
 		_, err = admin.Exec(ctx, `DELETE FROM app.river_job WHERE metadata @> '{"decoy":true}'`)
 		check(t, err)
 		if !visible {
@@ -286,7 +282,7 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 	charges, statuses := gw.counts(accepted.PaymentID)
 	stReplay, bodyReplay, replayLocation := postPayment(t, baseURL, idemKey, payload)
 	if stReplay != http.StatusAccepted || !bytes.Equal(bodyReplay, body) || location != replayLocation {
-		t.Fatalf("late replay = %d %s Location=%q", stReplay, bodyReplay, replayLocation)
+		t.Fatalf("late replay changed the acceptance (HTTP %d)", stReplay)
 	}
 	assertPayment(t, baseURL+replayLocation, "succeeded", "")
 	if charges != 1 || statuses != 1 {
@@ -597,7 +593,7 @@ func waitReadyProc(t testing.TB, baseURL string, proc *probe.Process) {
 	check(t, err)
 }
 
-func postPayment(t testing.TB, baseURL, idemKey string, payload map[string]any) (int, []byte, string) {
+func paymentRequest(t testing.TB, baseURL, idemKey string, payload map[string]any) *http.Request {
 	t.Helper()
 	raw, err := json.Marshal(payload)
 	check(t, err)
@@ -605,7 +601,12 @@ func postPayment(t testing.TB, baseURL, idemKey string, payload map[string]any) 
 	check(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", `"`+idemKey+`"`)
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	return req
+}
+
+func postPayment(t testing.TB, baseURL, idemKey string, payload map[string]any) (int, []byte, string) {
+	t.Helper()
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(paymentRequest(t, baseURL, idemKey, payload))
 	check(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)

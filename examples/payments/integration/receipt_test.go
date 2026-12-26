@@ -3,6 +3,7 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
@@ -10,17 +11,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"uuid"
+
+	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/examples/payments"
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -37,6 +39,13 @@ func TestPaymentReceipt(t *testing.T) {
 	admin := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 	paymentSvc, err := svc.New(openPool(t, "payments", cluster.Config("payments_app")))
 	check(t, err)
+	prepare, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	first, err := paymentSvc.Pool.Acquire(prepare)
+	check(t, err)
+	err = paymentSvc.Pool.Ping(prepare)
+	first.Release()
+	check(t, err)
 	actor := svc.Actor{TenantID: uuid.New().String(), PrincipalID: uuid.New().String()}
 	key := uuid.New().String()
 	req := svc.StartRequest{
@@ -48,40 +57,25 @@ func TestPaymentReceipt(t *testing.T) {
 	slog.SetDefault(service.NewLogger(&logs))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	lock, err := admin.Begin(ctx)
-	check(t, err)
-	defer func() { _ = postgres.Rollback(ctx, lock) }()
-	_, err = lock.Exec(ctx, "LOCK TABLE app.request_receipt IN SHARE MODE")
-	check(t, err)
 	var attempts [2]struct {
 		result  svc.AcceptedPayment
 		outcome idempotency.Outcome
-		err     error
 	}
-	for i := range attempts {
-		wg.Go(func() {
-			a := &attempts[i]
-			a.result, a.outcome, a.err = paymentSvc.StartPayment(ctx, actor, key, req)
-		})
-	}
-	pgtest.AwaitSQL(t, admin, 2*time.Second, 5*time.Millisecond, `SELECT count(*)=2 FROM pg_locks
-		WHERE relation='app.request_receipt'::regclass AND mode='RowExclusiveLock' AND NOT granted`)
-	check(t, lock.Rollback(ctx))
-	wg.Wait()
+	check(t, postgrestest.ConcurrentWrites(ctx, admin, pgx.Identifier{"app", "request_receipt"}, len(attempts), func(ctx context.Context, i int) error {
+		result, outcome, err := paymentSvc.StartPayment(ctx, actor, key, req)
+		attempts[i].result, attempts[i].outcome = result, outcome
+		return err
+	}))
 	a, b := attempts[0], attempts[1]
-	check(t, a.err)
-	check(t, b.err)
 	if a.outcome == idempotency.OutcomeReplayedRace {
 		a, b = b, a
 	}
 	if a.result != b.result || a.outcome != idempotency.OutcomeCreated || b.outcome != idempotency.OutcomeReplayedRace {
-		t.Fatalf("concurrent payment outcomes = %+v", attempts)
+		t.Fatalf("concurrent payment outcomes = %q and %q, same result = %t", a.outcome, b.outcome, a.result == b.result)
 	}
 	var safe bool
 	check(t, admin.QueryRow(ctx, `SELECT (SELECT count(*)=1 FROM app.payments)
-		AND (SELECT count(*)=1 FROM app.river_job WHERE kind='payment_settle_v1' AND args->>'payment_id'=$1)
+		AND (SELECT count(*)=1 AND bool_and(kind='payment_settle_v1' AND args->>'payment_id'=$1) FROM app.river_job)
 		AND count(*)=1 AND bool_and(response->>'payment_id'=$1 AND strpos(to_jsonb(r)::text,$2)=0)
 		FROM app.request_receipt r`, a.result.PaymentID, req.PaymentToken).Scan(&safe))
 	if !safe {
