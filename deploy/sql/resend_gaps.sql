@@ -3,7 +3,7 @@ SELECT
     a.source_id,
     a.delivery_id,
     a.authorized_at,
-    a.hold_reason,
+    a.hold_reason IS NOT NULL AS held,
     b.email_id IS NULL AS needs_binding,
     d.status AS send_status
 FROM app.resend_attempts AS a

@@ -72,7 +72,7 @@ func TestResendGaps(t *testing.T) {
 		t.Fatal("another source could use this delivery binding")
 	}
 	remaining(4)
-	expect(t, reader, `SELECT needs_binding FROM diagnostics.resend_gaps WHERE delivery_id=$1`, lost)
+	expect(t, reader, `SELECT needs_binding AND NOT held FROM diagnostics.resend_gaps WHERE delivery_id=$1`, lost)
 	if _, err := recovery.Reconcile(ctx, s.pool, tracker, g, lost); !errors.Is(err, delivery.ErrUnconfirmed) || s.mailSrv.callsTotal() != before {
 		t.Fatal("looked up or reconstructed an email ID without evidence")
 	}
