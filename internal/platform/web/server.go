@@ -241,16 +241,20 @@ func loadServerCert(files TLS) (*tls.Certificate, error) {
 		return nil, ErrTrust
 	}
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		return nil, ErrTrust
-	}
-	leaf, now := cert.Leaf, time.Now()
-	if leaf == nil || now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) ||
-		(len(leaf.ExtKeyUsage) > 0 || len(leaf.UnknownExtKeyUsage) > 0) &&
-			!slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny) {
+	if err != nil || !validServerLeaf(cert.Leaf, time.Now()) {
 		return nil, ErrTrust
 	}
 	return &cert, nil
+}
+
+func validServerLeaf(leaf *x509.Certificate, now time.Time) bool {
+	if leaf == nil || now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return false
+	}
+	if len(leaf.ExtKeyUsage) == 0 && len(leaf.UnknownExtKeyUsage) == 0 {
+		return true
+	}
+	return slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) || slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny)
 }
 
 type (
@@ -293,7 +297,7 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		labeler:        labeler,
 		traceparent:    correlation.Traceparent(ctx),
 		noStore:        s.noStore,
-		unreadBody:     r.ProtoMajor == 1 && r.ContentLength != 0,
+		unreadBody:     hasHTTP1Body(r),
 	}
 	var (
 		probeRoute  string
@@ -302,7 +306,9 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 	defer func() {
 		panicked := recover() != nil
 		route := resolveRoute(probeRoute, capturedPattern, r.Pattern)
-		if finishObservation(obsReq, rw, route, start, interrupted, panicked) {
+		abort := rw.finalize(interrupted, panicked)
+		rw.recordObservation(obsReq, route, time.Since(start), interrupted, panicked, abort)
+		if abort {
 			panic(http.ErrAbortHandler)
 		}
 	}()
@@ -383,16 +389,17 @@ func isExactProbe(r *http.Request, target string) bool {
 	return r.Method == http.MethodGet && r.URL.Path == target && r.URL.EscapedPath() == target
 }
 
+func hasHTTP1Body(r *http.Request) bool {
+	return r.ProtoMajor == 1 && r.ContentLength != 0
+}
+
 func CloseUnread(w http.ResponseWriter, r *http.Request) {
-	if r.ProtoMajor == 1 && r.ContentLength != 0 {
+	if hasHTTP1Body(r) {
 		w.Header().Set("Connection", "close")
 	}
 }
 
 func (s *Server) isDraining() bool {
-	if s == nil {
-		return false
-	}
 	ctxPtr := s.serveCtx.Load()
 	return ctxPtr != nil && (*ctxPtr).Err() != nil
 }
@@ -435,15 +442,14 @@ func resolveRoute(probe, captured, direct string) string {
 
 type response struct {
 	http.ResponseWriter
-	labeler       *otelhttp.Labeler
-	status        int
-	code          string
-	traceparent   string
-	noStore       bool
-	unreadBody    bool
-	informational bool
-	writeFailed   bool
-	discardBody   bool
+	labeler     *otelhttp.Labeler
+	status      int
+	code        string
+	traceparent string
+	noStore     bool
+	unreadBody  bool
+	writeFailed bool
+	discardBody bool
 }
 
 func (w *response) Unwrap() http.ResponseWriter {
@@ -485,18 +491,21 @@ func (w *response) prepareFinal() {
 	}
 }
 
+func isPlainHTTPError(status int, h http.Header) bool {
+	return (status == http.StatusNotFound || status == http.StatusMethodNotAllowed) &&
+		h.Get("Content-Type") == "text/plain; charset=utf-8" &&
+		h.Get("X-Content-Type-Options") == "nosniff"
+}
+
 func (w *response) WriteHeader(status int) {
 	if w.status != 0 {
 		return
 	}
 	if status < http.StatusOK && status != http.StatusSwitchingProtocols {
 		w.ResponseWriter.WriteHeader(status)
-		w.informational = true
 		return
 	}
-	if (status == http.StatusNotFound || status == http.StatusMethodNotAllowed) &&
-		w.Header().Get("Content-Type") == "text/plain; charset=utf-8" &&
-		w.Header().Get("X-Content-Type-Options") == "nosniff" {
+	if isPlainHTTPError(status, w.Header()) {
 		w.Header().Del("X-Content-Type-Options")
 		Problem(w, status)
 		w.discardBody = true
@@ -521,12 +530,7 @@ func (w *response) Write(body []byte) (int, error) {
 		if _, hasType := w.Header()["Content-Type"]; !hasType && len(body) > 0 {
 			w.Header().Set("Content-Type", http.DetectContentType(body))
 		}
-		if w.informational {
-			w.WriteHeader(http.StatusOK)
-		} else {
-			w.prepareFinal()
-			w.status = http.StatusOK
-		}
+		w.WriteHeader(http.StatusOK)
 	}
 	n, err := w.ResponseWriter.Write(body)
 	if err != nil || n != len(body) {
@@ -562,47 +566,52 @@ func supportsFlush(w http.ResponseWriter) bool {
 	}
 }
 
-func finishObservation(obsReq *http.Request, rw *response, route string, start time.Time, interrupted error, panicked bool) bool {
+func (w *response) finalize(interrupted error, panicked bool) (abort bool) {
+	if w.status != 0 {
+		return panicked
+	}
+	if panicked || interrupted != nil {
+		clear(w.Header())
+		Problem(w, http.StatusInternalServerError)
+	} else {
+		w.WriteHeader(http.StatusOK)
+	}
+	return false
+}
+
+func (w *response) recordObservation(obsReq *http.Request, route string, elapsed time.Duration, interrupted error, panicked, abort bool) {
 	ctx := obsReq.Context()
 	span := trace.SpanFromContext(ctx)
 	if route != "unmatched" {
 		obsReq.Pattern = route
 	} else {
-		if rw.labeler != nil {
-			rw.labeler.Add(semconv.HTTPRoute(route))
+		if w.labeler != nil {
+			w.labeler.Add(semconv.HTTPRoute(route))
 		}
 		span.SetAttributes(semconv.HTTPRoute(route))
 		span.SetName(spanMethodName(obsReq.Method) + " " + route)
 	}
-	abort := panicked && rw.status != 0
-	if rw.status == 0 {
-		if panicked || interrupted != nil {
-			clear(rw.Header())
-			Problem(rw, http.StatusInternalServerError)
-		} else {
-			rw.WriteHeader(http.StatusOK)
-		}
-	}
-	elapsed := time.Since(start)
-	attrs := make([]slog.Attr, 0, 8)
-	attrs = append(attrs,
-		slog.String("method", logMethod(obsReq.Method)),
-		slog.String("route", route),
-		slog.Int("status", rw.status),
-		slog.Duration("duration", elapsed),
-		slog.Bool("panic", panicked),
-		slog.Bool("write_failed", rw.writeFailed),
-	)
-	if interrupted != nil && rw.status != http.StatusRequestTimeout {
-		attrs = append(attrs, slog.String("context", interrupted.Error()))
-	}
-	if rw.code != "" {
-		attrs = append(attrs, slog.String("code", rw.code))
-		span.SetAttributes(semconv.ErrorTypeKey.String(rw.code))
+	if w.code != "" {
+		span.SetAttributes(semconv.ErrorTypeKey.String(w.code))
 	}
 	if abort {
 		span.SetStatus(codes.Error, "panic")
 	}
+
+	attrs := make([]slog.Attr, 0, 8)
+	attrs = append(attrs,
+		slog.String("method", logMethod(obsReq.Method)),
+		slog.String("route", route),
+		slog.Int("status", w.status),
+		slog.Duration("duration", elapsed),
+		slog.Bool("panic", panicked),
+		slog.Bool("write_failed", w.writeFailed),
+	)
+	if interrupted != nil && w.status != http.StatusRequestTimeout {
+		attrs = append(attrs, slog.String("context", interrupted.Error()))
+	}
+	if w.code != "" {
+		attrs = append(attrs, slog.String("code", w.code))
+	}
 	slog.LogAttrs(ctx, slog.LevelInfo, "http request", attrs...)
-	return abort
 }
