@@ -134,8 +134,8 @@ func overlapCleanup(t *testing.T, s *seaweed.Server, cfg cleanup.Config, accepte
 	case <-arrived:
 	case <-ctx.Done():
 		t.Fatal("worker never checked V1")
-	case <-done:
-		t.Fatal("worker did not wait for V1 proof")
+	case err := <-done:
+		t.Fatalf("worker did not wait for V1 proof: %v", err)
 	}
 	report, err = fast.Run(ctx, 1)
 	close(release)
