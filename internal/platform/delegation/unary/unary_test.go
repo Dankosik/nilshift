@@ -358,10 +358,24 @@ func TestRefusalsBeforeClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
+	checkProblem(t, r, err, 500, "internal")
 	checkProblem(t, r, invoke(f.ctx, target, "forbidden", unary.Exchange), 403, "forbidden")
 	if f.iss.TokenRequests.Load() != 0 {
 		t.Fatal("exchanged a refused request")
 	}
+	t.Run("exhausted_reserve", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(f.ctx, budget.CallerReserve)
+		defer cancel()
+		if ctx.Err() != nil {
+			t.Fatal("HTTP parent must be live at entry")
+		}
+		reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
+		failure, ok := errors.AsType[*unary.Failure](err)
+		if !ok || failure.Stage != unary.Exchange || reply != nil || f.iss.TokenRequests.Load() != 0 || calls != 0 {
+			t.Fatalf("expected refusal at exchange, got %v, token requests=%d client calls=%d", err, f.iss.TokenRequests.Load(), calls)
+		}
+		checkProblem(t, r.WithContext(ctx), err, 504, "timeout")
+	})
 	t.Run("canceled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(f.ctx)
 		defer cancel()
