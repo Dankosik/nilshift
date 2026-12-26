@@ -209,6 +209,7 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 			{"remote_cancel_with_commit_loss", remoteCtx, errors.Join(context.Cause(remoteCtx), postgres.ErrCommitUnknown), "job_commit_unknown", "cancelled", otelcodes.Error},
 			{"remote_cancel_with_other_failure", remoteCtx, errors.Join(context.Canceled, errors.New(secret)), "job_failed", "cancelled", otelcodes.Error},
 			{"remote_cancel_snooze", remoteCtx, river.JobSnooze(time.Second), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
+			{"remote_cancel_snooze_with_cleanup_failure", remoteCtx, errors.Join(river.JobSnooze(time.Second), errors.New(secret)), "job_failed", "cancelled", otelcodes.Error},
 			{"remote_cancel_reason", remoteCtx, testReasonError("mail_retryable"), "mail_retryable", "cancelled", otelcodes.Error},
 			{"remote_cancel_unconfirmed", remoteCtx, unconfirmedError{context.Canceled}, "publication_unconfirmed", "cancelled", otelcodes.Error},
 			{"remote_cancel_commit_unknown", remoteCtx, fmt.Errorf("%s: %w", secret, postgres.ErrCommitUnknown), "job_commit_unknown", "cancelled", otelcodes.Error},

@@ -165,9 +165,8 @@ func classifyFailure(ctx context.Context, err error) attemptResult {
 	reason := safeReason(err)
 	if reason == nil {
 		switch {
-		case remote && isControlSignal(err, rivertype.ErrJobCancelledRemotely):
-			return cancelledAttempt(errRemoteCancel)
-		case remote && validSnooze && isControlSignal(err, snooze):
+		case remote && isControlSignal(err, rivertype.ErrJobCancelledRemotely),
+			validSnooze && isControlSignal(err, snooze):
 			return cancelledAttempt(errRemoteCancel)
 		case cancel == nil && interrupted(ctx, err):
 			if remote {
