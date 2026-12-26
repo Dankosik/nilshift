@@ -1,0 +1,105 @@
+package s3store
+
+import (
+	"crypto/tls"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go/logging"
+
+	"example.com/backend/internal/platform/endpoint"
+	"example.com/backend/internal/platform/secretfile"
+	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/tlsroots"
+)
+
+const ErrConfig = configerr.ProviderError("s3store")
+
+type Config struct {
+	Endpoint             string `json:"Endpoint" yaml:"Endpoint"`
+	Region               string `json:"Region" yaml:"Region"`
+	Bucket               string `json:"Bucket" yaml:"Bucket"`
+	CAFile               string `json:"CAFile" yaml:"CAFile"`
+	AccessKeyIDFile      string `json:"AccessKeyIDFile" yaml:"AccessKeyIDFile"`
+	SecretAccessKeyFile  string `json:"SecretAccessKeyFile" yaml:"SecretAccessKeyFile"`
+	RequestTimeoutMillis int64  `json:"RequestTimeoutMillis" yaml:"RequestTimeoutMillis"`
+}
+
+func (Config) String() string       { return "[redacted]" }
+func (Config) GoString() string     { return "s3store.Config{[redacted]}" }
+func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
+type Store struct {
+	sdk       *s3.Client
+	transport *http.Transport
+	bucket    string
+	timeout   time.Duration
+}
+
+func (Store) String() string        { return "[redacted]" }
+func (Store) GoString() string      { return "s3store.Store{[redacted]}" }
+func (*Store) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
+func New(cfg Config) (*Store, error) {
+	u, err := url.Parse(cfg.Endpoint)
+	if err != nil || u.Scheme != "https" || u.User != nil || !endpoint.ValidURLHost(u) ||
+		strings.ContainsAny(cfg.Endpoint, "?#") || (u.Path != "" && u.Path != "/") {
+		return nil, ErrConfig.Field("Endpoint")
+	}
+	if !endpoint.ValidDNSName(cfg.Region) || strings.Contains(cfg.Region, ".") {
+		return nil, ErrConfig.Field("Region")
+	}
+	if len(cfg.Bucket) < 3 || len(cfg.Bucket) > 63 || !endpoint.ValidDNSName(cfg.Bucket) {
+		return nil, ErrConfig.Field("Bucket")
+	}
+	if cfg.RequestTimeoutMillis <= 0 || cfg.RequestTimeoutMillis > (time.Duration(1<<63-1)).Milliseconds() {
+		return nil, ErrConfig.Field("RequestTimeoutMillis")
+	}
+	timeout := time.Duration(cfg.RequestTimeoutMillis) * time.Millisecond
+	roots, err := tlsroots.Load(cfg.CAFile)
+	if err != nil {
+		return nil, ErrConfig.Field("CAFile")
+	}
+	access, err := secretfile.Read(cfg.AccessKeyIDFile)
+	if err != nil || !strict.CleanText(access) || strings.ContainsFunc(access, unicode.IsSpace) {
+		return nil, ErrConfig.Field("AccessKeyIDFile")
+	}
+	secret, err := secretfile.Read(cfg.SecretAccessKeyFile)
+	if err != nil || !strict.CleanText(secret) || strings.ContainsFunc(secret, unicode.IsSpace) {
+		return nil, ErrConfig.Field("SecretAccessKeyFile")
+	}
+	transport := &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+		IdleConnTimeout:     time.Minute,
+		TLSHandshakeTimeout: timeout,
+		DisableCompression:  true,
+	}
+	sdk := s3.New(s3.Options{
+		BaseEndpoint: aws.String("https://" + u.Host), Region: cfg.Region, UsePathStyle: true,
+		Credentials: credentials.NewStaticCredentialsProvider(access, secret, ""),
+		Retryer:     aws.NopRetryer{}, Logger: logging.Nop{},
+		HTTPClient: &http.Client{
+			Transport: transport, Timeout: timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	})
+	return &Store{sdk: sdk, transport: transport, bucket: cfg.Bucket, timeout: timeout}, nil
+}
+
+func (s *Store) Client() *s3.Client { return s.sdk }
+
+func (s *Store) CloseIdleConnections() {
+	if s != nil && s.transport != nil {
+		s.transport.CloseIdleConnections()
+	}
+}
