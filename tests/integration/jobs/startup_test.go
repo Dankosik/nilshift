@@ -40,8 +40,10 @@ import (
 	"go.yaml.in/yaml/v3"
 	"google.golang.org/protobuf/proto"
 
+	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -237,6 +239,21 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		assertNoLeader(t, db)
 		pool.Close()
 		awaitWorkerSessionsClosed(t, db)
+	})
+
+	t.Run("relay_preserves_job_startup_failure", func(t *testing.T) {
+		pool := warmedRuntimeWorkerPool(t, c.Config("orders_worker"))
+		release := lockTableExclusive(t, c, "app.river_job")
+		defer release()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		runner := relay.Runner{Register: relay.SingleQueue(1)}
+		err := runner.RunWithPublisher(ctx, pool, (&jetstream.Client{}).Publish)
+		if !errors.Is(err, jobs.ErrStartup) || err.Error() != "job_startup_failed" {
+			t.Fatalf("relay startup under lock = %v, want job_startup_failed", err)
+		}
+		assertNoLeader(t, db)
 	})
 
 	t.Run("client_start_canceled", func(t *testing.T) {

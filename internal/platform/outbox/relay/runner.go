@@ -24,8 +24,6 @@ import (
 
 const startupTimeout = worker.StartupTimeout
 
-var errStartup = errors.New("job_startup_failed")
-
 type Config struct {
 	Postgres  postgres.Config   `yaml:"Postgres"`
 	JetStream broker.Config     `yaml:"JetStream"`
@@ -92,7 +90,7 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 		return r.runJobs(runCtx, pool, client.Publish)
 	})
 	if errors.Is(err, worker.ErrStartup) {
-		return errStartup
+		return jobs.ErrStartup
 	}
 	return err
 }
@@ -128,7 +126,7 @@ func (r Runner) runJobs(
 			return r.Authorize(workCtx, pool, jobID, pub)
 		}
 	}
-	return normalizeRunError(jobs.Run(ctx, pool, r.Register(w)))
+	return jobs.Run(ctx, pool, r.Register(w))
 }
 
 func (r Runner) execute(ctx context.Context, args []string, stderr io.Writer, defaultConfig string) int {
@@ -197,46 +195,23 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 		return jobs.ErrRegistry
 	}
 	if startup.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return errStartup
+		return jobs.ErrStartup
 	}
-	return fmt.Errorf("%w: %w", errStartup, err)
-}
-
-func normalizeRunError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, jobs.ErrRegistry) || errors.Is(err, jobs.ErrUnknownKind) ||
-		errors.Is(err, jobs.ErrDrainTimeout) || errors.Is(err, jobs.ErrAccess) ||
-		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
-	return fmt.Errorf("%w: %w", errStartup, err)
+	return fmt.Errorf("%w: %w", jobs.ErrStartup, err)
 }
 
 func reason(err error) string {
+	if reason, ok := jobs.KnownStartupReason(err); ok {
+		return reason
+	}
 	switch {
-	case errors.Is(err, jobs.ErrDrainTimeout):
-		return jobs.ErrDrainTimeout.Error()
-	case errors.Is(err, jobs.ErrRegistry):
-		return jobs.ErrRegistry.Error()
-	case errors.Is(err, jobs.ErrConfig), errors.Is(err, worker.ErrConfig), errors.Is(err, broker.ErrConfig):
+	case errors.Is(err, broker.ErrConfig):
 		return jobs.ErrConfig.Error()
-	case errors.Is(err, jobs.ErrAccess):
-		return jobs.ErrAccess.Error()
-	case errors.Is(err, jobs.ErrUnknownKind):
-		return jobs.StartupReason(jobs.ErrUnknownKind)
 	case errors.Is(err, broker.ErrUnavailable):
 		return broker.ErrUnavailable.Error()
-	case errors.Is(err, context.Canceled):
-		return "startup_canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "startup_timeout"
-	case errors.Is(err, errStartup), errors.Is(err, worker.ErrStartup):
-		return errStartup.Error()
 	case errors.Is(err, broker.ErrDrain):
 		return broker.ErrDrain.Error()
 	default:
-		return jobs.StartupReason(err)
+		return jobs.ErrStartup.Error()
 	}
 }

@@ -176,9 +176,9 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 		}{
 			{"explicit_jobs_err_access", jobs.ErrAccess, jobs.ErrAccess, nil, "job_access_check_failed", nil},
 			{"outbox_err_invalid", outbox.ErrInvalid, jobs.ErrRegistry, nil, "job_registry_invalid", nil},
-			{"postgres_target_as_startup", postgres.ErrTarget, errStartup, jobs.ErrAccess, "job_startup_failed", postgres.ErrTarget},
-			{"missing_table_not_access", &pgconn.PgError{Code: pgerrcode.UndefinedTable}, errStartup, jobs.ErrAccess, "job_startup_failed", nil},
-			{"internal_deadline_as_startup", context.DeadlineExceeded, errStartup, context.DeadlineExceeded, "job_startup_failed", nil},
+			{"postgres_target_as_startup", postgres.ErrTarget, jobs.ErrStartup, jobs.ErrAccess, "job_startup_failed", postgres.ErrTarget},
+			{"missing_table_not_access", &pgconn.PgError{Code: pgerrcode.UndefinedTable}, jobs.ErrStartup, jobs.ErrAccess, "job_startup_failed", nil},
+			{"internal_deadline_as_startup", context.DeadlineExceeded, jobs.ErrStartup, context.DeadlineExceeded, "job_startup_failed", nil},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := Runner{
@@ -215,8 +215,8 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 	t.Run("river_access_query_failure_wrapped_as_err_startup_over_drain", func(t *testing.T) {
 		r := Runner{CheckAccess: noopCheckAccess, Authorize: noopAuthorize, Register: SingleQueue(1)}
 		err := r.RunWithPublisher(t.Context(), pool, noopPublish)
-		if !errors.Is(err, errStartup) {
-			t.Fatalf("RunWithPublisher against unreachable PG = %v, want errStartup", err)
+		if !errors.Is(err, jobs.ErrStartup) {
+			t.Fatalf("RunWithPublisher against unreachable PG = %v, want jobs.ErrStartup", err)
 		}
 		if got := reason(errors.Join(err, broker.ErrDrain)); got != "job_startup_failed" {
 			t.Fatalf("reason(joined river startup + drain) = %q, want job_startup_failed", got)
@@ -396,7 +396,7 @@ func TestExecuteFlagsRedactionAndReasonPrecedence(t *testing.T) {
 			{"unavailable_over_drain", errors.Join(broker.ErrUnavailable, broker.ErrDrain), 1, "orders worker failed jetstream_unavailable\n"},
 			{"canceled_over_drain", errors.Join(context.Canceled, broker.ErrDrain), 1, "orders worker failed startup_canceled\n"},
 			{"startup_timeout", context.DeadlineExceeded, 1, "orders worker failed startup_timeout\n"},
-			{"startup_over_drain", errors.Join(errStartup, broker.ErrDrain), 1, "orders worker failed job_startup_failed\n"},
+			{"startup_over_drain", errors.Join(jobs.ErrStartup, broker.ErrDrain), 1, "orders worker failed job_startup_failed\n"},
 			{"jetstream_drain", broker.ErrDrain, 1, "orders worker failed jetstream_drain\n"},
 			{"raw_secret_error_redacted", errors.New("raw sql " + canaryMarker), 1, "orders worker failed job_startup_failed\n"},
 		} {

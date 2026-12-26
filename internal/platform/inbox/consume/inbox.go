@@ -51,7 +51,7 @@ func ApplyTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, effe
 	if inserted {
 		return effect(ctx, tx)
 	}
-	deliveryLogger(d).InfoContext(ctx, "inbox_duplicate")
+	deliveryLogger(d).InfoContext(ctx, "inbox_duplicate", slog.String("event_id", id.ID))
 	return nil
 }
 

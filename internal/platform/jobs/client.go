@@ -28,27 +28,36 @@ var (
 	ErrDrainTimeout = worker.ErrDrainTimeout
 	ErrAccess       = enqueue.ErrAccess
 
-	errStartup = errors.New("job_startup_failed")
+	ErrStartup = errors.New("job_startup_failed")
 )
 
 func StartupReason(err error) string {
+	if reason, ok := KnownStartupReason(err); ok {
+		return reason
+	}
+	return ErrStartup.Error()
+}
+
+func KnownStartupReason(err error) (string, bool) {
 	switch {
 	case errors.Is(err, ErrConfig), errors.Is(err, worker.ErrConfig):
-		return ErrConfig.Error()
+		return ErrConfig.Error(), true
 	case errors.Is(err, ErrRegistry):
-		return ErrRegistry.Error()
+		return ErrRegistry.Error(), true
 	case errors.Is(err, ErrUnknownKind):
-		return "job_kind_unregistered, restore a worker with compatible job decoders before retrying"
+		return "job_kind_unregistered, restore a worker with compatible job decoders before retrying", true
 	case errors.Is(err, ErrAccess):
-		return ErrAccess.Error()
+		return ErrAccess.Error(), true
 	case errors.Is(err, ErrDrainTimeout):
-		return ErrDrainTimeout.Error()
+		return ErrDrainTimeout.Error(), true
 	case errors.Is(err, context.Canceled):
-		return "startup_canceled"
+		return "startup_canceled", true
 	case errors.Is(err, context.DeadlineExceeded):
-		return "startup_timeout"
+		return "startup_timeout", true
+	case errors.Is(err, ErrStartup), errors.Is(err, worker.ErrStartup):
+		return ErrStartup.Error(), true
 	default:
-		return errStartup.Error()
+		return "", false
 	}
 }
 
@@ -137,7 +146,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		return errStartup
+		return ErrStartup
 	}
 	var stopErr error
 	if startErr := ctx.Err(); startErr != nil {
@@ -171,7 +180,7 @@ func (r *Registry) checkDatabase(ctx context.Context, pool *pgxpool.Pool) error 
 		if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == pgerrcode.InsufficientPrivilege {
 			return ErrAccess
 		}
-		return errStartup
+		return ErrStartup
 	}
 	if unknown {
 		return ErrUnknownKind
