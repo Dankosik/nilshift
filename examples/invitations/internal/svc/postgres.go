@@ -2,8 +2,11 @@ package svc
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/idempotency"
@@ -71,7 +74,21 @@ func (inv Invitations) CheckSchema(ctx context.Context) error {
 	if err == nil {
 		err = idempotency.CheckSaveSchema(ctx, inv.DB)
 	}
-	return inv.observer().Observe(ctx, "schema", start, err)
+	return inv.observeSchema(ctx, start, err)
+}
+
+func (inv Invitations) observeSchema(ctx context.Context, start time.Time, err error) error {
+	err = inv.observer().Observe(ctx, "schema", start, err)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if pg, ok := errors.AsType[*pgconn.PgError](err); ok {
+		switch pg.Code {
+		case pgerrcode.InsufficientPrivilege, pgerrcode.InvalidColumnReference, pgerrcode.UndefinedTable:
+			return postgres.ErrTarget
+		}
+	}
+	return err
 }
 
 func (inv Invitations) CheckStoreAccess(ctx context.Context) error {

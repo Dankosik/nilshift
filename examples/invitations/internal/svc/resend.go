@@ -7,9 +7,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/examples/invitations/internal/notice"
 	"example.com/backend/internal/platform/idempotency"
@@ -105,14 +103,7 @@ func (inv Invitations) CheckSchemaWithResend(ctx context.Context) error {
 	if err == nil {
 		_, err = inv.DB.Exec(ctx, "EXPLAIN "+claimResendSQL, nil)
 	}
-	err = inv.observer().Observe(ctx, "schema", start, err)
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok {
-		switch pg.Code {
-		case pgerrcode.InsufficientPrivilege, pgerrcode.InvalidColumnReference, pgerrcode.UndefinedTable:
-			return postgres.ErrTarget
-		}
-	}
-	return err
+	return inv.observeSchema(ctx, start, err)
 }
 
 func (inv Invitations) CheckResendAccess(ctx context.Context) error {

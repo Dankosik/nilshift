@@ -52,8 +52,8 @@ func TestInvitationHistory(t *testing.T) {
 		t.Cleanup(opened.Close)
 		check(t, opened.CheckStartup(ctx))
 		site.exec(t, "ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey")
-		if err := opened.CheckStartup(ctx); err == nil {
-			t.Fatal("creation admitted without a unique receipt key")
+		if err := opened.CheckStartup(ctx); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("startup without a unique receipt key: got %T, want postgres target rejection", err)
 		}
 		site.exec(t, "ALTER TABLE app.request_receipt ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)")
 		check(t, opened.CheckStartup(ctx))
