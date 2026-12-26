@@ -105,7 +105,7 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 		if err := ctx.Err(); err != nil {
 			return Note{}, err
 		}
-		ch := p.sharedLoad(key, id, disposition)
+		ch := p.sharedLoad(key, id, disposition) //nolint:contextcheck // Shared work must not inherit request values or cancellation.
 		select {
 		case <-ctx.Done():
 			detached = true
