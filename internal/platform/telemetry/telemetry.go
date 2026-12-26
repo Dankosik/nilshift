@@ -57,7 +57,7 @@ func (c Config) validateAndLoadRoots() (*x509.CertPool, error) {
 	if _, _, err := endpoint.Target(c.Endpoint); err != nil {
 		return nil, fmt.Errorf("%w: invalid Endpoint", ErrConfig)
 	}
-	if c.CAFile == "system" {
+	if c.CAFile == tlsroots.System {
 		return nil, fmt.Errorf("%w: CAFile requires explicit trust roots", ErrConfig)
 	}
 	if math.IsNaN(c.SampleRatio) || c.SampleRatio <= 0 || c.SampleRatio > 1 {

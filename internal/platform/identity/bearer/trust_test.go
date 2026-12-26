@@ -836,6 +836,9 @@ func TestOpenTrustDistinguishesConfigFromProviderOutageAndSupportsSystemCA(t *te
 			if errors.Is(err, tlsroots.ErrInvalid) || errors.Is(err, tlsroots.ErrRead) || errors.Is(err, tlsroots.ErrNotRegular) {
 				t.Fatalf("OpenTrust(%s) leaked tlsroots sentinel: %v", name, err)
 			}
+			if !strings.Contains(err.Error(), "CA file") {
+				t.Fatalf("OpenTrust(%s) did not identify the configured CA file: %v", name, err)
+			}
 			if strings.Contains(err.Error(), canary) || strings.Contains(err.Error(), dir) {
 				t.Fatalf("OpenTrust(%s) disclosed path or content: %q", name, err.Error())
 			}
