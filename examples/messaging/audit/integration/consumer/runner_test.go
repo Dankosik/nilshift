@@ -3,8 +3,10 @@
 package consumer_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/url"
 	"strings"
@@ -490,6 +492,10 @@ func (e *runnerEnv) testLostAckAfterCommit(t *testing.T) {
 	proxyCfg := e.baseCfg
 	proxyCfg.JetStream.URL = "tls://" + dropProxy.Addr()
 
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	runCtx, stopRun := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	var runWG sync.WaitGroup
@@ -514,6 +520,10 @@ func (e *runnerEnv) testLostAckAfterCommit(t *testing.T) {
 	runWG.Wait()
 	if !errors.Is(runErr, jetstream.ErrDrain) {
 		t.Fatalf("lost ACK + broken broker drain = %v, want jetstream.ErrDrain", runErr)
+	}
+	if !strings.Contains(logs.String(), "msg=inbox_ack_uncertain ") ||
+		!strings.Contains(logs.String(), "broker_cause=connection") || strings.Contains(logs.String(), "processing_cause=") {
+		t.Fatalf("lost ACK did not report a broker connection failure: %s", logs.String())
 	}
 	e.awaitReleased(t, 0, func(int64) bool { return true })
 	e.expectApplied(t, p)

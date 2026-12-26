@@ -3,10 +3,12 @@
 package resilience_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
@@ -95,7 +97,7 @@ func TestInboxCommitSignals(t *testing.T) {
 	}()
 	_, err = admin.Exec(ctx, `CREATE FUNCTION app.reject_commit() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
-			RAISE EXCEPTION USING ERRCODE=current_setting('test.sqlstate');
+			RAISE EXCEPTION USING ERRCODE=current_setting('test.sqlstate'), MESSAGE='private-sql-marker';
 		END $$;
 		CREATE CONSTRAINT TRIGGER reject_commit AFTER INSERT ON app.audit_entry
 		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
@@ -158,9 +160,28 @@ func TestInboxCommitSignals(t *testing.T) {
 			t.Fatalf("commit %q: %d unexpected broker signals", code, n)
 		}
 	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	send(samples["legacy"], 1)
 	receive(pgerrcode.SerializationFailure, "-NAK {", 1, 1)
 	receive(pgerrcode.StatementCompletionUnknown, "", 2, 1)
+	var aborted, uncertain bool
+	for line := range strings.Lines(logs.String()) {
+		if strings.Contains(line, "private-sql-marker") {
+			t.Fatal("subscriber logged private SQL details")
+		}
+		if strings.Contains(line, "msg=inbox_retry ") && strings.Contains(line, "processing_cause=40001") {
+			aborted = true
+		}
+		if strings.Contains(line, "msg=inbox_uncertain ") && strings.Contains(line, "processing_cause=unknown") {
+			uncertain = true
+		}
+	}
+	if !aborted || !uncertain {
+		t.Fatalf("missing commit diagnostics: aborted=%t uncertain=%t", aborted, uncertain)
+	}
 	var ok bool
 	requireSubscriber(t, admin.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM app.inbox)
 		AND NOT EXISTS(SELECT FROM app.audit_entry) AND NOT EXISTS(SELECT FROM app.inbox_quarantine)`).Scan(&ok))
@@ -176,5 +197,22 @@ func TestInboxCommitSignals(t *testing.T) {
 		AND (SELECT count(*)=1 FROM app.inbox_quarantine WHERE stream_sequence=2 AND failure_code='conflict')`).Scan(&ok))
 	if !ok {
 		t.Fatal("expected one effect and one quarantined conflict")
+	}
+
+	send(samples["current"], 3)
+	logs.Reset()
+	run, stop := context.WithTimeout(ctx, 7*time.Second)
+	defer stop()
+	err = runner.Run(run, sub, logicalConsumer, generation, func(context.Context, pgx.Tx, inbox.Delivery) error {
+		stop()
+		subscriber.Conn.Close()
+		return fmt.Errorf("private-handler-marker: %w", context.DeadlineExceeded)
+	})
+	requireSubscriber(t, err)
+	if strings.Contains(logs.String(), "private-handler-marker") ||
+		!strings.Contains(logs.String(), "msg=inbox_retry_uncertain ") ||
+		!strings.Contains(logs.String(), "processing_cause=deadline") ||
+		!strings.Contains(logs.String(), "broker_cause=connection") {
+		t.Fatal("failed retry must distinguish handler timeout from broker disconnect without leaking details")
 	}
 }
