@@ -5,9 +5,16 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/stripe/stripe-go/v87"
+
+	"example.com/backend/internal/platform/secretfile"
+	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/strict"
+	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
 
 var (
@@ -30,6 +37,21 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp.Body = http.MaxBytesReader(nil, resp.Body, 1<<20)
 	return resp, nil
+}
+
+func newTestClient(ctx context.Context, source stripehook.Source, keyFile string, transport http.RoundTripper, keyError func(configerr.Reason) error) (*stripe.Client, error) {
+	if source.LiveMode || !stripehook.ValidAccountID(source.AccountID) {
+		return nil, ErrAccount
+	}
+	key, err := secretfile.Read(keyFile)
+	if err != nil {
+		return nil, keyError(configerr.FileReason(err, secretfile.ErrInvalid))
+	}
+	token, ok := strings.CutPrefix(key, "rk_test_")
+	if !ok || token == "" || !strict.CleanText(token) || strings.ContainsFunc(token, unicode.IsSpace) {
+		return nil, keyError(configerr.Invalid)
+	}
+	return newClient(ctx, source.AccountID, key, transport)
 }
 
 func newClient(ctx context.Context, accountID, key string, transport http.RoundTripper) (*stripe.Client, error) {

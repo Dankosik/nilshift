@@ -23,11 +23,6 @@ import (
 type Status uint8
 
 const (
-	AccessSQL       = schema.AccessSQL
-	WorkerAccessSQL = schema.WorkerAccessSQL
-)
-
-const (
 	Supported Status = iota + 1
 	Unsubscribed
 	Incompatible

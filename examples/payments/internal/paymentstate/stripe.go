@@ -8,7 +8,10 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
-const StripeOwner = "paystripe"
+const (
+	StripeOwner        = "paystripe"
+	StripeWebhookScope = "payments"
+)
 
 func CheckStripe(ctx context.Context, pool *pgxpool.Pool, accountID string) error {
 	return postgres.CheckAccess(ctx, pool, `SELECT current_database()=$1

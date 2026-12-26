@@ -13,7 +13,6 @@ import (
 
 	jobsmigrate "example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -67,8 +66,8 @@ func setup(t *testing.T) database {
 func TestWebhook(t *testing.T) {
 	db := setup(t)
 	t.Run("separate_permissions", func(t *testing.T) {
-		check(t, postgres.CheckAccess(t.Context(), db.app, "SELECT "+ingest.AccessSQL))
-		check(t, postgres.CheckAccess(t.Context(), db.worker, "SELECT "+ingest.WorkerAccessSQL))
+		check(t, postgres.CheckAccess(t.Context(), db.app, "SELECT "+schema.AccessSQL))
+		check(t, postgres.CheckAccess(t.Context(), db.worker, "SELECT "+schema.WorkerAccessSQL))
 		check(t, postgres.CheckAccess(t.Context(), db.app, `SELECT has_table_privilege('app.webhook_events','SELECT')
         AND NOT has_column_privilege('app.webhook_events','outcome','UPDATE')
         AND NOT has_column_privilege('app.webhook_conflicts','resolution','UPDATE')`))

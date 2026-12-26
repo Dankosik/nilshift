@@ -16,7 +16,7 @@ import (
 )
 
 func Redrive(ctx context.Context, pool *pgxpool.Pool, source stripe.Source, reader *stripepay.Reader, review ingest.Review) (string, error) {
-	if reader == nil || source.Scope != "payments" || source.LiveMode || !stripe.ValidAccountID(source.AccountID) {
+	if reader == nil || source.Scope != paymentstate.StripeWebhookScope || source.LiveMode || !stripe.ValidAccountID(source.AccountID) {
 		return "", ingest.ErrReview
 	}
 	if err := paymentstate.CheckStripe(ctx, pool, source.AccountID); err != nil {

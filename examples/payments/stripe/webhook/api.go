@@ -33,7 +33,7 @@ func (c Config) Validate() error {
 	if err := web.ValidateHTTPS(c.Server); err != nil {
 		return err
 	}
-	if time.Duration(c.TimeoutMillis)*time.Millisecond <= commitReserve || c.Stripe.Source.Scope != "payments" || c.Stripe.Source.LiveMode {
+	if time.Duration(c.TimeoutMillis)*time.Millisecond <= commitReserve || c.Stripe.Source.Scope != paymentstate.StripeWebhookScope || c.Stripe.Source.LiveMode {
 		return ingest.ErrConfig
 	}
 	if c.Telemetry != nil {

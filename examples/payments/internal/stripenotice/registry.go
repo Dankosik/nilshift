@@ -15,6 +15,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/webhook/ingest"
+	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/internal/platform/webhook/stripe"
 )
 
@@ -46,10 +47,10 @@ func Register(parent context.Context, pool *pgxpool.Pool, c stripepay.ReconcileC
 	if err != nil {
 		return nil, err
 	}
-	if err := jobs.CheckAccess(ctx, pool, "SELECT "+ingest.WorkerAccessSQL+" AND has_table_privilege('app.stripe_intents','SELECT')"); err != nil {
+	if err := jobs.CheckAccess(ctx, pool, "SELECT "+schema.WorkerAccessSQL+" AND has_table_privilege('app.stripe_intents','SELECT')"); err != nil {
 		return nil, err
 	}
-	source := stripe.Source{AccountID: c.AccountID, Scope: "payments"}
+	source := stripe.Source{AccountID: c.AccountID, Scope: paymentstate.StripeWebhookScope}
 	reader, err := stripepay.NewReader(ctx, source, c.ReadKeyFile, transport)
 	if err != nil {
 		return nil, err

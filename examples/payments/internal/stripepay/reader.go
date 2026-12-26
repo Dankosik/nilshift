@@ -6,12 +6,10 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/stripe/stripe-go/v87"
 
 	payworker "example.com/backend/examples/payments/worker"
-	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
@@ -22,27 +20,14 @@ type Reader struct {
 	accountID string
 }
 
-func NewReader(ctx context.Context, source stripehook.Source, apiKeyFile string, transport http.RoundTripper) (*Reader, error) {
-	client, err := newTestClient(ctx, source, apiKeyFile, transport)
+func NewReader(ctx context.Context, source stripehook.Source, readKeyFile string, transport http.RoundTripper) (*Reader, error) {
+	client, err := newTestClient(ctx, source, readKeyFile, transport, func(reason configerr.Reason) error {
+		return stripehook.ErrConfig.Field("ReadKeyFile", reason)
+	})
 	if err != nil {
 		return nil, err
 	}
 	return &Reader{client: client, accountID: source.AccountID}, nil
-}
-
-func newTestClient(ctx context.Context, source stripehook.Source, apiKeyFile string, transport http.RoundTripper) (*stripe.Client, error) {
-	if source.LiveMode || !stripehook.ValidAccountID(source.AccountID) {
-		return nil, ErrAccount
-	}
-	key, err := secretfile.Read(apiKeyFile)
-	if err != nil {
-		return nil, stripehook.ErrConfig.Field("APIKeyFile", configerr.FileReason(err, secretfile.ErrInvalid))
-	}
-	token, ok := strings.CutPrefix(key, "rk_test_")
-	if !ok || token == "" || !strict.CleanText(token) || strings.ContainsFunc(token, unicode.IsSpace) {
-		return nil, stripehook.ErrConfig.Field("APIKeyFile", configerr.Invalid)
-	}
-	return newClient(ctx, source.AccountID, key, transport)
 }
 
 func (r *Reader) Retrieve(ctx context.Context, b Binding) (payworker.ChargeResult, error) {

@@ -13,6 +13,7 @@ import (
 	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/webhook/ingest"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
@@ -36,7 +37,7 @@ func setup(ctx context.Context, pool *pgxpool.Pool, accountID string, publish Pu
 	r := jobs.NewRegistry()
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	jobs.RegisterMaintenance[ingest.Args](r)
-	jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
+	payworker.RegisterReconciliationSchedule(r)
 	settle, err := Settlement(ctx, pool, accountID, r, publish)
 	if err != nil {
 		return nil, nil, err
@@ -93,7 +94,9 @@ func Worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport
 		return nil, err
 	}
 	source := stripehook.Source{AccountID: cfg.AccountID}
-	client, err := newTestClient(startup, source, cfg.WriteKeyFile, transport)
+	client, err := newTestClient(startup, source, cfg.WriteKeyFile, transport, func(reason configerr.Reason) error {
+		return stripehook.ErrConfig.Field("WriteKeyFile", reason)
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -17,7 +17,7 @@ import (
 )
 
 func Enqueue(ctx context.Context, pool *pgxpool.Pool, accountID string, gap ingest.Gap, paymentID string) (int64, error) {
-	source := stripe.Source{AccountID: accountID, Scope: "payments"}
+	source := stripe.Source{AccountID: accountID, Scope: paymentstate.StripeWebhookScope}
 	if err := gap.Check(ctx, pool, source.ID()); err != nil {
 		return 0, err
 	}

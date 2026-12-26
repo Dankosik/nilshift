@@ -91,22 +91,22 @@ func registerWorker(ctx context.Context, maxWorkers int, worker *Worker) (*jobs.
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, worker)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
-	registerReconciliationSchedule(r)
+	RegisterReconciliationSchedule(r)
 	return r, nil
 }
 
 func RegisterMaintenance(r *jobs.Registry) {
 	jobs.RegisterMaintenance[payenqueue.Args](r)
 	jobs.RegisterMaintenance[payenqueue.ReconcileArgs](r)
-	registerReconciliationSchedule(r)
+	RegisterReconciliationSchedule(r)
 }
 
 func RegisterStripeMaintenance(r *jobs.Registry) {
 	jobs.RegisterMaintenance[payenqueue.StripeArgs](r)
 	jobs.RegisterMaintenance[payenqueue.ReconcileArgs](r)
-	registerReconciliationSchedule(r)
+	RegisterReconciliationSchedule(r)
 }
 
-func registerReconciliationSchedule(r *jobs.Registry) {
+func RegisterReconciliationSchedule(r *jobs.Registry) {
 	jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
 }
