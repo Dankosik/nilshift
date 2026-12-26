@@ -67,7 +67,7 @@ func samplePublication(t *testing.T) (outbox.PublishEventV1, string) {
 
 func TestCheck(t *testing.T) {
 	pub, draftID := samplePublication(t)
-	binding := pub.Binding()
+	binding := pub.BindingDigest()
 	const jobID int64 = 42
 
 	t.Run("valid", func(t *testing.T) {

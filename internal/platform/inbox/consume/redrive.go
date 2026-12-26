@@ -10,6 +10,8 @@ import (
 	"example.com/backend/internal/platform/event"
 )
 
+const investigating = "investigating"
+
 var (
 	ErrQuarantineNotFound = errors.New("inbox quarantine row not found")
 	ErrQuarantineClosed   = errors.New("inbox quarantine row already closed")
@@ -42,7 +44,7 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply App
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.inbox_quarantine
 		SET resolution_state = 'resolved_redriven', last_seen_at = clock_timestamp()
-		WHERE quarantine_id = $1 AND resolution_state = $2`, quarantineID.String(), target.state)
+		WHERE quarantine_id = $1 AND resolution_state = $2`, quarantineID.String(), investigating)
 	if err != nil {
 		return err
 	}
@@ -58,20 +60,29 @@ type redriveClaim struct {
 	tx       pgx.Tx
 	consumer string
 	identity event.Identity
+	consumed bool
 }
 
 func pendingRedrive(ctx context.Context, db RowQuerier, consumer string, id event.Identity) *redriveClaim {
 	claim, _ := ctx.Value(redriveKey{}).(*redriveClaim)
-	if claim != nil && claim.tx != nil && claim.tx == db && claim.consumer == consumer && claim.identity == id {
+	if claim != nil && !claim.consumed && claim.tx == db && claim.consumer == consumer && claim.identity == id {
 		return claim
 	}
 	return nil
 }
 
+func consumeRedrive(ctx context.Context, tx pgx.Tx, consumer string, id event.Identity) bool {
+	claim := pendingRedrive(ctx, tx, consumer, id)
+	if claim == nil {
+		return false
+	}
+	claim.consumed = true
+	return true
+}
+
 type redriveTarget struct {
 	delivery Delivery
 	identity event.Identity
-	state    string
 }
 
 func loadOpenQuarantineForUpdate(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID) (redriveTarget, error) {
@@ -96,7 +107,7 @@ func loadOpenQuarantineForUpdate(ctx context.Context, tx pgx.Tx, quarantineID uu
 	if err != nil {
 		return redriveTarget{}, err
 	}
-	if state != "investigating" {
+	if state != investigating {
 		return redriveTarget{}, ErrQuarantineClosed
 	}
 	hdrs, err := event.UnmarshalHeader(rawHdrs)
@@ -108,5 +119,5 @@ func loadOpenQuarantineForUpdate(ctx context.Context, tx pgx.Tx, quarantineID uu
 	if err != nil || id.SHA256 != digest || (storedID != "" && id.ID != storedID) {
 		return redriveTarget{}, ErrInvalid
 	}
-	return redriveTarget{delivery: d, identity: id, state: state}, nil
+	return redriveTarget{delivery: d, identity: id}, nil
 }

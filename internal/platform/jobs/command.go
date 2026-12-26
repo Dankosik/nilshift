@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
-	local "example.com/backend/internal/platform/runtime"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -54,16 +53,9 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 	if c.Postgres == nil || c.Telemetry == nil || c.Run == nil {
 		return ErrRegistry
 	}
-	file, err := local.ParseConfigFlag(c.Owner+"-jobs", c.ConfigFile, args)
+	cfg, err := worker.LoadConfig[C](ctx, c.Owner+"-jobs", c.ConfigFile, args)
 	if err != nil {
-		return ErrConfig
-	}
-	if err := ctx.Err(); err != nil {
 		return err
-	}
-	cfg, err := local.Load[C](file)
-	if err != nil {
-		return ErrConfig
 	}
 	if err := ctx.Err(); err != nil {
 		return err

@@ -6,13 +6,13 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
+	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/event"
-	broker "example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/runtime/correlation"
 )
@@ -22,7 +22,7 @@ var errConfiguration = errors.New("publication_worker_incomplete")
 type Worker struct {
 	river.WorkerDefaults[outbox.PublishEventV1]
 	Authorize func(ctx context.Context, jobID int64, pub outbox.PublishEventV1) error
-	Publish   func(ctx context.Context, stream string, msg *nats.Msg) (*jetstream.PubAck, error)
+	Publish   func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error)
 }
 
 type confirmation struct {
@@ -59,18 +59,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[outbox.PublishEventV1]
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	var span trace.Span
-	active := trace.SpanContextFromContext(ctx)
-	approved := correlation.ParseTraceparent(pub.ApprovedTraceparent)
-	if active.IsValid() && (job.Attempt > 1 || !approved.IsValid() || active.TraceID() == approved.TraceID()) {
-		ctx, span = otel.Tracer("messaging").Start(ctx, "outbox.publish")
-	} else {
-		ctx, span = event.StartAttempt(ctx, event.Attempt{
-			Name:   "outbox.publish",
-			Parent: pub.ApprovedTraceparent,
-			Retry:  job.Attempt > 1,
-		})
-	}
+	ctx, span := startPublishSpan(ctx, pub.ApprovedTraceparent, job.Attempt > 1)
 	defer span.End()
 	if trace := correlation.Traceparent(ctx); trace != "" {
 		msg.Header["traceparent"] = []string{trace}
@@ -79,15 +68,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[outbox.PublishEventV1]
 		Subject: msg.Subject, Header: msg.Header, Data: msg.Data,
 	})
 	if err != nil {
-		for ; err != nil; err = errors.Unwrap(err) {
-			switch err {
-			case broker.ErrUnavailable: //nolint:errorlint // single-chain unwrap intentionally refuses joined errors
-				return ErrUnavailable
-			case broker.ErrRejected:
-				return ErrRejected
-			}
-		}
-		return ErrUnconfirmed
+		return classifyPublishError(err)
 	}
 	if ack == nil || ack.Stream != pub.Destination || ack.Sequence == 0 {
 		return ErrUnconfirmed
@@ -97,4 +78,26 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[outbox.PublishEventV1]
 		Sequence:  ack.Sequence,
 		Duplicate: ack.Duplicate,
 	})
+}
+
+func startPublishSpan(ctx context.Context, parent string, retry bool) (context.Context, trace.Span) {
+	const name = "outbox.publish"
+	active := trace.SpanContextFromContext(ctx)
+	approved := correlation.ParseTraceparent(parent)
+	if active.IsValid() && (retry || !approved.IsValid() || active.TraceID() == approved.TraceID()) {
+		return otel.Tracer(event.ScopeName).Start(ctx, name) //nolint:spancheck // caller ends returned span
+	}
+	return event.StartAttempt(ctx, event.Attempt{Name: name, Parent: parent, Retry: retry})
+}
+
+func classifyPublishError(err error) error {
+	for ; err != nil; err = errors.Unwrap(err) {
+		switch err {
+		case jetstream.ErrUnavailable: //nolint:errorlint // single-chain unwrap intentionally refuses joined errors
+			return ErrUnavailable
+		case jetstream.ErrRejected:
+			return ErrRejected
+		}
+	}
+	return ErrUnconfirmed
 }

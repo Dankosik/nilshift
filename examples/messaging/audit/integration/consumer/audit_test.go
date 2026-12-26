@@ -118,6 +118,8 @@ func TestAuditInbox(t *testing.T) {
 	other := winner
 	other.LogicalConsumer = "second.order_drafted"
 	check(t, inbox.Process(ctx, pool, other, consumer.Apply))
+	id, payload, err := drafted.Decode(winner.Message)
+	check(t, err)
 	var duplicates [][]string
 	for line := range strings.SplitSeq(logs.String(), "\n") {
 		fields := strings.Fields(line)
@@ -126,14 +128,13 @@ func TestAuditInbox(t *testing.T) {
 		}
 	}
 	if len(duplicates) != 1 || !slices.Contains(duplicates[0], "level=INFO") ||
+		!slices.Contains(duplicates[0], "event_id="+id.ID) ||
 		!slices.Contains(duplicates[0], "logical_consumer=audit.order_drafted") ||
 		!slices.Contains(duplicates[0], "stream=ORDERS") || !slices.Contains(duplicates[0], "sequence=2") ||
 		!slices.Contains(duplicates[0], "stream_generation=g2") {
 		t.Fatalf("expected one duplicate event at generation g2 sequence 2, got %q", duplicates)
 	}
 
-	id, payload, err := drafted.Decode(winner.Message)
-	check(t, err)
 	occurredAt, err := id.OccurredAt()
 	check(t, err)
 	changed := winner

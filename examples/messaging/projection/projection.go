@@ -187,7 +187,7 @@ func (s *Store) enqueue(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id eve
 	tag, err := tx.Exec(ctx, `UPDATE app.projection_changes SET status='applied',
 		continuation_id=$3, publication_job_id=$4, publication_binding=$5
 		WHERE logical_consumer=$1 AND event_id=$2 AND status='pending'`,
-		d.LogicalConsumer, id.ID, pub.EventID, pub.JobID, pub.Binding[:])
+		d.LogicalConsumer, id.ID, pub.EventID, pub.JobID, pub.BindingDigest[:])
 	if err == nil && tag.RowsAffected() != 1 {
 		return inbox.ErrConflict
 	}
@@ -230,7 +230,7 @@ func (*Store) Match(ctx context.Context, tx pgx.Tx, d inbox.Delivery) (bool, err
 	if json.Unmarshal(args, &pub) != nil {
 		return false, inbox.ErrConflict
 	}
-	digest := pub.Binding()
+	digest := pub.BindingDigest()
 	if continuation != pub.EventID || !bytes.Equal(binding, digest[:]) {
 		return false, inbox.ErrConflict
 	}
@@ -242,7 +242,7 @@ func (s *Store) Authorize(ctx context.Context, jobID int64, pub outbox.PublishEv
 		return outbox.ErrInvalid
 	}
 	var authorized bool
-	binding := pub.Binding()
+	binding := pub.BindingDigest()
 	err := s.pool.QueryRow(ctx, `SELECT publication_binding=$3 FROM app.projection_changes
 		WHERE publication_job_id=$1 AND continuation_id=$2 AND status='applied'`,
 		jobID, pub.EventID, binding[:]).Scan(&authorized)

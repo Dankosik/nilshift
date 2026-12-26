@@ -16,7 +16,7 @@ var (
 	ErrQuarantined = errors.New("inbox quarantine committed")
 )
 
-func Process(ctx context.Context, pool *pgxpool.Pool, d Delivery, apply func(context.Context, pgx.Tx, Delivery) error) error {
+func Process(ctx context.Context, pool *pgxpool.Pool, d Delivery, apply Apply) error {
 	return process(ctx, ctx, pool, d, apply)
 }
 

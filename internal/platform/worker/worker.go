@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -121,6 +122,33 @@ func classifyStartupError(parent, startup context.Context, err error) error {
 		return ErrStartup
 	}
 	return err
+}
+
+func ValidIdentity(owner, serviceName string) bool {
+	return owner != "" && strings.TrimSpace(owner) == owner && telemetry.ValidServiceName(serviceName)
+}
+
+func CommandLabel(serviceName, fallback string) string {
+	if !telemetry.ValidServiceName(serviceName) {
+		return fallback
+	}
+	return strings.ReplaceAll(serviceName, "-", " ")
+}
+
+func LoadConfig[C any](ctx context.Context, serviceName, defaultFile string, args []string) (C, error) {
+	var zero C
+	file, err := local.ParseConfigFlag(serviceName, defaultFile, args)
+	if err != nil {
+		return zero, ErrConfig
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	cfg, err := local.Load[C](file)
+	if err != nil {
+		return zero, ErrConfig
+	}
+	return cfg, nil
 }
 
 func Main(exec func(ctx context.Context, args []string, stderr io.Writer) int) {

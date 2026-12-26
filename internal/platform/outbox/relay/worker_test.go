@@ -9,16 +9,19 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
+	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	"go.opentelemetry.io/otel"
 
 	"example.com/backend/internal/platform/event"
-	broker "example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/runtime/oteltest"
 )
 
 func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
@@ -31,6 +34,33 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("first publish and retry with a different active trace", func(t *testing.T) {
+		spans := oteltest.RecordSpans(t)
+		ctx, attempt := otel.Tracer("jobs").Start(t.Context(), "river.attempt")
+		defer attempt.End()
+		traced := pub
+		traced.ApprovedTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+		var propagated string
+		w := relay.Worker{Publish: func(_ context.Context, _ string, msg *nats.Msg) (*js.PubAck, error) {
+			propagated = msg.Header["traceparent"][0]
+			return nil, jetstream.ErrUnavailable
+		}}
+		for _, number := range []int{1, 2} {
+			job := &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{Attempt: number, Queue: outbox.Queue}, Args: traced}
+			if err := w.Work(ctx, job); !errors.Is(err, relay.ErrUnavailable) {
+				t.Fatal(err)
+			}
+			wantParent := correlation.ParseTraceparent(traced.ApprovedTraceparent)
+			if number == 2 {
+				wantParent = attempt.SpanContext()
+			}
+			ended := spans.Ended()
+			if len(ended) != number || ended[number-1].Parent().SpanID() != wantParent.SpanID() ||
+				correlation.ParseTraceparent(propagated).SpanID() != ended[number-1].SpanContext().SpanID() {
+				t.Fatalf("attempt %d lost the publication parent or propagated the wrong span", number)
+			}
+		}
+	})
 	t.Run("interrupted authorization", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -40,7 +70,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 				cancel()
 				return ctx.Err()
 			},
-			Publish: func(context.Context, string, *nats.Msg) (*jetstream.PubAck, error) {
+			Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 				t.Fatal("publisher entered during interrupted authorization")
 				return nil, nil
 			},
@@ -58,7 +88,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 				cancel()
 				return nil
 			},
-			Publish: func(context.Context, string, *nats.Msg) (*jetstream.PubAck, error) {
+			Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 				t.Fatal("publisher entered after cancellation")
 				return nil, nil
 			},
@@ -71,7 +101,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		name   string
 		revoke bool
 		cancel bool
-		ack    *jetstream.PubAck
+		ack    *js.PubAck
 		err    error
 		want   error
 		reason string
@@ -79,15 +109,15 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		{name: "revoked", revoke: true, want: relay.ErrNotAuthorized, reason: "publication_not_authorized"},
 		{name: "revoked during cancellation", revoke: true, cancel: true, want: relay.ErrNotAuthorized, reason: "publication_not_authorized"},
 		{name: "missing", want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
-		{name: "wrong stream", ack: &jetstream.PubAck{Stream: "NEXT", Sequence: 1}, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
-		{name: "zero sequence", ack: &jetstream.PubAck{Stream: "METERS", Duplicate: true}, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
-		{name: "uncertain", ack: &jetstream.PubAck{Stream: "METERS", Sequence: 1}, err: errors.New("private marker"), want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
-		{name: "rejected", err: broker.ErrRejected, want: relay.ErrRejected, reason: "publication_rejected"},
-		{name: "wrapped rejection", err: fmt.Errorf("private marker: %w", broker.ErrRejected), want: relay.ErrRejected, reason: "publication_rejected"},
-		{name: "unavailable", err: broker.ErrUnavailable, want: relay.ErrUnavailable, reason: "publication_unavailable"},
+		{name: "wrong stream", ack: &js.PubAck{Stream: "NEXT", Sequence: 1}, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
+		{name: "zero sequence", ack: &js.PubAck{Stream: "METERS", Duplicate: true}, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
+		{name: "uncertain", ack: &js.PubAck{Stream: "METERS", Sequence: 1}, err: errors.New("private marker"), want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
+		{name: "rejected", err: jetstream.ErrRejected, want: relay.ErrRejected, reason: "publication_rejected"},
+		{name: "wrapped rejection", err: fmt.Errorf("private marker: %w", jetstream.ErrRejected), want: relay.ErrRejected, reason: "publication_rejected"},
+		{name: "unavailable", err: jetstream.ErrUnavailable, want: relay.ErrUnavailable, reason: "publication_unavailable"},
 		{name: "cancelled in publisher", err: context.Canceled, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
 		{name: "deadline", err: context.DeadlineExceeded, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
-		{name: "multiple errors", err: errors.Join(broker.ErrRejected, errors.New("private marker")), want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
+		{name: "multiple errors", err: errors.Join(jetstream.ErrRejected, errors.New("private marker")), want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -99,12 +129,12 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 					if tc.cancel {
 						cancel()
 					}
-					if tc.revoke || id != 2 || stored.Binding() != pub.Binding() {
+					if tc.revoke || id != 2 || stored.BindingDigest() != pub.BindingDigest() {
 						return errors.New("private marker")
 					}
 					return nil
 				},
-				Publish: func(ctx context.Context, destination string, msg *nats.Msg) (*jetstream.PubAck, error) {
+				Publish: func(ctx context.Context, destination string, msg *nats.Msg) (*js.PubAck, error) {
 					sends++
 					if _, ok := ctx.Deadline(); !ok || destination != "METERS" || msg.Subject != m.Subject ||
 						msg.Header.Get("Nats-Msg-Id") != pub.EventID || !bytes.Equal(msg.Data, m.Data) {
@@ -155,9 +185,9 @@ func TestRelayWorksWithoutOptionalAuthorize(t *testing.T) {
 	job := &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{ID: 3, Queue: outbox.Queue}, Args: pub}
 	called := 0
 	w := relay.Worker{
-		Publish: func(_ context.Context, dst string, _ *nats.Msg) (*jetstream.PubAck, error) {
+		Publish: func(_ context.Context, dst string, _ *nats.Msg) (*js.PubAck, error) {
 			called++
-			return &jetstream.PubAck{Stream: dst, Sequence: 1}, nil
+			return &js.PubAck{Stream: dst, Sequence: 1}, nil
 		},
 	}
 	if err := w.ValidateWorker(); err != nil {
