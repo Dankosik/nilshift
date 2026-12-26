@@ -266,7 +266,6 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 		}))
 	}
 	bind(spec.PaymentID, "pi_race")
-	again()
 	expired, aged, disputed := start(), start(), start()
 	bind(expired, "pi_expired")
 	exec("UPDATE app.payments SET pay_by=now() WHERE payment_id=$1", expired)
@@ -292,16 +291,25 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	exec("UPDATE app.river_job SET max_attempts=1")
 	exec("ALTER TABLE app.payment_facts ADD CONSTRAINT lost_local_commit CHECK(false) NOT VALID")
 	var posts, reads atomic.Int32
+	confirming := make(chan struct{})
 	observed := make(chan struct{})
+	release := make(chan struct{})
 	transport := stripeTransport(t, func(w http.ResponseWriter, r *http.Request) {
 		const success = `{"object":"payment_intent","id":"pi_race","amount":2500,"currency":"usd","amount_received":2500,"livemode":false,"latest_charge":"ch_race","status":"succeeded"}`
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/account":
 			_, _ = w.Write([]byte(`{"object":"account","id":"acct_Execution"}`))
 		case "POST /v1/payment_intents/pi_race/confirm":
-			posts.Add(1)
+			if posts.Add(1) != 1 {
+				t.Error("confirmed twice")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			close(confirming)
 			select {
 			case <-observed:
+			case <-release:
+				return
 			case <-r.Context().Done():
 				t.Error("concurrent executor did not inquire")
 				return
@@ -321,6 +329,7 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	})
+	defer close(release)
 	keyFile := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(keyFile, []byte("rk_test_write"), 0o600))
 	cfg := stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}
@@ -330,6 +339,14 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	registry, err := stripepay.Worker(ctx, worker, cfg, transport, jobregistry.StripePublication)
 	check(t, err)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, worker, registry) })
+	select {
+	case <-confirming:
+		again()
+	case <-done:
+		t.Fatalf("worker stopped before confirming: %v", wait())
+	case <-time.After(15 * time.Second):
+		t.Fatal("missing confirmation")
+	}
 	awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=6 AND bool_and(state IN ('completed','cancelled','discarded'))
         FROM app.river_job WHERE queue='stripe_payments'`)
 	var held bool
