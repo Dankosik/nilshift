@@ -36,15 +36,18 @@ func (e validationError) Error() string {
 func (e validationError) GoString() string { return e.Error() }
 func (e validationError) Unwrap() []error  { return []error{e.cause, e.category} }
 
-type label string
+type (
+	label  string
+	Reason string
+)
 
 const (
-	Required    label = "required"
-	Invalid     label = "invalid"
-	OutOfRange  label = "out_of_range"
-	Unreadable  label = "unreadable"
-	Conflict    label = "conflict"
-	Unsupported label = "unsupported"
+	Required    Reason = "required"
+	Invalid     Reason = "invalid"
+	OutOfRange  Reason = "out_of_range"
+	Unreadable  Reason = "unreadable"
+	Conflict    Reason = "conflict"
+	Unsupported Reason = "unsupported"
 )
 
 type ComponentError struct{ name label }
@@ -54,29 +57,30 @@ func New(name label) ComponentError { return ComponentError{name: name} }
 func (c ComponentError) Error() string { return string(c.name) + "_config" }
 func (ComponentError) Unwrap() error   { return ErrInvalid }
 
-func (c ComponentError) WithReason(reason label) error {
+func (c ComponentError) WithReason(reason Reason) error {
 	return issue{component: c, reason: reason}
 }
 
-func (c ComponentError) Field(name, reason label) error {
+func (c ComponentError) Field(name label, reason Reason) error {
 	return issue{component: c, field: name, reason: reason}
 }
 
-func FileReason(err, invalidContent error) label {
+func FileReason(err, invalidContent error) Reason {
 	if errors.Is(err, invalidContent) {
 		return Invalid
 	}
 	return Unreadable
 }
 
-func (c ComponentError) AtLine(reason label, line int) error {
+func (c ComponentError) AtLine(reason Reason, line int) error {
 	return issue{component: c, reason: reason, line: line}
 }
 
 type issue struct {
-	component     ComponentError
-	field, reason label
-	line          int
+	component ComponentError
+	field     label
+	reason    Reason
+	line      int
 }
 
 func (e issue) Unwrap() error { return e.component }

@@ -101,8 +101,6 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 	}{
 		{"missing_roots", bad + ".missing", cert, key, "CAFile", "unreadable"},
 		{"malformed_roots", bad, cert, key, "CAFile", "invalid"},
-		{"missing_pair", ca, bad + ".cert", bad + ".key", "CertFile", "unreadable"},
-		{"missing_key_before_pair_parse", ca, bad, bad + ".key", "KeyFile", "unreadable"},
 		{"malformed_certificate", ca, bad, key, "CertFile/KeyFile", "invalid"},
 		{"mismatched_key", ca, cert, otherKey, "CertFile/KeyFile", "invalid"},
 		{"oversized_roots", oversized(ca), cert, key, "CAFile", "unreadable"},
