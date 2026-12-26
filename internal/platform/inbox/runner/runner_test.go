@@ -21,6 +21,7 @@ import (
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
@@ -92,8 +93,8 @@ func TestSubscriberValidation(t *testing.T) {
 			spec := validSpec()
 			spec.Apply = countingApply
 			mutate(&spec)
-			if err := spec.Run(t.Context(), validCfg); !errors.Is(err, ErrConfig) {
-				t.Fatalf("Run(%s) = %v, want ErrConfig", name, err)
+			if err := spec.Run(t.Context(), validCfg); !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
+				t.Fatalf("Run(%s) = %v, want ErrAssembly", name, err)
 			}
 		})
 	}
@@ -119,8 +120,8 @@ func TestSubscriberValidation(t *testing.T) {
 
 	nilApplySpec := validSpec()
 	nilApplySpec.Apply = func(string) (inbox.Apply, error) { return nil, nil }
-	if err := nilApplySpec.Run(t.Context(), validCfg); !errors.Is(err, ErrConfig) {
-		t.Fatalf("nil apply return = %v, want ErrConfig", err)
+	if err := nilApplySpec.Run(t.Context(), validCfg); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil apply return = %v, want ErrAssembly", err)
 	}
 
 	var gotConsumer string
@@ -195,8 +196,8 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		file     string
 		wantLine string
 	}{
-		{"invalid_spec", Subscriber{}, cfgPath, "subscriber failed " + ErrConfig.Error() + "\n"},
-		{"missing_config", spec, filepath.Join(t.TempDir(), "missing.yaml"), "orders subscriber failed " + ErrConfig.Error() + "\n"},
+		{"invalid_spec", Subscriber{}, cfgPath, "subscriber failed assembly_invalid\n"},
+		{"missing_config", spec, filepath.Join(t.TempDir(), "missing.yaml"), "orders subscriber failed configuration_invalid component=config reason=unreadable\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, wrapped, stderr := runExec(t, tc.spec, execEnv{defaultConfig: tc.file}, func(context.Context, context.CancelFunc, Config) error {
@@ -215,20 +216,21 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 			name       string
 			defaultCfg string
 			args       []string
+			want       string
 		}{
-			{"unknown_flag", cfgPath, []string{"--" + secretMarker + "=leak"}},
-			{"help_flag", cfgPath, []string{"-h"}},
-			{"duplicate_f", cfgPath, []string{"-f", cfgPath, "-f", secretMarker}},
-			{"blank_f", cfgPath, []string{"-f", "   "}},
-			{"trailing_arg", cfgPath, []string{"-f", cfgPath, secretMarker}},
-			{"blank_default", "   ", nil},
+			{"unknown_flag", cfgPath, []string{"--" + secretMarker + "=leak"}, "reason=invalid_flags"},
+			{"help_flag", cfgPath, []string{"-h"}, "reason=invalid_flags"},
+			{"duplicate_f", cfgPath, []string{"-f", cfgPath, "-f", secretMarker}, "field=-f reason=conflict"},
+			{"blank_f", cfgPath, []string{"-f", "   "}, "field=-f reason=required"},
+			{"trailing_arg", cfgPath, []string{"-f", cfgPath, secretMarker}, "reason=invalid_flags"},
+			{"blank_default", "   ", nil, "field=-f reason=required"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				code, wrapped, stderr := runExec(t, spec, execEnv{defaultConfig: tc.defaultCfg, args: tc.args}, func(context.Context, context.CancelFunc, Config) error {
 					t.Fatal("runFn must not run on invalid flags")
 					return nil
 				})
-				want := "orders subscriber failed " + ErrConfig.Error() + "\n"
+				want := "orders subscriber failed configuration_invalid component=config " + tc.want + "\n"
 				if code != 1 || wrapped || stderr != want {
 					t.Fatalf("%s got code=%d wrapped=%v stderr=%q want=%q", tc.name, code, wrapped, stderr, want)
 				}
@@ -258,9 +260,9 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		runErr     error
 		wantReason string
 	}{
-		{"config_error", ErrConfig, ErrConfig.Error()},
-		{"worker_config", worker.ErrConfig, ErrConfig.Error()},
-		{"jetstream_config", jetstream.ErrConfig, ErrConfig.Error()},
+		{"config_error", ErrConfig, "configuration_invalid component=inbox"},
+		{"worker_config", worker.ErrConfig, "configuration_invalid component=worker"},
+		{"jetstream_config", jetstream.ErrConfig, "configuration_invalid component=jetstream"},
 		{"access_error", ErrAccess, ErrAccess.Error()},
 		{"jetstream_consumer", errors.Join(jetstream.ErrConsumer, jetstream.ErrDrain), jetstream.ErrConsumer.Error()},
 		{"jetstream_unavailable", errors.Join(jetstream.ErrUnavailable, jetstream.ErrDrain), jetstream.ErrUnavailable.Error()},
@@ -270,7 +272,7 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		{"pull_failed", fmt.Errorf("broker tls://user:canary@broker.test: %w", inbox.ErrPull), "inbox_pull_failed"},
 		{"fetch_failed", errors.Join(errors.New("broker tls://user:canary@broker.test"), inbox.ErrFetch), "inbox_fetch_failed"},
 		{"metadata_mismatch", inbox.ErrMetadataMismatch, "inbox_metadata_mismatch"},
-		{"config_over_pull", errors.Join(inbox.ErrPull, ErrConfig), ErrConfig.Error()},
+		{"config_over_pull", errors.Join(inbox.ErrPull, ErrConfig), "configuration_invalid component=inbox"},
 		{"startup_over_fetch", errors.Join(inbox.ErrFetch, errStartup, jetstream.ErrDrain), "orders_subscriber_failed"},
 		{"drain_over_metadata", errors.Join(inbox.ErrMetadataMismatch, jetstream.ErrDrain), jetstream.ErrDrain.Error()},
 		{"unrecognized_error_with_pull_text", errors.New("inbox pull failed"), "orders_subscriber_failed"},
@@ -326,8 +328,8 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 			args     []string
 			wantLine string
 		}{
-			{"missing_wiring", canceled, Subscriber{}, nil, "subscriber failed inbox_config_invalid\n"},
-			{"invalid_flags", canceled, spec, []string{"-f"}, "orders subscriber failed inbox_config_invalid\n"},
+			{"missing_wiring", canceled, Subscriber{}, nil, "subscriber failed assembly_invalid\n"},
+			{"invalid_flags", canceled, spec, []string{"-f"}, "orders subscriber failed configuration_invalid component=config reason=invalid_flags\n"},
 			{"canceled", canceled, spec, nil, "orders subscriber failed startup_canceled\n"},
 			{"expired", expired, spec, nil, "orders subscriber failed startup_timeout\n"},
 		} {

@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -12,8 +13,11 @@ import (
 
 	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/regfile"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/tlsroots"
 )
+
+var ErrConfig = configerr.New("rpc")
 
 const maxTLSFileBytes int64 = 4 << 20
 
@@ -47,17 +51,17 @@ func trustBundle(data []byte, now time.Time) *x509.CertPool {
 
 func NormalizePeers(names []string) ([]string, error) {
 	if len(names) == 0 {
-		return nil, errors.New("RPC requires at least one explicit peer DNS name")
+		return nil, fmt.Errorf("RPC requires at least one explicit peer DNS name: %w", ErrConfig.Field("AllowedPeers", configerr.Required))
 	}
 	for _, name := range names {
 		if !endpoint.ValidDNSName(name) {
-			return nil, errors.New("RPC requires an explicit peer DNS name")
+			return nil, fmt.Errorf("RPC requires an explicit peer DNS name: %w", ErrConfig.Field("AllowedPeers", configerr.Invalid))
 		}
 	}
 	peers := slices.Clone(names)
 	slices.Sort(peers)
 	if len(slices.Compact(peers)) != len(names) {
-		return nil, errors.New("RPC peer DNS names must be unique")
+		return nil, fmt.Errorf("RPC peer DNS names must be unique: %w", ErrConfig.Field("AllowedPeers", configerr.Conflict))
 	}
 	return peers, nil
 }
@@ -81,7 +85,7 @@ func MatchPeer(state tls.ConnectionState, allowed []string) (string, bool) {
 
 func (f TLS) ClientCredentials(serverName string) (credentials.TransportCredentials, error) {
 	if !endpoint.ValidDNSName(serverName) {
-		return nil, errors.New("RPC requires an explicit peer DNS name")
+		return nil, fmt.Errorf("RPC requires an explicit peer DNS name: %w", ErrConfig.Field("ServerName", configerr.Invalid))
 	}
 	cfg, roots, err := f.baseConfig([]string{serverName}, x509.ExtKeyUsageClientAuth)
 	if err != nil {
@@ -108,28 +112,28 @@ func (f TLS) ServerCredentials(allowedPeers []string) (credentials.TransportCred
 
 func (f TLS) baseConfig(peers []string, usage x509.ExtKeyUsage) (*tls.Config, *x509.CertPool, error) {
 	if f.CAFile == tlsroots.System {
-		return nil, nil, errors.New("RPC requires an explicit CA file")
+		return nil, nil, fmt.Errorf("RPC requires an explicit CA file: %w", ErrConfig.Field("CAFile", configerr.Unsupported))
 	}
 	ca, err := regfile.Read(f.CAFile, maxTLSFileBytes)
 	if err != nil {
-		return nil, nil, errors.New("cannot read RPC CAFile")
+		return nil, nil, fmt.Errorf("cannot read RPC CAFile: %w", ErrConfig.Field("CAFile", configerr.Unreadable))
 	}
 	now := time.Now()
 	roots := trustBundle(ca, now)
 	if roots == nil {
-		return nil, nil, errors.New("invalid RPC trust bundle")
+		return nil, nil, fmt.Errorf("invalid RPC trust bundle: %w", ErrConfig.Field("CAFile", configerr.Invalid))
 	}
 	certPEM, err := regfile.Read(f.CertFile, maxTLSFileBytes)
 	if err != nil {
-		return nil, nil, errors.New("cannot read RPC CertFile")
+		return nil, nil, fmt.Errorf("cannot read RPC CertFile: %w", ErrConfig.Field("CertFile", configerr.Unreadable))
 	}
 	keyPEM, err := regfile.Read(f.KeyFile, maxTLSFileBytes)
 	if err != nil {
-		return nil, nil, errors.New("cannot read RPC KeyFile")
+		return nil, nil, fmt.Errorf("cannot read RPC KeyFile: %w", ErrConfig.Field("KeyFile", configerr.Unreadable))
 	}
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil || pair.Leaf == nil {
-		return nil, nil, errors.New("invalid RPC key pair")
+		return nil, nil, fmt.Errorf("invalid RPC key pair: %w", ErrConfig.Field("CertFile/KeyFile", configerr.Invalid))
 	}
 	if err := validateIdentity(pair.Leaf, usage, now); err != nil {
 		return nil, nil, err
@@ -149,10 +153,10 @@ func (f TLS) baseConfig(peers []string, usage x509.ExtKeyUsage) (*tls.Config, *x
 
 func validateIdentity(leaf *x509.Certificate, usage x509.ExtKeyUsage, now time.Time) error {
 	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-		return errors.New("RPC identity is outside its validity period")
+		return fmt.Errorf("RPC identity is outside its validity period: %w", ErrConfig.Field("CertFile", configerr.Invalid))
 	}
 	if !slices.ContainsFunc(leaf.DNSNames, endpoint.ValidDNSName) {
-		return errors.New("RPC identity requires an explicit DNS name")
+		return fmt.Errorf("RPC identity requires an explicit DNS name: %w", ErrConfig.Field("CertFile", configerr.Invalid))
 	}
 	if len(leaf.ExtKeyUsage) == 0 && len(leaf.UnknownExtKeyUsage) == 0 {
 		return nil
@@ -160,5 +164,5 @@ func validateIdentity(leaf *x509.Certificate, usage x509.ExtKeyUsage, now time.T
 	if slices.Contains(leaf.ExtKeyUsage, usage) || slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny) {
 		return nil
 	}
-	return errors.New("RPC identity does not permit the required extended key usage")
+	return fmt.Errorf("RPC identity does not permit the required extended key usage: %w", ErrConfig.Field("CertFile", configerr.Invalid))
 }

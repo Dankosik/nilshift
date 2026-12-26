@@ -18,6 +18,7 @@ import (
 
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func newTestServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, resend.Config, string) {
@@ -106,7 +107,9 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 			cfg := valid
 			tc.mutate(&cfg)
 			client, err := resend.New(cfg)
-			if client != nil || !errors.Is(err, resend.ErrConfig) || err.Error() != "field "+tc.field+": resend_config" {
+			d, ok := configerr.Details(err)
+			if client != nil || !errors.Is(err, resend.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) ||
+				!ok || d.Component != "resend" || d.Field != tc.field || d.Reason == "" || err.Error() != d.String() {
 				t.Fatalf("New(%s) = %v, want resend.ErrConfig identifying only %s", tc.name, err, tc.field)
 			}
 			if logBuf.Len() != 0 {
@@ -260,11 +263,29 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 				wantErr: mail.ErrPermanent,
 			},
 			{
-				name: "409_concurrent_idempotent_retryable",
+				name: "409_concurrent_idempotent_in_progress",
 				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusConflict)
 					_, _ = w.Write([]byte(`{"name":"concurrent_idempotent_requests","message":"in flight"}`))
+				},
+				wantErr: mail.ErrInProgress,
+			},
+			{
+				name: "409_changed_payload_permanent",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusConflict)
+					_, _ = w.Write([]byte(`{"name":"invalid_idempotent_request","message":"payload changed"}`))
+				},
+				wantErr: mail.ErrPermanent,
+			},
+			{
+				name: "timeout_remains_retryable",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusRequestTimeout)
+					_, _ = w.Write([]byte(`{"name":"concurrent_idempotent_requests","message":"timeout"}`))
 				},
 				wantErr: mail.ErrRetryable,
 			},

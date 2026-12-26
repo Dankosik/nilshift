@@ -11,6 +11,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -43,10 +44,10 @@ func newServiceContext(parent context.Context, c Config, spaceID, actor int64, a
 	}
 	if c.ImmutableSource {
 		if c.Postgres != nil || c.Cache == nil {
-			return nil, errors.New("immutable source requires cache only")
+			return nil, configerr.New("notes").Field("ImmutableSource", configerr.Conflict)
 		}
 	} else if c.Postgres == nil {
-		return nil, postgres.ErrConfig
+		return nil, postgres.ErrConfig.Field("Postgres", configerr.Required)
 	}
 	s := &ServiceContext{Config: c, Actor: actor, Notes: Notes{SpaceID: spaceID}, allowed: allowed}
 	if c.Postgres != nil {

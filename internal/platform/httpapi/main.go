@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -28,7 +29,10 @@ func failure(err error) string {
 			return cause.Error()
 		}
 	}
-	return "failed to start or close, check configuration and local ports"
+	if diagnostic, ok := configerr.Diagnostic(err); ok {
+		return diagnostic
+	}
+	return "unexpected_error"
 }
 
 func run(name, defaultFile string, mount func(*http.ServeMux, service.LocalConfig)) error {
@@ -37,7 +41,7 @@ func run(name, defaultFile string, mount func(*http.ServeMux, service.LocalConfi
 		return err
 	}
 	if mount == nil {
-		return errors.New("missing route registration")
+		return configerr.ErrAssembly
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

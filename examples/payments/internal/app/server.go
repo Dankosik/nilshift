@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
@@ -27,7 +27,7 @@ type Config struct {
 	PrincipalID         string            `yaml:"PrincipalID"`
 }
 
-var ErrConfig = errors.New("configuration_invalid")
+var ErrConfig = configerr.New("payments")
 
 func Failure(err error) string {
 	switch {
@@ -38,7 +38,10 @@ func Failure(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "startup_timeout"
 	}
-	for _, known := range []error{telemetry.ErrConfig, postgres.ErrConfig, postgres.ErrTarget, web.ErrListen, ErrConfig} {
+	if diagnostic, ok := configerr.Diagnostic(err); ok {
+		return diagnostic
+	}
+	for _, known := range []error{postgres.ErrTarget, web.ErrListen} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -56,16 +59,9 @@ func Failure(err error) string {
 func LoadConfig(args []string) (Config, error) {
 	file, err := service.ParseConfigFlag("payments-api", "", args)
 	if err != nil {
-		return Config{}, ErrConfig
+		return Config{}, err
 	}
-	c, err := service.Load[Config](file)
-	if err != nil {
-		if errors.Is(err, telemetry.ErrConfig) {
-			return Config{}, fmt.Errorf("%w: %w", ErrConfig, telemetry.ErrConfig)
-		}
-		return Config{}, ErrConfig
-	}
-	return c, nil
+	return service.Load[Config](file)
 }
 
 func (c Config) Validate() error {
@@ -73,10 +69,13 @@ func (c Config) Validate() error {
 		return err
 	}
 	if time.Duration(c.TimeoutMillis)*time.Millisecond <= svc.WriteReserve {
-		return errors.New("timeout must exceed postgres write reserve")
+		return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
 	}
-	if !strict.ValidUUID(c.TenantID) || !strict.ValidUUID(c.PrincipalID) {
-		return errors.New("tenant and principal IDs must be canonical UUIDs")
+	if !strict.ValidUUID(c.TenantID) {
+		return ErrConfig.Field("TenantID", configerr.Invalid)
+	}
+	if !strict.ValidUUID(c.PrincipalID) {
+		return ErrConfig.Field("PrincipalID", configerr.Invalid)
 	}
 	if c.Telemetry != nil {
 		if err := c.Telemetry.Validate(); err != nil {
@@ -88,7 +87,7 @@ func (c Config) Validate() error {
 
 func Mount(c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) (*web.Server, error) {
 	if paymentSvc == nil {
-		return nil, ErrConfig
+		return nil, configerr.ErrAssembly
 	}
 	mux := http.NewServeMux()
 	api.HandlerWithOptions(&demoServer{service: paymentSvc, actor: actor, limit: c.MaxBytes}, api.StdHTTPServerOptions{
@@ -100,7 +99,7 @@ func Mount(c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) (*we
 
 func Run(ctx context.Context, c Config) error {
 	if err := c.Validate(); err != nil {
-		return fmt.Errorf("%w: %w", ErrConfig, err)
+		return err
 	}
 	return pgapi.Run(ctx, pgapi.Options{
 		Owner: "payments", ServiceName: "payments-api", StartupTimeout: 10 * time.Second,

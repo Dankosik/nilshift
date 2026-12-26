@@ -88,11 +88,10 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 			cfg := valid
 			tc.mutate(&cfg)
 			client, err := smtp.New(cfg)
-			if client != nil || !errors.Is(err, smtp.ErrConfig) || err.Error() != "field "+tc.field+": smtp_config" {
+			d, ok := configerr.Details(err)
+			if client != nil || !errors.Is(err, smtp.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) ||
+				!ok || d.Component != "smtp" || d.Field != tc.field || d.Reason == "" || err.Error() != d.String() {
 				t.Fatalf("New(%s) = %v, want smtp.ErrConfig identifying only %s", tc.name, err, tc.field)
-			}
-			if provider, field, ok := configerr.ProviderField(err); !ok || provider != "smtp" || field != tc.field {
-				t.Errorf("unexpected field diagnostic %q %q", provider, field)
 			}
 		})
 	}

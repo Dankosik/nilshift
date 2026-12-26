@@ -2,7 +2,6 @@ package peer
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"example.com/backend/internal/platform/peer/internal/rpcstatus"
 	"example.com/backend/internal/platform/peer/rpctls"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 var methodSegmentPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -65,15 +65,15 @@ func ServiceOnlyInterceptor(allowedPeers, allowedMethods []string) (grpc.UnarySe
 		return nil, err
 	}
 	if len(allowedMethods) == 0 {
-		return nil, errors.New("RPC requires at least one explicit method")
+		return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Required)
 	}
 	methods := make(map[string]struct{}, len(allowedMethods))
 	for _, method := range allowedMethods {
 		if !ValidFullMethod(method) {
-			return nil, errors.New("RPC method must be a canonical gRPC full method name")
+			return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Invalid)
 		}
 		if _, dup := methods[method]; dup {
-			return nil, errors.New("RPC methods must be unique")
+			return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
 		}
 		methods[method] = struct{}{}
 	}

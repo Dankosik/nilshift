@@ -52,8 +52,8 @@ func TestNewProtectedRejectsFIFOWithoutBlocking(t *testing.T) {
 			}()
 			select {
 			case err := <-done:
-				if !errors.Is(err, web.ErrTrust) {
-					t.Fatalf("New(%s) = %v, want ErrTrust", tc.name, err)
+				if !errors.Is(err, web.ErrConfig) || errors.Is(err, web.ErrTrust) {
+					t.Fatalf("New(%s) = %v, want ErrConfig", tc.name, err)
 				}
 			case <-time.After(time.Second):
 				t.Fatalf("New(%s) blocked instead of refusing non-regular file", tc.name)

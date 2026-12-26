@@ -3,6 +3,7 @@ package peer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"example.com/backend/internal/platform/peer/internal/rpcotel"
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltrace"
 )
 
@@ -49,7 +51,7 @@ type ServerOption func(*serverOptions) error
 func WithReadiness(ready func(context.Context) bool) ServerOption {
 	return func(o *serverOptions) error {
 		if ready == nil {
-			return errors.New("RPC readiness probe must not be nil")
+			return fmt.Errorf("RPC readiness probe must not be nil: %w", configerr.ErrAssembly)
 		}
 		o.ready = append(o.ready, ready)
 		return nil
@@ -60,7 +62,7 @@ func WithUnaryInterceptors(interceptors ...grpc.UnaryServerInterceptor) ServerOp
 	return func(o *serverOptions) error {
 		for _, interceptor := range interceptors {
 			if interceptor == nil {
-				return errors.New("RPC unary interceptor must not be nil")
+				return fmt.Errorf("RPC unary interceptor must not be nil: %w", configerr.ErrAssembly)
 			}
 		}
 		o.unary = append(o.unary, interceptors...)
@@ -128,12 +130,12 @@ func NewTLSServer(c service.Server, files TLS, allowedPeers []string, register f
 
 func newServer(c service.Server, allowedPeers []string, creds credentials.TransportCredentials, register func(*grpc.Server), serverOpts []ServerOption) (*Server, error) {
 	if register == nil {
-		return nil, errors.New("RPC service requires a registration function")
+		return nil, fmt.Errorf("RPC service requires a registration function: %w", configerr.ErrAssembly)
 	}
 	var parsed serverOptions
 	for _, opt := range serverOpts {
 		if opt == nil {
-			return nil, errors.New("RPC server option must not be nil")
+			return nil, fmt.Errorf("RPC server option must not be nil: %w", configerr.ErrAssembly)
 		}
 		if err := opt(&parsed); err != nil {
 			return nil, err

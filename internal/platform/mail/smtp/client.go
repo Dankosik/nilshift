@@ -27,7 +27,7 @@ const (
 	defaultImplicitPort = 465
 )
 
-const ErrConfig = configerr.ProviderError(providerName)
+var ErrConfig = configerr.New(providerName)
 
 type Config struct {
 	Host                 string `json:"Host" yaml:"Host"`
@@ -61,7 +61,7 @@ func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Client, error) {
 	if !endpoint.ValidTargetHost(cfg.Host) {
-		return nil, ErrConfig.Field("Host")
+		return nil, ErrConfig.Field("Host", configerr.Invalid)
 	}
 	defaultPort := defaultSTARTTLSPort
 	if cfg.ImplicitTLS {
@@ -69,32 +69,32 @@ func New(cfg Config) (*Client, error) {
 	}
 	port := cmp.Or(cfg.Port, defaultPort)
 	if port < 1 || port > 65535 {
-		return nil, ErrConfig.Field("Port")
+		return nil, ErrConfig.Field("Port", configerr.OutOfRange)
 	}
 	if cfg.Username == "" && cfg.PasswordFile != "" {
-		return nil, ErrConfig.Field("Username")
+		return nil, ErrConfig.Field("Username", configerr.Required)
 	}
 	if cfg.Username != "" && cfg.PasswordFile == "" {
-		return nil, ErrConfig.Field("PasswordFile")
+		return nil, ErrConfig.Field("PasswordFile", configerr.Required)
 	}
 	if cfg.Username != "" && !strict.CleanText(cfg.Username) {
-		return nil, ErrConfig.Field("Username")
+		return nil, ErrConfig.Field("Username", configerr.Invalid)
 	}
 	from := mail.ParseSender(cfg.From)
 	if from == nil {
-		return nil, ErrConfig.Field("From")
+		return nil, ErrConfig.Field("From", configerr.Invalid)
 	}
 	replyTo := mail.ParseSender(cfg.ReplyTo)
 	if cfg.ReplyTo != "" && replyTo == nil {
-		return nil, ErrConfig.Field("ReplyTo")
+		return nil, ErrConfig.Field("ReplyTo", configerr.Invalid)
 	}
 	timeout, ok := mail.ResolveSendTimeoutMillis(cfg.RequestTimeoutMillis)
 	if !ok {
-		return nil, ErrConfig.Field("RequestTimeoutMillis")
+		return nil, ErrConfig.Field("RequestTimeoutMillis", configerr.OutOfRange)
 	}
 	roots, err := tlsroots.Load(cmp.Or(cfg.CAFile, tlsroots.System))
 	if err != nil {
-		return nil, ErrConfig.Field("CAFile")
+		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	opts := []gomail.Option{
 		gomail.WithPort(port),
@@ -114,8 +114,11 @@ func New(cfg Config) (*Client, error) {
 	}
 	if cfg.Username != "" {
 		pass, err := secretfile.Read(cfg.PasswordFile)
-		if err != nil || !strict.CleanText(pass) {
-			return nil, ErrConfig.Field("PasswordFile")
+		if err != nil {
+			return nil, ErrConfig.File("PasswordFile", err, secretfile.ErrInvalid)
+		}
+		if !strict.CleanText(pass) {
+			return nil, ErrConfig.Field("PasswordFile", configerr.Invalid)
 		}
 		opts = append(opts,
 			gomail.WithSMTPAuth(gomail.SMTPAuthAutoDiscover),

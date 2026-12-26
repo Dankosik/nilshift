@@ -14,21 +14,25 @@ import (
 	"example.com/backend/examples/rpc/quotes/internal/handler"
 	"example.com/backend/examples/rpc/quotes/internal/svc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
 func main() {
 	slog.SetDefault(service.NewLogger(os.Stdout))
 	file, err := service.ParseConfigFlag("quotes", "examples/rpc/quotes/etc/quotes.yaml", os.Args[1:])
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "quotes failed to start or close, check configuration and local ports")
-		os.Exit(1)
+	if err == nil {
+		err = run(file)
 	}
-	if err := run(file); err != nil {
+	if err != nil {
 		if errors.Is(err, web.ErrListen) {
 			fmt.Fprintln(os.Stderr, "quotes listen_failed")
 		} else {
-			fmt.Fprintln(os.Stderr, "quotes failed to start or close, check configuration and local ports")
+			reason, ok := configerr.Diagnostic(err)
+			if !ok {
+				reason = "startup or shutdown failed"
+			}
+			fmt.Fprintln(os.Stderr, "quotes", reason)
 		}
 		os.Exit(1)
 	}

@@ -14,6 +14,7 @@ import (
 	v1 "example.com/backend/examples/payments/events/gen/events/payments/v1"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func encodeTestOutcome(t *testing.T, eventID string, pb *v1.PaymentOutcome) event.Message {
@@ -196,8 +197,8 @@ func TestConstructorsAndAuthorizerFailClosed(t *testing.T) {
 	if _, err := subscriber.NewApply(uuid.Nil(), subscriber.AuthorizePrincipal(p)); !errors.Is(err, subscriber.ErrConfig) {
 		t.Fatalf("NewApply nil principal = %v, want ErrConfig", err)
 	}
-	if _, err := subscriber.NewApply(p, nil); !errors.Is(err, subscriber.ErrConfig) {
-		t.Fatalf("NewApply nil authorizer = %v, want ErrConfig", err)
+	if _, err := subscriber.NewApply(p, nil); !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("NewApply nil authorizer = %v, want ErrAssembly", err)
 	}
 	if _, err := subscriber.NewMatch(uuid.Nil()); !errors.Is(err, subscriber.ErrConfig) {
 		t.Fatalf("NewMatch nil principal = %v, want ErrConfig", err)

@@ -309,7 +309,7 @@ func verifyStandaloneProcess(t *testing.T, product *adoptedStandalone) {
 	missingCmd.Env = strippedStandaloneEnv(t)
 	out, err := missingCmd.CombinedOutput()
 	exitErr, ok := errors.AsType[*exec.ExitError](err)
-	if missingCtx.Err() != nil || !ok || exitErr.ExitCode() != 1 || !strings.Contains(string(out), "standalone failed to start or close") {
+	if missingCtx.Err() != nil || !ok || exitErr.ExitCode() != 1 || string(out) != "standalone configuration_invalid component=config reason=unreadable\n" {
 		t.Fatalf("%s with missing configuration got err=%v out=%q, want startup failure", product.name, err, out)
 	}
 

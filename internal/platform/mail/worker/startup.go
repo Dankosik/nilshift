@@ -10,13 +10,14 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const startupAccessTimeout = 5 * time.Second
 
 func ResolveWorkerCount(configured int) (int, error) {
 	if configured < 0 || configured > river.QueueNumWorkersMax {
-		return 0, jobs.ErrConfig
+		return 0, jobs.ErrConfig.Field("MaxWorkers", configerr.OutOfRange)
 	}
 	return cmp.Or(configured, 2), nil
 }
