@@ -19,7 +19,7 @@ import (
 
 func (s *server) DownloadAttachment(w http.ResponseWriter, r *http.Request, ticketID, attachmentID api.Identifier) {
 	caller, ok := s.reads.RequireActor(w, r)
-	if !ok || !uploadRequest(w, r, attachmentID) {
+	if !ok || !requireBodylessTarget(w, r, attachmentID) {
 		return
 	}
 	if !strict.ValidUUID(ticketID) {
@@ -37,8 +37,10 @@ func (s *server) DownloadAttachment(w http.ResponseWriter, r *http.Request, tick
 		switch {
 		case errors.Is(err, s3store.ErrNotFound):
 			slog.ErrorContext(ctx, "attachment download", slog.String("reason", "missing_version"))
-		case errors.Is(err, s3store.ErrIntegrity), errors.Is(err, s3store.ErrInvalid):
-			slog.ErrorContext(ctx, "attachment download", slog.String("reason", "integrity_failure"))
+		case errors.Is(err, s3store.ErrIntegrity):
+			slog.ErrorContext(ctx, "attachment download", slog.String("reason", "integrity_failure"), slog.String("stage", "object_verification"))
+		case errors.Is(err, s3store.ErrInvalid):
+			slog.ErrorContext(ctx, "attachment download", slog.String("reason", "integrity_failure"), slog.String("stage", "reference_validation"))
 		}
 		storageProblem(w, err)
 		return

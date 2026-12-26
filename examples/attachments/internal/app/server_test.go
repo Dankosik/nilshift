@@ -13,6 +13,26 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
+func TestUploadLifetimeConfiguration(t *testing.T) {
+	cfg, err := service.Load[app.Config]("../../cmd/api/attachments.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.UploadLifetimeSeconds = 1
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("positive lifetime: %v", err)
+	}
+	for _, invalid := range []int32{0, -1} {
+		cfg.UploadLifetimeSeconds = invalid
+		err := bearerapi.Run(t.Context(), app.Options(), cfg, app.Mount)
+		phase, cause := bearerapi.Failure(err)
+		if !errors.Is(err, bearerapi.ErrConfig) || phase != "startup" ||
+			cause != "configuration_invalid component=api field=UploadLifetimeSeconds reason=out_of_range" {
+			t.Fatalf("lifetime %d: unexpected startup failure %q %q", invalid, phase, cause)
+		}
+	}
+}
+
 func TestStorageConfiguration(t *testing.T) {
 	cfg, err := service.Load[app.Config]("../../cmd/api/attachments.yaml")
 	if err != nil {

@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"time"
@@ -12,12 +11,12 @@ import (
 	"example.com/backend/examples/attachments/internal/api"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -37,7 +36,7 @@ type Config struct {
 
 func (c Config) Validate() error {
 	if c.UploadLifetimeSeconds <= 0 {
-		return bearerapi.ErrConfig
+		return bearerapi.ErrConfig.Field("UploadLifetimeSeconds", configerr.OutOfRange)
 	}
 	return nil
 }
@@ -99,30 +98,6 @@ func policy(scopes ...string) *web.ActorPolicy[identity.Access] {
 		},
 		Problem: problem,
 	}
-}
-
-func problem(ctx context.Context, w http.ResponseWriter, err error) {
-	if pgproblem.Handle(ctx, w, err) {
-		return
-	}
-	var p api.Problem
-	switch {
-	case errors.Is(err, errUploadExpired):
-		p = api.Problem{Status: http.StatusGone, Code: string(api.KnownProblemCodeUploadExpired), Title: "Upload expired"}
-	case errors.Is(err, errContentMismatch):
-		p = api.Problem{Status: http.StatusUnprocessableEntity, Code: string(api.KnownProblemCodeContentMismatch), Title: "Content does not match the upload"}
-	default:
-		web.Error(w, err)
-		return
-	}
-	body, marshalErr := json.Marshal(p)
-	if marshalErr != nil {
-		web.Problem(w, http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(int(p.Status))
-	_, _ = w.Write(body)
 }
 
 func (s *server) schema(ctx context.Context) error {

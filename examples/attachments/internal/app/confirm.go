@@ -15,7 +15,7 @@ const errUploadExpired = web.StatusError(http.StatusGone)
 
 func (s *server) ConfirmUpload(w http.ResponseWriter, r *http.Request, id api.Identifier) {
 	caller, ok := s.writes.RequireActor(w, r)
-	if !ok || !uploadRequest(w, r, id) {
+	if !ok || !requireBodylessTarget(w, r, id) {
 		return
 	}
 	ctx, cancel := budget.OperationContext(r.Context(), writeTimeout)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"errors"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -20,15 +19,15 @@ import (
 const errContentMismatch = web.StatusError(http.StatusUnprocessableEntity)
 
 type uploadTarget struct {
-	key    string
-	size   int64
-	digest []byte
-	state  api.UploadStatusState
+	key            string
+	expectedSize   int64
+	expectedSHA256 []byte
+	state          api.UploadStatusState
 }
 
 func (s *server) PutUploadContent(w http.ResponseWriter, r *http.Request, id api.Identifier) {
 	caller, ok := s.writes.RequireActor(w, r)
-	if !ok || !validUploadTarget(w, r, id) {
+	if !ok || !requireRequestTarget(w, r, id) {
 		return
 	}
 	ctx := r.Context()
@@ -37,12 +36,12 @@ func (s *server) PutUploadContent(w http.ResponseWriter, r *http.Request, id api
 		problem(ctx, w, err)
 		return
 	}
-	body, ok := web.ReadBinary(w, r, min(target.size, s.maxBytes))
+	body, ok := web.ReadBinary(w, r, min(target.expectedSize, s.maxBytes))
 	if !ok {
 		return
 	}
 	sum := sha256.Sum256(body)
-	matches := int64(len(body)) == target.size && bytes.Equal(sum[:], target.digest)
+	matches := int64(len(body)) == target.expectedSize && bytes.Equal(sum[:], target.expectedSHA256)
 	var object s3store.ObjectVersion
 	if matches && target.state == api.Open {
 		object, err = s.storeUpload(ctx, target.key, body)
@@ -68,35 +67,29 @@ func (s *server) uploadTarget(parent context.Context, caller identity.Access, id
  SELECT u.object_key,u.expected_size,u.expected_sha256,u.state,u.expires_at`+lockedUploadJoin+`)
  SELECT object_key,expected_size,expected_sha256,state,expires_at <= clock_timestamp()
  FROM locked`, caller.Issuer, caller.Subject, id).
-			Scan(&target.key, &target.size, &target.digest, &target.state, &due)
+			Scan(&target.key, &target.expectedSize, &target.expectedSHA256, &target.state, &due)
 		if err != nil {
 			return uploadTarget{}, conceal(err)
 		}
-		if target.state == api.Expired || target.state != api.Confirmed && due {
+		if contentUploadExpired(target.state, due) {
 			return uploadTarget{}, errUploadExpired
 		}
 		return target, nil
 	})
 }
 
+func contentUploadExpired(state api.UploadStatusState, due bool) bool {
+	return state == api.Expired || state != api.Confirmed && due
+}
+
 func (s *server) storeUpload(parent context.Context, key string, body []byte) (s3store.ObjectVersion, error) {
-	ctx, cancel := postgres.WorkContext(parent, writeTimeout+budget.CallerReserve)
+	finishUploadReserve := writeTimeout + budget.CallerReserve
+	ctx, cancel := postgres.WorkContext(parent, finishUploadReserve)
 	defer cancel()
 	if err := s.files.CheckVersioning(ctx); err != nil {
 		return s3store.ObjectVersion{}, err
 	}
 	return s.files.PutVerified(ctx, key, body)
-}
-
-func storageProblem(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, context.Canceled):
-		return
-	case errors.Is(err, context.DeadlineExceeded):
-		web.Problem(w, http.StatusGatewayTimeout)
-	default:
-		web.DependencyUnavailable(w)
-	}
 }
 
 func (s *server) finishUpload(parent context.Context, caller identity.Access, id string, matches bool, object s3store.ObjectVersion) error {
@@ -111,7 +104,7 @@ func (s *server) finishUpload(parent context.Context, caller identity.Access, id
 		switch {
 		case err != nil:
 			return struct{}{}, false, conceal(err)
-		case state == api.Expired || state != api.Confirmed && due:
+		case contentUploadExpired(state, due):
 			return struct{}{}, false, errUploadExpired
 		case !matches:
 			return struct{}{}, false, errContentMismatch

@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"encoding/json/v2"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -71,7 +72,23 @@ func TestDownload(t *testing.T) {
 		proxy.Offline.Store(false)
 		r.download(t, path)
 	})
-	var integrityFailures, missingVersions int
+	type diagnostic struct {
+		Level  string `json:"level"`
+		Reason string `json:"reason"`
+		Stage  string `json:"stage"`
+	}
+	want := make(map[diagnostic]int)
+	t.Run("invalid reference", func(t *testing.T) {
+		bad := r.upload(t)
+		path := r.publish(t, bad)
+		r.exec(t, "UPDATE app.attachment_upload SET object_key=$2 WHERE upload_id=$1", bad, "/"+probe.Marker)
+		before := proxy.Requests.Load()
+		noAttachment(t, r.send(t, r.request(t, "staff", http.MethodGet, path, ""), 503, "dependency_unavailable"))
+		if proxy.Requests.Load() != before {
+			t.Fatal("invalid reference reached storage")
+		}
+		want[diagnostic{Level: "ERROR", Reason: "integrity_failure", Stage: "reference_validation"}]++
+	})
 	t.Run("integrity", func(t *testing.T) {
 		wrong := r.reserve(t)
 		var target string
@@ -81,7 +98,7 @@ func TestDownload(t *testing.T) {
 		r.exec(t, `UPDATE app.attachment_upload SET state='verified',version_id=$2,size=expected_size,
  sha256=expected_sha256 WHERE upload_id=$1`, wrong, v.VersionID)
 		noAttachment(t, r.send(t, r.request(t, "staff", http.MethodGet, r.publish(t, wrong), ""), 503, "dependency_unavailable"))
-		integrityFailures++
+		want[diagnostic{Level: "ERROR", Reason: "integrity_failure", Stage: "object_verification"}]++
 	})
 	t.Run("missing", func(t *testing.T) {
 		worker := bucket.Client(bucket.Worker)
@@ -95,7 +112,7 @@ func TestDownload(t *testing.T) {
 				t.Fatalf("delete version: %T", err)
 			}
 			noAttachment(t, r.send(t, r.request(t, "staff", http.MethodGet, saved, ""), 503, "dependency_unavailable"))
-			missingVersions++
+			want[diagnostic{Level: "ERROR", Reason: "missing_version"}]++
 		}
 		body, err := files.ReadVerified(t.Context(), newer, 3)
 		check(t, err)
@@ -106,8 +123,19 @@ func TestDownload(t *testing.T) {
 	t.Run("delivery", r.slowDownload)
 	check(t, r.Stop())
 	output := r.Output()
-	if strings.Count(output, "integrity_failure") != integrityFailures || strings.Count(output, "missing_version") != missingVersions {
-		t.Fatal("missing or duplicate operator signal for digest mismatch or lost version")
+	counts := make(map[diagnostic]int)
+	for line := range strings.SplitSeq(output, "\n") {
+		if !strings.Contains(line, `"msg":"attachment download"`) {
+			continue
+		}
+		var event diagnostic
+		check(t, json.Unmarshal([]byte(line), &event))
+		if event.Reason != "binding_changed" {
+			counts[event]++
+		}
+	}
+	if !maps.Equal(counts, want) {
+		t.Fatal("unexpected download diagnostic stages or counts")
 	}
 	logs := output + proxy.Logs.String() + bucket.Logs(t)
 	if !strings.Contains(logs, "/v1/tickets/{ticketID}/attachments/{attachmentID}/content") {
