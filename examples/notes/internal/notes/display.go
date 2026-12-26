@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	maxDisplays       = 8
 	displayTTL        = 2 * time.Second
 	getTimeout        = 120 * time.Millisecond
 	sharedLoadTimeout = readBudget
@@ -43,6 +44,8 @@ type Preview struct {
 	draining  func() bool
 	load      func(context.Context, int64) (Note, error)
 	group     singleflight.Group
+	initSlots sync.Once
+	slots     chan struct{}
 	inFlight  sync.WaitGroup
 }
 
@@ -82,6 +85,19 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 	if err := ctx.Err(); err != nil {
 		return Note{}, err
 	}
+	p.initSlots.Do(func() { p.slots = make(chan struct{}, maxDisplays) })
+	select {
+	case p.slots <- struct{}{}:
+	default:
+		return Note{}, ErrUnavailable
+	}
+	p.inFlight.Add(1)
+	detached := false
+	defer func() {
+		if !detached {
+			p.finishDisplay()
+		}
+	}()
 	key := p.displayKey(id)
 	note, disposition := p.getCached(ctx, key, id)
 	var err error
@@ -89,7 +105,23 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 		if err := ctx.Err(); err != nil {
 			return Note{}, err
 		}
-		note, err = p.waitForSharedLoad(ctx, key, id, disposition)
+		ch := p.sharedLoad(key, id, disposition)
+		select {
+		case <-ctx.Done():
+			detached = true
+			go func() {
+				<-ch
+				p.finishDisplay()
+			}()
+			return Note{}, ctx.Err()
+		case res := <-ch:
+			var ok bool
+			note, ok = res.Val.(Note)
+			err = res.Err
+			if !ok && err == nil {
+				err = ErrUnavailable
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return Note{}, err
@@ -100,9 +132,13 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 	return note, err
 }
 
-func (p *Preview) waitForSharedLoad(ctx context.Context, key string, id int64, disposition cacheDisposition) (Note, error) {
-	p.inFlight.Add(1)
-	ch := p.group.DoChan(key, func() (result any, err error) {
+func (p *Preview) finishDisplay() {
+	<-p.slots
+	p.inFlight.Done()
+}
+
+func (p *Preview) sharedLoad(key string, id int64, disposition cacheDisposition) <-chan singleflight.Result {
+	return p.group.DoChan(key, func() (result any, err error) {
 		defer func() {
 			if recover() != nil {
 				slog.Error("notes display", slog.String("outcome", "panic"))
@@ -124,24 +160,6 @@ func (p *Preview) waitForSharedLoad(ctx context.Context, key string, id int64, d
 		}
 		return loaded, nil
 	})
-	select {
-	case <-ctx.Done():
-		go func() {
-			<-ch
-			p.inFlight.Done()
-		}()
-		return Note{}, ctx.Err()
-	case res := <-ch:
-		p.inFlight.Done()
-		if res.Err != nil {
-			return Note{}, res.Err
-		}
-		loaded, ok := res.Val.(Note)
-		if !ok {
-			return Note{}, ErrUnavailable
-		}
-		return loaded, nil
-	}
 }
 
 func (p *Preview) getCached(ctx context.Context, key string, id int64) (Note, cacheDisposition) {
