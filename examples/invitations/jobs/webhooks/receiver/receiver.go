@@ -20,13 +20,13 @@ import (
 )
 
 type Config struct {
-	app.Config         `yaml:",inline"`
+	app.MailConfig     `yaml:",inline"`
 	Source             source.Config `yaml:"Source"`
 	SigningSecretFiles []string      `yaml:"SigningSecretFiles"`
 }
 
 func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, extra *proc.Scope) (bearerapi.Checks, error) {
-	checks, err := mailapi.Mount()(mux, pool, c.Config, extra)
+	checks, err := mailapi.Mount()(mux, pool, c.MailConfig, extra)
 	if err != nil {
 		return bearerapi.Checks{}, err
 	}

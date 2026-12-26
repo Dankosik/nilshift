@@ -80,7 +80,7 @@ func (s *subscriber) Work(ctx context.Context, job *river.Job[ingest.Args]) erro
 	var retry error
 	err = postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
 		err := ingest.CompleteTx(ctx, tx, job, func() (ingest.Decision, error) {
-			if prepErr != nil {
+			if errors.Is(prepErr, ErrProjection) {
 				return ingest.Decision{BlockedReason: ErrProjection.Error()}, nil
 			}
 			d, err := observation.Apply(ctx, tx)

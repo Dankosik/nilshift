@@ -65,8 +65,10 @@ func TestStripeProfile(t *testing.T) {
 			}
 			client, err := enqueue.NewInserter()
 			check(t, err)
-			spec := payenqueue.Spec{PaymentID: uuid.NewV7().String(), TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
-				OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(), PaymentToken: "tok_stripe_visa", Currency: "USD", AmountMinor: 2500, PayBy: time.Now().Add(time.Hour)}
+			spec := payenqueue.Spec{
+				PaymentID: uuid.NewV7().String(), TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
+				OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(), PaymentToken: "tok_stripe_visa", Currency: "USD", AmountMinor: 2500, PayBy: time.Now().Add(time.Hour),
+			}
 			start := func(account, token string) error {
 				return postgres.Transact(ctx, app, func(tx pgx.Tx) error {
 					s := spec
@@ -117,7 +119,7 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 		forms = append(forms, r.PostForm.Encode())
 		switch len(keys) {
 		case 1, 2, 3:
-			if r.Method != "POST" || r.URL.Path != "/v1/payment_intents" || r.PostForm.Get("amount") != "2500" || r.PostForm.Get("currency") != "usd" || r.PostForm.Get("confirm") != "false" || r.PostForm.Has("payment_method") {
+			if r.Method != http.MethodPost || r.URL.Path != "/v1/payment_intents" || r.PostForm.Get("amount") != "2500" || r.PostForm.Get("currency") != "usd" || r.PostForm.Get("confirm") != "false" || r.PostForm.Has("payment_method") {
 				t.Errorf("unexpected create: %s %s %v", r.Method, r.URL.Path, r.PostForm)
 			}
 			if len(keys) == 1 {
@@ -125,7 +127,7 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 			}
 			_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_created","amount":2500,"currency":"usd","amount_received":0,"livemode":false,"latest_charge":null,"confirmation_method":"manual","capture_method":"automatic","status":"requires_payment_method"}`))
 		case 4:
-			if r.Method != "POST" || r.URL.Path != "/v1/payment_intents/pi_created/confirm" || r.PostForm.Get("payment_method") != "pm_card_visa" {
+			if r.Method != http.MethodPost || r.URL.Path != "/v1/payment_intents/pi_created/confirm" || r.PostForm.Get("payment_method") != "pm_card_visa" {
 				t.Errorf("unexpected confirm: %s %s %v", r.Method, r.URL.Path, r.PostForm)
 			}
 			var authorized bool
@@ -134,7 +136,7 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 			}
 			panic(http.ErrAbortHandler)
 		case 5, 6:
-			if r.Method != "GET" || r.URL.Path != "/v1/payment_intents/pi_created" {
+			if r.Method != http.MethodGet || r.URL.Path != "/v1/payment_intents/pi_created" {
 				t.Errorf("unexpected inquiry: %s %s", r.Method, r.URL.Path)
 			}
 			if len(keys) == 5 {

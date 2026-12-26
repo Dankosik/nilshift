@@ -12,7 +12,6 @@ import (
 	"example.com/backend/examples/invitations/jobs/delivery"
 	"example.com/backend/examples/invitations/jobs/webhooks/recovery"
 	"example.com/backend/examples/invitations/jobs/webhooks/worker"
-	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -22,7 +21,7 @@ func TestResendGaps(t *testing.T) {
 	s := newWebhookFlow(t)
 	recipients, err := s.source.Open()
 	check(t, err)
-	cfg := worker.Config{Config: resendworker.Config{Mail: s.mailSrv.config("Invitations <no-reply@example.test>")}, Source: s.source}
+	cfg := worker.Config{Mail: s.mailSrv.config("Invitations <no-reply@example.test>"), Source: s.source}
 	cfg.Mail.RequestTimeoutMillis = 6500
 	tracker := delivery.Tracker{Recipients: recipients, Client: newResendClient(t, cfg.Mail)}
 	reader := pgtest.DiagnosticReader(t, s.admin, "resend_gaps.sql")

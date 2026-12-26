@@ -15,11 +15,11 @@ import (
 	"time"
 	"uuid"
 
-	"example.com/backend/examples/invitations/internal/app"
+	"go.yaml.in/yaml/v3"
+
 	"example.com/backend/examples/invitations/jobs/webhooks/receiver"
 	"example.com/backend/examples/invitations/jobs/webhooks/source"
 	"example.com/backend/examples/invitations/jobs/webhooks/worker"
-	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/webhook/svix/svixtest"
 	"example.com/backend/tests/fixtures/mtls"
@@ -54,16 +54,20 @@ func newWebhookFlow(t *testing.T) *webhookFlow {
 	check(t, os.WriteFile(dir+"/signing", []byte("whsec_"+base64.StdEncoding.EncodeToString([]byte(signingKey))), 0o600))
 	check(t, os.WriteFile(dir+"/recipient", []byte(strings.Repeat("x", 32)), 0o600))
 	cfg := receiver.Config{
-		Config: app.Config{ListenOn: freeAddress(t), TimeoutMillis: 2500, MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 5000,
-			Postgres: s.cluster.Config("invitations_app"), TeamID: site.team},
+		ListenOn: freeAddress(t), TimeoutMillis: 2500, MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 5000,
+		Postgres: s.cluster.Config("invitations_app"), TeamID: site.team,
 		Source:             source.Config{SourceID: "resend:test:account:invitations", RecipientKeyFiles: map[string]string{"v1": dir + "/recipient"}},
 		SigningSecretFiles: []string{dir + "/signing"},
 	}
 	cfg.TLS.CertFile, cfg.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
 	cfg.Identity.ClientID, cfg.Identity.Audience = "team-web", "team-api"
 	cfg.Identity.Issuer, cfg.Identity.CAFile = site.issuer.Issuer, dir+"/issuer.pem"
+	check(t, cfg.ResendDisabled.Encode(false))
+	raw, err := yaml.Marshal(cfg)
+	check(t, err)
+	check(t, os.WriteFile(dir+"/api.yaml", raw, 0o600))
 	api := probe.StartProcess(t, probe.ProcessConfig{}, buildBinary(t, dir, "receiver", "../jobs/webhooks/cmd/api"),
-		"-f", writeJSONFile(t, dir, "api.yaml", cfg))
+		"-f", dir+"/api.yaml")
 	roots, err := tlsroots.LoadFile(dir + "/ca.pem")
 	check(t, err)
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}}
@@ -125,7 +129,7 @@ func TestResendWebhook(t *testing.T) {
 	t.Cleanup(provider.Close)
 	check(t, os.WriteFile(dir+"/stub.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw}), 0o600))
 	cfg := worker.Config{
-		Config: resendworker.Config{Postgres: f.cluster.Config("invitations_worker"), Mail: f.mailSrv.config("Invitations <no-reply@example.test>")},
+		Postgres: f.cluster.Config("invitations_worker"), Mail: f.mailSrv.config("Invitations <no-reply@example.test>"),
 		Source: f.source,
 	}
 	cfg.Mail.RequestTimeoutMillis = 6500

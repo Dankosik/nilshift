@@ -19,7 +19,6 @@ import (
 	"example.com/backend/examples/payments"
 	"example.com/backend/examples/payments/stripe/webhook"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/stripe"
 	"example.com/backend/tests/fixtures/mtls"
@@ -71,7 +70,7 @@ func stripeWebhookWithPlan(t *testing.T, opts migrate.Options) *webhookFlow {
 	_, err = f.db.Exec(ctx, "INSERT INTO app.stripe_profile (account_id) VALUES ($1)", f.source.AccountID)
 	check(t, err)
 	f.cfg = webhook.Config{
-		Server: service.Server{ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 5000},
+		ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 5000,
 		TLS:    web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
 		Stripe: stripe.Config{Source: f.source, SecretFiles: []string{secret}},
 	}
