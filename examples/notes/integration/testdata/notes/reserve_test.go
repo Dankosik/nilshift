@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
@@ -75,7 +76,13 @@ func expectRefusal(t *testing.T, ctx context.Context, pool *pgxpool.Pool, view *
 
 func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *goredis.Client, id int64) {
 	t.Helper()
+	var dial dialSignalHook
+	if cache != nil {
+		cache.AddHook(&dial)
+	}
 	first, second := NewPreview(e.notes, cache), NewPreview(e.notes, cache)
+	e.notes.preview = first
+	defer func() { e.notes.preview = nil }()
 	defer first.Wait()
 	defer second.Wait()
 	before := e.reads(t, ctx)
@@ -94,7 +101,42 @@ func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *gore
 		t.Fatal("expected two active leases and two SELECTs across views")
 	}
 
+	follower := &subscriptionContext{Context: ctx, joined: make(chan struct{})}
+	if cache != nil {
+		failed := make(chan struct{})
+		dial.set(func() { close(failed) })
+		follower.afterGet = failed
+	}
+	waiting := showAsync(follower, first, id)
+	select {
+	case <-follower.joined:
+	case <-waiting:
+		t.Fatal("subscriber left before the held read completed")
+	case <-ctx.Done():
+		t.Fatal("subscriber did not join the held read")
+	}
+	e.editWhileChecking(t, ctx, id)
+	releaseRight()
+	if res := <-right; res.err != nil || res.note != e.before {
+		t.Fatal("second view did not return its snapshot")
+	}
+	if note, err := second.Show(ctx, id, func() bool { return true }); err != nil || note != e.after {
+		t.Fatal("released capacity did not admit a fresh display")
+	}
+	releaseLeft()
+	if res := <-waiting; res.err != nil || res.note != e.before {
+		t.Fatal("subscriber did not receive the original snapshot")
+	}
+	first.Wait()
+	if e.reader.Stat().AcquiredConns() != 0 || e.reads(t, ctx)-before != 4 {
+		t.Fatal("unexpected outstanding leases or extra reads")
+	}
+}
+
+func (e *previewEnv) editWhileChecking(t *testing.T, ctx context.Context, id int64) {
+	t.Helper()
 	service := ServiceContext{Notes: e.notes}
+	acquired := e.reader.Stat().AcquireCount()
 	checking, resume := e.trace.holdSelect()
 	defer resume()
 	ready := make(chan bool, 1)
@@ -108,7 +150,8 @@ func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *gore
 	}
 	edit := Edit{ID: id, Actor: 7, Expected: 1, Op: [16]byte{byte(id)}, Title: "after"}
 	result, err := e.notes.Rename(ctx, edit)
-	if err != nil || result != (EditResult{Revision: 2, Changed: true}) || e.reader.Stat().AcquiredConns() != 3 {
+	stat := e.reader.Stat()
+	if err != nil || result != (EditResult{Revision: 2, Changed: true}) || stat.AcquiredConns() != 3 || stat.AcquireCount() != acquired+2 {
 		t.Fatalf("write failed while readiness and two reads held leases: result=%+v err=%v", result, err)
 	}
 	resume()
@@ -124,16 +167,106 @@ func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *gore
 	if note, err := e.notes.Get(ctx, id); err != nil || note != e.after {
 		t.Fatal("direct read could not see committed change")
 	}
-	releaseRight()
-	if res := <-right; res.err != nil || res.note != e.before {
-		t.Fatal("second view did not return its snapshot")
+}
+
+func (e *previewEnv) recoverCache(t *testing.T, ctx context.Context) {
+	const warm = "local:notes:display:v2:1:public:ru:141"
+	const corrupt = "local:notes:display:v2:1:public:ru:144"
+	if e.witness.Set(ctx, warm, `{"id":141,"revision":9,"title":"cached"}`, time.Minute).Err() != nil ||
+		e.witness.Set(ctx, corrupt, "corrupt", time.Minute).Err() != nil {
+		t.Fatal("could not seed recovery keys")
 	}
-	if note, err := second.Show(ctx, id, func() bool { return true }); err != nil || note != e.after {
-		t.Fatal("released capacity did not admit a fresh display")
+	view := NewPreview(e.notes, e.cache)
+	defer view.Wait()
+	before := e.reads(t, ctx)
+	hold := e.cache.Conn()
+	recoverClient := sync.OnceFunc(func() { _ = hold.Close() })
+	defer recoverClient()
+	if hold.Get(ctx, warm).Err() != nil {
+		t.Fatal("could not borrow the cache connection")
+	}
+	timeouts := e.cache.PoolStats().Timeouts
+	left, releaseLeft := e.holdDisplay(t, ctx, view, 142)
+	defer releaseLeft()
+	right, releaseRight := e.holdDisplay(t, ctx, view, 143)
+	defer releaseRight()
+	expectRefusal(t, ctx, e.reader, view, 141)
+	if e.cache.PoolStats().Timeouts != timeouts+3 {
+		t.Fatal("expected three GET timeouts")
+	}
+	recoverClient()
+	expectRefusal(t, ctx, e.reader, view, 144)
+	expectRefusal(t, ctx, e.reader, view, 145)
+	if note, err := view.Show(ctx, 141, func() bool { return true }); err != nil || note != (Note{Title: "cached", Revision: 9}) ||
+		e.reads(t, ctx)-before != 2 {
+		t.Fatal("recovered cache did not serve a hit independently of saturated reads")
 	}
 	releaseLeft()
-	first.Wait()
-	if e.reader.Stat().AcquiredConns() != 0 || e.reads(t, ctx)-before != 4 {
-		t.Fatal("unexpected outstanding leases or extra reads")
+	releaseRight()
+	for _, read := range []<-chan displayResult{left, right} {
+		if res := <-read; res.err != nil || res.note != e.before {
+			t.Fatal("cache timeout changed the source response")
+		}
+	}
+	e.trace.reset()
+	e.trace.show(t, ctx, view, 144, e.after, nil, "get source set")
+	e.trace.show(t, ctx, view, 144, e.after, nil, "get")
+}
+
+type delayedSet struct {
+	*previewTrace
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (d *delayedSet) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
+	return func(ctx context.Context, cmd goredis.Cmder) error {
+		if cmd.Name() == "set" {
+			close(d.entered)
+			<-d.release
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func (e *previewEnv) singleRelease(t *testing.T, ctx context.Context, source Notes) {
+	view := NewPreview(source, nil)
+	defer view.Wait()
+	held, release := e.holdDisplay(t, ctx, view, 143)
+	defer release()
+	expectRefusal(t, ctx, source.DB, view, 142)
+	release()
+	if res := <-held; res.err != nil || res.note != e.before {
+		t.Fatal("single-connection display did not complete")
+	}
+	e.trace.setAfterSelect(func() { panic("test read failure") })
+	if note, err := view.Show(ctx, 143, func() bool { return true }); err == nil || note != (Note{}) || source.DB.Stat().AcquiredConns() != 0 {
+		t.Fatal("read panic leaked a lease or returned data")
+	}
+
+	cache := newDisplayCache(t)
+	gate := &delayedSet{previewTrace: e.trace, entered: make(chan struct{}), release: make(chan struct{})}
+	cache.AddHook(gate)
+	cached := NewPreview(source, cache)
+	defer cached.Wait()
+	unblock := sync.OnceFunc(func() { close(gate.release) })
+	defer unblock()
+	setting := showAsync(ctx, cached, 143)
+	select {
+	case <-gate.entered:
+	case <-setting:
+		t.Fatal("fresh display did not reach SET after panic")
+	case <-ctx.Done():
+		t.Fatal("display stopped before SET")
+	}
+	if source.DB.Stat().AcquiredConns() != 0 {
+		t.Fatal("SET retained a database lease")
+	}
+	if note, err := view.Show(ctx, 142, func() bool { return true }); err != nil || note != e.before {
+		t.Fatal("SET retained the source slot")
+	}
+	unblock()
+	if res := <-setting; res.err != nil || res.note != e.before {
+		t.Fatal("delayed SET changed the display")
 	}
 }
