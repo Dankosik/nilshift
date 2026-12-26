@@ -264,7 +264,7 @@ func TestWriteDelivery(t *testing.T) {
 			}
 			before := f.calls.Load()
 			reply, err := call(parent, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: tc.name})
-			failure, ok := errors.AsType[*unary.Failure](err)
+			failure, ok := errors.AsType[*unary.CallError](err)
 			if reply != nil || !ok || status.Code(err) != codes.DeadlineExceeded || failure.Stage != tc.stage || failure.Kind != tc.kind || failure.Uncommitted != tc.confirmed {
 				t.Fatalf("unexpected result %+v, %+v", reply, err)
 			}
@@ -324,7 +324,7 @@ func TestDiagnosticsAndMetadata(t *testing.T) {
 	}
 	var detail strings.Builder
 	_, _ = fmt.Fprintf(&detail, "%v %+v %#v %v", err, err, err, errors.Unwrap(err))
-	want := attribute.NewSet(attribute.String("stage", "rpc"), attribute.String("kind", "write"), attribute.String("grpc_code", "Unavailable"), attribute.String("evidence", "owner"))
+	want := attribute.NewSet(attribute.String("stage", "rpc"), attribute.String("kind", "write"), attribute.String("grpc_code", "Unavailable"), attribute.String("evidence", "owner"), attribute.String("target", "owner"))
 	var events int
 	for _, s := range spans.Started() {
 		_, _ = fmt.Fprint(&detail, s.Name(), s.Status(), s.Attributes(), s.Events())
@@ -346,6 +346,69 @@ func TestDiagnosticsAndMetadata(t *testing.T) {
 	}
 }
 
+func TestFailureDiagnostics(t *testing.T) {
+	f := setup(t, func(context.Context, string) error { return status.Error(codes.Unknown, "private-cause") })
+	target := f.open(t, nil)
+	for _, tc := range []struct {
+		stage  string
+		target *unary.Target[health.HealthClient]
+		scope  string
+		want   map[string]string
+	}{
+		{"before_invoke", nil, "create", map[string]string{"stage": "before_invoke", "kind": "read", "evidence": "local"}},
+		{"exchange", target, "forbidden", map[string]string{"stage": "exchange", "kind": "read", "evidence": "local", "target": "owner"}},
+		{"rpc", target, "create", map[string]string{"stage": "rpc", "kind": "read", "evidence": "none", "target": "owner", "grpc_code": "Unknown"}},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			spans := oteltest.RecordSpans(t)
+			ctx, span := otel.Tracer("test").Start(f.ctx, "operation")
+			var logs []string
+			capture(t, func(line string) {
+				if strings.Contains(line, `"msg":"delegated RPC failure"`) {
+					logs = append(logs, line)
+				}
+			})
+			_, err := unary.Read(ctx, tc.target, []string{tc.scope}, health.HealthClient.Check, &health.HealthCheckRequest{})
+			span.End()
+			if err == nil || len(logs) != 1 {
+				t.Fatalf("got %v and %d failure logs", err, len(logs))
+			}
+			var fields map[string]any
+			if err := json.Unmarshal([]byte(logs[0]), &fields); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"stage", "kind", "evidence", "target", "grpc_code"} {
+				got, exists := fields[key]
+				want, expected := tc.want[key]
+				if exists != expected || expected && got != want {
+					t.Errorf("log %s = %v, want %q (present %t)", key, got, want, expected)
+				}
+			}
+			attrs := make([]attribute.KeyValue, 0, len(tc.want))
+			for key, value := range tc.want {
+				attrs = append(attrs, attribute.String(key, value))
+			}
+			want := attribute.NewSet(attrs...)
+			var events int
+			for _, s := range spans.Started() {
+				for _, event := range s.Events() {
+					if event.Name != "delegated RPC failure" {
+						continue
+					}
+					events++
+					got := attribute.NewSet(slices.Clone(event.Attributes)...)
+					if !got.Equals(&want) {
+						t.Errorf("unexpected attributes %v", event.Attributes)
+					}
+				}
+			}
+			if events != 1 {
+				t.Errorf("got %d failure events", events)
+			}
+		})
+	}
+}
+
 func TestRefusalsBeforeClient(t *testing.T) {
 	f := setup(t, func(context.Context, string) error { return nil })
 	var calls int
@@ -353,7 +416,7 @@ func TestRefusalsBeforeClient(t *testing.T) {
 	invoke := func(ctx context.Context, tgt *unary.Target[health.HealthClient], scope string, stage unary.Stage) error {
 		t.Helper()
 		reply, err := unary.Write(ctx, tgt, []string{scope}, health.HealthClient.Check, &health.HealthCheckRequest{})
-		failure, ok := errors.AsType[*unary.Failure](err)
+		failure, ok := errors.AsType[*unary.CallError](err)
 		if !ok || failure.Stage != stage || reply != nil || calls != 0 {
 			t.Fatalf("got %v, %v, calls=%d, want refusal at %s", reply, err, calls, stage)
 		}
@@ -376,7 +439,7 @@ func TestRefusalsBeforeClient(t *testing.T) {
 			t.Fatal("HTTP parent must be live at entry")
 		}
 		reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
-		failure, ok := errors.AsType[*unary.Failure](err)
+		failure, ok := errors.AsType[*unary.CallError](err)
 		if !ok || failure.Stage != unary.Exchange || reply != nil || f.iss.TokenRequests.Load() != 0 || calls != 0 {
 			t.Fatalf("expected refusal at exchange, got %v, token requests=%d client calls=%d", err, f.iss.TokenRequests.Load(), calls)
 		}
@@ -435,7 +498,7 @@ func TestReceiverAndExpirySnapshot(t *testing.T) {
 	f.dest.ServerName = "server.test"
 	liveErr := call(target, "unauthorized")
 	expiredErr := call(f.open(t, func(context.Context) { f.iss.Clock.Add(61) }), "late")
-	failure, ok := errors.AsType[*unary.Failure](expiredErr)
+	failure, ok := errors.AsType[*unary.CallError](expiredErr)
 	if !ok || failure.Stage != unary.RPC || !failure.Expired || status.Code(expiredErr) != codes.Unauthenticated || f.received.Load() != 4 || f.calls.Load() != 3 {
 		t.Fatalf("receiver did not reject stale token, err=%v received=%d calls=%d", expiredErr, f.received.Load(), f.calls.Load())
 	}
@@ -520,7 +583,7 @@ func TestConcurrentCalls(t *testing.T) {
 	for name, ctx := range map[string]context.Context{"private-user": f.ctx, "other": other} {
 		wg.Go(func() {
 			reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: name})
-			failure, ok := errors.AsType[*unary.Failure](err)
+			failure, ok := errors.AsType[*unary.CallError](err)
 			if reply != nil || !ok || status.Code(err) != codes.Unavailable || failure.Uncommitted != (name == "private-user") {
 				t.Errorf("unexpected concurrent result for %q: %v, %v", name, reply, err)
 			}

@@ -35,7 +35,7 @@ const (
 	WriteOperation Kind  = "write"
 )
 
-type Failure struct { //nolint:errname // The delegated unary contract names the shared type Failure.
+type CallError struct {
 	Stage       Stage
 	Kind        Kind
 	Uncommitted bool
@@ -43,26 +43,35 @@ type Failure struct { //nolint:errname // The delegated unary contract names the
 	cause       error
 }
 
-func (f *Failure) Error() string {
+func (f *CallError) Error() string {
 	return fmt.Sprintf("delegated %s failed at %s: %v", f.Kind, f.Stage, f.cause)
 }
-func (f *Failure) Unwrap() error { return f.cause }
+func (f *CallError) Unwrap() error { return f.cause }
 
-func (f *Failure) reject(ctx context.Context, stage Stage, cause error) error {
-	f.Stage, f.cause = stage, cause
+func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
 	evidence := "none"
-	if stage != RPC {
+	if f.Stage != RPC {
 		evidence = "local"
 	} else if f.Uncommitted {
 		evidence = "owner"
 	}
-	code := status.Code(cause).String()
-	slog.LogAttrs(ctx, slog.LevelWarn, "delegated RPC failure",
-		slog.String("stage", string(stage)), slog.String("kind", string(f.Kind)),
-		slog.String("grpc_code", code), slog.String("evidence", evidence))
-	trace.SpanFromContext(ctx).AddEvent("delegated RPC failure", trace.WithAttributes(
-		attribute.String("stage", string(stage)), attribute.String("kind", string(f.Kind)),
-		attribute.String("grpc_code", code), attribute.String("evidence", evidence)))
+	var fields []slog.Attr
+	var attrs []attribute.KeyValue
+	add := func(key, value string) {
+		fields = append(fields, slog.String(key, value))
+		attrs = append(attrs, attribute.String(key, value))
+	}
+	add("stage", string(f.Stage))
+	add("kind", string(f.Kind))
+	add("evidence", evidence)
+	if t.Valid() {
+		add("target", t.name)
+	}
+	if st, ok := status.FromError(f.cause); ok {
+		add("grpc_code", st.Code().String())
+	}
+	slog.LogAttrs(ctx, slog.LevelWarn, "delegated RPC failure", fields...)
+	trace.SpanFromContext(ctx).AddEvent("delegated RPC failure", trace.WithAttributes(attrs...))
 	return f
 }
 
@@ -77,25 +86,26 @@ func Write[C, Q, R any](ctx context.Context, target *Target[C], scopes []string,
 }
 
 func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, invoke method[C, Q, R], req *Q, kind Kind) (*R, error) {
-	f := Failure{Kind: kind}
 	if !target.Valid() || invoke == nil {
-		return nil, f.reject(ctx, BeforeInvoke, identity.ErrConfig)
+		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: BeforeInvoke, cause: identity.ErrConfig})
 	}
 	stage, cancel := rpcclient.WithReserve(ctx, budget.CallerReserve)
 	defer cancel()
 	ex := target.exchanger
 	creds, err := ex.Exchange(stage, target.name, scopes...)
 	if err != nil {
-		f.Expired = errors.Is(err, identity.ErrExpired)
-		return nil, f.reject(ctx, Exchange, err)
+		return nil, target.reportFailure(ctx, &CallError{
+			Kind: kind, Stage: Exchange, Expired: errors.Is(err, identity.ErrExpired), cause: err,
+		})
 	}
 	outgoing := metadata.NewOutgoingContext(stage, nil)
 	if ex.Expired(creds) {
-		f.Expired = true
-		return nil, f.reject(ctx, BeforeInvoke, status.Error(codes.Unauthenticated, "expired"))
+		return nil, target.reportFailure(ctx, &CallError{
+			Kind: kind, Stage: BeforeInvoke, Expired: true, cause: status.Error(codes.Unauthenticated, "expired"),
+		})
 	}
 	if err := stage.Err(); err != nil {
-		return nil, f.reject(ctx, BeforeInvoke, status.FromContextError(err).Err())
+		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: BeforeInvoke, cause: status.FromContextError(err).Err()})
 	}
 	var trailer metadata.MD
 	reply, err := invoke(target.client, outgoing, req, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
@@ -107,16 +117,17 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 		at = BeforeInvoke
 	}
 	code := status.Code(err)
-	f.Uncommitted = peer.Uncommitted(trailer)
-	f.Expired = ex.Expired(creds)
-	return nil, f.reject(ctx, at, status.Error(code, code.String()))
+	return nil, target.reportFailure(ctx, &CallError{
+		Kind: kind, Stage: at, Uncommitted: peer.Uncommitted(trailer),
+		Expired: ex.Expired(creds), cause: status.Error(code, code.String()),
+	})
 }
 
 func WriteProblem(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(r.Context().Err(), context.Canceled) {
 		return
 	}
-	f, ok := errors.AsType[*Failure](err)
+	f, ok := errors.AsType[*CallError](err)
 	if !ok || errors.Is(err, identity.ErrConfig) {
 		web.Problem(w, http.StatusInternalServerError)
 		return
