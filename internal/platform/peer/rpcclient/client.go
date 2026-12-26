@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"net/netip"
 	"regexp"
 	"time"
@@ -32,11 +31,8 @@ import (
 const (
 	CallerReserve          = correlation.CallerReserve
 	maxHeaderBytes         = 8 << 10
-	minMaxBytes            = 256
-	maxMaxBytes            = 1 << 20
 	minWorkerTimeoutMillis = 100
 	maxWorkerTimeoutMillis = 10000
-	maxDurationMillis      = math.MaxInt64 / int64(time.Millisecond)
 )
 
 var (
@@ -76,23 +72,13 @@ func parseOptions(opts []Option) (clientOptions, error) {
 
 type Target = local.Peer
 
-type Caller struct {
-	ListenOn      string
-	TimeoutMillis int64
-	MaxBytes      int64
-}
+type Caller = local.Caller
 
 func ConnectLocal(peerName string, caller Caller, target Target, opts ...Option) (*grpc.ClientConn, error) {
 	if err := validatePeerName(peerName); err != nil {
 		return nil, err
 	}
-	if err := target.Validate(local.Config{
-		Profile:       "local",
-		ListenOn:      caller.ListenOn,
-		TimeoutMillis: caller.TimeoutMillis,
-		MaxBytes:      caller.MaxBytes,
-		MaxConcurrent: 1,
-	}); err != nil {
+	if err := target.ValidateLocalCaller(caller); err != nil {
 		return nil, err
 	}
 	parsed, err := parseOptions(opts)
@@ -106,13 +92,7 @@ func ConnectTLS(peerName string, caller Caller, target Target, files rpctls.TLS,
 	if err := validatePeerName(peerName); err != nil {
 		return nil, err
 	}
-	if err := target.ValidateServer(local.Server{
-		ListenOn:           caller.ListenOn,
-		TimeoutMillis:      caller.TimeoutMillis,
-		MaxBytes:           caller.MaxBytes,
-		MaxConcurrent:      1,
-		ShutdownWaitMillis: maxDurationMillis,
-	}); err != nil {
+	if err := target.ValidateCaller(caller); err != nil {
 		return nil, err
 	}
 	parsed, err := parseOptions(opts)
@@ -126,7 +106,7 @@ func ConnectWorkerTLS(peerName string, maxBytes int64, target Target, files rpct
 	if err := validatePeerName(peerName); err != nil {
 		return nil, err
 	}
-	if err := validateMaxBytes(maxBytes); err != nil {
+	if err := local.ValidateMaxBytes(maxBytes); err != nil {
 		return nil, err
 	}
 	if _, _, err := endpoint.Target(target.Target); err != nil {
@@ -145,13 +125,6 @@ func ConnectWorkerTLS(peerName string, maxBytes int64, target Target, files rpct
 func validatePeerName(peerName string) error {
 	if !peerNamePattern.MatchString(peerName) {
 		return errors.New("RPC peer name must be a lowercase identifier")
-	}
-	return nil
-}
-
-func validateMaxBytes(maxBytes int64) error {
-	if maxBytes < minMaxBytes || maxBytes > maxMaxBytes {
-		return errors.New("RPC client MaxBytes must be 256..1048576")
 	}
 	return nil
 }

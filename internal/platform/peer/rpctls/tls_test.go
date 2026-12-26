@@ -116,26 +116,27 @@ func TestCredentialsValidationAndTrustBundle(t *testing.T) {
 			t.Fatalf("valid %s credentials rejected: %v", role, err)
 		}
 		for _, invalid := range []struct {
-			name string
-			edit func(*rpctls.TLS, *string)
+			name, want string
+			edit       func(*rpctls.TLS, *string)
 		}{
-			{"missingName", func(_ *rpctls.TLS, name *string) { *name = "" }},
-			{"wildcard", func(_ *rpctls.TLS, name *string) { *name = "*.test" }},
-			{"missingCA", func(f *rpctls.TLS, _ *string) { f.CAFile = filepath.Join(dir, "missing") }},
-			{"invalidCA", func(f *rpctls.TLS, _ *string) { f.CAFile = f.KeyFile }},
-			{"leafAsCA", func(f *rpctls.TLS, _ *string) { f.CAFile = f.CertFile }},
-			{"caWithoutCertSign", func(f *rpctls.TLS, _ *string) { f.CAFile = filepath.Join(dir, "ca-nosign.pem") }},
-			{"missingCert", func(f *rpctls.TLS, _ *string) { f.CertFile = filepath.Join(dir, "missing") }},
-			{"missingKey", func(f *rpctls.TLS, _ *string) { f.KeyFile = "" }},
-			{"mismatch", func(f *rpctls.TLS, _ *string) { f.CertFile = f.CAFile }},
-			{"missingSAN", func(f *rpctls.TLS, _ *string) { *f = files("legacy") }},
-			{"wrongUsage", func(f *rpctls.TLS, _ *string) { *f = files(wrongUsage) }},
+			{"missingName", "DNS", func(_ *rpctls.TLS, name *string) { *name = "" }},
+			{"wildcard", "DNS", func(_ *rpctls.TLS, name *string) { *name = "*.test" }},
+			{"invalidCA", "trust bundle", func(f *rpctls.TLS, _ *string) { f.CAFile = f.KeyFile }},
+			{"leafAsCA", "trust bundle", func(f *rpctls.TLS, _ *string) { f.CAFile = f.CertFile }},
+			{"caWithoutCertSign", "trust bundle", func(f *rpctls.TLS, _ *string) { f.CAFile = filepath.Join(dir, "ca-nosign.pem") }},
+			{"mismatch", "key pair", func(f *rpctls.TLS, _ *string) { f.CertFile = f.CAFile }},
+			{"missingCA", "CAFile", func(f *rpctls.TLS, _ *string) { f.CAFile = filepath.Join(dir, "missing") }},
+			{"missingCert", "CertFile", func(f *rpctls.TLS, _ *string) { f.CertFile = filepath.Join(dir, "missing") }},
+			{"missingKey", "KeyFile", func(f *rpctls.TLS, _ *string) { f.KeyFile = "" }},
+			{"missingSAN", "DNS", func(f *rpctls.TLS, _ *string) { *f = files("legacy") }},
+			{"wrongUsage", "usage", func(f *rpctls.TLS, _ *string) { *f = files(wrongUsage) }},
 		} {
 			t.Run(role+"/"+invalid.name, func(t *testing.T) {
 				trust, peerName := files(role), "peer.test"
 				invalid.edit(&trust, &peerName)
-				if creds, err := makeCreds(trust, peerName); err == nil || creds != nil || strings.Contains(err.Error(), dir) {
-					t.Errorf("expected safe refusal, got (%v, %v)", creds, err)
+				creds, err := makeCreds(trust, peerName)
+				if err == nil || creds != nil || !strings.Contains(err.Error(), invalid.want) || strings.Contains(err.Error(), dir) {
+					t.Errorf("want safe %s diagnostic, got (%v, %v)", invalid.want, creds, err)
 				}
 			})
 		}
