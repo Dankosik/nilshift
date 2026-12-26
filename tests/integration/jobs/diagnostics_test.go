@@ -55,6 +55,10 @@ func TestRiverHistoryDiagnostics(t *testing.T) {
 	check(t, err)
 	assertDiagnostic(t, reader, `SELECT mode='conflict' AND stop_cleanup FROM diagnostics.river_maintenance`)
 	assertDiagnostic(t, reader, "SELECT count(held_count)=0 AND count(eligible_count)=0 FROM diagnostics.river_completed")
+	_, err = reader.Exec(ctx, "SET LOCAL app.river_candidate_retention_ns = '{3600000000000,NULL}'")
+	check(t, err)
+	assertDiagnostic(t, reader, `SELECT mode='unknown' AND stop_cleanup FROM diagnostics.river_maintenance`)
+	assertDiagnostic(t, reader, "SELECT count(eligible_count)=0 FROM diagnostics.river_completed")
 	_, err = reader.Exec(ctx, "SET LOCAL app.river_candidate_retention_ns = '{3600000000000,3600000000000}'")
 	check(t, err)
 	assertDiagnostic(t, reader, `SELECT mode='cleanup' AND held_count=0 AND eligible_count=1 AND not_due_count=1
