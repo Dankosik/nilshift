@@ -54,7 +54,7 @@ Keep operational identities separate so retries, redeliveries, and repairs never
 
 ## Core delivery invariants
 
-* **No network calls inside database transactions:** Perform authorization, idempotency lookup, and external reads before opening the write transaction. Commit business state, idempotency receipt, and durable job or outbox record atomically; publish to the broker and call external providers strictly outside SQL transactions.
+* **Keep external calls outside database transactions.** Perform initial authorization, receipt lookup and external reads before opening the write transaction. Recheck mutable permissions in the owning database inside the transaction. Commit business state, idempotency receipt and durable job or outbox record atomically. Publish to the broker and call external providers outside SQL transactions.
 * **Immutable publication bytes:** Encode binary event payloads once inside the winning write transaction (Protobuf serialization is not canonical) and bind destination, subject, immutable attributes, original raw occurrence timestamp, and payload digest to the stored obligation. Retries and redrives resend exact original bytes rather than re-reading mutable domain rows.
 * **Publication identity:** The stored digest must remain reproducible for every retained job, including jobs restored from backups. Changes to envelope serialization must preserve the digest for those jobs or migrate their obligations together. Trace context is excluded because each delivery attempt can start a new trace.
 * **Process command separation:** Producer APIs never link broker clients or hold broker credentials; local workers run their own queues without broker access; migration DDL stays in a separate release command. Every eligible River maintenance leader in a database must recognize all retained job kinds and disable automatic deletion of unresolved cancelled or discarded jobs.
@@ -79,7 +79,7 @@ Independent event delivery provides **no global ordering** and **no automatic pe
 
 ## Capacity, retention, and lifecycle
 
-* **Backlog catch-up requires spare throughput:** If new obligations arrive at rate `λ` and distinct useful completions run at rate `μ`, backlog drains only when `μ > λ`. Size database connection pools across all overlapping replicas, workers, surge capacity, and migrations; reject new obligations under saturation while keeping idempotent replay and recovery paths available.
+* **Backlog catch-up requires spare throughput.** If new obligations arrive at rate `λ` and distinct useful completions run at rate `μ`, backlog drains only when `μ > λ`. Size database connection pools across all overlapping replicas, workers, surge capacity and migrations. Under saturation, reject new obligations after receipt lookup so authorized replays can still recover a decision. [Request admission](../building-a-service.md#choose-what-to-limit) can delay even that lookup.
 * **Ordered shutdown and safe retirement:** On termination, withdraw readiness, stop admitting work and pulling deliveries through a single synchronization point, join in-flight work within budget (escalating to cooperative cancellation if exceeded), drain broker connections, flush telemetry, and close database pools last. Before retiring a worker or consumer permanently, fence writers first and verify zero unresolved jobs or open quarantine cases across active retention windows.
 
 ### When can evidence expire?

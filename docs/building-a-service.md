@@ -46,15 +46,34 @@ Exercise the selected binaries on a fresh database before release. For event del
 
 Size admission limits, worker concurrency and connection pools against the service's bottleneck resource. Keep telemetry and shutdown hooks at the process boundary. Keep secrets and personal data out of diagnostics.
 
+### Choose what to limit
+
+**Concurrent work.** The standard HTTP server caps requests in flight. Each admitted request, including a replay, holds a slot until its handler returns. A full or draining server returns 503 before authentication. Readiness also needs a slot. Liveness bypasses admission.
+
+**Attempts.** If one caller measurably slows others down, the product can call a token bucket library directly. Give each budget one operation and one verified identity. Neither client-supplied identity headers nor idempotency keys establish identity.
+
+| Budget | Key |
+| --- | --- |
+| Member within a team | Operation, tenant and account |
+| Whole team | Operation and tenant |
+| Before account lookup | Operation and the verified token's issuer and subject |
+| Calling service | Operation and authenticated workload identity |
+
+For example, after checking membership, try to take one token without waiting. Return 429 on exhaustion before reading the body or looking up a receipt. This saves command work but still incurs the cost of authorization. An admitted attempt spends its token even if input validation fails or the caller recovers a receipt.
+
+To protect account lookup itself, check the budget earlier and document which refusal takes precedence. Check authentication (401) and required scopes (403) first. An early 429 can then precede a membership denial (403).
+
+Each replica has an independent budget. New and restarted replicas can start with a full bucket. Limiting attempts cannot guarantee any caller a share of capacity. A strict shared ceiling requires a separate assessment of coordination across replicas. Services that omit attempt limits retain server admission and their business rules. The optional display cache plays no role in either decision.
+
 ### Recover a write by key
 
-Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, recheck mutable permissions in the transaction and prepare the response and receipt without writing business data. The runner elects a single writer. Only that writer checks whether the feature is enabled, after verifying access to the object and before consuming quota. Commit the receipt, change and required work together or roll them all back.
+Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, prepare the response and receipt in the transaction without writing business data. The runner elects a single writer. That writer rechecks mutable permissions and object access in the transaction, then checks whether the feature is enabled before consuming quota. Commit the receipt, quota change, business data and required work together or roll them all back.
 
 Choose the obligation when assembling the executable. A local mail producer registers its delivery and queue access checks for startup and readiness. Supply the product's delivery identity, template and deadline. A new command must create a new delivery and job or roll back. For an independent subscriber, the producer records a publication job instead. The subscriber verifies duplicate events against its inbox before acknowledging them. Keep provider and broker calls outside the transaction and their credentials with the processes that use them.
 
 Replay the same way whether lookup finds the receipt or a concurrent writer wins the insert. Validate the saved response and check current access to the original object before comparing intent. Skip feature and quota checks on replay. The product defines which request fields determine intent. Keep rollout settings out of that comparison. If a choice changes deferred work, save its version and inputs at acceptance. Workers honor that choice and check the deadline and current eligibility before each attempt.
 
-After a lost reply or `500 outcome_unknown` from an uncertain commit or saved response, repeat the original request under the same scoped key within the receipt retention window. If no command committed, current admission rules apply. If the window has elapsed or is uncertain, reconcile before issuing another command ([ADR 004](decisions/004-contracts.md)).
+Keep receipt lookup open when refusing new obligations. Attempt limits or server overload can still delay it. After a lost reply or `500 outcome_unknown`, neither 429 nor 503 tells the caller whether an earlier write committed. Retry only the original request under the same scoped key within a confirmed recovery window and a bounded wait. If no command committed, current admission rules apply. If the window is unknown or expired, or a restore may have lost receipts, stop and [reconcile](decisions/004-contracts.md#client-recovery).
 
 **Choose one source for a gradual rollout.** The product owns this decision. Services without a rollout need no extra configuration.
 
@@ -68,10 +87,14 @@ If a required rollout source is unavailable, refuse new work with `503 dependenc
 
 | Caller intent | Product decision | Durable effect |
 | --- | --- | --- |
-| Recover an invitation after a lost reply | Check access to the saved invitation and compare the original recipient | Return the creation receipt and leave delivery alone |
-| Ask for another invitation email | Expose a separate bodyless operation only in the local mail contract. Check the original creator's current permissions and sending limit | Store a new receipt and queue a distinct delivery for the same invitation. Replaying this request consumes no additional slot |
+| Recover an invitation or resend after a lost reply | Check access to the saved invitation and compare the original recipient for creation or invitation ID for resend | Return the original result without consuming another resend slot or queuing mail |
+| Ask for another invitation email | Use a new key for the bodyless resend operation in the local mail profile | Commit the receipt, resend slot, delivery and job together |
 | Repair a failed send | Reconcile provider evidence and check the remaining delivery window | Keep the original delivery identity and provider key |
 | Repeat a reservation through a different transport | Resolve the same customer and office, recheck room access and compare the room under the original key | The reservation itself records the decision. Only the winning insert queues a confirmation |
+
+Invitations uses one configured team ID. Check membership before binding parameters. In the resend transaction, verify that the original creator still has read and invite permissions and access to the invitation.
+
+When new resends are disabled, a new request gets 403 before the quota check. When enabled, the first resend can follow creation immediately. Each invitation allows one new resend per minute. An occupied slot gives 429. Both refusals leave the new key unused. An authorized replay with the original key returns the saved 202 in either configuration. The minute governs acceptance independently of receipt retention and actual mail delivery.
 
 Use the direct HTTP path for a bodyless request. Keep generated routing and the same authorization policy, validate the bound key and resource identifier, reject unexpected input and map the operation result once. Publish the extension only to clients of an executable that mounts it.
 
