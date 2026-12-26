@@ -37,6 +37,7 @@ import (
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	bookingportal "example.com/backend/examples/booking/rpc/portal"
 	"example.com/backend/internal/platform/delegation"
+	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
@@ -202,37 +203,39 @@ func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed
 		ListenOn: listen, TimeoutMillis: 3000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 	}
-	conn, err := rpcclient.ConnectTLS("booking",
-		rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
-		rpcclient.Target{Target: target, TimeoutMillis: bookingRPCTimeout.Milliseconds()},
-		peer.TLS{
-			CAFile:   filepath.Join(dir, "ca.pem"),
-			CertFile: filepath.Join(dir, "portal.test.pem"),
-			KeyFile:  filepath.Join(dir, "portal.test.key"),
-		}, "server.test")
-	check(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-	client := bookingv1.NewBookingServiceClient(conn)
-	if observed != nil {
-		observed.BookingServiceClient = client
-		client = observed
-	}
-
 	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
 		ClientID: "booking-portal", ClientSecret: bookingPortalSecret, Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{"booking": {Audience: "booking-rpc"}},
 	})
 	check(t, err)
+	newClient := bookingv1.NewBookingServiceClient
+	if observed != nil {
+		newClient = func(conn grpc.ClientConnInterface) bookingv1.BookingServiceClient {
+			observed.BookingServiceClient = bookingv1.NewBookingServiceClient(conn)
+			return observed
+		}
+	}
+	booking, conn, err := bookingportal.OpenTarget(ex, unary.Destination{
+		Name: "booking", ServerName: "server.test",
+		Caller: rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
+		Target: rpcclient.Target{Target: target, TimeoutMillis: bookingRPCTimeout.Milliseconds()},
+		TLS: peer.TLS{
+			CAFile:   filepath.Join(dir, "ca.pem"),
+			CertFile: filepath.Join(dir, "portal.test.pem"),
+			KeyFile:  filepath.Join(dir, "portal.test.key"),
+		},
+	}, newClient)
+	check(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	server, err := bookingportal.Mount(ctx, bookingportal.Config{
-		Server:     srvCfg,
-		TLS:        web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
-		Profile:    identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
-		TargetName: "booking",
-		Ready:      func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) },
-	}, trust, ex, client)
+		Server:  srvCfg,
+		TLS:     web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
+		Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
+		Ready:   func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) },
+	}, trust, booking)
 	check(t, err)
 	return server
 }

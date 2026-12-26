@@ -37,6 +37,7 @@ import (
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	bookingportal "example.com/backend/examples/booking/rpc/portal"
 	"example.com/backend/internal/platform/delegation"
+	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
@@ -139,17 +140,6 @@ func serveKCPortal(t *testing.T) {
 		ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 4000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 7000,
 	}
-	conn, err := rpcclient.ConnectTLS("booking",
-		rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
-		rpcclient.Target{Target: os.Getenv("TEST_KC_TARGET"), TimeoutMillis: 2500},
-		peer.TLS{
-			CAFile:   filepath.Join(dir, "ca.pem"),
-			CertFile: filepath.Join(dir, "portal.test.pem"),
-			KeyFile:  filepath.Join(dir, "portal.test.key"),
-		}, "server.test")
-	check(t, err)
-	defer conn.Close()
-
 	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
 		ClientID: "booking-portal", ClientSecret: os.Getenv("TEST_KC_PORTAL_SECRET"),
 		Timeout: 2 * time.Second, MaxBytes: 64 << 10,
@@ -158,16 +148,27 @@ func serveKCPortal(t *testing.T) {
 		},
 	})
 	check(t, err)
+	booking, conn, err := bookingportal.OpenTarget(ex, unary.Destination{
+		Name: "booking", ServerName: "server.test",
+		Caller: rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
+		Target: rpcclient.Target{Target: os.Getenv("TEST_KC_TARGET"), TimeoutMillis: 2500},
+		TLS: peer.TLS{
+			CAFile:   filepath.Join(dir, "ca.pem"),
+			CertFile: filepath.Join(dir, "portal.test.pem"),
+			KeyFile:  filepath.Join(dir, "portal.test.key"),
+		},
+	}, bookingv1.NewBookingServiceClient)
+	check(t, err)
+	defer conn.Close()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	server, err := bookingportal.Mount(ctx, bookingportal.Config{
-		Server:     srvCfg,
-		TLS:        web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
-		Profile:    identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
-		TargetName: "booking",
-		Ready:      func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) },
-	}, trust, ex, bookingv1.NewBookingServiceClient(conn))
+		Server:  srvCfg,
+		TLS:     web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
+		Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
+		Ready:   func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) },
+	}, trust, booking)
 	check(t, err)
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

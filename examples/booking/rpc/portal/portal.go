@@ -8,16 +8,15 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/examples/booking/internal/api"
 	"example.com/backend/examples/booking/internal/svc"
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	"example.com/backend/internal/platform/delegation"
+	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
@@ -26,17 +25,23 @@ import (
 
 const maxPortalBytes = 4096
 
-type Config struct {
-	Server     service.Server
-	TLS        web.TLS
-	Profile    identity.Profile
-	TargetName string
-	Ready      func(context.Context) bool
+func OpenTarget(ex *delegation.Exchanger, dest unary.Destination, newClient func(grpc.ClientConnInterface) bookingv1.BookingServiceClient) (*unary.Target[bookingv1.BookingServiceClient], *grpc.ClientConn, error) {
+	if err := svc.ValidateWriteTimeout(dest.Target.TimeoutMillis); err != nil {
+		return nil, nil, err
+	}
+	return unary.Open(ex, dest, newClient)
 }
 
-func Mount(ctx context.Context, cfg Config, trust *identity.Trust, exchanger *delegation.Exchanger, client bookingv1.BookingServiceClient) (*web.Server, error) {
-	if exchanger == nil || client == nil || cfg.TargetName == "" || !exchanger.HasTarget(cfg.TargetName) {
-		return nil, errors.New("booking portal requires an exchanger with the target name and an RPC client")
+type Config struct {
+	Server  service.Server
+	TLS     web.TLS
+	Profile identity.Profile
+	Ready   func(context.Context) bool
+}
+
+func Mount(ctx context.Context, cfg Config, trust *identity.Trust, target *unary.Target[bookingv1.BookingServiceClient]) (*web.Server, error) {
+	if !target.Valid() {
+		return nil, errors.New("booking portal requires a delegated RPC target")
 	}
 	const reserved = svc.WriteReserve + budget.CallerReserve
 	if cfg.Server.TimeoutMillis <= reserved.Milliseconds() {
@@ -48,8 +53,8 @@ func Mount(ctx context.Context, cfg Config, trust *identity.Trust, exchanger *de
 	}
 	limit := min(cfg.Server.MaxBytes, maxPortalBytes)
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/reservations", createPortalHandler(limit, cfg.TargetName, exchanger, client))
-	mux.HandleFunc("GET /v1/reservations/{id}", getPortalHandler(cfg.TargetName, exchanger, client))
+	mux.HandleFunc("POST /v1/reservations", createPortalHandler(limit, target))
+	mux.HandleFunc("GET /v1/reservations/{id}", getPortalHandler(target))
 	return web.NewWithAuth(
 		ctx,
 		cfg.Server,
@@ -61,7 +66,7 @@ func Mount(ctx context.Context, cfg Config, trust *identity.Trust, exchanger *de
 	)
 }
 
-func createPortalHandler(limit int64, target string, exchanger *delegation.Exchanger, client bookingv1.BookingServiceClient) http.HandlerFunc {
+func createPortalHandler(limit int64, target *unary.Target[bookingv1.BookingServiceClient]) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := identity.Caller(r.Context())
 		if !ok {
@@ -91,25 +96,14 @@ func createPortalHandler(limit int64, target string, exchanger *delegation.Excha
 			return
 		}
 
-		stageCtx, cancel := rpcclient.WithReserve(r.Context(), budget.CallerReserve)
-		defer cancel()
-
-		creds, err := exchanger.Exchange(stageCtx, target, scopes...)
-		if err != nil {
-			delegation.WriteExchangeProblem(w, r, err)
-			return
-		}
-		var trailer metadata.MD
-		reply, err := client.CreateReservation(stageCtx, &bookingv1.CreateReservationRequest{
-			RequestKey: new(key),
-			Room:       new(req.Room),
-		}, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
+		reply, err := unary.Write(r.Context(), target, scopes, bookingv1.BookingServiceClient.CreateReservation,
+			&bookingv1.CreateReservationRequest{RequestKey: new(key), Room: new(req.Room)})
 		if err != nil {
 			if status.Code(err) == codes.AlreadyExists {
 				web.Problem(w, http.StatusConflict)
 				return
 			}
-			exchanger.WriteRPCWriteProblem(w, r, err, creds, trailer)
+			unary.WriteProblem(w, r, err)
 			return
 		}
 		if !strict.ValidUUID(reply.GetId()) {
@@ -121,7 +115,7 @@ func createPortalHandler(limit int64, target string, exchanger *delegation.Excha
 	}
 }
 
-func getPortalHandler(target string, exchanger *delegation.Exchanger, client bookingv1.BookingServiceClient) http.HandlerFunc {
+func getPortalHandler(target *unary.Target[bookingv1.BookingServiceClient]) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := identity.Caller(r.Context())
 		if !ok {
@@ -142,20 +136,10 @@ func getPortalHandler(target string, exchanger *delegation.Exchanger, client boo
 			return
 		}
 
-		stageCtx, cancel := rpcclient.WithReserve(r.Context(), budget.CallerReserve)
-		defer cancel()
-
-		creds, err := exchanger.Exchange(stageCtx, target, scopes...)
+		reply, err := unary.Read(r.Context(), target, scopes, bookingv1.BookingServiceClient.GetReservation,
+			&bookingv1.GetReservationRequest{Id: new(id)})
 		if err != nil {
-			delegation.WriteExchangeProblem(w, r, err)
-			return
-		}
-		var trailer metadata.MD
-		reply, err := client.GetReservation(stageCtx, &bookingv1.GetReservationRequest{
-			Id: new(id),
-		}, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
-		if err != nil {
-			exchanger.WriteRPCReadProblem(w, r, err, creds, trailer)
+			unary.WriteProblem(w, r, err)
 			return
 		}
 		if reply.GetId() != id || reply.GetRoom() == "" {
