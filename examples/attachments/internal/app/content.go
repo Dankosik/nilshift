@@ -71,7 +71,7 @@ func (s *server) uploadTarget(parent context.Context, caller identity.Access, id
 			return uploadTarget{}, conceal(err)
 		}
 		if target.state == api.Expired || target.state != api.Confirmed && due {
-			return uploadTarget{}, uploadExpired
+			return uploadTarget{}, errUploadExpired
 		}
 		return target, nil
 	})
@@ -110,7 +110,7 @@ func (s *server) finishUpload(parent context.Context, caller identity.Access, id
 		case err != nil:
 			return struct{}{}, false, conceal(err)
 		case state == api.Expired || state != api.Confirmed && due:
-			return struct{}{}, false, uploadExpired
+			return struct{}{}, false, errUploadExpired
 		case !matches:
 			return struct{}{}, false, errContentMismatch
 		case state == api.Verified || state == api.Confirmed:
@@ -124,7 +124,7 @@ func (s *server) finishUpload(parent context.Context, caller identity.Access, id
 			return struct{}{}, false, err
 		}
 		if tag.RowsAffected() == 0 {
-			return struct{}{}, false, uploadExpired
+			return struct{}{}, false, errUploadExpired
 		}
 		return struct{}{}, true, nil
 	})

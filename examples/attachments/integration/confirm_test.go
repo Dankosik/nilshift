@@ -3,6 +3,7 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json/v2"
 	"net/http"
 	"testing"
@@ -81,12 +82,13 @@ func (r *replica) authorConfirmation(t *testing.T) {
 		r.send(t, r.request(t, subject, http.MethodPost, path, ""), 404, "not_found")
 	}
 	open := r.reserve(t)
+	observer := connect(t, r.cluster.AdminDSN("attachments"))
 	tx := begin(t, r.admin)
 	_, err := tx.Exec(t.Context(), `UPDATE app.ticket_member SET active=false
  WHERE tenant_id=$1 AND ticket_id=$2 AND role='author'`, r.tenant, r.ticket)
 	check(t, err)
 	waiting := r.pending(t, r.confirm(t, id))
-	awaitBlocked(t, connect(t, r.cluster.AdminDSN("attachments")), tx)
+	awaitBlocked(t, observer, tx)
 	check(t, tx.Commit(t.Context()))
 	expectProblem(t, <-waiting, 404, "not_found")
 	r.send(t, r.confirm(t, open), 404, "not_found")
@@ -133,7 +135,9 @@ func expectProblem(t *testing.T, got probe.HTTPResult, status int, code string) 
 
 func expireOne(t *testing.T, tx pgx.Tx, want int64) {
 	t.Helper()
-	got, err := cleanup.Expire(t.Context(), tx, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	got, err := cleanup.Expire(ctx, tx, 1)
 	check(t, err)
 	if got != want {
 		t.Fatalf("expired %d rows, want %d", got, want)
@@ -155,10 +159,20 @@ func (r *replica) expiry(t *testing.T) {
 	expireOne(t, tx, 1)
 	waiting := r.pending(t, r.confirm(t, verified))
 	awaitBlocked(t, observer, tx)
+	check(t, tx.Rollback(ctx))
+	expectProblem(t, <-waiting, 410, "upload_expired")
+	var ok bool
+	check(t, observer.QueryRow(ctx, "SELECT state='verified' FROM app.attachment_upload WHERE upload_id=$1", verified).Scan(&ok))
+	if !ok {
+		t.Fatal("rolled back expiry became visible")
+	}
+	tx = begin(t, worker)
+	expireOne(t, tx, 1)
+	waiting = r.pending(t, r.confirm(t, verified))
+	awaitBlocked(t, observer, tx)
 	check(t, tx.Commit(ctx))
 	expectProblem(t, <-waiting, 410, "upload_expired")
 	r.send(t, r.confirm(t, verified), 410, "upload_expired")
-	var ok bool
 	check(t, observer.QueryRow(ctx, `SELECT
  (SELECT state='expired' AND version_id='v1' FROM app.attachment_upload WHERE upload_id=$1)
  AND (SELECT state='open' FROM app.attachment_upload WHERE upload_id=$2)`, verified, open).Scan(&ok))

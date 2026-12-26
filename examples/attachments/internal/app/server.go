@@ -106,7 +106,7 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	}
 	var p api.Problem
 	switch {
-	case errors.Is(err, uploadExpired):
+	case errors.Is(err, errUploadExpired):
 		p = api.Problem{Status: http.StatusGone, Code: string(api.KnownProblemCodeUploadExpired), Title: "Upload expired"}
 	case errors.Is(err, errContentMismatch):
 		p = api.Problem{Status: http.StatusUnprocessableEntity, Code: string(api.KnownProblemCodeContentMismatch), Title: "Content does not match the upload"}

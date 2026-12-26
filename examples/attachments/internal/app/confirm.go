@@ -11,7 +11,7 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-const uploadExpired = web.StatusError(http.StatusGone)
+const errUploadExpired = web.StatusError(http.StatusGone)
 
 func (s *server) ConfirmUpload(w http.ResponseWriter, r *http.Request, id api.Identifier) {
 	caller, ok := s.writes.RequireActor(w, r)
@@ -48,7 +48,7 @@ func (s *server) ConfirmUpload(w http.ResponseWriter, r *http.Request, id api.Id
 			return api.Attachment{}, false, err
 		}
 		if expired {
-			return api.Attachment{}, false, uploadExpired
+			return api.Attachment{}, false, errUploadExpired
 		}
 		return api.Attachment{}, false, web.StatusError(http.StatusConflict)
 	})
