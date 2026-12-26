@@ -82,6 +82,9 @@ func (inv Invitations) observeSchema(ctx context.Context, start time.Time, err e
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
+	if _, connecting := errors.AsType[*pgconn.ConnectError](err); connecting {
+		return err
+	}
 	if pg, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pg.Code {
 		case pgerrcode.InsufficientPrivilege, pgerrcode.InvalidColumnReference, pgerrcode.UndefinedTable:
