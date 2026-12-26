@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
@@ -14,22 +15,16 @@ import (
 const startupAccessTimeout = 5 * time.Second
 
 func ResolveWorkerCount(configured int) (int, error) {
-	if configured < 0 || configured > 10 {
+	if configured < 0 || configured > river.QueueNumWorkersMax {
 		return 0, jobs.ErrConfig
 	}
 	return cmp.Or(configured, 2), nil
 }
 
-func NewRegistry(w *Worker, maxWorkers int) *jobs.Registry {
-	r := jobs.NewRegistry()
-	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
-	jobs.Register(r, mailenqueue.Queue, cmp.Or(maxWorkers, 1), w)
-	return r
-}
-
 func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error) error {
-	if maxWorkers < 0 {
-		return jobs.ErrRegistry
+	count, err := ResolveWorkerCount(maxWorkers)
+	if err != nil {
+		return err
 	}
 	if err := w.ValidateWorker(); err != nil {
 		return err
@@ -38,7 +33,6 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 		return err
 	}
 	startup, cancel := context.WithTimeout(ctx, startupAccessTimeout)
-	var err error
 	if checkSource != nil {
 		err = checkSource(startup, w.Pool)
 	}
@@ -50,5 +44,8 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 	if err != nil {
 		return err
 	}
-	return jobs.Run(ctx, w.Pool, NewRegistry(w, maxWorkers))
+	r := jobs.NewRegistry()
+	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
+	jobs.Register(r, mailenqueue.Queue, count, w)
+	return jobs.Run(ctx, w.Pool, r)
 }

@@ -264,7 +264,6 @@ func TestRunValidatesBeforeDBAndPropagatesStartupCancel(t *testing.T) {
 	}{
 		{"nil_pool", nil, sender, src, 1, time.Second, 2 * time.Second},
 		{"nil_source", noTouchPool, sender, nil, 1, time.Second, 2 * time.Second},
-		{"negative_workers", noTouchPool, sender, src, -1, time.Second, 2 * time.Second},
 		{"nil_sender", noTouchPool, nil, src, 1, time.Second, 2 * time.Second},
 		{"negative_prepare_timeout", noTouchPool, sender, src, 1, -time.Second, 2 * time.Second},
 		{"over_budget_timeouts", noTouchPool, sender, src, 1, 3 * time.Second, 6 * time.Second},
@@ -279,6 +278,16 @@ func TestRunValidatesBeforeDBAndPropagatesStartupCancel(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("negative_workers", func(t *testing.T) {
+		before := connects.Load()
+		if err := Run(t.Context(), noTouchPool, sender, src, -1, time.Second, 2*time.Second); !errors.Is(err, jobs.ErrConfig) {
+			t.Fatalf("negative worker count returned %v", err)
+		}
+		if connects.Load() != before {
+			t.Fatal("negative worker count touched database")
+		}
+	})
 
 	t.Run("precanceled_before_db", func(t *testing.T) {
 		before := connects.Load()

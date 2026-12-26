@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail"
@@ -105,12 +106,20 @@ func TestLocalRunValidationStartupAccessAndConfig(t *testing.T) {
 		}{
 			{"nil_pool", nil, sender, 1, time.Second},
 			{"nil_sender", pool, nil, 1, time.Second},
-			{"negative_max_workers", pool, sender, -1, time.Second},
 			{"negative_send_timeout", pool, sender, 1, -time.Millisecond},
 			{"excessive_send_timeout", pool, sender, 1, 8 * time.Second},
 		} {
 			if err := src.Run(t.Context(), tc.pool, tc.sender, tc.maxWorkers, tc.sendTimeout); !errors.Is(err, jobs.ErrRegistry) {
 				t.Fatalf("%s Run = %v, want jobs.ErrRegistry", tc.name, err)
+			}
+		}
+		for _, invalid := range []int{-1, river.QueueNumWorkersMax + 1} {
+			if err := src.Run(t.Context(), pool, sender, invalid, time.Second); !errors.Is(err, jobs.ErrConfig) {
+				t.Errorf("Run with MaxWorkers=%d returned %v, want jobs.ErrConfig", invalid, err)
+			}
+			err := src.RunWithConfig(t.Context(), pool, resendworker.Config{MaxWorkers: invalid})
+			if !errors.Is(err, jobs.ErrConfig) || errors.Is(err, resend.ErrConfig) {
+				t.Errorf("RunWithConfig with MaxWorkers=%d returned %v, want rejection before sender setup", invalid, err)
 			}
 		}
 		canceled, cancel := context.WithCancel(t.Context())
@@ -197,7 +206,7 @@ func TestLocalRunValidationStartupAccessAndConfig(t *testing.T) {
 				CAFile:     caPath,
 				From:       "Team <no-reply@example.test>",
 			},
-			MaxWorkers: 2,
+			MaxWorkers: 11,
 		}
 		if err := src.RunWithConfig(t.Context(), pool, validCfg); !errors.Is(err, jobs.ErrAccess) || checkCalls != 1 {
 			t.Fatalf("valid mail config = %v (checkCalls=%d), want jobs.ErrAccess and 1", err, checkCalls)
