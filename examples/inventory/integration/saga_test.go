@@ -855,7 +855,7 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 		e.assertStock(t, ctx, e.tenant, sku, 1, 0)
 		var jobID int64
 		if err := postgres.Transact(ctx, e.payWorkerPool, func(tx pgx.Tx) error {
-			job, err := e.payInserter.InsertTx(ctx, tx, payworker.ReconcileArgs{PaymentID: p1}, nil)
+			job, err := e.payInserter.InsertTx(ctx, tx, payenqueue.ReconcileArgs{PaymentID: p1}, nil)
 			if err == nil {
 				jobID = job.Job.ID
 			}

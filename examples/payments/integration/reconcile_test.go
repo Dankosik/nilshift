@@ -144,7 +144,7 @@ func processingUntilReview(t *testing.T, mode string) {
 		t.Helper()
 		var reviewID int64
 		check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
-			inserted, err := client.InsertTx(ctx, tx, payworker.ReconcileArgs{PaymentID: paymentID}, nil)
+			inserted, err := client.InsertTx(ctx, tx, payenqueue.ReconcileArgs{PaymentID: paymentID}, nil)
 			if err == nil {
 				reviewID = inserted.Job.ID
 			}
@@ -546,7 +546,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		t.Helper()
 		await(`SELECT state::text=$2 FROM app.river_job WHERE id=$1`, id, state)
 	}
-	waitJob(enqueueJob(payworker.ReconcileArgs{}), "completed")
+	waitJob(enqueueJob(payenqueue.ReconcileArgs{}), "completed")
 	assertReview(1)
 	check(t, lock.Rollback(ctx))
 	for _, tc := range []struct {
@@ -561,7 +561,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("charge did not start")
 		}
-		waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: tc.id}), tc.reviewState)
+		waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: tc.id}), tc.reviewState)
 		respond <- struct{}{}
 		waitJob(original, "completed")
 		var intact bool
@@ -573,9 +573,9 @@ func TestPaymentsReconciliation(t *testing.T) {
 			t.Errorf("late charge reply lost review evidence or overwrote settlement after %s review", tc.reviewState)
 		}
 	}
-	waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: overdue}), "cancelled")
+	waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: overdue}), "cancelled")
 	assertReview(2)
-	processingInquiry := enqueueJob(payworker.ReconcileArgs{PaymentID: overdue})
+	processingInquiry := enqueueJob(payenqueue.ReconcileArgs{PaymentID: overdue})
 	await(`SELECT finalized_at IS NOT NULL FROM app.river_job WHERE id=$1`, processingInquiry)
 	var completed bool
 	check(t, db.QueryRow(ctx, `SELECT state='completed' AND attempt=1 AND coalesce(cardinality(errors),0)=0
@@ -586,26 +586,26 @@ func TestPaymentsReconciliation(t *testing.T) {
 	assertReview(3)
 	assertPayment(t, location, "under_review", "")
 	for count := 4; count <= 6; count++ {
-		waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: overdue}), "cancelled")
+		waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: overdue}), "cancelled")
 		assertReview(count)
 	}
 	_, err = db.Exec(ctx, `ALTER TABLE app.river_job ADD CONSTRAINT refuse_publication
 		CHECK (kind <> 'publish_event_v1') NOT VALID`)
 	check(t, err)
-	waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: overdue}), "discarded")
+	waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: overdue}), "discarded")
 	assertReview(7)
 	_, err = db.Exec(ctx, "ALTER TABLE app.river_job DROP CONSTRAINT refuse_publication")
 	check(t, err)
-	waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: overdue}), "completed")
+	waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: overdue}), "completed")
 	assertPayment(t, location, "declined", "")
-	waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: overdue}), "completed")
+	waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: overdue}), "completed")
 	if charges, statuses := gw.counts(overdue); charges != 0 || statuses != 8 {
 		t.Fatalf("review and replay called Charge=%d Status=%d, want 0/8", charges, statuses)
 	}
 
 	var contenders []int64
 	for _, args := range []river.JobArgs{
-		payenqueue.Args{PaymentID: locked}, payworker.ReconcileArgs{}, payworker.ReconcileArgs{PaymentID: locked},
+		payenqueue.Args{PaymentID: locked}, payenqueue.ReconcileArgs{}, payenqueue.ReconcileArgs{PaymentID: locked},
 	} {
 		contenders = append(contenders, enqueueJob(args))
 		select {
@@ -628,7 +628,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("ordinary retry did not inquire")
 	}
-	waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: active}), "completed")
+	waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: active}), "completed")
 	close(release)
 	waitJob(retry, "completed")
 	poll := enqueueJob(payenqueue.Args{PaymentID: processing})
@@ -638,9 +638,9 @@ func TestPaymentsReconciliation(t *testing.T) {
 	waitJob(poll, "discarded")
 	for i, args := range []river.JobArgs{
 		payenqueue.Args{PaymentID: processing},
-		payworker.ReconcileArgs{PaymentID: processing},
-		payworker.ReconcileArgs{PaymentID: processing},
-		payworker.ReconcileArgs{PaymentID: processing},
+		payenqueue.ReconcileArgs{PaymentID: processing},
+		payenqueue.ReconcileArgs{PaymentID: processing},
+		payenqueue.ReconcileArgs{PaymentID: processing},
 	} {
 		waitJob(enqueueJob(args), "cancelled")
 		count := i + 3
@@ -654,7 +654,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 			t.Errorf("conflicting inquiry %d lost the payment reference or review", count)
 		}
 	}
-	waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: processing}), "completed")
+	waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: processing}), "completed")
 	var recovered bool
 	check(t, reader.QueryRow(ctx, `SELECT status='succeeded' AND dispatch_count=1 AND inquiry_count=7
 		AND NOT needs_review AND fact_event_id=outcome_event_id AND outbox_job_id IS NOT NULL
@@ -685,7 +685,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 	}
 	_, err = db.Exec(ctx, "DELETE FROM app.river_job WHERE id=$1", latePoll)
 	check(t, err)
-	waitJob(enqueueJob(payworker.ReconcileArgs{}), "completed")
+	waitJob(enqueueJob(payenqueue.ReconcileArgs{}), "completed")
 	if charges, inquiries := gw.counts(lateProcessing); charges != 0 || inquiries != 1 {
 		t.Fatalf("scan took over before polling expired: charges=%d inquiries=%d", charges, inquiries)
 	}
