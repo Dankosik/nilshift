@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
@@ -25,6 +26,7 @@ type Config struct {
 type Local struct {
 	CheckAccess func(context.Context, *pgxpool.Pool) error
 	PrepareTx   func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
+	AcceptTx    func(context.Context, pgx.Tx, string, mail.Receipt) error
 }
 
 func (l Local) valid() bool {
@@ -69,6 +71,7 @@ func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Se
 		Pool:        pool,
 		Sender:      sender,
 		Source:      mailworker.TxSource(l.PrepareTx),
+		AcceptTx:    l.AcceptTx,
 		SendTimeout: sendTimeout,
 	}
 	return mailworker.Run(ctx, w, maxWorkers, l.CheckAccess)
