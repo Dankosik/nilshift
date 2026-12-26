@@ -308,12 +308,13 @@ type stubMailAction struct {
 
 type resendStub struct {
 	srv      *httptest.Server
+	basePath string
 	caPath   string
 	keyPath  string
 	apiKey   string
 	total    atomic.Int64
 	mu       sync.Mutex
-	calls    map[string]int
+	calls    map[string][]string
 	actions  map[string][]stubMailAction
 	accepted map[string]sentMail
 }
@@ -321,8 +322,9 @@ type resendStub struct {
 func startResendStub(t *testing.T) *resendStub {
 	t.Helper()
 	st := &resendStub{
+		basePath: "/mail-canary-" + uuid.New().String(),
 		apiKey:   "re_invitations_test_key",
-		calls:    make(map[string]int),
+		calls:    make(map[string][]string),
 		actions:  make(map[string][]stubMailAction),
 		accepted: make(map[string]sentMail),
 	}
@@ -338,7 +340,7 @@ func startResendStub(t *testing.T) *resendStub {
 
 func (s *resendStub) config(from string) resend.Config {
 	return resend.Config{
-		BaseURL:              s.srv.URL,
+		BaseURL:              s.srv.URL + s.basePath,
 		APIKeyFile:           s.keyPath,
 		CAFile:               s.caPath,
 		From:                 from,
@@ -364,12 +366,22 @@ func (s *resendStub) callsTotal() int64 { return s.total.Load() }
 func (s *resendStub) callsFor(key string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.calls[key]
+	return len(s.calls[key])
+}
+
+func (s *resendStub) retryRequests(t *testing.T, key, originalID string) [2]string {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.callsTotal() != 2 || len(s.calls[key]) != 2 || len(s.accepted) != 1 || s.accepted[key].ID != originalID {
+		t.Fatal("expected two POSTs with the original key and one acceptance")
+	}
+	return [2]string(s.calls[key])
 }
 
 func (s *resendStub) handle(w http.ResponseWriter, r *http.Request) {
 	s.total.Add(1)
-	if r.Method != http.MethodPost || r.URL.Path != "/emails" {
+	if r.Method != http.MethodPost || r.RequestURI != s.basePath+"/emails" || r.Header.Get("Authorization") != "Bearer "+s.apiKey {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -381,7 +393,7 @@ func (s *resendStub) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	s.calls[key]++
+	s.calls[key] = append(s.calls[key], string(payload))
 	var act stubMailAction
 	if q := s.actions[key]; len(q) > 0 {
 		act = q[0]
@@ -402,7 +414,7 @@ func (s *resendStub) handle(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
-		_, _ = w.Write([]byte(`{"name":"invalid_idempotent_request","message":"payload changed"}`))
+		_, _ = w.Write([]byte(`{"name":"invalid_idempotent_request","message":"payload changed: response-canary"}`))
 		return
 	}
 	if !exists {

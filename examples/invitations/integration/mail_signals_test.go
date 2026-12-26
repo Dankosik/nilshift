@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"example.com/backend/examples/invitations/jobs/prepare"
@@ -79,6 +80,35 @@ func collectJobAttempts(t *testing.T, reader *sdkmetric.ManualReader) map[jobAtt
 		}] += dp.Value
 	}
 	return counts
+}
+
+func checkMailAttemptMetrics(t *testing.T, reader *sdkmetric.ManualReader, final string) {
+	t.Helper()
+	metrics := oteltest.CollectMetrics(t, reader)
+	counts := oteltest.IntSumPoints(t, metrics, "jobs_attempts_total")
+	durations := oteltest.HistogramPoints(t, metrics, "jobs_attempt_duration_seconds")
+	if len(counts) != 2 || len(durations) != 2 {
+		t.Fatal("expected one counter and one duration series per job outcome")
+	}
+	for _, outcome := range []string{"failed", final} {
+		labels := []attribute.KeyValue{
+			attribute.String("job.queue", "mail"),
+			attribute.String("job.kind", "mail_send_v1"),
+			attribute.String("job.outcome", outcome),
+		}
+		wantDuration := attribute.NewSet(labels...)
+		wantCount := attribute.NewSet(append(labels, attribute.Bool("job.exhausted", false))...)
+		var counted, timed bool
+		for _, dp := range counts {
+			counted = counted || dp.Attributes.Equals(&wantCount) && dp.Value == 1
+		}
+		for _, dp := range durations {
+			timed = timed || dp.Attributes.Equals(&wantDuration) && dp.Count == 1 && dp.Sum > 0
+		}
+		if !counted || !timed {
+			t.Fatalf("expected one %s mail attempt with bounded job labels", outcome)
+		}
+	}
 }
 
 func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
