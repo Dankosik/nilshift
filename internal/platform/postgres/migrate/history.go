@@ -1,9 +1,11 @@
 package migrate
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 )
 
 const journalTable = "migrations.goose_db_version"
@@ -16,7 +18,7 @@ type checksumRow struct {
 func reconcileChecksums(ctx context.Context, db *sql.DB, sources []source, hasRiver bool) (err error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
-		return failure(ctx, errSession)
+		return cmp.Or(ctx.Err(), errSession)
 	}
 	defer func() {
 		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
@@ -28,10 +30,10 @@ func reconcileChecksums(ctx context.Context, db *sql.DB, sources []source, hasRi
 		to_regclass('migrations.applied_checksums') IS NOT NULL,
 		to_regclass('`+journalTable+`') IS NOT NULL,
 		to_regclass('app.river_migration') IS NOT NULL`).Scan(&hasChecksums, &hasGoose, &hasRiverTable); err != nil {
-		return failure(ctx, ErrHistory)
+		return cmp.Or(ctx.Err(), fmt.Errorf("inspect migration tables: %w", ErrHistory))
 	}
 	if !hasRiver && hasRiverTable {
-		return failure(ctx, ErrHistory)
+		return cmp.Or(ctx.Err(), fmt.Errorf("River history present but River disabled: %w", ErrHistory))
 	}
 	if !hasChecksums {
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE migrations.applied_checksums (
@@ -41,23 +43,23 @@ func reconcileChecksums(ctx context.Context, db *sql.DB, sources []source, hasRi
 			applied_at timestamptz NOT NULL DEFAULT now()
 		);
 		REVOKE ALL ON migrations.applied_checksums FROM PUBLIC`); err != nil {
-			return failure(ctx, ErrHistory)
+			return cmp.Or(ctx.Err(), fmt.Errorf("create checksum table: %w", ErrHistory))
 		}
 	}
 	recorded, err := readAppliedChecksums(ctx, tx)
 	if err != nil {
-		return failure(ctx, ErrHistory)
+		return cmp.Or(ctx.Err(), fmt.Errorf("read applied checksums: %w", ErrHistory))
 	}
 	var applied map[int64]bool
 	if hasGoose {
 		applied, err = readGooseVersions(ctx, tx)
 		if err != nil {
-			return failure(ctx, ErrHistory)
+			return cmp.Or(ctx.Err(), fmt.Errorf("read Goose versions: %w", ErrHistory))
 		}
 	}
 	toInsert, err := planChecksumBackfill(sources, recorded, applied)
 	if err != nil {
-		return failure(ctx, err)
+		return cmp.Or(ctx.Err(), err)
 	}
 	for _, src := range toInsert {
 		if err := recordChecksum(ctx, tx, src); err != nil {
@@ -65,33 +67,36 @@ func reconcileChecksums(ctx context.Context, db *sql.DB, sources []source, hasRi
 		}
 	}
 	if tx.Commit() != nil {
-		return failure(ctx, ErrHistory)
+		return cmp.Or(ctx.Err(), fmt.Errorf("commit checksum reconciliation: %w", ErrHistory))
 	}
 	return nil
 }
 
 func planChecksumBackfill(sources []source, recorded map[int64]checksumRow, applied map[int64]bool) ([]source, error) {
 	if len(applied) > len(sources) {
-		return nil, ErrHistory
+		return nil, fmt.Errorf("more applied versions than migration files: %w", ErrHistory)
 	}
 	var backfill []source
 	matched := 0
 	for _, src := range sources[:len(applied)] {
 		if !applied[src.Version] {
-			return nil, ErrHistory
+			return nil, fmt.Errorf("missing applied version for %s: %w", src.Name, ErrHistory)
 		}
 		row, ok := recorded[src.Version]
 		if !ok {
 			backfill = append(backfill, src)
 			continue
 		}
-		if src.Name != row.filename || src.SHA256 != row.sha256 {
-			return nil, ErrHistory
+		if src.Name != row.filename {
+			return nil, fmt.Errorf("filename mismatch for %s: %w", src.Name, ErrHistory)
+		}
+		if src.SHA256 != row.sha256 {
+			return nil, fmt.Errorf("checksum mismatch for %s: %w", src.Name, ErrHistory)
 		}
 		matched++
 	}
 	if matched != len(recorded) {
-		return nil, ErrHistory
+		return nil, fmt.Errorf("checksum without applied version: %w", ErrHistory)
 	}
 	return backfill, nil
 }
@@ -155,7 +160,7 @@ func recordChecksum(ctx context.Context, executor checksumExecutor, src source) 
 	if _, err := executor.ExecContext(ctx,
 		`INSERT INTO migrations.applied_checksums (version, filename, sha256) VALUES ($1, $2, $3)`,
 		src.Version, src.Name, src.SHA256); err != nil {
-		return failure(ctx, ErrHistory)
+		return cmp.Or(ctx.Err(), fmt.Errorf("record checksum for %s: %w", src.Name, ErrHistory))
 	}
 	return nil
 }
