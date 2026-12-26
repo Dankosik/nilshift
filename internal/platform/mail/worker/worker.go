@@ -48,18 +48,30 @@ func ValidateTimeouts(prepare, send time.Duration) error {
 	return nil
 }
 
+type Source struct {
+	prepareTx     func(context.Context, pgx.Tx, Delivery) (Prepared, error)
+	prepareRemote func(context.Context, Delivery) (Prepared, error)
+}
+
+func TxSource(prepare func(context.Context, pgx.Tx, Delivery) (Prepared, error)) Source {
+	return Source{prepareTx: prepare}
+}
+
+func RemoteSource(prepare func(context.Context, Delivery) (Prepared, error)) Source {
+	return Source{prepareRemote: prepare}
+}
+
 type Worker struct {
 	river.WorkerDefaults[mailenqueue.Args]
 	Pool           *pgxpool.Pool
 	Sender         Sender
-	Prepare        func(ctx context.Context, d Delivery) (Prepared, error)
-	PrepareTx      func(ctx context.Context, tx pgx.Tx, d Delivery) (Prepared, error)
+	Source         Source
 	PrepareTimeout time.Duration
 	SendTimeout    time.Duration
 }
 
 func (w *Worker) ValidateWorker() error {
-	if w == nil || w.Pool == nil || w.Sender == nil || (w.Prepare == nil) == (w.PrepareTx == nil) {
+	if w == nil || w.Pool == nil || w.Sender == nil || (w.Source.prepareTx == nil && w.Source.prepareRemote == nil) {
 		return jobs.ErrRegistry
 	}
 	return ValidateTimeouts(w.PrepareTimeout, w.SendTimeout)
@@ -121,7 +133,7 @@ type deliveryRow struct {
 }
 
 func (w *Worker) prepareOrFinishAttempt(ctx context.Context, job *river.Job[mailenqueue.Args]) (*readyDelivery, error) {
-	if w.PrepareTx != nil {
+	if w.Source.prepareTx != nil {
 		return w.prepareWithTx(ctx, job)
 	}
 	return w.prepareRemote(ctx, job)
@@ -143,7 +155,7 @@ func (w *Worker) prepareWithTx(ctx context.Context, job *river.Job[mailenqueue.A
 			return row.finishTx(ctx, tx, job)
 		}
 		prepCtx, cancel := context.WithTimeout(ctx, cmp.Or(w.PrepareTimeout, DefaultPrepareTimeout))
-		prep, prepErr := w.PrepareTx(prepCtx, tx, row.attempt.delivery)
+		prep, prepErr := w.Source.prepareTx(prepCtx, tx, row.attempt.delivery)
 		cancel()
 		decision, err := classifyPrepared(prep, prepErr)
 		if err != nil {
@@ -198,7 +210,7 @@ func (w *Worker) prepareRemote(ctx context.Context, job *river.Job[mailenqueue.A
 	}
 	attempt := row.attempt
 	prepCtx, cancel := context.WithTimeout(ctx, cmp.Or(w.PrepareTimeout, DefaultPrepareTimeout))
-	prep, prepErr := w.Prepare(prepCtx, attempt.delivery)
+	prep, prepErr := w.Source.prepareRemote(prepCtx, attempt.delivery)
 	cancel()
 	if ctx.Err() == context.Canceled && errors.Is(prepErr, context.Canceled) {
 		return nil, context.Canceled

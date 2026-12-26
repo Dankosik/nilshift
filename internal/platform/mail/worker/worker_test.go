@@ -40,12 +40,12 @@ func TestWorkerValidation(t *testing.T) {
 		t.Fatalf("empty worker returned %v, want ErrRegistry", err)
 	}
 	dummyPool := &pgxpool.Pool{}
-	dummyPrepare := func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
+	remote := mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
 		return mailworker.Cancel("noop"), nil
-	}
-	dummyPrepareTx := func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
+	})
+	local := mailworker.TxSource(func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
 		return mailworker.Cancel("revoked"), nil
-	}
+	})
 	cases := []struct {
 		name string
 		w    *mailworker.Worker
@@ -53,7 +53,7 @@ func TestWorkerValidation(t *testing.T) {
 	}{
 		{
 			name: "missing_sender_rejected",
-			w:    &mailworker.Worker{Pool: dummyPool, PrepareTx: dummyPrepareTx},
+			w:    &mailworker.Worker{Pool: dummyPool, Source: local},
 			ok:   false,
 		},
 		{
@@ -62,33 +62,38 @@ func TestWorkerValidation(t *testing.T) {
 			ok:   false,
 		},
 		{
-			name: "prepare_tx_only_valid",
-			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, PrepareTx: dummyPrepareTx},
+			name: "transactional_source_valid",
+			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Source: local},
 			ok:   true,
 		},
 		{
-			name: "prepare_only_valid",
-			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Prepare: dummyPrepare},
+			name: "remote_source_valid",
+			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Source: remote},
 			ok:   true,
 		},
 		{
-			name: "both_sources_rejected",
-			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Prepare: dummyPrepare, PrepareTx: dummyPrepareTx},
+			name: "nil_remote_callback_rejected",
+			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Source: mailworker.RemoteSource(nil)},
+			ok:   false,
+		},
+		{
+			name: "nil_transactional_callback_rejected",
+			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Source: mailworker.TxSource(nil)},
 			ok:   false,
 		},
 		{
 			name: "negative_prepare_timeout_rejected",
-			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Prepare: dummyPrepare, PrepareTimeout: -time.Millisecond},
+			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Source: remote, PrepareTimeout: -time.Millisecond},
 			ok:   false,
 		},
 		{
 			name: "excessive_prepare_timeout_rejected",
-			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Prepare: dummyPrepare, PrepareTimeout: 4 * time.Second},
+			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Source: remote, PrepareTimeout: 4 * time.Second},
 			ok:   false,
 		},
 		{
 			name: "excessive_send_timeout_rejected",
-			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Prepare: dummyPrepare, SendTimeout: 8 * time.Second},
+			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Source: remote, SendTimeout: 8 * time.Second},
 			ok:   false,
 		},
 		{
@@ -96,7 +101,7 @@ func TestWorkerValidation(t *testing.T) {
 			w: &mailworker.Worker{
 				Pool:           dummyPool,
 				Sender:         stubSender{},
-				Prepare:        dummyPrepare,
+				Source:         remote,
 				PrepareTimeout: 1500*time.Millisecond + time.Nanosecond,
 				SendTimeout:    7 * time.Second,
 			},
@@ -107,7 +112,7 @@ func TestWorkerValidation(t *testing.T) {
 			w: &mailworker.Worker{
 				Pool:           dummyPool,
 				Sender:         stubSender{},
-				Prepare:        dummyPrepare,
+				Source:         remote,
 				PrepareTimeout: 2500 * time.Millisecond,
 				SendTimeout:    6 * time.Second,
 			},
@@ -116,7 +121,7 @@ func TestWorkerValidation(t *testing.T) {
 		{
 			name: "default_prepare_with_max_send_valid",
 			w: &mailworker.Worker{
-				Pool: dummyPool, Sender: stubSender{}, Prepare: dummyPrepare, SendTimeout: 7 * time.Second,
+				Pool: dummyPool, Sender: stubSender{}, Source: remote, SendTimeout: 7 * time.Second,
 			},
 			ok: true,
 		},
@@ -147,9 +152,9 @@ func TestInvalidDeliveryIDCancelsJob(t *testing.T) {
 	w := &mailworker.Worker{
 		Pool:   &pgxpool.Pool{},
 		Sender: stubSender{},
-		Prepare: func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
+		Source: mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
 			return mailworker.Cancel("noop"), nil
-		},
+		}),
 	}
 	err := w.Work(t.Context(), &river.Job[mailenqueue.Args]{Args: mailenqueue.Args{DeliveryID: "not-a-uuid"}})
 	cancelErr, ok := errors.AsType[*river.JobCancelError](err)

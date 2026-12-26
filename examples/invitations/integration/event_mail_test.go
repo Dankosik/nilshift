@@ -495,7 +495,7 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 	jobs.Register(reg, mailenqueue.Queue, 1, &mailworker.Worker{
 		Pool:   s.mailWorkerPool,
 		Sender: s.resendClient,
-		Prepare: func(pctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
+		Source: mailworker.RemoteSource(func(pctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
 			lockTx, err := s.mailWorkerPool.Begin(pctx)
 			if err != nil {
 				return mailworker.Prepared{}, err
@@ -516,7 +516,7 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 				Text:    "Invitation ID: " + d.SourceID,
 				HTML:    "<p>" + d.SourceID + "</p>",
 			}), nil
-		},
+		}),
 		PrepareTimeout: 1500 * time.Millisecond,
 		SendTimeout:    2 * time.Second,
 	})
