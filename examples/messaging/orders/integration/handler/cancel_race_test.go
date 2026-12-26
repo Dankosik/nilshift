@@ -67,15 +67,15 @@ func cancelDraft(ctx context.Context, serve http.HandlerFunc, draftID string, ex
 func mountWithConfig(t *testing.T, cfg postgres.Config, target string, authorize func(*http.Request) handler.Buyer) (*svc.ServiceContext, http.HandlerFunc) {
 	t.Helper()
 	config := service.LocalConfig{ListenOn: "127.0.0.1:8080", Profile: "local", MaxConcurrent: 32, MaxBytes: 4096, TimeoutMillis: 1800}
-	service, err := svc.New(t.Context(), config, service.Peer{Target: target, TimeoutMillis: 400}, cfg)
+	orderSvc, err := svc.New(t.Context(), config, service.Peer{Target: target, TimeoutMillis: 400}, cfg)
 	check(t, err)
-	t.Cleanup(func() { check(t, service.Close()) })
-	check(t, service.Drafts.Store.Pool.Ping(t.Context()))
+	t.Cleanup(func() { check(t, orderSvc.Close()) })
+	check(t, orderSvc.Drafts.Store.Pool.Ping(t.Context()))
 	mux := http.NewServeMux()
-	handler.Register(mux, service.Drafts, config.MaxBytes, authorize)
-	server, err := web.New(config.Server(), mux, web.WithReady(service.Ready))
+	handler.Register(mux, orderSvc.Drafts, config.MaxBytes, authorize)
+	server, err := web.New(config.Server(), mux, web.WithReady(orderSvc.Ready))
 	check(t, err)
-	return service, server.ServeHTTP
+	return orderSvc, server.ServeHTTP
 }
 
 func awaitSQL(t *testing.T, db *pgx.Conn, sql string, args ...any) {
@@ -486,7 +486,7 @@ func (e *cancelEnv) mismatchRevocationHistoricalReplayReadinessAndLockTimeout(t 
 		}
 		return b
 	}
-	service, replica := mountWithConfig(t, e.cluster.Config("orders_app"), e.target, auth)
+	orderSvc, replica := mountWithConfig(t, e.cluster.Config("orders_app"), e.target, auth)
 
 	draftA := e.createDraft(t, replica)
 	draftB := e.createDraft(t, replica)
@@ -609,18 +609,18 @@ func (e *cancelEnv) mismatchRevocationHistoricalReplayReadinessAndLockTimeout(t 
 		t.Fatalf("historical replay changed after live mutation: %d %s", historical.Code, historical.Body.String())
 	}
 
-	if !service.Ready(t.Context()) {
+	if !orderSvc.Ready(t.Context()) {
 		t.Fatal("service not ready with full grants")
 	}
 	restoreSelectProduct := e.revokeGrant(t,
 		`REVOKE SELECT (product_id) ON app.order_draft FROM orders_app`,
 		`GRANT SELECT (product_id) ON app.order_draft TO orders_app`,
 	)
-	if service.Ready(t.Context()) {
+	if orderSvc.Ready(t.Context()) {
 		t.Fatal("service stayed ready after revoking SELECT (product_id) on app.order_draft")
 	}
 	restoreSelectProduct()
-	if !service.Ready(t.Context()) {
+	if !orderSvc.Ready(t.Context()) {
 		t.Fatal("service did not recover readiness after restoring SELECT (product_id)")
 	}
 
@@ -1032,7 +1032,7 @@ func (e *cancelEnv) observabilityLogsSpansAndMetrics(t *testing.T) {
 
 func (e *cancelEnv) refusalLeavesKeyUnboundAcrossExtend(t *testing.T) {
 	e.reset(t)
-	service, replica := mountWithConfig(t, e.cluster.Config("orders_app"), e.target, buyer.Access(""))
+	orderSvc, replica := mountWithConfig(t, e.cluster.Config("orders_app"), e.target, buyer.Access(""))
 	draft := e.createDraft(t, replica)
 
 	cancelKey := `"` + uuid.New().String() + `"`
@@ -1043,10 +1043,10 @@ func (e *cancelEnv) refusalLeavesKeyUnboundAcrossExtend(t *testing.T) {
 		t.Fatalf("expected 0 transitions after 409 refusal, got %d", got)
 	}
 
-	tx, err := service.Drafts.Store.Pool.Begin(t.Context())
+	tx, err := orderSvc.Drafts.Store.Pool.Begin(t.Context())
 	check(t, err)
 	defer func() { _ = postgres.Rollback(t.Context(), tx) }()
-	check(t, expiry.Extend(t.Context(), tx, service.Drafts.Store.Inserter, expiry.DraftExpiryCheck{
+	check(t, expiry.Extend(t.Context(), tx, orderSvc.Drafts.Store.Inserter, expiry.DraftExpiryCheck{
 		TenantID: "10000000-0000-4000-8000-000000000001",
 		DraftID:  draft.DraftID,
 		Revision: 1,

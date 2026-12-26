@@ -42,7 +42,7 @@ func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool 
 	if err != nil {
 		return nil, err
 	}
-	service := &svc.ServiceContext{Pool: pool, Customer: func(ctx context.Context) (uuid.UUID, error) {
+	svcCtx := &svc.ServiceContext{Pool: pool, Customer: func(ctx context.Context) (uuid.UUID, error) {
 		id, ok := browser.AccountID(ctx)
 		if !ok {
 			return uuid.Nil(), identity.ErrInvalid
@@ -50,8 +50,8 @@ func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool 
 		return id, nil
 	}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/reservations/{id}", handler.GetReservationHandler(service))
-	mux.HandleFunc("GET /v1/reservations/count", handler.CountHandler(service))
+	mux.HandleFunc("GET /v1/reservations/{id}", handler.GetReservationHandler(svcCtx))
+	mux.HandleFunc("GET /v1/reservations/count", handler.CountHandler(svcCtx))
 	return web.New(c.Server(), auth.Handler(mux), web.WithNoStore(), web.WithReady(func(ctx context.Context) bool {
 		if !browser.Ready(ctx, pool) {
 			return false

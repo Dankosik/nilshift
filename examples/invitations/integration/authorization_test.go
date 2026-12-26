@@ -139,12 +139,12 @@ func (site *invitationSite) mount(t *testing.T, pool *pgxpool.Pool, team string)
 		}
 		return nil
 	})
-	service, err := newServiceContext(4096, trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, team, opened.Service())
+	svcCtx, err := newServiceContext(4096, trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, team, opened.Service())
 	if err != nil {
 		t.Fatal(err)
 	}
-	create := service.Create
-	service.Create = func(ctx context.Context, actor svc.Actor, key, email string) (invapi.Created, idempotency.Outcome, error) {
+	create := svcCtx.Create
+	svcCtx.Create = func(ctx context.Context, actor svc.Actor, key, email string) (invapi.Created, idempotency.Outcome, error) {
 		api.attempts.Add(1)
 		result, outcome, err := create(ctx, actor, key, email)
 		if err == nil && api.afterCommit != nil {
@@ -158,7 +158,7 @@ func (site *invitationSite) mount(t *testing.T, pool *pgxpool.Pool, team string)
 	ready := func(ctx context.Context) bool {
 		return trust.Ready(ctx) == nil && opened.Ready(ctx)
 	}
-	api.Server = mountInvitations(t, service, ready, &api.reads)
+	api.Server = mountInvitations(t, svcCtx, ready, &api.reads)
 	return api
 }
 
@@ -394,13 +394,13 @@ func newServiceContext(maxBytes int64, trust *identity.Trust, profile identity.P
 	if err != nil {
 		return nil, err
 	}
-	service, err := svc.NewServiceContext(maxBytes, team, inv)
+	svcCtx, err := svc.NewServiceContext(maxBytes, team, inv)
 	if err != nil {
 		return nil, err
 	}
-	require := service.Auth
-	service.Auth = func(next http.Handler) http.Handler { return auth(require(next)) }
-	return service, nil
+	require := svcCtx.Auth
+	svcCtx.Auth = func(next http.Handler) http.Handler { return auth(require(next)) }
+	return svcCtx, nil
 }
 
 func pending(t *testing.T, api *replica, r *http.Request) func(int, string) reply {

@@ -388,17 +388,17 @@ func resourceInstanceIDs(t *testing.T, capture *collectorCapture, wantService st
 	traceIDs, metricIDs = map[string]bool{}, map[string]bool{}
 	traceReqs, metricReqs := unmarshalOTLP(t, capture)
 	checkResource := func(kind string, attrs []*commonpb.KeyValue, dst map[string]bool) {
-		var service, instance string
+		var serviceName, instance string
 		for _, kv := range attrs {
 			switch kv.GetKey() {
 			case "service.name":
-				service = kv.GetValue().GetStringValue()
+				serviceName = kv.GetValue().GetStringValue()
 			case "service.instance.id":
 				instance = kv.GetValue().GetStringValue()
 			}
 		}
-		if service != wantService {
-			t.Fatalf("%s resource service.name = %q, want %q", kind, service, wantService)
+		if serviceName != wantService {
+			t.Fatalf("%s resource service.name = %q, want %q", kind, serviceName, wantService)
 		}
 		dst[instance] = true
 	}

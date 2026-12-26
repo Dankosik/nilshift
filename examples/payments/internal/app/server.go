@@ -86,16 +86,16 @@ func (c Config) Validate() error {
 	return nil
 }
 
-func Mount(c service.LocalConfig, service *svc.Service, actor svc.Actor) (*web.Server, error) {
-	if service == nil {
+func Mount(c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) (*web.Server, error) {
+	if paymentSvc == nil {
 		return nil, ErrConfig
 	}
 	mux := http.NewServeMux()
-	api.HandlerWithOptions(&demoServer{service: service, actor: actor, limit: c.MaxBytes}, api.StdHTTPServerOptions{
+	api.HandlerWithOptions(&demoServer{service: paymentSvc, actor: actor, limit: c.MaxBytes}, api.StdHTTPServerOptions{
 		BaseRouter:       mux,
 		ErrorHandlerFunc: web.BindingError,
 	})
-	return web.New(c.Server(), mux, web.WithNoStore(), web.WithReady(service.Ready))
+	return web.New(c.Server(), mux, web.WithNoStore(), web.WithReady(paymentSvc.Ready))
 }
 
 func Run(ctx context.Context, c Config) error {
@@ -106,14 +106,14 @@ func Run(ctx context.Context, c Config) error {
 		Owner: "payments", ServiceName: "payments-api", StartupTimeout: 10 * time.Second,
 		Postgres: c.Postgres, Telemetry: c.Telemetry,
 	}, func(startup context.Context, pool *pgxpool.Pool) (*web.Server, func(), error) {
-		service, err := svc.New(pool)
+		paymentSvc, err := svc.New(pool)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := service.CheckAccess(startup); err != nil {
+		if err := paymentSvc.CheckAccess(startup); err != nil {
 			return nil, nil, err
 		}
-		server, err := Mount(c.LocalConfig, service, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
+		server, err := Mount(c.LocalConfig, paymentSvc, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
 		return server, nil, err
 	})
 }

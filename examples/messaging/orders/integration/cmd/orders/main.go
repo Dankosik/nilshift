@@ -57,21 +57,21 @@ func run(file string) (err error) {
 	if err != nil {
 		return err
 	}
-	service, err := svc.New(runCtx, c.LocalConfig, c.Peers.Catalog, c.Postgres)
+	orderSvc, err := svc.New(runCtx, c.LocalConfig, c.Peers.Catalog, c.Postgres)
 	if err != nil {
 		return err
 	}
 	mux := http.NewServeMux()
-	handler.Register(mux, service.Drafts, c.MaxBytes, buyer.Access(os.Getenv("ORDERS_ACCESS_FILE")))
-	s, err := web.New(c.Server(), mux, web.WithReady(service.Ready))
+	handler.Register(mux, orderSvc.Drafts, c.MaxBytes, buyer.Access(os.Getenv("ORDERS_ACCESS_FILE")))
+	s, err := web.New(c.Server(), mux, web.WithReady(orderSvc.Ready))
 	if err != nil {
-		return errors.Join(err, service.Close())
+		return errors.Join(err, orderSvc.Close())
 	}
 	defer func() {
 		if errors.Is(err, web.ErrDrainTimeout) {
 			return
 		}
-		err = errors.Join(err, service.Close())
+		err = errors.Join(err, orderSvc.Close())
 		slog.Info("orders shutdown", slog.String("phase", "logger_closing"))
 	}()
 	noticeDone := make(chan struct{})

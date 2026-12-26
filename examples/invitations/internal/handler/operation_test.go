@@ -397,7 +397,7 @@ func TestInvitationBodyLimit(t *testing.T) {
 }
 
 func TestInvitationBodyLimitCapturedOnMount(t *testing.T) {
-	service := &svc.ServiceContext{
+	svcCtx := &svc.ServiceContext{
 		MaxBytes:  int64(len(payload)),
 		Auth:      authenticate,
 		Authorize: authorize,
@@ -406,8 +406,8 @@ func TestInvitationBodyLimitCapturedOnMount(t *testing.T) {
 		},
 	}
 	mux := http.NewServeMux()
-	handler.Mount(mux, service)
-	service.MaxBytes++
+	handler.Mount(mux, svcCtx)
+	svcCtx.MaxBytes++
 
 	for _, tc := range []struct {
 		body string
