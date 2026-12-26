@@ -170,17 +170,26 @@ func requireCreated(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	resp := rec.Result()
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create returned HTTP %d, want 201", resp.StatusCode)
+	return createdID(t, resp.StatusCode, resp.Header, rec.Body.Bytes())
+}
+
+func createdID(t *testing.T, status int, header http.Header, body []byte) string {
+	t.Helper()
+	if status != http.StatusCreated {
+		t.Fatalf("create returned HTTP %d, want 201", status)
+	}
+	if !slices.Equal(header.Values("Cache-Control"), []string{"no-store"}) ||
+		!slices.Equal(header.Values("Content-Type"), []string{"application/json; charset=utf-8"}) {
+		t.Fatal("expected a non-cacheable JSON creation response")
 	}
 	var result struct {
 		ID string `json:"id"`
 	}
-	if json.UnmarshalRead(resp.Body, &result, json.RejectUnknownMembers(true)) != nil {
+	if json.Unmarshal(body, &result, json.RejectUnknownMembers(true)) != nil {
 		t.Fatal("invalid invitation response")
 	}
 	id, err := uuid.Parse(result.ID)
-	if err != nil || id == uuid.Nil() || result.ID != id.String() || !slices.Equal(resp.Header.Values("Location"), []string{collection + "/" + result.ID}) {
+	if err != nil || id == uuid.Nil() || result.ID != id.String() || !slices.Equal(header.Values("Location"), []string{collection + "/" + result.ID}) {
 		t.Fatal("invalid invitation ID or Location")
 	}
 	return result.ID

@@ -4,7 +4,6 @@ package integration_test
 
 import (
 	"context"
-	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -77,13 +76,8 @@ func TestCreateLostHTTPReply(t *testing.T) {
 	}
 	accepted := site.observe(t)
 	id := accepted.requireCreate(t)
-	var created struct {
-		ID string `json:"id"`
-	}
-	if lost.StatusCode != http.StatusCreated || json.Unmarshal(lost.Body, &created, json.RejectUnknownMembers(true)) != nil ||
-		created.ID != id || !slices.Equal(lost.Header.Values("Location"), []string{collection + "/" + id}) ||
-		!slices.Equal(lost.Header.Values("Cache-Control"), []string{"no-store"}) {
-		t.Fatalf("lost response differs from the accepted invitation (HTTP %d)", lost.StatusCode)
+	if createdID(t, lost.StatusCode, lost.Header, lost.Body) != id {
+		t.Fatal("lost response differs from the accepted invitation")
 	}
 
 	if requireCreated(t, site.create(t, api, email)) != id {
