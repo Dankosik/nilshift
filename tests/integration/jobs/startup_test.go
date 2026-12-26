@@ -263,9 +263,14 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		release := lockTableExclusive(t, c, "app.river_queue")
 
 		ctx, cancel := context.WithCancel(t.Context())
+		prepared := make(chan func(context.Context) bool, 1)
+		runner := jobs.Runner{Prepare: func(_ context.Context, signal func(context.Context) bool) error {
+			prepared <- signal
+			return nil
+		}}
 		done := make(chan error, 1)
 		var wg sync.WaitGroup
-		wg.Go(func() { done <- jobs.Run(ctx, pool, newStartupRegistry()) })
+		wg.Go(func() { done <- runner.Run(ctx, pool, newStartupRegistry()) })
 		defer func() {
 			cancel()
 			release()
@@ -282,6 +287,17 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		) AND (
 			SELECT count(*) >= 2 FROM pg_stat_activity WHERE datname='orders' AND usename='orders_worker'
 		)`)
+		probe, stopProbe := context.WithTimeout(t.Context(), time.Second)
+		defer stopProbe()
+		check(t, jobs.CheckWorkerAccess(probe, pool))
+		select {
+		case ready := <-prepared:
+			if ready(probe) || probe.Err() != nil {
+				t.Fatal("blocked client.Start did not reject readiness on a live pool")
+			}
+		default:
+			t.Fatal("client.Start ran before preparation")
+		}
 
 		cancelAt := time.Now()
 		cancel()
