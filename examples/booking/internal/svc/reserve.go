@@ -47,6 +47,8 @@ const visibleReservationSQL = `FROM reservations r JOIN office_staff m USING (of
 	WHERE m.customer_id = $1 AND m.office = $2 AND
 	((r.customer_id = $1 AND r.room = ANY(m.rooms)) OR r.room = ANY(m.manages))`
 
+const ownReservationsSQL = visibleReservationSQL + " AND r.customer_id = $1"
+
 func bookingDB(pool *pgxpool.Pool) postgres.Operation {
 	return postgres.Operation{
 		Pool:                 pool,
@@ -97,8 +99,33 @@ func (s Reservations) GetReservation(parent context.Context, member Staff, reser
 }
 
 func (s Reservations) CountReservations(parent context.Context, member Staff) (int64, error) {
-	return queryRow[int64](parent, s.Pool, "SELECT count(*) "+visibleReservationSQL+" AND r.customer_id = $1",
+	return queryRow[int64](parent, s.Pool, "SELECT count(*) "+ownReservationsSQL,
 		member.ID, member.Office)
+}
+
+type Reservation struct {
+	ID   uuid.UUID
+	Room string
+}
+
+func (s Reservations) ListReservations(parent context.Context, member Staff, after *uuid.UUID, limit int) ([]Reservation, error) {
+	query := "SELECT r.reservation_id, r.room " + ownReservationsSQL
+	args := []any{member.ID, member.Office, limit}
+	if after != nil {
+		query += " AND r.reservation_id > $4::uuid"
+		args = append(args, *after)
+	}
+	query += " ORDER BY r.reservation_id ASC LIMIT $3"
+
+	ctx, cancel := budget.OperationContext(parent, readTimeout)
+	defer cancel()
+	return bookingDB(s.Pool).Read(ctx, "read", func(conn *pgx.Conn) ([]Reservation, error) {
+		rows, err := conn.Query(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[Reservation])
+	})
 }
 
 type reserveResult struct {
