@@ -1,0 +1,26 @@
+package app_test
+
+import (
+	"errors"
+	"testing"
+
+	"example.com/backend/examples/tickets/internal/app"
+	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/service"
+)
+
+func TestTenantConfiguration(t *testing.T) {
+	c, err := service.Load[app.Config]("../../cmd/api/tickets.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"", "not-an-id", "00000000-0000-0000-0000-000000000000"} {
+		c.TenantID = invalid
+		if !errors.Is(c.Validate(), bearerapi.ErrConfig) {
+			t.Errorf("accepted tenant %q", invalid)
+		}
+	}
+}
