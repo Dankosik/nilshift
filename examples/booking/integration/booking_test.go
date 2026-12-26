@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json/v2"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -155,6 +156,7 @@ func TestBooking(t *testing.T) {
 			t.Error("method rejection allowed caching")
 		}
 		assertProblem(t, serveRec(e.site, get(t, operation, nil)), http.StatusUnauthorized, "unauthorized", "")
+		assertProblem(t, serveRec(e.site, get(t, reservations+"/bad-id", nil)), http.StatusUnauthorized, "unauthorized", "")
 		expect(t, e.api, e.bearer(t, "booking-api"), http.StatusForbidden)
 		wrong := expect(t, e.api, e.bearer(t, "invitations-api"), http.StatusUnauthorized)
 		if wrong.Header().Get("WWW-Authenticate") != "Bearer" || wrong.Header().Get("Content-Type") != "application/problem+json" {
@@ -179,6 +181,7 @@ func TestBooking(t *testing.T) {
 			t.Fatal("expected exactly one customer matching the verified identity")
 		}
 		assertProblem(t, serveRec(e.site, get(t, operation, first)), http.StatusForbidden, "forbidden", "")
+		assertProblem(t, serveRec(e.site, get(t, reservations+"/bad-id", first)), http.StatusForbidden, "forbidden", "")
 
 		rows := e.seedStaffAndReservations(t, id)
 		ownReservation(t, expect(t, e.site, get(t, operation, first), http.StatusOK))
@@ -206,10 +209,7 @@ func TestBooking(t *testing.T) {
 				t.Fatalf("404 leaked reservation ID %s", hidden)
 			}
 		}
-		assertProblem(t, serveRec(e.site, get(t, operation+"?office=east", first)), http.StatusBadRequest, "invalid_request", "")
-		badKey := get(t, operation, first)
-		badKey.Header.Set("Idempotency-Key", `"`+uuid.New().String()+`"`)
-		assertProblem(t, serveRec(e.site, badKey), http.StatusBadRequest, "invalid_request", "")
+		assertReadInputs(t, e.site, reservations+"/"+rows.ownID, get(t, operation, first).Header)
 		assertProblem(t, serveRec(e.site, e.postSite(t, first)), http.StatusNotFound, "not_found", "")
 		var totalRows int
 		check(t, e.pool.QueryRow(t.Context(), "SELECT count(*) FROM reservations").Scan(&totalRows))
@@ -341,6 +341,47 @@ func TestBooking(t *testing.T) {
 			expect(t, roleSite.ServeHTTP, get(t, "/readyz", nil), http.StatusOK)
 		}
 	})
+}
+
+func assertReadInputs(t *testing.T, serve http.HandlerFunc, location string, credentials http.Header) {
+	t.Helper()
+	request := func(path, body string) *http.Request {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, strings.NewReader(body))
+		r.Header = credentials.Clone()
+		return r
+	}
+	for _, id := range []string{"not-a-uuid", "00000000-0000-0000-0000-000000000000", "ABCDEF00-0000-4000-8000-000000000001"} {
+		assertProblem(t, serveRec(serve, request(reservations+"/"+id, "")), http.StatusBadRequest, "invalid_request", "")
+	}
+	escaped := strings.Replace(location, "-", "%2D", 1)
+	expect(t, serve, request(escaped, ""), http.StatusOK)
+
+	server := httptest.NewServer(serve)
+	defer server.Close()
+	for _, path := range []string{location, operation} {
+		assertProblem(t, serveRec(serve, request(path+"?office=east", "")), http.StatusBadRequest, "invalid_request", "")
+		withBody := request(path, "{}")
+		withBody.Header.Set("Content-Type", "application/json")
+		assertProblem(t, serveRec(serve, withBody), http.StatusBadRequest, "invalid_request", "")
+		const key = `"` + requestKey + `"`
+		for _, values := range [][]string{{""}, {key}, {key, key}} {
+			r := request(path, "")
+			r.Header["Idempotency-Key"] = values
+			assertProblem(t, serveRec(serve, r), http.StatusBadRequest, "invalid_request", "")
+		}
+
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodHead, server.URL+path, http.NoBody)
+		check(t, err)
+		r.Header = credentials.Clone()
+		resp, err := server.Client().Do(r)
+		check(t, err)
+		body, err := io.ReadAll(resp.Body)
+		check(t, resp.Body.Close())
+		check(t, err)
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" || len(body) != 0 {
+			t.Fatalf("HEAD %s returned %d, cache=%q, %d bytes", path, resp.StatusCode, resp.Header.Get("Cache-Control"), len(body))
+		}
+	}
 }
 
 func TestBookingReadiness(t *testing.T) {

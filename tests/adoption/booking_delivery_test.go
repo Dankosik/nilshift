@@ -5,8 +5,10 @@ package adoption_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
@@ -52,6 +54,9 @@ func TestBookingAdoption(t *testing.T) {
 	dir := t.TempDir()
 	bin := t.TempDir()
 
+	siteDeps := adoptiontest.Paths(strings.Fields(run(t, root, "go", "list", "-mod=readonly", "-deps", "./examples/booking/site")))
+	rejectPathOrSubtree(t, siteDeps, "example.com/backend/internal/platform/cursor")
+
 	copyBookingBase(t, root, dir)
 	bookingMove := pathRewrite{old: "example.com/backend/examples/booking", new: "example.org/acme/" + bookingProductApp}
 	rewriteProduct(t, dir, bookingMove)
@@ -70,6 +75,9 @@ func TestBookingAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
 	)
 
+	const cursorPkg = "example.org/acme/internal/platform/cursor"
+	sharedDeps := adoptiontest.Paths(strings.Fields(run(t, serviceDir, "go", "list", "-mod=readonly", "-deps", "./internal/handler", "./internal/svc")))
+	rejectPathOrSubtree(t, sharedDeps, cursorPkg)
 	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{
 		{
 			name:       "booking-api-base",
@@ -82,6 +90,7 @@ func TestBookingAdoption(t *testing.T) {
 			pkg:        "./" + bookingProductApp + "/cmd/migrate",
 			reqMods:    []string{"github.com/pressly/goose/v3"},
 			forbidMods: []string{"github.com/riverqueue/", "golang.org/x/oauth2"},
+			forbidPkgs: []string{cursorPkg},
 		},
 	})
 	baseAPI := filepath.Join(bin, "booking-api-base")
@@ -108,9 +117,10 @@ func TestBookingAdoption(t *testing.T) {
 
 	provider := identitytest.New(t, "booking-web", "booking-api", "booking.read booking.write")
 	_, err = admin.Exec(baseCtx, `WITH staff AS (
-		INSERT INTO app.customers (issuer, subject) VALUES ($1, 'employee'), ($1, 'colleague') RETURNING account_id
+		INSERT INTO app.customers (issuer, subject) VALUES ($1, 'employee'), ($1, 'colleague') RETURNING account_id, subject
 	) INSERT INTO app.office_staff (customer_id, office, rooms, manages)
-		SELECT account_id, 'west', ARRAY['R1','R2','R3','R4'], '{}'::text[] FROM staff`, provider.Issuer)
+		SELECT account_id, 'west', CASE WHEN subject='employee' THEN ARRAY['R1','R2','R3','R4','R5']
+			ELSE ARRAY['R1','R2','R3','R4'] END, '{}'::text[] FROM staff`, provider.Issuer)
 	check(t, err)
 
 	tlsDir := t.TempDir()
@@ -130,7 +140,8 @@ func TestBookingAdoption(t *testing.T) {
 
 	apiAddr := freeLoopbackAddr(t)
 	apiCfgFile := filepath.Join(tlsDir, "booking.yaml")
-	writeBookingAPIConfig(t, apiCfgFile, apiAddr, filepath.Join(tlsDir, "booking_api"), issuerCAFile, provider.Issuer, appCfg)
+	rpcCfgFile := filepath.Join(tlsDir, "booking-rpc.yaml")
+	writeBookingConfigs(t, apiCfgFile, rpcCfgFile, apiAddr, filepath.Join(tlsDir, "booking_api"), issuerCAFile, provider.Issuer, appCfg)
 
 	invalidCLI, stopCLI := context.WithTimeout(baseCtx, 5*time.Second)
 	defer stopCLI()
@@ -140,7 +151,10 @@ func TestBookingAdoption(t *testing.T) {
 		t.Fatalf("duplicate booking configuration flags did not produce a safe startup rejection: %v", err)
 	}
 
-	token := provider.SignAccess(t, map[string]any{"sub": "employee", "scope": "booking.read booking.write"})
+	access := func(subject string) string {
+		return provider.SignAccess(t, map[string]any{"sub": subject, "scope": "booking.read booking.write"})
+	}
+	token := access("employee")
 	baseForbidden := []string{probe.Marker, token}
 	baseProc := startHostProc(t, hostProcConfig{
 		env:       cleanPGEnv(os.Environ()),
@@ -157,7 +171,9 @@ func TestBookingAdoption(t *testing.T) {
 	if replayR1 := reserveR1(); replayR1 != idR1 {
 		t.Fatalf("base booking replay returned %q, want %q", replayR1, idR1)
 	}
-	stopHostProc(t, baseProc, "base-api", probe.Marker, token, keyR1, idR1)
+	keyR5 := uuid.New().String()
+	idR5 := createdBookingID(t, probe.SendWith(client, bookingRequest(t, baseCtx, "https://"+apiAddr, token, keyR5, "R5"), 4096))
+	baseForbidden = append(baseForbidden, keyR1, idR1, keyR5, idR5)
 
 	rootGoMod := filepath.Join(root, "go.mod")
 	riverVer := requiredModuleVersion(t, rootGoMod, "github.com/riverqueue/river")
@@ -200,9 +216,10 @@ func TestBookingAdoption(t *testing.T) {
 
 	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{
 		{
-			name:    "booking-rpc-jobs",
-			pkg:     "./" + bookingProductApp + "/cmd/rpc",
-			reqMods: []string{"github.com/riverqueue/river", "google.golang.org/grpc"},
+			name:       "booking-rpc-jobs",
+			pkg:        "./" + bookingProductApp + "/cmd/rpc",
+			reqMods:    []string{"github.com/riverqueue/river", "google.golang.org/grpc"},
+			forbidPkgs: []string{cursorPkg},
 		},
 		{
 			name:       "booking-api-jobs",
@@ -210,6 +227,7 @@ func TestBookingAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/riverqueue/river"},
 			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3", "github.com/resend/resend-go/v4", "github.com/wneessen/go-mail"},
 			forbidPkgs: []string{
+				"example.org/acme/internal/platform/identity/browser",
 				"example.org/acme/internal/platform/mail/resend",
 				"example.org/acme/internal/platform/mail/smtp",
 				"example.org/acme/internal/platform/mail/worker",
@@ -221,18 +239,61 @@ func TestBookingAdoption(t *testing.T) {
 			pkg:        "./" + bookingProductApp + "/jobs/cmd/migrate",
 			reqMods:    []string{"github.com/pressly/goose/v3", "github.com/riverqueue/river"},
 			forbidMods: []string{"github.com/nats-io/", "github.com/resend/resend-go/v4", "github.com/wneessen/go-mail", "golang.org/x/oauth2"},
+			forbidPkgs: []string{cursorPkg},
 		},
 		{
 			name:       "booking-worker",
 			pkg:        "./" + bookingProductApp + "/jobs/cmd/worker",
 			reqMods:    []string{"github.com/riverqueue/river", "github.com/resend/resend-go/v4"},
 			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3", "github.com/zeromicro/go-zero", "github.com/wneessen/go-mail"},
-			forbidPkgs: []string{"example.org/acme/internal/platform/web"},
+			forbidPkgs: []string{"example.org/acme/internal/platform/web", cursorPkg},
 		},
 	})
 	jobsAPI := filepath.Join(bin, "booking-api-jobs")
 	jobsMigrate := filepath.Join(bin, "booking-migrate-jobs")
 	jobsWorker := filepath.Join(bin, "booking-worker")
+
+	provider.Advance(time.Since(provider.Now()))
+	token = access("employee")
+	type reservation struct {
+		ID   string `json:"id"`
+		Room string `json:"room"`
+	}
+	first, last := reservation{idR1, "R1"}, reservation{idR5, "R5"}
+	if last.ID < first.ID {
+		first, last = last, first
+	}
+	get := func(path string, headers http.Header, dst any) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+apiAddr+"/v1/reservations"+path, http.NoBody)
+		check(t, err)
+		req.Header = headers
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp := probe.SendWith(client, req, 4096)
+		check(t, resp.Err)
+		if resp.Status != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" || resp.Media != "application/json" {
+			t.Fatalf("reservation read returned %d, want 200 JSON with no-store", resp.Status)
+		}
+		if json.Unmarshal(resp.Body, dst, json.RejectUnknownMembers(true)) != nil {
+			t.Fatal("invalid reservation response")
+		}
+	}
+	type page struct {
+		Items []reservation  `json:"items"`
+		Next  jsontext.Value `json:"next_page_token"`
+	}
+	var start page
+	get("", http.Header{"Page-Size": {"1"}}, &start)
+	var next string
+	if !slices.Equal(start.Items, []reservation{first}) || json.Unmarshal(start.Next, &next) != nil || next == "" {
+		t.Fatal("base API did not return the lower reservation and a continuation")
+	}
+	var card reservation
+	get("/"+first.ID, http.Header{}, &card)
+	if card != first {
+		t.Fatal("base reservation card did not match the first page")
+	}
+	stopHostProc(t, baseProc, "base-api", append(baseForbidden, token, next)...)
 
 	jobsCtx, jobsCancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer jobsCancel()
@@ -254,15 +315,24 @@ func TestBookingAdoption(t *testing.T) {
 		SELECT account_id, subject || '@example.test' FROM app.customers`)
 	check(t, err)
 
-	otherToken := provider.SignAccess(t, map[string]any{"sub": "colleague", "scope": "booking.read booking.write"})
+	otherToken := access("colleague")
 	keyR2, otherKey := uuid.New().String(), uuid.New().String()
-	jobsForbidden := []string{probe.Marker, token, otherToken, keyR2, otherKey, "employee@example.test", "colleague@example.test"}
+	jobsForbidden := []string{probe.Marker, token, otherToken, next, idR1, idR5, keyR2, otherKey, "employee@example.test", "colleague@example.test"}
 	jobsProc := startHostProc(t, hostProcConfig{
 		env:       cleanPGEnv(os.Environ()),
 		readyURL:  "https://" + apiAddr,
 		client:    client,
 		forbidden: jobsForbidden,
 	}, jobsAPI, "-f", apiCfgFile)
+	var resumed, restarted page
+	get("", http.Header{"Page-Size": {"1"}, "Page-Token": {next}}, &resumed)
+	if !slices.Equal(resumed.Items, []reservation{last}) || resumed.Next != nil {
+		t.Fatal("jobs API did not resume at the higher reservation and finish the list")
+	}
+	get("", http.Header{"Page-Size": {"2"}}, &restarted)
+	if !slices.Equal(restarted.Items, []reservation{first, last}) || restarted.Next != nil {
+		t.Fatal("jobs API did not return both base reservations in ascending order")
+	}
 	var expected []bookingConfirmation
 	t.Run("RoomContention", func(t *testing.T) {
 		first, second := contendForRoom(t, admin, client,
@@ -291,7 +361,7 @@ func TestBookingAdoption(t *testing.T) {
 		"sub": "employee", "sid": "sess-b1", "aud": "booking-rpc",
 		"client_id": "booking-portal", "azp": "booking-portal", "scope": "booking.read booking.write",
 	})
-	rpcProc, rpc := startBookingRPC(t, filepath.Join(bin, "booking-rpc-jobs"), apiCfgFile)
+	rpcProc, rpc := startBookingRPC(t, filepath.Join(bin, "booking-rpc-jobs"), rpcCfgFile)
 	httpReserve := func(t *testing.T, key, room string) string {
 		t.Helper()
 		req := bookingRequest(t, jobsCtx, "https://"+apiAddr, token, key, room)
@@ -407,7 +477,7 @@ func queuedBooking(t *testing.T, admin *pgx.Conn, id, room, recipient string, to
 	want := bookingConfirmation{id: id, room: room, recipient: recipient}
 	var single bool
 	check(t, admin.QueryRow(t.Context(), `SELECT d.delivery_id::text, j.id,
-		(SELECT count(*) FROM app.reservations)=$3+1
+		(SELECT count(*) FROM app.reservations)=$3+2
 		AND (SELECT count(*) FROM app.mail_deliveries)=$3
 		AND (SELECT count(*) FROM app.river_job)=$3
 		FROM app.reservations r JOIN app.mail_deliveries d ON d.source_id=r.reservation_id
@@ -524,7 +594,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
-	for _, pkg := range []string{"bearerapi", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres", "proc", "telemetry", "web", "identity/bearer"} {
+	for _, pkg := range []string{"bearerapi", "cursor", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres", "proc", "telemetry", "web", "identity/bearer"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	dst := filepath.Join(dir, bookingProductApp)
@@ -532,7 +602,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 	for _, file := range []string{"booking.go", "booking_unit_test.go"} {
 		write(t, filepath.Join(dst, file), read(t, filepath.Join(src, file)))
 	}
-	for _, sub := range []string{"api", "cmd", "schema", "internal/app", "internal/handler", "internal/svc"} {
+	for _, sub := range []string{"api", "cmd", "schema", "internal/app", "internal/handler", "internal/pages", "internal/svc"} {
 		check(t, os.CopyFS(filepath.Join(dst, sub), os.DirFS(filepath.Join(src, sub))))
 	}
 }
@@ -594,6 +664,7 @@ type bookingIdentityConfig struct {
 }
 
 type bookingAPIConfig struct {
+	CursorKeyFiles     []string              `yaml:"CursorKeyFiles,omitempty"`
 	ListenOn           string                `yaml:"ListenOn"`
 	TimeoutMillis      int64                 `yaml:"TimeoutMillis"`
 	ShutdownWaitMillis int64                 `yaml:"ShutdownWaitMillis"`
@@ -604,10 +675,10 @@ type bookingAPIConfig struct {
 	Postgres           postgres.Config       `yaml:"Postgres"`
 }
 
-func writeBookingAPIConfig(t *testing.T, path, listenOn, certDir, issuerCA, issuerURL string, pg postgres.Config) {
+func writeBookingConfigs(t *testing.T, apiPath, rpcPath, listenOn, certDir, issuerCA, issuerURL string, pg postgres.Config) {
 	t.Helper()
 	pg.MaxConns = 4
-	raw, err := yaml.Marshal(bookingAPIConfig{
+	cfg := bookingAPIConfig{
 		ListenOn:           listenOn,
 		TimeoutMillis:      2000,
 		ShutdownWaitMillis: 5000,
@@ -624,9 +695,19 @@ func writeBookingAPIConfig(t *testing.T, path, listenOn, certDir, issuerCA, issu
 			Audience: "booking-api",
 		},
 		Postgres: pg,
-	})
+	}
+	raw, err := yaml.Marshal(cfg)
 	check(t, err)
-	write(t, path, raw)
+	write(t, rpcPath, raw)
+	key := make([]byte, 32)
+	_, err = rand.Read(key)
+	check(t, err)
+	keyPath := filepath.Join(filepath.Dir(apiPath), "cursor.key")
+	write(t, keyPath, key)
+	cfg.CursorKeyFiles = []string{keyPath}
+	raw, err = yaml.Marshal(cfg)
+	check(t, err)
+	write(t, apiPath, raw)
 }
 
 func bookingRequest(t *testing.T, ctx context.Context, baseURL, token, key, room string) *http.Request {

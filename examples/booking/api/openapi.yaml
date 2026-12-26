@@ -6,10 +6,11 @@ paths:
   /v1/reservations/count:
     get:
       operationId: countReservations
-      summary: Count reservations in the caller's office
+      summary: Count the caller's visible reservations in their current office
+      description: Counts the same set as listReservations at the time of this separate read.
       security:
-        - bearerAuth:
-            - booking.read
+        - bearerAuth: []
+      x-required-scopes: [booking.read]
       responses:
         '200':
           description: Reservation count
@@ -37,6 +38,62 @@ paths:
         default:
           $ref: '#/components/responses/Problem'
   /v1/reservations:
+    get:
+      operationId: listReservations
+      summary: List the caller's visible reservations in their current office
+      description: |
+        Requires booking.read. Returns the caller's own reservations for rooms
+        they can access or manage, in ascending UUID order. Each request checks
+        current permissions and data. There is no snapshot or creation order.
+        Omit Page-Token to start. Send each header at most once.
+        A body, query, Idempotency-Key, empty or repeated page header (including
+        comma-joined values), or invalid size returns 400 invalid_request.
+        An unusable token returns 400 invalid_cursor. Restart from the first
+        page and replace the old list. After a lost reply resume from the
+        last applied position. Verify IDs advance before appending a page.
+      security:
+        - bearerAuth: []
+      x-required-scopes: [booking.read]
+      parameters:
+        - name: Page-Size
+          in: header
+          description: Maximum items to return. May change between pages.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: Page-Token
+          in: header
+          description: Pass the preceding next_page_token unchanged.
+          schema:
+            $ref: '#/components/schemas/PageToken'
+      responses:
+        '200':
+          description: A page of visible reservations
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationPage'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
     post:
       operationId: createReservation
       description: |
@@ -51,9 +108,8 @@ paths:
         On 422 idempotency_payload_mismatch, stop and check the original intent.
       summary: Create a room reservation idempotently
       security:
-        - bearerAuth:
-            - booking.read
-            - booking.write
+        - bearerAuth: []
+      x-required-scopes: [booking.read, booking.write]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -110,8 +166,8 @@ paths:
       operationId: getReservation
       summary: Read a reservation by identifier
       security:
-        - bearerAuth:
-            - booking.read
+        - bearerAuth: []
+      x-required-scopes: [booking.read]
       parameters:
         - name: id
           in: path
@@ -246,6 +302,24 @@ components:
           x-go-type: string
         room:
           type: string
+    PageToken:
+      description: Opaque position for this account and office. Expires 15 minutes after issue.
+      type: string
+      minLength: 1
+      maxLength: 154
+      pattern: '^[A-Za-z0-9_-]+$'
+    ReservationPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Reservation'
+        next_page_token:
+          $ref: '#/components/schemas/PageToken'
     ReservationCount:
       type: object
       additionalProperties: false
@@ -259,6 +333,7 @@ components:
       type: string
       enum:
         - invalid_request
+        - invalid_cursor
         - unauthorized
         - forbidden
         - not_found
