@@ -15,6 +15,7 @@ import (
 	"example.com/backend/examples/attachments/internal/api"
 	"example.com/backend/examples/attachments/internal/cleanup"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -243,7 +244,7 @@ func (r *replica) lateConfirmation(t *testing.T) {
 	}
 }
 
-func (r *replica) commitConfirmation(t *testing.T, gate *pgtest.Gate) {
+func (r *replica) commitConfirmation(t *testing.T, gate *postgrestest.Gate) {
 	id := r.reserve(t)
 	r.verifyUpload(t, id)
 	at := r.interruptConfirmation(t, gate, id, "v1")
@@ -256,7 +257,7 @@ func (r *replica) commitConfirmation(t *testing.T, gate *pgtest.Gate) {
 	}
 }
 
-func (r *replica) interruptConfirmation(t *testing.T, gate *pgtest.Gate, id, version string) time.Time {
+func (r *replica) interruptConfirmation(t *testing.T, gate *postgrestest.Gate, id, version string) time.Time {
 	t.Helper()
 	ctx := t.Context()
 	observer := connect(t, r.cluster.AdminDSN("attachments"))
