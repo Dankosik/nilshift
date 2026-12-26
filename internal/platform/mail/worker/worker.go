@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -290,15 +291,25 @@ func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue
 		return river.JobCancel(mail.ErrPermanent)
 	}
 	if errors.Is(sendErr, mail.ErrInProgress) {
-		return w.deferSubmission(ctx, job, inProgressDelay)
+		return w.deferSubmission(ctx, job, inProgressDelay, nil)
 	}
-	if limit, ok := errors.AsType[*mail.RateLimitError](sendErr); ok && limit != nil && limit.RetryAfter > 0 {
-		job.Args.RetryAt = time.Now().Add(limit.RetryAfter)
-		if job.Args.RetryAt.After(attempt.dbSendBy) {
-			job.Args.RetryAt = attempt.dbSendBy
-		}
-		if limit.Kind == mail.RequestRate {
-			return w.deferSubmission(ctx, job, limit.RetryAfter)
+	if limit, ok := errors.AsType[*mail.RateLimitError](sendErr); ok && limit != nil {
+		now := time.Now()
+		remaining := max(0, attempt.dbSendBy.Sub(now))
+		switch {
+		case limit.Kind == mail.DailyQuota || limit.Kind == mail.MonthlyQuota:
+			delay := max(limit.RetryAfter, limit.QuotaResetAt.Sub(now))
+			if limit.QuotaResetAt.IsZero() && delay <= 0 {
+				delay = remaining
+			}
+			delay = max(time.Second, delay)
+			job.Args.RetryAt = now.Add(min(delay, remaining))
+			return w.deferSubmission(ctx, job, delay, limit)
+		case limit.RetryAfter > 0:
+			job.Args.RetryAt = now.Add(min(limit.RetryAfter, remaining))
+			if limit.Kind == mail.RequestRate {
+				return w.deferSubmission(ctx, job, limit.RetryAfter, nil)
+			}
 		}
 	}
 	code := safeReason(sendErr, mail.ErrRetryable)
@@ -308,14 +319,18 @@ func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue
 	return code
 }
 
-func (w *Worker) deferSubmission(ctx context.Context, job *river.Job[mailenqueue.Args], delay time.Duration) error {
+func (w *Worker) deferSubmission(ctx context.Context, job *river.Job[mailenqueue.Args], delay time.Duration, quota *mail.RateLimitError) error {
+	var code *string
+	if quota != nil {
+		code = new(quota.JobReason())
+	}
 	var attempts int64
 	var deadline, now time.Time
 	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `UPDATE app.mail_deliveries
-			SET attempt_count = attempt_count + 1, last_error_code = NULL, river_job_id = $2
+			SET attempt_count = attempt_count + 1, last_error_code = $3, river_job_id = $2
 			WHERE delivery_id = $1 AND status = 'pending'
-			RETURNING attempt_count, send_by, clock_timestamp()`, job.Args.DeliveryID, job.ID).Scan(&attempts, &deadline, &now)
+			RETURNING attempt_count, send_by, clock_timestamp()`, job.Args.DeliveryID, job.ID, code).Scan(&attempts, &deadline, &now)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -324,9 +339,22 @@ func (w *Worker) deferSubmission(ctx context.Context, job *river.Job[mailenqueue
 	if err != nil || attempts == 0 {
 		return err
 	}
-	backoff := time.Second << min(attempts-1, 4)
-	delay = max(delay, backoff)
-	return river.JobSnooze(max(0, min(delay, deadline.Sub(now))))
+	remaining := max(0, deadline.Sub(now))
+	if quota == nil {
+		delay = max(delay, time.Second<<min(attempts-1, 4))
+	} else {
+		var notBefore int64
+		if quota.RetryAfter > 0 {
+			notBefore = now.Add(quota.RetryAfter).UnixMicro()
+		}
+		if err := river.MetadataSet(ctx, "mail_quota_not_before_us", notBefore); err != nil {
+			return err
+		}
+		if slack := remaining - delay; slack > 0 {
+			delay += 1 + rand.N(min(30*time.Second, slack)) //nolint:gosec // G404: non-security retry jitter
+		}
+	}
+	return river.JobSnooze(min(delay, remaining))
 }
 
 type rowQuerier interface {

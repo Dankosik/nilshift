@@ -42,6 +42,7 @@ import (
 	"example.com/backend/internal/platform/jobs/jobstest"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
+	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
@@ -342,6 +343,14 @@ func emitPlatformMetricsSchema(t *testing.T) map[string]map[string]bool {
 	idempotency.RecordOutcome(t.Context(), "invitations.create", idempotency.OutcomeCreated)
 	jobstest.EmitAttemptMetrics(t.Context())
 	emitMailLimit(t)
+	stopQuota, err := mailworker.ObserveQuotaBacklog(func(context.Context) (mailworker.QuotaBacklog, mailworker.QuotaBacklog, error) {
+		deadline := time.Now().Add(time.Hour)
+		return mailworker.QuotaBacklog{Blocked: 2, AtRisk: 1, EarliestSendBy: &deadline}, mailworker.QuotaBacklog{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopQuota()
 	stopPool := emitPostgresMetrics(t)
 	defer stopPool()
 
@@ -447,6 +456,10 @@ func emitPlatformMetricsSchema(t *testing.T) map[string]map[string]bool {
 		"jobs_attempt_duration_seconds_bucket",
 		"mail_provider_limits_total",
 		"mail_provider_retry_after_seconds_bucket",
+		"mail_quota_blocked_deliveries",
+		"mail_quota_at_risk_deliveries",
+		"mail_quota_earliest_send_by_timestamp_seconds",
+		"mail_quota_backlog_read_success",
 		"go_memory_used_bytes",
 		"go_memory_limit_bytes",
 		"go_memory_gc_goal_bytes",
@@ -666,7 +679,7 @@ func isScalarExpr(e metricsql.Expr) bool {
 	case *metricsql.NumberExpr, *metricsql.StringExpr, *metricsql.DurationExpr:
 		return true
 	case *metricsql.FuncExpr:
-		return strings.EqualFold(n.Name, "scalar")
+		return strings.EqualFold(n.Name, "scalar") || strings.EqualFold(n.Name, "time") && len(n.Args) == 0
 	default:
 		return false
 	}
@@ -843,6 +856,11 @@ func TestPromQLOutputLabelsFalsification(t *testing.T) {
 		expr string
 		want map[string]bool
 	}{
+		{
+			name: "time_subtraction_preserves_deadline_labels",
+			expr: `min by (job, route) (m_a - time())`,
+			want: map[string]bool{"job": true, "route": true},
+		},
 		{
 			name: "ungrouped_sum_strips_all_labels",
 			expr: `sum(increase(m_a[5m])) > 0`,

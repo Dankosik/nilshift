@@ -293,13 +293,34 @@ groups:
 
       - alert: BackendMailQuotaExceeded
         expr: |-
-          (sum by (job, provider, limit_kind) (increase(mail_provider_limits_total{limit_kind=~"daily_quota|monthly_quota"}[5m])) > 0)
+          (max by (job, limit_kind) (mail_quota_blocked_deliveries) > 0)
           or
-          (sum by (job, provider, limit_kind) (mail_provider_limits_total{limit_kind=~"daily_quota|monthly_quota"} unless max_over_time(mail_provider_limits_total{limit_kind=~"daily_quota|monthly_quota"}[1h] offset 5m)) > 0)
+          (sum by (job, limit_kind) (increase(mail_provider_limits_total{limit_kind=~"daily_quota|monthly_quota"}[5m])) > 0)
+          or
+          (sum by (job, limit_kind) (mail_provider_limits_total{limit_kind=~"daily_quota|monthly_quota"} unless max_over_time(mail_provider_limits_total{limit_kind=~"daily_quota|monthly_quota"}[1h] offset 5m)) > 0)
         labels:
           signal_class: capacity
-          tuning_required: "no"
+          tuning_required: no
         annotations:
-          summary: '{{ $labels.provider }} {{ $labels.limit_kind }} exhausted in {{ $labels.job }}'
-          description: Check the provider quota and pending mail deadlines before resuming delivery. A quota refusal does not establish delivery.
+          summary: Mail {{ $labels.limit_kind }} refusal or outstanding delivery in {{ $labels.job }}
+          description: Check provider allowance, the quota backlog and its earliest send deadline. A quota refusal does not establish delivery.
+          runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
+      - alert: BackendMailQuotaDeadlineAtRisk
+        expr: max by (job, limit_kind) (mail_quota_at_risk_deliveries) > 0
+        labels:
+          signal_class: reconciliation
+          tuning_required: no
+        annotations:
+          summary: Mail blocked by {{ $labels.limit_kind }} in {{ $labels.job }} may miss its deadline
+          description: A pending delivery is overdue or lacks a scheduled retry before expiry. Check provider recovery and escalate time-sensitive notices to their owner.
+          runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
+      - alert: BackendMailQuotaBacklogUnavailable
+        expr: max by (job) (mail_quota_backlog_read_success) == 0
+        for: 5m
+        labels:
+          signal_class: dependency
+          tuning_required: product
+        annotations:
+          summary: Unable to read the mail quota backlog in {{ $labels.job }}
+          description: Check worker database access and pool pressure. Missing observations cannot confirm quota recovery.
           runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
