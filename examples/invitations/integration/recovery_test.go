@@ -15,6 +15,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
@@ -278,7 +279,7 @@ func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 	}
 	s.mailSrv.queue(id, stubMailAction{status: 409, errorName: "concurrent_idempotent_requests"})
 	err = worker.Work(ctx, job)
-	if kind, _ := postgres.Classify(ctx, err); kind != postgres.Timeout || !worker.NextRetry(job).IsZero() || s.mailSrv.callsFor(id) != 2 {
+	if _, cause := postgres.Classify(ctx, err); cause != pgerrcode.LockNotAvailable || !worker.NextRetry(job).IsZero() || s.mailSrv.callsFor(id) != 2 {
 		t.Fatalf("blocked in-progress write returned %v with next retry %v", err, worker.NextRetry(job))
 	}
 	check(t, lock.Rollback(ctx))
