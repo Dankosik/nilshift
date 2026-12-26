@@ -16,7 +16,7 @@ import (
 type Op[T any] struct {
 	Scope              idempotency.Scope
 	Timeout            time.Duration
-	Message            string
+	LogMessage         string
 	Denied             error
 	TimedOut           error
 	Unavailable        error
@@ -31,7 +31,11 @@ func Run[T any](parent context.Context, db postgres.Operation, op Op[T]) (T, ide
 	defer cancel()
 	value, outcome, err := op.execute(ctx, db)
 	idempotency.RecordOutcome(ctx, op.Scope.Operation, outcome)
-	slog.LogAttrs(ctx, slog.LevelInfo, op.Message, slog.String("op_outcome", op.logOutcome(outcome, err)))
+	attrs := []slog.Attr{slog.String("op_outcome", op.logOutcome(outcome, err))}
+	if idempotency.ValidOperation(op.Scope.Operation) {
+		attrs = append(attrs, slog.String("operation", op.Scope.Operation))
+	}
+	slog.LogAttrs(ctx, slog.LevelInfo, op.LogMessage, attrs...)
 	if err != nil {
 		var zero T
 		return zero, "", err

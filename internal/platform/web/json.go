@@ -12,37 +12,7 @@ import (
 	"strings"
 )
 
-var problemCodes = map[int]string{
-	http.StatusBadRequest:            "invalid_request",
-	http.StatusUnauthorized:          "unauthorized",
-	http.StatusForbidden:             "forbidden",
-	http.StatusNotFound:              "not_found",
-	http.StatusMethodNotAllowed:      "method_not_allowed",
-	http.StatusRequestTimeout:        "request_timeout",
-	http.StatusConflict:              "conflict",
-	http.StatusRequestEntityTooLarge: "too_large",
-	http.StatusUnsupportedMediaType:  "unsupported_media_type",
-	http.StatusInternalServerError:   "internal",
-	http.StatusBadGateway:            "invalid_reply",
-	http.StatusServiceUnavailable:    "unavailable",
-	http.StatusGatewayTimeout:        "timeout",
-}
-
-type statusError interface {
-	error
-	HTTPStatus() int
-}
-
-type validator interface {
-	Validate() error
-}
-
-type StatusError int
-
-func (s StatusError) Error() string   { return http.StatusText(int(s)) }
-func (s StatusError) HTTPStatus() int { return int(s) }
-
-func JSON(w http.ResponseWriter, status int, value any, location string) {
+func JSON(w http.ResponseWriter, status int, value any) {
 	body, err := json.Marshal(value)
 	if err != nil {
 		clear(w.Header())
@@ -51,67 +21,8 @@ func JSON(w http.ResponseWriter, status int, value any, location string) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if location != "" {
-		w.Header().Set("Location", location)
-	}
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
-}
-
-func Error(w http.ResponseWriter, err error) {
-	status := http.StatusInternalServerError
-	if problem, ok := errors.AsType[statusError](err); ok {
-		status = problem.HTTPStatus()
-	}
-	Problem(w, status)
-}
-
-func Problem(w http.ResponseWriter, status int) {
-	if problemCodes[status] == "" {
-		status = http.StatusInternalServerError
-	}
-	if status == http.StatusRequestTimeout {
-		clear(w.Header())
-	}
-	writeProblem(w, status, problemCodes[status], http.StatusText(status))
-}
-
-func OutcomeUnknown(w http.ResponseWriter) {
-	writeProblem(w, http.StatusInternalServerError, "outcome_unknown", "Retry only the original request with the same operation key")
-}
-
-func PayloadMismatch(w http.ResponseWriter) {
-	writeProblem(w, http.StatusUnprocessableEntity, "idempotency_payload_mismatch", "The operation key is bound to another request")
-}
-
-func InProgress(w http.ResponseWriter) {
-	writeProblem(w, http.StatusConflict, "idempotency_in_progress", "Retry the same request later")
-}
-
-func VersionConflict(w http.ResponseWriter) {
-	writeProblem(w, http.StatusConflict, "version_conflict", "Check the latest version before retrying")
-}
-
-func RateLimited(w http.ResponseWriter) {
-	writeProblem(w, http.StatusTooManyRequests, "rate_limited", http.StatusText(http.StatusTooManyRequests))
-}
-
-func DependencyUnavailable(w http.ResponseWriter) {
-	writeProblem(w, http.StatusServiceUnavailable, "dependency_unavailable", "A dependency is unavailable")
-}
-
-func writeProblem(w http.ResponseWriter, status int, code, title string) {
-	if rw := observedResponse(w); rw != nil {
-		rw.setErrorCode(code)
-	}
-	w.Header().Del("Location")
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(status)
-	_ = json.MarshalWrite(w, struct { //nolint:errchkjson // HTTP response write failure is tracked by response.Write
-		Status int    `json:"status"`
-		Code   string `json:"code"`
-		Title  string `json:"title"`
-	}{Status: status, Code: code, Title: title})
 }
 
 func NoBody(w http.ResponseWriter, r *http.Request) bool {
@@ -122,13 +33,23 @@ func NoBody(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+type validator interface {
+	Validate() error
+}
+
 func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64, dst *T) bool {
 	if dst == nil || reflect.TypeFor[T]().Kind() != reflect.Struct {
 		Problem(w, http.StatusInternalServerError)
 		return false
 	}
+	body, status := readBody(w, r, limit)
+	if status != 0 {
+		Problem(w, status)
+		return false
+	}
 	var fresh T
-	if !decodeObject(w, r, limit, &fresh) {
+	if jsontext.Value(body).Kind() != jsontext.KindBeginObject || json.Unmarshal(body, &fresh, json.RejectUnknownMembers(true)) != nil {
+		Problem(w, http.StatusBadRequest)
 		return false
 	}
 	if v, ok := any(&fresh).(validator); ok && v.Validate() != nil {
@@ -136,19 +57,6 @@ func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64, dst *T) 
 		return false
 	}
 	*dst = fresh
-	return true
-}
-
-func decodeObject(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
-	body, status := readBody(w, r, limit)
-	if status != 0 {
-		Problem(w, status)
-		return false
-	}
-	if jsontext.Value(body).Kind() != jsontext.KindBeginObject || json.Unmarshal(body, dst, json.RejectUnknownMembers(true)) != nil {
-		Problem(w, http.StatusBadRequest)
-		return false
-	}
 	return true
 }
 
@@ -205,9 +113,9 @@ func jsonMediaType(header http.Header) bool {
 		return true
 	}
 	mediaType, params, err := mime.ParseMediaType(value)
-	if strings.Contains(value, "*") || strings.Count(value, ";") != len(params) {
+	if err != nil || mediaType != "application/json" {
 		return false
 	}
-	return err == nil && mediaType == "application/json" &&
-		(len(params) == 0 || len(params) == 1 && strings.EqualFold(params["charset"], "utf-8"))
+	extendedOrDuplicate := strings.Contains(value, "*") || strings.Count(value, ";") != len(params)
+	return !extendedOrDuplicate && (len(params) == 0 || len(params) == 1 && strings.EqualFold(params["charset"], "utf-8"))
 }

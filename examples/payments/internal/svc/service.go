@@ -143,7 +143,7 @@ func (s *Service) CheckAccess(ctx context.Context) error {
 		}
 		return postgres.ErrTarget
 	}
-	return idempotency.CheckReplay(ctx, s.Pool)
+	return idempotency.CheckLookupAccess(ctx, s.Pool)
 }
 
 func (s *Service) Ready(ctx context.Context) bool {
@@ -157,7 +157,7 @@ func (s *Service) StartPayment(parent context.Context, actor Actor, key string, 
 	return command.Run(parent, s.db(), command.Op[AcceptedPayment]{
 		Scope:       actor.StartPaymentScope(key),
 		Timeout:     writeTimeout,
-		Message:     "payment start",
+		LogMessage:  "payment start",
 		Denied:      ErrForbidden,
 		TimedOut:    ErrDependencyTimeout,
 		Unavailable: ErrDependencyUnavailable,

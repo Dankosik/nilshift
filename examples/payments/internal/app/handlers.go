@@ -44,7 +44,8 @@ func (s *demoServer) StartPayment(w http.ResponseWriter, r *http.Request, _ api.
 		return
 	}
 	w.Header().Set("Retry-After", pollDelaySeconds)
-	web.JSON(w, http.StatusAccepted, accepted, "/v1/payments/"+accepted.PaymentID)
+	w.Header().Set("Location", "/v1/payments/"+accepted.PaymentID)
+	web.JSON(w, http.StatusAccepted, accepted)
 }
 
 func (s *demoServer) GetPayment(w http.ResponseWriter, r *http.Request, id api.Identifier) {
@@ -63,7 +64,7 @@ func (s *demoServer) GetPayment(w http.ResponseWriter, r *http.Request, id api.I
 	if view.Status == api.PaymentStatusPending || view.Status == api.PaymentStatusProcessing {
 		w.Header().Set("Retry-After", pollDelaySeconds)
 	}
-	web.JSON(w, http.StatusOK, view, "")
+	web.JSON(w, http.StatusOK, view)
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, err error) {

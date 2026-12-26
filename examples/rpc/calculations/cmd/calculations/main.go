@@ -87,7 +87,7 @@ func handler(limit int64, calculate func(context.Context, string, string) (logic
 			if result.Missing == "catalog" {
 				slog.WarnContext(r.Context(), "degraded response", slog.String("degraded", "catalog_missing"))
 			}
-			web.JSON(w, http.StatusOK, result, "")
+			web.JSON(w, http.StatusOK, result)
 		}
 	}
 }

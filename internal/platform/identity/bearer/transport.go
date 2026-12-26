@@ -3,31 +3,20 @@ package identity
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"net/http"
 	"time"
 )
 
-func newTrustClient(cfg Config) (*http.Transport, http.Client) {
-	transport := &http.Transport{
-		TLSClientConfig:     &tls.Config{RootCAs: cfg.Roots.Clone(), MinVersion: tls.VersionTLS13},
+func newTrustTransport(roots *x509.CertPool) *http.Transport {
+	return &http.Transport{
+		TLSClientConfig:     &tls.Config{RootCAs: roots.Clone(), MinVersion: tls.VersionTLS13},
 		Proxy:               nil,
 		MaxIdleConnsPerHost: 8,
 		MaxIdleConns:        16,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	client := http.Client{
-		Transport:     transport,
-		Timeout:       cfg.Timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	return transport, client
-}
-
-type closedTransport struct{}
-
-func (closedTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, ErrUnavailable
 }
 
 type cancelBody struct {
@@ -50,7 +39,7 @@ type trustTransport struct {
 }
 
 func (t trustTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if t.ctx.Err() != nil {
+	if t.ctx == nil || t.ctx.Err() != nil {
 		return nil, ErrUnavailable
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -83,20 +72,21 @@ func (t trustTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func (t *Trust) boundedClient() *http.Client {
-	client := t.client
-	client.Transport = trustTransport{ctx: t.ctx, base: t.transport, maxBytes: t.cfg.MaxBytes}
-	return &client
+	return t.httpClient(t.cfg.Timeout, t.cfg.MaxBytes)
 }
 
 func (t *Trust) Client(timeout time.Duration) *http.Client {
-	if t == nil || t.ctx == nil || t.ctx.Err() != nil {
-		return &http.Client{
-			Transport:     closedTransport{},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
+	return t.httpClient(max(0, timeout), 0)
+}
+
+func (t *Trust) httpClient(timeout time.Duration, maxBytes int64) *http.Client {
+	client := &http.Client{
+		Transport:     trustTransport{},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	client := t.client
-	client.Timeout = max(0, timeout)
-	client.Transport = trustTransport{ctx: t.ctx, base: t.transport}
-	return &client
+	if t.initialized() && t.ctx.Err() == nil {
+		client.Timeout = timeout
+		client.Transport = trustTransport{ctx: t.ctx, base: t.transport, maxBytes: maxBytes}
+	}
+	return client
 }
