@@ -2,7 +2,6 @@ package jobs
 
 import (
 	"context"
-	"errors"
 	"io"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -46,7 +45,8 @@ func (c Command[C]) Main() {
 }
 
 func (c Command[C]) execute(ctx context.Context, args []string, stderr io.Writer) int {
-	return worker.ReportFailure(stderr, c.Owner+" jobs", c.serve(ctx, args), StartupReason)
+	err := c.serve(ctx, args)
+	return worker.ReportFailure(stderr, c.Owner+" jobs", err, StartupReason)
 }
 
 func (c Command[C]) serve(ctx context.Context, args []string) error {
@@ -55,9 +55,6 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 	}
 	var cfg C
 	if err := worker.LoadConfig(ctx, c.Owner+"-jobs", c.ConfigFile, args, &cfg); err != nil {
-		if errors.Is(err, worker.ErrConfig) {
-			return ErrConfig
-		}
 		return err
 	}
 	if err := ctx.Err(); err != nil {

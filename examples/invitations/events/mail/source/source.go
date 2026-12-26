@@ -10,7 +10,7 @@ import (
 
 	"example.com/backend/examples/invitations/jobs/prepare"
 	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
-	jobs "example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/jobs"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/peer/rpctls"

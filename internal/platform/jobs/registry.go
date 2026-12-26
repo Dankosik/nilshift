@@ -9,6 +9,12 @@ import (
 	"github.com/riverqueue/river/rivertype"
 )
 
+const maintenanceOnly = ""
+
+type WorkerValidator interface {
+	ValidateWorker() error
+}
+
 type Registry struct {
 	add         []func(*river.Workers) error
 	periodic    []*river.PeriodicJob
@@ -17,7 +23,7 @@ type Registry struct {
 	checks      []func() error
 	invalid     bool
 	softStop    time.Duration
-	drain       time.Duration
+	totalDrain  time.Duration
 }
 
 func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Duration) {
@@ -31,7 +37,7 @@ func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Dur
 			return ErrRegistry
 		}
 		_, polled := r.queues[queue]
-		if localQueue == queue || (localQueue == "" && !polled) {
+		if localQueue == queue || (localQueue == maintenanceOnly && !polled) {
 			return nil
 		}
 		return ErrRegistry
@@ -52,12 +58,12 @@ func NewRegistry() *Registry {
 	return &Registry{queues: make(map[string]river.QueueConfig)}
 }
 
-func (r *Registry) SetStopBudget(softStop, drain time.Duration) {
+func (r *Registry) SetStopBudget(softStop, totalDrain time.Duration) {
 	if r == nil {
 		return
 	}
 	r.softStop = softStop
-	r.drain = drain
+	r.totalDrain = totalDrain
 }
 
 func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w river.Worker[T]) {
@@ -74,7 +80,7 @@ func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w rive
 	registerKind(r, queue, w)
 	if isNilValue(w) {
 		r.invalid = true
-	} else if v, ok := w.(interface{ ValidateWorker() error }); ok {
+	} else if v, ok := w.(WorkerValidator); ok {
 		r.checks = append(r.checks, v.ValidateWorker)
 	}
 	r.queues[queue] = river.QueueConfig{MaxWorkers: maxWorkers}
@@ -84,7 +90,7 @@ func RegisterMaintenance[T river.JobArgs](r *Registry) {
 	if r == nil {
 		return
 	}
-	registerKind(r, "", river.WorkFunc(func(context.Context, *river.Job[T]) error {
+	registerKind(r, maintenanceOnly, river.WorkFunc(func(context.Context, *river.Job[T]) error {
 		return ErrRegistry
 	}))
 }

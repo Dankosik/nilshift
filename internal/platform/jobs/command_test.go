@@ -189,13 +189,13 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	pgFn := func(c *custom) postgres.Config { return c.Postgres }
 	runFn := func(context.Context, *pgxpool.Pool, custom) error { return nil }
 
-	if err := (Command[custom]{Owner: "test", Telemetry: NoTelemetry[custom], Run: runFn}).serve(t.Context(), []string{"-f", "missing.yaml"}); !errors.Is(err, ErrRegistry) {
+	if err := (Command[custom]{Owner: "test", Telemetry: NoTelemetry[custom], Run: runFn}).serve(t.Context(), nil); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("nil pg returned %v, want ErrRegistry", err)
 	}
-	if err := (Command[custom]{Owner: "test", Postgres: pgFn, Run: runFn}).serve(t.Context(), []string{"-f", "missing.yaml"}); !errors.Is(err, ErrRegistry) {
+	if err := (Command[custom]{Owner: "test", Postgres: pgFn, Run: runFn}).serve(t.Context(), nil); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("nil telemetry selector returned %v, want ErrRegistry", err)
 	}
-	if err := (Command[custom]{Owner: "test", Postgres: pgFn, Telemetry: NoTelemetry[custom]}).serve(t.Context(), []string{"-f", "missing.yaml"}); !errors.Is(err, ErrRegistry) {
+	if err := (Command[custom]{Owner: "test", Postgres: pgFn, Telemetry: NoTelemetry[custom]}).serve(t.Context(), nil); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("nil run returned %v, want ErrRegistry", err)
 	}
 
@@ -262,8 +262,8 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 				return nil
 			},
 		}).serve(t.Context(), []string{"-f", cfgFile})
-		if !errors.Is(err, telemetry.ErrConfig) {
-			t.Fatalf("invalid enabled telemetry returned %v, want telemetry.ErrConfig", err)
+		if !errors.Is(err, ErrConfig) || !errors.Is(err, telemetry.ErrConfig) {
+			t.Fatalf("invalid enabled telemetry returned %v, want ErrConfig and telemetry.ErrConfig", err)
 		}
 		if entered {
 			t.Fatal("run entered despite invalid enabled telemetry config")

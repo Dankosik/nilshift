@@ -18,5 +18,5 @@ func EmitAttemptMetrics(ctx context.Context) {
 		Attempt:     1,
 		MaxAttempts: 1,
 		ScheduledAt: now,
-	}, now, time.Millisecond, "success", "", false)
+	}, telemetry.Attempt{Start: now, Elapsed: time.Millisecond, Outcome: "success"})
 }

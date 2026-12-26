@@ -22,8 +22,8 @@ import (
 )
 
 var (
-	ErrConfig       = enqueue.ErrConfig
-	ErrRegistry     = enqueue.ErrRegistry
+	ErrConfig       = worker.ErrConfig
+	ErrRegistry     = errors.New("job_registry_invalid")
 	ErrUnknownKind  = errors.New("job_kind_unregistered")
 	ErrDrainTimeout = worker.ErrDrainTimeout
 	ErrAccess       = enqueue.ErrAccess
@@ -39,7 +39,7 @@ func StartupReason(err error) string {
 
 func KnownStartupReason(err error) (string, bool) {
 	switch {
-	case errors.Is(err, ErrConfig), errors.Is(err, worker.ErrConfig):
+	case errors.Is(err, ErrConfig):
 		return ErrConfig.Error(), true
 	case errors.Is(err, ErrRegistry):
 		return ErrRegistry.Error(), true
@@ -113,12 +113,12 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 	if r == nil || r.invalid || len(r.queues) == 0 {
 		return ErrRegistry
 	}
-	softStop, drain := softStopTimeout, drainTimeout
-	if r.softStop != 0 || r.drain != 0 {
-		if r.softStop <= 0 || r.drain <= r.softStop {
+	softStop, totalDrain := softStopTimeout, drainTimeout
+	if r.softStop != 0 || r.totalDrain != 0 {
+		if r.softStop <= 0 || r.totalDrain <= r.softStop {
 			return ErrRegistry
 		}
-		softStop, drain = r.softStop, r.drain
+		softStop, totalDrain = r.softStop, r.totalDrain
 	}
 	client, err := r.newClient(pool, softStop)
 	if err != nil {
@@ -146,7 +146,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 		case <-ctx.Done():
 		}
 	}
-	timer := time.NewTimer(drain)
+	timer := time.NewTimer(totalDrain)
 	defer timer.Stop()
 	select {
 	case <-client.Stopped():

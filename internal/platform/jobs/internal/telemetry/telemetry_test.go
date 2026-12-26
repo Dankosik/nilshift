@@ -32,7 +32,10 @@ func TestRecordAttemptMetricsAndLogs(t *testing.T) {
 		Attempt:     2,
 		MaxAttempts: 5,
 		ScheduledAt: scheduled,
-	}, scheduled.Add(250*time.Millisecond), 50*time.Millisecond, "retryable", "timeout", false)
+	}, jobtelemetry.Attempt{
+		Start: scheduled.Add(250 * time.Millisecond), Elapsed: 50 * time.Millisecond,
+		Outcome: "retryable", Reason: "timeout",
+	})
 
 	jobtelemetry.RecordAttempt(t.Context(), &rivertype.JobRow{
 		ID:          43,
@@ -41,7 +44,10 @@ func TestRecordAttemptMetricsAndLogs(t *testing.T) {
 		Attempt:     5,
 		MaxAttempts: 5,
 		ScheduledAt: scheduled.Add(time.Second),
-	}, scheduled, 10*time.Millisecond, "discarded", "bad_input", true)
+	}, jobtelemetry.Attempt{
+		Start: scheduled, Elapsed: 10 * time.Millisecond,
+		Outcome: "discarded", Reason: "bad_input", Exhausted: true,
+	})
 
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(t.Context(), &rm); err != nil {
@@ -162,7 +168,10 @@ func TestRecordAttemptIsolatesConsecutiveMeterProviders(t *testing.T) {
 				Attempt:     1,
 				MaxAttempts: 3,
 				ScheduledAt: scheduled,
-			}, scheduled, 15*time.Millisecond, outcome, "none", false)
+			}, jobtelemetry.Attempt{
+				Start: scheduled, Elapsed: 15 * time.Millisecond,
+				Outcome: outcome, Reason: "none",
+			})
 			points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "jobs_attempts_total")
 			if len(points) != 1 || points[0].Value != 1 {
 				t.Fatalf("jobs_attempts_total = %+v, want single point", points)
