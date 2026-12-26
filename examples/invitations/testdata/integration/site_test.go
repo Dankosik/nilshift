@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -28,11 +30,12 @@ import (
 )
 
 const (
-	team       = "10000000-0000-4000-8000-000000000001"
-	principal  = "20000000-0000-4000-8000-000000000001"
-	key        = "30000000-0000-4000-8000-000000000001"
-	email      = "alex@example.test"
-	collection = "/v1/invitations"
+	team         = "10000000-0000-4000-8000-000000000001"
+	principal    = "20000000-0000-4000-8000-000000000001"
+	key          = "30000000-0000-4000-8000-000000000001"
+	email        = "alex@example.test"
+	changedEmail = "second@example.test"
+	collection   = "/v1/invitations"
 )
 
 type site struct {
@@ -95,6 +98,21 @@ func appPool(t *testing.T, cfg postgres.Config) *pgxpool.Pool {
 	}
 	t.Cleanup(pool.Close)
 	return pool
+}
+
+func (s *site) mountTraced(t *testing.T, cfg postgres.Config, tracer pgx.QueryTracer) http.Handler {
+	t.Helper()
+	cfg.MaxConns = 1
+	base := appPool(t, cfg)
+	settings := base.Config()
+	base.Close()
+	settings.ConnConfig.Tracer = tracer
+	pool, err := pgxpool.NewWithConfig(t.Context(), settings)
+	if err != nil {
+		t.Fatalf("open traced application pool: %T", err)
+	}
+	t.Cleanup(pool.Close)
+	return s.mount(t, pool)
 }
 
 func (s *site) mount(t *testing.T, pool *pgxpool.Pool) http.Handler {
@@ -166,4 +184,36 @@ func requireCreated(t *testing.T, rec *httptest.ResponseRecorder) string {
 		t.Fatal("invalid invitation ID or Location")
 	}
 	return result.ID
+}
+
+func (s *site) create(t *testing.T, api http.Handler, address string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	api.ServeHTTP(rec, s.createRequest(t, address))
+	return rec
+}
+
+func requireCreateProblem(t *testing.T, rec *httptest.ResponseRecorder, status int, code, id string) {
+	t.Helper()
+	res := rec.Result()
+	defer res.Body.Close()
+	var problem struct {
+		Status int    `json:"status"`
+		Code   string `json:"code"`
+		Title  string `json:"title"`
+	}
+	if res.StatusCode != status || json.UnmarshalRead(res.Body, &problem, json.RejectUnknownMembers(true)) != nil ||
+		problem.Status != status || problem.Code != code || problem.Title == "" {
+		t.Fatalf("unexpected create response (HTTP %d), want %d %s", res.StatusCode, status, code)
+	}
+	if !slices.Equal(res.Header.Values("Content-Type"), []string{"application/problem+json"}) ||
+		!slices.Equal(res.Header.Values("Cache-Control"), []string{"no-store"}) || len(res.Header.Values("Location")) != 0 {
+		t.Fatalf("wrong problem headers for %s", code)
+	}
+	details := strings.ToLower(fmt.Sprint(res.Header, problem.Title))
+	for _, private := range []string{id, email, changedEmail, team, principal, key, "idempotency_payload_mismatch"} {
+		if private != "" && strings.Contains(details, private) {
+			t.Fatalf("private invitation data in %s response", code)
+		}
+	}
 }

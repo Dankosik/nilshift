@@ -5,7 +5,6 @@ package integration_test
 import (
 	"context"
 	"encoding/json/v2"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,13 +13,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/web/webtest"
 )
-
-const changedEmail = "second@example.test"
 
 func TestCreateConcurrent(t *testing.T) {
 	site := newSite(t)
@@ -84,7 +80,7 @@ func TestCreateLostHTTPReply(t *testing.T) {
 	var created struct {
 		ID string `json:"id"`
 	}
-	if lost.StatusCode != 201 || json.Unmarshal(lost.Body, &created, json.RejectUnknownMembers(true)) != nil ||
+	if lost.StatusCode != http.StatusCreated || json.Unmarshal(lost.Body, &created, json.RejectUnknownMembers(true)) != nil ||
 		created.ID != id || !slices.Equal(lost.Header.Values("Location"), []string{collection + "/" + id}) ||
 		!slices.Equal(lost.Header.Values("Cache-Control"), []string{"no-store"}) {
 		t.Fatalf("lost response differs from the accepted invitation (HTTP %d)", lost.StatusCode)
@@ -113,15 +109,7 @@ func TestCreateLostCommitReply(t *testing.T) {
 	site := newSite(t)
 	api := site.mount(t, appPool(t, site.config))
 	gate := postgrestest.NewGate(t, site.config)
-	cfg := appPool(t, gate.Config).Config()
-	cfg.MaxConns = 1
-	cfg.ConnConfig.Tracer = holdCommitReply{gate}
-	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("configure commit tracing: %T", err)
-	}
-	t.Cleanup(pool.Close)
-	gated := site.mount(t, pool)
+	gated := site.mountTraced(t, gate.Config, holdCommitReply{gate})
 	site.observe(t).requireEmpty(t)
 
 	req := site.createRequest(t, email)
@@ -195,37 +183,5 @@ func (s *site) revoke(t *testing.T, id string, revoked bool) {
 	tag, err := s.control.Exec(ctx, "UPDATE app.invitations SET access_revoked=$2 WHERE id=$1", id, revoked)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("change invitation access: rows=%d error=%T", tag.RowsAffected(), err)
-	}
-}
-
-func (s *site) create(t *testing.T, api http.Handler, address string) *httptest.ResponseRecorder {
-	t.Helper()
-	rec := httptest.NewRecorder()
-	api.ServeHTTP(rec, s.createRequest(t, address))
-	return rec
-}
-
-func requireCreateProblem(t *testing.T, rec *httptest.ResponseRecorder, status int, code, id string) {
-	t.Helper()
-	res := rec.Result()
-	defer res.Body.Close()
-	var problem struct {
-		Status int    `json:"status"`
-		Code   string `json:"code"`
-		Title  string `json:"title"`
-	}
-	if res.StatusCode != status || json.UnmarshalRead(res.Body, &problem, json.RejectUnknownMembers(true)) != nil ||
-		problem.Status != status || problem.Code != code || problem.Title == "" {
-		t.Fatalf("unexpected create response (HTTP %d), want %d %s", res.StatusCode, status, code)
-	}
-	if !slices.Equal(res.Header.Values("Content-Type"), []string{"application/problem+json"}) ||
-		!slices.Equal(res.Header.Values("Cache-Control"), []string{"no-store"}) || len(res.Header.Values("Location")) != 0 {
-		t.Fatalf("wrong problem headers for %s", code)
-	}
-	details := strings.ToLower(fmt.Sprint(res.Header, problem.Title))
-	for _, private := range []string{id, email, changedEmail, team, principal, key, "idempotency_payload_mismatch"} {
-		if private != "" && strings.Contains(details, private) {
-			t.Fatalf("private invitation data in %s response", code)
-		}
 	}
 }
