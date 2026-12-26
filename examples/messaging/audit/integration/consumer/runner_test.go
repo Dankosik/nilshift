@@ -230,6 +230,64 @@ func TestSubscriberRunnerLifecycle(t *testing.T) {
 	t.Run("lost_ack_after_commit_distinct_and_single_effect_on_redelivery", env.testLostAckAfterCommit)
 	t.Run("handler_panic_redacts_rolls_back_and_recovers", env.testHandlerPanic)
 	t.Run("inbox_check_access_branches", env.testInboxCheckAccessBranches)
+	t.Run("stop_after_final_pull", env.testStopAfterFinalPull)
+}
+
+type cancelAfterPull struct {
+	js.Consumer
+	cancel context.CancelFunc
+	pulls  int
+}
+
+func (c *cancelAfterPull) Messages(opts ...js.PullMessagesOpt) (js.MessagesContext, error) {
+	iter, err := c.Consumer.Messages(opts...)
+	if err != nil {
+		return nil, err
+	}
+	return finalPull{iter, c}, nil
+}
+
+type finalPull struct {
+	js.MessagesContext
+	consumer *cancelAfterPull
+}
+
+func (it finalPull) Next(opts ...js.NextOpt) (js.Msg, error) {
+	it.consumer.pulls++
+	msg, err := it.MessagesContext.Next(opts...)
+	if err == nil {
+		it.consumer.cancel()
+	}
+	return msg, err
+}
+
+func (e *runnerEnv) testStopAfterFinalPull(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	prov, err := jetstream.Open(ctx, e.broker.Config(broker.Provisioner))
+	check(t, err)
+	defer prov.Conn.Close()
+	cfg := e.obsCons.CachedInfo().Config
+	cfg.MaxDeliver, cfg.BackOff = 1, nil
+	_, err = prov.JS.UpdateConsumer(ctx, drafted.Destination, cfg)
+	check(t, err)
+	p := e.publish(t)
+	pool, err := pgxpool.New(ctx, e.cluster.DSN("audit_worker"))
+	check(t, err)
+	defer pool.Close()
+	s, err := inbox.NewSubscriber(ctx, pool)
+	check(t, err)
+	_, sub := subscriber(t, e.broker)
+	if sub.CachedInfo().Config.MaxDeliver != 1 {
+		t.Fatal("expected a single delivery attempt")
+	}
+	c := &cancelAfterPull{Consumer: sub, cancel: cancel}
+	check(t, s.Run(ctx, c, logical, "g1", consumer.Apply))
+	if c.pulls != 1 {
+		t.Fatalf("drain should finish exactly one pull, got %d", c.pulls)
+	}
+	e.expectApplied(t, p)
+	e.awaitAck(t, p, 1)
 }
 
 func (e *runnerEnv) testIteratorStartup(t *testing.T) {

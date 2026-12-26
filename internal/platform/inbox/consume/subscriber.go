@@ -102,9 +102,6 @@ func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsu
 			}
 			return ErrFetch
 		}
-		if ctx.Err() != nil {
-			return nil
-		}
 		md, mdErr := msg.Metadata()
 		if mdErr != nil || md.Stream != info.Stream || md.Consumer != info.Name || md.Sequence.Stream == 0 || md.NumDelivered == 0 {
 			return ErrMetadataMismatch
