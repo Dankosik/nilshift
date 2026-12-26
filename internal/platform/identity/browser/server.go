@@ -14,12 +14,9 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/endpoint"
 	identity "example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/web"
 )
 
 const defaultTokenTimeout = 5 * time.Second
@@ -53,7 +50,13 @@ func (Config) GoString() string     { return "browser.Config{[redacted]}" }
 func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 type Server struct {
-	cfg          Config
+	origin       string
+	profile      identity.Profile
+	scope        string
+	idleTTL      time.Duration
+	absoluteTTL  time.Duration
+	attemptTTL   time.Duration
+	tokenTimeout time.Duration
 	trust        *identity.Trust
 	pool         *pgxpool.Pool
 	accounts     Accounts
@@ -82,8 +85,9 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 	case strings.TrimSpace(cfg.ClientSecret) == "":
 		return nil, fmt.Errorf("browser auth requires a non-blank ClientSecret: %w", identity.ErrConfig)
 	}
+	profile := identity.Profile{ClientID: cfg.ClientID, Audience: cfg.Audience}
 	if cfg.Audience != "" || cfg.Scope != "" {
-		if err := (identity.Profile{ClientID: cfg.ClientID, Audience: cfg.Audience}).Validate(); err != nil {
+		if err := profile.Validate(); err != nil {
 			return nil, fmt.Errorf("browser auth requires a canonical product Audience: %w", identity.ErrConfig)
 		}
 		if !identity.ValidScope(cfg.Scope) || cfg.Scope == "offline_access" || cfg.Scope == "openid" {
@@ -107,11 +111,12 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 	if err != nil {
 		return nil, err
 	}
-	secret := cfg.ClientSecret
-	cfg.ClientSecret, cfg.CookieKey, cfg.PreviousCookieKeys = "", nil, nil
 	return &Server{
-		cfg: cfg, trust: trust, pool: pool, accounts: accounts,
-		clientSecret: secret, aeads: aeads, client: trust.Client(0),
+		origin: cfg.Origin, profile: profile, scope: cfg.Scope,
+		idleTTL: cfg.IdleTTL, absoluteTTL: cfg.AbsoluteTTL,
+		attemptTTL: cfg.AttemptTTL, tokenTimeout: cfg.TokenTimeout,
+		trust: trust, pool: pool, accounts: accounts,
+		clientSecret: cfg.ClientSecret, aeads: aeads, client: trust.Client(0),
 		aad: []byte(trust.Issuer() + "\x00" + cfg.ClientID + "\x00" + cfg.Origin),
 	}, nil
 }
@@ -138,42 +143,5 @@ func buildAEADs(primary []byte, previous [][]byte) ([]cipher.AEAD, error) {
 
 func validOrigin(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-		raw != "https://"+u.Host || strings.ToLower(u.Host) != u.Host ||
-		strings.HasSuffix(raw, ":") || strings.ContainsAny(raw, "*%") || !endpoint.ValidURLHost(u) {
-		return false
-	}
-	return true
-}
-
-func record(ctx context.Context, action, outcome string) {
-	slog.LogAttrs(ctx, slog.LevelInfo, "browser authentication", slog.String("action", action), slog.String("outcome", outcome))
-	trace.SpanFromContext(ctx).AddEvent("browser authentication", trace.WithAttributes(
-		attribute.String("action", action), attribute.String("outcome", outcome)))
-}
-
-func isCanceled(ctx context.Context, err error) bool {
-	return ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
-}
-
-func dbErr(ctx context.Context) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
-	}
-	return identity.ErrUnavailable
-}
-
-func reject(w http.ResponseWriter, r *http.Request, action string, code int) {
-	web.CloseUnread(w, r)
-	switch code {
-	case http.StatusServiceUnavailable:
-		record(r.Context(), action, "unavailable")
-		web.DependencyUnavailable(w)
-	case http.StatusRequestTimeout:
-		record(r.Context(), action, "timeout")
-		web.Problem(w, code)
-	default:
-		record(r.Context(), action, "denied")
-		web.Problem(w, code)
-	}
+	return err == nil && raw == "https://"+u.Host && endpoint.ValidURLHost(u)
 }

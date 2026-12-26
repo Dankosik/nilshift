@@ -13,30 +13,37 @@ import (
 
 const authCookie = "__Host-authorization"
 
+type authFlow bool
+
+const (
+	loginFlow  authFlow = false
+	logoutFlow authFlow = true
+)
+
 type authState struct {
-	State                     string `json:"s"`
-	Verifier                  string `json:"v,omitempty"`
-	Nonce                     string `json:"n,omitempty"`
-	Origin                    string `json:"o"`
-	SigningOut                bool   `json:"out,omitempty"`
-	ExpiresAtUnixNano         int64  `json:"exp"`
-	PreviousSessionCookieHash []byte `json:"prev,omitempty"`
+	State                     string   `json:"s"`
+	Verifier                  string   `json:"v,omitempty"`
+	Nonce                     string   `json:"n,omitempty"`
+	Origin                    string   `json:"o"`
+	Flow                      authFlow `json:"out,omitempty"`
+	ExpiresAtUnixNano         int64    `json:"exp"`
+	PreviousSessionCookieHash []byte   `json:"prev,omitempty"`
 }
 
 func (s *Server) sealState(w http.ResponseWriter, st authState) error {
-	st.Origin = s.cfg.Origin
-	st.ExpiresAtUnixNano = s.trust.Now().Add(s.cfg.AttemptTTL).UnixNano()
+	st.Origin = s.origin
+	st.ExpiresAtUnixNano = s.trust.Now().Add(s.attemptTTL).UnixNano()
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
 	ct := s.aeads[0].Seal(nil, nil, raw, s.aad) //nolint:gosec // G407: NewGCMWithRandomNonce requires nil nonce and generates a random nonce per Seal
-	maxAge := max(1, int(math.Ceil(s.cfg.AttemptTTL.Seconds())))
+	maxAge := max(1, int(math.Ceil(s.attemptTTL.Seconds())))
 	http.SetCookie(w, hostCookie(authCookie, base64.RawURLEncoding.EncodeToString(ct), maxAge))
 	return nil
 }
 
-func (s *Server) openState(r *http.Request, state string, signingOut bool) (authState, bool) {
+func (s *Server) openState(r *http.Request, state string, flow authFlow) (authState, bool) {
 	cookies := r.CookiesNamed(authCookie)
 	if len(cookies) != 1 || cookies[0].Value == "" || state == "" {
 		return authState{}, false
@@ -55,7 +62,7 @@ func (s *Server) openState(r *http.Request, state string, signingOut bool) (auth
 	if plain == nil || json.Unmarshal(plain, &st) != nil {
 		return authState{}, false
 	}
-	if st.SigningOut != signingOut || st.Origin != s.cfg.Origin ||
+	if st.Flow != flow || st.Origin != s.origin ||
 		!s.trust.Now().Before(time.Unix(0, st.ExpiresAtUnixNano)) ||
 		subtle.ConstantTimeCompare([]byte(state), []byte(st.State)) != 1 {
 		return authState{}, false
