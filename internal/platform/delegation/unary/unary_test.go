@@ -32,7 +32,9 @@ import (
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/web"
 )
 
 func exchanger(t *testing.T, trust *identity.Trust) *delegation.Exchanger {
@@ -335,5 +337,211 @@ func TestDiagnosticsAndMetadata(t *testing.T) {
 		if strings.Contains(diagnostics, secret) {
 			t.Fatal("private data escaped into diagnostics")
 		}
+	}
+}
+
+func TestRefusalsBeforeClient(t *testing.T) {
+	f := setup(t, func(context.Context, string) error { return nil })
+	var calls int
+	target := f.open(t, func(context.Context) { calls++ })
+	invoke := func(ctx context.Context, tgt *unary.Target[health.HealthClient], scope string, stage unary.Stage) error {
+		t.Helper()
+		reply, err := unary.Write(ctx, tgt, []string{scope}, health.HealthClient.Check, &health.HealthCheckRequest{})
+		failure, ok := errors.AsType[*unary.Failure](err)
+		if !ok || failure.Stage != stage || reply != nil || calls != 0 {
+			t.Fatalf("got %v, %v, calls=%d, want refusal at %s", reply, err, calls, stage)
+		}
+		return err
+	}
+	err := invoke(f.ctx, new(unary.Target[health.HealthClient]), "create", unary.BeforeInvoke)
+	if !errors.Is(err, identity.ErrConfig) {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
+	checkProblem(t, r, invoke(f.ctx, target, "forbidden", unary.Exchange), 403, "forbidden")
+	if f.iss.TokenRequests.Load() != 0 {
+		t.Fatal("exchanged a refused request")
+	}
+	t.Run("canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(f.ctx)
+		defer cancel()
+		capture(t, func(line string) {
+			if strings.Contains(line, `"msg":"delegation exchange"`) && strings.Contains(line, `"outcome":"accepted"`) {
+				cancel()
+			}
+		})
+		err := invoke(ctx, target, "create", unary.BeforeInvoke)
+		if status.Code(err) != codes.Canceled {
+			t.Fatal(err)
+		}
+	})
+	t.Run("expired", func(t *testing.T) {
+		capture(t, func(line string) {
+			if strings.Contains(line, `"msg":"delegation exchange"`) && strings.Contains(line, `"outcome":"accepted"`) {
+				f.iss.Clock.Add(30)
+			}
+		})
+		err := invoke(f.ctx, target, "create", unary.BeforeInvoke)
+		checkProblem(t, r, err, 401, "unauthorized")
+	})
+}
+
+func TestReceiverAndExpirySnapshot(t *testing.T) {
+	f := setup(t, func(_ context.Context, name string) error {
+		switch name {
+		case "unauthorized":
+			return status.Error(codes.Unauthenticated, "denied")
+		case "taken":
+			return status.Error(codes.AlreadyExists, "taken")
+		default:
+			return nil
+		}
+	})
+	call := func(target *unary.Target[health.HealthClient], name string) error {
+		_, err := unary.Write(f.ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: name})
+		return err
+	}
+	target := f.open(t, nil)
+	if err := call(target, "taken"); status.Code(err) != codes.AlreadyExists {
+		t.Fatal(err)
+	}
+	if err := call(target, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	f.dest.ServerName = "other.test"
+	if err := call(f.open(t, nil), "wrong_owner"); status.Code(err) != codes.Unavailable || f.received.Load() != 2 {
+		t.Fatalf("wrong TLS identity, err=%v received=%d", err, f.received.Load())
+	}
+	f.dest.ServerName = "server.test"
+	liveErr := call(target, "unauthorized")
+	expiredErr := call(f.open(t, func(context.Context) { f.iss.Clock.Add(61) }), "late")
+	failure, ok := errors.AsType[*unary.Failure](expiredErr)
+	if !ok || failure.Stage != unary.RPC || !failure.Expired || status.Code(expiredErr) != codes.Unauthenticated || f.received.Load() != 4 || f.calls.Load() != 3 {
+		t.Fatalf("receiver did not reject stale token, err=%v received=%d calls=%d", expiredErr, f.received.Load(), f.calls.Load())
+	}
+	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
+	checkProblem(t, r, liveErr, 503, "dependency_unavailable")
+	checkProblem(t, r, expiredErr, 401, "unauthorized")
+}
+
+func TestMountedCancellation(t *testing.T) {
+	f := setup(t, func(context.Context, string) error { return status.Error(codes.Canceled, "canceled") })
+	target := f.open(t, nil)
+	mux := http.NewServeMux()
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	mux.HandleFunc("POST /{stop}", func(w http.ResponseWriter, r *http.Request) {
+		_, err := unary.Write(r.Context(), target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
+		if status.Code(err) != codes.Canceled {
+			t.Errorf("got %v, want Canceled", err)
+		}
+		if r.PathValue("stop") == "cancel" {
+			cancel()
+			untouched := httptest.NewRecorder()
+			unary.WriteProblem(untouched, r, err)
+			if untouched.Body.Len() != 0 || untouched.Code != 200 || len(untouched.Header()) != 0 {
+				t.Error("canceled caller got response")
+			}
+		}
+		<-r.Context().Done()
+		unary.WriteProblem(w, r, err)
+	})
+	srv, err := web.New(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2}.Server(), mux)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/cancel", nil))
+	assertProblem(t, w, 500, "internal")
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/deadline", nil))
+	assertProblem(t, w, 500, "outcome_unknown")
+	if f.calls.Load() != 2 {
+		t.Fatalf("expected two RPCs, got %d", f.calls.Load())
+	}
+}
+
+func TestConcurrentCalls(t *testing.T) {
+	both := make(chan struct{})
+	var arrived atomic.Int32
+	f := setup(t, func(ctx context.Context, name string) error {
+		caller, ok := delegation.Caller(ctx)
+		if !ok || caller.Access.Subject != name {
+			t.Error("wrong delegated caller")
+		}
+		if arrived.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if name == "private-user" {
+			peer.MarkUncommitted(ctx)
+		}
+		return status.Error(codes.Unavailable, "busy")
+	})
+	claims := f.iss.Claims("at+jwt")
+	claims["sub"] = "other"
+	raw := f.iss.Sign(t, claims)
+	other := bearertest.AuthenticatedContext(t, f.iss.Trust(t), identity.Profile{ClientID: "web", Audience: "api"}, "read", raw)
+	claims["aud"], claims["client_id"], claims["azp"], claims["scope"] = "owner-rpc", "portal", "portal", "create"
+	delegated := f.iss.Sign(t, claims)
+	f.iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
+		if r.PostFormValue("subject_token") == raw {
+			tokenReply(w, delegated)
+			return
+		}
+		tokenReply(w, f.delegated)
+	})
+	target := f.open(t, nil)
+	var wg sync.WaitGroup
+	for name, ctx := range map[string]context.Context{"private-user": f.ctx, "other": other} {
+		wg.Go(func() {
+			reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: name})
+			failure, ok := errors.AsType[*unary.Failure](err)
+			if reply != nil || !ok || status.Code(err) != codes.Unavailable || failure.Uncommitted != (name == "private-user") {
+				t.Errorf("unexpected concurrent result for %q: %v, %v", name, reply, err)
+			}
+		})
+	}
+	wg.Wait()
+	if arrived.Load() != 2 {
+		t.Fatalf("expected two executions, got %d", arrived.Load())
+	}
+}
+
+func TestSharedDeadline(t *testing.T) {
+	received := make(chan time.Time, 1)
+	f := setup(t, func(ctx context.Context, _ string) error {
+		deadline, _ := ctx.Deadline()
+		received <- deadline
+		return nil
+	})
+	waited := make(chan time.Time, 1)
+	f.iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
+		pause, stop := context.WithTimeout(r.Context(), 2*budget.CallerReserve)
+		defer stop()
+		<-pause.Done()
+		waited <- time.Now()
+		tokenReply(w, f.delegated)
+	})
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	ctx, cancel := context.WithDeadline(f.ctx, deadline)
+	defer cancel()
+	want := deadline.Add(-budget.CallerReserve)
+	target := f.open(t, func(stage context.Context) {
+		end, ok := stage.Deadline()
+		if !ok || !end.Equal(want) || time.Until(end) > time.Second*3/2-3*budget.CallerReserve {
+			t.Errorf("unexpected RPC deadline %v, want %v", end, want)
+		}
+	})
+	reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
+	if err != nil || reply.GetStatus() != health.HealthCheckResponse_SERVING {
+		t.Fatalf("got %v, %v", reply, err)
+	}
+	if end := <-received; end.Before(want.Add(-budget.CallerReserve/2)) || !end.After(<-waited) {
+		t.Fatalf("receiver deadline %v lost caller reserve twice, want near %v", end, want)
 	}
 }
