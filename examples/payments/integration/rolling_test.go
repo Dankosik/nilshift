@@ -15,6 +15,7 @@ import (
 
 	"example.com/backend/examples/payments"
 	payenqueue "example.com/backend/examples/payments/enqueue"
+	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -23,40 +24,55 @@ import (
 )
 
 func TestPollingWorkerRollout(t *testing.T) {
-	dir := t.TempDir()
-	original, err := filepath.Abs("../worker/demo_gateway.go")
-	check(t, err)
 	provider, err := filepath.Abs("testdata/rolling_gateway.go.txt")
 	check(t, err)
-	overlay := filepath.Join(dir, "overlay.json")
-	data, err := json.Marshal(map[string]map[string]string{"Replace": {original: provider}})
+	root, err := filepath.Abs("..")
 	check(t, err)
-	check(t, os.WriteFile(overlay, data, 0o600))
 	for _, tc := range []struct {
 		name, cmd    string
 		plan         migrate.Options
 		publications int
 	}{
-		{"local", "../cmd", payments.LocalMigrations(), 0},
-		{"events", "../events/cmd", payments.EventsMigrations(), 1},
+		{"local", "cmd", payments.LocalMigrations(), 0},
+		{"events", "events/cmd", payments.EventsMigrations(), 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			work := t.TempDir()
-			build := func(target string) string {
+			build := func(source, target string) string {
 				t.Helper()
-				bin := filepath.Join(work, target)
-				runInDir(t, ".", "go", "build", "-overlay", overlay, "-o", bin, tc.cmd+"/"+target)
+				dir := t.TempDir()
+				bin := filepath.Join(dir, target)
+				original := filepath.Join(source, "worker", "demo_gateway.go")
+				overlay := filepath.Join(dir, "overlay.json")
+				data, err := json.Marshal(map[string]map[string]string{"Replace": {original: provider}})
+				check(t, err)
+				check(t, os.WriteFile(overlay, data, 0o600))
+				runInDir(t, source, "go", "build", "-mod=readonly", "-overlay", overlay, "-o", bin, "./"+tc.cmd+"/"+target)
 				return bin
 			}
-			bridge := build("worker-bridge")
-			current := build("worker")
+			bridge := build(root, "bridge-worker")
+			current := build(root, "worker")
+			previous := os.Getenv("PAYMENTS_PREVIOUS_ROOT")
+			var legacy, migrator string
+			if previous != "" {
+				legacy = build(previous, "worker")
+				migrator = build(previous, "migrate")
+			}
 			cluster := pgtest.Start(t)
 			cluster.Prepare(t, "payments", "app,worker")
 			plan := tc.plan
 			plan.Config = cluster.Config("payments_migrator")
-			_, err := migrate.Run(ctx, plan)
-			check(t, err)
+			if legacy != "" {
+				_, err := runCommandCleanPG(t, work, migrator,
+					"DATA_ADDRESS="+plan.Config.Address,
+					"DATA_PASSWORD_FILE="+plan.Config.PasswordFile,
+					"DATA_CA_FILE="+plan.Config.CAFile)
+				check(t, err)
+			} else {
+				_, err := migrate.Run(ctx, plan)
+				check(t, err)
+			}
 			db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 			app := openPool(t, "payments", cluster.Config("payments_app"))
 			client, err := enqueue.NewInserter()
@@ -88,25 +104,48 @@ func TestPollingWorkerRollout(t *testing.T) {
 			await := func(p *probe.Process, id, condition string) {
 				t.Helper()
 				pgtest.AwaitSQLWhileRunning(t, db, p, 20*time.Second, 25*time.Millisecond, `SELECT EXISTS(
-     SELECT FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id
-     WHERE p.payment_id=$1 AND p.dispatch_count=1 AND `+condition+")", id)
+					SELECT FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id
+					WHERE p.payment_id=$1 AND p.dispatch_count=1 AND `+condition+")", id)
 			}
 			wake := func(id string) {
 				t.Helper()
 				_, err := db.Exec(ctx, `UPDATE app.river_job SET state='available', scheduled_at=now()
-     WHERE id=(SELECT river_job_id FROM app.payments WHERE payment_id=$1)`, id)
+					WHERE id=(SELECT river_job_id FROM app.payments WHERE payment_id=$1)`, id)
 				check(t, err)
 			}
-			old, release := start(bridge)
+			var predecessor *probe.Process
+			var unblock io.Writer
+			var pending string
+			if legacy != "" {
+				predecessor, unblock = start(legacy)
+				pending = submit("hold")
+				await(predecessor, pending, "p.status='uncertain' AND j.state='running'")
+				applied, err := migrate.Run(ctx, plan)
+				check(t, err)
+				if applied != 1 {
+					t.Fatalf("polling expansion applied %d migrations, want 1", applied)
+				}
+			}
+			intermediate, release := start(bridge)
+			if predecessor != nil {
+				compatible := submit("compatible")
+				await(intermediate, compatible, "p.poll_until=p.pay_by AND j.state='scheduled'")
+				_, err = unblock.Write([]byte{1})
+				check(t, err)
+				await(predecessor, pending, "p.status='processing' AND p.poll_until IS NULL AND j.state='scheduled'")
+				check(t, predecessor.Stop())
+				wake(pending)
+				await(intermediate, pending, "p.inquiry_count=1 AND p.poll_until=p.pay_by AND j.state='scheduled'")
+			}
 			held := submit("hold")
-			await(old, held, "p.status='uncertain' AND j.state='running'")
+			await(intermediate, held, "p.status='uncertain' AND j.state='running'")
 			next, resume := start(current)
 			fresh := submit("new")
 			await(next, fresh, `p.status='processing' AND p.poll_until < p.pay_by AND j.state='scheduled'`)
 			_, err = release.Write([]byte{1})
 			check(t, err)
-			await(old, held, `p.status='processing' AND p.poll_until=p.pay_by AND j.state='scheduled'`)
-			check(t, old.Stop())
+			await(intermediate, held, `p.status='processing' AND p.poll_until=p.pay_by AND j.state='scheduled'`)
+			check(t, intermediate.Stop())
 			wake(held)
 			await(next, held, `p.poll_until=p.pay_by AND p.inquiry_count=1 AND j.state='scheduled'`)
 
@@ -115,22 +154,33 @@ func TestPollingWorkerRollout(t *testing.T) {
 			rollback, _ := start(bridge)
 			var until time.Time
 			check(t, db.QueryRow(ctx, `UPDATE app.payments SET pay_by=now()-interval '1 minute'
-    WHERE payment_id=$1 RETURNING poll_until`, fresh).Scan(&until))
+				WHERE payment_id=$1 RETURNING poll_until`, fresh).Scan(&until))
 			wake(fresh)
 			await(rollback, fresh, `p.inquiry_count=1 AND j.state='scheduled' AND p.last_error_code IS NULL`)
 			_, err = resume.Write([]byte{1})
 			check(t, err)
 			await(next, rollingBack, `p.poll_until < p.pay_by AND j.state='scheduled'`)
 			check(t, next.Stop())
+
+			_, err = db.Exec(ctx, "UPDATE app.payments SET poll_until=now() WHERE payment_id=$1", rollingBack)
+			check(t, err)
+			wake(rollingBack)
+			await(rollback, rollingBack, "p.inquiry_count=0 AND j.state='completed'")
+			check(t, postgres.Transact(ctx, app, func(tx pgx.Tx) error {
+				_, err := client.InsertTx(ctx, tx, payworker.ReconcileArgs{}, nil)
+				return err
+			}))
+			await(rollback, rollingBack, "p.last_error_code='payment_review' AND p.inquiry_count=1 AND p.poll_until<=now() AND p.outcome_event_id IS NULL")
+
 			check(t, os.WriteFile(filepath.Join(work, fresh+".settled"), nil, 0o600))
 			wake(fresh)
 			await(rollback, fresh, `p.status='succeeded' AND j.state='completed'`)
 			check(t, rollback.Stop())
 			var settled bool
 			check(t, db.QueryRow(ctx, `SELECT p.poll_until=$2 AND p.inquiry_count=2 AND p.dispatch_count=1
-    AND f.provider_charge_id='chg_'||p.payment_id::text
-    AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event_v1')=$3
-    FROM app.payments p JOIN app.payment_facts f ON f.event_id=p.outcome_event_id WHERE p.payment_id=$1`,
+				AND f.provider_charge_id='chg_'||p.payment_id::text
+				AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event_v1')=$3
+				FROM app.payments p JOIN app.payment_facts f ON f.event_id=p.outcome_event_id WHERE p.payment_id=$1`,
 				fresh, until, tc.publications).Scan(&settled))
 			if !settled {
 				t.Fatal("rollback changed the payment deadline, charge, or settlement effect")
