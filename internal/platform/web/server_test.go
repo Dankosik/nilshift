@@ -656,6 +656,9 @@ func TestRecordedSpansExcludeUntrustedRequestData(t *testing.T) {
 			if len(spans) != 1 || spans[0].Name() != "HTTP unmatched" {
 				t.Fatalf("expected one unmatched span, got %v", spans)
 			}
+			if !slices.Contains(spans[0].Attributes(), attribute.String("error.type", "method_not_allowed")) {
+				t.Errorf("missing 405 problem code on span: %v", spans[0].Attributes())
+			}
 			entries := logs.String()[logStart:]
 			if strings.Count(entries, "http request") != 1 || !strings.Contains(entries, spans[0].SpanContext().SpanID().String()) {
 				t.Fatalf("expected one completion correlated with the rejection span, got %s", entries)
