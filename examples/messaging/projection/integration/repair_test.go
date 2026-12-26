@@ -29,12 +29,13 @@ func TestRedriveRetainedProjectionChange(t *testing.T) {
 	cluster := db(t)
 	pool, store := worker(t, cluster.Config("projection_worker"))
 	d := inbox.Delivery{Message: message(t, entity, 2, 2), LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 1}
+	check(t, inbox.Process(ctx, pool, d, store.Handler()))
+	d.Sequence = 2
 	check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
 		return inbox.CaptureTx(ctx, tx, d, inbox.Missing)
 	}))
 	var caseID uuid.UUID
 	check(t, pool.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine").Scan(&caseID))
-	check(t, inbox.Process(ctx, pool, d, store.Handler()))
 	if err := store.Redrive(ctx, caseID); !errors.Is(err, projection.ErrPending) {
 		t.Fatalf("redrive without predecessor = %v, want pending", err)
 	}
@@ -42,11 +43,12 @@ func TestRedriveRetainedProjectionChange(t *testing.T) {
 		AND NOT EXISTS (SELECT FROM app.inbox)
 		AND NOT EXISTS (SELECT FROM app.river_job)
 		AND (SELECT count(*)=1 FROM app.pending_event)`)
-	d.Message, d.Sequence = message(t, entity, 1, 1), 2
+	d.Message, d.Sequence = message(t, entity, 1, 1), 3
 	check(t, inbox.Process(ctx, pool, d, store.Handler()))
 	check(t, store.Redrive(ctx, caseID))
 	inspect(t, cluster, `SELECT (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine)
 		AND (SELECT count(*)=2 FROM app.inbox)
+		AND (SELECT stream_sequence=1 FROM app.inbox WHERE ce_entityrevision=2)
 		AND (SELECT revision=2 FROM app.projection)
 		AND (SELECT count(*)=2 FROM app.river_job)
 		AND NOT EXISTS (SELECT FROM app.pending_event)`)
