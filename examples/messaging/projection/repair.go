@@ -16,8 +16,8 @@ import (
 var ErrPending = errors.New("projection predecessor pending")
 
 func (s *Store) Redrive(ctx context.Context, caseID uuid.UUID) error {
-	return inbox.Redrive(ctx, s.pool, caseID, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
-		if err := s.Apply(ctx, tx, d); err != nil {
+	handler := inbox.HandleStaged(decode, stage, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
+		if err := s.apply(ctx, tx, d, id, payload); err != nil {
 			return err
 		}
 		applied, err := s.Match(ctx, tx, d)
@@ -29,6 +29,11 @@ func (s *Store) Redrive(ctx context.Context, caseID uuid.UUID) error {
 		}
 		return nil
 	})
+	err := inbox.Redrive(ctx, s.pool, caseID, handler)
+	if errors.Is(err, inbox.ErrNotApplied) {
+		return ErrPending
+	}
+	return err
 }
 
 type pendingChange struct {
@@ -100,7 +105,7 @@ func (s *Store) repairChange(ctx context.Context, tx pgx.Tx, logical string, ite
 			return "", err
 		}
 		err = pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
-			return s.advance(ctx, sub, d, pending.id, pending.payload)
+			return inbox.HandleStaged(decode, readyChange, s.apply).ApplyTx(ctx, sub, d)
 		})
 		if !errors.Is(err, inbox.ErrConflict) {
 			return "", err
@@ -117,16 +122,15 @@ func (s *Store) repairChange(ctx context.Context, tx pgx.Tx, logical string, ite
 }
 
 type pendingDelivery struct {
-	id      event.Identity
-	payload *v1.OrderDrafted
-	reason  inbox.Reason
-	parsed  bool
+	id     event.Identity
+	reason inbox.Reason
+	parsed bool
 }
 
 func decodePending(d inbox.Delivery) (pendingDelivery, error) {
-	id, payload, err := decode(d)
+	id, _, err := decode(d)
 	if err == nil {
-		return pendingDelivery{id: id, payload: payload, parsed: true}, nil
+		return pendingDelivery{id: id, parsed: true}, nil
 	}
 	var reason inbox.Reason
 	switch {

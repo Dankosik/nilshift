@@ -119,19 +119,22 @@ func TestInboxCommitSignals(t *testing.T) {
 		run, stop := context.WithTimeout(ctx, 7*time.Second)
 		defer stop()
 		handled := false
-		err := runner.Run(run, sub, logicalConsumer, generation, func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
+		handler := rehearsal.Handler(func() error {
 			handled = true
 			stop()
 			if code == "uncommitted quarantine" {
 				return inbox.ErrQuarantined
 			}
+			return nil
+		}, func(work context.Context, tx pgx.Tx) error {
 			if code != "" {
 				if _, err := tx.Exec(work, "SELECT set_config('test.sqlstate', $1, true)", code); err != nil {
 					return err
 				}
 			}
-			return rehearsal.Apply(work, tx, d)
+			return nil
 		})
+		err := runner.Run(run, sub, logicalConsumer, generation, handler)
 		requireSubscriber(t, err)
 		if !handled {
 			t.Fatalf("commit %q: subscriber exited without handling a delivery", code)
@@ -206,11 +209,11 @@ func TestInboxCommitSignals(t *testing.T) {
 	logs.Reset()
 	run, stop := context.WithTimeout(ctx, 7*time.Second)
 	defer stop()
-	err = runner.Run(run, sub, logicalConsumer, generation, func(context.Context, pgx.Tx, inbox.Delivery) error {
+	err = runner.Run(run, sub, logicalConsumer, generation, rehearsal.Handler(func() error { return nil }, func(context.Context, pgx.Tx) error {
 		stop()
 		subscriber.Conn.Close()
 		return fmt.Errorf("private-handler-marker: %w", context.DeadlineExceeded)
-	})
+	}))
 	requireSubscriber(t, err)
 	if strings.Contains(logs.String(), "private-handler-marker") ||
 		!strings.Contains(logs.String(), "msg=inbox_retry_uncertain ") ||

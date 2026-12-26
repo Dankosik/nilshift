@@ -1299,11 +1299,15 @@ func (e *sagaEnv) testStaleR1OutcomeAfterR2TakesUnit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		d := inbox.Delivery{
+			LogicalConsumer: subscriber.LogicalConsumer, Stream: subscriber.Stream,
+			Generation: "g1-match", Sequence: uint64(i + 1), Message: msg,
+		}
 		if err := inbox.Transact(ctx, e.invWorkerPool, func(tx pgx.Tx) error {
-			return inbox.CaptureTx(ctx, tx, inbox.Delivery{
-				LogicalConsumer: subscriber.LogicalConsumer, Stream: subscriber.Stream,
-				Generation: "g1-match", Sequence: uint64(i + 1), Message: msg,
-			}, inbox.Missing)
+			if matched, err := match(ctx, tx, d); matched || !errors.Is(err, inbox.ErrConflict) {
+				t.Fatalf("match for %s = %t, %v, want conflict", tc.name, matched, err)
+			}
+			return inbox.CaptureTx(ctx, tx, d, inbox.Missing)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1311,12 +1315,7 @@ func (e *sagaEnv) testStaleR1OutcomeAfterR2TakesUnit(t *testing.T) {
 		if err := e.invAdmin.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine WHERE event_id = $1", evID).Scan(&caseID); err != nil {
 			t.Fatal(err)
 		}
-		if err := inbox.Redrive(ctx, e.invWorkerPool, caseID, func(workCtx context.Context, workTx pgx.Tx, del inbox.Delivery) error {
-			if _, matchErr := match(workCtx, workTx, del); matchErr != nil {
-				return matchErr
-			}
-			return apply(workCtx, workTx, del)
-		}); !errors.Is(err, inbox.ErrConflict) {
+		if err := inbox.Redrive(ctx, e.invWorkerPool, caseID, apply); !errors.Is(err, inbox.ErrConflict) {
 			t.Fatalf("Redrive of conflicting missing case %s returned %v, want inbox.ErrConflict", tc.name, err)
 		}
 		var state string
