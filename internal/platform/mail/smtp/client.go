@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	netmail "net/mail"
 	"strings"
@@ -47,7 +48,6 @@ func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 type Client struct {
 	client        *gomail.Client
 	from, replyTo *netmail.Address
-	domain        string
 	timeout       time.Duration
 }
 
@@ -59,7 +59,7 @@ func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Client, error) {
 	if !validHost(cfg.Host) {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("Host: %w", ErrConfig)
 	}
 	defaultPort := defaultSTARTTLSPort
 	if cfg.ImplicitTLS {
@@ -67,26 +67,29 @@ func New(cfg Config) (*Client, error) {
 	}
 	port := cmp.Or(cfg.Port, defaultPort)
 	if port < 1 || port > 65535 {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("Port: %w", ErrConfig)
 	}
 	if (cfg.Username == "") != (cfg.PasswordFile == "") {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("Username and PasswordFile: %w", ErrConfig)
 	}
 	if cfg.Username != "" && !strict.CleanText(cfg.Username) {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("Username: %w", ErrConfig)
 	}
-	from, domain := parseSender(cfg.From)
-	replyTo, _ := parseSender(cfg.ReplyTo)
-	if from == nil || (cfg.ReplyTo != "" && replyTo == nil) {
-		return nil, ErrConfig
+	from := mail.ParseSender(cfg.From)
+	if from == nil {
+		return nil, fmt.Errorf("From: %w", ErrConfig)
+	}
+	replyTo := mail.ParseSender(cfg.ReplyTo)
+	if cfg.ReplyTo != "" && replyTo == nil {
+		return nil, fmt.Errorf("ReplyTo: %w", ErrConfig)
 	}
 	timeout, ok := mail.ResolveSendTimeoutMillis(cfg.RequestTimeoutMillis)
 	if !ok {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("RequestTimeoutMillis: %w", ErrConfig)
 	}
 	roots, err := tlsroots.Load(cmp.Or(cfg.CAFile, tlsroots.System))
 	if err != nil {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("CAFile: %w", ErrConfig)
 	}
 	opts := []gomail.Option{
 		gomail.WithPort(port),
@@ -107,7 +110,7 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Username != "" {
 		pass, err := secretfile.Read(cfg.PasswordFile)
 		if err != nil || !strict.CleanText(pass) {
-			return nil, ErrConfig
+			return nil, fmt.Errorf("PasswordFile: %w", ErrConfig)
 		}
 		opts = append(opts,
 			gomail.WithSMTPAuth(gomail.SMTPAuthAutoDiscover),
@@ -117,12 +120,11 @@ func New(cfg Config) (*Client, error) {
 	}
 	mc, err := gomail.NewClient(cfg.Host, opts...)
 	if err != nil {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("create SMTP client: %w", ErrConfig)
 	}
 	return &Client{
 		client:  mc,
 		from:    from,
-		domain:  domain,
 		replyTo: replyTo,
 		timeout: timeout,
 	}, nil
@@ -163,20 +165,19 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 }
 
 func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, string, error) {
-	if !strict.CleanBounded(msg.DeliveryID, 256) || strings.ContainsAny(msg.DeliveryID, " <>@") ||
-		!strict.ValidBareEmail(msg.To) || !strict.CleanText(msg.Subject) || msg.Subject == "" {
+	if !msg.ValidDeliveryHeaders() || strings.ContainsAny(msg.DeliveryID, " <>@") {
 		return nil, "", mail.ErrPermanent
 	}
-	from, domain := c.from, c.domain
+	from := c.from
 	if msg.From != "" {
-		from, domain = parseSender(msg.From)
+		from = mail.ParseSender(msg.From)
 	}
 	if from == nil {
 		return nil, "", mail.ErrPermanent
 	}
 	replyTo := c.replyTo
 	if msg.ReplyTo != "" {
-		replyTo, _ = parseSender(msg.ReplyTo)
+		replyTo = mail.ParseSender(msg.ReplyTo)
 		if replyTo == nil {
 			return nil, "", mail.ErrPermanent
 		}
@@ -187,11 +188,12 @@ func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, string, error) {
 	if replyTo != nil {
 		m.ReplyToMailAddress(replyTo)
 	}
+	_, domain, _ := strings.CutLast(from.Address, "@")
 	msgID := msg.DeliveryID + "@" + domain
 	m.Subject(msg.Subject)
 	m.SetDate()
 	m.SetMessageIDWithValue(msgID)
-	m.SetGenHeader("X-Entity-Ref-ID", msg.DeliveryID)
+	m.SetGenHeader(mail.EntityRefHeader, msg.DeliveryID)
 	m.SetBodyString(gomail.TypeTextPlain, msg.Text)
 	if msg.HTML != "" {
 		m.AddAlternativeString(gomail.TypeTextHTML, msg.HTML)
@@ -213,19 +215,4 @@ func classifyError(ctx context.Context, err error) error {
 
 func validHost(host string) bool {
 	return host != "" && strict.CleanText(host) && !strings.ContainsAny(host, " /:\\")
-}
-
-func parseSender(raw string) (*netmail.Address, string) {
-	if raw == "" || !strict.CleanText(raw) {
-		return nil, ""
-	}
-	addr, err := netmail.ParseAddress(raw)
-	if err != nil {
-		return nil, ""
-	}
-	_, domain, ok := strings.Cut(addr.Address, "@")
-	if !ok || domain == "" {
-		return nil, ""
-	}
-	return addr, domain
 }
