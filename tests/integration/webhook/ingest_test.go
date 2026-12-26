@@ -75,4 +75,5 @@ func TestWebhook(t *testing.T) {
         AND NOT has_column_privilege('app.webhook_events','projection','UPDATE')
         AND NOT has_any_column_privilege('app.webhook_events','INSERT')`))
 	})
+	t.Run("http_matrix", db.matrix)
 }

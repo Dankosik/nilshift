@@ -63,8 +63,8 @@ func Load(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args]) (Receip
 	return r, nil
 }
 
-func CompleteTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], apply func() (Decision, error)) error {
-	if tx == nil || job == nil || job.JobRow == nil || job.AttemptedAt == nil || apply == nil {
+func CheckAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args]) error {
+	if tx == nil || job == nil || job.JobRow == nil || job.AttemptedAt == nil {
 		return ErrAttempt
 	}
 	var state string
@@ -86,7 +86,14 @@ func CompleteTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], apply func
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !current) {
 		return river.JobCancel(ErrAttempt)
 	}
-	if err != nil {
+	return err
+}
+
+func CompleteTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], apply func() (Decision, error)) error {
+	if apply == nil {
+		return ErrAttempt
+	}
+	if err := CheckAttemptTx(ctx, tx, job); err != nil {
 		return err
 	}
 

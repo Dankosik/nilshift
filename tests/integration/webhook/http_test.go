@@ -1,0 +1,161 @@
+//go:build integration
+
+package webhook_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	sdk "github.com/stripe/stripe-go/v87"
+
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/webhook/ingest"
+	"example.com/backend/internal/platform/webhook/stripe"
+)
+
+const (
+	secret = "whsec_test_only_ingest"
+	body   = `{"id":"evt_probe","object":"v2.core.event","type":"v1.payment_intent.processing","created":"2026-03-09T13:00:28.435Z","livemode":false,"related_object":{"type":"payment_intent","id":"pi_123"},"extra":"private_canary"}`
+	limit  = 1024
+)
+
+func handler(t *testing.T, pool *pgxpool.Pool, account string) (http.Handler, error) {
+	t.Helper()
+	path := t.TempDir() + "/secret"
+	check(t, os.WriteFile(path, []byte(secret), 0o600))
+	v, err := stripe.New(stripe.Config{Source: stripe.Source{AccountID: account, Scope: "probe"}, SecretFiles: []string{path}})
+	check(t, err)
+	return ingest.New(t.Context(), pool, limit, 100*time.Millisecond, func(h http.Header, b []byte) ingest.Notice[stripe.Notice] {
+		event, err := v.Verify(h, b)
+		n := ingest.Notice[stripe.Notice]{SourceID: event.Source.ID(), EventID: event.EventID, Type: event.Type, OccurredAt: event.Created, Version: event.Version, Projection: event}
+		switch {
+		case err == nil:
+			n.Status = ingest.Supported
+		case errors.Is(err, stripe.ErrUnsubscribed):
+			n.Status = ingest.Unsubscribed
+		case errors.Is(err, stripe.ErrProjection):
+			n.Status = ingest.Incompatible
+		}
+		return n
+	}, stripe.Notice.Equivalent)
+}
+
+func mounted(t *testing.T, pool *pgxpool.Pool, account string) *httptest.Server {
+	t.Helper()
+	h, err := handler(t, pool, account)
+	check(t, err)
+	mux := http.NewServeMux()
+	mux.Handle("POST /hooks", h)
+	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 5000, MaxBytes: limit, MaxConcurrent: 8}
+	server, err := web.New(cfg.Server(), mux)
+	check(t, err)
+	s := httptest.NewServer(server)
+	t.Cleanup(s.Close)
+	return s
+}
+
+func request(ctx context.Context, s *httptest.Server, b string) *http.Request {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL+"/hooks", strings.NewReader(b))
+	if err != nil {
+		panic(err)
+	}
+	req.Close = true
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Stripe-Signature", signature(b, time.Now()))
+	return req
+}
+
+func signature(b string, stamp time.Time) string {
+	return sdk.GenerateTestSignedPayload(&sdk.UnsignedPayload{Payload: []byte(b), Secret: secret, Timestamp: stamp}).Header
+}
+
+func expect(t *testing.T, s *httptest.Server, req *http.Request, status int, code string) {
+	t.Helper()
+	res, err := s.Client().Do(req)
+	check(t, err)
+	defer func() { _ = res.Body.Close() }()
+	reply, err := io.ReadAll(res.Body)
+	check(t, err)
+	if res.StatusCode != status || (status == 200 && len(reply) != 0) || (code != "" && (!strings.Contains(string(reply), `"code":"`+code+`"`) || res.Header.Get("Content-Type") != "application/problem+json")) {
+		t.Fatalf("got %d %q, want %d %s", res.StatusCode, reply, status, code)
+	}
+}
+
+func (db database) assert(t *testing.T, query string, args ...any) {
+	t.Helper()
+	var ok bool
+	check(t, db.admin.QueryRow(t.Context(), query, args...).Scan(&ok))
+	if !ok {
+		t.Fatalf("expected %s", query)
+	}
+}
+
+func (db database) exec(t *testing.T, query string) {
+	t.Helper()
+	_, err := db.admin.Exec(t.Context(), query)
+	check(t, err)
+}
+
+func (db database) matrix(t *testing.T) {
+	spans := oteltest.RecordSpans(t)
+	metrics := oteltest.RecordMetrics(t)
+	prev := slog.Default()
+	var logs strings.Builder
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+
+	s := mounted(t, db.app, "acct_a")
+	ctx := t.Context()
+	missing := request(ctx, s, body)
+	missing.Header.Del("Stripe-Signature")
+	expect(t, s, missing, 400, "invalid_request")
+	expect(t, s, request(ctx, s, "{}"), 400, "invalid_request")
+	method := request(ctx, s, body)
+	method.Method = http.MethodGet
+	expect(t, s, method, 405, "method_not_allowed")
+	unsupported := request(ctx, s, body)
+	unsupported.Header.Set("Content-Encoding", "gzip")
+	expect(t, s, unsupported, 415, "unsupported_media_type")
+	expect(t, s, request(ctx, s, strings.Repeat("x", limit+1)), 413, "too_large")
+	expect(t, s, request(ctx, s, strings.Replace(body, "pi_123", "wrong", 1)), 503, "unavailable")
+	unknown := strings.Replace(body, "v1.payment_intent.processing", "other", 1)
+	expect(t, s, request(ctx, s, unknown), 200, "")
+	db.assert(t, `SELECT NOT EXISTS(SELECT FROM app.webhook_events) AND NOT EXISTS(SELECT FROM app.river_job)`)
+	expect(t, s, request(ctx, s, body), 200, "")
+	expect(t, s, request(ctx, s, " "+body), 200, "")
+	db.assert(t, `SELECT count(*)=1 AND bool_and(e.state='pending' AND j.kind='webhook_v1'
+        AND j.args=jsonb_build_object('receipt_id', e.id)) FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id`)
+	expect(t, s, request(ctx, s, unknown), 200, "")
+	db.assert(t, `SELECT e.state='blocked' AND c.event_type='other' AND c.resolved_at IS NULL
+        FROM app.webhook_events e JOIN app.webhook_conflicts c ON e.id=c.receipt_id`)
+
+	s.Close()
+	var data string
+	check(t, db.admin.QueryRow(ctx, `SELECT to_jsonb(e)::text || to_jsonb(c)::text || to_jsonb(j)::text
+        FROM app.webhook_events e, app.webhook_conflicts c, app.river_job j`).Scan(&data))
+	points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, metrics), "webhook_receipts_total")
+	diagnostics := fmt.Sprint(points)
+	if !strings.Contains(diagnostics, "incompatible") || strings.Contains(diagnostics, "evt_probe") || len(spans.Ended()) == 0 {
+		t.Fatalf("unexpected intake diagnostics: %s", diagnostics)
+	}
+	for _, span := range spans.Ended() {
+		diagnostics += fmt.Sprint(span.Attributes(), span.Events(), span.Status())
+	}
+	for _, canary := range []string{"private_canary", secret, "v1="} {
+		if strings.Contains(data+diagnostics+logs.String(), canary) {
+			t.Error("raw provider data escaped intake")
+		}
+	}
+}
