@@ -87,7 +87,7 @@ func TestProjectionRepairEvidence(t *testing.T) {
 				WHERE logical_consumer=$3 AND event_id=$4 RETURNING delivery`,
 				tc.path, tc.value, consumer, event.ExtractID(bad)).Scan(&retained))
 			d.Message, d.Sequence = bad, 6
-			err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.Apply(ctx, tx, d, inbox.Receipt{}) })
+			err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.Apply(ctx, tx, d) })
 			if !errors.Is(err, inbox.ErrConflict) {
 				t.Fatalf("replayed against inconsistent journal: %v", err)
 			}

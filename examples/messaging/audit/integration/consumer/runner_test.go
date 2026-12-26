@@ -430,10 +430,10 @@ func (e *runnerEnv) testStopDuringActiveHandler(t *testing.T) {
 	release := sync.OnceFunc(func() { close(releaseHandler) })
 	spec := e.baseSpec
 	spec.Apply = func(string) (inbox.Apply, error) {
-		return func(work context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
+		return func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
 			close(inHandler)
 			<-releaseHandler
-			return consumer.Apply(work, tx, d, receipt)
+			return consumer.Apply(work, tx, d)
 		}, nil
 	}
 	runCtx, stopRun := context.WithCancel(ctx)
@@ -547,8 +547,8 @@ func (e *runnerEnv) testHandlerPanic(t *testing.T) {
 	const marker = "sensitive-handler-marker"
 	spec := e.baseSpec
 	spec.Apply = func(string) (inbox.Apply, error) {
-		return func(work context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
-			if err := consumer.Apply(work, tx, d, receipt); err != nil {
+		return func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
+			if err := consumer.Apply(work, tx, d); err != nil {
 				return err
 			}
 			panic(marker)

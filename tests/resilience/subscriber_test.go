@@ -119,7 +119,7 @@ func TestInboxCommitSignals(t *testing.T) {
 		run, stop := context.WithTimeout(ctx, 7*time.Second)
 		defer stop()
 		handled := false
-		err := runner.Run(run, sub, logicalConsumer, generation, func(work context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
+		err := runner.Run(run, sub, logicalConsumer, generation, func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
 			handled = true
 			stop()
 			if code == "uncommitted quarantine" {
@@ -130,7 +130,7 @@ func TestInboxCommitSignals(t *testing.T) {
 					return err
 				}
 			}
-			return rehearsal.Apply(work, tx, d, receipt)
+			return rehearsal.Apply(work, tx, d)
 		})
 		requireSubscriber(t, err)
 		if !handled {
@@ -206,7 +206,7 @@ func TestInboxCommitSignals(t *testing.T) {
 	logs.Reset()
 	run, stop := context.WithTimeout(ctx, 7*time.Second)
 	defer stop()
-	err = runner.Run(run, sub, logicalConsumer, generation, func(context.Context, pgx.Tx, inbox.Delivery, inbox.Receipt) error {
+	err = runner.Run(run, sub, logicalConsumer, generation, func(context.Context, pgx.Tx, inbox.Delivery) error {
 		stop()
 		subscriber.Conn.Close()
 		return fmt.Errorf("private-handler-marker: %w", context.DeadlineExceeded)

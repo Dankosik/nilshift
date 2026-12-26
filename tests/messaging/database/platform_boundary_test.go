@@ -82,12 +82,12 @@ func TestPublicationDecisions(t *testing.T) {
 				check(t, json.Unmarshal(read(t, "../../compatibility/events/drafted.json"), &samples))
 				d := inbox.Delivery{Message: samples["current"], LogicalConsumer: "project", Stream: "ORDERS", Generation: "g1", Sequence: 1}
 				record = func() error {
-					return inbox.Process(ctx, pool, d, func(work context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
+					return inbox.Process(ctx, pool, d, func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
 						id, err := event.Parse(d.Message)
 						if err != nil {
 							return err
 						}
-						return receipt.ApplyTx(work, tx, d, id, func() error {
+						return d.ApplyTx(work, tx, id, func() error {
 							if _, err := inserter.InsertTx(work, tx, followUp{EventID: id.ID}, nil); err != nil {
 								return err
 							}

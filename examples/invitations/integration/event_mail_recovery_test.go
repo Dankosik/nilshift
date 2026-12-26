@@ -116,7 +116,7 @@ func TestMailRestoreAfterProviderAcceptance(t *testing.T) {
 		AND NOT EXISTS(TABLE app.inbox_quarantine)`
 	expect(t, s.mailAdmin, reconciled, eventID, delivery, deadline, accepted.ID)
 	check(t, pgx.BeginFunc(ctx, s.mailAdmin, func(tx pgx.Tx) error {
-		found, err := mailsub.Match(ctx, tx, original, inbox.Receipt{})
+		found, err := mailsub.Match(ctx, tx, original)
 		if err == nil && !found {
 			return errors.New("restored Mail evidence does not match the retained event")
 		}
@@ -223,7 +223,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 					}
 				},
 			}
-			matched, matchErr := mailsub.Match(ctx, hooked, d, inbox.Receipt{})
+			matched, matchErr := mailsub.Match(ctx, hooked, d)
 			if matchErr != nil || !matched {
 				t.Fatalf("Match during pending->accepted+cleanup race = (%v, %v), want (true, nil)", matched, matchErr)
 			}
@@ -259,7 +259,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 					}
 				},
 			}
-			matched, matchErr := mailsub.Match(ctx, hooked, d, inbox.Receipt{})
+			matched, matchErr := mailsub.Match(ctx, hooked, d)
 			if matchErr != nil || !matched {
 				t.Fatalf("Match during concurrent ordinary delivery = (%v, %v), want (true, nil)", matched, matchErr)
 			}
@@ -290,11 +290,11 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 		var caseID uuid.UUID
 		check(t, admin.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine WHERE stream_sequence=3").Scan(&caseID))
 
-		err = inbox.Redrive(ctx, pool, caseID, func(workCtx context.Context, workTx pgx.Tx, del inbox.Delivery, receipt inbox.Receipt) error {
-			if _, matchErr := mailsub.Match(workCtx, workTx, del, receipt); matchErr != nil {
+		err = inbox.Redrive(ctx, pool, caseID, func(workCtx context.Context, workTx pgx.Tx, del inbox.Delivery) error {
+			if _, matchErr := mailsub.Match(workCtx, workTx, del); matchErr != nil {
 				return matchErr
 			}
-			return apply(workCtx, workTx, del, receipt)
+			return apply(workCtx, workTx, del)
 		})
 		if !errors.Is(err, inbox.ErrConflict) {
 			t.Fatalf("Redrive with conflicting delivery = %v, want inbox.ErrConflict", err)
@@ -457,12 +457,12 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 
 		callsBefore := s.mailSrv.callsTotal()
 		original := retainedInvitation(t, s.invAdmin, inv1, evt1, raw1)
-		check(t, inbox.Redrive(ctx, s.mailWorkerPool, case1, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
+		check(t, inbox.Redrive(ctx, s.mailWorkerPool, case1, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
 			d.Message = original
-			if _, err := mailsub.Match(ctx, tx, d, receipt); err != nil {
+			if _, err := mailsub.Match(ctx, tx, d); err != nil {
 				return err
 			}
-			return applyFn(ctx, tx, d, receipt)
+			return applyFn(ctx, tx, d)
 		}))
 		expect(t, s.mailAdmin, `SELECT (SELECT count(*)=1 FROM app.inbox WHERE event_id=$1)
 			AND (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$2)

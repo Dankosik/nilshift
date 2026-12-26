@@ -1283,11 +1283,11 @@ func (e *sagaEnv) testStaleR1OutcomeAfterR2TakesUnit(t *testing.T) {
 		if err := e.invAdmin.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine WHERE event_id = $1", evID).Scan(&caseID); err != nil {
 			t.Fatal(err)
 		}
-		if err := inbox.Redrive(ctx, e.invWorkerPool, caseID, func(workCtx context.Context, workTx pgx.Tx, del inbox.Delivery, receipt inbox.Receipt) error {
-			if _, matchErr := match(workCtx, workTx, del, receipt); matchErr != nil {
+		if err := inbox.Redrive(ctx, e.invWorkerPool, caseID, func(workCtx context.Context, workTx pgx.Tx, del inbox.Delivery) error {
+			if _, matchErr := match(workCtx, workTx, del); matchErr != nil {
 				return matchErr
 			}
-			return apply(workCtx, workTx, del, receipt)
+			return apply(workCtx, workTx, del)
 		}); !errors.Is(err, inbox.ErrConflict) {
 			t.Fatalf("Redrive of conflicting missing case %s returned %v, want inbox.ErrConflict", tc.name, err)
 		}
@@ -1307,11 +1307,11 @@ func (e *sagaEnv) testStaleR1OutcomeAfterR2TakesUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := inbox.Transact(ctx, e.invWorkerPool, func(tx pgx.Tx) error {
-		matched, err := match(ctx, tx, origDelivery, inbox.Receipt{})
+		matched, err := match(ctx, tx, origDelivery)
 		if err != nil || !matched {
 			t.Fatalf("NewMatch on applied R1 got matched=%v err=%v, want true nil", matched, err)
 		}
-		if _, err := wrongPrincipalMatch(ctx, tx, origDelivery, inbox.Receipt{}); !errors.Is(err, inbox.ErrConflict) {
+		if _, err := wrongPrincipalMatch(ctx, tx, origDelivery); !errors.Is(err, inbox.ErrConflict) {
 			t.Fatalf("NewMatch with mismatched principal got %v, want ErrConflict", err)
 		}
 		return nil
@@ -1383,7 +1383,7 @@ func (e *sagaEnv) testDeliveryCommitsDuringMatch(t *testing.T) {
 						t.Fatalf("concurrent delivery: %v", err)
 					}
 				}}
-				matched, err := match(ctx, reader, d, inbox.Receipt{})
+				matched, err := match(ctx, reader, d)
 				if !errors.Is(err, tc.wantErr) || matched != (tc.wantErr == nil) {
 					t.Fatalf("matched=%v err=%v, want matched=%v err=%v", matched, err, tc.wantErr == nil, tc.wantErr)
 				}
