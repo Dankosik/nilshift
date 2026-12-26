@@ -16,6 +16,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -29,10 +31,13 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"example.com/backend/examples/booking/internal/api"
+	"example.com/backend/examples/booking/internal/svc"
 	bookingrpc "example.com/backend/examples/booking/rpc"
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	bookingportal "example.com/backend/examples/booking/rpc/portal"
 	"example.com/backend/internal/platform/delegation"
+	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
@@ -45,7 +50,10 @@ import (
 	"example.com/backend/tests/fixtures/probe"
 )
 
-const bookingPortalSecret = "booking-portal-secret-canary"
+const (
+	bookingPortalSecret = "booking-portal-secret-canary"
+	bookingRPCTimeout   = 2 * time.Second
+)
 
 type bookingDelegationEnv struct {
 	owner         *pgxpool.Pool
@@ -93,11 +101,12 @@ func waitBookingReady(t *testing.T, client *http.Client, addr string, rpc, porta
 	defer cancel()
 	pending := errors.New("not ready")
 	if _, err := backoff.Retry(waitCtx, func() (struct{}, error) {
-		if _, exited := rpc.ExitCode(); exited {
-			return struct{}{}, backoff.Permanent(errors.New("booking RPC exited during startup"))
-		}
-		if _, exited := portal.ExitCode(); exited {
-			return struct{}{}, backoff.Permanent(errors.New("booking portal exited during startup"))
+		for _, child := range []*probe.Process{rpc, portal} {
+			if child != nil {
+				if _, exited := child.ExitCode(); exited {
+					return struct{}{}, backoff.Permanent(errors.New("booking child exited during startup"))
+				}
+			}
 		}
 		req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, "https://"+addr+"/readyz", http.NoBody)
 		if err != nil {
@@ -136,9 +145,19 @@ func serveBookingRPCChild(t *testing.T) {
 	trust := loadBookingTrust(t, os.Getenv("TEST_BKG_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
 	defer trust.Close()
 
-	server, closeResources, err := bookingrpc.NewServer(ctx, bookingrpc.ServerConfig{
+	server, closeResources, err := bookingrpc.NewServer(ctx, bookingRPCConfig(dir, os.Getenv("TEST_BKG_LISTEN")), trust, pool)
+	check(t, err)
+	defer closeResources()
+	defer server.Stop()
+	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	check(t, server.Serve(runCtx))
+}
+
+func bookingRPCConfig(dir, listen string) bookingrpc.ServerConfig {
+	return bookingrpc.ServerConfig{
 		Server: service.Server{
-			ListenOn: os.Getenv("TEST_BKG_LISTEN"), TimeoutMillis: 2500,
+			ListenOn: listen, TimeoutMillis: 2500,
 			MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 5000,
 		},
 		TLS: peer.TLS{
@@ -162,56 +181,143 @@ func serveBookingRPCChild(t *testing.T) {
 				},
 			},
 		},
-	}, trust, pool)
-	check(t, err)
-	defer closeResources()
-	defer server.Stop()
-	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	check(t, server.Serve(runCtx))
+	}
 }
 
 func serveBookingPortalChild(t *testing.T) {
 	t.Helper()
 	slog.SetDefault(service.NewLogger(os.Stdout))
-	dir := os.Getenv("TEST_BKG_DIR")
-	trust := loadBookingTrust(t, os.Getenv("TEST_BKG_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
-	defer trust.Close()
+	server := newBookingPortal(t, os.Getenv("TEST_BKG_DIR"), os.Getenv("TEST_BKG_ISSUER"),
+		os.Getenv("TEST_BKG_LISTEN"), os.Getenv("TEST_BKG_TARGET"), nil)
+	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	check(t, server.Serve(runCtx))
+}
+
+func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed *observedBookingClient) *web.Server {
+	t.Helper()
+	trust := loadBookingTrust(t, issuer, filepath.Join(dir, "oidc-ca.pem"))
+	t.Cleanup(trust.Close)
 
 	srvCfg := service.Server{
-		ListenOn: os.Getenv("TEST_BKG_LISTEN"), TimeoutMillis: 3000,
+		ListenOn: listen, TimeoutMillis: 3000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 	}
-	conn, err := rpcclient.ConnectTLS("booking",
-		rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
-		rpcclient.Target{Target: os.Getenv("TEST_BKG_TARGET"), TimeoutMillis: 2000},
-		peer.TLS{
-			CAFile:   filepath.Join(dir, "ca.pem"),
-			CertFile: filepath.Join(dir, "portal.test.pem"),
-			KeyFile:  filepath.Join(dir, "portal.test.key"),
-		}, "server.test")
-	check(t, err)
-	defer conn.Close()
-
 	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
 		ClientID: "booking-portal", ClientSecret: bookingPortalSecret, Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{"booking": {Audience: "booking-rpc"}},
 	})
 	check(t, err)
+	newClient := bookingv1.NewBookingServiceClient
+	if observed != nil {
+		newClient = func(conn grpc.ClientConnInterface) bookingv1.BookingServiceClient {
+			observed.BookingServiceClient = bookingv1.NewBookingServiceClient(conn)
+			return observed
+		}
+	}
+	booking, conn, err := bookingportal.OpenTarget(ex, unary.Destination{
+		Name: "booking", ServerName: "server.test",
+		Caller: rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
+		Peer:   rpcclient.Target{Target: target, TimeoutMillis: bookingRPCTimeout.Milliseconds()},
+		TLS: peer.TLS{
+			CAFile:   filepath.Join(dir, "ca.pem"),
+			CertFile: filepath.Join(dir, "portal.test.pem"),
+			KeyFile:  filepath.Join(dir, "portal.test.key"),
+		},
+	}, newClient)
+	check(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	server, err := bookingportal.Mount(ctx, bookingportal.Config{
-		Server:     srvCfg,
-		TLS:        web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
-		Profile:    identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
-		TargetName: "booking",
-		Ready:      func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) },
-	}, trust, ex, bookingv1.NewBookingServiceClient(conn))
+		Server:  srvCfg,
+		TLS:     web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
+		Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
+		Ready:   func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) },
+	}, trust, booking)
 	check(t, err)
-	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	check(t, server.Serve(runCtx))
+	return server
+}
+
+type observedBookingClient struct {
+	bookingv1.BookingServiceClient
+	key         string
+	mu          sync.Mutex
+	calls       int
+	code        codes.Code
+	uncommitted bool
+}
+
+func (c *observedBookingClient) CreateReservation(ctx context.Context, req *bookingv1.CreateReservationRequest, opts ...grpc.CallOption) (*bookingv1.CreateReservationResponse, error) {
+	reply, err := c.BookingServiceClient.CreateReservation(ctx, req, opts...)
+	if req.GetRequestKey() == c.key {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.calls++
+		c.code = status.Code(err)
+		for _, opt := range opts {
+			if trailer, ok := opt.(grpc.TrailerCallOption); ok {
+				c.uncommitted = peer.Uncommitted(*trailer.TrailerAddr)
+			}
+		}
+	}
+	return reply, err
+}
+
+func (c *observedBookingClient) checkTimeout(t *testing.T, uncommitted bool) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.calls != 1 || c.code != codes.DeadlineExceeded || c.uncommitted != uncommitted {
+		t.Fatalf("portal observed %d creates, %s, uncommitted=%t, want one DeadlineExceeded, uncommitted=%t", c.calls, c.code, c.uncommitted, uncommitted)
+	}
+}
+
+func serveBookingTest(t *testing.T, serve func(context.Context) error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- serve(t.Context()) }()
+	t.Cleanup(func() { check(t, <-done) })
+}
+
+func (e *bookingDelegationEnv) anotherPortal(t *testing.T, observed *observedBookingClient) *bookingDelegationEnv {
+	t.Helper()
+	replica := *e
+	replica.portalAddr = bookingFreeAddr(t)
+	server := newBookingPortal(t, e.dir, e.provider.Issuer, replica.portalAddr, e.rpcAddr, observed)
+	serveBookingTest(t, server.Serve)
+	waitBookingReady(t, e.httpsClient, replica.portalAddr, e.rpcProc, nil)
+	return &replica
+}
+
+func (e *bookingDelegationEnv) startObservedRPC(t *testing.T, observe grpc.UnaryServerInterceptor) {
+	t.Helper()
+	cfg := e.owner.Config()
+	cfg.ConnConfig.RuntimeParams["role"] = e.role
+	cfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	check(t, err)
+	t.Cleanup(pool.Close)
+	reservations, err := svc.NewReservations(nil, pool, nil)
+	check(t, err)
+	check(t, reservations.CheckSchema(t.Context()))
+	handler := bookingrpc.NewIntegrationHandler(reservations)
+
+	trust := loadBookingTrust(t, e.provider.Issuer, filepath.Join(e.dir, "oidc-ca.pem"))
+	t.Cleanup(trust.Close)
+	e.rpcAddr, e.rpcProc = bookingFreeAddr(t), nil
+	c := bookingRPCConfig(e.dir, e.rpcAddr)
+	guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: c.Audience, Peers: c.Peers})
+	check(t, err)
+	server, err := peer.NewTLSServer(c.Server, c.TLS, guard.AllowedPeers(), func(g *grpc.Server) {
+		bookingv1.RegisterBookingServiceServer(g, handler)
+	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor(), observe), peer.WithReadiness(func(ctx context.Context) bool {
+		return trust.Ready(ctx) == nil && reservations.CheckAccess(ctx) == nil
+	}))
+	check(t, err)
+	t.Cleanup(server.Stop)
+	serveBookingTest(t, server.Serve)
 }
 
 func newBookingDelegationEnv(t *testing.T) *bookingDelegationEnv {
@@ -522,8 +628,16 @@ func (e *bookingDelegationEnv) testErrorTranslationAndCommitUnknown(t *testing.T
 			t.Errorf("restore test database: %v", err)
 		}
 	})
-	st, h, body := e.post(t, e.empToken, uuid.New().String(), "R2")
-	probe.CheckDelegationProblem(t, st, h, body, http.StatusGatewayTimeout, "timeout", e.resID, "R1")
+	observed := &observedBookingClient{key: uuid.New().String()}
+	portal := e.anotherPortal(t, observed)
+	st, h, body := portal.post(t, e.empToken, observed.key, "R2")
+	observed.checkTimeout(t, true)
+	probe.CheckDelegationProblem(t, st, h, body, http.StatusGatewayTimeout, "timeout", e.resID, observed.key, "R2", "statement timeout")
+	var absent bool
+	check(t, e.owner.QueryRow(ctx, "SELECT NOT EXISTS(SELECT FROM reservations WHERE request_key=$1)", observed.key).Scan(&absent))
+	if !absent {
+		t.Fatal("before-insert timeout persisted a reservation")
+	}
 	_, err = e.owner.Exec(ctx, `DROP TRIGGER trg_fail_bkg_57014 ON reservations; DROP FUNCTION fail_bkg_57014()`)
 	check(t, err)
 
@@ -554,7 +668,6 @@ func (e *bookingDelegationEnv) testErrorTranslationAndCommitUnknown(t *testing.T
 	}
 	st, h, body = e.post(t, e.empToken, rejectedKey, "R2")
 	probe.CheckDelegationProblem(t, st, h, body, http.StatusInternalServerError, "internal", e.resID, "R1", rejectedKey, "unclassified trigger failure")
-	var absent bool
 	check(t, e.owner.QueryRow(ctx, "SELECT NOT EXISTS(SELECT FROM reservations WHERE request_key=$1)", rejectedKey).Scan(&absent))
 	if !absent {
 		t.Fatal("uncommitted trailer contradicted a persisted reservation")
@@ -597,6 +710,94 @@ func (e *bookingDelegationEnv) testErrorTranslationAndCommitUnknown(t *testing.T
 	check(t, e.owner.QueryRow(ctx, "SELECT count(*) FROM reservations").Scan(&count))
 	if count != 1 {
 		t.Fatalf("got %d reservations, want 1", count)
+	}
+}
+
+func (e *bookingDelegationEnv) testLostReply(t *testing.T) {
+	ctx := t.Context()
+	_, err := e.owner.Exec(ctx, `UPDATE office_staff SET rooms = '{R1,R2,Control}'
+		WHERE customer_id = (SELECT account_id FROM customers WHERE subject = 'employee')`)
+	check(t, err)
+
+	key := uuid.New().String()
+	var calls atomic.Int32
+	type commit struct {
+		id   string
+		seen time.Time
+	}
+	visible := make(chan commit, 1)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	fixture := *e
+	fixture.startObservedRPC(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		create, ok := req.(*bookingv1.CreateReservationRequest)
+		if !ok || create.GetRequestKey() != key {
+			return next(ctx, req)
+		}
+		if calls.Add(1) != 1 {
+			return next(ctx, req)
+		}
+		reply, err := next(ctx, req)
+		if err == nil {
+			created, ok := reply.(*bookingv1.CreateReservationResponse)
+			var id string
+			readErr := e.owner.QueryRow(ctx, `SELECT reservation_id FROM reservations JOIN customers ON customer_id = account_id
+				WHERE subject = 'employee' AND office = 'west' AND request_key = $1 AND room = 'R2'`, key).Scan(&id)
+			if ok && readErr == nil && ctx.Err() == nil && id == created.GetId() {
+				visible <- commit{id: id, seen: time.Now()}
+			}
+			<-release
+		}
+		return reply, err
+	})
+	observed := &observedBookingClient{key: key}
+	first := fixture.anotherPortal(t, observed)
+	second := fixture.anotherPortal(t, nil)
+	if st, _, _ := first.post(t, e.empToken, uuid.New().String(), "Control"); st != http.StatusCreated {
+		t.Fatalf("undelayed creation returned HTTP %d", st)
+	}
+
+	earliestDeadline := time.Now().Add(bookingRPCTimeout)
+	st, h, body := first.post(t, e.empToken, key, "R2")
+	observed.checkTimeout(t, false)
+	var id string
+	select {
+	case row := <-visible:
+		if !row.seen.Before(earliestDeadline) {
+			t.Fatal("reservation visibility was not confirmed within the RPC budget")
+		}
+		id = row.id
+	default:
+		t.Fatal("committed reservation matching the successful RPC reply was not visible before timeout")
+	}
+	probe.CheckDelegationProblem(t, st, h, body, http.StatusInternalServerError, "outcome_unknown",
+		id, key, "R2", e.empToken, bookingPortalSecret, fixture.rpcAddr)
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("handler entered %d times before explicit replay, want 1", n)
+	}
+	unblock()
+
+	st, h, body = second.post(t, e.empToken, key, "R2")
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("handler entered %d times after explicit replay, want 2", n)
+	}
+	var created api.Created
+	location := h.Get("Location")
+	if st != http.StatusCreated || json.Unmarshal(body, &created) != nil || created.ID != id || location != reservations+"/"+id {
+		t.Fatalf("explicit replay did not restore the committed reservation and Location (HTTP %d)", st)
+	}
+	st, _, body = second.get(t, e.empToken, location)
+	var got api.Reservation
+	if st != http.StatusOK || json.Unmarshal(body, &got) != nil || got.ID != id || got.Room != "R2" {
+		t.Fatalf("GET Location did not restore the original room (HTTP %d)", st)
+	}
+	var byKey, byRoom int
+	check(t, e.owner.QueryRow(ctx, `SELECT count(*) FILTER (WHERE subject = 'employee' AND request_key = $1),
+		count(*) FILTER (WHERE room = 'R2') FROM reservations JOIN customers ON customer_id = account_id
+		WHERE office = 'west'`, key).Scan(&byKey, &byRoom))
+	if byKey != 1 || byRoom != 1 {
+		t.Fatalf("reservations by scoped key = %d, by room = %d, want one each", byKey, byRoom)
 	}
 }
 
@@ -646,5 +847,6 @@ func TestBookingDelegation(t *testing.T) {
 	env.testDelegationScopes(t)
 	env.testPolicyAndRevocation(t)
 	env.testErrorTranslationAndCommitUnknown(t)
+	t.Run("LostReply", env.testLostReply)
 	env.testReadinessAndShutdownLogs(t)
 }

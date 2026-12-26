@@ -39,6 +39,7 @@ import (
 	invitationsrpc "example.com/backend/examples/invitations/rpc"
 	"example.com/backend/examples/invitations/rpc/gen/invitationsv1"
 	"example.com/backend/internal/platform/delegation"
+	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
@@ -179,32 +180,32 @@ func servePortalChild(t *testing.T) {
 		ListenOn: os.Getenv("TEST_DELEG_LISTEN"), TimeoutMillis: 3000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 	}
-	conn, err := rpcclient.ConnectTLS("invitations",
-		rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
-		rpcclient.Target{Target: os.Getenv("TEST_DELEG_TARGET"), TimeoutMillis: 2000},
-		peer.TLS{
-			CAFile:   filepath.Join(dir, "ca.pem"),
-			CertFile: filepath.Join(dir, "portal.test.pem"),
-			KeyFile:  filepath.Join(dir, "portal.test.key"),
-		}, "server.test")
-	check(t, err)
-	defer conn.Close()
-
 	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
 		ClientID: "portal-api", ClientSecret: portalExchangeSecret, Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
 	})
 	check(t, err)
+	target, conn, err := invitationsrpc.OpenTarget(ex, unary.Destination{
+		Name: "invitations", ServerName: "server.test",
+		Caller: rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
+		Peer:   rpcclient.Target{Target: os.Getenv("TEST_DELEG_TARGET"), TimeoutMillis: 2000},
+		TLS: peer.TLS{
+			CAFile:   filepath.Join(dir, "ca.pem"),
+			CertFile: filepath.Join(dir, "portal.test.pem"),
+			KeyFile:  filepath.Join(dir, "portal.test.key"),
+		},
+	})
+	check(t, err)
+	defer conn.Close()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	server, err := invitationsrpc.MountPortal(ctx, invitationsrpc.PortalConfig{
-		Server:     srvCfg,
-		TLS:        web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
-		Profile:    identity.Profile{ClientID: "frontend-web", Audience: "portal-api"},
-		TargetName: "invitations",
-		Ready:      func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) },
-	}, trust, ex, invitationsv1.NewInvitationsServiceClient(conn))
+		Server:  srvCfg,
+		TLS:     web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
+		Profile: identity.Profile{ClientID: "frontend-web", Audience: "portal-api"},
+		Ready:   func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) },
+	}, trust, target)
 	check(t, err)
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -737,7 +738,7 @@ func (s *delegationSuite) testS03dLostCommitReplyAndReplicaReplayAfterRevocation
 	inv2Logs := s.stopChild(t, inv2)
 	portal2Logs := s.stopChild(t, portal2)
 	requireInvitationOutcomes(t, inv2Logs, ref, "denied", "denied", "denied", "unavailable", "replayed", "mismatch")
-	for _, private := range []string{portalExchangeSecret, renewedToken, s.site.account, s.site.team, committedID, email, "second@example.test", strings.Trim(k2, `"`)} {
+	for _, private := range []string{portalExchangeSecret, s03dToken, renewedToken, s.site.account, s.site.team, committedID, email, "second@example.test", strings.Trim(k2, `"`)} {
 		if strings.Contains(inv2Logs, private) || strings.Contains(portal2Logs, private) {
 			t.Fatal("replica logs exposed a private value")
 		}
