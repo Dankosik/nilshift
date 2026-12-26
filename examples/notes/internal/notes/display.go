@@ -98,7 +98,7 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 	detached := false
 	defer func() {
 		if !detached {
-			p.finishDisplay()
+			p.finishDisplay(ctx)
 		}
 	}()
 	key := p.displayKey(id)
@@ -116,7 +116,7 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 			detached = true
 			go func() {
 				<-ch
-				p.finishDisplay()
+				p.finishDisplay(context.Background()) //nolint:contextcheck // Detached cleanup must not retain the request.
 			}()
 			return Note{}, ctx.Err()
 		case res := <-ch:
@@ -138,8 +138,8 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 	return note, err
 }
 
-func (p *Preview) finishDisplay() {
-	activeDisplay(context.Background(), "participant", -1)
+func (p *Preview) finishDisplay(ctx context.Context) {
+	activeDisplay(ctx, "participant", -1)
 	<-p.slots
 	p.inFlight.Done()
 }
