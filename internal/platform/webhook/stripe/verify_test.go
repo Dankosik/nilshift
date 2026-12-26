@@ -25,7 +25,11 @@ func signed(body, key string, stamp time.Time) http.Header {
 func TestConfiguration(t *testing.T) {
 	valid := config(t, secret)
 	for _, cfg := range []stripe.Config{
-		{}, config(t), config(t, secret, " "), config(t, "sk_test_wrong_key"),
+		{},
+		config(t),
+		config(t, secret, " "),
+		config(t, "sk_test_wrong_key"),
+		{Source: stripe.Source{AccountID: "acct_test:other", Scope: "payments"}, SecretFiles: valid.SecretFiles},
 		{Source: stripe.Source{Scope: "payments"}, SecretFiles: valid.SecretFiles},
 		{Source: stripe.Source{AccountID: "acct_test"}, SecretFiles: valid.SecretFiles},
 	} {
@@ -79,7 +83,10 @@ func TestSignatureAndRotation(t *testing.T) {
 			t.Fatal("recheck SDK future skew behavior")
 		}
 		for name, h := range map[string]http.Header{
-			"missing": nil, "expired key": oldHeader, "too old": signed(processing, next, now.Add(-301*time.Second)), "too far ahead": future,
+			"missing":          nil,
+			"expired key":      oldHeader,
+			"too old":          signed(processing, next, now.Add(-301*time.Second)),
+			"too far ahead":    future,
 			"two headers":      {"Stripe-Signature": {newValue, newValue}},
 			"two timestamps":   {"Stripe-Signature": {"t=1," + newValue}},
 			"combined headers": {"Stripe-Signature": {newValue + ", " + newValue}},
@@ -158,7 +165,7 @@ func TestClassification(t *testing.T) {
 		{"false", "true", stripe.ErrUntrusted},
 		{"null", `"acct_other"`, stripe.ErrUntrusted},
 		{`"context":null`, `"account":"acct_other"`, stripe.ErrUntrusted},
-		{"payment_intent\",\"id", "charge\",\"id", stripe.ErrProjection},
+		{`"type":"payment_intent"`, `"type":"charge"`, stripe.ErrProjection},
 		{`"related_object"`, `"other"`, stripe.ErrProjection},
 		{`"pi_123"`, `"pi_123_secret_client"`, stripe.ErrProjection},
 		{`"pi_123"`, `"ch_123"`, stripe.ErrProjection},
@@ -221,5 +228,11 @@ func TestEquivalence(t *testing.T) {
 	other := verify(alternate, processing, "whsec_other")
 	if other.Source.ID() == original.Source.ID() || original.Equivalent(other) {
 		t.Fatal("accounts share event identity")
+	}
+	alternate.Source.AccountID = cfg.Source.AccountID
+	alternate.Source.LiveMode = true
+	live := verify(alternate, strings.Replace(processing, "false", "true", 1), "whsec_other")
+	if live.Source.ID() == original.Source.ID() || original.Equivalent(live) {
+		t.Fatal("modes share event identity")
 	}
 }

@@ -67,9 +67,9 @@ type Verifier struct {
 	secrets []string
 }
 
-func (Verifier) String() string       { return "[redacted]" }
-func (Verifier) GoString() string     { return "stripe.Verifier{[redacted]}" }
-func (Verifier) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+func (Verifier) String() string        { return "[redacted]" }
+func (Verifier) GoString() string      { return "stripe.Verifier{[redacted]}" }
+func (*Verifier) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Verifier, error) {
 	if !ValidAccountID(cfg.Source.AccountID) || !token(cfg.Source.Scope) {
