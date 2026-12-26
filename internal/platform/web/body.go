@@ -5,12 +5,13 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
+
+	"example.com/backend/internal/platform/service/strict"
 )
 
 func ReadBinary(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	values := r.Header.Values("Content-Type")
-	binary := len(values) == 1 && strings.EqualFold(values[0], "application/octet-stream") &&
+	binary := len(values) == 1 && strict.EqualFoldASCII(values[0], "application/octet-stream") &&
 		len(r.Header.Values("Content-Encoding")) == 0
 	return readBody(w, r, limit, binary)
 }

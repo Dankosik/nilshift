@@ -29,7 +29,7 @@ func TestReadBinaryHTTP1(t *testing.T) {
 	web.ConfigureServerForTest(server.Config, config().Server())
 	server.Start()
 	const start = "PUT / HTTP/1.1\r\nHost: local\r\nContent-Type: application/octet-stream\r\n"
-	const chunked = start + "Transfer-Encoding: chunked\r\n\r\n"
+	const chunked = "PUT / HTTP/1.1\r\nHost: local\r\nContent-Type: Application/Octet-Stream\r\nTransfer-Encoding: chunked\r\n\r\n"
 	conn := connect(t, server)
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
@@ -49,7 +49,7 @@ func TestReadBinaryHTTP1(t *testing.T) {
 	for _, extra := range []string{"Content-Encoding: gzip", "Content-Type: application/octet-stream"} {
 		checkResponses(t, server, start+extra+"\r\nContent-Length: 2\r\n\r\n", wantReply{415, "unsupported_media_type"})
 	}
-	for _, value := range []string{"application/json", "application/octet-stream; charset=utf-8"} {
+	for _, value := range []string{"application/json", "application/octet-stream; charset=utf-8", "application/octet-\u017ftream"} {
 		raw := "PUT / HTTP/1.1\r\nHost: local\r\nContent-Type: " + value + "\r\nContent-Length: 2\r\n\r\n" + payload
 		checkResponses(t, server, raw, wantReply{415, "unsupported_media_type"})
 	}
