@@ -56,6 +56,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		"internal/platform/telemetry",
 		"internal/platform/tlsroots",
 		"internal/platform/web",
+		"internal/platform/webhook/ingest",
 		"internal/platform/worker",
 	}
 	for _, rel := range platformDirs {
