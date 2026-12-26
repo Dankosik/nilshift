@@ -1,12 +1,22 @@
 package configerr_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
 
 	"example.com/backend/internal/platform/service/configerr"
 )
+
+func TestValidationPreservesNonConfigurationFailures(t *testing.T) {
+	for _, cause := range []error{configerr.ErrAssembly, context.Canceled, context.DeadlineExceeded} {
+		err := configerr.Validation(fmt.Errorf("private: %w", cause))
+		if !errors.Is(err, cause) || errors.Is(err, configerr.ErrInvalid) || err.Error() != cause.Error() || fmt.Sprintf("%#v", err) != cause.Error() {
+			t.Errorf("validation changed category of %v: %v", cause, err)
+		}
+	}
+}
 
 func TestDetailsRequireTypedMetadata(t *testing.T) {
 	component := configerr.New("relay")

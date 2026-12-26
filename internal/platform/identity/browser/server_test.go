@@ -64,8 +64,6 @@ func TestClosedByDefault(t *testing.T) {
 		func(c *browser.Config) { c.Origin = "https://bad_host" },
 		func(c *browser.Config) { c.Origin = "https://app.example.test." },
 		func(c *browser.Config) { c.CookieKey = nil; c.PreviousCookieKeys = nil },
-		func(c *browser.Config) { c.CookieKey = []byte{1} },
-		func(c *browser.Config) { c.PreviousCookieKeys = [][]byte{{1}} },
 	} {
 		bad := cfg
 		invalid(&bad)
@@ -80,6 +78,8 @@ func TestClosedByDefault(t *testing.T) {
 		{"ClientID", func(c *browser.Config) { c.ClientID = "" }},
 		{"Origin", func(c *browser.Config) { c.Origin = "https://accounts.example/callback" }},
 		{"ClientSecret", func(c *browser.Config) { c.ClientSecret = "" }},
+		{"CookieKey", func(c *browser.Config) { c.CookieKey = []byte{1} }},
+		{"PreviousCookieKeys", func(c *browser.Config) { c.PreviousCookieKeys = [][]byte{{1}} }},
 		{"Audience", func(c *browser.Config) { c.Audience = "" }},
 		{"AttemptTTL", func(c *browser.Config) { c.AttemptTTL = 0 }},
 		{"IdleTTL", func(c *browser.Config) { c.IdleTTL = 0 }},

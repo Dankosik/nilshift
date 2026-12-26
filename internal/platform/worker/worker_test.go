@@ -31,6 +31,13 @@ func isolateTelemetry(t *testing.T) {
 	otel.SetMeterProvider(noop.NewMeterProvider())
 }
 
+func TestLoadConfigRejectsWrongTypeAsAssembly(t *testing.T) {
+	cfg, err := worker.LoadConfig[*struct{}](t.Context(), "orders", "worker.yaml", nil)
+	if cfg != nil || !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("invalid worker settings type: got %v, %v", cfg, err)
+	}
+}
+
 func TestRunLifecycleAndDrainTimeoutLeakGuard(t *testing.T) {
 	isolateTelemetry(t)
 	fix := postgrestest.WriteFixture(t, "worker-pass-canary\n")

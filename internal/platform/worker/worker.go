@@ -140,16 +140,12 @@ func LoadConfig[C any](ctx context.Context, serviceName, defaultFile string, arg
 	var zero C
 	file, err := service.ParseConfigFlag(serviceName, defaultFile, args)
 	if err != nil {
-		return zero, fmt.Errorf("%w: %w", ErrConfig, err)
+		return zero, err
 	}
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	cfg, err := service.Load[C](file)
-	if err != nil {
-		return zero, fmt.Errorf("%w: %w", ErrConfig, err)
-	}
-	return cfg, nil
+	return service.Load[C](file)
 }
 
 func Main(exec func(ctx context.Context, args []string, stderr io.Writer) int) {

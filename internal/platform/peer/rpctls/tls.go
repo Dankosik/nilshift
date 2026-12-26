@@ -133,7 +133,7 @@ func (f TLS) baseConfig(peers []string, usage x509.ExtKeyUsage) (*tls.Config, *x
 	}
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil || pair.Leaf == nil {
-		return nil, nil, fmt.Errorf("invalid RPC key pair: %w", ErrConfig.Field("CertFile", configerr.Invalid))
+		return nil, nil, fmt.Errorf("invalid RPC key pair: %w", ErrConfig.Field("CertFile/KeyFile", configerr.Invalid))
 	}
 	if err := validateIdentity(pair.Leaf, usage, now); err != nil {
 		return nil, nil, err

@@ -125,8 +125,11 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 func buildAEADs(primary []byte, previous [][]byte) ([]cipher.AEAD, error) {
 	keys := append([][]byte{primary}, previous...)
 	aeads := make([]cipher.AEAD, 0, len(keys))
-	for _, key := range keys {
+	for i, key := range keys {
 		if len(key) != 32 {
+			if i != 0 {
+				return nil, identity.ErrConfig.Field("PreviousCookieKeys", configerr.Invalid)
+			}
 			return nil, fmt.Errorf("browser cookie key must be 32 bytes: %w", identity.ErrConfig.Field("CookieKey", configerr.Invalid))
 		}
 		block, err := aes.NewCipher(key)

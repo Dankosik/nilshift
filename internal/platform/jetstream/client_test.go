@@ -96,15 +96,15 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, ca, cert, key string
+		name, ca, cert, key, field, reason string
 	}{
-		{"missing_roots", bad + ".missing", cert, key},
-		{"malformed_roots", bad, cert, key},
-		{"malformed_certificate", ca, bad, key},
-		{"mismatched_key", ca, cert, otherKey},
-		{"oversized_roots", oversized(ca), cert, key},
-		{"oversized_certificate", ca, oversized(cert), key},
-		{"oversized_key", ca, cert, oversized(key)},
+		{"missing_roots", bad + ".missing", cert, key, "CAFile", "unreadable"},
+		{"malformed_roots", bad, cert, key, "CAFile", "invalid"},
+		{"malformed_certificate", ca, bad, key, "CertFile/KeyFile", "invalid"},
+		{"mismatched_key", ca, cert, otherKey, "CertFile/KeyFile", "invalid"},
+		{"oversized_roots", oversized(ca), cert, key, "CAFile", "unreadable"},
+		{"oversized_certificate", ca, oversized(cert), key, "CertFile", "unreadable"},
+		{"oversized_key", ca, cert, oversized(key), "KeyFile", "unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := Config{URL: "tls://localhost:4222", CAFile: tc.ca, CertFile: tc.cert, KeyFile: tc.key, InboxPrefix: "_INBOX.example"}
@@ -115,7 +115,7 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 			c, err := openWithDialer(t.Context(), cfg, tcp, openTimeout)
 			requireNoClient(t, c)
 			d, ok := configerr.Details(err)
-			if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field == "" || d.Reason == "" || err.Error() != d.String() {
+			if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field != tc.field || d.Reason != tc.reason || err.Error() != d.String() {
 				t.Fatalf("local TLS error = %v, want jetstream_config", err)
 			}
 		})

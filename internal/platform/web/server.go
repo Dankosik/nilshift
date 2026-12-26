@@ -244,7 +244,10 @@ func loadServerCert(files TLS) (*tls.Certificate, error) {
 		return nil, ErrConfig.Field("KeyFile", configerr.Unreadable)
 	}
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil || !validServerLeaf(cert.Leaf, time.Now()) {
+	if err != nil {
+		return nil, ErrConfig.Field("CertFile/KeyFile", configerr.Invalid)
+	}
+	if !validServerLeaf(cert.Leaf, time.Now()) {
 		return nil, ErrConfig.Field("CertFile", configerr.Invalid)
 	}
 	return &cert, nil

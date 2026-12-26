@@ -249,7 +249,7 @@ func (cfg Config) clientCertificate() (tls.Certificate, error) {
 	}
 	pair, err := tls.X509KeyPair(cert, key)
 	if err != nil {
-		return tls.Certificate{}, ErrConfig.Field("CertFile", configerr.Invalid)
+		return tls.Certificate{}, ErrConfig.Field("CertFile/KeyFile", configerr.Invalid)
 	}
 	return pair, nil
 }

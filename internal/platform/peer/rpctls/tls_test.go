@@ -126,7 +126,7 @@ func TestCredentialsValidationAndTrustBundle(t *testing.T) {
 			{"invalidCA", "trust bundle", func(f *rpctls.TLS, _ *string) { f.CAFile = f.KeyFile }},
 			{"leafAsCA", "trust bundle", func(f *rpctls.TLS, _ *string) { f.CAFile = f.CertFile }},
 			{"caWithoutCertSign", "trust bundle", func(f *rpctls.TLS, _ *string) { f.CAFile = filepath.Join(dir, "ca-nosign.pem") }},
-			{"mismatch", "key pair", func(f *rpctls.TLS, _ *string) { f.CertFile = f.CAFile }},
+			{"mismatch", "CertFile/KeyFile", func(f *rpctls.TLS, _ *string) { f.CertFile = f.CAFile }},
 			{"missingCA", "CAFile", func(f *rpctls.TLS, _ *string) { f.CAFile = filepath.Join(dir, "missing") }},
 			{"missingCert", "CertFile", func(f *rpctls.TLS, _ *string) { f.CertFile = filepath.Join(dir, "missing") }},
 			{"missingKey", "KeyFile", func(f *rpctls.TLS, _ *string) { f.KeyFile = "" }},

@@ -19,7 +19,6 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	identity "example.com/backend/internal/platform/identity/bearer"
-
 	"example.com/backend/internal/platform/service/configerr"
 )
 

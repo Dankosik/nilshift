@@ -1,6 +1,7 @@
 package configerr
 
 import (
+	"context"
 	"errors"
 	"strconv"
 )
@@ -10,21 +11,30 @@ var (
 	ErrAssembly = errors.New("assembly_invalid")
 )
 
-type validationError struct{ cause error }
+type validationError struct{ cause, category error }
 
 func Validation(err error) error {
 	if err == nil {
 		return nil
 	}
-	return validationError{cause: err}
+	for _, category := range []error{ErrAssembly, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, category) {
+			return validationError{cause: err, category: category}
+		}
+	}
+	return validationError{cause: err, category: ErrInvalid}
 }
 
 func (e validationError) Error() string {
+	if e.category != ErrInvalid {
+		return e.category.Error()
+	}
 	d, _ := Details(e)
 	return d.String()
 }
 
-func (e validationError) Unwrap() []error { return []error{e.cause, ErrInvalid} }
+func (e validationError) GoString() string { return e.Error() }
+func (e validationError) Unwrap() []error  { return []error{e.cause, e.category} }
 
 type label string
 
@@ -37,30 +47,30 @@ const (
 	Unsupported label = "unsupported"
 )
 
-type Component struct{ name label }
+type ComponentError struct{ name label }
 
-func New(name label) Component { return Component{name: name} }
+func New(name label) ComponentError { return ComponentError{name: name} }
 
-func (c Component) Error() string { return string(c.name) + "_config" }
-func (c Component) Unwrap() error { return ErrInvalid }
+func (c ComponentError) Error() string { return string(c.name) + "_config" }
+func (ComponentError) Unwrap() error   { return ErrInvalid }
 
-func (c Component) Field(name, reason label) error {
+func (c ComponentError) Field(name, reason label) error {
 	return issue{component: c, field: name, reason: reason}
 }
 
-func (c Component) File(name label, err, invalidContent error) error {
+func (c ComponentError) File(name label, err, invalidContent error) error {
 	if errors.Is(err, invalidContent) {
 		return c.Field(name, Invalid)
 	}
 	return c.Field(name, Unreadable)
 }
 
-func (c Component) AtLine(reason label, line int) error {
+func (c ComponentError) AtLine(reason label, line int) error {
 	return issue{component: c, reason: reason, line: line}
 }
 
 type issue struct {
-	component     Component
+	component     ComponentError
 	field, reason label
 	line          int
 }
@@ -81,7 +91,7 @@ func Details(err error) (Detail, bool) {
 	if e, ok := errors.AsType[issue](err); ok {
 		return e.detail(), true
 	}
-	if c, ok := errors.AsType[Component](err); ok {
+	if c, ok := errors.AsType[ComponentError](err); ok {
 		return Detail{Component: string(c.name)}, true
 	}
 	return Detail{}, errors.Is(err, ErrInvalid)
