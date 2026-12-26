@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -17,7 +16,6 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/postgres"
-	local "example.com/backend/internal/platform/runtime"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -34,7 +32,7 @@ type Runner struct {
 	Owner       string
 	ServiceName string
 	CheckAccess func(context.Context, *pgxpool.Pool) error
-	Authorize   func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error
+	Authorize   func(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) error
 	Register    func(*Worker) *jobs.Registry
 }
 
@@ -133,37 +131,22 @@ func (r Runner) execute(ctx context.Context, args []string, stderr io.Writer, de
 	if err := r.validateProcess(); err != nil {
 		return r.report(stderr, err)
 	}
-	file, err := local.ParseConfigFlag(r.ServiceName, defaultConfig, args)
-	if err != nil {
-		return r.report(stderr, jobs.ErrConfig)
-	}
-	if err := ctx.Err(); err != nil {
-		return r.report(stderr, err)
-	}
 	var cfg Config
-	if local.Load(file, &cfg) != nil {
-		return r.report(stderr, jobs.ErrConfig)
+	if err := worker.LoadConfig(ctx, r.ServiceName, defaultConfig, args, &cfg); err != nil {
+		return r.report(stderr, err)
 	}
 	return r.report(stderr, r.runProcess(ctx, cfg))
 }
 
 func (r Runner) report(stderr io.Writer, err error) int {
-	return worker.ReportFailure(stderr, r.commandLabel(), err, reason)
+	return worker.ReportFailure(stderr, worker.CommandLabel(r.ServiceName, "relay"), err, reason)
 }
 
 func (r Runner) validateProcess() error {
-	if r.Owner == "" || strings.TrimSpace(r.Owner) != r.Owner ||
-		!telemetry.ValidServiceName(r.ServiceName) || r.Register == nil {
+	if !worker.ValidIdentity(r.Owner, r.ServiceName) || r.Register == nil {
 		return jobs.ErrRegistry
 	}
 	return nil
-}
-
-func (r Runner) commandLabel() string {
-	if !telemetry.ValidServiceName(r.ServiceName) {
-		return "relay"
-	}
-	return strings.ReplaceAll(r.ServiceName, "-", " ")
 }
 
 func (r Runner) checkStartupAccess(parent, startup context.Context, pool *pgxpool.Pool) error {

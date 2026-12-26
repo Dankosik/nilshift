@@ -88,8 +88,7 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 	if flushCtx.Err() != nil || !nc.IsConnected() {
 		return fail(openError(parent, ctx, ErrUnavailable))
 	}
-	sub, err := nc.SubscribeSync(nc.NewInbox())
-	if err != nil || nc.FlushWithContext(flushCtx) != nil || nc.LastError() != nil || !nc.IsConnected() || sub.Unsubscribe() != nil {
+	if !verifyInboxPermission(flushCtx, nc) {
 		return fail(openError(parent, ctx, ErrUnavailable))
 	}
 	client.Conn = nc
@@ -104,6 +103,20 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 	}
 	dialer.enableReconnect()
 	return client, nil
+}
+
+func verifyInboxPermission(ctx context.Context, nc *nats.Conn) bool {
+	sub, err := nc.SubscribeSync(nc.NewInbox())
+	if err != nil {
+		return false
+	}
+	if err := nc.FlushWithContext(ctx); err != nil {
+		return false
+	}
+	if nc.LastError() != nil || !nc.IsConnected() {
+		return false
+	}
+	return sub.Unsubscribe() == nil
 }
 
 func openError(parent, startup context.Context, cause error) error {

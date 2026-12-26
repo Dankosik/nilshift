@@ -68,19 +68,7 @@ const (
 )
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
-	if pool == nil {
-		return ErrAccess
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	err := postgres.CheckPredicate(ctx, pool, query, args...)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
-	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == pgerrcode.InsufficientPrivilege {
-		return ErrAccess
-	}
+	err := postgres.CheckAccess(ctx, pool, query, args...)
 	if errors.Is(err, postgres.ErrTarget) {
 		return ErrAccess
 	}

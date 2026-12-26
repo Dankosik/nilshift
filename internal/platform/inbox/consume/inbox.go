@@ -40,8 +40,7 @@ func Handle[T any](decode func(event.Message) (event.Identity, T, error), effect
 }
 
 func ApplyTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, effect func(context.Context, pgx.Tx) error) error {
-	if claim := pendingRedrive(ctx, tx, d.LogicalConsumer, id); claim != nil {
-		claim.tx = nil
+	if consumeRedrive(ctx, tx, d.LogicalConsumer, id) {
 		return effect(ctx, tx)
 	}
 	inserted, err := recordReceiptTx(ctx, tx, d, id)

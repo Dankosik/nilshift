@@ -12,7 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/endpoint"
@@ -234,6 +236,23 @@ func CheckPredicate(ctx context.Context, pool *pgxpool.Pool, query string, args 
 		return ErrTarget
 	}
 	return nil
+}
+
+func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
+	if pool == nil {
+		return ErrTarget
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := CheckPredicate(ctx, pool, query, args...)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == pgerrcode.InsufficientPrivilege {
+		return ErrTarget
+	}
+	return err
 }
 
 func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {

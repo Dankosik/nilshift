@@ -189,13 +189,13 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	pgFn := func(c *custom) postgres.Config { return c.Postgres }
 	runFn := func(context.Context, *pgxpool.Pool, custom) error { return nil }
 
-	if err := (Command[custom]{Owner: "test", Telemetry: NoTelemetry[custom], Run: runFn}).serve(t.Context(), "missing.yaml"); !errors.Is(err, ErrRegistry) {
+	if err := (Command[custom]{Owner: "test", Telemetry: NoTelemetry[custom], Run: runFn}).serve(t.Context(), []string{"-f", "missing.yaml"}); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("nil pg returned %v, want ErrRegistry", err)
 	}
-	if err := (Command[custom]{Owner: "test", Postgres: pgFn, Run: runFn}).serve(t.Context(), "missing.yaml"); !errors.Is(err, ErrRegistry) {
+	if err := (Command[custom]{Owner: "test", Postgres: pgFn, Run: runFn}).serve(t.Context(), []string{"-f", "missing.yaml"}); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("nil telemetry selector returned %v, want ErrRegistry", err)
 	}
-	if err := (Command[custom]{Owner: "test", Postgres: pgFn, Telemetry: NoTelemetry[custom]}).serve(t.Context(), "missing.yaml"); !errors.Is(err, ErrRegistry) {
+	if err := (Command[custom]{Owner: "test", Postgres: pgFn, Telemetry: NoTelemetry[custom]}).serve(t.Context(), []string{"-f", "missing.yaml"}); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("nil run returned %v, want ErrRegistry", err)
 	}
 
@@ -205,7 +205,7 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	if err := os.WriteFile(file, []byte("Postgres:\n  Address: 127.0.0.1:5432\nUnknown: value\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.serve(t.Context(), file); !errors.Is(err, ErrConfig) {
+	if err := cmd.serve(t.Context(), []string{"-f", file}); !errors.Is(err, ErrConfig) {
 		t.Fatalf("unknown YAML field returned %v, want ErrConfig", err)
 	}
 
@@ -213,7 +213,7 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	if err := os.WriteFile(strayTelemetry, []byte("Postgres:\n  Address: 127.0.0.1:5432\nTelemetry:\n  Enabled: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.serve(t.Context(), strayTelemetry); !errors.Is(err, ErrConfig) {
+	if err := cmd.serve(t.Context(), []string{"-f", strayTelemetry}); !errors.Is(err, ErrConfig) {
 		t.Fatalf("telemetry block on telemetry-free config returned %v, want ErrConfig", err)
 	}
 
@@ -232,12 +232,12 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 			return nil
 		},
 	}
-	if err := noEnter.serve(canceled, validFile); !errors.Is(err, context.Canceled) {
+	if err := noEnter.serve(canceled, []string{"-f", validFile}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("pre-canceled serve returned %v, want context.Canceled", err)
 	}
 	expired, expireCancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer expireCancel()
-	if err := noEnter.serve(expired, validFile); !errors.Is(err, context.DeadlineExceeded) {
+	if err := noEnter.serve(expired, []string{"-f", validFile}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("pre-expired serve returned %v, want context.DeadlineExceeded", err)
 	}
 }
@@ -261,7 +261,7 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 				entered = true
 				return nil
 			},
-		}).serve(t.Context(), cfgFile)
+		}).serve(t.Context(), []string{"-f", cfgFile})
 		if !errors.Is(err, telemetry.ErrConfig) {
 			t.Fatalf("invalid enabled telemetry returned %v, want telemetry.ErrConfig", err)
 		}
@@ -296,7 +296,7 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 						}
 						return nil
 					},
-				}).serve(t.Context(), cfgFile)
+				}).serve(t.Context(), []string{"-f", cfgFile})
 				if err != nil {
 					t.Fatalf("%s returned %v", tc.name, err)
 				}
@@ -324,7 +324,7 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 				}
 				return nil
 			},
-		}).serve(t.Context(), cfgFile)
+		}).serve(t.Context(), []string{"-f", cfgFile})
 		if err != nil {
 			t.Fatalf("NoTelemetry returned %v", err)
 		}
@@ -350,7 +350,7 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 				t.Fatal("run entered after mid-startup cancellation")
 				return nil
 			},
-		}).serve(ctx, cfgFile)
+		}).serve(ctx, []string{"-f", cfgFile})
 		if !errors.Is(err, context.Canceled) || errors.Is(err, telemetry.ErrConfig) {
 			t.Fatalf("mid-startup cancel across telemetry.Start returned %v, want context.Canceled", err)
 		}
@@ -560,7 +560,7 @@ func TestServeTelemetryBoundedOutageShutdown(t *testing.T) {
 				t.Fatal("run entered despite invalid postgres config")
 				return nil
 			},
-		}).serve(t.Context(), cfgFile)
+		}).serve(t.Context(), []string{"-f", cfgFile})
 		elapsed := time.Since(start)
 		if !errors.Is(err, postgres.ErrConfig) {
 			t.Fatalf("partial init postgres failure returned %v, want postgres.ErrConfig", err)
@@ -596,7 +596,7 @@ func TestServeTelemetryBoundedOutageShutdown(t *testing.T) {
 				jobstest.EmitAttemptMetrics(spanCtx)
 				return ErrAccess
 			},
-		}).serve(t.Context(), cfgFile)
+		}).serve(t.Context(), []string{"-f", cfgFile})
 		elapsed := time.Since(start)
 		if !errors.Is(err, ErrAccess) {
 			t.Fatalf("partial init run failure returned %v, want ErrAccess", err)

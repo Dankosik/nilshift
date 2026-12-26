@@ -13,7 +13,6 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
-	local "example.com/backend/internal/platform/runtime"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -197,25 +196,19 @@ type execEnv struct {
 }
 
 func (s Subscriber) fail(stderr io.Writer, err error) int {
-	return worker.ReportFailure(stderr, s.commandLabel(), err, s.reason)
+	return worker.ReportFailure(stderr, worker.CommandLabel(s.ServiceName, "subscriber"), err, s.reason)
 }
 
 func (s Subscriber) execute(ctx context.Context, env execEnv) int {
 	if s.validate() != nil {
 		return s.fail(env.stderr, ErrConfig)
 	}
-	file, err := local.ParseConfigFlag(s.ServiceName, env.defaultConfig, env.args)
-	if err != nil {
-		return s.fail(env.stderr, ErrConfig)
-	}
-	if err := ctx.Err(); err != nil {
+	var cfg Config
+	if err := worker.LoadConfig(ctx, s.ServiceName, env.defaultConfig, env.args, &cfg); err != nil {
 		return s.fail(env.stderr, err)
 	}
-	var cfg Config
-	if local.Load(file, &cfg) != nil {
-		return s.fail(env.stderr, ErrConfig)
-	}
-	if err = ctx.Err(); err == nil {
+	err := ctx.Err()
+	if err == nil {
 		err = env.run(ctx, cfg)
 	}
 	if ctx.Err() != nil && env.waitStopNotice != nil {
@@ -229,8 +222,7 @@ func (s Subscriber) execute(ctx context.Context, env execEnv) int {
 }
 
 func (s Subscriber) validate() error {
-	if s.Owner == "" || strings.TrimSpace(s.Owner) != s.Owner ||
-		!telemetry.ValidServiceName(s.ServiceName) ||
+	if !worker.ValidIdentity(s.Owner, s.ServiceName) ||
 		s.Stream == "" || strings.TrimSpace(s.Stream) != s.Stream ||
 		s.Subject == "" || strings.TrimSpace(s.Subject) != s.Subject ||
 		s.CheckAccess == nil || s.Apply == nil {
@@ -244,13 +236,6 @@ func (s Subscriber) logPrefix() string {
 		return "subscriber"
 	}
 	return strings.ReplaceAll(s.ServiceName, "-", "_")
-}
-
-func (s Subscriber) commandLabel() string {
-	if !telemetry.ValidServiceName(s.ServiceName) {
-		return "subscriber"
-	}
-	return strings.ReplaceAll(s.ServiceName, "-", " ")
 }
 
 func (s Subscriber) readyEvent() string    { return s.logPrefix() + "_ready" }

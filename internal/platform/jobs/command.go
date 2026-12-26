@@ -2,12 +2,12 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"io"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
-	local "example.com/backend/internal/platform/runtime"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -46,27 +46,19 @@ func (c Command[C]) Main() {
 }
 
 func (c Command[C]) execute(ctx context.Context, args []string, stderr io.Writer) int {
-	var err error
-	if c.Postgres == nil || c.Telemetry == nil || c.Run == nil {
-		err = ErrRegistry
-	} else if file, flagErr := local.ParseConfigFlag(c.Owner+"-jobs", c.ConfigFile, args); flagErr != nil {
-		err = ErrConfig
-	} else {
-		err = c.serve(ctx, file)
-	}
-	return worker.ReportFailure(stderr, c.Owner+" jobs", err, StartupReason)
+	return worker.ReportFailure(stderr, c.Owner+" jobs", c.serve(ctx, args), StartupReason)
 }
 
-func (c Command[C]) serve(ctx context.Context, file string) error {
+func (c Command[C]) serve(ctx context.Context, args []string) error {
 	if c.Postgres == nil || c.Telemetry == nil || c.Run == nil {
 		return ErrRegistry
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	var cfg C
-	if err := local.Load(file, &cfg); err != nil {
-		return ErrConfig
+	if err := worker.LoadConfig(ctx, c.Owner+"-jobs", c.ConfigFile, args, &cfg); err != nil {
+		if errors.Is(err, worker.ErrConfig) {
+			return ErrConfig
+		}
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
