@@ -336,13 +336,13 @@ func TestClosedByDefault(t *testing.T) {
 }
 
 func TestZeroBrowserServerFailsClosed(t *testing.T) {
-	if err := browser.PruneSessions(t.Context(), nil); !errors.Is(err, identity.ErrUnavailable) {
+	if _, err := browser.PruneSessions(t.Context(), nil); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("PruneSessions(nil) = %v, want ErrUnavailable", err)
 	}
 	pool := postgrestest.UnreachablePool(t)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := browser.PruneSessions(canceled, pool); !errors.Is(err, context.Canceled) {
+	if _, err := browser.PruneSessions(canceled, pool); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled PruneSessions = %v, want context.Canceled", err)
 	}
 	depCfg, err := pgxpool.ParseConfig("postgres://localhost:1/test?sslmode=disable")
@@ -355,7 +355,7 @@ func TestZeroBrowserServerFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer depPool.Close()
-	if err := browser.PruneSessions(t.Context(), depPool); !errors.Is(err, identity.ErrUnavailable) {
+	if _, err := browser.PruneSessions(t.Context(), depPool); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("internal timeout PruneSessions = %v, want ErrUnavailable", err)
 	}
 	if browser.Ready(t.Context(), nil) || browser.Ready(t.Context(), depPool) {

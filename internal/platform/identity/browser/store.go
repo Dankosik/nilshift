@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -17,9 +16,10 @@ import (
 )
 
 const (
-	pruneBatch    = 1000
-	activeSession = `idle_until > clock_timestamp() AND absolute_until > clock_timestamp()`
-	readyQuery    = `SELECT NOT pg_is_in_recovery()
+	pruneBatch     = 1000
+	expiredSession = `LEAST(idle_until, absolute_until) <= statement_timestamp()`
+	activeSession  = `idle_until > clock_timestamp() AND absolute_until > clock_timestamp()`
+	readyQuery     = `SELECT NOT pg_is_in_recovery()
 		AND NOT current_setting('transaction_read_only')::boolean
 		AND has_table_privilege('identity_sessions', 'SELECT')
 		AND has_table_privilege('identity_sessions', 'INSERT')
@@ -158,28 +158,48 @@ func dbErr(ctx context.Context) error {
 	return identity.ErrUnavailable
 }
 
-func PruneSessions(ctx context.Context, pool *pgxpool.Pool) error {
+func PreviewSessions(ctx context.Context, pool *pgxpool.Pool) (eligible int64, oldestSeconds *float64, err error) {
 	if pool == nil {
-		return fmt.Errorf("prune identity sessions: pool is nil: %w", identity.ErrUnavailable)
+		return 0, nil, identity.ErrUnavailable
 	}
+	const query = `SELECT count(*),
+			extract(epoch FROM statement_timestamp() - min(LEAST(idle_until, absolute_until)))::float8
+		FROM identity_sessions WHERE ` + expiredSession + `
+		HAVING NOT pg_is_in_recovery()`
+	if err := pool.QueryRow(ctx, query).Scan(&eligible, &oldestSeconds); err != nil {
+		return 0, nil, dbErr(ctx)
+	}
+	return eligible, oldestSeconds, nil
+}
+
+func PruneSessions(ctx context.Context, pool *pgxpool.Pool) (confirmed int64, err error) {
 	const query = `WITH batch AS (
 			SELECT cookie_hash FROM identity_sessions
-			WHERE NOT (` + activeSession + `)
+			WHERE ` + expiredSession + `
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM identity_sessions USING batch
 		WHERE identity_sessions.cookie_hash=batch.cookie_hash`
 	for {
-		tag, err := pool.Exec(ctx, query, pruneBatch)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ctxErr
-			}
-			return fmt.Errorf("prune identity sessions: %w", identity.ErrUnavailable)
+		if err := ctx.Err(); err != nil {
+			return confirmed, err
 		}
-		if tag.RowsAffected() < pruneBatch {
-			return nil
+		var removed int64
+		err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, query, pruneBatch)
+			removed = tag.RowsAffected()
+			return err
+		})
+		if errors.Is(err, postgres.ErrCommitUnknown) {
+			return confirmed, postgres.ErrCommitUnknown
+		}
+		if err != nil {
+			return confirmed, dbErr(ctx)
+		}
+		confirmed += removed
+		if removed < pruneBatch {
+			return confirmed, nil
 		}
 	}
 }

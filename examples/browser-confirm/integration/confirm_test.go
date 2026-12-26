@@ -36,7 +36,8 @@ const (
 )
 
 func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
-	pool := identitytest.Pool(t, pgtest.Start(t).AdminDSN("postgres"))
+	cluster := pgtest.Start(t)
+	pool := identitytest.Pool(t, cluster.AdminDSN("postgres"))
 	identitytest.Apply(t, pool, auth+"schema.sql", schemaSQL)
 	grants := identitytest.ReadSQL(t, "examples/browser-confirm/grants.sql")
 	ctx := t.Context()
@@ -66,6 +67,9 @@ func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 	if !svc.Ready(ctx, rolePool) {
 		t.Fatal("ready returned false under least-privilege app role")
 	}
+	t.Run("session cleanup", func(t *testing.T) {
+		testSessionCleanup(t, cluster, rolePool)
+	})
 	tag, err := rolePool.Exec(ctx, `INSERT INTO confirmations(account_id, value)
 		SELECT account_id, 5 FROM employees WHERE issuer = 'issuer' AND subject = 'employee'`)
 	if err != nil || tag.RowsAffected() != 1 {
@@ -87,6 +91,12 @@ func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 		}
 		if svc.Ready(ctx, rolePool) {
 			t.Fatalf("ready returned true after revoking %s on %s", revoke.priv, revoke.table)
+		}
+		if revoke.table == "identity_sessions" {
+			got, err := browserconfirm.RunSessionCleanup(ctx, rolePool, "execute", time.Second)
+			if !errors.Is(err, identity.ErrUnavailable) || got.Outcome != "error" || !got.LastSuccessAt.IsZero() {
+				t.Fatalf("cleanup without DELETE = %+v, %v", got, err)
+			}
 		}
 		if _, err := pool.Exec(ctx, "GRANT "+revoke.priv+" ON "+revoke.table+" TO "+role); err != nil {
 			t.Fatal(err)
