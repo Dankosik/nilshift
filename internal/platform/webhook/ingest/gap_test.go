@@ -1,0 +1,30 @@
+package ingest_test
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"example.com/backend/internal/platform/webhook/ingest"
+)
+
+func TestGapRequiresVerifiedHistory(t *testing.T) {
+	start := time.Date(2026, 3, 9, 13, 0, 0, 0, time.UTC)
+	g := ingest.Gap{SourceID: "shop", Start: start, End: start.Add(time.Hour)}
+	err := g.Check(t.Context(), nil, "shop")
+	if !errors.Is(err, ingest.ErrRestore) || !strings.Contains(err.Error(), "[2026-03-09T13:00:00Z, 2026-03-09T14:00:00Z)") {
+		t.Fatalf("restore handoff missing affected interval: %v", err)
+	}
+	g.HistoryVerified = true
+	if err := g.Check(t.Context(), nil, "other"); err == nil {
+		t.Fatal("accepted a different source")
+	}
+	if err := g.Check(t.Context(), nil, "shop"); err != nil {
+		t.Fatalf("status-only inquiry rejected: %v", err)
+	}
+	g.End = g.Start
+	if err := g.Check(t.Context(), nil, "shop"); err == nil {
+		t.Fatal("accepted an empty interval")
+	}
+}
