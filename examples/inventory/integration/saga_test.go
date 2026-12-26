@@ -824,14 +824,16 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 	relay := startSagaProc(t, e.payRelayBin, "-f", e.paymentsRelayConfig(t))
 	sub := startSagaProc(t, e.invSubBin, "-f", e.inventorySubscriberConfig(t))
 
-	e.waitCond(t, e.payAdmin, `SELECT EXISTS (SELECT FROM app.river_job
-		WHERE kind='payment_reconcile_v1' AND state='cancelled')`)
-	for count := 1; count <= 2; count++ {
+	e.waitCond(t, e.payAdmin, `SELECT status='processing' AND inquiry_count=1
+		AND COALESCE((SELECT bool_and(state='completed' AND attempt=1 AND coalesce(cardinality(errors),0)=0)
+			FROM app.river_job WHERE kind='payment_reconcile_v1' AND id > $2), false)
+		FROM app.payments WHERE payment_id=$1`, p1, originalJob)
+	for i, wantState := range []string{"cancelled", "completed"} {
 		e.assertPaymentRows(t, ctx, p1, "processing", 0, 0)
 		assertSignal(t, e.payAdmin, `SELECT last_error_code='payment_review' AND inquiry_count=$2
 			AND provider_name=$3 AND provider_charge_id=$4 AND river_job_id=$5 AND outcome_event_id IS NULL
 			AND NOT EXISTS (SELECT FROM app.river_job WHERE kind='publish_event_v1')
-			FROM app.payments WHERE payment_id=$1`, p1, count, provName, chargeID, originalJob)
+			FROM app.payments WHERE payment_id=$1`, p1, i+1, provName, chargeID, originalJob)
 		e.assertNoDecision(t, ctx, e.tenant, r1.ID)
 		e.assertStock(t, ctx, e.tenant, sku, 1, 0)
 		var jobID int64
@@ -844,7 +846,7 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		e.waitCond(t, e.payAdmin, `SELECT state IN ('cancelled','completed') FROM app.river_job WHERE id=$1`, jobID)
+		e.waitCond(t, e.payAdmin, `SELECT state::text=$2 FROM app.river_job WHERE id=$1`, jobID, wantState)
 	}
 	e.waitCond(t, e.invAdmin, "SELECT EXISTS (SELECT FROM app.stock_reservation_decision WHERE tenant_id = $1 AND reservation_id = $2)", e.tenant, r1.ID)
 	e.waitCond(t, e.payRO, "SELECT outbox_job_state = 'completed' FROM diagnostics.payments_saga WHERE payment_id = $1", p1)
