@@ -18,6 +18,7 @@ import (
 
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func newTestServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, resend.Config, string) {
@@ -106,7 +107,9 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 			cfg := valid
 			tc.mutate(&cfg)
 			client, err := resend.New(cfg)
-			if client != nil || !errors.Is(err, resend.ErrConfig) || err.Error() != "field "+tc.field+": resend_config" {
+			d, ok := configerr.Details(err)
+			if client != nil || !errors.Is(err, resend.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) ||
+				!ok || d.Component != "resend" || d.Field != tc.field || d.Reason == "" || err.Error() != d.String() {
 				t.Fatalf("New(%s) = %v, want resend.ErrConfig identifying only %s", tc.name, err, tc.field)
 			}
 			if logBuf.Len() != 0 {

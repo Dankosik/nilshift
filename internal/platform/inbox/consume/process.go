@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 var (
@@ -22,7 +23,7 @@ func Process(ctx context.Context, pool *pgxpool.Pool, d Delivery, apply Apply) e
 
 func process(ctx, work context.Context, pool *pgxpool.Pool, d Delivery, apply Apply) error {
 	if apply == nil {
-		return ErrConfig
+		return configerr.ErrAssembly
 	}
 	if pool == nil {
 		return ErrAccess
@@ -54,7 +55,7 @@ func process(ctx, work context.Context, pool *pgxpool.Pool, d Delivery, apply Ap
 
 func Transact(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) error {
 	if work == nil {
-		return ErrConfig
+		return configerr.ErrAssembly
 	}
 	if pool == nil {
 		return ErrAccess

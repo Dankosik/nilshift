@@ -42,14 +42,20 @@ func TestStandaloneCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	duplicate := filepath.Join(dir, "duplicate.yaml")
+	if err := os.WriteFile(duplicate, []byte(marker+": first\n"+marker+": second\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name string
 		args []string
+		want string
 	}{
-		{"invalidConfig", []string{"-f", invalid}},
-		{"duplicate", []string{"-f", marker, "-f", defaultFile}},
-		{"positional", []string{marker}},
-		{"unknown", []string{"-" + marker}},
+		{"invalidConfig", []string{"-f", invalid}, "reason=schema"},
+		{"duplicateKey", []string{"-f", duplicate}, "reason=duplicate_key line=2"},
+		{"duplicate", []string{"-f", marker, "-f", defaultFile}, "field=-f reason=conflict"},
+		{"positional", []string{marker}, "reason=invalid_flags"},
+		{"unknown", []string{"-" + marker}, "reason=invalid_flags"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -59,7 +65,7 @@ func TestStandaloneCommand(t *testing.T) {
 			output, err := cmd.CombinedOutput()
 			exitErr, ok := errors.AsType[*exec.ExitError](err)
 			logs := string(output)
-			if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 || !strings.Contains(logs, "standalone failed to start or close") ||
+			if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 || logs != "standalone configuration_invalid component=config "+tc.want+"\n" ||
 				strings.Contains(logs, marker) || strings.Contains(logs, addr) || strings.Contains(logs, customAddr) {
 				t.Fatalf("expected a safe configuration refusal with exit status 1, got %v %q", err, logs)
 			}

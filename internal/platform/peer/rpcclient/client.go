@@ -22,6 +22,7 @@ import (
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const (
@@ -58,7 +59,7 @@ func parseOptions(opts []Option) (clientOptions, error) {
 	var parsed clientOptions
 	for _, opt := range opts {
 		if opt == nil {
-			return clientOptions{}, errors.New("RPC client option must not be nil")
+			return clientOptions{}, configerr.ErrAssembly
 		}
 		opt(&parsed)
 	}
@@ -105,10 +106,10 @@ func ConnectWorkerTLS(peerName string, maxBytes int64, target Target, files rpct
 		return nil, err
 	}
 	if _, _, err := endpoint.Target(target.Target); err != nil {
-		return nil, err
+		return nil, rpctls.ErrConfig.Field("Target", configerr.Invalid)
 	}
 	if target.TimeoutMillis < minWorkerTimeoutMillis || target.TimeoutMillis > maxWorkerTimeoutMillis {
-		return nil, errors.New("RPC client timeout must be 100..10000ms")
+		return nil, rpctls.ErrConfig.Field("TimeoutMillis", configerr.OutOfRange)
 	}
 	parsed, err := parseOptions(opts)
 	if err != nil {
@@ -119,7 +120,7 @@ func ConnectWorkerTLS(peerName string, maxBytes int64, target Target, files rpct
 
 func validatePeerName(peerName string) error {
 	if !peerNamePattern.MatchString(peerName) {
-		return errors.New("RPC peer name must be a lowercase identifier")
+		return rpctls.ErrConfig.Field("PeerName", configerr.Invalid)
 	}
 	return nil
 }

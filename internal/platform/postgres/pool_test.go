@@ -17,6 +17,7 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const filePassword = " pgxTestCanary+%?&user=other@host "
@@ -255,7 +256,7 @@ func TestConstructorsRequireTheSelectedOwnerAndRole(t *testing.T) {
 
 func TestConstructorsRequireLiveBoundedContext(t *testing.T) {
 	ctx, cfg, _ := testConfig(t)
-	requireRefusal(t, context.WithoutCancel(ctx), cfg.Database, cfg, postgres.ErrConfig)
+	requireRefusal(t, context.WithoutCancel(ctx), cfg.Database, cfg, configerr.ErrAssembly)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	requireRefusal(t, canceled, cfg.Database, cfg, context.Canceled)
@@ -313,7 +314,12 @@ func TestConfigErrorsIdentifyFieldsWithoutValues(t *testing.T) {
 		if pool != nil {
 			pool.Close()
 		}
-		if pool != nil || !errors.Is(err, postgres.ErrConfig) || err.Error() != "invalid "+field+": postgres_config" {
+		reason := "unreadable"
+		if field == "Address" {
+			reason = "invalid"
+		}
+		if pool != nil || !errors.Is(err, postgres.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) ||
+			err.Error() != "configuration_invalid component=postgres field="+field+" reason="+reason {
 			t.Errorf("%s returned pool=%t err=%v, want only field and ErrConfig", field, pool != nil, err)
 		}
 	}
@@ -533,7 +539,7 @@ func TestConfigCustomAndInvalidTimeouts(t *testing.T) {
 				if pool != nil {
 					pool.Close()
 				}
-				want := tc.field + " (milliseconds): postgres_config"
+				want := "configuration_invalid component=postgres field=" + tc.field + " reason=out_of_range"
 				if pool != nil || !errors.Is(err, postgres.ErrConfig) || err.Error() != want {
 					t.Errorf("%s returned handle=%t, err=%v, want nil and %q wrapping ErrConfig", ctor.role, pool != nil, err, want)
 				}

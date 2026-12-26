@@ -16,6 +16,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 )
 
@@ -39,8 +40,8 @@ func collectManualMetrics(t *testing.T, reader *sdkmetric.ManualReader) map[stri
 
 func TestObserveRuntimeRejectsNilProvider(t *testing.T) {
 	stop, err := telemetry.ObserveRuntime(nil)
-	if !errors.Is(err, telemetry.ErrConfig) || stop != nil {
-		t.Fatalf("ObserveRuntime(nil) = (nonNil=%t, %v), want (false, ErrConfig)", stop != nil, err)
+	if !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) || stop != nil {
+		t.Fatalf("ObserveRuntime(nil) = (nonNil=%t, %v), want (false, ErrAssembly)", stop != nil, err)
 	}
 }
 

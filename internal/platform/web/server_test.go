@@ -32,6 +32,7 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/telemetry/otelviews"
 	"example.com/backend/internal/platform/web"
@@ -1428,14 +1429,21 @@ func TestNewProtectedTrustAndHealthProbeBoundaries(t *testing.T) {
 	}{
 		{"missing_server_auth_eku", clientOnlyFiles},
 		{"oversize_key", oversize},
+		{"wrong_key", web.TLS{CertFile: validFiles.CertFile, KeyFile: validFiles.CertFile}},
 		{"expired_cert", expiredFiles},
 		{"not_yet_valid_cert", futureFiles},
 		{"dir_as_cert", web.TLS{CertFile: dir, KeyFile: validFiles.KeyFile}},
 		{"dir_as_key", web.TLS{CertFile: validFiles.CertFile, KeyFile: dir}},
 	} {
 		t.Run("trust/"+tc.name, func(t *testing.T) {
-			if _, err := web.NewWithAuth(t.Context(), httpsCfg, http.NewServeMux(), authMW, authReady, web.WithTLS(tc.files)); !errors.Is(err, web.ErrTrust) {
-				t.Fatalf("NewWithAuth(%s) = %v, want ErrTrust", tc.name, err)
+			_, err := web.NewWithAuth(t.Context(), httpsCfg, http.NewServeMux(), authMW, authReady, web.WithTLS(tc.files))
+			if tc.name == "wrong_key" {
+				if d, ok := configerr.Details(err); !ok || d.Field != "CertFile/KeyFile" {
+					t.Errorf("key pair failure blamed a single file: %v", err)
+				}
+			}
+			if !errors.Is(err, web.ErrConfig) || errors.Is(err, web.ErrTrust) {
+				t.Fatalf("NewWithAuth(%s) = %v, want ErrConfig", tc.name, err)
 			}
 		})
 	}

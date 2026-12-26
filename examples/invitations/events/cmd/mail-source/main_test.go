@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/peer"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func TestFailureCauseRedactsAndMaps(t *testing.T) {
@@ -17,7 +18,7 @@ func TestFailureCauseRedactsAndMaps(t *testing.T) {
 		err  error
 		want string
 	}{
-		{errConfig, "configuration_invalid"},
+		{configerr.ErrInvalid, "configuration_invalid"},
 		{errPostgres, "postgres_startup_failed"},
 		{errStartup, "rpc_startup_failed"},
 		{peer.ErrListen, peer.ErrListen.Error()},
@@ -39,8 +40,8 @@ func TestFailureCauseRedactsAndMaps(t *testing.T) {
 
 	missing := filepath.Join(t.TempDir(), "absent-secret-path.yaml")
 	err := run(missing)
-	if !errors.Is(err, errConfig) || failureCause(err) != "configuration_invalid" || strings.Contains(err.Error(), missing) {
-		t.Fatalf("run(missing) = %v, want redacted errConfig", err)
+	if !errors.Is(err, configerr.ErrInvalid) || failureCause(err) != "configuration_invalid component=config reason=unreadable" || strings.Contains(err.Error(), missing) {
+		t.Fatalf("run(missing) = %v, want redacted configuration error", err)
 	}
 
 	canceled, cancel := context.WithCancel(t.Context())
@@ -70,8 +71,8 @@ func TestParseConfigFlag(t *testing.T) {
 		{"-f", "source.yaml", "extra"},
 		{"-unknown"},
 	} {
-		if _, err := parseConfigFlag(args); !errors.Is(err, errConfig) {
-			t.Fatalf("parseConfigFlag(%v) = %v, want errConfig", args, err)
+		if _, err := parseConfigFlag(args); !errors.Is(err, configerr.ErrInvalid) {
+			t.Fatalf("parseConfigFlag(%v) = %v, want configuration error", args, err)
 		}
 	}
 }

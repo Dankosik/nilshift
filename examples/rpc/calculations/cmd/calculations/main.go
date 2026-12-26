@@ -14,18 +14,26 @@ import (
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
 func main() {
 	slog.SetDefault(service.NewLogger(os.Stdout))
 	file, err := service.ParseConfigFlag("calculations", "examples/rpc/calculations/etc/calculations.yaml", os.Args[1:])
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "calculations startup or shutdown failed")
-		os.Exit(1)
+	if err == nil {
+		err = run(file)
 	}
-	if err := run(file); err != nil {
-		fmt.Fprintln(os.Stderr, "calculations startup or shutdown failed")
+	if err != nil {
+		if errors.Is(err, web.ErrListen) {
+			fmt.Fprintln(os.Stderr, "calculations listen_failed")
+		} else {
+			reason, ok := configerr.Diagnostic(err)
+			if !ok {
+				reason = "startup or shutdown failed"
+			}
+			fmt.Fprintln(os.Stderr, "calculations", reason)
+		}
 		os.Exit(1)
 	}
 }

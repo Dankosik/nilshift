@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/otelmetric"
 	"example.com/backend/internal/platform/web"
 )
@@ -73,8 +74,11 @@ func RecordAuthSourceError(ctx context.Context, reason AuthSourceReason) {
 }
 
 func Bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) http.Handler, error) {
-	if trust == nil || trust.Issuer() == "" || !ValidScope(scope) {
-		return nil, fmt.Errorf("bearer requires a trust source and one scope: %w", ErrConfig)
+	if trust == nil || trust.Issuer() == "" {
+		return nil, fmt.Errorf("bearer requires a trust source: %w", configerr.ErrAssembly)
+	}
+	if !ValidScope(scope) {
+		return nil, ErrConfig.Field("Scope", configerr.Invalid)
 	}
 	if err := profile.Validate(); err != nil {
 		return nil, err

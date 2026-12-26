@@ -10,6 +10,7 @@ import (
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -20,7 +21,7 @@ type Config struct {
 
 func (c Config) Validate() error {
 	if !strict.ValidUUID(c.TeamID) {
-		return bearerapi.ErrConfig
+		return configerr.New("invitations").Field("TeamID", configerr.Invalid)
 	}
 	return nil
 }
@@ -61,7 +62,7 @@ func mount(profile svc.Profile, registerResend func(*http.ServeMux, *svc.Service
 		}
 		service, err := svc.NewServiceContext(c.MaxBytes, c.TeamID, inv)
 		if err != nil {
-			return bearerapi.Checks{}, bearerapi.ErrConfig
+			return bearerapi.Checks{}, configerr.ErrAssembly
 		}
 		handler.Mount(mux, service)
 		if registerResend != nil {

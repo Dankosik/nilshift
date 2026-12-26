@@ -20,6 +20,7 @@ import (
 	"example.com/backend/internal/platform/delegation"
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
@@ -99,8 +100,12 @@ func TestExchangerConfigurationAndZeroValue(t *testing.T) {
 		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: "s", Timeout: 0, MaxBytes: 4096, Targets: targets}},
 		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: "s", Timeout: time.Second, MaxBytes: 0, Targets: targets}},
 	} {
-		if ex, err := delegation.NewExchanger(tc.trust, tc.cfg); ex != nil || !errors.Is(err, identity.ErrConfig) {
-			t.Fatalf("invalid exchanger configuration got (%v, %v), want ErrConfig", ex, err)
+		want := error(identity.ErrConfig)
+		if tc.trust == nil || tc.trust.Issuer() == "" {
+			want = configerr.ErrAssembly
+		}
+		if ex, err := delegation.NewExchanger(tc.trust, tc.cfg); ex != nil || !errors.Is(err, want) {
+			t.Fatalf("invalid exchanger configuration got (%v, %v), want %v", ex, err, want)
 		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/peer/rpctls"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -34,7 +35,7 @@ func (c Config) Timeout() time.Duration {
 
 func Connect(cfg Config, tlsCfg rpctls.TLS) (*grpc.ClientConn, error) {
 	if cfg.TimeoutMillis < minTimeoutMillis || cfg.TimeoutMillis > mailworker.MaxPrepareTimeout.Milliseconds() {
-		return nil, jobs.ErrConfig
+		return nil, jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.OutOfRange)
 	}
 	return rpcclient.ConnectWorkerTLS("invitations", maxResponseBytes,
 		rpcclient.Target{Target: cfg.Target, TimeoutMillis: cfg.TimeoutMillis},

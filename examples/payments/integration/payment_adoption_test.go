@@ -193,8 +193,8 @@ func verifyPaymentsStandaloneRuntime(t *testing.T, productDir, binDir, runtimeDi
 		binary string
 		want   string
 	}{
-		{"api_missing_flag", apiBin, "configuration_invalid"},
-		{"worker_missing_flag_at_changed_root", workerBin, "worker_config_invalid"},
+		{"api_missing_flag", apiBin, "configuration_invalid component=config field=-f reason=required"},
+		{"worker_missing_flag_at_changed_root", workerBin, "configuration_invalid component=config reason=unreadable"},
 	} {
 		out, err := runCommandCleanPG(t, productDir, tc.binary)
 		if err == nil || !strings.Contains(out, tc.want) {

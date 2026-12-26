@@ -22,6 +22,7 @@ import (
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 )
@@ -245,8 +246,12 @@ func TestBearerRequiresConfiguration(t *testing.T) {
 		{trust, profile, ""},
 		{trust, profile, "read create"},
 	} {
-		if mw, err := identity.Bearer(tc.trust, tc.profile, tc.scope); mw != nil || !errors.Is(err, identity.ErrConfig) {
-			t.Fatalf("incomplete bearer configuration = (mw!=nil:%t, %v), want nil middleware and ErrConfig", mw != nil, err)
+		want := error(identity.ErrConfig)
+		if tc.trust == nil || tc.trust.Issuer() == "" {
+			want = configerr.ErrAssembly
+		}
+		if mw, err := identity.Bearer(tc.trust, tc.profile, tc.scope); mw != nil || !errors.Is(err, want) {
+			t.Fatalf("incomplete bearer configuration = (mw!=nil:%t, %v), want nil middleware and %v", mw != nil, err, want)
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -22,6 +23,7 @@ import (
 
 	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltrace"
 )
@@ -112,14 +114,14 @@ func validateBase(cfg service.Server, handler http.Handler, hasTLS bool) error {
 		return err
 	}
 	if handler == nil {
-		return errors.New("HTTP server requires a handler")
+		return fmt.Errorf("HTTP server requires a handler: %w", configerr.ErrAssembly)
 	}
 	return nil
 }
 
 func checkAuthStartup(ctx context.Context, middleware func(http.Handler) http.Handler, ready func(context.Context) bool) error {
 	if ctx == nil || middleware == nil || ready == nil {
-		return ErrTrust
+		return configerr.ErrAssembly
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -235,15 +237,18 @@ func loadServerCert(files TLS) (*tls.Certificate, error) {
 	const maxTLSFileBytes = 4 << 20
 	certPEM, err := regfile.Read(files.CertFile, maxTLSFileBytes)
 	if err != nil {
-		return nil, ErrTrust
+		return nil, ErrConfig.Field("CertFile", configerr.Unreadable)
 	}
 	keyPEM, err := regfile.Read(files.KeyFile, maxTLSFileBytes)
 	if err != nil {
-		return nil, ErrTrust
+		return nil, ErrConfig.Field("KeyFile", configerr.Unreadable)
 	}
 	cert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil || !validServerLeaf(cert.Leaf, time.Now()) {
-		return nil, ErrTrust
+	if err != nil {
+		return nil, ErrConfig.Field("CertFile/KeyFile", configerr.Invalid)
+	}
+	if !validServerLeaf(cert.Leaf, time.Now()) {
+		return nil, ErrConfig.Field("CertFile", configerr.Invalid)
 	}
 	return &cert, nil
 }

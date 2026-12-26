@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const accessSQL = `SELECT has_schema_privilege('app', 'USAGE')
@@ -19,13 +20,13 @@ const accessSQL = `SELECT has_schema_privilege('app', 'USAGE')
         AND has_column_privilege('app.inbox_quarantine', 'attempt_count', 'UPDATE')`
 
 var (
-	ErrConfig = errors.New("inbox_config_invalid")
+	ErrConfig = configerr.New("inbox")
 	ErrAccess = errors.New("inbox_access_failed")
 )
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string) error {
 	if strings.TrimSpace(query) == "" {
-		return ErrConfig
+		return configerr.ErrAssembly
 	}
 	err := postgres.CheckAccess(ctx, pool, query)
 	if errors.Is(err, postgres.ErrTarget) || postgres.IsInsufficientPrivilege(err) {

@@ -15,22 +15,18 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const defaultConfigFile = "examples/invitations/events/cmd/mail-source/source.yaml"
 
 var (
-	errConfig   = errors.New("configuration_invalid")
 	errPostgres = errors.New("postgres_startup_failed")
 	errStartup  = errors.New("rpc_startup_failed")
 )
 
 func parseConfigFlag(args []string) (string, error) {
-	file, err := service.ParseConfigFlag("mail-source", defaultConfigFile, args)
-	if err != nil {
-		return "", errConfig
-	}
-	return file, nil
+	return service.ParseConfigFlag("mail-source", defaultConfigFile, args)
 }
 
 func main() {
@@ -51,8 +47,11 @@ func failureCause(err error) string {
 		return "startup_canceled"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "startup_timeout"
-	case errors.Is(err, errConfig):
-		return errConfig.Error()
+	}
+	if diagnostic, ok := configerr.Diagnostic(err); ok {
+		return diagnostic
+	}
+	switch {
 	case errors.Is(err, errPostgres):
 		return errPostgres.Error()
 	case errors.Is(err, errStartup):
@@ -77,7 +76,7 @@ func run(file string) error {
 func runWithContext(ctx context.Context, file string) error {
 	c, err := service.Load[mailserver.Config](file)
 	if err != nil {
-		return errConfig
+		return err
 	}
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -86,7 +85,7 @@ func runWithContext(ctx context.Context, file string) error {
 		if ctxErr := startup.Err(); ctxErr != nil {
 			return errors.Join(errPostgres, ctxErr)
 		}
-		return errPostgres
+		return errors.Join(errPostgres, err)
 	}
 	defer func() {
 		if !errors.Is(err, peer.ErrDrainTimeout) {
@@ -98,7 +97,7 @@ func runWithContext(ctx context.Context, file string) error {
 		if ctxErr := startup.Err(); ctxErr != nil {
 			return errors.Join(errStartup, ctxErr)
 		}
-		return errStartup
+		return errors.Join(errStartup, err)
 	}
 	defer server.Stop()
 	if err := startup.Err(); err != nil {

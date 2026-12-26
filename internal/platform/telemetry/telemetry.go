@@ -22,6 +22,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"example.com/backend/internal/platform/endpoint"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltrace"
 	"example.com/backend/internal/platform/telemetry/otelviews"
 	"example.com/backend/internal/platform/tlsroots"
@@ -36,7 +37,7 @@ const (
 	maxExportBatchSize    = 512
 )
 
-var ErrConfig = errors.New("telemetry_config")
+var ErrConfig = configerr.New("telemetry")
 
 type Config struct {
 	Enabled              bool    `yaml:"Enabled"`
@@ -56,20 +57,20 @@ func (c Config) Validate() error {
 
 func (c Config) validateAndLoadRoots() (*x509.CertPool, error) {
 	if _, _, err := endpoint.Target(c.Endpoint); err != nil {
-		return nil, fmt.Errorf("%w: invalid Endpoint", ErrConfig)
+		return nil, ErrConfig.Field("Endpoint", configerr.Invalid)
 	}
 	if c.CAFile == tlsroots.System {
-		return nil, fmt.Errorf("%w: CAFile requires explicit trust roots", ErrConfig)
+		return nil, fmt.Errorf("explicit trust roots required: %w", ErrConfig.Field("CAFile", configerr.Unsupported))
 	}
 	if math.IsNaN(c.SampleRatio) || c.SampleRatio <= 0 || c.SampleRatio > 1 {
-		return nil, fmt.Errorf("%w: SampleRatio must be in (0, 1]", ErrConfig)
+		return nil, fmt.Errorf("must be in (0, 1]: %w", ErrConfig.Field("SampleRatio", configerr.OutOfRange))
 	}
 	if c.ExportIntervalMillis != 0 && (c.ExportIntervalMillis < 100 || c.ExportIntervalMillis > 60000) {
-		return nil, fmt.Errorf("%w: ExportIntervalMillis must be 0 or 100..60000", ErrConfig)
+		return nil, fmt.Errorf("must be 0 or 100..60000: %w", ErrConfig.Field("ExportIntervalMillis", configerr.OutOfRange))
 	}
 	roots, err := tlsroots.LoadFile(c.CAFile)
 	if err != nil {
-		return nil, fmt.Errorf("%w: cannot load CAFile", ErrConfig)
+		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	return roots, nil
 }
@@ -85,8 +86,11 @@ type Handle struct {
 }
 
 func Start(ctx context.Context, serviceName string, cfg Config) (*Handle, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !ValidServiceName(serviceName) {
-		return nil, fmt.Errorf("%w: invalid service name", ErrConfig)
+		return nil, ErrConfig.Field("ServiceName", configerr.Invalid)
 	}
 	if !cfg.Enabled {
 		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
@@ -101,6 +105,9 @@ func Start(ctx context.Context, serviceName string, cfg Config) (*Handle, error)
 	tel := &Handle{client: newCollectorClient(roots)}
 	if err := tel.startExport(ctx, serviceName, cfg); err != nil {
 		_ = tel.shutdown(context.WithoutCancel(ctx), exportTimeout)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 	otel.SetTracerProvider(tel.tracerProvider)
@@ -150,7 +157,7 @@ func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config
 		otlptracehttp.WithMaxResponseSize(maxCollectorResponse),
 	)
 	if err != nil {
-		return fmt.Errorf("%w: trace exporter initialization failed", ErrConfig)
+		return fmt.Errorf("trace exporter initialization failed: %w", ErrConfig.Field("TraceExporter", configerr.Invalid))
 	}
 	h.traceExporter = traceExp
 	batchTimeout := min(interval, 2*time.Second)
@@ -172,7 +179,7 @@ func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config
 		otlpmetrichttp.WithMaxResponseSize(maxCollectorResponse),
 	)
 	if err != nil {
-		return fmt.Errorf("%w: metric exporter initialization failed", ErrConfig)
+		return fmt.Errorf("metric exporter initialization failed: %w", ErrConfig.Field("MetricExporter", configerr.Invalid))
 	}
 	h.meterProvider = sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(res),
@@ -185,7 +192,7 @@ func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config
 	)
 	h.unregisterRuntimeObservers, err = ObserveRuntime(h.meterProvider)
 	if err != nil {
-		return fmt.Errorf("%w: runtime metric registration failed", ErrConfig)
+		return fmt.Errorf("%w: runtime metric registration failed", configerr.ErrAssembly)
 	}
 	return nil
 }

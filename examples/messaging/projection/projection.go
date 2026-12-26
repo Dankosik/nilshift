@@ -19,6 +19,7 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/outbox/record"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 var (
@@ -65,7 +66,7 @@ type Store struct {
 
 func New(pool *pgxpool.Pool) (*Store, error) {
 	if pool == nil {
-		return nil, inbox.ErrConfig
+		return nil, configerr.ErrAssembly
 	}
 	client, err := enqueue.NewInserter()
 	if err != nil {
