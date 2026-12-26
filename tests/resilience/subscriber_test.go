@@ -192,6 +192,9 @@ func TestInboxCommitSignals(t *testing.T) {
 	send(samples["conflict"], 2)
 	receive("uncommitted quarantine", "-NAK {", 4, 1)
 	receive("", "+TERM", 5, 0)
+	if !strings.Contains(logs.String(), "msg=inbox_terminated ") || strings.Contains(logs.String(), "msg=inbox_term_uncertain ") {
+		t.Fatal("successful quarantine termination was not reported as such")
+	}
 	requireSubscriber(t, admin.QueryRow(ctx, `SELECT (SELECT count(*)=1 FROM app.inbox)
 		AND (SELECT count(*)=1 FROM app.audit_entry)
 		AND (SELECT count(*)=1 FROM app.inbox_quarantine WHERE stream_sequence=2 AND failure_code='conflict')`).Scan(&ok))
