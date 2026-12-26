@@ -28,9 +28,6 @@ func TestStartupChecksPreserveCancellation(t *testing.T) {
 			t.Fatalf("canceled access check returned %v", err)
 		}
 	}
-	if registry, err := payworker.EventsWorker(t.Context(), nil, 1, nil, nil); registry != nil || !errors.Is(err, jobs.ErrRegistry) {
-		t.Fatalf("missing publication returned registry=%v, err=%v", registry, err)
-	}
 }
 
 func TestWorkerConfigBeforeStartup(t *testing.T) {
@@ -56,6 +53,15 @@ func TestWorkerConfigBeforeStartup(t *testing.T) {
 
 func TestWorkerAssemblyRejectsInvalidInputsBeforeAccess(t *testing.T) {
 	pool := postgrestest.ClosedPool(t)
+	if r, err := payworker.EventsWorker(pool, 1, payworker.DemoGateway{}, payworker.CheckFactAccess, nil); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("missing publication returned runner=%v, err=%v", r, err)
+	}
+	if r, err := payworker.EventsWorker(pool, 1, payworker.DemoGateway{}, nil, func() (payworker.OnSettledTx, error) {
+		t.Fatal("publication initialized without a corresponding access check")
+		return nil, nil
+	}); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("missing outcome check returned runner=%v, err=%v", r, err)
+	}
 	for _, tc := range []struct {
 		workers int
 		gateway payworker.Gateway
@@ -63,10 +69,10 @@ func TestWorkerAssemblyRejectsInvalidInputsBeforeAccess(t *testing.T) {
 		{0, payworker.DemoGateway{}},
 		{1, nil},
 	} {
-		if r, err := payworker.LocalWorker(t.Context(), pool, tc.workers, tc.gateway); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+		if r, err := payworker.LocalWorker(pool, tc.workers, tc.gateway); r != nil || !errors.Is(err, jobs.ErrRegistry) {
 			t.Errorf("local worker: %v, want invalid registry", err)
 		}
-		if r, err := payworker.EventsWorker(t.Context(), pool, tc.workers, tc.gateway, func(context.Context, *pgxpool.Pool) (payworker.OnSettledTx, error) {
+		if r, err := payworker.EventsWorker(pool, tc.workers, tc.gateway, payworker.CheckFactAccess, func() (payworker.OnSettledTx, error) {
 			t.Fatal("publication initialized with invalid worker settings")
 			return nil, nil
 		}); r != nil || !errors.Is(err, jobs.ErrRegistry) {

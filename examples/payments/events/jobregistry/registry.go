@@ -1,8 +1,6 @@
 package jobregistry
 
 import (
-	"context"
-
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
@@ -12,17 +10,12 @@ import (
 	"example.com/backend/internal/platform/outbox/record"
 )
 
-func PaymentWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*jobs.Registry, error) {
-	r, err := payworker.EventsWorker(ctx, pool, maxWorkers, gateway, func(ctx context.Context, pool *pgxpool.Pool) (payworker.OnSettledTx, error) {
-		if err := outcome.CheckAccess(ctx, pool); err != nil {
-			return nil, err
-		}
-		return outcome.NewOnSettledTx()
-	})
+func PaymentWorker(pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*payworker.Runner, error) {
+	r, err := payworker.EventsWorker(pool, maxWorkers, gateway, outcome.CheckAccess, outcome.NewOnSettledTx)
 	if err != nil {
 		return nil, err
 	}
-	jobs.RegisterMaintenance[outbox.PublishEventV1](r)
+	jobs.RegisterMaintenance[outbox.PublishEventV1](r.Registry)
 	return r, nil
 }
 

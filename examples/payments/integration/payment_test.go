@@ -28,7 +28,6 @@ import (
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
 	payworker "example.com/backend/examples/payments/worker"
-	"example.com/backend/internal/platform/jobs"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -260,10 +259,10 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		return payworker.ChargeResult{}, false, nil
 	}
 
-	r, err := jobregistry.PaymentWorker(ctx, workerPool, 2, gw)
+	r, err := jobregistry.PaymentWorker(workerPool, 2, gw)
 	check(t, err)
 	done, runErr, stopWorker := startBackground(t, ctx, func(runCtx context.Context) error {
-		return jobs.Run(runCtx, workerPool, r)
+		return r.Run(runCtx, nil)
 	})
 
 	awaitSQLOrDone(t, ctx, reader, done, runErr, 20*time.Second, 25*time.Millisecond,

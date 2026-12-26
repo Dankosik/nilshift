@@ -42,7 +42,6 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
-	"example.com/backend/internal/platform/jobs"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -330,14 +329,14 @@ func newSagaEnv(t *testing.T) *sagaEnv {
 func (e *sagaEnv) startPaymentsWorker(t *testing.T, parent context.Context) func() {
 	t.Helper()
 	runCtx, cancel := context.WithCancel(parent)
-	r, err := jobregistry.PaymentWorker(runCtx, e.payWorkerPool, 2, e.gw)
+	r, err := jobregistry.PaymentWorker(e.payWorkerPool, 2, e.gw)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- jobs.Run(runCtx, e.payWorkerPool, r)
+		done <- r.Run(runCtx, nil)
 	}()
 	var once sync.Once
 	stop := func() {
