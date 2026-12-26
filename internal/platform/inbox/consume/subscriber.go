@@ -36,7 +36,8 @@ func ValidSubscriptionName(name string) bool {
 }
 
 type Subscriber struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	OnStart func() (stop func(), err error)
 }
 
 func NewSubscriber(ctx context.Context, pool *pgxpool.Pool) (*Subscriber, error) {
@@ -83,8 +84,15 @@ func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsu
 		return ErrPull
 	}
 	defer iter.Stop()
-	stopOnCancel := context.AfterFunc(ctx, iter.Stop)
-	defer stopOnCancel()
+	if s.OnStart != nil {
+		stop, err := s.OnStart()
+		if err != nil {
+			return err
+		}
+		if stop != nil {
+			defer stop()
+		}
+	}
 
 	for ctx.Err() == nil {
 		msg, err := iter.Next(js.NextContext(ctx))
@@ -93,6 +101,9 @@ func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsu
 				return nil
 			}
 			return ErrFetch
+		}
+		if ctx.Err() != nil {
+			return nil
 		}
 		md, mdErr := msg.Metadata()
 		if mdErr != nil || md.Stream != info.Stream || md.Consumer != info.Name || md.Sequence.Stream == 0 || md.NumDelivered == 0 {

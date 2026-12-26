@@ -22,8 +22,9 @@ const (
 	LogicalConsumer = "mail.invitation_created"
 	DefaultDurable  = "MAIL_INVITATION_CREATED"
 
-	AccessSQL = "SELECT " + mailenqueue.AccessSQL +
-		" AND has_table_privilege('app.mail_deliveries', 'SELECT')"
+	AccessSQL = "SELECT " + mailenqueue.AccessSQL + `
+		AND (SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'SELECT'))
+			FROM unnest(ARRAY['delivery_key','source_kind','source_id','template_name','template_version']) AS col)`
 )
 
 var (
