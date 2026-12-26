@@ -61,8 +61,8 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var cfg C
-	if err := local.Load(file, &cfg); err != nil {
+	cfg, err := local.Load[C](file)
+	if err != nil {
 		return ErrConfig
 	}
 	if err := ctx.Err(); err != nil {

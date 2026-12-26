@@ -211,8 +211,8 @@ func (s Subscriber) execute(ctx context.Context, env execEnv) int {
 	if err := ctx.Err(); err != nil {
 		return s.fail(env.stderr, err)
 	}
-	var cfg Config
-	if local.Load(file, &cfg) != nil {
+	cfg, err := local.Load[Config](file)
+	if err != nil {
 		return s.fail(env.stderr, ErrConfig)
 	}
 	if err = ctx.Err(); err == nil {

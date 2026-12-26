@@ -142,8 +142,8 @@ func (r Runner) execute(ctx context.Context, args []string, stderr io.Writer, de
 	if err := ctx.Err(); err != nil {
 		return r.report(stderr, err)
 	}
-	var cfg Config
-	if local.Load(file, &cfg) != nil {
+	cfg, err := local.Load[Config](file)
+	if err != nil {
 		return r.report(stderr, jobs.ErrConfig)
 	}
 	return r.report(stderr, r.runProcess(ctx, cfg))

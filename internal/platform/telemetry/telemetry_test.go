@@ -192,10 +192,11 @@ func TestConfigValidation(t *testing.T) {
 	if err := os.WriteFile(yamlFile, []byte("Telemetry:\n  Enabled: true\n  Endpoint: "+endpoint+"\n  CAFile: "+caFile+"\n  SampleRatio: 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var loaded struct {
+	type serviceConfig struct {
 		Telemetry *telemetry.Config `yaml:"Telemetry"`
 	}
-	if err := local.Load(yamlFile, &loaded); err != nil || loaded.Telemetry == nil || !loaded.Telemetry.Enabled || loaded.Telemetry.ExportIntervalMillis != 0 {
+	loaded, err := local.Load[serviceConfig](yamlFile)
+	if err != nil || loaded.Telemetry == nil || !loaded.Telemetry.Enabled || loaded.Telemetry.ExportIntervalMillis != 0 {
 		t.Fatalf("failed loading YAML telemetry config: %+v (%v)", loaded.Telemetry, err)
 	}
 }

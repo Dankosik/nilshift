@@ -15,8 +15,8 @@ import (
 )
 
 func TestCloseRatesOnCatalogFailure(t *testing.T) {
-	var c config
-	if err := local.Load("../../etc/calculations.yaml", &c); err != nil {
+	c, err := local.Load[config]("../../etc/calculations.yaml")
+	if err != nil {
 		t.Fatal(err)
 	}
 	c.Peers.Catalog.TimeoutMillis = 0

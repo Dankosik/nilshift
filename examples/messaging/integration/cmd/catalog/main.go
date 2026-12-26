@@ -81,7 +81,9 @@ func run(file string) error {
 
 	c := local.Config{Profile: "local", ListenOn: "127.0.0.1:8090", TimeoutMillis: 500, MaxConcurrent: 32, MaxBytes: 4096}
 	if file != "" {
-		if err := local.Load(file, &c); err != nil {
+		var err error
+		c, err = local.Load[local.Config](file)
+		if err != nil {
 			return err
 		}
 	}

@@ -7,8 +7,8 @@ import (
 )
 
 func TestLoadsCheckedInConfig(t *testing.T) {
-	var c local.Config
-	if err := local.Load("../../etc/rates.yaml", &c); err != nil {
+	c, err := local.Load[local.Config]("../../etc/rates.yaml")
+	if err != nil {
 		t.Fatalf("load rates.yaml: %v", err)
 	}
 	if c.ListenOn != "127.0.0.1:8081" {

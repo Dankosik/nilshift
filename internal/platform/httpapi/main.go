@@ -41,8 +41,8 @@ func run(name, defaultFile string, mount func(*http.ServeMux, local.Config)) err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	var cfg local.Config
-	if err := local.Load(file, &cfg); err != nil {
+	cfg, err := local.Load[local.Config](file)
+	if err != nil {
 		return err
 	}
 	mux := http.NewServeMux()

@@ -67,8 +67,11 @@ func Main[C Settings](opts Options, mount Mount[C]) {
 
 func execute[C Settings](ctx context.Context, opts Options, args []string, mount Mount[C]) error {
 	file, err := local.ParseConfigFlag(opts.Owner, "", args)
-	var c C
-	if err != nil || local.Load(file, &c) != nil {
+	if err != nil {
+		return ErrConfig
+	}
+	c, err := local.Load[C](file)
+	if err != nil {
 		return ErrConfig
 	}
 	return Run(ctx, opts, c, mount)

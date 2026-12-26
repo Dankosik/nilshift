@@ -11,15 +11,11 @@ import (
 )
 
 func TestLoadRejectsFIFOWithoutBlocking(t *testing.T) {
-	type limitConfig struct {
-		Limit int `yaml:"Limit"`
-	}
 	validFile := filepath.Join(t.TempDir(), "service.yaml")
 	if err := os.WriteFile(validFile, []byte("Limit: 7\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var valid limitConfig
-	if err := Load(validFile, &valid); err != nil || valid.Limit != 7 {
+	if valid, err := Load[limitConfig](validFile); err != nil || valid.Limit != 7 {
 		t.Fatalf("valid Load = (%+v, %v), want Limit=7", valid, err)
 	}
 
@@ -29,8 +25,8 @@ func TestLoadRejectsFIFOWithoutBlocking(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		var c limitConfig
-		done <- Load(fifo, &c)
+		_, err := Load[limitConfig](fifo)
+		done <- err
 	}()
 	select {
 	case err := <-done:

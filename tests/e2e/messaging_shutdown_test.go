@@ -517,8 +517,8 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 		os.Args = []string{"orders-relay", "-f", cfgPath}
 		r.Main(cfgPath)
 	case "run":
-		var cfg relay.Config
-		if err := local.Load(cfgPath, &cfg); err != nil {
+		cfg, err := local.Load[relay.Config](cfgPath)
+		if err != nil {
 			t.Fatal(err)
 		}
 		runCtx, stopRun := context.WithCancel(t.Context())
@@ -531,7 +531,7 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 			_, _ = io.Copy(io.Discard, os.Stdin)
 			close(allowExit)
 		}()
-		err := r.Run(runCtx, cfg)
+		err = r.Run(runCtx, cfg)
 		if !errors.Is(err, jobs.ErrDrainTimeout) {
 			t.Fatalf("Run returned %v, want jobs.ErrDrainTimeout", err)
 		}
