@@ -450,7 +450,7 @@ func (s authSuite) testCallbackRejectsNonBearerTokenType(t *testing.T) {
 
 	f := &fixture{pool: pool, idp: idp, cfg: browser.Config{
 		Origin: origin, ClientID: "invitations-web", Audience: "invitations-api",
-		Scope: "invitations.write", ClientSecret: identitytest.Secret, Now: idp.Now,
+		Scope: "invitations.write", ClientSecret: identitytest.Secret,
 		CookieKey:  bytes.Repeat([]byte{2}, 32),
 		AttemptTTL: time.Minute, IdleTTL: 15 * time.Minute, AbsoluteTTL: time.Hour,
 		TokenTimeout: time.Second,
@@ -512,15 +512,17 @@ func (s authSuite) testCookieKeyRotationAcrossReplicas(t *testing.T) {
 	cb := f.idp.Authorize(t, loc, "employee", "device-a")
 
 	f.cfg.CookieKey = k2
-	f.cfg.CookieKeys = [][]byte{k1}
+	f.cfg.PreviousCookieKeys = [][]byte{k1}
 	rotated := f.replica(t)
 	w := expect(t, rotated, get(cb, binding), http.StatusSeeOther)
 	checkSession(t, rotated, cookie(t, w, http.SameSiteStrictMode))
 
 	locOld, bindingOld := begin(t, f.api)
 	cbOld := f.idp.Authorize(t, locOld, "employee", "device-b")
-	f.cfg.CookieKey = k2
-	f.cfg.CookieKeys = nil
+	locNew, bindingNew := begin(t, rotated)
+	cbNew := f.idp.Authorize(t, locNew, "employee", "device-c")
+	f.cfg.PreviousCookieKeys = nil
 	retired := f.replica(t)
 	expect(t, retired, get(cbOld, bindingOld), http.StatusBadRequest)
+	expect(t, retired, get(cbNew, bindingNew), http.StatusSeeOther)
 }

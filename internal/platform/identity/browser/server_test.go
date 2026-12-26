@@ -62,9 +62,9 @@ func TestClosedByDefault(t *testing.T) {
 		func(c *browser.Config) { c.Origin = "https://0.0.0.0" },
 		func(c *browser.Config) { c.Origin = "https://bad_host" },
 		func(c *browser.Config) { c.Origin = "https://app.example.test." },
-		func(c *browser.Config) { c.CookieKey = nil; c.CookieKeys = nil },
+		func(c *browser.Config) { c.CookieKey = nil; c.PreviousCookieKeys = nil },
 		func(c *browser.Config) { c.CookieKey = []byte{1} },
-		func(c *browser.Config) { c.CookieKeys = [][]byte{{1}} },
+		func(c *browser.Config) { c.PreviousCookieKeys = [][]byte{{1}} },
 	} {
 		bad := cfg
 		invalid(&bad)
@@ -127,9 +127,12 @@ func TestClosedByDefault(t *testing.T) {
 	}
 	oidcOnly := cfg
 	oidcOnly.Audience, oidcOnly.Scope, oidcOnly.TokenTimeout = "", "", 0
-	oidcOnly.CookieKey, oidcOnly.CookieKeys = nil, [][]byte{cookieKey}
 	if _, err := browser.New(oidcOnly, trust, pool, accounts); err != nil {
-		t.Errorf("rejected OIDC-only config with CookieKeys and default TokenTimeout: %v", err)
+		t.Errorf("rejected OIDC-only config with default TokenTimeout: %v", err)
+	}
+	oidcOnly.CookieKey, oidcOnly.PreviousCookieKeys = nil, [][]byte{cookieKey}
+	if _, err := browser.New(oidcOnly, trust, pool, accounts); !errors.Is(err, identity.ErrConfig) {
+		t.Errorf("previous keys without an active cookie key: got %v, want identity.ErrConfig", err)
 	}
 
 	auth, err := browser.New(cfg, trust, pool, accounts)
