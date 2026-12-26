@@ -290,3 +290,16 @@ groups:
             50ms at p99 for CPU execution. Check container cgroup CPU throttling, GOMAXPROCS,
             and runnable goroutine depth. Tune threshold and for-duration to your product workload.
           runbook_section: "docs/operations/README.md#go-runtime-and-container-resources"
+
+      - alert: BackendMailQuotaExceeded
+        expr: |-
+          (sum by (job, provider, limit_kind) (increase(mail_provider_limits_total{limit_kind=~"daily_quota|monthly_quota"}[5m])) > 0)
+          or
+          (sum by (job, provider, limit_kind) (mail_provider_limits_total{limit_kind=~"daily_quota|monthly_quota"} unless max_over_time(mail_provider_limits_total{limit_kind=~"daily_quota|monthly_quota"}[1h] offset 5m)) > 0)
+        labels:
+          signal_class: capacity
+          tuning_required: "no"
+        annotations:
+          summary: '{{ $labels.provider }} {{ $labels.limit_kind }} exhausted in {{ $labels.job }}'
+          description: Check the provider quota and pending mail deadlines before resuming delivery. A quota refusal does not establish delivery.
+          runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk

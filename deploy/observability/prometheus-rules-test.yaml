@@ -529,3 +529,57 @@ tests:
         exp_samples:
           - labels: '{alertname="BackendGoGCLimiterTriggered", instance="a4"}'
             value: 1
+
+  - name: mail_rate_limits_defer_without_quota_or_exhaustion_alerts
+    interval: 1m
+    input_series:
+      - series: mail_provider_limits_total{job="invitations-jobs",provider="resend",limit_kind="rate"}
+        values: 0 1 2
+      - series: mail_provider_limits_total{job="invitations-jobs",provider="resend",limit_kind="unknown"}
+        values: 0 0 1
+      - series: jobs_attempts_total{job="invitations-jobs",job_queue="mail",job_kind="mail_send_v1",job_outcome="snoozed",job_exhausted="false"}
+        values: 0 1 2
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: BackendMailQuotaExceeded
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: BackendRiverJobExhausted
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: BackendRiverJobPanic
+        exp_alerts: []
+  - name: mail_quota_exhaustion_is_visible_on_first_sample_and_increase
+    interval: 1m
+    input_series:
+      - series: mail_provider_limits_total{job="invitations-jobs",provider="resend",limit_kind="daily_quota"}
+        values: _ _ 1 1 1 1 1 1 1
+      - series: mail_provider_limits_total{job="invitations-jobs",provider="resend",limit_kind="monthly_quota"}
+        values: 0 0 1 1 1 1 1 1 1
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: BackendMailQuotaExceeded
+        exp_alerts:
+          - exp_labels:
+              job: invitations-jobs
+              provider: resend
+              limit_kind: daily_quota
+              signal_class: capacity
+              tuning_required: "no"
+            exp_annotations:
+              summary: resend daily_quota exhausted in invitations-jobs
+              description: Check the provider quota and pending mail deadlines before resuming delivery. A quota refusal does not establish delivery.
+              runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
+          - exp_labels:
+              job: invitations-jobs
+              provider: resend
+              limit_kind: monthly_quota
+              signal_class: capacity
+              tuning_required: "no"
+            exp_annotations:
+              summary: resend monthly_quota exhausted in invitations-jobs
+              description: Check the provider quota and pending mail deadlines before resuming delivery. A quota refusal does not establish delivery.
+              runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
+      - eval_time: 8m
+        alertname: BackendMailQuotaExceeded
+        exp_alerts: []
