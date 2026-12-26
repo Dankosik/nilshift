@@ -28,12 +28,19 @@ Start with what must survive a successful commit. A file importer that finishes 
 | React independently to a fact | Use a durable JetStream consumer. Commit the inbox receipt, local decision and any required follow-up together before acknowledging. Add River only for queued follow-up work |
 | End-user sign-in | OIDC/OAuth2 Bearer verification for APIs and browser OIDC sessions for web apps, wired through the server's fail-closed auth boundary |
 | Optional display cache | Valkey direct client for small, public, delay-tolerant reads outside authorization and write correctness |
+| Private attachments | Bounded HTTP bodies and a [versioned object store](architecture/attachments.md). The product owns access, confirmation and cleanup decisions in PostgreSQL |
 | Read a finite response from a configured provider | Shared HTTPS client, provider-specific routes and response validation |
 | Common external SaaS (email, payments) | Thin provider adapters over official SDKs or standard protocols with explicit delivery and reconciliation rules |
 
 **Choose one settlement mode per Payments database.** Run the matching migrator and worker. The `local` profile records a payment fact. When Inventory depends on payment outcomes, choose `events` to commit the fact and publication job together and run the relay. Workers and relays check the database mode before starting River. Only the release owner can select the mode for an [existing database](operations/README.md#payments-settlement-mode).
 
 Exercise the selected binaries on a fresh database before release. For event delivery, follow a successful payment through to a confirmed reservation and replay the retained event. The reservation must stay confirmed with a single inbox receipt. Every potential River leader must recognize all retained job kinds and schedule payment reconciliation, including during rollback ([ADR 005](decisions/005-delivery-profile.md)).
+
+### Choose what can expire
+
+Start with [the last use of each record](architecture/messaging.md#when-can-evidence-expire). River keeps completed history by default. Reserve automatic expiry for schemas where every kind shares a safe lifetime and operators can exclude individual holds and concurrent revival. Approval covers the entire schema. At startup, the worker checks the approved list against the final registry, including aliases and kinds registered only for maintenance. List each exactly once.
+
+For mixed queues, reuse the bounded operation for one exact queue and kind. The product supplies a safe cutoff, deadline, batch size and external schedule. Orders can retire completed draft checks after commit reconciliation. Payments can retire completed inquiries when the payment and provider evidence cover review. Both retain publications. Browser can prune expired sessions directly with its application pool. None of these calls needs a running worker or broker. Start with [a read-only preview](operations/README.md#retention-and-cleanup).
 
 ## 3. Assemble each executable in four steps
 

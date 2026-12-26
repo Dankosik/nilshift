@@ -84,15 +84,17 @@ Independent event delivery provides **no global ordering** and **no automatic pe
 
 ### When can evidence expire?
 
-For each operation, work out the latest time each piece of evidence can be needed. Start at the original acceptance and **add delays along each possible path**, then take the latest deadline across alternatives. For example, a relay can wait in a queue through an outage, retry publication, then face broker backlog, quarantine investigation and a manual redrive. A backup containing the pending job can reintroduce it on the last permitted restore date. Include restore time and the remaining delivery path from that point. An unbounded redrive or restore policy gives no safe age for automatic deletion.
+For each operation, work out the latest time each piece of evidence can be needed. **Add delays along each path** from its own starting point, then take the latest absolute deadline across alternatives. Account for in-flight commits and clock skew. A relay can wait through an outage, retry publication, then face subscriber backlog, investigation and redrive. Each permitted restore can reintroduce a pending job. Include the last restore date, recovery time and remaining delivery path, including any subsequent restores. An unbounded path gives no safe age for automatic deletion.
 
 | Evidence | Before cleanup |
 | --- | --- |
 | Request receipt | Cover the last permitted client retry, including offline clients and in-flight requests. Preserve the saved result and intent comparison through recovery. Recheck current permissions on replay. |
-| Jobs and outbox | Keep unresolved work, including cancelled or exhausted attempts awaiting a decision. River prunes completed jobs. If recovery needs original publication bytes or proof beyond that point, preserve them separately before pruning. |
-| Broker history | Allow for the slowest required subscriber, missed final deliveries, investigation and capture for repair. Check both age and capacity limits. |
+| Jobs and outbox | Keep cancelled, discarded and completed jobs by default. A broker acknowledgement proves acceptance. Retain the publication, binding and acknowledgement through every subscriber's recovery horizon. A digest alone cannot reconstruct the original bytes. |
+| Broker history | Allow for the slowest required subscriber, missed final deliveries, investigation and capture for repair. Check age, byte and message limits and the discard policy separately from the publication deduplication window. |
 | Inbox and quarantine | Keep the consumer's event identity and content comparison through the last possible duplicate, including lost ACKs, redrives and restores. Keep original quarantine data until resolution and any required investigation finish. |
 | Provider intent and outcome | Keep the original reference, request parameters needed for comparison and decision through reconciliation. The provider's duplicate protection may expire sooner. After an uncertain attempt, retry only within the guaranteed window with the same key and parameters. Otherwise reconcile. A restore cannot restart that window. |
+
+**Deferred revisions.** Projection can acknowledge durable storage of an out-of-order revision before it has an applied inbox receipt. Repair checks the predecessor and quarantine before committing the effect, receipt and continuation together. Keep the original delivery through pending, conflict and applied states. Even an applied duplicate needs comparison. A missing bound publication leaves recovery uncertain.
 
 **Sending another invitation email.** Only the local mail API extends the common Invitations contract with a resend operation. The original creator must still have read and invite permissions and access to the invitation. A new request reserves a sending slot and commits a separate delivery with its receipt. Replaying a request recovers the same acceptance without consuming a slot. The worker checks the original invitation before preparing the message and retains the delivery identity when recovering a failed attempt.
 

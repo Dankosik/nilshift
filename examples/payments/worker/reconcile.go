@@ -12,17 +12,7 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-type ReconcileArgs struct {
-	PaymentID string `json:"payment_id,omitempty"`
-}
-
-func (ReconcileArgs) Kind() string { return "payment_reconcile_v1" }
-
-func (ReconcileArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: payenqueue.Queue}
-}
-
-func (s settlement) reconcile(ctx context.Context, job *river.Job[ReconcileArgs]) error {
+func (s settlement) reconcile(ctx context.Context, job *river.Job[payenqueue.ReconcileArgs]) error {
 	id := job.Args.PaymentID
 	if id != "" && !strict.ValidUUID(id) {
 		return river.JobCancel(ErrRejected)

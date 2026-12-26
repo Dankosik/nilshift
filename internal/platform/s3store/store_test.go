@@ -1,0 +1,241 @@
+package s3store_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
+	"example.com/backend/internal/platform/s3store"
+	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry/oteltest"
+)
+
+func config(t *testing.T, handler http.HandlerFunc) s3store.Config {
+	t.Helper()
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	file := func(name string, data []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	return s3store.Config{
+		Endpoint: server.URL, Region: "us-east-1", Bucket: "private-bucket",
+		CAFile:          file("ca", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})),
+		AccessKeyIDFile: file("access", []byte("accessCanary\n")), SecretAccessKeyFile: file("secret", []byte("secretCanary\n")),
+		RequestTimeoutMillis: 3000,
+	}
+}
+
+func openStore(t *testing.T, cfg s3store.Config) *s3store.Store {
+	t.Helper()
+	store, err := s3store.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.CloseIdleConnections)
+	return store
+}
+
+func TestLocalConfig(t *testing.T) {
+	var calls atomic.Int32
+	cfg := config(t, func(http.ResponseWriter, *http.Request) { calls.Add(1) })
+	openStore(t, cfg)
+	for name, change := range map[string]func(*s3store.Config){
+		"http":     func(c *s3store.Config) { c.Endpoint = "http://localhost" },
+		"userinfo": func(c *s3store.Config) { c.Endpoint = "https://user@localhost" },
+		"host":     func(c *s3store.Config) { c.Endpoint = "https://localhost:0" },
+		"path":     func(c *s3store.Config) { c.Endpoint += "/bucket" },
+		"query":    func(c *s3store.Config) { c.Endpoint += "?key" },
+		"fragment": func(c *s3store.Config) { c.Endpoint += "#fragment" },
+		"region":   func(c *s3store.Config) { c.Region = "" },
+		"bucket":   func(c *s3store.Config) { c.Bucket = "bad/path" },
+		"CA":       func(c *s3store.Config) { c.CAFile = c.AccessKeyIDFile },
+		"access":   func(c *s3store.Config) { c.AccessKeyIDFile = c.CAFile },
+		"secret":   func(c *s3store.Config) { c.SecretAccessKeyFile = "" },
+		"timeout":  func(c *s3store.Config) { c.RequestTimeoutMillis = 0 },
+		"overflow": func(c *s3store.Config) { c.RequestTimeoutMillis = math.MaxInt64 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := cfg
+			change(&bad)
+			if store, err := s3store.New(bad); store != nil || !errors.Is(err, s3store.ErrConfig) {
+				t.Fatalf("invalid config: store=%v, err=%v", store, err)
+			}
+		})
+	}
+	if calls.Load() != 0 {
+		t.Fatal("New contacted storage")
+	}
+}
+
+func TestCredentialFileDiagnostics(t *testing.T) {
+	cfg := config(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected storage request") })
+	openStore(t, cfg)
+	for _, tc := range []struct{ field, path, value string }{
+		{"SecretAccessKeyFile", cfg.SecretAccessKeyFile, "secret\u00a0canary"},
+		{"AccessKeyIDFile", cfg.AccessKeyIDFile, "access\x01canary"},
+	} {
+		if err := os.WriteFile(tc.path, []byte(tc.value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store, err := s3store.New(cfg)
+		diagnostic, ok := configerr.Diagnostic(err)
+		if store != nil || !errors.Is(err, s3store.ErrConfig) || !ok ||
+			diagnostic != "configuration_invalid component=s3store field="+tc.field+" reason=invalid" {
+			t.Errorf("expected a redacted invalid-field diagnostic for %s", tc.field)
+		}
+	}
+}
+
+func TestVersioningAndShutdown(t *testing.T) {
+	conns := make(chan string, 3)
+	var enabled atomic.Bool
+	cfg := config(t, func(w http.ResponseWriter, r *http.Request) {
+		conns <- r.RemoteAddr
+		status := "Suspended"
+		if enabled.Load() {
+			status = "Enabled"
+		}
+		_, _ = fmt.Fprintf(w, "<VersioningConfiguration><Status>%s</Status></VersioningConfiguration>", status)
+	})
+	store := openStore(t, cfg)
+	if !errors.Is(store.CheckVersioning(t.Context()), s3store.ErrUnavailable) {
+		t.Fatal("suspended versioning accepted")
+	}
+	enabled.Store(true)
+	for range 2 {
+		if err := store.CheckVersioning(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		store.CloseIdleConnections()
+	}
+	first, second, third := <-conns, <-conns, <-conns
+	if first != second || second == third {
+		t.Fatal("connection not returned to pool or not closed on shutdown")
+	}
+}
+
+func TestUntrustedTLSAndRedirect(t *testing.T) {
+	var calls atomic.Int32
+	cfg := config(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/redirected" {
+			t.Error("followed redirect")
+		}
+		http.Redirect(w, r, "/redirected", http.StatusTemporaryRedirect)
+	})
+	untrusted := cfg
+	untrusted.CAFile = "system"
+	if !errors.Is(openStore(t, untrusted).CheckVersioning(t.Context()), s3store.ErrUnavailable) || calls.Load() != 0 {
+		t.Fatal("untrusted TLS accepted")
+	}
+	if !errors.Is(openStore(t, cfg).CheckVersioning(t.Context()), s3store.ErrUnavailable) || calls.Load() != 1 {
+		t.Fatal("redirect accepted or retried")
+	}
+}
+
+func TestBudgets(t *testing.T) {
+	for _, name := range []string{"caller", "store", "cancel"} {
+		t.Run(name, func(t *testing.T) {
+			parent, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx := parent
+			cfg := config(t, func(_ http.ResponseWriter, r *http.Request) {
+				if name == "cancel" {
+					cancel()
+				}
+				select {
+				case <-r.Context().Done():
+				case <-time.After(5 * time.Second):
+					t.Error("request not canceled")
+				}
+			})
+			want := context.DeadlineExceeded
+			cfg.RequestTimeoutMillis = 10000
+			switch name {
+			case "caller":
+				var stop context.CancelFunc
+				ctx, stop = context.WithTimeout(parent, 250*time.Millisecond)
+				defer stop()
+			case "store":
+				cfg.RequestTimeoutMillis = 250
+			case "cancel":
+				want = context.Canceled
+			}
+			store := openStore(t, cfg)
+			if body, err := store.ReadVerified(ctx, reference(), 3); body != nil || !errors.Is(err, want) {
+				t.Fatalf("want %v, got %v", want, err)
+			}
+		})
+	}
+}
+
+func TestSafeFailures(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	exporter := tracetest.NewInMemoryExporter()
+	oteltest.RecordSpans(t, sdktrace.WithSyncer(exporter))
+	ctx, span := otel.Tracer("test").Start(t.Context(), "caller")
+	payload := []byte("bodyCanary")
+	obj := reference()
+	obj.Size = int64(len(payload))
+	obj.SHA256 = sha256.Sum256(payload)
+	var calls atomic.Int32
+	cfg := config(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = fmt.Fprintf(w, "<Error><Code>SlowDown</Code><Message>%s %s %s %s %s bodyCanary secretCanary</Message></Error>", r.Host, r.URL, r.Header.Get("Authorization"), r.Header.Get("X-Amz-Checksum-Sha256"), obj.VersionID)
+	})
+	store := openStore(t, cfg)
+	_, putErr := store.PutVerified(ctx, obj.Key, payload)
+	_, readErr := store.ReadVerified(ctx, obj, obj.Size)
+	profileErr := store.CheckVersioning(ctx)
+	if calls.Load() != 3 {
+		t.Fatalf("want one attempt per operation, got %d calls", calls.Load())
+	}
+	for op, err := range map[string]error{"put": putErr, "read": readErr, "versioning": profileErr} {
+		if !errors.Is(err, s3store.ErrUnavailable) || !strings.Contains(err.Error(), op) {
+			t.Fatalf("wrong outcome for %s", op)
+		}
+		span.RecordError(err)
+		slog.ErrorContext(ctx, "storage failed", "error", err, "cfg", cfg, "store", store, "object", obj)
+	}
+	span.End()
+	spans := exporter.GetSpans()
+	if !strings.Contains(logs.String(), "s3 put") || len(spans) != 1 || len(spans[0].Events) != 3 {
+		t.Fatal("missing caller logs or trace events")
+	}
+	for _, v := range []any{putErr, readErr, profileErr, cfg, store, obj, spans} {
+		_, _ = fmt.Fprintf(&logs, "%v %+v %#v", v, v, v)
+	}
+	for _, marker := range []string{cfg.Endpoint, strings.TrimPrefix(cfg.Endpoint, "https://"), cfg.Bucket, "accessCanary", "secretCanary", "bodyCanary", "keyCanary", "versionCanary", hex.EncodeToString(obj.SHA256[:]), base64.StdEncoding.EncodeToString(obj.SHA256[:])} {
+		if strings.Contains(logs.String(), marker) {
+			t.Fatal("sensitive marker in diagnostics")
+		}
+	}
+}

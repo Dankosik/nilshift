@@ -9,6 +9,8 @@ import (
 	"github.com/riverqueue/river"
 )
 
+const Queue = river.QueueDefault
+
 type DraftExpiryCheck struct {
 	TenantID string `json:"tenant_id"`
 	DraftID  string `json:"draft_id"`
@@ -42,7 +44,7 @@ func Schedule(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], chec
 	if tx == nil || client == nil || !validCheck(check, deadline) {
 		return ErrSchedule
 	}
-	opts := &river.InsertOpts{ScheduledAt: deadline}
+	opts := &river.InsertOpts{Queue: Queue, ScheduledAt: deadline}
 	if _, err := client.InsertTx(ctx, tx, check, opts); err != nil {
 		if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
 			return context.Canceled
