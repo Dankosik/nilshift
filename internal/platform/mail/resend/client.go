@@ -63,8 +63,8 @@ func (Client) GoString() string { return "resend.Client{[redacted]}" }
 func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Client, error) {
-	baseURL, err := parseBaseURL(cmp.Or(cfg.BaseURL, defaultBaseURL))
-	if err != nil {
+	baseURL := parseBaseURL(cmp.Or(cfg.BaseURL, defaultBaseURL))
+	if baseURL == nil {
 		return nil, ErrConfig.Field("BaseURL", configerr.Invalid)
 	}
 	if mail.ParseSender(cfg.From) == nil {
@@ -221,14 +221,14 @@ func parseRetryAfter(raw string) time.Duration {
 	return 0
 }
 
-func parseBaseURL(raw string) (*url.URL, error) {
+func parseBaseURL(raw string) *url.URL {
 	if !strict.CleanText(raw) || strings.ContainsAny(raw, "?#") {
-		return nil, ErrConfig
+		return nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || !endpoint.ValidURLHost(u) {
-		return nil, ErrConfig
+		return nil
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/"
-	return u, nil
+	return u
 }
