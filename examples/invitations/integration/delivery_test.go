@@ -26,6 +26,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/webhook/svix/svixtest"
+	"example.com/backend/tests/fixtures/pgtest"
 )
 
 func trackDeliveries(t *testing.T, s *dispatchSuite) migrate.Options {
@@ -128,6 +129,7 @@ func resumeDispatch(t *testing.T, s *dispatchSuite, id string) {
 
 func TestResendDeliveryFacts(t *testing.T) {
 	s, tracker := trackedDispatch(t)
+	reader := pgtest.DiagnosticReader(t, s.admin, "resend_gaps.sql")
 	for _, conflict := range []bool{false, true} {
 		t.Run(fmt.Sprintf("early evidence with conflicting reply %t", conflict), func(t *testing.T) {
 			id := s.createInvitation(t, uuid.New().String(), trackedRecipient)
@@ -164,6 +166,8 @@ func TestResendDeliveryFacts(t *testing.T) {
 			s.assertSQL(t, `SELECT d.provider_message_id=$2 AND coalesce(a.hold_reason,'')=$3
 				FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
 				JOIN app.mail_delivered USING(delivery_id) WHERE d.delivery_id=$1`, id, emailID, map[bool]string{true: "send_conflict"}[conflict])
+			expect(t, reader, `SELECT count(*)=$2 AND count(*) FILTER(WHERE held AND delivered AND NOT needs_binding)=$2
+				FROM diagnostics.resend_gaps WHERE delivery_id=$1`, id, map[bool]int{true: 1}[conflict])
 			if s.mailSrv.callsFor(id) != 1 {
 				t.Fatal("resent an accepted invitation")
 			}

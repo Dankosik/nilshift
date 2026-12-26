@@ -51,7 +51,7 @@ func TestResendGaps(t *testing.T) {
 	g := ingest.Gap{SourceID: tracker.Recipients.SourceID(), Start: time.Now().Add(-time.Hour), End: time.Now().Add(time.Minute)}
 	remaining := func(n int) {
 		t.Helper()
-		expect(t, reader, `SELECT count(*)=$1 FROM diagnostics.resend_gaps WHERE source_id=$2 AND authorized_at<$3`, n, g.SourceID, g.End)
+		expect(t, reader, `SELECT count(*)=$1 FROM diagnostics.resend_gaps WHERE source_id=$2 AND authorized_at<$3 AND NOT delivered`, n, g.SourceID, g.End)
 	}
 	before := s.mailSrv.callsTotal()
 	if _, err := recovery.Reconcile(ctx, s.pool, tracker, g, first); !errors.Is(err, ingest.ErrRestore) {
