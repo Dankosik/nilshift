@@ -23,6 +23,7 @@ const (
 	DefaultPrepareTimeout    = 1500 * time.Millisecond
 	MaxPrepareTimeout        = 3 * time.Second
 	persistTimeout           = 1500 * time.Millisecond
+	inProgressDelay          = 30 * time.Second
 	MaxPrepareAndSendTimeout = jobs.DefaultJobTimeout - persistTimeout
 	expiredReason            = "expired"
 	DefaultSoftStop          = 6 * time.Second
@@ -106,7 +107,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) err
 		}
 		sendErr = mail.ErrRetryable
 	}
-	return w.handleSendError(ctx, job, sendErr)
+	return w.handleSendError(ctx, job, ready.attempt, sendErr)
 }
 
 func (*Worker) NextRetry(job *river.Job[mailenqueue.Args]) time.Time {
@@ -271,8 +272,8 @@ func (w *Worker) markSent(ctx context.Context, job *river.Job[mailenqueue.Args],
 	})
 }
 
-func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue.Args], sendErr error) error {
-	deliveryID, jobID := job.Args.DeliveryID, job.ID
+func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue.Args], attempt deliveryAttempt, sendErr error) error {
+	deliveryID, jobID := attempt.delivery.ID, job.ID
 	if ctx.Err() == context.Canceled && errors.Is(sendErr, context.Canceled) {
 		return context.Canceled
 	}
@@ -283,6 +284,20 @@ func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue
 			return err
 		}
 		return river.JobCancel(mail.ErrPermanent)
+	}
+	if errors.Is(sendErr, mail.ErrInProgress) {
+		var pending bool
+		err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `UPDATE app.mail_deliveries
+				SET attempt_count = attempt_count + 1, last_error_code = NULL, river_job_id = $2
+				WHERE delivery_id = $1 AND status = 'pending'`, deliveryID, jobID)
+			pending = tag.RowsAffected() == 1
+			return err
+		})
+		if err != nil || !pending {
+			return err
+		}
+		return river.JobSnooze(max(0, min(inProgressDelay, time.Until(attempt.sendDeadline))))
 	}
 	code, delay := sendRetry(sendErr)
 	if delay > 0 {

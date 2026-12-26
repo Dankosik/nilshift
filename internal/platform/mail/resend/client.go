@@ -185,8 +185,10 @@ func classifyError(ctx context.Context, err error) error {
 		return &mail.RateLimitError{RetryAfter: parseRetryAfter(rl.RetryAfter)}
 	}
 	if apiErr, ok := errors.AsType[*resendapi.ResendError](err); ok {
-		if apiErr.StatusCode == http.StatusRequestTimeout ||
-			(apiErr.StatusCode == http.StatusConflict && apiErr.Name == "concurrent_idempotent_requests") {
+		if apiErr.StatusCode == http.StatusConflict && apiErr.Name == "concurrent_idempotent_requests" {
+			return mail.ErrInProgress
+		}
+		if apiErr.StatusCode == http.StatusRequestTimeout {
 			return mail.ErrRetryable
 		}
 		if apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError {
