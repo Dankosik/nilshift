@@ -214,7 +214,7 @@ func TestAdjacent(t *testing.T) {
 			if reads(t, op) != before+1 {
 				t.Fatal("other binary read the source instead of the shared copy")
 			}
-			request(ctx, trial.read, display, item(73)).expect(t, 504, "timeout")
+			request(ctx, trial.read, display, item(73)).expect(t, 503, "unavailable")
 		})
 	}
 	request(ctx, current, display, item(73)).expect(t, 200, representation(73))
