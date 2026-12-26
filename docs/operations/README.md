@@ -113,9 +113,14 @@ Rollback requires a build that enforces the declared mode and understands every 
 
 ### Upgrading payment polling
 
-Drain all settlement and reconciliation workers and disable restarts of older binaries before migrating either settlement mode. Older workers use the dispatch deadline for polling and can start review too early or too late. Keep the existing settlement mode. Rehearse the migration on a populated copy and allow for a table lock while it preserves the original dispatch deadline for payments already processing outside manual review.
+Use the ordinary worker for new installations. To roll from a dispatch-only polling deadline, keep the declared settlement mode and use its intermediate worker release. The bridge reads independent deadlines but gives newly confirmed processing payments the dispatch deadline. It shares the queue, configuration, privileges and publication obligations of the ordinary worker.
 
-Run the release migrator, refresh the diagnostic view and its owner's column grants, and verify the backlog before starting the new workers. If the lock times out, remove the contention and rerun the migrator. Once independent polling deadlines exist, recover with a compatible worker or repair forward. Keep older workers stopped.
+1. Rehearse the migration on a populated copy. Run the matching migrator while the old workers remain deployed. Allow for a table lock during the backfill. If lock acquisition times out, resolve contention and retry before replacing workers. Refresh diagnostic grants and the view.
+2. Roll from the old release to the bridge. Start replacement capacity before draining each outgoing instance. Verify actual queue progress, preserved deadlines, reservation holds and any required publications. Old workers can still write processing rows without a polling deadline during this step. Compatible readers use the dispatch deadline for those rows.
+3. Before starting any independent-deadline writer, verify that all dispatch-only settlement and reconciliation workers have exited, including in-flight calls. Prevent old revisions from restarting through autoscaling, rollback or scheduled runs. A healthy bridge replica alone cannot prove this.
+4. Roll from the bridge to the ordinary worker with the same overlap and drain procedure. During this step the first worker to persist processing determines the polling window. Both releases preserve it across retries and recovery.
+
+Once an independent deadline has been written, roll back only as far as the bridge. If old and independent writers already overlap, fence the dispatch-only versions first and inspect affected payments against provider evidence. Never extend a saved deadline or repeat a charge to repair an interrupted rollout.
 
 ### Overdue payments
 

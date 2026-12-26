@@ -26,6 +26,14 @@ func ResolveMaxWorkers(configured int) (int, error) {
 }
 
 func LocalWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*jobs.Registry, error) {
+	return localWorker(ctx, pool, maxWorkers, gateway, false)
+}
+
+func LocalBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*jobs.Registry, error) {
+	return localWorker(ctx, pool, maxWorkers, gateway, true)
+}
+
+func localWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway, bridge bool) (*jobs.Registry, error) {
 	if maxWorkers < 1 || gateway == nil {
 		return nil, jobs.ErrRegistry
 	}
@@ -37,11 +45,23 @@ func LocalWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gatewa
 	if err := CheckFactAccess(startup, pool); err != nil {
 		return nil, err
 	}
-	return registerWorker(startup, maxWorkers, &Worker{Pool: pool, Gateway: gateway, OnSettledTx: RecordFactTx})
+	return registerWorker(startup, maxWorkers, &Worker{Pool: pool, Gateway: gateway, OnSettledTx: RecordFactTx, bridge: bridge})
 }
 
 func EventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
 	publication func(context.Context, *pgxpool.Pool) (OnSettledTx, error),
+) (*jobs.Registry, error) {
+	return eventsWorker(ctx, pool, maxWorkers, gateway, publication, false)
+}
+
+func EventsBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
+	publication func(context.Context, *pgxpool.Pool) (OnSettledTx, error),
+) (*jobs.Registry, error) {
+	return eventsWorker(ctx, pool, maxWorkers, gateway, publication, true)
+}
+
+func eventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
+	publication func(context.Context, *pgxpool.Pool) (OnSettledTx, error), bridge bool,
 ) (*jobs.Registry, error) {
 	if publication == nil || maxWorkers < 1 || gateway == nil {
 		return nil, jobs.ErrRegistry
@@ -55,7 +75,7 @@ func EventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gatew
 	if err != nil {
 		return nil, err
 	}
-	return registerWorker(startup, maxWorkers, &Worker{Pool: pool, Gateway: gateway, OnSettledTx: onSettled})
+	return registerWorker(startup, maxWorkers, &Worker{Pool: pool, Gateway: gateway, OnSettledTx: onSettled, bridge: bridge})
 }
 
 func registerWorker(ctx context.Context, maxWorkers int, worker *Worker) (*jobs.Registry, error) {
