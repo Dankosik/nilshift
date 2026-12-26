@@ -68,18 +68,18 @@ func New(cfg Config) (*Store, error) {
 	timeout := time.Duration(cfg.RequestTimeoutMillis) * time.Millisecond
 	roots, err := tlsroots.Load(cfg.CAFile)
 	if err != nil {
-		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
+		return nil, ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
 	}
 	access, err := secretfile.Read(cfg.AccessKeyIDFile)
 	if err != nil {
-		return nil, ErrConfig.File("AccessKeyIDFile", err, secretfile.ErrInvalid)
+		return nil, ErrConfig.Field("AccessKeyIDFile", configerr.FileReason(err, secretfile.ErrInvalid))
 	}
 	if !strict.CleanText(access) || strings.ContainsFunc(access, unicode.IsSpace) {
 		return nil, ErrConfig.Field("AccessKeyIDFile", configerr.Invalid)
 	}
 	secret, err := secretfile.Read(cfg.SecretAccessKeyFile)
 	if err != nil {
-		return nil, ErrConfig.File("SecretAccessKeyFile", err, secretfile.ErrInvalid)
+		return nil, ErrConfig.Field("SecretAccessKeyFile", configerr.FileReason(err, secretfile.ErrInvalid))
 	}
 	if !strict.CleanText(secret) || strings.ContainsFunc(secret, unicode.IsSpace) {
 		return nil, ErrConfig.Field("SecretAccessKeyFile", configerr.Invalid)

@@ -30,6 +30,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -37,7 +38,6 @@ import (
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/oidc"
-	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
 
@@ -452,12 +452,12 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 	})
 }
 
-func refuseStartup(t *testing.T, bin string, cfg app.Config, cause string, gate *pgtest.Gate) {
+func refuseStartup(t *testing.T, bin string, cfg app.Config, cause string, gate *postgrestest.Gate) {
 	t.Helper()
 	refuseStartupFile(t, bin, cfg, writeJSONFile(t, t.TempDir(), "service.yaml", cfg), cause, gate)
 }
 
-func refuseStartupFile(t *testing.T, bin string, cfg app.Config, cfgPath, cause string, gate *pgtest.Gate) {
+func refuseStartupFile(t *testing.T, bin string, cfg app.Config, cfgPath, cause string, gate *postgrestest.Gate) {
 	t.Helper()
 	proc := probe.StartProcess(t, probe.ProcessConfig{WaitDelay: 5 * time.Second}, bin, "-f", cfgPath)
 	if gate != nil {

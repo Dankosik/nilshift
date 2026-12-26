@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -36,16 +37,33 @@ func ParseConfigFlag(name, defaultFile string, args []string) (string, error) {
 		file = value
 		return nil
 	})
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return "", errFile.Field("", "invalid_flags")
+	if err := ParseFlags(flags, args); err != nil {
+		return "", err
 	}
 	if count > 1 {
-		return "", errFile.Field("-f", configerr.Conflict)
+		return "", errConfigInput.Field("-f", configerr.Conflict)
 	}
 	if strings.TrimSpace(file) == "" {
-		return "", errFile.Field("-f", configerr.Required)
+		return "", errConfigInput.Field("-f", configerr.Required)
 	}
 	return file, nil
+}
+
+func ParseFlags(flags *flag.FlagSet, args []string) error {
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		return errConfigInput.WithReason("invalid_flags")
+	}
+	return nil
+}
+
+func LocalStartupReason(err, listenErr error) string {
+	if errors.Is(err, listenErr) {
+		return "listen_failed"
+	}
+	if reason, ok := configerr.Diagnostic(err); ok {
+		return reason
+	}
+	return "startup or shutdown failed"
 }
 
 type LocalConfig struct {
@@ -86,8 +104,8 @@ type Caller struct {
 var localAddress = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 
 func (c LocalConfig) Validate() error {
-	if c.TimeoutMillis > maxLocalTimeoutMillis {
-		return fmt.Errorf("TimeoutMillis must be 100..2000: %w", errServer.Field("TimeoutMillis", configerr.OutOfRange))
+	if err := checkLocalTimeoutCeiling(c.TimeoutMillis); err != nil {
+		return err
 	}
 	listen, err := c.Server().validate()
 	if err != nil {
@@ -98,6 +116,13 @@ func (c LocalConfig) Validate() error {
 	}
 	if listen.Addr() != localAddress {
 		return errServer.Field("ListenOn", configerr.Invalid)
+	}
+	return nil
+}
+
+func checkLocalTimeoutCeiling(ms int64) error {
+	if ms > maxLocalTimeoutMillis {
+		return fmt.Errorf("TimeoutMillis must be %d..%d: %w", minTimeoutMillis, maxLocalTimeoutMillis, errServer.Field("TimeoutMillis", configerr.OutOfRange))
 	}
 	return nil
 }
@@ -153,8 +178,8 @@ func (p Peer) Validate(c LocalConfig) error {
 }
 
 func (p Peer) ValidateLocalCaller(c Caller) error {
-	if c.TimeoutMillis > maxLocalTimeoutMillis {
-		return fmt.Errorf("TimeoutMillis must be 100..2000: %w", errServer.Field("TimeoutMillis", configerr.OutOfRange))
+	if err := checkLocalTimeoutCeiling(c.TimeoutMillis); err != nil {
+		return err
 	}
 	listen, err := c.validate()
 	if err != nil {
