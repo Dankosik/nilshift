@@ -159,19 +159,97 @@ func TestLocalServer(t *testing.T) {
 	withoutChecks.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/readyz", http.NoBody))
 	checkProblem(t, w, http.StatusServiceUnavailable, "unavailable")
 	peerReady := false
+	checkedAfterPeer := false
 	serve := mounted(t, func(ctx context.Context) bool {
 		if _, ok := ctx.Deadline(); !ok {
 			t.Fatal("unbounded readiness check")
 		}
 		return peerReady
-	}, nil)
+	}, nil, web.WithReady(func(context.Context) bool {
+		checkedAfterPeer = true
+		return true
+	}))
 	checkProblem(t, get(serve, "/readyz"), 503, "unavailable")
+	if checkedAfterPeer {
+		t.Fatal("continued probing after peer failure")
+	}
 	if get(serve, "/livez").Code != 200 {
 		t.Fatal("peer failure affected liveness")
 	}
 	peerReady = true
-	if get(serve, "/readyz").Code != 200 {
+	if get(serve, "/readyz").Code != 200 || !checkedAfterPeer {
 		t.Fatal("readiness did not recover")
+	}
+}
+
+func TestReadinessSharesTrustDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"serverDeadline", context.DeadlineExceeded},
+		{"clientCancellation", context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config()
+			cfg.TimeoutMillis = 1000
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var trustDeadline, sqlDeadline time.Time
+			stopped := make(chan error, 1)
+			startup := true
+			trust := func(ctx context.Context) bool {
+				if startup {
+					return true
+				}
+				trustDeadline, _ = ctx.Deadline()
+				return time.Until(trustDeadline) <= 250*time.Millisecond
+			}
+			dependency := func(ctx context.Context) bool {
+				sqlDeadline, _ = ctx.Deadline()
+				if errors.Is(tc.want, context.Canceled) {
+					cancel()
+				}
+				<-ctx.Done()
+				stopped <- ctx.Err()
+				return true
+			}
+			srv, err := web.NewWithAuth(t.Context(), cfg.Server(), http.NewServeMux(), func(h http.Handler) http.Handler { return h }, trust, web.WithReady(dependency))
+			if err != nil {
+				t.Fatal(err)
+			}
+			startup = false
+			ts := httptest.NewServer(srv)
+			defer ts.Close()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/readyz", http.NoBody)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			resp, err := ts.Client().Do(req)
+			t.Logf("GET /readyz elapsed %s", time.Since(start))
+			if resp != nil {
+				defer resp.Body.Close()
+			}
+			if errors.Is(tc.want, context.Canceled) {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("client cancellation returned %v", err)
+				}
+			} else if err != nil || resp.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("late success returned (%v, %v), want 503", resp, err)
+			}
+			select {
+			case err := <-stopped:
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("probe ended with %v, want %v", err, tc.want)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("cancellation did not reach the second probe")
+			}
+			if !trustDeadline.Equal(sqlDeadline) || trustDeadline.Before(start.Add(250*time.Millisecond)) {
+				t.Fatalf("trust and dependency deadlines relative to call: %s, %s", trustDeadline.Sub(start), sqlDeadline.Sub(start))
+			}
+		})
 	}
 }
 
