@@ -116,6 +116,9 @@ func elect(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, r *jobs.Registry) (st
 	w := &workerRun{done: make(chan struct{})}
 	go func() {
 		w.err = jobs.Run(ctx, pool, r)
+		if ctx.Err() != nil && errors.Is(w.err, ctx.Err()) {
+			w.err = nil
+		}
 		close(w.done)
 	}()
 	w.stop = sync.OnceFunc(func() {
@@ -186,14 +189,11 @@ func TestRetainedRiverHistory(t *testing.T) {
 					t.Fatalf("application retry: expected insufficient privilege, got %v", err)
 				}
 				check(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-					if state == "completed" {
-						if _, err := tx.Exec(ctx, "LOCK TABLE app.river_job IN SHARE ROW EXCLUSIVE MODE"); err != nil {
-							return err
-						}
+					if _, err := client.JobRetryTx(ctx, tx, id); err != nil {
+						return err
 					}
 					first, firstRun = elect(t, db, pool, r)
-					_, err := client.JobRetryTx(ctx, tx, id)
-					return err
+					return nil
 				}))
 			default:
 				first, firstRun = elect(t, db, pool, r)
@@ -219,4 +219,30 @@ func TestRetainedRiverHistory(t *testing.T) {
 			secondRun.stop()
 		})
 	}
+	t.Run("homogeneous_cleanup", func(t *testing.T) {
+		_, err := db.Exec(t.Context(), `TRUNCATE app.river_job;
+			INSERT INTO app.river_job (kind, queue, args, state, created_at, max_attempts, finalized_at)
+			SELECT 'fixture_draft_review_v1', 'reviews', '{}', state::app.river_job_state,
+				now()-interval '31 days', 5, finalized
+			FROM (VALUES
+				('completed', now()-interval '2 days'),
+				('completed', now()-interval '1 hour'),
+				('cancelled', now()-interval '30 days'),
+				('discarded', now()-interval '30 days'),
+				('pending', NULL)
+			) AS history(state, finalized)`)
+		check(t, err)
+		r := jobs.NewRegistry()
+		jobs.Register(r, "reviews", 1, river.WorkFunc(func(context.Context, *river.Job[review]) error { return nil }))
+		r.EnableCompletedCleanup(24*time.Hour, review{}.Kind())
+		_, leader := elect(t, db, pool, r)
+		leader.await(t, db, `SELECT NOT EXISTS(SELECT FROM app.river_job
+			WHERE state='completed' AND finalized_at < now()-interval '1 day')`)
+		leader.stop()
+		assert(t, db, `SELECT count(*)=4
+			AND count(*) FILTER (WHERE state='completed' AND finalized_at > now()-interval '1 day')=1
+			AND count(*) FILTER (WHERE state='cancelled')=1
+			AND count(*) FILTER (WHERE state='discarded')=1
+			AND count(*) FILTER (WHERE state='pending')=1 FROM app.river_job`)
+	})
 }
