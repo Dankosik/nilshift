@@ -34,6 +34,12 @@ Start with what must survive a successful commit. A file importer that finishes 
 
 Exercise the selected binaries on a fresh database before release. For event delivery, follow a successful payment through to a confirmed reservation and replay the retained event. The reservation must stay confirmed with a single inbox receipt. Every potential River leader must recognize all retained job kinds and schedule payment reconciliation, including during rollback ([ADR 005](decisions/005-delivery-profile.md)).
 
+### Choose what can expire
+
+Start with [the last use of each record](architecture/messaging.md#when-can-evidence-expire). River keeps completed history by default. Use one policy for the whole schema, including kinds a process recognizes only for maintenance. Reserve native expiry for a common lifetime with no individual holds or concurrent revival. Include every registered kind in that decision.
+
+For mixed queues, reuse the bounded operation for one exact queue and kind. The product supplies a safe cutoff, deadline, batch size and external schedule. Orders can retire completed draft checks after commit reconciliation. Payments can retire completed inquiries when the payment and provider evidence cover review. Both retain publications. Browser can prune expired sessions directly with its application pool. None of these calls needs a running worker or broker. Start with [a read-only preview](operations/README.md#retention-and-cleanup).
+
 ## 3. Assemble each executable in four steps
 
 1. **Define wire contracts first:** Write OpenAPI schemas for external HTTP routes (for both frontend client generation and server bindings) and Protobuf schemas for inter-service RPCs and versioned events ([ADR 004](decisions/004-contracts.md)). Generate wire bindings with standard tooling and never hand-edit generated output.

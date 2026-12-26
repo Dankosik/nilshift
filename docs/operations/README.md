@@ -45,6 +45,17 @@ Never treat connection-pool exhaustion as a SQL error, and never raise pool limi
 * **Lost commit replies:** Verify durable state over a fresh primary connection using the original scoped idempotency key before retrying or initiating compensating actions.
 * **Optional cache outages:** Keep authoritative writes and readiness serving, coalesce cache misses to protect the primary database, fail open on cache errors or invalid payloads, and rotate cache namespaces after history discontinuities.
 
+## Retention and cleanup
+
+1. **Protect existing history first.** Stop every previous worker and relay that can lead maintenance, prevent restarts and drain transactions. A paused queue can still have an active cleaner. Inventory missing obligations before switching to retention. New settings cannot recover a lost original.
+2. **Verify the whole schema.** Compare every candidate's startup policy with the deployed inventory and check the live lease separately. Include maintenance-only kinds. Keep deletion disabled on a mismatch, unknown policy or unexplained gap. Rehearse startup and diagnostics on representative history within the pool's timeouts.
+3. **Choose one cleanup owner.** Native expiry needs a common safe lifetime across all kinds, no individual holds and no concurrent revival. Before manual repair, fence all cleaners and wait for their transactions. A cleaner can select a completed job, wait for a retry to commit and then delete the revived job by ID.
+4. **Preview under a deadline.** For selective cleanup, approve a cutoff only after checking [recovery windows](../architecture/messaging.md#when-can-evidence-expire) and investigation holds. If a hold could race deletion, suspend that kind. Compare eligible volume and time past eligibility with the available database budget. A preview includes busy rows and authorizes no writes.
+5. **Run bounded work.** Orders and Payments each remove at most one batch strictly before the cutoff. Keep settlement and publication jobs. An empty inquiry target can still trigger a provider lookup. Check durable review state and references for automatic and addressed inquiries alike. Browser uses the primary database clock and commits successive batches of sessions past either deadline. Keep session privileges with the application.
+6. **Stop safely.** Turn off future runs and cancel active callers. A short batch can skip locked rows. Select again on the next run. Count confirmed commits only. After an unknown commit, inspect state before retrying. Stop on schema or privilege errors, unexplained gaps, or pressure on query latency, WAL, replicas or vacuum.
+
+Rollback preserves committed deletions. Before returning to an earlier build, preview the entire accumulated history under its policy and verify its readers. If it could expire required evidence or reject a retained kind, keep it fenced and repair forward.
+
 ## Jobs and delivery recovery
 
 Inspect authoritative state before authorizing any repair—never mutate queue rows manually or auto-replay malformed records:
