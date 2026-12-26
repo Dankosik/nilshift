@@ -1,0 +1,35 @@
+package ingest
+
+import "example.com/backend/internal/platform/jobs/enqueue"
+
+const (
+	guards = `EXISTS (SELECT FROM pg_trigger WHERE tgrelid='app.river_job'::regclass
+        AND tgname='webhook_attempt_guard' AND tgenabled IN ('O','A'))
+      AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid='app.webhook_events'::regclass
+        AND tgname='webhook_event_guard' AND tgenabled IN ('O','A'))`
+
+	grants = `has_table_privilege(login,'app.webhook_events','SELECT')
+        AND has_table_privilege(login,'app.webhook_conflicts','SELECT')
+        AND NOT has_table_privilege(login,attrelid,'DELETE,TRUNCATE,TRIGGER')
+        AND has_column_privilege(login,attrelid,attnum,'INSERT') = (NOT worker AND CASE attrelid
+            WHEN 'app.webhook_events'::regclass THEN attname IN (
+                'id','source_id','provider_event_id','event_type','body_hash','occurred_at','projection_version','projection')
+            ELSE attname IN ('id','receipt_id','reason','event_type','body_hash','projection_version','projection') END)
+        AND has_column_privilege(login,attrelid,attnum,'UPDATE') = (attrelid='app.webhook_events'::regclass AND (
+            attname IN ('state','blocked_reason') OR
+            (worker AND attname IN ('outcome','reference','completed_at')) OR
+            (NOT worker AND attname='river_job_id')))`
+
+	columns = ` CROSS JOIN pg_catalog.pg_attribute
+        WHERE attrelid IN ('app.webhook_events'::regclass,'app.webhook_conflicts'::regclass)
+        AND attnum > 0 AND NOT attisdropped`
+
+	VerifySQL = `SELECT ` + guards + ` AND bool_and(` + grants + `)
+        FROM (VALUES ((current_database() || '_app')::regrole,false),
+                     ((current_database() || '_worker')::regrole,true)) AS roles(login,worker)` + columns
+
+	AccessSQL = enqueue.InsertAccess + ` AND ` + guards + ` AND (SELECT bool_and(` + grants + `)
+        FROM (VALUES (current_user,false)) AS roles(login,worker)` + columns + `)`
+	WorkerAccessSQL = guards + ` AND (SELECT bool_and(` + grants + `)
+        FROM (VALUES (current_user,true)) AS roles(login,worker)` + columns + `)`
+)
