@@ -45,16 +45,17 @@ func TestCreateEnqueueRollback(t *testing.T) {
 	func() {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		if _, err := site.control.Exec(ctx, "REVOKE INSERT (args) ON app.river_job FROM invitations_app"); err != nil {
-			t.Fatalf("revoke job insert: %T", err)
-		}
 		defer func() {
 			restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			if _, err := site.control.Exec(restore, "GRANT INSERT (args) ON app.river_job TO invitations_app"); err != nil {
+			control := connect(t, restore, site.control.Config().ConnString())
+			if _, err := control.Exec(restore, "GRANT INSERT (args) ON app.river_job TO invitations_app"); err != nil {
 				t.Errorf("restore job insert: %T", err)
 			}
 		}()
+		if _, err := site.control.Exec(ctx, "REVOKE INSERT (args) ON app.river_job FROM invitations_app"); err != nil {
+			t.Fatalf("revoke job insert: %T", err)
+		}
 		api.ServeHTTP(failed, site.createRequest(t, email))
 	}()
 	if !trace.denied.Load() {
