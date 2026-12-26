@@ -234,7 +234,7 @@ func TestRetainedRiverHistory(t *testing.T) {
 		check(t, err)
 		r := jobs.NewRegistry()
 		jobs.Register(r, "reviews", 1, river.WorkFunc(func(context.Context, *river.Job[review]) error { return nil }))
-		r.EnableCompletedCleanup(24*time.Hour, review{}.Kind())
+		r.EnableSchemaWideCompletedCleanup(24*time.Hour, review{}.Kind())
 		_, leader := elect(t, db, pool, r)
 		leader.await(t, db, `SELECT NOT EXISTS(SELECT FROM app.river_job
 			WHERE state='completed' AND finalized_at < now()-interval '1 day')`)

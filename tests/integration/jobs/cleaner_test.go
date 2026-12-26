@@ -54,9 +54,17 @@ func TestRiverCleanerSignals(t *testing.T) {
 			return "", errors.New("missing River cleaner signal")
 		}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)))
 		check(t, err)
-		if !strings.Contains(logs, `"client_id":"`+id+`"`) || !strings.Contains(logs, `"database":"orders"`) ||
-			strings.Contains(logs, "private_job_canary") || strings.Contains(logs, "lock timeout") || strings.Contains(logs, "SQLSTATE") {
-			t.Fatal("missing policy identity or raw diagnostics")
+		if strings.Contains(logs, "private_job_canary") || strings.Contains(logs, "lock timeout") || strings.Contains(logs, "SQLSTATE") {
+			t.Fatal("raw River diagnostics")
+		}
+		for line := range strings.Lines(logs) {
+			if !strings.Contains(line, `"msg":"river retention"`) && !strings.Contains(line, marker) {
+				continue
+			}
+			if !strings.Contains(line, `"client_id":"`+id+`"`) || !strings.Contains(line, `"database":"orders"`) ||
+				!strings.Contains(line, `"schema":"app"`) {
+				t.Fatal("River signal missing client identity")
+			}
 		}
 		return logs
 	}
@@ -65,7 +73,7 @@ func TestRiverCleanerSignals(t *testing.T) {
 		t.Fatal("holding jobs reported a successful run or the wrong mode")
 	}
 	reg := newStartupRegistry()
-	reg.EnableCompletedCleanup(24*time.Hour, startupJobArgs{}.Kind())
+	reg.EnableSchemaWideCompletedCleanup(24*time.Hour, startupJobArgs{}.Kind())
 	lock := adminConn(t, c)
 	check(t, pgx.BeginFunc(t.Context(), lock, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), "SELECT id FROM app.river_job FOR UPDATE")

@@ -171,7 +171,7 @@ func TestCompletedCleanupRequiresAllSchemaKinds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var r jobs.Registry
 			jobs.Register(&r, "work", 1, river.WorkFunc(func(context.Context, *river.Job[argsWithAlias]) error { return nil }))
-			r.EnableCompletedCleanup(tc.after, tc.kinds...)
+			r.EnableSchemaWideCompletedCleanup(tc.after, tc.kinds...)
 			jobs.RegisterMaintenance[otherArgs](&r)
 			err := jobs.Run(t.Context(), pool, &r)
 			if tc.valid {

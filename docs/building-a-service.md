@@ -36,7 +36,7 @@ Exercise the selected binaries on a fresh database before release. For event del
 
 ### Choose what can expire
 
-Start with [the last use of each record](architecture/messaging.md#when-can-evidence-expire). River keeps completed history by default. Use one policy for the whole schema, including kinds a process recognizes only for maintenance. Reserve native expiry for a common lifetime with no individual holds or concurrent revival. Include every registered kind in that decision.
+Start with [the last use of each record](architecture/messaging.md#when-can-evidence-expire). River keeps completed history by default. Reserve automatic expiry for schemas where every kind shares a safe lifetime and operators can exclude individual holds and concurrent revival. Approval covers the entire schema. At startup, the worker checks the approved list against the final registry, including aliases and kinds registered only for maintenance. List each exactly once.
 
 For mixed queues, reuse the bounded operation for one exact queue and kind. The product supplies a safe cutoff, deadline, batch size and external schedule. Orders can retire completed draft checks after commit reconciliation. Payments can retire completed inquiries when the payment and provider evidence cover review. Both retain publications. Browser can prune expired sessions directly with its application pool. None of these calls needs a running worker or broker. Start with [a read-only preview](operations/README.md#retention-and-cleanup).
 

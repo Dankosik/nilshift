@@ -118,7 +118,8 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 		}
 		softStop, totalDrain = r.softStop, r.totalDrain
 	}
-	client, err := r.newClient(pool, softStop)
+	cleaner := new(riverCleanerLogHandler)
+	client, err := r.newClient(pool, softStop, cleaner)
 	if err != nil {
 		return err
 	}
@@ -128,16 +129,19 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	mode := "hold"
-	if r.completedRetention > 0 {
-		mode = "cleanup"
-	}
-	slog.LogAttrs(ctx, slog.LevelInfo, "river retention",
+	cleaner.logger = slog.Default().With(
 		slog.String("database", pool.Config().ConnConfig.Database),
-		slog.String("schema", "app"),
+		slog.String("schema", client.Schema()),
 		slog.String("client_id", client.ID()),
+	)
+	retention := r.effectiveCompletedRetention()
+	mode := "cleanup"
+	if retention == retainIndefinitely {
+		mode = "hold"
+	}
+	cleaner.logger.LogAttrs(ctx, slog.LevelInfo, "river retention",
 		slog.String("mode", mode),
-		slog.Int64("completed_retention_ns", r.retention().Nanoseconds()),
+		slog.Int64("completed_retention_ns", retention.Nanoseconds()),
 	)
 	if err := client.Start(ctx); err != nil {
 		return startupError(ctx, err)
@@ -189,26 +193,35 @@ func (r *Registry) checkDatabase(ctx context.Context, pool *pgxpool.Pool) error 
 	return nil
 }
 
-func (r *Registry) retention() time.Duration {
+func (r *Registry) effectiveCompletedRetention() time.Duration {
 	return cmp.Or(r.completedRetention, retainIndefinitely)
 }
 
-type cleanerSignals struct{}
+type riverCleanerLogHandler struct {
+	logger *slog.Logger
+}
 
-func (h cleanerSignals) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h cleanerSignals) WithGroup(string) slog.Handler      { return h }
-func (cleanerSignals) Enabled(_ context.Context, level slog.Level) bool {
+func (h *riverCleanerLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *riverCleanerLogHandler) WithGroup(string) slog.Handler      { return h }
+func (*riverCleanerLogHandler) Enabled(_ context.Context, level slog.Level) bool {
 	return level >= slog.LevelInfo
 }
 
-func (cleanerSignals) Handle(ctx context.Context, record slog.Record) error {
+func (h *riverCleanerLogHandler) Handle(ctx context.Context, record slog.Record) error {
 	switch record.Message {
 	case "maintenance.JobCleaner: Error cleaning jobs":
-		slog.ErrorContext(ctx, "river cleanup", "reason", "job_cleaner_failed", "outcome", "unknown")
+		h.logger.LogAttrs(ctx, slog.LevelError, "river cleanup",
+			slog.String("reason", "job_cleaner_failed"),
+			slog.String("outcome", "unknown"),
+		)
 	case "maintenance.JobCleaner: Ran successfully":
 		record.Attrs(func(a slog.Attr) bool {
 			if a.Key == "num_jobs_deleted" && a.Value.Kind() == slog.KindInt64 && a.Value.Int64() > 0 {
-				slog.InfoContext(ctx, "river cleanup", "outcome", "ok", "deleted_count", a.Value.Int64(), "last_success_at", record.Time.UTC())
+				h.logger.LogAttrs(ctx, slog.LevelInfo, "river cleanup",
+					slog.String("outcome", "ok"),
+					slog.Int64("deleted_count", a.Value.Int64()),
+					slog.Time("last_success_at", record.Time.UTC()),
+				)
 				return false
 			}
 			return true
@@ -217,7 +230,7 @@ func (cleanerSignals) Handle(ctx context.Context, record slog.Record) error {
 	return nil
 }
 
-func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration) (*river.Client[pgx.Tx], error) {
+func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration, cleaner *riverCleanerLogHandler) (*river.Client[pgx.Tx], error) {
 	workers := river.NewWorkers()
 	for _, add := range r.add {
 		if err := add(workers); err != nil {
@@ -231,14 +244,14 @@ func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration) (*river
 	}
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Schema:                      "app",
-		Logger:                      slog.New(cleanerSignals{}),
+		Logger:                      slog.New(cleaner),
 		MaxAttempts:                 enqueue.MaxAttempts,
 		JobTimeout:                  DefaultJobTimeout,
 		RescueStuckJobsAfter:        time.Minute,
 		SoftStopTimeout:             softStop,
 		CancelledJobRetentionPeriod: retainIndefinitely,
 		DiscardedJobRetentionPeriod: retainIndefinitely,
-		CompletedJobRetentionPeriod: r.retention(),
+		CompletedJobRetentionPeriod: r.effectiveCompletedRetention(),
 		ReindexerIndexNames:         []string{},
 		FetchOnlyKnownKinds:         true,
 		Workers:                     workers,

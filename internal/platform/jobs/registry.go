@@ -29,16 +29,16 @@ type Registry struct {
 	completedRetention time.Duration
 }
 
-func (r *Registry) EnableCompletedCleanup(after time.Duration, schemaKinds ...string) {
+func (r *Registry) EnableSchemaWideCompletedCleanup(retention time.Duration, approvedKinds ...string) {
 	if r == nil {
 		return
 	}
-	if after <= 0 || r.completedRetention != 0 {
+	if retention <= 0 || r.completedRetention != 0 {
 		r.invalid = true
 		return
 	}
-	r.completedRetention = after
-	approved := slices.Sorted(slices.Values(schemaKinds))
+	r.completedRetention = retention
+	approved := slices.Sorted(slices.Values(approvedKinds))
 	r.checks = append(r.checks, func() error {
 		if !slices.Equal(approved, slices.Sorted(maps.Keys(r.queueByKind))) {
 			return ErrRegistry
