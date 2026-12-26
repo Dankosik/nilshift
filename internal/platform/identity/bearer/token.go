@@ -7,7 +7,7 @@ import (
 )
 
 func (t *Trust) Access(ctx context.Context, raw string, p Profile) (Access, error) {
-	if t == nil || t.ctx == nil || len(t.allowedAlgs) == 0 {
+	if !t.initialized() {
 		return Access{}, ErrUnavailable
 	}
 	if p.Validate() != nil {
@@ -17,7 +17,7 @@ func (t *Trust) Access(ctx context.Context, raw string, p Profile) (Access, erro
 }
 
 func (t *Trust) DelegatedAccess(ctx context.Context, raw string, p DelegatedProfile) (Access, error) {
-	if t == nil || t.ctx == nil || len(t.allowedAlgs) == 0 {
+	if !t.initialized() {
 		return Access{}, ErrUnavailable
 	}
 	if p.Validate() != nil {
@@ -27,15 +27,7 @@ func (t *Trust) DelegatedAccess(ctx context.Context, raw string, p DelegatedProf
 }
 
 func (t *Trust) access(ctx context.Context, raw, clientID, audience string, delegated bool) (Access, error) {
-	jws, err := parseJWS(raw, t.allowedAlgs)
-	if err != nil {
-		return Access{}, ErrInvalid
-	}
-	typ, _ := jws.header.ExtraHeaders["typ"].(string)
-	if typ != "at+jwt" {
-		return Access{}, ErrInvalid
-	}
-	payload, err := t.verifySignedPayload(ctx, jws)
+	payload, err := t.verifyJWS(ctx, raw, "at+jwt")
 	if err != nil {
 		return Access{}, err
 	}

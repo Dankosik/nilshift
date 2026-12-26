@@ -15,7 +15,7 @@ type Endpoints struct {
 }
 
 func (t *Trust) Endpoints(ctx context.Context) (Endpoints, error) {
-	if t == nil || t.ctx == nil {
+	if !t.initialized() {
 		return Endpoints{}, ErrUnavailable
 	}
 	t.mu.Lock()
@@ -49,7 +49,7 @@ func (t *Trust) Endpoints(ctx context.Context) (Endpoints, error) {
 	if t.endpoints != nil {
 		return *t.endpoints, nil
 	}
-	return Endpoints{}, t.discoverErr
+	return Endpoints{}, ErrUnavailable
 }
 
 func (t *Trust) runDiscovery(ctx context.Context) {
@@ -58,9 +58,6 @@ func (t *Trust) runDiscovery(ctx context.Context) {
 	defer t.mu.Unlock()
 	if err == nil {
 		t.endpoints = &ep
-		t.discoverErr = nil
-	} else {
-		t.discoverErr = ErrUnavailable
 	}
 	close(t.discoverPending)
 	t.discoverPending = nil
