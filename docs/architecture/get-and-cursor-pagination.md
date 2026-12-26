@@ -8,15 +8,15 @@
 
 Keep resource reads as direct HTTP handlers. The existing assembly authenticates the caller and checks the operation policy before binding protected inputs. Each entry point binds a value once. A generated handler can check the canonical form of an already bound identifier. A browser handler parses the identifier itself. Both can call the same product read.
 
-Share the rejection of a body, a query string and an idempotency key only across operations that prohibit all three. Other reads keep their own input rules. Products decide when a denial hides the existence of a resource and when to return response headers such as a polling delay. A generic read runner would have to delegate each of those decisions back to the product.
+Keep input rules with the operation. Reads that all reject a body, a query string and an idempotency key may share that check when it simplifies their handlers. Each product decides when a denial hides a resource and when to return response headers such as a polling delay. Those decisions stay visible in direct handlers.
 
 | Owner | Responsibility |
 | --- | --- |
-| Independent cursor component | Protect the position and its context, bound decoding, enforce expiry and support key rotation |
+| Independent cursor component | Authenticate the supplied context, protect the position, bound the encoded token, enforce expiry and support key rotation |
 | Existing assembly | Apply the route policy, request budget and response conventions |
-| Product | Define the visible set, order, filters, page size, query, public representation and client recovery |
+| Product | Define visibility, order, filters, context, query, page size, token lifetime, transport limits and client recovery |
 
-Only processes serving protected lists configure cursor keys. Wire the capability at the API boundary so a shared handler or storage package does not pull it into ordinary reads, workers or other transports. A public list can accept an open position when callers may choose any starting point and the ordering key is safe to disclose.
+Only processes serving protected lists configure cursor keys. Give the HTTP API its own configuration so an RPC process can start with its existing settings and no cursor keys. Wire the capability at the API boundary to keep ordinary reads, workers and other transports independent of it. A public list can accept an open position when callers may choose any starting point and the ordering key is safe to disclose.
 
 ## Visibility and order
 
@@ -30,17 +30,19 @@ Apply visibility and filters before the page limit. Fetch one additional visible
 
 ## Continuation and recovery
 
-Booking carries the optional page size and token in request headers. This keeps positions out of URLs and lets the existing binding distinguish a missing token from an invalid value. Clients and intermediaries must preserve both headers. The trade-off is that a URL alone cannot restore the position. A product requiring shareable links needs a single strict query binding that rejects malformed input before it can look like a first page.
+Booking carries the optional page size and token in request headers. This keeps positions out of URLs. A URL alone cannot restore the position. A product requiring shareable links needs a single strict query binding that rejects malformed input before it can look like a first page.
 
-The token authenticates the operation, ordering semantics, caller, office and normalized filters. It protects the position and expiry with authenticated encryption. Page size can change. Room grants and credentials stay outside the token so renewed credentials work and changed permissions take effect on the next read. Every request must establish its own authority.
+Continuation depends on clients and intermediaries preserving the headers. If an intermediary drops the token, the server sees a valid first request. Before appending a continuation, the Booking client checks that the returned identifiers advance strictly from the last accepted identifier. On a repeated or backward page it keeps the previous list and offers a restart. This catches a repeated first page on an unchanged set. With changing data, even an unexpected first page can contain only later identifiers, so the order check cannot prove header delivery.
+
+The product supplies a typed context covering the operation, ordering semantics, caller, office and normalized filters. The cursor component authenticates that context and protects the position and expiry with authenticated encryption. It defines the encoding and its size bound. The product must ensure that its largest valid position fits the request and response contracts. Page size can change. Room grants and credentials stay outside the token so renewed credentials work and changed permissions take effect on the next read. Every request must establish its own authority.
 
 * A missing token starts a traversal. A successful response contains an array, even when empty. Absence of a continuation marks the end of that read.
 * The client advances only after applying a complete page. After a lost reply it can submit the previous token again within its retry budget. The data may have changed.
-* An expired, damaged or mismatched token has one distinct client error. Restart by replacing the displayed list. Never append an unexpected first page. Other input errors require correcting the request.
+* An expired, damaged or mismatched token has one distinct client error. On restart, replace the displayed list with the first complete page. Other input errors require correcting the request.
 * Prepare the continuation before publishing success. A failure to issue it must surface as a server error. Keep tokens, keys and private query values out of diagnostics.
 
 Distribute new read keys and compatible decoders to every serving instance before switching issuance. Retain the old readers until the last old token has expired, allowing for clock skew. Apply key usage limits across all issuers. During rollback, keep readers compatible with outstanding tokens or make the restart explicit. Disable client use before removing the route.
 
 ## Consistency limits
 
-A fixed set with stable permissions and keys can be traversed exactly once in order. Separate pages and counts observe separate reads. New rows behind the boundary can be missed, and a row that moves across it can appear twice or disappear. An exact export needs retained values or a reproducible view with an explicit authorization and retention policy. Saving identifiers or comparing counts cannot recover deleted values.
+With stable data, permissions and keys, a forward traversal that preserves the token and applies each complete page once visits every row in order. Separate pages and counts observe separate reads. New rows behind the boundary can be missed, and a row that moves across it can appear twice or disappear. An exact export needs retained values or a reproducible view with an explicit authorization and retention policy. Saving identifiers or comparing counts cannot recover deleted values.
