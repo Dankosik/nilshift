@@ -10,7 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync/atomic"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -47,7 +47,11 @@ func TestStripeInquiry(t *testing.T) {
 	ctx := t.Context()
 	keyFile := filepath.Join(t.TempDir(), "key")
 	check(t, os.WriteFile(keyFile, []byte("rk_test_fixture"), 0o600))
-	var calls atomic.Int32
+	type reply struct {
+		code int
+		body string
+	}
+	replies := make(chan reply, 1)
 	transport := stripeTransport(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Host != "api.stripe.com" ||
 			r.Header.Get("Authorization") != "Bearer rk_test_fixture" {
@@ -57,10 +61,21 @@ func TestStripeInquiry(t *testing.T) {
 		case "/v1/account":
 			_, _ = w.Write([]byte(`{"object":"account","id":"acct_shop"}`))
 		case "/v1/payment_intents/pi_order":
-			calls.Add(1)
-			_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_order","livemode":false,"currency":"usd",
-				"amount":1200,"amount_received":1200,"status":"succeeded","latest_charge":"ch_authorized",
-				"metadata":{"payment_id":"other","url":"https://other.invalid"}}`))
+			select {
+			case result := <-replies:
+				if result.code == 0 {
+					<-r.Context().Done()
+					return
+				}
+				if result.code == http.StatusFound {
+					w.Header().Set("Location", "/v1/payment_intents/pi_other")
+				}
+				w.WriteHeader(result.code)
+				_, _ = w.Write([]byte(result.body))
+			default:
+				t.Error("unexpected Stripe inquiry or automatic retry")
+				w.WriteHeader(http.StatusBadRequest)
+			}
 		default:
 			t.Errorf("unexpected Stripe target: %s", r.URL.RequestURI())
 			w.WriteHeader(http.StatusBadRequest)
@@ -70,14 +85,80 @@ func TestStripeInquiry(t *testing.T) {
 	reader, err := stripepay.NewReader(ctx, source, keyFile, transport)
 	check(t, err)
 	binding := stripepay.Binding{PaymentID: uuid.NewV7().String(), AccountID: source.AccountID, IntentID: "pi_order", AmountMinor: 1200, Currency: "USD"}
-	got, err := reader.Retrieve(ctx, binding)
-	check(t, err)
-	if got != (payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stripe", ProviderChargeID: "ch_authorized"}) || calls.Load() != 1 {
-		t.Fatalf("got %+v after %d requests", got, calls.Load())
+	const success = `{"object":"payment_intent","id":"pi_order","livemode":false,"currency":"usd",
+		"amount":1200,"amount_received":1200,"status":"succeeded","latest_charge":"ch_authorized",
+		"metadata":{"payment_id":"other","url":"https://other.invalid"}}`
+	replace := func(from, to string) string { return strings.Replace(success, from, to, 1) }
+	paid := payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stripe", ProviderChargeID: "ch_authorized"}
+	processing := payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stripe", ProviderChargeID: "ch_authorized"}
+	insufficient := payworker.ChargeResult{Status: payworker.StatusInsufficient}
+	conflict := payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}
+	for _, tc := range []struct {
+		name     string
+		response reply
+		want     payworker.ChargeResult
+		err      error
+	}{
+		{"paid", reply{200, success}, paid, nil},
+		{"processing", reply{200, replace(`"amount_received":1200,"status":"succeeded"`, `"amount_received":0,"status":"processing"`)}, processing, nil},
+		{"missing_charge", reply{200, replace(`"ch_authorized"`, "null")}, insufficient, nil},
+		{"intent_as_charge", reply{200, replace("ch_authorized", "pi_order")}, insufficient, nil},
+		{"missing_mode", reply{200, replace(`"livemode":false,`, "")}, insufficient, nil},
+		{"missing_amount_received", reply{200, replace(`"amount_received":1200,`, "")}, insufficient, nil},
+		{"missing_intent", reply{200, "{}"}, insufficient, nil},
+		{"null", reply{200, "null"}, insufficient, nil},
+		{"ambiguous_mode", reply{200, replace(`"livemode":false`, `"livemode":true,"livemode":false`)}, insufficient, nil},
+		{"wrong_object", reply{200, replace("payment_intent", "charge")}, conflict, nil},
+		{"wrong_id", reply{200, replace("pi_order", "pi_other")}, conflict, nil},
+		{"wrong_mode", reply{200, replace("false", "true")}, conflict, nil},
+		{"wrong_currency", reply{200, replace("usd", "eur")}, conflict, nil},
+		{"wrong_amount", reply{200, replace(`"amount":1200`, `"amount":1000`)}, conflict, nil},
+		{"partial", reply{200, replace(`"amount_received":1200`, `"amount_received":1100`)}, conflict, nil},
+		{"failed_attempt", reply{200, replace("succeeded", "requires_payment_method")}, insufficient, nil},
+		{"confirmation", reply{200, replace("succeeded", "requires_confirmation")}, insufficient, nil},
+		{"action", reply{200, replace("succeeded", "requires_action")}, insufficient, nil},
+		{"redirect", reply{302, success}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
+		{"missing", reply{404, `{"error":{"message":"private_provider_details"}}`}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
+		{"unavailable", reply{503, `{"error":{"message":"private_provider_details"}}`}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
+		{"empty", reply{200, ""}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
+		{"malformed", reply{200, "{"}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
+		{"timeout", reply{}, payworker.ChargeResult{}, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			replies <- tc.response
+			got, err := reader.Retrieve(ctx, binding)
+			select {
+			case <-replies:
+				t.Fatal("expected a single PaymentIntent request")
+			default:
+			}
+			if got != tc.want || !errors.Is(err, tc.err) || (err != nil && strings.Contains(err.Error(), "private_provider_details")) {
+				t.Fatalf("got %+v, %v, want %+v, %v", got, err, tc.want, tc.err)
+			}
+		})
+	}
+	foreign := binding
+	foreign.AccountID = "acct_other"
+	live := binding
+	live.LiveMode = true
+	path := binding
+	path.IntentID = "pi_order/confirm"
+	for _, invalid := range []stripepay.Binding{{}, foreign, live, path} {
+		if got, err := reader.Retrieve(ctx, invalid); !errors.Is(err, stripepay.ErrBindingConflict) || got != (payworker.ChargeResult{}) {
+			t.Fatalf("unsafe binding returned %+v, %v", got, err)
+		}
 	}
 	source.AccountID = "acct_other"
 	if _, err := stripepay.NewReader(ctx, source, keyFile, transport); !errors.Is(err, stripepay.ErrAccount) {
 		t.Fatalf("mismatched Stripe account returned %v", err)
+	}
+	for _, key := range []string{"rk_live_fixture", "sk_test_fixture", "rk_test_"} {
+		check(t, os.WriteFile(keyFile, []byte(key), 0o600))
+		if _, err := stripepay.NewReader(ctx, source, keyFile, transport); !errors.Is(err, stripehook.ErrConfig) {
+			t.Fatalf("unsafe Stripe key returned %v", err)
+		}
 	}
 }
 
@@ -143,4 +224,29 @@ func TestStripeBinding(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("scoped_identity", func(t *testing.T) {
+		ctx := t.Context()
+		for _, owner := range []stripehook.Source{
+			source, {AccountID: "acct_other", Scope: "payments"}, {AccountID: source.AccountID, Scope: "payments", LiveMode: true},
+		} {
+			if _, err := stripepay.Lookup(ctx, pool, owner, "pi_shared"); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("early lookup in %s returned %v", owner.ID(), err)
+			}
+			id := newPayment()
+			check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+				return stripepay.BindTx(ctx, tx, owner, id, "pi_shared")
+			}))
+			found, err := stripepay.Lookup(ctx, pool, owner, "pi_shared")
+			check(t, err)
+			if found.PaymentID != id || found.AccountID != owner.AccountID || found.LiveMode != owner.LiveMode {
+				t.Fatalf("lookup in %s returned %+v", owner.ID(), found)
+			}
+			if owner != source {
+				if _, err := stripepay.ByPayment(ctx, pool, source, id); !errors.Is(err, stripepay.ErrBindingConflict) {
+					t.Fatalf("foreign payment in %s returned %v", owner.ID(), err)
+				}
+			}
+		}
+	})
 }
