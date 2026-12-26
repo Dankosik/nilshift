@@ -175,6 +175,9 @@ func TestClientReservedStage(t *testing.T) {
 		stage, finish := WithReserve(parent, 300*time.Millisecond)
 		defer finish()
 		check(stage, 700*time.Millisecond)
+		nested, finishNested := WithReserve(stage, 100*time.Millisecond)
+		defer finishNested()
+		check(nested, 600*time.Millisecond)
 		preview, stop := context.WithTimeout(stage, 120*time.Millisecond)
 		defer stop()
 		check(preview, 120*time.Millisecond)
@@ -187,6 +190,11 @@ func TestClientReservedStage(t *testing.T) {
 		unreserved, closeStage := WithReserve(short, 0)
 		defer closeStage()
 		check(unreserved, 50*time.Millisecond)
+		noDeadline, closeParent := WithReserve(t.Context(), 300*time.Millisecond)
+		defer closeParent()
+		later, closeLater := context.WithTimeout(noDeadline, 100*time.Millisecond)
+		defer closeLater()
+		check(later, 50*time.Millisecond)
 	})
 }
 
