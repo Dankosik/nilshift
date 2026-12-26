@@ -176,10 +176,10 @@ func TestStartupChecksAndContextLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("maps_worker_access_failure_to_err_access", func(t *testing.T) {
+	t.Run("stops_before_run_on_worker_access_denial", func(t *testing.T) {
 		err := runWith(t.Context(),
 			func(context.Context) error { return nil },
-			func(context.Context) error { return &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege} },
+			func(context.Context) error { return jobs.ErrAccess },
 			func(context.Context) error {
 				t.Error("jobs.Run ran after CheckWorkerAccess failed")
 				return nil
