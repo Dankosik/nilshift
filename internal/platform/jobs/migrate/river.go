@@ -5,21 +5,12 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivermigrate"
 
 	"example.com/backend/internal/platform/postgres/migrate"
 )
-
-func migrator(pool *pgxpool.Pool) (*rivermigrate.Migrator[pgx.Tx], error) {
-	return rivermigrate.New(riverpgxv5.New(pool), &rivermigrate.Config{
-		Line:   "main",
-		Schema: "app",
-		Logger: slog.New(slog.DiscardHandler),
-	})
-}
 
 func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := ctx.Err(); err != nil {
@@ -28,7 +19,11 @@ func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {
 		return migrate.ErrSources
 	}
-	m, err := migrator(pool)
+	m, err := rivermigrate.New(riverpgxv5.New(pool), &rivermigrate.Config{
+		Line:   "main",
+		Schema: "app",
+		Logger: slog.New(slog.DiscardHandler),
+	})
 	if err != nil {
 		return err
 	}

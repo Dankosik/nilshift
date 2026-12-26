@@ -27,18 +27,26 @@ var jobMetrics = otelmetric.Bind(ScopeName, func(meter metric.Meter) (attemptMet
 	return attemptMetrics{attempts, duration}, errors.Join(countErr, durationErr)
 })
 
-func RecordAttempt(ctx context.Context, job *rivertype.JobRow, start time.Time, elapsed time.Duration, outcome, reason string, exhausted bool) {
+type Attempt struct {
+	Start     time.Time
+	Elapsed   time.Duration
+	Outcome   string
+	Reason    string
+	Exhausted bool
+}
+
+func RecordAttempt(ctx context.Context, job *rivertype.JobRow, attempt Attempt) {
 	metrics, _ := jobMetrics()
 	metrics.attempts.Add(ctx, 1, metric.WithAttributeSet(attribute.NewSet(
 		attribute.String("job.queue", job.Queue),
 		attribute.String("job.kind", job.Kind),
-		attribute.String("job.outcome", outcome),
-		attribute.Bool("job.exhausted", exhausted),
+		attribute.String("job.outcome", attempt.Outcome),
+		attribute.Bool("job.exhausted", attempt.Exhausted),
 	)))
-	metrics.duration.Record(ctx, elapsed.Seconds(), metric.WithAttributeSet(attribute.NewSet(
+	metrics.duration.Record(ctx, attempt.Elapsed.Seconds(), metric.WithAttributeSet(attribute.NewSet(
 		attribute.String("job.queue", job.Queue),
 		attribute.String("job.kind", job.Kind),
-		attribute.String("job.outcome", outcome),
+		attribute.String("job.outcome", attempt.Outcome),
 	)))
 	slog.LogAttrs(ctx, slog.LevelInfo, "river attempt",
 		slog.Int64("job_id", job.ID),
@@ -46,10 +54,10 @@ func RecordAttempt(ctx context.Context, job *rivertype.JobRow, start time.Time, 
 		slog.String("kind", job.Kind),
 		slog.Int("attempt", job.Attempt),
 		slog.Int("max_attempts", job.MaxAttempts),
-		slog.Bool("exhausted", exhausted),
-		slog.String("outcome", outcome),
-		slog.String("reason", reason),
-		slog.Int64("overdue_ms", max(0, start.Sub(job.ScheduledAt).Milliseconds())),
-		slog.Duration("duration", elapsed),
+		slog.Bool("exhausted", attempt.Exhausted),
+		slog.String("outcome", attempt.Outcome),
+		slog.String("reason", attempt.Reason),
+		slog.Int64("overdue_ms", max(0, attempt.Start.Sub(job.ScheduledAt).Milliseconds())),
+		slog.Duration("duration", attempt.Elapsed),
 	)
 }

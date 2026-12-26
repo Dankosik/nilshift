@@ -116,12 +116,12 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 	if r == nil || r.invalid || len(r.queues) == 0 {
 		return ErrRegistry
 	}
-	softStop, drain := softStopTimeout, drainTimeout
-	if r.softStop != 0 || r.drain != 0 {
-		if r.softStop <= 0 || r.drain <= r.softStop {
+	softStop, totalDrain := softStopTimeout, drainTimeout
+	if r.softStop != 0 || r.totalDrain != 0 {
+		if r.softStop <= 0 || r.totalDrain <= r.softStop {
 			return ErrRegistry
 		}
-		softStop, drain = r.softStop, r.drain
+		softStop, totalDrain = r.softStop, r.totalDrain
 	}
 	client, err := r.newClient(pool, softStop)
 	if err != nil {
@@ -149,7 +149,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 		case <-ctx.Done():
 		}
 	}
-	timer := time.NewTimer(drain)
+	timer := time.NewTimer(totalDrain)
 	defer timer.Stop()
 	select {
 	case <-client.Stopped():

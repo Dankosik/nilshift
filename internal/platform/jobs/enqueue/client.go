@@ -25,6 +25,11 @@ const InsertAccess = `has_sequence_privilege('app.river_job_id_seq', 'USAGE')
 		FROM unnest(ARRAY['id','args','created_at','kind','max_attempts','metadata','priority',
 			'queue','scheduled_at','state','tags','unique_key','unique_states']) AS col)`
 
+type TraceMetadata struct {
+	OperationRef string `json:"op_ref,omitzero"`
+	Traceparent  string `json:"traceparent,omitzero"`
+}
+
 func TracePlugin() rivertype.Plugin {
 	return river.JobInsertMiddlewareFunc(injectTraceMetadata)
 }
@@ -39,25 +44,24 @@ func NewInserter() (*river.Client[pgx.Tx], error) {
 }
 
 func injectTraceMetadata(ctx context.Context, manyParams []*rivertype.JobInsertParams, doInner func(context.Context) ([]*rivertype.JobInsertResult, error)) ([]*rivertype.JobInsertResult, error) {
-	tp := correlation.Traceparent(ctx)
-	opRef := correlation.OperationRef(ctx)
-	if tp == "" && opRef == "" {
+	meta := TraceMetadata{
+		OperationRef: correlation.OperationRef(ctx),
+		Traceparent:  correlation.Traceparent(ctx),
+	}
+	if meta == (TraceMetadata{}) {
 		return doInner(ctx)
 	}
 	var defaults []byte
 	for _, params := range manyParams {
 		if len(params.Metadata) != 0 && string(params.Metadata) != "{}" {
-			params.Metadata = mergeMetadata(params.Metadata, tp, opRef)
+			params.Metadata = mergeMetadata(params.Metadata, meta)
 			continue
 		}
 		if defaults != nil {
 			params.Metadata = slices.Clone(defaults)
 			continue
 		}
-		encoded, err := json.Marshal(&struct {
-			OperationRef string `json:"op_ref,omitzero"`
-			Traceparent  string `json:"traceparent,omitzero"`
-		}{opRef, tp})
+		encoded, err := json.Marshal(&meta)
 		if err != nil {
 			continue
 		}
@@ -67,31 +71,22 @@ func injectTraceMetadata(ctx context.Context, manyParams []*rivertype.JobInsertP
 	return doInner(ctx)
 }
 
-func mergeMetadata(raw []byte, traceparent, opRef string) []byte {
+func mergeMetadata(raw []byte, meta TraceMetadata) []byte {
 	var data map[string]jsontext.Value
 	if err := json.Unmarshal(raw, &data); err != nil || data == nil {
 		return raw
 	}
 	changed := false
-	if traceparent != "" {
-		if _, exists := data["traceparent"]; !exists {
-			value, err := json.Marshal(traceparent)
-			if err != nil {
-				return raw
-			}
-			data["traceparent"] = value
-			changed = true
+	for key, field := range map[string]string{"traceparent": meta.Traceparent, "op_ref": meta.OperationRef} {
+		if _, exists := data[key]; exists || field == "" {
+			continue
 		}
-	}
-	if opRef != "" {
-		if _, exists := data["op_ref"]; !exists {
-			value, err := json.Marshal(opRef)
-			if err != nil {
-				return raw
-			}
-			data["op_ref"] = value
-			changed = true
+		value, err := json.Marshal(field)
+		if err != nil {
+			return raw
 		}
+		data[key] = value
+		changed = true
 	}
 	if !changed {
 		return raw
