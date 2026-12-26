@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func newTestServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, resend.Config, string) {
@@ -225,7 +227,18 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 	for _, tc := range []struct {
 		header string
 		want   time.Duration
-	}{{"4", 4 * time.Second}, {"9223372037", time.Hour}} {
+	}{
+		{"4", 4 * time.Second},
+		{"7200", 2 * time.Hour},
+		{"9223372037", math.MaxInt64},
+		{"184467440737095516160", math.MaxInt64},
+		{"184467440737095516160x", 0},
+		{"0", 0},
+		{"-4", 0},
+		{"+4", 0},
+		{"invalid", 0},
+		{"", 0},
+	} {
 		t.Run("rate_limit_429_"+tc.header, func(t *testing.T) {
 			_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -241,8 +254,84 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 
 			_, err = client.Send(t.Context(), sample)
 			rl, ok := errors.AsType[*mail.RateLimitError](err)
-			if !ok || !errors.Is(err, mail.ErrRateLimited) || rl.RetryAfter != tc.want {
+			if !ok || !errors.Is(err, mail.ErrRateLimited) || rl.Kind != mail.RequestRate || rl.RetryAfter != tc.want {
 				t.Fatalf("Send(429) = %+v, want delay %v", rl, tc.want)
+			}
+		})
+	}
+
+	t.Run("retry_after_date", func(t *testing.T) {
+		when := time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour)
+		_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", when.Format(http.TimeFormat))
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"name":"rate_limit_exceeded","message":"slow down"}`))
+		})
+		client, err := resend.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.CloseIdleConnections()
+		before := time.Until(when)
+		_, err = client.Send(t.Context(), sample)
+		limit, ok := errors.AsType[*mail.RateLimitError](err)
+		if !ok || limit.RetryAfter < time.Until(when) || limit.RetryAfter > before {
+			t.Fatalf("unexpected Retry-After date handling: %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		label string
+		kind  mail.LimitKind
+		want  error
+	}{
+		{"rate_limit_exceeded", "rate", mail.RequestRate, mail.ErrRateLimited},
+		{"daily_quota_exceeded", "daily_quota", mail.DailyQuota, mail.ErrDailyQuota},
+		{"monthly_quota_exceeded", "monthly_quota", mail.MonthlyQuota, mail.ErrMonthlyQuota},
+		{"unknown_provider_limit", "unknown", 0, mail.ErrRateLimited},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := oteltest.RecordMetrics(t)
+			var logs bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+			_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "7200")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = fmt.Fprintf(w, `{"name":%q,"message":"private provider message"}`, tc.name)
+			})
+			client, err := resend.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.CloseIdleConnections()
+			_, err = client.Send(t.Context(), sample)
+			limit, ok := errors.AsType[*mail.RateLimitError](err)
+			if !ok || !errors.Is(err, tc.want) || limit.Kind != tc.kind || limit.RetryAfter != 2*time.Hour ||
+				limit.JobReason() != tc.want.Error() || limit.Error() != tc.want.Error() {
+				t.Fatalf("unexpected limit classification: %v", err)
+			}
+			metrics := oteltest.CollectMetrics(t, reader)
+			count := oteltest.IntSumPoints(t, metrics, "mail_provider_limits_total")
+			wait := oteltest.HistogramPoints(t, metrics, "mail_provider_retry_after_seconds")
+			if len(count) != 1 || count[0].Value != 1 || len(wait) != 1 || wait[0].Count != 1 || wait[0].Sum != 7200 {
+				t.Fatal("expected one provider limit with a two-hour delay")
+			}
+			kind, _ := count[0].Attributes.Value("limit_kind")
+			if kind.AsString() != tc.label || count[0].Attributes.Len() != 2 || !count[0].Attributes.Equals(&wait[0].Attributes) {
+				t.Fatalf("unexpected provider labels %v", count[0].Attributes)
+			}
+			level := "WARN"
+			if tc.kind == mail.RequestRate {
+				level = "INFO"
+			}
+			if !strings.Contains(logs.String(), `"level":"`+level+`"`) || !strings.Contains(logs.String(), `"limit_kind":"`+tc.label+`"`) ||
+				strings.Contains(logs.String(), "private provider message") || strings.Contains(logs.String(), "unknown_provider_limit") {
+				t.Fatal("missing or unredacted limit diagnostic")
 			}
 		})
 	}

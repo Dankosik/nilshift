@@ -284,6 +284,26 @@ func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 	}
 	check(t, lock.Rollback(ctx))
 	s.assertSQL(t, "SELECT status='pending' AND attempt_count=0 FROM app.mail_deliveries WHERE delivery_id=$1", id)
+	for _, seconds := range []int{1, 2, 4, 8, 16, 16} {
+		s.mailSrv.queue(id, stubMailAction{status: 429, errorName: "rate_limit_exceeded", retryAfter: "1"})
+		err = worker.Work(ctx, job)
+		if wait, ok := errors.AsType[*river.JobSnoozeError](err); !ok || wait.Duration != time.Duration(seconds)*time.Second {
+			t.Fatalf("repeated short throttle returned %v, want %ds snooze", err, seconds)
+		}
+	}
+	s.exec(t, "UPDATE app.mail_deliveries SET send_by=now()+interval '10 minutes' WHERE delivery_id=$1", id)
+	s.mailSrv.queue(id, stubMailAction{status: 429, errorName: "rate_limit_exceeded", retryAfter: "7200"})
+	err = worker.Work(ctx, job)
+	if wait, ok := errors.AsType[*river.JobSnoozeError](err); !ok || wait.Duration < 9*time.Minute || wait.Duration > 10*time.Minute {
+		t.Fatalf("throttle beyond delivery deadline returned %v", err)
+	}
+	s.exec(t, "UPDATE app.mail_deliveries SET send_by=now() WHERE delivery_id=$1", id)
+	before := s.mailSrv.callsFor(id)
+	check(t, worker.Work(ctx, job))
+	if s.mailSrv.callsFor(id) != before {
+		t.Fatal("sent again after the delivery window closed")
+	}
+	s.assertSQL(t, "SELECT status='cancelled' AND last_error_code='expired' FROM app.mail_deliveries WHERE delivery_id=$1", id)
 }
 
 func (s *dispatchSuite) testSMTPDispatch(t *testing.T) {
