@@ -353,8 +353,13 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 			FROM diagnostics.mail_backlog WHERE delivery_id=$1`, daily)
 		resume(daily, 1, false)
 		resume(daily, 2, true)
+		_, err = admin.Exec(ctx, "UPDATE app.river_job SET scheduled_at=now()+interval '10 minutes' WHERE args->>'delivery_id'=$1", held)
+		check(t, err)
 		runWorkerUntil(t, `SELECT d.status='sent' AND d.attempt_count=3 AND d.last_error_code IS NULL
 			AND j.state='completed' AND j.attempt=1 FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, daily)
+		if gauge("mail_quota_at_risk_deliveries", "daily_quota") != 1 {
+			t.Fatal("an earlier River schedule hid the provider hold through expiry")
+		}
 		resume(daily, 3, false)
 		_, err = admin.Exec(ctx, "UPDATE app.invitations SET access_revoked=true WHERE id=(SELECT source_id FROM app.mail_deliveries WHERE delivery_id=$1)", monthly)
 		check(t, err)

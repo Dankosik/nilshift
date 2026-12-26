@@ -22,7 +22,8 @@ func (w *Worker) readQuotaBacklog(ctx context.Context) (daily, monthly QuotaBack
 	err = w.Pool.QueryRow(ctx, `WITH blocked AS (
 		SELECT d.last_error_code AS reason, d.send_by,
 			(d.send_by <= statement_timestamp() OR j.id IS NULL
-				OR j.finalized_at IS NOT NULL OR j.scheduled_at >= d.send_by) AS at_risk
+				OR j.finalized_at IS NOT NULL OR j.scheduled_at >= d.send_by
+				OR (j.metadata #>> '{output,quota_wake_at}')::timestamptz >= d.send_by) AS at_risk
 		FROM app.mail_deliveries d
 		LEFT JOIN app.river_job j ON j.id=d.river_job_id
 		WHERE d.status='pending' AND d.last_error_code IN ($1,$2)
