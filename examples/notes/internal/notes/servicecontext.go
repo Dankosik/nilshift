@@ -133,7 +133,7 @@ func (s *ServiceContext) Close(parent context.Context) error {
 		deadline, _ := ctx.Deadline()
 		if timeout := time.Until(deadline) / 2; timeout > 0 {
 			outcome := "ok"
-			if s.telemetry.Shutdown(timeout) != nil {
+			if s.telemetry.Shutdown(timeout) != nil { //nolint:contextcheck // Flush after signal cancellation within the remaining cleanup budget.
 				outcome = "failed"
 			}
 			slog.Info("notes shutdown", slog.String("phase", "telemetry_stopped"), slog.String("outcome", outcome))
