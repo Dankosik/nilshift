@@ -29,13 +29,17 @@ const (
 	maxClockSkew               = 2 * time.Minute
 )
 
+const clockSkewRangeMessage = "identity clock skew must be between 0 and %s: %w"
+
 var (
 	ErrConfig         = configerr.New("identity")
 	ErrUnavailable    = errors.New("identity dependency unavailable")
 	ErrRefreshLimited = fmt.Errorf("refresh limited: %w", ErrUnavailable)
 	ErrInvalid        = errors.New("invalid identity token")
 	ErrExpired        = fmt.Errorf("expired: %w", ErrInvalid)
-	errClockSkew      = fmt.Errorf("identity clock skew must be between 0 and %s: %w", maxClockSkew, ErrConfig.Field("ClockSkewMillis", configerr.OutOfRange))
+
+	errClockSkew       = fmt.Errorf(clockSkewRangeMessage, maxClockSkew, ErrConfig.Field("ClockSkew", configerr.OutOfRange))
+	errClockSkewMillis = fmt.Errorf(clockSkewRangeMessage, maxClockSkew, ErrConfig.Field("ClockSkewMillis", configerr.OutOfRange))
 )
 
 type TrustSource struct {
@@ -56,7 +60,7 @@ func (s TrustSource) Validate() error {
 		return fmt.Errorf("identity CA file is required: %w", ErrConfig.Field("CAFile", configerr.Required))
 	}
 	if s.ClockSkewMillis < 0 || s.ClockSkewMillis > maxClockSkew.Milliseconds() {
-		return errClockSkew
+		return errClockSkewMillis
 	}
 	_, err := parseAllowedAlgs(s.AllowedAlgs)
 	return err
