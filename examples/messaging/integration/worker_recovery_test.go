@@ -19,7 +19,9 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	orders "example.com/backend/examples/messaging/orders/integration"
+	"example.com/backend/examples/messaging/orders/maintenance"
 	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/postgres"
@@ -307,11 +309,31 @@ func TestWorkerRecovery(t *testing.T) {
 		FROM app.river_job WHERE id=$1`, publication, pub)
 	record("relay leader recovered both queues")
 	stop(replacement)
+	workerPool, err := postgres.NewWorkerPool(ctx, "orders", c.Config("orders_worker"))
+	checkWorker(t, err)
+	t.Cleanup(workerPool.Close)
+	aged, err := db.Exec(ctx, `UPDATE app.river_job SET finalized_at=now()-interval '30 days'
+		WHERE id IN ($1,$2) AND state='completed'`, scheduled, publication)
+	checkWorker(t, err)
+	if aged.RowsAffected() != 2 {
+		t.Fatal("expected a completed draft check and its neighboring publication")
+	}
+	pruneCtx, stopPrune := context.WithTimeout(ctx, 5*time.Second)
+	pruned, err := maintenance.PruneDraftChecks(pruneCtx, workerPool, jobs.PruneOptions{
+		Mode: jobs.PruneExecute, ApprovedFinalizationCutoff: time.Now().Add(-24 * time.Hour), BatchSize: 10,
+	})
+	stopPrune()
+	checkWorker(t, err)
+	if pruned.DeletedCount == nil || *pruned.DeletedCount != 1 {
+		t.Fatalf("unexpected prune result: %+v", pruned)
+	}
 	finisher := start(workerLaunch{name: local, binary: productionBinary})
 	await(`SELECT state='completed' AND attempt=2 AND attempted_by[2]<>attempted_by[1]
 		AND attempted_by[2]<>(SELECT attempted_by[3] FROM app.river_job WHERE id=$2)
+		AND EXISTS (SELECT FROM app.river_leader WHERE expires_at>now() AND leader_id=attempted_by[2])
 		FROM app.river_job WHERE id=$1`, last, publication)
 	stop(finisher)
+	checkWorker(t, orders.Check(ctx, workerPool, publication, pub))
 	observer, err := jetstream.Open(ctx, b.Config(broker.Recovery))
 	checkWorker(t, err)
 	t.Cleanup(observer.Conn.Close)
@@ -321,15 +343,19 @@ func TestWorkerRecovery(t *testing.T) {
 	checkWorker(t, err)
 	rawMsg, err := stream.GetMsg(ctx, 1)
 	checkWorker(t, err)
-	if streamInfo.State.Msgs != 1 || streamInfo.State.LastSeq != 1 || rawMsg.Header.Get("ce-id") != pub.EventID {
+	original, err := pub.Message()
+	checkWorker(t, err)
+	if streamInfo.State.Msgs != 1 || streamInfo.State.LastSeq != 1 || rawMsg.Header.Get("ce-id") != pub.EventID || !bytes.Equal(rawMsg.Data, original.Data) {
 		t.Fatalf("expected one original publication for %s, msgs=%d last=%d ce-id=%q",
 			pub.EventID, streamInfo.State.Msgs, streamInfo.State.LastSeq, rawMsg.Header.Get("ce-id"))
 	}
-	await(`SELECT count(*)=7 AND count(*) FILTER (WHERE state='completed')=6
+	await(`SELECT count(*)=6 AND count(*) FILTER (WHERE state='completed')=5
 		AND count(*) FILTER (WHERE kind='order_draft_expiry_v1' AND state='scheduled' AND attempt=0)=1
 		AND (SELECT count(*)=5 FROM app.order_draft WHERE status='expired' AND revision=2)
-		AND EXISTS (SELECT FROM app.river_job WHERE id=$1 AND (metadata->'publication'->>'sequence')::bigint=1)
-		FROM app.river_job`, publication)
+		AND NOT EXISTS (SELECT FROM app.river_job WHERE id=$3)
+		AND EXISTS (SELECT FROM app.river_job WHERE id=$1 AND args=$2 AND state='completed'
+			AND metadata->'publication'->>'stream'='ORDERS' AND (metadata->'publication'->>'sequence')::bigint=1)
+		FROM app.river_job`, publication, pub, scheduled)
 	record("JetStream confirmed original event")
 
 	_, err = db.Exec(ctx, `INSERT INTO app.river_job(kind,queue,args,state,attempt,max_attempts,attempted_at)

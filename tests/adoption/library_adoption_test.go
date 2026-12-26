@@ -98,6 +98,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		mod = adoptiontest.Product(t, dir)
 	} else {
 		mod = adoptiontest.Product(t, dir,
+			"github.com/aws/",
 			"go.opentelemetry.io/otel/exporters/otlp/",
 			"github.com/jackc/pgx/v5",
 			"github.com/pressly/goose/v3",
@@ -175,6 +176,7 @@ func assertStandaloneModules(t *testing.T, full, selected *adoptedStandalone) {
 		selectedRequires[req.Mod.Path] = true
 	}
 	for _, extra := range []string{
+		"github.com/aws/aws-sdk-go-v2/service/s3",
 		"github.com/jackc/pgx/v5",
 		"github.com/riverqueue/river",
 		"github.com/nats-io/nats.go",
@@ -242,6 +244,7 @@ func assertStandaloneExecutedTests(t *testing.T, full, selected *adoptedStandalo
 func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedStandalone) {
 	t.Helper()
 	forbiddenModules := []string{
+		"github.com/aws/",
 		"go.opentelemetry.io/otel/exporters/otlp/",
 		"go.opentelemetry.io/otel/sdk/metric",
 		"example.com/backend",
@@ -269,6 +272,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"internal/platform/peer",
 		"internal/platform/postgres",
 		"internal/platform/redis",
+		"internal/platform/s3store",
 		"internal/platform/web/webtest",
 		"internal/platform/worker",
 	}

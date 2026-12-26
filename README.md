@@ -31,6 +31,8 @@ The source lives in `internal/platform`. The services in `examples` and the suit
 
 With the repository toolchain installed, run `just check` for the Docker-free checks. Run `just test-integration` with Docker available to exercise the backend against disposable dependencies.
 
+If you use mise shims, run integration checks with `mise exec -- just test-integration` or `mise exec -- just test-integration-shard examples-other`. This puts the project’s pinned tools on PATH before fixtures start isolated processes outside the checkout.
+
 ## Further reading
 
 * [Technology choices](docs/technology.md) · [Architecture decisions](docs/decisions/README.md) · [Distributed systems patterns](docs/patterns/README.md)
