@@ -149,7 +149,11 @@ func apiRequest(t *testing.T, url, token, body string, keys ...string) *http.Req
 func apiCheck(t *testing.T, result probe.HTTPResult, status int, code string) {
 	t.Helper()
 	if result.Err != nil || result.Status != status || !slices.Equal(result.Header.Values("Cache-Control"), []string{"no-store"}) {
-		t.Fatalf("got %d %v (%v), want %d no-store", result.Status, result.Header, result.Err, status)
+		var problem api.Problem
+		if result.Media == "application/problem+json" {
+			_ = json.Unmarshal(result.Body, &problem)
+		}
+		t.Fatalf("got %d %s %v (%v), want %d no-store", result.Status, problem.Code, result.Header, result.Err, status)
 	}
 	if code == "" {
 		return
@@ -157,6 +161,7 @@ func apiCheck(t *testing.T, result probe.HTTPResult, status int, code string) {
 	var p api.Problem
 	tickettest.Check(t, json.Unmarshal(result.Body, &p, json.RejectUnknownMembers(true)))
 	if result.Media != "application/problem+json" || int(p.Status) != status || p.Code != code || p.Title == "" ||
+		(status == http.StatusForbidden || status == http.StatusNotFound || status == http.StatusGone) && p.Title != http.StatusText(status) ||
 		len(result.Header.Values("Location")) != 0 || len(result.Header.Values("Content-Disposition")) != 0 ||
 		status == http.StatusUnauthorized && result.Header.Get("WWW-Authenticate") != "Bearer" {
 		t.Fatalf("want %d %s, got %v %s", status, code, result.Header, result.Body)

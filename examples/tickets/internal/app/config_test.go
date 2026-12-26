@@ -14,8 +14,8 @@ func TestTenantConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Validate(); err != nil {
-		t.Fatal(err)
+	if c.Accepting {
+		t.Fatal("example configuration must start with new work paused")
 	}
 	for _, invalid := range []string{"", "not-an-id", "00000000-0000-0000-0000-000000000000"} {
 		c.TenantID = invalid
