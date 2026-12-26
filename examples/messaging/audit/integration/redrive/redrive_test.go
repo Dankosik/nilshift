@@ -248,6 +248,26 @@ func TestRedriveTx(t *testing.T) {
 			AND (SELECT count(*)=1 FROM app.audit_entry WHERE event_id=$2)`, qID, d.Message.Header["ce-id"][0])
 	})
 
+	t.Run("custom_effect_can_reference_the_reserved_receipt", func(t *testing.T) {
+		draftID := uuid.New().String()
+		d := newDelivery(t, 16, draftID)
+		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
+		check(t, inbox.Redrive(ctx, pool, qID, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
+			id, fact, err := drafted.Decode(d.Message)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO app.audit_entry
+				(logical_consumer,event_id,draft_id,product_id,quantity,amount_minor,currency,offer_revision)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+				d.LogicalConsumer, id.ID, fact.GetDraftId(), fact.GetProductId(),
+				fact.GetQuantity(), fact.GetAmountMinor(), fact.GetCurrency(), fact.GetOfferRevision())
+			return err
+		}))
+		verify(t, pool, `SELECT count(*)=1 FROM app.audit_entry WHERE draft_id=$1 AND event_id=$2`,
+			draftID, d.Message.Header["ce-id"][0])
+	})
+
 	t.Run("rollback_on_apply_error_leaves_row_investigating", func(t *testing.T) {
 		d := newDelivery(t, 2, uuid.New().String())
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
