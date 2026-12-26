@@ -777,7 +777,7 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 		dropAfterCommit: true, committed: committed, providerName: provName,
 		inquiries: []payworker.ChargeResult{
 			{Status: payworker.StatusProcessing, ProviderName: provName, ProviderChargeID: chargeID},
-			{Status: payworker.StatusDeclined, ProviderName: provName, ProviderChargeID: "different", DeclineCode: "refused"},
+			{Status: payworker.StatusInsufficient},
 		},
 	})
 	e.startPayment(t, ctx, e.buyer, r1, p1, 2500, token, time.Now().UTC().Add(5*time.Minute))
@@ -884,6 +884,34 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 	e.assertDecision(t, ctx, e.tenant, r1.ID, stock.OutcomeConfirmed, stock.ReasonPaymentSettled, eventID, "payment:"+p1+":"+eventID.String())
 	e.assertStock(t, ctx, e.tenant, sku, 1, 0)
 	seq := e.assertInboxRow(t, ctx, eventID, r1.ID)
+
+	publish, err := outcome.NewOnSettledTx()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []payworker.ChargeStatus{payworker.StatusProcessing, payworker.StatusDeclined, payworker.StatusDeclined} {
+		proof := payworker.ChargeResult{Status: status, ProviderName: provName, ProviderChargeID: chargeID}
+		want := payworker.DecisionStale
+		if status == payworker.StatusDeclined {
+			proof.DeclineCode = "refused"
+			want = payworker.DecisionConflict
+		}
+		var got payworker.Decision
+		if err := postgres.Transact(ctx, e.payWorkerPool, func(tx pgx.Tx) error {
+			var err error
+			got, err = payworker.ApplyInquiryTx(ctx, tx, p1, proof, publish)
+			return err
+		}); err != nil || got.Kind != want || got.EventID != eventID.String() {
+			t.Fatalf("late %s: got %+v err=%v, want %s referencing %s", status, got, err, want, eventID)
+		}
+		assertSignal(t, e.payRO, `SELECT (dispute_opened_at IS NOT NULL)=$2 AND NOT needs_review
+			FROM diagnostics.payments_saga WHERE fact_event_id=$1`, eventID, status == payworker.StatusDeclined)
+	}
+	assertSignal(t, e.payAdmin, `SELECT count(*)=1 AND bool_and(outcome_event_id=$2 AND observed_status='declined'
+		AND provider_charge_id=$3 AND evidence_source='provider_inquiry') FROM app.payment_disputes WHERE payment_id=$1`,
+		p1, eventID, chargeID)
+	e.assertPaymentRows(t, ctx, p1, "succeeded", 1, 1)
+	e.assertDecision(t, ctx, e.tenant, r1.ID, stock.OutcomeConfirmed, stock.ReasonPaymentSettled, eventID, "payment:"+p1+":"+eventID.String())
 
 	assertSignal(t, e.payRO, `SELECT status = 'succeeded' AND fact_outcome = 'succeeded' AND fact_event_id = $4
 		AND outcome_event_id = $4 AND outbox_job_state = 'completed' AND outbox_stream = 'PAYMENTS' AND outbox_sequence::bigint = $5

@@ -31,7 +31,7 @@ func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64, dst *T) 
 		Problem(w, http.StatusInternalServerError)
 		return false
 	}
-	body, ok := readBody(w, r, limit, jsonMediaType(r.Header))
+	body, ok := ReadJSONBody(w, r, limit)
 	if !ok {
 		return false
 	}
@@ -46,6 +46,10 @@ func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64, dst *T) 
 	}
 	*dst = fresh
 	return true
+}
+
+func ReadJSONBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	return readBody(w, r, limit, jsonMediaType(r.Header))
 }
 
 func jsonMediaType(header http.Header) bool {

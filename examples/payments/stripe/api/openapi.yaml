@@ -1,0 +1,118 @@
+openapi: 3.0.3
+info:
+  title: Payments Stripe notifications
+  version: 1.0.0
+  description: Test account only. The public listener exposes only the signed notification endpoint.
+paths:
+  /webhooks/stripe:
+    post:
+      operationId: receiveStripe
+      summary: Accept a signed Stripe thin event
+      description: |
+        Send the original JSON bytes without Content-Encoding. The subscription
+        covers v1.payment_intent.processing and v1.payment_intent.succeeded.
+        Acknowledgement covers durable intake, a matching replay, a recorded
+        conflict or a deliberately ignored unrelated type. It does not confirm
+        settlement. After a lost reply or 500 outcome_unknown, redeliver the
+        same event with a fresh signature.
+      security:
+        - StripeSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, object, type, created, livemode]
+              properties:
+                id:
+                  type: string
+                object:
+                  type: string
+                  enum: [v2.core.event]
+                type:
+                  type: string
+                created:
+                  type: string
+                  format: date-time
+                livemode:
+                  type: boolean
+                  enum: [false]
+                related_object:
+                  description: Required for subscribed types.
+                  type: object
+                  required: [id, type]
+                  properties:
+                    id:
+                      type: string
+                    type:
+                      type: string
+                      description: payment_intent for subscribed types.
+      responses:
+        '200':
+          description: Acknowledged
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '405':
+          description: Check the allowed method.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Allow:
+              required: true
+              schema:
+                type: string
+                enum: [POST]
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '408':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '415':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    StripeSignature:
+      type: apiKey
+      in: header
+      name: Stripe-Signature
+      description: A single header with the delivery timestamp and signature over the original bytes.
+  headers:
+    NoStore:
+      required: true
+      schema:
+        type: string
+        enum: [no-store]
+  responses:
+    Problem:
+      description: RFC 9457 problem details. Use the status and code together.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Problem:
+      type: object
+      required: [status, code, title]
+      properties:
+        status:
+          type: integer
+        code:
+          type: string
+        title:
+          type: string

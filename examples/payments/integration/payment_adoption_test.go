@@ -56,6 +56,8 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		"internal/platform/telemetry",
 		"internal/platform/tlsroots",
 		"internal/platform/web",
+		"internal/platform/webhook/ingest",
+		"internal/platform/webhook/stripe",
 		"internal/platform/worker",
 	}
 	for _, rel := range platformDirs {
@@ -151,7 +153,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		outBin := filepath.Join(binDir, b.name)
 		runInDir(t, dir, "go", "build", "-mod=readonly", "-o", outBin, b.pkg)
 		modules := adoptiontest.Binary(t, outBin)
-		modules.Reject(t, "github.com/nats-io/")
+		modules.Reject(t, "github.com/nats-io/", "github.com/stripe/stripe-go/")
 		if modules.Has("github.com/pressly/goose/v3") != (b.name == "payments-migrate") {
 			t.Fatalf("unexpected Goose dependency in %s", b.name)
 		}
@@ -184,7 +186,7 @@ func verifyPaymentsStandaloneRuntime(t *testing.T, productDir, binDir, runtimeDi
 	planOut := strings.TrimSpace(runInDir(t, serviceDir, migrateBin, "--plan"))
 	if err := json.Unmarshal([]byte(planOut), &plan); err != nil ||
 		!slices.Equal(plan.Roles, []string{"app", "worker"}) ||
-		!plan.River || !slices.Equal(plan.Files, []string{"00001_river.sql", "00002_payment_review.sql", "00003_settlement_mode.sql", "00004_local.sql", "00006_poll_until.sql"}) {
+		!plan.River || !slices.Equal(plan.Files, []string{"00001_river.sql", "00002_payment_review.sql", "00003_settlement_mode.sql", "00004_local.sql", "00006_poll_until.sql", "00007_payment_disputes.sql", "00008_stripe_intents.sql"}) {
 		t.Fatalf("unexpected standalone payments-migrate --plan output: %s (err=%v)", planOut, err)
 	}
 
@@ -211,7 +213,7 @@ func verifyPaymentsStandaloneRuntime(t *testing.T, productDir, binDir, runtimeDi
 	payAdmin := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 
 	migCfg := cluster.Config("payments_migrator")
-	for _, want := range []string{"applied=5", "applied=0"} {
+	for _, want := range []string{"applied=7", "applied=0"} {
 		out, migErr := runCommandCleanPG(t, serviceDir, migrateBin,
 			"DATA_ADDRESS="+migCfg.Address,
 			"DATA_PASSWORD_FILE="+migCfg.PasswordFile,

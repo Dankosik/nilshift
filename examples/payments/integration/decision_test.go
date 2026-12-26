@@ -1,0 +1,195 @@
+//go:build integration
+
+package integration_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+
+	"example.com/backend/examples/payments"
+	payenqueue "example.com/backend/examples/payments/enqueue"
+	"example.com/backend/examples/payments/events/outcome"
+	payworker "example.com/backend/examples/payments/worker"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/tests/fixtures/pgtest"
+)
+
+func TestPaymentDecisions(t *testing.T) {
+	for _, mode := range []string{"local", "events"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			cluster := pgtest.Start(t)
+			cluster.Prepare(t, "payments", "app,worker")
+			opts := payments.LocalMigrations()
+			onSettled := payworker.OnSettledTx(payworker.RecordFactTx)
+			wantPublications := 0
+			if mode == "events" {
+				opts = payments.EventsMigrations()
+				var err error
+				onSettled, err = outcome.NewOnSettledTx()
+				check(t, err)
+				wantPublications = 1
+			}
+			opts.Config = cluster.Config("payments_migrator")
+			_, err := migrate.Run(ctx, opts)
+			check(t, err)
+			db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
+			cfg := cluster.Config("payments_worker")
+			cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis = 3000, 4000
+			pool := openWorkerPool(t, "payments", cfg)
+			for _, winner := range []string{payworker.EvidenceProviderDirect, payworker.EvidenceProviderInquiry} {
+				t.Run(winner, func(t *testing.T) {
+					id, jobID := seedDispatched(t, db)
+					raceDecisions(t, db, pool, id, jobID, winner, onSettled, wantPublications)
+				})
+			}
+			for _, late := range []payworker.ChargeResult{
+				{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"},
+				{Status: payworker.StatusNotAccepted},
+			} {
+				t.Run("dispute_before_"+string(late.Status), func(t *testing.T) {
+					id, jobID := seedDispatched(t, db)
+					holdInFlightInquiry(t, db, pool, id, jobID, onSettled, late)
+				})
+			}
+		})
+	}
+}
+
+func seedDispatched(t *testing.T, db *pgx.Conn) (string, int64) {
+	t.Helper()
+	id := uuid.NewV7().String()
+	var jobID int64
+	check(t, db.QueryRow(t.Context(), `WITH job AS (
+		INSERT INTO app.river_job (kind,queue,args,state,scheduled_at,max_attempts)
+		VALUES ('payment_settle_v1','payments',jsonb_build_object('payment_id',$1::uuid),'scheduled',now()+interval '1 hour',3)
+		RETURNING id)
+		INSERT INTO app.payments
+			(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency,
+			 payment_token, status, dispatch_count, uncertain_since, pay_by, river_job_id)
+		SELECT $1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 100,
+			'USD', 'tok_test', 'uncertain', 1, now(), now()+interval '5 minutes', id FROM job RETURNING river_job_id`, id).Scan(&jobID))
+	return id, jobID
+}
+
+func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jobID int64, winner string, onSettled payworker.OnSettledTx, wantPublications int) {
+	t.Helper()
+	ctx := t.Context()
+	result := payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}
+	apply := func(ctx context.Context, tx pgx.Tx, direct bool) (payworker.Decision, error) {
+		if direct {
+			return payworker.ApplyExecutionTx(ctx, tx, id, result, onSettled, jobID, payworker.EvidenceProviderDirect)
+		}
+		return payworker.ApplyInquiryTx(ctx, tx, id, result, onSettled)
+	}
+	contender, err := pool.Acquire(ctx)
+	check(t, err)
+	defer contender.Release()
+	first, err := pool.Begin(ctx)
+	check(t, err)
+	defer func() { _ = postgres.Rollback(ctx, first) }()
+	direct := winner == payworker.EvidenceProviderDirect
+	decision, err := apply(ctx, first, direct)
+	check(t, err)
+	if decision.Kind != payworker.DecisionApplied || decision.EventID == "" {
+		t.Fatalf("first decision = %+v", decision)
+	}
+	pid, waiting := first.Conn().PgConn().PID(), contender.Conn().PgConn().PID()
+	var second payworker.Decision
+	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, contender, func(tx pgx.Tx) error {
+			var err error
+			second, err = apply(ctx, tx, !direct)
+			return err
+		})
+	})
+	defer func() { _ = stop() }()
+	awaitSQLOrDone(t, ctx, db, done, runErr, 2*time.Second, 10*time.Millisecond,
+		"SELECT $1::int = ANY(pg_blocking_pids($2::int))", pid, waiting)
+	check(t, first.Commit(ctx))
+	check(t, runErr())
+	if second.Kind != payworker.DecisionAlreadyApplied || second.EventID != decision.EventID {
+		t.Fatalf("second decision = %+v, want original event %s", second, decision.EventID)
+	}
+	var once bool
+	check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.outcome_event_id=$2 AND p.river_job_id=$3
+		AND (SELECT count(*)=1 AND bool_and(event_id=$2 AND evidence_source=$4) FROM app.payment_facts WHERE payment_id=$1)
+		AND (SELECT count(*)=$5 FROM app.river_job WHERE kind='publish_event_v1' AND args->>'event_id'=$2::uuid::text)
+		AND NOT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$1)
+		FROM app.payments p WHERE payment_id=$1`, id, decision.EventID, jobID, winner, wantPublications).Scan(&once))
+	if !once {
+		t.Fatal("winning decision, fact or publication did not survive the competing observation")
+	}
+}
+
+func holdInFlightInquiry(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jobID int64, onSettled payworker.OnSettledTx, late payworker.ChargeResult) {
+	t.Helper()
+	ctx := t.Context()
+	entered, release := make(chan struct{}), make(chan struct{})
+	gateway := newStubGateway()
+	gateway.statusFn = func(ctx context.Context, _ string) (payworker.ChargeResult, bool, error) {
+		close(entered)
+		select {
+		case <-ctx.Done():
+			return payworker.ChargeResult{}, false, ctx.Err()
+		case <-release:
+			return late, true, nil
+		}
+	}
+	gateway.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) {
+		return payworker.ChargeResult{}, errors.New("unexpected charge")
+	}
+	worker := payworker.Worker{Pool: pool, Gateway: gateway, OnSettledTx: onSettled}
+	job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
+	done, runErr, _ := startBackground(t, ctx, func(ctx context.Context) error { return worker.Work(ctx, job) })
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatalf("worker stopped before inquiry: %v", runErr())
+	case <-time.After(5 * time.Second):
+		t.Fatal("inquiry did not start")
+	}
+	for _, tc := range []struct {
+		status payworker.ChargeStatus
+		want   payworker.DecisionKind
+	}{
+		{payworker.StatusInsufficient, payworker.DecisionInsufficient},
+		{payworker.StatusConflict, payworker.DecisionConflict},
+		{payworker.StatusInsufficient, payworker.DecisionBlocked},
+	} {
+		var decision payworker.Decision
+		check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+			var err error
+			decision, err = payworker.ApplyInquiryTx(ctx, tx, id, payworker.ChargeResult{Status: tc.status, ProviderName: "stub"}, onSettled)
+			return err
+		}))
+		if decision.Kind != tc.want || decision.EventID != "" {
+			t.Fatalf("observation %s: got %+v, want %s", tc.status, decision, tc.want)
+		}
+	}
+	close(release)
+	var wantErr error
+	if late.Status == payworker.StatusSucceeded {
+		wantErr = payworker.ErrInvalidReply
+	}
+	if err := runErr(); !errors.Is(err, wantErr) {
+		t.Fatalf("late result = %v, want %v", err, wantErr)
+	}
+	check(t, worker.Work(ctx, job))
+	var held bool
+	check(t, db.QueryRow(ctx, `SELECT status='uncertain' AND dispatch_count=1 AND last_error_code='payment_review'
+		AND river_job_id=$2 AND outcome_event_id IS NULL AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=$1)
+		FROM app.payments WHERE payment_id=$1`, id, jobID).Scan(&held))
+	if charges, inquiries := gateway.counts(id); !held || charges != 0 || inquiries != 1 {
+		t.Fatalf("dispute held=%t charges=%d inquiries=%d", held, charges, inquiries)
+	}
+}

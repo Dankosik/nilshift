@@ -26,6 +26,16 @@ For the [two-stage polling rollout](README.md#upgrading-payment-polling), build 
 
 The Payments integration job checks out the dispatch-only release and builds both generations alongside the bridge with a controlled gateway. For the same full rehearsal locally, set `PAYMENTS_PREVIOUS_ROOT` to the absolute Payments service directory of that checkout. Without that source the test exercises the bridge, the independent worker and rollback on the expanded schema.
 
+### Enabling signed deliveries
+
+Fence incompatible executors first, including any writer that can settle a disputed payment. Disable restarts, remove their database access and end old sessions. Isolate demo and test payment data, credentials and processes across every release. Verify the provider account and settlement mode separately. Only the signed payment operation belongs on the external listener. Keep local payment commands private.
+
+Apply additive migrations and verify both runtime roles. Test readers against retained projections and job kinds, including cancelled, exhausted and completed jobs. Exercise worker restart and maintenance leadership transfer before admitting a new delivery. Check that the first processing observation keeps its original polling deadline independently of dispatch permission.
+
+Verify test deliveries and overlapping endpoint keys on every replica through the actual proxy. Check byte preservation, body limits, clock skew, account privileges, history coverage, quotas and queue age. Keep recipient comparison keys available across pending sends and the replay window. Confirm the database durability and failover policy before promising acknowledgement durability.
+
+To roll back, stop intake with a retryable failure, drain accepted work with compatible readers and reconcile missed deliveries after reopening. Keep receipts, evidence, conflicts, job history and migration checksums. A predecessor that cannot read those formats, separate polling from dispatch or enforce provider isolation is ineligible. Leave incompatible processes fenced and repair forward.
+
 ## Booking reservation lists
 
 1. Deploy readers for the new cursor format and keys to every API replica before issuing any new tokens. Give cursor keys only to APIs serving the list. During rotation, add the new key after the current issuing key on every replica.

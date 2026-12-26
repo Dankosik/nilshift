@@ -121,8 +121,8 @@ func TestPollingWorkerRollout(t *testing.T) {
 				await(predecessor, pending, "p.status='uncertain' AND j.state='running'")
 				applied, err := migrate.Run(ctx, plan)
 				check(t, err)
-				if applied != 1 {
-					t.Fatalf("polling expansion applied %d migrations, want 1", applied)
+				if applied != 3 {
+					t.Fatalf("payment upgrade applied %d migrations, want 3", applied)
 				}
 			}
 			intermediate, release := start(bridge)

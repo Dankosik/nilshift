@@ -9,6 +9,10 @@ import (
 	"example.com/backend/internal/platform/jobs"
 )
 
+func CheckLocalMode(ctx context.Context, pool *pgxpool.Pool) error {
+	return checkMode(ctx, pool, paymentstate.SettlementLocal)
+}
+
 func CheckEventsMode(ctx context.Context, pool *pgxpool.Pool) error {
 	return checkMode(ctx, pool, paymentstate.SettlementEvents)
 }
@@ -22,6 +26,10 @@ func checkMode(ctx context.Context, pool *pgxpool.Pool, mode string) error {
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return jobs.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.payments', 'SELECT')
+		AND has_table_privilege('app.payment_disputes', 'SELECT')
+		AND has_table_privilege('app.payment_disputes', 'INSERT')
+		AND NOT has_any_column_privilege('app.payment_disputes', 'UPDATE')
+		AND NOT has_table_privilege('app.payment_disputes', 'DELETE,TRUNCATE')
 		AND (SELECT bool_and(has_column_privilege('app.payments', col, 'UPDATE'))
 			FROM unnest(ARRAY['payment_token','status','dispatch_count','inquiry_count',
 				'uncertain_since','poll_until','provider_name','provider_charge_id','decline_code',

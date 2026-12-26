@@ -67,6 +67,7 @@ type Worker struct {
 	Pool           *pgxpool.Pool
 	Sender         Sender
 	Source         Source
+	AcceptTx       func(context.Context, pgx.Tx, string, mail.Receipt) error
 	PrepareTimeout time.Duration
 	SendTimeout    time.Duration
 }
@@ -263,6 +264,11 @@ func (w *Worker) markSent(ctx context.Context, job *river.Job[mailenqueue.Args],
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()
 	return postgres.Transact(persistCtx, w.Pool, func(tx pgx.Tx) error {
+		if w.AcceptTx != nil {
+			if err := w.AcceptTx(persistCtx, tx, deliveryID, r); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(persistCtx, `UPDATE app.mail_deliveries
 			SET status = 'sent', provider_name = $2, provider_message_id = $3,
 				attempt_count = attempt_count + 1, last_error_code = NULL,

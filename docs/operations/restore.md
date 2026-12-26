@@ -43,6 +43,12 @@ A restored database can show a verified upload past its deadline even though the
 3. Check both directions. Read every confirmed version by its recorded identity and verify length and digest. Compare the full object inventory against the database, including noncurrent versions and missing rows. A listing cannot reveal a completely missing key. If restoring bytes assigned a new version, verify the full contents against authoritative evidence before a controlled, recorded change of binding while writers remain isolated.
 4. Keep each unresolved scope closed until its history is complete or the owner explicitly resolves each gap. Verify original confirmation replies and authorized downloads through compatible readers. Review [cleanup candidates](../architecture/attachments.md#rollout-and-rollback) against the reconciled history before restoring deletion privileges. Recheck old queued work and restart only approved processes with fresh credentials.
 
+### A signed delivery survives on only one side
+
+Stop ordinary replay and status reconciliation across the affected interval. Compare provider history, receipts, outstanding jobs, conflicts and local facts against the last trustworthy timeline. A fresh signature proves the new delivery attempt only. It cannot establish that the restored database contains all earlier decisions.
+
+If Inventory already acted on a lost payment event, recover the original payment binding, fact, saved response and publication with the original identity and bytes from verified history. Compare them with the surviving consumer receipt and reservation before resuming. Never publish a replacement occurrence derived from the current payment status. Record an owner and the unresolved interval and keep dispatch and publication stopped wherever evidence is missing.
+
 ### Example when only Mail rolls back
 
 Suppose the provider accepted an invitation email and Mail is restored to just before it consumed the event. Invitations and JetStream still have the event. The restored database has neither the inbox receipt nor the delivery. Replaying even the original bytes can allocate a fresh delivery ID and send a second email under a different provider key.

@@ -47,6 +47,61 @@ func newTestServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, resend.C
 	}, apiKey
 }
 
+func TestRetrieve(t *testing.T) {
+	const id = "4ef9a417-02e9-4d39-ad75-9611e0fcc33c"
+	const tag = "019ff8c0-7248-795e-8260-53bec31e66a1"
+	const recipient = "private@example.test"
+	const valid = `{"object":"email","id":"` + id + `","to":["` + recipient + `"],"message_id":"other","last_event":"opened","tags":[{"name":"delivery_id","value":"` + tag + `"}],"html":"private body"}`
+	for _, tc := range []struct {
+		name   string
+		body   string
+		status int
+		want   error
+	}{
+		{"single", valid, 200, nil},
+		{"wrong_id", strings.Replace(valid, id, tag, 1), 200, mail.ErrPermanent},
+		{"multiple", strings.Replace(valid, recipient, recipient+`","other@example.test`, 1), 200, mail.ErrPermanent},
+		{"bcc", strings.Replace(valid, `"to"`, `"bcc":["other@example.test"],"to"`, 1), 200, mail.ErrPermanent},
+		{"duplicate_tag", strings.Replace(valid, `"tags":[`, `"tags":[{"name":"delivery_id","value":"`+tag+`"},`, 1), 200, mail.ErrPermanent},
+		{"duplicate_id", strings.Replace(valid, `"id":`, `"id":"other","id":`, 1), 200, mail.ErrPermanent},
+		{"trailing", valid + valid, 200, mail.ErrPermanent},
+		{"unavailable", `{"message":"` + recipient + `"}`, 503, mail.ErrRetryable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			_, cfg, key := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodGet || r.URL.RequestURI() != "/emails/"+id || r.Header.Get("Authorization") == "" {
+					t.Error("unexpected retrieve request")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			client, err := resend.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.CloseIdleConnections()
+			got, err := client.Retrieve(t.Context(), id)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if err == nil && (got.Recipient != recipient || got.DeliveryID != tag || got.LastEvent != "opened") {
+				t.Fatal("wrong email projection")
+			}
+			data, marshalErr := json.Marshal(got)
+			diagnostic := fmt.Sprintf("%v %#v %v %s", got, got, err, data)
+			if marshalErr != nil || strings.Contains(diagnostic, recipient) || strings.Contains(diagnostic, key) || strings.Contains(diagnostic, "private body") {
+				t.Fatal("email data leaked")
+			}
+			if _, err := client.Retrieve(t.Context(), "unexpected/path"); !errors.Is(err, mail.ErrPermanent) || calls.Load() != 1 {
+				t.Fatal("invalid id reached the provider")
+			}
+		})
+	}
+}
+
 func TestConfigValidationAndRedaction(t *testing.T) {
 	_, valid, apiKey := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)

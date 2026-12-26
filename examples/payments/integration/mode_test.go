@@ -76,7 +76,7 @@ func TestPollingDeadlineUpgrade(t *testing.T) {
 		t.Fatalf("migration under a competing write: applied=%d err=%v", n, err)
 	}
 	check(t, writer.Commit(ctx))
-	for _, want := range []int{1, 0} {
+	for _, want := range []int{3, 0} {
 		n, err := migrate.Run(ctx, opts)
 		if err != nil || n != want {
 			t.Fatalf("upgrade applied %d migrations, want %d: %v", n, want, err)
@@ -138,7 +138,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					old.Extra = nil
 					apply(old, 2)
 				} else {
-					apply(opts, 5)
+					apply(opts, 7)
 				}
 
 				db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
@@ -187,7 +187,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				}
 				if installation == "upgrade" {
 					refuse(tc.worker, "job_startup_failed")
-					apply(opts, 3)
+					apply(opts, 5)
 				}
 				apply(opts, 0)
 				if installation == "upgrade" {
@@ -220,12 +220,23 @@ func TestPaymentsSettlementMode(t *testing.T) {
 						_, err := db.Exec(ctx, sql, args...)
 						check(t, err)
 					}
+					exec("GRANT UPDATE (intent_id) ON app.stripe_intents TO payments_worker")
+					if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+						t.Fatalf("mutable Stripe binding: applied=%d err=%v", n, err)
+					}
+					exec("REVOKE UPDATE (intent_id) ON app.stripe_intents FROM payments_worker")
 					exec("REVOKE UPDATE (poll_until) ON app.payments FROM payments_worker")
 					refuse(tc.worker, "job_access_check_failed")
 					if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 						t.Fatalf("missing poll grant: applied=%d err=%v", n, err)
 					}
 					exec("GRANT UPDATE (poll_until) ON app.payments TO payments_worker")
+					exec("REVOKE INSERT ON app.payment_disputes FROM payments_worker")
+					refuse(tc.worker, "job_access_check_failed")
+					if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+						t.Fatalf("missing dispute grant: applied=%d err=%v", n, err)
+					}
+					exec("GRANT INSERT ON app.payment_disputes TO payments_worker")
 					exec("REVOKE SELECT ON app.settlement_mode FROM payments_worker")
 					refuse(tc.worker, "job_access_check_failed")
 					exec("GRANT SELECT ON app.settlement_mode TO payments_worker")

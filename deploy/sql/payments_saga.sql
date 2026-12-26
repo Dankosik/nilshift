@@ -6,6 +6,7 @@
 --   payments(tenant_id, reservation_id, order_id, payment_id, status, created_at,
 --     dispatch_count, inquiry_count, uncertain_since, pay_by, poll_until, river_job_id, outcome_event_id, last_error_code)
 --   payment_facts(tenant_id, reservation_id, order_id, payment_id, event_id, outcome, evidence_source)
+--   payment_disputes(payment_id, opened_at)
 --   river_job(id, kind, queue, state, attempt, max_attempts, args, metadata)
 CREATE OR REPLACE VIEW diagnostics.payments_saga WITH (security_barrier = true) AS
 SELECT
@@ -38,14 +39,19 @@ SELECT
     CASE WHEN p.status IN ('uncertain', 'processing') AND coalesce(p.poll_until, p.pay_by) <= now()
         THEN now() - coalesce(p.poll_until, p.pay_by) END AS overdue_for,
     p.last_error_code IS NOT DISTINCT FROM 'payment_review' AS needs_review,
-    p.poll_until
+    p.poll_until,
+    d.opened_at AS dispute_opened_at
 FROM app.payments AS p
+LEFT JOIN app.payment_disputes AS d ON d.payment_id = p.payment_id
 -- Before the first attempt use the newest matching job. Once the worker
 -- records an ID, a later enqueue must never stand in for a pruned job.
 LEFT JOIN LATERAL (
     SELECT j.id, j.state, j.attempt, j.max_attempts, j.metadata
     FROM app.river_job AS j
-    WHERE j.kind = 'payment_settle_v1' AND j.queue = 'payments'
+    WHERE (
+        (j.kind = 'payment_settle_v1' AND j.queue = 'payments')
+        OR (j.kind = 'stripe_settle_v1' AND j.queue = 'stripe_payments')
+    )
         AND (p.river_job_id IS NULL OR j.id = p.river_job_id)
         AND j.args @> jsonb_build_object('payment_id', p.payment_id::text)
     ORDER BY j.id DESC

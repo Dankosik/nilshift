@@ -70,5 +70,5 @@ func Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender,
 		PrepareTimeout: prepareTimeout,
 		SendTimeout:    sendTimeout,
 	}
-	return mailworker.Run(ctx, w, maxWorkers, nil)
+	return mailworker.Run(ctx, w, maxWorkers, nil, nil)
 }

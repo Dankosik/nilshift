@@ -102,8 +102,21 @@ type storedIntent struct {
 }
 
 type Service struct {
-	Pool     *pgxpool.Pool
-	Inserter *river.Client[pgx.Tx]
+	Pool          *pgxpool.Pool
+	Inserter      *river.Client[pgx.Tx]
+	stripeAccount string
+}
+
+func NewStripe(pool *pgxpool.Pool, accountID string) (*Service, error) {
+	if accountID == "" {
+		return nil, ErrInvalid
+	}
+	s, err := New(pool)
+	if err != nil {
+		return nil, err
+	}
+	s.stripeAccount = accountID
+	return s, nil
 }
 
 func New(pool *pgxpool.Pool) (*Service, error) {
@@ -132,16 +145,20 @@ func (s *Service) CheckAccess(ctx context.Context) error {
 	if s == nil || s.Pool == nil || s.Inserter == nil {
 		return ErrDependencyUnavailable
 	}
+	profile := "current_database()='payments'"
+	if s.stripeAccount != "" {
+		if err := paymentstate.CheckStripe(ctx, s.Pool, s.stripeAccount); err != nil {
+			return cmp.Or(ctx.Err(), postgres.ErrTarget)
+		}
+		profile = "has_column_privilege('app.payments','stripe_account','INSERT')"
+	}
 	var ready bool
-	err := s.Pool.QueryRow(ctx, `SELECT NOT pg_is_in_recovery()
+	err := s.Pool.QueryRow(ctx, `SELECT `+profile+` AND NOT pg_is_in_recovery()
 		AND NOT current_setting('transaction_read_only')::boolean
 		AND has_table_privilege('app.request_receipt', 'INSERT')
 		AND `+payenqueue.InsertAccessSQL+readPaymentAccessSQL).Scan(&ready)
 	if err != nil || !ready {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		return postgres.ErrTarget
+		return cmp.Or(ctx.Err(), postgres.ErrTarget)
 	}
 	return idempotency.CheckLookupAccess(ctx, s.Pool)
 }
@@ -170,6 +187,9 @@ func (s *Service) StartPayment(parent context.Context, actor Actor, key string, 
 			}
 			if err := validateStartRequest(req); err != nil {
 				return err
+			}
+			if s.stripeAccount != "" && req.PaymentToken != payenqueue.StripeTestToken {
+				return ErrInvalid
 			}
 			if s.Pool == nil || s.Inserter == nil {
 				return ErrDependencyUnavailable
@@ -203,7 +223,7 @@ func (s *Service) StartPayment(parent context.Context, actor Actor, key string, 
 
 func (s *Service) startPaymentTx(ctx context.Context, tx pgx.Tx, actor Actor, paymentID string, req StartRequest) error {
 	payBySec := cmp.Or(req.PayBySeconds, defaultPayBySeconds)
-	_, err := payenqueue.StartTx(ctx, tx, s.Inserter, payenqueue.Spec{
+	spec := payenqueue.Spec{
 		PaymentID:     paymentID,
 		TenantID:      actor.TenantID,
 		PrincipalID:   actor.PrincipalID,
@@ -213,7 +233,13 @@ func (s *Service) startPaymentTx(ctx context.Context, tx pgx.Tx, actor Actor, pa
 		Currency:      req.Currency,
 		PaymentToken:  req.PaymentToken,
 		PayBy:         time.Now().UTC().Add(time.Duration(payBySec) * time.Second),
-	})
+	}
+	var err error
+	if s.stripeAccount != "" {
+		_, err = payenqueue.StartStripeTx(ctx, tx, s.Inserter, spec, s.stripeAccount)
+	} else {
+		_, err = payenqueue.StartTx(ctx, tx, s.Inserter, spec)
+	}
 	switch {
 	case errors.Is(err, payenqueue.ErrReservationPaymentExists):
 		return ErrConflict
