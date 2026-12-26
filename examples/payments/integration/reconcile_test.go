@@ -25,6 +25,7 @@ import (
 	"example.com/backend/examples/payments"
 	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
 	payworker "example.com/backend/examples/payments/worker"
@@ -118,8 +119,30 @@ func TestProcessingSnoozesUntilReview(t *testing.T) {
 	if !fullWindow {
 		t.Fatal("the first confirmed charge did not open a 15-minute polling window")
 	}
-	assertSnoozed(1, 45, wake(120))
-	assertSnoozed(2, 45, wake(15))
+	check(t, stop())
+	var originalWindow, scheduled time.Time
+	check(t, db.QueryRow(ctx, `SELECT p.poll_until, j.scheduled_at FROM app.payments p
+		JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id).Scan(&originalWindow, &scheduled))
+	publish, err := outcome.NewOnSettledTx()
+	check(t, err)
+	var observed payworker.Decision
+	check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		observed, err = payworker.ApplyInquiryTx(ctx, tx, id, proof, publish)
+		return err
+	}))
+	var preserved bool
+	check(t, db.QueryRow(ctx, `SELECT p.poll_until=$2 AND p.last_error_code IS NULL AND p.river_job_id=$3
+		AND j.scheduled_at=$4 AND j.state='scheduled' AND j.attempt=0 FROM app.payments p
+		JOIN app.river_job j ON j.id=$3 WHERE p.payment_id=$1`, id, originalWindow, jobID, scheduled).Scan(&preserved))
+	if !preserved || observed.Kind != payworker.DecisionApplied || observed.EventID != "" || observed.JobResult(proof) != nil {
+		t.Fatalf("independent observation changed the polling job or window: preserved=%t decision=%+v", preserved, observed)
+	}
+	restarted, err := jobregistry.PaymentWorker(ctx, pool, 1, gw)
+	check(t, err)
+	done, runErr, stop = startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, pool, restarted) })
+	assertSnoozed(2, 45, wake(120))
+	assertSnoozed(3, 45, wake(15))
 	expired := wake(0)
 	await(`SELECT state='completed' FROM app.river_job WHERE id=$1`, jobID)
 	if charges, calls := gw.counts(id); charges != 1 || calls != 2 {
@@ -129,7 +152,7 @@ func TestProcessingSnoozesUntilReview(t *testing.T) {
 		_, err := client.InsertTx(ctx, tx, payworker.ReconcileArgs{}, nil)
 		return err
 	}))
-	await(`SELECT status='processing' AND last_error_code='payment_review' AND inquiry_count=3
+	await(`SELECT status='processing' AND last_error_code='payment_review' AND inquiry_count=4
 		AND poll_until=$2 AND dispatch_count=1 AND outcome_event_id IS NULL
 		AND NOT EXISTS (SELECT FROM app.payment_facts) AND NOT EXISTS (SELECT FROM app.river_job WHERE kind='publish_event_v1')
 		FROM app.payments WHERE payment_id=$1`, id, expired)
