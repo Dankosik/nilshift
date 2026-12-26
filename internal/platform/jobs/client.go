@@ -61,6 +61,7 @@ func KnownStartupReason(err error) (string, bool) {
 }
 
 const (
+	DefaultJobTimeout                = 10 * time.Second
 	retainIndefinitely time.Duration = -1
 	softStopTimeout                  = time.Second
 	drainTimeout                     = 3 * time.Second
@@ -194,7 +195,7 @@ func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration) (*river
 		Schema:                      "app",
 		Logger:                      slog.New(slog.DiscardHandler),
 		MaxAttempts:                 enqueue.MaxAttempts,
-		JobTimeout:                  10 * time.Second,
+		JobTimeout:                  DefaultJobTimeout,
 		RescueStuckJobsAfter:        time.Minute,
 		SoftStopTimeout:             softStop,
 		CancelledJobRetentionPeriod: retainIndefinitely,

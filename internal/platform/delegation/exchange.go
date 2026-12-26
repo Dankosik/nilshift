@@ -39,6 +39,7 @@ type Target struct {
 }
 
 type frozenTarget struct {
+	name          string
 	profile       identity.DelegatedProfile
 	audienceScope string
 }
@@ -115,7 +116,7 @@ func NewExchanger(trust *identity.Trust, cfg ExchangerConfig) (*Exchanger, error
 		if target.AudienceScope != "" && !validDelegationScope(target.AudienceScope) {
 			return nil, fmt.Errorf("delegation target %q has invalid audience scope: %w", name, identity.ErrConfig)
 		}
-		targets[name] = frozenTarget{profile: profile, audienceScope: target.AudienceScope}
+		targets[name] = frozenTarget{name: name, profile: profile, audienceScope: target.AudienceScope}
 	}
 	client := trust.Client(0)
 	creds := url.QueryEscape(cfg.ClientID) + ":" + url.QueryEscape(cfg.ClientSecret)
@@ -156,36 +157,36 @@ func (e *Exchanger) Exchange(ctx context.Context, targetName string, scopes ...s
 	}
 	target, ok := e.targets[targetName]
 	if !ok {
-		recordExchange(ctx, "rejected")
+		target.recordExchange(ctx, "rejected")
 		return Credentials{}, ErrExchangeDenied
 	}
 	delegatedScopes, ok := normalizeScopes(scopes)
 	if !ok {
-		recordExchange(ctx, "rejected")
+		target.recordExchange(ctx, "rejected")
 		return Credentials{}, ErrExchangeDenied
 	}
 	subj, ok := identity.SubjectTokenFromContext(ctx)
 	if !ok || subj.Access.Issuer != e.trust.Issuer() {
-		recordExchange(ctx, "missing_caller")
+		target.recordExchange(ctx, "missing_caller")
 		return Credentials{}, ErrMissingSubject
 	}
 	if !identity.ValidStrictName(subj.Access.SID) {
-		recordExchange(ctx, "invalid_subject")
+		target.recordExchange(ctx, "invalid_subject")
 		return Credentials{}, identity.ErrInvalid
 	}
 	if !subj.Access.ExpiresAt.After(e.trust.Now()) {
-		recordExchange(ctx, "expired_subject")
+		target.recordExchange(ctx, "expired_subject")
 		return Credentials{}, identity.ErrExpired
 	}
 	for _, s := range delegatedScopes {
 		if !subj.Access.HasScope(s) {
-			recordExchange(ctx, "scope_denied")
+			target.recordExchange(ctx, "scope_denied")
 			return Credentials{}, ErrScopeDenied
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			recordExchange(ctx, "timeout")
+			target.recordExchange(ctx, "timeout")
 		}
 		return Credentials{}, err
 	}
@@ -195,10 +196,10 @@ func (e *Exchanger) Exchange(ctx context.Context, targetName string, scopes ...s
 
 	ep, err := e.trust.Endpoints(callCtx)
 	if err != nil {
-		return Credentials{}, classifyExchangeTransportError(ctx, callCtx)
+		return Credentials{}, target.transportError(ctx, callCtx)
 	}
 	if ep.TokenURL == "" {
-		recordExchange(ctx, "unavailable")
+		target.recordExchange(ctx, "unavailable")
 		return Credentials{}, identity.ErrUnavailable
 	}
 
@@ -213,21 +214,21 @@ func (e *Exchanger) Exchange(ctx context.Context, targetName string, scopes ...s
 		case errors.Is(err, context.Canceled) && ctx.Err() != nil:
 			return Credentials{}, context.Canceled
 		case errors.Is(err, context.DeadlineExceeded):
-			recordExchange(ctx, "timeout")
+			target.recordExchange(ctx, "timeout")
 			return Credentials{}, context.DeadlineExceeded
 		case errors.Is(err, identity.ErrUnavailable):
-			recordExchange(ctx, "unavailable")
+			target.recordExchange(ctx, "unavailable")
 			return Credentials{}, identity.ErrUnavailable
 		default:
-			recordExchange(ctx, "invalid_reply")
+			target.recordExchange(ctx, "invalid_reply")
 			return Credentials{}, ErrInvalidReply
 		}
 	}
 	if !consistentDelegation(subj.Access, access, delegatedScopes) {
-		recordExchange(ctx, "invalid_reply")
+		target.recordExchange(ctx, "invalid_reply")
 		return Credentials{}, ErrInvalidReply
 	}
-	recordExchange(ctx, "accepted")
+	target.recordExchange(ctx, "accepted")
 	return Credentials{Access: access, raw: rawToken}, nil
 }
 
@@ -247,7 +248,7 @@ func (e *Exchanger) requestExchange(ctx, callCtx context.Context, tokenURL, subj
 
 	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		recordExchange(ctx, "unavailable")
+		target.recordExchange(ctx, "unavailable")
 		return "", identity.ErrUnavailable
 	}
 	httpReq.Header.Set("Authorization", e.authHeader)
@@ -256,33 +257,33 @@ func (e *Exchanger) requestExchange(ctx, callCtx context.Context, tokenURL, subj
 
 	resp, err := e.client.Do(httpReq)
 	if err != nil {
-		return "", classifyExchangeTransportError(ctx, callCtx)
+		return "", target.transportError(ctx, callCtx)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, min(e.maxBytes, 4<<10)))
 		if readErr != nil || ctx.Err() != nil || callCtx.Err() != nil {
-			return "", classifyExchangeTransportError(ctx, callCtx)
+			return "", target.transportError(ctx, callCtx)
 		}
 		outcome, err := classifyExchangeStatus(resp.StatusCode, body)
-		recordExchange(ctx, outcome)
+		target.recordExchange(ctx, outcome)
 		return "", err
 	}
 	if resp.ContentLength > e.maxBytes {
-		recordExchange(ctx, "invalid_reply")
+		target.recordExchange(ctx, "invalid_reply")
 		return "", ErrInvalidReply
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, e.maxBytes+1))
 	if err != nil || ctx.Err() != nil || callCtx.Err() != nil {
-		return "", classifyExchangeTransportError(ctx, callCtx)
+		return "", target.transportError(ctx, callCtx)
 	}
 	if int64(len(body)) > e.maxBytes {
-		recordExchange(ctx, "invalid_reply")
+		target.recordExchange(ctx, "invalid_reply")
 		return "", ErrInvalidReply
 	}
 	rawToken, ok := parseExchangeReply(body)
 	if !ok {
-		recordExchange(ctx, "invalid_reply")
+		target.recordExchange(ctx, "invalid_reply")
 		return "", ErrInvalidReply
 	}
 	return rawToken, nil
@@ -330,15 +331,15 @@ func consistentDelegation(subject, delegated identity.Access, delegatedScopes []
 	return delegated.HasExactScopes(delegatedScopes)
 }
 
-func classifyExchangeTransportError(parent, call context.Context) error {
+func (target frozenTarget) transportError(parent, call context.Context) error {
 	if errors.Is(parent.Err(), context.Canceled) {
 		return context.Canceled
 	}
 	if errors.Is(parent.Err(), context.DeadlineExceeded) || errors.Is(call.Err(), context.DeadlineExceeded) {
-		recordExchange(parent, "timeout")
+		target.recordExchange(parent, "timeout")
 		return context.DeadlineExceeded
 	}
-	recordExchange(parent, "unavailable")
+	target.recordExchange(parent, "unavailable")
 	return identity.ErrUnavailable
 }
 
@@ -358,7 +359,12 @@ func classifyExchangeStatus(status int, body []byte) (string, error) {
 	return "rejected", ErrExchangeDenied
 }
 
-func recordExchange(ctx context.Context, outcome string) {
-	slog.LogAttrs(ctx, slog.LevelInfo, "delegation exchange", slog.String("outcome", outcome))
-	trace.SpanFromContext(ctx).AddEvent("delegation exchange", trace.WithAttributes(attribute.String("outcome", outcome)))
+func (target frozenTarget) recordExchange(ctx context.Context, outcome string) {
+	name := target.name
+	if name == "" {
+		name = "unknown"
+	}
+	slog.LogAttrs(ctx, slog.LevelInfo, "delegation exchange", slog.String("outcome", outcome), slog.String("target", name))
+	trace.SpanFromContext(ctx).AddEvent("delegation exchange", trace.WithAttributes(
+		attribute.String("outcome", outcome), attribute.String("target", name)))
 }

@@ -36,12 +36,7 @@ const (
 )
 
 func Ready(ctx context.Context, pool *pgxpool.Pool) bool {
-	if pool == nil {
-		return false
-	}
-	var ok bool
-	err := pool.QueryRow(ctx, readyQuery).Scan(&ok)
-	return err == nil && ok
+	return postgres.CheckPredicate(ctx, pool, readyQuery) == nil
 }
 
 type sessionRow struct {
@@ -59,16 +54,17 @@ func sidLock(issuer, clientID, sid string) int64 {
 	return int64(binary.BigEndian.Uint64(sum[:8])) //nolint:gosec // G115: bit-preserving advisory lock key
 }
 
-func (s *Server) createSession(ctx context.Context, previousHash []byte, account uuid.UUID, id identity.Principal) (string, error) {
+func (s *Server) createSession(ctx context.Context, previousHash []byte, account uuid.UUID, principal identity.Principal) (string, error) {
 	cookie := rand.Text()
-	batch := s.sidBatch(id)
-	if len(previousHash) > 0 {
-		batch.Queue(`DELETE FROM identity_sessions WHERE cookie_hash=$1 AND issuer=$2 AND client_id=$3`, previousHash, id.Issuer, s.cfg.ClientID)
-	}
-	batch.Queue(`INSERT INTO identity_sessions (cookie_hash, account_id, issuer, client_id, subject, sid, idle_until, absolute_until)
-		VALUES ($1, $2, $3, $4, $5, $6, statement_timestamp()+$7::interval, statement_timestamp()+$8::interval)`,
-		cookieHash(cookie), account, id.Issuer, s.cfg.ClientID, id.Subject, id.SID, s.cfg.IdleTTL, s.cfg.AbsoluteTTL)
-	if err := s.commitSID(ctx, batch); err != nil {
+	err := s.withSIDBatch(ctx, principal, func(batch *pgx.Batch) {
+		if len(previousHash) > 0 {
+			batch.Queue(`DELETE FROM identity_sessions WHERE cookie_hash=$1 AND issuer=$2 AND client_id=$3`, previousHash, principal.Issuer, s.profile.ClientID)
+		}
+		batch.Queue(`INSERT INTO identity_sessions (cookie_hash, account_id, issuer, client_id, subject, sid, idle_until, absolute_until)
+			VALUES ($1, $2, $3, $4, $5, $6, statement_timestamp()+$7::interval, statement_timestamp()+$8::interval)`,
+			cookieHash(cookie), account, principal.Issuer, s.profile.ClientID, principal.Subject, principal.SID, s.idleTTL, s.absoluteTTL)
+	})
+	if err != nil {
 		return "", err
 	}
 	return cookie, nil
@@ -82,11 +78,11 @@ func (s *Server) loadSession(ctx context.Context, cookie string, mode idleDeadli
 			SET idle_until=LEAST(absolute_until, clock_timestamp()+$4::interval)
 			WHERE cookie_hash=$1 AND issuer=$2 AND client_id=$3 AND `+activeSession+`
 			RETURNING `+columns,
-			cookieHash(cookie), s.trust.Issuer(), s.cfg.ClientID, s.cfg.IdleTTL)
+			cookieHash(cookie), s.trust.Issuer(), s.profile.ClientID, s.idleTTL)
 	} else {
 		result = s.pool.QueryRow(ctx, `SELECT `+columns+` FROM identity_sessions
 			WHERE cookie_hash=$1 AND issuer=$2 AND client_id=$3 AND `+activeSession,
-			cookieHash(cookie), s.trust.Issuer(), s.cfg.ClientID)
+			cookieHash(cookie), s.trust.Issuer(), s.profile.ClientID)
 	}
 	var row sessionRow
 	err := result.Scan(&row.account, &row.subject)
@@ -104,41 +100,38 @@ func (s *Server) deleteSession(ctx context.Context, cookie string) error {
 		return nil
 	}
 	if _, err := s.pool.Exec(ctx, `DELETE FROM identity_sessions WHERE cookie_hash=$1 AND issuer=$2 AND client_id=$3`,
-		cookieHash(cookie), s.trust.Issuer(), s.cfg.ClientID); err != nil {
+		cookieHash(cookie), s.trust.Issuer(), s.profile.ClientID); err != nil {
 		return dbErr(ctx)
 	}
 	return nil
 }
 
-func (s *Server) revokeSID(ctx context.Context, id identity.Principal) error {
-	batch := s.sidBatch(id)
-	batch.Queue(`WITH mismatch AS (
-		SELECT FROM identity_sessions WHERE issuer=$1 AND client_id=$2 AND sid=$3 AND $4<>'' AND subject<>$4
-	), revoked AS (
-		DELETE FROM identity_sessions WHERE issuer=$1 AND client_id=$2 AND sid=$3 AND NOT EXISTS (SELECT FROM mismatch)
-	)
-	SELECT EXISTS (SELECT FROM mismatch)`, id.Issuer, s.cfg.ClientID, id.SID, id.Subject).QueryRow(func(row pgx.Row) error {
-		var mismatch bool
-		if err := row.Scan(&mismatch); err != nil {
-			return err
-		}
-		if mismatch {
-			return identity.ErrInvalid
-		}
-		return nil
+func (s *Server) revokeSID(ctx context.Context, principal identity.Principal) error {
+	return s.withSIDBatch(ctx, principal, func(batch *pgx.Batch) {
+		batch.Queue(`WITH mismatch AS (
+			SELECT FROM identity_sessions WHERE issuer=$1 AND client_id=$2 AND sid=$3 AND $4<>'' AND subject<>$4
+		), revoked AS (
+			DELETE FROM identity_sessions WHERE issuer=$1 AND client_id=$2 AND sid=$3 AND NOT EXISTS (SELECT FROM mismatch)
+		)
+		SELECT EXISTS (SELECT FROM mismatch)`, principal.Issuer, s.profile.ClientID, principal.SID, principal.Subject).QueryRow(func(row pgx.Row) error {
+			var mismatch bool
+			if err := row.Scan(&mismatch); err != nil {
+				return err
+			}
+			if mismatch {
+				return identity.ErrInvalid
+			}
+			return nil
+		})
 	})
-	return s.commitSID(ctx, batch)
 }
 
-func (s *Server) sidBatch(id identity.Principal) *pgx.Batch {
+func (s *Server) withSIDBatch(ctx context.Context, principal identity.Principal, queue func(*pgx.Batch)) error {
 	var batch pgx.Batch
 	batch.BeginTx(pgx.TxOptions{})
-	batch.Queue(`SELECT pg_advisory_xact_lock($1)`, sidLock(id.Issuer, s.cfg.ClientID, id.SID))
-	return &batch
-}
-
-func (s *Server) commitSID(ctx context.Context, batch *pgx.Batch) error {
-	results := s.pool.SendBatch(ctx, batch)
+	batch.Queue(`SELECT pg_advisory_xact_lock($1)`, sidLock(principal.Issuer, s.profile.ClientID, principal.SID))
+	queue(&batch)
+	results := s.pool.SendBatch(ctx, &batch)
 	tx := results.Tx()
 	defer func() {
 		if tx != nil {
@@ -156,6 +149,13 @@ func (s *Server) commitSID(ctx context.Context, batch *pgx.Batch) error {
 	}
 	tx = nil
 	return nil
+}
+
+func dbErr(ctx context.Context) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return identity.ErrUnavailable
 }
 
 func PruneSessions(ctx context.Context, pool *pgxpool.Pool) error {

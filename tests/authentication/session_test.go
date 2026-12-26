@@ -49,13 +49,13 @@ func (s authSuite) newSessionTest(t *testing.T) sessionTest {
 	p := identitytest.New(t, "portal", "api", "write")
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
-	return sessionTest{provider: p, pool: pool, account: uuid.New(), cfg: sessionConfig(key, p.Now)}
+	return sessionTest{provider: p, pool: pool, account: uuid.New(), cfg: sessionConfig(key)}
 }
 
-func sessionConfig(key []byte, now func() time.Time) browser.Config {
+func sessionConfig(key []byte) browser.Config {
 	return browser.Config{
 		Origin: origin, ClientID: "portal", Audience: "api", Scope: "write",
-		ClientSecret: identitytest.Secret, Now: now, IdleTTL: time.Hour, AbsoluteTTL: 2 * time.Hour,
+		ClientSecret: identitytest.Secret, IdleTTL: time.Hour, AbsoluteTTL: 2 * time.Hour,
 		AttemptTTL: time.Minute, TokenTimeout: 3 * time.Second,
 		CookieKey: key,
 	}
@@ -75,7 +75,7 @@ func (f sessionTest) withPool(t *testing.T, cfg *pgxpool.Config) *sessionReplica
 	t.Cleanup(pool.Close)
 	trust, err := identity.NewTrust(identity.Config{
 		Issuer: f.provider.Issuer, Roots: f.provider.Roots, MaxAge: 5 * time.Second,
-		RefreshInterval: time.Second, Timeout: 2 * time.Second, MaxBytes: 65536, Now: f.cfg.Now,
+		RefreshInterval: time.Second, Timeout: 2 * time.Second, MaxBytes: 65536, Now: f.provider.Now,
 	})
 	if err != nil {
 		t.Fatal(err)

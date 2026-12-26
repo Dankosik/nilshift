@@ -61,7 +61,7 @@ func newBookingSiteEnv(t *testing.T, dsn string) *bookingSiteEnv {
 	check(t, err)
 	cfg := browser.Config{
 		Origin: origin, ClientID: "booking-web", Audience: "booking-api", Scope: "booking.read",
-		ClientSecret: identitytest.Secret, Now: p.Now, CookieKey: key,
+		ClientSecret: identitytest.Secret, CookieKey: key,
 		IdleTTL: 15 * time.Minute, AbsoluteTTL: time.Hour, AttemptTTL: time.Minute,
 		TokenTimeout: time.Second,
 	}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -292,6 +293,7 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 	addr := l.Addr().String()
 	_ = l.Close()
 
+	spans := oteltest.RecordSpans(t)
 	srv, err := peer.NewTLSServer(local.Server{
 		ListenOn: addr, TimeoutMillis: 250, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 4000,
 	}, peertest.TLSFiles(dir, "server"), guard.AllowedPeers(), func(*grpc.Server) {}, peer.WithUnaryInterceptors(
@@ -397,6 +399,42 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 	})
 	unknownCtx := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+unknownKeyRaw))
 
+	checkSourceFailure := func(t *testing.T, outcome string) {
+		t.Helper()
+		logged := logs.String()
+		if strings.Contains(logged, unknownKeyRaw) {
+			t.Fatal("logged delegated token")
+		}
+		var matches int
+		for line := range strings.SplitSeq(logged, "\n") {
+			if strings.Contains(line, `"msg":"delegated authentication"`) &&
+				strings.Contains(line, `"outcome":"`+outcome+`"`) &&
+				strings.Contains(line, `"peer":"portal.test"`) &&
+				strings.Contains(line, `"method":"`+health.Health_Check_FullMethodName+`"`) {
+				matches++
+			}
+		}
+		if matches != 1 {
+			t.Errorf("got %d delegated authentication logs for %s, want one with peer and method", matches, outcome)
+		}
+		want := attribute.NewSet(attribute.String("outcome", outcome), attribute.String("peer", "portal.test"),
+			attribute.String("method", health.Health_Check_FullMethodName))
+		var events int
+		for _, span := range spans.Started() {
+			for _, event := range span.Events() {
+				if event.Name == "delegated authentication" {
+					attrs := attribute.NewSet(slices.Clone(event.Attributes)...)
+					if attrs.Equals(&want) {
+						events++
+					}
+				}
+			}
+		}
+		if events != 1 {
+			t.Errorf("got %d delegated authentication events for %s, want one with peer and method", events, outcome)
+		}
+	}
+
 	t.Run("receiver_jwks_outage", func(t *testing.T) {
 		reader := oteltest.RecordMetrics(t)
 		t.Cleanup(func() { iss.SetCertsHandler(nil) })
@@ -418,10 +456,7 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		if unavailableCount != 1 {
 			t.Fatalf("auth_source_errors_total{access.reason=source_unavailable} = %d, want 1", unavailableCount)
 		}
-		outageLogs := logs.String()
-		if !strings.Contains(outageLogs, `"msg":"delegated authentication"`) || !strings.Contains(outageLogs, `"outcome":"source_unavailable"`) {
-			t.Fatalf("receiver JWKS outage missing delegated source_unavailable log: %s", outageLogs)
-		}
+		checkSourceFailure(t, "source_unavailable")
 	})
 
 	t.Run("receiver_jwks_timeout", func(t *testing.T) {
@@ -448,10 +483,7 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		if timeoutCount != 1 {
 			t.Fatalf("auth_source_errors_total{access.reason=source_timeout} = %d, want 1", timeoutCount)
 		}
-		timeoutLogs := logs.String()
-		if !strings.Contains(timeoutLogs, `"msg":"delegated authentication"`) || !strings.Contains(timeoutLogs, `"outcome":"source_timeout"`) {
-			t.Fatalf("receiver JWKS timeout missing delegated source_timeout log: %s", timeoutLogs)
-		}
+		checkSourceFailure(t, "source_timeout")
 	})
 }
 
@@ -508,7 +540,16 @@ func TestWriteRPCProblems(t *testing.T) {
 		}
 	})
 
+	issuer := bearertest.NewIssuer(t)
 	now := time.Unix(1_700_000_000, 0)
+	issuer.Clock.Store(now.Unix())
+	exchanger, err := delegation.NewExchanger(issuer.Trust(t), delegation.ExchangerConfig{
+		ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
+		Targets: map[string]delegation.Target{"target": {Audience: "target-rpc"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	liveCreds := delegation.Credentials{Access: identity.Access{ExpiresAt: now.Add(time.Minute)}}
 	expiredCreds := delegation.Credentials{Access: identity.Access{ExpiresAt: now.Add(-time.Second)}}
 	expiringCreds := delegation.Credentials{Access: identity.Access{ExpiresAt: now}}
@@ -543,12 +584,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		t.Run("write/"+tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/op", nil)
-			delegation.WriteRPCWriteProblem(w, r, delegation.RPCFailure{
-				Err:     tc.err,
-				Creds:   tc.creds,
-				Trailer: tc.trailer,
-				Now:     func() time.Time { return now },
-			})
+			exchanger.WriteRPCWriteProblem(w, r, tc.err, tc.creds, tc.trailer)
 			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
 		})
 	}
@@ -557,11 +593,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		cancel()
 		w := httptest.NewRecorder()
 		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/op", nil)
-		delegation.WriteRPCWriteProblem(w, r, delegation.RPCFailure{
-			Err:   status.Error(codes.Canceled, "Canceled"),
-			Creds: liveCreds,
-			Now:   func() time.Time { return now },
-		})
+		exchanger.WriteRPCWriteProblem(w, r, status.Error(codes.Canceled, "Canceled"), liveCreds, nil)
 		if w.Body.Len() != 0 {
 			t.Fatalf("canceled parent wrote write problem: %s", w.Body.String())
 		}
@@ -591,12 +623,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		t.Run("read/"+tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/op/1", nil)
-			delegation.WriteRPCReadProblem(w, r, delegation.RPCFailure{
-				Err:     tc.err,
-				Creds:   tc.creds,
-				Trailer: tc.trailer,
-				Now:     func() time.Time { return now },
-			})
+			exchanger.WriteRPCReadProblem(w, r, tc.err, tc.creds, tc.trailer)
 			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
 		})
 	}
@@ -605,11 +632,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		cancel()
 		w := httptest.NewRecorder()
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/op/1", nil)
-		delegation.WriteRPCReadProblem(w, r, delegation.RPCFailure{
-			Err:   status.Error(codes.Canceled, "Canceled"),
-			Creds: liveCreds,
-			Now:   func() time.Time { return now },
-		})
+		exchanger.WriteRPCReadProblem(w, r, status.Error(codes.Canceled, "Canceled"), liveCreds, nil)
 		if w.Body.Len() != 0 {
 			t.Fatalf("canceled parent wrote read problem: %s", w.Body.String())
 		}

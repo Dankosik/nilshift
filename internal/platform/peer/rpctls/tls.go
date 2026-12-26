@@ -83,7 +83,13 @@ func (f TLS) ClientCredentials(serverName string) (credentials.TransportCredenti
 	if !endpoint.ValidDNSName(serverName) {
 		return nil, errors.New("RPC requires an explicit peer DNS name")
 	}
-	return f.credentials([]string{serverName}, x509.ExtKeyUsageClientAuth)
+	cfg, roots, err := f.baseConfig([]string{serverName}, x509.ExtKeyUsageClientAuth)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ServerName = serverName
+	cfg.RootCAs = roots
+	return credentials.NewTLS(cfg), nil
 }
 
 func (f TLS) ServerCredentials(allowedPeers []string) (credentials.TransportCredentials, error) {
@@ -91,39 +97,42 @@ func (f TLS) ServerCredentials(allowedPeers []string) (credentials.TransportCred
 	if err != nil {
 		return nil, err
 	}
-	return f.credentials(peers, x509.ExtKeyUsageServerAuth)
+	cfg, roots, err := f.baseConfig(peers, x509.ExtKeyUsageServerAuth)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ClientAuth = tls.RequireAndVerifyClientCert
+	cfg.ClientCAs = roots
+	return credentials.NewTLS(cfg), nil
 }
 
-func (f TLS) credentials(peers []string, usage x509.ExtKeyUsage) (credentials.TransportCredentials, error) {
+func (f TLS) baseConfig(peers []string, usage x509.ExtKeyUsage) (*tls.Config, *x509.CertPool, error) {
 	if f.CAFile == tlsroots.System {
-		return nil, errors.New("RPC requires an explicit CA file")
+		return nil, nil, errors.New("RPC requires an explicit CA file")
 	}
 	ca, err := regfile.Read(f.CAFile, maxTLSFileBytes)
 	if err != nil {
-		return nil, errors.New("RPC requires mounted TLS files")
+		return nil, nil, errors.New("cannot read RPC CAFile")
 	}
 	now := time.Now()
 	roots := trustBundle(ca, now)
 	if roots == nil {
-		return nil, errors.New("invalid RPC trust bundle")
+		return nil, nil, errors.New("invalid RPC trust bundle")
 	}
 	certPEM, err := regfile.Read(f.CertFile, maxTLSFileBytes)
 	if err != nil {
-		return nil, errors.New("RPC requires mounted TLS files")
+		return nil, nil, errors.New("cannot read RPC CertFile")
 	}
 	keyPEM, err := regfile.Read(f.KeyFile, maxTLSFileBytes)
 	if err != nil {
-		return nil, errors.New("RPC requires mounted TLS files")
+		return nil, nil, errors.New("cannot read RPC KeyFile")
 	}
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil || pair.Leaf == nil {
-		return nil, errors.New("invalid RPC key pair")
+		return nil, nil, errors.New("invalid RPC key pair")
 	}
-	leaf := pair.Leaf
-	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) || !slices.ContainsFunc(leaf.DNSNames, endpoint.ValidDNSName) ||
-		(len(leaf.ExtKeyUsage) > 0 || len(leaf.UnknownExtKeyUsage) > 0) &&
-			!slices.Contains(leaf.ExtKeyUsage, usage) && !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny) {
-		return nil, errors.New("unusable RPC identity")
+	if err := validateIdentity(pair.Leaf, usage, now); err != nil {
+		return nil, nil, err
 	}
 	cfg := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
@@ -135,12 +144,21 @@ func (f TLS) credentials(peers []string, usage x509.ExtKeyUsage) (credentials.Tr
 			return nil
 		},
 	}
-	if usage == x509.ExtKeyUsageServerAuth {
-		cfg.ClientAuth = tls.RequireAndVerifyClientCert
-		cfg.ClientCAs = roots
-	} else {
-		cfg.ServerName = peers[0]
-		cfg.RootCAs = roots
+	return cfg, roots, nil
+}
+
+func validateIdentity(leaf *x509.Certificate, usage x509.ExtKeyUsage, now time.Time) error {
+	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return errors.New("RPC identity is outside its validity period")
 	}
-	return credentials.NewTLS(cfg), nil
+	if !slices.ContainsFunc(leaf.DNSNames, endpoint.ValidDNSName) {
+		return errors.New("RPC identity requires an explicit DNS name")
+	}
+	if len(leaf.ExtKeyUsage) == 0 && len(leaf.UnknownExtKeyUsage) == 0 {
+		return nil
+	}
+	if slices.Contains(leaf.ExtKeyUsage, usage) || slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageAny) {
+		return nil
+	}
+	return errors.New("RPC identity does not permit the required extended key usage")
 }

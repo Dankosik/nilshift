@@ -3,6 +3,7 @@ package mailenqueue
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"time"
 	"uuid"
@@ -50,21 +51,26 @@ type Spec struct {
 }
 
 func (s Spec) Validate() error {
-	if !strict.CleanBounded(s.DeliveryKey, 256) || !strict.CleanBounded(s.SourceKind, 64) {
-		return ErrInvalid
-	}
-	if !strict.ValidUUID(s.SourceID) {
-		return ErrInvalid
-	}
-	if !templateName.MatchString(s.TemplateName) || s.TemplateVersion < 1 || s.SendBy.IsZero() {
-		return ErrInvalid
+	switch {
+	case !strict.CleanBounded(s.DeliveryKey, 256):
+		return fmt.Errorf("DeliveryKey: %w", ErrInvalid)
+	case !strict.CleanBounded(s.SourceKind, 64):
+		return fmt.Errorf("SourceKind: %w", ErrInvalid)
+	case !strict.ValidUUID(s.SourceID):
+		return fmt.Errorf("SourceID: %w", ErrInvalid)
+	case !templateName.MatchString(s.TemplateName):
+		return fmt.Errorf("TemplateName: %w", ErrInvalid)
+	case s.TemplateVersion < 1:
+		return fmt.Errorf("TemplateVersion: %w", ErrInvalid)
+	case s.SendBy.IsZero():
+		return fmt.Errorf("SendBy: %w", ErrInvalid)
 	}
 	return nil
 }
 
 func RecordTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec Spec) (created bool, err error) {
 	if tx == nil || client == nil {
-		return false, ErrInvalid
+		return false, fmt.Errorf("missing transaction or River client: %w", ErrInvalid)
 	}
 	if err := spec.Validate(); err != nil {
 		return false, err

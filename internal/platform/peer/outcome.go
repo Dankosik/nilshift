@@ -9,14 +9,14 @@ import (
 )
 
 const (
-	writeOutcomeHeader = "write-outcome"
-	outcomeUncommitted = "uncommitted"
+	writeOutcomeTrailer = "write-outcome"
+	outcomeUncommitted  = "uncommitted"
 )
 
 func MarkUncommitted(ctx context.Context) {
-	_ = grpc.SetTrailer(ctx, metadata.Pairs(writeOutcomeHeader, outcomeUncommitted))
+	_ = grpc.SetTrailer(ctx, metadata.Pairs(writeOutcomeTrailer, outcomeUncommitted))
 }
 
 func Uncommitted(trailer metadata.MD) bool {
-	return slices.Contains(trailer.Get(writeOutcomeHeader), outcomeUncommitted)
+	return slices.Contains(trailer.Get(writeOutcomeTrailer), outcomeUncommitted)
 }

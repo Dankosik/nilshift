@@ -2,6 +2,7 @@ package mailtemplate
 
 import (
 	"errors"
+	"fmt"
 	htmltmpl "html/template"
 	"io/fs"
 	"strings"
@@ -59,15 +60,20 @@ type Files struct {
 }
 
 func (s *Set) Add(name string, version int64, src Parts) error {
-	if s == nil || name == "" || version < 1 {
-		return ErrInvalid
+	switch {
+	case s == nil:
+		return fmt.Errorf("nil template set: %w", ErrInvalid)
+	case name == "":
+		return fmt.Errorf("template name: %w", ErrInvalid)
+	case version < 1:
+		return fmt.Errorf("template version: %w", ErrInvalid)
 	}
 	if s.entries == nil {
 		s.entries = make(map[key]entry)
 	}
 	k := key{name: name, version: version}
 	if _, exists := s.entries[k]; exists {
-		return ErrInvalid
+		return fmt.Errorf("duplicate template: %w", ErrInvalid)
 	}
 	subj, err := texttmpl.New(name + ".subject").Option("missingkey=error").Parse(src.Subject)
 	if err != nil {
@@ -87,7 +93,7 @@ func (s *Set) Add(name string, version int64, src Parts) error {
 
 func (s *Set) AddFS(fsys fs.FS, name string, version int64, paths Files) error {
 	if fsys == nil {
-		return ErrInvalid
+		return fmt.Errorf("nil filesystem: %w", ErrInvalid)
 	}
 	subj, err := fs.ReadFile(fsys, paths.Subject)
 	if err != nil {
@@ -114,13 +120,13 @@ func (s *Set) Render(name string, version int64, data any) (Rendered, error) {
 	}
 	var subjBuf, textBuf, htmlBuf strings.Builder
 	if err := e.subject.Execute(&subjBuf, data); err != nil {
-		return Rendered{}, ErrInvalid
+		return Rendered{}, fmt.Errorf("render subject: %w", ErrInvalid)
 	}
 	if err := e.text.Execute(&textBuf, data); err != nil {
-		return Rendered{}, ErrInvalid
+		return Rendered{}, fmt.Errorf("render text: %w", ErrInvalid)
 	}
 	if err := e.html.Execute(&htmlBuf, data); err != nil {
-		return Rendered{}, ErrInvalid
+		return Rendered{}, fmt.Errorf("render html: %w", ErrInvalid)
 	}
 	return Rendered{
 		Subject: subjBuf.String(),
@@ -133,14 +139,15 @@ func (r Rendered) Normalize() (Rendered, error) {
 	subject := strings.TrimSpace(r.Subject)
 	text := strings.TrimSpace(r.Text)
 	html := strings.TrimSpace(r.HTML)
-	if !validSubject(subject) || text == "" || html == "" ||
-		!utf8.ValidString(text) || !utf8.ValidString(html) ||
-		len(text)+len(html) > MaxBodyBytes {
-		return Rendered{}, ErrInvalid
+	switch {
+	case !strict.CleanBounded(subject, MaxSubjectBytes):
+		return Rendered{}, fmt.Errorf("subject: %w", ErrInvalid)
+	case text == "" || !utf8.ValidString(text):
+		return Rendered{}, fmt.Errorf("text: %w", ErrInvalid)
+	case html == "" || !utf8.ValidString(html):
+		return Rendered{}, fmt.Errorf("html: %w", ErrInvalid)
+	case len(text)+len(html) > MaxBodyBytes:
+		return Rendered{}, fmt.Errorf("body size: %w", ErrInvalid)
 	}
 	return Rendered{Subject: subject, Text: text, HTML: html}, nil
-}
-
-func validSubject(s string) bool {
-	return strict.CleanBounded(s, MaxSubjectBytes)
 }

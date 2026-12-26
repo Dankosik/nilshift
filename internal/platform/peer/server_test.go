@@ -159,8 +159,8 @@ func TestServerReturnsAndLogsOnlyPublicStatus(t *testing.T) {
 func TestServerHoldsCapacityUntilExpiredHandlerExits(t *testing.T) {
 	discardLogs(t)
 	synctest.Test(t, func(t *testing.T) {
-		draining := make(chan struct{})
-		serve := unaryServer(make(chan struct{}, 1), time.Second, func() bool { return isClosed(draining) }, nil)
+		var draining atomic.Bool
+		serve := unaryServer(make(chan struct{}, 1), time.Second, draining.Load, nil)
 		info := &grpc.UnaryServerInfo{FullMethod: "/example.Service/Read"}
 		expired := make(chan struct{})
 		release := make(chan struct{})
@@ -208,7 +208,7 @@ func TestServerHoldsCapacityUntilExpiredHandlerExits(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		check(ctx, codes.Canceled, false)
-		close(draining)
+		draining.Store(true)
 		check(t.Context(), codes.Unavailable, true)
 	})
 }
