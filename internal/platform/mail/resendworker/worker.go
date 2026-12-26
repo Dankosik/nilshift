@@ -24,10 +24,10 @@ type Config struct {
 }
 
 type Local struct {
-	CheckAccess func(context.Context, *pgxpool.Pool) error
-	PrepareTx   func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
-	AcceptTx    func(context.Context, pgx.Tx, string, mail.Receipt) error
-	Register    func(context.Context, *jobs.Registry, int) error
+	CheckAccess      func(context.Context, *pgxpool.Pool) error
+	PrepareTx        func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
+	BeforeMarkSentTx func(ctx context.Context, tx pgx.Tx, deliveryID string, receipt mail.Receipt) error
+	Register         func(context.Context, *jobs.Registry, int) error
 }
 
 func (l Local) valid() bool {
@@ -69,11 +69,11 @@ func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Se
 		return jobs.ErrRegistry
 	}
 	w := &mailworker.Worker{
-		Pool:        pool,
-		Sender:      sender,
-		Source:      mailworker.TxSource(l.PrepareTx),
-		AcceptTx:    l.AcceptTx,
-		SendTimeout: sendTimeout,
+		Pool:             pool,
+		Sender:           sender,
+		Source:           mailworker.TxSource(l.PrepareTx),
+		BeforeMarkSentTx: l.BeforeMarkSentTx,
+		SendTimeout:      sendTimeout,
 	}
 	return mailworker.Run(ctx, w, maxWorkers, l.CheckAccess, l.Register)
 }

@@ -26,7 +26,7 @@ func (t Tracker) Outgoing() resendworker.Local {
 	if t.Recipients == nil || t.Recipients.SourceID() == "" {
 		return resendworker.Local{}
 	}
-	return resendworker.Local{CheckAccess: checkAccess, PrepareTx: t.prepareTx, AcceptTx: t.acceptTx}
+	return resendworker.Local{CheckAccess: checkAccess, PrepareTx: t.prepareTx, BeforeMarkSentTx: t.recordSendReceiptTx}
 }
 
 func checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
@@ -82,23 +82,23 @@ func (t Tracker) prepareTx(ctx context.Context, tx pgx.Tx, d mailworker.Delivery
 	return prepared, nil
 }
 
-func (t Tracker) acceptTx(ctx context.Context, tx pgx.Tx, id string, r mail.Receipt) error {
+func (t Tracker) recordSendReceiptTx(ctx context.Context, tx pgx.Tx, deliveryID string, r mail.Receipt) error {
 	var existing string
 	if err := tx.QueryRow(ctx, `SELECT coalesce(provider_message_id,'') FROM app.mail_deliveries
-		WHERE delivery_id=$1 FOR UPDATE`, id).Scan(&existing); err != nil {
+		WHERE delivery_id=$1 FOR UPDATE`, deliveryID).Scan(&existing); err != nil {
 		return err
 	}
 	if r.Provider == "resend" && !strings.ContainsAny(r.MessageID, " @") && (existing == "" || existing == r.MessageID) {
-		ok, err := bind(ctx, tx, id, t.Recipients.SourceID(), r.MessageID)
+		ok, err := bind(ctx, tx, deliveryID, t.Recipients.SourceID(), r.MessageID)
 		if err != nil || ok {
 			return err
 		}
 	}
-	if err := hold(ctx, tx, id, "send_conflict"); err != nil {
+	if err := hold(ctx, tx, deliveryID, "send_conflict"); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries SET status='cancelled',last_error_code='send_conflict',finalized_at=now()
-		WHERE delivery_id=$1 AND status='pending'`, id)
+		WHERE delivery_id=$1 AND status='pending'`, deliveryID)
 	return err
 }
 

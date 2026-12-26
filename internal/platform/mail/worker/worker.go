@@ -64,12 +64,12 @@ func RemoteSource(prepare func(context.Context, Delivery) (Prepared, error)) Sou
 
 type Worker struct {
 	river.WorkerDefaults[mailenqueue.Args]
-	Pool           *pgxpool.Pool
-	Sender         Sender
-	Source         Source
-	AcceptTx       func(context.Context, pgx.Tx, string, mail.Receipt) error
-	PrepareTimeout time.Duration
-	SendTimeout    time.Duration
+	Pool             *pgxpool.Pool
+	Sender           Sender
+	Source           Source
+	BeforeMarkSentTx func(ctx context.Context, tx pgx.Tx, deliveryID string, receipt mail.Receipt) error
+	PrepareTimeout   time.Duration
+	SendTimeout      time.Duration
 }
 
 func (w *Worker) ValidateWorker() error {
@@ -264,8 +264,8 @@ func (w *Worker) markSent(ctx context.Context, job *river.Job[mailenqueue.Args],
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()
 	return postgres.Transact(persistCtx, w.Pool, func(tx pgx.Tx) error {
-		if w.AcceptTx != nil {
-			if err := w.AcceptTx(persistCtx, tx, deliveryID, r); err != nil {
+		if w.BeforeMarkSentTx != nil {
+			if err := w.BeforeMarkSentTx(persistCtx, tx, deliveryID, r); err != nil {
 				return err
 			}
 		}

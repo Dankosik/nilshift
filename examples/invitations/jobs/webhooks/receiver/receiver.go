@@ -32,6 +32,9 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, extra *proc.Scope) 
 	}
 	recipients, err := c.Source.Open()
 	if err != nil {
+		if issue := source.RecipientKeyFileConfigError(err, bearerapi.ErrConfig); issue != nil {
+			return bearerapi.Checks{}, issue
+		}
 		return bearerapi.Checks{}, bearerapi.ErrConfig.Field("Source", configerr.Invalid)
 	}
 	secrets := make([]string, len(c.SigningSecretFiles))

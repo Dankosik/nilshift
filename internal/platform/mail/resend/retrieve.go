@@ -45,7 +45,7 @@ func (c *Client) Retrieve(ctx context.Context, id string) (Email, error) {
 	}
 	email := Email{Recipient: data.To[0], LastEvent: data.LastEvent}
 	for _, tag := range data.Tags {
-		if tag.Name == "delivery_id" {
+		if tag.Name == mail.DeliveryIDTag {
 			if email.DeliveryID != "" || !strict.ValidUUID(tag.Value) {
 				return Email{}, mail.ErrPermanent
 			}

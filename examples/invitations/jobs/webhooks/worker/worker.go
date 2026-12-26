@@ -28,6 +28,9 @@ type Config struct {
 func Run(ctx context.Context, pool *pgxpool.Pool, c Config) error {
 	recipients, err := c.Source.Open()
 	if err != nil {
+		if issue := source.RecipientKeyFileConfigError(err, jobs.ErrConfig); issue != nil {
+			return issue
+		}
 		return jobs.ErrConfig
 	}
 	client, err := resend.New(c.Mail)

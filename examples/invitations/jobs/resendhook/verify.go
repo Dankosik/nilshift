@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/webhook/svix"
 )
@@ -97,7 +98,7 @@ func (r *Recipients) delivery(body []byte) (Delivery, error) {
 		len(data.To) != 1 || len(data.CC) != 0 || len(data.BCC) != 0 {
 		return Delivery{}, ErrIncompatible
 	}
-	tag, present := data.Tags["delivery_id"]
+	tag, present := data.Tags[mail.DeliveryIDTag]
 	if present && !strict.ValidUUID(tag) {
 		return Delivery{}, ErrIncompatible
 	}

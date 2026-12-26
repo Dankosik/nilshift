@@ -135,7 +135,7 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 	if (msg.From != "" && mail.ParseSender(msg.From) == nil) || (msg.ReplyTo != "" && mail.ParseSender(msg.ReplyTo) == nil) {
 		return mail.Receipt{}, mail.ErrPermanent
 	}
-	tags := []resendapi.Tag{{Name: "delivery_id", Value: msg.DeliveryID}}
+	tags := []resendapi.Tag{{Name: mail.DeliveryIDTag, Value: msg.DeliveryID}}
 	if msg.TemplateName != "" {
 		tpl := msg.TemplateName
 		if msg.TemplateVersion > 0 {
