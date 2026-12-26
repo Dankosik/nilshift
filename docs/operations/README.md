@@ -54,6 +54,13 @@ Never treat connection-pool exhaustion as a SQL error, and never raise pool limi
 5. **Run bounded work.** Orders and Payments each remove at most one batch strictly before the cutoff. Keep settlement and publication jobs. An empty inquiry target can still trigger a provider lookup. Check durable review state and references for automatic and addressed inquiries alike. Browser uses the primary database clock and commits successive batches of sessions past either deadline. Keep session privileges with the application.
 6. **Stop safely.** Turn off future runs and cancel active callers. A short batch can skip locked rows. Select again on the next run. Count confirmed commits only. After an unknown commit, inspect state before retrying. Stop on schema or privilege errors, unexplained gaps, or pressure on query latency, WAL, replicas or vacuum.
 
+### Read the signals
+
+* **Policy.** Supply the retention values from all current candidate logs to the maintenance view in a read-only transaction. Include an unknown entry for each missing report. Match the current lease to the client separately. A startup report alone only identifies a candidate.
+* **Cost.** Track completed history separately from live backlog. Compare retained counts, work still inside its window and eligible rows by queue and kind. The oldest eligible age measures seconds past eligibility. Database and worker clocks can differ. Use the service preview for selective work even when native expiry holds everything.
+* **Progress.** Track run mode, duration in seconds, confirmed deletions and last successful execution in UTC. Preview, cancellation and missing observations cannot advance that time. The native cleaner reports successful nonempty runs. An error can follow committed batches. Check the remaining history and timeouts before resuming.
+* **Gaps.** Start from expected obligations. Check the bound job for Orders and applied Projection revisions, and the required publication for each event-mode payment fact. Invitations alone cannot prove full coverage. Verify original bytes, broker history and subscriber effects separately. Treat missing evidence as unknown.
+
 Rollback preserves committed deletions. Before returning to an earlier build, preview the entire accumulated history under its policy and verify its readers. If it could expire required evidence or reject a retained kind, keep it fenced and repair forward.
 
 ## Jobs and delivery recovery
