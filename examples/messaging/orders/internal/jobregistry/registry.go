@@ -10,7 +10,7 @@ import (
 
 func Local(worker river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry {
 	r := jobs.NewRegistry()
-	jobs.Register(r, "default", 2, worker)
+	jobs.Register(r, expiry.Queue, 2, worker)
 	jobs.RegisterMaintenance[outbox.PublishEventV1](r)
 	return r
 }

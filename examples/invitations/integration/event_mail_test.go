@@ -535,6 +535,66 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 	if !ok || len(sentHappy.To) != 1 || sentHappy.To[0] != happyEmail || !strings.Contains(sentHappy.Text, happyID) {
 		t.Fatalf("unexpected happy email: ok=%v msg=%+v", ok, sentHappy)
 	}
+	calls := s.mailSrv.callsTotal()
+	if s.mailSrv.callsFor(happyDelID) != 1 {
+		t.Fatal("expected a single original provider request")
+	}
+	removeCompletedMailJob(t, s.mailAdmin, happyDelID)
+	if replayed := s.postInvitation(t, happyKey, happyEmail); replayed != happyID {
+		t.Fatal("create replay returned a different invitation after mail job cleanup")
+	}
+	expect(t, s.invAdmin, `SELECT (SELECT count(*) FROM app.request_receipt WHERE idempotency_key=$1)=1
+		AND count(*)=1 AND bool_and(state='completed' AND args->>'event_id'=$2
+			AND (metadata->'publication'->>'sequence')::bigint=$3)
+		FROM app.river_job WHERE queue='publish' AND args#>>'{immutable_attributes,ce-subject,0}'=$4`,
+		happyKey, happyEventID, happySeq, happyID)
+
+	observer := connect(t, s.brokerSrv, broker.MailSubscriber)
+	consumer, err := observer.JS.Consumer(ctx, contract.Stream, mailsub.DefaultDurable)
+	check(t, err)
+	done, errFn, stop := startBackground(t, ctx, func(runCtx context.Context) error {
+		return s.mailRunner.Run(runCtx, s.mailRunnerConfig())
+	})
+	republish := func(previous uint64, data []byte) uint64 {
+		t.Helper()
+		prev, err := stream.GetMsg(ctx, previous)
+		check(t, err)
+		var sequence uint64
+		awaitCondOrDone(t, ctx, "new physical position for the same event", done, errFn, func() bool {
+			if time.Since(prev.Time) < stream.CachedInfo().Config.Duplicates {
+				return false
+			}
+			ack, err := s.publisher.Publish(ctx, contract.Stream, &nats.Msg{
+				Subject: rawHappy.Subject, Header: rawHappy.Header, Data: data,
+			})
+			check(t, err)
+			sequence = ack.Sequence
+			return !ack.Duplicate && sequence > previous
+		})
+		return sequence
+	}
+	seq := republish(happySeq, rawHappy.Data)
+	awaitCondOrDone(t, ctx, "mail acknowledged the duplicate", done, errFn, func() bool {
+		cur, err := consumer.Info(ctx)
+		return err == nil && cur.AckFloor.Stream == seq && cur.NumAckPending == 0
+	})
+	expect(t, s.mailAdmin, `SELECT NOT EXISTS(SELECT FROM app.inbox_quarantine WHERE event_id=$1)`, happyEventID)
+	changed := protowire.AppendVarint(protowire.AppendTag(bytes.Clone(rawHappy.Data), 99, protowire.VarintType), 1)
+	conflictSeq := republish(seq, changed)
+	awaitSQLOrDone(t, ctx, s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond,
+		`SELECT count(*)=1 FROM app.inbox_quarantine WHERE event_id=$1 AND stream_sequence=$2
+			AND logical_consumer=$3 AND failure_code='conflict'`, happyEventID, conflictSeq, mailsub.LogicalConsumer)
+	check(t, stop())
+	expect(t, s.mailAdmin, `SELECT (SELECT count(*)=1 AND bool_and(stream_sequence=$1 AND logical_consumer=$2)
+			FROM app.inbox WHERE event_id=$3)
+		AND NOT EXISTS(SELECT FROM app.river_job WHERE queue='mail')
+		AND count(*)=1 AND bool_and(delivery_id=$4 AND status='sent' AND provider_message_id=$5
+			AND send_by=$6::timestamptz + interval '24 hours' AND attempt_count=1)
+		FROM app.mail_deliveries WHERE source_id=$7`,
+		happySeq, mailsub.LogicalConsumer, happyEventID, happyDelID, sentHappy.ID, happyOccurredAt, happyID)
+	if s.mailSrv.callsTotal() != calls {
+		t.Fatal("replay contacted the provider again")
+	}
 	check(t, pgx.BeginFunc(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
 		ok, err := mailsub.Match(ctx, tx, happyDelivery)
 		if err != nil || !ok {

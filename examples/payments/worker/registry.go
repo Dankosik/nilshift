@@ -99,10 +99,10 @@ func registerWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, mode st
 
 func RegisterMaintenance(r *jobs.Registry) {
 	jobs.RegisterMaintenance[payenqueue.Args](r)
-	jobs.RegisterMaintenance[ReconcileArgs](r)
+	jobs.RegisterMaintenance[payenqueue.ReconcileArgs](r)
 	registerReconciliationSchedule(r)
 }
 
 func registerReconciliationSchedule(r *jobs.Registry) {
-	jobs.RegisterPeriodic[ReconcileArgs](r, payenqueue.Queue, time.Minute)
+	jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
 }

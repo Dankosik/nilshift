@@ -15,7 +15,6 @@ import (
 
 	"example.com/backend/examples/payments"
 	payenqueue "example.com/backend/examples/payments/enqueue"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -168,7 +167,7 @@ func TestPollingWorkerRollout(t *testing.T) {
 			await(rollback, rollingBack, "p.inquiry_count=0 AND j.state='completed'")
 			var reviewID int64
 			check(t, postgres.Transact(ctx, app, func(tx pgx.Tx) error {
-				inserted, err := client.InsertTx(ctx, tx, payworker.ReconcileArgs{}, nil)
+				inserted, err := client.InsertTx(ctx, tx, payenqueue.ReconcileArgs{}, nil)
 				if err == nil {
 					reviewID = inserted.Job.ID
 				}

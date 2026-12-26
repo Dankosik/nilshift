@@ -201,6 +201,10 @@ func TestBrokerlessExpiryRecovery(t *testing.T) {
 		{"lost_completion_reply", func(t *testing.T) { l.lostCompletion(t, false) }},
 		{"cancelled_completion_reply", func(t *testing.T) { l.lostCompletion(t, true) }},
 		{"leader_turnover_and_cleanup", l.turnover},
+		{"selective_pruning", l.pruneChecks},
+		{"pruning_with_retry", l.pruneWithRetry},
+		{"pruning_canceled", l.pruneCanceled},
+		{"pruning_lost_commit", l.pruneLostCommit},
 		{"drain_and_overlap", l.drain},
 		{"forced_exit", l.forced},
 	} {
@@ -535,6 +539,8 @@ func (l *lab) blockCommit(t *testing.T) func() {
 		$$;
 		CREATE CONSTRAINT TRIGGER hold_expiry AFTER UPDATE ON app.order_draft
 			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.hold_expiry();
+		CREATE CONSTRAINT TRIGGER hold_pruning AFTER DELETE ON app.river_job
+			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.hold_expiry();
 		SELECT pg_advisory_lock(929)`)
 	unblock := sync.OnceFunc(func() {
 		cleanCtx, stop := cleanupContext(t)
@@ -543,7 +549,8 @@ func (l *lab) blockCommit(t *testing.T) func() {
 		if err := l.db.QueryRow(cleanCtx, `SELECT pg_advisory_unlock(929)`).Scan(&unlocked); err != nil || !unlocked {
 			t.Errorf("unlock expiry commit barrier: unlocked=%v err=%v", unlocked, err)
 		}
-		if _, err := l.db.Exec(cleanCtx, `DROP TRIGGER IF EXISTS hold_expiry ON app.order_draft; DROP FUNCTION IF EXISTS app.hold_expiry()`); err != nil {
+		if _, err := l.db.Exec(cleanCtx, `DROP TRIGGER IF EXISTS hold_expiry ON app.order_draft;
+			DROP TRIGGER IF EXISTS hold_pruning ON app.river_job; DROP FUNCTION IF EXISTS app.hold_expiry()`); err != nil {
 			t.Errorf("drop expiry commit barrier: %v", err)
 		}
 	})
@@ -576,6 +583,9 @@ func (l *lab) lostCompletion(t *testing.T, stopWorker bool) {
 	gate.Wait(t)
 	l.assert(t, `SELECT status='expired' AND revision=5 AND (SELECT state='completed' FROM app.river_job)
 		FROM app.order_draft`)
+	result := prune(t, workerPool(t, l.c.Config("orders_worker")), approvedChecks())
+	requireDeleted(t, result, 0)
+	l.assert(t, "SELECT state='completed' FROM app.river_job")
 	if stopWorker {
 		stop()
 		gate.Wait(t)
@@ -635,8 +645,7 @@ func (l *lab) turnover(t *testing.T) {
 	check(t, tx.Commit(ctx))
 	l.exec(t, "UPDATE app.river_job SET finalized_at=now()-interval '30 days'")
 	l.assert(t, "SELECT count(*)=4 FROM app.river_job WHERE finalized_at IS NOT NULL")
-	l.start(t, nil)
-	l.await(t, "SELECT NOT EXISTS(SELECT FROM app.river_job WHERE state='completed')")
+	requireDeleted(t, prune(t, pool, approvedChecks()), 2)
 	l.assert(t, `SELECT count(*)=2 AND bool_or(state='cancelled') AND bool_or(state='discarded') FROM app.river_job`)
 }
 

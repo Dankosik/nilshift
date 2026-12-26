@@ -428,7 +428,7 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 		t.Helper()
 		var review int64
 		err := postgres.Transact(ctx, via, func(tx pgx.Tx) error {
-			inserted, err := paymentSvc.Inserter.InsertTx(ctx, tx, payworker.ReconcileArgs{PaymentID: id}, &river.InsertOpts{MaxAttempts: 1})
+			inserted, err := paymentSvc.Inserter.InsertTx(ctx, tx, payenqueue.ReconcileArgs{PaymentID: id}, &river.InsertOpts{MaxAttempts: 1})
 			if err == nil {
 				review = inserted.Job.ID
 			}
