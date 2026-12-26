@@ -25,12 +25,8 @@ import (
 )
 
 func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
-	dir := t.TempDir()
-	path := dir + "/material"
-	if err := os.WriteFile(path, []byte("synthetic-secret-marker"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	good := Config{URL: "tls://localhost:4222", CAFile: path, CertFile: path, KeyFile: path, InboxPrefix: "_INBOX.example"}
+	ca, cert, key := writeTestCertFiles(t)
+	good := Config{URL: "tls://localhost:4222", CAFile: ca, CertFile: cert, KeyFile: key, InboxPrefix: "_INBOX.example"}
 	for _, validURL := range []string{
 		"tls://localhost:4222",
 		"tls://broker.test:4222",
@@ -41,7 +37,7 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 	} {
 		cfg := good
 		cfg.URL = validURL
-		if !cfg.valid() {
+		if !cfg.validEndpoint() {
 			t.Fatalf("valid URL %q rejected", validURL)
 		}
 	}
@@ -68,9 +64,6 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 			t.Fatal("invalid reply prefix was accepted")
 		}
 	}
-	if err := failedOpen(t, t.Context(), good); !errors.Is(err, ErrUnavailable) || err.Error() != ErrUnavailable.Error() {
-		t.Fatal("invalid PEM must return a bounded error")
-	}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := failedOpen(t, cancelled, good); !errors.Is(err, context.Canceled) {
@@ -78,6 +71,36 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 	}
 	if err := failedOpen(t, cancelled, Config{}); !errors.Is(err, context.Canceled) || errors.Is(err, ErrConfig) {
 		t.Fatal("pre-canceled context with invalid config must return context.Canceled")
+	}
+}
+
+func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
+	ca, cert, key := writeTestCertFiles(t)
+	_, _, otherKey := writeTestCertFiles(t)
+	bad := filepath.Join(t.TempDir(), "private-marker.pem")
+	if err := os.WriteFile(bad, []byte("synthetic-secret-marker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, ca, cert, key string
+	}{
+		{"missing_roots", bad + ".missing", cert, key},
+		{"malformed_roots", bad, cert, key},
+		{"malformed_certificate", ca, bad, key},
+		{"mismatched_key", ca, cert, otherKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{URL: "tls://localhost:4222", CAFile: tc.ca, CertFile: tc.cert, KeyFile: tc.key, InboxPrefix: "_INBOX.example"}
+			tcp := &net.Dialer{ControlContext: func(context.Context, string, string, syscall.RawConn) error {
+				t.Error("attempted dial with invalid local credentials")
+				return syscall.ECONNREFUSED
+			}}
+			c, err := openWithDialer(t.Context(), cfg, tcp, openTimeout)
+			requireNoClient(t, c)
+			if !errors.Is(err, ErrConfig) || err.Error() != "jetstream_config" {
+				t.Fatalf("local TLS error = %v, want jetstream_config", err)
+			}
+		})
 	}
 }
 

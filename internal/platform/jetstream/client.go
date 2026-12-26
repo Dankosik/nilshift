@@ -2,6 +2,8 @@ package jetstream
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/url"
@@ -16,7 +18,9 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/endpoint"
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/tlsroots"
 )
 
 type Config struct {
@@ -53,7 +57,7 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	if !cfg.valid() {
+	if !cfg.validEndpoint() {
 		return nil, ErrConfig
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
@@ -64,7 +68,7 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 	defer dialer.disarmConnect()
 	client := &Client{closed: make(chan struct{})}
 	nc, err := nats.Connect(cfg.URL,
-		nats.RootCAs(cfg.CAFile), nats.ClientCert(cfg.CertFile, cfg.KeyFile),
+		nats.ClientTLSConfig(cfg.clientCertificate, cfg.rootCAs),
 		nats.CustomInboxPrefix(cfg.InboxPrefix), nats.IgnoreDiscoveredServers(),
 		nats.SkipHostLookup(), nats.SetCustomDialer(dialer),
 		nats.Timeout(timeout), nats.MaxReconnects(-1),
@@ -125,6 +129,9 @@ func openError(parent, startup context.Context, cause error) error {
 	}
 	if err := parent.Err(); err != nil {
 		return err
+	}
+	if errors.Is(cause, ErrConfig) {
+		return ErrConfig
 	}
 	deadline, _ := startup.Deadline()
 	if !time.Now().Before(deadline) {
@@ -203,7 +210,7 @@ func (d *startupDialer) enableReconnect() {
 	d.mu.Unlock()
 }
 
-func (cfg Config) valid() bool {
+func (cfg Config) validEndpoint() bool {
 	u, err := url.Parse(cfg.URL)
 	if err != nil || u.Scheme != "tls" || cfg.URL != "tls://"+u.Host || !inbox.MatchString(cfg.InboxPrefix) {
 		return false
@@ -214,15 +221,33 @@ func (cfg Config) valid() bool {
 		return false
 	}
 	target := hostPrefix + strings.TrimLeft(port, "0")
-	if _, _, err := endpoint.Target(target); err != nil {
-		return false
+	_, _, err = endpoint.Target(target)
+	return err == nil
+}
+
+func (cfg Config) rootCAs() (*x509.CertPool, error) {
+	roots, err := tlsroots.LoadFile(cfg.CAFile)
+	if err != nil {
+		return nil, ErrConfig
 	}
-	for _, path := range []string{cfg.CAFile, cfg.CertFile, cfg.KeyFile} {
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-			return false
-		}
+	return roots, nil
+}
+
+func (cfg Config) clientCertificate() (tls.Certificate, error) {
+	const maxTLSFileBytes = 4 << 20
+	cert, err := regfile.Read(cfg.CertFile, maxTLSFileBytes)
+	if err != nil {
+		return tls.Certificate{}, ErrConfig
 	}
-	return true
+	key, err := regfile.Read(cfg.KeyFile, maxTLSFileBytes)
+	if err != nil {
+		return tls.Certificate{}, ErrConfig
+	}
+	pair, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		return tls.Certificate{}, ErrConfig
+	}
+	return pair, nil
 }
 
 func (c *Client) Drain(ctx context.Context) error {
