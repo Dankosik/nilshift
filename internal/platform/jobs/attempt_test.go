@@ -25,6 +25,11 @@ type testReasonError string
 func (e testReasonError) Error() string     { return string(e) }
 func (e testReasonError) JobReason() string { return string(e) }
 
+type unconfirmedError struct{ error }
+
+func (e unconfirmedError) Unwrap() error   { return e.error }
+func (unconfirmedError) JobReason() string { return "publication_unconfirmed" }
+
 func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 	const secret = "SECRET_JOB_CANARY_9911"
 	mw, ok := attemptMiddleware().(rivertype.WorkerMiddleware)
@@ -191,6 +196,9 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 			{"pg_unavailable", t.Context(), &pgconn.PgError{Code: pgerrcode.TooManyConnections}, "job_db_unavailable", "failed", otelcodes.Error},
 			{"raw_secret", t.Context(), errors.New("raw " + secret), "job_failed", "failed", otelcodes.Error},
 			{"context_canceled", canceled, fmt.Errorf("wait: %w", context.Canceled), "context canceled", "interrupted", otelcodes.Unset},
+			{"aborted_before_commit", canceled, postgres.Commit(canceled, nil), "context canceled", "interrupted", otelcodes.Unset},
+			{"remote_before_commit", remoteCtx, postgres.Commit(remoteCtx, nil), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
+			{"lost_commit_reply", canceled, errors.Join(postgres.ErrCommitUnknown, context.Canceled), "job_commit_unknown", "failed", otelcodes.Error},
 			{"dependency_canceled", t.Context(), context.Canceled, "job_failed", "failed", otelcodes.Error},
 			{"interrupted_publish", canceled, testReasonError("publication_unconfirmed"), "publication_unconfirmed", "failed", otelcodes.Error},
 			{"remote_cancel_context", remoteCtx, fmt.Errorf("wait: %w", remoteCtx.Err()), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
@@ -200,6 +208,7 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 			{"remote_cancel_with_other_failure", remoteCtx, errors.Join(context.Canceled, errors.New(secret)), "job_failed", "cancelled", otelcodes.Error},
 			{"remote_cancel_snooze", remoteCtx, river.JobSnooze(time.Second), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
 			{"remote_cancel_reason", remoteCtx, testReasonError("mail_retryable"), "mail_retryable", "cancelled", otelcodes.Error},
+			{"remote_cancel_unconfirmed", remoteCtx, unconfirmedError{context.Canceled}, "publication_unconfirmed", "cancelled", otelcodes.Error},
 			{"remote_cancel_commit_unknown", remoteCtx, fmt.Errorf("%s: %w", secret, postgres.ErrCommitUnknown), "job_commit_unknown", "cancelled", otelcodes.Error},
 			{"remote_cancel_db_timeout", remoteCtx, &pgconn.PgError{Code: pgerrcode.QueryCanceled}, "job_db_timeout", "cancelled", otelcodes.Error},
 			{"remote_cancel_permanent", remoteCtx, river.JobCancel(testReasonError("mail_permanent")), "mail_permanent", "cancelled", otelcodes.Error},

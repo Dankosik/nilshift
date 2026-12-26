@@ -197,11 +197,11 @@ func TestPaymentsReconciliation(t *testing.T) {
 				return payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stub", ProviderChargeID: "ref_processing"}, true, nil
 			case 2:
 				return payworker.ChargeResult{Status: payworker.StatusNotAccepted}, true, nil
-			case 3:
+			case 3, 4:
 				return payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stub", ProviderChargeID: "different"}, true, nil
-			case 4:
-				return payworker.ChargeResult{Status: payworker.StatusDeclined, ProviderName: "stub", ProviderChargeID: "different", DeclineCode: "refused"}, true, nil
 			case 5:
+				return payworker.ChargeResult{Status: payworker.StatusDeclined, ProviderName: "stub", ProviderChargeID: "different", DeclineCode: "refused"}, true, nil
+			case 6:
 				return payworker.ChargeResult{Status: payworker.StatusDeclined, ProviderName: "other", ProviderChargeID: "ref_processing", DeclineCode: "refused"}, true, nil
 			}
 			return payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_processing"}, true, nil
@@ -372,6 +372,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		payenqueue.Args{PaymentID: processing},
 		payworker.ReconcileArgs{PaymentID: processing},
 		payworker.ReconcileArgs{PaymentID: processing},
+		payworker.ReconcileArgs{PaymentID: processing},
 	} {
 		waitJob(enqueueJob(args), "cancelled")
 		count := i + 3
@@ -387,7 +388,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 	}
 	waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: processing}), "completed")
 	var recovered bool
-	check(t, reader.QueryRow(ctx, `SELECT status='succeeded' AND dispatch_count=1 AND inquiry_count=6
+	check(t, reader.QueryRow(ctx, `SELECT status='succeeded' AND dispatch_count=1 AND inquiry_count=7
 		AND NOT needs_review AND fact_event_id=outcome_event_id AND outbox_job_id IS NOT NULL
 		FROM diagnostics.payments_saga WHERE payment_id=$1`, processing).Scan(&recovered))
 	if !recovered {

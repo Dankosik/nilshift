@@ -822,7 +822,7 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 			case "remote_cancel", "interrupt":
 				_, _ = fmt.Fprintln(os.Stdout, job.Args.Case)
 				<-jobCtx.Done()
-				return jobCtx.Err()
+				return fmt.Errorf("worker stopped: %w", context.Cause(jobCtx))
 			case "fail_private":
 				return fmt.Errorf("provider failure %s %s %s", job.Args.Email, job.Args.Token, probe.Marker)
 			case "hold":
