@@ -44,7 +44,7 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply App
 	d, id := target.delivery, target.identity
 	key, ok := d.redriveKey(tx, id)
 	if !ok {
-		return ErrConfig
+		return configerr.ErrAssembly
 	}
 	ctx, span := d.Message.StartRetryAttempt(ctx, "inbox.redrive")
 	defer span.End()

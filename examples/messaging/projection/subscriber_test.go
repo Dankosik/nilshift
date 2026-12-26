@@ -15,6 +15,7 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/inbox/consume"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
@@ -27,8 +28,8 @@ func (s stubConsumer) CachedInfo() *js.ConsumerInfo { return s.info }
 
 func TestNewRejectsNilPool(t *testing.T) {
 	store, err := New(nil)
-	if store != nil || !errors.Is(err, inbox.ErrConfig) {
-		t.Fatalf("New(nil) = (%v, %v), want (nil, ErrConfig)", store, err)
+	if store != nil || !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("New(nil) = (%v, %v), want (nil, ErrAssembly)", store, err)
 	}
 }
 
@@ -53,21 +54,29 @@ func TestRunValidatesInputsBeforeStarting(t *testing.T) {
 		consumer   js.Consumer
 		logical    string
 		generation string
+		field      string
 	}{
-		{"nil_store", nil, validConsumer, "projection.orders", "gen1"},
-		{"nil_pool", &Store{inserter: validStore.inserter}, validConsumer, "projection.orders", "gen1"},
-		{"nil_inserter", &Store{pool: &pgxpool.Pool{}}, validConsumer, "projection.orders", "gen1"},
-		{"nil_consumer", validStore, nil, "projection.orders", "gen1"},
-		{"missing_consumer_info", validStore, stubConsumer{}, "projection.orders", "gen1"},
-		{"invalid_consumer_limits", validStore, stubConsumer{info: &js.ConsumerInfo{}}, "projection.orders", "gen1"},
-		{"empty_logical", validStore, validConsumer, "", "gen1"},
-		{"padded_logical", validStore, validConsumer, " projection.orders", "gen1"},
-		{"empty_generation", validStore, validConsumer, "projection.orders", ""},
-		{"padded_generation", validStore, validConsumer, "projection.orders", "gen1 "},
+		{"nil_store", nil, validConsumer, "projection.orders", "gen1", ""},
+		{"nil_pool", &Store{inserter: validStore.inserter}, validConsumer, "projection.orders", "gen1", ""},
+		{"nil_inserter", &Store{pool: &pgxpool.Pool{}}, validConsumer, "projection.orders", "gen1", ""},
+		{"nil_consumer", validStore, nil, "projection.orders", "gen1", ""},
+		{"missing_consumer_info", validStore, stubConsumer{}, "projection.orders", "gen1", "Consumer"},
+		{"invalid_consumer_limits", validStore, stubConsumer{info: &js.ConsumerInfo{}}, "projection.orders", "gen1", "Consumer"},
+		{"empty_logical", validStore, validConsumer, "", "gen1", "LogicalConsumer"},
+		{"padded_logical", validStore, validConsumer, " projection.orders", "gen1", "LogicalConsumer"},
+		{"empty_generation", validStore, validConsumer, "projection.orders", "", "Generation"},
+		{"padded_generation", validStore, validConsumer, "projection.orders", "gen1 ", "Generation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.store.Run(t.Context(), tc.consumer, tc.logical, tc.generation); !errors.Is(err, inbox.ErrConfig) {
-				t.Fatalf("Run(%s) = %v, want ErrConfig", tc.name, err)
+			err := tc.store.Run(t.Context(), tc.consumer, tc.logical, tc.generation)
+			if tc.field == "" {
+				if !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
+					t.Fatalf("Run(%s) = %v, want assembly failure", tc.name, err)
+				}
+				return
+			}
+			if d, ok := configerr.Details(err); !ok || !errors.Is(err, inbox.ErrConfig) || d.Field != tc.field {
+				t.Fatalf("Run(%s) = %v, want invalid %s", tc.name, err, tc.field)
 			}
 		})
 	}
