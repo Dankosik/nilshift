@@ -275,6 +275,8 @@ func TestCheckCommandAndServingDepsPrefixBoundaries(t *testing.T) {
 		{"serving_exact_payments_worker_rejected", serving, testModulePrefix + "examples/payments/worker", true},
 		{"tickets_api_worker_rejected", "examples/tickets/cmd/api", testModulePrefix + "examples/tickets/worker", true},
 		{"serving_exact_resendworker_rejected", serving, testModulePrefix + "internal/platform/mail/resendworker", true},
+		{"protected_notes_excludes_display_store", "examples/notes/cmd/notes", "github.com/redis/go-redis/v9", true},
+		{"immutable_notes_can_cache", "examples/notes/cmd/display", "github.com/redis/go-redis/v9", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkCommandDeps(testModulePrefix, testModulePrefix+tc.from, tc.from, []string{tc.dep})

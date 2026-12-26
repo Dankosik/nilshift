@@ -267,7 +267,7 @@ func TestDisplay(t *testing.T) {
 		t.Fatal("missing Cache-Control no-store on immutable display")
 	}
 	copyBefore, err := op.Get(ctx, localKey).Result()
-	if err != nil || op.Del(ctx, key(1)).Err() != nil {
+	if err != nil || copyBefore != `{"id":1,"title":"local","revision":1}` || op.Del(ctx, key(1)).Err() != nil {
 		t.Fatal("missing isolated immutable display or failed to clear PostgreSQL display")
 	}
 	request(ctx, replica, display, item(1)).expect(t, 200, representation(1))

@@ -51,6 +51,7 @@ var (
 	}
 	servingCommands = []string{
 		"examples/notes/cmd/notes",
+		"examples/notes/cmd/display",
 		"examples/standalone/cmd/standalone",
 		"examples/invitations/events/cmd/mail-source",
 		"examples/rpc/calculations/cmd/calculations",
@@ -199,6 +200,9 @@ func checkCommandDeps(modulePrefix, name, from string, deps []string) error {
 			continue
 		}
 		depRel, local := strings.CutPrefix(dep, modulePrefix)
+		if from == "examples/notes/cmd/notes" && matchesPrefix(dep, "github.com/redis/go-redis/v9") {
+			return fmt.Errorf("%s links %s: protected notes cannot use public display storage", name, dep)
+		}
 		exampleWorker := strings.HasPrefix(depRel, "examples/") && strings.Contains(depRel+"/", "/worker/")
 		if matchesPrefix(dep, "github.com/nats-io/nats.go") || (local && (exampleWorker || matchesPrefix(depRel, forbiddenLocalServingDeps...))) {
 			return fmt.Errorf("%s links %s: serving commands cannot link background dependencies", name, dep)

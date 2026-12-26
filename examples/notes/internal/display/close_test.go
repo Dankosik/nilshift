@@ -1,4 +1,4 @@
-package notes
+package display
 
 import (
 	"context"
@@ -21,16 +21,15 @@ func TestCloseDetachedPreview(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				client, hook := newHookedRedis(t)
-				view := NewPreview(Notes{SpaceID: 1}, client)
-				s := &ServiceContext{Notes: Notes{preview: view}, allowed: func() bool { return true }, cache: client}
-				s.Config.MaxBytes = 4096
+				mux := http.NewServeMux()
+				view := Mount(mux, 4096, client, nil)
 				release := make(chan struct{})
 				unblock := sync.OnceFunc(func() { close(release) })
 				defer unblock()
 				if stage == "before_load" {
 					view.group.DoChan(view.displayKey(1), func() (any, error) {
 						<-release
-						return (Notes{}).Get(t.Context(), 1)
+						return immutable(t.Context(), 1)
 					})
 				} else {
 					hook.onSetCtx = func(context.Context) { <-release }
@@ -42,7 +41,7 @@ func TestCloseDetachedPreview(t *testing.T) {
 				response := httptest.NewRecorder()
 				returned := make(chan struct{})
 				go func() {
-					s.display(response, r)
+					mux.ServeHTTP(response, r)
 					close(returned)
 				}()
 				synctest.Wait()
@@ -52,7 +51,9 @@ func TestCloseDetachedPreview(t *testing.T) {
 
 				start := time.Now()
 				closed := make(chan error, 1)
-				go func() { closed <- s.Close(ctx) }()
+				cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), web.CleanupTimeout)
+				defer stop()
+				go func() { closed <- view.Close(cleanup, nil) }()
 				synctest.Wait()
 				select {
 				case err := <-closed:

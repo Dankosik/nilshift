@@ -1,0 +1,321 @@
+openapi: 3.0.3
+info:
+  title: Notes conditional editing
+  version: 2.0.0
+  description: |-
+    A verified issuer and subject are permanently
+    bound to one workspace and actor. Revocation changes permissions only.
+    Do not infer a new workspace from the latest session. Stop recovery if
+    account or workspace changes. Never reassign a note ID in its workspace.
+    IDs and revisions are positive decimal strings in the signed 64-bit range.
+    The discovery URL is illustrative only. Configure the trusted issuer separately.
+  license:
+    name: MIT
+    url: https://github.com/Dankosik/nilshift/blob/7545484b4f171ab307290146a23ab1ba977b6833/LICENSE
+servers:
+  - url: /
+paths:
+  /v2/notes/{id}:
+    get:
+      operationId: getNote
+      summary: Read the current title and revision together
+      description: Read the current title and revision together from the owner under current read access. No body, query parameters or Idempotency-Key. The operation has no dependency on the public display cache.
+      security:
+        - bearerAuth: [notes.read]
+      parameters:
+        - $ref: '#/components/parameters/NoteID'
+      responses:
+        '200':
+          description: The current authorized representation at the time of this read.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Note'
+              example:
+                title: Draft
+                revision: '7'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v2/notes/{id}/rename:
+    post:
+      operationId: renameNote
+      summary: Save a reviewed title or recover its original receipt
+      description: |-
+        Persist the original account, workspace, key, note ID, expected
+        revision and exact title before sending. Only committed successes bind
+        keys. A new accepted save advances the revision once, even for the same title.
+        The server verifies current read and edit access on every attempt.
+        On 403 forbidden or 404 not_found, stop. A previous edit may have succeeded.
+        A missing note ends receipt disclosure. Deletion does not free the key or
+        erase edit history in this example. When targets differ both must be visible
+        before disclosing a mismatch.
+        On 409 version_conflict, read current state and resolve the draft before
+        creating a new key. Never advance expected silently. On 422
+        idempotency_payload_mismatch, check which decision owns the original key.
+        After a lost response or 500 outcome_unknown, retry only the original command
+        under the same account and workspace, within a bounded wait and the lifetime
+        of the note. Stop if that window is uncertain.
+        Check that a complete success receipt refers to this note and records
+        exactly the expected revision plus one. Never follow an unexpected link.
+        An invalid receipt cannot confirm success. A failed GET after a confirmed
+        save requires a read, not another write.
+        Reject missing, invalid or competing preconditions (including If-Match),
+        query parameters, duplicate or unknown JSON members and additional JSON
+        documents with 400 invalid_request.
+      security:
+        - bearerAuth: [notes.read, notes.write]
+      parameters:
+        - $ref: '#/components/parameters/NoteID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenameNoteRequest'
+            example:
+              expected: '7'
+              title: Published
+      responses:
+        '200':
+          description: Original decision plus the replay flag for this attempt.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RenameReceipt'
+              example:
+                savedRevision: '8'
+                href: /v2/notes/42
+                replayed: true
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '408':
+          $ref: '#/components/responses/Problem'
+        '409':
+          description: version_conflict. No edit committed on this attempt. Review the current note.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                status: 409
+                code: version_conflict
+                title: Check the latest version before retrying
+        '413':
+          $ref: '#/components/responses/Problem'
+        '415':
+          $ref: '#/components/responses/Problem'
+        '422':
+          description: idempotency_payload_mismatch. A saved decision exists for another intent.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                status: 422
+                code: idempotency_payload_mismatch
+                title: The operation key is bound to another request
+        '500':
+          description: Recover the original request on outcome_unknown. Reconcile manually on internal.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                status: 500
+                code: outcome_unknown
+                title: Retry only the original request with the same operation key
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: openIdConnect
+      openIdConnectUrl: https://issuer.example.invalid/.well-known/openid-configuration
+      description: Present a Bearer access token for this API. ID tokens and browser sessions grant no access.
+  parameters:
+    NoteID:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/PositiveDecimal'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Send exactly one quoted nonzero UUID. Both double quotes are part of the header.
+      schema:
+        type: string
+        pattern: '^"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"$'
+        not:
+          enum: ['"00000000-0000-0000-0000-000000000000"']
+        example: '"30000000-0000-4000-8000-000000000001"'
+  headers:
+    NoStore:
+      required: true
+      schema:
+        type: string
+        enum: [no-store]
+  responses:
+    Unauthorized:
+      description: Authenticate again as the original account in the original workspace.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+            example: Bearer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    MethodNotAllowed:
+      description: Check the allowed methods.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        Allow:
+          required: true
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Problem:
+      description: Use both HTTP status and problem code. Preserve the request on an unknown result.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: forbidden. The caller lacks the required scope or current permission. Disclose neither a receipt nor a mismatch.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: not_found. The requested note, or the original target of a saved decision, is absent from the authorized workspace. Do not disclose which one.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    PositiveDecimal:
+      type: string
+      pattern: '^[1-9][0-9]{0,18}$'
+      description: Canonical unsigned decimal digits from 1 to 9223372036854775807. Enforce the range on the server.
+    Title:
+      type: string
+      minLength: 1
+      maxLength: 512
+      description: The server checks for 1 to 512 UTF-8 bytes after decoding and rejects NUL. No trimming or normalization.
+    Note:
+      type: object
+      additionalProperties: false
+      required: [title, revision]
+      properties:
+        title:
+          $ref: '#/components/schemas/Title'
+        revision:
+          $ref: '#/components/schemas/PositiveDecimal'
+    RenameNoteRequest:
+      type: object
+      additionalProperties: false
+      required: [expected, title]
+      properties:
+        expected:
+          type: string
+          pattern: '^[1-9][0-9]{0,18}$'
+          description: The server accepts original revisions from 1 to 9223372036854775806 to allow one increment.
+        title:
+          $ref: '#/components/schemas/Title'
+    RenameReceipt:
+      type: object
+      additionalProperties: false
+      required: [savedRevision, href, replayed]
+      properties:
+        savedRevision:
+          $ref: '#/components/schemas/PositiveDecimal'
+        href:
+          type: string
+          pattern: '^/v2/notes/[1-9][0-9]{0,18}$'
+          description: Exactly /v2/notes/{id} for the ID submitted. Use the same trusted API and original identity.
+        replayed:
+          type: boolean
+          description: True only when this attempt retrieved an existing decision. A retry that performed the first successful write returns false.
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [status, code, title]
+      properties:
+        status:
+          type: integer
+          format: int32
+        code:
+          type: string
+          description: |
+            Expected codes include invalid_request (400), unauthorized (401),
+            forbidden (403), not_found (404), method_not_allowed (405),
+            request_timeout (408), version_conflict (409), too_large (413),
+            unsupported_media_type (415), idempotency_payload_mismatch (422),
+            outcome_unknown or internal (500), unavailable or dependency_unavailable
+            (503) and timeout (504). Stop automatic retries on unknown pairs.
+        title:
+          type: string
+          description: Display text only.

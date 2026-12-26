@@ -38,25 +38,28 @@ func (l *lab) successor(t *testing.T) (*lab, delivery) {
 	n.checkout = l.scratch + "/successor"
 	run(t, l.root, "git", "clone", "-q", "--no-local", l.checkout, n.checkout)
 	fixture := l.root + "/examples/notes"
-	write(t, n.checkout+"/examples/notes/verify.sql", read(t, fixture+"/verify.sql"))
-	const subtitle = "/migrations/00003_subtitle.sql"
-	up, ok := strings.CutPrefix(string(read(t, fixture+subtitle)), "-- +goose Up\n")
+	verify, ok := strings.CutSuffix(strings.TrimSpace(string(read(t, fixture+"/verify.sql"))), ";")
 	if !ok {
-		t.Fatal("expected a transactional expansion")
+		t.Fatal("expected a terminated verification query")
 	}
-	write(t, n.checkout+"/examples/notes"+subtitle, []byte(`-- +goose Up
+	write(t, n.checkout+"/examples/notes/verify.sql", []byte(verify+`
+AND has_column_privilege('notes_app','app.note','byline','SELECT')
+AND NOT has_column_privilege('notes_app','app.note','byline','UPDATE')
+AND pg_typeof((NULL::app.note).byline)='text'::regtype;`))
+	write(t, n.checkout+"/examples/notes/migrations/00005_byline.sql", []byte(`-- +goose Up
 -- +goose StatementBegin
-CREATE FUNCTION app.subtitle_label() RETURNS text LANGUAGE plpgsql AS $label$
+CREATE FUNCTION app.byline_label() RETURNS text LANGUAGE plpgsql AS $label$
 BEGIN
     RETURN '/*';
 END;
 $label$;
 -- +goose StatementEnd
-`+up+`
+ALTER TABLE app.note ADD COLUMN byline text;
+GRANT SELECT (byline) ON app.note TO notes_app;
 -- +goose StatementBegin
 DO $$
 BEGIN
-    EXECUTE format('COMMENT ON COLUMN app.note.subtitle IS %L', app.subtitle_label());
+    EXECUTE format('COMMENT ON COLUMN app.note.byline IS %L', app.byline_label());
 END;
 $$;
 -- +goose StatementEnd
@@ -158,18 +161,18 @@ func (l *lab) upgrade(t *testing.T) {
 				t.Fatalf("expected %s within the migration deadline", trial.outcome)
 			}
 			result(t, observer, name)
-			l.assertDB(t, "SELECT array_agg(version ORDER BY version)=ARRAY[1,2]::bigint[] FROM migrations.applied_checksums")
+			l.assertDB(t, "SELECT array_agg(version ORDER BY version)=ARRAY[1,2,3,4]::bigint[] FROM migrations.applied_checksums")
 		}) {
 			return
 		}
 	}
 	next.scratch = t.TempDir()
-	next.configPath = next.checkout + "/examples/notes/etc/notes.yaml"
+	next.configPath = next.checkout + "/examples/notes/integration/notes.yaml"
 	for _, dir := range []string{"notes_app", "valkey"} {
 		check(t, os.CopyFS(next.scratch+"/"+dir, os.DirFS(l.scratch+"/"+dir)))
 	}
 	previous := *l
-	previous.configPath = l.checkout + "/examples/notes/etc/notes.yaml"
+	previous.configPath = l.checkout + "/examples/notes/integration/notes.yaml"
 	cache := previous.startCache(t)
 	write(t, next.scratch+"/notes_app/cache", read(t, previous.scratch+"/notes_app/cache"))
 	prior := previous.prepareReplica(t, "8085", false)
@@ -186,8 +189,8 @@ func (l *lab) upgrade(t *testing.T) {
 		if !slices.Equal(replies, []string{"applied=0", "applied=1"}) {
 			t.Fatal("expected a single applied migration")
 		}
-		l.assertDB(t, `SELECT app.subtitle_label()='/*' AND col_description(attrelid,attnum)='/*'
-			FROM pg_attribute WHERE attrelid='app.note'::regclass AND attname='subtitle'`)
+		l.assertDB(t, `SELECT app.byline_label()='/*' AND col_description(attrelid,attnum)='/*'
+			FROM pg_attribute WHERE attrelid='app.note'::regclass AND attname='byline'`)
 	}) {
 		return
 	}
@@ -227,7 +230,7 @@ func (l *lab) upgrade(t *testing.T) {
 		for _, change := range []struct{ apply, restore string }{
 			{"UPDATE migrations.goose_db_version SET is_applied=false WHERE version_id=2", "UPDATE migrations.goose_db_version SET is_applied=true WHERE version_id=2"},
 			{"UPDATE migrations.goose_db_version SET version_id=9 WHERE version_id=1", "UPDATE migrations.goose_db_version SET version_id=1 WHERE version_id=9"},
-			{"INSERT INTO migrations.goose_db_version(version_id,is_applied) VALUES(4,true)", "DELETE FROM migrations.goose_db_version WHERE version_id=4"},
+			{"INSERT INTO migrations.goose_db_version(version_id,is_applied) VALUES(6,true)", "DELETE FROM migrations.goose_db_version WHERE version_id=6"},
 			{"ALTER TABLE migrations.goose_db_version RENAME TO missing", "ALTER TABLE migrations.missing RENAME TO goose_db_version"},
 		} {
 			func() {
@@ -246,6 +249,12 @@ func (l *lab) upgrade(t *testing.T) {
 	t.Run("postconditions", func(t *testing.T) {
 		for _, change := range []struct{ apply, restore string }{
 			{"REVOKE SELECT (subtitle) ON app.note FROM notes_app", "GRANT SELECT (subtitle) ON app.note TO notes_app"},
+			{"REVOKE SELECT (byline) ON app.note FROM notes_app", "GRANT SELECT (byline) ON app.note TO notes_app"},
+			{"REVOKE UPDATE (lock_anchor) ON app.space_member FROM notes_app", "GRANT UPDATE (lock_anchor) ON app.space_member TO notes_app"},
+			{"GRANT UPDATE (can_edit) ON app.space_member TO notes_app", "REVOKE UPDATE (can_edit) ON app.space_member FROM notes_app"},
+			{"GRANT DELETE ON app.space_member TO notes_app", "REVOKE DELETE ON app.space_member FROM notes_app"},
+			{"ALTER TABLE app.space_member DISABLE TRIGGER keep_member_identity", "ALTER TABLE app.space_member ENABLE TRIGGER keep_member_identity"},
+			{"ALTER TABLE app.space_member DROP CONSTRAINT space_member_space_id_actor_key", "ALTER TABLE app.space_member ADD UNIQUE (space_id,actor)"},
 			{"GRANT UPDATE (space_id) ON app.note TO notes_app", "REVOKE UPDATE (space_id) ON app.note FROM notes_app"},
 			{"GRANT INSERT (space_id,id,title) ON app.note TO notes_app", "REVOKE INSERT (space_id,id,title) ON app.note FROM notes_app"},
 			{"GRANT UPDATE (title) ON app.edit TO notes_app", "REVOKE UPDATE (title) ON app.edit FROM notes_app"},
@@ -274,8 +283,8 @@ func (l *lab) rehearseFailures(t *testing.T, next *lab) {
 		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./examples/notes/cmd/migrate")
 	}
 	dir := l.checkout + "/examples/notes/migrations"
-	file := filepath.Join(dir, "00003_subtitle.sql")
-	write(t, file, read(t, next.checkout+"/examples/notes/migrations/00003_subtitle.sql"))
+	file := filepath.Join(dir, "00005_byline.sql")
+	write(t, file, read(t, next.checkout+"/examples/notes/migrations/00005_byline.sql"))
 	write(t, l.checkout+"/examples/notes/verify.sql", read(t, next.checkout+"/examples/notes/verify.sql"))
 	rebuild()
 	l.migrate(t, "notes", "applied=0")
@@ -286,31 +295,30 @@ func (l *lab) rehearseFailures(t *testing.T, next *lab) {
 	write(t, file, contents)
 	rebuild()
 	l.migrate(t, "notes", "applied=0")
-	fourth := filepath.Join(dir, "00004_regular.sql")
-	write(t, fourth, []byte("-- +goose Up\nCREATE TABLE app.marker(v bigint);\nINSERT INTO app.marker SELECT 1/count(*) FROM app.note WHERE id=90;\n"))
+	write(t, filepath.Join(dir, "00006_regular.sql"), []byte("-- +goose Up\nCREATE TABLE app.marker(v bigint);\nINSERT INTO app.marker SELECT 1/count(*) FROM app.note WHERE id=90;\n"))
 	rebuild()
 	l.migrate(t, "notes", "migration_failed")
-	l.assertDB(t, "SELECT to_regclass('app.marker') IS NULL AND (SELECT max(version_id)=3 FROM migrations.goose_db_version) AND (SELECT max(version)=3 FROM migrations.applied_checksums)")
+	l.assertDB(t, "SELECT to_regclass('app.marker') IS NULL AND (SELECT max(version_id)=5 FROM migrations.goose_db_version) AND (SELECT max(version)=5 FROM migrations.applied_checksums)")
 	l.psql(t, "notes", "INSERT INTO app.note(space_id,id,title) VALUES(1,90,'marker');")
 	l.migrate(t, "notes", "applied=1")
 	l.migrate(t, "notes", "applied=0")
 	l.assertDB(t, "SELECT count(*)=1 AND min(v)=1 FROM app.marker")
 	l.psql(t, "notes", "INSERT INTO app.marker(v) SELECT v FROM app.marker;")
-	write(t, filepath.Join(dir, "00005_duplicate.sql"), []byte("-- +goose NO TRANSACTION\n-- +goose Up\nCREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_duplicated ON app.marker (v);\n"))
+	write(t, filepath.Join(dir, "00007_duplicate.sql"), []byte("-- +goose NO TRANSACTION\n-- +goose Up\nCREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_duplicated ON app.marker (v);\n"))
 	rebuild()
 	l.migrate(t, "notes", "migration_failed")
 	l.assertDB(t, `SELECT NOT indisvalid AND NOT indisready AND indislive AND indisunique
    AND pg_get_indexdef(indexrelid,1,true)='v'
    AND (SELECT relowner='notes_migrator'::regrole FROM pg_class WHERE oid=indexrelid)
    AND NOT EXISTS(SELECT FROM pg_constraint WHERE conindid=indexrelid)
-   AND (SELECT max(version_id)=4 FROM migrations.goose_db_version)
+   AND (SELECT max(version_id)=6 FROM migrations.goose_db_version)
    FROM pg_index WHERE indexrelid='app.idx_duplicated'::regclass AND indrelid='app.marker'::regclass`)
 	l.migrate(t, "notes", "migration_postconditions")
 	l.psql(t, "notes", "DROP INDEX CONCURRENTLY app.idx_duplicated;")
 	l.psql(t, "notes", "DELETE FROM app.marker WHERE ctid=(SELECT ctid FROM app.marker LIMIT 1);")
 	l.migrate(t, "notes", "applied=1")
 	l.assertDB(t, `SELECT indisvalid AND indisready AND indislive AND indisunique
-   AND pg_get_indexdef(indexrelid,1,true)='v' AND (SELECT max(version_id)=5 FROM migrations.goose_db_version)
+   AND pg_get_indexdef(indexrelid,1,true)='v' AND (SELECT max(version_id)=7 FROM migrations.goose_db_version)
    FROM pg_index WHERE indexrelid='app.idx_duplicated'::regclass AND indrelid='app.marker'::regclass`)
 }
 

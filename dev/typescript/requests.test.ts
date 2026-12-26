@@ -1,6 +1,7 @@
 import createClient from "openapi-fetch";
 import type { paths } from "./invitations.js";
 import type { paths as mailPaths } from "./invitations-jobs.js";
+import type { paths as notePaths } from "./notes.js";
 
 const client = createClient<paths>();
 const body = { email: "alex@example.test" };
@@ -23,3 +24,19 @@ mail.POST(route, { params: resend, body: {} });
 mail.POST(route, { params });
 // @ts-expect-error Resending requires an operation key.
 mail.POST(route, { params: { path: resend.path } });
+
+const notes = createClient<notePaths>();
+const rename = "/v2/notes/{id}/rename";
+const edit = { ...params, path: { id: "42" } };
+const change = { expected: "9007199254740993", title: "Published" };
+notes.POST(rename, { params: edit, body: change });
+// @ts-expect-error Rename requires the note ID.
+notes.POST(rename, { params, body: change });
+// @ts-expect-error Rename requires an operation key.
+notes.POST(rename, { params: { path: edit.path }, body: change });
+// @ts-expect-error Rename requires the reviewed revision.
+notes.POST(rename, { params: edit, body: { title: change.title } });
+// @ts-expect-error Rename requires a title.
+notes.POST(rename, { params: edit, body: { expected: change.expected } });
+// @ts-expect-error Revisions are decimal strings.
+notes.POST(rename, { params: edit, body: { ...change, expected: 7 } });

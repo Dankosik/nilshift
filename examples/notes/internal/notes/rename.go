@@ -29,9 +29,9 @@ var (
 )
 
 type Edit struct {
-	Actor, ID, Expected int64
-	Op                  uuid.UUID
-	Title               string
+	ID, Expected int64
+	Op           uuid.UUID
+	Title        string
 }
 
 type EditResult struct {
@@ -39,37 +39,48 @@ type EditResult struct {
 	Changed  bool
 }
 
-func (n Notes) Rename(parent context.Context, edit Edit) (EditResult, error) {
+func (n Notes) Rename(parent context.Context, who Identity, edit Edit) (EditResult, error) {
 	op, cancel := budget.OperationContext(parent, renameBudget)
 	defer cancel()
 	result, err := n.db().Write(op, nil, func(ctx context.Context, tx pgx.Tx) (EditResult, bool, error) {
-		result, err := save(ctx, tx, n.SpaceID, edit)
+		member, err := who.LockEditor(ctx, tx)
+		if err != nil {
+			return EditResult{}, false, err
+		}
+		result, err := save(ctx, tx, member, edit)
 		return result, result.Changed, err
 	})
-	if err == nil && result.Changed {
-		n.preview.invalidate(op, edit.ID)
+	if err == nil && result.Changed && n.Invalidate != nil {
+		n.Invalidate(op, edit.ID)
 	}
 	return result, err
 }
 
-func save(ctx context.Context, tx pgx.Tx, spaceID int64, edit Edit) (EditResult, error) {
+func save(ctx context.Context, tx pgx.Tx, member Member, edit Edit) (EditResult, error) {
 	tag, err := tx.Exec(ctx, `INSERT INTO app.edit (space_id, actor, op, note_id, expected, title)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (space_id, actor, op) DO NOTHING`,
-		spaceID, edit.Actor, edit.Op, edit.ID, edit.Expected, edit.Title)
+		member.SpaceID, member.Actor, edit.Op, edit.ID, edit.Expected, edit.Title)
 	if err != nil {
 		return EditResult{}, err
 	}
 	if tag.RowsAffected() == 0 {
 		var id, expected int64
 		var title string
-		err := tx.QueryRow(ctx, `SELECT note_id, expected, title FROM app.edit
-			WHERE space_id = $1 AND actor = $2 AND op = $3`, spaceID, edit.Actor, edit.Op).Scan(&id, &expected, &title)
+		var visible bool
+		err := tx.QueryRow(ctx, `SELECT note_id, expected, title,
+			EXISTS (SELECT FROM app.note WHERE space_id = $1 AND id = e.note_id)
+			AND EXISTS (SELECT FROM app.note WHERE space_id = $1 AND id = $4)
+			FROM app.edit e WHERE space_id = $1 AND actor = $2 AND op = $3`,
+			member.SpaceID, member.Actor, edit.Op, edit.ID).Scan(&id, &expected, &title, &visible)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return EditResult{}, ErrOutcomeUnknown
 		}
 		if err != nil {
 			return EditResult{}, err
+		}
+		if !visible {
+			return EditResult{}, ErrNotFound
 		}
 		if id != edit.ID || expected != edit.Expected || title != edit.Title {
 			return EditResult{}, ErrPayloadMismatch
@@ -77,10 +88,18 @@ func save(ctx context.Context, tx pgx.Tx, spaceID int64, edit Edit) (EditResult,
 		return EditResult{Revision: expected + 1}, nil
 	}
 
+	err = tx.QueryRow(ctx, `SELECT 1 FROM app.note WHERE space_id = $1 AND id = $2 FOR KEY SHARE`,
+		member.SpaceID, edit.ID).Scan(nil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return EditResult{}, ErrNotFound
+	}
+	if err != nil {
+		return EditResult{}, err
+	}
 	var revision int64
 	err = tx.QueryRow(ctx, `UPDATE app.note SET title = $3, revision = revision + 1
 		WHERE space_id = $1 AND id = $2 AND revision = $4
-		RETURNING revision`, spaceID, edit.ID, edit.Title, edit.Expected).Scan(&revision)
+		RETURNING revision`, member.SpaceID, edit.ID, edit.Title, edit.Expected).Scan(&revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return EditResult{}, ErrVersionConflict
 	}
