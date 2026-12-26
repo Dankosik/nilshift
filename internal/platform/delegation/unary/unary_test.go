@@ -361,17 +361,22 @@ func TestDiagnosticsAndMetadata(t *testing.T) {
 func TestFailureDiagnostics(t *testing.T) {
 	f := setup(t, func(context.Context, string) error { return status.Error(codes.Unknown, "private-cause") })
 	target := f.open(t, nil)
+	plainError := func(health.HealthClient, context.Context, *health.HealthCheckRequest, ...grpc.CallOption) (*health.HealthCheckResponse, error) {
+		return nil, errors.New("private-cause")
+	}
 	for _, tc := range []struct {
-		stage  string
+		name   string
 		target *unary.Target[health.HealthClient]
 		scope  string
+		invoke func(health.HealthClient, context.Context, *health.HealthCheckRequest, ...grpc.CallOption) (*health.HealthCheckResponse, error)
 		want   map[string]string
 	}{
-		{"before_invoke", nil, "create", map[string]string{"stage": "before_invoke", "kind": "read", "evidence": "local"}},
-		{"exchange", target, "forbidden", map[string]string{"stage": "exchange", "kind": "read", "evidence": "local", "target": "owner"}},
-		{"rpc", target, "create", map[string]string{"stage": "rpc", "kind": "read", "evidence": "none", "target": "owner", "grpc_code": "Unknown"}},
+		{"before_invoke", nil, "create", health.HealthClient.Check, map[string]string{"stage": "before_invoke", "kind": "read", "evidence": "local"}},
+		{"exchange", target, "forbidden", health.HealthClient.Check, map[string]string{"stage": "exchange", "kind": "read", "evidence": "local", "target": "owner"}},
+		{"rpc", target, "create", health.HealthClient.Check, map[string]string{"stage": "rpc", "kind": "read", "evidence": "none", "target": "owner", "grpc_code": "Unknown"}},
+		{"plain_error", target, "create", plainError, map[string]string{"stage": "rpc", "kind": "read", "evidence": "none", "target": "owner"}},
 	} {
-		t.Run(tc.stage, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			spans := oteltest.RecordSpans(t)
 			ctx, span := otel.Tracer("test").Start(f.ctx, "operation")
 			var logs []string
@@ -380,10 +385,16 @@ func TestFailureDiagnostics(t *testing.T) {
 					logs = append(logs, line)
 				}
 			})
-			_, err := unary.Read(ctx, tc.target, []string{tc.scope}, health.HealthClient.Check, &health.HealthCheckRequest{})
+			_, err := unary.Read(ctx, tc.target, []string{tc.scope}, tc.invoke, &health.HealthCheckRequest{})
 			span.End()
 			if err == nil || len(logs) != 1 {
 				t.Fatalf("got %v and %d failure logs", err, len(logs))
+			}
+			if tc.want["stage"] == "rpc" {
+				st, ok := status.FromError(errors.Unwrap(err))
+				if !ok || st.Code() != codes.Unknown || st.Message() != "Unknown" || strings.Contains(logs[0], "private-cause") {
+					t.Fatal("expected a redacted Unknown status and log")
+				}
 			}
 			var fields map[string]any
 			if err := json.Unmarshal([]byte(logs[0]), &fields); err != nil {

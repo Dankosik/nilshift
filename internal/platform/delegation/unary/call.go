@@ -36,6 +36,7 @@ type CallError struct {
 	OwnerConfirmedUncommitted bool
 	Expired                   bool
 	cause                     error
+	syntheticStatus           bool
 }
 
 func (f *CallError) Error() string {
@@ -62,7 +63,7 @@ func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
 	if t.Valid() {
 		add("target", t.name)
 	}
-	if st, ok := status.FromError(f.cause); ok {
+	if st, ok := status.FromError(f.cause); ok && !f.syntheticStatus {
 		add("grpc_code", st.Code().String())
 	}
 	slog.LogAttrs(ctx, slog.LevelWarn, "delegated RPC failure", fields...)
@@ -111,12 +112,14 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 	if rpcclient.StoppedBeforeDispatch(err) {
 		at = BeforeDispatch
 	}
-	code := status.Code(err)
+	st, hasStatus := status.FromError(err)
+	code := st.Code()
 	return nil, target.reportFailure(ctx, &CallError{
 		Kind: kind, Stage: at,
 		OwnerConfirmedUncommitted: peer.Uncommitted(trailer),
 		Expired:                   ex.Expired(creds.Access),
 		cause:                     status.Error(code, code.String()),
+		syntheticStatus:           !hasStatus,
 	})
 }
 
