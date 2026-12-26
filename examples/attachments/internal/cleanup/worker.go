@@ -13,12 +13,14 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/s3store"
+	"example.com/backend/internal/platform/telemetry"
 )
 
 type Config struct {
-	Postgres       postgres.Config `yaml:"Postgres"`
-	S3             s3store.Config  `yaml:"S3"`
-	DeleteVersions bool            `yaml:"DeleteVersions"`
+	Postgres       postgres.Config   `yaml:"Postgres"`
+	S3             s3store.Config    `yaml:"S3"`
+	DeleteVersions bool              `yaml:"DeleteVersions"`
+	Telemetry      *telemetry.Config `yaml:"Telemetry"`
 }
 
 type args struct{}
@@ -53,8 +55,10 @@ func Open(pool *pgxpool.Pool, cfg Config) (*Reconciler, error) {
 	if err != nil {
 		return nil, errors.Join(jobs.ErrConfig, err)
 	}
-	return &Reconciler{pool: pool, store: store, bucket: cfg.S3.Bucket, deleting: cfg.DeleteVersions,
-		requestTimeout: time.Duration(cfg.S3.RequestTimeoutMillis) * time.Millisecond}, nil
+	return &Reconciler{
+		pool: pool, store: store, bucket: cfg.S3.Bucket, deleting: cfg.DeleteVersions,
+		requestTimeout: time.Duration(cfg.S3.RequestTimeoutMillis) * time.Millisecond,
+	}, nil
 }
 
 func (w *Reconciler) Close() { w.store.CloseIdleConnections() }
