@@ -50,7 +50,11 @@ func TestStripeGap(t *testing.T) {
 		t.Fatalf("restore permitted ordinary recovery: %v", err)
 	}
 	g.HistoryVerified = true
-	if _, err := recovery.Enqueue(ctx, f.worker, "acct_other", g, id); err == nil {
+	other := f.source
+	other.AccountID = "acct_other"
+	wrong := g
+	wrong.SourceID = other.ID()
+	if _, err := recovery.Enqueue(ctx, f.worker, other.AccountID, wrong, id); err == nil {
 		t.Fatal("admitted a different account")
 	}
 	var ok bool
