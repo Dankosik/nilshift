@@ -34,8 +34,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 func CheckFactAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return jobs.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.payment_facts', 'SELECT')
-		AND (SELECT bool_and(has_column_privilege('app.payment_facts', col, 'INSERT'))
-			FROM unnest(ARRAY['event_id','payment_id','tenant_id','reservation_id','order_id','outcome',
-				'provider_name','provider_charge_id','decline_code','evidence_source','decided_at']) AS col)`)
+	return jobs.CheckAccess(ctx, pool, `SELECT bool_and(has_column_privilege('app.payment_facts', col, 'INSERT'))
+		FROM unnest(ARRAY['event_id','payment_id','tenant_id','reservation_id','order_id','outcome',
+			'provider_name','provider_charge_id','decline_code','evidence_source','decided_at']) AS col`)
 }

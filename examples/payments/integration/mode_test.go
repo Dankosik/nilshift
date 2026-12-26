@@ -270,6 +270,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					apply(opts, 0)
 				}
 
+				verifyMismatchedWorker(t, worker, tc.name, id)
 				proc := start(tc.worker)
 				awaitSQLOrDone(t, ctx, db, proc.Done(), proc.Wait, 15*time.Second, 25*time.Millisecond,
 					`SELECT status='succeeded' FROM app.payments WHERE payment_id=$1`, id)
@@ -287,6 +288,29 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				verifyWorkerRecovery(t, db, app, worker, tc.name, queuePayment)
 			})
 		}
+	}
+}
+
+func verifyMismatchedWorker(t *testing.T, pool *pgxpool.Pool, mode, id string) {
+	t.Helper()
+	gw := newStubGateway()
+	gw.chargeFn = func(req payworker.ChargeRequest) (payworker.ChargeResult, error) {
+		return payworker.DemoGateway{}.Charge(t.Context(), req)
+	}
+	gw.statusFn = payworker.DemoGateway{}.Status
+	wrong := jobregistry.PaymentWorker
+	if mode == "events" {
+		wrong = payworker.LocalWorker
+	}
+	mismatch, err := wrong(pool, 1, gw)
+	check(t, err)
+	startup, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := mismatch.Run(startup, nil); !errors.Is(err, jobs.ErrAccess) {
+		t.Fatalf("mismatched worker returned %v, want access refusal", err)
+	}
+	if charges, statuses := gw.counts(id); charges != 0 || statuses != 0 {
+		t.Fatalf("mismatched worker called Charge=%d Status=%d", charges, statuses)
 	}
 }
 
@@ -322,19 +346,9 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 			Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_" + key,
 		}, key == id, nil
 	}
-	matching, wrong := payworker.LocalWorker, jobregistry.PaymentWorker
+	matching := payworker.LocalWorker
 	if mode == "events" {
-		matching, wrong = wrong, matching
-	}
-	mismatch, err := wrong(pool, 1, gw)
-	check(t, err)
-	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := mismatch.Run(startup, nil); !errors.Is(err, jobs.ErrAccess) {
-		t.Fatalf("mismatched worker returned %v, want access refusal", err)
-	}
-	if charges, statuses := gw.counts(id); charges != 0 || statuses != 0 {
-		t.Fatalf("mismatched worker called Charge=%d Status=%d", charges, statuses)
+		matching = jobregistry.PaymentWorker
 	}
 	r, err := matching(pool, 1, gw)
 	check(t, err)
@@ -454,7 +468,11 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 	}
 	access("GRANT USAGE ON SEQUENCE app.river_job_id_seq TO payments_worker", true)
 	unsettled()
+	access("REVOKE SELECT ON app.payment_facts FROM payments_worker", true)
+	_, err = pool.Exec(ctx, "SELECT event_id FROM app.payment_facts LIMIT 0")
+	denied(err)
 	reconcile(pool, "completed")
+	access("GRANT SELECT ON app.payment_facts TO payments_worker", true)
 	assertPayment(t, api.URL+"/v1/payments/"+id, "succeeded", "")
 	var recovered bool
 	check(t, db.QueryRow(ctx, `SELECT p.dispatch_count=1 AND p.inquiry_count=$3 AND p.river_job_id=$2
