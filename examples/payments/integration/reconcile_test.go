@@ -17,6 +17,7 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"go.opentelemetry.io/otel/attribute"
@@ -27,6 +28,7 @@ import (
 	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
+	"example.com/backend/examples/payments/maintenance"
 	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
@@ -39,10 +41,21 @@ import (
 )
 
 func TestProcessingSnoozesUntilReview(t *testing.T) {
+	t.Run("events", func(t *testing.T) { processingUntilReview(t, "events") })
+	t.Run("local", func(t *testing.T) { processingUntilReview(t, "local") })
+}
+
+func processingUntilReview(t *testing.T, mode string) {
+	t.Helper()
 	ctx := t.Context()
 	c := pgtest.Start(t)
 	c.Prepare(t, "payments", "app,worker")
 	opts := payments.EventsMigrations()
+	newWorker := jobregistry.PaymentWorker
+	publications := 1
+	if mode == "local" {
+		opts, newWorker, publications = payments.LocalMigrations(), payworker.LocalWorker, 0
+	}
 	opts.Config = c.Config("payments_migrator")
 	_, err := migrate.Run(ctx, opts)
 	check(t, err)
@@ -69,7 +82,7 @@ func TestProcessingSnoozesUntilReview(t *testing.T) {
 		status.PollAfter = 45 * time.Second
 		return status, true, nil
 	}
-	registry, err := jobregistry.PaymentWorker(ctx, pool, 1, gw)
+	registry, err := newWorker(ctx, pool, 1, gw)
 	check(t, err)
 	reader := oteltest.RecordMetrics(t)
 	var logs probe.SyncBuffer
@@ -82,6 +95,8 @@ func TestProcessingSnoozesUntilReview(t *testing.T) {
 		awaitSQLOrDone(t, ctx, db, done, runErr, 15*time.Second, 25*time.Millisecond, query, args...)
 	}
 	await(`SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')`)
+	var firstLeader string
+	check(t, db.QueryRow(ctx, "SELECT leader_id FROM app.river_leader").Scan(&firstLeader))
 	assertSnoozed := func(inquiry, pollSeconds int) {
 		t.Helper()
 		await(`SELECT state='scheduled' OR finalized_at IS NOT NULL FROM app.river_job WHERE id=$1`, jobID)
@@ -114,19 +129,56 @@ func TestProcessingSnoozesUntilReview(t *testing.T) {
 	if charges, calls := gw.counts(id); charges != 1 || calls != 2 {
 		t.Fatalf("before review: charges=%d inquiries=%d, want 1/2", charges, calls)
 	}
-	check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
-		_, err := client.InsertTx(ctx, tx, payworker.ReconcileArgs{}, nil)
-		return err
-	}))
+	reconcile := func(paymentID string) {
+		t.Helper()
+		var reviewID int64
+		check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+			inserted, err := client.InsertTx(ctx, tx, payworker.ReconcileArgs{PaymentID: paymentID}, nil)
+			if err == nil {
+				reviewID = inserted.Job.ID
+			}
+			return err
+		}))
+		await(`SELECT state='completed' FROM app.river_job WHERE id=$1`, reviewID)
+	}
+	reconcile("")
 	await(`SELECT status='processing' AND last_error_code='payment_review' AND inquiry_count=3
-		AND dispatch_count=1 AND outcome_event_id IS NULL
+		AND dispatch_count=1 AND outcome_event_id IS NULL AND river_job_id=$2
+		AND provider_name='stub' AND provider_charge_id='ref_processing'
 		AND NOT EXISTS (SELECT FROM app.payment_facts) AND NOT EXISTS (SELECT FROM app.river_job WHERE kind='publish_event_v1')
-		FROM app.payments WHERE payment_id=$1`, id)
+		FROM app.payments WHERE payment_id=$1`, id, jobID)
 	check(t, stop())
 	if charges, calls := gw.counts(id); charges != 1 || calls != 3 {
 		t.Fatalf("after review: charges=%d inquiries=%d, want 1/3", charges, calls)
 	}
 	assertSettlementSignals(t, logs.String(), reader)
+	pruneReviewHistory(t, db, pool)
+	gw.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
+		confirmed := proof
+		confirmed.Status = payworker.StatusSucceeded
+		return confirmed, true, nil
+	}
+	done, runErr, stop = startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, pool, registry) })
+	await(`SELECT EXISTS (SELECT FROM app.river_job j JOIN app.river_leader l ON j.attempted_by[1]=l.leader_id
+		WHERE j.kind='payment_reconcile_v1' AND j.state='completed' AND l.leader_id <> $1)`, firstLeader)
+	if charges, calls := gw.counts(id); charges != 1 || calls != 3 {
+		t.Fatalf("new leader retried a payment under review: charges=%d inquiries=%d", charges, calls)
+	}
+	reconcile(id)
+	check(t, stop())
+	var settled bool
+	check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.dispatch_count=1 AND p.inquiry_count=4
+		AND p.river_job_id=$2 AND p.last_error_code IS NULL AND p.provider_name='stub'
+		AND p.provider_charge_id='ref_processing' AND f.provider_charge_id=p.provider_charge_id
+		AND f.outcome=p.status AND f.event_id=p.outcome_event_id AND f.evidence_source='provider_inquiry'
+		AND (SELECT count(*)=$3 AND count(*) FILTER (WHERE args->>'event_id'=p.outcome_event_id::text
+			AND queue='publish' AND length(args->>'payload_base64')>0)=$3 FROM app.river_job WHERE kind='publish_event_v1')
+		FROM app.payments p JOIN app.payment_facts f USING (payment_id) WHERE p.payment_id=$1`,
+		id, jobID, publications).Scan(&settled))
+	if charges, calls := gw.counts(id); !settled || charges != 1 || calls != 4 {
+		t.Fatalf("addressed inquiry: settled=%t charges=%d inquiries=%d", settled, charges, calls)
+	}
+	pruneReviewHistory(t, db, pool)
 }
 
 func assertSettlementSignals(t *testing.T, logs string, reader *sdkmetric.ManualReader) {
@@ -160,6 +212,61 @@ func assertSettlementSignals(t *testing.T, logs string, reader *sdkmetric.Manual
 	}
 	if !maps.Equal(logged, want) || !maps.Equal(counted, want) {
 		t.Errorf("settlement attempts in logs %v and metrics %v, want %v", logged, counted, want)
+	}
+}
+
+func pruneReviewHistory(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := t.Context()
+	pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cutoff := time.Now().Add(-time.Hour)
+	_, err := db.Exec(ctx, "UPDATE app.river_job SET finalized_at = $1 WHERE state='completed'", cutoff.Add(-time.Hour))
+	check(t, err)
+	evidence := func() string {
+		t.Helper()
+		var snapshot string
+		check(t, db.QueryRow(ctx, `SELECT jsonb_build_array(
+			(SELECT to_jsonb(p) FROM app.payments p),
+			(SELECT to_jsonb(f) FROM app.payment_facts f),
+			(SELECT jsonb_agg(j ORDER BY j.id) FROM app.river_job j WHERE kind <> 'payment_reconcile_v1')
+		)::text`).Scan(&snapshot))
+		return snapshot
+	}
+	before := evidence()
+	options := jobs.PruneOptions{Mode: jobs.PruneExecute, BatchSize: 1}
+	if _, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, options); !errors.Is(err, jobs.ErrPruneConfig) {
+		t.Fatalf("unapproved cutoff: %v", err)
+	}
+	options.ApprovedBefore = cutoff
+	canceled, stop := context.WithCancel(pruneCtx)
+	stop()
+	if _, err := maintenance.PruneReconciliationChecks(canceled, pool, options); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled prune: %v", err)
+	}
+	options.Mode = jobs.PrunePreview
+	preview, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, options)
+	check(t, err)
+	if preview.EligibleCount == nil || *preview.EligibleCount != 2 {
+		t.Fatalf("expected the idle scan and the provider inquiry: %+v", preview)
+	}
+	assertRemaining := func(remaining int) {
+		t.Helper()
+		var count int
+		check(t, db.QueryRow(ctx, "SELECT count(*) FROM app.river_job WHERE kind='payment_reconcile_v1'").Scan(&count))
+		if count != remaining || evidence() != before {
+			t.Fatalf("expected %d checks and unchanged payment, fact, settlement and publication, got %d checks", remaining, count)
+		}
+	}
+	assertRemaining(2)
+	options.Mode = jobs.PruneExecute
+	for i, deleted := range []int{1, 1, 0} {
+		result, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, options)
+		check(t, err)
+		if result.DeletedCount == nil || *result.DeletedCount != deleted {
+			t.Fatalf("expected %d deletions: %+v", deleted, result)
+		}
+		assertRemaining(max(1-i, 0))
 	}
 }
 
