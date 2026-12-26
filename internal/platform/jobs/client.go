@@ -129,20 +129,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cleaner.logger = slog.Default().With(
-		slog.String("database", pool.Config().ConnConfig.Database),
-		slog.String("schema", client.Schema()),
-		slog.String("client_id", client.ID()),
-	)
-	retention := r.effectiveCompletedRetention()
-	mode := "cleanup"
-	if retention == retainIndefinitely {
-		mode = "hold"
-	}
-	cleaner.logger.LogAttrs(ctx, slog.LevelInfo, "river retention",
-		slog.String("mode", mode),
-		slog.Int64("completed_retention_ns", retention.Nanoseconds()),
-	)
+	cleaner.reportRetention(ctx, pool.Config().ConnConfig.Database, client, r.effectiveCompletedRetention())
 	if err := client.Start(ctx); err != nil {
 		return startupError(ctx, err)
 	}
@@ -198,7 +185,27 @@ func (r *Registry) effectiveCompletedRetention() time.Duration {
 }
 
 type riverCleanerLogHandler struct {
-	logger *slog.Logger
+	identity [3]slog.Attr
+}
+
+func (h *riverCleanerLogHandler) reportRetention(ctx context.Context, database string, client *river.Client[pgx.Tx], retention time.Duration) {
+	h.identity = [3]slog.Attr{
+		slog.String("database", database),
+		slog.String("schema", client.Schema()),
+		slog.String("client_id", client.ID()),
+	}
+	mode := "cleanup"
+	if retention == retainIndefinitely {
+		mode = "hold"
+	}
+	h.log(ctx, slog.LevelInfo, "river retention",
+		slog.String("mode", mode),
+		slog.Int64("completed_retention_ns", retention.Nanoseconds()),
+	)
+}
+
+func (h *riverCleanerLogHandler) log(ctx context.Context, level slog.Level, message string, attrs ...slog.Attr) {
+	slog.LogAttrs(ctx, level, message, append(h.identity[:], attrs...)...)
 }
 
 func (h *riverCleanerLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
@@ -210,14 +217,14 @@ func (*riverCleanerLogHandler) Enabled(_ context.Context, level slog.Level) bool
 func (h *riverCleanerLogHandler) Handle(ctx context.Context, record slog.Record) error {
 	switch record.Message {
 	case "maintenance.JobCleaner: Error cleaning jobs":
-		h.logger.LogAttrs(ctx, slog.LevelError, "river cleanup",
+		h.log(ctx, slog.LevelError, "river cleanup",
 			slog.String("reason", "job_cleaner_failed"),
 			slog.String("outcome", "unknown"),
 		)
 	case "maintenance.JobCleaner: Ran successfully":
 		record.Attrs(func(a slog.Attr) bool {
 			if a.Key == "num_jobs_deleted" && a.Value.Kind() == slog.KindInt64 && a.Value.Int64() > 0 {
-				h.logger.LogAttrs(ctx, slog.LevelInfo, "river cleanup",
+				h.log(ctx, slog.LevelInfo, "river cleanup",
 					slog.String("outcome", "ok"),
 					slog.Int64("deleted_count", a.Value.Int64()),
 					slog.Time("last_success_at", record.Time.UTC()),
