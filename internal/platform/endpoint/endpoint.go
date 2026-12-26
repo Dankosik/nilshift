@@ -79,10 +79,13 @@ func ValidTargetHost(host string) bool {
 }
 
 func ValidURLHost(u *url.URL) bool {
-	if u == nil || !ValidTargetHost(u.Hostname()) {
+	if u == nil {
 		return false
 	}
 	host := u.Hostname()
+	if !ValidTargetHost(host) {
+		return false
+	}
 	port := u.Port()
 	wantHost := host
 	if strings.Contains(host, ":") {
