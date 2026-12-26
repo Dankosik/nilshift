@@ -4,7 +4,6 @@ package integration_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -135,11 +134,32 @@ func TestResendDeliveryFacts(t *testing.T) {
 			t.Fatal("bound delivery queried provider")
 		}
 	})
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
+	t.Run("status only", func(t *testing.T) {
+		ctx := t.Context()
+		id := s.createInvitation(t, uuid.New().String(), trackedRecipient)
+		s.runUntil(t, s.client, `SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+		m, ok := s.mailSrv.byKey(id)
+		if !ok {
+			t.Fatal("not accepted")
+		}
+		m.LastEvent = "delivered"
+		s.mailSrv.mu.Lock()
+		s.mailSrv.accepted[id] = m
+		s.mailSrv.mu.Unlock()
+		o, err := tracker.PrepareStatus(ctx, id, m.ID)
+		check(t, err)
+		check(t, postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
+			d, err := o.Apply(ctx, tx)
+			if err == nil && (d.Outcome != delivery.Applied || d.DeliveryID != id) {
+				return errors.New("unmatched status")
+			}
+			return err
+		}))
+		s.assertSQL(t, `SELECT delivered_at IS NULL FROM app.mail_delivered WHERE delivery_id=$1`, id)
+	})
+	t.Run("redaction", func(t *testing.T) {
 		var stored string
-		check(t, s.admin.QueryRow(ctx, `SELECT jsonb_agg(a)::text FROM app.resend_attempts a`).Scan(&stored))
+		check(t, s.admin.QueryRow(t.Context(), `SELECT jsonb_agg(a)::text FROM app.resend_attempts a`).Scan(&stored))
 		for _, canary := range []string{trackedRecipient, "delivery subject canary", s.mailSrv.apiKey} {
 			if strings.Contains(stored+s.logs.String(), canary) {
 				t.Fatal("delivery information disclosed")

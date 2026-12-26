@@ -34,6 +34,30 @@ type Observation struct {
 	recovery   Decision
 }
 
+var ErrUnconfirmed = errors.New("resend_delivery_unconfirmed")
+
+func (t Tracker) PrepareStatus(ctx context.Context, deliveryID, emailID string) (Observation, error) {
+	if t.Recipients == nil || !strict.ValidUUID(deliveryID) || emailID == "" {
+		return Observation{}, ErrUnconfirmed
+	}
+	email, err := t.Client.Retrieve(ctx, emailID)
+	if err != nil {
+		return Observation{}, err
+	}
+	if email.LastEvent != "delivered" || (email.DeliveryID != "" && email.DeliveryID != deliveryID) {
+		return Observation{}, ErrUnconfirmed
+	}
+	w, err := t.Recipients.Witness(email.Recipient)
+	if err != nil {
+		return Observation{}, err
+	}
+	return Observation{
+		recipients: t.Recipients,
+		notice:     resendhook.Delivery{DeliveryID: deliveryID, EmailID: emailID, Recipient: w},
+		recovery:   Decision{Outcome: Blocked, Reason: "missing_binding"},
+	}, nil
+}
+
 func (t Tracker) Prepare(ctx context.Context, pool *pgxpool.Pool, sourceID string, n resendhook.Delivery, recoverLost bool) (Observation, error) {
 	if t.Recipients == nil || sourceID != t.Recipients.SourceID() || sourceID == "" || n.OccurredAt.IsZero() || n.EmailID == "" ||
 		(n.DeliveryID != "" && !strict.ValidUUID(n.DeliveryID)) {
