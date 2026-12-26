@@ -71,22 +71,22 @@ func ValidDNSName(host string) bool {
 	return !numeric.MatchString(labels[len(labels)-1])
 }
 
+func ValidTargetHost(host string) bool {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.String() == host && !ip.IsUnspecified() && allowedIP(ip)
+	}
+	return ValidDNSName(host)
+}
+
 func ValidURLHost(u *url.URL) bool {
-	if u == nil {
+	if u == nil || !ValidTargetHost(u.Hostname()) {
 		return false
 	}
 	host := u.Hostname()
 	port := u.Port()
 	wantHost := host
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if ip.String() != host || ip.IsUnspecified() || !allowedIP(ip) {
-			return false
-		}
-		if ip.Is6() {
-			wantHost = "[" + host + "]"
-		}
-	} else if !ValidDNSName(host) {
-		return false
+	if strings.Contains(host, ":") {
+		wantHost = "[" + host + "]"
 	}
 	if port != "" {
 		if _, ok := parsePort(port); !ok {

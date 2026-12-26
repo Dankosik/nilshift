@@ -16,6 +16,7 @@ import (
 
 	resendapi "github.com/resend/resend-go/v4"
 
+	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/runtime/strict"
 	"example.com/backend/internal/platform/secretfile"
@@ -223,11 +224,11 @@ func parseRetryAfter(raw string) time.Duration {
 }
 
 func parseBaseURL(raw string) (*url.URL, error) {
-	if raw == "" || !strict.CleanText(raw) {
+	if !strict.CleanText(raw) || strings.ContainsAny(raw, "?#") {
 		return nil, ErrConfig
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "https" || u.User != nil || !endpoint.ValidURLHost(u) {
 		return nil, ErrConfig
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/"

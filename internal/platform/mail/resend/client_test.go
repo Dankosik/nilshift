@@ -84,6 +84,12 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		mutate func(*resend.Config)
 	}{
 		{"http_base_url", "BaseURL", func(c *resend.Config) { c.BaseURL = "http://127.0.0.1:8080" }},
+		{"uppercase_dns", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://API.example.test" }},
+		{"unspecified", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://[::]" }},
+		{"multicast", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://224.0.0.1" }},
+		{"invalid_port", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://api.example.test:65536" }},
+		{"empty_query", "BaseURL", func(c *resend.Config) { c.BaseURL += "?" }},
+		{"empty_fragment", "BaseURL", func(c *resend.Config) { c.BaseURL += "#" }},
 		{"base_url_with_query", "BaseURL", func(c *resend.Config) { c.BaseURL += "?x=1" }},
 		{"base_url_with_userinfo", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://user:re_url_canary@api.resend.com" }},
 		{"missing_api_key_file", "APIKeyFile", func(c *resend.Config) { c.APIKeyFile = filepath.Join(t.TempDir(), "missing") }},
@@ -185,6 +191,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"id":"re_msg_42"}`))
 		})
+		cfg.BaseURL += "/gateway"
 		client, err := resend.New(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -198,7 +205,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		if receipt.Provider != "resend" || receipt.MessageID != "re_msg_42" {
 			t.Fatalf("receipt = %+v, want resend/re_msg_42", receipt)
 		}
-		if gotPath != "/emails" || gotAuth != "Bearer "+apiKey || gotIdem != sample.DeliveryID {
+		if gotPath != "/gateway/emails" || gotAuth != "Bearer "+apiKey || gotIdem != sample.DeliveryID {
 			t.Fatalf("path=%q auth=%q idem=%q", gotPath, gotAuth, gotIdem)
 		}
 		if gotBody.Headers["X-Entity-Ref-ID"] != sample.DeliveryID || gotBody.From != cfg.From ||

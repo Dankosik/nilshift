@@ -39,10 +39,12 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(valid) = %v", err)
 	}
-	relay := valid
-	relay.Host = "unix-relay.internal"
-	if _, err := smtp.New(relay); err != nil {
-		t.Fatal(err)
+	for _, host := range []string{"unix-relay.internal", "2001:db8::1"} {
+		relay := valid
+		relay.Host = host
+		if _, err := smtp.New(relay); err != nil {
+			t.Errorf("New(%s) = %v", host, err)
+		}
 	}
 	var logBuf bytes.Buffer
 	slog.New(slog.NewJSONHandler(&logBuf, nil)).Info("cfg", "cfg", valid, "client", client)
@@ -57,6 +59,11 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		mutate func(*smtp.Config)
 	}{
 		{"empty_host", "Host", func(c *smtp.Config) { c.Host = "" }},
+		{"uppercase_dns", "Host", func(c *smtp.Config) { c.Host = "SMTP.example.test" }},
+		{"malformed_dns", "Host", func(c *smtp.Config) { c.Host = "smtp..example.test" }},
+		{"unspecified", "Host", func(c *smtp.Config) { c.Host = "0.0.0.0" }},
+		{"multicast", "Host", func(c *smtp.Config) { c.Host = "ff02::1" }},
+		{"embedded_port", "Host", func(c *smtp.Config) { c.Host = "smtp.example.test:587" }},
 		{"control_in_host", "Host", func(c *smtp.Config) { c.Host = "smtp\x00.test" }},
 		{"unix_socket_rejected", "Host", func(c *smtp.Config) { c.Host = "unix:///tmp/mail.sock" }},
 		{"port_out_of_range", "Port", func(c *smtp.Config) { c.Port = 70000 }},

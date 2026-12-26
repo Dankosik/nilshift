@@ -13,6 +13,7 @@ import (
 
 	gomail "github.com/wneessen/go-mail"
 
+	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/runtime/strict"
 	"example.com/backend/internal/platform/secretfile"
@@ -58,7 +59,7 @@ func (Client) GoString() string { return "smtp.Client{[redacted]}" }
 func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Client, error) {
-	if !validHost(cfg.Host) {
+	if !endpoint.ValidTargetHost(cfg.Host) {
 		return nil, fmt.Errorf("field Host: %w", ErrConfig)
 	}
 	defaultPort := defaultSTARTTLSPort
@@ -211,8 +212,4 @@ func classifyError(ctx context.Context, err error) error {
 		return context.Canceled
 	}
 	return mail.ErrRetryable
-}
-
-func validHost(host string) bool {
-	return host != "" && strict.CleanText(host) && !strings.ContainsAny(host, " /:\\")
 }
