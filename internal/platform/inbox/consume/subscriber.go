@@ -9,12 +9,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/postgres"
 )
 
 const (
@@ -130,26 +132,46 @@ func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, cfg
 	err := process(ctx, work, s.pool, d, apply)
 	switch {
 	case err == nil:
-		if msg.DoubleAck(ctx) != nil {
-			log.ErrorContext(ctx, "inbox_ack_uncertain")
+		if ackErr := msg.DoubleAck(ctx); ackErr != nil {
+			log.ErrorContext(ctx, "inbox_ack_uncertain", brokerCause(ackErr))
 			return nil
 		}
 		log.InfoContext(ctx, "inbox_acknowledged")
 	case errors.Is(err, ErrUncertain):
-		log.ErrorContext(ctx, "inbox_uncertain")
+		log.ErrorContext(ctx, "inbox_uncertain", processingCause(ctx, err))
 	case errors.Is(err, ErrQuarantined):
-		if msg.Term() != nil {
-			log.ErrorContext(ctx, "inbox_term_uncertain")
+		if termErr := msg.Term(); termErr != nil {
+			log.ErrorContext(ctx, "inbox_term_uncertain", brokerCause(termErr))
 			return nil
 		}
 		log.InfoContext(ctx, "inbox_terminated")
 	default:
 		delay := retryDelay(cfg, attempt)
-		if msg.NakWithDelay(delay) != nil {
-			log.ErrorContext(ctx, "inbox_retry_uncertain", slog.Duration("retry_delay", delay))
+		if nakErr := msg.NakWithDelay(delay); nakErr != nil {
+			log.ErrorContext(ctx, "inbox_retry_uncertain", slog.Duration("retry_delay", delay),
+				processingCause(ctx, err), brokerCause(nakErr))
 			return nil
 		}
-		log.InfoContext(ctx, "inbox_retry", slog.Duration("retry_delay", delay))
+		log.InfoContext(ctx, "inbox_retry", slog.Duration("retry_delay", delay), processingCause(ctx, err))
 	}
 	return nil
+}
+
+func processingCause(ctx context.Context, err error) slog.Attr {
+	kind, cause := postgres.Classify(context.WithoutCancel(ctx), err)
+	if kind == postgres.Other {
+		cause = "unknown"
+	}
+	return slog.String("processing_cause", cause)
+}
+
+func brokerCause(err error) slog.Attr {
+	cause := "unknown"
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout):
+		cause = "deadline"
+	case errors.Is(err, nats.ErrConnectionClosed), errors.Is(err, nats.ErrDisconnected), errors.Is(err, nats.ErrReconnectBufExceeded):
+		cause = "connection"
+	}
+	return slog.String("broker_cause", cause)
 }
