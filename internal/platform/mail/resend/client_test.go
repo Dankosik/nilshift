@@ -2,6 +2,7 @@ package resend_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
@@ -10,12 +11,16 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	resendapi "github.com/resend/resend-go/v4"
 
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
@@ -25,7 +30,12 @@ import (
 
 func newTestServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, resend.Config, string) {
 	t.Helper()
-	srv := httptest.NewTLSServer(h)
+	return startTestServer(t, httptest.NewUnstartedServer(h))
+}
+
+func startTestServer(t *testing.T, srv *httptest.Server) (*httptest.Server, resend.Config, string) {
+	t.Helper()
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
 	caPath := filepath.Join(dir, "ca.crt")
@@ -48,8 +58,8 @@ func newTestServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, resend.C
 }
 
 func TestConfigValidationAndRedaction(t *testing.T) {
-	_, valid, apiKey := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
+	_, valid, apiKey := newTestServer(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("configuration reached provider")
 	})
 
 	client, err := resend.New(valid)
@@ -61,7 +71,7 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 	var logBuf bytes.Buffer
 	slog.New(slog.NewJSONHandler(&logBuf, nil)).Info("cfg", "cfg", valid, "client", client)
 	formatted := fmt.Sprintf("%v %+v %#v %v %+v %#v %s", valid, valid, valid, client, client, client, logBuf.String())
-	if strings.Contains(formatted, apiKey) || strings.Contains(formatted, valid.APIKeyFile) {
+	if strings.Contains(formatted, apiKey) || strings.Contains(formatted, valid.APIKeyFile) || strings.Contains(formatted, valid.BaseURL) {
 		t.Fatalf("secret leaked in formatted output: %s", formatted)
 	}
 	logBuf.Reset()
@@ -93,7 +103,8 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		{"invalid_port", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://api.example.test:65536" }},
 		{"empty_query", "BaseURL", func(c *resend.Config) { c.BaseURL += "?" }},
 		{"empty_fragment", "BaseURL", func(c *resend.Config) { c.BaseURL += "#" }},
-		{"base_url_with_query", "BaseURL", func(c *resend.Config) { c.BaseURL += "?x=1" }},
+		{"base_url_with_query", "BaseURL", func(c *resend.Config) { c.BaseURL += "?token=re_query_canary" }},
+		{"base_url_with_fragment", "BaseURL", func(c *resend.Config) { c.BaseURL += "#re_fragment_canary" }},
 		{"base_url_with_userinfo", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://user:re_url_canary@api.resend.com" }},
 		{"missing_api_key_file", "APIKeyFile", func(c *resend.Config) { c.APIKeyFile = filepath.Join(t.TempDir(), "missing") }},
 		{"invalid_from", "From", func(c *resend.Config) { c.From = "not-an-email" }},
@@ -118,6 +129,19 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 				t.Fatal("New logged a configuration failure")
 			}
 		})
+	}
+}
+
+func checkPost(t *testing.T, r *http.Request, msg mail.Message) {
+	t.Helper()
+	if r.Method != http.MethodPost || r.RequestURI != "/emails" || r.Header.Get("Idempotency-Key") != msg.DeliveryID {
+		t.Error("unexpected request method, path or idempotency key")
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.UnmarshalRead(r.Body, &body); err != nil || body.Text != msg.Text {
+		t.Errorf("incomplete POST: %v", err)
 	}
 }
 
@@ -165,24 +189,32 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 	})
 
 	t.Run("success_with_idempotency_key_and_tags", func(t *testing.T) {
+		var accepted atomic.Int32
 		var gotAuth, gotIdem, gotPath string
 		var gotBody struct {
 			From    string            `json:"from"`
 			To      []string          `json:"to"`
 			ReplyTo string            `json:"reply_to"`
 			Headers map[string]string `json:"headers"`
+			Subject string            `json:"subject"`
+			Text    string            `json:"text"`
+			HTML    string            `json:"html"`
 			Tags    []struct {
 				Name  string `json:"name"`
 				Value string `json:"value"`
 			} `json:"tags"`
 		}
 		_, cfg, apiKey := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				t.Error("expected POST")
+			}
 			gotPath = r.URL.Path
 			gotAuth = r.Header.Get("Authorization")
 			gotIdem = r.Header.Get("Idempotency-Key")
 			if err := json.UnmarshalRead(r.Body, &gotBody); err != nil {
 				t.Errorf("decode body: %v", err)
 			}
+			accepted.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"id":"re_msg_42"}`))
 		})
@@ -200,10 +232,11 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		if receipt.Provider != "resend" || receipt.MessageID != "re_msg_42" {
 			t.Fatalf("receipt = %+v, want resend/re_msg_42", receipt)
 		}
-		if gotPath != "/gateway/emails" || gotAuth != "Bearer "+apiKey || gotIdem != sample.DeliveryID {
+		if accepted.Load() != 1 || gotPath != "/gateway/emails" || gotAuth != "Bearer "+apiKey || gotIdem != sample.DeliveryID {
 			t.Fatalf("path=%q auth=%q idem=%q", gotPath, gotAuth, gotIdem)
 		}
 		if gotBody.Headers["X-Entity-Ref-ID"] != sample.DeliveryID || gotBody.From != cfg.From ||
+			gotBody.Subject != sample.Subject || gotBody.Text != sample.Text || gotBody.HTML != sample.HTML ||
 			gotBody.ReplyTo != cfg.ReplyTo || len(gotBody.To) != 1 || gotBody.To[0] != sample.To {
 			t.Fatalf("unexpected payload: %+v", gotBody)
 		}
@@ -219,7 +252,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		if _, err := client.Send(t.Context(), override); err != nil {
 			t.Fatal(err)
 		}
-		if gotBody.From != override.From || gotBody.ReplyTo != override.ReplyTo {
+		if accepted.Load() != 2 || gotIdem != override.DeliveryID || gotBody.From != override.From || gotBody.ReplyTo != override.ReplyTo {
 			t.Fatalf("sender overrides changed: %q, %q", gotBody.From, gotBody.ReplyTo)
 		}
 	})
@@ -251,7 +284,10 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		t.Run("rate_limit_429_"+tc.header, func(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
 			logs := captureLimits(t)
-			_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			var accepted atomic.Int32
+			_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				checkPost(t, r, sample)
+				accepted.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Retry-After", tc.header)
 				w.WriteHeader(http.StatusTooManyRequests)
@@ -263,9 +299,10 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			}
 			defer client.CloseIdleConnections()
 
-			_, err = client.Send(t.Context(), sample)
+			receipt, err := client.Send(t.Context(), sample)
 			rl, ok := errors.AsType[*mail.RateLimitError](err)
-			if !ok || !errors.Is(err, mail.ErrRateLimited) || rl.Kind != mail.RequestRate || rl.RetryAfter != tc.want {
+			if !ok || !errors.Is(err, mail.ErrRateLimited) || rl.Kind != mail.RequestRate || rl.RetryAfter != tc.want ||
+				err.Error() != mail.ErrRateLimited.Error() || receipt != (mail.Receipt{}) || accepted.Load() != 1 {
 				t.Fatalf("Send(429) = %+v, want delay %v", rl, tc.want)
 			}
 			if tc.want == 0 {
@@ -353,117 +390,168 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 	}
 
 	t.Run("status_and_hardening_mappings", func(t *testing.T) {
+		const valid = `{"id":"re_msg_42"}`
+		padding := strings.Repeat("a", 70<<10)
 		cases := []struct {
-			name    string
-			handler http.HandlerFunc
-			wantErr error
+			name      string
+			status    int
+			body      string
+			truncated bool
+			wantErr   error
 		}{
-			{
-				name: "422_permanent",
-				handler: func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusUnprocessableEntity)
-					_, _ = w.Write([]byte(`{"name":"validation_error","message":"bad domain"}`))
-				},
-				wantErr: mail.ErrPermanent,
-			},
-			{
-				name: "409_concurrent_idempotent_in_progress",
-				handler: func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusConflict)
-					_, _ = w.Write([]byte(`{"name":"concurrent_idempotent_requests","message":"in flight"}`))
-				},
-				wantErr: mail.ErrInProgress,
-			},
-			{
-				name: "409_changed_payload_permanent",
-				handler: func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusConflict)
-					_, _ = w.Write([]byte(`{"name":"invalid_idempotent_request","message":"payload changed"}`))
-				},
-				wantErr: mail.ErrPermanent,
-			},
-			{
-				name: "timeout_remains_retryable",
-				handler: func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusRequestTimeout)
-					_, _ = w.Write([]byte(`{"name":"concurrent_idempotent_requests","message":"timeout"}`))
-				},
-				wantErr: mail.ErrRetryable,
-			},
-			{
-				name: "502_retryable",
-				handler: func(w http.ResponseWriter, _ *http.Request) {
-					w.WriteHeader(http.StatusBadGateway)
-				},
-				wantErr: mail.ErrRetryable,
-			},
-			{
-				name: "redirect_refused_retryable",
-				handler: func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Location", "https://evil.example/steal")
-					w.WriteHeader(http.StatusTemporaryRedirect)
-				},
-				wantErr: mail.ErrRetryable,
-			},
-			{
-				name: "oversized_response_rejected",
-				handler: func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{"padding":"` + strings.Repeat("a", 70<<10) + `","id":"re_msg_42"}`))
-				},
-				wantErr: mail.ErrRetryable,
-			},
-			{
-				name: "empty_message_id_rejected",
-				handler: func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{"id":""}`))
-				},
-				wantErr: mail.ErrRetryable,
-			},
+			{"422_permanent", 422, `{"name":"validation_error","message":"re_provider_canary"}`, false, mail.ErrPermanent},
+			{"409_concurrent_idempotent_in_progress", 409, `{"name":"concurrent_idempotent_requests","message":"in flight"}`, false, mail.ErrInProgress},
+			{"timeout_remains_retryable", 408, `{"name":"concurrent_idempotent_requests","message":"timeout"}`, false, mail.ErrRetryable},
+			{"409_changed_payload_permanent", 409, `{"name":"invalid_idempotent_request","message":"payload changed"}`, false, mail.ErrPermanent},
+			{"409_truncated_after_name", 409, `{"name":"concurrent_idempotent_requests","message":"in fl`, true, mail.ErrPermanent},
+			{"502_retryable", 502, "", false, mail.ErrRetryable},
+			{"redirect_refused_retryable", 307, "", false, mail.ErrRetryable},
+			{"oversized_response_rejected", 200, `{"padding":"` + padding + `","id":"re_msg_42"}`, false, mail.ErrRetryable},
+			{"empty_message_id_rejected", 200, `{"id":""}`, false, mail.ErrRetryable},
+			{"truncated_before_end_of_object", 200, `{"id":"re_msg_42"`, true, mail.ErrRetryable},
+			{"sdk_accepts_id_before_malformed_tail", 200, valid + `{"bad":`, false, nil},
+			{"sdk_accepts_id_before_oversized_tail", 200, valid + padding, false, nil},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				_, cfg, _ := newTestServer(t, tc.handler)
+				var accepted atomic.Int32
+				_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+					checkPost(t, r, sample)
+					accepted.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					if tc.status == http.StatusTemporaryRedirect {
+						w.Header().Set("Location", "/unexpected")
+					}
+					length := len(tc.body)
+					if tc.truncated {
+						length++
+					}
+					w.Header().Set("Content-Length", strconv.Itoa(length))
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				})
 				client, err := resend.New(cfg)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer client.CloseIdleConnections()
-				if _, err := client.Send(t.Context(), sample); !errors.Is(err, tc.wantErr) {
-					t.Fatalf("Send(%s) = %v, want %v", tc.name, err, tc.wantErr)
+				receipt, err := client.Send(t.Context(), sample)
+				var want mail.Receipt
+				if tc.wantErr == nil {
+					want = mail.Receipt{Provider: "resend", MessageID: "re_msg_42"}
+				}
+				if !errors.Is(err, tc.wantErr) || err != nil && err.Error() != tc.wantErr.Error() || receipt != want || accepted.Load() != 1 {
+					t.Fatalf("receipt=%+v err=%v accepted POSTs=%d, want %+v %v once", receipt, err, accepted.Load(), want, tc.wantErr)
 				}
 			})
 		}
 	})
 
-	t.Run("dropped_connection_does_not_secretly_retry_post", func(t *testing.T) {
-		var hits atomic.Int32
-		_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-			hits.Add(1)
-			if hj, ok := w.(http.Hijacker); ok {
-				if conn, _, err := hj.Hijack(); err == nil {
-					_ = conn.Close()
-					return
+	for _, tc := range []struct {
+		name    string
+		wantErr error
+	}{
+		{"cancel_after_acceptance", context.Canceled},
+		{"timeout_after_acceptance", mail.ErrRetryable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var accepted atomic.Int32
+			_, cfg, _ := newTestServer(t, func(_ http.ResponseWriter, r *http.Request) {
+				checkPost(t, r, sample)
+				accepted.Add(1)
+				if errors.Is(tc.wantErr, context.Canceled) {
+					cancel()
+				}
+				<-r.Context().Done()
+			})
+			if errors.Is(tc.wantErr, mail.ErrRetryable) {
+				cfg.RequestTimeoutMillis = 250
+			}
+			client, err := resend.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.CloseIdleConnections()
+			receipt, err := client.Send(ctx, sample)
+			if !errors.Is(err, tc.wantErr) || receipt != (mail.Receipt{}) || accepted.Load() != 1 {
+				t.Fatalf("receipt=%+v err=%v accepted POSTs=%d", receipt, err, accepted.Load())
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name        string
+		proto       string
+		warm        bool
+		unprotected bool
+	}{
+		{"dropped_connection_does_not_secretly_retry_post", "HTTP/1.1", false, false},
+		{"reused_connection_does_not_retry_post", "HTTP/1.1", true, false},
+		{"replayable_sdk_control", "HTTP/1.1", true, true},
+		{"reset_stream_does_not_retry_post", "HTTP/2.0", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const warmKey = "warmup"
+			var warmAddr atomic.Value
+			warm := sample
+			warm.DeliveryID = warmKey
+			var accepted atomic.Int32
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Proto != tc.proto {
+					t.Errorf("unexpected request: %s %s %s", r.Method, r.RequestURI, r.Proto)
+				}
+				switch r.Header.Get("Idempotency-Key") {
+				case warmKey:
+					checkPost(t, r, warm)
+					warmAddr.Store(r.RemoteAddr)
+					_, _ = w.Write([]byte(`{"id":"warm"}`))
+				case sample.DeliveryID:
+					checkPost(t, r, sample)
+					if accepted.Add(1) == 1 && tc.warm && warmAddr.Load() != r.RemoteAddr {
+						t.Error("target did not reuse the warm connection")
+					}
+					panic(http.ErrAbortHandler)
+				default:
+					t.Error("unexpected idempotency key")
+				}
+			}))
+			srv.EnableHTTP2 = tc.proto == "HTTP/2.0"
+			_, cfg, apiKey := startTestServer(t, srv)
+			if tc.unprotected {
+				sdk := resendapi.NewCustomClient(srv.Client(), apiKey)
+				base, err := url.Parse(srv.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sdk.BaseURL = base
+				params := &resendapi.SendEmailRequest{From: cfg.From, To: []string{sample.To}, Subject: sample.Subject, Text: sample.Text}
+				send := func(key string) (*resendapi.SendEmailResponse, error) {
+					return sdk.Emails.SendWithOptions(t.Context(), params, &resendapi.SendEmailOptions{IdempotencyKey: key})
+				}
+				if sent, err := send(warmKey); err != nil || sent.Id != "warm" {
+					t.Fatalf("SDK warmup: %v, %v", sent, err)
+				}
+				if _, err := send(sample.DeliveryID); err == nil || accepted.Load() != 2 {
+					t.Fatalf("SDK accepted POSTs = %d, want 2 and a lost response", accepted.Load())
+				}
+				return
+			}
+			client, err := resend.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.CloseIdleConnections()
+			if tc.warm {
+				if receipt, err := client.Send(t.Context(), warm); err != nil || receipt.MessageID != "warm" {
+					t.Fatalf("warmup: %+v, %v", receipt, err)
 				}
 			}
-			w.WriteHeader(http.StatusInternalServerError)
+			receipt, err := client.Send(t.Context(), sample)
+			if !errors.Is(err, mail.ErrRetryable) || receipt != (mail.Receipt{}) || accepted.Load() != 1 {
+				t.Fatalf("lost response: receipt=%+v err=%v accepted POSTs=%d, want one", receipt, err, accepted.Load())
+			}
 		})
-		client, err := resend.New(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.CloseIdleConnections()
-
-		if _, err := client.Send(t.Context(), sample); !errors.Is(err, mail.ErrRetryable) {
-			t.Fatalf("Send(dropped) = %v, want ErrRetryable", err)
-		}
-		if got := hits.Load(); got != 1 {
-			t.Fatalf("server received %d POST attempts on dropped connection, want 1", got)
-		}
-	})
+	}
 }
