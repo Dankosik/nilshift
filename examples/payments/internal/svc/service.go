@@ -134,7 +134,14 @@ func (s *Service) CheckStartup(ctx context.Context) error {
 	}
 	start := time.Now()
 	err := postgres.CheckAccess(ctx, s.Pool, `SELECT count(*) = 22 FROM pg_catalog.pg_attribute
-		WHERE NOT attisdropped AND CASE attrelid
+		WHERE NOT attisdropped AND (
+			(attrelid = 'app.payments'::regclass AND attname IN ('payment_token','last_error_code','finalized_at'))
+			OR EXISTS (
+				SELECT FROM pg_catalog.pg_constraint
+				WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+					AND contype = 'n' AND conenforced AND convalidated
+			)
+		) AND CASE attrelid
 		WHEN 'app.payments'::regclass THEN
 			(attname IN ('payment_id','tenant_id','principal_id','reservation_id','order_id') AND atttypid = 'uuid'::regtype)
 			OR (attname IN ('currency','payment_token','status','last_error_code') AND atttypid = 'text'::regtype)

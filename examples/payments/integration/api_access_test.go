@@ -40,6 +40,7 @@ func TestPaymentsAPIAccess(t *testing.T) {
 	}
 	paymentSvc, err := svc.New(openPool(t, "payments", cfg.Postgres))
 	check(t, err)
+	check(t, paymentSvc.CheckStartup(ctx))
 	srv, err := app.Mount(cfg.LocalConfig, paymentSvc, svc.Actor{TenantID: cfg.TenantID, PrincipalID: cfg.PrincipalID})
 	check(t, err)
 	api := httptest.NewServer(srv)
@@ -135,6 +136,22 @@ func TestPaymentsAPIAccess(t *testing.T) {
 		t.Fatalf("startup with incompatible payment amount type = %v, want postgres target rejection", err)
 	}
 	exec("ALTER TABLE app.payments ALTER COLUMN amount_minor TYPE bigint")
+	exec(`ALTER TABLE app.payments ALTER COLUMN amount_minor DROP NOT NULL;
+		UPDATE app.payments SET amount_minor = NULL;
+		ALTER TABLE app.payments ADD CONSTRAINT amount_required NOT NULL amount_minor NOT VALID`)
+	if got := probe.Get(ctx, api.URL+location, 4096); got.Err != nil || got.Status != http.StatusInternalServerError {
+		t.Fatalf("Get with historical NULL amount = %d, %v", got.Status, got.Err)
+	}
+	if err := paymentSvc.CheckStartup(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("startup with historical NULL amount = %v, want postgres target rejection", err)
+	}
+	exec("UPDATE app.payments SET amount_minor = 1250 WHERE amount_minor IS NULL")
+	if err := paymentSvc.CheckStartup(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("startup before amount constraint validation = %v, want postgres target rejection", err)
+	}
+	exec("ALTER TABLE app.payments VALIDATE CONSTRAINT amount_required")
+	check(t, paymentSvc.CheckStartup(ctx))
+	assertPayment(t, api.URL+location, "pending", "1")
 	_, _, stop := startBackground(t, ctx, func(ctx context.Context) error { return app.Run(ctx, cfg) })
 	restarted := "http://" + cfg.ListenOn
 	waitReady(t, restarted)
