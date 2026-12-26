@@ -14,15 +14,16 @@ function advances(last: string | undefined, page: Page) {
   return true;
 }
 
-function reservations(viewer: Viewer) {
+function reservations({ account, office }: Viewer) {
   let list: Page = { items: [] };
   return {
     get current() {
       return list;
     },
     select(next: Viewer) {
-      if (viewer.account !== next.account || viewer.office !== next.office) {
-        viewer = next;
+      if (account !== next.account || office !== next.office) {
+        account = next.account;
+        office = next.office;
         list = { items: [] };
       }
     },
@@ -91,10 +92,13 @@ assert.equal(advances(expected[1], { items: start.items.slice(1) }), false);
 assert.equal(advances(undefined, { items: start.items.toReversed() }), false);
 assert.equal(advances(undefined, { items: start.items.concat(start.items.slice(1)) }), false);
 
-for (const other of [{ ...viewer, account: "peer" }, { ...viewer, office: "east" }]) {
-  mine.select(viewer);
+for (const field of ["account", "office"] as const) {
   assert.equal(await mine.read(first, bearer, 2, "restart"), "more");
-  mine.select(other);
+  const original = viewer[field];
+  viewer[field] = "changed";
+  mine.select(viewer);
   assert.deepEqual(ids(), []);
   assert.ok(!mine.current.next_page_token);
+  viewer[field] = original;
+  mine.select(viewer);
 }
