@@ -42,10 +42,17 @@ func (inv Invitations) resend(parent context.Context, actor Actor, key, invitati
 			return accepted, candidate, err
 		},
 		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, accepted ResendAccepted) error {
-			if err := inv.authorizeAndClaimResendSlot(ctx, tx, actor, accepted.InvitationID); err != nil {
+			id := accepted.InvitationID
+			if err := authorizeResend(ctx, tx, actor, id); err != nil {
 				return err
 			}
-			return inv.enqueueMailTx(ctx, tx, notice.Resend(accepted.InvitationID, accepted.RequestID))
+			if inv.newResendsDisabled {
+				return errResendDisabled
+			}
+			if err := claimResendSlot(ctx, tx, id); err != nil {
+				return err
+			}
+			return inv.enqueueMailTx(ctx, tx, notice.Resend(id, accepted.RequestID))
 		},
 		Replay: func(ctx context.Context, db idempotency.RowQuerier, saved idempotency.Receipt) (ResendAccepted, error) {
 			accepted, err := resendReceipt.decodeResponse(saved)
@@ -75,7 +82,7 @@ func (inv Invitations) CheckResendAccess(ctx context.Context) error {
 			AND has_column_privilege('app.invitation_resends', 'requested_at', 'UPDATE')`)
 }
 
-func (inv Invitations) authorizeAndClaimResendSlot(ctx context.Context, tx pgx.Tx, actor Actor, id string) error {
+func authorizeResend(ctx context.Context, tx pgx.Tx, actor Actor, id string) error {
 	var target InvitationAccess
 	var member Membership
 	err := tx.QueryRow(ctx, `SELECT i.team_id, i.created_by, i.access_revoked,
@@ -93,9 +100,10 @@ func (inv Invitations) authorizeAndClaimResendSlot(ctx context.Context, tx pgx.T
 	if !member.allowsInvitationAction(ResendInvitation, actor, target) {
 		return ErrForbidden
 	}
-	if inv.ResendDisabled {
-		return errResendDisabled
-	}
+	return nil
+}
+
+func claimResendSlot(ctx context.Context, tx pgx.Tx, id string) error {
 	tag, err := tx.Exec(ctx, `INSERT INTO app.invitation_resends (invitation_id) VALUES ($1)
 		ON CONFLICT (invitation_id) DO UPDATE SET requested_at = clock_timestamp()
 		WHERE app.invitation_resends.requested_at <= clock_timestamp() - interval '1 minute'`, id)

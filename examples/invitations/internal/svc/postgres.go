@@ -21,10 +21,10 @@ const (
 )
 
 type Invitations struct {
-	DB                *pgxpool.Pool
-	ResendDisabled    bool
-	enqueueDeliveryTx EnqueueTx
-	enqueueMailTx     EnqueueMailTx
+	DB                 *pgxpool.Pool
+	newResendsDisabled bool
+	enqueueDeliveryTx  EnqueueTx
+	enqueueMailTx      EnqueueMailTx
 }
 
 func (inv Invitations) observer() postgres.Observer {

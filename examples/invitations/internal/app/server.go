@@ -36,11 +36,11 @@ func (c MailConfig) Validate() error {
 	if err := c.Config.Validate(); err != nil {
 		return err
 	}
-	_, err := c.resendDisabled()
+	_, err := c.decodeResendDisabled()
 	return err
 }
 
-func (c MailConfig) resendDisabled() (bool, error) {
+func (c MailConfig) decodeResendDisabled() (bool, error) {
 	if c.ResendDisabled.IsZero() {
 		return false, nil
 	}
@@ -63,7 +63,7 @@ func Main(profile svc.Profile) {
 }
 
 func Mount(profile svc.Profile) bearerapi.Mount[Config] {
-	return mount(profile, nil, false)
+	return mount(profile, nil)
 }
 
 func MountWithMail(
@@ -74,15 +74,15 @@ func MountWithMail(
 		return nil
 	}
 	return func(mux *http.ServeMux, pool *pgxpool.Pool, c MailConfig, extra *proc.Scope) (bearerapi.Checks, error) {
-		disabled, err := c.resendDisabled()
+		disabled, err := c.decodeResendDisabled()
 		if err != nil {
 			return bearerapi.Checks{}, err
 		}
-		return mount(svc.WithMail(attach), registerResend, disabled)(mux, pool, c.Config, extra)
+		return mount(svc.WithMail(attach, disabled), registerResend)(mux, pool, c.Config, extra)
 	}
 }
 
-func mount(profile svc.Profile, registerResend func(*http.ServeMux, *svc.ServiceContext), resendDisabled bool) bearerapi.Mount[Config] {
+func mount(profile svc.Profile, registerResend func(*http.ServeMux, *svc.ServiceContext)) bearerapi.Mount[Config] {
 	if profile == nil {
 		return nil
 	}
@@ -91,7 +91,6 @@ func mount(profile svc.Profile, registerResend func(*http.ServeMux, *svc.Service
 		if err != nil {
 			return bearerapi.Checks{}, err
 		}
-		inv.ResendDisabled = resendDisabled
 		service, err := svc.NewServiceContext(c.MaxBytes, c.TeamID, inv)
 		if err != nil {
 			return bearerapi.Checks{}, configerr.ErrAssembly
