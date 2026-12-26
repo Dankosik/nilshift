@@ -10,82 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
-
-	"example.com/backend/internal/platform/runtime/otelmetric"
 )
-
-const (
-	scopeName       = "example.com/backend/internal/platform/idempotency"
-	maxOperationLen = 64
-)
-
-type Outcome string
-
-const (
-	OutcomeCreated      Outcome = "created"
-	OutcomeReplayed     Outcome = "replayed"
-	OutcomeReplayedRace Outcome = "replayed_race"
-	OutcomeMismatch     Outcome = "mismatch"
-	OutcomeDenied       Outcome = "denied"
-	OutcomeUnknown      Outcome = "unknown"
-	OutcomeInProgress   Outcome = "in_progress"
-	OutcomeAborted      Outcome = "aborted"
-)
-
-var outcomeCounter = otelmetric.Bind(scopeName, func(meter metric.Meter) (metric.Int64Counter, error) {
-	return meter.Int64Counter("idempotency_outcomes_total")
-})
-
-func RecordOutcome(ctx context.Context, operation string, outcome Outcome) {
-	if !validOperation(operation) || !validOutcome(outcome) {
-		return
-	}
-	counter, err := outcomeCounter()
-	if err != nil {
-		return
-	}
-	counter.Add(ctx, 1, metric.WithAttributeSet(attribute.NewSet(
-		attribute.String("operation", operation),
-		attribute.String("op_outcome", string(outcome)),
-	)))
-}
-
-func validOutcome(outcome Outcome) bool {
-	switch outcome {
-	case OutcomeCreated, OutcomeReplayed, OutcomeReplayedRace, OutcomeMismatch,
-		OutcomeDenied, OutcomeUnknown, OutcomeInProgress, OutcomeAborted:
-		return true
-	default:
-		return false
-	}
-}
-
-func validOperation(op string) bool {
-	if op == "" || len(op) > maxOperationLen {
-		return false
-	}
-	if op[0] < 'a' || op[0] > 'z' {
-		return false
-	}
-	prevSep := false
-	for i := 1; i < len(op); i++ {
-		c := op[i]
-		switch {
-		case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
-			prevSep = false
-		case c == '.' || c == '_' || c == '-':
-			if prevSep {
-				return false
-			}
-			prevSep = true
-		default:
-			return false
-		}
-	}
-	return !prevSep
-}
 
 var (
 	ErrInProgress = errors.New("matching operation in progress")
@@ -125,7 +50,7 @@ const lookupSQL = `SELECT comparison_version, intent, response_version, http_sta
 	FROM app.request_receipt
 	WHERE tenant_id=$1 AND principal_id=$2 AND operation=$3 AND idempotency_key=$4`
 
-func CheckReplay(ctx context.Context, pool *pgxpool.Pool) error {
+func CheckLookupAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	_, err := pool.Exec(ctx, lookupSQL+" LIMIT 0", nil, nil, nil, nil)
 	return err
 }

@@ -16,7 +16,7 @@ func (inv Invitations) Create(parent context.Context, actor Actor, key, email st
 	return command.Run(parent, inv.db(), command.Op[api.Created]{
 		Scope:       actor.InvitationScope(CreateInvitation, key),
 		Timeout:     writeTimeout,
-		Message:     "create invitation",
+		LogMessage:  "create invitation",
 		Denied:      ErrForbidden,
 		TimedOut:    ErrDependencyTimeout,
 		Unavailable: ErrDependencyUnavailable,

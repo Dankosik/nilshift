@@ -24,7 +24,7 @@ func (inv Invitations) resend(parent context.Context, actor Actor, key, invitati
 	return command.Run(parent, inv.db(), command.Op[ResendAccepted]{
 		Scope:       actor.InvitationScope(ResendInvitation, key),
 		Timeout:     writeTimeout,
-		Message:     "resend invitation",
+		LogMessage:  "resend invitation",
 		Denied:      ErrForbidden,
 		TimedOut:    ErrDependencyTimeout,
 		Unavailable: ErrDependencyUnavailable,

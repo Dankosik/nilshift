@@ -77,7 +77,7 @@ func (s Store) CheckReplay(ctx context.Context) error {
 	if _, err := s.Pool.Exec(ctx, lookupSQL+" LIMIT 0", nil, nil, nil); err != nil {
 		return err
 	}
-	if err := idempotency.CheckReplay(ctx, s.Pool); err != nil {
+	if err := idempotency.CheckLookupAccess(ctx, s.Pool); err != nil {
 		return err
 	}
 	_, err := s.Pool.Exec(ctx, cancelAuthSQL+" LIMIT 0", nil, nil)
