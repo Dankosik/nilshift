@@ -11,10 +11,12 @@ import (
 type ChargeStatus string
 
 const (
-	StatusNotAccepted ChargeStatus = "not_accepted"
-	StatusProcessing  ChargeStatus = "processing"
-	StatusSucceeded   ChargeStatus = "succeeded"
-	StatusDeclined    ChargeStatus = "declined"
+	StatusNotAccepted  ChargeStatus = "not_accepted"
+	StatusProcessing   ChargeStatus = "processing"
+	StatusSucceeded    ChargeStatus = "succeeded"
+	StatusDeclined     ChargeStatus = "declined"
+	StatusInsufficient ChargeStatus = "insufficient"
+	StatusConflict     ChargeStatus = "conflict"
 
 	MaxProviderNameBytes     = 64
 	MaxProviderChargeIDBytes = 256
@@ -42,7 +44,12 @@ func confirmsNotAccepted(res ChargeResult) bool {
 }
 
 func validProcessing(res ChargeResult) bool {
-	return res.Status == StatusProcessing && ValidProviderProof(res.ProviderName, res.ProviderChargeID)
+	return res.Status == StatusProcessing && res.DeclineCode == "" && ValidProviderProof(res.ProviderName, res.ProviderChargeID)
+}
+
+func validConflict(res ChargeResult) bool {
+	return res.Status == StatusConflict && res.DeclineCode == "" && ValidProviderName(res.ProviderName) &&
+		(res.ProviderChargeID == "" || strict.CleanBounded(res.ProviderChargeID, MaxProviderChargeIDBytes))
 }
 
 func validTerminal(res ChargeResult) bool {

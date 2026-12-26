@@ -155,9 +155,9 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 				runAdoptedMigrate(t, filepath.Join(binDir, binary), serviceDir, cfg, "applied=0")
 			}
 			if mode == "local" {
-				migrate("payments", "payments-local-migrate", "applied=5")
+				migrate("payments", "payments-local-migrate", "applied=6")
 			} else {
-				migrate("payments", "payments-migrate", "applied=5")
+				migrate("payments", "payments-migrate", "applied=6")
 				migrate("inventory", "inventory-migrate", "applied=2")
 			}
 			verifyAdoptedSaga(t, cluster, t.TempDir(), binDir, mode)

@@ -27,32 +27,28 @@ func (s settlement) reconcile(ctx context.Context, job *river.Job[ReconcileArgs]
 	if id != "" && !strict.ValidUUID(id) {
 		return river.JobCancel(ErrRejected)
 	}
-	payment, err := s.beginReviewInquiry(ctx, id)
+	id, err := s.beginReviewInquiry(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	res, found, err := s.inquire(ctx, payment.id)
+	res, found, err := s.inquire(ctx, id)
 	if err != nil || !found {
 		return river.JobCancel(ErrUnconfirmed)
 	}
-	if validProcessing(res) {
-		return s.markProcessing(ctx, payment.id, res, reviewInquiryWrite())
-	}
-	if !validTerminal(res) {
-		return river.JobCancel(ErrInvalidReply)
-	}
-	return s.settleTx(ctx, payment, res, reviewInquiryWrite())
+	return s.persist(ctx, id, res, settlementWrite{evidenceSource: EvidenceProviderInquiry}, nil)
 }
 
-func (s settlement) beginReviewInquiry(ctx context.Context, id string) (paymentIdentity, error) {
+func (s settlement) beginReviewInquiry(ctx context.Context, id string) (string, error) {
 	const reconcilableStatusesSQL = "('" + string(paymentstate.StatusUncertain) + "', '" + string(paymentstate.StatusProcessing) + "')"
-	var payment paymentIdentity
+	var payment string
 	err := s.pool.QueryRow(ctx, `UPDATE app.payments
 		SET last_error_code = '`+paymentstate.ReviewCode+`', inquiry_count = inquiry_count + 1
-		WHERE status IN `+reconcilableStatusesSQL+` AND payment_id = COALESCE($1::uuid, (
+		WHERE status IN `+reconcilableStatusesSQL+`
+		AND NOT EXISTS (SELECT FROM app.payment_disputes d WHERE d.payment_id = payments.payment_id)
+		AND payment_id = COALESCE($1::uuid, (
 			SELECT p.payment_id FROM app.payments p
 			WHERE p.status IN `+reconcilableStatusesSQL+` AND COALESCE(p.poll_until, p.pay_by) <= now()
 				AND p.last_error_code IS DISTINCT FROM '`+paymentstate.ReviewCode+`'
@@ -60,7 +56,6 @@ func (s settlement) beginReviewInquiry(ctx context.Context, id string) (paymentI
 					AND j.state NOT IN ('discarded', 'cancelled', 'completed'))
 			ORDER BY p.created_at, p.payment_id LIMIT 1 FOR UPDATE SKIP LOCKED
 		))
-		RETURNING payment_id::text, tenant_id::text, reservation_id::text, order_id::text`,
-		nullableText(id)).Scan(&payment.id, &payment.tenantID, &payment.reservationID, &payment.orderID)
+		RETURNING payment_id::text`, nullableText(id)).Scan(&payment)
 	return payment, err
 }

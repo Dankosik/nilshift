@@ -349,12 +349,8 @@ func TestPaymentsReconciliation(t *testing.T) {
 				return payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stub", ProviderChargeID: "ref_processing"}, true, nil
 			case 2:
 				return payworker.ChargeResult{Status: payworker.StatusNotAccepted}, true, nil
-			case 3, 4:
+			case 3:
 				return payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stub", ProviderChargeID: "different"}, true, nil
-			case 5:
-				return payworker.ChargeResult{Status: payworker.StatusDeclined, ProviderName: "stub", ProviderChargeID: "different", DeclineCode: "refused"}, true, nil
-			case 6:
-				return payworker.ChargeResult{Status: payworker.StatusDeclined, ProviderName: "other", ProviderChargeID: "ref_processing", DeclineCode: "refused"}, true, nil
 			}
 			return payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_processing"}, true, nil
 		}
@@ -529,31 +525,20 @@ func TestPaymentsReconciliation(t *testing.T) {
 	_, err = db.Exec(ctx, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE id=$1", poll)
 	check(t, err)
 	waitJob(poll, "discarded")
-	for i, args := range []river.JobArgs{
-		payenqueue.Args{PaymentID: processing},
-		payworker.ReconcileArgs{PaymentID: processing},
-		payworker.ReconcileArgs{PaymentID: processing},
-		payworker.ReconcileArgs{PaymentID: processing},
-	} {
-		waitJob(enqueueJob(args), "cancelled")
-		count := i + 3
-		var held bool
-		check(t, db.QueryRow(ctx, `SELECT status='processing' AND dispatch_count=1 AND inquiry_count=$2
-			AND provider_name='stub' AND provider_charge_id='ref_processing'
-			AND last_error_code IS NOT DISTINCT FROM 'payment_review' AND outcome_event_id IS NULL
-			AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=$1)
-			FROM app.payments WHERE payment_id=$1`, processing, count).Scan(&held))
-		if !held {
-			t.Errorf("conflicting inquiry %d lost the payment reference or review", count)
-		}
-	}
+	waitJob(enqueueJob(payenqueue.Args{PaymentID: processing}), "cancelled")
 	waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: processing}), "completed")
-	var recovered bool
-	check(t, reader.QueryRow(ctx, `SELECT status='succeeded' AND dispatch_count=1 AND inquiry_count=7
-		AND NOT needs_review AND fact_event_id=outcome_event_id AND outbox_job_id IS NOT NULL
-		FROM diagnostics.payments_saga WHERE payment_id=$1`, processing).Scan(&recovered))
-	if !recovered {
-		t.Fatal("matching provider proof did not settle the processing payment")
+	var disputed bool
+	check(t, reader.QueryRow(ctx, `SELECT status='processing' AND dispatch_count=1 AND inquiry_count=3
+		AND needs_review AND dispute_opened_at IS NOT NULL AND fact_event_id IS NULL AND outbox_job_id IS NULL
+		FROM diagnostics.payments_saga WHERE payment_id=$1`, processing).Scan(&disputed))
+	if charges, statuses := gw.counts(processing); !disputed || charges != 0 || statuses != 3 {
+		t.Fatalf("disputed charge reopened by review: disputed=%t charges=%d statuses=%d", disputed, charges, statuses)
+	}
+	check(t, db.QueryRow(ctx, `SELECT p.provider_name='stub' AND p.provider_charge_id='ref_processing'
+		AND d.provider_name='stub' AND d.provider_charge_id='different' AND d.observed_status='processing'
+		FROM app.payments p JOIN app.payment_disputes d USING (payment_id) WHERE payment_id=$1`, processing).Scan(&disputed))
+	if !disputed {
+		t.Fatal("review lost original or conflicting charge proof")
 	}
 	blocker, err := clock.Begin(ctx)
 	check(t, err)
