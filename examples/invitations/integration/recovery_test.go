@@ -56,7 +56,7 @@ func TestInvitationRequiresNewMail(t *testing.T) {
 	_, err = admin.Exec(ctx, `INSERT INTO app.team_members (team_id,account_id,active,can_invite,can_read_invitations)
 		VALUES ($1,$2,true,true,true)`, team, account)
 	check(t, err)
-	opened, err := svc.WithMail(producer.Attach).Open(s.app)
+	opened, err := svc.WithMail(producer.Attach, false).Open(s.app)
 	check(t, err)
 	t.Cleanup(opened.Close)
 	check(t, opened.CheckStartup(ctx))

@@ -71,9 +71,15 @@ Choose the transport according to the product's tolerance for duplicates.
 
 Check provider limit counts and requested delays against pending mail deadlines. Sustained throttling can put delivery at risk even when the queue reports no failed attempts. Unknown limits and throttling without a usable delay consume failure attempts. A daily or monthly quota refusal also triggers a capacity alert on first observation. Check remaining allowance, reset time and traffic across replicas before intervening. Alert resolution only means the observation window has cleared.
 
-For an uncertain result, use the read-only mail backlog to correlate the delivery ID, deadline, reason code and queue state. Include expired mandatory notices for the product's source kinds. Keep addresses, message bodies, raw job data and provider replies out of incident reports.
+For [invitation resends](release.md#invitation-resends), the command receipt and original `202` confirm acceptance into the queue. `Location` identifies the invitation. Loss of the creator's membership alone leaves accepted mail eligible. Revoking the invitation before preparation cancels the delivery without a provider call on that attempt.
 
-1. Check the original submission against the provider or relay records. Leave eligible retries to the existing job within its attempt limit, including any provider retry delay. A missing or discarded job requires investigation.
+Use the read-only mail backlog to correlate pending and failed deliveries with queue state. Include expired mandatory notices for the product's source kinds. The view omits `cancelled` deliveries with reason `revoked`. River can show `completed` for these. With authorized read access, check the delivery record by delivery ID for status, reason, deadline and completion time. Escalate missing access or evidence to the data owner. An empty queue cannot establish whether the provider accepted a message.
+
+To pause all mail, stop all relevant workers and disable restarts. This also pauses initial emails. Already prepared calls can still proceed. Account for active attempts, preserve queued work and deadlines, then resume with compatible workers.
+
+For an uncertain result, keep addresses, message bodies, raw job data and provider replies out of incident reports.
+
+1. Reconcile the original submission and any stored provider receipt against provider or relay records. Leave eligible retries to the existing job within its attempt limit, including any provider retry delay. A missing or discarded job requires investigation.
 2. Stop further sends when permission is revoked or `send_by` expires. Each preparation checks current eligibility. A revocation after that check or a deadline after dispatch cannot recall an in-flight message. Escalate an unmet mandatory notice to its owner.
 3. If acceptance is uncertain, parameters changed or the deduplication window may have elapsed, escalate before authorizing any additional send. Preserve the original evidence. Never rotate the key, switch transports or extend the deadline to bypass a refusal.
 
