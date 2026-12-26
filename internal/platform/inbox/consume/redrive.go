@@ -3,8 +3,6 @@ package inbox
 import (
 	"context"
 	"errors"
-	"reflect"
-	"sync"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +17,7 @@ const investigating = "investigating"
 var (
 	ErrQuarantineNotFound = errors.New("inbox quarantine row not found")
 	ErrQuarantineClosed   = errors.New("inbox quarantine row already closed")
+	ErrNotApplied         = errors.New("inbox event not applied")
 )
 
 func Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID uuid.UUID, apply Apply) error {
@@ -42,19 +41,22 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply App
 		return err
 	}
 	d, id := target.delivery, target.identity
-	key, ok := d.redriveKey(tx, id)
-	if !ok {
-		return configerr.ErrAssembly
-	}
 	ctx, span := d.Message.StartRetryAttempt(ctx, "inbox.redrive")
 	defer span.End()
-	inserted, err := recordReceiptTx(ctx, tx, d, id)
+	found, err := d.Match(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	if inserted {
-		if err := key.run(ctx, d, apply); err != nil {
+	if !found {
+		if err := apply(ctx, tx, d); err != nil {
 			return err
+		}
+		found, err = d.Match(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return ErrNotApplied
 		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.inbox_quarantine
@@ -67,28 +69,6 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply App
 		return ErrQuarantineClosed
 	}
 	return nil
-}
-
-var activeRedrives sync.Map
-
-type redriveKey struct {
-	tx       pgx.Tx
-	consumer string
-	identity event.Identity
-}
-
-func (d Delivery) redriveKey(db RowQuerier, id event.Identity) (redriveKey, bool) {
-	tx, ok := db.(pgx.Tx)
-	if !ok || !reflect.ValueOf(tx).Comparable() || tx != db {
-		return redriveKey{}, false
-	}
-	return redriveKey{tx, d.LogicalConsumer, id}, true
-}
-
-func (k redriveKey) run(ctx context.Context, d Delivery, apply Apply) error {
-	activeRedrives.Store(k, struct{}{})
-	defer activeRedrives.Delete(k)
-	return apply(ctx, k.tx, d)
 }
 
 type redriveTarget struct {

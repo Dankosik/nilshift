@@ -80,7 +80,6 @@ func TestClosedByDefault(t *testing.T) {
 		{"ClientSecret", func(c *browser.Config) { c.ClientSecret = "" }},
 		{"CookieKey", func(c *browser.Config) { c.CookieKey = []byte{1} }},
 		{"PreviousCookieKeys", func(c *browser.Config) { c.PreviousCookieKeys = [][]byte{{1}} }},
-		{"Audience", func(c *browser.Config) { c.Audience = "" }},
 		{"AttemptTTL", func(c *browser.Config) { c.AttemptTTL = 0 }},
 		{"IdleTTL", func(c *browser.Config) { c.IdleTTL = 0 }},
 		{"AbsoluteTTL >= IdleTTL", func(c *browser.Config) { c.AbsoluteTTL = time.Second }},
@@ -95,6 +94,21 @@ func TestClosedByDefault(t *testing.T) {
 			}
 		})
 	}
+	t.Run("config/Audience", func(t *testing.T) {
+		bad := cfg
+		bad.Audience = ""
+		auth, err := browser.New(bad, trust, pool, accounts)
+		if auth != nil || !errors.Is(err, identity.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
+			t.Fatalf("New with missing Audience = (%v, %v), want nil and identity configuration error", auth, err)
+		}
+		const wantDiagnostic = "configuration_invalid component=identity field=Audience reason=invalid"
+		if diagnostic, ok := configerr.Diagnostic(err); !ok || diagnostic != wantDiagnostic {
+			t.Errorf("Diagnostic(New error) = (%q, %t), want (%q, true)", diagnostic, ok, wantDiagnostic)
+		}
+		if want := "browser auth requires a canonical product Audience: " + wantDiagnostic; err.Error() != want {
+			t.Errorf("New error = %q, want %q", err.Error(), want)
+		}
+	})
 	for _, tc := range []struct {
 		name        string
 		trust       *identity.Trust

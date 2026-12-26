@@ -17,7 +17,7 @@ import (
 
 const maxConfigBytes = 1 << 20
 
-var errFile = configerr.New("config")
+var errConfigInput = configerr.New("config")
 
 func Load[T any](file string) (T, error) {
 	var zero T
@@ -25,7 +25,7 @@ func Load[T any](file string) (T, error) {
 		return zero, fmt.Errorf("expected a configuration struct: %w", configerr.ErrAssembly)
 	}
 	if ext := strings.ToLower(filepath.Ext(file)); ext != ".yaml" && ext != ".yml" {
-		return zero, errFile.Field("", configerr.Unsupported)
+		return zero, errConfigInput.WithReason(configerr.Unsupported)
 	}
 	data, err := regfile.Read(file, maxConfigBytes)
 	if err != nil {
@@ -35,7 +35,7 @@ func Load[T any](file string) (T, error) {
 		} else if errors.Is(err, regfile.ErrTooLarge) {
 			reason = "too_large"
 		}
-		return zero, fmt.Errorf("%w: %w", errFile.Field("", reason), err)
+		return zero, fmt.Errorf("%w: %w", errConfigInput.WithReason(reason), err)
 	}
 	var cfg T
 	if err := decodeStrictMapping(data, &cfg); err != nil {
@@ -53,16 +53,16 @@ func decodeStrictMapping(data []byte, target any) error {
 	docDec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
 	if err := docDec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
-		return errFile.Field("", "syntax")
+		return errConfigInput.WithReason("syntax")
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 ||
 		doc.Content[0].Kind != yaml.MappingNode || len(doc.Content[0].Content) == 0 {
-		return errFile.Field("", "expected_nonempty_mapping")
+		return errConfigInput.WithReason("expected_nonempty_mapping")
 	}
 	if err := docDec.Decode(new(yaml.Node)); err == nil {
-		return errFile.Field("", "multiple_documents")
+		return errConfigInput.WithReason("multiple_documents")
 	} else if !errors.Is(err, io.EOF) {
-		return errFile.Field("", "syntax")
+		return errConfigInput.WithReason("syntax")
 	}
 	if err := validateMappingKeys(doc.Content[0]); err != nil {
 		return err
@@ -70,7 +70,7 @@ func decodeStrictMapping(data []byte, target any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(target); err != nil {
-		return errFile.Field("", "schema")
+		return errConfigInput.WithReason("schema")
 	}
 	return nil
 }
@@ -92,13 +92,13 @@ func validateMappingKeys(n *yaml.Node) error {
 				k = k.Alias
 			}
 			if k.Value == "<<" {
-				return errFile.AtLine("merge_key", line)
+				return errConfigInput.AtLine("merge_key", line)
 			}
 			if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
-				return errFile.AtLine("non_string_key", line)
+				return errConfigInput.AtLine("non_string_key", line)
 			}
 			if _, dup := seen[k.Value]; dup {
-				return errFile.AtLine("duplicate_key", line)
+				return errConfigInput.AtLine("duplicate_key", line)
 			}
 			seen[k.Value] = struct{}{}
 			if err := validateMappingKeys(n.Content[i+1]); err != nil {
