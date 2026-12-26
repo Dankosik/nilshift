@@ -28,6 +28,7 @@ Start with what must survive a successful commit. A file importer that finishes 
 | React independently to a fact | Use a durable JetStream consumer. Commit the inbox receipt, local decision and any required follow-up together before acknowledging. Add River only for queued follow-up work |
 | End-user sign-in | OIDC/OAuth2 Bearer verification for APIs and browser OIDC sessions for web apps, wired through the server's fail-closed auth boundary |
 | Optional display cache | Valkey direct client for small, public, delay-tolerant reads outside authorization and write correctness |
+| Read a finite response from a configured provider | Shared HTTPS client, provider-specific routes and response validation |
 | Common external SaaS (email, payments) | Thin provider adapters over official SDKs or standard protocols with explicit delivery and reconciliation rules |
 
 **Choose one settlement mode per Payments database.** Run the matching migrator and worker. The `local` profile records a payment fact. When Inventory depends on payment outcomes, choose `events` to commit the fact and publication job together and run the relay. Workers and relays check the database mode before starting River. Only the release owner can select the mode for an [existing database](operations/README.md#payments-settlement-mode).
@@ -45,6 +46,15 @@ Exercise the selected binaries on a fresh database before release. For event del
 4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. Supply the product operation, the error mapping and the success writer. Only one path writes a response.
 
 Size admission limits, worker concurrency and connection pools against the service's bottleneck resource. Keep telemetry and shutdown hooks at the process boundary. Keep secrets and personal data out of diagnostics.
+
+### Call a provider
+
+Build one standard HTTP client per HTTPS origin and trust profile during process assembly. Validate the configured address before parsing it, including empty query and fragment delimiters. Load the trust roots, set a timeout and separate header and body limits, and register idle connection cleanup immediately. If registration fails, release the client yourself. A standalone process can own the client directly and close idle connections after its work finishes.
+
+* **Direct HTTP.** For a rate lookup, build the path and query in the adapter. Derive a request context that leaves time to answer the caller, reserving that time once. Skip dispatch if the budget is spent. Keep the context through the body read. Check the status, close the body on every response and read within the limit. Require a complete message and validate the rate before returning it. A valid first object can hide a damaged ending.
+* **Provider SDK.** Supply the same base address and client to the SDK. Verify that it uses them for every request, honors cancellation, closes bodies and leaves retries to the operation owner. Check what it actually returns on a partial reply. Resend uses a successful SDK result with a valid message ID as evidence of acceptance. This establishes neither a complete response body nor delivery to the recipient.
+
+Translate failures to safe categories at the adapter. Keep raw errors, URLs, credentials, message contents and provider responses out of diagnostics. A lost reply leaves the effect unknown. Before repeating a write, check the provider's rules for the key, request contents and retry window. A single application call can produce multiple network sends ([ADR 012](decisions/012-runtime.md)).
 
 ### Recover a write by key
 
