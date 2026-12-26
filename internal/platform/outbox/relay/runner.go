@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
@@ -171,7 +169,7 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 	if errors.Is(err, jobs.ErrAccess) || errors.Is(err, jobs.ErrStartup) {
 		return err
 	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == pgerrcode.InsufficientPrivilege {
+	if postgres.IsInsufficientPrivilege(err) {
 		return fmt.Errorf("%w: %w", jobs.ErrAccess, err)
 	}
 	if errors.Is(err, outbox.ErrInvalid) {
