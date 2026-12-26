@@ -174,11 +174,11 @@ func (i *invitations) faults(t *testing.T) {
 		waitLog(t, client, "collector endpoint ready")
 		telemetryCfg := i.baseConfig
 		telemetryCfg.Telemetry = &invitationsTelemetryYAML{
-			Enabled:          true,
-			Endpoint:         "127.0.0.1:4318",
-			CAFile:           "/config/ca.crt",
-			SampleRatio:      1,
-			ExportIntervalMs: 100,
+			Enabled:              true,
+			Endpoint:             "127.0.0.1:4318",
+			CAFile:               "/config/ca.crt",
+			SampleRatio:          1,
+			ExportIntervalMillis: 100,
 		}
 		app := i.startApp(t, i.scratch+"/api", "service.yaml", telemetryCfg)
 		result(t, client, "TestInvitationsCollectorOutage")

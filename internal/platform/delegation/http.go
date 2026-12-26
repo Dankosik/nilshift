@@ -49,7 +49,7 @@ func WriteRPCWriteProblem(w http.ResponseWriter, r *http.Request, f RPCFailure) 
 	case codes.PermissionDenied:
 		web.Problem(w, http.StatusForbidden)
 	case codes.FailedPrecondition:
-		web.PayloadMismatch(w)
+		web.IdempotencyPayloadMismatch(w)
 	case codes.Unauthenticated:
 		writeUnauthenticated(w, f)
 	case codes.Unavailable, codes.ResourceExhausted, codes.DeadlineExceeded, codes.Canceled, codes.Internal:

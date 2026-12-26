@@ -3,6 +3,7 @@ package pgapi_test
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -51,6 +52,14 @@ func TestRunUnwindsPartialStartup(t *testing.T) {
 
 func TestCleanupSharesOneDeadline(t *testing.T) {
 	oteltest.IsolateGlobals(t)
+	log, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	stderr := os.Stderr
+	os.Stderr = log
+	defer func() { os.Stderr = stderr }()
 	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
 	opts := pgapi.Options{
 		Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second,
@@ -69,6 +78,9 @@ func TestCleanupSharesOneDeadline(t *testing.T) {
 	case err := <-done:
 		if !errors.Is(err, pgapi.ErrCleanupTimeout) || !errors.Is(err, web.ErrTrust) {
 			t.Fatalf("expected cleanup timeout with original startup error, got %v", err)
+		}
+		if got, err := os.ReadFile(log.Name()); err != nil || string(got) != "orders phase=release_timeout\n" {
+			t.Fatalf("release timeout diagnostic = %q, %v", got, err)
 		}
 	case <-time.After(2 * web.CleanupTimeout):
 		t.Fatal("cleanup waited beyond shutdown budget")

@@ -107,6 +107,28 @@ func TestCanceledBoundListener(t *testing.T) {
 	replacement.Close()
 }
 
+func TestHTTPSShutdownMinimum(t *testing.T) {
+	for _, tc := range []struct {
+		timeout, minimum     int64
+		configured, required string
+	}{
+		{1000, 4550, "4549ms", "4550ms"},
+		{5000, 7050, "7049ms", "7050ms"},
+	} {
+		c := local.Server{
+			ListenOn: "127.0.0.1:8443", MaxBytes: 4096, MaxConcurrent: 1,
+			TimeoutMillis: tc.timeout, ShutdownWaitMillis: tc.minimum - 1,
+		}
+		if err := ValidateHTTPS(c); err == nil || !strings.Contains(err.Error(), tc.configured) || !strings.Contains(err.Error(), tc.required) {
+			t.Errorf("timeout %dms: want configured %s and minimum %s, got %v", tc.timeout, tc.configured, tc.required, err)
+		}
+		c.ShutdownWaitMillis = tc.minimum
+		if err := ValidateHTTPS(c); err != nil {
+			t.Errorf("minimum %s rejected: %v", tc.required, err)
+		}
+	}
+}
+
 func TestShutdownBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -381,7 +403,7 @@ func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srvA.wrapUp = 200 * time.Millisecond
+	srvA.shutdownDelay = 200 * time.Millisecond
 
 	muxB := http.NewServeMux()
 	muxB.HandleFunc("GET /work", func(w http.ResponseWriter, _ *http.Request) {
@@ -394,7 +416,7 @@ func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srvB.wrapUp = 0
+	srvB.shutdownDelay = 0
 
 	ctxA, cancelA := context.WithCancel(t.Context())
 	defer cancelA()

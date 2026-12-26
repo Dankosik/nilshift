@@ -310,7 +310,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 			collector.StartTLS()
 			liveCfg.Telemetry = &telemetry.Config{
 				Enabled: true, Endpoint: collector.Listener.Addr().String(), CAFile: c.Identity.CAFile,
-				SampleRatio: 1, ExportIntervalMs: 60000,
+				SampleRatio: 1, ExportIntervalMillis: 60000,
 			}
 			cfgFile := writeJSONFile(t, t.TempDir(), "live.yaml", liveCfg)
 			proc := probe.StartProcess(t, probe.ProcessConfig{WaitDelay: 8 * time.Second}, bin, "-f", cfgFile)

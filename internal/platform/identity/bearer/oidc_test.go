@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
+
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 )
@@ -130,6 +132,11 @@ func TestVerifyLoginIDAndLogoutRejectMisdirectedOrUnverifiedTokens(t *testing.T)
 			reject(other.Sign(t, typ, iss.Claims(typ)))
 			reject(key.Sign(t, "at+jwt", iss.Claims(typ)))
 			if typ == "JWT" {
+				emptyType := key.SignWithHeaders(t, map[jose.HeaderKey]any{jose.HeaderType: ""}, iss.Claims(typ))
+				if id, err := verify(emptyType); err != nil || id.SID != "session" {
+					t.Fatalf("login with empty typ = (%+v, %v)", id, err)
+				}
+				reject(key.SignWithHeaders(t, map[jose.HeaderKey]any{jose.HeaderType: 1}, iss.Claims(typ)))
 				reject(key.Sign(t, "logout+jwt", iss.Claims("logout+jwt")))
 			} else {
 				reject(key.Sign(t, "JWT", iss.Claims("JWT")))
@@ -211,6 +218,16 @@ func TestVerifyPreservesUnavailableOnJWKSOutageAndZeroTrust(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
 	trust := iss.Trust(t)
+	if _, err := trust.VerifyLogout(t.Context(), key.Sign(t, "", iss.Claims("logout+jwt")), "web"); !errors.Is(err, identity.ErrInvalid) {
+		t.Fatalf("logout without typ during JWKS outage = %v, want ErrInvalid", err)
+	}
+	profile := identity.Profile{ClientID: "web", Audience: "api"}
+	if _, err := trust.Access(t.Context(), key.Sign(t, "", iss.Claims("at+jwt")), profile); !errors.Is(err, identity.ErrInvalid) {
+		t.Fatalf("access without typ during JWKS outage = %v, want ErrInvalid", err)
+	}
+	if iss.JWKSRequests.Load() != 0 {
+		t.Fatal("missing token type triggered key resolution")
+	}
 	if _, err := trust.VerifyLoginID(t.Context(), key.Sign(t, "JWT", iss.Claims("JWT")), identity.IDBinding{
 		ClientID: "web", Nonce: "nonce", AccessToken: "access",
 	}); !errors.Is(err, identity.ErrUnavailable) {

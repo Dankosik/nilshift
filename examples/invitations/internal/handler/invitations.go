@@ -63,7 +63,8 @@ func (s *server) createInvitation(ctx context.Context, actor svc.Actor, key stri
 }
 
 func writeCreated(w http.ResponseWriter, created api.Created) {
-	web.JSON(w, http.StatusCreated, created, "/v1/invitations/"+created.ID)
+	w.Header().Set("Location", "/v1/invitations/"+created.ID)
+	web.JSON(w, http.StatusCreated, created)
 }
 
 func (s *server) GetInvitation(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
@@ -88,7 +89,7 @@ func (s *server) GetInvitation(w http.ResponseWriter, r *http.Request, id uuid.U
 		problem(r.Context(), w, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, invitation, "")
+	web.JSON(w, http.StatusOK, invitation)
 }
 
 func problem(ctx context.Context, w http.ResponseWriter, err error) {

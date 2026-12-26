@@ -91,6 +91,7 @@ func cleanup(ctx context.Context, owner string, pool *pgxpool.Pool, tel *telemet
 		select {
 		case <-closed:
 		case <-closeCtx.Done():
+			fmt.Fprintln(os.Stderr, owner, "phase=release_timeout")
 			return ErrCleanupTimeout
 		}
 		fmt.Fprintln(os.Stderr, owner, "phase=trust_closed")
@@ -99,6 +100,7 @@ func cleanup(ctx context.Context, owner string, pool *pgxpool.Pool, tel *telemet
 		deadline, _ := closeCtx.Deadline()
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
+			fmt.Fprintln(os.Stderr, owner, "phase=telemetry_skipped cause=cleanup_timeout")
 			return ErrCleanupTimeout
 		}
 		shutdownErr := tel.Shutdown(min(web.CleanupTimeout/2, remaining)) //nolint:contextcheck // detached flush after signal cancellation

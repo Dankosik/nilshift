@@ -67,7 +67,8 @@ func reserveHandler(store stock.Store, limit int64, authenticate Authenticate) h
 			writeError(w, r, err)
 			return
 		}
-		web.JSON(w, http.StatusCreated, res, "/v1/reservations/"+res.ID.String())
+		w.Header().Set("Location", "/v1/reservations/"+res.ID.String())
+		web.JSON(w, http.StatusCreated, res)
 	}
 }
 
@@ -122,7 +123,7 @@ func decisionHandler(
 			writeError(w, r, err)
 			return
 		}
-		web.JSON(w, http.StatusOK, dec, "")
+		web.JSON(w, http.StatusOK, dec)
 	}
 }
 
@@ -149,7 +150,7 @@ func getHandler(
 			writeError(w, r, err)
 			return
 		}
-		web.JSON(w, http.StatusOK, res, "")
+		web.JSON(w, http.StatusOK, res)
 	}
 }
 

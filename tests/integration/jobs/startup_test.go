@@ -1049,11 +1049,11 @@ func (e *telemetryEnv) testEnabledExportMainWith(t *testing.T) {
 
 	endpoint, caFile, captured := startLocalOTLPCollector(t)
 	cfgPath := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), &telemetry.Config{
-		Enabled:          true,
-		Endpoint:         endpoint,
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 100,
+		Enabled:              true,
+		Endpoint:             endpoint,
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 100,
 	}, "enabled-worker")
 
 	proc := startTelemetrySubprocess(t, "main_with", cfgPath, nil, nil)
@@ -1185,11 +1185,11 @@ func (e *telemetryEnv) testEnabledExportRealOrdersJobs(t *testing.T) {
 
 	endpoint, caFile, captured := startLocalOTLPCollector(t)
 	cfgPath := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), &telemetry.Config{
-		Enabled:          true,
-		Endpoint:         endpoint,
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 100,
+		Enabled:              true,
+		Endpoint:             endpoint,
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 100,
 	}, "")
 
 	proc := probe.StartProcess(t, probe.ProcessConfig{
@@ -1240,11 +1240,11 @@ func (e *telemetryEnv) testCollectorOutage(t *testing.T) {
 	e.reset(t, "app.river_job, app.river_leader, app.river_queue")
 	endpoint, caFile, blocked := startBlackholeOTLPCollector(t)
 	cfgPath := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), &telemetry.Config{
-		Enabled:          true,
-		Endpoint:         endpoint,
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 100,
+		Enabled:              true,
+		Endpoint:             endpoint,
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 100,
 	}, "outage")
 
 	proc := startTelemetrySubprocess(t, "main_with", cfgPath, nil, nil)
@@ -1285,11 +1285,11 @@ func (e *telemetryEnv) testNormalShutdownFlushesTelemetry(t *testing.T) {
 	jobID := e.insertJob(t, telemetryJobArgs{Case: "hold"}, testQueue, 1, "", opRef)
 	endpoint, caFile, captured := startLocalOTLPCollector(t)
 	cfgPath := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), &telemetry.Config{
-		Enabled:          true,
-		Endpoint:         endpoint,
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 100,
+		Enabled:              true,
+		Endpoint:             endpoint,
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 100,
 	}, "inflight")
 
 	watcher := newLineWatcher("IN_FLIGHT")
@@ -1336,11 +1336,11 @@ func (e *telemetryEnv) testStartupCanceledAndRecovery(t *testing.T) {
 	blockPG := e.c.Config("orders_worker")
 	blockPG.MaxConns = 4
 	cfgPath := writeWorkerTelemetryYAML(t, blockPG, &telemetry.Config{
-		Enabled:          true,
-		Endpoint:         endpoint,
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 100,
+		Enabled:              true,
+		Endpoint:             endpoint,
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 100,
 	}, "cancel")
 	healthyCfg := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), nil, "recovery")
 
@@ -1411,11 +1411,11 @@ func (e *telemetryEnv) testDrainTimeoutWithStopBudget(t *testing.T) {
 	jobID := e.insertJob(t, telemetryJobArgs{Case: "block_drain"}, testQueue, 1, "", "")
 	endpoint, caFile, _ := startBlackholeOTLPCollector(t)
 	cfgPath := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), &telemetry.Config{
-		Enabled:          true,
-		Endpoint:         endpoint,
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 60000,
+		Enabled:              true,
+		Endpoint:             endpoint,
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 60000,
 	}, "drain-timeout")
 
 	watcher := newLineWatcher("HELD_CONN", "JOB_CTX_DONE")
