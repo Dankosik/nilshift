@@ -10,6 +10,7 @@ import (
 	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/examples/payments/internal/stripepay"
 	payworker "example.com/backend/examples/payments/worker"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/stripe"
 )
@@ -19,7 +20,10 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, source stripe.Source, read
 		return "", ingest.ErrReview
 	}
 	if err := paymentstate.CheckStripe(ctx, pool, source.AccountID); err != nil {
-		return "", ingest.ErrReview
+		if errors.Is(err, postgres.ErrTarget) || postgres.IsInsufficientPrivilege(err) {
+			return "", ingest.ErrReview
+		}
+		return "", err
 	}
 	return ingest.Redrive(ctx, pool, source.ID(), review, func(r ingest.Receipt) (ingest.InspectTx, error) {
 		n, err := Decode(source, r)

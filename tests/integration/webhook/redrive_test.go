@@ -141,6 +141,7 @@ func TestRedrive(t *testing.T) {
 				t.Fatalf("changed replay: %v", err)
 			}
 			db.assert(t, "SELECT count(*)=1 AND bool_and(state='cancelled') FROM app.river_job")
+			db.lostReply(t, operator, id, want)
 		})
 	}
 	t.Run("resolve", func(t *testing.T) {
@@ -201,6 +202,62 @@ func TestRedrive(t *testing.T) {
                   WHERE receipt_id=$1 AND resolved_at IS NULL) FROM app.webhook_events WHERE id=$1`, id)
 		})
 	}
+	t.Run("retention", func(t *testing.T) {
+		complete := strings.Replace(body, "evt_probe", "evt_replaced", 1)
+		pending := strings.Replace(body, "evt_probe", "evt_pending", 1)
+		expect(t, s, request(ctx, s, pending), 200, "")
+		expect(t, s, request(ctx, s, strings.Replace(complete, "pi_123", "pi_disputed", 1)), 200, "")
+		db.exec(t, "DELETE FROM app.river_job WHERE state='completed'")
+		expect(t, s, request(ctx, s, complete), 200, "")
+		db.assert(t, `SELECT count(*)=1 AND bool_and(e.outcome='applied' AND c.resolved_at IS NULL)
+            AND (SELECT count(*) FROM app.river_job)=1
+            AND EXISTS(SELECT FROM app.webhook_events pending JOIN app.river_job j ON pending.river_job_id=j.id
+                WHERE pending.provider_event_id='evt_pending' AND pending.state='pending' AND j.state='available')
+            FROM app.webhook_events e JOIN app.webhook_conflicts c ON e.id=c.receipt_id
+            WHERE e.provider_event_id='evt_replaced' AND c.resolved_at IS NULL`)
+	})
+}
+
+func (db database) lostReply(t *testing.T, operator *pgxpool.Pool, id, want string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	gate := db.cluster.Gate(t, "hooks_operator")
+	gate.Config.LockTimeoutMillis = 5000
+	gate.Config.StatementTimeoutMillis = 5000
+	pool, err := postgres.NewOperatorPool(ctx, "hooks", gate.Config)
+	check(t, err)
+	defer pool.Close()
+	defer gate.Drop()
+	if want == "replaced" {
+		db.exec(t, "DELETE FROM app.river_job")
+	}
+	db.exec(t, `CREATE FUNCTION app.hold_action() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_xact_lock(103); RETURN NEW; END $$;
+        CREATE CONSTRAINT TRIGGER hold_action AFTER INSERT ON app.webhook_actions
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.hold_action();
+        SELECT pg_advisory_lock(103)`)
+	command := retry(id)
+	done := make(chan error, 1)
+	go func() { _, err := ingest.Redrive(ctx, pool, scope, command, absent); done <- err }()
+	pgtest.AwaitSQL(t, db.admin, 3*time.Second, 5*time.Millisecond, `SELECT EXISTS (
+        SELECT FROM pg_stat_activity WHERE usename='hooks_operator' AND lower(query)='commit' AND wait_event='advisory')`)
+	gate.Hold()
+	db.exec(t, "SELECT pg_advisory_unlock(103)")
+	gate.Wait(t)
+	gate.Drop()
+	if err := <-done; !errors.Is(err, postgres.ErrCommitUnknown) {
+		t.Fatalf("expected unknown commit: %v", err)
+	}
+	db.assert(t, "SELECT count(*)=1 AND bool_and(state='available') FROM app.river_job")
+	db.exec(t, `DROP TRIGGER hold_action ON app.webhook_actions; DROP FUNCTION app.hold_action();
+        UPDATE app.river_job SET state='cancelled',finalized_at=now()`)
+	got, err := ingest.Redrive(ctx, operator, scope, command, absent)
+	check(t, err)
+	if got != want {
+		t.Fatalf("replayed %s after lost reply", got)
+	}
+	db.assert(t, "SELECT count(*)=1 AND bool_and(state='cancelled') FROM app.river_job")
 }
 
 func (db database) run(t *testing.T, work func(context.Context, *river.Job[ingest.Args]) error) func() {
