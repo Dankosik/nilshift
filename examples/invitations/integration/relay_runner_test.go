@@ -228,11 +228,11 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 			"Postgres":  cluster.Config("invitations_worker"),
 			"JetStream": brokerSrv.Config(broker.Publisher),
 			"Telemetry": map[string]any{
-				"Enabled":          true,
-				"Endpoint":         strings.TrimPrefix(srv.URL, "https://"),
-				"CAFile":           caPath,
-				"SampleRatio":      1,
-				"ExportIntervalMs": 100,
+				"Enabled":              true,
+				"Endpoint":             strings.TrimPrefix(srv.URL, "https://"),
+				"CAFile":               caPath,
+				"SampleRatio":          1,
+				"ExportIntervalMillis": 100,
 			},
 		})
 

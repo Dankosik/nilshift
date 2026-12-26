@@ -26,11 +26,11 @@ import (
 var ipv4Pattern = regexp.MustCompile(`\b(\d+\.){3}\d+\b`)
 
 type invitationsTelemetryYAML struct {
-	Enabled          bool    `yaml:"Enabled"`
-	Endpoint         string  `yaml:"Endpoint"`
-	CAFile           string  `yaml:"CAFile"`
-	SampleRatio      float64 `yaml:"SampleRatio"`
-	ExportIntervalMs int64   `yaml:"ExportIntervalMs"`
+	Enabled              bool    `yaml:"Enabled"`
+	Endpoint             string  `yaml:"Endpoint"`
+	CAFile               string  `yaml:"CAFile"`
+	SampleRatio          float64 `yaml:"SampleRatio"`
+	ExportIntervalMillis int64   `yaml:"ExportIntervalMillis"`
 }
 
 type invitationsYAMLConfig struct {

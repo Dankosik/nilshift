@@ -176,8 +176,8 @@ func TestConfigValidation(t *testing.T) {
 		{"SampleRatio", telemetry.Config{Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: math.NaN()}},
 		{"SampleRatio", telemetry.Config{Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: math.Inf(1)}},
 		{"SampleRatio", telemetry.Config{Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1.5}},
-		{"ExportIntervalMs", telemetry.Config{Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1, ExportIntervalMs: 50}},
-		{"ExportIntervalMs", telemetry.Config{Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1, ExportIntervalMs: 60001}},
+		{"ExportIntervalMillis", telemetry.Config{Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1, ExportIntervalMillis: 50}},
+		{"ExportIntervalMillis", telemetry.Config{Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1, ExportIntervalMillis: 60001}},
 	} {
 		err := tc.cfg.Validate()
 		if !errors.Is(err, telemetry.ErrConfig) || !strings.Contains(err.Error(), tc.field) ||
@@ -195,7 +195,7 @@ func TestConfigValidation(t *testing.T) {
 	var loaded struct {
 		Telemetry *telemetry.Config `yaml:"Telemetry"`
 	}
-	if err := local.Load(yamlFile, &loaded); err != nil || loaded.Telemetry == nil || !loaded.Telemetry.Enabled || loaded.Telemetry.ExportIntervalMs != 0 {
+	if err := local.Load(yamlFile, &loaded); err != nil || loaded.Telemetry == nil || !loaded.Telemetry.Enabled || loaded.Telemetry.ExportIntervalMillis != 0 {
 		t.Fatalf("failed loading YAML telemetry config: %+v (%v)", loaded.Telemetry, err)
 	}
 }
@@ -207,11 +207,11 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 	srv, caFile, captured := newTLSCollector(t, http.StatusOK)
 	endpoint := strings.TrimPrefix(srv.URL, "https://")
 	rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:          true,
-		Endpoint:         endpoint,
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 100,
+		Enabled:              true,
+		Endpoint:             endpoint,
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 100,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -319,11 +319,11 @@ func TestOTLPExportAssignsDistinctOpaqueInstanceIDs(t *testing.T) {
 
 	runReplica := func() {
 		rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-			Enabled:          true,
-			Endpoint:         endpoint,
-			CAFile:           caFile,
-			SampleRatio:      1,
-			ExportIntervalMs: 100,
+			Enabled:              true,
+			Endpoint:             endpoint,
+			CAFile:               caFile,
+			SampleRatio:          1,
+			ExportIntervalMillis: 100,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -522,11 +522,11 @@ func TestCollectorOutageNeverBlocksRequestsOrShutdown(t *testing.T) {
 	})
 
 	rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:          true,
-		Endpoint:         ln.Addr().String(),
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 100,
+		Enabled:              true,
+		Endpoint:             ln.Addr().String(),
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 100,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -583,11 +583,11 @@ func TestOTLPCollectorRestartRecovery(t *testing.T) {
 	}
 
 	rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:          true,
-		Endpoint:         addr,
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 100,
+		Enabled:              true,
+		Endpoint:             addr,
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 100,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -663,11 +663,11 @@ func TestOTLPRejectsTLS12Collector(t *testing.T) {
 
 	endpoint := strings.TrimPrefix(srv.URL, "https://")
 	rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:          true,
-		Endpoint:         endpoint,
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 100,
+		Enabled:              true,
+		Endpoint:             endpoint,
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 100,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -716,11 +716,11 @@ func TestOTLPDoesNotFollowRedirects(t *testing.T) {
 	})
 
 	rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:          true,
-		Endpoint:         strings.TrimPrefix(redirectSrv.URL, "https://"),
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 100,
+		Enabled:              true,
+		Endpoint:             strings.TrimPrefix(redirectSrv.URL, "https://"),
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 100,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -785,11 +785,11 @@ func TestOTLPBoundsCollectorResponseSize(t *testing.T) {
 			})
 
 			rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-				Enabled:          true,
-				Endpoint:         strings.TrimPrefix(srv.URL, "https://"),
-				CAFile:           caFile,
-				SampleRatio:      1,
-				ExportIntervalMs: 5000,
+				Enabled:              true,
+				Endpoint:             strings.TrimPrefix(srv.URL, "https://"),
+				CAFile:               caFile,
+				SampleRatio:          1,
+				ExportIntervalMillis: 5000,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -844,11 +844,11 @@ func TestOTLPPostTLSHangRespectsExportTimeoutAndShutdown(t *testing.T) {
 
 	endpoint := strings.TrimPrefix(srv.URL, "https://")
 	rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-		Enabled:          true,
-		Endpoint:         endpoint,
-		CAFile:           caFile,
-		SampleRatio:      1,
-		ExportIntervalMs: 100,
+		Enabled:              true,
+		Endpoint:             endpoint,
+		CAFile:               caFile,
+		SampleRatio:          1,
+		ExportIntervalMillis: 100,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -963,11 +963,11 @@ func TestStartFailureLeavesGlobalsUntouched(t *testing.T) {
 
 	t.Run("valid_start_installs_providers", func(t *testing.T) {
 		rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-			Enabled:          true,
-			Endpoint:         endpoint,
-			CAFile:           caFile,
-			SampleRatio:      1,
-			ExportIntervalMs: 100,
+			Enabled:              true,
+			Endpoint:             endpoint,
+			CAFile:               caFile,
+			SampleRatio:          1,
+			ExportIntervalMillis: 100,
 		})
 		if err != nil {
 			t.Fatalf("Start(valid) = %v", err)
