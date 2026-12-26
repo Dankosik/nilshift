@@ -93,7 +93,7 @@ func attemptMiddleware() rivertype.Plugin {
 				attribute.String("job.reason", result.reason),
 				attribute.Bool("job.exhausted", exhausted),
 			)
-			if err != nil {
+			if result.outcome != outcomeSuccess && result.outcome != outcomeSnoozed {
 				span.SetStatus(otelcodes.Error, result.reason)
 			}
 			span.End()
