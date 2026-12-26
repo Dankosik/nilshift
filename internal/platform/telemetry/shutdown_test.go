@@ -53,7 +53,7 @@ func TestShutdownStopsBothExporters(t *testing.T) {
 			srv.StartTLS()
 			rt, err := telemetry.Start(t.Context(), "sample", telemetry.Config{
 				Enabled: true, Endpoint: strings.TrimPrefix(srv.URL, "https://"),
-				CAFile: writeCertPEM(t, srv.Certificate()), SampleRatio: 1, ExportIntervalMs: 60_000,
+				CAFile: writeCertPEM(t, srv.Certificate()), SampleRatio: 1, ExportIntervalMillis: 60_000,
 			})
 			if err != nil {
 				t.Fatal(err)
