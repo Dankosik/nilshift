@@ -4,6 +4,14 @@
 
 Use this recovery model whenever a database, broker stream, or durable consumer may have rolled back or diverged relative to another service's history. Independently backed-up databases, JetStream streams, and external providers do not converge automatically—an incident lead coordinates cutover while each service owner verifies its own durable state. Keep affected traffic closed while any surviving event lacks a verified decision, an external side effect remains unknown, or a history gap is unexplained.
 
+## Pause new exports during a rollout
+
+Apply additive migrations first. Before opening admission, verify that every worker eligible for leadership understands all retained job kinds, including completed work, and runs reconciliation. Keep a compatible reader and worker available if an older build cannot start. Fix forward without deleting history.
+
+To pause admission, route requests to a compatible API that refuses new exports. Drain all previously accepting instances and account for their in-flight transactions before declaring the pause effective. Keep authorized receipt replay, status reads, downloads, workers and cleanup running. Confirm that a known key still resolves to the same export and a fresh key leaves no obligation. Reopen with an explicit new request after checking backlog and reconciliation.
+
+This pause allows writes for accepted work. A database restore requires the full fence below.
+
 ## Fence before restoring
 
 1. **Freeze writers and dispatch:** Record incident start time, affected owners, and last verified outcomes. Stop API writes, worker claims, redrives, consumer pulls, and external provider sends; revoke stale credentials and terminate active sessions so delayed transactions cannot commit.
