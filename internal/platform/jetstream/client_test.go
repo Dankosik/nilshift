@@ -77,6 +77,18 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 	ca, cert, key := writeTestCertFiles(t)
 	_, _, otherKey := writeTestCertFiles(t)
+	oversized := func(src string) string {
+		t.Helper()
+		pemBytes, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "oversized.pem")
+		if err := os.WriteFile(path, append(pemBytes, make([]byte, 4<<20)...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
 	bad := filepath.Join(t.TempDir(), "private-marker.pem")
 	if err := os.WriteFile(bad, []byte("synthetic-secret-marker"), 0o600); err != nil {
 		t.Fatal(err)
@@ -88,6 +100,9 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 		{"malformed_roots", bad, cert, key},
 		{"malformed_certificate", ca, bad, key},
 		{"mismatched_key", ca, cert, otherKey},
+		{"oversized_roots", oversized(ca), cert, key},
+		{"oversized_certificate", ca, oversized(cert), key},
+		{"oversized_key", ca, cert, oversized(key)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := Config{URL: "tls://localhost:4222", CAFile: tc.ca, CertFile: tc.cert, KeyFile: tc.key, InboxPrefix: "_INBOX.example"}

@@ -177,18 +177,6 @@ func TestScopedIdentities(t *testing.T) {
 			t.Fatalf("peer verification = %v, want jetstream unavailable", err)
 		}
 	}
-	oversized := s.Config(broker.Publisher)
-	roots, err := os.ReadFile(oversized.CAFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oversized.CAFile = filepath.Join(dir, "oversized.pem")
-	if err := os.WriteFile(oversized.CAFile, append(roots, make([]byte, 4<<20)...), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := failedOpen(t, ctx, oversized); !errors.Is(err, jetstream.ErrConfig) {
-		t.Fatalf("oversized CA bundle = %v, want jetstream config", err)
-	}
 	for _, tt := range []struct{ role, target string }{
 		{broker.Publisher, "orders.cancelled.v1"},
 		{broker.Publisher, "$JS.API.STREAM.PURGE.ORDERS"},
