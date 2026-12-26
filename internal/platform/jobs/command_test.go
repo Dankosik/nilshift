@@ -335,7 +335,7 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 
 	t.Run("mid_startup_cancel_across_telemetry_start_preserves_context_error", func(t *testing.T) {
 		endpoint, collectorCA := startBlackholeCollector(t)
-		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMs: 60000\n", endpoint, collectorCA)
+		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMillis: 60000\n", endpoint, collectorCA)
 		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, telYAML)
 
 		ctx, cancel := context.WithCancel(t.Context())
@@ -508,7 +508,7 @@ func TestWorkerTelemetryFlushOrder(t *testing.T) {
 				ServiceName: "orders-jobs",
 				Postgres:    fix.Config("orders", "orders_worker"),
 				Telemetry: &telemetry.Config{
-					Enabled: true, Endpoint: endpoint, CAFile: collectorCA, SampleRatio: 1, ExportIntervalMs: 60000,
+					Enabled: true, Endpoint: endpoint, CAFile: collectorCA, SampleRatio: 1, ExportIntervalMillis: 60000,
 				},
 				CheckAccess: func(ctx context.Context, pool *pgxpool.Pool) error {
 					if tc.startupErr != nil {
@@ -547,7 +547,7 @@ func TestServeTelemetryBoundedOutageShutdown(t *testing.T) {
 
 		addr, caPath, _ := writeTestPGFixture(t)
 		endpoint, collectorCA := startBlackholeCollector(t)
-		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMs: 100\n", endpoint, collectorCA)
+		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMillis: 100\n", endpoint, collectorCA)
 		missingPass := filepath.Join(t.TempDir(), "missing-password")
 		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, missingPass, telYAML)
 
@@ -579,7 +579,7 @@ func TestServeTelemetryBoundedOutageShutdown(t *testing.T) {
 
 		addr, caPath, passPath := writeTestPGFixture(t)
 		endpoint, collectorCA := startBlackholeCollector(t)
-		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMs: 100\n", endpoint, collectorCA)
+		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMillis: 100\n", endpoint, collectorCA)
 		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, telYAML)
 
 		var poolRef *pgxpool.Pool
@@ -736,7 +736,7 @@ func TestExecuteDrainTimeoutSkipsCleanupAndWritesReason(t *testing.T) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			w.WriteHeader(http.StatusOK)
 		})
-		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMs: 60000\n", endpoint, collectorCA)
+		telYAML := fmt.Sprintf("Telemetry:\n  Enabled: true\n  Endpoint: %s\n  CAFile: %s\n  SampleRatio: 1\n  ExportIntervalMillis: 60000\n", endpoint, collectorCA)
 		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, telYAML)
 
 		var poolRef *pgxpool.Pool

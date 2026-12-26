@@ -38,11 +38,11 @@ const (
 var ErrConfig = errors.New("telemetry_config")
 
 type Config struct {
-	Enabled          bool    `yaml:"Enabled"`
-	Endpoint         string  `yaml:"Endpoint"`
-	CAFile           string  `yaml:"CAFile"`
-	SampleRatio      float64 `yaml:"SampleRatio"`
-	ExportIntervalMs int64   `yaml:"ExportIntervalMs"`
+	Enabled              bool    `yaml:"Enabled"`
+	Endpoint             string  `yaml:"Endpoint"`
+	CAFile               string  `yaml:"CAFile"`
+	SampleRatio          float64 `yaml:"SampleRatio"`
+	ExportIntervalMillis int64   `yaml:"ExportIntervalMillis"`
 }
 
 func (c Config) Validate() error {
@@ -63,8 +63,8 @@ func (c Config) validateAndLoadRoots() (*x509.CertPool, error) {
 	if math.IsNaN(c.SampleRatio) || c.SampleRatio <= 0 || c.SampleRatio > 1 {
 		return nil, fmt.Errorf("%w: SampleRatio must be in (0, 1]", ErrConfig)
 	}
-	if c.ExportIntervalMs != 0 && (c.ExportIntervalMs < 100 || c.ExportIntervalMs > 60000) {
-		return nil, fmt.Errorf("%w: ExportIntervalMs must be 0 or 100..60000", ErrConfig)
+	if c.ExportIntervalMillis != 0 && (c.ExportIntervalMillis < 100 || c.ExportIntervalMillis > 60000) {
+		return nil, fmt.Errorf("%w: ExportIntervalMillis must be 0 or 100..60000", ErrConfig)
 	}
 	roots, err := tlsroots.LoadFile(c.CAFile)
 	if err != nil {
@@ -135,8 +135,8 @@ func newCollectorClient(roots *x509.CertPool) *http.Client {
 
 func (r *Runtime) startExport(ctx context.Context, serviceName string, cfg Config) error {
 	interval := defaultExportInterval
-	if cfg.ExportIntervalMs > 0 {
-		interval = time.Duration(cfg.ExportIntervalMs) * time.Millisecond
+	if cfg.ExportIntervalMillis > 0 {
+		interval = time.Duration(cfg.ExportIntervalMillis) * time.Millisecond
 	}
 	res := resource.NewSchemaless(
 		semconv.ServiceName(serviceName),
