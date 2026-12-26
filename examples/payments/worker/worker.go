@@ -92,6 +92,7 @@ type Worker struct {
 	Gateway     Gateway
 	OnSettledTx OnSettledTx
 	CallTimeout time.Duration
+	bridge      bool
 }
 
 func (w *Worker) ValidateWorker() error {

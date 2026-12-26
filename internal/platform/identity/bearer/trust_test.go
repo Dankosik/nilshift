@@ -30,6 +30,7 @@ import (
 
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/tlsroots"
 )
 
@@ -52,6 +53,16 @@ func TestTrustRejectsIncompleteSettings(t *testing.T) {
 		t.Fatalf("valid trust limits rejected: %v", err)
 	}
 	atLimit.Close()
+	t.Run("clock_skew_above_limit", func(t *testing.T) {
+		cfg := edge
+		cfg.ClockSkew += time.Nanosecond
+		trust, err := identity.NewTrust(cfg)
+		if trust != nil {
+			trust.Close()
+			t.Fatal("NewTrust accepted clock skew 1ns above 2m")
+		}
+		assertClockSkewError(t, err, "ClockSkew")
+	})
 	for _, issuer := range []string{
 		"", "http://host/oidc", "https://host/tenant/",
 		"https://host:99999/oidc", "https://host:09443/oidc", "https://127.0.0.1:09443/oidc",
@@ -94,7 +105,6 @@ func TestTrustRejectsIncompleteSettings(t *testing.T) {
 		func(c *identity.Config) { c.JWKSURL = "http://auth.example.com/jwks" },
 		func(c *identity.Config) { c.JWKSURL = "https://auth.example.com/jwks?x=1" },
 		func(c *identity.Config) { c.ClockSkew = -time.Second },
-		func(c *identity.Config) { c.ClockSkew = 2*time.Minute + time.Second },
 		func(c *identity.Config) { c.AllowedAlgs = []string{"none"} },
 		func(c *identity.Config) { c.AllowedAlgs = []string{"HS256"} },
 		func(c *identity.Config) { c.AllowedAlgs = []string{"RS256", "RS256"} },
@@ -796,6 +806,18 @@ func TestOpenTrustDistinguishesConfigFromProviderOutageAndSupportsSystemCA(t *te
 	if err := (identity.TrustSource{Issuer: iss.URL, CAFile: filepath.Join(dir, "unmounted.crt")}).Validate(); err != nil {
 		t.Fatalf("TrustSource.Validate touched disk for unmounted path: %v", err)
 	}
+	t.Run("clock_skew_above_limit", func(t *testing.T) {
+		src := valid
+		src.CAFile = filepath.Join(dir, "unmounted.crt")
+		src.ClockSkewMillis = 120_001
+		assertClockSkewError(t, src.Validate(), "ClockSkewMillis")
+		trust, err := identity.OpenTrust(src)
+		if trust != nil {
+			trust.Close()
+			t.Fatal("OpenTrust accepted clock skew 1ms above 2m")
+		}
+		assertClockSkewError(t, err, "ClockSkewMillis")
+	})
 	sysSrc := identity.TrustSource{Issuer: "https://auth.example.com/tenant/v2", CAFile: "system"}
 	if err := sysSrc.Validate(); err != nil {
 		t.Fatalf("system CA TrustSource failed Validate: %v", err)
@@ -811,7 +833,6 @@ func TestOpenTrustDistinguishesConfigFromProviderOutageAndSupportsSystemCA(t *te
 		"empty_ca":         {Issuer: iss.URL, CAFile: ""},
 		"blank_ca":         {Issuer: iss.URL, CAFile: "   "},
 		"padded_system_ca": {Issuer: iss.URL, CAFile: " system "},
-		"bad_clock_skew":   {Issuer: iss.URL, CAFile: caFile, ClockSkewMillis: (3 * time.Minute).Milliseconds()},
 	} {
 		t.Run("validate_"+name, func(t *testing.T) {
 			if err := src.Validate(); !errors.Is(err, identity.ErrConfig) || errors.Is(err, identity.ErrUnavailable) {
@@ -873,6 +894,24 @@ func TestOpenTrustDistinguishesConfigFromProviderOutageAndSupportsSystemCA(t *te
 	access, err := healthy.Access(t.Context(), key.Sign(t, "at+jwt", iss.Claims("at+jwt")), identity.Profile{ClientID: "web", Audience: "api"})
 	if err != nil || access.Subject != "user" || !access.HasScope("read") {
 		t.Fatalf("Access = (%+v, %v)", access, err)
+	}
+}
+
+func assertClockSkewError(t *testing.T, err error, field string) {
+	t.Helper()
+	if !errors.Is(err, identity.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) || errors.Is(err, identity.ErrUnavailable) {
+		t.Fatalf("clock skew error = %v, want identity configuration error", err)
+	}
+	wantDetail := configerr.Detail{Component: "identity", Field: field, Reason: "out_of_range"}
+	if detail, ok := configerr.Details(err); !ok || detail != wantDetail {
+		t.Errorf("Details(clock skew error) = (%+v, %t), want (%+v, true)", detail, ok, wantDetail)
+	}
+	wantDiagnostic := "configuration_invalid component=identity field=" + field + " reason=out_of_range"
+	if diagnostic, ok := configerr.Diagnostic(err); !ok || diagnostic != wantDiagnostic {
+		t.Errorf("Diagnostic(clock skew error) = (%q, %t), want (%q, true)", diagnostic, ok, wantDiagnostic)
+	}
+	if want := "identity clock skew must be between 0 and 2m0s: " + wantDiagnostic; err.Error() != want {
+		t.Errorf("clock skew error = %q, want %q", err.Error(), want)
 	}
 }
 

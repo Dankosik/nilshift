@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -15,7 +14,6 @@ import (
 	"example.com/backend/examples/rpc/rates"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/configerr"
 )
 
 func main() {
@@ -25,15 +23,7 @@ func main() {
 		err = run(file)
 	}
 	if err != nil {
-		if errors.Is(err, peer.ErrListen) {
-			fmt.Fprintln(os.Stderr, "rates listen_failed")
-		} else {
-			reason, ok := configerr.Diagnostic(err)
-			if !ok {
-				reason = "startup or shutdown failed"
-			}
-			fmt.Fprintln(os.Stderr, "rates", reason)
-		}
+		fmt.Fprintln(os.Stderr, "rates", service.LocalStartupReason(err, peer.ErrListen))
 		os.Exit(1)
 	}
 }
