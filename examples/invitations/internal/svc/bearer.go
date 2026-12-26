@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 )
@@ -72,7 +72,7 @@ func (inv Invitations) AuthorizeCaller(ctx context.Context, caller Caller, actio
 }
 
 func (inv Invitations) resolveAccount(parent context.Context, access identity.Access) (string, error) {
-	ctx, cancel := correlation.OperationContext(parent, readTimeout)
+	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	accountID, err := inv.db().Read(ctx, "account", func(conn *pgx.Conn) (string, error) {
 		var id string

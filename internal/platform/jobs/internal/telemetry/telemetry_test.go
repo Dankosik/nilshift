@@ -13,8 +13,8 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	jobtelemetry "example.com/backend/internal/platform/jobs/internal/telemetry"
-	"example.com/backend/internal/platform/service/correlation"
-	"example.com/backend/internal/platform/service/oteltest"
+	"example.com/backend/internal/platform/telemetry/correlation"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func TestRecordAttemptMetricsAndLogs(t *testing.T) {

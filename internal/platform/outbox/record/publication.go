@@ -16,8 +16,8 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/service/correlation"
 	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 const (

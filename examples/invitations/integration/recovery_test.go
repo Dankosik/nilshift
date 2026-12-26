@@ -36,8 +36,8 @@ import (
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
-	"example.com/backend/internal/platform/service/oteltest"
+	"example.com/backend/internal/platform/telemetry/correlation"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )

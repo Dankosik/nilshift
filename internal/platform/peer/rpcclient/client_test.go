@@ -41,9 +41,10 @@ import (
 
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpctls"
-	"example.com/backend/internal/platform/service/correlation"
-	"example.com/backend/internal/platform/service/otelconfig"
-	"example.com/backend/internal/platform/service/oteltest"
+	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/telemetry/correlation"
+	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/telemetry/otelviews"
 )
 
 type syncLogBuffer struct {
@@ -101,24 +102,24 @@ func TestClientReservesTimeForCaller(t *testing.T) {
 			{350 * time.Millisecond, 300 * time.Millisecond},
 			{200 * time.Millisecond, 150 * time.Millisecond},
 			{100 * time.Millisecond, 50 * time.Millisecond},
-			{CallerReserve + time.Nanosecond, time.Nanosecond},
+			{budget.CallerReserve + time.Nanosecond, time.Nanosecond},
 			{50 * time.Millisecond, 0},
 			{10 * time.Millisecond, 0},
 		} {
 			logs.Reset()
 			parent, cancel := context.WithTimeout(t.Context(), tc.parent)
-			var budget time.Duration
+			var remaining time.Duration
 			err := call(parent, "/rates.v1.RatesService/GetRate", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
 				deadline, ok := ctx.Deadline()
 				if !ok || tc.want == 0 {
 					t.Fatal("sent a request without a budget")
 				}
-				budget = time.Until(deadline)
+				remaining = time.Until(deadline)
 				<-ctx.Done()
 				return nil
 			})
-			if budget != tc.want || status.Code(err) != codes.DeadlineExceeded || parent.Err() != nil {
-				t.Errorf("parent %s: budget %s, error %v, parent error %v", tc.parent, budget, err, parent.Err())
+			if remaining != tc.want || status.Code(err) != codes.DeadlineExceeded || parent.Err() != nil {
+				t.Errorf("parent %s: budget %s, error %v, parent error %v", tc.parent, remaining, err, parent.Err())
 			}
 			var event struct {
 				Level     string `json:"level"`
@@ -141,7 +142,7 @@ func TestClientReservesTimeForCaller(t *testing.T) {
 			cancel()
 		}
 		logs.Reset()
-		parent, cancel := context.WithTimeout(t.Context(), CallerReserve)
+		parent, cancel := context.WithTimeout(t.Context(), budget.CallerReserve)
 		cancel()
 		err := call(parent, "/rates.v1.RatesService/GetRate", nil, nil, nil, func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
 			t.Fatal("sent a canceled request")
@@ -225,7 +226,7 @@ func TestClientExpiredStageBeforeDispatch(t *testing.T) {
 
 		caller, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		stage, finish := WithReserve(caller, CallerReserve)
+		stage, finish := WithReserve(caller, budget.CallerReserve)
 		defer finish()
 		preview, stop := context.WithTimeout(stage, 10*time.Millisecond)
 		defer stop()
@@ -236,12 +237,12 @@ func TestClientExpiredStageBeforeDispatch(t *testing.T) {
 		<-caller.Done()
 		check(stage, codes.DeadlineExceeded, "timeout")
 
-		short, closeCaller := context.WithTimeout(t.Context(), CallerReserve)
-		exhausted, closeStage := WithReserve(short, CallerReserve)
+		short, closeCaller := context.WithTimeout(t.Context(), budget.CallerReserve)
+		exhausted, closeStage := WithReserve(short, budget.CallerReserve)
 		defer closeStage()
 		check(exhausted, codes.DeadlineExceeded, "budget_exhausted")
 		closeCaller()
-		canceled, release := WithReserve(short, CallerReserve)
+		canceled, release := WithReserve(short, budget.CallerReserve)
 		defer release()
 		check(canceled, codes.Canceled, "canceled")
 	})
@@ -875,7 +876,7 @@ func TestClientTraceparentMetadataIsolationAndSingleSpanEnd(t *testing.T) {
 		t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
 
 		mr := sdkmetric.NewManualReader()
-		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(mr), sdkmetric.WithView(otelconfig.MetricViews()...))
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(mr), sdkmetric.WithView(otelviews.Default()...))
 		t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
 
 		conn, err := ConnectLocal("explicit",

@@ -21,11 +21,10 @@ import (
 	"example.com/backend/internal/platform/peer/internal/rpcstatus"
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 const (
-	CallerReserve          = correlation.CallerReserve
 	maxHeaderBytes         = 8 << 10
 	minWorkerTimeoutMillis = 100
 	maxWorkerTimeoutMillis = 10000
@@ -182,7 +181,7 @@ func callBudget(peerName string, timeout time.Duration, reserveCaller bool) grpc
 		if !reserveCaller || reserved {
 			ctx, cancel = context.WithTimeout(parent, timeout)
 		} else {
-			ctx, cancel = correlation.OperationContext(parent, timeout)
+			ctx, cancel = budget.OperationContext(parent, timeout)
 		}
 		defer cancel()
 		if ctx.Err() != nil {

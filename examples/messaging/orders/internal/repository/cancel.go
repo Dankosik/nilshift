@@ -16,8 +16,9 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 const (
@@ -132,7 +133,7 @@ func (s Store) Cancel(parent context.Context, req CancelRequest) (CancelResponse
 	if err != nil {
 		return CancelResponse{}, "", err
 	}
-	op, cancel := correlation.OperationContext(parent, cancelWriteTimeout)
+	op, cancel := budget.OperationContext(parent, cancelWriteTimeout)
 	defer cancel()
 	lookup := func(ctx context.Context, conn *pgx.Conn) (_ cancelWriteOutcome, found bool, _ error) {
 		saved, err := idempotency.Lookup(ctx, conn, scope)

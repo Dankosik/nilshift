@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 const (
@@ -73,7 +73,7 @@ func (n Notes) Get(parent context.Context, id int64) (Note, error) {
 		}
 		return Note{Title: "local", Revision: 1}, nil
 	}
-	ctx, cancel := correlation.OperationContext(parent, readBudget)
+	ctx, cancel := budget.OperationContext(parent, readBudget)
 	defer cancel()
 	note, err := n.db().Read(ctx, "get", func(conn *pgx.Conn) (Note, error) {
 		var note Note

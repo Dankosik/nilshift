@@ -58,6 +58,14 @@ func TestStandaloneLibraryAdoptionModes(t *testing.T) {
 	}
 }
 
+func copyInstrumentation(t *testing.T, root, dir string) {
+	t.Helper()
+	for _, pkg := range []string{"correlation", "otelmetric", "oteltest", "oteltrace", "otelviews"} {
+		rel := filepath.Join("internal", "platform", "telemetry", pkg)
+		check(t, os.CopyFS(filepath.Join(dir, rel), os.DirFS(filepath.Join(root, rel))))
+	}
+}
+
 func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibrary bool) *adoptedStandalone {
 	t.Helper()
 	dir := t.TempDir()
@@ -69,6 +77,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 	if wholeLibrary {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform"), os.DirFS(filepath.Join(root, "internal", "platform"))))
 	} else {
+		copyInstrumentation(t, root, dir)
 		for _, pkg := range []string{"endpoint", "httpapi", "regfile", "service", "web"} {
 			check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 		}
@@ -89,6 +98,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		mod = adoptiontest.Product(t, dir)
 	} else {
 		mod = adoptiontest.Product(t, dir,
+			"go.opentelemetry.io/otel/exporters/otlp/",
 			"github.com/jackc/pgx/v5",
 			"github.com/pressly/goose/v3",
 			"github.com/riverqueue/",
@@ -106,7 +116,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		{Package: module + "/internal/platform/service", Test: "TestServerConfig"},
 		{Package: module + "/internal/platform/service", Test: "TestLoggerRedactsSecretsAndCorrelatesContext"},
 		{Package: module + "/internal/platform/service", Test: "TestLoadStrictnessPointersMapsAndSideEffectFree"},
-		{Package: module + "/internal/platform/service/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
+		{Package: module + "/internal/platform/telemetry/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
 		{Package: module + "/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
 		{Package: module + "/internal/platform/web", Test: "TestLocalServer"},
 		{Package: module + "/" + standaloneProductApp + "/cmd/standalone", Test: "TestLoadsCheckedInConfig"},
@@ -196,6 +206,7 @@ func assertStandaloneExecutedTests(t *testing.T, full, selected *adoptedStandalo
 			rel == "internal/platform/regfile" ||
 			rel == "internal/platform/service" ||
 			strings.HasPrefix(rel, "internal/platform/service/") ||
+			strings.HasPrefix(rel, "internal/platform/telemetry/") ||
 			rel == "internal/platform/web" ||
 			strings.HasPrefix(rel, standaloneProductApp+"/")
 	}
@@ -229,6 +240,8 @@ func assertStandaloneExecutedTests(t *testing.T, full, selected *adoptedStandalo
 func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedStandalone) {
 	t.Helper()
 	forbiddenModules := []string{
+		"go.opentelemetry.io/otel/exporters/otlp/",
+		"go.opentelemetry.io/otel/sdk/metric",
 		"example.com/backend",
 		"example.com/backend/",
 		"github.com/zeromicro/go-zero",
@@ -254,7 +267,6 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"internal/platform/peer",
 		"internal/platform/postgres",
 		"internal/platform/redis",
-		"internal/platform/telemetry",
 		"internal/platform/worker",
 	}
 
@@ -262,6 +274,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		deps := adoptiontest.Paths(product.deps)
 		mods := adoptiontest.Paths(product.mods)
 		deps.Reject(t, forbiddenModules...)
+		deps.Reject(t, product.module+"/internal/platform/telemetry")
 		mods.Reject(t, forbiddenModules...)
 		if !deps.Has(product.module + "/internal/platform/httpapi") {
 			t.Fatalf("%s Standalone does not use the product's HTTP runner", product.name)

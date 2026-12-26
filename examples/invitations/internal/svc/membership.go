@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 const membershipSQL = `SELECT active, can_invite, can_read_invitations
@@ -93,7 +93,7 @@ func CheckMembership(ctx context.Context, db *pgxpool.Pool) error {
 }
 
 func (inv Invitations) ReadMembership(parent context.Context, actor Actor) (Membership, error) {
-	ctx, cancel := correlation.OperationContext(parent, readTimeout)
+	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	m, err := inv.db().Read(ctx, "membership", func(conn *pgx.Conn) (Membership, error) {
 		return scanMembership(conn.QueryRow(ctx, membershipSQL, actor.TenantID, actor.PrincipalID))

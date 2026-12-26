@@ -19,7 +19,7 @@ import (
 	"example.com/backend/internal/platform/peer/internal/rpcotel"
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/otelconfig"
+	"example.com/backend/internal/platform/telemetry/oteltrace"
 )
 
 const (
@@ -139,7 +139,7 @@ func newServer(c service.Server, allowedPeers []string, creds credentials.Transp
 			return nil, err
 		}
 	}
-	otelconfig.ConfigureTrace()
+	oteltrace.Configure()
 
 	return &Server{
 		cfg:          c,

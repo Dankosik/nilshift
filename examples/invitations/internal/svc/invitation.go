@@ -10,7 +10,7 @@ import (
 
 	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -44,7 +44,7 @@ func (inv Invitations) Get(parent context.Context, actor Actor, id string) (api.
 	if !actor.valid() {
 		return api.Invitation{}, ErrForbidden
 	}
-	ctx, cancel := correlation.OperationContext(parent, readTimeout)
+	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	rec, err := inv.db().Read(ctx, "read", func(conn *pgx.Conn) (invitationRecord, error) {
 		rec, err := invitation(ctx, conn, actor, id)
@@ -72,7 +72,7 @@ func (inv Invitations) MailSource(parent context.Context, id string) (MailSource
 	if !strict.ValidUUID(id) {
 		return MailSource{}, ErrNotFound
 	}
-	ctx, cancel := correlation.OperationContext(parent, readTimeout)
+	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	return inv.db().Read(ctx, "read", func(conn *pgx.Conn) (MailSource, error) {
 		var src MailSource

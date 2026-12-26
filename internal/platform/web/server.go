@@ -22,8 +22,8 @@ import (
 
 	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/correlation"
-	"example.com/backend/internal/platform/service/otelconfig"
+	"example.com/backend/internal/platform/telemetry/correlation"
+	"example.com/backend/internal/platform/telemetry/oteltrace"
 )
 
 type Server struct {
@@ -207,7 +207,7 @@ func finishServer(
 		}))
 	}
 
-	otelconfig.ConfigureTrace()
+	oteltrace.Configure()
 	s := &Server{
 		config:        cfg,
 		identity:      identity,

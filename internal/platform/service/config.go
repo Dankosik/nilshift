@@ -10,11 +10,10 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/endpoint"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 const (
-	CallerReserve         = correlation.CallerReserve
 	minTimeoutMillis      = 100
 	maxLocalTimeoutMillis = 2000
 	shutdownReserve       = 2 * time.Second
@@ -193,7 +192,7 @@ func (p Peer) validateTarget(listen netip.AddrPort, timeoutMillis int64) error {
 }
 
 func (p Peer) validateTimeout(callerMillis int64) error {
-	if p.TimeoutMillis < 25 || p.TimeoutMillis > callerMillis-CallerReserve.Milliseconds() {
+	if p.TimeoutMillis < 25 || p.TimeoutMillis > callerMillis-budget.CallerReserve.Milliseconds() {
 		return errors.New("peer requires at least 25ms and a 50ms caller reserve")
 	}
 	return nil
