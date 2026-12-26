@@ -56,6 +56,10 @@ Inspect authoritative state before authorizing any repair—never mutate queue r
 
 ### Mail acceptance and duplicate risk
 
+Configure mail providers with a lowercase DNS name or a canonical destination IP. Supply the SMTP host and port separately. For Resend, use an HTTPS base URL without credentials, query or fragment. When startup reports a provider and field, check that setting at its source and keep its value out of logs.
+
+Mail concurrency applies per worker process. Account for all replicas when sizing database pools and planning provider capacity. Enforce shared sending quotas separately because a concurrency limit cannot bound requests per second.
+
 `sent` records acceptance by the provider or SMTP relay. Only independent delivery evidence can establish what reached the recipient. The provider can accept mail before the worker receives the reply or commits its receipt. A pending, failed or cancelled row can therefore coexist with an accepted message. The attempt counter measures locally recorded outcomes, including preparation failures, and can miss a crash after submission.
 
 Choose the transport according to the product's tolerance for duplicates.

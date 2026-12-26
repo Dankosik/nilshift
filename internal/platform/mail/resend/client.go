@@ -16,8 +16,10 @@ import (
 
 	resendapi "github.com/resend/resend-go/v4"
 
+	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/secretfile"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/tlsroots"
 )
@@ -29,7 +31,7 @@ const (
 	maxRetryAfter    = time.Hour
 )
 
-var ErrConfig = errors.New("resend_config")
+const ErrConfig = configerr.ProviderError(providerName)
 
 type Config struct {
 	BaseURL              string `json:"BaseURL" yaml:"BaseURL"`
@@ -61,35 +63,27 @@ func (Client) GoString() string { return "resend.Client{[redacted]}" }
 func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Client, error) {
-	client, err := newClient(cfg)
-	if err != nil {
-		slog.Error("mail sender configuration failed", "provider", providerName, "reason", ErrConfig.Error())
-	}
-	return client, err
-}
-
-func newClient(cfg Config) (*Client, error) {
 	baseURL, err := parseBaseURL(cmp.Or(cfg.BaseURL, defaultBaseURL))
 	if err != nil {
-		return nil, fmt.Errorf("field BaseURL: %w", err)
+		return nil, ErrConfig.Field("BaseURL")
 	}
 	if mail.ParseSender(cfg.From) == nil {
-		return nil, fmt.Errorf("field From: %w", ErrConfig)
+		return nil, ErrConfig.Field("From")
 	}
 	if cfg.ReplyTo != "" && mail.ParseSender(cfg.ReplyTo) == nil {
-		return nil, fmt.Errorf("field ReplyTo: %w", ErrConfig)
+		return nil, ErrConfig.Field("ReplyTo")
 	}
 	timeout, ok := mail.ResolveSendTimeoutMillis(cfg.RequestTimeoutMillis)
 	if !ok {
-		return nil, fmt.Errorf("field RequestTimeoutMillis: %w", ErrConfig)
+		return nil, ErrConfig.Field("RequestTimeoutMillis")
 	}
 	apiKey, err := secretfile.Read(cfg.APIKeyFile)
 	if err != nil || !strict.CleanText(apiKey) {
-		return nil, fmt.Errorf("field APIKeyFile: %w", ErrConfig)
+		return nil, ErrConfig.Field("APIKeyFile")
 	}
 	roots, err := tlsroots.Load(cmp.Or(cfg.CAFile, tlsroots.System))
 	if err != nil {
-		return nil, fmt.Errorf("field CAFile: %w", ErrConfig)
+		return nil, ErrConfig.Field("CAFile")
 	}
 	baseTransport := &http.Transport{
 		Proxy:                 nil,
@@ -223,11 +217,11 @@ func parseRetryAfter(raw string) time.Duration {
 }
 
 func parseBaseURL(raw string) (*url.URL, error) {
-	if raw == "" || !strict.CleanText(raw) {
+	if !strict.CleanText(raw) || strings.ContainsAny(raw, "?#") {
 		return nil, ErrConfig
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "https" || u.User != nil || !endpoint.ValidURLHost(u) {
 		return nil, ErrConfig
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/"

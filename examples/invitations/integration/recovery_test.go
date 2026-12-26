@@ -214,6 +214,7 @@ func (s *dispatchSuite) runUntil(t *testing.T, sender mailworker.Sender, cond st
 func TestInvitationDispatch(t *testing.T) {
 	s := newDispatchSuite(t)
 	t.Run("schemaAndAccessGuards", s.testSchemaAndAccessGuards)
+	t.Run("defaultMailConcurrency", s.testDefaultMailConcurrency)
 	t.Run("smtpDispatch", s.testSMTPDispatch)
 	t.Run("coreDispatchOutcomesAndRetries", s.testCoreDispatchOutcomesAndRetries)
 	t.Run("changedPayloadAfterLostReply", s.testChangedPayloadAfterLostReply)
@@ -223,6 +224,31 @@ func TestInvitationDispatch(t *testing.T) {
 	t.Run("remotePrepareAfterPoolWait", s.testRemotePrepareAfterPoolWait)
 	t.Run("nonFiniteSendBy", s.testNonFiniteSendBy)
 	t.Run("retryAfterSurvivesAttemptWriteFailure", s.testRetryAfterWriteFailure)
+}
+
+func (s *dispatchSuite) testDefaultMailConcurrency(t *testing.T) {
+	first := s.createInvitation(t, uuid.New().String(), "first@example.test")
+	second := s.createInvitation(t, uuid.New().String(), "second@example.test")
+	var started atomic.Int32
+	bothReady := make(chan struct{})
+	local := s.mailWorker
+	local.PrepareTx = func(ctx context.Context, _ pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
+		if started.Add(1) == 2 {
+			close(bothReady)
+		}
+		select {
+		case <-bothReady:
+		case <-ctx.Done():
+			t.Errorf("delivery %s waited for the other worker until %v", d.ID, ctx.Err())
+		}
+		return mailworker.Cancel("revoked"), nil
+	}
+	done, errFn, stop := startBackground(t, t.Context(), func(ctx context.Context) error {
+		return local.Run(ctx, s.pool, s.client, 0, time.Second)
+	})
+	awaitSQLOrDone(t, t.Context(), s.admin, done, errFn, 15*time.Second, 15*time.Millisecond,
+		"SELECT count(*)=2 FROM app.mail_deliveries WHERE delivery_id IN ($1,$2) AND status='cancelled'", first, second)
+	check(t, stop())
 }
 
 func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
