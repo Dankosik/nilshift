@@ -168,7 +168,7 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 	if parentErr := parent.Err(); parentErr != nil {
 		return parentErr
 	}
-	if errors.Is(err, jobs.ErrAccess) {
+	if errors.Is(err, jobs.ErrAccess) || errors.Is(err, jobs.ErrStartup) {
 		return err
 	}
 	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == pgerrcode.InsufficientPrivilege {

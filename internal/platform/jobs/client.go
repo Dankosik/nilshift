@@ -27,8 +27,7 @@ var (
 	ErrUnknownKind  = errors.New("job_kind_unregistered")
 	ErrDrainTimeout = worker.ErrDrainTimeout
 	ErrAccess       = enqueue.ErrAccess
-
-	ErrStartup = errors.New("job_startup_failed")
+	ErrStartup      = errors.New("job_startup_failed")
 )
 
 func StartupReason(err error) string {

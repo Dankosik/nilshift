@@ -12,6 +12,7 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	"go.opentelemetry.io/otel"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jetstream"
@@ -19,6 +20,8 @@ import (
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/runtime/oteltest"
 )
 
 func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
@@ -31,6 +34,27 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("retry publishes under the active River attempt", func(t *testing.T) {
+		spans := oteltest.RecordSpans(t)
+		ctx, attempt := otel.Tracer("jobs").Start(t.Context(), "river.attempt")
+		defer attempt.End()
+		retry := pub
+		retry.ApprovedTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+		job := &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{Attempt: 2, Queue: outbox.Queue}, Args: retry}
+		var propagated string
+		w := relay.Worker{Publish: func(_ context.Context, _ string, msg *nats.Msg) (*js.PubAck, error) {
+			propagated = msg.Header["traceparent"][0]
+			return nil, jetstream.ErrUnavailable
+		}}
+		if err := w.Work(ctx, job); !errors.Is(err, relay.ErrUnavailable) {
+			t.Fatal(err)
+		}
+		ended := spans.Ended()
+		if len(ended) != 1 || ended[0].Parent().SpanID() != attempt.SpanContext().SpanID() ||
+			correlation.ParseTraceparent(propagated).SpanID() != ended[0].SpanContext().SpanID() {
+			t.Fatal("retry must propagate the publish span under the current attempt")
+		}
+	})
 	t.Run("interrupted authorization", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()

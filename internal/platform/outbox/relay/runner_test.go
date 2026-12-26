@@ -195,6 +195,14 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 		}
 	})
 
+	t.Run("preserve_classified_startup_failure", func(t *testing.T) {
+		r := validRunner()
+		r.CheckAccess = func(context.Context, *pgxpool.Pool) error { return jobs.ErrStartup }
+		if err := r.RunWithPublisher(t.Context(), pool, noopPublish); !errors.Is(err, jobs.ErrStartup) || err.Error() != "job_startup_failed" {
+			t.Fatalf("classified startup error wrapped again: %v", err)
+		}
+	})
+
 	t.Run("parent_cancel_during_check_access", func(t *testing.T) {
 		for _, returnErr := range []error{nil, jobs.ErrAccess, &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}} {
 			parent, cancel := context.WithCancel(t.Context())
