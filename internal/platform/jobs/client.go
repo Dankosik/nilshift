@@ -65,15 +65,15 @@ const (
 	drainTimeout                     = 3 * time.Second
 )
 
-type accessDenied struct{ cause error }
+type accessError struct{ cause error }
 
-func (e accessDenied) Error() string   { return ErrAccess.Error() }
-func (e accessDenied) Unwrap() []error { return []error{ErrAccess, e.cause} }
+func (accessError) Error() string     { return ErrAccess.Error() }
+func (e accessError) Unwrap() []error { return []error{ErrAccess, e.cause} }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
 	err := postgres.CheckAccess(ctx, pool, query, args...)
 	if postgres.IsInsufficientPrivilege(err) {
-		return accessDenied{err}
+		return accessError{err}
 	}
 	if errors.Is(err, postgres.ErrTarget) {
 		return ErrAccess
@@ -126,10 +126,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 		return err
 	}
 	if err := client.Start(ctx); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		return ErrStartup
+		return startupError(ctx, err)
 	}
 	var stopErr error
 	if startErr := ctx.Err(); startErr != nil {
@@ -151,19 +148,23 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 	}
 }
 
+func startupError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if postgres.IsInsufficientPrivilege(err) {
+		return accessError{err}
+	}
+	return ErrStartup
+}
+
 func (r *Registry) checkDatabase(ctx context.Context, pool *pgxpool.Pool) error {
 	var unknown, allowed bool
 	if err := pool.QueryRow(ctx, `SELECT EXISTS (
 		SELECT FROM app.river_job WHERE kind <> ALL($1::text[])
 	), (`+workerAccessSQL+`) AND (NOT $2::boolean OR (`+enqueue.InsertAccess+`))`,
 		slices.Collect(maps.Keys(r.queueByKind)), len(r.periodic) > 0).Scan(&unknown, &allowed); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if postgres.IsInsufficientPrivilege(err) {
-			return accessDenied{err}
-		}
-		return ErrStartup
+		return startupError(ctx, err)
 	}
 	if unknown {
 		return ErrUnknownKind

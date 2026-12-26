@@ -57,6 +57,9 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 		if len(spans.Ended()) != 1 {
 			t.Fatalf("ended spans = %d, want 1", len(spans.Ended()))
 		}
+		if got := spans.Ended()[0].Status(); got.Code != otelcodes.Unset || got.Description != "" {
+			t.Errorf("success status = %+v, want unset", got)
+		}
 		metrics := oteltest.CollectMetrics(t, reader)
 		_, hasAttempts := metrics["jobs_attempts_total"]
 		_, hasDuration := metrics["jobs_attempt_duration_seconds"]

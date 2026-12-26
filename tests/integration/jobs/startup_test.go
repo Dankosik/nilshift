@@ -327,6 +327,28 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		awaitWorkerSessionsClosed(t, db)
 	})
 
+	t.Run("client_start_access_denied_after_successful_preflight", func(t *testing.T) {
+		pool := warmedRuntimeWorkerPool(t, c.Config("orders_worker"))
+		_, err := db.Exec(t.Context(), "ALTER TABLE app.river_queue ENABLE ROW LEVEL SECURITY")
+		check(t, err)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+			defer cancel()
+			_, err := db.Exec(ctx, "ALTER TABLE app.river_queue DISABLE ROW LEVEL SECURITY")
+			check(t, err)
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		check(t, jobs.CheckWorkerAccess(ctx, pool))
+		err = jobs.Run(ctx, pool, newStartupRegistry())
+		if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege ||
+			!errors.Is(err, jobs.ErrAccess) || err.Error() != "job_access_check_failed" {
+			t.Fatalf("client.Start = %v, want safe ErrAccess with SQLSTATE 42501", err)
+		}
+		assertNoLeader(t, db)
+		awaitPoolIdle(t, pool)
+	})
+
 	t.Run("check_worker_access", func(t *testing.T) {
 		workerPool := warmedRuntimeWorkerPool(t, c.Config("orders_worker"))
 		appCtx, appCancel := context.WithTimeout(t.Context(), 5*time.Second)
