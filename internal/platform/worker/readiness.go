@@ -42,7 +42,7 @@ func (r *Readiness) Start(check func(context.Context) bool) {
 	}
 }
 
-func (r *Readiness) Ready(ctx context.Context) bool {
+func (r *Readiness) Ready(ctx context.Context) (ready bool) {
 	r.mu.Lock()
 	check := r.check
 	if check == nil {
@@ -55,8 +55,11 @@ func (r *Readiness) Ready(ctx context.Context) bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.active--
-		if r.active == 0 && r.cancel == nil {
-			close(r.drained)
+		if r.cancel == nil {
+			ready = false
+			if r.active == 0 {
+				close(r.drained)
+			}
 		}
 	}()
 	return r.probe(ctx, check)

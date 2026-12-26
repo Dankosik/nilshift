@@ -43,6 +43,17 @@ type Options struct {
 
 type startupDeadline struct{}
 
+func WithStartupTimeout(ctx context.Context, timeout time.Duration) context.Context {
+	if timeout <= 0 {
+		timeout = StartupTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	if original, ok := ctx.Value(startupDeadline{}).(time.Time); ok && original.Before(deadline) {
+		return ctx
+	}
+	return context.WithValue(ctx, startupDeadline{}, deadline)
+}
+
 func StartupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if deadline, ok := ctx.Value(startupDeadline{}).(time.Time); ok {
 		return context.WithDeadline(ctx, deadline)
@@ -58,11 +69,7 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		return configerr.ErrAssembly
 	}
 
-	timeout := opts.StartupTimeout
-	if timeout <= 0 {
-		timeout = StartupTimeout
-	}
-	ctx = context.WithValue(ctx, startupDeadline{}, time.Now().Add(timeout))
+	ctx = WithStartupTimeout(ctx, opts.StartupTimeout)
 	startup, cancelStartup := StartupContext(ctx)
 	defer cancelStartup()
 	var telCfg telemetry.Config

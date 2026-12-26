@@ -115,5 +115,4 @@ func TestStartupChecksAndContextLifecycle(t *testing.T) {
 			t.Fatalf("run(nil pool) = %v, want ErrRegistry", err)
 		}
 	})
-
 }
