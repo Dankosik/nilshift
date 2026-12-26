@@ -3,6 +3,7 @@ package payworker
 import (
 	"cmp"
 	"context"
+	"errors"
 	"time"
 	"uuid"
 
@@ -16,7 +17,10 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
-const persistTimeout = 1500 * time.Millisecond
+const (
+	persistTimeout         = 1500 * time.Millisecond
+	processingPollInterval = 30 * time.Second
+)
 
 type settlement struct {
 	pool        *pgxpool.Pool
@@ -84,28 +88,39 @@ func (s settlement) markProcessing(ctx context.Context, id string, res ChargeRes
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()
 	var markedForReview bool
+	var pollUntil time.Time
 	err := postgres.Transact(persistCtx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(persistCtx, `UPDATE app.payments
+		var payBy, dbNow time.Time
+		var underReview bool
+		err := tx.QueryRow(persistCtx, `UPDATE app.payments
 			SET status = '`+string(paymentstate.StatusProcessing)+`', inquiry_count = inquiry_count + @inquiry_increment,
 				provider_name = @provider_name, provider_charge_id = @provider_charge_id,
-				last_error_code = CASE WHEN last_error_code = @review THEN last_error_code ELSE @processing END,
+				last_error_code = CASE WHEN last_error_code = @review THEN last_error_code END,
 				river_job_id = CASE WHEN last_error_code = @review THEN river_job_id ELSE @river_job_id END
 			WHERE payment_id = @payment_id AND `+nonFinalPaymentSQL+`
-				AND `+processingProviderMatchSQL, pgx.StrictNamedArgs{
+				AND `+processingProviderMatchSQL+`
+			RETURNING pay_by, clock_timestamp(), last_error_code IS NOT DISTINCT FROM @review`, pgx.StrictNamedArgs{
 			"payment_id":         id,
 			"provider_name":      res.ProviderName,
 			"provider_charge_id": res.ProviderChargeID,
 			"river_job_id":       write.jobID(),
 			"inquiry_increment":  write.inquiryIncrement,
 			"review":             paymentstate.ReviewCode,
-			"processing":         string(ErrProcessing),
-		})
-		if err == nil && tag.RowsAffected() == 0 {
+		}).Scan(&payBy, &dbNow, &underReview)
+		if errors.Is(err, pgx.ErrNoRows) {
 			markedForReview, err = markReviewOnProviderConflict(persistCtx, tx, id, res, write.inquiryIncrement)
+		} else if err == nil && write.jobToComplete != nil && !underReview {
+			pollUntil = time.Now().Add(payBy.Sub(dbNow))
 		}
 		return err
 	})
-	return settlementResult(markedForReview, err)
+	if err := settlementResult(markedForReview, err); err != nil {
+		return err
+	}
+	if remaining := time.Until(pollUntil); remaining > 0 {
+		return river.JobSnooze(min(processingPollInterval, remaining))
+	}
+	return nil
 }
 
 func (s settlement) settleTx(ctx context.Context, payment paymentIdentity, res ChargeResult, write settlementWrite) error {

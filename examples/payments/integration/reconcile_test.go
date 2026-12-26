@@ -30,6 +30,85 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
+func TestProcessingSnoozesUntilReview(t *testing.T) {
+	ctx := t.Context()
+	c := pgtest.Start(t)
+	c.Prepare(t, "payments", "app,worker")
+	opts := payments.EventsMigrations()
+	opts.Config = c.Config("payments_migrator")
+	_, err := migrate.Run(ctx, opts)
+	check(t, err)
+	db := connectAdmin(t, ctx, c.AdminDSN("payments"))
+	pool := openWorkerPool(t, "payments", c.Config("payments_worker"))
+	client, err := enqueue.NewInserter()
+	check(t, err)
+	id := uuid.NewV7().String()
+	check(t, postgres.Transact(ctx, openPool(t, "payments", c.Config("payments_app")), func(tx pgx.Tx) error {
+		_, err := payenqueue.StartTx(ctx, tx, client, payenqueue.Spec{
+			PaymentID: id, TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
+			ReservationID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(),
+			AmountMinor: 100, Currency: "USD", PaymentToken: "tok_processing", PayBy: time.Now().Add(time.Hour),
+		})
+		return err
+	}))
+	var jobID int64
+	check(t, db.QueryRow(ctx, "UPDATE app.river_job SET max_attempts=1 WHERE kind='payment_settle_v1' RETURNING id").Scan(&jobID))
+	proof := payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stub", ProviderChargeID: "ref_processing"}
+	gw := newStubGateway()
+	gw.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) { return proof, nil }
+	gw.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) { return proof, true, nil }
+	registry, err := jobregistry.PaymentWorker(ctx, pool, 1, gw)
+	check(t, err)
+	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, pool, registry) })
+	await := func(query string, args ...any) {
+		t.Helper()
+		awaitSQLOrDone(t, ctx, db, done, runErr, 15*time.Second, 25*time.Millisecond, query, args...)
+	}
+	await(`SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')`)
+	assertSnoozed := func(inquiry int) {
+		t.Helper()
+		await(`SELECT state='scheduled' OR finalized_at IS NOT NULL FROM app.river_job WHERE id=$1`, jobID)
+		var snoozed bool
+		check(t, db.QueryRow(ctx, `SELECT j.state='scheduled' AND j.attempt=0 AND coalesce(cardinality(j.errors),0)=0
+			AND j.scheduled_at BETWEEN least(j.attempted_at + interval '29 seconds', p.pay_by - interval '1 second')
+				AND least(clock_timestamp() + interval '31 seconds', p.pay_by + interval '1 second')
+			AND p.status='processing' AND p.provider_charge_id='ref_processing' AND p.last_error_code IS NULL
+			AND p.dispatch_count=1 AND p.inquiry_count=$2 AND p.outcome_event_id IS NULL
+			FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE j.id=$1`, jobID, inquiry).Scan(&snoozed))
+		if !snoozed {
+			t.Fatalf("processing after %d inquiries did not preserve the last attempt and schedule a bounded poll", inquiry)
+		}
+	}
+	wake := func(secondsLeft int) {
+		t.Helper()
+		_, err := db.Exec(ctx, `WITH updated AS (
+			UPDATE app.payments SET pay_by=clock_timestamp()+$2*interval '1 second'
+			WHERE payment_id=$1 RETURNING river_job_id
+		) UPDATE app.river_job SET state='available', scheduled_at=now() WHERE id IN (SELECT river_job_id FROM updated)`, id, secondsLeft)
+		check(t, err)
+	}
+	assertSnoozed(0)
+	wake(15)
+	assertSnoozed(1)
+	wake(0)
+	await(`SELECT state='completed' FROM app.river_job WHERE id=$1`, jobID)
+	if charges, calls := gw.counts(id); charges != 1 || calls != 1 {
+		t.Fatalf("before review: charges=%d inquiries=%d, want 1/1", charges, calls)
+	}
+	check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+		_, err := client.InsertTx(ctx, tx, payworker.ReconcileArgs{}, nil)
+		return err
+	}))
+	await(`SELECT status='processing' AND last_error_code='payment_review' AND inquiry_count=2
+		AND dispatch_count=1 AND outcome_event_id IS NULL
+		AND NOT EXISTS (SELECT FROM app.payment_facts) AND NOT EXISTS (SELECT FROM app.river_job WHERE kind='publish_event_v1')
+		FROM app.payments WHERE payment_id=$1`, id)
+	check(t, stop())
+	if charges, calls := gw.counts(id); charges != 1 || calls != 2 {
+		t.Fatalf("after review: charges=%d inquiries=%d, want 1/2", charges, calls)
+	}
+}
+
 func TestPaymentsReconciliation(t *testing.T) {
 	ctx := t.Context()
 	c := pgtest.Start(t)
@@ -55,7 +134,8 @@ func TestPaymentsReconciliation(t *testing.T) {
 	locked, overdue, active := uuid.NewV7().String(), uuid.NewV7().String(), uuid.NewV7().String()
 	expiring, processing, deadline := uuid.NewV7().String(), uuid.NewV7().String(), uuid.NewV7().String()
 	malformed, late, finalized := uuid.NewV7().String(), uuid.NewV7().String(), uuid.NewV7().String()
-	for _, id := range []string{locked, overdue, active, expiring, processing, deadline, malformed, late, finalized} {
+	lateProcessing := uuid.NewV7().String()
+	for _, id := range []string{locked, overdue, active, expiring, processing, deadline, malformed, late, finalized, lateProcessing} {
 		_, err = db.Exec(ctx, `INSERT INTO app.payments
 			(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency,
 				payment_token, status, dispatch_count, uncertain_since, pay_by)
@@ -206,6 +286,10 @@ func TestPaymentsReconciliation(t *testing.T) {
 			}
 			return payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_processing"}, true, nil
 		}
+		if id == lateProcessing {
+			_, err := clock.Exec(ctx, "UPDATE app.payments SET pay_by=clock_timestamp() WHERE payment_id=$1", id)
+			return payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stub", ProviderChargeID: "late_processing"}, true, err
+		}
 		if id == expiring {
 			_, err := clock.Exec(ctx, "UPDATE app.payments SET pay_by=clock_timestamp() WHERE payment_id=$1", id)
 			return payworker.ChargeResult{}, false, err
@@ -297,7 +381,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		}
 		waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: tc.id}), tc.reviewState)
 		respond <- struct{}{}
-		waitJob(original, "discarded")
+		waitJob(original, "completed")
 		var intact bool
 		check(t, db.QueryRow(ctx, `SELECT river_job_id=$2 AND dispatch_count=1 AND inquiry_count=1 AND provider_name='stub'
 			AND status=$3 AND provider_charge_id=$4 AND (last_error_code IS NOT DISTINCT FROM 'payment_review')=$5
@@ -366,8 +450,11 @@ func TestPaymentsReconciliation(t *testing.T) {
 	close(release)
 	waitJob(retry, "completed")
 	waitJob(enqueueJob(payenqueue.Args{PaymentID: expiring}), "discarded")
-	waitJob(enqueueJob(payenqueue.Args{PaymentID: processing}), "discarded")
-	waitJob(enqueueJob(payenqueue.Args{PaymentID: processing}), "discarded")
+	poll := enqueueJob(payenqueue.Args{PaymentID: processing})
+	waitJob(poll, "scheduled")
+	_, err = db.Exec(ctx, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE id=$1", poll)
+	check(t, err)
+	waitJob(poll, "discarded")
 	for i, args := range []river.JobArgs{
 		payenqueue.Args{PaymentID: processing},
 		payworker.ReconcileArgs{PaymentID: processing},
@@ -405,7 +492,16 @@ func TestPaymentsReconciliation(t *testing.T) {
 	check(t, err)
 	check(t, blocker.Commit(ctx))
 	waitJob(retry, "completed")
+	latePoll := enqueueJob(payenqueue.Args{PaymentID: lateProcessing})
+	waitJob(latePoll, "completed")
 	check(t, stop())
+	var saved bool
+	check(t, db.QueryRow(ctx, `SELECT status='processing' AND provider_charge_id='late_processing'
+		AND dispatch_count=1 AND inquiry_count=1 AND river_job_id=$2 AND outcome_event_id IS NULL
+		FROM app.payments WHERE payment_id=$1`, lateProcessing, latePoll).Scan(&saved))
+	if !saved {
+		t.Fatal("late processing proof must survive handoff to reconciliation")
+	}
 	var declined bool
 	check(t, db.QueryRow(ctx, `SELECT p.status='declined' AND p.decline_code='expired_before_dispatch'
 		AND p.dispatch_count=0 AND p.inquiry_count=0 AND f.evidence_source='pre_send_rejected'
