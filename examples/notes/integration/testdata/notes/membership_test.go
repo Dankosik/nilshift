@@ -3,8 +3,10 @@
 package notes
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -13,7 +15,8 @@ import (
 )
 
 func TestMembership(t *testing.T) {
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	e := setupRollbackEnv(t, ctx)
 	check := func(who Identity, want Member, failure error) {
 		t.Helper()
