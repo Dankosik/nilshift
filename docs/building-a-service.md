@@ -156,9 +156,13 @@ Give each attempt a limited right to publish. A newer claim supersedes the older
 
 Choose the account, environment and subscription in trusted configuration. Keep them stable through endpoint key rotation. Expose only the exact signed operation on the external listener. Give its process the verification keys and receipt permissions. Keep permission to initiate payments or send mail with the outgoing executor.
 
-Use the shared intake to read the bounded body, verify it, compare a replay and commit a receipt with one River job. Supply the minimal versioned projection, the comparison rule and the job type. Install the receipt schema and role grants as service migrations. Register the type with every maintenance leader before admitting traffic.
+Use the shared intake to read the bounded body, verify it, compare a replay and commit a receipt with one River job. Supply the verifier, a minimal versioned projection and the comparison rule. Install the receipt schema and role grants as service migrations. Register the webhook job type with every maintenance leader before admitting traffic.
 
-In the worker, obtain any external proof outside the transaction. Recheck the receipt, attempt and local binding before applying the product decision. Commit the effect, any required publication, receipt outcome and job completion together. Give the business fact its own unique key because different notifications can prove the same result. Keep jobs free of provider payloads. For a short local effect with no network calls, the product can use the body reader and verifier directly and commit its own receipt and effect in one transaction.
+In the worker, obtain external proof before starting the transaction. The shared attempt runner locks the receipt and verifies the current job attempt. The product rechecks the local binding, applies its decision and chooses whether to complete, block or retry. Completion and blocking commit the product changes, any required publication, the receipt decision and job completion together.
+
+When evidence is still pending, the product can save progress or a hold and request a retry after commit. The runner leaves the receipt pending and reports the retry only after a successful commit. A transaction error takes precedence. The product decides what to do on the last attempt.
+
+Give the business fact its own unique key because different notifications can prove the same result. Keep jobs free of provider payloads. For a short local effect with no network calls, the product can use the body reader and verifier directly and commit its own receipt and effect in one transaction.
 
 ### Optional TypeScript client
 
