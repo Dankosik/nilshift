@@ -29,8 +29,10 @@ The Payments integration job checks out the dispatch-only release and builds bot
 ## Booking reservation lists
 
 1. Deploy readers for the new cursor format and keys to every API replica before issuing any new tokens. Give cursor keys only to APIs serving the list. During rotation, add the new key after the current issuing key on every replica.
-2. Put the new key first to issue tokens. Verify that a list started on one replica resumes on another through the production ingress, then enable clients. Keep the old read key for at least 15 minutes after the last old token was issued, plus clock skew.
+2. Put the new key first to issue tokens. Verify that ingress preserves `Page-Size` and `Page-Token` and that CORS permits both request headers for cross-origin clients. Resume a list across replicas through that path before enabling clients.
 3. To roll back the route, disable client use first, then restore a compatible binary and configuration together. If the route stays available, preserve outstanding cursors or require clients to restart the list. Pagination needs no migration or conversion of saved reservations.
+
+Rotate each [AES-GCM key with random nonces](https://pkg.go.dev/crypto/cipher#NewGCMWithRandomNonce) before it reaches 2³² encryptions across all replicas combined. Include tokens issued for lost responses and retries. Keep the old read key for at least 15 minutes after the last old token was issued, plus clock skew.
 
 ## Rollout, rollback, and forward repair
 
