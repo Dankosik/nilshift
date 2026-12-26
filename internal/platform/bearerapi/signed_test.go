@@ -51,7 +51,7 @@ func TestSignedPostMount(t *testing.T) {
 		{"POST", "//notice", 401},
 	} {
 		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httptest.NewRequest(test.method, test.path, nil))
+		handler.ServeHTTP(w, httptest.NewRequest(test.method, test.path, http.NoBody))
 		if w.Code != test.status {
 			t.Fatalf("%s %s got %d", test.method, test.path, w.Code)
 		}

@@ -87,7 +87,7 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 }
 
 func (e executor) claim(ctx context.Context, job *river.Job[payenqueue.StripeArgs], original *dispatch) (dispatch, error) {
-	d := dispatch{Binding: Binding{PaymentID: job.Args.PaymentID, AccountID: e.source.AccountID}}
+	d := dispatch{PaymentID: job.Args.PaymentID, AccountID: e.source.AccountID}
 	err := postgres.Transact(ctx, e.pool, func(tx pgx.Tx) error {
 		var status paymentstate.Status
 		var token string
@@ -106,69 +106,73 @@ func (e executor) claim(ctx context.Context, job *river.Job[payenqueue.StripeArg
 		if review || status == paymentstate.StatusSucceeded || status == paymentstate.StatusDeclined {
 			return nil
 		}
-		var disputed, expired, windowEnded, pollEnded, authorized, stopped bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.payment_disputes WHERE payment_id=p.payment_id),
+		return d.authorizeTx(ctx, tx, job.ID, status, token, original)
+	})
+	return d, err
+}
+
+func (d *dispatch) authorizeTx(ctx context.Context, tx pgx.Tx, jobID int64, status paymentstate.Status, token string, original *dispatch) error {
+	var disputed, expired, windowEnded, pollEnded, authorized, stopped bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.payment_disputes WHERE payment_id=p.payment_id),
             p.pay_by<=clock_timestamp(),COALESCE(p.uncertain_since + interval '24 hours'<=clock_timestamp(), false),
             COALESCE(p.poll_until,p.pay_by)<=clock_timestamp(), d.confirm_authorized_at IS NOT NULL,
             d.stop_reason IS NOT NULL, COALESCE(i.intent_id,'')
             FROM app.payments p LEFT JOIN app.stripe_intents i USING(payment_id)
             LEFT JOIN app.stripe_dispatch d USING(payment_id) WHERE p.payment_id=$1`, d.PaymentID).Scan(
-			&disputed, &expired, &windowEnded, &pollEnded, &authorized, &stopped, &d.IntentID)
-		if err != nil || disputed || stopped {
-			return err
+		&disputed, &expired, &windowEnded, &pollEnded, &authorized, &stopped, &d.IntentID)
+	if err != nil || disputed || stopped {
+		return err
+	}
+	if status == paymentstate.StatusProcessing && (pollEnded || d.IntentID == "") {
+		return nil
+	}
+	if d.IntentID != "" {
+		if !stripehook.ValidPaymentIntentID(d.IntentID) {
+			return ErrBindingConflict
 		}
-		if status == paymentstate.StatusProcessing && (pollEnded || d.IntentID == "") {
+		if authorized || status == paymentstate.StatusProcessing {
+			d.action = inquire
 			return nil
 		}
-		if d.IntentID != "" {
-			if !stripehook.ValidPaymentIntentID(d.IntentID) {
-				return ErrBindingConflict
-			}
-			if authorized || status == paymentstate.StatusProcessing {
-				d.action = inquire
-				return nil
-			}
+	}
+	if token != payenqueue.StripeTestToken || expired || windowEnded || (original != nil &&
+		(original.AmountMinor != d.AmountMinor || original.Currency != d.Currency || !original.payBy.Equal(d.payBy))) {
+		reason := "changed_terms"
+		if expired || windowEnded {
+			reason = "expired"
 		}
-		if token != payenqueue.StripeTestToken || expired || windowEnded || (original != nil &&
-			(original.AmountMinor != d.AmountMinor || original.Currency != d.Currency || !original.payBy.Equal(d.payBy))) {
-			reason := "changed_terms"
-			if expired || windowEnded {
-				reason = "expired"
-			}
-			return stopTx(ctx, tx, d.PaymentID, reason)
+		return stopTx(ctx, tx, d.PaymentID, reason)
+	}
+	if d.IntentID == "" {
+		if original != nil {
+			return ErrBindingConflict
 		}
-		if d.IntentID == "" {
-			if original != nil {
-				return ErrBindingConflict
-			}
-			tag, err := tx.Exec(ctx, `UPDATE app.payments SET status='uncertain',
+		tag, err := tx.Exec(ctx, `UPDATE app.payments SET status='uncertain',
                 uncertain_since=COALESCE(uncertain_since,clock_timestamp()),river_job_id=$2 WHERE payment_id=$1
                 AND pay_by>clock_timestamp() AND dispatch_count=0 AND
-                (uncertain_since IS NULL OR uncertain_since+interval '24 hours'>clock_timestamp())`, d.PaymentID, job.ID)
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() != 1 {
-				return stopTx(ctx, tx, d.PaymentID, "expired")
-			}
-			d.action = create
-			return nil
-		}
-		tag, err := tx.Exec(ctx, `UPDATE app.stripe_dispatch SET confirm_authorized_at=clock_timestamp()
-            WHERE payment_id=$1 AND confirm_authorized_at IS NULL AND stop_reason IS NULL
-            AND EXISTS (SELECT FROM app.payments WHERE payment_id=$1 AND pay_by>clock_timestamp()
-            AND status='uncertain' AND dispatch_count=0)`, d.PaymentID)
+                (uncertain_since IS NULL OR uncertain_since+interval '24 hours'>clock_timestamp())`, d.PaymentID, jobID)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() != 1 {
-			return river.JobCancel(payworker.ErrRejected)
+			return stopTx(ctx, tx, d.PaymentID, "expired")
 		}
-		d.action = confirm
-		_, err = tx.Exec(ctx, `UPDATE app.payments SET dispatch_count=dispatch_count+1, river_job_id=$2 WHERE payment_id=$1`, d.PaymentID, job.ID)
+		d.action = create
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.stripe_dispatch SET confirm_authorized_at=clock_timestamp()
+            WHERE payment_id=$1 AND confirm_authorized_at IS NULL AND stop_reason IS NULL
+            AND EXISTS (SELECT FROM app.payments WHERE payment_id=$1 AND pay_by>clock_timestamp()
+            AND status='uncertain' AND dispatch_count=0)`, d.PaymentID)
+	if err != nil {
 		return err
-	})
-	return d, err
+	}
+	if tag.RowsAffected() != 1 {
+		return river.JobCancel(payworker.ErrRejected)
+	}
+	d.action = confirm
+	_, err = tx.Exec(ctx, `UPDATE app.payments SET dispatch_count=dispatch_count+1, river_job_id=$2 WHERE payment_id=$1`, d.PaymentID, jobID)
+	return err
 }
 
 func stopTx(ctx context.Context, tx pgx.Tx, id, reason string) error {
@@ -183,8 +187,10 @@ func stopTx(ctx context.Context, tx pgx.Tx, id, reason string) error {
 }
 
 func (e executor) create(ctx context.Context, d dispatch) error {
-	params := &stripe.PaymentIntentCreateParams{Amount: &d.AmountMinor, Currency: new(strings.ToLower(d.Currency)),
-		Confirm: new(false), ConfirmationMethod: new("manual"), CaptureMethod: new("automatic"), AllowedPaymentMethodTypes: []*string{new("card")}}
+	params := &stripe.PaymentIntentCreateParams{
+		Amount: &d.AmountMinor, Currency: new(strings.ToLower(d.Currency)),
+		Confirm: new(false), ConfirmationMethod: new("manual"), CaptureMethod: new("automatic"), AllowedPaymentMethodTypes: []*string{new("card")},
+	}
 	params.SetIdempotencyKey("create:" + d.PaymentID)
 	intent, err := e.client.V1PaymentIntents.Create(ctx, params)
 	if err != nil || intent.LastResponse == nil || intent.LastResponse.StatusCode != http.StatusOK {

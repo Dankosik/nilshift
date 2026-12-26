@@ -28,8 +28,10 @@ func TestWebhookAdoption(t *testing.T) {
 	run(t, dir, "go", "mod", "tidy")
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-tags=integration", "-deps", "-test", "./sync"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/riverqueue/", "github.com/stripe/", "github.com/nats-io/")
-	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-p=1", "-count=1", "-tags=integration",
-		"-run=^(TestLocalEffect|TestWebhook)$/^attempts$/^applied_first$", "./sync", "./" + async},
+	adoptiontest.RunGoTest(t, dir, []string{
+		"-mod=readonly", "-race", "-p=1", "-count=1", "-tags=integration",
+		"-run=^(TestLocalEffect|TestWebhook)$/^attempts$/^applied_first$", "./sync", "./" + async,
+	},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + async, Test: "TestWebhook/attempts/applied_first"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/sync", Test: "TestLocalEffect"})
 }

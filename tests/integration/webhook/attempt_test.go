@@ -87,6 +87,9 @@ func (db database) attempts(t *testing.T) {
 			defer func() {
 				cancel()
 				check(t, <-done)
+				if !t.Failed() {
+					db.assertAttempt(t, scenario)
+				}
 			}()
 			select {
 			case r := <-loaded:
@@ -142,24 +145,25 @@ func (db database) attempts(t *testing.T) {
 				t.Fatal("no worker result")
 			}
 		})
-		if t.Failed() {
-			return
-		}
-		switch scenario {
-		case "applied_first":
-			db.assert(t, `SELECT e.state='completed' AND e.outcome='applied' AND e.reference=e.id::text
+	}
+}
+
+func (db database) assertAttempt(t *testing.T, scenario string) {
+	t.Helper()
+	switch scenario {
+	case "applied_first":
+		db.assert(t, `SELECT e.state='completed' AND e.outcome='applied' AND e.reference=e.id::text
                 AND j.state='completed' AND NOT (j.metadata ? 'webhook_attempt') AND c.resolved_at IS NULL
                 FROM app.webhook_events e JOIN app.river_job j ON e.river_job_id=j.id JOIN app.effects a ON e.id=a.id
                 JOIN app.webhook_conflicts c ON e.id=c.receipt_id`)
-		case "conflict_first":
-			db.assert(t, `SELECT state='blocked' AND NOT EXISTS(SELECT FROM app.effects) FROM app.webhook_events`)
-		case "wrong_id", "wrong_state":
-			db.assert(t, `SELECT e.state='pending' AND j.state IN ('available','retryable','scheduled') AND NOT EXISTS(SELECT FROM app.effects)
+	case "conflict_first":
+		db.assert(t, `SELECT state='blocked' AND NOT EXISTS(SELECT FROM app.effects) FROM app.webhook_events`)
+	case "wrong_id", "wrong_state":
+		db.assert(t, `SELECT e.state='pending' AND j.state IN ('available','retryable','scheduled') AND NOT EXISTS(SELECT FROM app.effects)
                 FROM app.webhook_events e JOIN app.river_job j ON e.river_job_id=j.id`)
-		default:
-			db.assert(t, `SELECT e.state='pending' AND j.state='running' AND coalesce(cardinality(j.errors),0)=0
+	default:
+		db.assert(t, `SELECT e.state='pending' AND j.state='running' AND coalesce(cardinality(j.errors),0)=0
                 AND NOT EXISTS(SELECT FROM app.effects)
                 FROM app.webhook_events e JOIN app.river_job j ON e.river_job_id=j.id`)
-		}
 	}
 }

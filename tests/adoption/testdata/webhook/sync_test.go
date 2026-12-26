@@ -3,6 +3,7 @@
 package sync_test
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
@@ -35,7 +36,9 @@ func TestLocalEffect(t *testing.T) {
 	}
 	cfg := cluster.Config("counter_migrator")
 	cfg.MaxConns = 1
-	migrator, err := postgres.NewMigrationPool(ctx, "counter", cfg)
+	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	migrator, err := postgres.NewMigrationPool(startup, "counter", cfg)
 	check(err)
 	defer migrator.Close()
 	_, err = migrator.Exec(ctx, `CREATE TABLE app.receipts (source text, event_id text, PRIMARY KEY(source, event_id));
@@ -43,7 +46,7 @@ func TestLocalEffect(t *testing.T) {
 		INSERT INTO app.counter VALUES (0);
 		GRANT INSERT ON app.receipts TO counter_app`)
 	check(err)
-	pool, err := postgres.NewPool(ctx, "counter", cluster.Config("counter_app"))
+	pool, err := postgres.NewPool(startup, "counter", cluster.Config("counter_app"))
 	check(err)
 	defer pool.Close()
 	secret := probe.Password()
