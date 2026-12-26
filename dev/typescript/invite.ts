@@ -48,8 +48,21 @@ type Resend = ReturnType<typeof newResend>;
 type Recovery = { window?: AbortSignal; receiptsIntact: boolean; budget: AbortSignal };
 type Transport = (request: Request) => Promise<Response>;
 
+class LostReply extends Error {}
+
 function resend(command: Resend, signal = budget, transport: Transport = fetch) {
-  return client.POST(command.operation, { params: command.params, signal, fetch: transport });
+  return client.POST(command.operation, {
+    params: command.params,
+    signal,
+    async fetch(request) {
+      try {
+        return await transport(request);
+      } catch (error) {
+        if (error instanceof TypeError) throw new LostReply();
+        throw error;
+      }
+    },
+  });
 }
 
 async function recover(command: Resend, recovery: Recovery, transport?: Transport) {
@@ -71,8 +84,8 @@ async function recover(command: Resend, recovery: Recovery, transport?: Transpor
       const action = nextAction(status, result.error);
       if (action !== "wait" && action !== "recover-original") return action;
     } catch (error) {
-      if (signal.aborted || error instanceof SyntaxError) break;
-      if (!(error instanceof TypeError)) throw error;
+      if (signal.aborted || error instanceof SyntaxError || error instanceof TypeError) break;
+      if (!(error instanceof LostReply)) throw error;
     }
   }
   return "reconcile";
@@ -101,7 +114,7 @@ if (scenario === "two-intents") {
   assert.deepEqual(acceptance(await resend(original)), accepted);
   process.stdout.write(accepted.request_id);
 } else {
-  await assert.rejects(resend(original), TypeError);
+  await assert.rejects(resend(original), LostReply);
   const recovered = await recover(original, fixture);
   assert.ok(typeof recovered !== "string");
   process.stdout.write(acceptance(recovered).request_id);
@@ -119,6 +132,17 @@ if (scenario === "two-intents") {
   }
   assert.equal(await recover({ ...original, team: crypto.randomUUID() }, fixture, noPost), "reconcile");
   assert.equal(await recover({ ...original, account: crypto.randomUUID() }, fixture, noPost), "reconcile");
+
+  for (const status of [403, 422]) {
+    let attempts = 0;
+    const outcome = await recover(original, fixture, async () => {
+      assert.equal(++attempts, 1);
+      const body = new ReadableStream({ start(controller) { controller.error(new TypeError("terminated")); } });
+      return new Response(body, { status });
+    });
+    assert.equal(attempts, 1);
+    assert.equal(outcome, "reconcile");
+  }
 
   for (const [status, problemStatus, code, expected] of [
     [403, 403, "forbidden", "stop"],
