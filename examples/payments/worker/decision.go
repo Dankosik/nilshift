@@ -32,6 +32,17 @@ func ApplyInquiryTx(ctx context.Context, tx pgx.Tx, paymentID string, result Cha
 	return applyTx(ctx, tx, paymentID, result, settlementWrite{evidenceSource: EvidenceProviderInquiry, inquiryIncrement: 1}, onSettled)
 }
 
+func ApplyExecutionTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, onSettled OnSettledTx, jobID int64, evidenceSource string) (Decision, error) {
+	if jobID <= 0 || (evidenceSource != EvidenceProviderDirect && evidenceSource != EvidenceProviderInquiry) {
+		return Decision{}, ErrRejected
+	}
+	write := settlementWrite{evidenceSource: evidenceSource, jobID: &jobID}
+	if evidenceSource == EvidenceProviderInquiry {
+		write.inquiryIncrement = 1
+	}
+	return applyTx(ctx, tx, paymentID, result, write, onSettled)
+}
+
 type lockedPayment struct {
 	dispatchSnapshot
 	underReview                              bool

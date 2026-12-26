@@ -5,10 +5,12 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
 	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/internal/paymentstate"
+	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -20,6 +22,14 @@ func (ReconcileArgs) Kind() string { return "payment_reconcile_v1" }
 
 func (ReconcileArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: payenqueue.Queue}
+}
+
+func Reconcile(ctx context.Context, pool *pgxpool.Pool, job *river.Job[ReconcileArgs], onSettled OnSettledTx, status func(context.Context, string) (ChargeResult, bool, error)) error {
+	if pool == nil || job == nil || onSettled == nil || status == nil {
+		return jobs.ErrRegistry
+	}
+	s := settlement{pool: pool, onSettledTx: onSettled, status: status, callTimeout: defaultCallTimeout}
+	return s.reconcile(ctx, job)
 }
 
 func (s settlement) reconcile(ctx context.Context, job *river.Job[ReconcileArgs]) error {

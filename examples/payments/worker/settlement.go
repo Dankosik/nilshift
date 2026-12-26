@@ -67,15 +67,18 @@ func (s settlement) persist(ctx context.Context, id string, res ChargeResult, wr
 	if err != nil {
 		return err
 	}
+	if job == nil && decision.Kind == DecisionInsufficient {
+		return river.JobCancel(insufficientReason(res))
+	}
+	return decision.JobResult(res)
+}
+
+func (decision Decision) JobResult(res ChargeResult) error {
 	switch decision.Kind {
 	case DecisionConflict, DecisionBlocked:
 		return river.JobCancel(ErrInvalidReply)
 	case DecisionInsufficient:
-		reason := insufficientReason(res)
-		if job == nil {
-			return river.JobCancel(reason)
-		}
-		return reason
+		return insufficientReason(res)
 	default:
 		if remaining := time.Until(decision.pollUntil); remaining > 0 {
 			delay := res.PollAfter
