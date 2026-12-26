@@ -25,7 +25,6 @@ import (
 	"example.com/backend/examples/invitations/internal/notice"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/examples/invitations/jobs/intent"
-	"example.com/backend/examples/invitations/jobs/mailapi"
 	"example.com/backend/examples/invitations/jobs/prepare"
 	"example.com/backend/examples/invitations/jobs/producer"
 	platform "example.com/backend/internal/platform/jobs"
@@ -57,7 +56,7 @@ func TestInvitationRequiresNewMail(t *testing.T) {
 	_, err = admin.Exec(ctx, `INSERT INTO app.team_members (team_id,account_id,active,can_invite,can_read_invitations)
 		VALUES ($1,$2,true,true,true)`, team, account)
 	check(t, err)
-	opened, err := svc.WithMail(producer.Attach).Open(s.app)
+	opened, err := svc.WithMail(producer.Attach, false).Open(s.app)
 	check(t, err)
 	t.Cleanup(opened.Close)
 	check(t, opened.CheckStartup(ctx))
@@ -214,7 +213,7 @@ func removeCompletedMailJob(t *testing.T, admin *pgx.Conn, deliveryID string) {
 func (s *dispatchSuite) replayableInvitation(t *testing.T) (string, func(time.Time)) {
 	t.Helper()
 	site := seedSite(t, openDB(t, s.cluster))
-	api := site.serveProfile(t, mailapi.Mount())
+	api := site.serveMail(t, false)
 	submit := func() string {
 		t.Helper()
 		return create(t, api, site.signed(t, post(t, api, payload), "admin"))

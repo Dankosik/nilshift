@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations/internal/svc"
-	"example.com/backend/examples/invitations/jobs/mailapi"
 	"example.com/backend/examples/invitations/jobs/producer"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
@@ -28,7 +27,7 @@ func TestInvitationResend(t *testing.T) {
 	ctx := t.Context()
 	site := seedSite(t, openDB(t, s.cluster))
 	actor := svc.Actor{TenantID: site.team, PrincipalID: site.account}
-	opened, err := svc.WithMail(producer.Attach).Open(s.app)
+	opened, err := svc.WithMail(producer.Attach, false).Open(s.app)
 	check(t, err)
 	t.Cleanup(opened.Close)
 	check(t, opened.CheckStartup(ctx))
@@ -112,7 +111,7 @@ func TestInvitationResend(t *testing.T) {
 	}
 	removeCompletedMailJob(t, s.admin, first)
 	removeCompletedMailJob(t, s.admin, second)
-	api := site.serveProfile(t, mailapi.Mount())
+	api := site.serveMail(t, false)
 	postAsAdmin := func(path, body string) *http.Request {
 		t.Helper()
 		r := request(t, api, http.MethodPost, path, body)
@@ -174,7 +173,7 @@ type resendResult struct {
 
 func resendService(t *testing.T, pool *pgxpool.Pool, actor svc.Actor) *svc.ServiceContext {
 	t.Helper()
-	opened, err := svc.WithMail(producer.Attach).Open(pool)
+	opened, err := svc.WithMail(producer.Attach, false).Open(pool)
 	check(t, err)
 	t.Cleanup(opened.Close)
 	check(t, pool.Ping(t.Context()))
