@@ -215,6 +215,7 @@ func (s *dispatchSuite) runUntil(t *testing.T, sender mailworker.Sender, cond st
 func TestInvitationDispatch(t *testing.T) {
 	s := newDispatchSuite(t)
 	t.Run("schemaAndAccessGuards", s.testSchemaAndAccessGuards)
+	t.Run("retryAfterLostReply", s.testRetryAfterLostReply)
 	t.Run("defaultMailConcurrency", s.testDefaultMailConcurrency)
 	t.Run("smtpDispatch", s.testSMTPDispatch)
 	t.Run("concurrentSubmission", s.testConcurrentSubmission)
@@ -623,6 +624,28 @@ func (s *dispatchSuite) testSchemaAndAccessGuards(t *testing.T) {
 	s.exec(t, "GRANT SELECT ON app.invitation_mail_source TO invitations_worker")
 }
 
+func (s *dispatchSuite) testRetryAfterLostReply(t *testing.T) {
+	invitation := uuid.New().String()
+	delivery := s.createInvitation(t, invitation, "lost@example.test")
+	var job int64
+	check(t, s.admin.QueryRow(t.Context(), `SELECT id FROM app.river_job
+		WHERE args->>'delivery_id'=$1 AND state='available' AND attempt=0`, delivery).Scan(&job))
+	before := s.mailSrv.callsTotal()
+	s.mailSrv.queue(delivery, stubMailAction{dropAfterAccept: true})
+	s.runUntil(t, s.client, `SELECT EXISTS (
+		SELECT FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
+		WHERE d.delivery_id=$1 AND d.status='sent' AND j.state='completed')`, delivery)
+	accepted, ok := s.mailSrv.byKey(delivery)
+	if !ok || s.mailSrv.callsFor(delivery) != 2 || s.mailSrv.callsTotal() != before+2 {
+		t.Fatal("expected exactly two POSTs with the original delivery key")
+	}
+	s.assertSQL(t, `SELECT count(*)=1 AND bool_and(d.delivery_id=$2 AND d.status='sent' AND d.attempt_count=2
+			AND d.provider_name='resend' AND d.provider_message_id=$3 AND d.last_error_code IS NULL
+			AND d.river_job_id=$4 AND j.id=$4 AND j.state='completed' AND j.attempt=2)
+		FROM app.mail_deliveries d LEFT JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
+		WHERE d.source_id=$1`, invitation, delivery, accepted.ID, job)
+}
+
 func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 	ctx := t.Context()
 	const (
@@ -630,7 +653,6 @@ func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 		active      = "044bd3a3-4f66-4776-868f-258e951ef287"
 		revoked     = "f8106eae-a464-4341-b453-6148ab417382"
 		expired     = "6a73beed-d798-47d1-8105-42ed3eeae3fc"
-		lostReply   = "7e5cd30f-cea4-4c33-9bbc-247cd68a0522"
 		rejected422 = "ae5cd30f-cea4-4c33-9bbc-247cd68a0525"
 		retry429    = "be5cd30f-cea4-4c33-9bbc-247cd68a0526"
 		exhaustedID = "ee5cd30f-cea4-4c33-9bbc-247cd68a0529"
@@ -661,7 +683,6 @@ func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 
 	revokedDelivery := s.createInvitation(t, revoked, "revoked@example.test")
 	expiredDelivery := s.createInvitation(t, expired, "expired@example.test")
-	lostDelivery := s.createInvitation(t, lostReply, "lost@example.test")
 	rejectedDelivery := s.createInvitation(t, rejected422, "bad-422@example.test")
 	retryDelivery := s.createInvitation(t, retry429, "retry@example.test")
 	exhaustedDelivery := s.createInvitation(t, exhaustedID, "exhausted@example.test")
@@ -670,7 +691,6 @@ func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 	s.exec(t, "UPDATE app.mail_deliveries SET send_by=now() - interval '1 second' WHERE delivery_id=$1", expiredDelivery)
 	s.exec(t, "UPDATE app.river_job SET max_attempts=1 WHERE args->>'delivery_id'=$1", exhaustedDelivery)
 
-	s.mailSrv.queue(lostDelivery, stubMailAction{dropAfterAccept: true})
 	s.mailSrv.queue(rejectedDelivery, stubMailAction{status: 422, errorName: "validation_error"})
 	s.mailSrv.queue(retryDelivery, stubMailAction{status: 429, errorName: "rate_limit_exceeded", retryAfter: "1"})
 	s.mailSrv.queue(exhaustedDelivery, stubMailAction{status: 500, errorName: "application_error"})
@@ -680,9 +700,8 @@ func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 		AND (SELECT status='cancelled' AND last_error_code='expired' FROM app.mail_deliveries WHERE delivery_id=$3)
 		AND (SELECT status='failed' AND last_error_code='mail_permanent' FROM app.mail_deliveries WHERE delivery_id=$4)
 		AND (SELECT status='sent' AND attempt_count=2 FROM app.mail_deliveries WHERE delivery_id=$5)
-		AND (SELECT state='discarded' FROM app.river_job WHERE args->>'delivery_id'=$6)
-		AND (SELECT state IN ('retryable', 'completed') AND attempt>=1 FROM app.river_job WHERE args->>'delivery_id'=$7)`,
-		activeDelivery, revokedDelivery, expiredDelivery, rejectedDelivery, retryDelivery, exhaustedDelivery, lostDelivery)
+		AND (SELECT state='discarded' FROM app.river_job WHERE args->>'delivery_id'=$6)`,
+		activeDelivery, revokedDelivery, expiredDelivery, rejectedDelivery, retryDelivery, exhaustedDelivery)
 
 	storedActive, ok := s.mailSrv.byKey(activeDelivery)
 	if !ok || len(storedActive.To) != 1 || storedActive.To[0] != "active@example.test" ||
@@ -694,14 +713,9 @@ func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {
 		t.Fatal("revoked or expired delivery contacted provider")
 	}
 
-	s.exec(t, `UPDATE app.river_job SET state='available', scheduled_at=now() WHERE args->>'delivery_id'=$1 AND state='retryable'`, lostDelivery)
-	s.runUntil(t, s.client, `SELECT status='sent' AND attempt_count=2 FROM app.mail_deliveries WHERE delivery_id=$1`, lostDelivery)
-	accepted, ok := s.mailSrv.byKey(lostDelivery)
-	if !ok || s.mailSrv.callsFor(lostDelivery) != 2 || s.mailSrv.callsFor(activeDelivery) != 1 {
-		t.Fatal("expected two POSTs with the lost delivery key and one for the normal delivery")
+	if s.mailSrv.callsFor(activeDelivery) != 1 {
+		t.Fatal("expected one POST for the normal delivery")
 	}
-	s.assertSQL(t, `SELECT provider_name='resend' AND provider_message_id=$2 AND last_error_code IS NULL
-		FROM app.mail_deliveries WHERE delivery_id=$1`, lostDelivery, accepted.ID)
 
 	if !strings.Contains(s.logs.String(), `"op_ref":"`+opRef+`"`) || !strings.Contains(s.logs.String(), `"job_id":`) {
 		t.Fatalf("missing correlated op_ref or job_id in river attempt logs: %s", s.logs.String())

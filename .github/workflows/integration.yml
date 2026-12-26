@@ -323,6 +323,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: b0b12085a0d4921dffdc7bcc75f15ee78b2a2821
+          path: .payments-predecessor
+        name: Check out dispatch-only Payments for rolling upgrades
+        if: matrix.shard == 'examples-payments'
       - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
         with:
           version: 2026.12.9
@@ -366,6 +373,7 @@ jobs:
       - name: Run integration shard
         env:
           SHARD: ${{ matrix.shard }}
+          PAYMENTS_PREVIOUS_ROOT: ${{ matrix.shard == 'examples-payments' && format('{0}/.payments-predecessor/examples/payments', github.workspace) || '' }}
         run: just test-integration-shard "$SHARD"
 
   audit-and-smoke:

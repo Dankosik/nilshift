@@ -327,8 +327,10 @@ func TestBookingContention(t *testing.T) {
 		first, _ := o.post(t, "employee", "R2", requestKey)
 		second, _ := o.post(t, "manager", "R2", requestKey)
 		winner, loser := concurrentInserts(t, o.serve, o.owner, "reservations", first, second)
+		wantOwner := "employee"
 		if winner.Code == http.StatusConflict {
 			winner, loser = loser, winner
+			wantOwner = "manager"
 		}
 		if winner.Code != http.StatusCreated || loser.Code != http.StatusConflict {
 			t.Fatalf("competing reservations returned %d and %d", winner.Code, loser.Code)
@@ -337,8 +339,9 @@ func TestBookingContention(t *testing.T) {
 		refusal(t, loser, location)
 		var ok bool
 		check(t, o.owner.QueryRow(t.Context(), `SELECT count(*) = 1 AND bool_and(
-			office = 'west' AND room = 'R2' AND '/v1/reservations/' || reservation_id = $1)
-			FROM reservations`, location).Scan(&ok))
+			office = 'west' AND room = 'R2' AND '/v1/reservations/' || reservation_id = $1
+			AND customer_id = (SELECT account_id FROM customers WHERE subject = $2) AND request_key = $3)
+			FROM reservations`, location, wantOwner, requestKey).Scan(&ok))
 		if !ok {
 			t.Fatal("only the winning reservation must persist")
 		}

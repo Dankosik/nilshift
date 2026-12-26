@@ -48,17 +48,31 @@ func (r *Runner) checkAccess(ctx context.Context) error {
 }
 
 func LocalWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*Runner, error) {
-	return registerWorker(pool, maxWorkers, gateway, paymentstate.SettlementLocal, CheckFactAccess,
+	return localWorker(pool, maxWorkers, gateway, false)
+}
+
+func LocalBridgeWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*Runner, error) {
+	return localWorker(pool, maxWorkers, gateway, true)
+}
+
+func localWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, bridge bool) (*Runner, error) {
+	return registerWorker(pool, maxWorkers, gateway, paymentstate.SettlementLocal, bridge, CheckFactAccess,
 		func() (OnSettledTx, error) { return RecordFactTx, nil })
 }
 
 func EventsWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
 	checkOutcome func(context.Context, *pgxpool.Pool) error, publication func() (OnSettledTx, error),
 ) (*Runner, error) {
-	return registerWorker(pool, maxWorkers, gateway, paymentstate.SettlementEvents, checkOutcome, publication)
+	return registerWorker(pool, maxWorkers, gateway, paymentstate.SettlementEvents, false, checkOutcome, publication)
 }
 
-func registerWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, mode string,
+func EventsBridgeWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
+	checkOutcome func(context.Context, *pgxpool.Pool) error, publication func() (OnSettledTx, error),
+) (*Runner, error) {
+	return registerWorker(pool, maxWorkers, gateway, paymentstate.SettlementEvents, true, checkOutcome, publication)
+}
+
+func registerWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, mode string, bridge bool,
 	checkOutcome func(context.Context, *pgxpool.Pool) error, settlement func() (OnSettledTx, error),
 ) (*Runner, error) {
 	if maxWorkers < 1 || gateway == nil || settlement == nil || checkOutcome == nil {
@@ -71,7 +85,7 @@ func registerWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, mode st
 	if err != nil {
 		return nil, err
 	}
-	w := &Worker{Pool: pool, Gateway: gateway, OnSettledTx: onSettled}
+	w := &Worker{Pool: pool, Gateway: gateway, OnSettledTx: onSettled, bridge: bridge}
 	if err := w.ValidateWorker(); err != nil {
 		return nil, err
 	}

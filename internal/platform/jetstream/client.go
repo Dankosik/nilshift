@@ -18,9 +18,9 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/endpoint"
-	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/service/tlskeypair"
 	"example.com/backend/internal/platform/tlsroots"
 )
 
@@ -232,26 +232,13 @@ func (cfg Config) validEndpoint() bool {
 func (cfg Config) rootCAs() (*x509.CertPool, error) {
 	roots, err := tlsroots.LoadFile(cfg.CAFile)
 	if err != nil {
-		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
+		return nil, ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
 	}
 	return roots, nil
 }
 
 func (cfg Config) clientCertificate() (tls.Certificate, error) {
-	const maxTLSFileBytes = 4 << 20
-	cert, err := regfile.Read(cfg.CertFile, maxTLSFileBytes)
-	if err != nil {
-		return tls.Certificate{}, ErrConfig.Field("CertFile", configerr.Unreadable)
-	}
-	key, err := regfile.Read(cfg.KeyFile, maxTLSFileBytes)
-	if err != nil {
-		return tls.Certificate{}, ErrConfig.Field("KeyFile", configerr.Unreadable)
-	}
-	pair, err := tls.X509KeyPair(cert, key)
-	if err != nil {
-		return tls.Certificate{}, ErrConfig.Field("CertFile/KeyFile", configerr.Invalid)
-	}
-	return pair, nil
+	return tlskeypair.Load(cfg.CertFile, cfg.KeyFile, ErrConfig)
 }
 
 func (c *Client) Drain(ctx context.Context) error {

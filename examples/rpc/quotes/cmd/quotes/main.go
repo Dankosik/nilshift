@@ -14,7 +14,6 @@ import (
 	"example.com/backend/examples/rpc/quotes/internal/handler"
 	"example.com/backend/examples/rpc/quotes/internal/svc"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -25,15 +24,7 @@ func main() {
 		err = run(file)
 	}
 	if err != nil {
-		if errors.Is(err, web.ErrListen) {
-			fmt.Fprintln(os.Stderr, "quotes listen_failed")
-		} else {
-			reason, ok := configerr.Diagnostic(err)
-			if !ok {
-				reason = "startup or shutdown failed"
-			}
-			fmt.Fprintln(os.Stderr, "quotes", reason)
-		}
+		fmt.Fprintln(os.Stderr, "quotes", service.LocalStartupReason(err, web.ErrListen))
 		os.Exit(1)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -206,6 +207,20 @@ func TestWorkerTransactionRetryAfterRollback(t *testing.T) {
 	}
 	check(t, postgres.Transact(ctx, pool, insert))
 	assert(t, admin, "SELECT count(*) = 1 FROM app.effects WHERE id = 1")
+}
+
+func TestWriteBarrierDiagnostics(t *testing.T) {
+	c := pgtest.Start(t)
+	c.Prepare(t, "orders", "app")
+	control := connect(t, c.AdminDSN("orders"))
+	err := postgrestest.ConcurrentWrites(t.Context(), control, pgx.Identifier{"app", "missing"}, 1, func(context.Context, int) error {
+		t.Error("writer started without a table lock")
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "cause=42P01") || strings.Contains(err.Error(), "does not exist") || state(err) != "" {
+		t.Fatalf("expected a redacted undefined-table diagnostic, got %v", err)
+	}
+	assert(t, control, "SELECT true")
 }
 
 func TestOperationSingleConnection(t *testing.T) {

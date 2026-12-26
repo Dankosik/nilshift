@@ -27,11 +27,12 @@ type settlement struct {
 	onSettledTx OnSettledTx
 	status      func(context.Context, string) (ChargeResult, bool, error)
 	callTimeout time.Duration
+	bridge      bool
 }
 
 func (w *Worker) settlement() settlement {
 	return settlement{
-		pool: w.Pool, onSettledTx: w.OnSettledTx,
+		pool: w.Pool, onSettledTx: w.OnSettledTx, bridge: w.bridge,
 		status: w.Gateway.Status, callTimeout: cmp.Or(w.CallTimeout, defaultCallTimeout),
 	}
 }
@@ -98,6 +99,7 @@ func (s settlement) markProcessing(ctx context.Context, id string, res ChargeRes
 				poll_until = CASE
 					WHEN last_error_code = @review THEN poll_until
 					WHEN status = 'processing' THEN COALESCE(poll_until, pay_by)
+					WHEN @bridge THEN pay_by
 					ELSE clock_timestamp() + interval '15 minutes'
 				END,
 				last_error_code = CASE WHEN last_error_code = @review THEN last_error_code END,
@@ -111,6 +113,7 @@ func (s settlement) markProcessing(ctx context.Context, id string, res ChargeRes
 			"river_job_id":       write.jobID(),
 			"inquiry_increment":  write.inquiryIncrement,
 			"review":             paymentstate.ReviewCode,
+			"bridge":             s.bridge,
 		}).Scan(&deadline, &dbNow, &underReview)
 		if errors.Is(err, pgx.ErrNoRows) {
 			markedForReview, err = markReviewOnProviderConflict(persistCtx, tx, id, res, write.inquiryIncrement)

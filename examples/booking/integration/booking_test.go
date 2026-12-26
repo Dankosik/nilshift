@@ -6,23 +6,20 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json/v2"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"uuid"
 
-	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	bookingsite "example.com/backend/examples/booking/site"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
-	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/oidc"
 )
@@ -390,40 +387,18 @@ func issuer(t *testing.T) (*identitytest.Provider, *identity.Trust) {
 
 func concurrentInserts(t *testing.T, serve http.HandlerFunc, pool *pgxpool.Pool, table string, a, b *http.Request) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
 	t.Helper()
-	var wg sync.WaitGroup
-	defer wg.Wait()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	tx, err := pool.Begin(ctx)
+	control, err := pool.Acquire(ctx)
 	check(t, err)
-	defer func() { _ = postgres.Rollback(ctx, tx) }()
-	_, err = tx.Exec(ctx, "LOCK TABLE "+pgx.Identifier{table}.Sanitize()+" IN SHARE MODE")
-	check(t, err)
-	first, second := httptest.NewRecorder(), httptest.NewRecorder()
-	wg.Go(func() { serve(first, a) })
-	wg.Go(func() { serve(second, b) })
-	waitCtx, stopWait := context.WithTimeout(ctx, time.Second)
-	defer stopWait()
-	pending := errors.New("waiting for concurrent inserts")
-	if waiting, err := backoff.Retry(waitCtx, func() (int, error) {
-		var waiting int
-		if err := tx.QueryRow(waitCtx, `SELECT count(*) FROM pg_locks WHERE relation = $1::text::regclass
-			AND mode = 'RowExclusiveLock' AND NOT granted`, table).Scan(&waiting); err != nil {
-			return waiting, backoff.Permanent(err)
-		}
-		if waiting == 2 {
-			return waiting, nil
-		}
-		return waiting, pending
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(5*time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
-		if errors.Is(err, backoff.ErrPermanent) {
-			t.Fatal(err)
-		}
-		t.Fatalf("expected two concurrent inserts into %s, saw %d", table, waiting)
-	}
-	check(t, tx.Commit(ctx))
-	wg.Wait()
-	return first, second
+	defer control.Release()
+	requests := [...]*http.Request{a, b}
+	results := [...]*httptest.ResponseRecorder{httptest.NewRecorder(), httptest.NewRecorder()}
+	check(t, postgrestest.ConcurrentWrites(ctx, control.Conn(), pgx.Identifier{table}, len(requests), func(ctx context.Context, i int) error {
+		serve(results[i], requests[i].WithContext(ctx))
+		return nil
+	}))
+	return results[0], results[1]
 }
 
 func callback(t *testing.T, serve http.HandlerFunc, p *identitytest.Provider, sid string) *http.Request {
