@@ -43,9 +43,9 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply App
 		return err
 	}
 	if inserted {
-		d.reservation = &redriveReceipt{tx: tx, consumer: d.LogicalConsumer, identity: id}
-		defer d.reservation.release()
-		if err := apply(ctx, tx, d); err != nil {
+		reservation := &redriveReceipt{tx: tx, consumer: d.LogicalConsumer, identity: id}
+		defer reservation.release()
+		if err := apply(ctx, tx, d, Receipt{reservation: reservation}); err != nil {
 			return err
 		}
 	}
@@ -71,9 +71,10 @@ func (r *redriveReceipt) release() {
 	*r = redriveReceipt{}
 }
 
-func (d Delivery) reserved(db RowQuerier, id event.Identity) bool {
-	r := d.reservation
-	return r != nil && r.tx != nil && r.tx == db && r.consumer == d.LogicalConsumer && r.identity == id
+func (r Receipt) reserved(db RowQuerier, d Delivery, id event.Identity) bool {
+	pending := r.reservation
+	return pending != nil && pending.tx != nil && pending.tx == db &&
+		pending.consumer == d.LogicalConsumer && pending.identity == id
 }
 
 type redriveTarget struct {

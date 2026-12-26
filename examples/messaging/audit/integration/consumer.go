@@ -11,6 +11,6 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 )
 
-func Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
-	return consumer.Apply(ctx, tx, d)
+func Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
+	return consumer.Apply(ctx, tx, d, receipt)
 }

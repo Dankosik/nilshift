@@ -84,7 +84,7 @@ func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 	}}
 	unlimited := &js.ConsumerInfo{Config: valid.Config}
 	unlimited.Config.MaxDeliver = -1
-	apply := func(context.Context, pgx.Tx, Delivery) error { return nil }
+	apply := func(context.Context, pgx.Tx, Delivery, Receipt) error { return nil }
 	subscriber := &Subscriber{pool: &pgxpool.Pool{}}
 
 	consumer := &cachedConsumer{info: valid, next: unlimited}
@@ -162,7 +162,7 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			consumer := &stagedConsumer{info: info, iter: tc.iter, err: tc.err}
-			apply := func(context.Context, pgx.Tx, Delivery) error {
+			apply := func(context.Context, pgx.Tx, Delivery, Receipt) error {
 				t.Fatal("pull failure reached the delivery handler")
 				return nil
 			}
@@ -178,7 +178,7 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 }
 
 func TestProcessAndTransactFailClosedOnNilDependencies(t *testing.T) {
-	noopApply := func(context.Context, pgx.Tx, Delivery) error { return nil }
+	noopApply := func(context.Context, pgx.Tx, Delivery, Receipt) error { return nil }
 	noopWork := func(pgx.Tx) error { return nil }
 	finalDelivery := Delivery{Final: true}
 

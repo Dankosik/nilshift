@@ -102,7 +102,7 @@ func TestAuditInbox(t *testing.T) {
 		_ = postgres.Rollback(ctx, tx)
 		dupWG.Wait()
 	}()
-	check(t, consumer.Apply(ctx, tx, winner))
+	check(t, consumer.Apply(ctx, tx, winner, inbox.Receipt{}))
 	expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox) AND NOT EXISTS(SELECT FROM app.audit_entry)`)
 	duplicate := winner
 	duplicate.Generation = "g2"
@@ -230,7 +230,7 @@ func TestHandlerCannotForgeQuarantine(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
-	forged := func(context.Context, pgx.Tx, inbox.Delivery) error {
+	forged := func(context.Context, pgx.Tx, inbox.Delivery, inbox.Receipt) error {
 		return inbox.ErrQuarantined
 	}
 	if err := inbox.Process(ctx, pool, delivery(t, 100), forged); err == nil || errors.Is(err, inbox.ErrQuarantined) {
@@ -256,10 +256,10 @@ func TestHandlerCannotForgeQuarantine(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 	handled := false
-	err = runner.Run(firstCtx, sub, logical, "g2", func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
+	err = runner.Run(firstCtx, sub, logical, "g2", func(work context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
 		handled = true
 		stopFirst()
-		return forged(work, tx, d)
+		return forged(work, tx, d, receipt)
 	})
 	check(t, err)
 	if !handled {

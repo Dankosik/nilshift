@@ -29,7 +29,7 @@ import (
 func noopCheckAccess(context.Context, *pgxpool.Pool) error { return nil }
 
 func noopApply(string) (inbox.Apply, error) {
-	return func(context.Context, pgx.Tx, inbox.Delivery) error { return nil }, nil
+	return func(context.Context, pgx.Tx, inbox.Delivery, inbox.Receipt) error { return nil }, nil
 }
 
 func validSpec() Subscriber {
@@ -73,7 +73,7 @@ func TestSubscriberValidation(t *testing.T) {
 	applyCalls := 0
 	countingApply := func(string) (inbox.Apply, error) {
 		applyCalls++
-		return func(context.Context, pgx.Tx, inbox.Delivery) error { return nil }, nil
+		return func(context.Context, pgx.Tx, inbox.Delivery, inbox.Receipt) error { return nil }, nil
 	}
 	validCfg := Config{LogicalConsumer: "orders.created", Durable: "ORDERS_CREATED", Generation: "g1"}
 

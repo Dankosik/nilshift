@@ -27,7 +27,7 @@ func TestAuditCanceledBeforeCommit(t *testing.T) {
 	var pid uint32
 	err := inbox.Transact(call, pool, func(tx pgx.Tx) error {
 		pid = tx.Conn().PgConn().PID()
-		if err := consumer.Apply(call, tx, d); err != nil {
+		if err := consumer.Apply(call, tx, d, inbox.Receipt{}); err != nil {
 			return err
 		}
 		cancel()
@@ -66,12 +66,12 @@ func TestAuditCommitRejection(t *testing.T) {
 	} {
 		t.Run(code, func(t *testing.T) {
 			calls := 0
-			err := inbox.Process(ctx, pool, d, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
+			err := inbox.Process(ctx, pool, d, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
 				calls++
 				if _, err := tx.Exec(ctx, "SELECT set_config('test.sqlstate', $1, true)", code); err != nil {
 					return err
 				}
-				return consumer.Apply(ctx, tx, d)
+				return consumer.Apply(ctx, tx, d, receipt)
 			})
 			unknown := code == pgerrcode.StatementCompletionUnknown || code == pgerrcode.TransactionResolutionUnknown
 			pg, ok := errors.AsType[*pgconn.PgError](err)
