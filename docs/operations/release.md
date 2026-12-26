@@ -22,6 +22,8 @@ Before upgrading an unmarked Payments database, have the release owner [declare 
 
 For local invitation mail, apply the resend migration and verify application and worker grants before exposing the extra operation. Keep readers for existing creation receipts and pending deliveries. A rollback must still let callers recover accepted sends and workers finish queued mail.
 
+For the [two-stage polling rollout](README.md#upgrading-payment-polling), build separate immutable artifacts with the usual container target argument. The local profile uses `./examples/payments/cmd/worker-bridge` then `./examples/payments/cmd/worker`. The events profile uses `./examples/payments/events/cmd/worker-bridge` then `./examples/payments/events/cmd/worker`. Use the same mounted worker configuration for both stages. Retain the bridge digest as the rollback target.
+
 ## Rollout, rollback, and forward repair
 
 * **Expand-contract order:** Apply additive schema changes first, deploy compatible readers (including maintenance leaders and subscribers) next, enable new writers only after coexistence is verified, and contract old schemas or decoders only after rollback, backlog, quarantine, and restore windows close.
