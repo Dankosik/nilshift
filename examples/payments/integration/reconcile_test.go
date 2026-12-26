@@ -196,7 +196,7 @@ func processingUntilReview(t *testing.T, mode string) {
 		t.Fatalf("after review: charges=%d inquiries=%d, want 1/3", charges, calls)
 	}
 	assertSettlementSignals(t, logs.String(), reader)
-	pruneReviewHistory(t, db, pool)
+	pruneReviewHistory(t, db, pool, 3)
 	gw.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
 		confirmed := proof
 		confirmed.Status = payworker.StatusSucceeded
@@ -222,7 +222,7 @@ func processingUntilReview(t *testing.T, mode string) {
 	if charges, calls := gw.counts(id); !settled || charges != 1 || calls != 4 {
 		t.Fatalf("addressed inquiry: settled=%t charges=%d inquiries=%d", settled, charges, calls)
 	}
-	pruneReviewHistory(t, db, pool)
+	pruneReviewHistory(t, db, pool, 2)
 }
 
 func assertSettlementSignals(t *testing.T, logs string, reader *sdkmetric.ManualReader) {
@@ -259,7 +259,7 @@ func assertSettlementSignals(t *testing.T, logs string, reader *sdkmetric.Manual
 	}
 }
 
-func pruneReviewHistory(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
+func pruneReviewHistory(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, wantChecks int) {
 	t.Helper()
 	ctx := t.Context()
 	pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -291,8 +291,11 @@ func pruneReviewHistory(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
 	options.Mode = jobs.PrunePreview
 	preview, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, options)
 	check(t, err)
-	if preview.EligibleCount == nil || *preview.EligibleCount != 2 {
-		t.Fatalf("expected the idle scan and the provider inquiry: %+v", preview)
+	if preview.EligibleCount == nil {
+		t.Fatal("missing eligible count in reconciliation preview")
+	}
+	if *preview.EligibleCount != int64(wantChecks) {
+		t.Fatalf("preview counted %d reconciliation checks, want %d", *preview.EligibleCount, wantChecks)
 	}
 	assertRemaining := func(remaining int) {
 		t.Helper()
@@ -302,15 +305,16 @@ func pruneReviewHistory(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
 			t.Fatalf("expected %d checks and unchanged payment, fact, settlement and publication, got %d checks", remaining, count)
 		}
 	}
-	assertRemaining(2)
+	assertRemaining(wantChecks)
 	options.Mode = jobs.PruneExecute
-	for i, deleted := range []int{1, 1, 0} {
+	for remaining := wantChecks; remaining >= 0; remaining-- {
+		deleted := min(remaining, 1)
 		result, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, options)
 		check(t, err)
 		if result.DeletedCount == nil || *result.DeletedCount != deleted {
 			t.Fatalf("expected %d deletions: %+v", deleted, result)
 		}
-		assertRemaining(max(1-i, 0))
+		assertRemaining(remaining - deleted)
 	}
 }
 
