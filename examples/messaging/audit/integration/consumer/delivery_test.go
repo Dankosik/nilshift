@@ -21,6 +21,7 @@ import (
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -56,7 +57,7 @@ func once(ctx context.Context, sub js.Consumer, runner *inbox.Subscriber) error 
 	return nil
 }
 
-func throughGate(t *testing.T, cluster *pgtest.Cluster) (*pgtest.Gate, *pgxpool.Pool) {
+func throughGate(t *testing.T, cluster *pgtest.Cluster) (*postgrestest.Gate, *pgxpool.Pool) {
 	t.Helper()
 	gate := cluster.Gate(t, "audit_worker")
 	config, err := pgxpool.ParseConfig(cluster.DSN("audit_worker"))
@@ -64,6 +65,7 @@ func throughGate(t *testing.T, cluster *pgtest.Cluster) (*pgtest.Gate, *pgxpool.
 	addr, err := netip.ParseAddrPort(gate.Config.Address)
 	check(t, err)
 	config.ConnConfig.Port = addr.Port()
+	config.MaxConns = 1
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
 	check(t, err)
 	t.Cleanup(pool.Close)
