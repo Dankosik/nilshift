@@ -39,9 +39,14 @@ func New(baseURL url.URL, roots *x509.CertPool, limits Limits) (*http.Client, er
 		MaxResponseHeaderBytes: limits.MaxResponseHeaderBytes,
 	}
 	return &http.Client{
-		Transport:     &transport{base: base, target: address(&baseURL), maxBytes: limits.MaxResponseBytes},
-		Timeout:       limits.Timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &transport{base: base, target: address(&baseURL), maxBytes: limits.MaxResponseBytes},
+		Timeout:   limits.Timeout,
+		CheckRedirect: func(next *http.Request, _ []*http.Request) error {
+			if next.Body != nil {
+				_ = next.Body.Close()
+			}
+			return http.ErrUseLastResponse
+		},
 	}, nil
 }
 

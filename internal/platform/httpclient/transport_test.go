@@ -187,6 +187,39 @@ func TestRedirects(t *testing.T) {
 	}
 }
 
+func TestDeclinedRedirectReleasesReopenedBody(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Location", "/next")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+		_, _ = io.WriteString(w, "moved")
+	}))
+	server.StartTLS()
+	c := newClient(t, parseURL(t, server.URL), trust(server), limits())
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader("data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reopened *requestBody
+	req.GetBody = func() (io.ReadCloser, error) {
+		reopened = &requestBody{Reader: strings.NewReader("data")}
+		return reopened, nil
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusTemporaryRedirect || string(body) != "moved" || calls.Load() != 1 {
+		t.Fatalf("redirect: status %d, body %q, calls %d, err %v", resp.StatusCode, body, calls.Load(), err)
+	}
+	if reopened != nil && !reopened.closed.Load() {
+		t.Fatal("declined redirect leaked the reopened request body")
+	}
+}
+
 func TestCloseIdleConnections(t *testing.T) {
 	release := make(chan struct{})
 	closed := make(chan string, 2)

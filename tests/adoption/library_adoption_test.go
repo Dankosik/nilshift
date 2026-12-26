@@ -274,6 +274,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 
 	clientDeps := adoptiontest.Paths(strings.Fields(run(t, full.dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/httpclient")))
 	clientDeps.Reject(t, forbiddenModules...)
+	clientDeps.Reject(t, "go.opentelemetry.io/otel", "go.opentelemetry.io/otel/")
 	for _, product := range []*adoptedStandalone{full, selected} {
 		deps := adoptiontest.Paths(product.deps)
 		mods := adoptiontest.Paths(product.mods)
