@@ -22,7 +22,7 @@ func Main(file string, spaceID, actor int64, allowed func() bool) {
 	}
 }
 
-func run(file string, spaceID, actor int64, allowed func() bool) (err error) {
+func run(file string, spaceID, actor int64, allowed func() bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -35,27 +35,25 @@ func run(file string, spaceID, actor int64, allowed func() bool) (err error) {
 	if err != nil {
 		return err
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/notes/get", svcCtx.get)
-	mux.HandleFunc("POST /v1/notes/display", svcCtx.display)
-	if svcCtx.Notes.DB != nil {
-		mux.HandleFunc("POST /v1/notes/rename", svcCtx.rename)
-	}
-	server, err := web.New(c.Server(), mux, web.WithNoStore(), web.WithReady(svcCtx.Ready))
+	server, err := svcCtx.server()
 	if err != nil {
 		return errors.Join(err, svcCtx.Close(ctx))
 	}
-	defer func() {
-		if errors.Is(err, web.ErrDrainTimeout) {
-			return
-		}
-		err = errors.Join(err, svcCtx.Close(ctx))
-		slog.Info("notes shutdown", slog.String("phase", "logger_closing"))
-	}()
-	if err := server.Serve(ctx); err != nil {
+	err = server.Serve(ctx)
+	if errors.Is(err, web.ErrDrainTimeout) {
 		return err
 	}
-	svcCtx.Preview.Wait()
-	slog.Info("notes shutdown", slog.String("phase", "users_done"))
-	return nil
+	err = errors.Join(err, svcCtx.Close(ctx))
+	slog.Info("notes shutdown", slog.String("phase", "logger_closing"))
+	return err
+}
+
+func (s *ServiceContext) server() (*web.Server, error) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/notes/get", s.get)
+	mux.HandleFunc("POST /v1/notes/display", s.display)
+	if s.Notes.source.pool != nil {
+		mux.HandleFunc("POST /v1/notes/rename", s.rename)
+	}
+	return web.New(s.Config.Server(), mux, web.WithNoStore(), web.WithReady(s.Ready))
 }

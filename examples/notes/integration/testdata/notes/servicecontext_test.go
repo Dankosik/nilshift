@@ -48,7 +48,7 @@ func TestCloseClients(t *testing.T) {
 	t.Cleanup(func() {
 		_ = waitClose()
 	})
-	pool, cache := s.Notes.DB, s.cache
+	pool, cache := s.Notes.source.pool, s.cache
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	var sessions int

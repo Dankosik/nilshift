@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -13,10 +14,11 @@ import (
 )
 
 const (
-	displayTTL    = 2 * time.Second
-	getTimeout    = 120 * time.Millisecond
-	sourceTimeout = 450 * time.Millisecond
-	writeTimeout  = 90 * time.Millisecond
+	maxDisplayParticipants = 8
+	displayTTL             = 2 * time.Second
+	getTimeout             = 120 * time.Millisecond
+	sharedLoadTimeout      = readBudget
+	writeTimeout           = 90 * time.Millisecond
 )
 
 var ErrPermission = errors.New("display permission denied")
@@ -25,6 +27,11 @@ type displayNote struct {
 	ID       int64  `json:"id"`
 	Title    string `json:"title"`
 	Revision int64  `json:"revision"`
+}
+
+type displayLookup struct {
+	key string
+	id  int64
 }
 
 type cacheDisposition uint8
@@ -36,16 +43,23 @@ const (
 )
 
 type Preview struct {
-	spaceID  int64
-	cache    *redis.Client
-	draining func() bool
-	load     func(context.Context, int64) (Note, error)
-	group    singleflight.Group
-	inFlight sync.WaitGroup
+	spaceID              int64
+	immutable            bool
+	cache                *redis.Client
+	draining             func() bool
+	load                 func(context.Context, int64) (Note, error)
+	group                singleflight.Group
+	initParticipantSlots sync.Once
+	participantSlots     chan struct{}
+	inFlight             sync.WaitGroup
 }
 
-func displayKey(space, id int64) string {
-	return fmt.Sprintf("local:notes:display:v2:%d:public:ru:%d", space, id)
+func (p *Preview) displayKey(id int64) string {
+	namespace := "local:notes:display:"
+	if p.immutable {
+		namespace += "immutable:"
+	}
+	return fmt.Sprintf("%sv2:%d:public:ru:%d", namespace, p.spaceID, id)
 }
 
 func NewPreview(notes Notes, cache *redis.Client) *Preview {
@@ -53,7 +67,7 @@ func NewPreview(notes Notes, cache *redis.Client) *Preview {
 }
 
 func newPreview(notes Notes, cache *redis.Client, draining func() bool) *Preview {
-	return &Preview{spaceID: notes.SpaceID, load: notes.Get, cache: cache, draining: draining}
+	return &Preview{spaceID: notes.SpaceID, immutable: notes.source.pool == nil, load: notes.loadDisplay, cache: cache, draining: draining}
 }
 
 func (p *Preview) isDraining() bool {
@@ -76,102 +90,146 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 	if err := ctx.Err(); err != nil {
 		return Note{}, err
 	}
-	key := displayKey(p.spaceID, id)
-	note, disposition := p.getCached(ctx, key, id)
-	if disposition == cacheHit {
-		if !allowed() {
-			return Note{}, ErrPermission
+	p.initParticipantSlots.Do(func() { p.participantSlots = make(chan struct{}, maxDisplayParticipants) })
+	select {
+	case p.participantSlots <- struct{}{}:
+	default:
+		reportDisplayRejection(ctx, routeRejected)
+		return Note{}, ErrUnavailable
+	}
+	p.inFlight.Add(1)
+	activeDisplay(ctx, participantWork, 1)
+	countDisplay(ctx, "reader")
+	detached := false
+	defer func() {
+		if !detached {
+			p.finishDisplay(ctx)
 		}
-		return note, nil
+	}()
+	lookup := displayLookup{key: p.displayKey(id), id: id}
+	note, disposition := p.getCached(ctx, lookup)
+	var err error
+	if disposition != cacheHit {
+		if err := ctx.Err(); err != nil {
+			countDisplay(ctx, "canceled")
+			return Note{}, err
+		}
+		ch := p.sharedLoad(lookup, disposition) //nolint:contextcheck // Shared work must not inherit request values or cancellation.
+		select {
+		case <-ctx.Done():
+			countDisplay(ctx, "canceled")
+			detached = true
+			go func() { //nolint:contextcheck,gosec // G118: Detached cleanup must not retain the request.
+				<-ch
+				p.finishDisplay(context.Background())
+			}()
+			return Note{}, ctx.Err()
+		case res := <-ch:
+			var ok bool
+			note, ok = res.Val.(Note)
+			err = res.Err
+			if !ok && err == nil {
+				err = ErrUnavailable
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil {
-		return Note{}, err
-	}
-	loaded, err := p.waitForSharedLoad(ctx, key, id, disposition)
-	if err := ctx.Err(); err != nil {
+		countDisplay(ctx, "canceled")
 		return Note{}, err
 	}
 	if !allowed() {
 		return Note{}, ErrPermission
 	}
-	return loaded, err
+	return note, err
 }
 
-func (p *Preview) waitForSharedLoad(ctx context.Context, key string, id int64, disposition cacheDisposition) (Note, error) {
-	p.inFlight.Add(1)
-	ch := p.group.DoChan(key, func() (any, error) {
-		sharedCtx := context.WithoutCancel(ctx)
-		loadCtx, cancel := context.WithTimeout(sharedCtx, sourceTimeout)
+func (p *Preview) finishDisplay(ctx context.Context) {
+	activeDisplay(ctx, participantWork, -1)
+	<-p.participantSlots
+	p.inFlight.Done()
+}
+
+func (p *Preview) sharedLoad(lookup displayLookup, disposition cacheDisposition) <-chan singleflight.Result {
+	return p.group.DoChan(lookup.key, func() (result any, err error) {
+		defer func() {
+			if recover() != nil {
+				slog.Error("notes display", slog.String("outcome", "panic"))
+				result, err = nil, errors.New("display load failed")
+			}
+		}()
+		sharedCtx, cancel := context.WithTimeout(context.Background(), sharedLoadTimeout)
 		defer cancel()
+		countDisplay(sharedCtx, "load")
+		activeDisplay(sharedCtx, "load", 1)
+		defer activeDisplay(sharedCtx, "load", -1)
 		load := p.load
 		if load == nil {
-			load = (Notes{}).Get
+			load = (Notes{}).loadDisplay
 		}
-		loaded, err := load(loadCtx, id)
+		loaded, err := load(sharedCtx, lookup.id)
 		if err != nil {
 			return Note{}, err
 		}
 		if disposition == cacheRefill && !p.isDraining() {
-			p.setCached(sharedCtx, key, id, loaded)
+			p.setCached(sharedCtx, lookup, loaded)
 		}
 		return loaded, nil
 	})
-	select {
-	case <-ctx.Done():
-		go func() {
-			<-ch
-			p.inFlight.Done()
-		}()
-		return Note{}, ctx.Err()
-	case res := <-ch:
-		p.inFlight.Done()
-		if res.Err != nil {
-			return Note{}, res.Err
-		}
-		loaded, ok := res.Val.(Note)
-		if !ok {
-			return Note{}, ErrUnavailable
-		}
-		return loaded, nil
-	}
 }
 
-func (p *Preview) getCached(ctx context.Context, key string, id int64) (Note, cacheDisposition) {
+func (p *Preview) getCached(ctx context.Context, lookup displayLookup) (Note, cacheDisposition) {
 	if p.cache == nil {
+		countDisplay(ctx, "disabled")
 		return Note{}, cacheBypass
 	}
 	getCtx, cancel := context.WithTimeout(ctx, getTimeout)
 	defer cancel()
-	raw, err := p.cache.Get(getCtx, key).Bytes()
+	start := time.Now()
+	raw, err := p.cache.Get(getCtx, lookup.key).Bytes()
+	elapsed := time.Since(start)
+	note, disposition, signal := classifyDisplayLookup(raw, err, lookup.id)
+	recordCommand(ctx, "get", elapsed, signal)
+	return note, disposition
+}
+
+func classifyDisplayLookup(raw []byte, err error, id int64) (Note, cacheDisposition, cacheSignal) {
 	if errors.Is(err, redis.Nil) {
-		return Note{}, cacheRefill
+		return Note{}, cacheRefill, cacheSignal{outcome: "miss"}
 	}
 	if err != nil {
-		return Note{}, cacheBypass
+		return Note{}, cacheBypass, commandOutcome(err)
 	}
 	var cached displayNote
 	if json.Unmarshal(raw, &cached, json.RejectUnknownMembers(true)) == nil &&
 		cached.ID == id && cached.Revision > 0 && validTitle(cached.Title) {
-		return Note{Title: cached.Title, Revision: cached.Revision}, cacheHit
+		return Note{Title: cached.Title, Revision: cached.Revision}, cacheHit, cacheSignal{outcome: "hit"}
 	}
-	return Note{}, cacheRefill
+	return Note{}, cacheRefill, cacheSignal{outcome: cacheInvalid}
 }
 
-func (p *Preview) setCached(ctx context.Context, key string, id int64, note Note) {
-	raw, err := json.Marshal(displayNote{ID: id, Title: note.Title, Revision: note.Revision})
+func (p *Preview) setCached(ctx context.Context, lookup displayLookup, note Note) {
+	raw, err := json.Marshal(displayNote{ID: lookup.id, Title: note.Title, Revision: note.Revision})
 	if err != nil {
 		return
 	}
 	setCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	_ = p.cache.Set(setCtx, key, raw, displayTTL).Err()
+	if setCtx.Err() != nil {
+		return
+	}
+	start := time.Now()
+	err = p.cache.Set(setCtx, lookup.key, raw, displayTTL).Err()
+	recordCommand(ctx, "set", time.Since(start), commandOutcome(err))
 }
 
-func (p *Preview) Invalidate(ctx context.Context, id int64, result EditResult) {
-	if p == nil || !result.Changed || p.cache == nil || p.isDraining() {
+func (p *Preview) invalidate(ctx context.Context, id int64) {
+	if p == nil || p.cache == nil || ctx.Err() != nil || p.isDraining() {
 		return
 	}
 	delCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	_ = p.cache.Del(delCtx, displayKey(p.spaceID, id)).Err()
+	key := p.displayKey(id)
+	start := time.Now()
+	err := p.cache.Del(delCtx, key).Err()
+	recordCommand(ctx, "del", time.Since(start), commandOutcome(err))
 }

@@ -22,14 +22,43 @@ var (
 	ErrUnavailable = errors.New("notes unavailable")
 )
 
+type postgresNoteSource struct {
+	pool         *pgxpool.Pool
+	displaySlots chan struct{}
+}
+
 type Notes struct {
-	DB      *pgxpool.Pool
 	SpaceID int64
+	source  postgresNoteSource
+	preview *Preview
+}
+
+func postgresNotes(pool *pgxpool.Pool, spaceID int64) Notes {
+	const writeAndReadinessReserve = 2
+	limit := max(1, pool.Stat().MaxConns()-writeAndReadinessReserve)
+	return Notes{
+		SpaceID: spaceID,
+		source:  postgresNoteSource{pool: pool, displaySlots: make(chan struct{}, limit)},
+	}
+}
+
+func (n Notes) loadDisplay(ctx context.Context, id int64) (Note, error) {
+	if n.source.pool != nil {
+		select {
+		case n.source.displaySlots <- struct{}{}:
+			defer func() { <-n.source.displaySlots }()
+		default:
+			reportDisplayRejection(ctx, postgresRejected)
+			return Note{}, ErrUnavailable
+		}
+	}
+	countDisplay(ctx, "source")
+	return n.Get(ctx, id)
 }
 
 func (n Notes) db() postgres.Operation {
 	return postgres.Operation{
-		Pool:           n.DB,
+		Pool:           n.source.pool,
 		Message:        "notes postgres",
 		MapError:       mapNoteError,
 		MapCommit:      mapNoteCommit,
@@ -39,12 +68,12 @@ func (n Notes) db() postgres.Operation {
 }
 
 func (n Notes) Check(ctx context.Context) error {
-	if n.DB == nil {
+	if n.source.pool == nil {
 		return postgres.ErrTarget
 	}
 	start := time.Now()
 	var ready bool
-	err := n.DB.QueryRow(ctx, `SELECT NOT pg_is_in_recovery()
+	err := n.source.pool.QueryRow(ctx, `SELECT NOT pg_is_in_recovery()
 		AND NOT current_setting('transaction_read_only')::boolean
 		AND has_column_privilege('app.note', 'title', 'UPDATE')
 		AND has_column_privilege('app.note', 'revision', 'UPDATE')
@@ -64,7 +93,7 @@ func (n Notes) Check(ctx context.Context) error {
 }
 
 func (n Notes) Get(parent context.Context, id int64) (Note, error) {
-	if n.DB == nil {
+	if n.source.pool == nil {
 		if err := parent.Err(); err != nil {
 			return Note{}, err
 		}

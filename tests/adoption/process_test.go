@@ -79,7 +79,7 @@ func (l *lab) rotate(t *testing.T, cache string) {
 	stop(t, app)
 }
 
-func verifyOrder(t *testing.T, logs string, forced bool) {
+func notesShutdownPhases(t *testing.T, logs string) []string {
 	t.Helper()
 	var phases []string
 	for line := range strings.Lines(logs) {
@@ -98,6 +98,12 @@ func verifyOrder(t *testing.T, logs string, forced bool) {
 			t.Fatal("a client was still in use during shutdown")
 		}
 	}
+	return phases
+}
+
+func verifyOrder(t *testing.T, logs string, forced bool) {
+	t.Helper()
+	phases := notesShutdownPhases(t, logs)
 	if forced {
 		if len(phases) > 0 {
 			t.Fatal("forced stop reported clean shutdown")
