@@ -22,6 +22,7 @@ const (
 	KnownProblemCodeIdempotencyInProgress      KnownProblemCode = "idempotency_in_progress"
 	KnownProblemCodeIdempotencyPayloadMismatch KnownProblemCode = "idempotency_payload_mismatch"
 	KnownProblemCodeInternal                   KnownProblemCode = "internal"
+	KnownProblemCodeInvalidCursor              KnownProblemCode = "invalid_cursor"
 	KnownProblemCodeInvalidReply               KnownProblemCode = "invalid_reply"
 	KnownProblemCodeInvalidRequest             KnownProblemCode = "invalid_request"
 	KnownProblemCodeMethodNotAllowed           KnownProblemCode = "method_not_allowed"
@@ -49,6 +50,8 @@ func (e KnownProblemCode) Valid() bool {
 	case KnownProblemCodeIdempotencyPayloadMismatch:
 		return true
 	case KnownProblemCodeInternal:
+		return true
+	case KnownProblemCodeInvalidCursor:
 		return true
 	case KnownProblemCodeInvalidReply:
 		return true
@@ -90,6 +93,9 @@ type Created struct {
 // KnownProblemCode defines model for KnownProblemCode.
 type KnownProblemCode string
 
+// PageToken Opaque position for this account and office. Expires 15 minutes after issue.
+type PageToken = string
+
 // Problem A 404 not_found response can conceal a resource. Stop on 403 forbidden.
 // On 503 unavailable or dependency_unavailable and 504 timeout, check
 // availability and the operation's recovery policy before retrying.
@@ -114,6 +120,14 @@ type ReservationCount struct {
 	Count int64 `json:"count"`
 }
 
+// ReservationPage defines model for ReservationPage.
+type ReservationPage struct {
+	Items []Reservation `json:"items"`
+
+	// NextPageToken Opaque position for this account and office. Expires 15 minutes after issue.
+	NextPageToken *PageToken `json:"next_page_token,omitempty"`
+}
+
 // IdempotencyKey Example: "30000000-0000-4000-8000-000000000001"
 type IdempotencyKey = string
 
@@ -131,6 +145,15 @@ type MethodNotAllowed = Problem
 // reply, keep the request for reconciliation and stop automatic attempts.
 type Unauthorized = Problem
 
+// ListReservationsParams defines parameters for ListReservations.
+type ListReservationsParams struct {
+	// PageSize Maximum items to return. May change between pages.
+	PageSize *int `json:"Page-Size,omitempty"`
+
+	// PageToken Pass the preceding next_page_token unchanged.
+	PageToken *PageToken `json:"Page-Token,omitempty"`
+}
+
 // CreateReservationParams defines parameters for CreateReservation.
 type CreateReservationParams struct {
 	// IdempotencyKey Send one nonzero UUID in double quotes, including both quotes in the header value.
@@ -142,10 +165,13 @@ type CreateReservationJSONRequestBody = CreateReservationRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ListReservations List the caller's visible reservations in their current office
+	// (GET /v1/reservations)
+	ListReservations(w http.ResponseWriter, r *http.Request, params ListReservationsParams)
 	// CreateReservation Create a room reservation idempotently
 	// (POST /v1/reservations)
 	CreateReservation(w http.ResponseWriter, r *http.Request, params CreateReservationParams)
-	// CountReservations Count reservations in the caller's office
+	// CountReservations Count the caller's visible reservations in their current office
 	// (GET /v1/reservations/count)
 	CountReservations(w http.ResponseWriter, r *http.Request)
 	// GetReservation Read a reservation by identifier
@@ -161,6 +187,66 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// ListReservations operation middleware
+func (siw *ServerInterfaceWrapper) ListReservations(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListReservationsParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Page-Size" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Page-Size")]; found {
+		var PageSize int
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Page-Size", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Page-Size", valueList[0], &PageSize, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Page-Size", Err: err})
+			return
+		}
+
+		params.PageSize = &PageSize
+
+	}
+
+	// ------------- Optional header parameter "Page-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Page-Token")]; found {
+		var PageToken PageToken
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Page-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Page-Token", valueList[0], &PageToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Page-Token", Err: err})
+			return
+		}
+
+		params.PageToken = &PageToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListReservations(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // CreateReservation operation middleware
 func (siw *ServerInterfaceWrapper) CreateReservation(w http.ResponseWriter, r *http.Request) {
@@ -318,12 +404,14 @@ func (e *TooManyValuesForParamError) Error() string {
 
 const (
 	OperationCountReservations = "countReservations"
+	OperationListReservations  = "listReservations"
 	OperationCreateReservation = "createReservation"
 	OperationGetReservation    = "getReservation"
 )
 
 func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
 	handle("GET /v1/reservations/count", OperationCountReservations, []string{"booking.read"}, w.CountReservations)
+	handle("GET /v1/reservations", OperationListReservations, []string{"booking.read"}, w.ListReservations)
 	handle("POST /v1/reservations", OperationCreateReservation, []string{"booking.read", "booking.write"}, w.CreateReservation)
 	handle("GET /v1/reservations/{id}", OperationGetReservation, []string{"booking.read"}, w.GetReservation)
 }

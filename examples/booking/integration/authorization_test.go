@@ -4,11 +4,13 @@ package booking_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -47,17 +49,33 @@ type office struct {
 	provider *identitytest.Provider
 	serve    http.HandlerFunc
 	role     string
+	key      []byte
+	trust    *identity.Trust
 }
 
-func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, delivery *booking.Delivery) (*web.Server, error) {
+func cursorKey(t *testing.T) (string, []byte) {
+	t.Helper()
+	key := make([]byte, 32)
+	_, err := rand.Read(key)
+	check(t, err)
+	path := filepath.Join(t.TempDir(), "cursor.key")
+	check(t, os.WriteFile(path, key, 0o600))
+	return path, key
+}
+
+func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, delivery *booking.Delivery, keyFiles ...string) (*web.Server, error) {
 	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 	check(t, mtls.Write(dir))
-	config := bearerapi.Config{
+	if len(keyFiles) == 0 {
+		path, _ := cursorKey(t)
+		keyFiles = []string{path}
+	}
+	config := booking.Config{CursorKeyFiles: keyFiles, Config: bearerapi.Config{
 		ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8,
 		TLS: web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
-	}
+	}}
 	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, bookingsvc.ScopeRead)
 	check(t, err)
 	mux := http.NewServeMux()
@@ -123,9 +141,10 @@ func newOffice(t *testing.T, dsn string) office {
 	if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege {
 		t.Fatal("expected the API role to lack permission to change room access")
 	}
-	api, err := newProtectedAPI(t, apiPool, trust, nil)
+	file, key := cursorKey(t)
+	api, err := newProtectedAPI(t, apiPool, trust, nil, file)
 	check(t, err)
-	return office{owner, p, api.ServeHTTP, role}
+	return office{owner, p, api.ServeHTTP, role, key, trust}
 }
 
 func (o office) post(t *testing.T, user, room, key string) (*http.Request, *strings.Reader) {
@@ -711,7 +730,7 @@ func TestBookingProtectedBoundary(t *testing.T) {
 
 	delRes := httptest.NewRequestWithContext(ctx, http.MethodDelete, reservations, http.NoBody)
 	delRes.Header.Set("Authorization", "Bearer "+readTok("employee"))
-	assertProblem(t, serveRec(api.ServeHTTP, delRes), http.StatusMethodNotAllowed, "method_not_allowed", http.MethodPost)
+	assertProblem(t, serveRec(api.ServeHTTP, delRes), http.StatusMethodNotAllowed, "method_not_allowed", "GET, HEAD, POST")
 
 	postCount := httptest.NewRequestWithContext(ctx, http.MethodPost, operation, http.NoBody)
 	postCount.Header.Set("Authorization", "Bearer "+readTok("employee"))

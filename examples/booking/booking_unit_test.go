@@ -2,10 +2,13 @@ package booking_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"uuid"
@@ -39,7 +42,7 @@ func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 	reader := callerContext(t, "booking.read")
 	mountCount := func(s *svc.ServiceContext) *http.ServeMux {
 		mux := http.NewServeMux()
-		handler.Mount(mux, s)
+		handler.Mount(mux, s, nil)
 		return mux
 	}
 	for _, tc := range []struct {
@@ -118,7 +121,7 @@ func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 		mux := http.NewServeMux()
 		handler.Mount(mux, &svc.ServiceContext{
 			Customer: func(context.Context) (uuid.UUID, error) { return uuid.Nil(), pgconn.ErrConnClosed },
-		})
+		}, nil)
 		server, err := web.New(
 			service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096},
 			mux,
@@ -187,14 +190,40 @@ func TestNewProtectedAPIFailsClosedOnInvalidInputs(t *testing.T) {
 	}
 	defer pool.Close()
 
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	key[0], key[1] = '\n', 0
+	dir := t.TempDir()
+	keyFile := func(name string, raw []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	valid := keyFile("active", key)
+	config := booking.Config{Config: bearerapi.Config{MaxBytes: 4096}}
 	mount := func(db *pgxpool.Pool, delivery *booking.Delivery) error {
 		resources, err := proc.Assemble(func(extra *proc.Scope) error {
-			_, err := booking.Mount(delivery)(http.NewServeMux(), db, bearerapi.Config{MaxBytes: 4096}, extra)
+			_, err := booking.Mount(delivery)(http.NewServeMux(), db, config, extra)
 			return err
 		})
 		resources.Close()
 		return err
 	}
+	for _, files := range [][]string{
+		nil, {filepath.Join(dir, "absent")}, {keyFile("zero", make([]byte, 32))},
+		{keyFile("long", append(key, '\n'))}, {valid, keyFile("short", key[:31])},
+	} {
+		config.CursorKeyFiles = files
+		if err := mount(pool, nil); !errors.Is(err, bearerapi.ErrConfig) || strings.Contains(err.Error(), dir) {
+			t.Fatal("expected a safe configuration error before mounting routes")
+		}
+	}
+	config.CursorKeyFiles = []string{valid}
 	if err := mount(pool, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +254,7 @@ func TestCreateReservationHandlerFailsClosedWithoutCaller(t *testing.T) {
 			customerCalls++
 			return uuid.Nil(), pgx.ErrNoRows
 		},
-	})
+	}, nil)
 	server, err := web.New(
 		service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096},
 		mux,

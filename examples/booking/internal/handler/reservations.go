@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -17,16 +18,22 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+var ErrInvalidCursor = errors.New("invalid reservation cursor")
+
+type List func(context.Context, svc.Staff, int, string) (api.ReservationPage, error)
+
 type server struct {
 	svc              *svc.ServiceContext
+	list             List
 	requireReadStaff func(http.ResponseWriter, *http.Request) (svc.Staff, bool)
 	writes           *web.ActorPolicy[svc.Staff]
 }
 
-func Mount(mux *http.ServeMux, s *svc.ServiceContext) {
+func Mount(mux *http.ServeMux, s *svc.ServiceContext, list List) {
 	reads := staffPolicy(s, svc.ReadScopes())
 	srv := &server{
 		svc:              s,
+		list:             list,
 		requireReadStaff: reads.RequireActor,
 		writes:           staffPolicy(s, svc.CreateScopes()),
 	}
@@ -36,10 +43,40 @@ func Mount(mux *http.ServeMux, s *svc.ServiceContext) {
 	}
 	read := reads.Route()
 	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
+		api.OperationListReservations:  read,
 		api.OperationCountReservations: read,
 		api.OperationGetReservation:    read,
 		api.OperationCreateReservation: srv.writes.Route(),
 	}))
+}
+
+func (s *server) ListReservations(w http.ResponseWriter, r *http.Request, p api.ListReservationsParams) {
+	member, ok := s.requireRead(w, r)
+	if !ok {
+		return
+	}
+	size := 20
+	if p.PageSize != nil {
+		size = *p.PageSize
+	}
+	var token string
+	if p.PageToken != nil {
+		token = *p.PageToken
+		if strings.TrimSpace(token) == "" || strings.Contains(token, ",") {
+			web.Problem(w, http.StatusBadRequest)
+			return
+		}
+	}
+	if size < 1 || size > 100 {
+		web.Problem(w, http.StatusBadRequest)
+		return
+	}
+	page, err := s.list(r.Context(), member, size, token)
+	if err != nil {
+		problem(r.Context(), w, err)
+		return
+	}
+	web.JSON(w, http.StatusOK, page)
 }
 
 func staffPolicy(s *svc.ServiceContext, scopes []string) *web.ActorPolicy[svc.Staff] {
@@ -159,6 +196,8 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, ErrInvalidCursor):
+		web.InvalidCursor(w)
 	case errors.Is(err, identity.ErrInvalid):
 		web.Problem(w, http.StatusUnauthorized)
 	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, svc.ErrRoomDenied):

@@ -8,20 +8,59 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/booking/internal/handler"
+	"example.com/backend/examples/booking/internal/pages"
 	"example.com/backend/examples/booking/internal/svc"
 	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/cursor"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/regfile"
 )
 
 type Delivery = svc.Delivery
 
-func Mount(delivery *Delivery) bearerapi.Mount[bearerapi.Config] {
-	return func(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, extra *proc.Scope) (bearerapi.Checks, error) {
+type Config struct {
+	bearerapi.Config `yaml:",inline"`
+	CursorKeyFiles   []string `yaml:"CursorKeyFiles"`
+}
+
+func (c Config) Validate() error {
+	if len(c.CursorKeyFiles) == 0 {
+		return bearerapi.ErrConfig
+	}
+	return nil
+}
+
+func (c Config) cursors() (*cursor.Codec[uuid.UUID, pages.Binding], error) {
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	keys := make([][]byte, len(c.CursorKeyFiles))
+	for i, file := range c.CursorKeyFiles {
+		key, err := regfile.Read(file, 32)
+		if err != nil {
+			return nil, bearerapi.ErrConfig
+		}
+		keys[i] = key
+	}
+	codec, err := cursor.New[uuid.UUID, pages.Binding](keys[0], keys[1:]...)
+	if err != nil {
+		return nil, bearerapi.ErrConfig
+	}
+	return codec, nil
+}
+
+func Mount(delivery *Delivery) bearerapi.Mount[Config] {
+	return func(mux *http.ServeMux, pool *pgxpool.Pool, c Config, extra *proc.Scope) (bearerapi.Checks, error) {
+		codec, err := c.cursors()
+		if err != nil {
+			return bearerapi.Checks{}, err
+		}
 		reservations, err := svc.NewReservations(extra, pool, delivery)
 		if err != nil {
 			return bearerapi.Checks{}, err
 		}
+		list := pages.Reservations{Store: reservations, Cursors: codec}
 		handler.Mount(mux, &svc.ServiceContext{
 			Reservations: reservations,
 			MaxBytes:     c.MaxBytes,
@@ -32,7 +71,7 @@ func Mount(delivery *Delivery) bearerapi.Mount[bearerapi.Config] {
 				}
 				return svc.CustomerID(ctx, pool, caller.Issuer, caller.Subject)
 			},
-		})
+		}, list.List)
 		return bearerapi.Checks{Schema: reservations.CheckSchema, Access: reservations.CheckAccess}, nil
 	}
 }

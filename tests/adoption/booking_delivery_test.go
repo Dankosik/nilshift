@@ -5,6 +5,7 @@ package adoption_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json/v2"
@@ -130,7 +131,8 @@ func TestBookingAdoption(t *testing.T) {
 
 	apiAddr := freeLoopbackAddr(t)
 	apiCfgFile := filepath.Join(tlsDir, "booking.yaml")
-	writeBookingAPIConfig(t, apiCfgFile, apiAddr, filepath.Join(tlsDir, "booking_api"), issuerCAFile, provider.Issuer, appCfg)
+	rpcCfgFile := filepath.Join(tlsDir, "booking-rpc.yaml")
+	writeBookingConfigs(t, apiCfgFile, rpcCfgFile, apiAddr, filepath.Join(tlsDir, "booking_api"), issuerCAFile, provider.Issuer, appCfg)
 
 	invalidCLI, stopCLI := context.WithTimeout(baseCtx, 5*time.Second)
 	defer stopCLI()
@@ -291,7 +293,7 @@ func TestBookingAdoption(t *testing.T) {
 		"sub": "employee", "sid": "sess-b1", "aud": "booking-rpc",
 		"client_id": "booking-portal", "azp": "booking-portal", "scope": "booking.read booking.write",
 	})
-	rpcProc, rpc := startBookingRPC(t, filepath.Join(bin, "booking-rpc-jobs"), apiCfgFile)
+	rpcProc, rpc := startBookingRPC(t, filepath.Join(bin, "booking-rpc-jobs"), rpcCfgFile)
 	httpReserve := func(t *testing.T, key, room string) string {
 		t.Helper()
 		req := bookingRequest(t, jobsCtx, "https://"+apiAddr, token, key, room)
@@ -524,7 +526,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
-	for _, pkg := range []string{"bearerapi", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres", "proc", "telemetry", "web", "identity/bearer"} {
+	for _, pkg := range []string{"bearerapi", "cursor", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres", "proc", "telemetry", "web", "identity/bearer"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	dst := filepath.Join(dir, bookingProductApp)
@@ -532,7 +534,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 	for _, file := range []string{"booking.go", "booking_unit_test.go"} {
 		write(t, filepath.Join(dst, file), read(t, filepath.Join(src, file)))
 	}
-	for _, sub := range []string{"api", "cmd", "schema", "internal/app", "internal/handler", "internal/svc"} {
+	for _, sub := range []string{"api", "cmd", "schema", "internal/app", "internal/handler", "internal/pages", "internal/svc"} {
 		check(t, os.CopyFS(filepath.Join(dst, sub), os.DirFS(filepath.Join(src, sub))))
 	}
 }
@@ -594,6 +596,7 @@ type bookingIdentityConfig struct {
 }
 
 type bookingAPIConfig struct {
+	CursorKeyFiles     []string              `yaml:"CursorKeyFiles,omitempty"`
 	ListenOn           string                `yaml:"ListenOn"`
 	TimeoutMillis      int64                 `yaml:"TimeoutMillis"`
 	ShutdownWaitMillis int64                 `yaml:"ShutdownWaitMillis"`
@@ -604,10 +607,10 @@ type bookingAPIConfig struct {
 	Postgres           postgres.Config       `yaml:"Postgres"`
 }
 
-func writeBookingAPIConfig(t *testing.T, path, listenOn, certDir, issuerCA, issuerURL string, pg postgres.Config) {
+func writeBookingConfigs(t *testing.T, apiPath, rpcPath, listenOn, certDir, issuerCA, issuerURL string, pg postgres.Config) {
 	t.Helper()
 	pg.MaxConns = 4
-	raw, err := yaml.Marshal(bookingAPIConfig{
+	cfg := bookingAPIConfig{
 		ListenOn:           listenOn,
 		TimeoutMillis:      2000,
 		ShutdownWaitMillis: 5000,
@@ -624,9 +627,19 @@ func writeBookingAPIConfig(t *testing.T, path, listenOn, certDir, issuerCA, issu
 			Audience: "booking-api",
 		},
 		Postgres: pg,
-	})
+	}
+	raw, err := yaml.Marshal(cfg)
 	check(t, err)
-	write(t, path, raw)
+	write(t, rpcPath, raw)
+	key := make([]byte, 32)
+	_, err = rand.Read(key)
+	check(t, err)
+	keyPath := filepath.Join(filepath.Dir(apiPath), "cursor.key")
+	write(t, keyPath, key)
+	cfg.CursorKeyFiles = []string{keyPath}
+	raw, err = yaml.Marshal(cfg)
+	check(t, err)
+	write(t, apiPath, raw)
 }
 
 func bookingRequest(t *testing.T, ctx context.Context, baseURL, token, key, room string) *http.Request {

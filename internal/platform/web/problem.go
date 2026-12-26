@@ -55,6 +55,10 @@ func OutcomeUnknown(w http.ResponseWriter) {
 	writeProblem(w, http.StatusInternalServerError, "outcome_unknown", "Retry only the original request with the same operation key")
 }
 
+func InvalidCursor(w http.ResponseWriter) {
+	writeProblem(w, http.StatusBadRequest, "invalid_cursor", "Restart from the first page")
+}
+
 func IdempotencyPayloadMismatch(w http.ResponseWriter) {
 	writeProblem(w, http.StatusUnprocessableEntity, "idempotency_payload_mismatch", "The operation key is bound to another request")
 }
