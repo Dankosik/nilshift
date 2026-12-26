@@ -1,13 +1,21 @@
 package httpclient_test
 
 import (
+	"bytes"
+	"crypto/tls"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 )
 
 func TestHTTP1LostResponse(t *testing.T) {
@@ -83,5 +91,108 @@ func TestHTTP1LostResponse(t *testing.T) {
 				t.Fatalf("writes %d, received POSTs %d, err %v", writes.Load(), posts.Load(), err)
 			}
 		})
+	}
+}
+
+func TestHTTP2RefusedStream(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want int32
+	}{
+		{"provider", "payload", 1},
+		{"provider without body", "", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var streams, writes atomic.Int32
+			server := httptest.NewTestServer(t, nil)
+			server.EnableHTTP2 = true
+			server.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){
+				"h2": func(_ *http.Server, conn *tls.Conn, _ http.Handler) {
+					if err := refuseFirstStream(conn, tc.body, &streams); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+						t.Error(err)
+					}
+				},
+			}
+			server.StartTLS()
+			c := newClient(t, parseURL(t, server.URL), trust(server), limits())
+			ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+				WroteRequest: func(httptrace.WroteRequestInfo) { writes.Add(1) },
+			})
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.Do(req)
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("unexpected status %d", resp.StatusCode)
+				}
+			}
+			if (err != nil) != (tc.want == 1) || writes.Load() != tc.want || streams.Load() != tc.want {
+				t.Fatalf("writes %d, received streams %d, err %v", writes.Load(), streams.Load(), err)
+			}
+		})
+	}
+}
+
+func refuseFirstStream(conn *tls.Conn, payload string, streams *atomic.Int32) error {
+	if err := conn.SetDeadline(time.Now().Add(limits().Timeout)); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(io.Discard, conn, int64(len(http2.ClientPreface))); err != nil {
+		return err
+	}
+	framer := http2.NewFramer(conn, conn)
+	framer.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
+	if err := framer.WriteSettings(); err != nil {
+		return err
+	}
+	var body strings.Builder
+	for {
+		frame, err := framer.ReadFrame()
+		if err != nil {
+			return err
+		}
+		switch f := frame.(type) {
+		case *http2.SettingsFrame:
+			if !f.IsAck() {
+				if err := framer.WriteSettingsAck(); err != nil {
+					return err
+				}
+			}
+			continue
+		case *http2.MetaHeadersFrame:
+			if f.PseudoValue("method") != http.MethodPost {
+				return errors.New("expected HTTP/2 POST")
+			}
+			if !f.StreamEnded() {
+				continue
+			}
+		case *http2.DataFrame:
+			body.Write(f.Data())
+			if !f.StreamEnded() {
+				continue
+			}
+		default:
+			continue
+		}
+		if body.String() != payload {
+			return errors.New("incomplete HTTP/2 request")
+		}
+		body.Reset()
+		id := frame.Header().StreamID
+		if streams.Add(1) == 1 {
+			if err := framer.WriteRSTStream(id, http2.ErrCodeRefusedStream); err != nil {
+				return err
+			}
+			continue
+		}
+		var block bytes.Buffer
+		if err := hpack.NewEncoder(&block).WriteField(hpack.HeaderField{Name: ":status", Value: "200"}); err != nil {
+			return err
+		}
+		return framer.WriteHeaders(http2.HeadersFrameParam{StreamID: id, BlockFragment: block.Bytes(), EndHeaders: true, EndStream: true})
 	}
 }
