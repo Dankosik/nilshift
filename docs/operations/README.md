@@ -66,6 +66,17 @@ An export owns its outcome. A missing or mismatched job, a parked job without a 
 
 Track cleanup delay separately. Expiry ends download access immediately. Maintenance releases expired bytes in batches and preserves the decision and receipt. Treat premature loss as a storage incident. Do not regenerate a file under the old identity.
 
+### Enabling provider notifications
+
+| Profile | Before enabling the endpoint | Processes and access |
+| --- | --- | --- |
+| Test Stripe | Provision a fresh `paystripe` database with separate credentials. Apply the Stripe migration for the chosen settlement mode. As the migration owner, record the single approved test account in `app.stripe_profile`. Keep the account fixed for the life of the database. | Keep payment commands on loopback. Expose only `POST /webhooks/stripe` on the dedicated HTTPS listener. Use distinct restricted test keys for execution and read-only inquiry. Run the executor, reconciliation worker, notification worker and, in event mode, the relay. |
+| Invitations with Resend | Apply the optional delivery and receipt migrations on top of local mail. Configure one stable source identifying Resend, account, environment and subscription. Use the same source and versioned recipient comparison keys for intake and sending. | Mount `POST /webhooks/resend` beside the protected API. Give the API the Svix verification keys. The mail worker handles both sending and delivery receipts. Keep the provider API credential with the worker. |
+
+Use the [reader-first release order](release.md#enabling-signed-deliveries). Never share demo and Stripe logins. A missing test account or a mismatch stops execution. In the Stripe test profile, the local token selects a single test method. Require a separate approval and a new design before accepting real payment credentials.
+
+Rotate endpoint signing keys independently of recipient comparison keys. Add each new comparison key under a fresh version on all participating processes before retiring an older one. Retain the versions needed to compare outstanding deliveries and late replays. A delivery to one recipient's server proves neither a read nor delivery of a later resend.
+
 ### Mail acceptance and duplicate risk
 
 Configure mail providers with a lowercase DNS name or a canonical destination IP. Supply the SMTP host and port separately. For Resend, use an HTTPS base URL without credentials, query or fragment. When startup reports a provider and field, check that setting at its source and keep its value out of logs.
