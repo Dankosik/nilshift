@@ -11,7 +11,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
-	"example.com/backend/internal/platform/runtime/otelconfig"
+	"example.com/backend/internal/platform/service/otelconfig"
 )
 
 const shutdownTimeout = 5 * time.Second

@@ -29,8 +29,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/oidc"
@@ -64,7 +64,7 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 	t.Helper()
 	buf := &syncLogBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(buf))
+	slog.SetDefault(service.NewLogger(buf))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }
@@ -72,7 +72,7 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 func discardLogs(t testing.TB) {
 	t.Helper()
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(io.Discard))
+	slog.SetDefault(service.NewLogger(io.Discard))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 }
 
@@ -103,13 +103,13 @@ func testAuthMiddleware(authenticate func(*http.Request) (*http.Request, error))
 	}
 }
 
-func protectedSettings(t *testing.T) (local.Server, web.TLS) {
+func protectedSettings(t *testing.T) (service.Server, web.TLS) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := mtls.Write(dir); err != nil {
 		t.Fatal(err)
 	}
-	c := local.Server{ListenOn: address(t), TimeoutMillis: 1000, ShutdownWaitMillis: 4550, MaxConcurrent: 1, MaxBytes: 256}
+	c := service.Server{ListenOn: address(t), TimeoutMillis: 1000, ShutdownWaitMillis: 4550, MaxConcurrent: 1, MaxBytes: 256}
 	return c, web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"}
 }
 
@@ -161,7 +161,7 @@ func TestProtectedStartup(t *testing.T) {
 			t.Errorf("accepted server identity with time offset %v", offset)
 		}
 	}
-	for _, invalid := range []local.Server{
+	for _, invalid := range []service.Server{
 		{ListenOn: c.ListenOn, TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 1, ShutdownWaitMillis: 4549},
 		{ListenOn: c.ListenOn, TimeoutMillis: 5000, MaxBytes: 4096, MaxConcurrent: 1, ShutdownWaitMillis: 7049},
 		{ListenOn: "127.0.0.1:0", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 1, ShutdownWaitMillis: 5000},
@@ -339,7 +339,7 @@ func runProtectedDrainChild(t *testing.T) {
 	dir := os.Getenv("TEST_PROTECTED_DIR")
 	listenOn := os.Getenv("TEST_PROTECTED_LISTEN")
 	issuerURL := os.Getenv("TEST_PROTECTED_ISSUER")
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	caPEM, err := os.ReadFile(filepath.Join(dir, "oidc-ca.pem"))
 	if err != nil {
 		t.Fatal(err)
@@ -361,7 +361,7 @@ func runProtectedDrainChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srvCfg := local.Server{
+	srvCfg := service.Server{
 		ListenOn: listenOn, TimeoutMillis: 3000, ShutdownWaitMillis: 6000, MaxConcurrent: 1, MaxBytes: 256,
 	}
 	files := web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")}

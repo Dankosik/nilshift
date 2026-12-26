@@ -13,13 +13,13 @@ import (
 	"example.com/backend/examples/rpc/quotes/internal/config"
 	"example.com/backend/examples/rpc/quotes/internal/handler"
 	"example.com/backend/examples/rpc/quotes/internal/svc"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
 func main() {
-	slog.SetDefault(local.NewLogger(os.Stdout))
-	file, err := local.ParseConfigFlag("quotes", "examples/rpc/quotes/etc/quotes.yaml", os.Args[1:])
+	slog.SetDefault(service.NewLogger(os.Stdout))
+	file, err := service.ParseConfigFlag("quotes", "examples/rpc/quotes/etc/quotes.yaml", os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "quotes failed to start or close, check configuration and local ports")
 		os.Exit(1)
@@ -38,7 +38,7 @@ func run(file string) (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	c, err := local.Load[config.Config](file)
+	c, err := service.Load[config.Config](file)
 	if err != nil {
 		return err
 	}

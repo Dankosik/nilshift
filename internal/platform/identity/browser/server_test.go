@@ -22,7 +22,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/postgres/postgrestest"
-	local "example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -155,7 +155,7 @@ func TestClosedByDefault(t *testing.T) {
 	}
 	var logBuf bytes.Buffer
 	var nilServer *browser.Server
-	local.NewLogger(&logBuf).Info("browser_redaction",
+	service.NewLogger(&logBuf).Info("browser_redaction",
 		slog.Any("server", auth),
 		slog.Any("nil_server", nilServer),
 		slog.Any("config", cfg),
@@ -172,7 +172,7 @@ func TestClosedByDefault(t *testing.T) {
 	mux.HandleFunc("POST /mutate", func(http.ResponseWriter, *http.Request) {
 		t.Fatal("mutating route bypassed CSRF/origin check")
 	})
-	h, err := web.New(local.Config{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxConcurrent: 4, MaxBytes: 4096}.Server(), auth.Handler(mux))
+	h, err := web.New(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxConcurrent: 4, MaxBytes: 4096}.Server(), auth.Handler(mux))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestZeroBrowserServerFailsClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /new", func(http.ResponseWriter, *http.Request) { t.Fatal("unprotected route") })
-			h, err := web.New(local.Config{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxConcurrent: 4, MaxBytes: 4096}.Server(), tc.auth.Handler(mux))
+			h, err := web.New(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxConcurrent: 4, MaxBytes: 4096}.Server(), tc.auth.Handler(mux))
 			if err != nil {
 				t.Fatal(err)
 			}

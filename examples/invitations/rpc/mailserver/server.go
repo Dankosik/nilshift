@@ -13,8 +13,8 @@ import (
 	"example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 type Config struct {
@@ -23,9 +23,9 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	Server       local.Server `yaml:"Server"`
-	TLS          peer.TLS     `yaml:"TLS"`
-	AllowedPeers []string     `yaml:"AllowedPeers"`
+	Server       service.Server `yaml:"Server"`
+	TLS          peer.TLS       `yaml:"TLS"`
+	AllowedPeers []string       `yaml:"AllowedPeers"`
 }
 
 type Handler struct {

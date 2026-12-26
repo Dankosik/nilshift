@@ -5,11 +5,11 @@ package main
 import (
 	"testing"
 
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestLoadsCheckedInConfig(t *testing.T) {
-	c, err := local.Load[config]("../../../etc/orders.yaml")
+	c, err := service.Load[config]("../../../etc/orders.yaml")
 	if err != nil {
 		t.Fatalf("load orders.yaml: %v", err)
 	}

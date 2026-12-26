@@ -25,7 +25,7 @@ import (
 	browserconfirm "example.com/backend/examples/browser-confirm"
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
-	local "example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	identitytest "example.com/backend/tests/fixtures/oidc"
 )
 
@@ -99,7 +99,7 @@ func (c *replicaCluster) mount(t *testing.T, k *realm, db *pgxpool.Pool, key []b
 		CookieKey: key, IdleTTL: time.Minute, AbsoluteTTL: 5 * time.Minute,
 		AttemptTTL: time.Minute, TokenTimeout: 1800 * time.Millisecond,
 	}
-	localCfg := local.Config{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxConcurrent: 32, MaxBytes: 4096}
+	localCfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxConcurrent: 32, MaxBytes: 4096}
 	server, err := browserconfirm.New(localCfg, cfg, trust, pool)
 	if err != nil {
 		trust.Close()

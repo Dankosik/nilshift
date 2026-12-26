@@ -35,8 +35,8 @@ import (
 	"example.com/backend/internal/platform/jobs/jobstest"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -74,7 +74,7 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 	t.Helper()
 	buf := &syncLogBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(buf))
+	slog.SetDefault(service.NewLogger(buf))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }
@@ -82,7 +82,7 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 func discardLogs(t testing.TB) {
 	t.Helper()
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(io.Discard))
+	slog.SetDefault(service.NewLogger(io.Discard))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 }
 

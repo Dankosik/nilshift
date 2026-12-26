@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 )
 

@@ -18,12 +18,12 @@ import (
 
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestNewTLSServerValidatesConfigAndTLS(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now(), "quotes.test")
-	c := local.Server{ListenOn: "[::]:8443", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000}
+	c := service.Server{ListenOn: "[::]:8443", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000}
 	trust := peertest.TLSFiles(dir, "server")
 	bad := c
 	bad.MaxConcurrent = 0
@@ -60,7 +60,7 @@ func TestMultiPeerTLSIdentifiesEachAllowedPeerAndRejectsAmbiguity(t *testing.T) 
 	allowed := []string{"portal.test", "probe.test"}
 	var mu sync.Mutex
 	var seen []string
-	server, err := NewTLSServer(local.Server{
+	server, err := NewTLSServer(service.Server{
 		ListenOn: addr, TimeoutMillis: 1500, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 4000,
 	}, peertest.TLSFiles(dir, "server"), allowed, func(*grpc.Server) {}, WithUnaryInterceptors(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 		id, ok := Identity(ctx)

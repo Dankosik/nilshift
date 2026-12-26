@@ -12,7 +12,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 
-	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/service/correlation"
 )
 
 const MaxAttempts = 10

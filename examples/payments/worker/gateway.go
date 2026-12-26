@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 type ChargeStatus string

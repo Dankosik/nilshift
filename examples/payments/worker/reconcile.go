@@ -9,7 +9,7 @@ import (
 
 	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/internal/paymentstate"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 type ReconcileArgs struct {

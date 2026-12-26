@@ -1,4 +1,4 @@
-package local
+package service
 
 import (
 	"errors"
@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/endpoint"
-	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/service/correlation"
 )
 
 const (
@@ -42,7 +42,7 @@ func ParseConfigFlag(name, defaultFile string, args []string) (string, error) {
 	return file, nil
 }
 
-type Config struct {
+type LocalConfig struct {
 	Profile       string `yaml:"Profile"`
 	ListenOn      string `yaml:"ListenOn"`
 	TimeoutMillis int64  `yaml:"TimeoutMillis"`
@@ -58,7 +58,7 @@ type Server struct {
 	ShutdownWaitMillis int64  `yaml:"ShutdownWaitMillis"`
 }
 
-func (c Config) Server() Server {
+func (c LocalConfig) Server() Server {
 	return Server{
 		ListenOn: c.ListenOn, TimeoutMillis: c.TimeoutMillis,
 		MaxBytes: c.MaxBytes, MaxConcurrent: c.MaxConcurrent,
@@ -79,7 +79,7 @@ type Caller struct {
 
 var localAddress = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 
-func (c Config) Validate() error {
+func (c LocalConfig) Validate() error {
 	if c.TimeoutMillis > maxLocalTimeoutMillis {
 		return errors.New("TimeoutMillis must be 100..2000")
 	}
@@ -136,7 +136,7 @@ func (c Caller) validate() (netip.AddrPort, error) {
 	return listen, ValidateMaxBytes(c.MaxBytes)
 }
 
-func (p Peer) Validate(c Config) error {
+func (p Peer) Validate(c LocalConfig) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}

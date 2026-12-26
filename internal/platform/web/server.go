@@ -21,13 +21,13 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/regfile"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/correlation"
-	"example.com/backend/internal/platform/runtime/otelconfig"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/otelconfig"
 )
 
 type Server struct {
-	config        local.Server
+	config        service.Server
 	identity      *tls.Certificate
 	handler       http.Handler
 	otel          http.Handler
@@ -103,7 +103,7 @@ func parseOptions(opts []Option, noStore bool) options {
 	return o
 }
 
-func validateBase(cfg local.Server, handler http.Handler, hasTLS bool) error {
+func validateBase(cfg service.Server, handler http.Handler, hasTLS bool) error {
 	if hasTLS {
 		if err := ValidateHTTPS(cfg); err != nil {
 			return err
@@ -134,7 +134,7 @@ func checkAuthStartup(ctx context.Context, middleware func(http.Handler) http.Ha
 	return nil
 }
 
-func New(cfg local.Server, handler http.Handler, opts ...Option) (*Server, error) {
+func New(cfg service.Server, handler http.Handler, opts ...Option) (*Server, error) {
 	o := parseOptions(opts, false)
 	if err := validateBase(cfg, handler, o.tls != nil); err != nil {
 		return nil, err
@@ -152,7 +152,7 @@ func New(cfg local.Server, handler http.Handler, opts ...Option) (*Server, error
 
 func NewWithAuth(
 	ctx context.Context,
-	cfg local.Server,
+	cfg service.Server,
 	handler http.Handler,
 	middleware func(http.Handler) http.Handler,
 	ready func(context.Context) bool,
@@ -180,7 +180,7 @@ func NewWithAuth(
 }
 
 func finishServer(
-	cfg local.Server,
+	cfg service.Server,
 	handler http.Handler,
 	identity *tls.Certificate,
 	authMiddleware func(http.Handler) http.Handler,

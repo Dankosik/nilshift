@@ -32,7 +32,7 @@ import (
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -241,7 +241,7 @@ func newEventMailRecoverySuite(t *testing.T) *eventMailRecoverySuite {
 	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", mailserver.Config{
 		Postgres: cluster.Config("invitations_app"),
 		RPC: mailserver.ServerConfig{
-			Server: local.Server{ListenOn: rpcAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
+			Server: service.Server{ListenOn: rpcAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{
 				CAFile:   filepath.Join(certDir, "ca.pem"),
 				CertFile: filepath.Join(certDir, "server.pem"),

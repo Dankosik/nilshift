@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"example.com/backend/internal/platform/runtime/configerr"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func TestProviderFieldRequiresTypedMetadata(t *testing.T) {

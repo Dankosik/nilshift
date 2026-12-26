@@ -22,7 +22,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"example.com/backend/internal/platform/endpoint"
-	"example.com/backend/internal/platform/runtime/otelconfig"
+	"example.com/backend/internal/platform/service/otelconfig"
 	"example.com/backend/internal/platform/tlsroots"
 )
 
@@ -73,7 +73,7 @@ func (c Config) validateAndLoadRoots() (*x509.CertPool, error) {
 	return roots, nil
 }
 
-type Runtime struct {
+type Handle struct {
 	shutdownOnce               sync.Once
 	shutdownErr                error
 	tracerProvider             *sdktrace.TracerProvider
@@ -83,7 +83,7 @@ type Runtime struct {
 	client                     *http.Client
 }
 
-func Start(ctx context.Context, serviceName string, cfg Config) (*Runtime, error) {
+func Start(ctx context.Context, serviceName string, cfg Config) (*Handle, error) {
 	if !ValidServiceName(serviceName) {
 		return nil, fmt.Errorf("%w: invalid service name", ErrConfig)
 	}
@@ -91,21 +91,21 @@ func Start(ctx context.Context, serviceName string, cfg Config) (*Runtime, error
 		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
 		otel.SetTracerProvider(tp)
 		otelconfig.ConfigureTrace()
-		return &Runtime{tracerProvider: tp}, nil
+		return &Handle{tracerProvider: tp}, nil
 	}
 	roots, err := cfg.validateAndLoadRoots()
 	if err != nil {
 		return nil, err
 	}
-	rt := &Runtime{client: newCollectorClient(roots)}
-	if err := rt.startExport(ctx, serviceName, cfg); err != nil {
-		_ = rt.shutdown(context.WithoutCancel(ctx), exportTimeout)
+	tel := &Handle{client: newCollectorClient(roots)}
+	if err := tel.startExport(ctx, serviceName, cfg); err != nil {
+		_ = tel.shutdown(context.WithoutCancel(ctx), exportTimeout)
 		return nil, err
 	}
-	otel.SetTracerProvider(rt.tracerProvider)
+	otel.SetTracerProvider(tel.tracerProvider)
 	otelconfig.ConfigureTrace()
-	otel.SetMeterProvider(rt.meterProvider)
-	return rt, nil
+	otel.SetMeterProvider(tel.meterProvider)
+	return tel, nil
 }
 
 func newCollectorClient(roots *x509.CertPool) *http.Client {
@@ -133,7 +133,7 @@ func newCollectorClient(roots *x509.CertPool) *http.Client {
 	}
 }
 
-func (r *Runtime) startExport(ctx context.Context, serviceName string, cfg Config) error {
+func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config) error {
 	interval := defaultExportInterval
 	if cfg.ExportIntervalMillis > 0 {
 		interval = time.Duration(cfg.ExportIntervalMillis) * time.Millisecond
@@ -144,16 +144,16 @@ func (r *Runtime) startExport(ctx context.Context, serviceName string, cfg Confi
 	)
 	traceExp, err := otlptracehttp.New(ctx,
 		otlptracehttp.WithEndpoint(cfg.Endpoint),
-		otlptracehttp.WithHTTPClient(r.client),
+		otlptracehttp.WithHTTPClient(h.client),
 		otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: false}),
 		otlptracehttp.WithMaxResponseSize(maxCollectorResponse),
 	)
 	if err != nil {
 		return fmt.Errorf("%w: trace exporter initialization failed", ErrConfig)
 	}
-	r.traceExporter = traceExp
+	h.traceExporter = traceExp
 	batchTimeout := min(interval, 2*time.Second)
-	r.tracerProvider = sdktrace.NewTracerProvider(
+	h.tracerProvider = sdktrace.NewTracerProvider(
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.SampleRatio))),
 		sdktrace.WithBatcher(traceExp,
@@ -166,14 +166,14 @@ func (r *Runtime) startExport(ctx context.Context, serviceName string, cfg Confi
 
 	metricExp, err := otlpmetrichttp.New(ctx,
 		otlpmetrichttp.WithEndpoint(cfg.Endpoint),
-		otlpmetrichttp.WithHTTPClient(r.client),
+		otlpmetrichttp.WithHTTPClient(h.client),
 		otlpmetrichttp.WithRetry(otlpmetrichttp.RetryConfig{Enabled: false}),
 		otlpmetrichttp.WithMaxResponseSize(maxCollectorResponse),
 	)
 	if err != nil {
 		return fmt.Errorf("%w: metric exporter initialization failed", ErrConfig)
 	}
-	r.meterProvider = sdkmetric.NewMeterProvider(
+	h.meterProvider = sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(res),
 		sdkmetric.WithView(otelconfig.MetricViews()...),
 		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExp,
@@ -182,22 +182,22 @@ func (r *Runtime) startExport(ctx context.Context, serviceName string, cfg Confi
 			sdkmetric.WithProducer(NewSchedulerLatencyProducer()),
 		)),
 	)
-	r.unregisterRuntimeObservers, err = ObserveRuntime(r.meterProvider)
+	h.unregisterRuntimeObservers, err = ObserveRuntime(h.meterProvider)
 	if err != nil {
 		return fmt.Errorf("%w: runtime metric registration failed", ErrConfig)
 	}
 	return nil
 }
 
-func (r *Runtime) Shutdown(timeout time.Duration) error {
-	if r == nil {
+func (h *Handle) Shutdown(timeout time.Duration) error {
+	if h == nil {
 		return nil
 	}
-	r.shutdownOnce.Do(func() { r.shutdownErr = r.shutdown(context.Background(), timeout) })
-	return r.shutdownErr
+	h.shutdownOnce.Do(func() { h.shutdownErr = h.shutdown(context.Background(), timeout) })
+	return h.shutdownErr
 }
 
-func (r *Runtime) shutdown(parent context.Context, timeout time.Duration) error {
+func (h *Handle) shutdown(parent context.Context, timeout time.Duration) error {
 	if timeout <= 0 {
 		timeout = defaultShutdownWait
 	}
@@ -205,25 +205,25 @@ func (r *Runtime) shutdown(parent context.Context, timeout time.Duration) error 
 	defer cancel()
 	var wg sync.WaitGroup
 	var metricErr error
-	if r.meterProvider != nil {
+	if h.meterProvider != nil {
 		wg.Go(func() {
-			metricErr = r.meterProvider.Shutdown(ctx)
+			metricErr = h.meterProvider.Shutdown(ctx)
 		})
 	}
 	var err error
-	if r.tracerProvider != nil {
-		err = r.tracerProvider.Shutdown(ctx)
-		if err != nil && r.traceExporter != nil {
-			err = errors.Join(err, r.traceExporter.Shutdown(ctx))
+	if h.tracerProvider != nil {
+		err = h.tracerProvider.Shutdown(ctx)
+		if err != nil && h.traceExporter != nil {
+			err = errors.Join(err, h.traceExporter.Shutdown(ctx))
 		}
 	}
 	wg.Wait()
-	if r.unregisterRuntimeObservers != nil {
-		r.unregisterRuntimeObservers()
+	if h.unregisterRuntimeObservers != nil {
+		h.unregisterRuntimeObservers()
 	}
 	err = errors.Join(metricErr, err)
-	if r.client != nil {
-		r.client.CloseIdleConnections()
+	if h.client != nil {
+		h.client.CloseIdleConnections()
 	}
 	return err
 }

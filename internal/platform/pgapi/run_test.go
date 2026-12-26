@@ -11,7 +11,7 @@ import (
 
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres/postgrestest"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )

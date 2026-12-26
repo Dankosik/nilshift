@@ -116,7 +116,7 @@ require (
 }
 
 func TestCheckRuntimeDepsBansJsonIterator(t *testing.T) {
-	err := checkRuntimeDeps(testModulePrefix, testModulePrefix+"internal/platform/runtime", "internal/platform/runtime", []string{"github.com/json-iterator/go"})
+	err := checkRuntimeDeps(testModulePrefix, testModulePrefix+"internal/platform/service", "internal/platform/service", []string{"github.com/json-iterator/go"})
 	if err == nil || !strings.Contains(err.Error(), "json-iterator") {
 		t.Fatalf("expected banned module error, got %v", err)
 	}
@@ -133,7 +133,7 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 			pkg: listedPackage{
 				ImportPath: testModulePrefix + "internal/platform/web_test [" + testModulePrefix + "internal/platform/web.test]",
 				ForTest:    testModulePrefix + "internal/platform/web",
-				Imports:    []string{testModulePrefix + "internal/platform/runtime/oteltest"},
+				Imports:    []string{testModulePrefix + "internal/platform/service/oteltest"},
 				Deps:       []string{"testing"},
 			},
 		},
@@ -150,7 +150,7 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 			name: "platform_helper_may_link_testing",
 			pkg: listedPackage{
 				ImportPath: testModulePrefix + "internal/platform/peer/peertest",
-				Imports:    []string{testModulePrefix + "internal/platform/runtime/oteltest"},
+				Imports:    []string{testModulePrefix + "internal/platform/service/oteltest"},
 				Deps:       []string{"testing"},
 			},
 		},
@@ -158,7 +158,7 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 			name: "tests_fixture_may_link_testing",
 			pkg: listedPackage{
 				ImportPath: testModulePrefix + "tests/fixtures/probe",
-				Imports:    []string{testModulePrefix + "internal/platform/runtime/oteltest"},
+				Imports:    []string{testModulePrefix + "internal/platform/service/oteltest"},
 				Deps:       []string{"testing"},
 			},
 		},
@@ -166,7 +166,7 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 			name: "platform_prod_cannot_link_helper",
 			pkg: listedPackage{
 				ImportPath: testModulePrefix + "internal/platform/web",
-				Deps:       []string{testModulePrefix + "internal/platform/runtime/oteltest"},
+				Deps:       []string{testModulePrefix + "internal/platform/service/oteltest"},
 			},
 			wantErr: "oteltest",
 		},

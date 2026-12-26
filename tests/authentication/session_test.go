@@ -20,7 +20,7 @@ import (
 
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
-	local "example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	identitytest "example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/probe"
@@ -30,7 +30,7 @@ func captureLogs(t testing.TB) *probe.SyncBuffer {
 	t.Helper()
 	buf := &probe.SyncBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(buf))
+	slog.SetDefault(service.NewLogger(buf))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }
@@ -99,7 +99,7 @@ func (f sessionTest) withPool(t *testing.T, cfg *pgxpool.Config) *sessionReplica
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	server, err := web.New(local.Config{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}.Server(), srv.Handler(mux))
+	server, err := web.New(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}.Server(), srv.Handler(mux))
 	if err != nil {
 		t.Fatal(err)
 	}

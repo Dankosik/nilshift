@@ -47,7 +47,7 @@ import (
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -299,7 +299,7 @@ func (e *bookingMailEnv) runWorkerUntil(t *testing.T, maxWorkers int, cond strin
 }
 
 func TestBookingMailDelivery(t *testing.T) {
-	checkedInWorker, err := local.Load[resendworker.Config]("../jobs/cmd/worker/worker.yaml")
+	checkedInWorker, err := service.Load[resendworker.Config]("../jobs/cmd/worker/worker.yaml")
 	check(t, err)
 	if checkedInWorker.Postgres.Database != "booking" || checkedInWorker.Postgres.User != "booking_worker" ||
 		checkedInWorker.MaxWorkers != 2 || checkedInWorker.Mail.BaseURL != "https://127.0.0.1:9444" {
@@ -495,7 +495,7 @@ func TestBookingHTTPAndRPCMailDelivery(t *testing.T) {
 	rpcAddr := bookingFreeAddr(t)
 	rpcCfg := bookingrpc.ServerConfig{
 		Delivery: &bookingrpc.Delivery{Attach: producer.Attach},
-		Server: local.Server{
+		Server: service.Server{
 			ListenOn: rpcAddr, TimeoutMillis: 2000,
 			MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 5000,
 		},

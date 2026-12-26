@@ -13,18 +13,18 @@ import (
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )
 
 type Config struct {
-	local.Config `yaml:",inline"`
-	Postgres     postgres.Config   `yaml:"Postgres"`
-	Telemetry    *telemetry.Config `yaml:"Telemetry"`
-	TenantID     string            `yaml:"TenantID"`
-	PrincipalID  string            `yaml:"PrincipalID"`
+	service.LocalConfig `yaml:",inline"`
+	Postgres            postgres.Config   `yaml:"Postgres"`
+	Telemetry           *telemetry.Config `yaml:"Telemetry"`
+	TenantID            string            `yaml:"TenantID"`
+	PrincipalID         string            `yaml:"PrincipalID"`
 }
 
 var ErrConfig = errors.New("configuration_invalid")
@@ -54,11 +54,11 @@ func Failure(err error) string {
 }
 
 func LoadConfig(args []string) (Config, error) {
-	file, err := local.ParseConfigFlag("payments-api", "", args)
+	file, err := service.ParseConfigFlag("payments-api", "", args)
 	if err != nil {
 		return Config{}, ErrConfig
 	}
-	c, err := local.Load[Config](file)
+	c, err := service.Load[Config](file)
 	if err != nil {
 		if errors.Is(err, telemetry.ErrConfig) {
 			return Config{}, fmt.Errorf("%w: %w", ErrConfig, telemetry.ErrConfig)
@@ -69,7 +69,7 @@ func LoadConfig(args []string) (Config, error) {
 }
 
 func (c Config) Validate() error {
-	if err := c.Config.Validate(); err != nil {
+	if err := c.LocalConfig.Validate(); err != nil {
 		return err
 	}
 	if time.Duration(c.TimeoutMillis)*time.Millisecond <= svc.WriteReserve {
@@ -86,16 +86,16 @@ func (c Config) Validate() error {
 	return nil
 }
 
-func Mount(c local.Config, service *svc.Service, actor svc.Actor) (*web.Server, error) {
-	if service == nil {
+func Mount(c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) (*web.Server, error) {
+	if paymentSvc == nil {
 		return nil, ErrConfig
 	}
 	mux := http.NewServeMux()
-	api.HandlerWithOptions(&demoServer{service: service, actor: actor, limit: c.MaxBytes}, api.StdHTTPServerOptions{
+	api.HandlerWithOptions(&demoServer{service: paymentSvc, actor: actor, limit: c.MaxBytes}, api.StdHTTPServerOptions{
 		BaseRouter:       mux,
 		ErrorHandlerFunc: web.BindingError,
 	})
-	return web.New(c.Server(), mux, web.WithNoStore(), web.WithReady(service.Ready))
+	return web.New(c.Server(), mux, web.WithNoStore(), web.WithReady(paymentSvc.Ready))
 }
 
 func Run(ctx context.Context, c Config) error {
@@ -106,14 +106,14 @@ func Run(ctx context.Context, c Config) error {
 		Owner: "payments", ServiceName: "payments-api", StartupTimeout: 10 * time.Second,
 		Postgres: c.Postgres, Telemetry: c.Telemetry,
 	}, func(startup context.Context, pool *pgxpool.Pool) (*web.Server, func(), error) {
-		service, err := svc.New(pool)
+		paymentSvc, err := svc.New(pool)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := service.CheckAccess(startup); err != nil {
+		if err := paymentSvc.CheckAccess(startup); err != nil {
 			return nil, nil, err
 		}
-		server, err := Mount(c.Config, service, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
+		server, err := Mount(c.LocalConfig, paymentSvc, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
 		return server, nil, err
 	})
 }

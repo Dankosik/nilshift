@@ -3,11 +3,11 @@ package main
 import (
 	"testing"
 
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestLoadsCheckedInConfig(t *testing.T) {
-	c, err := local.Load[local.Config]("../../etc/rates.yaml")
+	c, err := service.Load[service.LocalConfig]("../../etc/rates.yaml")
 	if err != nil {
 		t.Fatalf("load rates.yaml: %v", err)
 	}

@@ -21,7 +21,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -35,7 +35,7 @@ func TestPaymentReceipt(t *testing.T) {
 	_, err := migrate.Run(ctx, opts)
 	check(t, err)
 	admin := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
-	service, err := svc.New(openPool(t, "payments", cluster.Config("payments_app")))
+	paymentSvc, err := svc.New(openPool(t, "payments", cluster.Config("payments_app")))
 	check(t, err)
 	actor := svc.Actor{TenantID: uuid.New().String(), PrincipalID: uuid.New().String()}
 	key := uuid.New().String()
@@ -45,7 +45,7 @@ func TestPaymentReceipt(t *testing.T) {
 	}
 	var logs probe.SyncBuffer
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(&logs))
+	slog.SetDefault(service.NewLogger(&logs))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	var wg sync.WaitGroup
@@ -63,7 +63,7 @@ func TestPaymentReceipt(t *testing.T) {
 	for i := range attempts {
 		wg.Go(func() {
 			a := &attempts[i]
-			a.result, a.outcome, a.err = service.StartPayment(ctx, actor, key, req)
+			a.result, a.outcome, a.err = paymentSvc.StartPayment(ctx, actor, key, req)
 		})
 	}
 	pgtest.AwaitSQL(t, admin, 2*time.Second, 5*time.Millisecond, `SELECT count(*)=2 FROM pg_locks
@@ -88,9 +88,9 @@ func TestPaymentReceipt(t *testing.T) {
 		t.Fatal("expected one payment, its settlement job and one token-free receipt")
 	}
 
-	srv, err := app.Mount(local.Config{
+	srv, err := app.Mount(service.LocalConfig{
 		Profile: "local", ListenOn: freePort(t), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 16,
-	}, service, actor)
+	}, paymentSvc, actor)
 	check(t, err)
 	api := httptest.NewServer(srv)
 	defer api.Close()
@@ -145,7 +145,7 @@ func TestPaymentReceipt(t *testing.T) {
 	legacy.OrderID = ""
 	_, err = admin.Exec(ctx, `UPDATE app.request_receipt SET response=response-'order_id', intent=intent-'order_id'`)
 	check(t, err)
-	got, outcome, err := service.StartPayment(ctx, actor, key, legacy)
+	got, outcome, err := paymentSvc.StartPayment(ctx, actor, key, legacy)
 	check(t, err)
 	want := a.result
 	want.OrderID = ""
@@ -154,7 +154,7 @@ func TestPaymentReceipt(t *testing.T) {
 	}
 	refuse := func(want error) {
 		t.Helper()
-		got, outcome, err := service.StartPayment(ctx, actor, key, req)
+		got, outcome, err := paymentSvc.StartPayment(ctx, actor, key, req)
 		if !errors.Is(err, want) || got != (svc.AcceptedPayment{}) || outcome != "" {
 			t.Fatalf("replay = %+v %q %v, want only %v", got, outcome, err, want)
 		}

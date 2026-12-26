@@ -26,7 +26,7 @@ import (
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -67,19 +67,19 @@ func TestPaymentsReconciliation(t *testing.T) {
 	_, err = db.Exec(ctx, `UPDATE app.payments SET status='pending', dispatch_count=0, uncertain_since=NULL
 		WHERE payment_id IN ($1, $2, $3)`, deadline, late, finalized)
 	check(t, err)
-	service, err := svc.New(openPool(t, "payments", c.Config("payments_app")))
+	paymentSvc, err := svc.New(openPool(t, "payments", c.Config("payments_app")))
 	check(t, err)
-	if !errors.Is(service.CheckAccess(ctx), postgres.ErrTarget) {
+	if !errors.Is(paymentSvc.CheckAccess(ctx), postgres.ErrTarget) {
 		t.Fatal("API accepted a database without payment review access")
 	}
 	var owner svc.Actor
 	check(t, db.QueryRow(ctx, "SELECT tenant_id::text, principal_id::text FROM app.payments WHERE payment_id=$1", overdue).Scan(&owner.TenantID, &owner.PrincipalID))
 	_, err = migrate.Run(ctx, opts)
 	check(t, err)
-	check(t, service.CheckAccess(ctx))
-	handler, err := app.Mount(local.Config{
+	check(t, paymentSvc.CheckAccess(ctx))
+	handler, err := app.Mount(service.LocalConfig{
 		Profile: "local", ListenOn: freePort(t), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 16,
-	}, service, owner)
+	}, paymentSvc, owner)
 	check(t, err)
 	api := httptest.NewServer(handler)
 	defer api.Close()

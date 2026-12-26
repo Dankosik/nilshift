@@ -14,7 +14,7 @@ import (
 	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const (

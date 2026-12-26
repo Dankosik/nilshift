@@ -18,13 +18,13 @@ import (
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )
 
 func TestMountedPaymentValidationGuards(t *testing.T) {
-	srv, err := app.Mount(local.Config{
+	srv, err := app.Mount(service.LocalConfig{
 		Profile:       "local",
 		ListenOn:      "127.0.0.1:18090",
 		TimeoutMillis: 2000,

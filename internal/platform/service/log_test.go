@@ -1,4 +1,4 @@
-package local_test
+package service_test
 
 import (
 	"bytes"
@@ -16,8 +16,8 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/correlation"
 )
 
 type redactedSecret struct {
@@ -82,13 +82,13 @@ func TestHandlerPassesSlogtest(t *testing.T) {
 
 func TestLoggerRedactsSecretsAndCorrelatesContext(t *testing.T) {
 	t.Run("nil_writer_discards_without_panic", func(t *testing.T) {
-		logger := local.NewLogger(nil)
+		logger := service.NewLogger(nil)
 		logger.InfoContext(t.Context(), "discarded", slog.String("invoice_id", "inv-0"))
 	})
 
 	t.Run("domain_fields_preserved_and_debug_filtered", func(t *testing.T) {
 		var buf bytes.Buffer
-		logger := local.NewLogger(&buf)
+		logger := service.NewLogger(&buf)
 		logger.DebugContext(t.Context(), "ignored_debug", slog.String("invoice_id", "inv-debug"))
 		logger.InfoContext(t.Context(), "invoice_created",
 			slog.String("invoice_id", "inv-123"),
@@ -139,7 +139,7 @@ func TestLoggerRedactsSecretsAndCorrelatesContext(t *testing.T) {
 			"webhook_signature",
 		}
 		var buf bytes.Buffer
-		logger := local.NewLogger(&buf).With(
+		logger := service.NewLogger(&buf).With(
 			slog.String("service", "billing"),
 			slog.String("with_client_secret", canary+"-with"),
 		)
@@ -201,7 +201,7 @@ func TestLoggerRedactsSecretsAndCorrelatesContext(t *testing.T) {
 		const canary = "struct-secret-canary"
 		var nilPtr *redactedPointerSecret
 		var buf bytes.Buffer
-		logger := local.NewLogger(&buf)
+		logger := service.NewLogger(&buf)
 		logger.InfoContext(t.Context(), "provider_loaded",
 			slog.Any("val", redactedSecret{Raw: canary + "-val"}),
 			slog.Any("ptr", &redactedPointerSecret{Raw: canary + "-ptr"}),
@@ -239,7 +239,7 @@ func TestLoggerRedactsSecretsAndCorrelatesContext(t *testing.T) {
 		ctx = correlation.WithOperationRef(ctx, wantRef)
 
 		var buf syncLogBuffer
-		base := local.NewLogger(&buf)
+		base := service.NewLogger(&buf)
 		withAttrs := base.With(slog.String("service", "orders"))
 		grouped := withAttrs.WithGroup("http").With(
 			slog.String("route", "/v1/orders"),
@@ -320,14 +320,14 @@ func TestLoggerRedactsSecretsAndCorrelatesContext(t *testing.T) {
 }
 
 func TestGOGCPercentDecoding(t *testing.T) {
-	if got, ok := local.GOGCPercent(metrics.Value{}); ok || got != 0 {
+	if got, ok := service.GOGCPercent(metrics.Value{}); ok || got != 0 {
 		t.Fatalf("unavailable GOGC = (%d, %t), want (0, false)", got, ok)
 	}
 	prev := debug.SetGCPercent(0)
 	t.Cleanup(func() { debug.SetGCPercent(prev) })
-	samples := []metrics.Sample{{Name: local.MetricGOGC}}
+	samples := []metrics.Sample{{Name: service.MetricGOGC}}
 	metrics.Read(samples)
-	if got, ok := local.GOGCPercent(samples[0].Value); !ok || got != 0 {
+	if got, ok := service.GOGCPercent(samples[0].Value); !ok || got != 0 {
 		t.Fatalf("zero GOGC = (%d, %t), want (0, true)", got, ok)
 	}
 }
@@ -340,7 +340,7 @@ func TestLogRuntimeEnvelope(t *testing.T) {
 
 	var buf bytes.Buffer
 	prevLogger := slog.Default()
-	slog.SetDefault(local.NewLogger(&buf))
+	slog.SetDefault(service.NewLogger(&buf))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	t.Run("unlimited_omits_gomemlimit_bytes_without_mutating", func(t *testing.T) {
@@ -348,7 +348,7 @@ func TestLogRuntimeEnvelope(t *testing.T) {
 		debug.SetMemoryLimit(math.MaxInt64)
 		debug.SetGCPercent(150)
 
-		local.LogRuntime(t.Context(), "http")
+		service.LogRuntime(t.Context(), "http")
 
 		entries := parseJSONLines(t, buf.Bytes())
 		if len(entries) != 1 {
@@ -376,7 +376,7 @@ func TestLogRuntimeEnvelope(t *testing.T) {
 		debug.SetMemoryLimit(wantLimit)
 		debug.SetGCPercent(-1)
 
-		local.LogRuntime(t.Context(), "worker")
+		service.LogRuntime(t.Context(), "worker")
 
 		entries := parseJSONLines(t, buf.Bytes())
 		if len(entries) != 1 {

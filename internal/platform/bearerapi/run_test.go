@@ -12,7 +12,7 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service/oteltest"
 )
 
 func TestFailedAssemblyReleasesResources(t *testing.T) {

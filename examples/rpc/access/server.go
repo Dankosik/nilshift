@@ -11,7 +11,7 @@ import (
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 type Grant = delegation.Grant
@@ -30,7 +30,7 @@ type Profile struct {
 	DelegatorClientID string
 }
 
-func NewServer(c local.Server, tls peer.TLS, profile Profile, rates ratesv1.RatesServiceServer) (*peer.Server, error) {
+func NewServer(c service.Server, tls peer.TLS, profile Profile, rates ratesv1.RatesServiceServer) (*peer.Server, error) {
 	if rates == nil {
 		return nil, errors.New("rates service implementation is required")
 	}

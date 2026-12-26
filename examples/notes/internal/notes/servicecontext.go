@@ -10,15 +10,15 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/redis"
-	local "example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
 type Config struct {
-	local.Config    `yaml:",inline"`
-	Postgres        *postgres.Config `yaml:"Postgres"`
-	Cache           *redis.Config    `yaml:"Cache"`
-	ImmutableSource bool             `yaml:"ImmutableSource"`
+	service.LocalConfig `yaml:",inline"`
+	Postgres            *postgres.Config `yaml:"Postgres"`
+	Cache               *redis.Config    `yaml:"Cache"`
+	ImmutableSource     bool             `yaml:"ImmutableSource"`
 }
 
 type ServiceContext struct {

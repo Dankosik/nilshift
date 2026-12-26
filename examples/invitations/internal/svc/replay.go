@@ -9,7 +9,7 @@ import (
 
 	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const (

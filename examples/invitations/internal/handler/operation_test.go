@@ -22,7 +22,7 @@ import (
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -136,16 +136,16 @@ func startServerWithLimit(t *testing.T, maxBytes int64) (*httptest.Server, *stub
 			return api.Invitation{}, svc.ErrNotFound
 		},
 	}
-	service := &svc.ServiceContext{
+	svcCtx := &svc.ServiceContext{
 		MaxBytes:  maxBytes,
 		Auth:      authenticate,
 		Authorize: authorize,
 		Create:    st.create,
 		Get:       st.get,
 	}
-	cfg := local.Config{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 2, MaxBytes: service.MaxBytes, TimeoutMillis: 2000}
+	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 2, MaxBytes: svcCtx.MaxBytes, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
-	handler.Mount(mux, service)
+	handler.Mount(mux, svcCtx)
 	server, err := web.New(cfg.Server(), mux, web.WithNoStore())
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +397,7 @@ func TestInvitationBodyLimit(t *testing.T) {
 }
 
 func TestInvitationBodyLimitCapturedOnMount(t *testing.T) {
-	service := &svc.ServiceContext{
+	svcCtx := &svc.ServiceContext{
 		MaxBytes:  int64(len(payload)),
 		Auth:      authenticate,
 		Authorize: authorize,
@@ -406,8 +406,8 @@ func TestInvitationBodyLimitCapturedOnMount(t *testing.T) {
 		},
 	}
 	mux := http.NewServeMux()
-	handler.Mount(mux, service)
-	service.MaxBytes++
+	handler.Mount(mux, svcCtx)
+	svcCtx.MaxBytes++
 
 	for _, tc := range []struct {
 		body string
@@ -458,7 +458,7 @@ func TestOperationErrors(t *testing.T) {
 	s, st := startServer(t)
 	var logs syncLogBuffer
 	prevLog := slog.Default()
-	slog.SetDefault(local.NewLogger(&logs))
+	slog.SetDefault(service.NewLogger(&logs))
 	t.Cleanup(func() { slog.SetDefault(prevLog) })
 	defer s.Close()
 	for i, tc := range []struct {

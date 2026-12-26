@@ -19,7 +19,7 @@ import (
 	"example.com/backend/examples/invitations/internal/handler"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -41,11 +41,11 @@ func (b observedBody) Read(p []byte) (int, error) {
 	return b.ReadCloser.Read(p)
 }
 
-func mountInvitations(t *testing.T, service *svc.ServiceContext, ready func(context.Context) bool, reads *atomic.Int32) *httptest.Server {
+func mountInvitations(t *testing.T, svcCtx *svc.ServiceContext, ready func(context.Context) bool, reads *atomic.Int32) *httptest.Server {
 	t.Helper()
-	cfg := local.Config{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 2, MaxBytes: service.MaxBytes, TimeoutMillis: 2000}
+	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 2, MaxBytes: svcCtx.MaxBytes, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
-	handler.Mount(mux, service)
+	handler.Mount(mux, svcCtx)
 	opts := []web.Option{web.WithNoStore()}
 	if ready != nil {
 		opts = append(opts, web.WithReady(ready))

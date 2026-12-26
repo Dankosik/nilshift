@@ -13,13 +13,13 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/httpapi"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestMainValidatesBeforeMount(t *testing.T) {
 	if file := os.Getenv("HTTPAPI_TEST_CONFIG"); file != "" {
 		os.Args = []string{"counter"}
-		mount := func(mux *http.ServeMux, cfg local.Config) {
+		mount := func(mux *http.ServeMux, cfg service.LocalConfig) {
 			mux.HandleFunc("GET /count", func(http.ResponseWriter, *http.Request) {})
 			if _, err := fmt.Fprintln(os.Stdout, "mounted", cfg.Profile, cfg.TimeoutMillis, cfg.MaxBytes, cfg.MaxConcurrent); err != nil {
 				t.Fatal(err)

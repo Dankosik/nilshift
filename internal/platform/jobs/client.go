@@ -16,7 +16,7 @@ import (
 
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime/configerr"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/worker"
 )
 

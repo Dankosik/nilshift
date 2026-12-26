@@ -13,7 +13,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
-	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/service/correlation"
 )
 
 func BenchmarkTraceMetadata(b *testing.B) {

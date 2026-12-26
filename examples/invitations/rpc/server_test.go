@@ -23,8 +23,8 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/oteltest"
 )
 
 type commitStream struct {
@@ -103,7 +103,7 @@ func TestRPCErrorSourceAccessObservation(t *testing.T) {
 	}
 
 	stub := &errorInjectServer{}
-	srv, err := peer.NewServer(local.Config{
+	srv, err := peer.NewServer(service.LocalConfig{
 		Profile: "local", ListenOn: addr, TimeoutMillis: 1500, MaxBytes: 4096, MaxConcurrent: 4,
 	}, func(g *grpc.Server) {
 		invitationsv1.RegisterInvitationsServiceServer(g, stub)
@@ -112,7 +112,7 @@ func TestRPCErrorSourceAccessObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	prevLog := slog.Default()
-	slog.SetDefault(local.NewLogger(io.Discard))
+	slog.SetDefault(service.NewLogger(io.Discard))
 	t.Cleanup(func() { slog.SetDefault(prevLog) })
 
 	serveDone := make(chan error, 1)

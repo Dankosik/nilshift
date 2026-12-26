@@ -16,7 +16,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/semconv/v1.45.0/goconv"
 
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 const runtimeScopeName = "example.com/backend/internal/platform/telemetry/runtime"
@@ -48,7 +48,7 @@ func ObserveRuntime(provider metric.MeterProvider) (unregister func(), err error
 		return nil, err
 	}
 	instruments = append(instruments, memoryLimit.Inst())
-	idxMemLimit := addSample(local.MetricGOMEMLIMIT)
+	idxMemLimit := addSample(service.MetricGOMEMLIMIT)
 
 	memoryGCGoal, err := goconv.NewMemoryGCGoal(meter)
 	if err != nil {
@@ -93,14 +93,14 @@ func ObserveRuntime(provider metric.MeterProvider) (unregister func(), err error
 		return nil, err
 	}
 	instruments = append(instruments, processorLimit.Inst())
-	idxProcessorLimit := addSample(local.MetricGOMAXPROCS)
+	idxProcessorLimit := addSample(service.MetricGOMAXPROCS)
 
 	configGOGC, err := goconv.NewConfigGogc(meter)
 	if err != nil {
 		return nil, err
 	}
 	instruments = append(instruments, configGOGC.Inst())
-	idxConfigGOGC := addSample(local.MetricGOGC)
+	idxConfigGOGC := addSample(service.MetricGOGC)
 
 	gauges := [...]struct {
 		sample            int
@@ -163,7 +163,7 @@ func ObserveRuntime(provider metric.MeterProvider) (unregister func(), err error
 		o.ObserveInt64(memoryUsed.Inst(), clampInt64(stacks), memStackOpt)
 		o.ObserveInt64(memoryUsed.Inst(), clampInt64(other), memOtherOpt)
 
-		if limit, configured := local.ConfiguredMemoryLimit(samples[idxMemLimit].Value); configured {
+		if limit, configured := service.ConfiguredMemoryLimit(samples[idxMemLimit].Value); configured {
 			o.ObserveInt64(memoryLimit.Inst(), limit)
 		}
 		o.ObserveInt64(memoryGCGoal.Inst(), clampInt64(readUint64(samples[idxMemGCGoal])))
@@ -176,8 +176,8 @@ func ObserveRuntime(provider metric.MeterProvider) (unregister func(), err error
 		o.ObserveFloat64(cpuTime.Inst(), readFloat64(samples[idxCPUIdle]), cpuIdleOpt)
 
 		o.ObserveInt64(goroutineCount.Inst(), clampInt64(readUint64(samples[idxGoroutines])))
-		o.ObserveInt64(processorLimit.Inst(), local.ProcessorLimit(samples[idxProcessorLimit].Value))
-		if percent, ok := local.GOGCPercent(samples[idxConfigGOGC].Value); ok {
+		o.ObserveInt64(processorLimit.Inst(), service.ProcessorLimit(samples[idxProcessorLimit].Value))
+		if percent, ok := service.GOGCPercent(samples[idxConfigGOGC].Value); ok {
 			o.ObserveInt64(configGOGC.Inst(), percent)
 		}
 

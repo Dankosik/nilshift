@@ -18,15 +18,15 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 )
 
 const maxPortalBytes = 4096
 
 type Config struct {
-	Server     local.Server
+	Server     service.Server
 	TLS        web.TLS
 	Profile    identity.Profile
 	TargetName string
@@ -37,7 +37,7 @@ func Mount(ctx context.Context, cfg Config, trust *identity.Trust, exchanger *de
 	if exchanger == nil || client == nil || cfg.TargetName == "" || !exchanger.HasTarget(cfg.TargetName) {
 		return nil, errors.New("booking portal requires an exchanger with the target name and an RPC client")
 	}
-	const reserved = svc.WriteReserve + local.CallerReserve
+	const reserved = svc.WriteReserve + service.CallerReserve
 	if cfg.Server.TimeoutMillis <= reserved.Milliseconds() {
 		return nil, fmt.Errorf("booking portal TimeoutMillis must exceed %d for reservation writes", reserved.Milliseconds())
 	}
@@ -90,7 +90,7 @@ func createPortalHandler(limit int64, target string, exchanger *delegation.Excha
 			return
 		}
 
-		stageCtx, cancel := rpcclient.WithReserve(r.Context(), local.CallerReserve)
+		stageCtx, cancel := rpcclient.WithReserve(r.Context(), service.CallerReserve)
 		defer cancel()
 
 		creds, err := exchanger.Exchange(stageCtx, target, scopes...)
@@ -141,7 +141,7 @@ func getPortalHandler(target string, exchanger *delegation.Exchanger, client boo
 			return
 		}
 
-		stageCtx, cancel := rpcclient.WithReserve(r.Context(), local.CallerReserve)
+		stageCtx, cancel := rpcclient.WithReserve(r.Context(), service.CallerReserve)
 		defer cancel()
 
 		creds, err := exchanger.Exchange(stageCtx, target, scopes...)

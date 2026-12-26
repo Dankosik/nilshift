@@ -3,11 +3,11 @@ package main_test
 import (
 	"testing"
 
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestLoadsCheckedInConfig(t *testing.T) {
-	c, err := local.Load[local.Config]("../../etc/standalone.yaml")
+	c, err := service.Load[service.LocalConfig]("../../etc/standalone.yaml")
 	if err != nil {
 		t.Fatalf("load standalone.yaml: %v", err)
 	}

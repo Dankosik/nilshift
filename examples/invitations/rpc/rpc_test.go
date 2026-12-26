@@ -24,7 +24,7 @@ import (
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer/peertest"
-	local "example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -51,7 +51,7 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 		}
 		for _, timeout := range []int64{500, svc.WriteReserve.Milliseconds()} {
 			if _, err := invitationsrpc.NewServer(t.Context(), invitationsrpc.ServerConfig{
-				Server: local.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: timeout, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
+				Server: service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: timeout, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
 				TeamID: uuid.New().String(),
 			}, nil, nil); err == nil || !strings.Contains(err.Error(), "TimeoutMillis") {
 				t.Fatalf("timeout=%d: got %v, want TimeoutMillis rejection", timeout, err)
@@ -150,7 +150,7 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 
 	t.Run("portal_unknown_target", func(t *testing.T) {
 		if _, err := invitationsrpc.MountPortal(t.Context(), invitationsrpc.PortalConfig{
-			Server:     local.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
+			Server:     service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
 			TLS:        web.TLS{CertFile: certFile, KeyFile: keyFile},
 			Profile:    identity.Profile{ClientID: "frontend-web", Audience: "portal-api"},
 			TargetName: "missing-target",
@@ -160,13 +160,13 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 	})
 
 	portal := invitationsrpc.PortalConfig{
-		Server:     local.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
+		Server:     service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
 		TLS:        web.TLS{CertFile: certFile, KeyFile: keyFile},
 		Profile:    identity.Profile{ClientID: "frontend-web", Audience: "portal-api"},
 		TargetName: "invitations",
 	}
 	tooShort := portal
-	tooShort.Server.TimeoutMillis = (svc.WriteReserve + local.CallerReserve).Milliseconds()
+	tooShort.Server.TimeoutMillis = (svc.WriteReserve + service.CallerReserve).Milliseconds()
 	if _, err := invitationsrpc.MountPortal(t.Context(), tooShort, trust, ex, client); err == nil {
 		t.Fatal("portal accepted a timeout with no remaining write budget")
 	}

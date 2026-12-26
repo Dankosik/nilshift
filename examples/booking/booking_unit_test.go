@@ -22,8 +22,8 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -120,7 +120,7 @@ func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 			Customer: func(context.Context) (uuid.UUID, error) { return uuid.Nil(), pgconn.ErrConnClosed },
 		})
 		server, err := web.New(
-			local.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096},
+			service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096},
 			mux,
 			web.WithNoStore(),
 		)
@@ -227,7 +227,7 @@ func TestCreateReservationHandlerFailsClosedWithoutCaller(t *testing.T) {
 		},
 	})
 	server, err := web.New(
-		local.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096},
+		service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096},
 		mux,
 		web.WithNoStore(),
 	)

@@ -18,7 +18,7 @@ import (
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )
@@ -26,11 +26,11 @@ import (
 var ErrConfig = errors.New("configuration_invalid")
 
 type Config struct {
-	local.Server `yaml:",inline"`
-	TLS          web.TLS           `yaml:"TLS"`
-	Postgres     postgres.Config   `yaml:"Postgres"`
-	Telemetry    *telemetry.Config `yaml:"Telemetry"`
-	Identity     struct {
+	service.Server `yaml:",inline"`
+	TLS            web.TLS           `yaml:"TLS"`
+	Postgres       postgres.Config   `yaml:"Postgres"`
+	Telemetry      *telemetry.Config `yaml:"Telemetry"`
+	Identity       struct {
 		identity.TrustSource `yaml:",inline"`
 		identity.Profile     `yaml:",inline"`
 	} `yaml:"Identity"`
@@ -54,7 +54,7 @@ func (c Config) base() Config { return c }
 type Mount[C Settings] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (Checks, error)
 
 func Main[C Settings](opts Options, mount Mount[C]) {
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := execute(ctx, opts, os.Args[1:], mount)
 	stop()
@@ -66,11 +66,11 @@ func Main[C Settings](opts Options, mount Mount[C]) {
 }
 
 func execute[C Settings](ctx context.Context, opts Options, args []string, mount Mount[C]) error {
-	file, err := local.ParseConfigFlag(opts.Owner, "", args)
+	file, err := service.ParseConfigFlag(opts.Owner, "", args)
 	if err != nil {
 		return ErrConfig
 	}
-	c, err := local.Load[C](file)
+	c, err := service.Load[C](file)
 	if err != nil {
 		return ErrConfig
 	}

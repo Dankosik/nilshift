@@ -31,9 +31,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/otelconfig"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/otelconfig"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -70,7 +70,7 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 	t.Helper()
 	buf := &syncLogBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(buf))
+	slog.SetDefault(service.NewLogger(buf))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }
@@ -78,12 +78,12 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 func discardLogs(t testing.TB) {
 	t.Helper()
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(io.Discard))
+	slog.SetDefault(service.NewLogger(io.Discard))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 }
 
-func config() local.Config {
-	return local.Config{
+func config() service.LocalConfig {
+	return service.LocalConfig{
 		Profile: "local", ListenOn: "127.0.0.1:8080",
 		TimeoutMillis: 100, MaxBytes: 256, MaxConcurrent: 1,
 	}
@@ -94,7 +94,7 @@ func mounted(t *testing.T, ready func(context.Context) bool, register func(*http
 	return mountConfig(t, config(), ready, register, opts...)
 }
 
-func mountConfig(t *testing.T, c local.Config, ready func(context.Context) bool, register func(*http.ServeMux), opts ...web.Option) *web.Server {
+func mountConfig(t *testing.T, c service.LocalConfig, ready func(context.Context) bool, register func(*http.ServeMux), opts ...web.Option) *web.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	if register != nil {
@@ -1402,7 +1402,7 @@ func TestNewProtectedTrustAndHealthProbeBoundaries(t *testing.T) {
 	expiredFiles := writeProtectedCertPair(t, dir, "expired", now.Add(-2*time.Hour), now.Add(-time.Minute), []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 	futureFiles := writeProtectedCertPair(t, dir, "future", now.Add(time.Hour), now.Add(2*time.Hour), []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 
-	httpsCfg := local.Server{
+	httpsCfg := service.Server{
 		ListenOn:           "127.0.0.1:8443",
 		TimeoutMillis:      1000,
 		ShutdownWaitMillis: 5000,

@@ -16,7 +16,7 @@ import (
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/smtp"
 	"example.com/backend/internal/platform/mail/smtp/smtptest"
-	"example.com/backend/internal/platform/runtime/configerr"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func TestConfigValidationAndRedaction(t *testing.T) {

@@ -10,13 +10,13 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry"
 )
 
 func loadConfig(t *testing.T) bearerapi.Config {
 	t.Helper()
-	c, err := local.Load[bearerapi.Config](filepath.Join("..", "..", "cmd", "api", "booking.yaml"))
+	c, err := service.Load[bearerapi.Config](filepath.Join("..", "..", "cmd", "api", "booking.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}

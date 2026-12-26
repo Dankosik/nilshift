@@ -9,11 +9,11 @@ import (
 	"syscall"
 
 	"example.com/backend/examples/payments/internal/app"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func main() {
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	os.Exit(run(os.Args[1:]))
 }
 

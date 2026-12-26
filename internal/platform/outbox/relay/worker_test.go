@@ -20,8 +20,8 @@ import (
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres/postgrestest"
-	"example.com/backend/internal/platform/runtime/correlation"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/oteltest"
 )
 
 func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {

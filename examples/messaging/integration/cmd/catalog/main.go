@@ -22,7 +22,7 @@ import (
 	"example.com/backend/examples/rpc/catalog"
 	"example.com/backend/examples/rpc/gen/catalogv1"
 	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 type counted struct {
@@ -61,7 +61,7 @@ func (c counted) GetOffer(ctx context.Context, req *catalogv1.GetOfferRequest) (
 }
 
 func main() {
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	flags := flag.NewFlagSet("catalog", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	file := flags.String("f", "", "service configuration")
@@ -79,10 +79,10 @@ func run(file string) error {
 	runCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	c := local.Config{Profile: "local", ListenOn: "127.0.0.1:8090", TimeoutMillis: 500, MaxConcurrent: 32, MaxBytes: 4096}
+	c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8090", TimeoutMillis: 500, MaxConcurrent: 32, MaxBytes: 4096}
 	if file != "" {
 		var err error
-		c, err = local.Load[local.Config](file)
+		c, err = service.Load[service.LocalConfig](file)
 		if err != nil {
 			return err
 		}

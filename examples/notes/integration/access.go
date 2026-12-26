@@ -7,11 +7,11 @@ import (
 	"os"
 
 	"example.com/backend/examples/notes/internal/notes"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func main() {
-	file, err := local.ParseConfigFlag("notes", "", os.Args[1:])
+	file, err := service.ParseConfigFlag("notes", "", os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "notes failed, check local configuration, database readiness and shutdown events")
 		os.Exit(1)

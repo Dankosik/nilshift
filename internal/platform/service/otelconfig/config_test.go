@@ -8,8 +8,8 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"example.com/backend/internal/platform/runtime/otelconfig"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service/otelconfig"
+	"example.com/backend/internal/platform/service/oteltest"
 )
 
 func TestConfigureTracePropagatesWithoutSamplingAndPreservesSDK(t *testing.T) {

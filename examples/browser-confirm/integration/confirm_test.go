@@ -24,7 +24,7 @@ import (
 	"example.com/backend/examples/browser-confirm/internal/svc"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -155,7 +155,7 @@ func TestInvitationsReadyAndConfirmBoundaries(t *testing.T) {
 			AttemptTTL: time.Minute, IdleTTL: 15 * time.Minute, AbsoluteTTL: time.Hour,
 			TokenTimeout: time.Second,
 		}
-		c := local.Config{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}
+		c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}
 		var server *web.Server
 		if accounts == nil && handlerTracer == nil {
 			server, err = browserconfirm.New(c, cfg, trust, pool)

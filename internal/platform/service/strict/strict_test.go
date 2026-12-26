@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 func TestParseAndValidUUID(t *testing.T) {

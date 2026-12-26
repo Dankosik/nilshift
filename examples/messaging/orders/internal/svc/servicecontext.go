@@ -14,7 +14,7 @@ import (
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -24,7 +24,7 @@ type ServiceContext struct {
 	pool   *pgxpool.Pool
 }
 
-func New(parent context.Context, config local.Config, remote local.Peer, db postgres.Config) (*ServiceContext, error) {
+func New(parent context.Context, config service.LocalConfig, remote service.Peer, db postgres.Config) (*ServiceContext, error) {
 	if err := remote.Validate(config); err != nil {
 		return nil, err
 	}

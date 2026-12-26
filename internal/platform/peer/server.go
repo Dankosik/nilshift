@@ -18,8 +18,8 @@ import (
 
 	"example.com/backend/internal/platform/peer/internal/rpcotel"
 	"example.com/backend/internal/platform/peer/rpctls"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/otelconfig"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/otelconfig"
 )
 
 const (
@@ -83,7 +83,7 @@ func WithTracerProvider(tp trace.TracerProvider) ServerOption {
 }
 
 type Server struct {
-	cfg          local.Server
+	cfg          service.Server
 	register     func(*grpc.Server)
 	options      serverOptions
 	allowedPeers []string
@@ -102,7 +102,7 @@ type Server struct {
 	healthServer  *health.Server
 }
 
-func NewServer(c local.Config, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
+func NewServer(c service.LocalConfig, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func NewServer(c local.Config, register func(*grpc.Server), opts ...ServerOption
 
 type TLS = rpctls.TLS
 
-func NewTLSServer(c local.Server, files TLS, allowedPeers []string, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
+func NewTLSServer(c service.Server, files TLS, allowedPeers []string, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -126,7 +126,7 @@ func NewTLSServer(c local.Server, files TLS, allowedPeers []string, register fun
 	return newServer(c, peers, creds, register, opts)
 }
 
-func newServer(c local.Server, allowedPeers []string, creds credentials.TransportCredentials, register func(*grpc.Server), serverOpts []ServerOption) (*Server, error) {
+func newServer(c service.Server, allowedPeers []string, creds credentials.TransportCredentials, register func(*grpc.Server), serverOpts []ServerOption) (*Server, error) {
 	if register == nil {
 		return nil, errors.New("RPC service requires a registration function")
 	}
@@ -289,7 +289,7 @@ func (s *Server) serveBound(ctx context.Context, lis net.Listener) error {
 	s.mu.Unlock()
 
 	defer func() { _ = lis.Close() }()
-	local.LogRuntime(ctx, "rpc")
+	service.LogRuntime(ctx, "rpc")
 
 	serveDone := make(chan struct{})
 	var watcher sync.WaitGroup

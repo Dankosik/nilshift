@@ -20,8 +20,8 @@ import (
 	"example.com/backend/internal/platform/peer/internal/rpcotel"
 	"example.com/backend/internal/platform/peer/internal/rpcstatus"
 	"example.com/backend/internal/platform/peer/rpctls"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/correlation"
 )
 
 const (
@@ -66,9 +66,9 @@ func parseOptions(opts []Option) (clientOptions, error) {
 	return parsed, nil
 }
 
-type Target = local.Peer
+type Target = service.Peer
 
-type Caller = local.Caller
+type Caller = service.Caller
 
 func ConnectLocal(peerName string, caller Caller, target Target, opts ...Option) (*grpc.ClientConn, error) {
 	if err := validatePeerName(peerName); err != nil {
@@ -102,7 +102,7 @@ func ConnectWorkerTLS(peerName string, maxBytes int64, target Target, files rpct
 	if err := validatePeerName(peerName); err != nil {
 		return nil, err
 	}
-	if err := local.ValidateMaxBytes(maxBytes); err != nil {
+	if err := service.ValidateMaxBytes(maxBytes); err != nil {
 		return nil, err
 	}
 	if _, _, err := endpoint.Target(target.Target); err != nil {
