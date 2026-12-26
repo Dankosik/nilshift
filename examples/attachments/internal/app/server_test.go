@@ -1,0 +1,79 @@
+package app_test
+
+import (
+	"errors"
+	"net/http"
+	"os"
+	"testing"
+
+	"example.com/backend/examples/attachments/internal/app"
+	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
+)
+
+func TestUploadLifetimeConfiguration(t *testing.T) {
+	cfg, err := service.Load[app.Config]("../../cmd/api/attachments.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.UploadLifetimeSeconds = 1
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("positive lifetime: %v", err)
+	}
+	for _, invalid := range []int32{0, -1} {
+		cfg.UploadLifetimeSeconds = invalid
+		err := bearerapi.Run(t.Context(), app.Options(), cfg, app.Mount)
+		phase, cause := bearerapi.Failure(err)
+		if !errors.Is(err, bearerapi.ErrConfig) || phase != "startup" ||
+			cause != "configuration_invalid component=api field=UploadLifetimeSeconds reason=out_of_range" {
+			t.Fatalf("lifetime %d: unexpected startup failure %q %q", invalid, phase, cause)
+		}
+	}
+}
+
+func TestStorageConfiguration(t *testing.T) {
+	cfg, err := service.Load[app.Config]("../../cmd/api/attachments.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cfg.S3.AccessKeyIDFile = dir + "/access"
+	cfg.S3.SecretAccessKeyFile = dir + "/secret"
+	cfg.S3.CAFile = "system"
+	cfg.S3.Endpoint = "https://127.0.0.1:1"
+	mount := func() error {
+		resources, err := proc.Assemble(func(scope *proc.Scope) error {
+			_, err := app.Mount(http.NewServeMux(), nil, cfg, scope)
+			return err
+		})
+		if err == nil {
+			err = resources.CheckAccess(t.Context())
+		}
+		resources.Close()
+		return err
+	}
+	if err := os.WriteFile(cfg.S3.AccessKeyIDFile, []byte("access"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkSecret := func(reason string) {
+		t.Helper()
+		err := mount()
+		d, ok := configerr.Details(err)
+		if !errors.Is(err, bearerapi.ErrConfig) || !ok || d.Component != "s3store" || d.Field != "SecretAccessKeyFile" || d.Reason != reason {
+			t.Fatalf("want safe storage secret failure %s, got %v", reason, err)
+		}
+	}
+	checkSecret("unreadable")
+	if err := os.WriteFile(cfg.S3.SecretAccessKeyFile, []byte("bad\nsecret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkSecret("invalid")
+	if err := os.WriteFile(cfg.S3.SecretAccessKeyFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mount(); err != nil {
+		t.Fatal(err)
+	}
+}

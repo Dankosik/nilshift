@@ -322,6 +322,7 @@ func TestBooking(t *testing.T) {
 		rolePool, err := pgxpool.NewWithConfig(t.Context(), roleCfg)
 		check(t, err)
 		t.Cleanup(rolePool.Close)
+		check(t, rolePool.Ping(t.Context()))
 		roleSite, err := bookingsite.New(e.serverCfg, e.browser, e.trust, rolePool)
 		check(t, err)
 		expect(t, roleSite.ServeHTTP, get(t, "/readyz", nil), http.StatusOK)

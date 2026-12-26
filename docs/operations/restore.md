@@ -34,6 +34,15 @@ Exchange restricted, sanitized owner exports (keeping raw payloads and credentia
 
 For Payments, verify the restored [settlement mode](README.md#payments-settlement-mode) against the release decision before starting any worker. Reconciliation can query status and record a proven result with its required publication. It cannot initiate a charge. Only the execution worker can [resume an eligible attempt](README.md#overdue-payments). If the fact and publication survived, trace the original event through the Inventory inbox and verify the corresponding reservation decision.
 
+### When attachment confirmation rolls back
+
+A restored database can show a verified upload past its deadline even though the customer already received confirmation. The stored version can still match every byte and checksum. Running expiry against that snapshot could turn an accepted file into a deletion candidate.
+
+1. Isolate the affected bucket and database. Stop API writers, all worker replicas and old deployments. Revoke their access, terminate sessions and account for in-flight object operations before opening the restored database. Keep queued work fenced. A reporting worker can still expire uploads.
+2. Record the uncertain interval, protected scope and person responsible for resolving it. Preserve all versions, including keys without a row. Reconstruct decisions and receipts from a later consistent backup, archived database history or a verified decision journal. Never infer confirmation from matching bytes or ask a client to confirm again.
+3. Check both directions. Read every confirmed version by its recorded identity and verify length and digest. Compare the full object inventory against the database, including noncurrent versions and missing rows. A listing cannot reveal a completely missing key. If restoring bytes assigned a new version, verify the full contents against authoritative evidence before a controlled, recorded change of binding while writers remain isolated.
+4. Keep each unresolved scope closed until its history is complete or the owner explicitly resolves each gap. Verify original confirmation replies and authorized downloads through compatible readers. Review [cleanup candidates](../architecture/attachments.md#rollout-and-rollback) against the reconciled history before restoring deletion privileges. Recheck old queued work and restart only approved processes with fresh credentials.
+
 ### Example when only Mail rolls back
 
 Suppose the provider accepted an invitation email and Mail is restored to just before it consumed the event. Invitations and JetStream still have the event. The restored database has neither the inbox receipt nor the delivery. Replaying even the original bytes can allocate a fresh delivery ID and send a second email under a different provider key.
