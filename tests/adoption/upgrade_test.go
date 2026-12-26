@@ -127,8 +127,8 @@ func waitLog(t *testing.T, id, needle string) {
 
 func (l *lab) upgrade(t *testing.T) {
 	next, d := l.successor(t)
-	t.Logf("Notes linux/%s revision=%s successor=%s migration=sha256:%x",
-		l.arch, d.revision, d.image, sha256.Sum256(read(t, d.path+"/migrate")))
+	t.Logf("Notes linux/%s previous=sha256:%x revision=%s successor=%s migration=sha256:%x",
+		l.arch, sha256.Sum256(read(t, l.app)), d.revision, d.image, sha256.Sum256(read(t, d.path+"/migrate")))
 	l.probe(t, "TestSeedUpgrade")
 	if !t.Run("preflight", func(t *testing.T) {
 		out := expectExit(t, next.another(t, "5432", false), 1)
@@ -168,7 +168,11 @@ func (l *lab) upgrade(t *testing.T) {
 	for _, dir := range []string{"notes_app", "valkey"} {
 		check(t, os.CopyFS(next.scratch+"/"+dir, os.DirFS(l.scratch+"/"+dir)))
 	}
-	cache := next.startCache(t)
+	previous := *l
+	previous.configPath = l.checkout + "/examples/notes/etc/notes.yaml"
+	cache := previous.startCache(t)
+	write(t, next.scratch+"/notes_app/cache", read(t, previous.scratch+"/notes_app/cache"))
+	prior := previous.prepareReplica(t, "8085", false)
 	app := next.prepareReplica(t, "8086", false)
 	adjacent := l.prepareProbe(t, "TestAdjacent")
 	a, b := l.prepareJob(t, d), l.prepareJob(t, d)
@@ -188,11 +192,32 @@ func (l *lab) upgrade(t *testing.T) {
 		return
 	}
 	t.Run("compatible", func(t *testing.T) {
-		docker(t, "start", app, adjacent)
-		result(t, adjacent, "TestAdjacent", "cold", "warm")
+		l.psql(t, "notes", "CREATE EXTENSION pg_stat_statements;")
+		docker(t, "start", prior, app, adjacent)
+		result(t, adjacent, "TestAdjacent", "cold", "warm", "forward", "rollback")
 		result(t, observer, "TestUpgrade")
 		l.migrate(t, "notes", "migration_history")
 		stop(t, app)
+		stop(t, prior)
+		t.Run("cacheHistory", func(t *testing.T) {
+			next.cachePasswords(t)
+			restored := next.startValkey(t, "/valkey.conf", "--tls-port", "6381")
+			password := read(t, next.scratch+"/notes_app/cache")
+			write(t, l.scratch+"/probe/restored_display", password)
+			write(t, previous.scratch+"/notes_app/cache", password)
+			for _, build := range []*lab{next, &previous} {
+				cfg := readNotesConfig(t, build.configPath)
+				cfg.Cache.Address = "127.0.0.1:6381"
+				build.configPath = build.scratch + "/restored.yaml"
+				writeNotesConfig(t, build.configPath, cfg)
+			}
+			current := next.another(t, "8086", false)
+			rollback := previous.another(t, "8085", false)
+			l.probe(t, "TestCacheHistory")
+			stop(t, current)
+			stop(t, rollback)
+			stop(t, restored)
+		})
 		stop(t, cache)
 		old := l.another(t, "8085", false)
 		l.probe(t, "TestReturn")

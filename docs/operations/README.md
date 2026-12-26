@@ -43,7 +43,17 @@ Never treat connection-pool exhaustion as a SQL error, and never raise pool limi
 * **Pool saturation:** Distinguish slow connection construction (TLS/network/authentication stalls) from queries holding all pool slots. Inspect active database sessions and lock blockers before adjusting limits.
 * **Operation and commit errors:** Separate statement/lock timeouts, serialization or deadlock rollbacks (confirmed non-commit), revoked privileges or non-primary targets, transport drops, and post-dispatch commit uncertainty.
 * **Lost commit replies:** Verify durable state over a fresh primary connection using the original scoped idempotency key before retrying or initiating compensating actions.
-* **Optional cache outages:** Keep authoritative writes and readiness serving, coalesce cache misses to protect the primary database, fail open on cache errors or invalid payloads, and rotate cache namespaces after history discontinuities.
+
+## Optional display cache
+
+Roll out to a few replicas first. Compare successful responses and latency, refusals, database pool waits, write latency and readiness against direct reads under the same load. Include cold starts and the largest overlapping replica count. If service degrades, disable the cache and retain both admission limits. If coalescing itself causes problems, switch the display to independent bounded reads.
+
+* **Outage and recovery.** Invalid local cache settings block startup. With valid settings a remote outage permits bounded source reads. A warm cache cannot restore readiness when the required database fails. Resume filling through ordinary misses after recovery and avoid a bulk warm-up.
+* **Diagnosis.** With OTLP disabled, inspect redacted warnings for cache command failures, invalid copies, timeouts and permission denials even while ready. A display admission refusal precedes cache access. A source admission refusal precedes connection acquisition. Both return service unavailable. With telemetry enabled, compare hits, misses, bypasses, loads and command durations against HTTP outcomes, pool pressure and actual SQL. An attempted source read may fail before SQL starts.
+* **Write recovery.** Retry an uncertain write under the original key. A receipt can confirm the write while a stale display survives. Check the primary directly. TTL starts at insertion, and a late fill can follow deletion.
+* **Format changes.** Verify compatible builds can read each other's copies in both directions. Give incompatible formats separate namespaces, read only the active format and let retired copies expire. Preserve separation on rollback.
+* **Previously shared sources.** Before reusing keys once shared by independent sources, stop all old writers and drain unfinished fills, then wait out the full remaining lifetime of their copies or use clean isolated stores. Keep immutable and database-backed readers separate, including any rollback build that still uses the shared keys.
+* **History changes.** After an [independent restore](restore.md), isolate old writers and pending fills from the new history. Use a clean namespace or a separate empty Valkey with fresh credentials. Point every serving replica there before reopening reads. Roll back the binary against that same clean history. Disable caching if the previous binary cannot use it.
 
 ## Jobs and delivery recovery
 

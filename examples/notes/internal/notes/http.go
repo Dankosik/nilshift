@@ -50,7 +50,7 @@ func (s *ServiceContext) display(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *ServiceContext) showDisplay(ctx context.Context, id int64) (Note, error) {
-	return s.Preview.Show(ctx, id, s.allowed)
+	return s.Notes.preview.Show(ctx, id, s.allowed)
 }
 
 func (s *ServiceContext) serveRead(
@@ -134,9 +134,6 @@ func (s *ServiceContext) serveRename(
 	case err != nil:
 		web.Error(w, err)
 	default:
-		if s.Preview != nil {
-			s.Preview.Invalidate(r.Context(), req.ID, result)
-		}
 		web.JSON(w, http.StatusOK, struct {
 			Revision int64 `json:"revision"`
 		}{Revision: result.Revision})
