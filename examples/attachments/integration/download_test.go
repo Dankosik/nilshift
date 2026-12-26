@@ -143,7 +143,8 @@ func (r *replica) download(t *testing.T, path string) {
 		if got.Status != 200 || got.Media != "application/octet-stream" || got.Header.Get("Content-Length") != "3" ||
 			got.Header.Get("Content-Disposition") != `attachment; filename="attachment.bin"` ||
 			got.Header.Get("Cache-Control") != "no-store" || got.Header.Get("X-Content-Type-Options") != "nosniff" ||
-			got.Header.Get("Content-Range") != "" || got.Header.Get("X-Amz-Version-Id") != "" || string(got.Body) != want {
+			got.Header.Get("Content-Range") != "" || got.Header.Get("X-Amz-Version-Id") != "" ||
+			got.Header.Values("X-Amz-Meta-Private") != nil || string(got.Body) != want {
 			t.Fatalf("%s: wrong confirmed bytes or headers, status %d", mode, got.Status)
 		}
 	}
