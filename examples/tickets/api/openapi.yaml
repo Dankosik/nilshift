@@ -1,18 +1,181 @@
 openapi: 3.0.3
 info:
-  title: Ticket exports
+  title: Tickets
   version: 1.0.0
   description: |
     Each API instance serves one configured tenant and resolves the verified
     issuer and subject to a local user. A new session for the same identity
-    keeps ownership. All operations require current membership and access to
-    the entire source dataset. Lost access or a missing scope gives 403
-    forbidden without metadata or payload conflicts. For an authorized
-    reader, a missing export or one owned by someone else gives 404 not_found.
-    Send no query parameters. Neither GET accepts a body or Idempotency-Key.
+    keeps ownership. Each operation requires current membership and its
+    own permissions. Lost access or a missing scope gives 403 forbidden
+    without metadata or payload conflicts.
+
+    Export operations require access to the entire source dataset and
+    accept no query parameters. Export GETs accept neither a body nor
+    Idempotency-Key. For an authorized reader, a missing export or one
+    owned by someone else gives 404 not_found.
     Keep one wait budget for requests and delays. Stop waiting on an invalid
     delay or exhaustion of the budget and keep any known link for later GETs.
 paths:
+  /v1/tickets/{ticketId}:
+    get:
+      operationId: getTicket
+      summary: Read the current ticket assignment
+      description: |
+        Requires current view permission in the configured tenant.
+        No body or Idempotency-Key.
+        No query parameters. The ticket revision includes other edits and
+        can be newer than the latest assignment. An unassigned ticket
+        has a null assigneeId.
+      security:
+        - bearerAuth: [tickets.read]
+      parameters:
+        - $ref: '#/components/parameters/TicketID'
+      responses:
+        '200':
+          description: Current ticket assignment and revision.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentTicket'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/tickets/{ticketId}/assignment-history:
+    get:
+      operationId: getAssignmentHistory
+      summary: Read the assignment history of one ticket
+      description: |
+        Requires history permission in the configured tenant.
+        No body or Idempotency-Key.
+        Only afterRevision is accepted. Omit it for the first available
+        change. Each page contains up to 50 changes in ascending revision
+        order, strictly after the cursor. Revisions may have gaps. When
+        nextAfterRevision is present, pass it unchanged on the next request.
+        Access is checked again on every page. New changes may appear.
+      security:
+        - bearerAuth: [tickets.history.read]
+      parameters:
+        - $ref: '#/components/parameters/TicketID'
+        - name: afterRevision
+          in: query
+          schema:
+            $ref: '#/components/schemas/PositiveInt64'
+      responses:
+        '200':
+          description: Assignment changes for this ticket.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssignmentHistory'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/tickets/{ticketId}/reassign:
+    post:
+      operationId: reassignTicket
+      summary: Change the assignee or recover the original change
+      description: |
+        Requires permission to reassign tickets in the configured tenant.
+        No query parameters. The recipient must be an active member.
+        Before first send, persist the tenant, employee, key, ticket,
+        recipient and expected revision. This example retains receipts
+        and assignment history indefinitely with no automatic expiry.
+        Replay is guaranteed for the lifetime of those records in this
+        deployment, subject to current access. Stop automated replay if
+        retention changes or coverage is uncertain.
+
+        After a lost reply or 500 outcome_unknown, repeat only that
+        original request. A replay returns the accepted revision even
+        after subsequent changes. A different intent for the same key
+        returns 422 idempotency_payload_mismatch. A new request with a
+        stale revision returns 409 version_conflict. Read the ticket before
+        making a new decision. At the expected revision, the same assignee
+        gives 409 assignee_unchanged and no current assignee gives 409 conflict.
+      security:
+        - bearerAuth: [tickets.reassign]
+      parameters:
+        - $ref: '#/components/parameters/TicketID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReassignTicketRequest'
+      responses:
+        '200':
+          description: The original decision, including on authorized replay.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketAssignment'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '408':
+          $ref: '#/components/responses/Problem'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '413':
+          $ref: '#/components/responses/Problem'
+        '415':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /v1/ticket-exports:
     post:
       operationId: startTicketExport
@@ -242,6 +405,12 @@ components:
         Send a Bearer access token for this API. Use discovery for the
         configured issuer when replacing the demo realm.
   parameters:
+    TicketID:
+      name: ticketId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/PositiveInt64'
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -303,6 +472,91 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    PositiveInt64:
+      description: Canonical decimal string from 1 through 9223372036854775807.
+      type: string
+      pattern: '^[1-9][0-9]{0,18}$'
+      example: '42'
+    ReassignTicketRequest:
+      type: object
+      additionalProperties: false
+      required: [assigneeId, expectedRevision]
+      properties:
+        assigneeId:
+          $ref: '#/components/schemas/Identifier'
+        expectedRevision:
+          description: Must leave room for one increment, at most 9223372036854775806.
+          allOf:
+            - $ref: '#/components/schemas/PositiveInt64'
+    CurrentTicket:
+      type: object
+      additionalProperties: false
+      required: [ticketId, assigneeId, revision]
+      properties:
+        ticketId:
+          $ref: '#/components/schemas/PositiveInt64'
+        assigneeId:
+          type: string
+          format: uuid
+          x-go-type: string
+          nullable: true
+        revision:
+          $ref: '#/components/schemas/PositiveInt64'
+    AssignmentHistory:
+      type: object
+      additionalProperties: false
+      required: [changes]
+      properties:
+        changes:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/AssignmentChange'
+        nextAfterRevision:
+          description: Last returned revision, present only if more changes were available.
+          allOf:
+            - $ref: '#/components/schemas/PositiveInt64'
+    AssignmentChange:
+      type: object
+      additionalProperties: false
+      required: [revision, actorId, previousAssigneeId, newAssigneeId, recordedAt]
+      properties:
+        revision:
+          $ref: '#/components/schemas/PositiveInt64'
+        actorId:
+          $ref: '#/components/schemas/Identifier'
+        previousAssigneeId:
+          $ref: '#/components/schemas/Identifier'
+        newAssigneeId:
+          $ref: '#/components/schemas/Identifier'
+        recordedAt:
+          type: string
+          format: date-time
+        intermediary:
+          $ref: '#/components/schemas/Intermediary'
+    Intermediary:
+      description: Verified intermediary of a delegated decision. Absent for direct changes.
+      type: object
+      additionalProperties: false
+      required: [peer, clientId]
+      properties:
+        peer:
+          type: string
+          minLength: 1
+        clientId:
+          type: string
+          minLength: 1
+    TicketAssignment:
+      type: object
+      additionalProperties: false
+      required: [ticketId, assigneeId, revision]
+      properties:
+        ticketId:
+          $ref: '#/components/schemas/PositiveInt64'
+        assigneeId:
+          $ref: '#/components/schemas/Identifier'
+        revision:
+          $ref: '#/components/schemas/PositiveInt64'
     Identifier:
       type: string
       format: uuid
@@ -412,6 +666,8 @@ components:
         - method_not_allowed
         - request_timeout
         - conflict
+        - version_conflict
+        - assignee_unchanged
         - idempotency_in_progress
         - gone
         - too_large

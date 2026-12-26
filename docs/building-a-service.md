@@ -47,14 +47,15 @@ Exercise the selected binaries on a fresh database before release. For event del
 
 Size admission limits, worker concurrency and connection pools against the service's bottleneck resource. Keep telemetry and shutdown hooks at the process boundary. Keep secrets and personal data out of diagnostics.
 
-### Call a provider
+### Choose the display read path
 
-Build one standard HTTP client per HTTPS origin and trust profile during process assembly. Validate the configured address before parsing it, including empty query and fragment delimiters. Load the trust roots, set a timeout and separate header and body limits, and register idle connection cleanup immediately. If registration fails, release the client yourself. A standalone process can own the client directly and close idle connections after its work finishes.
+Start with direct reads. Measure how often identical reads overlap on one replica before sharing in-flight work, and how often finished results are reused before adding Valkey. Compare successful latency, refusals, actual SQL and the effect on writes and readiness. Keep direct access for read-after-write and any decision that requires current values.
 
-* **Direct HTTP.** For a rate lookup, build the path and query in the adapter. Derive a request context that leaves time to answer the caller, reserving that time once. Skip dispatch if the budget is spent. Keep the context through the body read. Check the status, close the body on every response and read within the limit. Require a complete message and validate the rate before returning it. A valid first object can hide a damaged ending.
-* **Provider SDK.** Supply the same base address and client to the SDK. Verify that it uses them for every request, honors cancellation, closes bodies and leaves retries to the operation owner. Check what it actually returns on a partial reply. Resend uses a successful SDK result with a valid message ID as evidence of acceptance. This establishes neither a complete response body nor delivery to the recipient.
+For a delay-tolerant display, define the public fields, validation, lifetime and access checks. Scope shared work and copies by environment, service, source and history, format, tenant, visibility, locale, object and any other input that changes the result. Keep personal fields and reader credentials out of shared work. Authorize before decoding protected input and again before revealing the result, including absence ([ADR 008](decisions/008-cache.md)).
 
-Translate failures to safe categories at the adapter. Keep raw errors, URLs, credentials, message contents and provider responses out of diagnostics. A lost reply leaves the effect unknown. Before repeating a write, check the provider's rules for the key, request contents and retry window. A single application call can produce multiple network sends ([ADR 012](decisions/012-runtime.md)).
+Size for a cold cache across all replicas, including a rolling update. Keep the display limit below total HTTP concurrency and the pool-wide read limit below the display limit where capacity permits. Reserve connections for writes, direct reads and readiness. A single connection can support one optional load with no reserve. A single HTTP slot offers no reserve either. These limits bound occupancy and cannot guarantee admission or eliminate database locks.
+
+Omitting cache settings in Notes retains local coalescing and the linked client code. A service that never imports the cache client can omit it from the binary entirely.
 
 ### Choose what to limit
 
@@ -129,6 +130,15 @@ Use the business resource as the status page when it identifies a single request
 Start with the protected API, receipt workflow and PostgreSQL worker. Commit the receipt, export and job together. The product chooses the snapshot, size bound and access policy. Tickets reads the winning attempt's snapshot and commits the bounded file with the decision. Recheck access before publication and download. A reader who cannot download gets no file link.
 
 Give each attempt a limited right to publish. A newer claim supersedes the older one. Reconcile a missing or terminal job only after checking the product decision and any live claim. This works for a reproducible file. An external charge requires evidence from the provider before another attempt is safe.
+
+### Call a provider
+
+Build one standard HTTP client per HTTPS origin and trust profile during process assembly. Validate the configured address before parsing it, including empty query and fragment delimiters. Load the trust roots, set a timeout and separate header and body limits, and register idle connection cleanup immediately. If registration fails, release the client yourself. A standalone process can own the client directly and close idle connections after its work finishes.
+
+* **Direct HTTP.** For a rate lookup, build the path and query in the adapter. Derive a request context that leaves time to answer the caller, reserving that time once. Skip dispatch if the budget is spent. Keep the context through the body read. Check the status, close the body on every response and read within the limit. Require a complete message and validate the rate before returning it. A valid first object can hide a damaged ending.
+* **Provider SDK.** Supply the same base address and client to the SDK. Verify that it uses them for every request, honors cancellation, closes bodies and leaves retries to the operation owner. Check what it actually returns on a partial reply. Resend uses a successful SDK result with a valid message ID as evidence of acceptance. This establishes neither a complete response body nor delivery to the recipient.
+
+Translate failures to safe categories at the adapter. Keep raw errors, URLs, credentials, message contents and provider responses out of diagnostics. A lost reply leaves the effect unknown. Before repeating a write, check the provider's rules for the key, request contents and retry window. A single application call can produce multiple network sends ([ADR 012](decisions/012-runtime.md)).
 
 ### Optional TypeScript client
 

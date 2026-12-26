@@ -31,12 +31,33 @@ func TestTicketMigrations(t *testing.T) {
 	if err != nil || !bytes.Contains(out, []byte("applied=0")) {
 		t.Fatalf("repeat migration: %s (%v)", out, err)
 	}
-	if _, err := admin.Exec(t.Context(), "REVOKE UPDATE (lock_anchor) ON app.ticket_members FROM tickets_worker"); err != nil {
-		t.Fatal(err)
-	}
-	out, err = db.Migration(t, "..", "tickets").CombinedOutput()
-	if err == nil || !bytes.Contains(out, []byte("migration_postconditions")) {
-		t.Fatalf("missing access lock grant: %s (%v)", out, err)
+	for _, drift := range []struct{ change, restore string }{
+		{
+			"GRANT SELECT ON app.tickets TO tickets_worker",
+			"REVOKE SELECT ON app.tickets FROM tickets_worker; GRANT SELECT(tenant_id,ticket_id,status,title) ON app.tickets TO tickets_worker",
+		},
+		{
+			"GRANT INSERT ON app.ticket_assignment_change TO tickets_app",
+			`REVOKE INSERT ON app.ticket_assignment_change FROM tickets_app;
+			 GRANT INSERT(tenant_id,ticket_id,revision,actor_id,previous_assignee_id,new_assignee_id,
+			              intermediary_peer,intermediary_client_id) ON app.ticket_assignment_change TO tickets_app`,
+		},
+		{
+			"REVOKE UPDATE (lock_anchor) ON app.ticket_members FROM tickets_worker",
+			"GRANT UPDATE (lock_anchor) ON app.ticket_members TO tickets_worker",
+		},
+	} {
+		_, err = admin.Exec(t.Context(), drift.change)
+		tickettest.Check(t, err)
+		out, err = db.Migration(t, "..", "tickets").CombinedOutput()
+		if err == nil || !bytes.Contains(out, []byte("migration_postconditions")) {
+			t.Fatalf("expected refusal after %s: %s (%v)", drift.change, out, err)
+		}
+		_, err = admin.Exec(t.Context(), drift.restore)
+		tickettest.Check(t, err)
+		if out, err = db.Migration(t, "..", "tickets").CombinedOutput(); err != nil {
+			t.Fatalf("after restoring access: %s (%v)", out, err)
+		}
 	}
 }
 
