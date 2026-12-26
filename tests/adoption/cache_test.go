@@ -100,9 +100,12 @@ func TestCache(t *testing.T) {
 	t.Run("deniedWrites", func(t *testing.T) { l.probe(t, "TestCacheWriteFailure") })
 	t.Run("commitLoss", func(t *testing.T) { l.disconnect(t, "TestCacheCommitLoss") })
 	t.Run("preview", func(t *testing.T) {
-		l.probe(t, "TestPreview", withRepoBinary(), withSubtests("mixed_gets", "late_set",
+		l.probe(t, "TestPreview", withRepoBinary(), withExtraMounts(
+			"--mount", bind(l.scratch+"/notes_app", "/run/notes"),
+			"--mount", bind(l.configPath, "/config/service.yaml"),
+		), withSubtests("mixed_gets", "late_set",
 			"contention", "contention/valkey_unavailable", "contention/no_cache", "contention/recovery",
-			"pools", "pools/release", "canceled_rename"))
+			"pools", "pools/release", "admission", "admission/route", "admission/source", "canceled_rename"))
 	})
 	stop(t, cache)
 	t.Run("outage", func(t *testing.T) {
@@ -225,6 +228,7 @@ func TestCacheAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientRejectsInvalidConfig"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientAppliesCustomTimeouts"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCacheAside"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestDisplayAdmissionAfterCancellation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestCloseDetachedPreview"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewSingleflightCoalescingAndCancellation"},
 	)

@@ -225,6 +225,7 @@ func TestPreview(t *testing.T) {
 	t.Run("late_set", func(t *testing.T) { env.lateSet(t, ctx) })
 	t.Run("contention", func(t *testing.T) { env.contention(t, ctx) })
 	t.Run("pools", func(t *testing.T) { env.pools(t, ctx) })
+	t.Run("admission", func(t *testing.T) { env.admission(t, ctx) })
 	t.Run("canceled_rename", func(t *testing.T) { env.canceledRename(t, ctx) })
 }
 

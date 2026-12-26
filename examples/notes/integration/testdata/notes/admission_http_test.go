@@ -35,13 +35,12 @@ type slowGets struct {
 }
 
 func (g *slowGets) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
-	record := g.previewTrace.ProcessHook(next)
 	return func(ctx context.Context, cmd goredis.Cmder) error {
 		if cmd.Name() == "get" && g.count.Add(1) <= routeLimit {
 			g.entered <- struct{}{}
 			<-g.release
 		}
-		return record(ctx, cmd)
+		return next(ctx, cmd)
 	}
 }
 
@@ -59,7 +58,9 @@ func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
 		t.Fatal("admission cache configuration failed")
 	}
 	defer cache.Close()
+	cache.AddHook(e.trace)
 	s := &ServiceContext{Config: cfg, Notes: e.notes, Actor: 7, allowed: func() bool { return true }, Preview: NewPreview(e.notes, cache), cache: cache}
+	s.Notes.preview = s.Preview
 	defer s.Preview.Wait()
 	handler, err := s.server()
 	if err != nil {
@@ -139,7 +140,7 @@ func (e *previewEnv) routeFull(t *testing.T, server *httptest.Server, gate *slow
 	expectHTTP(t, server, displayPath, `{"id":171}`, 503, "unavailable")
 	after := e.reader.Stat()
 	if gate.count.Load() != routeLimit || after.AcquiredConns() != 0 || before.AcquireCount() != after.AcquireCount() ||
-		before.CanceledAcquireCount() != after.CanceledAcquireCount() || len(e.trace.takeEvents()) != 0 {
+		before.CanceledAcquireCount() != after.CanceledAcquireCount() || len(e.trace.takeEvents()) != routeLimit {
 		t.Fatal("a display reached the cache or database beyond the route limit")
 	}
 	const edit = `{"id":171,"expected":1,"title":"changed","op":"ff8f7dee-594a-4410-8aa2-ce15807d0511"}`
