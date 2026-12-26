@@ -56,6 +56,14 @@ Inspect authoritative state before authorizing any repair—never mutate queue r
 * **Subscriber quarantine and redrive:** Inspect open quarantine rows through read-only diagnostic views and check broker streams and consumer advisories when investigating exhausted or missed final deliveries. Fix root causes before replaying quarantined records transactionally through the affected subscriber's inbox redrive path so business effects, deduplication receipts, and quarantine closure commit atomically.
 * **Independent store rollback:** Whenever any database, broker stream, or durable consumer may have rolled back or diverged in time, stop writers and follow [Independent restore](restore.md).
 
+### Ticket export recovery
+
+Use the read-only ticket export diagnostics alongside the River leader and backlog views. If the leader is absent or due work is accumulating, restore compatible workers before interpreting pending age. All Tickets workers can lead and run both generation and periodic maintenance. Leader acquisition starts a fresh scan. A missed scan leaves obligations in the database.
+
+An export owns its outcome. A missing or mismatched job, a parked job without a release path, or a terminal job without publication warrants investigation. Check the publication lease before acting. A late queue completion can coexist with a live generation. Let River recover interrupted attempts and let reconciliation close stranded exports after the lease ends. Never infer failure from age alone. For an unknown commit, verify the product row on the primary. A final failure requires a new user request.
+
+Track cleanup delay separately. Expiry ends download access immediately. Maintenance releases expired bytes in batches and preserves the decision and receipt. Treat premature loss as a storage incident. Do not regenerate a file under the old identity.
+
 ### Mail acceptance and duplicate risk
 
 Configure mail providers with a lowercase DNS name or a canonical destination IP. Supply the SMTP host and port separately. For Resend, use an HTTPS base URL without credentials, query or fragment. When startup reports a provider and field, check that setting at its source and keep its value out of logs.
