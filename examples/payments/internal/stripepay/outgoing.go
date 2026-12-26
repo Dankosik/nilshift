@@ -112,9 +112,10 @@ func (e executor) claim(ctx context.Context, job *river.Job[payenqueue.StripeArg
 }
 
 func (d *dispatch) authorizeTx(ctx context.Context, tx pgx.Tx, jobID int64, status paymentstate.Status, token string, original *dispatch) error {
+	const createWindowSQL = "interval '24 hours'"
 	var disputed, expired, windowEnded, pollEnded, authorized, stopped bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.payment_disputes WHERE payment_id=p.payment_id),
-            p.pay_by<=clock_timestamp(),COALESCE(p.uncertain_since + interval '24 hours'<=clock_timestamp(), false),
+            p.pay_by<=clock_timestamp(),COALESCE(p.uncertain_since + `+createWindowSQL+`<=clock_timestamp(), false),
             COALESCE(p.poll_until,p.pay_by)<=clock_timestamp(), d.confirm_authorized_at IS NOT NULL,
             d.stop_reason IS NOT NULL, COALESCE(i.intent_id,'')
             FROM app.payments p LEFT JOIN app.stripe_intents i USING(payment_id)
@@ -135,13 +136,12 @@ func (d *dispatch) authorizeTx(ctx context.Context, tx pgx.Tx, jobID int64, stat
 			return nil
 		}
 	}
-	if token != payenqueue.StripeTestToken || expired || windowEnded || (original != nil &&
+	if expired || windowEnded {
+		return stopTx(ctx, tx, d.PaymentID, "expired")
+	}
+	if token != payenqueue.StripeTestToken || (original != nil &&
 		(original.AmountMinor != d.AmountMinor || original.Currency != d.Currency || !original.payBy.Equal(d.payBy))) {
-		reason := "changed_terms"
-		if expired || windowEnded {
-			reason = "expired"
-		}
-		return stopTx(ctx, tx, d.PaymentID, reason)
+		return stopTx(ctx, tx, d.PaymentID, "changed_terms")
 	}
 	if d.IntentID == "" {
 		if original != nil {
@@ -150,7 +150,7 @@ func (d *dispatch) authorizeTx(ctx context.Context, tx pgx.Tx, jobID int64, stat
 		tag, err := tx.Exec(ctx, `UPDATE app.payments SET status='uncertain',
                 uncertain_since=COALESCE(uncertain_since,clock_timestamp()),river_job_id=$2 WHERE payment_id=$1
                 AND pay_by>clock_timestamp() AND dispatch_count=0 AND
-                (uncertain_since IS NULL OR uncertain_since+interval '24 hours'>clock_timestamp())`, d.PaymentID, jobID)
+                (uncertain_since IS NULL OR uncertain_since+`+createWindowSQL+`>clock_timestamp())`, d.PaymentID, jobID)
 		if err != nil {
 			return err
 		}
@@ -230,7 +230,7 @@ func (e executor) persist(parent context.Context, job *river.Job[payenqueue.Stri
 		if requiresAction && decision.Kind == payworker.DecisionInsufficient {
 			return stopTx(ctx, tx, job.Args.PaymentID, "requires_action")
 		}
-		if decision.Kind == payworker.DecisionApplied && decision.EventID != "" {
+		if decision.NewlyFinalized() {
 			completed, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)
 			if err != nil {
 				return err
@@ -247,5 +247,5 @@ func (e executor) persist(parent context.Context, job *river.Job[payenqueue.Stri
 	if requiresAction {
 		return river.JobCancel(payworker.ErrUnconfirmed)
 	}
-	return decision.JobResult(res)
+	return decision.JobResult()
 }

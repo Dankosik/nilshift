@@ -9,6 +9,7 @@ import (
 
 	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 type DecisionKind string
@@ -24,23 +25,27 @@ const (
 )
 
 type Decision struct {
-	Kind      DecisionKind
-	EventID   string
-	pollUntil time.Time
+	Kind               DecisionKind
+	EventID            string
+	insufficientReason reasonError
+	pollAfter          time.Duration
+	pollUntil          time.Time
+}
+
+func (decision Decision) NewlyFinalized() bool {
+	return decision.Kind == DecisionApplied && decision.EventID != ""
 }
 
 func ApplyInquiryTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, onSettled OnSettledTx) (Decision, error) {
-	return applyTx(ctx, tx, paymentID, result, settlementWrite{evidenceSource: EvidenceProviderInquiry, inquiryIncrement: 1}, onSettled)
+	return applyTx(ctx, tx, paymentID, result, providerWrite(inquiryAttempt), onSettled)
 }
 
 func ApplyExecutionTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, onSettled OnSettledTx, jobID int64, evidenceSource string) (Decision, error) {
 	if jobID <= 0 || (evidenceSource != EvidenceProviderDirect && evidenceSource != EvidenceProviderInquiry) {
 		return Decision{}, ErrRejected
 	}
-	write := settlementWrite{evidenceSource: evidenceSource, jobID: &jobID}
-	if evidenceSource == EvidenceProviderInquiry {
-		write.inquiryIncrement = 1
-	}
+	write := providerWrite(attemptKind(evidenceSource))
+	write.jobID = &jobID
 	return applyTx(ctx, tx, paymentID, result, write, onSettled)
 }
 
@@ -74,7 +79,7 @@ func AssessInquiryAndRecordDisputeTx(ctx context.Context, tx pgx.Tx, id string, 
 	if disputed {
 		return Decision{Kind: DecisionBlocked}, nil
 	}
-	write := settlementWrite{evidenceSource: EvidenceProviderInquiry, inquiryIncrement: 1}
+	write := providerWrite(inquiryAttempt)
 	kind := p.decide(res, write)
 	switch kind {
 	case DecisionConflict:
@@ -89,10 +94,12 @@ func AssessInquiryAndRecordDisputeTx(ctx context.Context, tx pgx.Tx, id string, 
 			return Decision{}, err
 		}
 		if !confirmed {
-			return Decision{Kind: DecisionInsufficient}, nil
+			return Decision{Kind: DecisionInsufficient, insufficientReason: ErrInvalidReply}, nil
 		}
 	case DecisionApplied:
 		kind = DecisionReady
+	case DecisionInsufficient:
+		return Decision{Kind: kind, EventID: p.eventID, insufficientReason: insufficientReason(res)}, nil
 	default:
 	}
 	return Decision{Kind: kind, EventID: p.eventID}, nil
@@ -122,12 +129,14 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 	case DecisionConflict:
 		err = disputeTx(ctx, tx, id, res, write, p.eventID)
 	case DecisionInsufficient:
+		decision.insufficientReason = insufficientReason(res)
 		if write.jobID != nil && !p.underReview && p.eventID == "" {
 			_, err = tx.Exec(ctx, `UPDATE app.payments SET inquiry_count=inquiry_count+$2,
-				last_error_code=$3, river_job_id=$4 WHERE payment_id=$1`, id, write.inquiryIncrement, string(insufficientReason(res)), write.jobID)
+				last_error_code=$3, river_job_id=$4 WHERE payment_id=$1`, id, write.inquiryIncrement, string(decision.insufficientReason), write.jobID)
 		}
 	case DecisionApplied:
 		if res.Status == StatusProcessing {
+			decision.pollAfter = res.PollAfter
 			decision.pollUntil, err = processingTx(ctx, tx, id, res, write)
 		} else {
 			decision.EventID, err = finalizeTx(ctx, tx, id, res, write, onSettled)
@@ -147,10 +156,22 @@ func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionK
 		}
 		return DecisionApplied
 	}
-	if validConflict(res) {
+	switch res.Status {
+	case StatusProcessing, StatusSucceeded:
+		if res.DeclineCode != "" || !ValidProviderProof(res.ProviderName, res.ProviderChargeID) {
+			return DecisionInsufficient
+		}
+	case StatusDeclined:
+		if !ValidProviderProof(res.ProviderName, res.ProviderChargeID) || !strict.CleanBounded(res.DeclineCode, MaxDeclineCodeBytes) {
+			return DecisionInsufficient
+		}
+	case StatusConflict:
+		if res.DeclineCode != "" || !ValidProviderName(res.ProviderName) ||
+			(res.ProviderChargeID != "" && !strict.CleanBounded(res.ProviderChargeID, MaxProviderChargeIDBytes)) {
+			return DecisionInsufficient
+		}
 		return DecisionConflict
-	}
-	if !validProcessing(res) && !validTerminal(res) {
+	default:
 		return DecisionInsufficient
 	}
 	matches := p.provider == res.ProviderName && p.chargeID == res.ProviderChargeID

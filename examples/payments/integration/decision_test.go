@@ -98,6 +98,10 @@ func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jo
 	check(t, err)
 	defer func() { _ = postgres.Rollback(ctx, first) }()
 	direct := winner == payworker.EvidenceProviderDirect
+	wantInquiryCount := 1
+	if direct {
+		wantInquiryCount = 0
+	}
 	decision, err := apply(ctx, first, direct)
 	check(t, err)
 	if decision.Kind != payworker.DecisionApplied || decision.EventID == "" {
@@ -121,13 +125,13 @@ func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jo
 		t.Fatalf("second decision = %+v, want original event %s", second, decision.EventID)
 	}
 	var once bool
-	check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.outcome_event_id=$2 AND p.river_job_id=$3
+	check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.outcome_event_id=$2 AND p.river_job_id=$3 AND p.inquiry_count=$6
 		AND (SELECT count(*)=1 AND bool_and(event_id=$2 AND evidence_source=$4) FROM app.payment_facts WHERE payment_id=$1)
 		AND (SELECT count(*)=$5 FROM app.river_job WHERE kind='publish_event_v1' AND args->>'event_id'=$2::uuid::text)
 		AND NOT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$1)
-		FROM app.payments p WHERE payment_id=$1`, id, decision.EventID, jobID, winner, wantPublications).Scan(&once))
+		FROM app.payments p WHERE payment_id=$1`, id, decision.EventID, jobID, winner, wantPublications, wantInquiryCount).Scan(&once))
 	if !once {
-		t.Fatal("winning decision, fact or publication did not survive the competing observation")
+		t.Fatal("winning decision, inquiry count, fact or publication did not survive the competing observation")
 	}
 }
 
@@ -161,19 +165,25 @@ func holdInFlightInquiry(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id stri
 	for _, tc := range []struct {
 		status payworker.ChargeStatus
 		want   payworker.DecisionKind
+		reason error
 	}{
-		{payworker.StatusInsufficient, payworker.DecisionInsufficient},
-		{payworker.StatusConflict, payworker.DecisionConflict},
-		{payworker.StatusInsufficient, payworker.DecisionBlocked},
+		{payworker.StatusInsufficient, payworker.DecisionInsufficient, payworker.ErrUnconfirmed},
+		{payworker.StatusSucceeded, payworker.DecisionInsufficient, payworker.ErrInvalidReply},
+		{payworker.StatusConflict, payworker.DecisionConflict, payworker.ErrInvalidReply},
+		{payworker.StatusInsufficient, payworker.DecisionBlocked, payworker.ErrInvalidReply},
 	} {
 		var decision payworker.Decision
+		result := payworker.ChargeResult{Status: tc.status, ProviderName: "stub"}
 		check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
 			var err error
-			decision, err = payworker.ApplyInquiryTx(ctx, tx, id, payworker.ChargeResult{Status: tc.status, ProviderName: "stub"}, onSettled)
+			decision, err = payworker.ApplyInquiryTx(ctx, tx, id, result, onSettled)
 			return err
 		}))
 		if decision.Kind != tc.want || decision.EventID != "" {
 			t.Fatalf("observation %s: got %+v, want %s", tc.status, decision, tc.want)
+		}
+		if err := decision.JobResult(); !errors.Is(err, tc.reason) {
+			t.Fatalf("observation %s: job result = %v, want %v", tc.status, err, tc.reason)
 		}
 	}
 	close(release)

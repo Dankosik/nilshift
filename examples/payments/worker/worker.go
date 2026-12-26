@@ -187,11 +187,7 @@ func (w *Worker) settlePreSendDecline(ctx context.Context, job *river.Job[payenq
 }
 
 func (w *Worker) applyResult(ctx context.Context, job *river.Job[payenqueue.Args], res ChargeResult, kind attemptKind) error {
-	write := settlementWrite{evidenceSource: EvidenceProviderDirect, inquiryIncrement: kind.inquiryIncrement()}
-	if kind == inquiryAttempt {
-		write.evidenceSource = EvidenceProviderInquiry
-	}
-	return w.settlement().persist(ctx, job.Args.PaymentID, res, write, job)
+	return w.settlement().persist(ctx, job.Args.PaymentID, res, providerWrite(kind), job)
 }
 
 func (w *Worker) loadRow(ctx context.Context, id string) (paymentRow, error) {
@@ -262,11 +258,11 @@ func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64
 	return dispatchExpired, nil
 }
 
-type attemptKind uint8
+type attemptKind string
 
 const (
-	dispatchAttempt attemptKind = iota
-	inquiryAttempt
+	dispatchAttempt attemptKind = EvidenceProviderDirect
+	inquiryAttempt  attemptKind = EvidenceProviderInquiry
 )
 
 func (kind attemptKind) inquiryIncrement() int64 {

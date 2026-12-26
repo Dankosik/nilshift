@@ -194,7 +194,7 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 		decision = d
 		return err
 	}))
-	if snooze, ok := errors.AsType[*river.JobSnoozeError](decision.JobResult(result)); !ok || snooze.Duration != 45*time.Second {
+	if snooze, ok := errors.AsType[*river.JobSnoozeError](decision.JobResult()); !ok || snooze.Duration != 45*time.Second {
 		t.Fatal("notification changed the execution worker's polling interval")
 	}
 	_, err = f.db.Exec(ctx, `ALTER TABLE app.river_job ADD CONSTRAINT unavailable CHECK(queue<>'publish') NOT VALID`)

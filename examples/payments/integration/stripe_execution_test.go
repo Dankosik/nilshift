@@ -270,7 +270,7 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	bind(spec.PaymentID, "pi_race")
 	expired, aged, disputed := start(), start(), start()
 	bind(expired, "pi_expired")
-	exec("UPDATE app.payments SET pay_by=now() WHERE payment_id=$1", expired)
+	exec("UPDATE app.payments SET pay_by=now(), payment_token=NULL WHERE payment_id=$1", expired)
 	exec("UPDATE app.payments SET status='uncertain',uncertain_since=now()-interval '25 hours' WHERE payment_id=$1", aged)
 	bind(disputed, "pi_disputed")
 	check(t, postgres.Transact(ctx, worker, func(tx pgx.Tx) error {
@@ -356,6 +356,7 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
         AND NOT EXISTS(SELECT FROM app.river_job WHERE queue='publish')
         AND (SELECT count(*)=3 AND bool_and(last_error_code='payment_review' AND status='uncertain' AND dispatch_count=0)
              FROM app.payments WHERE payment_id IN ($1,$2,$3))
+        AND (SELECT stop_reason='expired' FROM app.stripe_dispatch WHERE payment_id=$1)
         AND (SELECT stop_reason='requires_action' FROM app.stripe_dispatch WHERE payment_id=$4)
         AND (SELECT dispatch_count=1 AND status='uncertain' FROM app.payments WHERE payment_id=$5)`,
 		expired, aged, disputed, action.PaymentID, spec.PaymentID).Scan(&held))

@@ -38,20 +38,19 @@ func (s settlement) reconcile(ctx context.Context, job *river.Job[payenqueue.Rec
 	if err != nil || !found {
 		return river.JobCancel(ErrUnconfirmed)
 	}
-	return s.persist(ctx, id, res, settlementWrite{evidenceSource: EvidenceProviderInquiry}, nil)
+	return s.persist(ctx, id, res, alreadyCountedInquiryWrite(), nil)
 }
 
 func (s settlement) beginReviewInquiry(ctx context.Context, args payenqueue.ReconcileArgs) (string, error) {
-	const reconcilableStatusesSQL = "('" + string(paymentstate.StatusUncertain) + "', '" + string(paymentstate.StatusProcessing) + "')"
 	var payment string
 	err := s.pool.QueryRow(ctx, `UPDATE app.payments p
 		SET last_error_code = '`+paymentstate.ReviewCode+`', inquiry_count = inquiry_count + 1
-		WHERE status IN `+reconcilableStatusesSQL+`
-		AND NOT EXISTS (SELECT FROM app.payment_disputes d WHERE d.payment_id = p.payment_id)
-		AND (NOT $2::boolean OR (`+paymentstate.OverdueSQL+`))
+		WHERE `+paymentstate.ReconcilableStatusSQL+`
+		AND `+paymentstate.NoDisputeSQL+`
+		AND (NOT $2::boolean OR (`+paymentstate.OverdueWithoutActiveJobSQL+`))
 		AND payment_id = COALESCE($1::uuid, (
 			SELECT p.payment_id FROM app.payments p
-			WHERE p.status IN `+reconcilableStatusesSQL+` AND `+paymentstate.OverdueSQL+`
+			WHERE `+paymentstate.ReconcilableStatusSQL+` AND `+paymentstate.OverdueWithoutActiveJobSQL+`
 				AND p.last_error_code IS DISTINCT FROM '`+paymentstate.ReviewCode+`'
 			ORDER BY p.created_at, p.payment_id LIMIT 1 FOR UPDATE SKIP LOCKED
 		))

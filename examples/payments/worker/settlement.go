@@ -48,6 +48,14 @@ type settlementWrite struct {
 	bridge           bool
 }
 
+func providerWrite(kind attemptKind) settlementWrite {
+	return settlementWrite{evidenceSource: string(kind), inquiryIncrement: kind.inquiryIncrement()}
+}
+
+func alreadyCountedInquiryWrite() settlementWrite {
+	return settlementWrite{evidenceSource: EvidenceProviderInquiry}
+}
+
 func (s settlement) persist(ctx context.Context, id string, res ChargeResult, write settlementWrite, job *river.Job[payenqueue.Args]) error {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()
@@ -62,7 +70,7 @@ func (s settlement) persist(ctx context.Context, id string, res ChargeResult, wr
 		if err != nil {
 			return err
 		}
-		if job != nil && decision.Kind == DecisionApplied && decision.EventID != "" {
+		if job != nil && decision.NewlyFinalized() {
 			_, err = river.JobCompleteTx[*riverpgxv5.Driver](persistCtx, tx, job)
 		}
 		return err
@@ -71,20 +79,20 @@ func (s settlement) persist(ctx context.Context, id string, res ChargeResult, wr
 		return err
 	}
 	if job == nil && decision.Kind == DecisionInsufficient {
-		return river.JobCancel(insufficientReason(res))
+		return river.JobCancel(decision.insufficientReason)
 	}
-	return decision.JobResult(res)
+	return decision.JobResult()
 }
 
-func (decision Decision) JobResult(res ChargeResult) error {
+func (decision Decision) JobResult() error {
 	switch decision.Kind {
 	case DecisionConflict, DecisionBlocked:
 		return river.JobCancel(ErrInvalidReply)
 	case DecisionInsufficient:
-		return insufficientReason(res)
+		return decision.insufficientReason
 	default:
 		if remaining := time.Until(decision.pollUntil); remaining > 0 {
-			delay := res.PollAfter
+			delay := decision.pollAfter
 			if delay <= 0 {
 				delay = defaultProcessingPollInterval
 			}

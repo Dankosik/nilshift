@@ -150,7 +150,7 @@ func processingUntilReview(t *testing.T, mode string) {
 	check(t, db.QueryRow(ctx, `SELECT p.poll_until=$2 AND p.last_error_code IS NULL AND p.river_job_id=$3
 		AND j.scheduled_at=$4 AND j.state='scheduled' AND j.attempt=0 FROM app.payments p
 		JOIN app.river_job j ON j.id=$3 WHERE p.payment_id=$1`, id, originalWindow, jobID, scheduled).Scan(&preserved))
-	if !preserved || observed.Kind != payworker.DecisionApplied || observed.EventID != "" || observed.JobResult(proof) != nil {
+	if !preserved || observed.Kind != payworker.DecisionApplied || observed.EventID != "" || observed.JobResult() != nil {
 		t.Fatalf("independent observation changed the polling job or window: preserved=%t decision=%+v", preserved, observed)
 	}
 	restarted, err := newWorker(ctx, pool, 1, gw)
