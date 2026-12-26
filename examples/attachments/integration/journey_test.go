@@ -39,7 +39,7 @@ type journeyUpload struct {
 
 func (s *journeySignals) reserve(t *testing.T, r *replica) journeyUpload {
 	t.Helper()
-	u := journeyUpload{operation: uuid.New().String(), object: object{body: rand.Text()}}
+	u := journeyUpload{operation: uuid.New().String(), body: rand.Text()}
 	sum := sha256.Sum256([]byte(u.body))
 	file := api.UploadRequest{Filename: rand.Text() + ".txt", Size: int64(len(u.body)), Sha256: base64.StdEncoding.EncodeToString(sum[:])}
 	s.private = append(s.private, u.operation, u.body, file.Filename, file.Sha256, hex.EncodeToString(sum[:]))
@@ -208,10 +208,11 @@ func TestAttachmentJourney(t *testing.T) {
 		t.Fatal("missing TLS transport")
 	}
 	site.client.Transport = journeyTransport{transport, &signals.replies}
-	var interrupt atomic.Bool
+	var interrupt, interrupted atomic.Bool
 	proxy := site.storage(t, bucket, func(res *http.Response) error {
 		q := res.Request.URL.Query()
-		if q.Get("key-marker") != "" && q.Get("version-id-marker") != "" && interrupt.Swap(false) {
+		if q.Get("key-marker") != "" && q.Get("version-id-marker") != "" && interrupt.Load() {
+			interrupted.Store(true)
 			return errors.New("list continuation interrupted")
 		}
 		return nil
@@ -253,7 +254,8 @@ func TestAttachmentJourney(t *testing.T) {
 	a.permissions(t, r)
 	interrupt.Store(true)
 	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE errors[1]->>'error'='attachment_list_failure')`)
-	if interrupt.Load() {
+	interrupt.Store(false)
+	if !interrupted.Load() {
 		t.Fatal("never observed both continuation markers")
 	}
 	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE state='completed' AND errors[1]->>'error'='attachment_list_failure')
@@ -280,7 +282,13 @@ func TestAttachmentJourney(t *testing.T) {
 		a.replay(t, r, at)
 		r.send(t, r.put(t, verified.UploadID, verified.body), 204, "")
 		r.send(t, r.put(t, verified.UploadID, rand.Text()), 422, "content_mismatch")
-		r.send(t, r.confirm(t, verified.UploadID), 200, "")
+		got := r.send(t, r.confirm(t, verified.UploadID), 200, "")
+		var confirmed api.Attachment
+		check(t, json.Unmarshal(got.Body, &confirmed, json.RejectUnknownMembers(true)))
+		if confirmed.AttachmentID != verified.UploadID || confirmed.AttachmentPath != verified.download {
+			t.Fatal("wrong confirmation during storage outage")
+		}
+		r.confirmedAt(t, verified.UploadID, verified.id)
 		if proxy.Requests.Load() != before {
 			t.Fatal("local operations required storage")
 		}
