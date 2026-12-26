@@ -84,6 +84,7 @@ func TestClassify(t *testing.T) {
 		{postgres.ErrTarget, postgres.Target, "target"},
 		{&pgconn.PgError{Code: "23505"}, postgres.UniqueViolation, "23505"},
 		{&pgconn.PgError{Code: "57014"}, postgres.Timeout, "57014"},
+		{&pgconn.PgError{Code: "0A000"}, postgres.Other, "failed"},
 		{&pgconn.PgError{Code: "secret"}, postgres.Other, "failed"},
 		{(*pgconn.PgError)(nil), postgres.Other, "failed"},
 	} {
@@ -91,7 +92,7 @@ func TestClassify(t *testing.T) {
 			t.Errorf("%T classified as %v/%s, want %v/%s", tt.err, kind, cause, tt.kind, tt.cause)
 		}
 	}
-	for _, code := range []string{"40001", "40P01", "55P03", "53300", "42501", "42P01", "42703", "57P01", "57P02", "57P03", "28P01", "28000", "3D000"} {
+	for _, code := range []string{"40001", "40P01", "55P03", "53300", "42501", "25006", "42P01", "42703", "57P01", "57P02", "57P03", "28P01", "28000", "3D000"} {
 		err := errors.Join(errors.New("command"), &pgconn.PgError{Code: code})
 		if kind, cause := postgres.Classify(t.Context(), err); kind != postgres.Unavailable || cause != code {
 			t.Errorf("%s classified as %v/%s", code, kind, cause)
