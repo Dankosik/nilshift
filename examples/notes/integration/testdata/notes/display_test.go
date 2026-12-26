@@ -29,6 +29,7 @@ type previewTrace struct {
 	reader      *pgxpool.Pool
 	events      []string
 	afterSelect func()
+	afterUpdate func()
 	beforeDel   func(context.Context)
 }
 
@@ -77,6 +78,9 @@ func (p *previewTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.T
 }
 
 func (p *previewTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err == nil && data.CommandTag.Update() && p.afterUpdate != nil {
+		p.afterUpdate()
+	}
 	p.mu.Lock()
 	run := p.afterSelect
 	if data.Err == nil && data.CommandTag.Select() && run != nil {
@@ -171,7 +175,7 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 		defer stop()
 		_ = observer.Close(cleanCtx)
 	})
-	if _, err := observer.Exec(ctx, `INSERT INTO app.note(space_id,id,title) SELECT 1,id,'before' FROM generate_series(140,145) id`); err != nil {
+	if _, err := observer.Exec(ctx, `INSERT INTO app.note(space_id,id,title) SELECT 1,id,'before' FROM generate_series(140,149) id`); err != nil {
 		t.Fatal("could not seed display cases")
 	}
 	trace := &previewTrace{}

@@ -153,26 +153,20 @@ func (e *previewEnv) editWhileChecking(t *testing.T, ctx context.Context, id int
 	t.Helper()
 	service := ServiceContext{Notes: e.notes}
 	acquired := e.reader.Stat().AcquireCount()
-	checking, resume := e.trace.holdSelect()
-	defer resume()
-	ready := make(chan bool, 1)
-	go func() { ready <- service.Ready(ctx) }()
-	select {
-	case <-checking:
-	case <-ready:
-		t.Fatal("readiness did not use the third connection")
-	case <-ctx.Done():
-		t.Fatal("readiness did not reach SELECT")
+	var ready bool
+	var leases int32
+	e.trace.afterUpdate = func() {
+		e.trace.setAfterSelect(func() { leases = e.reader.Stat().AcquiredConns() })
+		ready = service.Ready(ctx)
 	}
+	defer func() { e.trace.afterUpdate = nil }()
 	edit := Edit{ID: id, Actor: 7, Expected: 1, Op: [16]byte{byte(id)}, Title: "after"}
 	result, err := e.notes.Rename(ctx, edit)
-	stat := e.reader.Stat()
-	if err != nil || result != (EditResult{Revision: 2, Changed: true}) || stat.AcquiredConns() != 3 || stat.AcquireCount() != acquired+2 {
-		t.Fatalf("write failed while readiness and two reads held leases: result=%+v err=%v", result, err)
+	if err != nil || result != (EditResult{Revision: 2, Changed: true}) {
+		t.Fatalf("write failed while two reads held leases: result=%+v err=%v", result, err)
 	}
-	resume()
-	if !<-ready {
-		t.Fatal("readiness failed during saturated display reads")
+	if !ready || leases != 4 || e.reader.Stat().AcquireCount() != acquired+2 {
+		t.Fatalf("expected readiness, one writer and two display reads sharing the pool: ready=%v leases=%d", ready, leases)
 	}
 	var committed bool
 	if err := e.observer.QueryRow(ctx, `SELECT n.revision=2 AND n.title='after' AND e.expected=1 AND e.title=n.title
@@ -186,9 +180,9 @@ func (e *previewEnv) editWhileChecking(t *testing.T, ctx context.Context, id int
 }
 
 func (e *previewEnv) recoverCache(t *testing.T, ctx context.Context) {
-	const warm = "local:notes:display:v2:1:public:ru:141"
-	const corrupt = "local:notes:display:v2:1:public:ru:144"
-	if e.witness.Set(ctx, warm, `{"id":141,"revision":9,"title":"cached"}`, time.Minute).Err() != nil ||
+	const warm = "local:notes:display:v2:1:public:ru:146"
+	const corrupt = "local:notes:display:v2:1:public:ru:147"
+	if e.witness.Set(ctx, warm, `{"id":146,"revision":9,"title":"cached"}`, time.Minute).Err() != nil ||
 		e.witness.Set(ctx, corrupt, "corrupt", time.Minute).Err() != nil {
 		t.Fatal("could not seed recovery keys")
 	}
@@ -202,18 +196,18 @@ func (e *previewEnv) recoverCache(t *testing.T, ctx context.Context) {
 		t.Fatal("could not borrow the cache connection")
 	}
 	timeouts := e.cache.PoolStats().Timeouts
-	left, releaseLeft := e.holdDisplay(t, ctx, view, 142)
+	left, releaseLeft := e.holdDisplay(t, ctx, view, 148)
 	defer releaseLeft()
-	right, releaseRight := e.holdDisplay(t, ctx, view, 143)
+	right, releaseRight := e.holdDisplay(t, ctx, view, 149)
 	defer releaseRight()
-	expectRefusal(t, ctx, e.reader, view, 141)
+	expectRefusal(t, ctx, e.reader, view, 146)
 	if e.cache.PoolStats().Timeouts != timeouts+3 {
 		t.Fatal("expected three GET timeouts")
 	}
 	recoverClient()
-	expectRefusal(t, ctx, e.reader, view, 144)
-	expectRefusal(t, ctx, e.reader, view, 145)
-	if note, err := view.Show(ctx, 141, func() bool { return true }); err != nil || note != (Note{Title: "cached", Revision: 9}) ||
+	expectRefusal(t, ctx, e.reader, view, 147)
+	expectRefusal(t, ctx, e.reader, view, 150)
+	if note, err := view.Show(ctx, 146, func() bool { return true }); err != nil || note != (Note{Title: "cached", Revision: 9}) ||
 		e.reads(t, ctx)-before != 2 {
 		t.Fatal("recovered cache did not serve a hit independently of saturated reads")
 	}
@@ -225,8 +219,8 @@ func (e *previewEnv) recoverCache(t *testing.T, ctx context.Context) {
 		}
 	}
 	e.trace.reset()
-	e.trace.show(t, ctx, view, 144, e.after, nil, "get source set")
-	e.trace.show(t, ctx, view, 144, e.after, nil, "get")
+	e.trace.show(t, ctx, view, 147, e.before, nil, "get source set")
+	e.trace.show(t, ctx, view, 147, e.before, nil, "get")
 }
 
 type delayedSet struct {
