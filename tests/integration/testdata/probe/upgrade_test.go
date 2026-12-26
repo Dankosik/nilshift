@@ -165,8 +165,16 @@ func TestAdjacent(t *testing.T) {
 	request(ctx, current, "/v1/notes/get", `{"id":70}`).expect(t, 200, `{"title":"prior","revision":2,"subtitle":null}`)
 	execSQL(t, op, "UPDATE app.note SET subtitle='kept' WHERE space_id=1 AND id=70")
 	request(ctx, current, rename, change(70, 2, 71, "next")).expect(t, 200, `{"revision":3}`)
+	execSQL(t, op, "REVOKE SELECT (subtitle) ON app.note FROM notes_app")
+	defer execCleanupSQL(t, op, "GRANT SELECT (subtitle) ON app.note TO notes_app")
+	get(ctx, current, "/readyz").expect(t, 503, "unavailable")
+	get(ctx, current, "/livez").expect(t, 200, "")
+	request(ctx, current, "/v1/notes/get", `{"id":70}`).expect(t, 503, "unavailable")
+	get(ctx, api, "/readyz").expect(t, 200, "")
 	request(ctx, api, "/v1/notes/get", `{"id":70}`).expect(t, 200, `{"title":"next","revision":3}`)
 	request(ctx, api, rename, change(70, 3, 72, "old again")).expect(t, 200, `{"revision":4}`)
+	execSQL(t, op, "GRANT SELECT (subtitle) ON app.note TO notes_app")
+	get(ctx, current, "/readyz").expect(t, 200, "")
 	request(ctx, current, "/v1/notes/get", `{"id":70}`).expect(t, 200, `{"title":"old again","revision":4,"subtitle":"kept"}`)
 	const public = `{"title":"old again","revision":4}`
 	cold := request(ctx, current, display, item(70))
@@ -177,12 +185,6 @@ func TestAdjacent(t *testing.T) {
 	t.Run("cold", func(t *testing.T) { cold.expect(t, 200, public) })
 	t.Run("warm", func(t *testing.T) { warm.expect(t, 200, public) })
 	request(ctx, current, rename, change(70, 1, 70, "prior")).expect(t, 200, `{"revision":2}`)
-	execSQL(t, op, "REVOKE SELECT (subtitle) ON app.note FROM notes_app")
-	defer execCleanupSQL(t, op, "GRANT SELECT (subtitle) ON app.note TO notes_app")
-	get(ctx, current, "/readyz").expect(t, 503, "unavailable")
-	get(ctx, api, "/readyz").expect(t, 200, "")
-	execSQL(t, op, "GRANT SELECT (subtitle) ON app.note TO notes_app")
-	get(ctx, current, "/readyz").expect(t, 200, "")
 }
 
 func TestReturn(t *testing.T) {

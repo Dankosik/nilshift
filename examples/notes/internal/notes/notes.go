@@ -39,26 +39,15 @@ func (n Notes) db() postgres.Operation {
 }
 
 func (n Notes) Check(ctx context.Context) error {
-	if n.DB == nil {
-		return postgres.ErrTarget
-	}
 	start := time.Now()
-	var ready bool
-	err := n.DB.QueryRow(ctx, `SELECT NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
+	err := postgres.CheckAccess(ctx, n.DB, `SELECT `+postgres.WritableSQL+`
 		AND has_column_privilege('app.note', 'title', 'UPDATE')
 		AND has_column_privilege('app.note', 'revision', 'UPDATE')
 		AND has_table_privilege('app.edit', 'INSERT')
 		AND has_table_privilege('app.edit', 'SELECT')
 		AND NOT EXISTS (SELECT space_id, actor, op, note_id, expected, title FROM app.edit WHERE false)
 		AND NOT EXISTS (SELECT space_id, id, `+projection+` FROM app.note WHERE false)
-		AND `+projectionTypes).Scan(&ready)
-	if err == nil && !ready {
-		err = postgres.ErrTarget
-	}
-	if err == nil {
-		err = ctx.Err()
-	}
+		AND `+projectionTypes)
 	_ = n.db().Observe(ctx, "ready", start, err)
 	return err
 }
