@@ -32,6 +32,68 @@ import (
 	"example.com/backend/tests/fixtures/probe"
 )
 
+func TestPollingDeadlineUpgrade(t *testing.T) {
+	ctx := t.Context()
+	c := pgtest.Start(t)
+	c.Prepare(t, "payments", "app,worker")
+	opts := payments.LocalMigrations()
+	opts.Config = c.Config("payments_migrator")
+	legacy := opts
+	history := fstest.MapFS{}
+	for _, file := range []string{"00001_river.sql", "00002_payment_review.sql", "00003_settlement_mode.sql"} {
+		data, err := fs.ReadFile(opts.Base.FS, "migrations/"+file)
+		check(t, err)
+		history[file] = &fstest.MapFile{Data: data}
+	}
+	legacy.Base = migrate.Input{FS: history}
+	_, err := migrate.Run(ctx, legacy)
+	check(t, err)
+	db := connectAdmin(t, ctx, c.AdminDSN("payments"))
+	_, err = db.Exec(ctx, `INSERT INTO app.payments
+		(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency,
+		 status, pay_by, provider_name, provider_charge_id, last_error_code, finalized_at,
+		 decline_code, evidence_source, outcome_event_id)
+		SELECT gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 100, 'USD',
+			status, now() + delay, 'stub', ref, reason, CASE WHEN status='declined' THEN now() END,
+			CASE WHEN status='declined' THEN 'refused' END,
+			CASE WHEN status='declined' THEN 'provider_direct' END,
+			CASE WHEN status='declined' THEN gen_random_uuid() END
+		FROM (VALUES
+			('processing', interval '-1 minute', 'expired', NULL),
+			('processing', interval '2 hours', 'active', 'payment_unconfirmed'),
+			('processing', interval '-1 hour', 'review', 'payment_review'),
+			('declined', interval '-2 hours', 'final', NULL)
+		) AS old(status, delay, ref, reason)`)
+	check(t, err)
+	writer, err := db.Begin(ctx)
+	check(t, err)
+	defer func() { _ = postgres.Rollback(ctx, writer) }()
+	_, err = writer.Exec(ctx, "UPDATE app.payments SET inquiry_count=1 WHERE provider_charge_id='active'")
+	check(t, err)
+	blocked := opts
+	blocked.Config.LockTimeoutMillis = 250
+	if n, err := migrate.Run(ctx, blocked); n != 0 || err == nil {
+		t.Fatalf("migration under a competing write: applied=%d err=%v", n, err)
+	}
+	check(t, writer.Commit(ctx))
+	for _, want := range []int{1, 0} {
+		n, err := migrate.Run(ctx, opts)
+		if err != nil || n != want {
+			t.Fatalf("upgrade applied %d migrations, want %d: %v", n, want, err)
+		}
+		var preserved bool
+		check(t, db.QueryRow(ctx, `SELECT count(*)=4 AND bool_and(CASE provider_charge_id
+			WHEN 'review' THEN poll_until IS NULL AND last_error_code IS NOT DISTINCT FROM 'payment_review'
+			WHEN 'final' THEN poll_until IS NULL AND status='declined'
+			WHEN 'active' THEN inquiry_count=1 AND poll_until IS NOT DISTINCT FROM pay_by
+			ELSE poll_until IS NOT DISTINCT FROM pay_by END)
+			FROM app.payments`).Scan(&preserved))
+		if !preserved {
+			t.Fatal("upgrade changed a legacy polling window or reopened review")
+		}
+	}
+}
+
 func TestPaymentsSettlementMode(t *testing.T) {
 	bin := t.TempDir()
 	local := filepath.Join(bin, "local")
@@ -76,7 +138,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					old.Extra = nil
 					apply(old, 2)
 				} else {
-					apply(opts, 4)
+					apply(opts, 5)
 				}
 
 				db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
@@ -125,7 +187,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				}
 				if installation == "upgrade" {
 					refuse(tc.worker, "job_startup_failed")
-					apply(opts, 2)
+					apply(opts, 3)
 				}
 				apply(opts, 0)
 				if installation == "upgrade" {
@@ -158,6 +220,12 @@ func TestPaymentsSettlementMode(t *testing.T) {
 						_, err := db.Exec(ctx, sql, args...)
 						check(t, err)
 					}
+					exec("REVOKE UPDATE (poll_until) ON app.payments FROM payments_worker")
+					refuse(tc.worker, "job_access_check_failed")
+					if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+						t.Fatalf("missing poll grant: applied=%d err=%v", n, err)
+					}
+					exec("GRANT UPDATE (poll_until) ON app.payments TO payments_worker")
 					exec("REVOKE SELECT ON app.settlement_mode FROM payments_worker")
 					refuse(tc.worker, "job_access_check_failed")
 					exec("GRANT SELECT ON app.settlement_mode TO payments_worker")
