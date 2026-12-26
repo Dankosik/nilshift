@@ -284,6 +284,10 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 		block := func(name, delay, code string) string {
 			t.Helper()
 			_, id := createInvitation(t, "quota@example.test")
+			if delay == "172800" {
+				_, err := admin.Exec(ctx, "UPDATE app.mail_deliveries SET send_by=now()+interval '1 hour' WHERE delivery_id=$1", id)
+				check(t, err)
+			}
 			_, err := admin.Exec(ctx, "UPDATE app.river_job SET max_attempts=1 WHERE args->>'delivery_id'=$1", id)
 			check(t, err)
 			mailSrv.queue(id, stubMailAction{status: 429, errorName: name, retryAfter: delay})
@@ -328,12 +332,20 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 			t.Fatalf("unexpected quota diagnostics with %d attempts", attempts)
 		}
 		var earliest time.Time
-		check(t, admin.QueryRow(ctx, "SELECT min(send_by) FROM app.mail_deliveries WHERE last_error_code='mail_daily_quota_exceeded'").Scan(&earliest))
+		check(t, admin.QueryRow(ctx, "SELECT send_by FROM app.mail_deliveries WHERE delivery_id=$1", held).Scan(&earliest))
 		if gauge("mail_quota_blocked_deliveries", "daily_quota") != 2 || gauge("mail_quota_blocked_deliveries", "monthly_quota") != 1 ||
 			gauge("mail_quota_at_risk_deliveries", "daily_quota") < 1 || gauge("mail_quota_earliest_send_by_timestamp_seconds", "daily_quota") != earliest.Unix() {
 			t.Fatal("quota backlog did not survive a worker restart")
 		}
 		resume(held, 1, false)
+		_, err := admin.Exec(ctx, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE args->>'delivery_id'=$1", held)
+		check(t, err)
+		runWorkerUntil(t, `SELECT state='scheduled' OR finalized_at IS NOT NULL FROM app.river_job WHERE args->>'delivery_id'=$1`, held)
+		if mailSrv.callsFor(held) != 1 {
+			t.Fatal("an early claim bypassed a persisted quota wait")
+		}
+		expect(t, roConn, `SELECT status='pending' AND attempt_count=1 AND job_attempt=0 AND job_state='scheduled'
+			FROM diagnostics.mail_backlog WHERE delivery_id=$1`, held)
 		resume(daily, 1, true)
 		resume(daily, 1, false)
 		mailSrv.queue(daily, stubMailAction{status: 429, errorName: "daily_quota_exceeded"})
@@ -344,7 +356,7 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 		runWorkerUntil(t, `SELECT d.status='sent' AND d.attempt_count=3 AND d.last_error_code IS NULL
 			AND j.state='completed' AND j.attempt=1 FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, daily)
 		resume(daily, 3, false)
-		_, err := admin.Exec(ctx, "UPDATE app.invitations SET access_revoked=true WHERE id=(SELECT source_id FROM app.mail_deliveries WHERE delivery_id=$1)", monthly)
+		_, err = admin.Exec(ctx, "UPDATE app.invitations SET access_revoked=true WHERE id=(SELECT source_id FROM app.mail_deliveries WHERE delivery_id=$1)", monthly)
 		check(t, err)
 		resume(monthly, 1, true)
 		runWorkerUntil(t, "SELECT status='cancelled' AND last_error_code='revoked' FROM app.mail_deliveries WHERE delivery_id=$1", monthly)
