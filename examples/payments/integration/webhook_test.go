@@ -40,13 +40,18 @@ type webhookFlow struct {
 
 func stripeWebhook(t *testing.T, events bool) *webhookFlow {
 	t.Helper()
-	ctx := t.Context()
-	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "paystripe", "app,worker")
 	opts := payments.StripeLocalMigrations()
 	if events {
 		opts = payments.StripeEventsMigrations()
 	}
+	return stripeWebhookWithPlan(t, opts)
+}
+
+func stripeWebhookWithPlan(t *testing.T, opts migrate.Options) *webhookFlow {
+	t.Helper()
+	ctx := t.Context()
+	cluster := pgtest.Start(t)
+	cluster.Prepare(t, "paystripe", "app,worker")
 	opts.Config = cluster.Config("paystripe_migrator")
 	_, err := migrate.Run(ctx, opts)
 	check(t, err)

@@ -5,12 +5,14 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 	"uuid"
 
@@ -37,6 +39,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/webhook/ingest"
+	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -49,14 +52,14 @@ func TestStripeRelease(t *testing.T) {
 func exerciseStripeRelease(t *testing.T, events bool) {
 	t.Helper()
 	ctx := t.Context()
-	f := stripeWebhook(t, events)
-	diagnostics := pgtest.DiagnosticReader(t, f.db, "payments_saga.sql")
 	var publish stripepay.Publication
 	plan := payments.StripeLocalMigrations()
 	if events {
 		publish = jobregistry.StripePublication
 		plan = payments.StripeEventsMigrations()
 	}
+	f := stripeBeforeRecovery(t, plan)
+	diagnostics := pgtest.DiagnosticReader(t, f.db, "payments_saga.sql")
 	spec := payenqueue.Spec{
 		PaymentID: uuid.NewV7().String(), TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
 		ReservationID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(), AmountMinor: 1200, Currency: "USD",
@@ -117,10 +120,12 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	f.post(t, body)
 	f.server.Close()
 	plan.Config = f.cluster.Config("paystripe_migrator")
-	applied, err := migrate.Run(ctx, plan)
-	check(t, err)
-	if applied != 0 {
-		t.Fatal("restart changed applied history")
+	for _, want := range []int{1, 0} {
+		applied, err := migrate.Run(ctx, plan)
+		check(t, err)
+		if applied != want {
+			t.Fatalf("recovery upgrade applied %d migrations, want %d", applied, want)
+		}
 	}
 	f.rejectIncompatible(t)
 	f.finishBacklog(t, publish, decision)
@@ -146,6 +151,18 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	if events {
 		f.verifyInventory(t, spec, eventID)
 	}
+}
+
+func stripeBeforeRecovery(t *testing.T, plan migrate.Options) *webhookFlow {
+	t.Helper()
+	const file = "00010_webhooks.sql"
+	last := len(plan.Extra) - 1
+	initial, err := fs.ReadFile(plan.Extra[last].FS, file)
+	check(t, err)
+	plan.Extra = append(plan.Extra[:last:last], migrate.Input{
+		FS: fstest.MapFS{file: &fstest.MapFile{Data: initial}}, VerifySQL: schema.VerifySQL,
+	})
+	return stripeWebhookWithPlan(t, plan)
 }
 
 func (f *webhookFlow) rejectIncompatible(t *testing.T) {
