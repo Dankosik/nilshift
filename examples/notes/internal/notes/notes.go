@@ -50,6 +50,8 @@ func (n Notes) Check(ctx context.Context) error {
 		AND has_column_privilege('app.note', 'revision', 'UPDATE')
 		AND has_table_privilege('app.edit', 'INSERT')
 		AND has_table_privilege('app.edit', 'SELECT')
+		AND has_column_privilege('app.space_member', 'lock_anchor', 'UPDATE')
+		AND NOT EXISTS (SELECT issuer, subject, space_id, actor FROM app.space_member WHERE false AND can_read AND can_edit)
 		AND NOT EXISTS (SELECT space_id, actor, op, note_id, expected, title FROM app.edit WHERE false)
 		AND NOT EXISTS (SELECT space_id, id, `+projection+` FROM app.note WHERE false)
 		AND `+projectionTypes).Scan(&ready)

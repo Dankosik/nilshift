@@ -78,8 +78,6 @@ func (l *lab) prepare(t *testing.T) {
 		check(t, os.CopyFS(l.checkout+"/"+dir, os.DirFS(l.root+"/"+dir)))
 	}
 	const notes = "/examples/notes"
-	check(t, os.Remove(l.checkout+notes+"/migrations/00003_subtitle.sql"))
-	write(t, l.checkout+notes+"/verify.sql", []byte("SELECT has_column_privilege('notes_app','app.note','title','SELECT');"))
 	run(t, l.checkout, "git", "init", "-q", "-b", "main")
 	l.commit(t)
 	l.app = l.scratch + "/notes"
@@ -88,6 +86,16 @@ func (l *lab) prepare(t *testing.T) {
 	check(t, os.CopyFS(l.checkout+notes+"/internal/notes", os.DirFS(l.checkout+notes+"/integration/testdata/notes")))
 	l.compile(t, l.checkout, l.scratch+"/repository", "test", "-c", "-tags=integration", "./examples/notes/internal/notes")
 	l.prepareCase(t)
+}
+
+func (l *lab) seedMembers(t *testing.T) {
+	t.Helper()
+	l.assertDB(t, "SELECT NOT EXISTS (SELECT FROM app.space_member)")
+	l.psql(t, "notes", `INSERT INTO app.space_member(issuer,subject,space_id,actor,can_read,can_edit) VALUES
+    ('https://notes.test','alice',1,7,true,true),
+    ('https://notes.test','bob',1,8,true,true),
+    ('https://notes.test','reader',1,9,true,false),
+    ('https://other.test','alice',2,7,true,true);`)
 }
 
 func (l *lab) configure(t *testing.T, c composition) {

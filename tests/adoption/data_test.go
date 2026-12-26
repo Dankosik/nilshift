@@ -306,6 +306,46 @@ func (l *lab) disconnect(t *testing.T, name string) {
 	stop(t, app)
 }
 
+func (l *lab) upgradeMembership(t *testing.T) {
+	t.Helper()
+	const notes = "/examples/notes/"
+	dir := l.checkout + notes
+	check(t, os.Remove(dir+"migrations/00002_edits.sql"))
+	check(t, os.Remove(dir+"migrations/00003_subtitle.sql"))
+	check(t, os.Remove(dir+"migrations/00004_membership.sql"))
+	restore := func(file string) {
+		t.Helper()
+		write(t, dir+file, read(t, l.root+notes+file))
+	}
+	advance := func() {
+		t.Helper()
+		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./examples/notes/cmd/migrate")
+		l.migrate(t, "notes", "applied=1")
+		l.migrate(t, "notes", "applied=0")
+	}
+	write(t, dir+"verify.sql", []byte("SELECT has_column_privilege('notes_app','app.note','title','SELECT');"))
+	advance()
+	restore("migrations/00002_edits.sql")
+	advance()
+	restore("migrations/00003_subtitle.sql")
+	write(t, dir+"verify.sql", []byte("SELECT has_column_privilege('notes_app','app.note','subtitle','SELECT');"))
+	advance()
+	l.assertDB(t, "SELECT to_regclass('app.space_member') IS NULL AND array_agg(version ORDER BY version)=ARRAY[1,2,3]::bigint[] FROM migrations.applied_checksums")
+	l.psql(t, "notes", `INSERT INTO app.note(space_id,id,title,revision,subtitle) VALUES(1,80,'prior',8,'legacy');
+        INSERT INTO app.edit(space_id,actor,op,note_id,expected,title)
+        VALUES(1,7,'00000050-4c17-41d9-bc14-c391a1c99901',80,7,'prior');
+        GRANT CONNECT ON DATABASE notes TO notes_app;`)
+	expectExit(t, l.serve(t), 1)
+	restore("migrations/00004_membership.sql")
+	restore("verify.sql")
+	advance()
+	l.assertDB(t, `SELECT title='prior' AND revision=8 AND subtitle='legacy' AND
+        (SELECT count(*)=1 FROM app.edit WHERE space_id=1 AND actor=7 AND note_id=80 AND expected=7
+         AND title='prior' AND op='00000050-4c17-41d9-bc14-c391a1c99901')
+        FROM app.note WHERE space_id=1 AND id=80`)
+	l.seedMembers(t)
+}
+
 func TestData(t *testing.T) {
 	l := newLab(t)
 	l.prepare(t)
@@ -324,16 +364,8 @@ func TestData(t *testing.T) {
 			t.Fatal("rejected migration session modified database")
 		}
 		l.psql(t, "notes", "REVOKE TEMP ON DATABASE notes FROM notes_migrator;")
-		edit := l.checkout + "/examples/notes/migrations/00002_edits.sql"
-		check(t, os.Rename(edit, l.scratch+"/edits.sql"))
-		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./examples/notes/cmd/migrate")
-		l.migrate(t, "notes", "applied=1")
-		l.migrate(t, "notes", "applied=0")
-		check(t, os.Rename(l.scratch+"/edits.sql", edit))
-		l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./examples/notes/cmd/migrate")
-		l.migrate(t, "notes", "applied=1")
-		l.migrate(t, "notes", "applied=0")
-		l.psql(t, "notes", "GRANT CONNECT ON DATABASE notes TO notes_app; INSERT INTO app.note(space_id,id,title) VALUES (1,1,'first'),(1,2,'second'),(2,1,'private');")
+		l.upgradeMembership(t)
+		l.psql(t, "notes", "INSERT INTO app.note(space_id,id,title) VALUES (1,1,'first'),(1,2,'second'),(2,1,'private');")
 		bad := l.scratch + "/extra.yaml"
 		write(t, bad, append(read(t, l.configPath), []byte("\n---\nProfile: local\n")...))
 		id := l.prepareService(t, bad)
@@ -343,6 +375,9 @@ func TestData(t *testing.T) {
 		return
 	}
 	if !t.Run("roles", func(t *testing.T) { l.probe(t, "TestRoles") }) {
+		return
+	}
+	if !t.Run("membership", func(t *testing.T) { l.probe(t, "TestMembership", withRepoBinary()) }) {
 		return
 	}
 	write(t, l.scratch+"/hosts", []byte("127.0.0.1 postgres.test other.test\n"))
