@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	persistTimeout         = 1500 * time.Millisecond
-	processingPollInterval = 30 * time.Second
+	persistTimeout                = 1500 * time.Millisecond
+	defaultProcessingPollInterval = 30 * time.Second
 )
 
 type settlement struct {
@@ -118,7 +118,11 @@ func (s settlement) markProcessing(ctx context.Context, id string, res ChargeRes
 		return err
 	}
 	if remaining := time.Until(pollUntil); remaining > 0 {
-		return river.JobSnooze(min(processingPollInterval, remaining))
+		delay := res.PollAfter
+		if delay <= 0 {
+			delay = defaultProcessingPollInterval
+		}
+		return river.JobSnooze(min(delay, remaining))
 	}
 	return nil
 }

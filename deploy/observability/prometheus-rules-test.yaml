@@ -45,6 +45,8 @@ tests:
         values: '0+100x10'
       - series: 'go_schedule_duration_seconds_bucket{job="invitations", instance="a1", le="+Inf"}'
         values: '0+100x10'
+      - series: 'jobs_attempts_total{job="payments-jobs", instance="p1", job_queue="payments", job_kind="payment_settle_v1", job_outcome="snoozed", job_exhausted="false"}'
+        values: '0+3x10'
     alert_rule_test:
       - eval_time: 5m
         alertname: BackendCommitOutcomeUnknown

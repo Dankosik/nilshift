@@ -4,9 +4,13 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"io/fs"
+	"log/slog"
+	"maps"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -15,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"example.com/backend/examples/payments"
 	payenqueue "example.com/backend/examples/payments/enqueue"
@@ -27,7 +33,9 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
+	"example.com/backend/tests/fixtures/probe"
 )
 
 func TestProcessingSnoozesUntilReview(t *testing.T) {
@@ -56,25 +64,34 @@ func TestProcessingSnoozesUntilReview(t *testing.T) {
 	proof := payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stub", ProviderChargeID: "ref_processing"}
 	gw := newStubGateway()
 	gw.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) { return proof, nil }
-	gw.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) { return proof, true, nil }
+	gw.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
+		status := proof
+		status.PollAfter = 45 * time.Second
+		return status, true, nil
+	}
 	registry, err := jobregistry.PaymentWorker(ctx, pool, 1, gw)
 	check(t, err)
+	reader := oteltest.RecordMetrics(t)
+	var logs probe.SyncBuffer
+	previous := slog.Default()
+	slog.SetDefault(service.NewLogger(&logs))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, pool, registry) })
 	await := func(query string, args ...any) {
 		t.Helper()
 		awaitSQLOrDone(t, ctx, db, done, runErr, 15*time.Second, 25*time.Millisecond, query, args...)
 	}
 	await(`SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')`)
-	assertSnoozed := func(inquiry int) {
+	assertSnoozed := func(inquiry, pollSeconds int) {
 		t.Helper()
 		await(`SELECT state='scheduled' OR finalized_at IS NOT NULL FROM app.river_job WHERE id=$1`, jobID)
 		var snoozed bool
 		check(t, db.QueryRow(ctx, `SELECT j.state='scheduled' AND j.attempt=0 AND coalesce(cardinality(j.errors),0)=0
-			AND j.scheduled_at BETWEEN least(j.attempted_at + interval '29 seconds', p.pay_by - interval '1 second')
-				AND least(clock_timestamp() + interval '31 seconds', p.pay_by + interval '1 second')
+			AND j.scheduled_at BETWEEN least(j.attempted_at + ($3::int-1)*interval '1 second', p.pay_by - interval '1 second')
+				AND least(clock_timestamp() + ($3::int+1)*interval '1 second', p.pay_by + interval '1 second')
 			AND p.status='processing' AND p.provider_charge_id='ref_processing' AND p.last_error_code IS NULL
 			AND p.dispatch_count=1 AND p.inquiry_count=$2 AND p.outcome_event_id IS NULL
-			FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE j.id=$1`, jobID, inquiry).Scan(&snoozed))
+			FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE j.id=$1`, jobID, inquiry, pollSeconds).Scan(&snoozed))
 		if !snoozed {
 			t.Fatalf("processing after %d inquiries did not preserve the last attempt and schedule a bounded poll", inquiry)
 		}
@@ -87,25 +104,62 @@ func TestProcessingSnoozesUntilReview(t *testing.T) {
 		) UPDATE app.river_job SET state='available', scheduled_at=now() WHERE id IN (SELECT river_job_id FROM updated)`, id, secondsLeft)
 		check(t, err)
 	}
-	assertSnoozed(0)
+	assertSnoozed(0, 30)
+	wake(120)
+	assertSnoozed(1, 45)
 	wake(15)
-	assertSnoozed(1)
+	assertSnoozed(2, 45)
 	wake(0)
 	await(`SELECT state='completed' FROM app.river_job WHERE id=$1`, jobID)
-	if charges, calls := gw.counts(id); charges != 1 || calls != 1 {
-		t.Fatalf("before review: charges=%d inquiries=%d, want 1/1", charges, calls)
+	if charges, calls := gw.counts(id); charges != 1 || calls != 2 {
+		t.Fatalf("before review: charges=%d inquiries=%d, want 1/2", charges, calls)
 	}
 	check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
 		_, err := client.InsertTx(ctx, tx, payworker.ReconcileArgs{}, nil)
 		return err
 	}))
-	await(`SELECT status='processing' AND last_error_code='payment_review' AND inquiry_count=2
+	await(`SELECT status='processing' AND last_error_code='payment_review' AND inquiry_count=3
 		AND dispatch_count=1 AND outcome_event_id IS NULL
 		AND NOT EXISTS (SELECT FROM app.payment_facts) AND NOT EXISTS (SELECT FROM app.river_job WHERE kind='publish_event_v1')
 		FROM app.payments WHERE payment_id=$1`, id)
 	check(t, stop())
-	if charges, calls := gw.counts(id); charges != 1 || calls != 2 {
-		t.Fatalf("after review: charges=%d inquiries=%d, want 1/2", charges, calls)
+	if charges, calls := gw.counts(id); charges != 1 || calls != 3 {
+		t.Fatalf("after review: charges=%d inquiries=%d, want 1/3", charges, calls)
+	}
+	assertSettlementSignals(t, logs.String(), reader)
+}
+
+func assertSettlementSignals(t *testing.T, logs string, reader *sdkmetric.ManualReader) {
+	t.Helper()
+	want := map[string]int64{"snoozed": 3, "success": 1}
+	logged := make(map[string]int64)
+	for line := range strings.SplitSeq(strings.TrimSpace(logs), "\n") {
+		var entry map[string]any
+		check(t, json.Unmarshal([]byte(line), &entry))
+		if entry["msg"] != "river attempt" || entry["kind"] != payenqueue.Kind {
+			continue
+		}
+		outcome, _ := entry["outcome"].(string)
+		if entry["level"] != "INFO" || entry["exhausted"] != false || (outcome == "snoozed" && entry["reason"] != "job_snoozed") {
+			t.Errorf("unexpected settlement attempt: %s", line)
+		}
+		logged[outcome]++
+	}
+	counted := make(map[string]int64)
+	for _, point := range oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "jobs_attempts_total") {
+		kind, _ := point.Attributes.Value("job.kind")
+		if kind.AsString() != payenqueue.Kind {
+			continue
+		}
+		exhausted, _ := point.Attributes.Value("job.exhausted")
+		if exhausted != attribute.BoolValue(false) {
+			t.Error("settlement metric must report exhausted=false")
+		}
+		outcome, _ := point.Attributes.Value("job.outcome")
+		counted[outcome.AsString()] += point.Value
+	}
+	if !maps.Equal(logged, want) || !maps.Equal(counted, want) {
+		t.Errorf("settlement attempts in logs %v and metrics %v, want %v", logged, counted, want)
 	}
 }
 
