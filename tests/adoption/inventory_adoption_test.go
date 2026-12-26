@@ -28,6 +28,7 @@ func TestInventoryAdoption(t *testing.T) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
+	copyInstrumentation(t, root, dir)
 	for _, pkg := range []string{"endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "postgres", "web"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}

@@ -2,61 +2,16 @@ package correlation_test
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"strings"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	"example.com/backend/internal/platform/service/correlation"
-	"example.com/backend/internal/platform/service/oteltest"
+	"example.com/backend/internal/platform/telemetry/correlation"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
-
-func TestOperationContextRespectsCallerReserve(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		parent, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		ctx, stop := correlation.OperationContext(parent, 200*time.Millisecond)
-		defer stop()
-		if got, ok := ctx.Deadline(); !ok || time.Until(got) != 200*time.Millisecond {
-			t.Fatalf("unbounded OperationContext deadline = (%v, %v), want 200ms", got, ok)
-		}
-		cancel()
-		if !errors.Is(ctx.Err(), context.Canceled) {
-			t.Fatalf("canceled parent err = %v, want Canceled", ctx.Err())
-		}
-
-		parentLimit := time.Now().Add(300 * time.Millisecond)
-		shortParent, stopShort := context.WithDeadline(t.Context(), parentLimit)
-		defer stopShort()
-		bounded, stopBounded := correlation.OperationContext(shortParent, time.Second)
-		defer stopBounded()
-		if got, ok := bounded.Deadline(); !ok || !got.Equal(parentLimit.Add(-correlation.CallerReserve)) || time.Until(got) != 250*time.Millisecond {
-			t.Fatalf("bounded deadline = (%v, %v), want 250ms", got, ok)
-		}
-
-		looseParent, stopLoose := context.WithDeadline(t.Context(), time.Now().Add(5*time.Second))
-		defer stopLoose()
-		capped, stopCapped := correlation.OperationContext(looseParent, 150*time.Millisecond)
-		defer stopCapped()
-		if got, ok := capped.Deadline(); !ok || time.Until(got) != 150*time.Millisecond {
-			t.Fatalf("loose parent capped deadline = (%v, %v), want 150ms", got, ok)
-		}
-
-		tightParent, stopTight := context.WithDeadline(t.Context(), time.Now().Add(correlation.CallerReserve/2))
-		defer stopTight()
-		expired, stopExpired := correlation.OperationContext(tightParent, time.Second)
-		defer stopExpired()
-		if !errors.Is(expired.Err(), context.DeadlineExceeded) {
-			t.Fatalf("sub-reserve parent err = %v, want DeadlineExceeded", expired.Err())
-		}
-	})
-}
 
 func TestTraceparentPropagatesOnlyTheParent(t *testing.T) {
 	const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-03"

@@ -21,7 +21,7 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -33,7 +33,7 @@ const (
 	readTimeout          = 450 * time.Millisecond
 	writeTimeout         = 2 * time.Second
 	commitReserve        = 550 * time.Millisecond
-	WriteReserve         = commitReserve + correlation.CallerReserve
+	WriteReserve         = commitReserve + budget.CallerReserve
 
 	comparisonV1 = 1
 	responseV1   = 1
@@ -239,7 +239,7 @@ func (s *Service) GetPayment(parent context.Context, actor Actor, paymentID stri
 	if s == nil || s.Pool == nil {
 		return PaymentView{}, ErrDependencyUnavailable
 	}
-	ctx, cancel := correlation.OperationContext(parent, readTimeout)
+	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	return s.db().Read(ctx, "read", func(conn *pgx.Conn) (PaymentView, error) {
 		v := PaymentView{PaymentID: paymentID}

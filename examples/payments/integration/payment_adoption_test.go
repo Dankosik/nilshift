@@ -100,7 +100,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/regfile", Test: "TestReadAcceptsRegularFilesAndSymlinks"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/service", Test: "TestServerConfig"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/service", Test: "TestLoadStrictnessPointersMapsAndSideEffectFree"},
-		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/service/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
+		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/telemetry/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/telemetry", Test: "TestConfigValidation"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/worker", Test: "TestRunLifecycleAndDrainTimeoutLeakGuard"},

@@ -43,9 +43,9 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/correlation"
-	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/internal/platform/telemetry"
+	"example.com/backend/internal/platform/telemetry/correlation"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 type syncLogBuffer struct {

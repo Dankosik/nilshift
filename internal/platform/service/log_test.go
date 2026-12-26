@@ -17,7 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 type redactedSecret struct {

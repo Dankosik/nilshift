@@ -30,7 +30,7 @@ import (
 
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/oteltest"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/oidc"

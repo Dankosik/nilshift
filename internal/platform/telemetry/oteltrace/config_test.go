@@ -1,4 +1,4 @@
-package otelconfig_test
+package oteltrace_test
 
 import (
 	"strings"
@@ -8,15 +8,15 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"example.com/backend/internal/platform/service/otelconfig"
-	"example.com/backend/internal/platform/service/oteltest"
+	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/telemetry/oteltrace"
 )
 
 func TestConfigureTracePropagatesWithoutSamplingAndPreservesSDK(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	otel.SetTracerProvider(noop.NewTracerProvider())
 	otel.SetTextMapPropagator(propagation.Baggage{})
-	otelconfig.ConfigureTrace()
+	oteltrace.Configure()
 
 	ctx, span := otel.Tracer("service").Start(t.Context(), "local")
 	carrier := propagation.MapCarrier{}
@@ -27,7 +27,7 @@ func TestConfigureTracePropagatesWithoutSamplingAndPreservesSDK(t *testing.T) {
 	}
 
 	recorder := oteltest.RecordSpans(t)
-	otelconfig.ConfigureTrace()
+	oteltrace.Configure()
 	_, span = otel.Tracer("service").Start(t.Context(), "recorded")
 	span.End()
 	if spans := recorder.Ended(); len(spans) != 1 || spans[0].Name() != "recorded" {

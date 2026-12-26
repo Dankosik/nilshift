@@ -10,7 +10,8 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 type Op[T any] struct {
@@ -27,7 +28,7 @@ type Op[T any] struct {
 }
 
 func Run[T any](parent context.Context, db postgres.Operation, op Op[T]) (T, idempotency.Outcome, error) {
-	ctx, cancel := correlation.OperationContext(correlation.WithOperationRef(parent, op.Scope.Ref()), op.Timeout)
+	ctx, cancel := budget.OperationContext(correlation.WithOperationRef(parent, op.Scope.Ref()), op.Timeout)
 	defer cancel()
 	value, outcome, err := op.execute(ctx, db)
 	idempotency.RecordOutcome(ctx, op.Scope.Operation, outcome)

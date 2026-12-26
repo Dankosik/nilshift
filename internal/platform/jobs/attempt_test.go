@@ -17,7 +17,7 @@ import (
 	otelcodes "go.opentelemetry.io/otel/codes"
 
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/oteltest"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 type testReasonError string

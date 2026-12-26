@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 const (
@@ -40,7 +40,7 @@ type EditResult struct {
 }
 
 func (n Notes) Rename(parent context.Context, edit Edit) (EditResult, error) {
-	op, cancel := correlation.OperationContext(parent, renameBudget)
+	op, cancel := budget.OperationContext(parent, renameBudget)
 	defer cancel()
 	return n.db().Write(op, nil, func(ctx context.Context, tx pgx.Tx) (EditResult, bool, error) {
 		result, err := save(ctx, tx, n.SpaceID, edit)

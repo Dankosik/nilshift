@@ -208,10 +208,25 @@ func checkCommandDeps(modulePrefix, name, from string, deps []string) error {
 }
 
 func checkRuntimeDeps(modulePrefix, name, from string, deps []string) error {
+	const telemetry = "internal/platform/telemetry"
+	const sdk = "go.opentelemetry.io/otel/sdk"
 	testSupport := isPlatformTestHelper(from) || strings.HasPrefix(from, "tests/")
 	for _, dep := range deps {
 		if matchesPrefix(dep, bannedModules...) {
 			return fmt.Errorf("%s links %s: banned module dependency", name, dep)
+		}
+		if strings.HasPrefix(from, telemetry+"/") && (dep == modulePrefix+telemetry || matchesPrefix(dep, "go.opentelemetry.io/otel/exporters/otlp")) {
+			return fmt.Errorf("%s links %s: telemetry helpers cannot require export", name, dep)
+		}
+		switch from {
+		case "internal/platform/service", telemetry + "/correlation", telemetry + "/otelmetric":
+			if matchesPrefix(dep, sdk) {
+				return fmt.Errorf("%s links %s: only the OpenTelemetry API is allowed", name, dep)
+			}
+		case "internal/platform/web", "internal/platform/peer":
+			if matchesPrefix(dep, sdk+"/metric") {
+				return fmt.Errorf("%s links %s: transport instrumentation cannot require the metrics SDK", name, dep)
+			}
 		}
 		if testSupport {
 			continue

@@ -122,6 +122,33 @@ func TestCheckRuntimeDepsBansJsonIterator(t *testing.T) {
 	}
 }
 
+func TestTelemetryDependencies(t *testing.T) {
+	const root = "internal/platform/telemetry"
+	const sdk = "go.opentelemetry.io/otel/sdk"
+	const exporter = "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	for _, tc := range []struct {
+		from, dep string
+		allowed   bool
+	}{
+		{root, exporter, true},
+		{root + "/oteltest", sdk + "/metric", true},
+		{root + "/oteltest", testModulePrefix + root, false},
+		{root + "/otelviews", exporter, false},
+		{root + "/otelmetric", "go.opentelemetry.io/otel/metric", true},
+		{root + "/otelmetric", sdk + "/metric", false},
+		{root + "/correlation", sdk + "/trace", false},
+		{"internal/platform/service", sdk + "/metric", false},
+		{"internal/platform/web", sdk + "/trace", true},
+		{"internal/platform/web", sdk + "/metric", false},
+		{"internal/platform/peer", sdk + "/metric", false},
+	} {
+		err := checkRuntimeDeps(testModulePrefix, testModulePrefix+tc.from, tc.from, []string{tc.dep})
+		if (err == nil) != tc.allowed {
+			t.Errorf("%s depending on %s: got %v, want allowed=%t", tc.from, tc.dep, err, tc.allowed)
+		}
+	}
+}
+
 func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -133,7 +160,7 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 			pkg: listedPackage{
 				ImportPath: testModulePrefix + "internal/platform/web_test [" + testModulePrefix + "internal/platform/web.test]",
 				ForTest:    testModulePrefix + "internal/platform/web",
-				Imports:    []string{testModulePrefix + "internal/platform/service/oteltest"},
+				Imports:    []string{testModulePrefix + "internal/platform/telemetry/oteltest"},
 				Deps:       []string{"testing"},
 			},
 		},
@@ -150,7 +177,7 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 			name: "platform_helper_may_link_testing",
 			pkg: listedPackage{
 				ImportPath: testModulePrefix + "internal/platform/peer/peertest",
-				Imports:    []string{testModulePrefix + "internal/platform/service/oteltest"},
+				Imports:    []string{testModulePrefix + "internal/platform/telemetry/oteltest"},
 				Deps:       []string{"testing"},
 			},
 		},
@@ -158,7 +185,7 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 			name: "tests_fixture_may_link_testing",
 			pkg: listedPackage{
 				ImportPath: testModulePrefix + "tests/fixtures/probe",
-				Imports:    []string{testModulePrefix + "internal/platform/service/oteltest"},
+				Imports:    []string{testModulePrefix + "internal/platform/telemetry/oteltest"},
 				Deps:       []string{"testing"},
 			},
 		},
@@ -166,7 +193,7 @@ func TestCheckPackageEnforcesPlatformTestHelperBoundary(t *testing.T) {
 			name: "platform_prod_cannot_link_helper",
 			pkg: listedPackage{
 				ImportPath: testModulePrefix + "internal/platform/web",
-				Deps:       []string{testModulePrefix + "internal/platform/service/oteltest"},
+				Deps:       []string{testModulePrefix + "internal/platform/telemetry/oteltest"},
 			},
 			wantErr: "oteltest",
 		},

@@ -13,7 +13,8 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 const (
@@ -22,7 +23,7 @@ const (
 	readTimeout          = 450 * time.Millisecond
 	writeTimeout         = 1350 * time.Millisecond
 	commitReserve        = 550 * time.Millisecond
-	WriteReserve         = commitReserve + correlation.CallerReserve
+	WriteReserve         = commitReserve + budget.CallerReserve
 	maxSKULength         = 128
 	maxEvidenceLength    = 256
 )
@@ -185,7 +186,7 @@ func (s Store) Get(parent context.Context, actor Actor, reservationID uuid.UUID)
 	if s.DB == nil {
 		return Reservation{}, postgres.ErrTarget
 	}
-	op, cancel := correlation.OperationContext(parent, readTimeout)
+	op, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	return s.db().Read(op, "read", func(conn *pgx.Conn) (Reservation, error) {
 		if err := s.Authorize(op, conn, actor, ActionRead, Reservation{}); err != nil {
