@@ -11,113 +11,135 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/examples/attachments/internal/objectkey"
 	"example.com/backend/internal/platform/s3store"
-	"example.com/backend/internal/platform/service/strict"
 )
 
-type cursor struct {
-	revision     int64
+type markers struct {
 	key, version *string
-	repeat       bool
 }
 
-const prefix = "attachments/"
+type scanStep struct {
+	next markers
+	more bool
+}
 
-func (w *Reconciler) page(ctx context.Context, pos cursor, report *Report) (cursor, error) {
+func (w *Reconciler) page(ctx context.Context, pos markers, report *Report) (scanStep, error) {
 	page, err := w.store.Client().ListObjectVersions(ctx, &s3.ListObjectVersionsInput{
-		Bucket: &w.bucket, Prefix: aws.String(prefix), MaxKeys: aws.Int32(1), KeyMarker: pos.key, VersionIdMarker: pos.version,
+		Bucket: &w.bucket, Prefix: aws.String(objectkey.Prefix), MaxKeys: aws.Int32(1), KeyMarker: pos.key, VersionIdMarker: pos.version,
 	})
 	if err != nil || page.IsTruncated == nil || len(page.Versions)+len(page.DeleteMarkers) > 1 {
-		return cursor{}, errList
+		return scanStep{}, errList
 	}
 	if len(page.DeleteMarkers) > 0 {
 		report.Discrepancies++
-		return following(page, page.DeleteMarkers[0].Key, page.DeleteMarkers[0].VersionId)
+		marker := page.DeleteMarkers[0]
+		return following(page, aws.ToString(marker.Key), aws.ToString(marker.VersionId))
 	}
 	if len(page.Versions) == 0 {
 		if *page.IsTruncated {
-			return cursor{}, errList
+			return scanStep{}, errList
 		}
-		return cursor{}, nil
+		return scanStep{}, nil
 	}
 	v := page.Versions[0]
-	next, err := following(page, v.Key, v.VersionId)
-	if err != nil {
-		return cursor{}, err
-	}
 	key, id := aws.ToString(v.Key), aws.ToString(v.VersionId)
+	step, err := following(page, key, id)
+	if err != nil {
+		return scanStep{}, err
+	}
 	if key == aws.ToString(pos.key) && id == aws.ToString(pos.version) {
-		return cursor{}, errList
+		return scanStep{}, errList
 	}
-	if !strings.HasPrefix(key, prefix) || !strict.CleanBounded(id, 1024) || id == "null" {
+	if !strings.HasPrefix(key, objectkey.Prefix) || !s3store.ValidVersionID(id) {
 		report.Discrepancies++
-		return next, nil
+		return step, nil
 	}
-	remove, err := w.candidate(ctx, key, id, report)
-	if err != nil || !remove {
-		return next, err
-	}
-	report.Candidates = append(report.Candidates, s3store.ObjectVersion{Key: key, VersionID: id})
-	if !w.deleting {
-		return next, nil
-	}
-	_, err = w.store.Client().DeleteObject(ctx, &s3.DeleteObjectInput{
-		Bucket: &w.bucket, Key: v.Key, VersionId: v.VersionId,
-	})
+	decision, err := w.classifyVersion(ctx, key, id)
 	if err != nil {
-		return cursor{}, errDelete
+		return step, err
 	}
-	report.Deleted++
-	pos.repeat = true
-	return pos, nil
+	switch decision {
+	case keep:
+	case discrepancy:
+		report.Discrepancies++
+	case deletionCandidate:
+		report.Candidates = append(report.Candidates, CandidateVersion{Key: key, VersionID: id})
+		if !w.deleting {
+			return step, nil
+		}
+		_, err := w.store.Client().DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket: &w.bucket, Key: v.Key, VersionId: v.VersionId,
+		})
+		if err != nil {
+			return scanStep{}, errDelete
+		}
+		report.Deleted++
+		return scanStep{next: pos, more: true}, nil
+	}
+	return step, nil
 }
 
-func following(page *s3.ListObjectVersionsOutput, key, id *string) (cursor, error) {
+func following(page *s3.ListObjectVersionsOutput, key, id string) (scanStep, error) {
 	if !*page.IsTruncated {
-		return cursor{}, nil
+		return scanStep{}, nil
 	}
-	if aws.ToString(key) == "" || aws.ToString(id) == "" ||
-		aws.ToString(page.NextKeyMarker) != *key || aws.ToString(page.NextVersionIdMarker) != *id {
-		return cursor{}, errList
+	if key == "" || id == "" || aws.ToString(page.NextKeyMarker) != key || aws.ToString(page.NextVersionIdMarker) != id {
+		return scanStep{}, errList
 	}
-	return cursor{key: page.NextKeyMarker, version: page.NextVersionIdMarker}, nil
+	return scanStep{next: markers{key: page.NextKeyMarker, version: page.NextVersionIdMarker}, more: true}, nil
 }
 
-func (w *Reconciler) candidate(ctx context.Context, key, id string, report *Report) (bool, error) {
-	var state, accepted string
+type versionDecision int
+
+const (
+	keep versionDecision = iota
+	discrepancy
+	deletionCandidate
+)
+
+func (w *Reconciler) classifyVersion(ctx context.Context, key, listedVersionID string) (versionDecision, error) {
+	var state, confirmedVersionID string
 	err := w.pool.QueryRow(ctx, `SELECT state,COALESCE(version_id,'')
-        FROM app.attachment_upload WHERE object_key=$1`, key).Scan(&state, &accepted)
+        FROM app.attachment_upload WHERE object_key=$1`, key).Scan(&state, &confirmedVersionID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		report.Discrepancies++
-		return false, nil
+		return discrepancy, nil
 	}
 	if err != nil {
-		return false, errDB
+		return keep, errDB
 	}
 	switch state {
 	case "open", "verified":
-		return false, nil
+		return keep, nil
 	case "expired":
-		return true, nil
+		return deletionCandidate, nil
 	case "confirmed":
-		if id == accepted {
-			return false, nil
+		if listedVersionID == confirmedVersionID {
+			return keep, nil
 		}
-		if !strict.CleanBounded(accepted, 1024) || accepted == "null" {
-			report.Discrepancies++
-			return false, nil
+		if !s3store.ValidVersionID(confirmedVersionID) {
+			return discrepancy, nil
 		}
-		head, err := w.store.Client().HeadObject(ctx, &s3.HeadObjectInput{
-			Bucket: &w.bucket, Key: &key, VersionId: &accepted,
-		})
+		present, err := w.acceptedVersionPresent(ctx, key, confirmedVersionID)
 		if err != nil {
-			if status, ok := errors.AsType[*smithyhttp.ResponseError](err); !ok || status.HTTPStatusCode() != http.StatusNotFound {
-				return false, errHead
-			}
-		} else if aws.ToString(head.VersionId) == accepted {
-			return true, nil
+			return keep, err
+		}
+		if present {
+			return deletionCandidate, nil
 		}
 	}
-	report.Discrepancies++
-	return false, nil
+	return discrepancy, nil
+}
+
+func (w *Reconciler) acceptedVersionPresent(ctx context.Context, key, confirmedVersionID string) (bool, error) {
+	head, err := w.store.Client().HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: &w.bucket, Key: &key, VersionId: &confirmedVersionID,
+	})
+	if err != nil {
+		if status, ok := errors.AsType[*smithyhttp.ResponseError](err); ok && status.HTTPStatusCode() == http.StatusNotFound {
+			return false, nil
+		}
+		return false, errHead
+	}
+	return aws.ToString(head.VersionId) == confirmedVersionID, nil
 }

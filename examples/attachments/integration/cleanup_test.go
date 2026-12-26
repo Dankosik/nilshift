@@ -149,7 +149,12 @@ func overlapCleanup(t *testing.T, s *seaweed.Server, cfg cleanup.Config, accepte
 	done := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	go func() { _, err := slow.Run(ctx, 1); done <- err }()
+	var slowReport cleanup.Report
+	go func() {
+		var err error
+		slowReport, err = slow.Run(ctx, 1)
+		done <- err
+	}()
 	select {
 	case <-arrived:
 	case <-ctx.Done():
@@ -163,6 +168,9 @@ func overlapCleanup(t *testing.T, s *seaweed.Server, cfg cleanup.Config, accepte
 	check(t, <-done)
 	if report.Deleted != 1 {
 		t.Fatal("second worker missed the extra version")
+	}
+	if slowReport.Pages != 0 || slowReport.Complete {
+		t.Fatal("worker advanced the scan after losing the revision update")
 	}
 	extra.expect(t, s, false)
 	accepted.expect(t, s, true)
@@ -213,6 +221,10 @@ func stoppedRiver(t *testing.T, db database, s *seaweed.Server, cfg cleanup.Conf
         AND (SELECT completed_at IS NOT NULL AND deleting AND key_marker IS NULL FROM app.attachment_scan)`, pending)
 	check(t, resumed.Stop())
 	v.expect(t, s, false)
+	var attempt int
+	check(t, db.admin.QueryRow(t.Context(), `SELECT attempt FROM app.river_job WHERE id=$1`, pending).Scan(&attempt))
+	expectCleanupProgress(t, failing.Output(), pending, 1, "attachment_list_failure")
+	expectCleanupProgress(t, resumed.Output(), pending, attempt, "ok")
 	var records string
 	check(t, db.admin.QueryRow(t.Context(), `SELECT string_agg(args::text||errors::text,'') FROM app.river_job`).Scan(&records))
 	logs := stopped.Output() + failing.Output() + resumed.Output() + records + proxy.Logs.String()
@@ -223,6 +235,26 @@ func stoppedRiver(t *testing.T, db database, s *seaweed.Server, cfg cleanup.Conf
 		if strings.Contains(logs, marker) {
 			t.Fatal("private value in worker diagnostics")
 		}
+	}
+}
+
+func expectCleanupProgress(t *testing.T, logs string, jobID int64, attempt int, outcome string) {
+	t.Helper()
+	matches := 0
+	for line := range strings.SplitSeq(logs, "\n") {
+		var event struct {
+			Message string `json:"msg"`
+			JobID   int64  `json:"job_id"`
+			Attempt int    `json:"attempt"`
+			Outcome string `json:"outcome"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Message == "attachment reconciliation" &&
+			event.JobID == jobID && event.Attempt == attempt && event.Outcome == outcome {
+			matches++
+		}
+	}
+	if matches != 1 {
+		t.Fatalf("got %d cleanup progress events for job %d attempt %d with outcome %q", matches, jobID, attempt, outcome)
 	}
 }
 
@@ -347,9 +379,13 @@ func TestAttachmentCleanup(t *testing.T) {
 		})
 		interrupted := cfg
 		interrupted.S3.Endpoint, interrupted.S3.CAFile = proxy.Endpoint, proxy.CAFile
-		_, err := openCleanup(t, interrupted).Run(t.Context(), 1)
+		report, err := openCleanup(t, interrupted).Run(t.Context(), 1)
 		if err == nil || err.Error() != "attachment_delete_failure" || !dropped.Load() {
 			t.Fatal("lost DELETE response was not reported")
+		}
+		if report.Complete || report.Pages != 0 || report.Deleted != 0 || len(report.Candidates) != 1 ||
+			report.Candidates[0].Key != extra.key || report.Candidates[0].VersionID != extra.id {
+			t.Fatal("partial report lost the candidate or counted the unacknowledged DELETE")
 		}
 		extra.expect(t, s, false)
 		first.expect(t, s, true)

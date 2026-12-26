@@ -13,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/s3store"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 )
 
@@ -47,9 +48,14 @@ type Reconciler struct {
 	requestTimeout time.Duration
 }
 
+const maxPageS3Requests = 3
+
 func Open(pool *pgxpool.Pool, cfg Config) (*Reconciler, error) {
-	if pool == nil || cfg.S3.RequestTimeoutMillis >= jobs.DefaultJobTimeout.Milliseconds()/3 {
+	if pool == nil {
 		return nil, jobs.ErrConfig
+	}
+	if cfg.S3.RequestTimeoutMillis >= jobs.DefaultJobTimeout.Milliseconds()/maxPageS3Requests {
+		return nil, jobs.ErrConfig.Field("S3.RequestTimeoutMillis", configerr.Conflict)
 	}
 	store, err := s3store.New(cfg.S3)
 	if err != nil {
@@ -63,21 +69,30 @@ func Open(pool *pgxpool.Pool, cfg Config) (*Reconciler, error) {
 
 func (w *Reconciler) Close() { w.store.CloseIdleConnections() }
 
+type CandidateVersion struct {
+	Key, VersionID string
+}
+
+func (CandidateVersion) String() string       { return "[redacted]" }
+func (CandidateVersion) GoString() string     { return "cleanup.CandidateVersion{[redacted]}" }
+func (CandidateVersion) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
 type Report struct {
 	Expired                       int64
 	OldestDueSeconds              float64
-	Candidates                    []s3store.ObjectVersion
+	Candidates                    []CandidateVersion
 	Discrepancies, Deleted, Pages int
 	Complete                      bool
 }
 
-func (w *Reconciler) work(ctx context.Context, _ *river.Job[args]) error {
+func (w *Reconciler) work(ctx context.Context, job *river.Job[args]) error {
 	report, err := w.Run(ctx, 64)
 	outcome := "ok"
 	if err != nil {
 		outcome = err.Error()
 	}
-	slog.InfoContext(ctx, "attachment reconciliation", "outcome", outcome, "deleting", w.deleting,
+	slog.InfoContext(ctx, "attachment reconciliation", "job_id", job.ID, "attempt", job.Attempt,
+		"outcome", outcome, "deleting", w.deleting,
 		"expired", report.Expired, "oldest_due_seconds", report.OldestDueSeconds, "pages", report.Pages,
 		"candidates", len(report.Candidates), "deleted", report.Deleted, "discrepancies", report.Discrepancies,
 		"complete", report.Complete)
@@ -111,29 +126,30 @@ func (w *Reconciler) Run(ctx context.Context, pages int) (Report, error) {
 		return report, errDB
 	}
 	report.Expired = expired
-	var pos cursor
+	var revision int64
+	var pos markers
 	err = w.pool.QueryRow(ctx, `SELECT revision,
         CASE WHEN deleting=$1 THEN key_marker END, CASE WHEN deleting=$1 THEN version_marker END,
         COALESCE((SELECT extract(epoch FROM clock_timestamp()-expires_at)
             FROM app.attachment_upload WHERE state IN ('open','verified') AND expires_at <= clock_timestamp()
             ORDER BY expires_at LIMIT 1),0)::float8
-        FROM app.attachment_scan`, w.deleting).Scan(&pos.revision, &pos.key, &pos.version, &report.OldestDueSeconds)
+        FROM app.attachment_scan`, w.deleting).Scan(&revision, &pos.key, &pos.version, &report.OldestDueSeconds)
 	if err != nil {
 		return report, errDB
 	}
 	for range pages {
-		if end, ok := ctx.Deadline(); ok && report.Pages > 0 && time.Until(end) < 3*w.requestTimeout {
+		if end, ok := ctx.Deadline(); ok && report.Pages > 0 && time.Until(end) < maxPageS3Requests*w.requestTimeout {
 			break
 		}
-		next, err := w.page(ctx, pos, &report)
+		step, err := w.page(ctx, pos, &report)
 		if err != nil {
 			return report, err
 		}
-		complete := next.key == nil && !next.repeat
+		complete := !step.more
 		tag, err := w.pool.Exec(ctx, `UPDATE app.attachment_scan SET revision=revision+1,
             key_marker=$2,version_marker=$3,deleting=$4,
             completed_at=CASE WHEN $5 THEN clock_timestamp() ELSE completed_at END
-            WHERE revision=$1`, pos.revision, next.key, next.version, w.deleting, complete)
+            WHERE revision=$1`, revision, step.next.key, step.next.version, w.deleting, complete)
 		if err != nil {
 			return report, errDB
 		}
@@ -145,8 +161,8 @@ func (w *Reconciler) Run(ctx context.Context, pages int) (Report, error) {
 		if complete {
 			break
 		}
-		next.revision = pos.revision + 1
-		pos = next
+		revision++
+		pos = step.next
 	}
 	return report, nil
 }
