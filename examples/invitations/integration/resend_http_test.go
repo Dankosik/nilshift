@@ -5,12 +5,15 @@ package integration_test
 import (
 	"context"
 	"encoding/json/v2"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 	"uuid"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations/events/producer"
 	"example.com/backend/examples/invitations/internal/app"
@@ -20,6 +23,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -56,6 +60,15 @@ func (site *invitationSite) serveProfile(t *testing.T, mount bearerapi.Mount[app
 	return api
 }
 
+func (site *invitationSite) serveMail(t *testing.T, disabled bool) *httptest.Server {
+	t.Helper()
+	return site.serveProfile(t, func(mux *http.ServeMux, pool *pgxpool.Pool, c app.Config, extra *proc.Scope) (bearerapi.Checks, error) {
+		cfg := app.MailConfig{Config: c}
+		check(t, cfg.ResendDisabled.Encode(disabled))
+		return mailapi.Mount()(mux, pool, cfg, extra)
+	})
+}
+
 func TestResendRequiresLocalMail(t *testing.T) {
 	for _, profile := range []string{"base", "events"} {
 		t.Run(profile, func(t *testing.T) {
@@ -80,7 +93,7 @@ func TestResendRequiresLocalMail(t *testing.T) {
 
 func TestResendHTTP(t *testing.T) {
 	site := newMailSite(t)
-	api := site.serveProfile(t, mailapi.Mount())
+	api := site.serveMail(t, false)
 	id := create(t, api, site.signed(t, post(t, api, payload), "admin"))
 	path := collection + "/" + id + "/resends"
 	resend := func(target, body string) *http.Request {
@@ -141,5 +154,55 @@ func TestResendHTTP(t *testing.T) {
 		AND (SELECT count(*) FROM app.river_job)=2 AND count(*)=2 FROM app.mail_deliveries WHERE source_id=$1`, id).Scan(&intact))
 	if !intact {
 		t.Fatal("expected only the first email and one resend")
+	}
+}
+
+func TestResendDisabled(t *testing.T) {
+	site := newMailSite(t)
+	api := site.serveMail(t, true)
+	id := create(t, api, site.signed(t, post(t, api, payload), "admin"))
+	var requestedAt time.Time
+	check(t, site.Admin.QueryRow(t.Context(), `INSERT INTO app.invitation_resends (invitation_id)
+		VALUES ($1) RETURNING requested_at`, id).Scan(&requestedAt))
+	logs := captureLogs(t)
+	deny := func(wantCause string) {
+		t.Helper()
+		reader := oteltest.RecordMetrics(t)
+		r := request(t, api, http.MethodPost, collection+"/"+id+"/resends", "")
+		send(t, api, site.signed(t, r, "admin"), 403, "forbidden").hides(t, id)
+		site.count(t, 1)
+		var got time.Time
+		check(t, site.Admin.QueryRow(t.Context(), "SELECT requested_at FROM app.invitation_resends WHERE invitation_id=$1", id).Scan(&got))
+		if !got.Equal(requestedAt) {
+			t.Fatalf("refusal moved the resend slot from %v to %v", requestedAt, got)
+		}
+		metrics := oteltest.CollectMetrics(t, reader)
+		causes := map[string]int64{}
+		for _, point := range oteltest.IntSumPoints(t, metrics, "db_operations_total") {
+			if outcome, _ := point.Attributes.Value("db.outcome"); outcome.AsString() == "denied" {
+				cause, _ := point.Attributes.Value("db.cause")
+				causes[cause.AsString()] += point.Value
+			}
+		}
+		if !maps.Equal(causes, map[string]int64{wantCause: 1}) {
+			t.Fatalf("resend denial causes = %v, want %s once", causes, wantCause)
+		}
+		points := oteltest.IntSumPoints(t, metrics, "idempotency_outcomes_total")
+		if len(points) != 1 || points[0].Value != 1 {
+			t.Fatalf("expected one outcome per refusal, got %v", points)
+		}
+		if outcome, _ := points[0].Attributes.Value("op_outcome"); outcome.AsString() != "denied" {
+			t.Fatalf("resend outcome = %v", outcome)
+		}
+	}
+	deny("resend_disabled")
+	site.exec(t, "UPDATE app.invitations SET access_revoked=true WHERE id=$1", id)
+	deny("denied")
+	api.Close()
+	signals := logs.String()
+	for _, private := range []string{site.account, site.team, id, email, strings.Trim(key, `"`)} {
+		if strings.Contains(signals, private) {
+			t.Fatal("private data in resend diagnostics")
+		}
 	}
 }

@@ -22,6 +22,7 @@ const (
 
 type Invitations struct {
 	DB                *pgxpool.Pool
+	ResendDisabled    bool
 	enqueueDeliveryTx EnqueueTx
 	enqueueMailTx     EnqueueMailTx
 }

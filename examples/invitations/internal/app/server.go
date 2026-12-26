@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.yaml.in/yaml/v3"
 
 	"example.com/backend/examples/invitations/internal/handler"
 	"example.com/backend/examples/invitations/internal/svc"
@@ -25,6 +26,30 @@ func (c Config) Validate() error {
 	return nil
 }
 
+type MailConfig struct {
+	Config         `yaml:",inline"`
+	ResendDisabled yaml.Node `yaml:"ResendDisabled,omitempty"`
+}
+
+func (c MailConfig) Validate() error {
+	if err := c.Config.Validate(); err != nil {
+		return err
+	}
+	_, err := c.resendDisabled()
+	return err
+}
+
+func (c MailConfig) resendDisabled() (bool, error) {
+	if c.ResendDisabled.IsZero() {
+		return false, nil
+	}
+	var disabled bool
+	if c.ResendDisabled.ShortTag() != "!!bool" || c.ResendDisabled.Decode(&disabled) != nil {
+		return false, bearerapi.ErrConfig
+	}
+	return disabled, nil
+}
+
 func Options() bearerapi.Options {
 	return bearerapi.Options{
 		Owner: "invitations", ServiceName: "invitations", StartupTimeout: 3 * time.Second,
@@ -37,20 +62,26 @@ func Main(profile svc.Profile) {
 }
 
 func Mount(profile svc.Profile) bearerapi.Mount[Config] {
-	return mount(profile, nil)
+	return mount(profile, nil, false)
 }
 
 func MountWithMail(
 	attach func(*proc.Scope, *pgxpool.Pool) (svc.EnqueueMailTx, error),
 	registerResend func(*http.ServeMux, *svc.ServiceContext),
-) bearerapi.Mount[Config] {
+) bearerapi.Mount[MailConfig] {
 	if registerResend == nil {
 		return nil
 	}
-	return mount(svc.WithMail(attach), registerResend)
+	return func(mux *http.ServeMux, pool *pgxpool.Pool, c MailConfig, extra *proc.Scope) (bearerapi.Checks, error) {
+		disabled, err := c.resendDisabled()
+		if err != nil {
+			return bearerapi.Checks{}, err
+		}
+		return mount(svc.WithMail(attach), registerResend, disabled)(mux, pool, c.Config, extra)
+	}
 }
 
-func mount(profile svc.Profile, registerResend func(*http.ServeMux, *svc.ServiceContext)) bearerapi.Mount[Config] {
+func mount(profile svc.Profile, registerResend func(*http.ServeMux, *svc.ServiceContext), resendDisabled bool) bearerapi.Mount[Config] {
 	if profile == nil {
 		return nil
 	}
@@ -59,6 +90,7 @@ func mount(profile svc.Profile, registerResend func(*http.ServeMux, *svc.Service
 		if err != nil {
 			return bearerapi.Checks{}, err
 		}
+		inv.ResendDisabled = resendDisabled
 		service, err := svc.NewServiceContext(c.MaxBytes, c.TeamID, inv)
 		if err != nil {
 			return bearerapi.Checks{}, bearerapi.ErrConfig

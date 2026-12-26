@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -453,8 +454,11 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 
 func refuseStartup(t *testing.T, bin string, cfg app.Config, cause string, gate *pgtest.Gate) {
 	t.Helper()
-	dir := t.TempDir()
-	cfgPath := writeJSONFile(t, dir, "service.yaml", cfg)
+	refuseStartupFile(t, bin, cfg, writeJSONFile(t, t.TempDir(), "service.yaml", cfg), cause, gate)
+}
+
+func refuseStartupFile(t *testing.T, bin string, cfg app.Config, cfgPath, cause string, gate *pgtest.Gate) {
+	t.Helper()
 	proc := probe.StartProcess(t, probe.ProcessConfig{WaitDelay: 5 * time.Second}, bin, "-f", cfgPath)
 	if gate != nil {
 		gate.Wait(t)
@@ -464,7 +468,7 @@ func refuseStartup(t *testing.T, bin string, cfg app.Config, cause string, gate 
 	defer cancel()
 	err := proc.WaitContext(waitCtx)
 	logs := proc.Output()
-	for _, private := range []string{probe.Marker, dir, cfg.Postgres.Address, cfg.Postgres.PasswordFile, cfg.TLS.KeyFile, cfg.Identity.CAFile, "127.0.0.1", "PRIVATE KEY"} {
+	for _, private := range []string{probe.Marker, filepath.Dir(cfgPath), cfg.Postgres.Address, cfg.Postgres.PasswordFile, cfg.TLS.KeyFile, cfg.Identity.CAFile, "127.0.0.1", "PRIVATE KEY"} {
 		if strings.Contains(logs, private) {
 			t.Fatal("private startup diagnostic")
 		}
