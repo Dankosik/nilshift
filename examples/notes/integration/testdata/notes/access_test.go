@@ -25,6 +25,7 @@ func TestNotesAccess(t *testing.T) {
 	defer stop()
 	e := setupRollbackEnv(t, ctx)
 	s := ServiceContext{Notes: e.notes, Actor: 7, allowed: func() bool { return true }}
+	s.Notes.SpaceID = 2
 	s.Config.LocalConfig = service.LocalConfig{
 		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1600, MaxBytes: 4096, MaxConcurrent: 1,
 	}
@@ -113,7 +114,7 @@ func TestNotesAccess(t *testing.T) {
 	if err := postgres.CheckAccess(ctx, e.pool, "SELECT $1::boolean", true); err != nil {
 		t.Fatal("parameterized check failed")
 	}
-	if _, err := e.observer.Exec(ctx, "INSERT INTO app.note(space_id,id,title) VALUES(1,151,'prior')"); err != nil {
+	if _, err := e.observer.Exec(ctx, "INSERT INTO app.note(space_id,id,title) VALUES($1,151,'prior')", s.Notes.SpaceID); err != nil {
 		t.Fatal("cannot seed note")
 	}
 	const edit = `{"id":151,"expected":1,"title":"private-title-canary","op":"69912b58-5237-40fa-a464-5a262bae2eef"}`
