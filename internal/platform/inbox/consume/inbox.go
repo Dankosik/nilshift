@@ -25,28 +25,25 @@ type Delivery struct {
 	Final           bool          `json:"Final"`
 }
 
-type Receipt struct {
-	reservation *redriveReceipt
-}
-
-type Apply func(context.Context, pgx.Tx, Delivery, Receipt) error
+type Apply func(context.Context, pgx.Tx, Delivery) error
 
 func Handle[T any](decode func(event.Message) (event.Identity, T, error), effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error) Apply {
-	return func(ctx context.Context, tx pgx.Tx, d Delivery, receipt Receipt) error {
+	return func(ctx context.Context, tx pgx.Tx, d Delivery) error {
 		id, fact, err := decode(d.Message)
 		if err != nil {
 			return err
 		}
-		return receipt.ApplyTx(ctx, tx, d, id, func() error {
+		return d.ApplyTx(ctx, tx, id, func() error {
 			return effect(ctx, tx, d, id, fact)
 		})
 	}
 }
 
-func (r Receipt) ApplyTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, effect func() error) error {
-	if r.reserved(tx, d, id) {
-		r.reservation.release()
-		return effect()
+func (d Delivery) ApplyTx(ctx context.Context, tx pgx.Tx, id event.Identity, effect func() error) error {
+	if key, ok := d.redriveKey(tx, id); ok {
+		if _, reserved := activeRedrives.LoadAndDelete(key); reserved {
+			return effect()
+		}
 	}
 	inserted, err := recordReceiptTx(ctx, tx, d, id)
 	if err != nil {
@@ -97,9 +94,11 @@ type RowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func (r Receipt) Match(ctx context.Context, db RowQuerier, d Delivery, id event.Identity) (bool, error) {
-	if r.reserved(db, d, id) {
-		return false, nil
+func (d Delivery) Match(ctx context.Context, db RowQuerier, id event.Identity) (bool, error) {
+	if key, ok := d.redriveKey(db, id); ok {
+		if _, reserved := activeRedrives.Load(key); reserved {
+			return false, nil
+		}
 	}
 	return matchReceipt(ctx, db, d.LogicalConsumer, id)
 }

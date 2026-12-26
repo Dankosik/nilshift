@@ -164,7 +164,7 @@ func TestProjectionContinuation(t *testing.T) {
 	admin := connectAdmin(t, cluster)
 	apply := func(m event.Message, seq uint64) error {
 		d := inbox.Delivery{Message: m, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: seq}
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.Apply(ctx, tx, d, inbox.Receipt{}) })
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.Apply(ctx, tx, d) })
 	}
 	first := message(t, entity, 1, 2)
 	_, err := admin.Exec(ctx, "REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM projection_worker")
@@ -217,7 +217,7 @@ func TestProjectionContinuation(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		matched, err := store.Match(ctx, tx, d, inbox.Receipt{})
+		matched, err := store.Match(ctx, tx, d)
 		check(t, tx.Rollback(ctx))
 		if matched != (proof.want == nil) || !errors.Is(err, proof.want) {
 			t.Fatalf("recovery proof after %q: matched=%v, error=%v, want %v", proof.change, matched, err, proof.want)

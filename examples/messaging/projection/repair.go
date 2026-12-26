@@ -16,11 +16,11 @@ import (
 var ErrPending = errors.New("projection predecessor pending")
 
 func (s *Store) Redrive(ctx context.Context, caseID uuid.UUID) error {
-	return inbox.Redrive(ctx, s.pool, caseID, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
-		if err := s.Apply(ctx, tx, d, receipt); err != nil {
+	return inbox.Redrive(ctx, s.pool, caseID, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
+		if err := s.Apply(ctx, tx, d); err != nil {
 			return err
 		}
-		applied, err := s.Match(ctx, tx, d, receipt)
+		applied, err := s.Match(ctx, tx, d)
 		if err != nil {
 			return err
 		}
@@ -100,7 +100,7 @@ func (s *Store) repairChange(ctx context.Context, tx pgx.Tx, logical string, ite
 			return "", err
 		}
 		err = pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
-			return s.advance(ctx, sub, d, pending.id, pending.payload, inbox.Receipt{})
+			return s.advance(ctx, sub, d, pending.id, pending.payload)
 		})
 		if !errors.Is(err, inbox.ErrConflict) {
 			return "", err

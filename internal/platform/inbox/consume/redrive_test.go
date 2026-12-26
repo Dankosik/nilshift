@@ -31,7 +31,7 @@ type stubRow struct {
 func (r stubRow) Scan(dest ...any) error { return r.scan(dest...) }
 
 func TestRedriveTxValidationAndClosedStates(t *testing.T) {
-	noopApply := func(context.Context, pgx.Tx, Delivery, Receipt) error { return nil }
+	noopApply := func(context.Context, pgx.Tx, Delivery) error { return nil }
 	id := uuid.NewV7()
 
 	if err := RedriveTx(t.Context(), &stubTx{}, uuid.Nil(), noopApply); !errors.Is(err, ErrConfig) {
@@ -82,7 +82,7 @@ func TestRedriveTxValidationAndClosedStates(t *testing.T) {
 					}}
 				},
 			}
-			err := RedriveTx(t.Context(), tx, id, func(context.Context, pgx.Tx, Delivery, Receipt) error {
+			err := RedriveTx(t.Context(), tx, id, func(context.Context, pgx.Tx, Delivery) error {
 				called = true
 				return nil
 			})
