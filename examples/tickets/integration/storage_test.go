@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/tickets/internal/export"
@@ -74,11 +75,132 @@ func TestTicketAccess(t *testing.T) {
 	}
 	assertAccess(tickettest.TenantID, tickettest.UserID, true)
 	assertAccess(tickettest.OtherTenantID, tickettest.OtherUserID, false)
-	for _, change := range []string{"active=false", "active=true, can_export=false"} {
-		_, err := admin.Exec(ctx, "UPDATE app.ticket_members SET "+change+" WHERE tenant_id=$1 AND user_id=$2", tickettest.TenantID, tickettest.UserID)
+	for _, active := range []bool{false, true} {
+		_, err := admin.Exec(ctx, `
+			UPDATE app.ticket_members SET active=$3, can_export=NOT $3 WHERE tenant_id=$1 AND user_id=$2`,
+			tickettest.TenantID, tickettest.UserID, active)
 		tickettest.Check(t, err)
 		assertAccess(tickettest.TenantID, tickettest.UserID, false)
 		assertAccess(tickettest.OtherTenantID, tickettest.UserID, true)
 		assertAccess(tickettest.TenantID, tickettest.OtherUserID, true)
+	}
+}
+
+func TestTicketStorage(t *testing.T) {
+	db := tickettest.Start(t)
+	ctx := t.Context()
+	app := tickettest.Connect(t, db.DSN("tickets_app"))
+	worker := tickettest.Connect(t, db.DSN("tickets_worker"))
+	admin := tickettest.Connect(t, db.AdminDSN("tickets"))
+	const id = "019a0000-0000-7000-8000-000000000301"
+	args := export.GenerateArgs{ExportID: id}
+	var jobID int64
+	tickettest.Check(t, app.QueryRow(ctx, `
+		INSERT INTO app.river_job (kind,queue,args,max_attempts)
+		VALUES ($1,$2,$3,3) RETURNING id`, args.Kind(), export.Queue, args).Scan(&jobID))
+	const insert = `
+		INSERT INTO app.ticket_exports
+		    (export_id,tenant_id,user_id,intent_version,format,filter_status,river_job_id)
+		VALUES ($1,$2,$3,1,'csv','closed',$4)`
+	expectStorageError(t, worker, "42501", insert, id, tickettest.TenantID, tickettest.UserID, jobID)
+	expectStorageError(t, app, "23503", insert, id, tickettest.OtherTenantID, tickettest.OtherUserID, jobID)
+	_, err := app.Exec(ctx, insert, id, tickettest.TenantID, tickettest.UserID, jobID)
+	tickettest.Check(t, err)
+	for _, login := range []*pgx.Conn{app, worker} {
+		expectStorageError(t, login, "42501", "CREATE TABLE app.extra (n bigint)")
+		expectStorageError(t, login, "42501", "CREATE TEMP TABLE extra (n bigint)")
+		expectStorageError(t, login, "42501", "UPDATE app.ticket_members SET can_export=true")
+		expectStorageError(t, login, "42501", "DELETE FROM app.ticket_exports")
+	}
+	expectStorageError(t, worker, "42501", "SELECT response FROM app.request_receipt")
+	expectStorageError(t, worker, "42501", "UPDATE app.ticket_exports SET user_id=gen_random_uuid()")
+	expectStorageError(t, app, "42501", "SELECT title FROM app.tickets")
+	expectStorageError(t, app, "42501", "UPDATE app.ticket_exports SET status='failed', finalized_at=now(), failure_code='execution_lost'")
+	tickettest.Check(t, pgx.BeginFunc(ctx, worker, func(tx pgx.Tx) error {
+		var userID, tenantID string
+		err := tx.QueryRow(ctx, `
+			SELECT user_id,tenant_id FROM app.ticket_exports WHERE export_id=$1 FOR UPDATE`, id).Scan(&userID, &tenantID)
+		if err != nil {
+			return err
+		}
+		var bound bool
+		err = tx.QueryRow(ctx, `
+			SELECT kind='tickets_generate_export' AND queue='ticket_exports' AND args=jsonb_build_object('export_id',$2::text)
+			FROM app.river_job WHERE id=$1 FOR UPDATE`, jobID, id).Scan(&bound)
+		if err != nil || !bound {
+			t.Fatalf("unexpected generation job (%v)", err)
+		}
+		ok, err := export.LockAccess(ctx, tx, tenantID, userID)
+		if err != nil || !ok {
+			t.Fatalf("worker access to eligible export (%v)", err)
+		}
+		expectStorageError(t, admin, "55P03", `
+			SELECT active FROM app.ticket_members WHERE tenant_id=$1 AND user_id=$2 FOR UPDATE NOWAIT`,
+			tenantID, userID)
+		_, err = tx.Exec(ctx, `
+			UPDATE app.ticket_exports SET generation=1,lease_until=clock_timestamp()+interval '1 minute'
+			WHERE export_id=$1`, id)
+		return err
+	}))
+	const failed = `UPDATE app.ticket_exports SET status='failed', finalized_at=now(), lease_until=NULL`
+	expectStorageError(t, worker, "23514", failed)
+	expectStorageError(t, worker, "23514", failed+", failure_code='unknown'")
+	expectStorageError(t, worker, "23514", failed+", failure_code='execution_lost', result_bytes='x'")
+	tx, err := worker.Begin(ctx)
+	tickettest.Check(t, err)
+	var refused bool
+	tickettest.Check(t, tx.QueryRow(ctx, failed+`, failure_code='access_revoked'
+		RETURNING status='failed' AND result_bytes IS NULL AND expires_at IS NULL`).Scan(&refused))
+	tickettest.Check(t, tx.Rollback(ctx))
+	if !refused {
+		t.Fatal("revocation must record failure without a result")
+	}
+	const publish = `
+		UPDATE app.ticket_exports SET status='succeeded', finalized_at=now(), snapshot_at=now(),
+		expires_at=now()+interval '24 hours', lease_until=NULL, size_bytes=$1, result_bytes=$2`
+	expectStorageError(t, worker, "23514", publish, 1, nil)
+	expectStorageError(t, worker, "23514", publish, 1, []byte("ab"))
+	expectStorageError(t, worker, "23514", publish, 1048577, make([]byte, 1048577))
+	_, err = worker.Exec(ctx, publish, len(tickettest.ClosedCSV), []byte(tickettest.ClosedCSV))
+	tickettest.Check(t, err)
+	const cleanup = "UPDATE app.ticket_exports SET result_bytes=NULL, cleaned_at=clock_timestamp()"
+	expectStorageError(t, worker, "23514", cleanup)
+	var result []byte
+	tickettest.Check(t, app.QueryRow(ctx, "SELECT result_bytes FROM app.ticket_exports WHERE export_id=$1", id).Scan(&result))
+	if string(result) != tickettest.ClosedCSV {
+		t.Fatal("published CSV changed before expiry")
+	}
+	tickettest.Expire(t, admin, id)
+	_, err = worker.Exec(ctx, cleanup)
+	tickettest.Check(t, err)
+	tag, err := worker.Exec(ctx, "DELETE FROM app.river_job WHERE id=$1", jobID)
+	tickettest.Check(t, err)
+	if tag.RowsAffected() != 1 {
+		t.Fatal("generation job was not cleaned")
+	}
+	var retained bool
+	tickettest.Check(t, app.QueryRow(ctx, `
+		SELECT status='succeeded' AND river_job_id=$2 AND size_bytes=$3 AND result_bytes IS NULL
+		    AND cleaned_at >= expires_at AND expires_at <= clock_timestamp()
+		FROM app.ticket_exports WHERE export_id=$1`, id, jobID, len(tickettest.ClosedCSV)).Scan(&retained))
+	if !retained {
+		t.Fatal("cleanup changed the outcome or retained bytes")
+	}
+	periodic := export.ReconcileArgs{}
+	var queued bool
+	tickettest.Check(t, worker.QueryRow(ctx, `
+		INSERT INTO app.river_job (kind,queue,args,max_attempts)
+		VALUES ($1,$2,$3,3) RETURNING kind='tickets_reconcile_exports' AND args='{}'`,
+		periodic.Kind(), export.Queue, periodic).Scan(&queued))
+	if !queued {
+		t.Fatal("worker did not enqueue periodic reconciliation")
+	}
+}
+
+func expectStorageError(t *testing.T, conn *pgx.Conn, state, query string, args ...any) {
+	t.Helper()
+	_, err := conn.Exec(t.Context(), query, args...)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != state {
+		t.Fatalf("%s: expected SQLSTATE %s, got %v", query, state, err)
 	}
 }

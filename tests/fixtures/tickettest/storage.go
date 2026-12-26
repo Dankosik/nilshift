@@ -58,7 +58,7 @@ func Start(t *testing.T) *pgtest.Cluster {
 	Check(t, err)
 	root := filepath.Dir(strings.TrimSpace(string(mod)))
 	db := pgtest.StartFrom(t, root)
-	db.Provision(t, filepath.Join(root, "examples/tickets"), "tickets", "app,worker")
+	db.Provision(t, filepath.Join(root, "examples", "tickets"), "tickets", "app,worker")
 	admin := Connect(t, db.AdminDSN("tickets"))
 	_, err = admin.Exec(ctx, `
 		INSERT INTO app.ticket_users (user_id,issuer,subject)
