@@ -9,11 +9,25 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
+func NoBody(w http.ResponseWriter, r *http.Request) bool {
+	if r.ContentLength != 0 {
+		Problem(w, http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
 func ReadBinary(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
-	values := r.Header.Values("Content-Type")
-	binary := len(values) == 1 && strict.EqualFoldASCII(values[0], "application/octet-stream") &&
-		len(r.Header.Values("Content-Encoding")) == 0
-	return readBody(w, r, limit, binary)
+	value, ok := unencodedContentType(r.Header)
+	return readBody(w, r, limit, ok && strict.EqualFoldASCII(value, "application/octet-stream"))
+}
+
+func unencodedContentType(header http.Header) (string, bool) {
+	values := header.Values("Content-Type")
+	if len(values) != 1 || len(header.Values("Content-Encoding")) != 0 {
+		return "", false
+	}
+	return values[0], true
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported bool) ([]byte, bool) {
@@ -33,24 +47,26 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		return reject(http.StatusInternalServerError)
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
-	if err == nil {
-		if rw := observedResponse(w); rw != nil {
-			rw.unreadBody = false
-		}
-		if r.Context().Err() == nil {
-			return body, true
+	if err != nil {
+		_, tooLarge := errors.AsType[*http.MaxBytesError](err)
+		switch {
+		case tooLarge:
+			return reject(http.StatusRequestEntityTooLarge)
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			return reject(http.StatusRequestTimeout)
+		case r.Context().Err() != nil:
+			clear(w.Header())
+			return reject(http.StatusInternalServerError)
+		default:
+			return reject(http.StatusBadRequest)
 		}
 	}
-	_, tooLarge := errors.AsType[*http.MaxBytesError](err)
-	switch {
-	case tooLarge:
-		return reject(http.StatusRequestEntityTooLarge)
-	case errors.Is(err, os.ErrDeadlineExceeded):
-		return reject(http.StatusRequestTimeout)
-	case r.Context().Err() != nil:
+	if rw := observedResponse(w); rw != nil {
+		rw.unreadBody = false
+	}
+	if r.Context().Err() != nil {
 		clear(w.Header())
 		return reject(http.StatusInternalServerError)
-	default:
-		return reject(http.StatusBadRequest)
 	}
+	return body, true
 }

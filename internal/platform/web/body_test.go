@@ -46,7 +46,7 @@ func TestReadBinaryHTTP1(t *testing.T) {
 	} {
 		checkResponses(t, server, raw, wantReply{413, "too_large"})
 	}
-	for _, extra := range []string{"Content-Encoding: gzip", "Content-Type: application/octet-stream"} {
+	for _, extra := range []string{"Content-Encoding: gzip", "Content-Encoding:", "Content-Type: application/octet-stream"} {
 		checkResponses(t, server, start+extra+"\r\nContent-Length: 2\r\n\r\n", wantReply{415, "unsupported_media_type"})
 	}
 	for _, value := range []string{"application/json", "application/octet-stream; charset=utf-8", "application/octet-\u017ftream"} {

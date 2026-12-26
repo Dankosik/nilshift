@@ -22,14 +22,6 @@ func JSON(w http.ResponseWriter, status int, value any) {
 	_, _ = w.Write(body)
 }
 
-func NoBody(w http.ResponseWriter, r *http.Request) bool {
-	if r.ContentLength != 0 {
-		Problem(w, http.StatusBadRequest)
-		return false
-	}
-	return true
-}
-
 type validator interface {
 	Validate() error
 }
@@ -57,11 +49,10 @@ func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64, dst *T) 
 }
 
 func jsonMediaType(header http.Header) bool {
-	values := header.Values("Content-Type")
-	if len(values) != 1 || len(header.Values("Content-Encoding")) != 0 {
+	value, ok := unencodedContentType(header)
+	if !ok {
 		return false
 	}
-	value := values[0]
 	if value == "application/json" {
 		return true
 	}
