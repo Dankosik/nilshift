@@ -468,6 +468,7 @@ func TestInventoryCommitOutcomeUnknown(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(oneSlot.Close)
+		warmPool(t, poolCtx, oneSlot, 1)
 
 		w.seed(t, tenant, "PANIC-1", 1)
 		shouldPanic := true
