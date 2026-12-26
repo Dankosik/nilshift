@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	js "github.com/nats-io/nats.go/jetstream"
 
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -86,16 +87,16 @@ func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 	}}
 	unlimited := &js.ConsumerInfo{Config: valid.Config}
 	unlimited.Config.MaxDeliver = -1
-	apply := func(context.Context, pgx.Tx, Delivery) error { return nil }
+	apply := Handler{apply: func(context.Context, pgx.Tx, Delivery) error { return nil }}
 	subscriber := &Subscriber{pool: &pgxpool.Pool{}}
 
 	for _, tc := range []struct {
 		sub   *Subscriber
-		apply Apply
+		apply Handler
 	}{
 		{nil, apply},
 		{&Subscriber{}, apply},
-		{subscriber, nil},
+		{subscriber, Handler{}},
 	} {
 		consumer := &cachedConsumer{info: valid}
 		err := tc.sub.Run(ctx, consumer, "orders.created", "g1", tc.apply)
@@ -179,10 +180,10 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			consumer := &stagedConsumer{info: info, iter: tc.iter, err: tc.err}
-			apply := func(context.Context, pgx.Tx, Delivery) error {
+			apply := Handler{apply: func(context.Context, pgx.Tx, Delivery) error {
 				t.Fatal("pull failure reached the delivery handler")
 				return nil
-			}
+			}}
 			err := subscriber.Run(t.Context(), consumer, "orders.created", "g1", apply)
 			if !errors.Is(err, tc.want) || errors.Is(err, brokerErr) || err.Error() != tc.want.Error() {
 				t.Fatalf("Run = %v, want only the safe failure %v", err, tc.want)
@@ -194,12 +195,43 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 	}
 }
 
+func TestIncompleteHandlerCannotConsume(t *testing.T) {
+	decode := func(event.Message) (event.Identity, int, error) {
+		t.Fatal("incomplete handler reached decoder")
+		return event.Identity{}, 0, nil
+	}
+	effect := func(context.Context, pgx.Tx, Delivery, event.Identity, int) error {
+		t.Fatal("incomplete handler reached effect")
+		return nil
+	}
+	decodeDelivery := func(d Delivery) (event.Identity, int, error) { return decode(d.Message) }
+	stage := func(context.Context, pgx.Tx, Delivery, event.Identity, int) (Delivery, bool, error) {
+		t.Fatal("incomplete handler reached staging")
+		return Delivery{}, false, nil
+	}
+	for _, h := range []Handler{
+		{},
+		Handle(nil, effect), Handle(decode, nil),
+		HandleStaged(nil, stage, effect), HandleStaged(decodeDelivery, nil, effect), HandleStaged(decodeDelivery, stage, nil),
+	} {
+		if err := Process(t.Context(), &pgxpool.Pool{}, Delivery{Final: true}, h); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("incomplete handler = %v, want assembly failure before database access", err)
+		}
+		if err := h.ApplyTx(t.Context(), nil, Delivery{}); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("incomplete handler in transaction = %v", err)
+		}
+	}
+	if err := Handle(decode, effect).ApplyTx(t.Context(), nil, Delivery{}); !errors.Is(err, ErrAccess) {
+		t.Fatalf("missing transaction = %v, want ErrAccess", err)
+	}
+}
+
 func TestProcessAndTransactFailClosedOnNilDependencies(t *testing.T) {
-	noopApply := func(context.Context, pgx.Tx, Delivery) error { return nil }
+	noopApply := Handler{apply: func(context.Context, pgx.Tx, Delivery) error { return nil }}
 	noopWork := func(pgx.Tx) error { return nil }
 	finalDelivery := Delivery{Final: true}
 
-	if err := Process(t.Context(), &pgxpool.Pool{}, finalDelivery, nil); !errors.Is(err, configerr.ErrAssembly) {
+	if err := Process(t.Context(), &pgxpool.Pool{}, finalDelivery, Handler{}); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("Process(nil apply) = %v, want configerr.ErrAssembly", err)
 	}
 	if err := Process(t.Context(), nil, finalDelivery, noopApply); !errors.Is(err, ErrAccess) {

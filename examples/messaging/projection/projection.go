@@ -85,25 +85,25 @@ func retainedDelivery(raw []byte, logical string) (inbox.Delivery, bool) {
 	return d, true
 }
 
-func (s *Store) Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
-	id, payload, err := decode(d)
-	if err != nil {
-		return err
-	}
+func (s *Store) Handler() inbox.Handler {
+	return inbox.HandleStaged(decode, stage, s.apply)
+}
+
+func stage(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) (inbox.Delivery, bool, error) {
 	tag, err := tx.Exec(ctx, `INSERT INTO app.projection_changes
 		(logical_consumer, event_id, entity, revision, delivery)
 		VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, d.LogicalConsumer, id.ID, id.Entity, id.Revision, d)
 	if err != nil {
-		return err
+		return inbox.Delivery{}, false, err
 	}
 	if tag.RowsAffected() == 0 {
 		original, applied, err := loadRetainedChange(ctx, tx, d, id)
 		if err != nil || applied {
-			return err
+			return inbox.Delivery{}, false, err
 		}
 		d = original
 	}
-	return s.advance(ctx, tx, d, id, payload)
+	return readyChange(ctx, tx, d, id, payload)
 }
 
 func loadRetainedChange(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity) (inbox.Delivery, bool, error) {
@@ -136,7 +136,7 @@ func loadRetainedChange(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id eve
 	return original, false, nil
 }
 
-func (s *Store) advance(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
+func readyChange(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) (inbox.Delivery, bool, error) {
 	if id.Revision > 1 {
 		var current int64
 		var product string
@@ -145,33 +145,35 @@ func (s *Store) advance(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id eve
 			WHERE logical_consumer=$1 AND entity=$2 FOR UPDATE`, d.LogicalConsumer, id.Entity).
 			Scan(&current, &product, &quantity)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			return d, false, nil
 		}
 		if err != nil {
-			return err
+			return d, false, err
 		}
 		if current < id.Revision-1 {
-			return nil
+			return d, false, nil
 		}
 		if current != id.Revision-1 || product != payload.GetProductId() || quantity == payload.GetQuantity() {
-			return inbox.ErrConflict
+			return d, false, inbox.ErrConflict
 		}
 	}
-	return d.ApplyTx(ctx, tx, id, func() error {
-		tag, err := tx.Exec(ctx, `INSERT INTO app.projection AS p
+	return d, true, nil
+}
+
+func (s *Store) apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO app.projection AS p
 			(logical_consumer, entity, product_id, quantity, revision) VALUES ($1,$2,$3,$4,$5)
 			ON CONFLICT (logical_consumer,entity) DO UPDATE SET
 				quantity=excluded.quantity, revision=excluded.revision
 			WHERE p.revision=excluded.revision-1`,
-			d.LogicalConsumer, id.Entity, payload.GetProductId(), payload.GetQuantity(), id.Revision)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return inbox.ErrConflict
-		}
-		return s.enqueue(ctx, tx, d, id)
-	})
+		d.LogicalConsumer, id.Entity, payload.GetProductId(), payload.GetQuantity(), id.Revision)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return inbox.ErrConflict
+	}
+	return s.enqueue(ctx, tx, d, id)
 }
 
 func (s *Store) enqueue(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity) error {

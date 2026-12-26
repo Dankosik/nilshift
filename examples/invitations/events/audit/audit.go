@@ -11,10 +11,8 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 )
 
-var applyHandler = inbox.Handle(contract.DecodeCreated, record)
-
-func Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
-	return applyHandler(ctx, tx, d)
+func Handler() inbox.Handler {
+	return inbox.Handle(contract.DecodeCreated, record)
 }
 
 func record(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, created contract.InvitationCreated) error {

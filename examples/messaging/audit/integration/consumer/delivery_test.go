@@ -18,6 +18,7 @@ import (
 
 	"example.com/backend/examples/messaging/audit/internal/consumer"
 	"example.com/backend/examples/messaging/internal/drafted"
+	v1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
@@ -40,11 +41,11 @@ func once(ctx context.Context, sub js.Consumer, runner *inbox.Subscriber) error 
 	runCtx, stop := context.WithTimeout(ctx, 7*time.Second)
 	defer stop()
 	handled := false
-	err := runner.Run(runCtx, sub, logical, "g1", func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
+	err := runner.Run(runCtx, sub, logical, "g1", inbox.Handle(func(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
 		handled = true
 		stop()
-		return consumer.Apply(work, tx, d)
-	})
+		return drafted.Decode(m)
+	}, consumer.Record))
 	if err != nil {
 		return err
 	}
@@ -108,7 +109,7 @@ func TestPullOne(t *testing.T) {
 			last = ack.Sequence
 		}
 		run, stop := context.WithTimeout(ctx, 5*time.Second)
-		err = runner.Run(run, sub, logical, "g1", func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
+		err = runner.Run(run, sub, logical, "g1", inbox.Handle(drafted.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 			info, err := sub.Info(work)
 			check(t, err)
 			if info.NumAckPending != 1 || info.NumPending != last-d.Sequence || info.AckFloor.Stream+1 != d.Sequence {
@@ -118,8 +119,8 @@ func TestPullOne(t *testing.T) {
 			if d.Sequence == last {
 				stop()
 			}
-			return consumer.Apply(work, tx, d)
-		})
+			return consumer.Record(work, tx, d, id, fact)
+		}))
 		stop()
 		check(t, err)
 		info, err := sub.Info(ctx)
@@ -141,14 +142,14 @@ func TestPullOne(t *testing.T) {
 	check(t, err)
 	run, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
-	check(t, runner.Run(run, sub, logical, "g1", func(work context.Context, _ pgx.Tx, d inbox.Delivery) error {
+	check(t, runner.Run(run, sub, logical, "g1", inbox.Handle(drafted.Decode, func(work context.Context, _ pgx.Tx, d inbox.Delivery, _ event.Identity, _ *v1.OrderDrafted) error {
 		if !d.Final || d.Sequence != ack.Sequence {
 			t.Fatalf("expected last attempt for sequence %d", ack.Sequence)
 		}
 		stop()
 		<-work.Done()
 		return work.Err()
-	}))
+	})))
 	expectSQL(t, admin, `SELECT count(*)=1 FROM app.inbox_quarantine
 		WHERE stream_sequence=$1 AND failure_code='exhausted'`, ack.Sequence)
 }

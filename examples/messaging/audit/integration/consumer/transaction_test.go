@@ -13,6 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/examples/messaging/audit/internal/consumer"
+	"example.com/backend/examples/messaging/internal/drafted"
+	v1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/postgres"
 )
@@ -27,7 +30,7 @@ func TestAuditCanceledBeforeCommit(t *testing.T) {
 	var pid uint32
 	err := inbox.Transact(call, pool, func(tx pgx.Tx) error {
 		pid = tx.Conn().PgConn().PID()
-		if err := consumer.Apply(call, tx, d); err != nil {
+		if err := consumer.Handler().ApplyTx(call, tx, d); err != nil {
 			return err
 		}
 		cancel()
@@ -42,7 +45,7 @@ func TestAuditCanceledBeforeCommit(t *testing.T) {
 	if pid != next {
 		t.Fatal("cancellation lost the active session")
 	}
-	check(t, inbox.Process(ctx, pool, d, consumer.Apply))
+	check(t, inbox.Process(ctx, pool, d, consumer.Handler()))
 	expectSQL(t, admin, `SELECT (SELECT count(*)=1 FROM app.inbox) AND (SELECT count(*)=1 FROM app.audit_entry)`)
 }
 
@@ -66,13 +69,13 @@ func TestAuditCommitRejection(t *testing.T) {
 	} {
 		t.Run(code, func(t *testing.T) {
 			calls := 0
-			err := inbox.Process(ctx, pool, d, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
+			err := inbox.Process(ctx, pool, d, inbox.Handle(drafted.Decode, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 				calls++
 				if _, err := tx.Exec(ctx, "SELECT set_config('test.sqlstate', $1, true)", code); err != nil {
 					return err
 				}
-				return consumer.Apply(ctx, tx, d)
-			})
+				return consumer.Record(ctx, tx, d, id, fact)
+			}))
 			unknown := code == pgerrcode.StatementCompletionUnknown || code == pgerrcode.TransactionResolutionUnknown
 			pg, ok := errors.AsType[*pgconn.PgError](err)
 			if calls != 1 || errors.Is(err, inbox.ErrUncertain) != unknown || errors.Is(err, postgres.ErrCommitAborted) == unknown ||
@@ -82,6 +85,6 @@ func TestAuditCommitRejection(t *testing.T) {
 			expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox) AND NOT EXISTS(SELECT FROM app.audit_entry)`)
 		})
 	}
-	check(t, inbox.Process(ctx, pool, d, consumer.Apply))
+	check(t, inbox.Process(ctx, pool, d, consumer.Handler()))
 	expectSQL(t, admin, `SELECT (SELECT count(*)=1 FROM app.inbox) AND (SELECT count(*)=1 FROM app.audit_entry)`)
 }

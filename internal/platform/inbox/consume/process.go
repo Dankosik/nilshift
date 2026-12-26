@@ -17,18 +17,18 @@ var (
 	ErrQuarantined = errors.New("inbox quarantine committed")
 )
 
-func Process(ctx context.Context, pool *pgxpool.Pool, d Delivery, apply Apply) error {
+func Process(ctx context.Context, pool *pgxpool.Pool, d Delivery, apply Handler) error {
 	return process(ctx, ctx, pool, d, apply)
 }
 
-func process(ctx, work context.Context, pool *pgxpool.Pool, d Delivery, apply Apply) error {
-	if apply == nil {
+func process(ctx, work context.Context, pool *pgxpool.Pool, d Delivery, apply Handler) error {
+	if !apply.Valid() {
 		return configerr.ErrAssembly
 	}
 	if pool == nil {
 		return ErrAccess
 	}
-	err := Transact(work, pool, func(tx pgx.Tx) error { return apply(work, tx, d) })
+	err := Transact(work, pool, func(tx pgx.Tx) error { return apply.ApplyTx(work, tx, d) })
 	var reason Reason
 	switch {
 	case err == nil, errors.Is(err, ErrUncertain):

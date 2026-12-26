@@ -22,6 +22,8 @@ import (
 
 	"example.com/backend/examples/messaging/audit/internal/consumer"
 	"example.com/backend/examples/messaging/internal/drafted"
+	v1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
@@ -83,7 +85,7 @@ func newRunnerEnv(t *testing.T) *runnerEnv {
 		Stream:      drafted.Destination,
 		Subject:     drafted.Subject,
 		CheckAccess: consumer.CheckAccess,
-		Apply:       func(string) (inbox.Apply, error) { return consumer.Apply, nil },
+		Apply:       func(string) (inbox.Handler, error) { return consumer.Handler(), nil },
 	}
 	return &runnerEnv{
 		cluster:    cluster,
@@ -429,12 +431,12 @@ func (e *runnerEnv) testStopDuringActiveHandler(t *testing.T) {
 	releaseHandler := make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseHandler) })
 	spec := e.baseSpec
-	spec.Apply = func(string) (inbox.Apply, error) {
-		return func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
+	spec.Apply = func(string) (inbox.Handler, error) {
+		return inbox.Handle(drafted.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 			close(inHandler)
 			<-releaseHandler
-			return consumer.Apply(work, tx, d)
-		}, nil
+			return consumer.Record(work, tx, d, id, fact)
+		}), nil
 	}
 	runCtx, stopRun := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -546,13 +548,13 @@ func (e *runnerEnv) testHandlerPanic(t *testing.T) {
 	p := e.publish(t)
 	const marker = "sensitive-handler-marker"
 	spec := e.baseSpec
-	spec.Apply = func(string) (inbox.Apply, error) {
-		return func(work context.Context, tx pgx.Tx, d inbox.Delivery) error {
-			if err := consumer.Apply(work, tx, d); err != nil {
+	spec.Apply = func(string) (inbox.Handler, error) {
+		return inbox.Handle(drafted.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+			if err := consumer.Record(work, tx, d, id, fact); err != nil {
 				return err
 			}
 			panic(marker)
-		}, nil
+		}), nil
 	}
 	err := spec.Run(ctx, e.baseCfg)
 	if err == nil || strings.Contains(err.Error(), marker) {

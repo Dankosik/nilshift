@@ -206,12 +206,12 @@ func TestConstructorsAndAuthorizerFailClosed(t *testing.T) {
 	for _, consumer := range []string{"", "   "} {
 		apply, err := subscriber.NewConsumerApply(consumer)
 		detail, ok := configerr.Details(err)
-		if apply != nil || !errors.Is(err, subscriber.ErrConfig) || !ok || detail.Field != "LogicalConsumer" || detail.Reason != "invalid" {
+		if apply.Valid() || !errors.Is(err, subscriber.ErrConfig) || !ok || detail.Field != "LogicalConsumer" || detail.Reason != "invalid" {
 			t.Fatalf("NewConsumerApply(%q) = (%v, %v), want no handler and invalid LogicalConsumer", consumer, apply, err)
 		}
 	}
 	for _, consumer := range []string{subscriber.LogicalConsumer, subscriber.LogicalConsumer + " "} {
-		if apply, err := subscriber.NewConsumerApply(consumer); err != nil || apply == nil {
+		if apply, err := subscriber.NewConsumerApply(consumer); err != nil || !apply.Valid() {
 			t.Fatalf("NewConsumerApply(%q) = (%v, %v), want non-nil apply", consumer, apply, err)
 		}
 	}

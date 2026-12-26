@@ -34,7 +34,7 @@ func TestRedriveRetainedProjectionChange(t *testing.T) {
 	}))
 	var caseID uuid.UUID
 	check(t, pool.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine").Scan(&caseID))
-	check(t, inbox.Process(ctx, pool, d, store.Apply))
+	check(t, inbox.Process(ctx, pool, d, store.Handler()))
 	if err := store.Redrive(ctx, caseID); !errors.Is(err, projection.ErrPending) {
 		t.Fatalf("redrive without predecessor = %v, want pending", err)
 	}
@@ -43,7 +43,7 @@ func TestRedriveRetainedProjectionChange(t *testing.T) {
 		AND NOT EXISTS (SELECT FROM app.river_job)
 		AND (SELECT count(*)=1 FROM app.pending_event)`)
 	d.Message, d.Sequence = message(t, entity, 1, 1), 2
-	check(t, inbox.Process(ctx, pool, d, store.Apply))
+	check(t, inbox.Process(ctx, pool, d, store.Handler()))
 	check(t, store.Redrive(ctx, caseID))
 	inspect(t, cluster, `SELECT (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine)
 		AND (SELECT count(*)=2 FROM app.inbox)
@@ -79,7 +79,7 @@ func TestProjectionRepairEvidence(t *testing.T) {
 			d := inbox.Delivery{LogicalConsumer: consumer, Stream: "ORDERS", Generation: "test"}
 			for i, m := range []event.Message{bad, message(t, entity, 3, 3), good, message(t, entity, 1, 1), message(t, other, 1, 1)} {
 				d.Message, d.Sequence = m, uint64(i+1)
-				check(t, inbox.Process(ctx, pool, d, store.Apply))
+				check(t, inbox.Process(ctx, pool, d, store.Handler()))
 			}
 			var retained []byte
 			check(t, admin.QueryRow(ctx, `UPDATE app.projection_changes SET
@@ -87,13 +87,13 @@ func TestProjectionRepairEvidence(t *testing.T) {
 				WHERE logical_consumer=$3 AND event_id=$4 RETURNING delivery`,
 				tc.path, tc.value, consumer, event.ExtractID(bad)).Scan(&retained))
 			d.Message, d.Sequence = bad, 6
-			err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.Apply(ctx, tx, d) })
+			err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.Handler().ApplyTx(ctx, tx, d) })
 			if !errors.Is(err, inbox.ErrConflict) {
 				t.Fatalf("replayed against inconsistent journal: %v", err)
 			}
 			if tc.reason == "conflict" {
 				d.Sequence = 1
-				if err := inbox.Process(ctx, pool, d, store.Apply); !errors.Is(err, inbox.ErrQuarantined) {
+				if err := inbox.Process(ctx, pool, d, store.Handler()); !errors.Is(err, inbox.ErrQuarantined) {
 					t.Fatalf("original delivery not quarantined: %v", err)
 				}
 			}
@@ -103,7 +103,7 @@ func TestProjectionRepairEvidence(t *testing.T) {
 				}
 			}
 			d.Message, d.Sequence = good, 7
-			check(t, inbox.Process(ctx, pool, d, store.Apply))
+			check(t, inbox.Process(ctx, pool, d, store.Handler()))
 			inspect(t, cluster, `SELECT
 				(SELECT status='conflict' AND delivery=$1::jsonb FROM app.projection_changes WHERE event_id=$2)
 				AND (SELECT revision=3 FROM app.pending_event WHERE logical_consumer=$3)
@@ -137,7 +137,7 @@ func TestProjectionRepairRetry(t *testing.T) {
 	pool, store := worker(t, gate.Config)
 	for i, m := range []event.Message{message(t, entity, 2, 2), message(t, entity, 3, 3), message(t, entity, 1, 1)} {
 		d := inbox.Delivery{Message: m, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: uint64(i + 1)}
-		check(t, inbox.Process(ctx, pool, d, store.Apply))
+		check(t, inbox.Process(ctx, pool, d, store.Handler()))
 	}
 	server := broker.StartProjection(t)
 	consumer, err := connect(t, server.Config(broker.ProjectionSubscriber)).Bind(ctx, jetstream.ConsumerSpec{Stream: "ORDERS", Durable: "PROJECTION_ORDERS", Subject: "orders.*.v1", HandlerBudget: inbox.HandlerBudget})

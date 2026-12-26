@@ -143,7 +143,7 @@ func TestProjectionRepairTie(t *testing.T) {
 	}
 	for i, m := range []event.Message{second, first, message(t, entity, 1, 1), message(t, other, 1, 1)} {
 		d := inbox.Delivery{Message: m, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: uint64(i + 1)}
-		check(t, inbox.Process(ctx, pool, d, store.Apply))
+		check(t, inbox.Process(ctx, pool, d, store.Handler()))
 	}
 	admin := connectAdmin(t, cluster)
 	_, err := admin.Exec(ctx, "UPDATE app.projection_changes SET received_at=now() WHERE status='pending'")
@@ -164,7 +164,7 @@ func TestProjectionContinuation(t *testing.T) {
 	admin := connectAdmin(t, cluster)
 	apply := func(m event.Message, seq uint64) error {
 		d := inbox.Delivery{Message: m, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: seq}
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.Apply(ctx, tx, d) })
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.Handler().ApplyTx(ctx, tx, d) })
 	}
 	first := message(t, entity, 1, 2)
 	_, err := admin.Exec(ctx, "REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM projection_worker")
@@ -265,7 +265,7 @@ func TestProjectionAuthorizeRejectsUnauthorized(t *testing.T) {
 
 	first := message(t, entity, 1, 2)
 	d := inbox.Delivery{Message: first, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 1}
-	check(t, inbox.Process(ctx, pool, d, store.Apply))
+	check(t, inbox.Process(ctx, pool, d, store.Handler()))
 
 	var jobID int64
 	var rawArgs []byte
@@ -360,10 +360,10 @@ func TestProjectionProductIDMismatchQuarantined(t *testing.T) {
 		rev2 := messageWithProduct(t, entity, product2, 2, 3)
 		check(t, inbox.Process(ctx, pool, inbox.Delivery{
 			Message: rev1, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 1,
-		}, store.Apply))
+		}, store.Handler()))
 		if err := inbox.Process(ctx, pool, inbox.Delivery{
 			Message: rev2, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 2,
-		}, store.Apply); !errors.Is(err, inbox.ErrQuarantined) {
+		}, store.Handler()); !errors.Is(err, inbox.ErrQuarantined) {
 			t.Fatalf("mismatched product_id rev 2 = %v, want ErrQuarantined", err)
 		}
 		inspect(t, cluster, `SELECT (SELECT revision=1 AND product_id=$1 AND quantity=2 FROM app.projection WHERE entity=$2)
@@ -379,10 +379,10 @@ func TestProjectionProductIDMismatchQuarantined(t *testing.T) {
 		rev2 := messageWithProduct(t, other, product2, 2, 3)
 		check(t, inbox.Process(ctx, pool, inbox.Delivery{
 			Message: rev2, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 3,
-		}, store.Apply))
+		}, store.Handler()))
 		check(t, inbox.Process(ctx, pool, inbox.Delivery{
 			Message: rev1, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 4,
-		}, store.Apply))
+		}, store.Handler()))
 		if repaired, err := store.Repair(ctx, logical); err != nil || !repaired {
 			t.Fatalf("Repair mismatched product_id = (repaired=%v, err=%v), want (true, nil)", repaired, err)
 		}
