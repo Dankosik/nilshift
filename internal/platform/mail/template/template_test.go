@@ -65,6 +65,22 @@ func TestTemplateRenderingAndSafety(t *testing.T) {
 	}
 }
 
+func TestInvalidBodyPart(t *testing.T) {
+	for _, invalid := range []string{" \n", "\xff"} {
+		for _, tc := range []struct {
+			part string
+			body Rendered
+		}{
+			{"text", Rendered{Subject: "Hello", Text: invalid, HTML: "<p>Hello</p>"}},
+			{"html", Rendered{Subject: "Hello", Text: "Hello", HTML: invalid}},
+		} {
+			if _, err := tc.body.Normalize(); !errors.Is(err, ErrInvalid) || err.Error() != tc.part+": mail_template_invalid" {
+				t.Errorf("invalid %s returned %v", tc.part, err)
+			}
+		}
+	}
+}
+
 func TestCombinedBodyLimit(t *testing.T) {
 	body := Rendered{Subject: "Welcome", Text: "a", HTML: strings.Repeat("b", MaxBodyBytes-1)}
 	if _, err := body.Normalize(); err != nil {

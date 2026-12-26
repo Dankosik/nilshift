@@ -131,6 +131,14 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		TemplateVersion: 1,
 	}
 
+	t.Run("uninitialized_sender", func(t *testing.T) {
+		for _, client := range []*resend.Client{nil, {}} {
+			if receipt, err := client.Send(t.Context(), sample); !errors.Is(err, mail.ErrPermanent) || receipt.Valid() {
+				t.Fatalf("uninitialized sender returned %+v, %v", receipt, err)
+			}
+		}
+	})
+
 	t.Run("invalid_message", func(t *testing.T) {
 		_, cfg, _ := newTestServer(t, func(http.ResponseWriter, *http.Request) {
 			t.Error("invalid message reached provider")
