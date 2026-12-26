@@ -26,9 +26,9 @@ An invalid subject token at exchange requires fresh authentication (401). A poli
 
 ## Client recovery
 
-Give each protected operation a stable identifier and one explicit Bearer rule with its required scopes. Describe the request, response headers, success body and machine-readable failures in the service specification. Generate the bindings, register the handler with its matching policy, then exercise the mounted route with an authorized caller and a denied caller. Verify the response against the contract and regenerate again to catch drift.
+Give each protected operation a stable identifier and one explicit security requirement. Use OAuth or OpenID Connect to express required access-token scopes. Describe the request, response headers, success body and machine-readable failures in the service specification. Generate the bindings, register the handler with its matching policy, then exercise the mounted route with an authorized caller and a denied caller. Verify the response against the contract and regenerate again to catch drift.
 
-Before the first write, save the operation key, account, tenant and original parameters including any preconditions. A replay restores a past decision. Follow the returned resource link to read current state. The product owns the replay window and must make it known to callers before they automate recovery.
+Publish the guaranteed replay window before clients automate recovery. Before the first write, save the operation key, account, tenant, original parameters including preconditions, and the deadline derived from the first send. Recheck that original deadline before each automatic replay. Persist a decision to stop across restarts and sign-ins. Once a verified resource link is known, read it directly even after the replay window closes.
 
 Use HTTP status and problem code together. Titles are display text. A 5xx alone never authorizes a retry.
 
@@ -43,7 +43,11 @@ Use HTTP status and problem code together. Titles are display text. A 5xx alone 
 
 ## Asynchronous results
 
-Return an acceptance receipt with a stable resource link once the request and its required work are durable. Replaying a payment restores that acceptance even after settlement. Check the current owner on both replay and read. The local Payments demo shares a configured identity. Products must authenticate each caller, authorize the order and obtain the amount from a trusted source.
+Return an acceptance receipt with a stable resource link once the request and its required work are durable. Reuse an existing business resource when it identifies a single request, records its outcome and supports authorization. Otherwise the product owns a separate resource per run. Queue retries and cleanup must leave that record intact. Pausing new work must preserve authorized replay of earlier receipts, reads and completion of accepted work.
+
+Check current permissions on replay, read and download. A successful export stays successful when its file expires. Show availability and expiry to authorized readers and include a download path only while the file is available and the caller can download it. Losing access to the source data also removes access to the metadata. Replaying acceptance never regenerates the file.
+
+Replaying a payment restores acceptance even after settlement. The local Payments demo shares a configured identity. Products must authenticate each caller, authorize the order and obtain the amount from a trusted source.
 
 Read the linked payment for the current result. Follow the polling delay only within the client's wait budget. If the budget expires or the payment enters review, stop polling and keep the link for reconciliation. The original payment may still settle. A confirmed payment alone says nothing about inventory or shipment. Keep provider evidence and raw reasons private.
 
