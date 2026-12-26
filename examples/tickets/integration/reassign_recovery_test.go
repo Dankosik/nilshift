@@ -10,6 +10,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/fixtures/tickettest"
@@ -41,7 +42,7 @@ func TestReassignmentAcrossReplicas(t *testing.T) {
 			mutateAssignment(t, site, "TRUNCATE app.request_receipt, app.ticket_assignment_change")
 			mutateAssignment(t, site, "UPDATE app.tickets SET assignee_id=$1,revision=17 WHERE tenant_id=$2 AND ticket_id=42", tickettest.A, tickettest.TenantID)
 			checkAssignments(t, site, tickettest.A, 17, 0)
-			var gate *pgtest.Gate
+			var gate *postgrestest.Gate
 			first := *site
 			if race.key == apiKey {
 				gate = db.Gate(t, "tickets_app")
