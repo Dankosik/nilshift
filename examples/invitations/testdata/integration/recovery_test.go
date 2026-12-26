@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/web/webtest"
 )
@@ -87,23 +88,32 @@ func TestCreateLostHTTPReply(t *testing.T) {
 }
 
 type holdCommitReply struct {
-	gate *postgrestest.Gate
+	gate  *postgrestest.Gate
+	cause string
 }
 
-func (tr holdCommitReply) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+type commitQuery struct{}
+
+func (tr *holdCommitReply) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
 	if strings.EqualFold(q.SQL, "commit") {
 		tr.gate.Hold()
+		return context.WithValue(ctx, commitQuery{}, true)
 	}
 	return ctx
 }
 
-func (holdCommitReply) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (tr *holdCommitReply) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryEndData) {
+	if ctx.Value(commitQuery{}) == true {
+		_, tr.cause = postgres.Classify(context.WithoutCancel(ctx), q.Err)
+	}
+}
 
 func TestCreateLostCommitReply(t *testing.T) {
 	site := newSite(t)
 	api := site.mount(t, appPool(t, site.config))
 	gate := postgrestest.NewGate(t, site.config)
-	gated := site.mountTraced(t, gate.Config, holdCommitReply{gate})
+	trace := &holdCommitReply{gate: gate}
+	gated := site.mountTraced(t, gate.Config, trace)
 	site.observe(t).requireEmpty(t)
 
 	req := site.createRequest(t, email)
@@ -121,6 +131,17 @@ func TestCreateLostCommitReply(t *testing.T) {
 	}()
 	gate.Wait(t)
 	accepted := site.observe(t)
+	for len(accepted.receipts) == 0 {
+		accepted.requireEmpty(t)
+		select {
+		case <-done:
+			t.Fatalf("COMMIT ended before the receipt became visible: %s", trace.cause)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for the committed receipt")
+		case <-time.After(5 * time.Millisecond):
+			accepted = site.observe(t)
+		}
+	}
 	id := accepted.requireCreate(t)
 	select {
 	case <-done:
@@ -129,6 +150,9 @@ func TestCreateLostCommitReply(t *testing.T) {
 	}
 	gate.Drop()
 	<-done
+	if trace.cause != postgres.CauseConnection {
+		t.Fatalf("COMMIT ended with %s, want a dropped connection", trace.cause)
+	}
 	requireCreateProblem(t, rec, 500, "outcome_unknown", id)
 
 	if requireCreated(t, site.create(t, api, email)) != id {
