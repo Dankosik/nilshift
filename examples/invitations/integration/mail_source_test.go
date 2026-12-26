@@ -104,11 +104,13 @@ func TestMailSourceReadOnlyPrimary(t *testing.T) {
 		{"REVOKE SELECT (access_revoked) ON app.invitations FROM invitations_app", "GRANT SELECT (access_revoked) ON app.invitations TO invitations_app"},
 		{"ALTER TABLE app.invitations ALTER COLUMN email TYPE varchar", "ALTER TABLE app.invitations ALTER COLUMN email TYPE text"},
 		{"ALTER TABLE app.invitations ALTER COLUMN access_revoked DROP NOT NULL", "ALTER TABLE app.invitations ALTER COLUMN access_revoked SET NOT NULL"},
-		{`ALTER TABLE app.invitations ALTER COLUMN email DROP NOT NULL;
+		{
+			`ALTER TABLE app.invitations ALTER COLUMN email DROP NOT NULL;
 			UPDATE app.invitations SET email=NULL;
 			ALTER TABLE app.invitations ADD CONSTRAINT required_email NOT NULL email NOT VALID`,
 			`UPDATE app.invitations SET email='invitee@example.test';
-			ALTER TABLE app.invitations VALIDATE CONSTRAINT required_email`},
+			ALTER TABLE app.invitations VALIDATE CONSTRAINT required_email`,
+		},
 	} {
 		exec(change.breakSQL)
 		for probeNumber := range 2 {
