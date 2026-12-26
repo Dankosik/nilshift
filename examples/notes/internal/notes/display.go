@@ -114,7 +114,7 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 		case <-ctx.Done():
 			countDisplay(ctx, "canceled")
 			detached = true
-			go func() { //nolint:gosec // G118: Detached cleanup must not retain the request.
+			go func() { //nolint:contextcheck,gosec // G118: Detached cleanup must not retain the request.
 				<-ch
 				p.finishDisplay(context.Background())
 			}()
