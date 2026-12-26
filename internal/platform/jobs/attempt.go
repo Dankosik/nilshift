@@ -74,17 +74,22 @@ func attemptMiddleware() rivertype.Plugin {
 		defer func() {
 			result := attemptResult{outcome: outcomeSuccess}
 			if recover() != nil {
-				slog.ErrorContext(spanCtx, "river job panic",
-					slog.Int64("job_id", job.ID),
-					slog.String("queue", job.Queue),
-					slog.String("kind", job.Kind),
-				)
 				result = attemptWithError(outcomePanic, errPanic)
 			} else if err != nil {
 				result = classifyFailure(spanCtx, err)
 			}
 			err = result.err
 			exhausted := job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts && (result.outcome == outcomeFailed || result.outcome == outcomePanic)
+			if result.outcome == outcomePanic {
+				slog.LogAttrs(spanCtx, slog.LevelError, "river job panic",
+					slog.Int64("job_id", job.ID),
+					slog.String("queue", job.Queue),
+					slog.String("kind", job.Kind),
+					slog.Int("attempt", job.Attempt),
+					slog.Int("max_attempts", job.MaxAttempts),
+					slog.Bool("exhausted", exhausted),
+				)
+			}
 			span.SetAttributes(
 				attribute.String("job.outcome", string(result.outcome)),
 				attribute.String("job.reason", result.reason),

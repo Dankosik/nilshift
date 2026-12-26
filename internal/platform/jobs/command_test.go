@@ -262,8 +262,8 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 				return nil
 			},
 		}).serve(t.Context(), cfgFile)
-		if !errors.Is(err, telemetry.ErrConfig) {
-			t.Fatalf("invalid enabled telemetry returned %v, want telemetry.ErrConfig", err)
+		if !errors.Is(err, ErrConfig) || !errors.Is(err, telemetry.ErrConfig) {
+			t.Fatalf("invalid enabled telemetry returned %v, want ErrConfig and telemetry.ErrConfig", err)
 		}
 		if entered {
 			t.Fatal("run entered despite invalid enabled telemetry config")

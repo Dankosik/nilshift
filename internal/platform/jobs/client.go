@@ -22,8 +22,8 @@ import (
 )
 
 var (
-	ErrConfig       = enqueue.ErrConfig
-	ErrRegistry     = enqueue.ErrRegistry
+	ErrConfig       = worker.ErrConfig
+	ErrRegistry     = errors.New("job_registry_invalid")
 	ErrUnknownKind  = errors.New("job_kind_unregistered")
 	ErrDrainTimeout = worker.ErrDrainTimeout
 	ErrAccess       = enqueue.ErrAccess
@@ -33,7 +33,7 @@ var (
 
 func StartupReason(err error) string {
 	switch {
-	case errors.Is(err, ErrConfig), errors.Is(err, worker.ErrConfig):
+	case errors.Is(err, ErrConfig):
 		return ErrConfig.Error()
 	case errors.Is(err, ErrRegistry):
 		return ErrRegistry.Error()

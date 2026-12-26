@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -62,27 +63,48 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 		}
 	})
 
-	t.Run("panic_recovered_and_redacted", func(t *testing.T) {
-		logs := captureLogs(t)
-		oteltest.RecordMetrics(t)
-		spans := oteltest.RecordSpans(t)
+	for _, tc := range []struct {
+		attempt   int
+		exhausted bool
+	}{{1, false}, {3, true}} {
+		t.Run(fmt.Sprintf("panic_recovered_and_redacted/attempt_%d", tc.attempt), func(t *testing.T) {
+			logs := captureLogs(t)
+			oteltest.RecordMetrics(t)
+			spans := oteltest.RecordSpans(t)
 
-		err := mw.Work(t.Context(), job, func(context.Context) error {
-			panic("boom " + secret)
+			row := *job
+			row.Attempt = tc.attempt
+			err := mw.Work(t.Context(), &row, func(context.Context) error {
+				panic("boom " + secret)
+			})
+			if err == nil || err.Error() != "job_panic" {
+				t.Fatalf("panic returned %v, want job_panic", err)
+			}
+			if strings.Contains(logs.String(), secret) {
+				t.Fatalf("panic secret leaked in logs: %s", logs.String())
+			}
+			var gotPanic, gotAttempt bool
+			for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatal(err)
+				}
+				switch entry["msg"] {
+				case "river job panic":
+					gotPanic = entry["level"] == "ERROR" && entry["attempt"] == float64(tc.attempt) &&
+						entry["max_attempts"] == float64(3) && entry["exhausted"] == tc.exhausted
+				case "river attempt":
+					gotAttempt = entry["outcome"] == "panic" && entry["exhausted"] == tc.exhausted
+				}
+			}
+			if !gotPanic || !gotAttempt {
+				t.Fatalf("incorrect panic or attempt log: %s", logs.String())
+			}
+			if len(spans.Ended()) != 1 || spans.Ended()[0].Status().Description != "job_panic" {
+				t.Fatalf("unexpected panic span: %+v", spans.Ended())
+			}
 		})
-		if err == nil || err.Error() != "job_panic" {
-			t.Fatalf("panic returned %v, want job_panic", err)
-		}
-		if strings.Contains(logs.String(), secret) {
-			t.Fatalf("panic secret leaked in logs: %s", logs.String())
-		}
-		if !strings.Contains(logs.String(), `"outcome":"panic"`) || !strings.Contains(logs.String(), `"river job panic"`) {
-			t.Fatalf("missing panic logs: %s", logs.String())
-		}
-		if len(spans.Ended()) != 1 || spans.Ended()[0].Status().Description != "job_panic" {
-			t.Fatalf("unexpected panic span: %+v", spans.Ended())
-		}
-	})
+	}
 
 	t.Run("snooze_and_cancel_passthrough_with_redaction", func(t *testing.T) {
 		captureLogs(t)
