@@ -82,7 +82,7 @@ func CanInviteEmail(email string) bool {
 					c.TLS.CertFile = "/config/expired.crt"
 					c.TLS.KeyFile = "/config/expired.key"
 				}),
-				cause: "trust_unavailable",
+				cause: "configuration_invalid component=http field=CertFile reason=invalid",
 			},
 			{
 				name: "wrongIdentityCA",
@@ -102,7 +102,7 @@ func CanInviteEmail(email string) bool {
 			bad := i.startApp(t, v2Bin, "v2_bad.yaml", tc.cfg)
 			expectExit(t, bad, 1)
 			logs := i.output(t, bad)
-			if !strings.Contains(logs, "cause="+tc.cause) {
+			if !strings.Contains(logs, "phase=startup outcome=failed cause="+tc.cause+"\n") {
 				t.Fatalf("%s: expected cause=%s in %s", tc.name, tc.cause, logs)
 			}
 			if i.psql(t, "invitations", "SELECT count(*)<=2 FROM pg_stat_activity WHERE usename='invitations_app'") != "t" {

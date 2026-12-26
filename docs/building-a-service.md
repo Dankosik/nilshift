@@ -48,11 +48,21 @@ Size admission limits, worker concurrency and connection pools against the servi
 
 ### Recover a write by key
 
-Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, recheck mutable permissions in the transaction and prepare the response and receipt without writing business data. The runner elects a single writer. Only that writer applies the change and queues any required work in the same transaction.
+Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, recheck mutable permissions in the transaction and prepare the response and receipt without writing business data. The runner elects a single writer. Only that writer checks whether the feature is enabled, after verifying access to the object and before consuming quota. Commit the receipt, change and required work together or roll them all back.
 
 Choose the obligation when assembling the executable. A local mail producer registers its delivery and queue access checks for startup and readiness. Supply the product's delivery identity, template and deadline. A new command must create a new delivery and job or roll back. For an independent subscriber, the producer records a publication job instead. The subscriber verifies duplicate events against its inbox before acknowledging them. Keep provider and broker calls outside the transaction and their credentials with the processes that use them.
 
-On replay, validate the saved response and check current access to the original object before comparing intent. The product decides which fields change the meaning of the request. If the commit or saved result is uncertain, reconcile under the original key ([ADR 004](decisions/004-contracts.md)).
+Replay the same way whether lookup finds the receipt or a concurrent writer wins the insert. Validate the saved response and check current access to the original object before comparing intent. Skip feature and quota checks on replay. The product defines which request fields determine intent. Keep rollout settings out of that comparison. If a choice changes deferred work, save its version and inputs at acceptance. Workers honor that choice and check the deadline and current eligibility before each attempt.
+
+After a lost reply or `500 outcome_unknown` from an uncertain commit or saved response, repeat the original request under the same scoped key within the receipt retention window. If no command committed, current admission rules apply. If the window has elapsed or is uncertain, reconcile before issuing another command ([ADR 004](decisions/004-contracts.md)).
+
+**Choose one source for a gradual rollout.** The product owns this decision. Services without a rollout need no extra configuration.
+
+* Use strict startup YAML for infrequent changes when replicas may disagree during replacement, as in [Invitations](operations/release.md#invitation-resends). Default new features to off.
+* If no new command may commit after confirmed closure, have every writer lock the same product record in PostgreSQL through commit. Close admission by updating that record.
+* For managed segments or percentages, consider a provider SDK that evaluates locally by team. Define how long a snapshot remains usable. Replicas can disagree.
+
+If a required rollout source is unavailable, refuse new work with `503 dependency_unavailable` and keep replay independent of that source.
 
 ### Distinguish replay, repair and a new request
 

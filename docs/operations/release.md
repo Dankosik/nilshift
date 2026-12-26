@@ -28,6 +28,22 @@ For local invitation mail, apply the resend migration and verify application and
 * **Rollback cutoff:** Rolling back to a prior binary digest and configuration is safe only while the predecessor can still read and process every stored field, receipt, job, and event written since upgrade. The first incompatible write closes the rollback window.
 * **Forward repair:** Once rollback is unsafe, fence or pause affected writers, preserve all durable state and ledgers, and ship a verified forward corrective release. Never edit receipts or queue history manually to force compatibility.
 
+### Invitation resends
+
+Only the local mail (`jobs`) API exposes resends. Each process serves one team. Omitting `ResendDisabled` or setting it to `false` keeps resends enabled. Set it to `true` to refuse new resends. Empty values, nulls, strings and other non-booleans fail startup. Even with resends closed, startup and readiness require resend privileges. Readiness alone cannot confirm the setting.
+
+1. Deploy binaries that understand the setting with the old YAML first. Older binaries reject the field even when set to `false`. Then replace replicas with the intended configuration.
+2. With authorized creators and free quota, verify one new delivery and `202` in pilot team A and `403` in closed team B. The refusal leaves no receipt, quota charge, delivery or job. After enabling B, its creator can submit the unused key again.
+3. During replacement within one team, an older enabled replica can still accept a fresh key or return `429 rate_limited` if quota is exhausted. A closed replica returns `403` before checking quota. Neither refusal consumes the key or quota. Before declaring closure, verify the setting on every serving replica, prevent old replicas from restarting and drain admitted requests.
+
+Both replicas [recover a committed request](../building-a-service.md#recover-a-write-by-key) from the shared database. With current access, the same key returns the original `202`, IDs and `Location` for the same invitation or `422` for a different one. Revoked membership or access to the saved invitation gives `403` without revealing the result or mismatch, even after an initial receipt miss. Stop automatic retries on `403` or `422`.
+
+Public `403 forbidden` covers both access denial and closure. Check the operation's internal cause for `resend_disabled` versus `denied` or `replay_denied`.
+
+Closing admission leaves first emails and [accepted deliveries](README.md#mail-acceptance-and-duplicate-risk) running. Roll back only to a compatible image and configuration that preserve the required policy. Restoring the old image with the old file reopens admission. If closure must hold or incompatible writes have begun, keep compatible workers and repair forward.
+
+To retire the setting, ship the final behavior while still accepting the field. Remove it from all configurations before dropping it from the strict schema. Retain readers for saved receipts, templates and jobs throughout recovery.
+
 ## Deployment approval boundary
 
 Before promoting to production, the deployment owner independently verifies:

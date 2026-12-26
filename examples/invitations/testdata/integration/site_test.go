@@ -128,7 +128,7 @@ func (s *site) mount(t *testing.T, pool *pgxpool.Pool) http.Handler {
 	cfg := app.Config{TeamID: team, Server: serverCfg}
 	mux := http.NewServeMux()
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
-		checks, err := mailapi.Mount()(mux, pool, cfg, extra)
+		checks, err := mailapi.Mount()(mux, pool, app.MailConfig{Config: cfg}, extra)
 		if err != nil {
 			return err
 		}

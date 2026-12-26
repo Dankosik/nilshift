@@ -26,7 +26,7 @@ func TestInvitationResend(t *testing.T) {
 	actor := svc.Actor{TenantID: uuid.New().String(), PrincipalID: uuid.New().String()}
 	s.exec(t, `INSERT INTO app.team_members (team_id,account_id,active,can_invite,can_read_invitations)
 		VALUES ($1,$2,true,true,true)`, actor.TenantID, actor.PrincipalID)
-	opened, err := svc.WithMail(producer.Attach).Open(s.app)
+	opened, err := svc.WithMail(producer.Attach, false).Open(s.app)
 	check(t, err)
 	t.Cleanup(opened.Close)
 	check(t, opened.CheckStartup(ctx))
@@ -149,7 +149,7 @@ type resendResult struct {
 
 func resendService(t *testing.T, pool *pgxpool.Pool, actor svc.Actor) *svc.ServiceContext {
 	t.Helper()
-	opened, err := svc.WithMail(producer.Attach).Open(pool)
+	opened, err := svc.WithMail(producer.Attach, false).Open(pool)
 	check(t, err)
 	t.Cleanup(opened.Close)
 	check(t, pool.Ping(t.Context()))
