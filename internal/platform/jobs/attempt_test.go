@@ -198,6 +198,8 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 			{"context_canceled", canceled, fmt.Errorf("wait: %w", context.Canceled), "context canceled", "interrupted", otelcodes.Unset},
 			{"aborted_before_commit", canceled, postgres.Commit(canceled, nil), "context canceled", "interrupted", otelcodes.Unset},
 			{"remote_before_commit", remoteCtx, postgres.Commit(remoteCtx, nil), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
+			{"aborted_with_cleanup_failure", canceled, errors.Join(postgres.Commit(canceled, nil), errors.New(secret)), "job_failed", "failed", otelcodes.Error},
+			{"remote_abort_with_cleanup_failure", remoteCtx, errors.Join(postgres.Commit(remoteCtx, nil), errors.New(secret)), "job_failed", "cancelled", otelcodes.Error},
 			{"lost_commit_reply", canceled, errors.Join(postgres.ErrCommitUnknown, context.Canceled), "job_commit_unknown", "failed", otelcodes.Error},
 			{"dependency_canceled", t.Context(), context.Canceled, "job_failed", "failed", otelcodes.Error},
 			{"interrupted_publish", canceled, testReasonError("publication_unconfirmed"), "publication_unconfirmed", "failed", otelcodes.Error},

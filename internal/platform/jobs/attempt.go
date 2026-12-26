@@ -192,7 +192,7 @@ func interrupted(ctx context.Context, err error) bool {
 		error
 		Unwrap() []error
 	}](err); multi {
-		return errors.Is(err, postgres.ErrCommitAborted) && errors.Is(err, context.Canceled)
+		return false
 	}
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(ctx))
 }
