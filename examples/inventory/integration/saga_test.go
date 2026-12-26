@@ -825,8 +825,8 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 	sub := startSagaProc(t, e.invSubBin, "-f", e.inventorySubscriberConfig(t))
 
 	e.waitCond(t, e.payAdmin, `SELECT status='processing' AND inquiry_count=1
-		AND EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1'
-			AND id > $2 AND state='completed' AND attempt=1 AND coalesce(cardinality(errors),0)=0)
+		AND COALESCE((SELECT bool_and(state='completed' AND attempt=1 AND coalesce(cardinality(errors),0)=0)
+			FROM app.river_job WHERE kind='payment_reconcile_v1' AND id > $2), false)
 		FROM app.payments WHERE payment_id=$1`, p1, originalJob)
 	for i, wantState := range []string{"cancelled", "completed"} {
 		e.assertPaymentRows(t, ctx, p1, "processing", 0, 0)
