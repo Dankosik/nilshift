@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -106,20 +107,44 @@ func TestResendWebhook(t *testing.T) {
 	f := newWebhookFlow(t)
 	t.Run("HTTP", f.testHTTP)
 	dir := t.TempDir()
+	retrieving, releaseRead := make(chan struct{}, 1), make(chan struct{})
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			select {
+			case retrieving <- struct{}{}:
+				select {
+				case <-releaseRead:
+				case <-r.Context().Done():
+					return
+				}
+			default:
+			}
+		}
+		f.mailSrv.handle(w, r)
+	}))
+	t.Cleanup(provider.Close)
+	check(t, os.WriteFile(dir+"/stub.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw}), 0o600))
 	cfg := worker.Config{
 		Config: resendworker.Config{Postgres: f.cluster.Config("invitations_worker"), Mail: f.mailSrv.config("Invitations <no-reply@example.test>")},
 		Source: f.source,
 	}
 	cfg.Mail.RequestTimeoutMillis = 6500
+	cfg.Mail.BaseURL, cfg.Mail.CAFile = provider.URL, dir+"/stub.pem"
 	bin := buildBinary(t, dir, "worker", "../jobs/webhooks/cmd/worker")
 	config := writeJSONFile(t, dir, "worker.yaml", cfg)
-	start := func() *probe.Process {
-		return probe.StartProcess(t, probe.ProcessConfig{WaitDelay: 10 * time.Second}, bin, "-f", config)
+	start := func(t *testing.T) *probe.Process {
+		t.Helper()
+		return probe.StartProcess(t, probe.ProcessConfig{WaitDelay: 10 * time.Second, Stdout: f.logs, Stderr: f.logs}, bin, "-f", config)
 	}
+	t.Run("early and duplicate", func(t *testing.T) { f.testEarly(t, start) })
+	t.Run("lost reply and replacement", func(t *testing.T) { f.testLostReply(t, start, retrieving, releaseRead) })
+}
+
+func (f *webhookFlow) testEarly(t *testing.T, start func(*testing.T) *probe.Process) {
 	id := f.createInvitation(t, uuid.New().String(), trackedRecipient)
 	accepted, release := make(chan string, 1), make(chan string, 1)
 	f.mailSrv.queue(id, stubMailAction{accepted: accepted, release: release})
-	p := start()
+	p := start(t)
 	var message string
 	select {
 	case message = <-accepted:
@@ -150,6 +175,85 @@ func TestResendWebhook(t *testing.T) {
 		t.Fatal("webhook repeated Send")
 	}
 	check(t, p.Stop())
+}
+
+func (f *webhookFlow) testLostReply(t *testing.T, start func(*testing.T) *probe.Process, retrieving <-chan struct{}, releaseRead chan<- struct{}) {
+	lost := f.createInvitation(t, uuid.New().String(), trackedRecipient)
+	f.mailSrv.queue(lost, stubMailAction{dropAfterAccept: true}, stubMailAction{status: 422, errorName: "validation_error"})
+	other := f.createInvitation(t, uuid.New().String(), "other-invite@example.test")
+	p := start(t)
+	f.await(t, p, `SELECT status='failed' AND provider_message_id IS NULL AND attempt_count=2
+		FROM app.mail_deliveries WHERE delivery_id=$1`, lost)
+	f.await(t, p, "SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1", other)
+	check(t, p.Stop())
+	accepted, ok := f.mailSrv.byKey(lost)
+	if !ok {
+		t.Fatal("missing acceptance after lost response")
+	}
+	second, ok := f.mailSrv.byKey(other)
+	if !ok {
+		t.Fatal("missing unrelated acceptance")
+	}
+	f.delivered(t, "msg_conflict", other, second.ID, second.To[0])
+	f.delivered(t, "msg_conflict", other, "re_conflict", second.To[0])
+	f.delivered(t, "msg_ambiguous", other, second.ID, trackedRecipient)
+	f.delivered(t, "msg_recover", lost, accepted.ID, trackedRecipient)
+	p = start(t)
+	select {
+	case <-retrieving:
+	case <-p.Done():
+		t.Fatal(p.Output())
+	case <-time.After(20 * time.Second):
+		t.Fatal("no verification of mail with unrecorded ID")
+	}
+	var old int64
+	check(t, f.admin.QueryRow(t.Context(), `SELECT river_job_id FROM app.webhook_events WHERE provider_event_id='msg_recover'`).Scan(&old))
+	f.exec(t, `WITH replacement AS (
+		INSERT INTO app.river_job(args,kind,queue,state,max_attempts)
+		SELECT args,kind,queue,'pending',max_attempts FROM app.river_job WHERE id=$1 AND state='running' RETURNING id)
+		UPDATE app.webhook_events SET river_job_id=replacement.id FROM replacement WHERE river_job_id=$1`, old)
+	close(releaseRead)
+	f.await(t, p, `SELECT state='cancelled' FROM app.river_job WHERE id=$1`, old)
+	f.assertSQL(t, `SELECT e.state='pending' AND j.state='pending' AND j.id<>$1 AND j.attempt=0
+		AND NOT EXISTS (SELECT FROM app.mail_delivered WHERE delivery_id=$2)
+		FROM app.webhook_events e JOIN app.river_job j ON e.river_job_id=j.id WHERE provider_event_id='msg_recover'`, old, lost)
+	f.await(t, p, `SELECT e.state='blocked' AND e.blocked_reason='recipient_conflict' AND e.reference=$1
+		FROM app.webhook_events e WHERE e.provider_event_id='msg_ambiguous'`, other)
+	f.await(t, p, `SELECT e.state='blocked' AND c.owner='invitations' AND j.state='cancelled'
+		FROM app.webhook_events e JOIN app.webhook_conflicts c ON e.id=c.receipt_id
+		JOIN app.river_job j ON j.id=e.river_job_id WHERE e.provider_event_id='msg_conflict'`)
+	f.exec(t, "ALTER TABLE app.mail_delivered ADD CONSTRAINT refuse_fact CHECK (false) NOT VALID")
+	f.exec(t, `UPDATE app.river_job SET state='available',scheduled_at=clock_timestamp()
+		WHERE id=(SELECT river_job_id FROM app.webhook_events WHERE provider_event_id='msg_recover')`)
+	f.await(t, p, `SELECT e.state='pending' AND j.state='retryable' AND j.attempt>=2
+		FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id WHERE e.provider_event_id='msg_recover'`)
+	check(t, p.Stop())
+	f.assertSQL(t, `SELECT provider_message_id IS NULL AND NOT EXISTS(SELECT FROM app.resend_bindings WHERE delivery_id=$1)
+		AND NOT EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1) FROM app.mail_deliveries WHERE delivery_id=$1`, lost)
+	f.exec(t, "ALTER TABLE app.mail_delivered DROP CONSTRAINT refuse_fact")
+	f.exec(t, `UPDATE app.river_job SET scheduled_at=clock_timestamp() WHERE id=(
+		SELECT river_job_id FROM app.webhook_events WHERE provider_event_id='msg_recover')`)
+	p = start(t)
+	f.await(t, p, `SELECT d.status='failed' AND d.last_error_code='mail_permanent' AND d.provider_message_id=$2
+		AND e.state='completed' AND j.state='completed' AND e.reference=d.delivery_id::text
+		FROM app.mail_deliveries d JOIN app.mail_delivered f USING(delivery_id)
+		JOIN app.webhook_events e ON e.provider_event_id='msg_recover' JOIN app.river_job j ON e.river_job_id=j.id
+		WHERE d.delivery_id=$1`, lost, accepted.ID)
+	check(t, p.Stop())
+	f.assertSQL(t, `SELECT d.status='sent' AND d.provider_message_id=$2 AND NOT EXISTS (
+		SELECT FROM app.mail_delivered WHERE delivery_id=$1) FROM app.mail_deliveries d WHERE delivery_id=$1`, other, second.ID)
+	if f.mailSrv.callsFor(lost) != 2 || f.mailSrv.callsFor(other) != 1 {
+		t.Fatal("webhook changed Send count")
+	}
+	var records string
+	check(t, f.admin.QueryRow(t.Context(), `SELECT (SELECT jsonb_agg(e)::text FROM app.webhook_events e)
+		|| (SELECT jsonb_agg(c)::text FROM app.webhook_conflicts c)
+		|| (SELECT jsonb_agg(j)::text FROM app.river_job j WHERE kind='webhook_v1')`).Scan(&records))
+	for _, canary := range []string{trackedRecipient, second.To[0], "delivery subject canary", signingKey, f.mailSrv.apiKey} {
+		if strings.Contains(records+f.api.Output()+f.logs.String(), canary) {
+			t.Fatal("webhook disclosed private data")
+		}
+	}
 }
 
 func (f *webhookFlow) await(t *testing.T, p *probe.Process, sql string, args ...any) {
