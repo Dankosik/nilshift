@@ -1,0 +1,20 @@
+package attachments
+
+import (
+	"embed"
+
+	"example.com/backend/internal/platform/postgres/migrate"
+)
+
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+//go:embed verify.sql
+var verifySQL string
+
+func Migrations() migrate.Options {
+	return migrate.Options{
+		Owner: "attachments", Roles: []string{"app", "worker"},
+		Base: migrate.Input{FS: migrations, VerifySQL: verifySQL},
+	}
+}
