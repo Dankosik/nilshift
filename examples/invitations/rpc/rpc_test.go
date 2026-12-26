@@ -170,7 +170,7 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 		for _, timeout := range []int64{rpcCutoff - 1, rpcCutoff} {
 			short := dest
 			short.Peer.TimeoutMillis = timeout
-			target, conn, err := invitationsrpc.OpenTarget(nil, short)
+			target, conn, err := invitationsrpc.OpenTarget(ex, short)
 			if conn != nil {
 				_ = conn.Close()
 			}

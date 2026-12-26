@@ -65,14 +65,13 @@ func TestOpen(t *testing.T) {
 	missing.Name = "other"
 	noTLS.ServerName = ""
 	noBudget.Peer.TimeoutMillis = 0
-	for _, invalid := range []unary.Destination{noTLS, noBudget} {
+	for _, invalid := range []unary.Destination{missing, noTLS, noBudget} {
 		if target, conn, err := unary.Open(ex, invalid, health.NewHealthClient); err == nil || conn != nil || target != nil {
 			t.Fatal("invalid destination opened")
 		}
 	}
 	t.Run("unknown_target", func(t *testing.T) {
 		const want = "delegation requires a configured target"
-		missing.ServerName = ""
 		if target, conn, err := unary.Open[health.HealthClient](ex, missing, nil); err == nil || err.Error() != want || target != nil || conn != nil {
 			t.Fatalf("Open with unknown target and missing constructor = %v, want %q and nil handles", err, want)
 		}
