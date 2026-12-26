@@ -109,9 +109,15 @@ func TestEdits(t *testing.T) {
 	request(ctx, api, rename, change(13, 1, 13, "correct")).expect(t, 200, `{"revision":2}`)
 	for _, id := range []int{14, 16} {
 		request(ctx, api, "/v1/notes/get", item(id)).expect(t, 404, "not_found")
-		request(ctx, api, rename, change(id, 1, id, "private")).expect(t, 409, "version_conflict")
+		request(ctx, api, rename, change(id, 1, id, "private")).expect(t, 404, "not_found")
+		request(ctx, api, rename, change(id, 1, 1, "accepted")).expect(t, 404, "not_found")
 	}
 	assertSQL(t, observer, "SELECT revision=1 AND title='foreign' AND NOT EXISTS(SELECT FROM app.edit WHERE note_id IN (14,16)) FROM app.note WHERE space_id=2 AND id=14")
+	request(ctx, api, rename, change(13, 2, 131, "correct")).expect(t, 200, `{"revision":3}`)
+	request(ctx, replica, rename, change(13, 3, 132, "thirteen")).expect(t, 200, `{"revision":4}`)
+	request(ctx, api, rename, change(13, 1, 133, "thirteen")).expect(t, 409, "version_conflict")
+	assertSQL(t, observer, `SELECT title='thirteen' AND revision=4 AND (SELECT count(*)=3 FROM app.edit WHERE note_id=13)
+    FROM app.note WHERE space_id=1 AND id=13`)
 }
 
 func TestInput(t *testing.T) {

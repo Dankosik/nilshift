@@ -42,7 +42,7 @@ func (s *ServiceContext) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *ServiceContext) fetchNote(ctx context.Context, id int64) (Note, error) {
-	return s.Notes.Get(ctx, id)
+	return s.Notes.localGet(ctx, id)
 }
 
 func (s *ServiceContext) display(w http.ResponseWriter, r *http.Request) {
@@ -91,7 +91,7 @@ func (s *ServiceContext) rename(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *ServiceContext) applyRename(ctx context.Context, edit Edit) (EditResult, error) {
-	return s.Notes.Rename(ctx, edit)
+	return s.Notes.Rename(ctx, s.Notes.localIdentity, edit)
 }
 
 func (s *ServiceContext) serveRename(
@@ -114,21 +114,23 @@ func (s *ServiceContext) serveRename(
 		return
 	}
 	result, err := apply(r.Context(), Edit{
-		Actor: s.Actor, ID: req.ID, Expected: req.Expected, Op: op, Title: req.Title,
+		ID: req.ID, Expected: req.Expected, Op: op, Title: req.Title,
 	})
 	replay := err == nil && !result.Changed
 	mismatch := errors.Is(err, ErrPayloadMismatch)
 	switch {
-	case (replay || mismatch) && !s.allowed():
+	case errors.Is(err, ErrOutcomeUnknown):
+		web.OutcomeUnknown(w)
+	case errors.Is(err, ErrPermission), (replay || mismatch) && !s.allowed():
 		web.Problem(w, http.StatusForbidden)
+	case errors.Is(err, ErrNotFound):
+		web.Problem(w, http.StatusNotFound)
 	case errors.Is(err, ErrVersionConflict):
 		web.VersionConflict(w)
 	case mismatch:
 		web.IdempotencyPayloadMismatch(w)
 	case errors.Is(err, ErrUnavailable):
 		web.Problem(w, http.StatusServiceUnavailable)
-	case errors.Is(err, ErrOutcomeUnknown):
-		web.OutcomeUnknown(w)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, ErrTimeout):
 		web.Problem(w, http.StatusGatewayTimeout)
 	case err != nil:

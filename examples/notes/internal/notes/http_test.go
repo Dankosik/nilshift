@@ -121,7 +121,6 @@ func TestRenameHTTP(t *testing.T) {
 	opID := uuid.MustParse(opText)
 	allow := true
 	s := &ServiceContext{
-		Actor:   7,
 		Notes:   Notes{SpaceID: 1},
 		allowed: func() bool { return allow },
 	}
@@ -154,7 +153,7 @@ func TestRenameHTTP(t *testing.T) {
 		})
 	}, validBody)
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"revision":2}` ||
-		gotEdit != (Edit{Actor: 7, ID: 1, Expected: 1, Op: opID, Title: "Draft"}) {
+		gotEdit != (Edit{ID: 1, Expected: 1, Op: opID, Title: "Draft"}) {
 		t.Fatalf("rename success: got %d %s edit=%+v", w.Code, w.Body.String(), gotEdit)
 	}
 
@@ -165,6 +164,9 @@ func TestRenameHTTP(t *testing.T) {
 		code   string
 	}{
 		{"version_conflict", ErrVersionConflict, http.StatusConflict, "version_conflict"},
+		{"missing", ErrNotFound, http.StatusNotFound, "not_found"},
+		{"denied", ErrPermission, http.StatusForbidden, "forbidden"},
+		{"uncertain_deadline", errors.Join(ErrOutcomeUnknown, context.DeadlineExceeded), http.StatusInternalServerError, "outcome_unknown"},
 		{"payload_mismatch", ErrPayloadMismatch, http.StatusUnprocessableEntity, "idempotency_payload_mismatch"},
 		{"unavailable", ErrUnavailable, http.StatusServiceUnavailable, "unavailable"},
 		{"outcome_unknown", ErrOutcomeUnknown, http.StatusInternalServerError, "outcome_unknown"},

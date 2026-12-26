@@ -25,7 +25,6 @@ type Config struct {
 type ServiceContext struct {
 	Config  Config
 	Notes   Notes
-	Actor   int64
 	allowed func() bool
 	Preview *Preview
 	cache   *goredis.Client
@@ -49,7 +48,7 @@ func newServiceContext(parent context.Context, c Config, spaceID, actor int64, a
 	} else if c.Postgres == nil {
 		return nil, postgres.ErrConfig.Field("Postgres", configerr.Required)
 	}
-	s := &ServiceContext{Config: c, Actor: actor, Notes: Notes{SpaceID: spaceID}, allowed: allowed}
+	s := &ServiceContext{Config: c, Notes: Notes{SpaceID: spaceID}, allowed: allowed}
 	if c.Postgres != nil {
 		ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 		defer cancel()
@@ -59,6 +58,10 @@ func newServiceContext(parent context.Context, c Config, spaceID, actor int64, a
 		}
 		s.Notes.DB = pool
 		if err := s.Notes.Check(ctx); err != nil {
+			return nil, errors.Join(err, s.Close(parent))
+		}
+		if err := pool.QueryRow(ctx, `SELECT issuer, subject FROM app.space_member WHERE space_id = $1 AND actor = $2`,
+			spaceID, actor).Scan(&s.Notes.localIdentity.Issuer, &s.Notes.localIdentity.Subject); err != nil {
 			return nil, errors.Join(err, s.Close(parent))
 		}
 	}

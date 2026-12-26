@@ -18,13 +18,15 @@ const (
 )
 
 var (
+	ErrPermission  = errors.New("note permission denied")
 	ErrNotFound    = errors.New("note not found")
 	ErrUnavailable = errors.New("notes unavailable")
 )
 
 type Notes struct {
-	DB      *pgxpool.Pool
-	SpaceID int64
+	DB            *pgxpool.Pool
+	SpaceID       int64
+	localIdentity Identity
 }
 
 func (n Notes) db() postgres.Operation {
@@ -65,7 +67,7 @@ func (n Notes) Check(ctx context.Context) error {
 	return err
 }
 
-func (n Notes) Get(parent context.Context, id int64) (Note, error) {
+func (n Notes) localGet(parent context.Context, id int64) (Note, error) {
 	if n.DB == nil {
 		if err := parent.Err(); err != nil {
 			return Note{}, err
@@ -75,21 +77,25 @@ func (n Notes) Get(parent context.Context, id int64) (Note, error) {
 		}
 		return Note{Title: "local", Revision: 1}, nil
 	}
+	return n.Get(parent, n.localIdentity, id)
+}
+
+func (n Notes) Get(parent context.Context, who Identity, id int64) (Note, error) {
 	ctx, cancel := budget.OperationContext(parent, readBudget)
 	defer cancel()
-	note, err := n.db().Read(ctx, "get", func(conn *pgx.Conn) (Note, error) {
+	return n.db().Read(ctx, "get", func(conn *pgx.Conn) (Note, error) {
 		var note Note
-		err := note.scan(conn.QueryRow(ctx, `SELECT `+projection+` FROM app.note
-			WHERE space_id = $1 AND id = $2`, n.SpaceID, id))
+		err := note.scan(conn.QueryRow(ctx, `SELECT `+projection+` FROM app.note n
+			RIGHT JOIN (`+readableMember+`) m ON n.space_id = m.space_id AND n.id = $3`,
+			who.Issuer, who.Subject, id))
 		if ctx.Err() != nil {
 			return Note{}, ctx.Err()
 		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Note{}, ErrPermission
+		}
 		return note, err
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Note{}, ErrNotFound
-	}
-	return note, err
 }
 
 func mapNoteError(ctx context.Context, err error) postgres.Result {
@@ -108,7 +114,9 @@ func outcome(err error, kind postgres.Kind) string {
 	switch {
 	case err == nil:
 		return "ok"
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, ErrPermission):
+		return "forbidden"
+	case errors.Is(err, ErrNotFound):
 		return "not_found"
 	case kind == postgres.Target:
 		return "target_rejected"

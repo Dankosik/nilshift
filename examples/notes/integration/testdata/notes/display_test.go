@@ -222,7 +222,7 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 	if writer.Ping(ctx) != nil || reader.Ping(ctx) != nil {
 		t.Fatal("application login failed")
 	}
-	notes := Notes{DB: reader, SpaceID: 1}
+	notes := Notes{DB: reader, SpaceID: 1, localIdentity: alice}
 	cache, witness := newDisplayCache(t), newDisplayCache(t)
 	adminOpts := *witness.Options()
 	adminPassword, err := os.ReadFile("/run/probe/valkey_admin")
@@ -267,12 +267,12 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 	if e.witness.Set(ctx, key, "", time.Minute).Err() != nil {
 		t.Fatal("could not seed an empty display")
 	}
-	edit := Edit{ID: 140, Actor: 7, Expected: 1, Op: [16]byte{140}, Title: "after"}
-	editor := Notes{DB: e.writer, SpaceID: 1}
+	edit := Edit{ID: 140, Expected: 1, Op: [16]byte{140}, Title: "after"}
+	editor := Notes{DB: e.writer, SpaceID: 1, localIdentity: alice}
 	view := NewPreview(e.notes, e.cache)
 	e.trace.reset()
 	e.trace.setAfterSelect(func() {
-		result, err := editor.Rename(ctx, edit)
+		result, err := editor.Rename(ctx, alice, edit)
 		if err != nil || result != (EditResult{Revision: 2, Changed: true}) {
 			t.Error("concurrent edit failed")
 			return
@@ -298,14 +298,14 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 	if err != nil || pttl <= 0 || pttl > displayTTL {
 		t.Fatal("late fill exceeded bounded TTL")
 	}
-	replay, err := editor.Rename(ctx, edit)
+	replay, err := editor.Rename(ctx, alice, edit)
 	if err != nil || replay != (EditResult{Revision: 2}) {
 		t.Fatal("expected the original receipt")
 	}
 	view.Invalidate(ctx, edit.ID, replay)
 	e.trace.show(t, ctx, view, 140, e.before, nil, "get")
-	staleWrite := Edit{ID: 140, Actor: 7, Expected: 1, Op: [16]byte{141}, Title: "from-stale"}
-	if got, err := editor.Rename(ctx, staleWrite); !errors.Is(err, ErrVersionConflict) || got != (EditResult{}) {
+	staleWrite := Edit{ID: 140, Expected: 1, Op: [16]byte{141}, Title: "from-stale"}
+	if got, err := editor.Rename(ctx, alice, staleWrite); !errors.Is(err, ErrVersionConflict) || got != (EditResult{}) {
 		t.Fatal("stale cached revision authorized a protected rename")
 	}
 	var intact bool
@@ -314,7 +314,7 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 		FROM app.note WHERE space_id=1 AND id=140`, staleWrite.Op).Scan(&intact); err != nil || !intact {
 		t.Fatal("rejected stale rename altered committed state")
 	}
-	if got, err := e.notes.Get(ctx, 140); err != nil || got != e.after {
+	if got, err := e.notes.Get(ctx, alice, 140); err != nil || got != e.after {
 		t.Fatal("authoritative read followed the late fill")
 	}
 	e.trace.takeEvents()
@@ -365,7 +365,7 @@ func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
 		t.Fatal("shared pool failed")
 	}
 	t.Cleanup(shared.Close)
-	sharedNotes := Notes{DB: shared, SpaceID: 1}
+	sharedNotes := Notes{DB: shared, SpaceID: 1, localIdentity: alice}
 	if sharedNotes.Check(ctx) != nil {
 		t.Fatal("shared pool readiness check failed")
 	}
@@ -449,8 +449,8 @@ func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
 					t.Fatal("second display read did not complete failed cache dial")
 				}
 			}
-			edit := Edit{ID: tc.id, Actor: 7, Expected: 1, Op: [16]byte{tc.op}, Title: tc.title}
-			res, err := sharedNotes.Rename(ctx, edit)
+			edit := Edit{ID: tc.id, Expected: 1, Op: [16]byte{tc.op}, Title: tc.title}
+			res, err := sharedNotes.Rename(ctx, alice, edit)
 			if err != nil || res != (EditResult{Revision: 2, Changed: true}) {
 				t.Fatalf("write failed on reserved pool connection: res=%+v err=%v", res, err)
 			}
@@ -517,7 +517,7 @@ func (e *previewEnv) pools(t *testing.T, ctx context.Context) {
 		t.Fatal("cache seed failed")
 	}
 	e.trace.reset()
-	view := NewPreview(Notes{DB: single, SpaceID: 1}, e.cache)
+	view := NewPreview(Notes{DB: single, SpaceID: 1, localIdentity: alice}, e.cache)
 	busy, err := single.Acquire(ctx)
 	if err != nil {
 		t.Fatal("could not borrow the database connection")

@@ -19,8 +19,6 @@ const (
 	writeTimeout  = 90 * time.Millisecond
 )
 
-var ErrPermission = errors.New("display permission denied")
-
 type displayNote struct {
 	ID       int64  `json:"id"`
 	Title    string `json:"title"`
@@ -53,7 +51,7 @@ func NewPreview(notes Notes, cache *redis.Client) *Preview {
 }
 
 func newPreview(notes Notes, cache *redis.Client, draining func() bool) *Preview {
-	return &Preview{spaceID: notes.SpaceID, load: notes.Get, cache: cache, draining: draining}
+	return &Preview{spaceID: notes.SpaceID, load: notes.localGet, cache: cache, draining: draining}
 }
 
 func (p *Preview) isDraining() bool {
@@ -105,7 +103,7 @@ func (p *Preview) waitForSharedLoad(ctx context.Context, key string, id int64, d
 		defer cancel()
 		load := p.load
 		if load == nil {
-			load = (Notes{}).Get
+			load = (Notes{}).localGet
 		}
 		loaded, err := load(loadCtx, id)
 		if err != nil {
