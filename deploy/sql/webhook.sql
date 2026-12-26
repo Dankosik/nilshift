@@ -1,9 +1,11 @@
 CREATE OR REPLACE VIEW diagnostics.webhook_receipts WITH (security_barrier = true) AS
-SELECT e.id AS receipt_id, e.created_at, e.state, e.completed_at, e.river_job_id,
+SELECT e.id AS receipt_id, current_database() AS owner, e.created_at, e.state, e.completed_at, e.river_job_id,
     CASE WHEN e.state <> 'completed' THEN now() - e.created_at END AS age,
     coalesce(j.state::text, 'missing') AS job_state, j.attempt, j.max_attempts,
     CASE WHEN e.state = 'blocked' THEN
-        CASE WHEN e.blocked_reason IN ('conflict', 'disputed', 'insufficient', 'unbound')
+        CASE WHEN e.blocked_reason IN ('conflict', 'disputed', 'insufficient', 'unbound',
+            'no_authorized_attempt', 'missing_proof', 'invalid_source_or_projection',
+            'send_conflict', 'recipient_conflict', 'tag_conflict', 'email_conflict')
             THEN e.blocked_reason ELSE 'product_review' END
         WHEN e.state = 'pending' THEN
         CASE WHEN j.id IS NULL THEN 'missing'
