@@ -1,0 +1,144 @@
+//go:build integration
+
+package integration_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/internal/stripepay"
+	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/tests/fixtures/pgtest"
+)
+
+func (f *webhookFlow) loseReply(t *testing.T, body string) {
+	t.Helper()
+	var committed atomic.Bool
+	lost := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		w := httptest.NewRecorder()
+		f.server.Config.Handler.ServeHTTP(w, r)
+		committed.Store(w.Code == http.StatusOK)
+		panic(http.ErrAbortHandler)
+	}))
+	req := stripeRequest(t, lost, http.MethodPost, "/webhooks/stripe", body, webhookSecret, time.Now().Add(-time.Minute))
+	resp, err := lost.Client().Do(req)
+	lost.Close()
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("expected a lost webhook acknowledgement")
+	}
+	if !committed.Load() {
+		t.Fatal("connection lost before intake accepted the event")
+	}
+}
+
+func heldInquiry(t *testing.T) (http.RoundTripper, func(), func()) {
+	t.Helper()
+	started, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	var first sync.Once
+	transport := inquiryTransport(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/payment_intents/pi_order" {
+			t.Errorf("wrong target %s", r.URL.Path)
+		}
+		first.Do(func() {
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		})
+		stripeReply(w, "succeeded", "ch_full")
+	})
+	t.Cleanup(resume)
+	return transport, func() {
+		t.Helper()
+		select {
+		case <-started:
+		case <-time.After(15 * time.Second):
+			t.Fatal("Stripe inquiry did not start")
+		}
+	}, resume
+}
+
+func (f *webhookFlow) reconcile(t *testing.T, publish stripepay.Publication, transport http.RoundTripper) {
+	t.Helper()
+	ctx := t.Context()
+	registry, err := stripepay.ReconcileWorker(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, transport, publish)
+	check(t, err)
+	startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, registry) })
+}
+
+func (f *webhookFlow) reset(t *testing.T) {
+	t.Helper()
+	_, err := f.db.Exec(t.Context(), "TRUNCATE app.webhook_events,app.payments,app.river_job CASCADE")
+	check(t, err)
+}
+
+func TestStripeNoticeSettlement(t *testing.T) {
+	for mode, publish := range map[string]stripepay.Publication{"local": nil, "events": jobregistry.StripePublication} {
+		t.Run(mode, func(t *testing.T) {
+			f := stripeWebhook(t, publish != nil)
+			if publish == nil {
+				t.Run("conflict_during_inquiry", f.conflictDuringInquiry)
+				t.Run("conflict_after_settlement", f.conflictAfterSettlement)
+			} else {
+				t.Run("recover_pending", f.recoverPending)
+			}
+			for _, winner := range []string{"notice", "reconcile"} {
+				t.Run(winner, func(t *testing.T) {
+					ctx := t.Context()
+					f.reset(t)
+					id := f.payment(t, "pi_order")
+					_, err := f.db.Exec(ctx, `UPDATE app.payments SET status='processing',provider_name='stripe',provider_charge_id='ch_full',
+						poll_until=now()-interval '1 second' WHERE payment_id=$1`, id)
+					check(t, err)
+					body := stripeBody("evt_initial", "succeeded", "pi_order")
+					f.loseReply(t, body)
+					var jobID int64
+					check(t, f.db.QueryRow(ctx, `SELECT j.id FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
+						WHERE e.state='pending' AND j.kind='webhook_v1' AND j.attempt=0`).Scan(&jobID))
+					incoming, started, release := heldInquiry(t)
+					background, checking, finish := heldInquiry(t)
+					f.serve(t, publish, incoming)
+					f.reconcile(t, publish, background)
+					started()
+					checking()
+					f.post(t, body)
+					expected := "applied"
+					if winner == "notice" {
+						release()
+					} else {
+						expected = "already_applied"
+						finish()
+					}
+					pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, "SELECT EXISTS(SELECT FROM app.payment_facts WHERE payment_id=$1)", id)
+					release()
+					finish()
+					pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, `SELECT EXISTS(SELECT FROM app.river_job WHERE id=$1 AND attempt=1 AND state='completed')
+						AND EXISTS(SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')`, jobID)
+					f.post(t, stripeBody("evt_late", "processing", "pi_order"))
+					pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, `SELECT EXISTS (SELECT FROM app.webhook_events WHERE provider_event_id='evt_late' AND outcome='stale')`)
+					var valid bool
+					check(t, f.db.QueryRow(ctx, `SELECT (SELECT count(*)=2 AND bool_and(e.state='completed' AND j.state='completed'
+						AND e.reference=fact.event_id::text AND (j.id<>$2 OR e.outcome=$3))
+						FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id)
+						AND (SELECT count(*)=2 FROM app.river_job WHERE kind='webhook_v1')
+						AND (SELECT count(*)=$4 FROM app.river_job WHERE queue='publish')
+						AND (SELECT count(*)=1 FROM app.payment_facts) AND p.dispatch_count=1 AND p.river_job_id=12345
+						AND p.status='succeeded' AND fact.evidence_source='provider_inquiry' AND fact.provider_charge_id='ch_full'
+						FROM app.payments p JOIN app.payment_facts fact USING(payment_id) WHERE p.payment_id=$1`, id, jobID, expected, map[bool]int{false: 0, true: 1}[publish != nil]).Scan(&valid))
+					if !valid {
+						t.Fatal("replay, reconciliation and late processing did not converge on the first settlement")
+					}
+				})
+			}
+		})
+	}
+}

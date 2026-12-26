@@ -6,12 +6,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/internal/stripenotice"
 	"example.com/backend/examples/payments/internal/stripepay"
 	"example.com/backend/internal/platform/jobs"
@@ -73,13 +75,18 @@ func (f *webhookFlow) serve(t *testing.T, publish stripepay.Publication, transpo
 	awaitSQLOrDone(t, ctx, f.db, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.river_leader)`)
 }
 
-func TestStripeNoticeSettlement(t *testing.T) {
-	f := stripeWebhook(t, false)
+func (f *webhookFlow) conflictAfterSettlement(t *testing.T) {
+	f.reset(t)
 	id := f.payment(t, "pi_order")
+	var conflict atomic.Bool
 	f.post(t, stripeBody("evt_initial", "succeeded", "pi_order"))
 	f.serve(t, nil, inquiryTransport(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/payment_intents/pi_order" {
 			t.Errorf("wrong target %s", r.URL.Path)
+		}
+		if conflict.Load() {
+			stripeReply(w, "succeeded", "ch_other")
+			return
 		}
 		stripeReply(w, "succeeded", "ch_full")
 	}))
@@ -89,4 +96,101 @@ func TestStripeNoticeSettlement(t *testing.T) {
 		AND j.state='completed' AND p.status='succeeded' AND p.river_job_id=12345 AND p.dispatch_count=1
 		AND fact.provider_charge_id='ch_full' AND fact.evidence_source='provider_inquiry'
 		)`, id)
+	conflict.Store(true)
+	f.post(t, stripeBody("evt_initial", "succeeded", "pi_changed"))
+	f.post(t, stripeBody("evt_second", "succeeded", "pi_order"))
+	pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT
+		EXISTS(SELECT FROM app.webhook_events WHERE provider_event_id='evt_initial' AND state='completed' AND outcome='applied')
+		AND EXISTS(SELECT FROM app.webhook_events WHERE provider_event_id='evt_second' AND state='blocked' AND blocked_reason='payment_dispute')
+		AND EXISTS(SELECT FROM app.payment_disputes WHERE payment_id=$1 AND provider_charge_id='ch_other')
+		AND (SELECT count(*)=1 FROM app.webhook_conflicts)
+		AND (SELECT count(*)=1 AND bool_and(provider_charge_id='ch_full') FROM app.payment_facts)`, id)
+}
+
+func (f *webhookFlow) conflictDuringInquiry(t *testing.T) {
+	f.reset(t)
+	id := f.payment(t, "pi_order")
+	f.post(t, stripeBody("evt_race", "succeeded", "pi_order"))
+	transport, started, resume := heldInquiry(t)
+	f.serve(t, nil, transport)
+	started()
+	f.post(t, stripeBody("evt_race", "succeeded", "pi_changed"))
+	resume()
+	pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS (SELECT FROM app.webhook_events e
+		JOIN app.river_job j ON j.id=e.river_job_id WHERE e.state='blocked' AND j.state='cancelled')
+		AND NOT EXISTS(TABLE app.payment_facts) AND NOT EXISTS(TABLE app.payment_disputes)
+		AND EXISTS(SELECT FROM app.stripe_intents WHERE payment_id=$1 AND intent_id='pi_order')`, id)
+	f.reconcile(t, nil, transport)
+	pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.payment_facts
+		WHERE payment_id=$1 AND provider_charge_id='ch_full') AND EXISTS(SELECT FROM app.webhook_events WHERE state='blocked')`, id)
+}
+
+func (f *webhookFlow) recoverPending(t *testing.T) {
+	f.reset(t)
+	ctx := t.Context()
+	id := f.payment(t, "")
+	f.post(t, stripeBody("evt_early", "succeeded", "pi_order"))
+	var calls atomic.Int32
+	var available atomic.Bool
+	transport := inquiryTransport(t, func(w http.ResponseWriter, _ *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			if available.Load() {
+				stripeReply(w, "succeeded", "ch_full")
+			} else {
+				stripeReply(w, "processing", "ch_full")
+			}
+		}
+	})
+	cfg := stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}
+	if _, err := stripenotice.Register(ctx, f.worker, cfg, transport, nil); err == nil {
+		t.Fatal("local worker admitted to events")
+	}
+	f.serve(t, jobregistry.StripePublication, transport)
+	awaitRetry := func(attempt int) {
+		t.Helper()
+		pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.webhook_events e
+			JOIN app.river_job j ON j.id=e.river_job_id WHERE e.provider_event_id='evt_early' AND e.state='pending'
+			AND j.state='retryable' AND j.attempt>=$1) AND NOT EXISTS(TABLE app.payment_facts)
+			AND NOT EXISTS(SELECT FROM app.river_job WHERE queue='publish')`, attempt)
+	}
+	retry := func() {
+		t.Helper()
+		_, err := f.db.Exec(ctx, `UPDATE app.river_job SET state='available',scheduled_at=now()
+			WHERE id=(SELECT river_job_id FROM app.webhook_events WHERE provider_event_id='evt_early') AND state='retryable'`)
+		check(t, err)
+	}
+	awaitRetry(1)
+	var count int
+	check(t, f.db.QueryRow(ctx, "SELECT count(*) FROM app.stripe_intents").Scan(&count))
+	if count != 0 || calls.Load() != 0 {
+		t.Fatal("unbound event queried Stripe or assigned itself an owner")
+	}
+	f.bind(t, id, "pi_order")
+	retry()
+	awaitRetry(2)
+	retry()
+	awaitRetry(3)
+	var deadline time.Time
+	check(t, f.db.QueryRow(ctx, `SELECT poll_until FROM app.payments WHERE payment_id=$1 AND status='processing'
+		AND pay_by<now() AND poll_until>now()+interval '14 minutes' AND river_job_id=12345 AND last_error_code IS NULL`, id).Scan(&deadline))
+	f.post(t, stripeBody("evt_processing", "processing", "pi_order"))
+	pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.webhook_events
+		WHERE provider_event_id='evt_processing' AND state='completed') AND EXISTS(SELECT FROM app.payments
+		WHERE payment_id=$1 AND poll_until=$2 AND river_job_id=12345)`, id, deadline)
+	_, err := f.db.Exec(ctx, `ALTER TABLE app.river_job ADD CONSTRAINT unavailable CHECK(queue<>'publish') NOT VALID`)
+	check(t, err)
+	available.Store(true)
+	retry()
+	awaitRetry(4)
+	_, err = f.db.Exec(ctx, `ALTER TABLE app.river_job DROP CONSTRAINT unavailable`)
+	check(t, err)
+	retry()
+	pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT (SELECT count(*)=1 FROM app.payment_facts)
+		AND (SELECT count(*)=1 FROM app.river_job WHERE queue='publish')
+		AND EXISTS(SELECT FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
+			WHERE e.provider_event_id='evt_early' AND e.state='completed' AND e.outcome='applied' AND j.state='completed')
+		AND EXISTS(SELECT FROM app.payments WHERE payment_id=$1 AND status='succeeded' AND poll_until=$2 AND river_job_id=12345)`, id, deadline)
 }
