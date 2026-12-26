@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -939,6 +940,26 @@ func TestStartFailureLeavesGlobalsUntouched(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("metric_exporter_failure_stops_trace_processor", func(t *testing.T) {
+		t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://"+endpoint)
+		t.Setenv("OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE", caFile)
+		synctest.Test(t, func(t *testing.T) {
+			rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
+				Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1,
+			})
+			if rt != nil {
+				_ = rt.Shutdown(time.Second)
+				t.Fatal("accepted conflicting metric exporter settings")
+			}
+			if !errors.Is(err, telemetry.ErrConfig) || !strings.Contains(err.Error(), "metric exporter") {
+				t.Fatalf("expected metric exporter failure, got %v", err)
+			}
+			if otel.GetTracerProvider() != sentinelTP || otel.GetMeterProvider() != sentinelMP || otel.GetTextMapPropagator() != sentinelProp {
+				t.Fatal("partial startup published global providers")
+			}
+		})
+	})
 
 	t.Run("valid_start_installs_providers", func(t *testing.T) {
 		rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
