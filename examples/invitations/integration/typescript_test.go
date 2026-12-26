@@ -7,13 +7,11 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-
-	"example.com/backend/examples/invitations/jobs/mailapi"
 )
 
 func TestTypeScriptClient(t *testing.T) {
 	site := newMailSite(t)
-	api := site.serveProfile(t, mailapi.Mount())
+	api := site.serveMail(t, false)
 
 	cmd := exec.CommandContext(t.Context(), "node", "invite.ts", api.URL)
 	cmd.Dir = os.Getenv("TYPESCRIPT_DIR")
