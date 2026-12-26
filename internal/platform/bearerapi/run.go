@@ -41,6 +41,7 @@ type Options struct {
 	Owner          string
 	ServiceName    string
 	Scope          string
+	PerRouteScopes bool
 	StartupTimeout time.Duration
 	WriteReserve   time.Duration
 }
@@ -80,7 +81,9 @@ func execute[C Settings](ctx context.Context, opts Options, args []string, mount
 
 func (opts Options) validate(c Config) error {
 	switch {
-	case !identity.ValidScope(opts.Scope):
+	case opts.PerRouteScopes && opts.Scope != "":
+		return ErrConfig.Field("Scope", configerr.Conflict)
+	case !opts.PerRouteScopes && !identity.ValidScope(opts.Scope):
 		return ErrConfig.Field("Scope", configerr.Invalid)
 	case !telemetry.ValidServiceName(opts.ServiceName):
 		return ErrConfig.Field("ServiceName", configerr.Invalid)
@@ -156,7 +159,7 @@ func (opts Options) newServer(
 	if err := resources.CheckAccess(startup); err != nil {
 		return nil, err
 	}
-	auth, err := identity.Bearer(trust, base.Identity.Profile, opts.Scope)
+	auth, err := opts.authenticate(trust, base.Identity.Profile)
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +168,13 @@ func (opts Options) newServer(
 		web.WithTLS(base.TLS),
 		web.WithReady(checks.ready, func(ctx context.Context) bool { return resources.CheckAccess(ctx) == nil }),
 	)
+}
+
+func (opts Options) authenticate(trust *identity.Trust, profile identity.Profile) (func(http.Handler) http.Handler, error) {
+	if opts.PerRouteScopes {
+		return identity.BearerForRoutes(trust, profile)
+	}
+	return identity.Bearer(trust, profile, opts.Scope)
 }
 
 func Failure(err error) (phase, cause string) {

@@ -7,6 +7,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -55,6 +56,7 @@ func (e FailedTicketExportStatus) Valid() bool {
 
 // Defines values for KnownProblemCode.
 const (
+	KnownProblemCodeAssigneeUnchanged          KnownProblemCode = "assignee_unchanged"
 	KnownProblemCodeConflict                   KnownProblemCode = "conflict"
 	KnownProblemCodeDependencyUnavailable      KnownProblemCode = "dependency_unavailable"
 	KnownProblemCodeForbidden                  KnownProblemCode = "forbidden"
@@ -73,11 +75,14 @@ const (
 	KnownProblemCodeUnauthorized               KnownProblemCode = "unauthorized"
 	KnownProblemCodeUnavailable                KnownProblemCode = "unavailable"
 	KnownProblemCodeUnsupportedMediaType       KnownProblemCode = "unsupported_media_type"
+	KnownProblemCodeVersionConflict            KnownProblemCode = "version_conflict"
 )
 
 // Valid indicates whether the value is a known member of the KnownProblemCode enum.
 func (e KnownProblemCode) Valid() bool {
 	switch e {
+	case KnownProblemCodeAssigneeUnchanged:
+		return true
 	case KnownProblemCodeConflict:
 		return true
 	case KnownProblemCodeDependencyUnavailable:
@@ -113,6 +118,8 @@ func (e KnownProblemCode) Valid() bool {
 	case KnownProblemCodeUnavailable:
 		return true
 	case KnownProblemCodeUnsupportedMediaType:
+		return true
+	case KnownProblemCodeVersionConflict:
 		return true
 	default:
 		return false
@@ -208,6 +215,45 @@ type AcceptedTicketExport struct {
 	ExportID Identifier `json:"export_id"`
 }
 
+// AssignmentChange defines model for AssignmentChange.
+type AssignmentChange struct {
+	ActorID Identifier `json:"actorId"`
+
+	// Intermediary Verified intermediary of a delegated decision. Absent for direct changes.
+	Intermediary       *Intermediary `json:"intermediary,omitempty"`
+	NewAssigneeID      Identifier    `json:"newAssigneeId"`
+	PreviousAssigneeID Identifier    `json:"previousAssigneeId"`
+	RecordedAt         time.Time     `json:"recordedAt"`
+
+	// Revision Canonical decimal string from 1 through 9223372036854775807.
+	//
+	// Example: 42
+	Revision PositiveInt64 `json:"revision"`
+}
+
+// AssignmentHistory defines model for AssignmentHistory.
+type AssignmentHistory struct {
+	Changes []AssignmentChange `json:"changes"`
+
+	// NextAfterRevision Last returned revision, present only if more changes were available.
+	NextAfterRevision *PositiveInt64 `json:"nextAfterRevision,omitempty"`
+}
+
+// CurrentTicket defines model for CurrentTicket.
+type CurrentTicket struct {
+	AssigneeID *string `json:"assigneeId"`
+
+	// Revision Canonical decimal string from 1 through 9223372036854775807.
+	//
+	// Example: 42
+	Revision PositiveInt64 `json:"revision"`
+
+	// TicketID Canonical decimal string from 1 through 9223372036854775807.
+	//
+	// Example: 42
+	TicketID PositiveInt64 `json:"ticketId"`
+}
+
 // FailedTicketExport defines model for FailedTicketExport.
 type FailedTicketExport struct {
 	FailureCode FailedTicketExportFailureCode `json:"failure_code"`
@@ -223,6 +269,12 @@ type FailedTicketExportStatus string
 // Identifier defines model for Identifier.
 type Identifier = string
 
+// Intermediary Verified intermediary of a delegated decision. Absent for direct changes.
+type Intermediary struct {
+	ClientID string `json:"clientId"`
+	Peer     string `json:"peer"`
+}
+
 // KnownProblemCode defines model for KnownProblemCode.
 type KnownProblemCode string
 
@@ -237,6 +289,11 @@ type PendingTicketExportStatus string
 // PollDelay Example: 1
 type PollDelay = int
 
+// PositiveInt64 Canonical decimal string from 1 through 9223372036854775807.
+//
+// Example: 42
+type PositiveInt64 = string
+
 // Problem Preserve the original request for reconciliation. Persist a stop
 // to automatic POSTs on forbidden, payload mismatch, 500 internal,
 // 503 unavailable or dependency_unavailable, 504 timeout, or any
@@ -247,6 +304,14 @@ type Problem struct {
 
 	// Title Display text only.
 	Title string `json:"title"`
+}
+
+// ReassignTicketRequest defines model for ReassignTicketRequest.
+type ReassignTicketRequest struct {
+	AssigneeID Identifier `json:"assigneeId"`
+
+	// ExpectedRevision Must leave room for one increment, at most 9223372036854775806.
+	ExpectedRevision PositiveInt64 `json:"expectedRevision"`
 }
 
 // StartTicketExportRequest defines model for StartTicketExportRequest.
@@ -270,6 +335,21 @@ type SucceededTicketExport struct {
 
 // SucceededTicketExportStatus defines model for SucceededTicketExport.Status.
 type SucceededTicketExportStatus string
+
+// TicketAssignment defines model for TicketAssignment.
+type TicketAssignment struct {
+	AssigneeID Identifier `json:"assigneeId"`
+
+	// Revision Canonical decimal string from 1 through 9223372036854775807.
+	//
+	// Example: 42
+	Revision PositiveInt64 `json:"revision"`
+
+	// TicketID Canonical decimal string from 1 through 9223372036854775807.
+	//
+	// Example: 42
+	TicketID PositiveInt64 `json:"ticketId"`
+}
 
 // TicketExport defines model for TicketExport.
 type TicketExport struct {
@@ -303,6 +383,11 @@ type ExportID = Identifier
 // IdempotencyKey Example: "019a0000-0000-7000-8000-000000000001"
 type IdempotencyKey = string
 
+// TicketID Canonical decimal string from 1 through 9223372036854775807.
+//
+// Example: 42
+type TicketID = PositiveInt64
+
 // MethodNotAllowed Preserve the original request for reconciliation. Persist a stop
 // to automatic POSTs on forbidden, payload mismatch, 500 internal,
 // 503 unavailable or dependency_unavailable, 504 timeout, or any
@@ -321,8 +406,22 @@ type StartTicketExportParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// GetAssignmentHistoryParams defines parameters for GetAssignmentHistory.
+type GetAssignmentHistoryParams struct {
+	AfterRevision *PositiveInt64 `form:"afterRevision,omitempty" json:"afterRevision,omitempty"`
+}
+
+// ReassignTicketParams defines parameters for ReassignTicket.
+type ReassignTicketParams struct {
+	// IdempotencyKey Send one nonzero UUID in double quotes, including both quotes in the header value.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // StartTicketExportJSONRequestBody defines body for StartTicketExport for application/json ContentType.
 type StartTicketExportJSONRequestBody = StartTicketExportRequest
+
+// ReassignTicketJSONRequestBody defines body for ReassignTicket for application/json ContentType.
+type ReassignTicketJSONRequestBody = ReassignTicketRequest
 
 // AsPendingTicketExport returns the union data inside the TicketExport as a PendingTicketExport
 func (t TicketExport) AsPendingTicketExport() (PendingTicketExport, error) {
@@ -423,6 +522,15 @@ type ServerInterface interface {
 	// DownloadTicketExport Download the published CSV as its owner
 	// (GET /v1/ticket-exports/{id}/file)
 	DownloadTicketExport(w http.ResponseWriter, r *http.Request, id ExportID)
+	// GetTicket Read the current ticket assignment
+	// (GET /v1/tickets/{ticketId})
+	GetTicket(w http.ResponseWriter, r *http.Request, ticketID TicketID)
+	// GetAssignmentHistory Read the assignment history of one ticket
+	// (GET /v1/tickets/{ticketId}/assignment-history)
+	GetAssignmentHistory(w http.ResponseWriter, r *http.Request, ticketID TicketID, params GetAssignmentHistoryParams)
+	// ReassignTicket Change the assignee or recover the original change
+	// (POST /v1/tickets/{ticketId}/reassign)
+	ReassignTicket(w http.ResponseWriter, r *http.Request, ticketID TicketID, params ReassignTicketParams)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -531,6 +639,128 @@ func (siw *ServerInterfaceWrapper) DownloadTicketExport(w http.ResponseWriter, r
 	handler.ServeHTTP(w, r)
 }
 
+// GetTicket operation middleware
+func (siw *ServerInterfaceWrapper) GetTicket(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "ticketId" -------------
+	var ticketID TicketID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "ticketId", r.PathValue("ticketId"), &ticketID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "ticketId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetTicket(w, r, ticketID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAssignmentHistory operation middleware
+func (siw *ServerInterfaceWrapper) GetAssignmentHistory(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "ticketId" -------------
+	var ticketID TicketID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "ticketId", r.PathValue("ticketId"), &ticketID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "ticketId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetAssignmentHistoryParams
+
+	// ------------- Optional query parameter "afterRevision" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "afterRevision", r.URL.Query(), &params.AfterRevision, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "afterRevision"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "afterRevision", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAssignmentHistory(w, r, ticketID, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ReassignTicket operation middleware
+func (siw *ServerInterfaceWrapper) ReassignTicket(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "ticketId" -------------
+	var ticketID TicketID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "ticketId", r.PathValue("ticketId"), &ticketID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "ticketId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ReassignTicketParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReassignTicket(w, r, ticketID, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -601,12 +831,18 @@ func (e *TooManyValuesForParamError) Error() string {
 }
 
 const (
+	OperationGetTicket            = "getTicket"
+	OperationGetAssignmentHistory = "getAssignmentHistory"
+	OperationReassignTicket       = "reassignTicket"
 	OperationStartTicketExport    = "startTicketExport"
 	OperationGetTicketExport      = "getTicketExport"
 	OperationDownloadTicketExport = "downloadTicketExport"
 )
 
 func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
+	handle("GET /v1/tickets/{ticketId}", OperationGetTicket, []string{"tickets.read"}, w.GetTicket)
+	handle("GET /v1/tickets/{ticketId}/assignment-history", OperationGetAssignmentHistory, []string{"tickets.history.read"}, w.GetAssignmentHistory)
+	handle("POST /v1/tickets/{ticketId}/reassign", OperationReassignTicket, []string{"tickets.reassign"}, w.ReassignTicket)
 	handle("POST /v1/ticket-exports", OperationStartTicketExport, []string{"exports.read", "exports.create"}, w.StartTicketExport)
 	handle("GET /v1/ticket-exports/{id}", OperationGetTicketExport, []string{"exports.read"}, w.GetTicketExport)
 	handle("GET /v1/ticket-exports/{id}/file", OperationDownloadTicketExport, []string{"exports.read", "exports.download"}, w.DownloadTicketExport)

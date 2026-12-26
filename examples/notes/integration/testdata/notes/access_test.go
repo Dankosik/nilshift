@@ -76,7 +76,7 @@ func TestNotesAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal("immutable source setup failed")
 	}
-	if local.Notes.DB != nil || !local.Ready(ctx) || postNote(t, local.get, `{"id":1}`).Code != 200 || calls() != base {
+	if local.Notes.source.pool != nil || !local.Ready(ctx) || postNote(t, local.get, `{"id":1}`).Code != 200 || calls() != base {
 		t.Error("immutable source depended on PostgreSQL")
 	}
 	if err := local.Close(ctx); err != nil {

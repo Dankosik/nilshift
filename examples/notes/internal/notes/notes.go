@@ -22,14 +22,43 @@ var (
 	ErrUnavailable = errors.New("notes unavailable")
 )
 
+type postgresNoteSource struct {
+	pool         *pgxpool.Pool
+	displaySlots chan struct{}
+}
+
 type Notes struct {
-	DB      *pgxpool.Pool
 	SpaceID int64
+	source  postgresNoteSource
+	preview *Preview
+}
+
+func postgresNotes(pool *pgxpool.Pool, spaceID int64) Notes {
+	const writeAndReadinessReserve = 2
+	limit := max(1, pool.Stat().MaxConns()-writeAndReadinessReserve)
+	return Notes{
+		SpaceID: spaceID,
+		source:  postgresNoteSource{pool: pool, displaySlots: make(chan struct{}, limit)},
+	}
+}
+
+func (n Notes) loadDisplay(ctx context.Context, id int64) (Note, error) {
+	if n.source.pool != nil {
+		select {
+		case n.source.displaySlots <- struct{}{}:
+			defer func() { <-n.source.displaySlots }()
+		default:
+			reportDisplayRejection(ctx, postgresRejected)
+			return Note{}, ErrUnavailable
+		}
+	}
+	countDisplay(ctx, "source")
+	return n.Get(ctx, id)
 }
 
 func (n Notes) db() postgres.Operation {
 	return postgres.Operation{
-		Pool:           n.DB,
+		Pool:           n.source.pool,
 		Message:        "notes postgres",
 		MapError:       mapNoteError,
 		MapCommit:      mapNoteCommit,
@@ -40,7 +69,7 @@ func (n Notes) db() postgres.Operation {
 
 func (n Notes) Check(ctx context.Context) error {
 	start := time.Now()
-	err := postgres.CheckAccess(ctx, n.DB, `SELECT `+postgres.WritableSQL+`
+	err := postgres.CheckAccess(ctx, n.source.pool, `SELECT `+postgres.WritableSQL+`
 		AND has_column_privilege('app.note', 'title', 'UPDATE')
 		AND has_column_privilege('app.note', 'revision', 'UPDATE')
 		AND has_table_privilege('app.edit', 'INSERT')
@@ -53,7 +82,7 @@ func (n Notes) Check(ctx context.Context) error {
 }
 
 func (n Notes) Get(parent context.Context, id int64) (Note, error) {
-	if n.DB == nil {
+	if n.source.pool == nil {
 		if err := parent.Err(); err != nil {
 			return Note{}, err
 		}

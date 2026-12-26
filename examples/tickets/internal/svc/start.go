@@ -76,7 +76,7 @@ func (s Service) StartExport(ctx context.Context, actor Actor, key string, req a
 				return api.AcceptedTicketExport{}, idempotency.Receipt{}, ErrForbidden
 			}
 			accepted := api.AcceptedTicketExport{ExportID: uuid.NewV7().String()}
-			receipt, err := encodeReceipt(req, accepted)
+			receipt, err := encodeReceipt(req, accepted, http.StatusAccepted)
 			return accepted, receipt, err
 		},
 		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, accepted api.AcceptedTicketExport) error {
@@ -108,7 +108,7 @@ func (s Service) StartExport(ctx context.Context, actor Actor, key string, req a
 	})
 }
 
-func encodeReceipt(req api.StartTicketExportRequest, accepted api.AcceptedTicketExport) (idempotency.Receipt, error) {
+func encodeReceipt(req, accepted any, status int) (idempotency.Receipt, error) {
 	intent, err := json.Marshal(req)
 	if err != nil {
 		return idempotency.Receipt{}, err
@@ -119,7 +119,7 @@ func encodeReceipt(req api.StartTicketExportRequest, accepted api.AcceptedTicket
 	}
 	return idempotency.Receipt{
 		ComparisonVersion: comparisonV1, Intent: intent,
-		ResponseVersion: responseV1, HTTPStatus: http.StatusAccepted, Response: response,
+		ResponseVersion: responseV1, HTTPStatus: status, Response: response,
 	}, nil
 }
 

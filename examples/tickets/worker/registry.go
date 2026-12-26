@@ -13,7 +13,9 @@ import (
 func Run(ctx context.Context, pool *pgxpool.Pool) error {
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := jobs.CheckAccess(startup, pool, `SELECT has_table_privilege('app.tickets','SELECT')
+	if err := jobs.CheckAccess(startup, pool, `SELECT
+		(SELECT bool_and(has_column_privilege('app.tickets',col,'SELECT'))
+			FROM unnest(ARRAY['tenant_id','ticket_id','status','title']) AS col)
 		AND has_table_privilege('app.ticket_exports','SELECT')
 		AND has_column_privilege('app.ticket_members','lock_anchor','UPDATE')
 		AND (SELECT bool_and(has_column_privilege('app.ticket_members',col,'SELECT'))

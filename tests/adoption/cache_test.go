@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,10 +38,15 @@ func (l *lab) cachePasswords(t *testing.T) {
 func (l *lab) startCache(t *testing.T) string {
 	t.Helper()
 	l.cachePasswords(t)
+	return l.startValkey(t, "/valkey.conf")
+}
+
+func (l *lab) startValkey(t *testing.T, args ...string) string {
+	t.Helper()
 	return l.start(t, "999:1000", "valkey-server", []string{
 		"--mount", bind(l.scratch+"/valkey", "/server"),
 		"--mount", bind(l.checkout+"/deploy/valkey.conf", "/valkey.conf"), "--tmpfs", "/tmp:rw,noexec,nosuid,mode=1777", "--memory", "128m",
-	}, valkeyImage, "/valkey.conf")
+	}, valkeyImage, args...)
 }
 
 func TestCache(t *testing.T) {
@@ -63,11 +69,47 @@ func TestCache(t *testing.T) {
 		l.probe(t, "TestNoCache")
 		stop(t, app)
 	})
+	t.Run("invalidCache", func(t *testing.T) {
+		app := l.serve(t)
+		logs := expectExit(t, app, 1)
+		assertLogsRedacted(t, logs, "/run/notes/cache")
+		if !strings.Contains(logs, "notes configuration_invalid component=redis field=PasswordFile reason=unreadable") ||
+			!slices.Equal(notesShutdownPhases(t, logs), []string{"users_done", "postgres_closed"}) {
+			t.Fatal("missing cache credentials did not fail startup and release PostgreSQL")
+		}
+	})
+	t.Run("offlineStartup", func(t *testing.T) {
+		l.cachePasswords(t)
+		app := l.serve(t)
+		l.probe(t, "TestOfflineStartup")
+		requireCacheFailure(t, app, "get", "error", "")
+		stop(t, app)
+	})
 	cache := l.startCache(t)
 	write(t, l.scratch+"/hosts", []byte("127.0.0.1 valkey.test other.test\n"))
 	if !t.Run("client", func(t *testing.T) { l.probe(t, "TestValkey", withHosts()) }) {
 		return
 	}
+	t.Run("collectorOutage", func(t *testing.T) {
+		path := l.scratch + "/collector.yaml"
+		write(t, path, append(read(t, l.configPath), []byte(`
+Telemetry:
+  Enabled: true
+  Endpoint: 127.0.0.1:4318
+  CAFile: /run/notes/ca.crt
+  SampleRatio: 1
+  ExportIntervalMillis: 100
+`)...))
+		app := l.prepareService(t, path)
+		docker(t, "start", app)
+		waitLog(t, app, "telemetry delivery failed")
+		l.probe(t, "TestNotesCollectorOutage")
+		logs := stop(t, app)
+		assertLogsRedacted(t, logs, probe.Marker, "collector-offline-title", "127.0.0.1:4318")
+		if !slices.Equal(notesShutdownPhases(t, logs), []string{"users_done", "cache_closed", "telemetry_stopped", "postgres_closed", "logger_closing"}) {
+			t.Fatal("collector outage changed Notes shutdown order")
+		}
+	})
 	t.Run("close", func(t *testing.T) {
 		l.probe(t, "TestCloseClients",
 			withRepoBinary(),
@@ -85,17 +127,41 @@ func TestCache(t *testing.T) {
 	a, b := l.serve(t), l.another(t, "8083", false)
 	l.probe(t, "TestCacheReplicasReady")
 	beforeA, beforeB := instance(t, a), instance(t, b)
-	t.Run("display", func(t *testing.T) { l.probe(t, "TestDisplay") })
+	t.Run("display", func(t *testing.T) {
+		cfg := readNotesConfig(t, l.configPath)
+		cfg.ListenOn = "127.0.0.1:8086"
+		cfg.Postgres = nil
+		cfg.ImmutableSource = true
+		path := l.scratch + "/immutable.yaml"
+		writeNotesConfig(t, path, cfg)
+		immutable := l.prepareService(t, path)
+		docker(t, "start", immutable)
+		l.probe(t, "TestDisplay")
+		stop(t, immutable)
+	})
 	t.Run("revoked", func(t *testing.T) { l.probe(t, "TestRevoked", withAccessGrant()) })
 	write(t, l.scratch+"/notes_app/access", []byte("allow"))
 	t.Run("pause", func(t *testing.T) { l.probe(t, "TestPause") })
-	t.Run("deniedWrites", func(t *testing.T) { l.probe(t, "TestCacheWriteFailure") })
+	t.Run("deniedWrites", func(t *testing.T) {
+		l.probe(t, "TestCacheWriteFailure")
+		requireCacheFailure(t, a, "set", "denied", "permission")
+		requireCacheFailure(t, b, "del", "denied", "permission")
+	})
+	t.Run("commitLoss", func(t *testing.T) { l.disconnect(t, "TestCacheCommitLoss") })
 	t.Run("preview", func(t *testing.T) {
-		l.probe(t, "TestPreview", withRepoBinary(), withSubtests("late_set", "contention", "contention/valkey_unavailable", "contention/no_cache", "pools"))
+		l.probe(t, "TestPreview", withRepoBinary(), withExtraMounts(
+			"--mount", bind(l.scratch+"/notes_app", "/run/notes"),
+			"--mount", bind(l.configPath, "/config/service.yaml"),
+		), withSubtests("mixed_gets", "late_set",
+			"readers", "readers/no_cache", "readers/offline", "readers/revoked", "readers/revoked_offline",
+			"readers/missing", "readers/missing_offline",
+			"contention", "contention/valkey_unavailable", "contention/no_cache", "contention/recovery",
+			"pools", "pools/release", "admission", "admission/route", "admission/source", "admission/single_http", "canceled_rename"))
 	})
 	stop(t, cache)
 	t.Run("outage", func(t *testing.T) {
 		logs := l.probe(t, "TestOffline")
+		requireCacheFailure(t, a, "get", "error", "")
 		reports := displayLoadPattern.FindAllString(logs, -1)
 		if len(reports) != 2 {
 			t.Fatal("missing display load results")
@@ -153,6 +219,25 @@ func TestCache(t *testing.T) {
 	check(t, probe.StopPostgres(l.pg))
 }
 
+func requireCacheFailure(t *testing.T, app, command, outcome, cause string) {
+	t.Helper()
+	logs := docker(t, "logs", app)
+	assertLogsRedacted(t, logs, "local:notes:", "NOPERM", "connection refused", probe.Marker)
+	for line := range strings.Lines(logs) {
+		var event struct {
+			Msg     string `json:"msg"`
+			Command string `json:"command"`
+			Outcome string `json:"outcome"`
+			Cause   string `json:"cause"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Msg == "notes cache" &&
+			event.Command == command && event.Outcome == outcome && event.Cause == cause {
+			return
+		}
+	}
+	t.Fatalf("missing cache failure %s/%s with cause %q in Notes logs", command, outcome, cause)
+}
+
 func checkCacheLogs(t *testing.T, logs string) {
 	t.Helper()
 	var sawRequest bool
@@ -190,8 +275,7 @@ func TestCacheAdoption(t *testing.T) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/valkey.conf"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
-	copyInstrumentation(t, root, dir)
-	for _, pkg := range []string{"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "postgres", "redis"} {
+	for _, pkg := range []string{"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "postgres", "redis", "telemetry"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	for _, sub := range [][]string{{"cmd", "notes"}, {"internal", "notes"}, {"etc"}} {
@@ -210,10 +294,16 @@ func TestCacheAdoption(t *testing.T) {
 			pkg:  "./services/notes/cmd/notes",
 		},
 	})
-	adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/redis/...", "./services/notes/..."},
+	result := adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/redis/...", "./services/notes/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientRejectsInvalidConfig"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientAppliesCustomTimeouts"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCacheAside"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCacheFailureSignals"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestCacheWarningCauses"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCanceledSubscribers"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestDisplayAdmissionAfterCancellation"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestCloseDetachedPreview"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewSingleflightCoalescingAndCancellation"},
 	)
+	t.Logf("rewritten Notes and cache client executed %d packages (%d tests/subtests)", len(result.Packages), len(result.Tests))
 }
