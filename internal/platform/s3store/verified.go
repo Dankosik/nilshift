@@ -111,7 +111,7 @@ func (s *Store) read(ctx context.Context, obj ObjectVersion) ([]byte, error) {
 	if err != nil {
 		return nil, classify(ctx, err)
 	}
-	defer out.Body.Close()
+	defer func() { _ = out.Body.Close() }()
 	if aws.ToString(out.VersionId) != obj.VersionID || (out.ContentLength != nil && *out.ContentLength != obj.Size) {
 		return nil, ErrIntegrity
 	}

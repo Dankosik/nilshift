@@ -3,6 +3,7 @@ package s3store
 import (
 	"crypto/tls"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -61,7 +62,7 @@ func New(cfg Config) (*Store, error) {
 	if len(cfg.Bucket) < 3 || len(cfg.Bucket) > 63 || !endpoint.ValidDNSName(cfg.Bucket) {
 		return nil, ErrConfig.Field("Bucket")
 	}
-	if cfg.RequestTimeoutMillis <= 0 || cfg.RequestTimeoutMillis > (time.Duration(1<<63-1)).Milliseconds() {
+	if cfg.RequestTimeoutMillis <= 0 || cfg.RequestTimeoutMillis > time.Duration(math.MaxInt64).Milliseconds() {
 		return nil, ErrConfig.Field("RequestTimeoutMillis")
 	}
 	timeout := time.Duration(cfg.RequestTimeoutMillis) * time.Millisecond
