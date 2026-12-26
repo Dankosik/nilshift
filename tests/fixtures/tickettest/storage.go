@@ -26,6 +26,12 @@ const (
 	Subject       = "alice"
 	OtherSubject  = "bob"
 
+	U7        = "019a0000-0000-7000-8000-000000000207"
+	U7Subject = "u7"
+	A         = "019a0000-0000-7000-8000-00000000020a"
+	B         = "019a0000-0000-7000-8000-00000000020b"
+	C         = "019a0000-0000-7000-8000-00000000020c"
+
 	ClosedCSV = "ticket_id,status,title\n1,closed,\"Login, again\"\n3,closed,\"A \"\"quoted\"\"\nline\"\n"
 	OpenCSV   = "ticket_id,status,title\n2,open,Delivery\n"
 )
@@ -59,8 +65,14 @@ func Start(t *testing.T) *pgtest.Cluster {
 	root := filepath.Dir(strings.TrimSpace(string(mod)))
 	db := pgtest.StartFrom(t, root)
 	db.Provision(t, filepath.Join(root, "examples", "tickets"), "tickets", "app,worker")
-	admin := Connect(t, db.AdminDSN("tickets"))
-	_, err = admin.Exec(ctx, `
+	SeedExports(t, Connect(t, db.AdminDSN("tickets")))
+	return db
+}
+
+func SeedExports(t *testing.T, admin *pgx.Conn) {
+	t.Helper()
+	ctx := t.Context()
+	_, err := admin.Exec(ctx, `
 		INSERT INTO app.ticket_users (user_id,issuer,subject)
 		VALUES ($1,$4,$6), ($2,$4,$7), ($3,$5,$6)`,
 		UserID, OtherUserID, ForeignUserID, Issuer, OtherIssuer, Subject, OtherSubject)
@@ -76,7 +88,30 @@ func Start(t *testing.T) *pgtest.Cluster {
 		       ($1,1,'closed','Login, again'), ($2,1,'closed','Other tenant')`,
 		TenantID, OtherTenantID)
 	Check(t, err)
-	return db
+}
+
+func SeedAssignments(t *testing.T, admin *pgx.Conn) {
+	t.Helper()
+	ctx := t.Context()
+	_, err := admin.Exec(ctx, `
+		INSERT INTO app.ticket_users (user_id,issuer,subject)
+		SELECT u.id, owner.issuer, u.subject FROM app.ticket_users owner
+		CROSS JOIN (VALUES ($2::uuid,$6::text), ($3::uuid,'a'), ($4::uuid,'b'), ($5::uuid,'c')) u(id,subject)
+		WHERE owner.user_id=$1`, UserID, U7, A, B, C, U7Subject)
+	Check(t, err)
+	_, err = admin.Exec(ctx, `
+		INSERT INTO app.ticket_members (tenant_id,user_id,active,can_export,can_view,can_reassign,can_view_history)
+		VALUES ($1,$3,true,false,true,true,true),
+		       ($1,$4,true,false,true,false,false),
+		       ($1,$5,true,false,false,false,true),
+		       ($1,$6,true,false,false,true,false),
+		       ($2,$6,true,false,false,false,false)`, TenantID, OtherTenantID, U7, A, B, C)
+	Check(t, err)
+	_, err = admin.Exec(ctx, `
+		INSERT INTO app.tickets (tenant_id,ticket_id,status,title,assignee_id,revision)
+		VALUES ($1,42,'open','Delivery delay',$3,17), ($2,42,'open','Other tenant',$4,9)`,
+		TenantID, OtherTenantID, A, C)
+	Check(t, err)
 }
 
 func Expire(t *testing.T, admin *pgx.Conn, exportID string) {

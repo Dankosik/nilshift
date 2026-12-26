@@ -2,16 +2,19 @@
 
 ## Decision
 
-Use Valkey locally with a direct Redis-protocol client over a narrow key-value surface (`GET`, `SET` with TTL, `DEL`), strictly as an optional optimization for small, public, delay-tolerant display reads.
+Use Valkey only for small public projections that can temporarily return an older committed revision. Authorization, pricing, inventory reservations, writes and idempotent replay stay authoritative. A read that must see a confirmed change goes directly to a sufficiently current source, bypassing both cached values and in-flight reads.
 
-* **Never authoritative:** Optional caches never authorize writes, pricing, inventory reservations, permissions, or idempotent replay decisions. Services that do not need display caching omit cache configuration and credentials entirely, and service readiness depends only on primary storage.
-* **Direct client over framework wrapper:** Use a direct Redis-protocol client so verified TLS (including strict DNS/IP SAN matching and explicit trust roots), explicit ACL credentials, pool and operation timeouts, and single-attempt retry bounds stay configurable and predictable—avoiding framework wrappers that weaken TLS verification or hide retries.
-* **Simple cache-aside with fail-open reads:** Keep cache-aside logic local to the caller over `GET`, short-TTL `SET`, and best-effort `DEL` on committed mutations. Coalesce concurrent misses in-process (`singleflight`) with independent caller cancellation and bounded primary-read deadlines, fail open to primary storage on cache errors, timeouts, or invalid payloads, close cache clients before primary pools during shutdown, and rotate cache key namespaces rather than dual-reading across breaking payload changes.
+The platform supplies a direct Redis-protocol client with verified TLS, explicit trust roots and peer identity, ACL credentials, bounded connections and a single attempt per command. The service owns the projection, equivalence of reads, data validation, admission limits and invalidation. An omitted client needs no settings or credentials. Invalid local settings fail startup. A remote outage leaves readiness dependent on admission and required resources.
+
+* **Independent permissions.** Check access before sharing work and recheck cancellation and current access for each reader before revealing a value or its absence. Cache only validated successes with a short positive TTL. Hits never extend it.
+* **Shared work.** Equivalent misses may share one load per replica. Bound the load and any fill together, independently of any reader's cancellation, deadline or request values. A miss or invalid copy permits one fill. A failed lookup by the initiating reader permits a source read only. Other readers cannot change that decision.
+* **Confirmed changes.** The application attempts deletion once after a new commit is confirmed and the connection is released, subject to cancellation and shutdown. A failed deletion leaves the write successful. An uncertain commit or a receipt replay triggers no deletion.
 
 ## Trade-offs and reversal triggers
 
 * Operator-supplied Redis remains a compatibility target subject to separate license and behavioral verification; never infer full parity from local Valkey checks.
-* Short server-side TTLs trade away strict cross-node clock-bounded freshness envelopes in exchange for dramatically simpler, dependency-light cache-aside code; revisit only if a concrete product contract requires cryptographic or timestamped freshness proofs on cached display reads.
+* TTL bounds residence from insertion. An earlier snapshot may fill the cache after a successful deletion, and a new reader can join an old load even with caching disabled. There is no fixed freshness bound from commit. Once old loads finish and their copies expire, a miss against a current source restores the display.
+* Immediate withdrawal requires a current publication check at delivery or a separate authoritative path. Revisit the read protocol before promising any strict freshness bound.
 * Revisit the client choice if framework adapters gain strict TLS/retry/redaction controls, or if measured workloads require pipelining, clustering, or client-side tracking.
 
 [Cache-aside study](../patterns/research/cache-aside.md) · [Request coalescing study](../patterns/research/request-coalescing.md)

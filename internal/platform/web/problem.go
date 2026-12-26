@@ -71,6 +71,10 @@ func VersionConflict(w http.ResponseWriter) {
 	writeProblem(w, http.StatusConflict, "version_conflict", "Check the latest version before retrying")
 }
 
+func Conflict(w http.ResponseWriter, code, title string) {
+	writeProblem(w, http.StatusConflict, code, title)
+}
+
 func RateLimited(w http.ResponseWriter) {
 	writeProblem(w, http.StatusTooManyRequests, "rate_limited", http.StatusText(http.StatusTooManyRequests))
 }
