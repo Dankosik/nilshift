@@ -25,7 +25,7 @@ import (
 func (r *replica) slowDownload(t *testing.T) {
 	body := probe.Marker + strings.Repeat("x", (1<<20)-len(probe.Marker))
 	sum := sha256.Sum256([]byte(body))
-	metadata := fmt.Sprintf(`{"filename":"slow.bin","size":1048576,"sha256":"%s"}`, base64.StdEncoding.EncodeToString(sum[:]))
+	metadata := fmt.Sprintf(`{"filename":"slow.bin","size":1048576,"sha256":%q}`, base64.StdEncoding.EncodeToString(sum[:]))
 	first := r.send(t, r.post(t, "author", r.ticket, uuid.New().String(), metadata), 201, "")
 	var created api.Created
 	check(t, json.Unmarshal(first.Body, &created))
@@ -58,7 +58,7 @@ func (r *replica) slowDownload(t *testing.T) {
 		res, err := http.ReadResponse(reader, req)
 		check(t, err)
 		t.Cleanup(func() { _ = res.Body.Close() })
-		if res.StatusCode != 200 || res.ContentLength != int64(len(body)) {
+		if res.StatusCode != http.StatusOK || res.ContentLength != int64(len(body)) {
 			t.Fatalf("download: %d length %d", res.StatusCode, res.ContentLength)
 		}
 		prefix := make([]byte, 1024)
