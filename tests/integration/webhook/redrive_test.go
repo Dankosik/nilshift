@@ -284,7 +284,7 @@ func (db database) late(t *testing.T, operator *pgxpool.Pool, id, mode string) {
 	defer cancel()
 	db.exec(t, `UPDATE app.river_job SET max_attempts=1 WHERE state='available'`)
 	stop := db.run(t, func(ctx context.Context, job *river.Job[ingest.Args]) error {
-		if _, err := ingest.Load(ctx, db.worker, job); err != nil {
+		if _, err := ingest.LoadForAttempt(ctx, db.worker, job); err != nil {
 			return err
 		}
 		return errors.New("provider unavailable")
@@ -298,7 +298,7 @@ func (db database) late(t *testing.T, operator *pgxpool.Pool, id, mode string) {
 		release := make(chan struct{})
 		result := make(chan error, 1)
 		finish := db.run(t, func(ctx context.Context, job *river.Job[ingest.Args]) error {
-			if _, err := ingest.Load(ctx, db.worker, job); err != nil {
+			if _, err := ingest.LoadForAttempt(ctx, db.worker, job); err != nil {
 				return err
 			}
 			close(started)
@@ -310,7 +310,7 @@ func (db database) late(t *testing.T, operator *pgxpool.Pool, id, mode string) {
 			err := postgres.Transact(ctx, db.worker, func(tx pgx.Tx) error {
 				return ingest.CompleteTx(ctx, tx, job, func() (ingest.Decision, error) {
 					_, err := tx.Exec(ctx, "INSERT INTO app.effects(id) VALUES ($1)", id)
-					return ingest.Decision{Outcome: outcome}, err
+					return ingest.Completed(outcome, ""), err
 				})
 			})
 			result <- err

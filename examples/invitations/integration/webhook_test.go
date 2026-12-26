@@ -159,8 +159,11 @@ func (f *webhookFlow) testEarly(t *testing.T, start func(*testing.T) *probe.Proc
 	}
 	f.delivered(t, "msg_early", id, message, trackedRecipient)
 	f.await(t, p, `SELECT a.hold_reason='awaiting_binding' AND d.status='pending' AND j.state='running'
+		AND e.state='pending' AND w.state='retryable' AND w.errors[cardinality(w.errors)]->>'error'='delivery_evidence_pending'
 		FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
-		JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text WHERE d.delivery_id=$1`, id)
+		JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
+		CROSS JOIN app.webhook_events e JOIN app.river_job w ON w.id=e.river_job_id
+		WHERE d.delivery_id=$1 AND e.provider_event_id='msg_early'`, id)
 	release <- ""
 	f.await(t, p, `SELECT d.status='sent' AND d.provider_message_id=$2 AND j.state='completed'
 		AND f.delivered_at='2026-03-04T18:35:12.123Z' AND e.outcome='applied'

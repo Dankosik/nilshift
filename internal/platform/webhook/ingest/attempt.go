@@ -10,6 +10,8 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
+
+	"example.com/backend/internal/platform/postgres"
 )
 
 const (
@@ -17,7 +19,15 @@ const (
 	Queue = "webhook"
 )
 
-var ErrAttempt = errors.New("webhook_attempt_inactive")
+type reasonError string
+
+func (e reasonError) Error() string     { return string(e) }
+func (e reasonError) JobReason() string { return string(e) }
+
+var (
+	ErrAttempt         error = reasonError("webhook_attempt_inactive")
+	errInvalidDecision       = errors.New("webhook_decision_invalid")
+)
 
 type Args struct {
 	ReceiptID string `json:"receipt_id"`
@@ -33,13 +43,34 @@ type Receipt struct {
 	Projection                  []byte
 }
 
+type decisionKind uint8
+
+const (
+	decisionCompleted decisionKind = iota + 1
+	decisionBlocked
+	decisionRetryAfterCommit
+)
+
 type Decision struct {
-	Outcome       string
-	BlockedReason string
-	Reference     string
+	kind      decisionKind
+	code      string
+	reference string
+	retryErr  error
 }
 
-func Load(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args]) (Receipt, error) {
+func Completed(code, reference string) Decision {
+	return Decision{kind: decisionCompleted, code: code, reference: reference}
+}
+
+func Blocked(reason, reference string) Decision {
+	return Decision{kind: decisionBlocked, code: reason, reference: reference}
+}
+
+func RetryAfterCommit(err error) Decision {
+	return Decision{kind: decisionRetryAfterCommit, retryErr: err}
+}
+
+func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args]) (Receipt, error) {
 	if job == nil || job.JobRow == nil || job.AttemptedAt == nil {
 		return Receipt{}, ErrAttempt
 	}
@@ -89,6 +120,33 @@ func CheckAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args]) error 
 	return err
 }
 
+func RunAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args], apply func(pgx.Tx) (Decision, error)) error {
+	if apply == nil {
+		return ErrAttempt
+	}
+	var retryErr error
+	if err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+		if err := CheckAttemptTx(ctx, tx, job); err != nil {
+			return err
+		}
+		d, err := apply(tx)
+		if err != nil {
+			return err
+		}
+		if d.kind == decisionRetryAfterCommit {
+			if d.retryErr == nil {
+				return errInvalidDecision
+			}
+			retryErr = d.retryErr
+			return nil
+		}
+		return completeAttemptTx(ctx, tx, job, d)
+	}); err != nil {
+		return err
+	}
+	return retryErr
+}
+
 func CompleteTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], apply func() (Decision, error)) error {
 	if apply == nil {
 		return ErrAttempt
@@ -101,14 +159,27 @@ func CompleteTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], apply func
 	if err != nil {
 		return err
 	}
-	if (d.Outcome == "") == (d.BlockedReason == "") {
-		return errors.New("webhook_decision_invalid")
+	return completeAttemptTx(ctx, tx, job, d)
+}
+
+func completeAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], d Decision) error {
+	if d.code == "" {
+		return errInvalidDecision
+	}
+	var outcome, blockedReason string
+	switch d.kind {
+	case decisionCompleted:
+		outcome = d.code
+	case decisionBlocked:
+		blockedReason = d.code
+	default:
+		return errInvalidDecision
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.webhook_events SET
         state=CASE WHEN $2='' THEN 'blocked' ELSE 'completed' END,
         outcome=nullif($2,''),blocked_reason=nullif($3,''),reference=nullif($4,''),
         completed_at=CASE WHEN $2<>'' THEN clock_timestamp() END
-        WHERE id=$1 AND state='pending' AND river_job_id=$5`, job.Args.ReceiptID, d.Outcome, d.BlockedReason, d.Reference, job.ID)
+        WHERE id=$1 AND state='pending' AND river_job_id=$5`, job.Args.ReceiptID, outcome, blockedReason, d.reference, job.ID)
 	if err != nil {
 		return err
 	}

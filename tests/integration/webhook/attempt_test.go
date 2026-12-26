@@ -46,7 +46,7 @@ func (db database) attempts(t *testing.T) {
 			reg := jobs.NewRegistry()
 			jobs.Register(reg, ingest.Queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[ingest.Args]) error {
 				process := func() error {
-					r, err := ingest.Load(ctx, db.worker, job)
+					r, err := ingest.LoadForAttempt(ctx, db.worker, job)
 					if err != nil {
 						return err
 					}
@@ -62,7 +62,7 @@ func (db database) attempts(t *testing.T) {
 					return postgres.Transact(ctx, db.worker, func(tx pgx.Tx) error {
 						err := ingest.CompleteTx(ctx, tx, job, func() (ingest.Decision, error) {
 							_, err := tx.Exec(ctx, "INSERT INTO app.effects (id) VALUES ($1)", r.ID)
-							return ingest.Decision{Outcome: "applied", Reference: r.ID}, err
+							return ingest.Completed("applied", r.ID), err
 						})
 						if err != nil {
 							return err
@@ -165,5 +165,80 @@ func (db database) assertAttempt(t *testing.T, scenario string) {
 		db.assert(t, `SELECT e.state='pending' AND j.state='running' AND coalesce(cardinality(j.errors),0)=0
                 AND NOT EXISTS(SELECT FROM app.effects)
                 FROM app.webhook_events e JOIN app.river_job j ON e.river_job_id=j.id`)
+	}
+}
+
+func TestAttemptDecisions(t *testing.T) {
+	db := setup(t)
+	db.exec(t, `CREATE TABLE app.allowed_attempt_effects (id uuid PRIMARY KEY);
+        CREATE TABLE app.attempt_effects (id uuid PRIMARY KEY REFERENCES app.allowed_attempt_effects(id) DEFERRABLE INITIALLY DEFERRED);
+        GRANT INSERT ON app.attempt_effects TO hooks_worker`)
+	writeFailure := errors.New("effect failed")
+	cases := []struct {
+		name         string
+		decision     ingest.Decision
+		applyErr     error
+		wantErr      error
+		wantReason   string
+		rejectCommit bool
+		completeTx   bool
+		wantEffect   bool
+	}{
+		{name: "retry_after_commit", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), wantErr: ingest.ErrAttempt, wantReason: "webhook_attempt_inactive", wantEffect: true},
+		{name: "callback_failure", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), applyErr: writeFailure, wantErr: writeFailure, wantReason: "job_failed"},
+		{name: "commit_failure", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), wantErr: postgres.ErrCommitUnknown, wantReason: "job_commit_unknown", rejectCommit: true},
+		{name: "complete_tx_rejects_retry", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), wantReason: "job_failed", completeTx: true},
+		{name: "empty_decision", wantReason: "job_failed"},
+		{name: "empty_completion", decision: ingest.Completed("", ""), wantReason: "job_failed"},
+		{name: "empty_block", decision: ingest.Blocked("", ""), wantReason: "job_failed"},
+		{name: "empty_retry", decision: ingest.RetryAfterCommit(nil), wantReason: "job_failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db.reset(t)
+			db.exec(t, "TRUNCATE app.attempt_effects, app.allowed_attempt_effects")
+			s := mounted(t, db.app, "acct_a")
+			expect(t, s, request(t.Context(), s, body), 200, "")
+			db.exec(t, "UPDATE app.river_job SET max_attempts=1")
+			if !tc.rejectCommit {
+				db.exec(t, "INSERT INTO app.allowed_attempt_effects SELECT id FROM app.webhook_events")
+			}
+			result := make(chan error, 1)
+			stop := db.run(t, func(ctx context.Context, job *river.Job[ingest.Args]) error {
+				receipt, err := ingest.LoadForAttempt(ctx, db.worker, job)
+				if err != nil {
+					return err
+				}
+				apply := func(tx pgx.Tx) (ingest.Decision, error) {
+					if _, err := tx.Exec(ctx, "INSERT INTO app.attempt_effects VALUES ($1)", receipt.ID); err != nil {
+						return ingest.Decision{}, err
+					}
+					return tc.decision, tc.applyErr
+				}
+				if tc.completeTx {
+					err = postgres.Transact(ctx, db.worker, func(tx pgx.Tx) error {
+						return ingest.CompleteTx(ctx, tx, job, func() (ingest.Decision, error) { return apply(tx) })
+					})
+				} else {
+					err = ingest.RunAttempt(ctx, db.worker, job, apply)
+				}
+				result <- err
+				return err
+			})
+			select {
+			case err := <-result:
+				if err == nil || tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+					t.Fatalf("attempt error = %v, want %v", err, tc.wantErr)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("attempt did not finish")
+			}
+			pgtest.AwaitSQL(t, db.admin, 10*time.Second, 20*time.Millisecond, `SELECT j.state='discarded' AND j.attempt=1
+                AND j.errors[1]->>'error'=$1 FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id`, tc.wantReason)
+			stop()
+			db.assert(t, `SELECT state='pending' AND outcome IS NULL AND blocked_reason IS NULL
+                AND reference IS NULL AND completed_at IS NULL
+                AND (EXISTS (SELECT FROM app.attempt_effects WHERE id=e.id))=$1 FROM app.webhook_events e`, tc.wantEffect)
+		})
 	}
 }

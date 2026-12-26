@@ -16,7 +16,6 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resendworker"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 )
@@ -54,9 +53,14 @@ type subscriber struct {
 	tracker delivery.Tracker
 }
 
+type reasonError string
+
+func (e reasonError) Error() string     { return string(e) }
+func (e reasonError) JobReason() string { return string(e) }
+
 var (
 	ErrProjection = errors.New("unsupported_delivery_projection")
-	errWaiting    = errors.New("delivery_evidence_pending")
+	errWaiting    = reasonError("delivery_evidence_pending")
 )
 
 func Prepare(ctx context.Context, pool *pgxpool.Pool, tracker delivery.Tracker, receipt ingest.Receipt, mode delivery.BindingMode) (delivery.Observation, error) {
@@ -69,7 +73,7 @@ func Prepare(ctx context.Context, pool *pgxpool.Pool, tracker delivery.Tracker, 
 }
 
 func (s *subscriber) Work(ctx context.Context, job *river.Job[ingest.Args]) error {
-	receipt, err := ingest.Load(ctx, s.pool, job)
+	receipt, err := ingest.LoadForAttempt(ctx, s.pool, job)
 	if err != nil {
 		return err
 	}
@@ -81,37 +85,25 @@ func (s *subscriber) Work(ctx context.Context, job *river.Job[ingest.Args]) erro
 	if prepErr != nil && !errors.Is(prepErr, ErrProjection) {
 		return prepErr
 	}
-	var retry error
-	err = postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
-		err := ingest.CompleteTx(ctx, tx, job, func() (ingest.Decision, error) {
-			if errors.Is(prepErr, ErrProjection) {
-				return ingest.Decision{BlockedReason: ErrProjection.Error()}, nil
-			}
-			d, err := observation.Apply(ctx, tx)
-			if err != nil {
-				return ingest.Decision{}, err
-			}
-			switch d.Outcome {
-			case delivery.Applied, delivery.AlreadyApplied:
-				return ingest.Decision{Outcome: string(d.Outcome), Reference: d.DeliveryID}, nil
-			case delivery.Waiting:
-				if job.Attempt < job.MaxAttempts {
-					return ingest.Decision{}, errWaiting
-				}
-			case delivery.Blocked:
-			default:
-				return ingest.Decision{}, errors.New("invalid_delivery_decision")
-			}
-			return ingest.Decision{BlockedReason: d.Reason, Reference: d.DeliveryID}, nil
-		})
-		if errors.Is(err, errWaiting) {
-			retry = errWaiting
-			return nil
+	return ingest.RunAttempt(ctx, s.pool, job, func(tx pgx.Tx) (ingest.Decision, error) {
+		if errors.Is(prepErr, ErrProjection) {
+			return ingest.Blocked(ErrProjection.Error(), ""), nil
 		}
-		return err
+		d, err := observation.Apply(ctx, tx)
+		if err != nil {
+			return ingest.Decision{}, err
+		}
+		switch d.Outcome {
+		case delivery.Applied, delivery.AlreadyApplied:
+			return ingest.Completed(string(d.Outcome), d.DeliveryID), nil
+		case delivery.Waiting:
+			if job.Attempt < job.MaxAttempts {
+				return ingest.RetryAfterCommit(errWaiting), nil
+			}
+		case delivery.Blocked:
+		default:
+			return ingest.Decision{}, errors.New("invalid_delivery_decision")
+		}
+		return ingest.Blocked(d.Reason, d.DeliveryID), nil
 	})
-	if err != nil {
-		return err
-	}
-	return retry
 }

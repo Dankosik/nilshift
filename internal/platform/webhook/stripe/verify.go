@@ -103,6 +103,15 @@ type Notice struct {
 
 const ProjectionVersion = 1
 
+const (
+	EventProcessing = "v1.payment_intent.processing"
+	EventSucceeded  = "v1.payment_intent.succeeded"
+)
+
+func SupportsEventType(eventType string) bool {
+	return eventType == EventProcessing || eventType == EventSucceeded
+}
+
 func (n Notice) Equivalent(other Notice) bool {
 	return n.Version == ProjectionVersion && other.Version == ProjectionVersion &&
 		n.Source == other.Source && n.EventID == other.EventID && n.Type == other.Type &&
@@ -157,7 +166,7 @@ func (s Source) decode(body []byte) (Notice, error) {
 		return Notice{}, ErrUntrusted
 	}
 	n := Notice{Source: s, EventID: envelope.ID, Type: envelope.Type, Created: envelope.Created.UTC()}
-	if n.Type != "v1.payment_intent.processing" && n.Type != "v1.payment_intent.succeeded" {
+	if !SupportsEventType(n.Type) {
 		return n, ErrUnsubscribed
 	}
 	var related struct {

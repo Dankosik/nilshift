@@ -71,7 +71,7 @@ func assess(ctx context.Context, tx pgx.Tx, n stripe.Notice, binding stripepay.B
 	case payworker.DecisionConflict, payworker.DecisionBlocked:
 		a.Effect = ingest.Disputed
 	case payworker.DecisionReady:
-		if n.Type != succeeded || result.Status != payworker.StatusProcessing {
+		if !awaitingSuccess(n, result) {
 			a.Effect = ingest.Absent
 		}
 	default:
