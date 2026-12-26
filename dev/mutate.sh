@@ -64,7 +64,7 @@ case "$1" in
     ;;
   diff)
     base=$(git merge-base HEAD "$2")
-    git diff --numstat --no-renames -z "$base" -- internal/platform >"$GOCOVERDIR/paths"
+    git diff --numstat --find-renames=100% --diff-filter=r -z "$base" -- internal/platform >"$GOCOVERDIR/paths"
     git ls-files --others --exclude-standard -z -- internal/platform |
       while IFS= read -r -d '' file; do printf '1\t0\t%s\0' "$file"; done >>"$GOCOVERDIR/paths"
     touch "$GOCOVERDIR/source" "$GOCOVERDIR/tests"
