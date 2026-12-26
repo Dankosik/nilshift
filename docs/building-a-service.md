@@ -23,7 +23,7 @@ Start with what must survive a successful commit. A file importer that finishes 
 | External HTTP API | OpenAPI contract + standard HTTP server bindings, hardened HTTP server brick, strict JSON decode and RFC 9457 problem responses, structured logging, optional OTLP telemetry |
 | Recover a result after a lost reply | Business uniqueness or a stored receipt in the same transaction. Define which requests are equivalent and check current read access on replay |
 | Finish work later in the same service | Enqueue a River job alongside the business change and run a worker with its own database role. Decide what to do if retries run out |
-| Multi-service synchronous calls | Protobuf contracts, mTLS unary gRPC server and deadline-budgeted peer client, explicit user token exchange where acting on a user's behalf |
+| Multi-service synchronous calls | Protobuf contracts, mTLS unary gRPC server and deadline-budgeted peer client. Use Layer 2 delegation for calls on a user's behalf |
 | Notify another service reliably | Store the event identity, destination and encoded bytes in the transactional outbox. Give a separate relay the JetStream publishing credentials |
 | React independently to a fact | Use a durable JetStream consumer. Commit the inbox receipt, local decision and any required follow-up together before acknowledging. Add River only for queued follow-up work |
 | End-user sign-in | OIDC/OAuth2 Bearer verification for APIs and browser OIDC sessions for web apps, wired through the server's fail-closed auth boundary |
@@ -45,6 +45,20 @@ Exercise the selected binaries on a fresh database before release. For event del
 4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. Supply the product operation, the error mapping and the success writer. Only one path writes a response.
 
 Size admission limits, worker concurrency and connection pools against the service's bottleneck resource. Keep telemetry and shutdown hooks at the process boundary. Keep secrets and personal data out of diagnostics.
+
+### Delegate one unary RPC on behalf of a user
+
+At startup, bind the exchange target to the owner's endpoint, expected TLS name and generated client. Keep the audience in the exchange configuration. Verify that only the intended owner can present that TLS identity. The process owns readiness, draining and connection cleanup.
+
+For writes, require the HTTP timeout to exceed the sum of the portal's response reserve and the owner's write reserve. The configured RPC timeout must also exceed the owner's reserve. Measure both stages under load. Token exchange and the RPC share the remaining HTTP budget, so a slow exchange can still leave too little time.
+
+Check the caller's scopes before decoding and request those same scopes at exchange. Choose write semantics for any operation that can commit a change and read semantics for queries. Layer 2 exchanges the token, isolates outgoing metadata and makes one logical call. Put the original key in the typed request only for the same operation. The owner verifies the peer, method and user, then checks current access before acting or disclosing a saved result or mismatch. The portal handles domain conflicts and validates the reply before reporting success.
+
+A read timeout returns 504. A write timeout returns 504 only with proof that the client stopped before dispatch or the owner confirmed no commit. Otherwise return 500 with `outcome_unknown`. A refusal settles only this attempt. For different semantics, compose the Layer 1 exchange, deadline reserve, peer client and server policy directly. Apply the shared failure policy immediately on return, before a delay in writing the HTTP response can change the token expiry assessment.
+
+After a lost reply or unknown outcome, check the resource if known. Confirm the original key scope and retention window before replaying the same operation with the same user, key and parameters. If the first attempt never committed, this replay may create the resource. After an office transfer, for example, the same Booking key can create a second reservation. Stop automatic recovery and reconcile with the owner if access is denied, the scope or window is uncertain, or the owner returns an unusable success reply.
+
+Before rollout, verify clock agreement, trailer propagation and intermediary retry policies. Correlate failures by trace, stage, operation kind, public code and source of evidence. Exclude tokens, raw metadata, keys and personal data. While wire contracts and stored decisions remain compatible, roll back the portal alone. Preserve records, receipts, pending work and original keys without mass replay.
 
 ### Recover a write by key
 
