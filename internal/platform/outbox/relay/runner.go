@@ -105,6 +105,7 @@ func (r Runner) RunWithPublisher(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx = worker.WithStartupTimeout(ctx, worker.StartupTimeout)
 	startup, cancel := worker.StartupContext(ctx)
 	err := r.checkStartupAccess(ctx, startup, pool)
 	cancel()

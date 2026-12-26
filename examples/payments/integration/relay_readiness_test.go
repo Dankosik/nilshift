@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
@@ -53,7 +54,18 @@ func TestPaymentsRelayReadiness(t *testing.T) {
 		return nil, errors.New("no payment publications expected")
 	}
 	prepared := make(chan func(context.Context) bool, 1)
-	r.Prepare = func(_ context.Context, ready func(context.Context) bool) error {
+	var accessDeadline time.Time
+	checkMode := r.CheckAccess
+	r.CheckAccess = func(ctx context.Context, pool *pgxpool.Pool) error {
+		if accessDeadline.IsZero() {
+			accessDeadline, _ = ctx.Deadline()
+		}
+		return checkMode(ctx, pool)
+	}
+	r.Prepare = func(startup context.Context, ready func(context.Context) bool) error {
+		if deadline, ok := startup.Deadline(); !ok || !deadline.Equal(accessDeadline) {
+			return errors.New("River startup did not share the mode check deadline")
+		}
 		prepared <- ready
 		return nil
 	}
