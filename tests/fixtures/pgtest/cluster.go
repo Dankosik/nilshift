@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/tests/fixtures/probe"
 )
 
@@ -190,6 +191,11 @@ func (c *Cluster) Provision(t *testing.T, root, owner, roles string) {
 func (c *Cluster) Config(login string) postgres.Config {
 	owner, _, _ := strings.Cut(login, "_")
 	return postgres.Config{Address: c.address, Database: owner, User: login, PasswordFile: c.dir + "/" + login, CAFile: c.dir + "/postgres/ca.crt", MaxConns: 8}
+}
+
+func (c *Cluster) Gate(t *testing.T, login string) *postgrestest.Gate {
+	t.Helper()
+	return postgrestest.NewGate(t, c.Config(login))
 }
 
 func (c *Cluster) DSN(login string) string {

@@ -1,6 +1,4 @@
-//go:build integration
-
-package pgtest
+package postgrestest
 
 import (
 	"context"
@@ -16,61 +14,66 @@ import (
 type Gate struct {
 	Config  postgres.Config
 	mu      sync.Mutex
-	dropped bool
 	release chan struct{}
 	waiting chan struct{}
-	cancel  context.CancelFunc
+	done    <-chan struct{}
+	stop    func()
 }
 
-func (c *Cluster) Gate(t *testing.T, login string) *Gate {
+func NewGate(t testing.TB, upstream postgres.Config) *Gate {
 	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	check(t, err)
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
-	g := &Gate{Config: c.Config(login), waiting: make(chan struct{}, 1), cancel: cancel}
+	g := &Gate{Config: upstream, waiting: make(chan struct{}, 1), done: ctx.Done()}
 	g.Config.Address = listener.Addr().String()
 	var sessions sync.WaitGroup
+	g.stop = sync.OnceFunc(func() {
+		cancel()
+		_ = listener.Close()
+		sessions.Wait()
+	})
+	t.Cleanup(g.Drop)
 	sessions.Go(func() {
 		for {
 			app, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			sessions.Go(func() {
-				defer func() { _ = app.Close() }()
-				db, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp4", c.address)
-				if err != nil {
-					return
-				}
-				defer func() { _ = db.Close() }()
-				stop := context.AfterFunc(ctx, func() {
-					_ = app.Close()
-					_ = db.Close()
-				})
-				defer stop()
-				var requests sync.WaitGroup
-				requests.Go(func() {
-					_, _ = io.Copy(db, app)
-					_ = db.Close()
-				})
-				_, _ = io.Copy(&replies{gate: g, app: app, ctx: ctx}, db)
-				_ = app.Close()
-				requests.Wait()
-			})
+			sessions.Go(func() { g.forward(ctx, app, upstream.Address) })
 		}
 	})
-	t.Cleanup(func() {
-		g.Drop()
-		_ = listener.Close()
-		sessions.Wait()
-	})
 	return g
+}
+
+func (g *Gate) forward(ctx context.Context, app net.Conn, upstreamAddr string) {
+	db, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", upstreamAddr)
+	if err != nil {
+		_ = app.Close()
+		return
+	}
+	session, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	workers.Go(func() {
+		_, _ = io.Copy(db, app)
+		cancel()
+	})
+	workers.Go(func() {
+		_, _ = io.Copy(&replies{gate: g, app: app, done: session.Done()}, db)
+		cancel()
+	})
+	<-session.Done()
+	_ = app.Close()
+	_ = db.Close()
+	workers.Wait()
 }
 
 type replies struct {
 	gate *Gate
 	app  net.Conn
-	ctx  context.Context
+	done <-chan struct{}
 }
 
 func (r *replies) Write(b []byte) (int, error) {
@@ -87,11 +90,8 @@ func (r *replies) Write(b []byte) (int, error) {
 	if release != nil {
 		select {
 		case <-release:
-		case <-r.ctx.Done():
-			return 0, r.ctx.Err()
-		}
-		if err := r.ctx.Err(); err != nil {
-			return 0, err
+		case <-r.done:
+			return 0, net.ErrClosed
 		}
 	}
 	return r.app.Write(b)
@@ -100,10 +100,12 @@ func (r *replies) Write(b []byte) (int, error) {
 func (g *Gate) Hold() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.dropped || g.release != nil {
+	if g.release != nil {
 		return
 	}
 	select {
+	case <-g.done:
+		return
 	case <-g.waiting:
 	default:
 	}
@@ -116,6 +118,8 @@ func (g *Gate) Wait(t *testing.T) {
 	defer timer.Stop()
 	select {
 	case <-g.waiting:
+	case <-g.done:
+		t.Fatal("PostgreSQL gate closed while waiting for reply")
 	case <-t.Context().Done():
 		t.Fatalf("cancelled waiting for PostgreSQL reply: %v", t.Context().Err())
 	case <-timer.C:
@@ -133,12 +137,5 @@ func (g *Gate) Release() {
 }
 
 func (g *Gate) Drop() {
-	g.cancel()
-	g.mu.Lock()
-	g.dropped = true
-	if g.release != nil {
-		close(g.release)
-		g.release = nil
-	}
-	g.mu.Unlock()
+	g.stop()
 }
