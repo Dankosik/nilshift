@@ -6,6 +6,7 @@ import (
 
 	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 
@@ -34,6 +35,7 @@ func migrationOptions(path, expectedMode string) migrate.Options {
 	verifyMode := "SELECT mode = '" + expectedMode + "' FROM app.settlement_mode"
 	return migrate.Options{
 		Owner:           "payments",
+		Config:          postgres.Config{LockTimeoutMillis: 25},
 		Roles:           []string{"app", "worker"},
 		Base:            migrate.Input{FS: migrationFiles, VerifySQL: verifySQL},
 		Extra:           []migrate.Input{{FS: files, VerifySQL: verifyMode}},
