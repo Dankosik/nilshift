@@ -273,6 +273,7 @@ func TestCheckCommandAndServingDepsPrefixBoundaries(t *testing.T) {
 		{"serving_nats_prefix_non_collision_allowed", serving, "github.com/nats-io/nats.go2", false},
 		{"serving_payments_worker_prefix_non_collision_allowed", serving, testModulePrefix + "examples/payments/worker_extra", false},
 		{"serving_exact_payments_worker_rejected", serving, testModulePrefix + "examples/payments/worker", true},
+		{"tickets_api_worker_rejected", "examples/tickets/cmd/api", testModulePrefix + "examples/tickets/worker", true},
 		{"serving_exact_resendworker_rejected", serving, testModulePrefix + "internal/platform/mail/resendworker", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

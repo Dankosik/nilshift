@@ -48,7 +48,6 @@ var (
 		"internal/platform/mail/resend",
 		"internal/platform/mail/resendworker",
 		"internal/platform/mail/smtp",
-		"examples/payments/worker",
 	}
 	servingCommands = []string{
 		"examples/notes/cmd/notes",
@@ -200,7 +199,8 @@ func checkCommandDeps(modulePrefix, name, from string, deps []string) error {
 			continue
 		}
 		depRel, local := strings.CutPrefix(dep, modulePrefix)
-		if matchesPrefix(dep, "github.com/nats-io/nats.go") || (local && matchesPrefix(depRel, forbiddenLocalServingDeps...)) {
+		exampleWorker := strings.HasPrefix(depRel, "examples/") && strings.Contains(depRel+"/", "/worker/")
+		if matchesPrefix(dep, "github.com/nats-io/nats.go") || (local && (exampleWorker || matchesPrefix(depRel, forbiddenLocalServingDeps...))) {
 			return fmt.Errorf("%s links %s: serving commands cannot link background dependencies", name, dep)
 		}
 	}

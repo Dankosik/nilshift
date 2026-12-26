@@ -94,7 +94,7 @@ func New(cfg Config) (*Client, error) {
 	}
 	roots, err := tlsroots.Load(cmp.Or(cfg.CAFile, tlsroots.System))
 	if err != nil {
-		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
+		return nil, ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
 	}
 	opts := []gomail.Option{
 		gomail.WithPort(port),
@@ -115,7 +115,7 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Username != "" {
 		pass, err := secretfile.Read(cfg.PasswordFile)
 		if err != nil {
-			return nil, ErrConfig.File("PasswordFile", err, secretfile.ErrInvalid)
+			return nil, ErrConfig.Field("PasswordFile", configerr.FileReason(err, secretfile.ErrInvalid))
 		}
 		if !strict.CleanText(pass) {
 			return nil, ErrConfig.Field("PasswordFile", configerr.Invalid)

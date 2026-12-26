@@ -9,6 +9,8 @@ const (
 	ErrRenderFailed
 	ErrRecipientMissing
 	ErrSourceUnavailable
+	ErrDailyQuota
+	ErrMonthlyQuota
 )
 
 func (e Error) Error() string {
@@ -25,6 +27,10 @@ func (e Error) Error() string {
 		return "mail_recipient_missing"
 	case ErrSourceUnavailable:
 		return "mail_source_unavailable"
+	case ErrDailyQuota:
+		return "mail_daily_quota_exceeded"
+	case ErrMonthlyQuota:
+		return "mail_monthly_quota_exceeded"
 	}
 	return ""
 }
