@@ -3,6 +3,7 @@ package payworker
 import (
 	"context"
 	"strings"
+	"time"
 
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -33,6 +34,7 @@ type ChargeResult struct {
 	ProviderName     string
 	ProviderChargeID string
 	DeclineCode      string
+	PollAfter        time.Duration
 }
 
 func confirmsNotAccepted(res ChargeResult) bool {

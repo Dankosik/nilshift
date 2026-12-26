@@ -87,7 +87,9 @@ Rollback requires a build that enforces the declared mode and understands every 
 
 ### Overdue payments
 
-Confirmed processing keeps the reservation held. The settlement worker defers its next status inquiry without spending a retry attempt. It stops polling at the payment deadline and leaves the payment eligible for reconciliation. An inquiry already in flight can still establish a terminal result. A completed job alone does not establish settlement. Choose a polling interval that fits provider limits and the number of payments in flight.
+Confirmed processing keeps the reservation held. The settlement worker defers its next status inquiry without spending a retry attempt. A provider adapter can specify a positive delay with each processing response. Otherwise the worker uses the service default. Choose a delay that fits provider limits and the number of payments in flight.
+
+Routine polling stops at the payment deadline even when the requested delay is longer. The payment remains eligible for reconciliation. An inquiry already in flight can still establish a terminal result. A completed job alone does not establish settlement.
 
 Payments owns manual review. Use the read-only saga view to count uncertain or processing payments past their payment deadline and find the oldest delay. An overdue payment without a live settlement job gets one automatic status inquiry, even if queue history is missing. A scan takes one unlocked payment at a time. Size the scan cadence against the product backlog and provider limits.
 
