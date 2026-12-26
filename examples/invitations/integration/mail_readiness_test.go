@@ -224,18 +224,19 @@ func TestLocalMailReadiness(t *testing.T) {
 	}
 	probes(200)
 	waitSent(p, pending, 1)
+	site.exec(t, "ALTER VIEW app.invitation_mail_source RENAME COLUMN access_revoked TO revoked")
+	probes(503)
+	site.exec(t, "ALTER VIEW app.invitation_mail_source RENAME COLUMN revoked TO access_revoked")
+	probes(200)
 	site.exec(t, "REVOKE SELECT ON app.invitation_mail_source FROM invitations_worker")
 	probes(503)
 	site.exec(t, "GRANT SELECT ON app.invitation_mail_source TO invitations_worker")
 	probes(200)
 	site.exec(t, "REVOKE UPDATE (provider_message_id) ON app.mail_deliveries FROM invitations_worker")
 	probes(503)
-	req := site.signed(t, post(t, api, `{"email":"accepted@example.test"}`), "admin")
-	id := create(t, api, req)
-	var delivery string
+	delivery := createMail(`{"email":"accepted@example.test"}`)
 	var job int64
-	check(t, admin.QueryRow(ctx, `SELECT d.delivery_id, j.id FROM app.mail_deliveries d
-		JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text WHERE d.source_id=$1`, id).Scan(&delivery, &job))
+	check(t, admin.QueryRow(ctx, "SELECT id FROM app.river_job WHERE args->>'delivery_id'=$1", delivery).Scan(&job))
 	awaitSQLOrDone(t, ctx, admin, p.Done(), p.Wait, 15*time.Second, 15*time.Millisecond,
 		"SELECT state='retryable' AND attempt=1 FROM app.river_job WHERE id=$1", job)
 	accepted, ok := provider.byKey(delivery)

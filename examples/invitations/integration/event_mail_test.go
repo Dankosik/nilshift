@@ -595,7 +595,7 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 		"invitations-mail.test",
 	)
 	check(t, err)
-	defer outageConn.Close()
+	t.Cleanup(func() { _ = outageConn.Close() })
 
 	s.runSubscriberUntil(t, `SELECT EXISTS(SELECT FROM app.inbox WHERE event_id=$1)
 		AND EXISTS(SELECT FROM app.mail_deliveries WHERE source_id=$2 AND status='pending')`, rpcDownEventID, rpcDownID)
