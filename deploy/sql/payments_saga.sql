@@ -4,7 +4,7 @@
 -- WHERE overdue_for IS NOT NULL;
 -- The view owner needs SELECT on these app columns:
 --   payments(tenant_id, reservation_id, order_id, payment_id, status, created_at,
---     dispatch_count, inquiry_count, uncertain_since, pay_by, river_job_id, outcome_event_id, last_error_code)
+--     dispatch_count, inquiry_count, uncertain_since, pay_by, poll_until, river_job_id, outcome_event_id, last_error_code)
 --   payment_facts(tenant_id, reservation_id, order_id, payment_id, event_id, outcome, evidence_source)
 --   river_job(id, kind, queue, state, attempt, max_attempts, args, metadata)
 CREATE OR REPLACE VIEW diagnostics.payments_saga WITH (security_barrier = true) AS
@@ -35,9 +35,10 @@ SELECT
         WHEN oj.metadata -> 'publication' ->> 'sequence' ~ '^[1-9][0-9]*$'
             THEN oj.metadata -> 'publication' ->> 'sequence'
     END AS outbox_sequence,
-    CASE WHEN p.status IN ('uncertain', 'processing') AND p.pay_by <= now()
-        THEN now() - p.pay_by END AS overdue_for,
-    p.last_error_code IS NOT DISTINCT FROM 'payment_review' AS needs_review
+    CASE WHEN p.status IN ('uncertain', 'processing') AND coalesce(p.poll_until, p.pay_by) <= now()
+        THEN now() - coalesce(p.poll_until, p.pay_by) END AS overdue_for,
+    p.last_error_code IS NOT DISTINCT FROM 'payment_review' AS needs_review,
+    p.poll_until
 FROM app.payments AS p
 -- Before the first attempt use the newest matching job. Once the worker
 -- records an ID, a later enqueue must never stand in for a pruned job.

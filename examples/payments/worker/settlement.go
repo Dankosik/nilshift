@@ -90,27 +90,32 @@ func (s settlement) markProcessing(ctx context.Context, id string, res ChargeRes
 	var markedForReview bool
 	var pollUntil time.Time
 	err := postgres.Transact(persistCtx, s.pool, func(tx pgx.Tx) error {
-		var payBy, dbNow time.Time
+		var deadline, dbNow time.Time
 		var underReview bool
 		err := tx.QueryRow(persistCtx, `UPDATE app.payments
 			SET status = '`+string(paymentstate.StatusProcessing)+`', inquiry_count = inquiry_count + @inquiry_increment,
 				provider_name = @provider_name, provider_charge_id = @provider_charge_id,
+				poll_until = CASE
+					WHEN last_error_code = @review THEN poll_until
+					WHEN status = 'processing' THEN COALESCE(poll_until, pay_by)
+					ELSE clock_timestamp() + interval '15 minutes'
+				END,
 				last_error_code = CASE WHEN last_error_code = @review THEN last_error_code END,
 				river_job_id = CASE WHEN last_error_code = @review THEN river_job_id ELSE @river_job_id END
 			WHERE payment_id = @payment_id AND `+nonFinalPaymentSQL+`
 				AND `+processingProviderMatchSQL+`
-			RETURNING pay_by, clock_timestamp(), last_error_code IS NOT DISTINCT FROM @review`, pgx.StrictNamedArgs{
+			RETURNING COALESCE(poll_until, pay_by), clock_timestamp(), last_error_code IS NOT DISTINCT FROM @review`, pgx.StrictNamedArgs{
 			"payment_id":         id,
 			"provider_name":      res.ProviderName,
 			"provider_charge_id": res.ProviderChargeID,
 			"river_job_id":       write.jobID(),
 			"inquiry_increment":  write.inquiryIncrement,
 			"review":             paymentstate.ReviewCode,
-		}).Scan(&payBy, &dbNow, &underReview)
+		}).Scan(&deadline, &dbNow, &underReview)
 		if errors.Is(err, pgx.ErrNoRows) {
 			markedForReview, err = markReviewOnProviderConflict(persistCtx, tx, id, res, write.inquiryIncrement)
 		} else if err == nil && write.jobToComplete != nil && !underReview {
-			pollUntil = time.Now().Add(payBy.Sub(dbNow))
+			pollUntil = time.Now().Add(deadline.Sub(dbNow))
 		}
 		return err
 	})

@@ -117,7 +117,7 @@ type paymentRow struct {
 	currency, token string
 	amountMinor     int64
 	markedForReview bool
-	payByReached    bool
+	pollingEnded    bool
 }
 
 func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) error {
@@ -138,7 +138,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 		return nil
 	}
 
-	if row.status == paymentstate.StatusProcessing && row.payByReached {
+	if row.status == paymentstate.StatusProcessing && row.pollingEnded {
 		return nil
 	}
 	if row.status == paymentstate.StatusUncertain || row.status == paymentstate.StatusProcessing {
@@ -207,10 +207,11 @@ func (w *Worker) loadRow(ctx context.Context, id string) (paymentRow, error) {
 	var dbStatus string
 	err := w.Pool.QueryRow(ctx, `SELECT tenant_id::text, reservation_id::text, order_id::text,
 		amount_minor, currency, COALESCE(payment_token, ''), status,
-		dispatch_count, last_error_code IS NOT DISTINCT FROM '`+paymentstate.ReviewCode+`', pay_by <= clock_timestamp()
+		dispatch_count, last_error_code IS NOT DISTINCT FROM '`+paymentstate.ReviewCode+`',
+		COALESCE(poll_until, pay_by) <= clock_timestamp()
 		FROM app.payments WHERE payment_id = $1`, id).Scan(
 		&r.tenantID, &r.reservationID, &r.orderID, &r.amountMinor,
-		&r.currency, &r.token, &dbStatus, &r.dispatchCount, &r.markedForReview, &r.payByReached,
+		&r.currency, &r.token, &dbStatus, &r.dispatchCount, &r.markedForReview, &r.pollingEnded,
 	)
 	if err != nil {
 		return paymentRow{}, err

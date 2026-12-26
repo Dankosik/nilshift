@@ -54,7 +54,7 @@ func (s settlement) beginReviewInquiry(ctx context.Context, id string) (paymentI
 		SET last_error_code = '`+paymentstate.ReviewCode+`', inquiry_count = inquiry_count + 1
 		WHERE status IN `+reconcilableStatusesSQL+` AND payment_id = COALESCE($1::uuid, (
 			SELECT p.payment_id FROM app.payments p
-			WHERE p.status IN `+reconcilableStatusesSQL+` AND p.pay_by <= now()
+			WHERE p.status IN `+reconcilableStatusesSQL+` AND COALESCE(p.poll_until, p.pay_by) <= now()
 				AND p.last_error_code IS DISTINCT FROM '`+paymentstate.ReviewCode+`'
 				AND NOT EXISTS (SELECT FROM app.river_job j WHERE j.id = p.river_job_id
 					AND j.state NOT IN ('discarded', 'cancelled', 'completed'))
