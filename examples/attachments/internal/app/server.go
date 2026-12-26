@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"encoding/json/v2"
+	"errors"
 	"net/http"
 	"time"
 
@@ -66,6 +68,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (bea
 	routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
 	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
 		api.OperationCreateUpload: s.writes.Route(), api.OperationGetUpload: s.reads.Route(),
+		api.OperationConfirmUpload: s.writes.Route(),
 	}))
 	return bearerapi.Checks{Schema: s.schema, Access: s.access}, nil
 }
@@ -85,9 +88,18 @@ func policy(scopes ...string) *web.ActorPolicy[identity.Access] {
 }
 
 func problem(ctx context.Context, w http.ResponseWriter, err error) {
-	if !pgproblem.Handle(ctx, w, err) {
-		web.Error(w, err)
+	if pgproblem.Handle(ctx, w, err) {
+		return
 	}
+	if errors.Is(err, uploadExpired) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusGone)
+		_ = json.MarshalWrite(w, api.Problem{
+			Status: http.StatusGone, Code: string(api.KnownProblemCodeUploadExpired), Title: "Upload expired",
+		})
+		return
+	}
+	web.Error(w, err)
 }
 
 func (s *server) schema(ctx context.Context) error {
@@ -105,6 +117,8 @@ func (s *server) access(ctx context.Context) error {
  AND NOT current_setting('transaction_read_only')::boolean
  AND has_table_privilege('app.request_receipt','INSERT')
  AND has_table_privilege('app.attachment_upload','SELECT')
+ AND has_column_privilege('app.attachment_upload','state','UPDATE')
+ AND has_column_privilege('app.attachment_upload','confirmed_at','UPDATE')
  AND has_column_privilege('app.account','lock_anchor','UPDATE')
  AND has_column_privilege('app.ticket_member','lock_anchor','UPDATE')
  AND NOT EXISTS (

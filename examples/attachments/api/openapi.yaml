@@ -112,6 +112,56 @@ paths:
           $ref: '#/components/responses/Problem'
         default:
           $ref: '#/components/responses/Problem'
+  /v1/uploads/{uploadID}/confirm:
+    post:
+      operationId: confirmUpload
+      summary: Confirm a verified upload as its current author
+      description: |
+        Send no body or Idempotency-Key. After a lost reply or 500 outcome_unknown,
+        check the upload and repeat confirmation with the same ID. A confirmed
+        attachment keeps its original path after the upload deadline. On 409
+        conflict, finish uploading before confirming. On 410 upload_expired,
+        stop retrying this upload.
+      security:
+        - bearerAuth: [attachments.access, uploads.write]
+      parameters:
+        - name: uploadID
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Identifier'
+      responses:
+        '200':
+          description: The original attachment ID and relative download path
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Attachment'
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Problem'
+        '404':
+          $ref: '#/components/responses/Problem'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '410':
+          $ref: '#/components/responses/UploadExpired'
+        '500':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+        '504':
+          $ref: '#/components/responses/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
 components:
   securitySchemes:
     bearerAuth:
@@ -137,6 +187,15 @@ components:
         type: string
         enum: [no-store]
   responses:
+    UploadExpired:
+      description: upload_expired. The deadline passed before confirmation.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     Unauthorized:
       description: Authenticate as the original caller before continuing.
       headers:
@@ -211,6 +270,16 @@ components:
         uploadPath:
           type: string
           pattern: '^/v1/uploads/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/content$'
+    Attachment:
+      type: object
+      additionalProperties: false
+      required: [attachmentId, attachmentPath]
+      properties:
+        attachmentId:
+          $ref: '#/components/schemas/Identifier'
+        attachmentPath:
+          type: string
+          pattern: '^/v1/tickets/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/attachments/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/content$'
     UploadStatus:
       type: object
       additionalProperties: false
@@ -233,6 +302,8 @@ components:
         - not_found
         - method_not_allowed
         - request_timeout
+        - conflict
+        - upload_expired
         - idempotency_in_progress
         - too_large
         - unsupported_media_type

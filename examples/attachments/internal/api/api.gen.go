@@ -15,6 +15,7 @@ import (
 
 // Defines values for KnownProblemCode.
 const (
+	KnownProblemCodeConflict                   KnownProblemCode = "conflict"
 	KnownProblemCodeDependencyUnavailable      KnownProblemCode = "dependency_unavailable"
 	KnownProblemCodeForbidden                  KnownProblemCode = "forbidden"
 	KnownProblemCodeIdempotencyInProgress      KnownProblemCode = "idempotency_in_progress"
@@ -32,11 +33,14 @@ const (
 	KnownProblemCodeUnauthorized               KnownProblemCode = "unauthorized"
 	KnownProblemCodeUnavailable                KnownProblemCode = "unavailable"
 	KnownProblemCodeUnsupportedMediaType       KnownProblemCode = "unsupported_media_type"
+	KnownProblemCodeUploadExpired              KnownProblemCode = "upload_expired"
 )
 
 // Valid indicates whether the value is a known member of the KnownProblemCode enum.
 func (e KnownProblemCode) Valid() bool {
 	switch e {
+	case KnownProblemCodeConflict:
+		return true
 	case KnownProblemCodeDependencyUnavailable:
 		return true
 	case KnownProblemCodeForbidden:
@@ -71,6 +75,8 @@ func (e KnownProblemCode) Valid() bool {
 		return true
 	case KnownProblemCodeUnsupportedMediaType:
 		return true
+	case KnownProblemCodeUploadExpired:
+		return true
 	default:
 		return false
 	}
@@ -98,6 +104,12 @@ func (e UploadStatusState) Valid() bool {
 	default:
 		return false
 	}
+}
+
+// Attachment defines model for Attachment.
+type Attachment struct {
+	AttachmentID   Identifier `json:"attachmentId"`
+	AttachmentPath string     `json:"attachmentPath"`
 }
 
 // Created defines model for Created.
@@ -165,6 +177,13 @@ type MethodNotAllowed = Problem
 // reply, keep the request for reconciliation and stop automatic attempts.
 type Unauthorized = Problem
 
+// UploadExpired A 404 not_found response can conceal a resource. Stop on 403 forbidden.
+// On 503 unavailable or dependency_unavailable and 504 timeout, check
+// availability and the operation's recovery policy before retrying.
+// Never retry solely because of a 5xx. For an unknown code or an invalid
+// reply, keep the request for reconciliation and stop automatic attempts.
+type UploadExpired = Problem
+
 // CreateUploadParams defines parameters for CreateUpload.
 type CreateUploadParams struct {
 	// IdempotencyKey Send one nonzero UUID in double quotes, including both quotes in the header value.
@@ -182,6 +201,9 @@ type ServerInterface interface {
 	// GetUpload Read the current author's stored upload state
 	// (GET /v1/uploads/{uploadID})
 	GetUpload(w http.ResponseWriter, r *http.Request, uploadID Identifier)
+	// ConfirmUpload Confirm a verified upload as its current author
+	// (POST /v1/uploads/{uploadID}/confirm)
+	ConfirmUpload(w http.ResponseWriter, r *http.Request, uploadID Identifier)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -273,6 +295,32 @@ func (siw *ServerInterfaceWrapper) GetUpload(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// ConfirmUpload operation middleware
+func (siw *ServerInterfaceWrapper) ConfirmUpload(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "uploadID" -------------
+	var uploadID Identifier
+
+	err = runtime.BindStyledParameterWithOptions("simple", "uploadID", r.PathValue("uploadID"), &uploadID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "uploadID", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConfirmUpload(w, r, uploadID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -343,11 +391,13 @@ func (e *TooManyValuesForParamError) Error() string {
 }
 
 const (
-	OperationCreateUpload = "createUpload"
-	OperationGetUpload    = "getUpload"
+	OperationCreateUpload  = "createUpload"
+	OperationGetUpload     = "getUpload"
+	OperationConfirmUpload = "confirmUpload"
 )
 
 func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
 	handle("POST /v1/tickets/{ticketID}/uploads", OperationCreateUpload, []string{"attachments.access", "uploads.write"}, w.CreateUpload)
 	handle("GET /v1/uploads/{uploadID}", OperationGetUpload, []string{"attachments.access"}, w.GetUpload)
+	handle("POST /v1/uploads/{uploadID}/confirm", OperationConfirmUpload, []string{"attachments.access", "uploads.write"}, w.ConfirmUpload)
 }

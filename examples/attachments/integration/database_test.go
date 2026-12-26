@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"example.com/backend/examples/attachments/internal/cleanup"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -86,13 +87,11 @@ func TestUploadSchema(t *testing.T) {
 	ctx := t.Context()
 	tx, err := worker.Begin(ctx)
 	check(t, err)
-	var key string
-	check(t, tx.QueryRow(ctx, `WITH due AS (
- SELECT upload_id FROM app.attachment_upload WHERE state IN ('open','verified') AND expires_at <= clock_timestamp()
- ORDER BY expires_at,upload_id LIMIT 1 FOR UPDATE SKIP LOCKED)
- UPDATE app.attachment_upload SET state='expired' WHERE upload_id IN (SELECT upload_id FROM due)
- AND state IN ('open','verified') AND expires_at <= clock_timestamp() RETURNING object_key`).Scan(&key))
-	if key != "fixture" {
+	count, err := cleanup.Expire(ctx, tx, 1)
+	check(t, err)
+	var expired bool
+	check(t, tx.QueryRow(ctx, `SELECT state='expired' FROM app.attachment_upload WHERE object_key='fixture'`).Scan(&expired))
+	if count != 1 || !expired {
 		t.Fatal("wrong expiry target")
 	}
 	check(t, postgres.Rollback(ctx, tx))

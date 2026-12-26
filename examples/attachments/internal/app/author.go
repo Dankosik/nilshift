@@ -24,6 +24,7 @@ const (
 	ticketSQL   = `SELECT a.tenant_id,a.account_id` + authorJoin + authorWhere + `AND m.ticket_id=$3`
 	uploadJoin  = authorJoin + `JOIN app.attachment_upload u ON u.tenant_id=m.tenant_id AND u.ticket_id=m.ticket_id
  AND u.created_by=m.account_id` + authorWhere + `AND u.upload_id=$3`
+	lockedUploadJoin = uploadJoin + ` FOR SHARE OF a,m FOR UPDATE OF u`
 )
 
 func conceal(err error) error {
@@ -50,13 +51,20 @@ func status(ctx context.Context, db idempotency.RowQuerier, caller identity.Acce
 	return upload, conceal(err)
 }
 
-func (s *server) GetUpload(w http.ResponseWriter, r *http.Request, id api.Identifier) {
-	caller, ok := s.reads.RequireActor(w, r)
-	if !ok || !web.NoBody(w, r) {
-		return
+func uploadRequest(w http.ResponseWriter, r *http.Request, id api.Identifier) bool {
+	if !web.NoBody(w, r) {
+		return false
 	}
 	if !strict.ValidUUID(id) || r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
 		web.Problem(w, http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (s *server) GetUpload(w http.ResponseWriter, r *http.Request, id api.Identifier) {
+	caller, ok := s.reads.RequireActor(w, r)
+	if !ok || !uploadRequest(w, r, id) {
 		return
 	}
 	ctx, cancel := budget.OperationContext(r.Context(), readTimeout)
