@@ -49,7 +49,8 @@ const requiredColumnSQL = `attnotnull AND EXISTS (
 )`
 
 func (inv Invitations) CheckSchema(ctx context.Context) error {
-	return inv.observer().CheckPredicate(ctx, "schema", `SELECT count(*) = 22 FROM pg_catalog.pg_attribute
+	start := time.Now()
+	err := postgres.CheckAccess(ctx, inv.DB, `SELECT count(*) = 22 FROM pg_catalog.pg_attribute
 		WHERE NOT attisdropped AND `+requiredColumnSQL+` AND CASE attrelid
 		WHEN 'app.invitations'::regclass THEN
 			(attname IN ('id', 'team_id', 'created_by') AND atttypid = 'uuid'::regtype)
@@ -67,6 +68,10 @@ func (inv Invitations) CheckSchema(ctx context.Context) error {
 			(attname IN ('team_id', 'account_id') AND atttypid = 'uuid'::regtype)
 			OR (attname IN ('active', 'can_invite', 'can_read_invitations') AND atttypid = 'boolean'::regtype)
 		END`)
+	if err == nil {
+		err = idempotency.CheckSaveSchema(ctx, inv.DB)
+	}
+	return inv.observer().Observe(ctx, "schema", start, err)
 }
 
 func (inv Invitations) CheckStoreAccess(ctx context.Context) error {

@@ -76,12 +76,19 @@ func (saved Receipt) Match(match Match) (Receipt, error) {
 	return saved, nil
 }
 
-func SaveTx(ctx context.Context, tx pgx.Tx, scope Scope, candidate Receipt) (receipt Receipt, inserted bool, err error) {
-	tag, err := tx.Exec(ctx, `INSERT INTO app.request_receipt
+const saveSQL = `INSERT INTO app.request_receipt
 		(tenant_id, principal_id, operation, idempotency_key, comparison_version,
 		 intent, response_version, http_status, response)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		ON CONFLICT (tenant_id, principal_id, operation, idempotency_key) DO NOTHING`,
+		ON CONFLICT (tenant_id, principal_id, operation, idempotency_key) DO NOTHING`
+
+func CheckSaveSchema(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, "EXPLAIN "+saveSQL, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	return err
+}
+
+func SaveTx(ctx context.Context, tx pgx.Tx, scope Scope, candidate Receipt) (receipt Receipt, inserted bool, err error) {
+	tag, err := tx.Exec(ctx, saveSQL,
 		scope.TenantID, scope.PrincipalID, scope.Operation, scope.Key, candidate.ComparisonVersion,
 		candidate.Intent, candidate.ResponseVersion, candidate.HTTPStatus, candidate.Response)
 	if err != nil {

@@ -44,6 +44,20 @@ func TestInvitationRequiredEmail(t *testing.T) {
 }
 
 func TestInvitationHistory(t *testing.T) {
+	t.Run("receipt conflict target", func(t *testing.T) {
+		site := newSite(t)
+		ctx := t.Context()
+		opened, err := svc.Profile(svc.NoDelivery).Open(site.App)
+		check(t, err)
+		t.Cleanup(opened.Close)
+		check(t, opened.CheckStartup(ctx))
+		site.exec(t, "ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey")
+		if err := opened.CheckStartup(ctx); err == nil {
+			t.Fatal("creation admitted without a unique receipt key")
+		}
+		site.exec(t, "ALTER TABLE app.request_receipt ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)")
+		check(t, opened.CheckStartup(ctx))
+	})
 	t.Run("repeat", func(t *testing.T) {
 		db := startDB(t)
 		migrateInvitations(t, db.Cluster, invitations.Migrations(), 0)

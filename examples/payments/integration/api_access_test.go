@@ -152,6 +152,11 @@ func TestPaymentsAPIAccess(t *testing.T) {
 	exec("ALTER TABLE app.payments VALIDATE CONSTRAINT amount_required")
 	check(t, paymentSvc.CheckStartup(ctx))
 	assertPayment(t, api.URL+location, "pending", "1")
+	exec("ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey")
+	if err := paymentSvc.CheckStartup(ctx); err == nil {
+		t.Fatal("payment creation admitted without a unique receipt key")
+	}
+	exec("ALTER TABLE app.request_receipt ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)")
 	_, _, stop := startBackground(t, ctx, func(ctx context.Context) error { return app.Run(ctx, cfg) })
 	restarted := "http://" + cfg.ListenOn
 	waitReady(t, restarted)

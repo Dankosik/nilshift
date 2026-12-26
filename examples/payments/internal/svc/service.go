@@ -153,6 +153,9 @@ func (s *Service) CheckStartup(ctx context.Context) error {
 			OR (attname IN ('comparison_version','response_version','http_status') AND atttypid = 'bigint'::regtype)
 			OR (attname IN ('intent','response') AND atttypid = 'jsonb'::regtype)
 		END`)
+	if err == nil {
+		err = idempotency.CheckSaveSchema(ctx, s.Pool)
+	}
 	return s.db().Observe(ctx, "schema", start, err)
 }
 
