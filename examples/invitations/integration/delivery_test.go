@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"example.com/backend/examples/invitations/jobs/deliveryschema"
 	"example.com/backend/examples/invitations/jobs/resendhook"
 	"example.com/backend/internal/platform/mail/migrate"
+	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/webhook/svix/svixtest"
@@ -133,6 +135,67 @@ func TestResendDeliveryFacts(t *testing.T) {
 		if before != s.mailSrv.callsTotal() {
 			t.Fatal("bound delivery queried provider")
 		}
+	})
+	t.Run("lost reply fails on changed payload", func(t *testing.T) {
+		id := s.createInvitation(t, uuid.New().String(), trackedRecipient)
+		s.mailSrv.queue(id, stubMailAction{dropAfterAccept: true})
+		drift := *s
+		drift.mailWorker.PrepareTx = func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
+			p, err := s.mailWorker.PrepareTx(ctx, tx, d)
+			if _, accepted := s.mailSrv.byKey(d.ID); accepted {
+				p = p.WithReplyTo("changed@example.test")
+			}
+			return p, err
+		}
+		drift.runUntil(t, s.client, `SELECT status='failed' AND provider_message_id IS NULL FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+		m, ok := s.mailSrv.byKey(id)
+		if !ok || s.mailSrv.callsFor(id) != 2 {
+			t.Fatal("expected one technical retry with original key")
+		}
+		n := signedDelivery(t, tracker, id, m.ID, trackedRecipient)
+		ctx := t.Context()
+		o, err := tracker.Prepare(ctx, s.pool, n.SourceID, n.Delivery, true)
+		check(t, err)
+		rollback := errors.New("rollback")
+		err = postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
+			d, err := o.Inspect(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if d.Outcome != delivery.Ready {
+				return errors.New("expected a safe redrive")
+			}
+			var clean bool
+			if err := tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM app.resend_bindings WHERE delivery_id=$1)`, id).Scan(&clean); err != nil {
+				return err
+			}
+			if !clean {
+				return errors.New("inspection bound an email")
+			}
+			d, err = o.Apply(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if d.Outcome != delivery.Applied {
+				return errors.New("expected recovery")
+			}
+			return rollback
+		})
+		if !errors.Is(err, rollback) {
+			t.Fatalf("expected rollback, got %v", err)
+		}
+		s.assertSQL(t, `SELECT provider_message_id IS NULL AND NOT EXISTS(SELECT FROM app.resend_bindings WHERE delivery_id=$1)
+			AND NOT EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1) FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+		applyNotice(t, s, tracker, n, true, delivery.Applied)
+		check(t, postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
+			d, err := o.Inspect(ctx, tx)
+			if err == nil && d.Outcome != delivery.AlreadyApplied {
+				return errors.New("duplicate redrive allowed")
+			}
+			return err
+		}))
+		s.assertSQL(t, `SELECT status='failed' AND last_error_code='mail_permanent' AND provider_message_id=$2 AND attempt_count=2
+			FROM app.mail_deliveries JOIN app.mail_delivered USING(delivery_id) WHERE delivery_id=$1`, id, m.ID)
 	})
 	t.Run("status only", func(t *testing.T) {
 		ctx := t.Context()

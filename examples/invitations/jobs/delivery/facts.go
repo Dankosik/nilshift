@@ -16,6 +16,7 @@ import (
 type Outcome string
 
 const (
+	Ready          Outcome = "ready"
 	Applied        Outcome = "applied"
 	AlreadyApplied Outcome = "already_applied"
 	Blocked        Outcome = "blocked"
@@ -98,7 +99,7 @@ func (t Tracker) Prepare(ctx context.Context, pool *pgxpool.Pool, sourceID strin
 	return o, nil
 }
 
-func (o Observation) Apply(ctx context.Context, tx pgx.Tx) (Decision, error) {
+func (o Observation) Inspect(ctx context.Context, tx pgx.Tx) (Decision, error) {
 	if o.recipients == nil {
 		return Decision{Outcome: Blocked, Reason: "invalid_source_or_projection"}, nil
 	}
@@ -123,10 +124,13 @@ func (o Observation) Apply(ctx context.Context, tx pgx.Tx) (Decision, error) {
 		return Decision{}, err
 	}
 	var recipient resendhook.Witness
-	var provider, localID, holdReason string
-	err = tx.QueryRow(ctx, `SELECT a.recipient,coalesce(d.provider_name,''),coalesce(d.provider_message_id,''),coalesce(a.hold_reason,'')
+	var provider, localID, holdReason, boundID string
+	var delivered bool
+	err = tx.QueryRow(ctx, `SELECT a.recipient,coalesce(d.provider_name,''),coalesce(d.provider_message_id,''),coalesce(a.hold_reason,''),
+		coalesce(b.email_id,''), EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1)
 		FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
-		WHERE delivery_id=$1 AND a.source_id=$2`, id, source).Scan(&recipient, &provider, &localID, &holdReason)
+		LEFT JOIN app.resend_bindings b USING(delivery_id)
+		WHERE delivery_id=$1 AND a.source_id=$2`, id, source).Scan(&recipient, &provider, &localID, &holdReason, &boundID, &delivered)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -137,21 +141,32 @@ func (o Observation) Apply(ctx context.Context, tx pgx.Tx) (Decision, error) {
 		return blocked(ctx, tx, id, "tag_conflict")
 	case !o.recipients.Match(recipient, n.Recipient):
 		return blocked(ctx, tx, id, "recipient_conflict")
-	case (provider != "" && provider != "resend") || (localID != "" && localID != n.EmailID):
+	case (provider != "" && provider != "resend") || (localID != "" && localID != n.EmailID) || (boundID != "" && boundID != n.EmailID):
 		return blocked(ctx, tx, id, "email_conflict")
-	case localID == "" && o.recovery.Outcome != Applied:
+	case delivered:
+		return Decision{Outcome: AlreadyApplied, DeliveryID: id}, nil
+	case localID == "" && boundID == "" && o.recovery.Outcome != Applied:
 		result := o.recovery
 		result.DeliveryID = id
 		return result, hold(ctx, tx, id, result.Reason)
 	}
-	ok, err := bind(ctx, tx, id, source, n.EmailID)
+	return Decision{Outcome: Ready, DeliveryID: id}, nil
+}
+
+func (o Observation) Apply(ctx context.Context, tx pgx.Tx) (Decision, error) {
+	d, err := o.Inspect(ctx, tx)
+	if err != nil || d.Outcome != Ready {
+		return d, err
+	}
+	id := d.DeliveryID
+	ok, err := bind(ctx, tx, id, o.recipients.SourceID(), o.notice.EmailID)
 	if err != nil {
 		return Decision{}, err
 	}
 	if !ok {
 		return blocked(ctx, tx, id, "email_conflict")
 	}
-	return record(ctx, tx, id, n)
+	return record(ctx, tx, id, o.notice)
 }
 
 func blocked(ctx context.Context, tx pgx.Tx, id, reason string) (Decision, error) {
