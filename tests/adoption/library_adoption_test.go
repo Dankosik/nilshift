@@ -268,6 +268,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"internal/platform/postgres",
 		"internal/platform/redis",
 		"internal/platform/worker",
+		"internal/platform/workerhttp",
 	}
 
 	for _, product := range []*adoptedStandalone{full, selected} {
