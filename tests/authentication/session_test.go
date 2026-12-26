@@ -218,11 +218,11 @@ func (s authSuite) testPruneSkipsLockedRowsAndDeletesInBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if n, _, err := browser.PreviewSessions(ctx, rep.pool); err != nil || n != 1005 {
+	if n, _, err := browser.PreviewExpiredSessions(ctx, rep.pool); err != nil || n != 1005 {
 		t.Fatalf("preview with a locked row = %d, %v", n, err)
 	}
-	if n, err := browser.PruneSessions(ctx, rep.pool); err != nil || n != 1004 {
-		t.Fatalf("PruneSessions with locked expired row = %d, %v", n, err)
+	if n, err := browser.PruneExpiredSessions(ctx, rep.pool); err != nil || n != 1004 {
+		t.Fatalf("PruneExpiredSessions with locked expired row = %d, %v", n, err)
 	}
 	var sessions int
 	if err := f.pool.QueryRow(ctx, "SELECT count(*) FROM identity_sessions").Scan(&sessions); err != nil || sessions != 2 {
@@ -231,11 +231,11 @@ func (s authSuite) testPruneSkipsLockedRowsAndDeletesInBatches(t *testing.T) {
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := browser.PruneSessions(ctx, rep.pool); err != nil || n != 1 {
-		t.Fatalf("PruneSessions after unlock = %d, %v", n, err)
+	if n, err := browser.PruneExpiredSessions(ctx, rep.pool); err != nil || n != 1 {
+		t.Fatalf("PruneExpiredSessions after unlock = %d, %v", n, err)
 	}
-	if n, err := browser.PruneSessions(ctx, rep.pool); err != nil || n != 0 {
-		t.Fatalf("repeated PruneSessions = %d, %v", n, err)
+	if n, err := browser.PruneExpiredSessions(ctx, rep.pool); err != nil || n != 0 {
+		t.Fatalf("repeated PruneExpiredSessions = %d, %v", n, err)
 	}
 	if err := f.pool.QueryRow(ctx, "SELECT count(*) FROM identity_sessions").Scan(&sessions); err != nil || sessions != 1 {
 		t.Fatalf("sessions after unlock = %d, want 1 (%v)", sessions, err)
@@ -273,7 +273,7 @@ func (s authSuite) testPruneSkipsLockedRowsAndDeletesInBatches(t *testing.T) {
 		if _, err := f.pool.Exec(ctx, "UPDATE identity_sessions SET idle_until=statement_timestamp()"); err != nil {
 			t.Fatal(err)
 		}
-		if n, err := browser.PruneSessions(ctx, rep.pool); err != nil || n != 1 {
+		if n, err := browser.PruneExpiredSessions(ctx, rep.pool); err != nil || n != 1 {
 			t.Fatalf("cleanup during pending touch = %d, %v", n, err)
 		}
 		release()

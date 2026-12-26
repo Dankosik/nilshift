@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/browser-confirm"
+	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -60,7 +60,7 @@ func testSessionCleanup(t *testing.T, cluster *pgtest.Cluster, app *pgxpool.Pool
 	if _, err := lock.Exec(ctx, "LOCK TABLE identity_sessions IN SHARE MODE"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := browserconfirm.RunSessionCleanup(ctx, app, "execute", 100*time.Millisecond)
+	got, err := browser.RunSessionCleanup(ctx, app, "execute", 100*time.Millisecond)
 	if !errors.Is(err, context.DeadlineExceeded) || got.Outcome != "canceled" || !got.LastSuccessAt.IsZero() || ctx.Err() != nil {
 		t.Fatalf("blocked cleanup = %+v, %v", got, err)
 	}
@@ -85,9 +85,9 @@ func testSessionCleanup(t *testing.T, cluster *pgtest.Cluster, app *pgxpool.Pool
 		t.Fatal(err)
 	}
 	defer writer.Close()
-	got, err = browserconfirm.RunSessionCleanup(run, writer, "execute", 5*time.Second)
-	if !errors.Is(err, context.Canceled) || got.Outcome != "canceled" || got.DeletedCount == nil ||
-		*got.DeletedCount != 1000 || !got.LastSuccessAt.IsZero() {
+	got, err = browser.RunSessionCleanup(run, writer, "execute", 5*time.Second)
+	if !errors.Is(err, context.Canceled) || got.Outcome != "canceled" || got.ConfirmedDeletedCount == nil ||
+		*got.ConfirmedDeletedCount != 1000 || !got.LastSuccessAt.IsZero() {
 		t.Fatalf("canceled after first commit = %+v, %v", got, err)
 	}
 	remaining(5)
@@ -99,18 +99,18 @@ func testSessionCleanup(t *testing.T, cluster *pgtest.Cluster, app *pgxpool.Pool
 		wg.Wait()
 	}()
 	wg.Go(func() {
-		got, err = browserconfirm.RunSessionCleanup(ctx, writer, "execute", 5*time.Second)
+		got, err = browser.RunSessionCleanup(ctx, writer, "execute", 5*time.Second)
 	})
 	gate.Wait(t)
 	remaining(0)
 	gate.Drop()
 	wg.Wait()
-	if !errors.Is(err, postgres.ErrCommitUnknown) || got.Outcome != "unknown" || got.DeletedCount == nil ||
-		*got.DeletedCount != 0 || !got.LastSuccessAt.IsZero() {
+	if !errors.Is(err, postgres.ErrCommitUnknown) || got.Outcome != "unknown" || got.ConfirmedDeletedCount == nil ||
+		*got.ConfirmedDeletedCount != 0 || !got.LastSuccessAt.IsZero() {
 		t.Fatalf("lost confirmation = %+v, %v", got, err)
 	}
-	got, err = browserconfirm.RunSessionCleanup(ctx, app, "execute", time.Second)
-	if err != nil || got.Outcome != "ok" || got.DeletedCount == nil || *got.DeletedCount != 0 || got.LastSuccessAt.IsZero() {
+	got, err = browser.RunSessionCleanup(ctx, app, "execute", time.Second)
+	if err != nil || got.Outcome != "ok" || got.ConfirmedDeletedCount == nil || *got.ConfirmedDeletedCount != 0 || got.LastSuccessAt.IsZero() {
 		t.Fatalf("empty retry = %+v, %v", got, err)
 	}
 }

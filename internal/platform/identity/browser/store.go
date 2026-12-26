@@ -17,7 +17,8 @@ import (
 
 const (
 	pruneBatch     = 1000
-	expiredSession = `LEAST(idle_until, absolute_until) <= statement_timestamp()`
+	sessionExpiry  = `LEAST(idle_until, absolute_until)`
+	expiredSession = sessionExpiry + ` <= statement_timestamp()`
 	activeSession  = `idle_until > clock_timestamp() AND absolute_until > clock_timestamp()`
 	readyQuery     = `SELECT NOT pg_is_in_recovery()
 		AND NOT current_setting('transaction_read_only')::boolean
@@ -158,12 +159,12 @@ func dbErr(ctx context.Context) error {
 	return identity.ErrUnavailable
 }
 
-func PreviewSessions(ctx context.Context, pool *pgxpool.Pool) (eligible int64, oldestSeconds *float64, err error) {
+func PreviewExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (eligible int64, oldestSeconds *float64, err error) {
 	if pool == nil {
 		return 0, nil, identity.ErrUnavailable
 	}
 	const query = `SELECT count(*),
-			extract(epoch FROM statement_timestamp() - min(LEAST(idle_until, absolute_until)))::float8
+			extract(epoch FROM statement_timestamp() - min(` + sessionExpiry + `))::float8
 		FROM identity_sessions WHERE ` + expiredSession + `
 		HAVING NOT pg_is_in_recovery()`
 	if err := pool.QueryRow(ctx, query).Scan(&eligible, &oldestSeconds); err != nil {
@@ -172,7 +173,7 @@ func PreviewSessions(ctx context.Context, pool *pgxpool.Pool) (eligible int64, o
 	return eligible, oldestSeconds, nil
 }
 
-func PruneSessions(ctx context.Context, pool *pgxpool.Pool) (confirmed int64, err error) {
+func PruneExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (confirmed int64, err error) {
 	const query = `WITH batch AS (
 			SELECT cookie_hash FROM identity_sessions
 			WHERE ` + expiredSession + `

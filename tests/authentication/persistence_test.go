@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/examples/browser-confirm"
 	"example.com/backend/internal/platform/identity/browser"
 )
 
@@ -73,33 +72,33 @@ func (s authSuite) testIdleAndAbsoluteExpiryAndSelectiveCleanup(t *testing.T) {
 	expect(t, f.api, post(confirm, active, `{"value":5}`), http.StatusUnauthorized)
 	live := f.login(t, "live")
 	f.count(t, "SELECT count(*) FROM identity_sessions", 3)
-	invalid, err := browserconfirm.RunSessionCleanup(t.Context(), f.pool, live.Value, time.Second)
+	invalid, err := browser.RunSessionCleanup(t.Context(), f.pool, live.Value, time.Second)
 	if err == nil || invalid.Mode != "invalid" || invalid.Outcome != "error" {
 		t.Fatal("invalid cleanup mode did not fail closed")
 	}
-	if got, err := browserconfirm.RunSessionCleanup(t.Context(), f.pool, "execute", 0); err == nil || got.Outcome != "error" {
+	if got, err := browser.RunSessionCleanup(t.Context(), f.pool, "execute", 0); err == nil || got.Outcome != "error" {
 		t.Fatal("cleanup without a budget did not fail closed")
 	}
-	off, err := browserconfirm.RunSessionCleanup(t.Context(), nil, "off", 0)
+	off, err := browser.RunSessionCleanup(t.Context(), nil, "off", 0)
 	if err != nil || off.Outcome != "skipped" || off.EligibleCount != nil || !off.LastSuccessAt.IsZero() {
 		t.Fatalf("disabled cleanup = %+v, %v", off, err)
 	}
-	preview, err := browserconfirm.RunSessionCleanup(t.Context(), f.pool, "preview", time.Second)
+	preview, err := browser.RunSessionCleanup(t.Context(), f.pool, "preview", time.Second)
 	if err != nil || preview.Outcome != "ok" || preview.EligibleCount == nil || *preview.EligibleCount != 2 ||
 		preview.OldestEligibleSeconds == nil || *preview.OldestEligibleSeconds < 3600 || *preview.OldestEligibleSeconds > 3660 ||
-		preview.DeletedCount != nil || !preview.LastSuccessAt.IsZero() {
+		preview.ConfirmedDeletedCount != nil || !preview.LastSuccessAt.IsZero() {
 		t.Fatalf("preview = %+v, %v", preview, err)
 	}
 	f.count(t, "SELECT count(*) FROM identity_sessions", 3)
-	result, err := browserconfirm.RunSessionCleanup(t.Context(), f.pool, "execute", time.Second)
-	if err != nil || result.Mode != "execute" || result.Outcome != "ok" || result.DeletedCount == nil ||
-		*result.DeletedCount != 2 || result.LastSuccessAt.IsZero() || result.DurationSeconds <= 0 {
+	result, err := browser.RunSessionCleanup(t.Context(), f.pool, "execute", time.Second)
+	if err != nil || result.Mode != "execute" || result.Outcome != "ok" || result.ConfirmedDeletedCount == nil ||
+		*result.ConfirmedDeletedCount != 2 || result.LastSuccessAt.IsZero() || result.DurationSeconds <= 0 {
 		t.Fatalf("cleanup = %+v, %v", result, err)
 	}
 	f.count(t, "SELECT count(*) FROM identity_sessions", 1)
 	checkSession(t, f.api, live)
 	expect(t, f.api, post(confirm, live, `{"value":6}`), http.StatusOK)
-	report, err := json.Marshal([]browserconfirm.SessionCleanupResult{invalid, off, preview, result})
+	report, err := json.Marshal([]browser.SessionCleanupResult{invalid, off, preview, result})
 	if err != nil || !bytes.Contains(report, []byte(`"eligible_count":2`)) || !bytes.Contains(report, []byte(`"deleted_count":2`)) {
 		t.Fatal("cleanup report missing confirmed aggregate counts")
 	}
@@ -110,7 +109,7 @@ func (s authSuite) testIdleAndAbsoluteExpiryAndSelectiveCleanup(t *testing.T) {
 			t.Fatal("session credential or hash exposed in cleanup report")
 		}
 	}
-	preview, err = browserconfirm.RunSessionCleanup(t.Context(), f.pool, "preview", time.Second)
+	preview, err = browser.RunSessionCleanup(t.Context(), f.pool, "preview", time.Second)
 	if err != nil || preview.EligibleCount == nil || *preview.EligibleCount != 0 || preview.OldestEligibleSeconds != nil {
 		t.Fatalf("empty preview = %+v, %v", preview, err)
 	}
@@ -183,7 +182,7 @@ func (s authSuite) testLoginSucceedsAfterPriorSessionPrunedOrRevoked(t *testing.
 			callback := f.idp.Authorize(t, location, "employee", "device-b")
 			switch cause {
 			case "expired-pruned":
-				if _, err := browser.PruneSessions(t.Context(), f.pool); err != nil {
+				if _, err := browser.PruneExpiredSessions(t.Context(), f.pool); err != nil {
 					t.Fatal(err)
 				}
 			case "backchannel-revoked":

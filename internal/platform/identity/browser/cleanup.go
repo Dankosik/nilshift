@@ -1,4 +1,4 @@
-package browserconfirm
+package browser
 
 import (
 	"context"
@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/postgres"
 )
 
@@ -17,7 +16,7 @@ type SessionCleanupResult struct {
 	DurationSeconds       float64   `json:"duration_seconds"`
 	EligibleCount         *int64    `json:"eligible_count,omitzero"`
 	OldestEligibleSeconds *float64  `json:"oldest_eligible_seconds,omitzero"`
-	DeletedCount          *int64    `json:"deleted_count,omitzero"`
+	ConfirmedDeletedCount *int64    `json:"deleted_count,omitzero"`
 	LastSuccessAt         time.Time `json:"last_success_at,omitzero"`
 }
 
@@ -42,13 +41,13 @@ func RunSessionCleanup(ctx context.Context, pool *pgxpool.Pool, mode string, bud
 	defer cancel()
 	var count int64
 	if mode == "preview" {
-		count, result.OldestEligibleSeconds, err = browser.PreviewSessions(ctx, pool)
+		count, result.OldestEligibleSeconds, err = PreviewExpiredSessions(ctx, pool)
 		if err == nil {
 			result.EligibleCount = &count
 		}
 	} else {
-		count, err = browser.PruneSessions(ctx, pool)
-		result.DeletedCount = &count
+		count, err = PruneExpiredSessions(ctx, pool)
+		result.ConfirmedDeletedCount = &count
 		if err == nil {
 			result.LastSuccessAt = time.Now().UTC()
 		}

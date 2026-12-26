@@ -93,7 +93,7 @@ func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 			t.Fatalf("ready returned true after revoking %s on %s", revoke.priv, revoke.table)
 		}
 		if revoke.table == "identity_sessions" {
-			got, err := browserconfirm.RunSessionCleanup(ctx, rolePool, "execute", time.Second)
+			got, err := browser.RunSessionCleanup(ctx, rolePool, "execute", time.Second)
 			if !errors.Is(err, identity.ErrUnavailable) || got.Outcome != "error" || !got.LastSuccessAt.IsZero() {
 				t.Fatalf("cleanup without DELETE = %+v, %v", got, err)
 			}
