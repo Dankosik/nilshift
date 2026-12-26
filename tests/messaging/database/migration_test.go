@@ -18,7 +18,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"example.com/backend/internal/platform/idempotency/migrate"
+	"example.com/backend/internal/platform/identity/browser/migrate"
+	"example.com/backend/internal/platform/inbox/migrate"
 	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/mail/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -330,7 +334,7 @@ func TestPlatformSnapshots(t *testing.T) {
 		"00004_sessions_app.sql": snapshot("identity/browser/grant_app.sql"),
 	}
 	checks := func(extra ...string) []string {
-		return append([]string{migrate.VerifyReceiptSQL, migrate.VerifyInboxSQL, migrate.VerifySessionsSQL}, extra...)
+		return append([]string{idempotencymigrate.VerifyReceiptSQL, inboxmigrate.VerifyInboxSQL, browsermigrate.VerifySessionsSQL}, extra...)
 	}
 	o := migrate.Options{
 		Owner: "service", Roles: []string{"app", "worker"}, Config: c.Config("service_migrator"),
@@ -353,7 +357,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	files["00005_river.sql"] = snapshot("jobs/migrate/schema.sql")
 	files["00006_mail.sql"] = snapshot("mail/enqueue/schema.sql")
 	o.River = jobsmigrate.Apply
-	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerOnlySQL, migrate.VerifyMailDeliveryOnlySQL)
+	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerOnlySQL, mailmigrate.VerifyMailDeliveryOnlySQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add worker: applied=%d err=%v", n, err)
 	}
@@ -363,7 +367,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	sql(t, worker, "SELECT * FROM app.mail_deliveries")
 	files["00007_enqueue_app.sql"] = snapshot("jobs/migrate/enqueue_app.sql")
 	files["00008_mail_app.sql"] = snapshot("mail/enqueue/enqueue_app.sql")
-	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, migrate.VerifyMailWithAppEnqueueSQL)
+	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, mailmigrate.VerifyMailWithAppEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add API producer: applied=%d err=%v", n, err)
 	}
@@ -375,7 +379,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	deny(t, app, "SELECT * FROM app.mail_deliveries")
 	deny(t, app, "CREATE TABLE app.unexpected(id integer)")
 	files["00009_mail_worker.sql"] = snapshot("mail/enqueue/enqueue_worker.sql")
-	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, migrate.VerifyMailWithAppAndWorkerEnqueueSQL)
+	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, mailmigrate.VerifyMailWithAppAndWorkerEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("add worker producer: applied=%d err=%v", n, err)
 	}

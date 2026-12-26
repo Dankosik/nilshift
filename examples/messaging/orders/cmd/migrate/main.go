@@ -2,6 +2,7 @@ package main
 
 import (
 	"example.com/backend/examples/messaging/orders"
+	"example.com/backend/internal/platform/idempotency/migrate"
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
@@ -12,6 +13,6 @@ func main() {
 		Roles:           []string{"app", "worker"},
 		Base:            migrate.Input{FS: orders.MigrationsFS, VerifySQL: orders.VerifySQL},
 		River:           jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL, migrate.VerifyReceiptSQL},
+		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL, idempotencymigrate.VerifyReceiptSQL},
 	}.Main()
 }
