@@ -59,6 +59,9 @@ func TestOrdersRelayPublicationBindingAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer app.Close()
+	if err := (rehearsal.Store{Pool: app}).CheckReplay(ctx); err != nil {
+		t.Fatal(err)
+	}
 	prepared := make(chan func(context.Context) bool, 1)
 	r.Prepare = func(_ context.Context, ready func(context.Context) bool) error {
 		prepared <- ready
