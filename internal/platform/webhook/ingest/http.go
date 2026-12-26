@@ -76,19 +76,16 @@ func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitR
 			return
 		}
 		n := verify(r.Header, body)
-		switch {
-		case n.Status == Incompatible:
-			outcome = "incompatible"
-			web.Problem(w, http.StatusServiceUnavailable)
-			return
-		case n.SourceID == "" || n.EventID == "" || n.Type == "" || (n.Status != Supported && n.Status != Unsubscribed):
+		if n.SourceID == "" || n.EventID == "" || n.Type == "" || (n.Status != Supported && n.Status != Unsubscribed && n.Status != Incompatible) {
 			outcome = "invalid"
 			web.Problem(w, http.StatusBadRequest)
 			return
-		case n.Status == Supported && (n.Version < 1 || n.OccurredAt.IsZero()):
-			outcome = "incompatible"
-			web.Problem(w, http.StatusServiceUnavailable)
-			return
+		}
+		if n.Status == Supported && (n.Version < 1 || n.OccurredAt.IsZero()) {
+			n.Status = Incompatible
+		}
+		if n.Status != Supported {
+			n.Version = 0
 		}
 		fingerprint := sha256.Sum256(body)
 		result, err := db.Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (string, bool, error) {
@@ -100,6 +97,9 @@ func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitR
 			web.OutcomeUnknown(w)
 		case err != nil:
 			outcome = "unavailable"
+			web.Problem(w, http.StatusServiceUnavailable)
+		case n.Status == Incompatible:
+			outcome = "incompatible"
 			web.Problem(w, http.StatusServiceUnavailable)
 		default:
 			outcome = result

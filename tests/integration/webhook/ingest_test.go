@@ -77,4 +77,8 @@ func TestWebhook(t *testing.T) {
         AND NOT has_any_column_privilege('app.webhook_events','INSERT')`))
 	})
 	t.Run("http_matrix", db.matrix)
+	t.Run("mandatory_writes", db.failure)
+	t.Run("concurrent", db.concurrent)
+	t.Run("unknown_commit", db.unknown)
+	t.Run("attempts", db.attempts)
 }

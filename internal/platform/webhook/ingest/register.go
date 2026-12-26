@@ -37,7 +37,7 @@ func register[T any](ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx
 	err := tx.QueryRow(ctx, `SELECT id,event_type,body_hash,projection_version,projection FROM app.webhook_events
         WHERE source_id=$1 AND provider_event_id=$2 FOR UPDATE`, n.SourceID, n.EventID).
 		Scan(&id, &eventType, &prior.hash, &prior.version, &prior.projection)
-	if errors.Is(err, pgx.ErrNoRows) && n.Status == Unsubscribed {
+	if errors.Is(err, pgx.ErrNoRows) && n.Status != Supported {
 		return "ignored", false, nil
 	}
 	if err != nil {
@@ -45,6 +45,9 @@ func register[T any](ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx
 	}
 	reason := "type_changed"
 	if eventType == n.Type {
+		if n.Status == Incompatible {
+			return "incompatible", false, nil
+		}
 		if matches(prior, n, hash, equivalent) {
 			return "duplicate", false, nil
 		}
@@ -71,7 +74,7 @@ func register[T any](ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO app.webhook_conflicts
         (id,receipt_id,reason,event_type,body_hash,projection_version,projection)
-        VALUES ($1,$2,$3,$4,$5,nullif($6,0),$7)`,
+        VALUES ($1,$2,$3,$4,$5,nullif($6::bigint,0),$7)`,
 		uuid.NewV7().String(), id, reason, n.Type, hash, n.Version, projection)
 	if err != nil {
 		return "", false, err

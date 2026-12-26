@@ -137,13 +137,17 @@ func (db database) matrix(t *testing.T) {
 	expect(t, s, request(ctx, s, " "+body), 200, "")
 	db.assert(t, `SELECT count(*)=1 AND bool_and(e.state='pending' AND j.kind='webhook_v1'
         AND j.args=jsonb_build_object('receipt_id', e.id)) FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id`)
+	incompatible := strings.NewReplacer("processing", "succeeded", "pi_123", "wrong").Replace(body)
+	expect(t, s, request(ctx, s, incompatible), 503, "unavailable")
+	db.assert(t, `SELECT e.state='blocked' AND c.event_type='v1.payment_intent.succeeded' AND c.projection IS NULL
+        FROM app.webhook_events e JOIN app.webhook_conflicts c ON e.id=c.receipt_id`)
 	expect(t, s, request(ctx, s, unknown), 200, "")
-	db.assert(t, `SELECT e.state='blocked' AND c.event_type='other' AND c.resolved_at IS NULL
+	db.assert(t, `SELECT count(*)=2 AND bool_or(c.event_type='other') AND bool_and(c.resolved_at IS NULL)
         FROM app.webhook_events e JOIN app.webhook_conflicts c ON e.id=c.receipt_id`)
 
 	s.Close()
 	var data string
-	check(t, db.admin.QueryRow(ctx, `SELECT to_jsonb(e)::text || to_jsonb(c)::text || to_jsonb(j)::text
+	check(t, db.admin.QueryRow(ctx, `SELECT string_agg(to_jsonb(e)::text || to_jsonb(c)::text || to_jsonb(j)::text,'')
         FROM app.webhook_events e, app.webhook_conflicts c, app.river_job j`).Scan(&data))
 	points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, metrics), "webhook_receipts_total")
 	diagnostics := fmt.Sprint(points)
