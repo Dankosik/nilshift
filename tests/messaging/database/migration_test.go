@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/mail/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -193,8 +194,8 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 	}
 
 	sql(t, admin, "REVOKE SELECT ON app.initial FROM orders_app")
-	if _, err := migrate.Run(t.Context(), opts(baseFS())); !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "postcondition check 1 failed") {
-		t.Errorf("noop verify.sql failure got %v, want ErrPostconditions for check 1", err)
+	if _, err := migrate.Run(t.Context(), opts(baseFS())); !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "Base.VerifySQL: expected true") {
+		t.Errorf("noop verify.sql failure got %v, want failed Base predicate", err)
 	}
 	sql(t, admin, "GRANT SELECT ON app.initial TO orders_app")
 	if applied, err := migrate.Run(t.Context(), opts(baseFS())); applied != 0 || err != nil {
@@ -204,18 +205,24 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 	badCheck := opts(baseFS())
 	badCheck.SchemaVerifySQL = []string{" ", "SELECT true FROM app." + privateTable}
 	applied, err = migrate.Run(t.Context(), badCheck)
-	if applied != 0 || !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "postcondition check 2 failed") {
-		t.Errorf("second postcondition got applied=%d err=%v, want applied=0 with ErrPostconditions for check 2", applied, err)
+	if applied != 0 || !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "SchemaVerifySQL[1]: query failed") {
+		t.Errorf("second postcondition got applied=%d err=%v, want query failure at SchemaVerifySQL[1]", applied, err)
 	}
 	_, hasDriverError := errors.AsType[*pgconn.PgError](err)
 	if hasDriverError || (err != nil && strings.Contains(err.Error(), privateTable)) {
 		t.Errorf("postcondition leaked a PostgreSQL error: %v", err)
 	}
+	for _, query := range []string{"SELECT true WHERE false", "SELECT true UNION ALL SELECT true", "SELECT true, true", "SELECT 'true'::text", "SELECT NULL::boolean"} {
+		badCheck.SchemaVerifySQL = []string{query}
+		if n, err := migrate.Run(t.Context(), badCheck); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+			t.Errorf("invalid predicate %q returned (%d, %v), want no changes and ErrPostconditions", query, n, err)
+		}
+	}
 
 	edited := baseFS()
 	edited["00001_initial.sql"] = &fstest.MapFile{Data: []byte(mig1 + "-- edited\n")}
 	edited["00003_blocked.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE app.blocked(id int);\n")}
-	if _, err := migrate.Run(t.Context(), opts(edited)); !errors.Is(err, migrate.ErrHistory) {
+	if _, err := migrate.Run(t.Context(), opts(edited)); !errors.Is(err, migrate.ErrHistory) || !strings.Contains(err.Error(), "checksum mismatch for 00001_initial.sql") {
 		t.Fatalf("modified applied migration got %v, want ErrHistory", err)
 	}
 	assert(t, admin, "SELECT to_regclass('app.blocked') IS NULL")
@@ -225,7 +232,7 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 		"00002_secondary.sql": &fstest.MapFile{Data: []byte(mig2)},
 		"00003_blocked.sql":   &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE app.blocked(id int);\n")},
 	}
-	if _, err := migrate.Run(t.Context(), opts(renamed)); !errors.Is(err, migrate.ErrHistory) {
+	if _, err := migrate.Run(t.Context(), opts(renamed)); !errors.Is(err, migrate.ErrHistory) || !strings.Contains(err.Error(), "filename mismatch for 00001_renamed.sql") || strings.Contains(err.Error(), "00001_initial.sql") {
 		t.Fatalf("renamed applied migration got %v, want ErrHistory", err)
 	}
 	assert(t, admin, "SELECT to_regclass('app.blocked') IS NULL")
@@ -347,7 +354,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	files["00005_river.sql"] = snapshot("jobs/migrate/schema.sql")
 	files["00006_mail.sql"] = snapshot("mail/enqueue/schema.sql")
 	o.River = jobsmigrate.Apply
-	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerOnlySQL, migrate.VerifyMailDeliveryOnlySQL)
+	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerOnlySQL, mailmigrate.VerifyMailDeliveryOnlySQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add worker: applied=%d err=%v", n, err)
 	}
@@ -357,7 +364,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	sql(t, worker, "SELECT * FROM app.mail_deliveries")
 	files["00007_enqueue_app.sql"] = snapshot("jobs/migrate/enqueue_app.sql")
 	files["00008_mail_app.sql"] = snapshot("mail/enqueue/enqueue_app.sql")
-	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, migrate.VerifyMailWithAppEnqueueSQL)
+	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, mailmigrate.VerifyMailWithAppEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add API producer: applied=%d err=%v", n, err)
 	}
@@ -369,7 +376,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	deny(t, app, "SELECT * FROM app.mail_deliveries")
 	deny(t, app, "CREATE TABLE app.unexpected(id integer)")
 	files["00009_mail_worker.sql"] = snapshot("mail/enqueue/enqueue_worker.sql")
-	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, migrate.VerifyMailWithAppAndWorkerEnqueueSQL)
+	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, mailmigrate.VerifyMailWithAppAndWorkerEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("add worker producer: applied=%d err=%v", n, err)
 	}

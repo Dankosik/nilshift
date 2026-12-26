@@ -12,6 +12,6 @@ func AppProducer(owner string, base, extra migrate.Input) migrate.Options {
 		Base:            base,
 		Extra:           []migrate.Input{extra},
 		River:           jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL, migrate.VerifyMailWithAppEnqueueSQL},
+		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL, VerifyMailWithAppEnqueueSQL},
 	}
 }

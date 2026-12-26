@@ -104,7 +104,7 @@ func connectionWriteOptions(conn *pgxpool.Conn) pgx.TxOptions {
 	return defaultWriteOptions
 }
 
-func Write[T any](op context.Context, conn *pgxpool.Conn, commitReserve time.Duration,
+func WriteAndRelease[T any](op context.Context, conn *pgxpool.Conn, commitReserve time.Duration,
 	obs Observer,
 	save func(ctx context.Context, tx pgx.Tx) (value T, shouldCommit bool, err error),
 ) (result T, err error) {
@@ -115,6 +115,8 @@ func Write[T any](op context.Context, conn *pgxpool.Conn, commitReserve time.Dur
 	defer stop()
 	return write(op, work, conn, connectionWriteOptions(conn), obs, save)
 }
+
+const commitPhase = "commit"
 
 func write[T any](op, work context.Context, conn writeConn,
 	opts pgx.TxOptions,
@@ -127,7 +129,7 @@ func write[T any](op, work context.Context, conn writeConn,
 	defer func() {
 		phaseElapsed := time.Since(start)
 		ctx := work
-		if phase == "commit" || work.Err() == nil {
+		if phase == commitPhase || work.Err() == nil {
 			ctx = context.WithoutCancel(op)
 		}
 		var cleanup error
@@ -139,13 +141,15 @@ func write[T any](op, work context.Context, conn writeConn,
 			rollbackElapsed = time.Since(rollbackStart)
 		}
 		conn.Release()
-		if err != nil || committed {
-			if mapped := obs.report(ctx, phase, phaseElapsed, err); err != nil && mapped != nil {
-				err = mapped
-			}
+		if committed || (err != nil && phase == commitPhase) {
+			err = obs.observeCommit(ctx, phaseElapsed, err)
+		} else if err != nil {
+			err = obs.observe(ctx, phase, phaseElapsed, err)
 		}
 		if rollback && !errors.Is(cleanup, pgx.ErrTxClosed) {
-			_ = obs.report(context.WithoutCancel(op), "rollback", rollbackElapsed, cleanup)
+			ctx := context.WithoutCancel(op)
+			_, outcome, cause := TechnicalOutcome(ctx, cleanup)
+			obs.emit(ctx, "rollback", rollbackElapsed, outcome, cause)
 		}
 	}()
 	tx, err = conn.BeginTx(work, opts)
@@ -157,7 +161,7 @@ func write[T any](op, work context.Context, conn writeConn,
 	if err != nil {
 		return result, err
 	}
-	_ = obs.report(work, phase, time.Since(start), nil)
+	obs.emit(work, phase, time.Since(start), "ok", "none")
 	if !shouldCommit {
 		return value, nil
 	}
@@ -165,7 +169,7 @@ func write[T any](op, work context.Context, conn writeConn,
 	if err := work.Err(); err != nil {
 		return result, err
 	}
-	phase, start = "commit", time.Now()
+	phase, start = commitPhase, time.Now()
 	if err := Commit(op, tx); err != nil {
 		return result, err
 	}
