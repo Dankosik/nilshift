@@ -588,7 +588,9 @@ func TestBookingProtectedBoundary(t *testing.T) {
 		defer stop()
 		_ = admin.Close(cleanCtx)
 	})
-	appPool, err := postgres.NewPool(ctx, "booking", cluster.Config("booking_app"))
+	appConfig := cluster.Config("booking_app")
+	appConfig.MaxConns = 1
+	appPool, err := postgres.NewPool(ctx, "booking", appConfig)
 	check(t, err)
 	t.Cleanup(appPool.Close)
 
@@ -606,6 +608,39 @@ func TestBookingProtectedBoundary(t *testing.T) {
 	check(t, err)
 
 	openAPI := func() (*web.Server, error) { return newProtectedAPI(t, appPool, trust, nil) }
+
+	for _, drift := range []struct{ name, breakSchema, restore string }{
+		{
+			"room uniqueness",
+			"ALTER TABLE app.reservations DROP CONSTRAINT reservations_office_room_key",
+			"ALTER TABLE app.reservations ADD UNIQUE (office, room)",
+		},
+		{
+			"UUID request key",
+			"ALTER TABLE app.reservations ALTER request_key TYPE text USING request_key::text",
+			"ALTER TABLE app.reservations ALTER request_key TYPE uuid USING request_key::uuid",
+		},
+		{
+			"validated rooms",
+			"ALTER TABLE app.office_staff ALTER rooms DROP NOT NULL; ALTER TABLE app.office_staff ADD CONSTRAINT required_rooms NOT NULL rooms NOT VALID",
+			"ALTER TABLE app.office_staff VALIDATE CONSTRAINT required_rooms",
+		},
+		{
+			"reservation ID default",
+			"ALTER TABLE app.reservations ALTER reservation_id DROP DEFAULT",
+			"ALTER TABLE app.reservations ALTER reservation_id SET DEFAULT gen_random_uuid()",
+		},
+	} {
+		_, err = admin.Exec(ctx, drift.breakSchema)
+		check(t, err)
+		if _, err := openAPI(); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("startup without %s = %v, want postgres.ErrTarget", drift.name, err)
+		}
+		_, err = admin.Exec(ctx, drift.restore)
+		check(t, err)
+		_, err = openAPI()
+		check(t, err)
+	}
 
 	_, err = admin.Exec(ctx, "REVOKE UPDATE (lock_anchor) ON app.office_staff FROM booking_app")
 	check(t, err)
@@ -625,6 +660,12 @@ func TestBookingProtectedBoundary(t *testing.T) {
 	check(t, err)
 
 	expect(t, api.ServeHTTP, get(t, "/livez", nil), http.StatusOK)
+	expect(t, api.ServeHTTP, get(t, "/readyz", nil), http.StatusOK)
+	_, err = appPool.Exec(ctx, "SET default_transaction_read_only = on")
+	check(t, err)
+	expect(t, api.ServeHTTP, get(t, "/readyz", nil), http.StatusServiceUnavailable)
+	_, err = appPool.Exec(ctx, "RESET default_transaction_read_only")
+	check(t, err)
 	expect(t, api.ServeHTTP, get(t, "/readyz", nil), http.StatusOK)
 	_, err = admin.Exec(ctx, "REVOKE INSERT ON app.reservations FROM booking_app")
 	check(t, err)
@@ -747,10 +788,5 @@ func TestBookingProtectedBoundary(t *testing.T) {
 	check(t, admin.QueryRow(ctx, "SELECT count(*) FROM app.reservations").Scan(&rows))
 	if rows != 1 {
 		t.Fatalf("got %d reservations, want 1", rows)
-	}
-	_, err = admin.Exec(ctx, "ALTER TABLE app.reservations DROP CONSTRAINT reservations_office_room_key")
-	check(t, err)
-	if _, err := openAPI(); !errors.Is(err, postgres.ErrTarget) {
-		t.Fatalf("startup without room uniqueness = %v, want postgres.ErrTarget", err)
 	}
 }
