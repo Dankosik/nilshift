@@ -38,6 +38,7 @@ Keep generated contract bindings separated from handwritten code, inject only th
 
 ## Data and cache boundaries
 
+* **[Resource reads and cursor pagination](get-and-cursor-pagination.md):** Define visibility for each read and resume a live list after the last visible row delivered. Exact exports require a reproducible view.
 * **One database per service:** Services never read or write each other's tables directly or share migrations ([ADR 011](../decisions/011-postgres.md)). Cross-service reactions travel through explicit RPCs or durable events ([Messaging](messaging.md)).
 * **Atomic local state:** Commit business mutations, idempotency receipts, and local durable work in one database transaction. Classify commit failures explicitly into confirmed rollback versus unknown outcome so callers reconcile rather than repeating blindly.
 * **Optional display reads.** Only share small public projections across readers entitled to the same content. A cache entry expires relative to its insertion. Late fills and shared snapshots can outlive a commit, so confirmations use fresh direct reads ([ADR 008](../decisions/008-cache.md)).
