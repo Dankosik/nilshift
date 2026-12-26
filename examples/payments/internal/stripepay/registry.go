@@ -33,36 +33,44 @@ type ReconcileConfig struct {
 type Publication func(context.Context, *pgxpool.Pool, *jobs.Registry) (payworker.OnSettledTx, error)
 
 func setup(ctx context.Context, pool *pgxpool.Pool, accountID string, publish Publication) (*jobs.Registry, payworker.OnSettledTx, error) {
-	if err := paymentstate.CheckStripe(ctx, pool, accountID); err != nil {
-		return nil, nil, err
-	}
-	if err := payworker.CheckAccess(ctx, pool); err != nil {
-		return nil, nil, err
-	}
-	if err := payworker.CheckFactAccess(ctx, pool); err != nil {
-		return nil, nil, err
-	}
 	r := jobs.NewRegistry()
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	jobs.RegisterMaintenance[ingest.Args](r)
 	jobs.RegisterPeriodic[payworker.ReconcileArgs](r, payenqueue.Queue, time.Minute)
-	if publish == nil {
-		if err := payworker.CheckLocalMode(ctx, pool); err != nil {
-			return nil, nil, err
-		}
-		return r, payworker.RecordFactTx, nil
-	}
-	if err := payworker.CheckEventsMode(ctx, pool); err != nil {
-		return nil, nil, err
-	}
-	settle, err := publish(ctx, pool, r)
+	settle, err := Settlement(ctx, pool, accountID, r, publish)
 	if err != nil {
 		return nil, nil, err
 	}
-	if settle == nil {
-		return nil, nil, jobs.ErrRegistry
-	}
 	return r, settle, nil
+}
+
+func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, r *jobs.Registry, publish Publication) (payworker.OnSettledTx, error) {
+	if err := paymentstate.CheckStripe(ctx, pool, accountID); err != nil {
+		return nil, err
+	}
+	if err := payworker.CheckAccess(ctx, pool); err != nil {
+		return nil, err
+	}
+	if err := payworker.CheckFactAccess(ctx, pool); err != nil {
+		return nil, err
+	}
+	if publish == nil {
+		if err := payworker.CheckLocalMode(ctx, pool); err != nil {
+			return nil, err
+		}
+		return payworker.RecordFactTx, nil
+	}
+	if err := payworker.CheckEventsMode(ctx, pool); err != nil {
+		return nil, err
+	}
+	settle, err := publish(ctx, pool, r)
+	if err != nil {
+		return nil, err
+	}
+	if settle == nil {
+		return nil, jobs.ErrRegistry
+	}
+	return settle, nil
 }
 
 func Worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport http.RoundTripper, publish Publication) (*jobs.Registry, error) {

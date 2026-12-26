@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/payments/internal/api"
+	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
@@ -98,14 +99,36 @@ func Mount(c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) (*we
 }
 
 func Run(ctx context.Context, c Config) error {
+	return run(ctx, c, "payments", "")
+}
+
+type StripeConfig struct {
+	Config    `yaml:",inline"`
+	AccountID string `yaml:"AccountID"`
+}
+
+func RunStripe(ctx context.Context, c StripeConfig) error {
+	if c.AccountID == "" {
+		return ErrConfig
+	}
+	return run(ctx, c.Config, paymentstate.StripeOwner, c.AccountID)
+}
+
+func run(ctx context.Context, c Config, owner, accountID string) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
 	return pgapi.Run(ctx, pgapi.Options{
-		Owner: "payments", ServiceName: "payments-api", StartupTimeout: 10 * time.Second,
+		Owner: owner, ServiceName: owner + "-api", StartupTimeout: 10 * time.Second,
 		Postgres: c.Postgres, Telemetry: c.Telemetry,
 	}, func(startup context.Context, pool *pgxpool.Pool) (*web.Server, func(), error) {
-		paymentSvc, err := svc.New(pool)
+		var paymentSvc *svc.Service
+		var err error
+		if owner == paymentstate.StripeOwner {
+			paymentSvc, err = svc.NewStripe(pool, accountID)
+		} else {
+			paymentSvc, err = svc.New(pool)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
