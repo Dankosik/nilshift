@@ -28,19 +28,7 @@ func register[T any](ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx
 			return "", false, err
 		}
 		if tag.RowsAffected() == 1 {
-			result, err := client.InsertTx(ctx, tx, Args{ReceiptID: id}, nil)
-			if err != nil {
-				return "", false, err
-			}
-			tag, err = tx.Exec(ctx, `UPDATE app.webhook_events SET river_job_id=$2
-                WHERE id=$1 AND river_job_id IS NULL`, id, result.Job.ID)
-			if err != nil {
-				return "", false, err
-			}
-			if tag.RowsAffected() != 1 {
-				return "", false, ErrAttempt
-			}
-			return "accepted", true, nil
+			return "accepted", true, enqueueTx(ctx, tx, client, id)
 		}
 	}
 
@@ -94,6 +82,22 @@ func register[T any](ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx
 	_, err = tx.Exec(ctx, `UPDATE app.webhook_events SET state='blocked', blocked_reason='conflict'
         WHERE id=$1 AND state='pending'`, id)
 	return "conflict", true, err
+}
+
+func enqueueTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], id string) error {
+	result, err := client.InsertTx(ctx, tx, Args{ReceiptID: id}, nil)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.webhook_events SET river_job_id=$2
+        WHERE id=$1 AND river_job_id IS NULL`, id, result.Job.ID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrAttempt
+	}
+	return nil
 }
 
 type evidence struct {

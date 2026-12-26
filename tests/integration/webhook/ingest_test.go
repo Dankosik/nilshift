@@ -14,6 +14,7 @@ import (
 	jobsmigrate "example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/webhook/ingest"
+	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -46,7 +47,7 @@ func setup(t *testing.T) database {
 		_, err = migrator.Exec(ctx, string(script))
 		check(t, err)
 	}
-	check(t, postgres.CheckAccess(ctx, migrator, ingest.VerifySQL))
+	check(t, postgres.CheckAccess(ctx, migrator, schema.VerifySQL))
 	admin, err := pgx.Connect(ctx, c.AdminDSN("hooks"))
 	check(t, err)
 	t.Cleanup(func() {

@@ -1,6 +1,22 @@
-package ingest
+package schema
 
-import "example.com/backend/internal/platform/jobs/enqueue"
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/postgres"
+)
+
+func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	err := postgres.CheckAccess(ctx, pool, "SELECT "+AccessSQL)
+	if errors.Is(err, postgres.ErrTarget) || postgres.IsInsufficientPrivilege(err) {
+		return enqueue.ErrAccess
+	}
+	return err
+}
 
 const (
 	guards = `EXISTS (SELECT FROM pg_trigger WHERE tgrelid='app.river_job'::regclass

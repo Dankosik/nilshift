@@ -17,9 +17,15 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/telemetry/otelmetric"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/webhook/ingest/schema"
 )
 
 type Status uint8
+
+const (
+	AccessSQL       = schema.AccessSQL
+	WorkerAccessSQL = schema.WorkerAccessSQL
+)
 
 const (
 	Supported Status = iota + 1
@@ -47,14 +53,14 @@ func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitR
 	if pool == nil || maxBytes <= 0 || commitReserve <= 0 || verify == nil || equivalent == nil {
 		return nil, ErrConfig
 	}
-	if err := postgres.CheckAccess(ctx, pool, "SELECT "+AccessSQL); err != nil {
+	if err := schema.CheckAccess(ctx, pool); err != nil {
 		return nil, err
 	}
 	client, err := enqueue.NewInserter()
 	if err != nil {
 		return nil, err
 	}
-	db := postgres.Operation{Observer: postgres.Observer{Pool: pool}, CommitReserve: commitReserve, AcquireTimeout: pool.Config().ConnConfig.ConnectTimeout}
+	db := postgres.Operation{Pool: pool, CommitReserve: commitReserve, AcquireTimeout: pool.Config().ConnConfig.ConnectTimeout}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		outcome := "transport"

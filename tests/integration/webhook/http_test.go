@@ -58,7 +58,7 @@ func mounted(t *testing.T, pool *pgxpool.Pool, account string) *httptest.Server 
 	check(t, err)
 	mux := http.NewServeMux()
 	mux.Handle("POST /hooks", h)
-	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 5000, MaxBytes: limit, MaxConcurrent: 8}
+	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: limit, MaxConcurrent: 8}
 	server, err := web.New(cfg.Server(), mux)
 	check(t, err)
 	s := httptest.NewServer(server)
@@ -151,7 +151,7 @@ func (db database) matrix(t *testing.T) {
 		t.Fatalf("unexpected intake diagnostics: %s", diagnostics)
 	}
 	for _, span := range spans.Ended() {
-		diagnostics += fmt.Sprint(span.Attributes(), span.Events(), span.Status())
+		_, _ = fmt.Fprint(&logs, span.Attributes(), span.Events(), span.Status())
 	}
 	for _, canary := range []string{"private_canary", secret, "v1="} {
 		if strings.Contains(data+diagnostics+logs.String(), canary) {
