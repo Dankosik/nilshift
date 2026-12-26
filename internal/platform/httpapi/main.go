@@ -17,13 +17,18 @@ import (
 func Main(name, defaultFile string, mount func(*http.ServeMux, local.Config)) {
 	slog.SetDefault(local.NewLogger(os.Stdout))
 	if err := run(name, defaultFile, mount); err != nil {
-		if errors.Is(err, web.ErrListen) {
-			fmt.Fprintln(os.Stderr, name, "listen_failed")
-		} else {
-			fmt.Fprintln(os.Stderr, name, "failed to start or close, check configuration and local ports")
-		}
+		fmt.Fprintln(os.Stderr, name, failure(err))
 		os.Exit(1)
 	}
+}
+
+func failure(err error) string {
+	for _, cause := range []error{web.ErrDrainTimeout, web.ErrServe, web.ErrListen} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	return "failed to start or close, check configuration and local ports"
 }
 
 func run(name, defaultFile string, mount func(*http.ServeMux, local.Config)) error {

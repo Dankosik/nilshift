@@ -30,16 +30,14 @@ func parseAllowedAlgs(in []string) ([]jose.SignatureAlgorithm, error) {
 		return slices.Clone(allSafeAlgs), nil
 	}
 	out := make([]jose.SignatureAlgorithm, 0, len(in))
-	seen := make(map[jose.SignatureAlgorithm]bool, len(in))
-	for _, raw := range in {
+	for i, raw := range in {
 		alg := jose.SignatureAlgorithm(raw)
 		if !slices.Contains(allSafeAlgs, alg) {
-			return nil, fmt.Errorf("identity signing algorithm is not an allowed asymmetric algorithm: %w", ErrConfig)
+			return nil, fmt.Errorf("identity signing algorithm at index %d is not an allowed asymmetric algorithm: %w", i, ErrConfig)
 		}
-		if seen[alg] {
+		if slices.Contains(out, alg) {
 			return nil, fmt.Errorf("duplicate identity signing algorithm %q: %w", alg, ErrConfig)
 		}
-		seen[alg] = true
 		out = append(out, alg)
 	}
 	return out, nil
@@ -67,7 +65,7 @@ func (t *Trust) fetchKeys(ctx context.Context) (map[string]jose.JSONWebKey, erro
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	return validateJWKS(body, t.allowedAlgSet)
+	return parseJWKS(body, t.allowedAlgs)
 }
 
 type rawJWKS struct {
@@ -85,7 +83,7 @@ type rawJWKMeta struct {
 	X5U    string   `json:"x5u"`
 }
 
-func validateJWKS(body []byte, allowed map[string]bool) (map[string]jose.JSONWebKey, error) {
+func parseJWKS(body []byte, allowed []jose.SignatureAlgorithm) (map[string]jose.JSONWebKey, error) {
 	if !jsontext.Value(body).IsValid() {
 		return nil, ErrUnavailable
 	}
@@ -104,7 +102,7 @@ func validateJWKS(body []byte, allowed map[string]bool) (map[string]jose.JSONWeb
 		}
 		if (meta.USE != "" && meta.USE != "sig") ||
 			(meta.KTY != "RSA" && meta.KTY != "EC" && meta.KTY != "OKP") ||
-			(meta.ALG != "" && !allowed[meta.ALG]) {
+			(meta.ALG != "" && !slices.Contains(allowed, jose.SignatureAlgorithm(meta.ALG))) {
 			continue
 		}
 		if !validName(meta.KID) ||
@@ -157,11 +155,18 @@ func validPublicKey(key any, alg string) bool {
 	}
 }
 
-func (t *Trust) verifySignedPayload(ctx context.Context, jws parsedJWS) ([]byte, error) {
-	snap := t.snapshot(ctx)
-	if len(snap.keys) == 0 {
-		return nil, snap.refreshErr
+func (t *Trust) verifyJWS(ctx context.Context, raw, wantType string) ([]byte, error) {
+	jws, err := parseJWS(raw, t.allowedAlgs)
+	if err != nil {
+		return nil, err
 	}
+	typ, present := jws.header.ExtraHeaders[jose.HeaderType]
+	optionalLoginType := wantType == "JWT" && (!present || typ == "")
+	if typ != wantType && !optionalLoginType {
+		return nil, ErrInvalid
+	}
+
+	snap := t.snapshot(ctx)
 	key, ok := snap.keys[jws.header.KeyID]
 	if !ok {
 		if snap.refreshErr != nil {

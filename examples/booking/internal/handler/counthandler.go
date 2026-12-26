@@ -26,5 +26,5 @@ func (s *server) CountReservations(w http.ResponseWriter, r *http.Request) {
 		problem(r.Context(), w, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, api.ReservationCount{Count: count}, "")
+	web.JSON(w, http.StatusOK, api.ReservationCount{Count: count})
 }

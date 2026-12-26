@@ -44,16 +44,16 @@ type Options struct {
 	WriteReserve   time.Duration
 }
 
-type settings interface {
+type Settings interface {
 	base() Config
 	Validate() error
 }
 
 func (c Config) base() Config { return c }
 
-type Mount[C any] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (Checks, error)
+type Mount[C Settings] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (Checks, error)
 
-func Main[C settings](opts Options, mount Mount[C]) {
+func Main[C Settings](opts Options, mount Mount[C]) {
 	slog.SetDefault(local.NewLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := execute(ctx, opts, os.Args[1:], mount)
@@ -65,7 +65,7 @@ func Main[C settings](opts Options, mount Mount[C]) {
 	}
 }
 
-func execute[C settings](ctx context.Context, opts Options, args []string, mount Mount[C]) error {
+func execute[C Settings](ctx context.Context, opts Options, args []string, mount Mount[C]) error {
 	file, err := local.ParseConfigFlag(opts.Owner, "", args)
 	var c C
 	if err != nil || local.Load(file, &c) != nil {
@@ -96,7 +96,7 @@ func (opts Options) validate(c Config) error {
 	return nil
 }
 
-func Run[C settings](ctx context.Context, opts Options, c C, mount Mount[C]) error {
+func Run[C Settings](ctx context.Context, opts Options, c C, mount Mount[C]) error {
 	base := c.base()
 	if err := opts.validate(base); err != nil {
 		return err

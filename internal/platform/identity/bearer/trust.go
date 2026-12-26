@@ -34,6 +34,7 @@ var (
 	ErrRefreshLimited = fmt.Errorf("refresh limited: %w", ErrUnavailable)
 	ErrInvalid        = errors.New("invalid identity token")
 	ErrExpired        = fmt.Errorf("expired: %w", ErrInvalid)
+	errClockSkew      = fmt.Errorf("identity clock skew must be between 0 and %s: %w", maxClockSkew, ErrConfig)
 )
 
 type TrustSource struct {
@@ -47,22 +48,17 @@ type TrustSource struct {
 func (TrustSource) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func (s TrustSource) Validate() error {
-	if !validHTTPSURL(s.Issuer) {
-		return fmt.Errorf("identity issuer must be a canonical HTTPS URL: %w", ErrConfig)
+	if err := validateTrustURLs(s.Issuer, s.JWKSURL); err != nil {
+		return err
 	}
 	if s.CAFile == "" || strings.TrimSpace(s.CAFile) != s.CAFile {
 		return fmt.Errorf("identity CA file is required: %w", ErrConfig)
 	}
-	if s.JWKSURL != "" && !validHTTPSURL(s.JWKSURL) {
-		return fmt.Errorf("identity JWKS URL must be a canonical HTTPS URL: %w", ErrConfig)
-	}
 	if s.ClockSkewMillis < 0 || s.ClockSkewMillis > maxClockSkew.Milliseconds() {
-		return fmt.Errorf("identity clock skew must be between 0 and %s: %w", maxClockSkew, ErrConfig)
+		return errClockSkew
 	}
-	if _, err := parseAllowedAlgs(s.AllowedAlgs); err != nil {
-		return err
-	}
-	return nil
+	_, err := parseAllowedAlgs(s.AllowedAlgs)
+	return err
 }
 
 func OpenTrust(src TrustSource) (*Trust, error) {
@@ -103,46 +99,53 @@ type Config struct {
 }
 
 type Trust struct {
-	cfg            Config
-	allowedAlgs    []jose.SignatureAlgorithm
-	allowedAlgSet  map[string]bool
-	allowedStrings []string
-	transport      *http.Transport
-	client         http.Client
-	ctx            context.Context //nolint:containedctx // Trust lifecycle context canceled on Close
-	cancel         context.CancelFunc
+	cfg         Config
+	allowedAlgs []jose.SignatureAlgorithm
+	transport   *http.Transport
+	ctx         context.Context //nolint:containedctx // Trust lifecycle context canceled on Close
+	cancel      context.CancelFunc
 
 	mu              sync.Mutex
 	discoverPending chan struct{}
 	endpoints       *Endpoints
-	discoverErr     error
 
-	pending     chan struct{}
-	keys        map[string]jose.JSONWebKey
-	validUntil  time.Time
-	nextAttempt time.Time
-	failed      bool
+	refreshPending chan struct{}
+	keys           map[string]jose.JSONWebKey
+	validUntil     time.Time
+	nextAttempt    time.Time
+	refreshFailed  bool
 }
 
 func (*Trust) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
+func (t *Trust) initialized() bool {
+	return t != nil && t.ctx != nil
+}
 
 type keySnapshot struct {
 	keys       map[string]jose.JSONWebKey
 	refreshErr error
 }
 
+func validateTrustURLs(issuer, jwksURL string) error {
+	if !validHTTPSURL(issuer) {
+		return fmt.Errorf("identity issuer must be a canonical HTTPS URL: %w", ErrConfig)
+	}
+	if jwksURL != "" && !validHTTPSURL(jwksURL) {
+		return fmt.Errorf("identity JWKS URL must be a canonical HTTPS URL: %w", ErrConfig)
+	}
+	return nil
+}
+
 func NewTrust(cfg Config) (*Trust, error) {
-	if !validHTTPSURL(cfg.Issuer) {
-		return nil, fmt.Errorf("identity issuer must be a canonical HTTPS URL: %w", ErrConfig)
+	if err := validateTrustURLs(cfg.Issuer, cfg.JWKSURL); err != nil {
+		return nil, err
 	}
 	if cfg.Roots == nil || cfg.Roots.Equal(x509.NewCertPool()) {
 		return nil, fmt.Errorf("identity trust requires non-empty certificate roots: %w", ErrConfig)
 	}
-	if cfg.JWKSURL != "" && !validHTTPSURL(cfg.JWKSURL) {
-		return nil, fmt.Errorf("identity JWKS URL must be a canonical HTTPS URL: %w", ErrConfig)
-	}
 	if cfg.ClockSkew < 0 || cfg.ClockSkew > maxClockSkew {
-		return nil, fmt.Errorf("identity clock skew must be between 0 and %s: %w", maxClockSkew, ErrConfig)
+		return nil, errClockSkew
 	}
 	if cfg.ClockSkew == 0 {
 		cfg.ClockSkew = defaultClockSkew
@@ -166,26 +169,18 @@ func NewTrust(cfg Config) (*Trust, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	algSet := make(map[string]bool, len(algs))
-	algStrings := make([]string, len(algs))
+	cfg.AllowedAlgs = make([]string, len(algs))
 	for i, alg := range algs {
-		s := string(alg)
-		algSet[s] = true
-		algStrings[i] = s
+		cfg.AllowedAlgs[i] = string(alg)
 	}
-	cfg.AllowedAlgs = nil
 
-	transport, client := newTrustClient(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	t := &Trust{
-		cfg:            cfg,
-		allowedAlgs:    algs,
-		allowedAlgSet:  algSet,
-		allowedStrings: algStrings,
-		transport:      transport,
-		client:         client,
-		ctx:            ctx,
-		cancel:         cancel,
+		cfg:         cfg,
+		allowedAlgs: algs,
+		transport:   newTrustTransport(cfg.Roots),
+		ctx:         ctx,
+		cancel:      cancel,
 	}
 	if cfg.JWKSURL != "" {
 		t.endpoints = &Endpoints{JWKSURL: cfg.JWKSURL}
@@ -232,7 +227,7 @@ func (t *Trust) Close() {
 	}
 	t.cancel()
 	t.mu.Lock()
-	pending := t.pending
+	pending := t.refreshPending
 	discoverPending := t.discoverPending
 	t.mu.Unlock()
 	if pending != nil {
@@ -241,7 +236,7 @@ func (t *Trust) Close() {
 	if discoverPending != nil {
 		<-discoverPending
 	}
-	t.client.CloseIdleConnections()
+	t.transport.CloseIdleConnections()
 }
 
 func (t *Trust) Ready(ctx context.Context) error {
@@ -253,23 +248,23 @@ func (t *Trust) Ready(ctx context.Context) error {
 }
 
 func (t *Trust) snapshot(ctx context.Context) keySnapshot {
-	if t == nil {
+	if !t.initialized() {
 		return keySnapshot{refreshErr: ErrUnavailable}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.ctx == nil || t.ctx.Err() != nil {
+	if t.ctx.Err() != nil {
 		return keySnapshot{refreshErr: ErrUnavailable}
 	}
 	if err := ctx.Err(); err != nil {
 		return keySnapshot{refreshErr: err}
 	}
 	now := t.cfg.Now()
-	if t.pending == nil && !now.Before(t.nextAttempt) {
-		t.pending = make(chan struct{})
+	if t.refreshPending == nil && !now.Before(t.nextAttempt) {
+		t.refreshPending = make(chan struct{})
 		go t.refresh(context.WithoutCancel(ctx))
 	}
-	pending := t.pending
+	pending := t.refreshPending
 	if pending != nil {
 		t.mu.Unlock()
 		select {
@@ -289,10 +284,10 @@ func (t *Trust) snapshot(ctx context.Context) keySnapshot {
 	if !now.Before(t.validUntil) {
 		keys = nil
 	}
-	if pending == nil && t.failed {
+	if pending == nil && t.refreshFailed {
 		return keySnapshot{keys: keys, refreshErr: ErrRefreshLimited}
 	}
-	if t.failed || len(keys) == 0 {
+	if t.refreshFailed || len(keys) == 0 {
 		return keySnapshot{keys: keys, refreshErr: ErrUnavailable}
 	}
 	return keySnapshot{keys: keys}
@@ -304,11 +299,11 @@ func (t *Trust) refresh(ctx context.Context) {
 	defer t.mu.Unlock()
 	now := t.cfg.Now()
 	t.nextAttempt = now.Add(t.cfg.RefreshInterval)
-	t.failed = err != nil
+	t.refreshFailed = err != nil
 	if err == nil {
 		t.keys = keys
 		t.validUntil = now.Add(t.cfg.MaxAge)
 	}
-	close(t.pending)
-	t.pending = nil
+	close(t.refreshPending)
+	t.refreshPending = nil
 }

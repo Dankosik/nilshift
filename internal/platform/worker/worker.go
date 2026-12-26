@@ -47,11 +47,6 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 	if run == nil {
 		return ErrConfig
 	}
-	ifDrained := func(fn func()) {
-		if !errors.Is(err, ErrDrainTimeout) {
-			fn()
-		}
-	}
 
 	var telCfg telemetry.Config
 	if opts.Telemetry != nil {
@@ -67,15 +62,19 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		}
 		return err
 	}
-	shutdownTelemetry := func() { //nolint:contextcheck // detached telemetry flush during shutdown
-		_ = rt.Shutdown(telemetryShutdownTimeout)
-	}
-	var handedOff bool
-	defer ifDrained(func() {
-		if !handedOff {
-			shutdownTelemetry()
+	var closePool func()
+	var started bool
+	defer func() { //nolint:contextcheck // detached telemetry flush during shutdown
+		if errors.Is(err, ErrDrainTimeout) {
+			return
 		}
-	})
+		if started {
+			defer closePool()
+		} else if closePool != nil {
+			closePool()
+		}
+		_ = rt.Shutdown(telemetryShutdownTimeout)
+	}()
 
 	timeout := opts.StartupTimeout
 	if timeout <= 0 {
@@ -90,13 +89,16 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		}
 		return classifyStartupError(ctx, startup, err)
 	}
-	defer ifDrained(func() {
+	var stopPoolMetrics func()
+	closePool = func() {
+		if stopPoolMetrics != nil {
+			stopPoolMetrics()
+		}
 		closeCtx, done := context.WithTimeout(context.WithoutCancel(ctx), poolCloseTimeout)
 		defer done()
 		_ = postgres.ClosePool(closeCtx, pool)
-	})
-	stopPoolMetrics := postgres.ObservePool(pool, "worker")
-	defer ifDrained(stopPoolMetrics)
+	}
+	stopPoolMetrics = postgres.ObservePool(pool, "worker")
 
 	if opts.CheckAccess != nil {
 		if err := opts.CheckAccess(startup, pool); err != nil {
@@ -107,8 +109,7 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer ifDrained(shutdownTelemetry)
-	handedOff = true
+	started = true
 	local.LogRuntime(ctx, "worker")
 	return run(ctx, pool)
 }

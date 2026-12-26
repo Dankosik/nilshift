@@ -60,5 +60,5 @@ func (s *server) CreateQuote(w http.ResponseWriter, r *http.Request) {
 		AmountCents: *req.AmountCents,
 		RateBps:     price.RateBPS,
 		FeeCents:    price.FeeCents,
-	}, "")
+	})
 }

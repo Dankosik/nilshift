@@ -31,5 +31,5 @@ func (s *server) Double(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, resp, "")
+	web.JSON(w, http.StatusOK, resp)
 }

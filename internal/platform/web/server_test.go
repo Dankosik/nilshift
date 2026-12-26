@@ -549,7 +549,7 @@ func TestMountedRequestsLogOnlySafeFields(t *testing.T) {
 				web.DependencyUnavailable(w)
 			case "broken":
 				w.Header().Set("Location", "/secret")
-				web.JSON(w, 201, brokenReply{}, "/secret")
+				web.JSON(w, 201, brokenReply{})
 			default:
 				w.Header().Set("X-Private", "secret")
 				panic("secret")
@@ -624,7 +624,7 @@ func TestRecordedSpansExcludeUntrustedRequestData(t *testing.T) {
 			}
 			overload := get(server.Handler, "/items/"+marker)
 			checkProblem(t, overload, 503, "unavailable")
-			web.JSON(w, 200, map[string]string{"email": marker}, "")
+			web.JSON(w, 200, map[string]string{"email": marker})
 		})
 	})
 	server.Handler = serve
@@ -655,6 +655,9 @@ func TestRecordedSpansExcludeUntrustedRequestData(t *testing.T) {
 			spans := recorder.Ended()[spanStart:]
 			if len(spans) != 1 || spans[0].Name() != "HTTP unmatched" {
 				t.Fatalf("expected one unmatched span, got %v", spans)
+			}
+			if !slices.Contains(spans[0].Attributes(), attribute.String("error.type", "method_not_allowed")) {
+				t.Errorf("missing 405 problem code on span: %v", spans[0].Attributes())
 			}
 			entries := logs.String()[logStart:]
 			if strings.Count(entries, "http request") != 1 || !strings.Contains(entries, spans[0].SpanContext().SpanID().String()) {
@@ -695,13 +698,14 @@ func TestOtelHTTPMetricsCardinalityAndErrorType(t *testing.T) {
 		mux.HandleFunc("POST /items/{id}", func(w http.ResponseWriter, r *http.Request) {
 			switch r.PathValue("id") {
 			case "ok":
-				web.JSON(w, http.StatusCreated, map[string]string{"status": "ok"}, "/items/ok")
+				w.Header().Set("Location", "/items/ok")
+				web.JSON(w, http.StatusCreated, map[string]string{"status": "ok"})
 			case "unknown":
 				web.OutcomeUnknown(w)
 			case "dep":
 				web.DependencyUnavailable(w)
 			case "mismatch":
-				web.PayloadMismatch(w)
+				web.IdempotencyPayloadMismatch(w)
 			}
 		})
 	}, web.WithMeterProvider(mp), web.WithTracerProvider(tp))
@@ -786,7 +790,7 @@ func TestOtelHTTPConsecutiveRecordMetricsIsolation(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
 			serve := mountConfig(t, config(), nil, func(mux *http.ServeMux) {
 				mux.HandleFunc("GET /ping", func(w http.ResponseWriter, _ *http.Request) {
-					web.JSON(w, http.StatusOK, map[string]string{"status": "ok"}, "")
+					web.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 				})
 			})
 			w := httptest.NewRecorder()
@@ -835,7 +839,8 @@ func TestResetDuringJSONResponse(t *testing.T) {
 			if r.Context().Err() != context.Canceled {
 				t.Error("did not observe TCP disconnect")
 			}
-			web.JSON(w, 201, map[string]string{"email": "hidden@example.test", "payload": strings.Repeat("x", 64<<10)}, "/items/private-location")
+			w.Header().Set("Location", "/items/private-location")
+			web.JSON(w, 201, map[string]string{"email": "hidden@example.test", "payload": strings.Repeat("x", 64<<10)})
 		})
 	})
 	var probe writeProbe
@@ -1328,7 +1333,8 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 		mux.HandleFunc("POST /marshal", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-Private", "secret")
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			web.JSON(w, http.StatusCreated, brokenReply{}, "/secret")
+			w.Header().Set("Location", "/secret")
+			web.JSON(w, http.StatusCreated, brokenReply{})
 		})
 		mux.HandleFunc("POST /timeout", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Private", "secret")
@@ -1436,7 +1442,7 @@ func TestNewProtectedTrustAndHealthProbeBoundaries(t *testing.T) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, r *http.Request) {
-		web.JSON(w, http.StatusOK, map[string]string{"id": r.PathValue("id")}, "")
+		web.JSON(w, http.StatusOK, map[string]string{"id": r.PathValue("id")})
 	})
 	logs := captureLogs(t)
 	srv, err := web.NewWithAuth(t.Context(), httpsCfg, mux, authMW, authReady, web.WithTLS(validFiles))

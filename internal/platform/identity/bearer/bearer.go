@@ -81,19 +81,15 @@ func Bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) htt
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			auth, ok := authenticateBearer(r, trust, profile, scope)
-			if !ok {
+			auth, respond := authenticateBearer(r, trust, profile, scope)
+			if !respond {
 				return
 			}
 			ctx := r.Context()
 			slog.LogAttrs(ctx, slog.LevelInfo, "bearer authentication", slog.String("outcome", auth.outcome))
 			trace.SpanFromContext(ctx).AddEvent("bearer authentication", trace.WithAttributes(attribute.String("outcome", auth.outcome)))
 			w.Header().Set("Cache-Control", "no-store")
-			if auth.status != http.StatusOK {
-				web.CloseUnread(w, r)
-			}
-			switch auth.status {
-			case http.StatusOK:
+			if auth.status == http.StatusOK {
 				ctx = context.WithValue(ctx, subjectKey{}, auth.subject)
 				req := r.WithContext(ctx)
 				defer func() {
@@ -103,6 +99,9 @@ func Bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) htt
 				}()
 				next.ServeHTTP(w, req)
 				return
+			}
+			web.CloseUnread(w, r)
+			switch auth.status {
 			case http.StatusUnauthorized:
 				w.Header().Set("WWW-Authenticate", "Bearer")
 			case http.StatusGatewayTimeout:
@@ -147,7 +146,7 @@ type bearerAuth struct {
 	status  int
 }
 
-func authenticateBearer(r *http.Request, trust *Trust, profile Profile, scope string) (bearerAuth, bool) {
+func authenticateBearer(r *http.Request, trust *Trust, profile Profile, scope string) (auth bearerAuth, respond bool) {
 	token, bearerStatus := ParseBearer(r.Header.Values("Authorization"))
 	switch {
 	case bearerStatus == BearerMissing:

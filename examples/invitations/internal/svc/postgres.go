@@ -78,7 +78,7 @@ func (inv Invitations) CheckStoreAccess(ctx context.Context) error {
 		err = CheckInvitations(ctx, inv.DB)
 	}
 	if err == nil {
-		err = idempotency.CheckReplay(ctx, inv.DB)
+		err = idempotency.CheckLookupAccess(ctx, inv.DB)
 	}
 	return inv.observer().Observe(ctx, "ready", start, err)
 }
