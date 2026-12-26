@@ -71,6 +71,7 @@ func TestDownload(t *testing.T) {
 		proxy.Offline.Store(false)
 		r.download(t, path)
 	})
+	var integrityFailures, missingVersions int
 	t.Run("integrity", func(t *testing.T) {
 		wrong := r.reserve(t)
 		var target string
@@ -80,9 +81,7 @@ func TestDownload(t *testing.T) {
 		r.exec(t, `UPDATE app.attachment_upload SET state='verified',version_id=$2,size=expected_size,
  sha256=expected_sha256 WHERE upload_id=$1`, wrong, v.VersionID)
 		noAttachment(t, r.send(t, r.request(t, "staff", http.MethodGet, r.publish(t, wrong), ""), 503, "dependency_unavailable"))
-		if !strings.Contains(r.Output(), "integrity_failure") {
-			t.Fatal("missing digest mismatch signal")
-		}
+		integrityFailures++
 	})
 	t.Run("missing", func(t *testing.T) {
 		worker := bucket.Client(bucket.Worker)
@@ -95,11 +94,8 @@ func TestDownload(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("delete version: %T", err)
 			}
-			before := strings.Count(r.Output(), "missing_version")
 			noAttachment(t, r.send(t, r.request(t, "staff", http.MethodGet, saved, ""), 503, "dependency_unavailable"))
-			if strings.Count(r.Output(), "missing_version") != before+1 {
-				t.Fatal("missing operator signal for lost version")
-			}
+			missingVersions++
 		}
 		body, err := files.ReadVerified(t.Context(), newer, 3)
 		check(t, err)
@@ -108,7 +104,12 @@ func TestDownload(t *testing.T) {
 		}
 	})
 	t.Run("delivery", r.slowDownload)
-	logs := r.Output() + proxy.Logs.String() + bucket.Logs(t)
+	check(t, r.Stop())
+	output := r.Output()
+	if strings.Count(output, "integrity_failure") != integrityFailures || strings.Count(output, "missing_version") != missingVersions {
+		t.Fatal("missing or duplicate operator signal for digest mismatch or lost version")
+	}
+	logs := output + proxy.Logs.String() + bucket.Logs(t)
 	if !strings.Contains(logs, "/v1/tickets/{ticketID}/attachments/{attachmentID}/content") {
 		t.Fatal("missing download route")
 	}

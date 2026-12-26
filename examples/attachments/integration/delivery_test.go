@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -79,8 +80,8 @@ func (r *replica) slowDownload(t *testing.T) {
 		elapsed := time.Since(start)
 		rest, readErr := io.ReadAll(io.LimitReader(res.Body, int64(len(body))))
 		n := len(prefix) + len(rest)
-		t.Logf("stalled after %d bytes, shutdown %v of %v, client %d/%d bytes, read error %T, failed writes %d",
-			len(prefix), elapsed, budget, n, len(body), readErr, strings.Count(r.Output(), `"write_failed":true`))
+		t.Logf("stalled after %d bytes, shutdown %v of %v, client %d/%d bytes, unexpected EOF %t, failed writes %d",
+			len(prefix), elapsed, budget, n, len(body), errors.Is(readErr, io.ErrUnexpectedEOF), strings.Count(r.Output(), `"write_failed":true`))
 		if elapsed > budget || !strings.HasPrefix(body[len(prefix):], string(rest)) || (n == len(body)) != (readErr == nil) {
 			t.Fatal("unbounded drain, extra response or undetected truncation")
 		}
