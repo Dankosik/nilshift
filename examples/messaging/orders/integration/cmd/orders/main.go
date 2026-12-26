@@ -17,7 +17,6 @@ import (
 	"example.com/backend/examples/messaging/orders/internal/svc"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -40,15 +39,7 @@ func main() {
 		err = run(file)
 	}
 	if err != nil {
-		if errors.Is(err, web.ErrListen) {
-			fmt.Fprintln(os.Stderr, "orders listen_failed")
-		} else {
-			reason, ok := configerr.Diagnostic(err)
-			if !ok {
-				reason = "startup or shutdown failed"
-			}
-			fmt.Fprintln(os.Stderr, "orders", reason)
-		}
+		fmt.Fprintln(os.Stderr, "orders", service.LocalStartupReason(err, web.ErrListen))
 		os.Exit(1)
 	}
 }

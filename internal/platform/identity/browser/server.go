@@ -89,7 +89,7 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 	profile := identity.Profile{ClientID: cfg.ClientID, Audience: cfg.Audience}
 	if cfg.Audience != "" || cfg.Scope != "" {
 		if err := profile.Validate(); err != nil {
-			return nil, fmt.Errorf("browser auth requires a canonical product Audience: %w", identity.ErrConfig.Field("Audience", configerr.Invalid))
+			return nil, fmt.Errorf("browser auth requires a canonical product Audience: %w", err)
 		}
 		if !identity.ValidScope(cfg.Scope) || cfg.Scope == "offline_access" || cfg.Scope == "openid" {
 			return nil, fmt.Errorf("browser auth requires one product scope other than openid or offline_access: %w", identity.ErrConfig.Field("Scope", configerr.Invalid))
