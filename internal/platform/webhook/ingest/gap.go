@@ -23,7 +23,11 @@ type Gap struct {
 
 func (g Gap) Check(ctx context.Context, pool *pgxpool.Pool, sourceID string) error {
 	if !g.HistoryVerified || g.Start.IsZero() || !g.End.After(g.Start) {
-		return fmt.Errorf("%w [%s, %s)", ErrRestore, g.Start.UTC().Format(time.RFC3339Nano), g.End.UTC().Format(time.RFC3339Nano))
+		interval := fmt.Sprintf("[%s, %s)", g.Start.UTC().Format(time.RFC3339Nano), g.End.UTC().Format(time.RFC3339Nano))
+		if !g.HistoryVerified {
+			return fmt.Errorf("%w %s", ErrRestore, interval)
+		}
+		return fmt.Errorf("%w: invalid interval %s", ErrRestore, interval)
 	}
 	if sourceID == "" || g.SourceID != sourceID {
 		return errors.New("webhook source mismatch")

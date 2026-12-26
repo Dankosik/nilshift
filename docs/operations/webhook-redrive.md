@@ -17,6 +17,8 @@ SELECT * FROM diagnostics.webhook_conflicts WHERE resolved_at IS NULL;
 
 Look up the internal receipt ID in the receipt, conflict and action views. Use its job ID and reference with product diagnostics. A missing job does not release an obligation. A completed receipt can have a separate open conflict. Escalate an absent binding to the owner of the outgoing payment or send. Resolve business disputes with that owner separately.
 
+When the same event arrives with different bytes, compare the evidence for that provider. Stripe treats a changed creation time alone as a duplicate when the source, event identity, type, projection version and payment intent still match. Resend also requires the same delivery time, email and delivery identifiers, and matching recipient evidence. A duplicate leaves the original receipt intact.
+
 Restore provider access before retrying unavailable status reads. For an unsupported projection, deploy a compatible reader first. For an unconfirmed status, obtain authoritative payment or delivery evidence. Never infer success or failure from a missing response.
 
 ## Authority
@@ -34,6 +36,8 @@ Invoke the product's internal recovery operation. Supply the receipt UUID, a fre
 * **Close** retires a reviewed obligation without further processing, or resolves a late conflict on a completed receipt. Record the justification in the evidence record. A final business fact remains immutable. Any compensation is a separate product operation.
 
 The operation checks external evidence before taking locks. Under lock it checks the current obligation, conflicts, job, binding and product evidence. A matching fact completes the receipt as `already_applied`. Contradictory or insufficient evidence blocks automatic recovery. When a retry is safe the operation revives the stopped job or atomically links a single replacement for missing work. Verify the decision by operation UUID and follow the current job through completion. Inspect the product fact and, where required, the original publication. After a lost response or unknown commit, repeat exactly the same request with the original operation UUID. A new review requires a new UUID.
+
+The assessment can record a payment dispute or place a delivery on hold in the same transaction as the operator decision, even when it records no settlement or delivery fact. Check those records before resuming automatic processing.
 
 ## Retention and rollback
 

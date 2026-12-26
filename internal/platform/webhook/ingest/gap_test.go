@@ -24,7 +24,16 @@ func TestGapRequiresVerifiedHistory(t *testing.T) {
 		t.Fatalf("status-only inquiry rejected: %v", err)
 	}
 	g.End = g.Start
-	if err := g.Check(t.Context(), nil, "shop"); err == nil {
-		t.Fatal("accepted an empty interval")
+	err = g.Check(t.Context(), nil, "shop")
+	if !errors.Is(err, ingest.ErrRestore) || !strings.Contains(err.Error(), "invalid interval [2026-03-09T13:00:00Z, 2026-03-09T13:00:00Z)") {
+		t.Fatalf("missing interval diagnostic: %v", err)
+	}
+	g.Start = time.Time{}
+	if err := g.Check(t.Context(), nil, "shop"); !errors.Is(err, ingest.ErrRestore) || !strings.Contains(err.Error(), "invalid interval") {
+		t.Fatalf("missing start diagnostic: %v", err)
+	}
+	g.HistoryVerified = false
+	if err := g.Check(t.Context(), nil, "shop"); !errors.Is(err, ingest.ErrRestore) || strings.Contains(err.Error(), "invalid interval") {
+		t.Fatalf("history must take priority over interval validation: %v", err)
 	}
 }
