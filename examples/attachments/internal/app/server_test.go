@@ -10,6 +10,7 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func TestStorageConfiguration(t *testing.T) {
@@ -36,15 +37,19 @@ func TestStorageConfiguration(t *testing.T) {
 	if err := os.WriteFile(cfg.S3.AccessKeyIDFile, []byte("access"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(mount(), bearerapi.ErrConfig) {
-		t.Fatal("missing S3 secret accepted")
+	checkSecret := func(reason string) {
+		t.Helper()
+		err := mount()
+		d, ok := configerr.Details(err)
+		if !errors.Is(err, bearerapi.ErrConfig) || !ok || d.Component != "s3store" || d.Field != "SecretAccessKeyFile" || d.Reason != reason {
+			t.Fatalf("want safe storage secret failure %s, got %v", reason, err)
+		}
 	}
+	checkSecret("unreadable")
 	if err := os.WriteFile(cfg.S3.SecretAccessKeyFile, []byte("bad\nsecret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !errors.Is(mount(), bearerapi.ErrConfig) {
-		t.Fatal("malformed S3 secret accepted")
-	}
+	checkSecret("invalid")
 	if err := os.WriteFile(cfg.S3.SecretAccessKeyFile, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}

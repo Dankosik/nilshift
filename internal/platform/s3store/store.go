@@ -23,7 +23,7 @@ import (
 	"example.com/backend/internal/platform/tlsroots"
 )
 
-const ErrConfig = configerr.ProviderError("s3store")
+var ErrConfig = configerr.New("s3store")
 
 type Config struct {
 	Endpoint             string `json:"Endpoint" yaml:"Endpoint"`
@@ -54,29 +54,35 @@ func New(cfg Config) (*Store, error) {
 	u, err := url.Parse(cfg.Endpoint)
 	if err != nil || u.Scheme != "https" || u.User != nil || !endpoint.ValidURLHost(u) ||
 		strings.ContainsAny(cfg.Endpoint, "?#") || (u.Path != "" && u.Path != "/") {
-		return nil, ErrConfig.Field("Endpoint")
+		return nil, ErrConfig.Field("Endpoint", configerr.Invalid)
 	}
 	if !endpoint.ValidDNSName(cfg.Region) || strings.Contains(cfg.Region, ".") {
-		return nil, ErrConfig.Field("Region")
+		return nil, ErrConfig.Field("Region", configerr.Invalid)
 	}
 	if len(cfg.Bucket) < 3 || len(cfg.Bucket) > 63 || !endpoint.ValidDNSName(cfg.Bucket) {
-		return nil, ErrConfig.Field("Bucket")
+		return nil, ErrConfig.Field("Bucket", configerr.Invalid)
 	}
 	if cfg.RequestTimeoutMillis <= 0 || cfg.RequestTimeoutMillis > time.Duration(math.MaxInt64).Milliseconds() {
-		return nil, ErrConfig.Field("RequestTimeoutMillis")
+		return nil, ErrConfig.Field("RequestTimeoutMillis", configerr.OutOfRange)
 	}
 	timeout := time.Duration(cfg.RequestTimeoutMillis) * time.Millisecond
 	roots, err := tlsroots.Load(cfg.CAFile)
 	if err != nil {
-		return nil, ErrConfig.Field("CAFile")
+		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	access, err := secretfile.Read(cfg.AccessKeyIDFile)
-	if err != nil || !strict.CleanText(access) || strings.ContainsFunc(access, unicode.IsSpace) {
-		return nil, ErrConfig.Field("AccessKeyIDFile")
+	if err != nil {
+		return nil, ErrConfig.File("AccessKeyIDFile", err, secretfile.ErrInvalid)
+	}
+	if !strict.CleanText(access) || strings.ContainsFunc(access, unicode.IsSpace) {
+		return nil, ErrConfig.Field("AccessKeyIDFile", configerr.Invalid)
 	}
 	secret, err := secretfile.Read(cfg.SecretAccessKeyFile)
-	if err != nil || !strict.CleanText(secret) || strings.ContainsFunc(secret, unicode.IsSpace) {
-		return nil, ErrConfig.Field("SecretAccessKeyFile")
+	if err != nil {
+		return nil, ErrConfig.File("SecretAccessKeyFile", err, secretfile.ErrInvalid)
+	}
+	if !strict.CleanText(secret) || strings.ContainsFunc(secret, unicode.IsSpace) {
+		return nil, ErrConfig.Field("SecretAccessKeyFile", configerr.Invalid)
 	}
 	transport := &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
