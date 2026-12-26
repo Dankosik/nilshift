@@ -132,8 +132,9 @@ func setup(t *testing.T, owner func(context.Context, string) error) *fixture {
 	}
 	f.dest = destination(dir, listener.Addr().String())
 	_ = listener.Close()
+	bound := make(chan struct{})
 	server, err := peer.NewTLSServer(service.Server{ListenOn: f.dest.Target.Target, TimeoutMillis: 3000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 6000},
-		peertest.TLSFiles(dir, "server"), guard.AllowedPeers(), func(*grpc.Server) {}, peer.WithUnaryInterceptors(
+		peertest.TLSFiles(dir, "server"), guard.AllowedPeers(), func(*grpc.Server) { close(bound) }, peer.WithUnaryInterceptors(
 			func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 				f.received.Add(1)
 				return next(ctx, req)
@@ -156,6 +157,11 @@ func setup(t *testing.T, owner func(context.Context, string) error) *fixture {
 	}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(t.Context()) }()
+	select {
+	case <-bound:
+	case err := <-done:
+		t.Fatalf("RPC server exited before binding: %v", err)
+	}
 	t.Cleanup(func() {
 		server.Stop()
 		if err := <-done; err != nil {
