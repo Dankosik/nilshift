@@ -10,10 +10,15 @@ paths:
       summary: Request another email for an existing invitation
       description: |
         Only the original creator with current read and create permissions can
-        resend while access remains active. Send no body or query. The first
-        resend is available immediately. Stored slot timestamps for accepted
-        resends of the same invitation are at least one minute apart. Replay
-        does not move the slot. This interval does not apply to delivery times.
+        resend while access remains active. Send no body or query. When new
+        resends are disabled, a new request returns 403 forbidden without
+        consuming the key or quota. Authorized replays remain available and
+        previously queued email is unaffected.
+
+        When enabled, the first resend is available immediately. The saved
+        slot timestamps for accepted resends of one invitation are at least
+        one minute apart. Replay does not move the slot. This interval does
+        not apply to delivery times.
 
         Before sending, save the team, account, operation, invitation ID and key.
         Use a fresh key only for a separate request for another email. A 429

@@ -67,13 +67,21 @@ Each replica has an independent budget. New and restarted replicas can start wit
 
 ### Recover a write by key
 
-Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, prepare the response and receipt in the transaction without writing business data. The runner elects a single writer. Recheck mutable permissions in the transaction. Only the winner may consume a business quota, apply the change and queue required work. Commit all of these with the receipt.
+Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, prepare the response and receipt in the transaction without writing business data. The runner elects a single writer. That writer rechecks mutable permissions and object access in the transaction, then checks whether the feature is enabled before consuming quota. Commit the receipt, quota change, business data and required work together or roll them all back.
 
 Choose the obligation when assembling the executable. A local mail producer registers its delivery and queue access checks for startup and readiness. Supply the product's delivery identity, template and deadline. A new command must create a new delivery and job or roll back. For an independent subscriber, the producer records a publication job instead. The subscriber verifies duplicate events against its inbox before acknowledging them. Keep provider and broker calls outside the transaction and their credentials with the processes that use them.
 
-On replay, validate the saved response and check current access to the original object before comparing intent or disclosing the decision. The product decides which fields change the meaning of the request. When refusing new obligations, keep this read path open. Attempt limits or server overload can still delay it.
+Replay the same way whether lookup finds the receipt or a concurrent writer wins the insert. Validate the saved response and check current access to the original object before comparing intent. Skip feature and quota checks on replay. The product defines which request fields determine intent. Keep rollout settings out of that comparison. If a choice changes deferred work, save its version and inputs at acceptance. Workers honor that choice and check the deadline and current eligibility before each attempt.
 
-After a lost reply, neither 429 nor 503 tells the caller whether an earlier write committed. Retry only the original request under the same key within a confirmed recovery window and a bounded wait. If the window is unknown or expired, or a restore may have lost receipts, stop and [reconcile](decisions/004-contracts.md#client-recovery).
+Keep receipt lookup open when refusing new obligations. Attempt limits or server overload can still delay it. After a lost reply or `500 outcome_unknown`, neither 429 nor 503 tells the caller whether an earlier write committed. Retry only the original request under the same scoped key within a confirmed recovery window and a bounded wait. If no command committed, current admission rules apply. If the window is unknown or expired, or a restore may have lost receipts, stop and [reconcile](decisions/004-contracts.md#client-recovery).
+
+**Choose one source for a gradual rollout.** The product owns this decision. Services without a rollout need no extra configuration.
+
+* Use strict startup YAML for infrequent changes when replicas may disagree during replacement, as in [Invitations](operations/release.md#invitation-resends). Default new features to off.
+* If no new command may commit after confirmed closure, have every writer lock the same product record in PostgreSQL through commit. Close admission by updating that record.
+* For managed segments or percentages, consider a provider SDK that evaluates locally by team. Define how long a snapshot remains usable. Replicas can disagree.
+
+If a required rollout source is unavailable, refuse new work with `503 dependency_unavailable` and keep replay independent of that source.
 
 ### Distinguish replay, repair and a new request
 
@@ -86,7 +94,7 @@ After a lost reply, neither 429 nor 503 tells the caller whether an earlier writ
 
 Invitations uses one configured team ID. Check membership before binding parameters. In the resend transaction, verify that the original creator still has read and invite permissions and access to the invitation.
 
-The first resend can follow creation immediately. Each invitation allows one new resend per minute. While that slot is occupied, a new intent gets 429 and leaves its key unused. An authorized replay with the original key returns the saved 202. The minute governs acceptance independently of receipt retention and actual mail delivery.
+When new resends are disabled, a new request gets 403 before the quota check. When enabled, the first resend can follow creation immediately. Each invitation allows one new resend per minute. An occupied slot gives 429. Both refusals leave the new key unused. An authorized replay with the original key returns the saved 202 in either configuration. The minute governs acceptance independently of receipt retention and actual mail delivery.
 
 Use the direct HTTP path for a bodyless request. Keep generated routing and the same authorization policy, validate the bound key and resource identifier, reject unexpected input and map the operation result once. Publish the extension only to clients of an executable that mounts it.
 

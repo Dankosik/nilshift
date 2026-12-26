@@ -12,14 +12,13 @@ import (
 	"sync"
 	"testing"
 
-	"example.com/backend/examples/invitations/jobs/mailapi"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/web"
 )
 
 func TestTypeScriptClient(t *testing.T) {
 	site := newMailSite(t)
-	api := site.serveProfile(t, mailapi.Mount())
+	api := site.serveMail(t, false)
 	var invitations int
 	for _, scenario := range []string{"two-intents", "lost-then-429", "lost-then-503"} {
 		t.Run(scenario, func(t *testing.T) {
