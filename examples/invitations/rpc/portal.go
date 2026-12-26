@@ -7,15 +7,14 @@ import (
 	"slices"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/metadata"
 
 	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/examples/invitations/rpc/gen/invitationsv1"
 	"example.com/backend/internal/platform/delegation"
+	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
@@ -24,17 +23,23 @@ import (
 
 const maxPortalBytes = 4096
 
-type PortalConfig struct {
-	Server     service.Server
-	TLS        web.TLS
-	Profile    identity.Profile
-	TargetName string
-	Ready      func(context.Context) bool
+func OpenTarget(ex *delegation.Exchanger, dest unary.Destination) (*unary.Target[invitationsv1.InvitationsServiceClient], *grpc.ClientConn, error) {
+	if dest.Target.TimeoutMillis <= svc.WriteReserve.Milliseconds() {
+		return nil, nil, errors.New("invitations RPC TimeoutMillis must leave time for a write")
+	}
+	return unary.Open(ex, dest, invitationsv1.NewInvitationsServiceClient)
 }
 
-func MountPortal(ctx context.Context, cfg PortalConfig, trust *identity.Trust, exchanger *delegation.Exchanger, client invitationsv1.InvitationsServiceClient) (*web.Server, error) {
-	if exchanger == nil || client == nil || cfg.TargetName == "" || !exchanger.HasTarget(cfg.TargetName) {
-		return nil, errors.New("invitations portal requires an exchanger with the target name and an RPC client")
+type PortalConfig struct {
+	Server  service.Server
+	TLS     web.TLS
+	Profile identity.Profile
+	Ready   func(context.Context) bool
+}
+
+func MountPortal(ctx context.Context, cfg PortalConfig, trust *identity.Trust, target *unary.Target[invitationsv1.InvitationsServiceClient]) (*web.Server, error) {
+	if !target.Valid() {
+		return nil, errors.New("invitations portal requires a delegated RPC target")
 	}
 	if cfg.Server.TimeoutMillis <= (svc.WriteReserve + budget.CallerReserve).Milliseconds() {
 		return nil, errors.New("invitations portal TimeoutMillis must leave time for a write")
@@ -45,8 +50,8 @@ func MountPortal(ctx context.Context, cfg PortalConfig, trust *identity.Trust, e
 	}
 	limit := min(cfg.Server.MaxBytes, maxPortalBytes)
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/invitations", createPortalHandler(limit, cfg.TargetName, exchanger, client))
-	mux.HandleFunc("GET /v1/invitations/{id}", getPortalHandler(cfg.TargetName, exchanger, client))
+	mux.HandleFunc("POST /v1/invitations", createPortalHandler(limit, target))
+	mux.HandleFunc("GET /v1/invitations/{id}", getPortalHandler(target))
 	return web.NewWithAuth(
 		ctx,
 		cfg.Server,
@@ -58,7 +63,7 @@ func MountPortal(ctx context.Context, cfg PortalConfig, trust *identity.Trust, e
 	)
 }
 
-func createPortalHandler(limit int64, target string, exchanger *delegation.Exchanger, client invitationsv1.InvitationsServiceClient) http.HandlerFunc {
+func createPortalHandler(limit int64, target *unary.Target[invitationsv1.InvitationsServiceClient]) http.HandlerFunc {
 	scopes := svc.CreateInvitation.RequiredScopes()
 	slices.Sort(scopes)
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -85,21 +90,11 @@ func createPortalHandler(limit int64, target string, exchanger *delegation.Excha
 			return
 		}
 
-		stageCtx, cancel := rpcclient.WithReserve(r.Context(), budget.CallerReserve)
-		defer cancel()
-
-		creds, err := exchanger.Exchange(stageCtx, target, scopes...)
+		reply, err := unary.Write(r.Context(), target, scopes,
+			invitationsv1.InvitationsServiceClient.CreateInvitation,
+			&invitationsv1.CreateInvitationRequest{IdempotencyKey: new(key), Email: req.Email})
 		if err != nil {
-			delegation.WriteExchangeProblem(w, r, err)
-			return
-		}
-		var trailer metadata.MD
-		reply, err := client.CreateInvitation(stageCtx, &invitationsv1.CreateInvitationRequest{
-			IdempotencyKey: new(key),
-			Email:          new(*req.Email),
-		}, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
-		if err != nil {
-			exchanger.WriteRPCWriteProblem(w, r, err, creds, trailer)
+			unary.WriteProblem(w, r, err)
 			return
 		}
 		if !strict.ValidUUID(reply.GetId()) {
@@ -111,7 +106,7 @@ func createPortalHandler(limit int64, target string, exchanger *delegation.Excha
 	}
 }
 
-func getPortalHandler(target string, exchanger *delegation.Exchanger, client invitationsv1.InvitationsServiceClient) http.HandlerFunc {
+func getPortalHandler(target *unary.Target[invitationsv1.InvitationsServiceClient]) http.HandlerFunc {
 	scopes := svc.GetInvitation.RequiredScopes()
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := identity.Caller(r.Context())
@@ -132,20 +127,11 @@ func getPortalHandler(target string, exchanger *delegation.Exchanger, client inv
 			return
 		}
 
-		stageCtx, cancel := rpcclient.WithReserve(r.Context(), budget.CallerReserve)
-		defer cancel()
-
-		creds, err := exchanger.Exchange(stageCtx, target, scopes...)
+		reply, err := unary.Read(r.Context(), target, scopes,
+			invitationsv1.InvitationsServiceClient.GetInvitation,
+			&invitationsv1.GetInvitationRequest{Id: new(id)})
 		if err != nil {
-			delegation.WriteExchangeProblem(w, r, err)
-			return
-		}
-		var trailer metadata.MD
-		reply, err := client.GetInvitation(stageCtx, &invitationsv1.GetInvitationRequest{
-			Id: new(id),
-		}, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
-		if err != nil {
-			exchanger.WriteRPCReadProblem(w, r, err, creds, trailer)
+			unary.WriteProblem(w, r, err)
 			return
 		}
 		if reply.GetId() != id || !strict.ValidBareEmail(reply.GetEmail()) {
