@@ -307,7 +307,19 @@ func TestPaymentsReconciliation(t *testing.T) {
 			t.Errorf("late charge reply lost review evidence or overwrote settlement after %s review", tc.reviewState)
 		}
 	}
-	for count := 2; count <= 6; count++ {
+	waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: overdue}), "cancelled")
+	assertReview(2)
+	processingInquiry := enqueueJob(payworker.ReconcileArgs{PaymentID: overdue})
+	await(`SELECT finalized_at IS NOT NULL FROM app.river_job WHERE id=$1`, processingInquiry)
+	var completed bool
+	check(t, db.QueryRow(ctx, `SELECT state='completed' AND attempt=1 AND coalesce(cardinality(errors),0)=0
+		FROM app.river_job WHERE id=$1`, processingInquiry).Scan(&completed))
+	if !completed {
+		t.Fatal("confirmed processing status did not complete the inquiry cleanly")
+	}
+	assertReview(3)
+	assertPayment(t, location, "under_review", "")
+	for count := 4; count <= 6; count++ {
 		waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: overdue}), "cancelled")
 		assertReview(count)
 	}
