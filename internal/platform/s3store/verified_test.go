@@ -18,6 +18,17 @@ func reference() s3store.ObjectVersion {
 	return s3store.ObjectVersion{Key: "files/keyCanary", VersionID: "versionCanary+/=", Size: 3, SHA256: sha256.Sum256([]byte("abc"))}
 }
 
+func TestValidVersionID(t *testing.T) {
+	if !s3store.ValidVersionID("opaque+/=") || !s3store.ValidVersionID(strings.Repeat("é", 512)) {
+		t.Fatal("valid version ID rejected")
+	}
+	for _, id := range []string{"", "null", " v", "v ", "v\x00", "\xff", strings.Repeat("é", 513)} {
+		if s3store.ValidVersionID(id) {
+			t.Error("invalid version ID accepted")
+		}
+	}
+}
+
 func TestPutAndRead(t *testing.T) {
 	want := reference()
 	var puts, gets atomic.Int32

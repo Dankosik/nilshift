@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/examples/attachments/internal/api"
+	"example.com/backend/examples/attachments/internal/objectkey"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity/bearer"
@@ -99,7 +100,7 @@ func (s *server) create(parent context.Context, caller identity.Access, a author
 			if req.File.Size > s.maxBytes {
 				return web.StatusError(http.StatusRequestEntityTooLarge)
 			}
-			objectKey := "attachments/" + a.tenant + "/" + uuid.New().String()
+			objectKey := objectkey.Prefix + a.tenant + "/" + uuid.New().String()
 			_, err := tx.Exec(ctx, `INSERT INTO app.attachment_upload
  (tenant_id,upload_id,ticket_id,created_by,object_key,expected_size,expected_sha256,display_name,created_at,expires_at)
  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, a.tenant, created.UploadID, req.Ticket, a.account, objectKey, req.File.Size, sum,

@@ -56,7 +56,7 @@ func validKey(key string) bool {
 	return strict.CleanBounded(key, 1024) && fs.ValidPath(key) && key != "."
 }
 
-func validVersion(id string) bool {
+func ValidVersionID(id string) bool {
 	return strict.CleanBounded(id, 1024) && id != "null"
 }
 
@@ -81,10 +81,10 @@ func (s *Store) PutVerified(ctx context.Context, key string, body []byte) (Objec
 		return ObjectVersion{}, fmt.Errorf("s3 put: %w", classify(ctx, err))
 	}
 	obj.VersionID = aws.ToString(out.VersionId)
-	if !validVersion(obj.VersionID) {
+	if !ValidVersionID(obj.VersionID) {
 		return ObjectVersion{}, fmt.Errorf("s3 put: %w", ErrIntegrity)
 	}
-	if _, err := s.read(ctx, obj); err != nil {
+	if _, err := s.readAndVerifyVersion(ctx, obj); err != nil {
 		return ObjectVersion{}, fmt.Errorf("s3 put verification: %w", err)
 	}
 	return obj, nil
@@ -94,19 +94,19 @@ func (s *Store) ReadVerified(ctx context.Context, obj ObjectVersion, maxBytes in
 	if s == nil || s.sdk == nil {
 		return nil, ErrConfig
 	}
-	if !validKey(obj.Key) || !validVersion(obj.VersionID) || maxBytes <= 0 || obj.Size < 0 || obj.Size > maxBytes || obj.Size >= math.MaxInt {
+	if !validKey(obj.Key) || !ValidVersionID(obj.VersionID) || maxBytes <= 0 || obj.Size < 0 || obj.Size > maxBytes || obj.Size >= math.MaxInt {
 		return nil, fmt.Errorf("s3 read: %w", ErrInvalid)
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	body, err := s.read(ctx, obj)
+	body, err := s.readAndVerifyVersion(ctx, obj)
 	if err != nil {
 		return nil, fmt.Errorf("s3 read: %w", err)
 	}
 	return body, nil
 }
 
-func (s *Store) read(ctx context.Context, obj ObjectVersion) ([]byte, error) {
+func (s *Store) readAndVerifyVersion(ctx context.Context, obj ObjectVersion) ([]byte, error) {
 	out, err := s.sdk.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &obj.Key, VersionId: &obj.VersionID})
 	if err != nil {
 		return nil, classify(ctx, err)
