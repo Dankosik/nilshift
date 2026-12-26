@@ -22,7 +22,8 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"example.com/backend/internal/platform/endpoint"
-	"example.com/backend/internal/platform/service/otelconfig"
+	"example.com/backend/internal/platform/telemetry/oteltrace"
+	"example.com/backend/internal/platform/telemetry/otelviews"
 	"example.com/backend/internal/platform/tlsroots"
 )
 
@@ -90,7 +91,7 @@ func Start(ctx context.Context, serviceName string, cfg Config) (*Handle, error)
 	if !cfg.Enabled {
 		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
 		otel.SetTracerProvider(tp)
-		otelconfig.ConfigureTrace()
+		oteltrace.Configure()
 		return &Handle{tracerProvider: tp}, nil
 	}
 	roots, err := cfg.validateAndLoadRoots()
@@ -103,7 +104,7 @@ func Start(ctx context.Context, serviceName string, cfg Config) (*Handle, error)
 		return nil, err
 	}
 	otel.SetTracerProvider(tel.tracerProvider)
-	otelconfig.ConfigureTrace()
+	oteltrace.Configure()
 	otel.SetMeterProvider(tel.meterProvider)
 	return tel, nil
 }
@@ -175,7 +176,7 @@ func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config
 	}
 	h.meterProvider = sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(res),
-		sdkmetric.WithView(otelconfig.MetricViews()...),
+		sdkmetric.WithView(otelviews.Default()...),
 		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExp,
 			sdkmetric.WithInterval(interval),
 			sdkmetric.WithTimeout(exportTimeout),

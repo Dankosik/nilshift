@@ -13,7 +13,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 type reserveResult struct {
@@ -32,7 +32,7 @@ func (s Store) Reserve(parent context.Context, actor Actor, req ReserveRequest) 
 		return Reservation{}, "", postgres.ErrTarget
 	}
 	parent = withOperationRef(parent, actor, ActionReserve, req.Key)
-	op, cancel := correlation.OperationContext(parent, writeTimeout)
+	op, cancel := budget.OperationContext(parent, writeTimeout)
 	defer cancel()
 	lookup := func(ctx context.Context, conn *pgx.Conn) (value reserveResult, found bool, lookupErr error) {
 		saved, matched, err := s.lookupReservation(ctx, conn, actor, req)

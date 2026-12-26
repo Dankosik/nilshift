@@ -17,7 +17,7 @@ import (
 	"example.com/backend/internal/platform/jobs/enqueue"
 	jobtelemetry "example.com/backend/internal/platform/jobs/internal/telemetry"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 var (

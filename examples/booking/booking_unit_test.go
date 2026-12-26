@@ -23,7 +23,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/oteltest"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 )
 

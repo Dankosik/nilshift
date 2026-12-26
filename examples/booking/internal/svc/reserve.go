@@ -13,7 +13,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 const (
@@ -23,7 +23,7 @@ const (
 	readTimeout          = 450 * time.Millisecond
 	writeTimeout         = 1350 * time.Millisecond
 	commitReserve        = 550 * time.Millisecond
-	WriteReserve         = commitReserve + correlation.CallerReserve
+	WriteReserve         = commitReserve + budget.CallerReserve
 )
 
 func ValidateWriteTimeout(timeoutMillis int64) error {
@@ -74,7 +74,7 @@ func mapBookingError(ctx context.Context, err error) postgres.Result {
 }
 
 func queryRow[T any](parent context.Context, pool *pgxpool.Pool, sql string, args ...any) (T, error) {
-	ctx, cancel := correlation.OperationContext(parent, readTimeout)
+	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	return bookingDB(pool).Read(ctx, "read", func(conn *pgx.Conn) (T, error) {
 		var value T
@@ -110,7 +110,7 @@ const insertReservationSQL = `INSERT INTO reservations (customer_id, office, req
 	VALUES ($1, $2, $3, $4) ON CONFLICT (office, room) DO NOTHING RETURNING reservation_id`
 
 func (s Reservations) Reserve(parent context.Context, member Staff, key, room string) (string, error) {
-	op, cancel := correlation.OperationContext(parent, writeTimeout)
+	op, cancel := budget.OperationContext(parent, writeTimeout)
 	defer cancel()
 	res, err := bookingDB(s.Pool).Write(op, nil, func(ctx context.Context, tx pgx.Tx) (reserveResult, bool, error) {
 		var rooms []string

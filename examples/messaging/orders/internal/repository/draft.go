@@ -17,7 +17,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -104,7 +104,7 @@ func mapDraftCommit(err error) postgres.Result {
 }
 
 func (s Store) Lookup(ctx context.Context, req Request) (Response, bool, error) {
-	readCtx, cancel := correlation.OperationContext(ctx, draftReadTimeout)
+	readCtx, cancel := budget.OperationContext(ctx, draftReadTimeout)
 	defer cancel()
 	type lookupResult struct {
 		response Response

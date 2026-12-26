@@ -25,6 +25,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -166,7 +167,7 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 		TargetName: "invitations",
 	}
 	tooShort := portal
-	tooShort.Server.TimeoutMillis = (svc.WriteReserve + service.CallerReserve).Milliseconds()
+	tooShort.Server.TimeoutMillis = (svc.WriteReserve + budget.CallerReserve).Milliseconds()
 	if _, err := invitationsrpc.MountPortal(t.Context(), tooShort, trust, ex, client); err == nil {
 		t.Fatal("portal accepted a timeout with no remaining write budget")
 	}

@@ -17,6 +17,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 )
@@ -35,7 +36,7 @@ func MountPortal(ctx context.Context, cfg PortalConfig, trust *identity.Trust, e
 	if exchanger == nil || client == nil || cfg.TargetName == "" || !exchanger.HasTarget(cfg.TargetName) {
 		return nil, errors.New("invitations portal requires an exchanger with the target name and an RPC client")
 	}
-	if cfg.Server.TimeoutMillis <= (svc.WriteReserve + service.CallerReserve).Milliseconds() {
+	if cfg.Server.TimeoutMillis <= (svc.WriteReserve + budget.CallerReserve).Milliseconds() {
 		return nil, errors.New("invitations portal TimeoutMillis must leave time for a write")
 	}
 	auth, err := identity.Bearer(trust, cfg.Profile, string(svc.GetInvitation))
@@ -84,7 +85,7 @@ func createPortalHandler(limit int64, target string, exchanger *delegation.Excha
 			return
 		}
 
-		stageCtx, cancel := rpcclient.WithReserve(r.Context(), service.CallerReserve)
+		stageCtx, cancel := rpcclient.WithReserve(r.Context(), budget.CallerReserve)
 		defer cancel()
 
 		creds, err := exchanger.Exchange(stageCtx, target, scopes...)
@@ -131,7 +132,7 @@ func getPortalHandler(target string, exchanger *delegation.Exchanger, client inv
 			return
 		}
 
-		stageCtx, cancel := rpcclient.WithReserve(r.Context(), service.CallerReserve)
+		stageCtx, cancel := rpcclient.WithReserve(r.Context(), budget.CallerReserve)
 		defer cancel()
 
 		creds, err := exchanger.Exchange(stageCtx, target, scopes...)

@@ -10,7 +10,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 func (s Store) Confirm(parent context.Context, actor Actor, req DecisionRequest) (Decision, error) {
@@ -48,7 +48,7 @@ func (s Store) decide(parent context.Context, actor Actor, outcome Outcome, req 
 	}
 	action := decisionAction(outcome)
 	parent = withOperationRef(parent, actor, action, req.Key)
-	op, cancel := correlation.OperationContext(parent, writeTimeout)
+	op, cancel := budget.OperationContext(parent, writeTimeout)
 	defer cancel()
 	lookup := func(ctx context.Context, conn *pgx.Conn) (value Decision, found bool, lookupErr error) {
 		return readDecision(ctx, conn, actor, outcome, req, s.Authorize)

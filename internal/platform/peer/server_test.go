@@ -37,8 +37,9 @@ import (
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/otelconfig"
-	"example.com/backend/internal/platform/service/oteltest"
+	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/telemetry/otelviews"
 )
 
 type syncLogBuffer struct {
@@ -387,7 +388,7 @@ func TestServerOtelProvidersAndMeterIsolation(t *testing.T) {
 		t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
 
 		mr := sdkmetric.NewManualReader()
-		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(mr), sdkmetric.WithView(otelconfig.MetricViews()...))
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(mr), sdkmetric.WithView(otelviews.Default()...))
 		t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
 
 		lis := listenLocal(t)
@@ -554,7 +555,7 @@ func waitServerReady(t *testing.T, conn *grpc.ClientConn) {
 		if err == nil && resp.GetStatus() == healthpb.HealthCheckResponse_SERVING {
 			return
 		}
-		if status.Code(err) != codes.DeadlineExceeded || ctx.Err() != nil || time.Until(deadline) <= rpcclient.CallerReserve {
+		if status.Code(err) != codes.DeadlineExceeded || ctx.Err() != nil || time.Until(deadline) <= budget.CallerReserve {
 			t.Fatalf("peer server did not become ready: resp=%v err=%v", resp, err)
 		}
 	}

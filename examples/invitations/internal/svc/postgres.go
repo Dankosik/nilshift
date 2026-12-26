@@ -8,7 +8,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 const (
@@ -17,7 +17,7 @@ const (
 	readTimeout          = 450 * time.Millisecond
 	writeTimeout         = 1350 * time.Millisecond
 	commitReserve        = 550 * time.Millisecond
-	WriteReserve         = commitReserve + correlation.CallerReserve
+	WriteReserve         = commitReserve + budget.CallerReserve
 )
 
 type Invitations struct {

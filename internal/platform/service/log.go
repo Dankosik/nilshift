@@ -7,7 +7,7 @@ import (
 	goruntime "runtime"
 	"runtime/metrics"
 
-	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 func NewLogger(w io.Writer) *slog.Logger {

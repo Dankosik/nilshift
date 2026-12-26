@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/backend/internal/platform/service/oteltest"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	identitytest "example.com/backend/tests/fixtures/oidc"
 )
 

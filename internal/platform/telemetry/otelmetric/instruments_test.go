@@ -7,8 +7,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
 
-	"example.com/backend/internal/platform/service/otelmetric"
-	"example.com/backend/internal/platform/service/oteltest"
+	"example.com/backend/internal/platform/telemetry/otelmetric"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 type valueProvider struct {

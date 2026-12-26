@@ -13,6 +13,7 @@ import (
 	"example.com/backend/examples/rpc/calculations/internal/logic"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -66,7 +67,7 @@ func handler(limit int64, calculate func(context.Context, string, string) (logic
 		if !web.Decode(w, r, limit, &req) {
 			return
 		}
-		reads, cancel := rpcclient.WithReserve(r.Context(), service.CallerReserve)
+		reads, cancel := rpcclient.WithReserve(r.Context(), budget.CallerReserve)
 		defer cancel()
 		result, err := calculate(reads, req.Tier, req.ProductID)
 		if err == nil {
