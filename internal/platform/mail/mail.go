@@ -67,18 +67,43 @@ func ResolveSendTimeoutMillis(ms int64) (time.Duration, bool) {
 var ErrInProgress = errors.New("mail_in_progress")
 
 const (
-	ErrRetryable   = reason.ErrRetryable
-	ErrPermanent   = reason.ErrPermanent
-	ErrRateLimited = reason.ErrRateLimited
+	ErrRetryable    = reason.ErrRetryable
+	ErrPermanent    = reason.ErrPermanent
+	ErrRateLimited  = reason.ErrRateLimited
+	ErrDailyQuota   = reason.ErrDailyQuota
+	ErrMonthlyQuota = reason.ErrMonthlyQuota
+)
+
+type LimitKind uint8
+
+const (
+	RequestRate LimitKind = iota + 1
+	DailyQuota
+	MonthlyQuota
 )
 
 type RateLimitError struct {
+	Kind       LimitKind
 	RetryAfter time.Duration
 }
 
-func (*RateLimitError) Error() string { return ErrRateLimited.Error() }
+func (e *RateLimitError) Unwrap() error {
+	if e != nil {
+		switch e.Kind {
+		case RequestRate:
+			return ErrRateLimited
+		case DailyQuota:
+			return ErrDailyQuota
+		case MonthlyQuota:
+			return ErrMonthlyQuota
+		}
+	}
+	return ErrRateLimited
+}
 
-func (*RateLimitError) JobReason() string { return ErrRateLimited.JobReason() }
+func (e *RateLimitError) Error() string { return e.Unwrap().Error() }
+
+func (e *RateLimitError) JobReason() string { return e.Error() }
 
 func (*RateLimitError) Is(target error) bool {
 	return target == ErrRateLimited
