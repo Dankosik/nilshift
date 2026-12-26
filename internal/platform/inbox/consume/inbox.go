@@ -40,11 +40,6 @@ func Handle[T any](decode func(event.Message) (event.Identity, T, error), effect
 }
 
 func (d Delivery) ApplyTx(ctx context.Context, tx pgx.Tx, id event.Identity, effect func() error) error {
-	if key, ok := d.redriveKey(tx, id); ok {
-		if _, reserved := activeRedrives.LoadAndDelete(key); reserved {
-			return effect()
-		}
-	}
 	inserted, err := recordReceiptTx(ctx, tx, d, id)
 	if err != nil {
 		return err
@@ -80,7 +75,7 @@ func recordReceiptTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identi
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	found, err := matchReceipt(ctx, tx, d.LogicalConsumer, id)
+	found, err := d.Match(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
@@ -95,19 +90,10 @@ type RowQuerier interface {
 }
 
 func (d Delivery) Match(ctx context.Context, db RowQuerier, id event.Identity) (bool, error) {
-	if key, ok := d.redriveKey(db, id); ok {
-		if _, reserved := activeRedrives.Load(key); reserved {
-			return false, nil
-		}
-	}
-	return matchReceipt(ctx, db, d.LogicalConsumer, id)
-}
-
-func matchReceipt(ctx context.Context, db RowQuerier, consumer string, id event.Identity) (bool, error) {
 	var saved event.Identity
 	err := db.QueryRow(ctx, `SELECT event_id::text, subject, ce_source, ce_type, ce_subject,
         ce_time_raw, ce_dataschema, ce_entityrevision, ce_causationid, payload_sha256
-        FROM app.inbox WHERE logical_consumer=$1 AND event_id=$2`, consumer, id.ID).
+        FROM app.inbox WHERE logical_consumer=$1 AND event_id=$2`, d.LogicalConsumer, id.ID).
 		Scan(&saved.ID, &saved.Subject, &saved.Source, &saved.Type, &saved.Entity,
 			&saved.TimeRaw, &saved.Schema, &saved.Revision, &saved.CausationID, &saved.SHA256)
 	if errors.Is(err, pgx.ErrNoRows) {
