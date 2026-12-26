@@ -84,7 +84,7 @@ func retainedDelivery(raw []byte, logical string) (inbox.Delivery, bool) {
 	return d, true
 }
 
-func (s *Store) Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
+func (s *Store) Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
 	id, payload, err := decode(d)
 	if err != nil {
 		return err
@@ -96,16 +96,16 @@ func (s *Store) Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt 
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		original, applied, err := loadRetainedChange(ctx, tx, d, id, receipt)
+		original, applied, err := loadRetainedChange(ctx, tx, d, id)
 		if err != nil || applied {
 			return err
 		}
 		d = original
 	}
-	return s.advance(ctx, tx, d, id, payload, receipt)
+	return s.advance(ctx, tx, d, id, payload)
 }
 
-func loadRetainedChange(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, receipt inbox.Receipt) (inbox.Delivery, bool, error) {
+func loadRetainedChange(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity) (inbox.Delivery, bool, error) {
 	var raw []byte
 	var status string
 	err := tx.QueryRow(ctx, `SELECT delivery, status FROM app.projection_changes
@@ -126,7 +126,7 @@ func loadRetainedChange(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id eve
 		return inbox.Delivery{}, false, inbox.ErrConflict
 	}
 	if status == "applied" {
-		found, err := receipt.Match(ctx, tx, d, id)
+		found, err := d.Match(ctx, tx, id)
 		if err == nil && !found {
 			return inbox.Delivery{}, false, inbox.ErrConflict
 		}
@@ -135,7 +135,7 @@ func loadRetainedChange(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id eve
 	return original, false, nil
 }
 
-func (s *Store) advance(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted, receipt inbox.Receipt) error {
+func (s *Store) advance(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
 	if id.Revision > 1 {
 		var current int64
 		var product string
@@ -156,7 +156,7 @@ func (s *Store) advance(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id eve
 			return inbox.ErrConflict
 		}
 	}
-	return receipt.ApplyTx(ctx, tx, d, id, func() error {
+	return d.ApplyTx(ctx, tx, id, func() error {
 		tag, err := tx.Exec(ctx, `INSERT INTO app.projection AS p
 			(logical_consumer, entity, product_id, quantity, revision) VALUES ($1,$2,$3,$4,$5)
 			ON CONFLICT (logical_consumer,entity) DO UPDATE SET
@@ -194,12 +194,12 @@ func (s *Store) enqueue(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id eve
 	return err
 }
 
-func (*Store) Match(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) (bool, error) {
+func (*Store) Match(ctx context.Context, tx pgx.Tx, d inbox.Delivery) (bool, error) {
 	id, payload, err := decode(d)
 	if err != nil {
 		return false, err
 	}
-	if found, err := receipt.Match(ctx, tx, d, id); err != nil || !found {
+	if found, err := d.Match(ctx, tx, id); err != nil || !found {
 		return false, err
 	}
 	var continuation string

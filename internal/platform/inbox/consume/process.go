@@ -27,7 +27,7 @@ func process(ctx, work context.Context, pool *pgxpool.Pool, d Delivery, apply Ap
 	if pool == nil {
 		return ErrAccess
 	}
-	err := Transact(work, pool, func(tx pgx.Tx) error { return apply(work, tx, d, Receipt{}) })
+	err := Transact(work, pool, func(tx pgx.Tx) error { return apply(work, tx, d) })
 	var reason Reason
 	switch {
 	case err == nil, errors.Is(err, ErrUncertain):

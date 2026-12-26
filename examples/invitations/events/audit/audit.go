@@ -13,8 +13,8 @@ import (
 
 var applyHandler = inbox.Handle(contract.DecodeCreated, record)
 
-func Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) error {
-	return applyHandler(ctx, tx, d, receipt)
+func Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
+	return applyHandler(ctx, tx, d)
 }
 
 func record(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, created contract.InvitationCreated) error {

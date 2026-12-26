@@ -61,12 +61,12 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return inbox.CheckAccess(ctx, pool, AccessSQL)
 }
 
-func Match(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Receipt) (bool, error) {
+func Match(ctx context.Context, tx pgx.Tx, d inbox.Delivery) (bool, error) {
 	id, inv, err := contract.DecodeCreated(d.Message)
 	if err != nil {
 		return false, err
 	}
-	found, err := receipt.Match(ctx, tx, d, id)
+	found, err := d.Match(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
@@ -97,7 +97,7 @@ func Match(ctx context.Context, tx pgx.Tx, d inbox.Delivery, receipt inbox.Recei
 		return false, inbox.ErrConflict
 	}
 	if !found {
-		found, err = receipt.Match(ctx, tx, d, id)
+		found, err = d.Match(ctx, tx, id)
 		if err != nil || !found {
 			return false, err
 		}
