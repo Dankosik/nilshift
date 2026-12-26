@@ -7,17 +7,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/examples/payments"
 	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -29,11 +28,10 @@ func TestPollingWorkerRollout(t *testing.T) {
 	check(t, err)
 	for _, tc := range []struct {
 		name, cmd    string
-		plan         migrate.Options
 		publications int
 	}{
-		{"local", "cmd", payments.LocalMigrations(), 0},
-		{"events", "events/cmd", payments.EventsMigrations(), 1},
+		{"local", "cmd", 0},
+		{"events", "events/cmd", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -53,24 +51,17 @@ func TestPollingWorkerRollout(t *testing.T) {
 			bridge := build(root, "bridge-worker")
 			current := build(root, "worker")
 			previous := os.Getenv("PAYMENTS_PREVIOUS_ROOT")
-			var legacy, migrator string
-			if previous != "" {
-				legacy = build(previous, "worker")
-				migrator = build(previous, "migrate")
-			}
 			cluster := pgtest.Start(t)
 			cluster.Prepare(t, "payments", "app,worker")
-			plan := tc.plan
-			plan.Config = cluster.Config("payments_migrator")
-			if legacy != "" {
-				_, err := runCommandCleanPG(t, work, migrator,
-					"DATA_ADDRESS="+plan.Config.Address,
-					"DATA_PASSWORD_FILE="+plan.Config.PasswordFile,
-					"DATA_CA_FILE="+plan.Config.CAFile)
-				check(t, err)
-			} else {
-				_, err := migrate.Run(ctx, plan)
-				check(t, err)
+			migrator := cluster.Migration(t, filepath.Join(root, filepath.Dir(tc.cmd)), "payments")
+			initial := migrator
+			var legacy string
+			if previous != "" {
+				legacy = build(previous, "worker")
+				initial = cluster.Migration(t, filepath.Join(previous, filepath.Dir(tc.cmd)), "payments")
+			}
+			if out, err := initial.CombinedOutput(); err != nil {
+				t.Fatalf("initial migration: %v: %s", err, out)
 			}
 			db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 			app := openPool(t, "payments", cluster.Config("payments_app"))
@@ -119,10 +110,8 @@ func TestPollingWorkerRollout(t *testing.T) {
 				predecessor, unblock = start(legacy)
 				pending = submit("hold")
 				await(predecessor, pending, "p.status='uncertain' AND j.state='running'")
-				applied, err := migrate.Run(ctx, plan)
-				check(t, err)
-				if applied != 3 {
-					t.Fatalf("payment upgrade applied %d migrations, want 3", applied)
+				if out, err := migrator.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "applied=3" {
+					t.Fatalf("polling expansion: %v: %s", err, out)
 				}
 			}
 			intermediate, release := start(bridge)

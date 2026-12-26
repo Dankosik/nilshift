@@ -77,13 +77,11 @@ func (o Options) Main() {
 		fmt.Fprintln(os.Stderr, "migration_usage")
 		os.Exit(2)
 	}
-	opts.Config = postgres.Config{
-		Address:      os.Getenv("DATA_ADDRESS"),
-		Database:     opts.Owner,
-		User:         opts.Owner + "_migrator",
-		PasswordFile: os.Getenv("DATA_PASSWORD_FILE"),
-		CAFile:       os.Getenv("DATA_CA_FILE"),
-	}
+	opts.Config.Address = os.Getenv("DATA_ADDRESS")
+	opts.Config.Database = opts.Owner
+	opts.Config.User = opts.Owner + "_migrator"
+	opts.Config.PasswordFile = os.Getenv("DATA_PASSWORD_FILE")
+	opts.Config.CAFile = os.Getenv("DATA_CA_FILE")
 	timeout := sync.OnceFunc(func() {
 		fmt.Fprintln(os.Stderr, "migration_timeout")
 		os.Exit(1)
