@@ -260,7 +260,7 @@ func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.P
 		return nil, err
 	}
 	if cfg.MaxConns != 1 {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("MaxConns must be 1 for migrations: %w", ErrConfig)
 	}
 	timeouts, err := resolveTimeouts(cfg, defaultMigrationLockMs, defaultMigrationStatementMs)
 	if err != nil {
@@ -296,28 +296,34 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	if !ok {
 		return nil, fmt.Errorf("ConnectTimeoutMillis (milliseconds): %w", ErrConfig)
 	}
-	if !ownerName.MatchString(owner) || cfg.Database != owner || cfg.User != user ||
-		cfg.MaxConns < 1 || cfg.MaxConns > maxPostgresBackends {
-		return nil, ErrConfig
+	switch {
+	case !ownerName.MatchString(owner):
+		return nil, fmt.Errorf("invalid owner: %w", ErrConfig)
+	case cfg.Database != owner:
+		return nil, fmt.Errorf("expected Database to match owner: %w", ErrConfig)
+	case cfg.User != user:
+		return nil, fmt.Errorf("expected User to match role: %w", ErrConfig)
+	case cfg.MaxConns < 1 || cfg.MaxConns > maxPostgresBackends:
+		return nil, fmt.Errorf("MaxConns out of range: %w", ErrConfig)
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("context deadline required: %w", ErrConfig)
 	}
 	host, port, err := endpoint.Target(cfg.Address)
 	if err != nil {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("invalid Address: %w", ErrConfig)
 	}
 	for _, entry := range os.Environ() {
 		if strings.HasPrefix(entry, "PG") {
-			return nil, ErrConfig
+			return nil, fmt.Errorf("unexpected PG environment variable: %w", ErrConfig)
 		}
 	}
 	if cfg.CAFile == tlsroots.System {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("CAFile must specify a file: %w", ErrConfig)
 	}
 	roots, err := tlsroots.LoadFile(cfg.CAFile)
 	if err != nil {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("invalid CAFile: %w", ErrConfig)
 	}
 	params := url.Values{
 		"sslmode":      {"verify-full"},
@@ -335,18 +341,18 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	}
 	pool, err := pgxpool.ParseConfig(dsn.String())
 	if err != nil {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("parse connection settings: %w", ErrConfig)
 	}
 	conn := pool.ConnConfig
 	if conn.Host != host || conn.Port != port || conn.Database != owner || conn.User != user ||
 		len(conn.Fallbacks) != 0 || conn.TLSConfig == nil || conn.TLSConfig.InsecureSkipVerify ||
 		conn.TLSConfig.ServerName != conn.Host || conn.SSLCertMode != "disable" {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("unexpected connection target or TLS settings: %w", ErrConfig)
 	}
 	conn.TLSConfig.RootCAs = roots
 	password, err := secretfile.Read(cfg.PasswordFile)
 	if err != nil {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("invalid PasswordFile: %w", ErrConfig)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

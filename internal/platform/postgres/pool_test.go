@@ -297,6 +297,28 @@ func TestConstructorsRejectInvalidTargets(t *testing.T) {
 	}
 }
 
+func TestConfigErrorsIdentifyFieldsWithoutValues(t *testing.T) {
+	ctx, cfg, _ := testConfig(t)
+	for _, field := range []string{"Address", "CAFile", "PasswordFile"} {
+		bad := cfg
+		switch field {
+		case "Address":
+			bad.Address = "private-host:invalid"
+		case "CAFile":
+			bad.CAFile = filepath.Join(t.TempDir(), "private-ca")
+		case "PasswordFile":
+			bad.PasswordFile = filepath.Join(t.TempDir(), "private-password")
+		}
+		pool, err := postgres.NewPool(ctx, "ledger2", bad)
+		if pool != nil {
+			pool.Close()
+		}
+		if pool != nil || !errors.Is(err, postgres.ErrConfig) || err.Error() != "invalid "+field+": postgres_config" {
+			t.Errorf("%s returned pool=%t err=%v, want only field and ErrConfig", field, pool != nil, err)
+		}
+	}
+}
+
 func TestConstructorsRejectInvalidFiles(t *testing.T) {
 	ctx, base, _ := testConfig(t)
 	dir := t.TempDir()

@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -130,21 +131,21 @@ func TechnicalOutcome(ctx context.Context, err error) (kind Kind, outcome, cause
 func (o Observer) Acquire(ctx context.Context, maxWait, slowThreshold time.Duration) (*pgxpool.Conn, error) {
 	start := time.Now()
 	conn, err := acquire(ctx, o.Pool, maxWait)
-	if err == nil {
-		elapsed := time.Since(start)
-		if slowThreshold <= 0 || elapsed >= slowThreshold {
-			handedOff := false
-			defer func() {
-				if !handedOff {
-					conn.Release()
-				}
-			}()
-			o.emit(ctx, "acquire", elapsed, "ok", "none")
-			handedOff = true
-		}
-		return conn, nil
+	if err != nil {
+		return nil, o.Observe(ctx, "acquire", start, err)
 	}
-	return nil, o.Observe(ctx, "acquire", start, err)
+	elapsed := time.Since(start)
+	if slowThreshold <= 0 || elapsed >= slowThreshold {
+		handedOff := false
+		defer func() {
+			if !handedOff {
+				conn.Release()
+			}
+		}()
+		o.emit(ctx, "acquire", elapsed, "ok", "none")
+		handedOff = true
+	}
+	return conn, nil
 }
 
 func (o Observer) CheckPredicate(ctx context.Context, phase, query string) error {
@@ -160,33 +161,18 @@ func (o Observer) Observe(ctx context.Context, phase string, start time.Time, er
 func (o Observer) observe(ctx context.Context, phase string, elapsed time.Duration, err error) error {
 	res := o.classify(ctx, err)
 	o.emit(ctx, phase, elapsed, res.Outcome, res.Cause)
-	return res.Err
+	return cmp.Or(res.Err, err)
 }
 
-func (o Observer) report(ctx context.Context, phase string, elapsed time.Duration, err error) error {
-	switch phase {
-	case "commit":
-		if err != nil && o.MapCommit != nil {
-			res := o.MapCommit(err)
-			o.emit(ctx, phase, elapsed, res.Outcome, res.Cause)
-			return res.Err
-		}
-		_, outcome, cause := TechnicalOutcome(ctx, err)
-		o.emit(ctx, phase, elapsed, outcome, cause)
-		return err
-	case "rollback":
-		_, outcome, cause := TechnicalOutcome(ctx, err)
-		o.emit(ctx, phase, elapsed, outcome, cause)
-		return err
-	default:
-		if err != nil {
-			return o.observe(ctx, phase, elapsed, err)
-		}
-		if phase == "write" {
-			o.emit(ctx, phase, elapsed, "ok", "none")
-		}
-		return nil
+func (o Observer) observeCommit(ctx context.Context, elapsed time.Duration, err error) error {
+	if err != nil && o.MapCommit != nil {
+		res := o.MapCommit(err)
+		o.emit(ctx, commitPhase, elapsed, res.Outcome, res.Cause)
+		return cmp.Or(res.Err, err)
 	}
+	_, outcome, cause := TechnicalOutcome(ctx, err)
+	o.emit(ctx, commitPhase, elapsed, outcome, cause)
+	return err
 }
 
 func (o Observer) classify(ctx context.Context, err error) Result {
@@ -215,10 +201,9 @@ var dbMetrics = otelmetric.Bind(dbScopeName, func(meter metric.Meter) (operation
 })
 
 func (o Observer) emit(ctx context.Context, phase string, elapsed time.Duration, outcome, cause string) {
-	if o.Pool == nil || o.Message == "" {
+	if o.Pool == nil {
 		return
 	}
-	stat := o.Pool.Stat()
 	metrics, _ := dbMetrics()
 	attrs := metric.WithAttributeSet(attribute.NewSet(
 		attribute.String("db.phase", phase),
@@ -227,9 +212,13 @@ func (o Observer) emit(ctx context.Context, phase string, elapsed time.Duration,
 	))
 	metrics.operations.Add(ctx, 1, attrs)
 	metrics.duration.Record(ctx, elapsed.Seconds(), attrs)
-	if phase == "commit" {
+	if phase == commitPhase {
 		metrics.commits.Add(ctx, 1, metric.WithAttributes(attribute.String("db.outcome", outcome)))
 	}
+	if o.Message == "" {
+		return
+	}
+	stat := o.Pool.Stat()
 	slog.LogAttrs(ctx, slog.LevelInfo, o.Message,
 		slog.String("phase", phase),
 		slog.String("outcome", outcome),

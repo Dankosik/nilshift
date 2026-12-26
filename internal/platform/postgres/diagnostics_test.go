@@ -217,8 +217,20 @@ func TestTechnicalOutcomeAndObserver(t *testing.T) {
 	}
 }
 
+func TestObserverCannotTurnFailureIntoSuccess(t *testing.T) {
+	obs := postgres.Observer{MapError: func(context.Context, error) postgres.Result {
+		return postgres.Result{Outcome: "unavailable", Cause: "target"}
+	}}
+	if conn, err := obs.Acquire(t.Context(), time.Second, 0); conn != nil || !errors.Is(err, postgres.ErrTarget) {
+		t.Errorf("acquire without pool = (%v, %v), want nil and ErrTarget", conn, err)
+	}
+	if err := obs.CheckPredicate(t.Context(), "schema", "SELECT true"); !errors.Is(err, postgres.ErrTarget) {
+		t.Errorf("schema check without pool = %v, want ErrTarget", err)
+	}
+}
+
 func TestObservePoolAndOperationMetrics(t *testing.T) {
-	discardLogs(t)
+	logs := captureLogs(t)
 	reader := oteltest.RecordMetrics(t)
 
 	ctx, cfg, _ := testConfig(t)
@@ -233,12 +245,15 @@ func TestObservePoolAndOperationMetrics(t *testing.T) {
 	stopPool := postgres.ObservePool(pool, "app")
 	defer stopPool()
 
-	obs := postgres.Observer{Pool: pool, Message: "ledger postgres"}
+	obs := postgres.Observer{Pool: pool}
 	if conn, err := obs.Acquire(ctx, 0, 0); conn != nil || err == nil {
 		t.Fatalf("Observer.Acquire(0) = (%v, %v), want error", conn, err)
 	}
 	_ = obs.Observe(ctx, "write", time.Now().Add(-5*time.Millisecond), &pgconn.PgError{Code: "57014"})
 	_ = obs.Observe(ctx, "commit", time.Now().Add(-10*time.Millisecond), errors.Join(postgres.ErrCommitUnknown, pgconn.ErrConnClosed))
+	if len(logs.Bytes()) != 0 {
+		t.Fatal("empty observer message should suppress logs")
+	}
 
 	metricsByName := oteltest.CollectMetrics(t, reader)
 

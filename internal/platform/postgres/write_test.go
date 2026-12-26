@@ -245,6 +245,21 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 	}
 }
 
+func TestCommitMapperCannotHideUnknownOutcome(t *testing.T) {
+	obs := Observer{MapCommit: func(error) Result {
+		return Result{Outcome: "outcome_unknown", Cause: "connection"}
+	}}
+	conn := stubConn{beginTx: func(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+		return stubTx{commit: func(context.Context) error { return io.ErrUnexpectedEOF }}, nil
+	}}
+	value, err := write(t.Context(), t.Context(), conn, defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, bool, error) {
+		return 42, true, nil
+	})
+	if value != 0 || !errors.Is(err, ErrCommitUnknown) || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("lost commit response returned (%d, %v), want no value and unknown outcome", value, err)
+	}
+}
+
 func TestWriteIsolatesPhaseLatencyFromRollbackAndRelease(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
 	pool := writeTestPool(t)

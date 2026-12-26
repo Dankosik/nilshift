@@ -172,11 +172,11 @@ func TestMissingPool(t *testing.T) {
 
 func TestWriteRejectsNilConn(t *testing.T) {
 	t.Parallel()
-	val, err := postgres.Write(t.Context(), nil, 100*time.Millisecond, postgres.Observer{}, func(context.Context, pgx.Tx) (int, bool, error) {
+	val, err := postgres.WriteAndRelease(t.Context(), nil, 100*time.Millisecond, postgres.Observer{}, func(context.Context, pgx.Tx) (int, bool, error) {
 		t.Fatal("save called with nil conn")
 		return 1, true, nil
 	})
 	if val != 0 || !errors.Is(err, postgres.ErrTarget) {
-		t.Fatalf("Write(nil conn) = (%d, %v), want (0, ErrTarget)", val, err)
+		t.Fatalf("WriteAndRelease(nil conn) = (%d, %v), want (0, ErrTarget)", val, err)
 	}
 }

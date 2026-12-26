@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -8,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"testing/fstest"
 	"time"
@@ -198,7 +198,7 @@ func applyGoose(ctx context.Context, db *sql.DB, sources []source) (int, error) 
 		}
 		src, ok := byVersion[result.Source.Version]
 		if !ok {
-			return applied, ErrHistory
+			return applied, fmt.Errorf("unknown version applied by Goose: %w", ErrHistory)
 		}
 		if err := recordChecksum(ctx, db, src); err != nil {
 			return applied, err
@@ -221,30 +221,6 @@ func validRoles(roles []string, hasRiver bool) error {
 	return fmt.Errorf("invalid Roles, expected [app], [worker], or [app worker]: %w", ErrSources)
 }
 
-func (o Options) verifyQueries() []string {
-	var queries []string
-	appendQuery := func(query string) {
-		if q := strings.TrimSpace(query); q != "" {
-			queries = append(queries, q)
-		}
-	}
-	appendQuery(o.Base.VerifySQL)
-	for _, input := range o.Extra {
-		appendQuery(input.VerifySQL)
-	}
-	for _, query := range o.SchemaVerifySQL {
-		appendQuery(query)
-	}
-	return queries
-}
-
-func failure(ctx context.Context, kind error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return kind
-}
-
 func lockSession(ctx context.Context, db *sql.DB, locker lock.SessionLocker) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -252,11 +228,8 @@ func lockSession(ctx context.Context, db *sql.DB, locker lock.SessionLocker) err
 	}
 	lockErr := locker.SessionLock(ctx, conn)
 	closeErr := conn.Close()
-	if lockErr != nil {
-		return failure(ctx, errSession)
-	}
-	if closeErr != nil {
-		return failure(ctx, errSession)
+	if lockErr != nil || closeErr != nil {
+		return cmp.Or(ctx.Err(), errSession)
 	}
 	return nil
 }
@@ -271,7 +244,7 @@ func unlockSession(ctx context.Context, db *sql.DB, locker lock.SessionLocker) e
 	unlockErr := locker.SessionUnlock(cleanup, conn)
 	closeErr := conn.Close()
 	if unlockErr != nil || closeErr != nil {
-		return failure(cleanup, errSession)
+		return cmp.Or(cleanup.Err(), errSession)
 	}
 	return nil
 }

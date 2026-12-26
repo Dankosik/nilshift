@@ -1,10 +1,12 @@
 package migrate
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 func checkValidIndexes(ctx context.Context, db *sql.DB) error {
@@ -16,52 +18,84 @@ func checkValidIndexes(ctx context.Context, db *sql.DB) error {
 		WHERE n.nspname = 'app' AND NOT i.indisvalid
 	)`).Scan(&valid)
 	if err != nil {
-		return failure(ctx, fmt.Errorf("query app index validity: %w", ErrPostconditions))
+		return cmp.Or(ctx.Err(), fmt.Errorf("query app index validity: %w", ErrPostconditions))
 	}
 	if !valid {
-		return failure(ctx, fmt.Errorf("invalid index in app schema: %w", ErrPostconditions))
+		return cmp.Or(ctx.Err(), fmt.Errorf("invalid index in app schema: %w", ErrPostconditions))
 	}
 	return nil
 }
 
-func verifyPostconditions(ctx context.Context, db *sql.DB, queries []string) (err error) {
+type postcondition struct {
+	source string
+	query  string
+}
+
+func (o Options) verifyQueries() []postcondition {
+	var checks []postcondition
+	add := func(source, query string) {
+		if q := strings.TrimSpace(query); q != "" {
+			checks = append(checks, postcondition{source, q})
+		}
+	}
+	add("Base.VerifySQL", o.Base.VerifySQL)
+	for i, input := range o.Extra {
+		add(fmt.Sprintf("Extra[%d].VerifySQL", i), input.VerifySQL)
+	}
+	for i, query := range o.SchemaVerifySQL {
+		add(fmt.Sprintf("SchemaVerifySQL[%d]", i), query)
+	}
+	return checks
+}
+
+func verifyPostconditions(ctx context.Context, db *sql.DB, checks []postcondition) (err error) {
 	if err := checkValidIndexes(ctx, db); err != nil {
 		return err
 	}
-	if len(queries) == 0 {
+	if len(checks) == 0 {
 		return ctx.Err()
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
-		return failure(ctx, errSession)
+		return cmp.Or(ctx.Err(), errSession)
 	}
 	defer func() {
 		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
 			err = errors.Join(err, errSession)
 		}
 	}()
-	for i, query := range queries {
-		if !passesCheck(ctx, tx, query) {
-			return failure(ctx, fmt.Errorf("postcondition check %d failed: %w", i+1, ErrPostconditions))
+	for _, check := range checks {
+		if err := check.verify(ctx, tx); err != nil {
+			return cmp.Or(ctx.Err(), err)
 		}
 	}
 	return ctx.Err()
 }
 
-func passesCheck(ctx context.Context, tx *sql.Tx, query string) bool {
-	rows, err := tx.QueryContext(ctx, query)
+func (p postcondition) verify(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, p.query)
 	if err != nil {
-		return false
+		return fmt.Errorf("%s: query failed: %w", p.source, ErrPostconditions)
 	}
 	defer func() { _ = rows.Close() }()
-	count, ok := 0, true
-	for rows.Next() {
-		var value any
-		if rows.Scan(&value) != nil || value != true {
-			ok = false
+	if !rows.Next() {
+		if rows.Err() != nil {
+			return fmt.Errorf("%s: query failed: %w", p.source, ErrPostconditions)
 		}
-		count++
+		return fmt.Errorf("%s: no rows: %w", p.source, ErrPostconditions)
 	}
-	extra := rows.NextResultSet()
-	return rows.Close() == nil && rows.Err() == nil && !extra && ok && count == 1
+	var value any
+	if rows.Scan(&value) != nil {
+		return fmt.Errorf("%s: expected one column: %w", p.source, ErrPostconditions)
+	}
+	if value != true {
+		return fmt.Errorf("%s: expected true: %w", p.source, ErrPostconditions)
+	}
+	if rows.Next() || rows.NextResultSet() {
+		return fmt.Errorf("%s: unexpected additional results: %w", p.source, ErrPostconditions)
+	}
+	if rows.Close() != nil || rows.Err() != nil {
+		return fmt.Errorf("%s: read results: %w", p.source, ErrPostconditions)
+	}
+	return nil
 }

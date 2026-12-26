@@ -326,7 +326,7 @@ func TestPoolCheckTargetOnceAndTimeouts(t *testing.T) {
 	assertWriteTimeouts := func(t *testing.T, conn *pgxpool.Conn, obs postgres.Observer, wantLock, wantStmt string) {
 		t.Helper()
 		var lock, stmt, isolation string
-		_, err := postgres.Write(ctx, conn, 250*time.Millisecond, obs,
+		_, err := postgres.WriteAndRelease(ctx, conn, 250*time.Millisecond, obs,
 			func(wctx context.Context, tx pgx.Tx) (struct{}, bool, error) {
 				err := tx.QueryRow(wctx, `SELECT current_setting('lock_timeout'), current_setting('statement_timeout'),
 					current_setting('transaction_isolation')`).Scan(&lock, &stmt, &isolation)
@@ -343,8 +343,10 @@ func TestPoolCheckTargetOnceAndTimeouts(t *testing.T) {
 
 	t.Run("second_connection_without_observer_pool", func(t *testing.T) {
 		assertWriteTimeouts(t, conn2, postgres.Observer{}, "820ms", "930ms")
+		if got := pool.Stat().AcquiredConns(); got != 1 {
+			t.Fatalf("WriteAndRelease left %d connections acquired, want only conn1", got)
+		}
 	})
-	conn2.Release()
 	t.Run("observer_uses_another_pool", func(t *testing.T) {
 		conn, err := pool.Acquire(ctx)
 		check(t, err)
