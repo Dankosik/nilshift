@@ -15,6 +15,7 @@ import (
 	otelcodes "go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"example.com/backend/internal/platform/jobs/enqueue"
 	jobtelemetry "example.com/backend/internal/platform/jobs/internal/telemetry"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/runtime/correlation"
@@ -60,31 +61,33 @@ var reasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 func attemptMiddleware() rivertype.Plugin {
 	return river.WorkerMiddlewareFunc(func(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) (err error) {
 		start := time.Now()
-		var meta struct {
-			Traceparent string `json:"traceparent"`
-			OpRef       string `json:"op_ref"`
-		}
+		var meta enqueue.TraceMetadata
 		if len(job.Metadata) > 0 {
 			_ = json.Unmarshal(job.Metadata, &meta)
 		}
-		if correlation.ValidOperationRef(meta.OpRef) {
-			ctx = correlation.WithOperationRef(ctx, meta.OpRef)
+		if correlation.ValidOperationRef(meta.OperationRef) {
+			ctx = correlation.WithOperationRef(ctx, meta.OperationRef)
 		}
 		spanCtx, span := startJobSpan(ctx, job, meta.Traceparent, correlation.OperationRef(ctx))
 		defer func() {
 			result := attemptResult{outcome: outcomeSuccess}
 			if recover() != nil {
-				slog.ErrorContext(spanCtx, "river job panic",
-					slog.Int64("job_id", job.ID),
-					slog.String("queue", job.Queue),
-					slog.String("kind", job.Kind),
-				)
 				result = attemptWithError(outcomePanic, errPanic)
 			} else if err != nil {
 				result = classifyFailure(spanCtx, err)
 			}
 			err = result.err
 			exhausted := job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts && (result.outcome == outcomeFailed || result.outcome == outcomePanic)
+			if result.outcome == outcomePanic {
+				slog.LogAttrs(spanCtx, slog.LevelError, "river job panic",
+					slog.Int64("job_id", job.ID),
+					slog.String("queue", job.Queue),
+					slog.String("kind", job.Kind),
+					slog.Int("attempt", job.Attempt),
+					slog.Int("max_attempts", job.MaxAttempts),
+					slog.Bool("exhausted", exhausted),
+				)
+			}
 			span.SetAttributes(
 				attribute.String("job.outcome", string(result.outcome)),
 				attribute.String("job.reason", result.reason),
@@ -94,7 +97,13 @@ func attemptMiddleware() rivertype.Plugin {
 				span.SetStatus(otelcodes.Error, result.reason)
 			}
 			span.End()
-			jobtelemetry.RecordAttempt(spanCtx, job, start, time.Since(start), string(result.outcome), result.reason, exhausted)
+			jobtelemetry.RecordAttempt(spanCtx, job, jobtelemetry.Attempt{
+				Start:     start,
+				Elapsed:   time.Since(start),
+				Outcome:   string(result.outcome),
+				Reason:    result.reason,
+				Exhausted: exhausted,
+			})
 		}()
 		return next(spanCtx)
 	})

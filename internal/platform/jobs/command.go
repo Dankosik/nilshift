@@ -46,20 +46,17 @@ func (c Command[C]) Main() {
 }
 
 func (c Command[C]) execute(ctx context.Context, args []string, stderr io.Writer) int {
-	var err error
-	if c.Postgres == nil || c.Telemetry == nil || c.Run == nil {
-		err = ErrRegistry
-	} else if file, flagErr := local.ParseConfigFlag(c.Owner+"-jobs", c.ConfigFile, args); flagErr != nil {
-		err = ErrConfig
-	} else {
-		err = c.serve(ctx, file)
-	}
+	err := c.serve(ctx, args)
 	return worker.ReportFailure(stderr, c.Owner+" jobs", err, StartupReason)
 }
 
-func (c Command[C]) serve(ctx context.Context, file string) error {
+func (c Command[C]) serve(ctx context.Context, args []string) error {
 	if c.Postgres == nil || c.Telemetry == nil || c.Run == nil {
 		return ErrRegistry
+	}
+	file, err := local.ParseConfigFlag(c.Owner+"-jobs", c.ConfigFile, args)
+	if err != nil {
+		return ErrConfig
 	}
 	if err := ctx.Err(); err != nil {
 		return err
