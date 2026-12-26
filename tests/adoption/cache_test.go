@@ -73,7 +73,7 @@ func TestCache(t *testing.T) {
 		app := l.serve(t)
 		logs := expectExit(t, app, 1)
 		assertLogsRedacted(t, logs, "/run/notes/cache")
-		if !strings.Contains(logs, "notes failed, check local configuration") ||
+		if !strings.Contains(logs, "notes configuration_invalid component=redis field=PasswordFile reason=unreadable") ||
 			!slices.Equal(notesShutdownPhases(t, logs), []string{"users_done", "postgres_closed"}) {
 			t.Fatal("missing cache credentials did not fail startup and release PostgreSQL")
 		}
