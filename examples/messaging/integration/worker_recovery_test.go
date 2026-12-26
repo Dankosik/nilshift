@@ -320,7 +320,7 @@ func TestWorkerRecovery(t *testing.T) {
 	}
 	pruneCtx, stopPrune := context.WithTimeout(ctx, 5*time.Second)
 	pruned, err := maintenance.PruneDraftChecks(pruneCtx, workerPool, jobs.PruneOptions{
-		Mode: jobs.PruneExecute, ApprovedBefore: time.Now().Add(-24 * time.Hour), BatchSize: 10,
+		Mode: jobs.PruneExecute, ApprovedFinalizationCutoff: time.Now().Add(-24 * time.Hour), BatchSize: 10,
 	})
 	stopPrune()
 	checkWorker(t, err)

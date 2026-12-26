@@ -838,7 +838,7 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 	}
 	pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	result, err := maintenance.PruneReconciliationChecks(pruneCtx, e.payWorkerPool, jobs.PruneOptions{
-		Mode: jobs.PruneExecute, ApprovedBefore: time.Now().Add(-24 * time.Hour), BatchSize: 1,
+		Mode: jobs.PruneExecute, ApprovedFinalizationCutoff: time.Now().Add(-24 * time.Hour), BatchSize: 1,
 	})
 	cancel()
 	if err != nil || result.DeletedCount == nil || *result.DeletedCount != 1 {

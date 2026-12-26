@@ -256,7 +256,7 @@ func pruneReviewHistory(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
 	if _, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, options); !errors.Is(err, jobs.ErrPruneConfig) {
 		t.Fatalf("unapproved cutoff: %v", err)
 	}
-	options.ApprovedBefore = cutoff
+	options.ApprovedFinalizationCutoff = cutoff
 	canceled, stop := context.WithCancel(pruneCtx)
 	stop()
 	if _, err := maintenance.PruneReconciliationChecks(canceled, pool, options); !errors.Is(err, context.Canceled) {

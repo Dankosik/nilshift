@@ -16,7 +16,11 @@ import (
 )
 
 func approvedChecks() jobs.PruneOptions {
-	return jobs.PruneOptions{Mode: jobs.PruneExecute, ApprovedBefore: time.Now().UTC().Truncate(time.Microsecond).Add(-24 * time.Hour), BatchSize: 10_000}
+	return jobs.PruneOptions{
+		Mode:                       jobs.PruneExecute,
+		ApprovedFinalizationCutoff: time.Now().UTC().Truncate(time.Microsecond).Add(-24 * time.Hour),
+		BatchSize:                  10_000,
+	}
 }
 
 func prune(t *testing.T, pool *pgxpool.Pool, options jobs.PruneOptions) jobs.PruneResult {
@@ -45,11 +49,11 @@ func (l *lab) pruneChecks(t *testing.T) {
 			CASE WHEN s IN ('completed','cancelled','discarded') THEN $1::timestamptz - age END
 		FROM (VALUES ('completed', interval '2 hours'), ('completed', interval '1 microsecond'), ('completed', interval '0'),
 			('completed', interval '-1 second'), ('cancelled', interval '2 hours'), ('discarded', interval '2 hours'),
-			('scheduled',null),('available',null),('running',null),('retryable',null),('pending',null)) j(s,age)`, opts.ApprovedBefore)
+			('scheduled',null),('available',null),('running',null),('retryable',null),('pending',null)) j(s,age)`, opts.ApprovedFinalizationCutoff)
 	l.exec(t, `INSERT INTO app.river_job (kind, queue, args, max_attempts, state, finalized_at) VALUES
 		('order_draft_expiry_v1','other','{}',1,'completed',$1),
 		('other','default','{}',1,'completed',$1),
-		('publish_event_v1','publish','{}',1,'completed',$1)`, opts.ApprovedBefore.Add(-time.Hour))
+		('publish_event_v1','publish','{}',1,'completed',$1)`, opts.ApprovedFinalizationCutoff.Add(-time.Hour))
 	if result := prune(t, pool, jobs.PruneOptions{}); result.Outcome != "skipped" {
 		t.Fatalf("off = %+v", result)
 	}
@@ -57,7 +61,7 @@ func (l *lab) pruneChecks(t *testing.T) {
 	defer cancel()
 	for _, invalid := range []jobs.PruneOptions{
 		{Mode: jobs.PruneExecute, BatchSize: 1},
-		{Mode: jobs.PruneExecute, ApprovedBefore: opts.ApprovedBefore, BatchSize: 10001},
+		{Mode: jobs.PruneExecute, ApprovedFinalizationCutoff: opts.ApprovedFinalizationCutoff, BatchSize: 10001},
 	} {
 		if _, err := maintenance.PruneDraftChecks(ctx, pool, invalid); !errors.Is(err, jobs.ErrPruneConfig) {
 			t.Fatalf("invalid request error = %v", err)
@@ -66,7 +70,7 @@ func (l *lab) pruneChecks(t *testing.T) {
 	opts.Mode = jobs.PrunePreview
 	result := prune(t, pool, opts)
 	if result.Mode != jobs.PrunePreview || result.Outcome != "ok" || result.DeletedCount != nil || result.LastSuccessAt != nil ||
-		*result.EligibleCount != 2 || *result.HeldCount != 7 || *result.NotDueCount != 2 || *result.OldestEligibleSeconds != 7200 {
+		*result.EligibleCount != 2 || *result.NonCompletedCount != 7 || *result.NotDueCount != 2 || *result.OldestEligibleSeconds != 7200 {
 		t.Fatalf("preview = %+v", result)
 	}
 	l.assert(t, "SELECT count(*)=14 FROM app.river_job")
@@ -76,7 +80,7 @@ func (l *lab) pruneChecks(t *testing.T) {
 	requireDeleted(t, prune(t, pool, opts), 1)
 	requireDeleted(t, prune(t, pool, opts), 0)
 	l.assert(t, `SELECT count(*)=12 AND count(*) FILTER (WHERE kind='order_draft_expiry_v1' AND queue='default'
-		AND state='completed' AND finalized_at < $1)=0 FROM app.river_job`, opts.ApprovedBefore)
+		AND state='completed' AND finalized_at < $1)=0 FROM app.river_job`, opts.ApprovedFinalizationCutoff)
 	opts.Mode = jobs.PrunePreview
 	if result := prune(t, pool, opts); *result.EligibleCount != 0 || result.OldestEligibleSeconds != nil {
 		t.Fatalf("empty preview = %+v", result)
