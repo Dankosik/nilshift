@@ -29,14 +29,12 @@ func Enqueue(ctx context.Context, pool *pgxpool.Pool, accountID string, gap inge
 	}
 	var jobID int64
 	err = postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
-		var args payworker.ReconcileArgs
+		args := payworker.ReconcileArgs{OverdueOnly: true}
 		err := tx.QueryRow(ctx, `SELECT p.payment_id FROM app.payments p
 			JOIN app.stripe_intents i USING(payment_id)
 			WHERE p.payment_id=$1 AND p.stripe_account=$2 AND i.account_id=$2 AND NOT i.live_mode
-			AND p.created_at<$3 AND p.status IN ('uncertain','processing') AND coalesce(p.poll_until,p.pay_by)<=now()
+			AND p.created_at<$3 AND p.status IN ('uncertain','processing') AND `+paymentstate.OverdueSQL+`
 			AND NOT EXISTS (SELECT FROM app.payment_disputes d WHERE d.payment_id=p.payment_id)
-			AND NOT EXISTS (SELECT FROM app.river_job j WHERE j.id=p.river_job_id
-				AND j.state NOT IN ('discarded','cancelled','completed'))
 			FOR UPDATE OF p`, paymentID, accountID, gap.End).Scan(&args.PaymentID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return payworker.ErrRejected

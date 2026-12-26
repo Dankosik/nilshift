@@ -20,6 +20,8 @@ Use the protected product recovery operations with the existing worker database 
 
 Status-only reconciliation leaves the event identifier empty. It creates no receipt. A late signed POST still goes through normal intake and converges on the same local fact.
 
+Before queueing targeted gap inquiries, verify that every eligible Payments reconciliation worker rechecks the deadline and absence of live settlement work at execution. Keep older workers stopped while these jobs can still be claimed or retried. They can mistake a gap inquiry for a manual override and interrupt a newly opened polling window.
+
 ## Resume an interrupted range
 
 1. Enumerate retained history in the affected source, covering every page in the recorded interval. [Stripe Events](https://docs.stripe.com/api/v2/core/events/list) supports creation-time and event-type filters with limited history. Check both subscribed types. Check the original Resend endpoint for failed and successful deliveries and re-enable it if disabled. Record exact intervals outside available history.

@@ -15,7 +15,8 @@ import (
 )
 
 type ReconcileArgs struct {
-	PaymentID string `json:"payment_id,omitempty"`
+	PaymentID   string `json:"payment_id,omitempty"`
+	OverdueOnly bool   `json:"overdue_only,omitempty"`
 }
 
 func (ReconcileArgs) Kind() string { return "payment_reconcile_v1" }
@@ -37,7 +38,7 @@ func (s settlement) reconcile(ctx context.Context, job *river.Job[ReconcileArgs]
 	if id != "" && !strict.ValidUUID(id) {
 		return river.JobCancel(ErrRejected)
 	}
-	id, err := s.beginReviewInquiry(ctx, id)
+	id, err := s.beginReviewInquiry(ctx, job.Args)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -51,21 +52,20 @@ func (s settlement) reconcile(ctx context.Context, job *river.Job[ReconcileArgs]
 	return s.persist(ctx, id, res, settlementWrite{evidenceSource: EvidenceProviderInquiry}, nil)
 }
 
-func (s settlement) beginReviewInquiry(ctx context.Context, id string) (string, error) {
+func (s settlement) beginReviewInquiry(ctx context.Context, args ReconcileArgs) (string, error) {
 	const reconcilableStatusesSQL = "('" + string(paymentstate.StatusUncertain) + "', '" + string(paymentstate.StatusProcessing) + "')"
 	var payment string
-	err := s.pool.QueryRow(ctx, `UPDATE app.payments
+	err := s.pool.QueryRow(ctx, `UPDATE app.payments p
 		SET last_error_code = '`+paymentstate.ReviewCode+`', inquiry_count = inquiry_count + 1
 		WHERE status IN `+reconcilableStatusesSQL+`
-		AND NOT EXISTS (SELECT FROM app.payment_disputes d WHERE d.payment_id = payments.payment_id)
+		AND NOT EXISTS (SELECT FROM app.payment_disputes d WHERE d.payment_id = p.payment_id)
+		AND (NOT $2::boolean OR (`+paymentstate.OverdueSQL+`))
 		AND payment_id = COALESCE($1::uuid, (
 			SELECT p.payment_id FROM app.payments p
-			WHERE p.status IN `+reconcilableStatusesSQL+` AND COALESCE(p.poll_until, p.pay_by) <= now()
+			WHERE p.status IN `+reconcilableStatusesSQL+` AND `+paymentstate.OverdueSQL+`
 				AND p.last_error_code IS DISTINCT FROM '`+paymentstate.ReviewCode+`'
-				AND NOT EXISTS (SELECT FROM app.river_job j WHERE j.id = p.river_job_id
-					AND j.state NOT IN ('discarded', 'cancelled', 'completed'))
 			ORDER BY p.created_at, p.payment_id LIMIT 1 FOR UPDATE SKIP LOCKED
 		))
-		RETURNING payment_id::text`, nullableText(id)).Scan(&payment)
+		RETURNING payment_id::text`, nullableText(args.PaymentID), args.OverdueOnly).Scan(&payment)
 	return payment, err
 }
