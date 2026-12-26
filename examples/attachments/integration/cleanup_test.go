@@ -59,6 +59,9 @@ func interruptExpiration(t *testing.T, db database, s *seaweed.Server, cfg clean
 	t.Helper()
 	gate := db.cluster.Gate(t, "attachments_worker")
 	cfg.Postgres = gate.Config
+	cfg.Postgres.LockTimeoutMillis = 8000
+	cfg.Postgres.StatementTimeoutMillis = 8000
+	cfg.Postgres.ConnectTimeoutMillis = 3000
 	proxy := s.Proxy(t, nil)
 	cfg.S3.Endpoint, cfg.S3.CAFile = proxy.Endpoint, proxy.CAFile
 	cfg.DeleteVersions = true
