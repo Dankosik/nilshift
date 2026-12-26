@@ -89,9 +89,12 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 	select {
 	case p.slots <- struct{}{}:
 	default:
+		countDisplay(ctx, routeRejected)
 		return Note{}, ErrUnavailable
 	}
 	p.inFlight.Add(1)
+	activeDisplay(ctx, "participant", 1)
+	countDisplay(ctx, "reader")
 	detached := false
 	defer func() {
 		if !detached {
@@ -103,11 +106,13 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 	var err error
 	if disposition != cacheHit {
 		if err := ctx.Err(); err != nil {
+			countDisplay(ctx, "canceled")
 			return Note{}, err
 		}
 		ch := p.sharedLoad(key, id, disposition) //nolint:contextcheck // Shared work must not inherit request values or cancellation.
 		select {
 		case <-ctx.Done():
+			countDisplay(ctx, "canceled")
 			detached = true
 			go func() {
 				<-ch
@@ -124,6 +129,7 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		countDisplay(ctx, "canceled")
 		return Note{}, err
 	}
 	if !allowed() {
@@ -133,6 +139,7 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 }
 
 func (p *Preview) finishDisplay() {
+	activeDisplay(context.Background(), "participant", -1)
 	<-p.slots
 	p.inFlight.Done()
 }
@@ -147,9 +154,12 @@ func (p *Preview) sharedLoad(key string, id int64, disposition cacheDisposition)
 		}()
 		sharedCtx, cancel := context.WithTimeout(context.Background(), sharedLoadTimeout)
 		defer cancel()
+		countDisplay(sharedCtx, "load")
+		activeDisplay(sharedCtx, "load", 1)
+		defer activeDisplay(sharedCtx, "load", -1)
 		load := p.load
 		if load == nil {
-			load = (Notes{}).Get
+			load = (Notes{}).loadDisplay
 		}
 		loaded, err := load(sharedCtx, id)
 		if err != nil {
@@ -164,22 +174,29 @@ func (p *Preview) sharedLoad(key string, id int64, disposition cacheDisposition)
 
 func (p *Preview) getCached(ctx context.Context, key string, id int64) (Note, cacheDisposition) {
 	if p.cache == nil {
+		countDisplay(ctx, "disabled")
 		return Note{}, cacheBypass
 	}
 	getCtx, cancel := context.WithTimeout(ctx, getTimeout)
 	defer cancel()
+	start := time.Now()
 	raw, err := p.cache.Get(getCtx, key).Bytes()
+	elapsed := time.Since(start)
 	if errors.Is(err, redis.Nil) {
+		recordCommand(ctx, "get", elapsed, "miss")
 		return Note{}, cacheRefill
 	}
 	if err != nil {
+		recordCommand(ctx, "get", elapsed, commandOutcome(err))
 		return Note{}, cacheBypass
 	}
 	var cached displayNote
 	if json.Unmarshal(raw, &cached, json.RejectUnknownMembers(true)) == nil &&
 		cached.ID == id && cached.Revision > 0 && validTitle(cached.Title) {
+		recordCommand(ctx, "get", elapsed, "hit")
 		return Note{Title: cached.Title, Revision: cached.Revision}, cacheHit
 	}
+	recordCommand(ctx, "get", elapsed, "invalid")
 	return Note{}, cacheRefill
 }
 
@@ -193,7 +210,9 @@ func (p *Preview) setCached(ctx context.Context, key string, id int64, note Note
 	if setCtx.Err() != nil {
 		return
 	}
-	_ = p.cache.Set(setCtx, key, raw, displayTTL).Err()
+	start := time.Now()
+	err = p.cache.Set(setCtx, key, raw, displayTTL).Err()
+	recordCommand(ctx, "set", time.Since(start), commandOutcome(err))
 }
 
 func (p *Preview) invalidate(ctx context.Context, id int64) {
@@ -202,5 +221,8 @@ func (p *Preview) invalidate(ctx context.Context, id int64) {
 	}
 	delCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	_ = p.cache.Del(delCtx, p.displayKey(id)).Err()
+	key := p.displayKey(id)
+	start := time.Now()
+	err := p.cache.Del(delCtx, key).Err()
+	recordCommand(ctx, "del", time.Since(start), commandOutcome(err))
 }

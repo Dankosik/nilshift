@@ -41,9 +41,11 @@ func (n Notes) loadDisplay(ctx context.Context, id int64) (Note, error) {
 		case n.displaySlots <- struct{}{}:
 			defer func() { <-n.displaySlots }()
 		default:
+			countDisplay(ctx, postgresRejected)
 			return Note{}, ErrUnavailable
 		}
 	}
+	countDisplay(ctx, "source")
 	return n.Get(ctx, id)
 }
 

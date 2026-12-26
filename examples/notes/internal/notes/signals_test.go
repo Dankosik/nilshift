@@ -18,7 +18,6 @@ import (
 
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
-	"example.com/backend/internal/platform/web"
 )
 
 func TestPreviewCacheFailureSignals(t *testing.T) {
@@ -40,9 +39,7 @@ func TestPreviewCacheFailureSignals(t *testing.T) {
 		return Note{Title: "private-title-marker", Revision: 1}, nil
 	}
 	s := ServiceContext{Config: cfg, Preview: view, allowed: func() bool { return true }}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/notes/display", s.display)
-	server, err := web.New(cfg.Server(), mux, web.WithNoStore())
+	server, err := s.server()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,9 +79,10 @@ func TestPreviewCanceledSubscribers(t *testing.T) {
 		reader := oteltest.RecordMetrics(t)
 		view := NewPreview(Notes{SpaceID: 1}, nil)
 		release := make(chan struct{})
-		view.load = func(context.Context, int64) (Note, error) {
+		load := view.load
+		view.load = func(ctx context.Context, id int64) (Note, error) {
 			<-release
-			return Note{Title: "local", Revision: 1}, nil
+			return load(ctx, id)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -129,7 +127,7 @@ func checkDisplayWork(t *testing.T, metrics map[string]metricdata.Metrics, subsc
 		work, _ := point.Attributes.Value("display.work")
 		got[work.AsString()] = point.Value
 	}
-	if !maps.Equal(got, map[string]int64{"subscription": subscriptions, "load": loads}) {
+	if !maps.Equal(got, map[string]int64{"participant": subscriptions, "load": loads}) {
 		t.Errorf("active display work = %v, want %d subscriptions and %d loads", got, subscriptions, loads)
 	}
 }
