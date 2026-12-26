@@ -28,7 +28,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string) error {
 		return ErrConfig
 	}
 	err := postgres.CheckAccess(ctx, pool, query)
-	if errors.Is(err, postgres.ErrTarget) {
+	if errors.Is(err, postgres.ErrTarget) || postgres.IsInsufficientPrivilege(err) {
 		return ErrAccess
 	}
 	return err

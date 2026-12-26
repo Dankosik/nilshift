@@ -2,11 +2,8 @@ package expiryworker
 
 import (
 	"context"
-	"errors"
 	"time"
 
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
@@ -51,9 +48,6 @@ func runWith(
 	cancel()
 	if startupErr != nil {
 		return startupErr
-	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == pgerrcode.InsufficientPrivilege {
-		return jobs.ErrAccess
 	}
 	if err != nil {
 		return err

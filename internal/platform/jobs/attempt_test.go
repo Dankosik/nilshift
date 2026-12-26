@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	"go.opentelemetry.io/otel/attribute"
+	otelcodes "go.opentelemetry.io/otel/codes"
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/runtime/oteltest"
@@ -54,6 +56,9 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 		}
 		if len(spans.Ended()) != 1 {
 			t.Fatalf("ended spans = %d, want 1", len(spans.Ended()))
+		}
+		if got := spans.Ended()[0].Status(); got.Code != otelcodes.Unset || got.Description != "" {
+			t.Errorf("success status = %+v, want unset", got)
 		}
 		metrics := oteltest.CollectMetrics(t, reader)
 		_, hasAttempts := metrics["jobs_attempts_total"]
@@ -112,7 +117,9 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 		spans := oteltest.RecordSpans(t)
 
 		for _, duration := range []time.Duration{30 * time.Second, 0} {
-			snoozeErr := mw.Work(t.Context(), job, func(context.Context) error {
+			row := *job
+			row.Attempt = row.MaxAttempts
+			snoozeErr := mw.Work(t.Context(), &row, func(context.Context) error {
 				return river.JobSnooze(duration)
 			})
 			snoozed, ok := errors.AsType[*river.JobSnoozeError](snoozeErr)
@@ -136,14 +143,25 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 		if !ok || cancelledSecret.Unwrap().Error() != "job_failed" || strings.Contains(cancelSecretErr.Error(), secret) {
 			t.Fatalf("cancel secret leaked: %v", cancelSecretErr)
 		}
-		wantReasons := []string{"job_snoozed", "job_snoozed", "mail_permanent", "job_failed"}
 		ended := spans.Ended()
-		if len(ended) != len(wantReasons) {
-			t.Fatalf("ended spans = %d, want %d", len(ended), len(wantReasons))
+		if len(ended) != 4 {
+			t.Fatalf("ended spans = %d, want 4", len(ended))
 		}
-		for i, want := range wantReasons {
-			if got := ended[i].Status().Description; got != want {
-				t.Errorf("span %d status description = %q, want %q", i, got, want)
+		for _, span := range ended[:2] {
+			if got := span.Status(); got.Code != otelcodes.Unset || got.Description != "" {
+				t.Errorf("snooze status = %+v, want unset", got)
+			}
+			attrs := attribute.NewSet(span.Attributes()...)
+			outcome, _ := attrs.Value("job.outcome")
+			reason, _ := attrs.Value("job.reason")
+			exhausted, _ := attrs.Value("job.exhausted")
+			if outcome.AsString() != "snoozed" || reason.AsString() != "job_snoozed" || exhausted != attribute.BoolValue(false) {
+				t.Errorf("unexpected snooze attributes: %v", attrs)
+			}
+		}
+		for i, want := range []string{"mail_permanent", "job_failed"} {
+			if got := ended[i+2].Status(); got.Code != otelcodes.Error || got.Description != want {
+				t.Errorf("cancel status = %+v, want error %q", got, want)
 			}
 		}
 	})

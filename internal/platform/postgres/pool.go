@@ -249,10 +249,12 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == pgerrcode.InsufficientPrivilege {
-		return ErrTarget
-	}
 	return err
+}
+
+func IsInsufficientPrivilege(err error) bool {
+	pg, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pg != nil && pg.Code == pgerrcode.InsufficientPrivilege
 }
 
 func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {

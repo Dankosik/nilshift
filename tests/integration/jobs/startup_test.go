@@ -327,6 +327,28 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		awaitWorkerSessionsClosed(t, db)
 	})
 
+	t.Run("client_start_access_denied_after_successful_preflight", func(t *testing.T) {
+		pool := warmedRuntimeWorkerPool(t, c.Config("orders_worker"))
+		_, err := db.Exec(t.Context(), "ALTER TABLE app.river_queue ENABLE ROW LEVEL SECURITY")
+		check(t, err)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+			defer cancel()
+			_, err := db.Exec(ctx, "ALTER TABLE app.river_queue DISABLE ROW LEVEL SECURITY")
+			check(t, err)
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		check(t, jobs.CheckWorkerAccess(ctx, pool))
+		err = jobs.Run(ctx, pool, newStartupRegistry())
+		if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege ||
+			!errors.Is(err, jobs.ErrAccess) || err.Error() != "job_access_check_failed" {
+			t.Fatalf("client.Start = %v, want safe ErrAccess with SQLSTATE 42501", err)
+		}
+		assertNoLeader(t, db)
+		awaitPoolIdle(t, pool)
+	})
+
 	t.Run("check_worker_access", func(t *testing.T) {
 		workerPool := warmedRuntimeWorkerPool(t, c.Config("orders_worker"))
 		appCtx, appCancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -336,6 +358,15 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		defer appPool.Close()
 
 		check(t, jobs.CheckWorkerAccess(t.Context(), workerPool))
+		const accessQuery = "SELECT has_table_privilege('app.river_job', 'SELECT')"
+		check(t, jobs.CheckAccess(t.Context(), workerPool, accessQuery))
+		if err := jobs.CheckAccess(t.Context(), workerPool, "SELECT false"); !errors.Is(err, jobs.ErrAccess) {
+			t.Fatalf("false access predicate = %v, want jobs.ErrAccess", err)
+		}
+		missing := jobs.CheckAccess(t.Context(), workerPool, "SELECT true FROM app.missing_access_table")
+		if pg, ok := errors.AsType[*pgconn.PgError](missing); !ok || pg.Code != pgerrcode.UndefinedTable || errors.Is(missing, jobs.ErrAccess) {
+			t.Fatalf("missing table = %v, want undefined table without access denial", missing)
+		}
 		if err := jobs.CheckWorkerAccess(t.Context(), appPool); !errors.Is(err, jobs.ErrAccess) {
 			t.Fatalf("CheckWorkerAccess(orders_app) = %v, want jobs.ErrAccess", err)
 		}
@@ -412,17 +443,22 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 				checkErr := jobs.CheckWorkerAccess(t.Context(), workerPool)
 				startup, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
-				if err := jobs.Run(startup, workerPool, newStartupRegistry()); !errors.Is(err, jobs.ErrAccess) {
-					t.Fatalf("Run(%s) = %v, want ErrAccess before worker startup", tc.name, err)
+				runErr := jobs.Run(startup, workerPool, newStartupRegistry())
+				if !errors.Is(runErr, jobs.ErrAccess) || !errors.Is(checkErr, jobs.ErrAccess) {
+					t.Errorf("Run = %v, CheckWorkerAccess = %v, want ErrAccess for both", runErr, checkErr)
 				}
 				if tc.wantCode != "" {
-					if pgErr, ok := errors.AsType[*pgconn.PgError](checkErr); !ok || pgErr.Code != tc.wantCode {
-						t.Fatalf("CheckWorkerAccess(%s) = %v, want SQLSTATE %s", tc.name, checkErr, tc.wantCode)
+					for name, denied := range map[string]error{
+						"CheckWorkerAccess": checkErr,
+						"CheckAccess":       jobs.CheckAccess(t.Context(), workerPool, accessQuery),
+						"Run":               runErr,
+					} {
+						if pg, ok := errors.AsType[*pgconn.PgError](denied); !ok || pg.Code != tc.wantCode ||
+							!errors.Is(denied, jobs.ErrAccess) || denied.Error() != "job_access_check_failed" ||
+							jobs.StartupReason(denied) != "job_access_check_failed" {
+							t.Errorf("%s = %v, want jobs.ErrAccess with SQLSTATE %s and safe reason", name, denied, tc.wantCode)
+						}
 					}
-					return
-				}
-				if !errors.Is(checkErr, jobs.ErrAccess) {
-					t.Fatalf("CheckWorkerAccess(%s) = %v, want jobs.ErrAccess", tc.name, checkErr)
 				}
 			})
 		}
