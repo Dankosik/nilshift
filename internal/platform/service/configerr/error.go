@@ -58,11 +58,11 @@ func (c ComponentError) Field(name, reason label) error {
 	return issue{component: c, field: name, reason: reason}
 }
 
-func (c ComponentError) File(name label, err, invalidContent error) error {
+func FileReason(err, invalidContent error) label {
 	if errors.Is(err, invalidContent) {
-		return c.Field(name, Invalid)
+		return Invalid
 	}
-	return c.Field(name, Unreadable)
+	return Unreadable
 }
 
 func (c ComponentError) AtLine(reason label, line int) error {

@@ -79,14 +79,14 @@ func New(cfg Config) (*Client, error) {
 	}
 	apiKey, err := secretfile.Read(cfg.APIKeyFile)
 	if err != nil {
-		return nil, ErrConfig.File("APIKeyFile", err, secretfile.ErrInvalid)
+		return nil, ErrConfig.Field("APIKeyFile", configerr.FileReason(err, secretfile.ErrInvalid))
 	}
 	if !strict.CleanText(apiKey) {
 		return nil, ErrConfig.Field("APIKeyFile", configerr.Invalid)
 	}
 	roots, err := tlsroots.Load(cmp.Or(cfg.CAFile, tlsroots.System))
 	if err != nil {
-		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
+		return nil, ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
 	}
 	baseTransport := &http.Transport{
 		Proxy:                 nil,
