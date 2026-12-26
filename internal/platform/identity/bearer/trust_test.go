@@ -892,7 +892,7 @@ func TestTrustSourceReportsSigningAlgorithmConfigErrors(t *testing.T) {
 		wantMessage string
 	}{
 		{"duplicate", []string{"RS256", "RS256"}, "duplicate identity signing algorithm"},
-		{"forbidden", []string{canary}, "not an allowed asymmetric algorithm"},
+		{"forbidden", []string{"RS256", canary}, "at index 1 is not an allowed asymmetric algorithm"},
 		{"first_error", []string{"RS256", "RS256", canary}, "duplicate identity signing algorithm"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

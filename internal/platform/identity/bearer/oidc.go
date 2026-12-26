@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	jose "github.com/go-jose/go-jose/v4"
 )
 
 const backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logout"
@@ -31,29 +30,19 @@ func (p verifiedPayloadKeySet) VerifySignature(context.Context, string) ([]byte,
 }
 
 func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (Principal, error) {
-	if t == nil || t.ctx == nil || len(t.allowedAlgs) == 0 {
+	if !t.initialized() {
 		return Principal{}, ErrUnavailable
 	}
 	if !ValidStrictName(want.ClientID) || want.Nonce == "" {
 		return Principal{}, ErrInvalid
 	}
-	jws, err := parseJWS(raw, t.allowedAlgs)
-	if err != nil {
-		return Principal{}, ErrInvalid
-	}
-	if rawTyp, present := jws.header.ExtraHeaders[jose.HeaderType]; present {
-		typ, ok := rawTyp.(string)
-		if !ok || (typ != "" && typ != "JWT") {
-			return Principal{}, ErrInvalid
-		}
-	}
-	payload, err := t.verifySignedPayload(ctx, jws)
+	payload, err := t.verifyJWS(ctx, raw, "JWT")
 	if err != nil {
 		return Principal{}, err
 	}
 	tok, err := oidc.NewVerifier(t.cfg.Issuer, verifiedPayloadKeySet(payload), &oidc.Config{
 		ClientID:             want.ClientID,
-		SupportedSigningAlgs: t.allowedStrings,
+		SupportedSigningAlgs: t.cfg.AllowedAlgs,
 		SkipExpiryCheck:      true,
 	}).Verify(ctx, raw)
 	if err != nil || len(tok.Audience) != 1 || tok.Audience[0] != want.ClientID {
@@ -79,21 +68,13 @@ func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (
 }
 
 func (t *Trust) VerifyLogout(ctx context.Context, raw, clientID string) (Principal, error) {
-	if t == nil || t.ctx == nil || len(t.allowedAlgs) == 0 {
+	if !t.initialized() {
 		return Principal{}, ErrUnavailable
 	}
 	if !ValidStrictName(clientID) {
 		return Principal{}, ErrInvalid
 	}
-	jws, err := parseJWS(raw, t.allowedAlgs)
-	if err != nil {
-		return Principal{}, ErrInvalid
-	}
-	typ, _ := jws.header.ExtraHeaders[jose.HeaderType].(string)
-	if typ != "logout+jwt" {
-		return Principal{}, ErrInvalid
-	}
-	payload, err := t.verifySignedPayload(ctx, jws)
+	payload, err := t.verifyJWS(ctx, raw, "logout+jwt")
 	if err != nil {
 		return Principal{}, err
 	}
