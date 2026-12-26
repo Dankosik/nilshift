@@ -1,11 +1,14 @@
 package mail
 
 import (
+	netmail "net/mail"
 	"time"
 
 	"example.com/backend/internal/platform/mail/internal/reason"
 	"example.com/backend/internal/platform/runtime/strict"
 )
+
+const EntityRefHeader = "X-Entity-Ref-ID"
 
 type Message struct {
 	DeliveryID      string
@@ -17,6 +20,22 @@ type Message struct {
 	HTML            string
 	TemplateName    string
 	TemplateVersion int64
+}
+
+func (m Message) ValidDeliveryHeaders() bool {
+	return strict.CleanBounded(m.DeliveryID, 256) && strict.ValidBareEmail(m.To) &&
+		m.Subject != "" && strict.CleanText(m.Subject)
+}
+
+func ParseSender(raw string) *netmail.Address {
+	if !strict.CleanText(raw) {
+		return nil
+	}
+	addr, err := netmail.ParseAddress(raw)
+	if err != nil {
+		return nil
+	}
+	return addr
 }
 
 type Receipt struct {

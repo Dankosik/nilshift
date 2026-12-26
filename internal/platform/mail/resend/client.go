@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	netmail "net/mail"
 	"net/url"
 	"strconv"
 	"strings"
@@ -72,22 +71,25 @@ func New(cfg Config) (*Client, error) {
 func newClient(cfg Config) (*Client, error) {
 	baseURL, err := parseBaseURL(cmp.Or(cfg.BaseURL, defaultBaseURL))
 	if err != nil {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("field BaseURL: %w", err)
 	}
-	if !validSender(cfg.From) || (cfg.ReplyTo != "" && !validSender(cfg.ReplyTo)) {
-		return nil, ErrConfig
+	if mail.ParseSender(cfg.From) == nil {
+		return nil, fmt.Errorf("field From: %w", ErrConfig)
+	}
+	if cfg.ReplyTo != "" && mail.ParseSender(cfg.ReplyTo) == nil {
+		return nil, fmt.Errorf("field ReplyTo: %w", ErrConfig)
 	}
 	timeout, ok := mail.ResolveSendTimeoutMillis(cfg.RequestTimeoutMillis)
 	if !ok {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("field RequestTimeoutMillis: %w", ErrConfig)
 	}
 	apiKey, err := secretfile.Read(cfg.APIKeyFile)
 	if err != nil || !strict.CleanText(apiKey) {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("field APIKeyFile: %w", ErrConfig)
 	}
 	roots, err := tlsroots.Load(cmp.Or(cfg.CAFile, tlsroots.System))
 	if err != nil {
-		return nil, ErrConfig
+		return nil, fmt.Errorf("field CAFile: %w", ErrConfig)
 	}
 	baseTransport := &http.Transport{
 		Proxy:                 nil,
@@ -101,7 +103,7 @@ func newClient(cfg Config) (*Client, error) {
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
 	}
 	httpClient := &http.Client{
-		Transport:     &hardenedTransport{base: baseTransport, maxBytes: maxResponseBytes},
+		Transport:     &noReplayBoundedTransport{base: baseTransport, maxBytes: maxResponseBytes},
 		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -130,13 +132,10 @@ func (c *Client) CloseIdleConnections() {
 }
 
 func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, error) {
-	if c == nil || c.sdk == nil || !strict.CleanBounded(msg.DeliveryID, 256) || !strict.ValidBareEmail(msg.To) ||
-		msg.Subject == "" || !strict.CleanText(msg.Subject) {
+	if c == nil || c.sdk == nil || !msg.ValidDeliveryHeaders() {
 		return mail.Receipt{}, mail.ErrPermanent
 	}
-	from := cmp.Or(msg.From, c.from)
-	replyTo := cmp.Or(msg.ReplyTo, c.replyTo)
-	if !validSender(from) || (replyTo != "" && !validSender(replyTo)) {
+	if (msg.From != "" && mail.ParseSender(msg.From) == nil) || (msg.ReplyTo != "" && mail.ParseSender(msg.ReplyTo) == nil) {
 		return mail.Receipt{}, mail.ErrPermanent
 	}
 	tags := []resendapi.Tag{{Name: "delivery_id", Value: msg.DeliveryID}}
@@ -148,13 +147,13 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 		tags = append(tags, resendapi.Tag{Name: "template", Value: tpl})
 	}
 	params := &resendapi.SendEmailRequest{
-		From:    from,
+		From:    cmp.Or(msg.From, c.from),
 		To:      []string{msg.To},
-		ReplyTo: replyTo,
+		ReplyTo: cmp.Or(msg.ReplyTo, c.replyTo),
 		Subject: msg.Subject,
 		Text:    msg.Text,
 		Html:    msg.HTML,
-		Headers: map[string]string{"X-Entity-Ref-ID": msg.DeliveryID},
+		Headers: map[string]string{mail.EntityRefHeader: msg.DeliveryID},
 		Tags:    tags,
 	}
 	sent, err := c.sdk.Emails.SendWithOptions(ctx, params, &resendapi.SendEmailOptions{IdempotencyKey: msg.DeliveryID})
@@ -168,12 +167,12 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 	return receipt, nil
 }
 
-type hardenedTransport struct {
+type noReplayBoundedTransport struct {
 	base     *http.Transport
 	maxBytes int64
 }
 
-func (t *hardenedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t *noReplayBoundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	clone := req.Clone(req.Context())
 	clone.GetBody = nil
 	resp, err := t.base.RoundTrip(clone)
@@ -233,12 +232,4 @@ func parseBaseURL(raw string) (*url.URL, error) {
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/"
 	return u, nil
-}
-
-func validSender(raw string) bool {
-	if raw == "" || !strict.CleanText(raw) {
-		return false
-	}
-	addr, err := netmail.ParseAddress(raw)
-	return err == nil && addr.Address != ""
 }

@@ -21,7 +21,8 @@ func TestTemplateRenderingAndSafety(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := set.Add("invite", 1, Parts{Subject: "dup", Text: "dup", HTML: "dup"}); !errors.Is(err, ErrInvalid) {
+	if err := set.Add("invite", 1, Parts{Subject: "dup", Text: "dup", HTML: "dup"}); !errors.Is(err, ErrInvalid) ||
+		err.Error() != "duplicate template: mail_template_invalid" {
 		t.Fatalf("duplicate registration returned %v, want ErrInvalid", err)
 	}
 	if err := set.Add("invite", 2, Parts{
@@ -51,16 +52,61 @@ func TestTemplateRenderingAndSafety(t *testing.T) {
 	if _, err := set.Render("invite", 3, map[string]string{"Room": "R1"}); !errors.Is(err, ErrUnknown) {
 		t.Fatalf("unknown version returned %v, want ErrUnknown", err)
 	}
-	if _, err := set.Render("invite", 1, map[string]string{"Room": "R1"}); !errors.Is(err, ErrInvalid) {
+	if _, err := set.Render("invite", 1, map[string]string{"Room": "R1"}); !errors.Is(err, ErrInvalid) ||
+		err.Error() != "render text: mail_template_invalid" {
 		t.Fatalf("missing key returned %v, want ErrInvalid", err)
 	}
-	if _, err := set.Render("invite", 1, map[string]string{"Room": "Bad\r\nBcc: evil@example.test", "ID": "abc"}); !errors.Is(err, ErrInvalid) {
+	if _, err := set.Render("invite", 1, map[string]string{"Room": "Bad\r\nBcc: evil@example.test", "ID": "abc"}); !errors.Is(err, ErrInvalid) ||
+		err.Error() != "subject: mail_template_invalid" {
 		t.Fatalf("CRLF subject returned %v, want ErrInvalid", err)
 	}
 	if _, err := set.Render("invite", 2, map[string]string{"Room": "hall\x1bB"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("control in subject returned %v, want ErrInvalid", err)
 	}
-	if _, err := set.Render("invite", 2, map[string]string{"Room": strings.Repeat("a", MaxBodyBytes)}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("oversized body returned %v, want ErrInvalid", err)
+}
+
+func TestInvalidBodyPart(t *testing.T) {
+	for _, invalid := range []string{" \n", "\xff"} {
+		for _, tc := range []struct {
+			part string
+			body Rendered
+		}{
+			{"text", Rendered{Subject: "Hello", Text: invalid, HTML: "<p>Hello</p>"}},
+			{"html", Rendered{Subject: "Hello", Text: "Hello", HTML: invalid}},
+		} {
+			if _, err := tc.body.Normalize(); !errors.Is(err, ErrInvalid) || err.Error() != tc.part+": mail_template_invalid" {
+				t.Errorf("invalid %s returned %v", tc.part, err)
+			}
+		}
+	}
+}
+
+func TestCombinedBodyLimit(t *testing.T) {
+	body := Rendered{Subject: "Welcome", Text: "a", HTML: strings.Repeat("b", MaxBodyBytes-1)}
+	if _, err := body.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	body.Text += "a"
+	if _, err := body.Normalize(); !errors.Is(err, ErrInvalid) || err.Error() != "body size: mail_template_invalid" {
+		t.Fatalf("oversized body returned %v, want body size error", err)
+	}
+}
+
+func TestRenderErrorsIdentifyOnlyTheFailedPart(t *testing.T) {
+	for _, tc := range []struct {
+		part string
+		src  Parts
+	}{
+		{"subject", Parts{Subject: "{{.Private}}", Text: "Hello", HTML: "<p>Hello</p>"}},
+		{"html", Parts{Subject: "Hello", Text: "Hello", HTML: "{{.Private}}"}},
+	} {
+		set := New()
+		if err := set.Add("private-name", 1, tc.src); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := set.Render("private-name", 1, map[string]string{}); !errors.Is(err, ErrInvalid) ||
+			err.Error() != "render "+tc.part+": mail_template_invalid" {
+			t.Fatalf("render %s returned %v", tc.part, err)
+		}
 	}
 }

@@ -53,26 +53,30 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 
 	cases := []struct {
 		name   string
+		field  string
 		mutate func(*smtp.Config)
 	}{
-		{"empty_host", func(c *smtp.Config) { c.Host = "" }},
-		{"control_in_host", func(c *smtp.Config) { c.Host = "smtp\x00.test" }},
-		{"unix_socket_rejected", func(c *smtp.Config) { c.Host = "unix:///tmp/mail.sock" }},
-		{"port_out_of_range", func(c *smtp.Config) { c.Port = 70000 }},
-		{"username_without_password", func(c *smtp.Config) { c.PasswordFile = "" }},
-		{"password_without_username", func(c *smtp.Config) { c.Username = "" }},
-		{"invalid_from", func(c *smtp.Config) { c.From = "not-valid" }},
-		{"crlf_reply_to", func(c *smtp.Config) { c.ReplyTo = "a@b.test\r\nBcc: evil@x.test" }},
-		{"timeout_too_small", func(c *smtp.Config) { c.RequestTimeoutMillis = 50 }},
-		{"timeout_too_large", func(c *smtp.Config) { c.RequestTimeoutMillis = 9000 }},
-		{"missing_ca", func(c *smtp.Config) { c.CAFile = filepath.Join(t.TempDir(), "missing.crt") }},
+		{"empty_host", "Host", func(c *smtp.Config) { c.Host = "" }},
+		{"control_in_host", "Host", func(c *smtp.Config) { c.Host = "smtp\x00.test" }},
+		{"unix_socket_rejected", "Host", func(c *smtp.Config) { c.Host = "unix:///tmp/mail.sock" }},
+		{"port_out_of_range", "Port", func(c *smtp.Config) { c.Port = 70000 }},
+		{"username_without_password", "Username and PasswordFile", func(c *smtp.Config) { c.PasswordFile = "" }},
+		{"password_without_username", "Username and PasswordFile", func(c *smtp.Config) { c.Username = "" }},
+		{"invalid_from", "From", func(c *smtp.Config) { c.From = "not-valid" }},
+		{"crlf_reply_to", "ReplyTo", func(c *smtp.Config) { c.ReplyTo = "a@b.test\r\nBcc: evil@x.test" }},
+		{"timeout_too_small", "RequestTimeoutMillis", func(c *smtp.Config) { c.RequestTimeoutMillis = 50 }},
+		{"timeout_too_large", "RequestTimeoutMillis", func(c *smtp.Config) { c.RequestTimeoutMillis = 9000 }},
+		{"missing_ca", "CAFile", func(c *smtp.Config) { c.CAFile = filepath.Join(t.TempDir(), "missing.crt") }},
+		{"invalid_username", "Username", func(c *smtp.Config) { c.Username = "bad\nname" }},
+		{"missing_password", "PasswordFile", func(c *smtp.Config) { c.PasswordFile = filepath.Join(t.TempDir(), "missing") }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := valid
 			tc.mutate(&cfg)
-			if _, err := smtp.New(cfg); !errors.Is(err, smtp.ErrConfig) {
-				t.Fatalf("New(%s) = %v, want smtp.ErrConfig", tc.name, err)
+			client, err := smtp.New(cfg)
+			if client != nil || !errors.Is(err, smtp.ErrConfig) || err.Error() != "field "+tc.field+": smtp_config" {
+				t.Fatalf("New(%s) = %v, want smtp.ErrConfig identifying only %s", tc.name, err, tc.field)
 			}
 		})
 	}
@@ -214,6 +218,32 @@ func TestSendSTARTTLSImplicitTLSNoDowngradeAndErrors(t *testing.T) {
 			"From":     {Name: "Sender Name", Address: "sender@other.example.test"},
 			"Reply-To": {Name: "Reply Name", Address: "reply@other.example.test"},
 		})
+	})
+
+	t.Run("quoted_local_part_does_not_change_message_id_domain", func(t *testing.T) {
+		srv := smtptest.Start(t, smtptest.STARTTLS, "")
+		client, err := smtp.New(smtp.Config{
+			Host: "127.0.0.1", Port: srv.Port, CAFile: srv.CAFile, From: `"team@eu"@example.test`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := client.Send(t.Context(), sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages := srv.Messages()
+		if len(messages) != 1 {
+			t.Fatalf("got %d messages, want one", len(messages))
+		}
+		msg, err := netmail.ReadMessage(strings.NewReader(messages[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := sample.DeliveryID + "@example.test"
+		if header := msg.Header.Get("Message-ID"); header != "<"+want+">" || receipt.MessageID != want {
+			t.Fatalf("Message-ID %q, receipt %q, want %q", header, receipt.MessageID, want)
+		}
 	})
 
 	t.Run("plaintext_server_refused_without_downgrade", func(t *testing.T) {
