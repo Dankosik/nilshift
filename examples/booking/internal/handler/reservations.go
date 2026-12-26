@@ -81,25 +81,47 @@ func newBrowserReadServer(s *svc.ServiceContext) *server {
 	}
 }
 
-func GetReservationHandler(s *svc.ServiceContext) http.HandlerFunc {
-	return newBrowserReadServer(s).getReservation
-}
-
-func (s *server) GetReservation(w http.ResponseWriter, r *http.Request, _ uuid.UUID) {
-	s.getReservation(w, r)
-}
-
-func (s *server) getReservation(w http.ResponseWriter, r *http.Request) {
+func (s *server) requireRead(w http.ResponseWriter, r *http.Request) (svc.Staff, bool) {
 	member, ok := s.requireReadStaff(w, r)
 	if !ok || !web.NoBody(w, r) {
+		return svc.Staff{}, false
+	}
+	if r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
+		web.Problem(w, http.StatusBadRequest)
+		return svc.Staff{}, false
+	}
+	return member, true
+}
+
+func GetReservationHandler(s *svc.ServiceContext) http.HandlerFunc {
+	srv := newBrowserReadServer(s)
+	return func(w http.ResponseWriter, r *http.Request) {
+		member, ok := srv.requireRead(w, r)
+		if !ok {
+			return
+		}
+		id, valid := strict.ParseUUID(r.PathValue("id"))
+		if !valid {
+			web.Problem(w, http.StatusBadRequest)
+			return
+		}
+		srv.getReservation(w, r, member, id)
+	}
+}
+
+func (s *server) GetReservation(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
+	member, ok := s.requireRead(w, r)
+	if !ok {
 		return
 	}
-	rawID := r.PathValue("id")
-	id, valid := strict.ParseUUID(rawID)
-	if !valid || r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
+	if id == uuid.Nil() || id.String() != r.PathValue("id") {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
+	s.getReservation(w, r, member, id)
+}
+
+func (s *server) getReservation(w http.ResponseWriter, r *http.Request, member svc.Staff, id uuid.UUID) {
 	room, err := s.svc.GetReservation(r.Context(), member, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		web.Problem(w, http.StatusNotFound)
@@ -109,7 +131,7 @@ func (s *server) getReservation(w http.ResponseWriter, r *http.Request) {
 		problem(r.Context(), w, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, api.Reservation{ID: rawID, Room: room})
+	web.JSON(w, http.StatusOK, api.Reservation{ID: id.String(), Room: room})
 }
 
 func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, p api.CreateReservationParams) {

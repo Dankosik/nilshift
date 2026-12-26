@@ -642,6 +642,8 @@ func TestBookingProtectedBoundary(t *testing.T) {
 	for _, r := range []*http.Request{
 		httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/unknown", http.NoBody),
 		httptest.NewRequestWithContext(ctx, http.MethodDelete, reservations, http.NoBody),
+		get(t, reservations+"/not-a-uuid", nil),
+		get(t, operation, nil),
 	} {
 		w := serveRec(api.ServeHTTP, r)
 		assertProblem(t, w, http.StatusUnauthorized, "unauthorized", "")
@@ -664,6 +666,10 @@ func TestBookingProtectedBoundary(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+readTok(sub))
 		return r
 	}
+	denied := get(t, reservations+"/not-a-uuid", nil)
+	denied.Header.Set("Authorization", "Bearer "+p.SignAccess(t, map[string]any{"sub": "employee", "scope": "booking.write"}))
+	assertProblem(t, serveRec(api.ServeHTTP, denied), http.StatusForbidden, "forbidden", "")
+	assertProblem(t, serveRec(api.ServeHTTP, authGet("stranger", reservations+"/not-a-uuid")), http.StatusForbidden, "forbidden", "")
 
 	for _, token := range []string{
 		readTok("employee"),
@@ -694,7 +700,13 @@ func TestBookingProtectedBoundary(t *testing.T) {
 			t.Fatalf("read by %s got %+v, want %s R1", reader, got, location)
 		}
 	}
-	assertProblem(t, serveRec(api.ServeHTTP, authGet("visitor", location)), http.StatusNotFound, "not_found", "")
+	hidden := serveRec(api.ServeHTTP, authGet("visitor", location))
+	missing := serveRec(api.ServeHTTP, authGet("visitor", reservations+"/"+uuid.New().String()))
+	assertProblem(t, hidden, http.StatusNotFound, "not_found", "")
+	assertProblem(t, missing, http.StatusNotFound, "not_found", "")
+	if hidden.Body.String() != missing.Body.String() {
+		t.Fatal("hidden and missing reservations returned different problems")
+	}
 	assertProblem(t, serveRec(api.ServeHTTP, authGet("employee", "/v1/does-not-exist")), http.StatusNotFound, "not_found", "")
 
 	delRes := httptest.NewRequestWithContext(ctx, http.MethodDelete, reservations, http.NoBody)
@@ -712,19 +724,7 @@ func TestBookingProtectedBoundary(t *testing.T) {
 	} {
 		assertProblem(t, serveRec(api.ServeHTTP, postReq(reservations, badBody)), http.StatusBadRequest, "invalid_request", "")
 	}
-	getWithBody := httptest.NewRequestWithContext(ctx, http.MethodGet, location, strings.NewReader(`{"id":"1"}`))
-	getWithBody.Header.Set("Authorization", "Bearer "+readTok("employee"))
-	getWithBody.Header.Set("Content-Type", "application/json")
-	assertProblem(t, serveRec(api.ServeHTTP, getWithBody), http.StatusBadRequest, "invalid_request", "")
-	assertProblem(t, serveRec(api.ServeHTTP, authGet("employee", reservations+"/not-a-uuid")), http.StatusBadRequest, "invalid_request", "")
-	assertProblem(t, serveRec(api.ServeHTTP, authGet("employee", location+"?office=east")), http.StatusBadRequest, "invalid_request", "")
-	getWithKey := authGet("employee", location)
-	getWithKey.Header.Set("Idempotency-Key", `"`+uuid.New().String()+`"`)
-	assertProblem(t, serveRec(api.ServeHTTP, getWithKey), http.StatusBadRequest, "invalid_request", "")
-	assertProblem(t, serveRec(api.ServeHTTP, authGet("employee", operation+"?office=east")), http.StatusBadRequest, "invalid_request", "")
-	countWithKey := authGet("employee", operation)
-	countWithKey.Header.Set("Idempotency-Key", `"`+uuid.New().String()+`"`)
-	assertProblem(t, serveRec(api.ServeHTTP, countWithKey), http.StatusBadRequest, "invalid_request", "")
+	assertReadInputs(t, api.ServeHTTP, location, authGet("employee", location).Header)
 
 	_, err = appPool.Exec(ctx, "INSERT INTO app.customers (issuer, subject) VALUES ($1, 'self-registered')", p.Issuer)
 	if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege {
