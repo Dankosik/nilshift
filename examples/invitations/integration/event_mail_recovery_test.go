@@ -14,13 +14,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
 
 	"example.com/backend/examples/invitations/events/contract"
 	mailsub "example.com/backend/examples/invitations/events/mail/subscriber"
 	mailwkr "example.com/backend/examples/invitations/events/mail/worker"
 	"example.com/backend/examples/invitations/events/producer"
 	relayworker "example.com/backend/examples/invitations/events/worker"
-	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
 	"example.com/backend/examples/invitations/rpc/mailserver"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
@@ -211,7 +211,7 @@ type eventMailRecoverySuite struct {
 	mailWorkerPool *pgxpool.Pool
 	publisher      *jetstream.Client
 	certDir        string
-	sourceClient   invmailv1.InvitationsMailServiceClient
+	workerConn     *grpc.ClientConn
 	resendClient   *resend.Client
 	enqueueEvent   func(context.Context, pgx.Tx, string) error
 	teamID         string
@@ -282,7 +282,7 @@ func newEventMailRecoverySuite(t *testing.T) *eventMailRecoverySuite {
 		mailWorkerPool: mailWorkerPool,
 		publisher:      connect(t, brokerSrv, broker.Publisher),
 		certDir:        certDir,
-		sourceClient:   invmailv1.NewInvitationsMailServiceClient(workerConn),
+		workerConn:     workerConn,
 		resendClient:   resendClient,
 		enqueueEvent:   enqueueEvent,
 		teamID:         uuid.NewV7().String(),
@@ -319,7 +319,7 @@ func (s *eventMailRecoverySuite) createAndPublish(t *testing.T, recipient string
 func (s *eventMailRecoverySuite) runMailWorkerUntil(t *testing.T, cond string, args ...any) {
 	t.Helper()
 	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, s.sourceClient, 1, 1500*time.Millisecond, 2*time.Second)
+		return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, s.workerConn, 1, 1500*time.Millisecond, 2*time.Second, nil)
 	})
 	awaitSQLOrDone(t, t.Context(), s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
 	check(t, stopRun())

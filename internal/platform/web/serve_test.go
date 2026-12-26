@@ -91,7 +91,7 @@ func TestCanceledBoundListener(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	done := make(chan error, 1)
-	go func() { done <- (&Server{}).serveBound(ctx, &http.Server{}, listener, time.Second) }()
+	go func() { done <- (&Server{}).serveBound(ctx, &http.Server{}, listener, time.Second, nil) }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
@@ -547,7 +547,7 @@ func TestServeBoundReturnsErrServeOnStuckHandler(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- (&Server{}).serveBound(ctx, httpSrv, ln, 50*time.Millisecond) }()
+	go func() { done <- (&Server{}).serveBound(ctx, httpSrv, ln, 50*time.Millisecond, nil) }()
 
 	var reqWG sync.WaitGroup
 	t.Cleanup(func() {
