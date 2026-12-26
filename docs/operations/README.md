@@ -34,7 +34,7 @@ Separate four failure classes before acting—each requires a different response
 * **Access refusal:** Authentication or authorization denied before execution. Inspect token profile, issuer trust, scope, peer mTLS identity, or current resource membership; never loosen authorization or restart replicas to mask denials.
 * **Overload or drain:** Process admission limits reached or graceful shutdown in progress. Confirm whether replicas are draining, inspect downstream pool or peer saturation, and preserve idempotent replay paths while shedding new writes.
 * **Dependency or trust-source failure:** Required upstream peer, identity provider, or authorization store timed out or became unavailable. Separate caller budget exhaustion (check upstream latency first) from peer outage; optional preview paths may degrade explicitly while required operations fail closed.
-* **Unknown write outcome:** Connection drop or timeout occurred after commit dispatch (or on an unconfirmed downstream write). Never infer rollback from a timeout or generic error—correlate via operation reference across logs or authoritative primary receipts, and recover strictly by retrying the original request under its original idempotency key.
+* **Unknown write outcome.** A connection drop or timeout after commit dispatch or during a downstream write cannot prove rollback. Correlate the operation reference across logs and authoritative primary receipts. Retry only the original request with its original key while receipt retention is guaranteed. Otherwise [reconcile the original operation](../decisions/004-contracts.md#client-recovery).
 
 ## Database and pool failures
 
