@@ -53,5 +53,10 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 	if err != nil {
 		return err
 	}
+	stop, err := ObserveQuotaBacklog(w.readQuotaBacklog)
+	if err != nil {
+		return err
+	}
+	defer stop()
 	return jobs.Run(ctx, w.Pool, r)
 }

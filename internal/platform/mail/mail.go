@@ -86,8 +86,9 @@ const (
 )
 
 type RateLimitError struct {
-	Kind       LimitKind
-	RetryAfter time.Duration
+	Kind         LimitKind
+	RetryAfter   time.Duration
+	QuotaResetAt time.Time
 }
 
 func (e *RateLimitError) Unwrap() error {
