@@ -359,6 +359,9 @@ func TestPaymentsReconciliation(t *testing.T) {
 			return payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_processing"}, true, nil
 		}
 		if id == lateProcessing {
+			if calls > 1 {
+				return payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "late_processing"}, true, nil
+			}
 			_, err := clock.Exec(ctx, "UPDATE app.payments SET pay_by=clock_timestamp() WHERE payment_id=$1", id)
 			return payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stub", ProviderChargeID: "late_processing"}, true, err
 		}
@@ -521,7 +524,6 @@ func TestPaymentsReconciliation(t *testing.T) {
 	waitJob(enqueueJob(payworker.ReconcileArgs{PaymentID: active}), "completed")
 	close(release)
 	waitJob(retry, "completed")
-	waitJob(enqueueJob(payenqueue.Args{PaymentID: expiring}), "discarded")
 	poll := enqueueJob(payenqueue.Args{PaymentID: processing})
 	waitJob(poll, "scheduled")
 	_, err = db.Exec(ctx, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE id=$1", poll)
@@ -566,7 +568,6 @@ func TestPaymentsReconciliation(t *testing.T) {
 	waitJob(retry, "completed")
 	latePoll := enqueueJob(payenqueue.Args{PaymentID: lateProcessing})
 	waitJob(latePoll, "scheduled")
-	check(t, stop())
 	var saved bool
 	check(t, reader.QueryRow(ctx, `SELECT status='processing' AND pay_by <= now() AND overdue_for IS NULL
 		AND poll_until BETWEEN pay_by + interval '15 minutes' AND now() + interval '15 minutes'
@@ -575,6 +576,21 @@ func TestPaymentsReconciliation(t *testing.T) {
 	if !saved {
 		t.Fatal("late processing proof must open its own window after the dispatch deadline")
 	}
+	_, err = db.Exec(ctx, "DELETE FROM app.river_job WHERE id=$1", latePoll)
+	check(t, err)
+	waitJob(enqueueJob(payworker.ReconcileArgs{}), "completed")
+	if charges, inquiries := gw.counts(lateProcessing); charges != 0 || inquiries != 1 {
+		t.Fatalf("scan took over before polling expired: charges=%d inquiries=%d", charges, inquiries)
+	}
+	waitJob(enqueueJob(payenqueue.Args{PaymentID: lateProcessing}), "completed")
+	check(t, reader.QueryRow(ctx, `SELECT status='succeeded' AND dispatch_count=1 AND inquiry_count=2
+		AND NOT needs_review AND fact_event_id=outcome_event_id AND outbox_job_id IS NOT NULL
+		FROM diagnostics.payments_saga WHERE payment_id=$1`, lateProcessing).Scan(&saved))
+	if !saved {
+		t.Fatal("settlement did not resume polling after dispatch expired")
+	}
+	waitJob(enqueueJob(payenqueue.Args{PaymentID: expiring}), "discarded")
+	check(t, stop())
 	var declined bool
 	check(t, db.QueryRow(ctx, `SELECT p.status='declined' AND p.decline_code='expired_before_dispatch'
 		AND p.dispatch_count=0 AND p.inquiry_count=0 AND f.evidence_source='pre_send_rejected'
