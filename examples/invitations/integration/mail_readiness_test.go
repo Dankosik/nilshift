@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/invitations/jobs/mailapi"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/service"
@@ -147,7 +146,7 @@ func TestMailDiagnosticsLostDuringDispatch(t *testing.T) {
 
 func TestLocalMailReadiness(t *testing.T) {
 	site := newMailSite(t)
-	api := site.serveProfile(t, mailapi.Mount())
+	api := site.serveMail(t, false)
 	provider := startResendStub(t)
 	dir := t.TempDir()
 	bin := buildBinary(t, dir, "local-mail", "../jobs/cmd/worker")
