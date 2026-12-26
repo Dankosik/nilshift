@@ -62,8 +62,10 @@ func TestRunValidatesInputsBeforeStarting(t *testing.T) {
 		{"nil_consumer", validStore, nil, "projection.orders", "gen1", ""},
 		{"missing_consumer_info", validStore, stubConsumer{}, "projection.orders", "gen1", "Consumer"},
 		{"invalid_consumer_limits", validStore, stubConsumer{info: &js.ConsumerInfo{}}, "projection.orders", "gen1", "Consumer"},
+		{"invalid_consumer_before_names", validStore, stubConsumer{}, "", "", "Consumer"},
 		{"empty_logical", validStore, validConsumer, "", "gen1", "LogicalConsumer"},
 		{"padded_logical", validStore, validConsumer, " projection.orders", "gen1", "LogicalConsumer"},
+		{"invalid_logical_before_generation", validStore, validConsumer, "", "", "LogicalConsumer"},
 		{"empty_generation", validStore, validConsumer, "projection.orders", "", "Generation"},
 		{"padded_generation", validStore, validConsumer, "projection.orders", "gen1 ", "Generation"},
 	} {
@@ -79,6 +81,11 @@ func TestRunValidatesInputsBeforeStarting(t *testing.T) {
 				t.Fatalf("Run(%s) = %v, want invalid %s", tc.name, err, tc.field)
 			}
 		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := validStore.Run(ctx, validConsumer, "projection.orders", "gen1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run with valid inputs and canceled context = %v, want context.Canceled", err)
 	}
 }
 

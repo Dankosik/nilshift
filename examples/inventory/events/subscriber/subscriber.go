@@ -271,10 +271,10 @@ func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Deli
 }
 
 func NewConsumerApply(logicalConsumer string) (inbox.Apply, error) {
-	if strings.TrimSpace(logicalConsumer) == "" {
+	principal := ServicePrincipal(logicalConsumer)
+	if principal == uuid.Nil() {
 		return nil, ErrConfig.Field("LogicalConsumer", configerr.Invalid)
 	}
-	principal := ServicePrincipal(logicalConsumer)
 	return NewApply(principal, AuthorizePrincipal(principal))
 }
 
