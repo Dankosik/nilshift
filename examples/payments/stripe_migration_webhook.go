@@ -12,5 +12,5 @@ func stripeNoticeMigration() migrate.Input {
 	if err != nil {
 		return migrate.Input{}
 	}
-	return migrate.Input{FS: files, VerifySQL: schema.VerifySQL}
+	return migrate.Input{FS: files, VerifySQL: schema.VerifyRecoverySQL}
 }
