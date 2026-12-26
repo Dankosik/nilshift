@@ -621,8 +621,8 @@ func (e *bookingDelegationEnv) testReadinessAndShutdownLogs(t *testing.T) {
 	req := &bookingv1.CreateReservationRequest{RequestKey: new(requestKey), Room: new("R1")}
 	var trailer metadata.MD
 	_, err = client.CreateReservation(e.delegatedWriteCtx(t), req, grpc.Trailer(&trailer))
-	if status.Code(err) != codes.Unavailable || status.Convert(err).Message() != "dependency_unavailable" || !peer.Uncommitted(trailer) {
-		t.Fatalf("reservation without lock grant = %v, want uncommitted dependency_unavailable", err)
+	if status.Code(err) != codes.Unavailable || status.Convert(err).Message() != "Unavailable" || !peer.Uncommitted(trailer) {
+		t.Fatalf("reservation without lock grant = %v, want uncommitted Unavailable", err)
 	}
 	_, err = e.owner.Exec(ctx, "GRANT UPDATE (lock_anchor) ON office_staff TO "+e.role)
 	check(t, err)
