@@ -16,9 +16,15 @@ import (
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/smtp"
 	"example.com/backend/internal/platform/mail/smtp/smtptest"
+	"example.com/backend/internal/platform/runtime/configerr"
 )
 
 func TestConfigValidationAndRedaction(t *testing.T) {
+	var diagnostics bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&diagnostics, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
 	srv := smtptest.Start(t, smtptest.STARTTLS, "")
 	passPath := filepath.Join(t.TempDir(), "smtp.pass")
 	const passSecret = "smtp_pass_canary_4422"
@@ -39,10 +45,12 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(valid) = %v", err)
 	}
-	relay := valid
-	relay.Host = "unix-relay.internal"
-	if _, err := smtp.New(relay); err != nil {
-		t.Fatal(err)
+	for _, host := range []string{"unix-relay.internal", "2001:db8::1"} {
+		relay := valid
+		relay.Host = host
+		if _, err := smtp.New(relay); err != nil {
+			t.Errorf("New(%s) = %v", host, err)
+		}
 	}
 	var logBuf bytes.Buffer
 	slog.New(slog.NewJSONHandler(&logBuf, nil)).Info("cfg", "cfg", valid, "client", client)
@@ -57,11 +65,16 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		mutate func(*smtp.Config)
 	}{
 		{"empty_host", "Host", func(c *smtp.Config) { c.Host = "" }},
+		{"uppercase_dns", "Host", func(c *smtp.Config) { c.Host = "SMTP.example.test" }},
+		{"malformed_dns", "Host", func(c *smtp.Config) { c.Host = "smtp..example.test" }},
+		{"unspecified", "Host", func(c *smtp.Config) { c.Host = "0.0.0.0" }},
+		{"multicast", "Host", func(c *smtp.Config) { c.Host = "ff02::1" }},
+		{"embedded_port", "Host", func(c *smtp.Config) { c.Host = "smtp.example.test:587" }},
 		{"control_in_host", "Host", func(c *smtp.Config) { c.Host = "smtp\x00.test" }},
 		{"unix_socket_rejected", "Host", func(c *smtp.Config) { c.Host = "unix:///tmp/mail.sock" }},
 		{"port_out_of_range", "Port", func(c *smtp.Config) { c.Port = 70000 }},
-		{"username_without_password", "Username and PasswordFile", func(c *smtp.Config) { c.PasswordFile = "" }},
-		{"password_without_username", "Username and PasswordFile", func(c *smtp.Config) { c.Username = "" }},
+		{"username_without_password", "PasswordFile", func(c *smtp.Config) { c.PasswordFile = "" }},
+		{"password_without_username", "Username", func(c *smtp.Config) { c.Username = "" }},
 		{"invalid_from", "From", func(c *smtp.Config) { c.From = "not-valid" }},
 		{"crlf_reply_to", "ReplyTo", func(c *smtp.Config) { c.ReplyTo = "a@b.test\r\nBcc: evil@x.test" }},
 		{"timeout_too_small", "RequestTimeoutMillis", func(c *smtp.Config) { c.RequestTimeoutMillis = 50 }},
@@ -78,7 +91,13 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 			if client != nil || !errors.Is(err, smtp.ErrConfig) || err.Error() != "field "+tc.field+": smtp_config" {
 				t.Fatalf("New(%s) = %v, want smtp.ErrConfig identifying only %s", tc.name, err, tc.field)
 			}
+			if provider, field, ok := configerr.ProviderField(err); !ok || provider != "smtp" || field != tc.field {
+				t.Errorf("unexpected field diagnostic %q %q", provider, field)
+			}
 		})
+	}
+	if diagnostics.Len() != 0 {
+		t.Fatal("New emitted diagnostics")
 	}
 }
 

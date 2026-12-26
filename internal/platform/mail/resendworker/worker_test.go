@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail"
@@ -92,7 +93,7 @@ func TestLocalRunValidationStartupAccessAndConfig(t *testing.T) {
 		src := resendworker.Local{
 			CheckAccess: func(context.Context, *pgxpool.Pool) error {
 				checkCalls++
-				return nil
+				return jobs.ErrAccess
 			},
 			PrepareTx: noopPrepareTx,
 		}
@@ -100,17 +101,24 @@ func TestLocalRunValidationStartupAccessAndConfig(t *testing.T) {
 			name        string
 			pool        *pgxpool.Pool
 			sender      mailworker.Sender
-			maxWorkers  int
 			sendTimeout time.Duration
 		}{
-			{"nil_pool", nil, sender, 1, time.Second},
-			{"nil_sender", pool, nil, 1, time.Second},
-			{"negative_max_workers", pool, sender, -1, time.Second},
-			{"negative_send_timeout", pool, sender, 1, -time.Millisecond},
-			{"excessive_send_timeout", pool, sender, 1, 8 * time.Second},
+			{"nil_pool", nil, sender, time.Second},
+			{"nil_sender", pool, nil, time.Second},
+			{"negative_send_timeout", pool, sender, -time.Millisecond},
+			{"excessive_send_timeout", pool, sender, 8 * time.Second},
 		} {
-			if err := src.Run(t.Context(), tc.pool, tc.sender, tc.maxWorkers, tc.sendTimeout); !errors.Is(err, jobs.ErrRegistry) {
+			if err := src.Run(t.Context(), tc.pool, tc.sender, 1, tc.sendTimeout); !errors.Is(err, jobs.ErrRegistry) {
 				t.Fatalf("%s Run = %v, want jobs.ErrRegistry", tc.name, err)
+			}
+		}
+		for _, invalid := range []int{-1, river.QueueNumWorkersMax + 1} {
+			if err := src.Run(t.Context(), pool, sender, invalid, time.Second); !errors.Is(err, jobs.ErrConfig) {
+				t.Errorf("Run with MaxWorkers=%d returned %v, want jobs.ErrConfig", invalid, err)
+			}
+			err := src.RunWithConfig(t.Context(), pool, resendworker.Config{MaxWorkers: invalid})
+			if !errors.Is(err, jobs.ErrConfig) || errors.Is(err, resend.ErrConfig) {
+				t.Errorf("RunWithConfig with MaxWorkers=%d returned %v, want rejection before sender setup", invalid, err)
 			}
 		}
 		canceled, cancel := context.WithCancel(t.Context())
@@ -183,8 +191,12 @@ func TestLocalRunValidationStartupAccessAndConfig(t *testing.T) {
 				From:       "Team <no-reply@example.test>",
 			},
 		}
-		if err := src.RunWithConfig(t.Context(), pool, badCfg); !errors.Is(err, jobs.ErrConfig) || !errors.Is(err, resend.ErrConfig) || checkCalls != 0 {
+		err := src.RunWithConfig(t.Context(), pool, badCfg)
+		if !errors.Is(err, jobs.ErrConfig) || !errors.Is(err, resend.ErrConfig) || checkCalls != 0 {
 			t.Fatalf("invalid mail config = %v (checkCalls=%d), want both config errors and zero access checks", err, checkCalls)
+		}
+		if got := jobs.StartupReason(fmt.Errorf("private URL %s: %w", badCfg.Mail.BaseURL, err)); got != "worker_config_invalid provider=resend field=BaseURL" {
+			t.Fatalf("unexpected startup diagnostic %q", got)
 		}
 		validCfg := resendworker.Config{
 			Mail: resend.Config{
@@ -193,7 +205,7 @@ func TestLocalRunValidationStartupAccessAndConfig(t *testing.T) {
 				CAFile:     caPath,
 				From:       "Team <no-reply@example.test>",
 			},
-			MaxWorkers: 2,
+			MaxWorkers: 11,
 		}
 		if err := src.RunWithConfig(t.Context(), pool, validCfg); !errors.Is(err, jobs.ErrAccess) || checkCalls != 1 {
 			t.Fatalf("valid mail config = %v (checkCalls=%d), want jobs.ErrAccess and 1", err, checkCalls)
@@ -267,12 +279,11 @@ MaxWorkers: 2
 
 	baseEnv := cleanPGEnv(os.Environ())
 	cases := []struct {
-		name               string
-		mode               string
-		defaultCfg         string
-		flagCfg            string
-		wantStderr         string
-		wantMailDiagnostic int
+		name       string
+		mode       string
+		defaultCfg string
+		flagCfg    string
+		wantStderr string
 	}{
 		{
 			name:       "missing_callbacks_fails_before_loading_valid_config",
@@ -301,12 +312,11 @@ MaxWorkers: 2
 			wantStderr: "test jobs failed job_access_check_failed",
 		},
 		{
-			name:               "invalid_mail_keeps_stderr_and_logs_one_diagnostic",
-			mode:               "flag_f_config",
-			defaultCfg:         validYAML,
-			flagCfg:            badMailYAML,
-			wantStderr:         "test jobs failed worker_config_invalid",
-			wantMailDiagnostic: 1,
+			name:       "invalid_mail_reports_field_once_on_stderr",
+			mode:       "flag_f_config",
+			defaultCfg: validYAML,
+			flagCfg:    badMailYAML,
+			wantStderr: "test jobs failed worker_config_invalid provider=resend field=From",
 		},
 		{
 			name:       "invalid_enabled_telemetry_fails_before_access_check",
@@ -330,8 +340,8 @@ MaxWorkers: 2
 			if exit, ok := errors.AsType[*exec.ExitError](runErr); !ok || exit.ExitCode() != 1 || stderr.String() != tc.wantStderr+"\n" {
 				t.Fatalf("got err=%v stderr=%q, want exit 1 and %q", runErr, stderr.String(), tc.wantStderr+"\n")
 			}
-			if count := bytes.Count(stdout, []byte("mail sender configuration failed")); count != tc.wantMailDiagnostic {
-				t.Fatalf("got %d mail configuration diagnostics, want %d", count, tc.wantMailDiagnostic)
+			if bytes.Contains(stdout, []byte("mail sender configuration failed")) || bytes.Contains(stdout, []byte("resend_config")) {
+				t.Fatal("mail configuration failure also logged to stdout")
 			}
 			for _, canary := range []string{mailCanary, telSecretMarker, keyPath, caPath, passPath, "re_test_key", "secret-worker-pass"} {
 				if bytes.Contains(stdout, []byte(canary)) || strings.Contains(stderr.String(), canary) {

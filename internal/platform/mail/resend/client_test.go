@@ -84,6 +84,12 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		mutate func(*resend.Config)
 	}{
 		{"http_base_url", "BaseURL", func(c *resend.Config) { c.BaseURL = "http://127.0.0.1:8080" }},
+		{"uppercase_dns", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://API.example.test" }},
+		{"unspecified", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://[::]" }},
+		{"multicast", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://224.0.0.1" }},
+		{"invalid_port", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://api.example.test:65536" }},
+		{"empty_query", "BaseURL", func(c *resend.Config) { c.BaseURL += "?" }},
+		{"empty_fragment", "BaseURL", func(c *resend.Config) { c.BaseURL += "#" }},
 		{"base_url_with_query", "BaseURL", func(c *resend.Config) { c.BaseURL += "?x=1" }},
 		{"base_url_with_userinfo", "BaseURL", func(c *resend.Config) { c.BaseURL = "https://user:re_url_canary@api.resend.com" }},
 		{"missing_api_key_file", "APIKeyFile", func(c *resend.Config) { c.APIKeyFile = filepath.Join(t.TempDir(), "missing") }},
@@ -103,18 +109,8 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 			if client != nil || !errors.Is(err, resend.ErrConfig) || err.Error() != "field "+tc.field+": resend_config" {
 				t.Fatalf("New(%s) = %v, want resend.ErrConfig identifying only %s", tc.name, err, tc.field)
 			}
-			for _, canary := range []string{apiKey, cfg.APIKeyFile, cfg.CAFile, cfg.From, cfg.ReplyTo, "re_url_canary"} {
-				if strings.Contains(logBuf.String(), canary) {
-					t.Fatal("constructor failure diagnostic leaked a config value")
-				}
-			}
-			var entry map[string]string
-			if err := json.Unmarshal(logBuf.Bytes(), &entry); err != nil {
-				t.Fatalf("wanted one JSON diagnostic: %v", err)
-			}
-			if len(entry) != 5 || entry["level"] != "ERROR" || entry["msg"] != "mail sender configuration failed" ||
-				entry["provider"] != "resend" || entry["reason"] != "resend_config" || entry["time"] == "" {
-				t.Fatalf("unexpected constructor failure diagnostic: %v", entry)
+			if logBuf.Len() != 0 {
+				t.Fatal("New logged a configuration failure")
 			}
 		})
 	}
@@ -185,6 +181,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"id":"re_msg_42"}`))
 		})
+		cfg.BaseURL += "/gateway"
 		client, err := resend.New(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -198,7 +195,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		if receipt.Provider != "resend" || receipt.MessageID != "re_msg_42" {
 			t.Fatalf("receipt = %+v, want resend/re_msg_42", receipt)
 		}
-		if gotPath != "/emails" || gotAuth != "Bearer "+apiKey || gotIdem != sample.DeliveryID {
+		if gotPath != "/gateway/emails" || gotAuth != "Bearer "+apiKey || gotIdem != sample.DeliveryID {
 			t.Fatalf("path=%q auth=%q idem=%q", gotPath, gotAuth, gotIdem)
 		}
 		if gotBody.Headers["X-Entity-Ref-ID"] != sample.DeliveryID || gotBody.From != cfg.From ||

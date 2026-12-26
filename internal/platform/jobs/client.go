@@ -16,6 +16,7 @@ import (
 
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/runtime/configerr"
 	"example.com/backend/internal/platform/worker"
 )
 
@@ -38,6 +39,9 @@ func StartupReason(err error) string {
 func KnownStartupReason(err error) (string, bool) {
 	switch {
 	case errors.Is(err, ErrConfig):
+		if provider, field, ok := configerr.ProviderField(err); ok {
+			return ErrConfig.Error() + " provider=" + provider + " field=" + field, true
+		}
 		return ErrConfig.Error(), true
 	case errors.Is(err, ErrRegistry):
 		return ErrRegistry.Error(), true

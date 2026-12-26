@@ -167,9 +167,10 @@ func TestResolveWorkerCount(t *testing.T) {
 	}{
 		{name: "default", configured: 0, want: 2},
 		{name: "minimum", configured: 1, want: 1},
-		{name: "maximum", configured: 10, want: 10},
+		{name: "explicit", configured: 11, want: 11},
+		{name: "maximum", configured: river.QueueNumWorkersMax, want: river.QueueNumWorkersMax},
 		{name: "below minimum", configured: -1, wantErr: jobs.ErrConfig},
-		{name: "above maximum", configured: 11, wantErr: jobs.ErrConfig},
+		{name: "above maximum", configured: river.QueueNumWorkersMax + 1, wantErr: jobs.ErrConfig},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := mailworker.ResolveWorkerCount(tc.configured)
