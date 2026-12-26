@@ -22,26 +22,28 @@ const (
 )
 
 var (
-	errConfigFlag = errFile.Field("-f", configerr.Invalid)
-	errServer     = configerr.New("server")
-	errPeer       = configerr.New("peer")
+	errServer = configerr.New("server")
+	errPeer   = configerr.New("peer")
 )
 
 func ParseConfigFlag(name, defaultFile string, args []string) (string, error) {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	file := defaultFile
-	var sawFile bool
+	var count int
 	flags.Func("f", "configuration file", func(value string) error {
-		if sawFile || strings.TrimSpace(value) == "" {
-			return errConfigFlag
-		}
-		sawFile = true
+		count++
 		file = value
 		return nil
 	})
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || strings.TrimSpace(file) == "" {
-		return "", errConfigFlag
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		return "", errFile.Field("", "invalid_flags")
+	}
+	if count > 1 {
+		return "", errFile.Field("-f", configerr.Conflict)
+	}
+	if strings.TrimSpace(file) == "" {
+		return "", errFile.Field("-f", configerr.Required)
 	}
 	return file, nil
 }

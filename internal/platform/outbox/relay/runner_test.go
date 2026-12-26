@@ -353,11 +353,11 @@ func TestExecuteFlagsRedactionAndReasonPrecedence(t *testing.T) {
 			defaultCfg string
 			want       string
 		}{
-			{"unknown_flag", []string{"--" + canaryMarker + "=1"}, validPath, "field=-f reason=invalid"},
-			{"duplicate_f", []string{"-f", validPath, "-f", canaryMarker}, validPath, "field=-f reason=invalid"},
-			{"blank_f", []string{"-f", "   "}, validPath, "field=-f reason=invalid"},
-			{"extra_positional", []string{"-f", validPath, canaryMarker}, validPath, "field=-f reason=invalid"},
-			{"blank_default_config", nil, "   ", "field=-f reason=invalid"},
+			{"unknown_flag", []string{"--" + canaryMarker + "=1"}, validPath, "reason=invalid_flags"},
+			{"duplicate_f", []string{"-f", validPath, "-f", canaryMarker}, validPath, "field=-f reason=conflict"},
+			{"blank_f", []string{"-f", "   "}, validPath, "field=-f reason=required"},
+			{"extra_positional", []string{"-f", validPath, canaryMarker}, validPath, "reason=invalid_flags"},
+			{"blank_default_config", nil, "   ", "field=-f reason=required"},
 			{"missing_config_file", []string{"-f", filepath.Join(t.TempDir(), canaryMarker+".yaml")}, validPath, "reason=unreadable"},
 			{"invalid_yaml_field", []string{"-f", invalidYAML}, validPath, "reason=schema"},
 		} {

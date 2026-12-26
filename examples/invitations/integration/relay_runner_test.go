@@ -256,7 +256,7 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 		badFlagCmd := exec.CommandContext(ctx, bin, "--"+flagCanary+"=1")
 		badFlagCmd.Env = []string{}
 		badOut, badErr := badFlagCmd.CombinedOutput()
-		if badErr == nil || string(badOut) != "invitations relay failed configuration_invalid component=config field=-f reason=invalid\n" || strings.Contains(string(badOut), flagCanary) {
+		if badErr == nil || string(badOut) != "invitations relay failed configuration_invalid component=config reason=invalid_flags\n" || strings.Contains(string(badOut), flagCanary) {
 			t.Fatalf("unknown flag got err=%v out=%q", badErr, badOut)
 		}
 	})

@@ -216,20 +216,21 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 			name       string
 			defaultCfg string
 			args       []string
+			want       string
 		}{
-			{"unknown_flag", cfgPath, []string{"--" + secretMarker + "=leak"}},
-			{"help_flag", cfgPath, []string{"-h"}},
-			{"duplicate_f", cfgPath, []string{"-f", cfgPath, "-f", secretMarker}},
-			{"blank_f", cfgPath, []string{"-f", "   "}},
-			{"trailing_arg", cfgPath, []string{"-f", cfgPath, secretMarker}},
-			{"blank_default", "   ", nil},
+			{"unknown_flag", cfgPath, []string{"--" + secretMarker + "=leak"}, "reason=invalid_flags"},
+			{"help_flag", cfgPath, []string{"-h"}, "reason=invalid_flags"},
+			{"duplicate_f", cfgPath, []string{"-f", cfgPath, "-f", secretMarker}, "field=-f reason=conflict"},
+			{"blank_f", cfgPath, []string{"-f", "   "}, "field=-f reason=required"},
+			{"trailing_arg", cfgPath, []string{"-f", cfgPath, secretMarker}, "reason=invalid_flags"},
+			{"blank_default", "   ", nil, "field=-f reason=required"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				code, wrapped, stderr := runExec(t, spec, execEnv{defaultConfig: tc.defaultCfg, args: tc.args}, func(context.Context, context.CancelFunc, Config) error {
 					t.Fatal("runFn must not run on invalid flags")
 					return nil
 				})
-				want := "orders subscriber failed configuration_invalid component=config field=-f reason=invalid\n"
+				want := "orders subscriber failed configuration_invalid component=config " + tc.want + "\n"
 				if code != 1 || wrapped || stderr != want {
 					t.Fatalf("%s got code=%d wrapped=%v stderr=%q want=%q", tc.name, code, wrapped, stderr, want)
 				}
@@ -328,7 +329,7 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 			wantLine string
 		}{
 			{"missing_wiring", canceled, Subscriber{}, nil, "subscriber failed assembly_invalid\n"},
-			{"invalid_flags", canceled, spec, []string{"-f"}, "orders subscriber failed configuration_invalid component=config field=-f reason=invalid\n"},
+			{"invalid_flags", canceled, spec, []string{"-f"}, "orders subscriber failed configuration_invalid component=config reason=invalid_flags\n"},
 			{"canceled", canceled, spec, nil, "orders subscriber failed startup_canceled\n"},
 			{"expired", expired, spec, nil, "orders subscriber failed startup_timeout\n"},
 		} {

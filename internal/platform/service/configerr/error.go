@@ -26,7 +26,7 @@ func Validation(err error) error {
 }
 
 func (e validationError) Error() string {
-	if e.category != ErrInvalid {
+	if !errors.Is(e.category, ErrInvalid) {
 		return e.category.Error()
 	}
 	d, _ := Details(e)
