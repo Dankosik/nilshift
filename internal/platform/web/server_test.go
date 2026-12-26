@@ -129,6 +129,20 @@ func TestUninitializedServer(t *testing.T) {
 	}
 }
 
+func TestWithoutProbesExposesOnlyApplicationRoutes(t *testing.T) {
+	server := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /app", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}, web.WithoutProbes())
+	for _, path := range []string{"/livez", "/readyz"} {
+		checkProblem(t, get(server, path), http.StatusNotFound, "not_found")
+	}
+	if status := get(server, "/app").Code; status != http.StatusNoContent {
+		t.Fatalf("app route returned %d", status)
+	}
+}
+
 func TestLocalServer(t *testing.T) {
 	c := config()
 	c.TimeoutMillis = 1000
