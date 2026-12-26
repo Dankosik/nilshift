@@ -70,19 +70,13 @@ func New(cfg Config) (*Store, error) {
 	if err != nil {
 		return nil, ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
 	}
-	access, err := secretfile.Read(cfg.AccessKeyIDFile)
+	access, err := readCredentialToken(cfg.AccessKeyIDFile)
 	if err != nil {
 		return nil, ErrConfig.Field("AccessKeyIDFile", configerr.FileReason(err, secretfile.ErrInvalid))
 	}
-	if !strict.CleanText(access) || strings.ContainsFunc(access, unicode.IsSpace) {
-		return nil, ErrConfig.Field("AccessKeyIDFile", configerr.Invalid)
-	}
-	secret, err := secretfile.Read(cfg.SecretAccessKeyFile)
+	secret, err := readCredentialToken(cfg.SecretAccessKeyFile)
 	if err != nil {
 		return nil, ErrConfig.Field("SecretAccessKeyFile", configerr.FileReason(err, secretfile.ErrInvalid))
-	}
-	if !strict.CleanText(secret) || strings.ContainsFunc(secret, unicode.IsSpace) {
-		return nil, ErrConfig.Field("SecretAccessKeyFile", configerr.Invalid)
 	}
 	transport := &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
@@ -101,6 +95,17 @@ func New(cfg Config) (*Store, error) {
 		},
 	})
 	return &Store{sdk: sdk, transport: transport, bucket: cfg.Bucket, timeout: timeout}, nil
+}
+
+func readCredentialToken(path string) (string, error) {
+	token, err := secretfile.Read(path)
+	if err != nil {
+		return "", err
+	}
+	if !strict.CleanText(token) || strings.ContainsFunc(token, unicode.IsSpace) {
+		return "", secretfile.ErrInvalid
+	}
+	return token, nil
 }
 
 func (s *Store) Client() *s3.Client { return s.sdk }

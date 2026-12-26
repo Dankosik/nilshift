@@ -25,6 +25,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"example.com/backend/internal/platform/s3store"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
@@ -87,6 +88,25 @@ func TestLocalConfig(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatal("New contacted storage")
+	}
+}
+
+func TestCredentialFileDiagnostics(t *testing.T) {
+	cfg := config(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected storage request") })
+	openStore(t, cfg)
+	for _, tc := range []struct{ field, path, value string }{
+		{"SecretAccessKeyFile", cfg.SecretAccessKeyFile, "secret\u00a0canary"},
+		{"AccessKeyIDFile", cfg.AccessKeyIDFile, "access\x01canary"},
+	} {
+		if err := os.WriteFile(tc.path, []byte(tc.value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store, err := s3store.New(cfg)
+		diagnostic, ok := configerr.Diagnostic(err)
+		if store != nil || !errors.Is(err, s3store.ErrConfig) || !ok ||
+			diagnostic != "configuration_invalid component=s3store field="+tc.field+" reason=invalid" {
+			t.Errorf("expected a redacted invalid-field diagnostic for %s", tc.field)
+		}
 	}
 }
 
