@@ -13,12 +13,8 @@ func CountHandler(s *svc.ServiceContext) http.HandlerFunc {
 }
 
 func (s *server) CountReservations(w http.ResponseWriter, r *http.Request) {
-	member, ok := s.requireReadStaff(w, r)
-	if !ok || !web.NoBody(w, r) {
-		return
-	}
-	if r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
-		web.Problem(w, http.StatusBadRequest)
+	member, ok := s.requireRead(w, r)
+	if !ok {
 		return
 	}
 	count, err := s.svc.CountReservations(r.Context(), member)

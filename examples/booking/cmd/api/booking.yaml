@@ -7,6 +7,9 @@ TimeoutMillis: 2000
 ShutdownWaitMillis: 5000
 MaxBytes: 4096
 MaxConcurrent: 8
+# Each file contains 32 random bytes. The first key issues tokens and all keys read them.
+CursorKeyFiles:
+  - /config/booking-cursor.key
 # Server HTTPS certificate and key presented to ingress or local TLS callers.
 TLS:
   CertFile: /config/server.crt

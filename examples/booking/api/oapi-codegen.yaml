@@ -6,7 +6,6 @@ generate:
   embedded-spec: false
 output-options:
   user-templates:
-    # Only one explicit Bearer rule can supply scopes to a protected operation.
     server-handler.tmpl: |
       const (
         {{- range .}}
@@ -19,7 +18,12 @@ output-options:
         {{- $rule := .Spec.Security }}
         handle({{printf "%s %s" .Method (.Path | swaggerUriToStdHttpUri) | toGoString}}, Operation{{.HandlerName}}, []string{
           {{- if and $rule (eq (len $rule) 1) (eq (len (index $rule 0)) 1) (eq (len .SecurityDefinitions) 1)}}
-            {{- range index (index $rule 0) "bearerAuth"}}{{. | toGoString}},{{end}}
+            {{- $scopes := index .Spec.Extensions "x-required-scopes"}}
+            {{- range $name, $values := index $rule 0}}
+              {{- if and (eq $name "bearerAuth") (not $values)}}
+                {{- range $scopes}}{{. | toGoString}},{{end}}
+              {{- end}}
+            {{- end}}
           {{- end -}}
         }, w.{{.HandlerName}})
         {{- end}}

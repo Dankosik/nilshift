@@ -4,11 +4,13 @@ package booking_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -26,7 +28,6 @@ import (
 	"example.com/backend/examples/booking/internal/api"
 	bookingsvc "example.com/backend/examples/booking/internal/svc"
 	bookingschema "example.com/backend/examples/booking/schema"
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -47,15 +48,32 @@ type office struct {
 	provider *identitytest.Provider
 	serve    http.HandlerFunc
 	role     string
+	key      []byte
+	trust    *identity.Trust
 }
 
-func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, delivery *booking.Delivery) (*web.Server, error) {
+func cursorKey(t *testing.T) (string, []byte) {
+	t.Helper()
+	key := make([]byte, 32)
+	_, err := rand.Read(key)
+	check(t, err)
+	path := filepath.Join(t.TempDir(), "cursor.key")
+	check(t, os.WriteFile(path, key, 0o600))
+	return path, key
+}
+
+func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, delivery *booking.Delivery, keyFiles ...string) (*web.Server, error) {
 	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 	check(t, mtls.Write(dir))
-	config := bearerapi.Config{
-		ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8,
+	if len(keyFiles) == 0 {
+		path, _ := cursorKey(t)
+		keyFiles = []string{path}
+	}
+	config := booking.Config{
+		CursorKeyFiles: keyFiles,
+		ListenOn:       "127.0.0.1:8444", TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8,
 		TLS: web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
 	}
 	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, bookingsvc.ScopeRead)
@@ -123,13 +141,14 @@ func newOffice(t *testing.T, dsn string) office {
 	if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege {
 		t.Fatal("expected the API role to lack permission to change room access")
 	}
-	api, err := newProtectedAPI(t, apiPool, trust, nil)
+	file, key := cursorKey(t)
+	api, err := newProtectedAPI(t, apiPool, trust, nil, file)
 	check(t, err)
 	first, err := apiPool.Acquire(ctx)
 	check(t, err)
 	defer first.Release()
 	check(t, apiPool.Ping(ctx))
-	return office{owner, p, api.ServeHTTP, role}
+	return office{owner, p, api.ServeHTTP, role, key, trust}
 }
 
 func (o office) post(t *testing.T, user, room, key string) (*http.Request, *strings.Reader) {
@@ -687,6 +706,8 @@ func TestBookingProtectedBoundary(t *testing.T) {
 	for _, r := range []*http.Request{
 		httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/unknown", http.NoBody),
 		httptest.NewRequestWithContext(ctx, http.MethodDelete, reservations, http.NoBody),
+		get(t, reservations+"/not-a-uuid", nil),
+		get(t, operation, nil),
 	} {
 		w := serveRec(api.ServeHTTP, r)
 		assertProblem(t, w, http.StatusUnauthorized, "unauthorized", "")
@@ -709,6 +730,10 @@ func TestBookingProtectedBoundary(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+readTok(sub))
 		return r
 	}
+	denied := get(t, reservations+"/not-a-uuid", nil)
+	denied.Header.Set("Authorization", "Bearer "+p.SignAccess(t, map[string]any{"sub": "employee", "scope": "booking.write"}))
+	assertProblem(t, serveRec(api.ServeHTTP, denied), http.StatusForbidden, "forbidden", "")
+	assertProblem(t, serveRec(api.ServeHTTP, authGet("stranger", reservations+"/not-a-uuid")), http.StatusForbidden, "forbidden", "")
 
 	for _, token := range []string{
 		readTok("employee"),
@@ -739,12 +764,18 @@ func TestBookingProtectedBoundary(t *testing.T) {
 			t.Fatalf("read by %s got %+v, want %s R1", reader, got, location)
 		}
 	}
-	assertProblem(t, serveRec(api.ServeHTTP, authGet("visitor", location)), http.StatusNotFound, "not_found", "")
+	hidden := serveRec(api.ServeHTTP, authGet("visitor", location))
+	missing := serveRec(api.ServeHTTP, authGet("visitor", reservations+"/"+uuid.New().String()))
+	assertProblem(t, hidden, http.StatusNotFound, "not_found", "")
+	assertProblem(t, missing, http.StatusNotFound, "not_found", "")
+	if hidden.Body.String() != missing.Body.String() {
+		t.Fatal("hidden and missing reservations returned different problems")
+	}
 	assertProblem(t, serveRec(api.ServeHTTP, authGet("employee", "/v1/does-not-exist")), http.StatusNotFound, "not_found", "")
 
 	delRes := httptest.NewRequestWithContext(ctx, http.MethodDelete, reservations, http.NoBody)
 	delRes.Header.Set("Authorization", "Bearer "+readTok("employee"))
-	assertProblem(t, serveRec(api.ServeHTTP, delRes), http.StatusMethodNotAllowed, "method_not_allowed", http.MethodPost)
+	assertProblem(t, serveRec(api.ServeHTTP, delRes), http.StatusMethodNotAllowed, "method_not_allowed", "GET, HEAD, POST")
 
 	postCount := httptest.NewRequestWithContext(ctx, http.MethodPost, operation, http.NoBody)
 	postCount.Header.Set("Authorization", "Bearer "+readTok("employee"))
@@ -757,19 +788,7 @@ func TestBookingProtectedBoundary(t *testing.T) {
 	} {
 		assertProblem(t, serveRec(api.ServeHTTP, postReq(reservations, badBody)), http.StatusBadRequest, "invalid_request", "")
 	}
-	getWithBody := httptest.NewRequestWithContext(ctx, http.MethodGet, location, strings.NewReader(`{"id":"1"}`))
-	getWithBody.Header.Set("Authorization", "Bearer "+readTok("employee"))
-	getWithBody.Header.Set("Content-Type", "application/json")
-	assertProblem(t, serveRec(api.ServeHTTP, getWithBody), http.StatusBadRequest, "invalid_request", "")
-	assertProblem(t, serveRec(api.ServeHTTP, authGet("employee", reservations+"/not-a-uuid")), http.StatusBadRequest, "invalid_request", "")
-	assertProblem(t, serveRec(api.ServeHTTP, authGet("employee", location+"?office=east")), http.StatusBadRequest, "invalid_request", "")
-	getWithKey := authGet("employee", location)
-	getWithKey.Header.Set("Idempotency-Key", `"`+uuid.New().String()+`"`)
-	assertProblem(t, serveRec(api.ServeHTTP, getWithKey), http.StatusBadRequest, "invalid_request", "")
-	assertProblem(t, serveRec(api.ServeHTTP, authGet("employee", operation+"?office=east")), http.StatusBadRequest, "invalid_request", "")
-	countWithKey := authGet("employee", operation)
-	countWithKey.Header.Set("Idempotency-Key", `"`+uuid.New().String()+`"`)
-	assertProblem(t, serveRec(api.ServeHTTP, countWithKey), http.StatusBadRequest, "invalid_request", "")
+	assertReadInputs(t, api.ServeHTTP, location, authGet("employee", location).Header)
 
 	_, err = appPool.Exec(ctx, "INSERT INTO app.customers (issuer, subject) VALUES ($1, 'self-registered')", p.Issuer)
 	if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege {

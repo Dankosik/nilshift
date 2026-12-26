@@ -15,9 +15,9 @@ import (
 	"example.com/backend/internal/platform/telemetry"
 )
 
-func loadConfig(t *testing.T) bearerapi.Config {
+func loadConfig(t *testing.T) booking.Config {
 	t.Helper()
-	c, err := service.Load[bearerapi.Config](filepath.Join("..", "..", "cmd", "api", "booking.yaml"))
+	c, err := service.Load[booking.Config](filepath.Join("..", "..", "cmd", "api", "booking.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,17 +39,18 @@ func TestLoadConfig(t *testing.T) {
 }
 
 func TestConfigValidation(t *testing.T) {
-	for name, mutate := range map[string]func(*bearerapi.Config){
-		"no_write_time":    func(c *bearerapi.Config) { c.TimeoutMillis = 600 },
-		"short_drain":      func(c *bearerapi.Config) { c.ShutdownWaitMillis = 4000 },
-		"empty_client_id":  func(c *bearerapi.Config) { c.Identity.ClientID = "" },
-		"empty_audience":   func(c *bearerapi.Config) { c.Identity.Audience = "" },
-		"empty_issuer":     func(c *bearerapi.Config) { c.Identity.Issuer = "" },
-		"http_issuer":      func(c *bearerapi.Config) { c.Identity.Issuer = "http://127.0.0.1:9443/realms/test" },
-		"empty_ca":         func(c *bearerapi.Config) { c.Identity.CAFile = "" },
-		"padded_system_ca": func(c *bearerapi.Config) { c.Identity.CAFile = " system " },
-		"missing_tls":      func(c *bearerapi.Config) { c.TLS.KeyFile = "" },
-		"invalid_telemetry": func(c *bearerapi.Config) {
+	for name, mutate := range map[string]func(*booking.Config){
+		"no_cursor_keys":   func(c *booking.Config) { c.CursorKeyFiles = nil },
+		"no_write_time":    func(c *booking.Config) { c.TimeoutMillis = 600 },
+		"short_drain":      func(c *booking.Config) { c.ShutdownWaitMillis = 4000 },
+		"empty_client_id":  func(c *booking.Config) { c.Identity.ClientID = "" },
+		"empty_audience":   func(c *booking.Config) { c.Identity.Audience = "" },
+		"empty_issuer":     func(c *booking.Config) { c.Identity.Issuer = "" },
+		"http_issuer":      func(c *booking.Config) { c.Identity.Issuer = "http://127.0.0.1:9443/realms/test" },
+		"empty_ca":         func(c *booking.Config) { c.Identity.CAFile = "" },
+		"padded_system_ca": func(c *booking.Config) { c.Identity.CAFile = " system " },
+		"missing_tls":      func(c *booking.Config) { c.TLS.KeyFile = "" },
+		"invalid_telemetry": func(c *booking.Config) {
 			c.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "https://collector.test:4318"}
 		},
 	} {
