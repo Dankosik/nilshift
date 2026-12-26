@@ -1,6 +1,6 @@
 //go:build integration
 
-package notes
+package legacy
 
 import (
 	"context"
@@ -12,6 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
+
+	"example.com/backend/examples/notes/internal/display"
+	"example.com/backend/examples/notes/internal/notes"
 )
 
 func (p *previewTrace) holdSelect() (<-chan struct{}, func()) {
@@ -24,11 +27,11 @@ func (p *previewTrace) holdSelect() (<-chan struct{}, func()) {
 }
 
 type displayResult struct {
-	note Note
+	note display.Note
 	err  error
 }
 
-func showAsync(ctx context.Context, view *Preview, id int64) <-chan displayResult {
+func showAsync(ctx context.Context, view *display.Preview, id int64) <-chan displayResult {
 	done := make(chan displayResult, 1)
 	go func() {
 		note, err := view.Show(ctx, id, func() bool { return true })
@@ -37,7 +40,7 @@ func showAsync(ctx context.Context, view *Preview, id int64) <-chan displayResul
 	return done
 }
 
-func (e *previewEnv) holdDisplay(t *testing.T, ctx context.Context, view *Preview, id int64) (<-chan displayResult, func()) {
+func (e *previewEnv) holdDisplay(t *testing.T, ctx context.Context, view *display.Preview, id int64) (<-chan displayResult, func()) {
 	t.Helper()
 	entered, release := e.trace.holdSelect()
 	done := showAsync(ctx, view, id)
@@ -63,12 +66,12 @@ func (e *previewEnv) reads(t *testing.T, ctx context.Context) int {
 	return count
 }
 
-func expectRefusal(t *testing.T, ctx context.Context, pool *pgxpool.Pool, view *Preview, id int64) {
+func expectRefusal(t *testing.T, ctx context.Context, pool *pgxpool.Pool, view *display.Preview, id int64) {
 	t.Helper()
 	before := pool.Stat()
 	note, err := view.Show(ctx, id, func() bool { return true })
 	after := pool.Stat()
-	if !errors.Is(err, ErrUnavailable) || note != (Note{}) || after.AcquireCount() != before.AcquireCount() ||
+	if !errors.Is(err, display.ErrUnavailable) || note != (display.Note{}) || after.AcquireCount() != before.AcquireCount() ||
 		after.CanceledAcquireCount() != before.CanceledAcquireCount() {
 		t.Fatalf("saturated display: err=%v, new acquisitions=%d, waits canceled=%d", err,
 			after.AcquireCount()-before.AcquireCount(), after.CanceledAcquireCount()-before.CanceledAcquireCount())
@@ -97,9 +100,9 @@ func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *gore
 	if cache != nil {
 		cache.AddHook(hook)
 	}
-	first, second := NewPreview(e.notes, cache), NewPreview(e.notes, cache)
-	e.notes.preview = first
-	defer func() { e.notes.preview = nil }()
+	first, second := e.notes.Preview(cache, nil), e.notes.Preview(cache, nil)
+	e.notes.Invalidate = first.Invalidate
+	defer func() { e.notes.Invalidate = nil }()
 	defer first.Wait()
 	defer second.Wait()
 	before := e.reads(t, ctx)
@@ -160,9 +163,9 @@ func (e *previewEnv) editWhileChecking(t *testing.T, ctx context.Context, id int
 		ready = service.Ready(ctx)
 	}
 	defer func() { e.trace.afterUpdate = nil }()
-	edit := Edit{ID: id, Actor: 7, Expected: 1, Op: [16]byte{byte(id)}, Title: "after"}
-	result, err := e.notes.Rename(ctx, edit)
-	if err != nil || result != (EditResult{Revision: 2, Changed: true}) {
+	edit := notes.Edit{ID: id, Expected: 1, Op: [16]byte{byte(id)}, Title: "after"}
+	result, err := e.notes.Rename(ctx, alice, edit)
+	if err != nil || result != (notes.EditResult{Revision: 2, Changed: true}) {
 		t.Fatalf("write failed while two reads held leases: result=%+v err=%v", result, err)
 	}
 	if !ready || leases != 4 || e.reader.Stat().AcquireCount() != acquired+2 {
@@ -174,7 +177,7 @@ func (e *previewEnv) editWhileChecking(t *testing.T, ctx context.Context, id int
 		WHERE n.space_id=1 AND n.id=$1 AND e.actor=7 AND e.op=$2`, id, edit.Op).Scan(&committed); err != nil || !committed {
 		t.Fatal("missing committed change or receipt")
 	}
-	if note, err := e.notes.Get(ctx, id); err != nil || note != e.after {
+	if note, err := e.notes.readDisplay(ctx, id); err != nil || note != e.after {
 		t.Fatal("direct read could not see committed change")
 	}
 }
@@ -186,7 +189,7 @@ func (e *previewEnv) recoverCache(t *testing.T, ctx context.Context) {
 		e.witness.Set(ctx, corrupt, "corrupt", time.Minute).Err() != nil {
 		t.Fatal("could not seed recovery keys")
 	}
-	view := NewPreview(e.notes, e.cache)
+	view := e.notes.Preview(e.cache, nil)
 	defer view.Wait()
 	before := e.reads(t, ctx)
 	hold := e.cache.Conn()
@@ -207,7 +210,7 @@ func (e *previewEnv) recoverCache(t *testing.T, ctx context.Context) {
 	recoverClient()
 	expectRefusal(t, ctx, e.reader, view, 147)
 	expectRefusal(t, ctx, e.reader, view, 150)
-	if note, err := view.Show(ctx, 146, func() bool { return true }); err != nil || note != (Note{Title: "cached", Revision: 9}) ||
+	if note, err := view.Show(ctx, 146, func() bool { return true }); err != nil || note != (display.Note{Title: "cached", Revision: 9}) ||
 		e.reads(t, ctx)-before != 2 {
 		t.Fatal("recovered cache did not serve a hit independently of saturated reads")
 	}
@@ -239,26 +242,26 @@ func (d *delayedSet) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 	}
 }
 
-func (e *previewEnv) singleRelease(t *testing.T, ctx context.Context, notes Notes) {
-	view := NewPreview(notes, nil)
+func (e *previewEnv) singleRelease(t *testing.T, ctx context.Context, notes store) {
+	view := notes.Preview(nil, nil)
 	defer view.Wait()
 	held, release := e.holdDisplay(t, ctx, view, 143)
 	defer release()
-	pool := notes.source.pool
+	pool := notes.DB
 	expectRefusal(t, ctx, pool, view, 142)
 	release()
 	if res := <-held; res.err != nil || res.note != e.before {
 		t.Fatal("single-connection display did not complete")
 	}
 	e.trace.setAfterSelect(func() { panic("test read failure") })
-	if note, err := view.Show(ctx, 143, func() bool { return true }); err == nil || note != (Note{}) || pool.Stat().AcquiredConns() != 0 {
+	if note, err := view.Show(ctx, 143, func() bool { return true }); err == nil || note != (display.Note{}) || pool.Stat().AcquiredConns() != 0 {
 		t.Fatal("read panic leaked a lease or returned data")
 	}
 
 	cache := newDisplayCache(t)
 	gate := &delayedSet{previewTrace: e.trace, entered: make(chan struct{}), release: make(chan struct{})}
 	cache.AddHook(gate)
-	cached := NewPreview(notes, cache)
+	cached := notes.Preview(cache, nil)
 	defer cached.Wait()
 	unblock := sync.OnceFunc(func() { close(gate.release) })
 	defer unblock()

@@ -1,4 +1,4 @@
-package notes
+package display
 
 import (
 	"bytes"
@@ -21,6 +21,7 @@ import (
 
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/web"
 )
 
 func TestPreviewCacheFailureSignals(t *testing.T) {
@@ -31,18 +32,18 @@ func TestPreviewCacheFailureSignals(t *testing.T) {
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(service.NewLogger(&logs))
 
-	cfg, err := service.Load[Config]("../../etc/notes.yaml")
+	cfg, err := service.Load[service.LocalConfig]("../../cmd/display/display.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	client, hook := newHookedRedis(t)
 	hook.getErr = errors.New("private-driver-marker")
-	view := NewPreview(Notes{SpaceID: 684731925}, client)
+	mux := http.NewServeMux()
+	view := Mount(mux, cfg.MaxBytes, client, nil)
 	view.load = func(context.Context, int64) (Note, error) {
 		return Note{Title: "private-title-marker", Revision: 1}, nil
 	}
-	s := ServiceContext{Config: cfg, Notes: Notes{preview: view}, allowed: func() bool { return true }}
-	server, err := s.server()
+	server, err := web.New(cfg.Server(), mux, web.WithNoStore())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestCacheWarningCauses(t *testing.T) {
 			logs.Reset()
 			client, hook := newHookedRedis(t)
 			hook.getErr = tc.err
-			view := NewPreview(Notes{SpaceID: 1}, client)
+			view := Source{}.Preview(client, nil)
 			if note, err := view.Show(t.Context(), 1, func() bool { return true }); err != nil || note.Title != "local" {
 				t.Fatalf("cache failure changed display: note=%+v err=%v", note, err)
 			}
@@ -119,7 +120,7 @@ func TestCacheWarningCauses(t *testing.T) {
 func TestPreviewCanceledSubscribers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reader := oteltest.RecordMetrics(t)
-		view := NewPreview(Notes{SpaceID: 1}, nil)
+		view := Source{}.Preview(nil, nil)
 		release := make(chan struct{})
 		load := view.load
 		view.load = func(ctx context.Context, id int64) (Note, error) {

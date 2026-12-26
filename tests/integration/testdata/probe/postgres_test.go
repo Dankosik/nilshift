@@ -97,7 +97,9 @@ func assertSQL(t *testing.T, c *pgx.Conn, sql string, args ...any) {
 func TestRoles(t *testing.T) {
 	app := session(t, "notes_app")
 	owner := session(t, "notes_migrator")
-	assertSQL(t, owner, `SELECT array_agg(version_id ORDER BY id)=ARRAY[0,1,2]::bigint[] AND bool_and(is_applied) FROM migrations.goose_db_version`)
+	verifyBindings(t, owner)
+	assertSQL(t, owner, `SELECT array_agg(version_id ORDER BY id)=ARRAY[0,1,2,3,4]::bigint[] AND bool_and(is_applied) FROM migrations.goose_db_version`)
+	assertSQL(t, owner, `SELECT array_agg(version ORDER BY version)=ARRAY[1,2,3,4]::bigint[] FROM migrations.applied_checksums`)
 	assertSQL(t, app, `SELECT title='first' AND revision=1 FROM app.note WHERE space_id=1 AND id=1`)
 	assertSQL(t, owner, `SELECT datdba='postgres'::regrole AND
 		(SELECT count(*)=2 AND bool_and(nspowner='postgres'::regrole) FROM pg_namespace WHERE nspname IN ('app','migrations'))
@@ -118,6 +120,9 @@ func TestRoles(t *testing.T) {
 		"SELECT version_id FROM migrations.goose_db_version", "DELETE FROM app.note", "TRUNCATE app.note",
 		"INSERT INTO app.note(space_id,id,title) VALUES(3,3,'extra')", "UPDATE app.note SET space_id=space_id",
 		"UPDATE app.edit SET title='other'", "DELETE FROM app.edit", "TRUNCATE app.edit",
+		"UPDATE app.space_member SET actor=99", "UPDATE app.space_member SET can_edit=true",
+		"INSERT INTO app.space_member(issuer,subject,space_id,actor) VALUES('unknown','new',1,99)",
+		"DELETE FROM app.space_member", "TRUNCATE app.space_member",
 		"SELECT id FROM app.future", "SELECT app.future_value()", "SELECT setval('app.future_id_seq',100)", "SELECT nextval('app.future_id_seq')",
 	} {
 		_, err := app.Exec(t.Context(), stmt)
@@ -142,6 +147,26 @@ func TestRoles(t *testing.T) {
 		}
 	}
 	execSQL(t, owner, "DROP TABLE app.future; DROP FUNCTION app.future_value()")
+}
+
+func verifyBindings(t *testing.T, owner *pgx.Conn) {
+	t.Helper()
+	const insert = "INSERT INTO app.space_member(issuer,subject,space_id,actor) VALUES "
+	for _, trial := range []struct{ sql, state string }{
+		{insert + "('https://notes.test','alice',3,1)", pgerrcode.UniqueViolation},
+		{insert + "('https://new.test','another',1,7)", pgerrcode.UniqueViolation},
+		{insert + "('https://new.test','another',0,1)", pgerrcode.CheckViolation},
+		{insert + "('https://new.test','another',1,-1)", pgerrcode.CheckViolation},
+		{"UPDATE app.space_member SET actor=11 WHERE space_id=1 AND actor=7", pgerrcode.CheckViolation},
+		{"UPDATE app.space_member SET subject='new' WHERE space_id=1 AND actor=7", pgerrcode.CheckViolation},
+		{"DELETE FROM app.space_member WHERE space_id=1 AND actor=7", pgerrcode.CheckViolation},
+		{"TRUNCATE app.space_member", pgerrcode.CheckViolation},
+	} {
+		if _, err := owner.Exec(t.Context(), trial.sql); sqlState(err) != trial.state {
+			t.Fatalf("unexpected state %s for %s", sqlState(err), trial.sql)
+		}
+	}
+	assertSQL(t, owner, "SELECT issuer='https://notes.test' AND subject='alice' FROM app.space_member WHERE space_id=1 AND actor=7")
 }
 
 func database(user string) postgres.Config {

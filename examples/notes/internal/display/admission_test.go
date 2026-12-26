@@ -1,4 +1,4 @@
-package notes
+package display
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 
 func TestDisplayAdmissionAfterCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		view := NewPreview(Notes{SpaceID: 1}, nil)
+		view := Source{}.Preview(nil, nil)
 		allow := func() bool { return true }
 		want := Note{Title: "shared", Revision: 7}
 		for range 2 {

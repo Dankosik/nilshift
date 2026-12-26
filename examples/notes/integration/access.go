@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"example.com/backend/examples/notes/internal/notes"
+	"example.com/backend/examples/notes/integration/legacy"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
@@ -18,7 +18,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "notes", reason)
 		os.Exit(1)
 	}
-	notes.Main(file, 1, 7, allowed)
+	legacy.Main(file, allowed)
 }
 
 func allowed() bool {
