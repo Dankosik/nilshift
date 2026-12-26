@@ -25,9 +25,8 @@ func (e Error) Error() string {
 		return "mail_recipient_missing"
 	case ErrSourceUnavailable:
 		return "mail_source_unavailable"
-	default:
-		return ""
 	}
+	return ""
 }
 
 func (e Error) JobReason() string { return e.Error() }
