@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -117,7 +118,8 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 		}
 		softStop, totalDrain = r.softStop, r.totalDrain
 	}
-	client, err := r.newClient(pool, softStop)
+	cleaner := new(riverCleanerLogHandler)
+	client, err := r.newClient(pool, softStop, cleaner)
 	if err != nil {
 		return err
 	}
@@ -127,6 +129,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	cleaner.reportRetention(ctx, pool.Config().ConnConfig.Database, client, r.effectiveCompletedRetention())
 	if err := client.Start(ctx); err != nil {
 		return startupError(ctx, err)
 	}
@@ -177,7 +180,64 @@ func (r *Registry) checkDatabase(ctx context.Context, pool *pgxpool.Pool) error 
 	return nil
 }
 
-func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration) (*river.Client[pgx.Tx], error) {
+func (r *Registry) effectiveCompletedRetention() time.Duration {
+	return cmp.Or(r.completedRetention, retainIndefinitely)
+}
+
+type riverCleanerLogHandler struct {
+	identity [3]slog.Attr
+}
+
+func (h *riverCleanerLogHandler) reportRetention(ctx context.Context, database string, client *river.Client[pgx.Tx], retention time.Duration) {
+	h.identity = [3]slog.Attr{
+		slog.String("database", database),
+		slog.String("schema", client.Schema()),
+		slog.String("client_id", client.ID()),
+	}
+	mode := "cleanup"
+	if retention == retainIndefinitely {
+		mode = "hold"
+	}
+	h.log(ctx, slog.LevelInfo, "river retention",
+		slog.String("mode", mode),
+		slog.Int64("completed_retention_ns", retention.Nanoseconds()),
+	)
+}
+
+func (h *riverCleanerLogHandler) log(ctx context.Context, level slog.Level, message string, attrs ...slog.Attr) {
+	slog.LogAttrs(ctx, level, message, append(h.identity[:], attrs...)...)
+}
+
+func (h *riverCleanerLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *riverCleanerLogHandler) WithGroup(string) slog.Handler      { return h }
+func (*riverCleanerLogHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= slog.LevelInfo
+}
+
+func (h *riverCleanerLogHandler) Handle(ctx context.Context, record slog.Record) error {
+	switch record.Message {
+	case "maintenance.JobCleaner: Error cleaning jobs":
+		h.log(ctx, slog.LevelError, "river cleanup",
+			slog.String("reason", "job_cleaner_failed"),
+			slog.String("outcome", "unknown"),
+		)
+	case "maintenance.JobCleaner: Ran successfully":
+		record.Attrs(func(a slog.Attr) bool {
+			if a.Key == "num_jobs_deleted" && a.Value.Kind() == slog.KindInt64 && a.Value.Int64() > 0 {
+				h.log(ctx, slog.LevelInfo, "river cleanup",
+					slog.String("outcome", "ok"),
+					slog.Int64("deleted_count", a.Value.Int64()),
+					slog.Time("last_success_at", record.Time.UTC()),
+				)
+				return false
+			}
+			return true
+		})
+	}
+	return nil
+}
+
+func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration, cleaner *riverCleanerLogHandler) (*river.Client[pgx.Tx], error) {
 	workers := river.NewWorkers()
 	for _, add := range r.add {
 		if err := add(workers); err != nil {
@@ -191,14 +251,14 @@ func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration) (*river
 	}
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Schema:                      "app",
-		Logger:                      slog.New(slog.DiscardHandler),
+		Logger:                      slog.New(cleaner),
 		MaxAttempts:                 enqueue.MaxAttempts,
 		JobTimeout:                  DefaultJobTimeout,
 		RescueStuckJobsAfter:        time.Minute,
 		SoftStopTimeout:             softStop,
 		CancelledJobRetentionPeriod: retainIndefinitely,
 		DiscardedJobRetentionPeriod: retainIndefinitely,
-		CompletedJobRetentionPeriod: 7 * 24 * time.Hour,
+		CompletedJobRetentionPeriod: r.effectiveCompletedRetention(),
 		ReindexerIndexNames:         []string{},
 		FetchOnlyKnownKinds:         true,
 		Workers:                     workers,

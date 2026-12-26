@@ -40,6 +40,16 @@ func (Args) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: Queue}
 }
 
+type ReconcileArgs struct {
+	PaymentID string `json:"payment_id,omitempty"`
+}
+
+func (ReconcileArgs) Kind() string { return "payment_reconcile_v1" }
+
+func (ReconcileArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: Queue}
+}
+
 type Spec struct {
 	PaymentID     string
 	TenantID      string

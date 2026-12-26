@@ -125,18 +125,23 @@ func TestProjectionRepairAfterRestart(t *testing.T) {
 	kill := s.start(t)
 	parked := send(two)
 	waitACK(parked)
+	original := inbox.Delivery{Message: two, LogicalConsumer: logical, Stream: "ORDERS", Generation: s.Generation, Sequence: parked}
 	inspect(t, cluster, `SELECT (SELECT event_id=$1 AND expected_predecessor=1 AND cause='missing_predecessor'
 		FROM app.pending_event) AND NOT EXISTS (SELECT FROM app.inbox)
-		AND NOT EXISTS (SELECT FROM app.river_job) AND NOT EXISTS (SELECT FROM app.projection)`, event.ExtractID(two))
+		AND (SELECT status='pending' AND delivery @> $2::jsonb FROM app.projection_changes WHERE event_id=$1)
+		AND NOT EXISTS (SELECT FROM app.river_job) AND NOT EXISTS (SELECT FROM app.projection)`, event.ExtractID(two), original)
 	waitACK(send(neighbor))
 	inspect(t, cluster, `SELECT (SELECT entity=$1 AND quantity=6 FROM app.projection)
 		AND (SELECT count(*) FROM app.inbox)=1 AND (SELECT count(*) FROM app.river_job)=1`, other)
 	kill()
 
+	verifyPublications(t, cluster, server, neighbor)
+	observer := connectAdmin(t, cluster)
+	_, err = observer.Exec(ctx, "UPDATE app.river_job SET finalized_at = now() - interval '30 days' WHERE state='completed'")
+	check(t, err)
 	predecessor := send(one)
 	kill = s.start(t)
 	waitACK(predecessor)
-	observer := connectAdmin(t, cluster)
 	pgtest.AwaitSQL(t, observer, 10*time.Second, 25*time.Millisecond,
 		`SELECT EXISTS (SELECT FROM app.projection WHERE entity=$1 AND revision=2 AND quantity=7)`, entity)
 	var duplicate uint64
@@ -150,8 +155,9 @@ func TestProjectionRepairAfterRestart(t *testing.T) {
 		AND NOT EXISTS (SELECT FROM app.inbox_quarantine)
 		AND (SELECT count(*) FROM app.inbox)=3
 		AND (SELECT stream_sequence=$1 FROM app.inbox WHERE event_id=$2)
+		AND (SELECT delivery @> $3::jsonb FROM app.projection_changes WHERE event_id=$2)
 		AND (SELECT count(*) FROM app.projection_changes WHERE status='applied')=3
-		AND (SELECT count(*) FROM app.river_job)=3`, parked, event.ExtractID(two))
+		AND (SELECT count(*) FROM app.river_job)=3`, parked, event.ExtractID(two), original)
 	verifyPublications(t, cluster, server, one, two, neighbor)
 }
 
@@ -191,9 +197,13 @@ func verifyPublications(t *testing.T, cluster *pgtest.Cluster, server *broker.Se
 			id.Type != "example.projection.applied.v1" || !bytes.Equal(msg.Data, origin.Data) {
 			t.Fatalf("unexpected continuation at sequence %d", seq)
 		}
-		inspect(t, cluster, `SELECT EXISTS (SELECT FROM app.projection_changes
-			WHERE continuation_id=$1 AND event_id=$2 AND entity=$3 AND revision=$4)`,
-			id.ID, id.CausationID, id.Entity, id.Revision)
+		inspect(t, cluster, `SELECT EXISTS (SELECT FROM app.projection_changes c
+			JOIN app.river_job j ON j.id=c.publication_job_id
+			WHERE c.continuation_id=$1 AND c.event_id=$2 AND c.entity=$3 AND c.revision=$4
+			AND j.args->>'event_id'=c.continuation_id::text
+			AND j.metadata #>> '{publication,stream}'='PROJECTIONS'
+			AND (j.metadata #>> '{publication,sequence}')::bigint=$5)`,
+			id.ID, id.CausationID, id.Entity, id.Revision, seq)
 		delete(expected, id.CausationID)
 	}
 }

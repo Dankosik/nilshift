@@ -1,0 +1,16 @@
+Postgres:
+  Address: postgres.test:5432
+  Database: attachments
+  User: attachments_worker
+  PasswordFile: /config/worker_password
+  CAFile: /config/ca.crt
+  MaxConns: 8
+S3:
+  Endpoint: https://s3.test:8333
+  Region: us-east-1
+  Bucket: private-attachments
+  CAFile: /config/s3_ca.crt
+  AccessKeyIDFile: /config/worker_access
+  SecretAccessKeyFile: /config/worker_secret
+  RequestTimeoutMillis: 2000
+DeleteVersions: false

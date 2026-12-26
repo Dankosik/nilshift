@@ -1,0 +1,72 @@
+package web
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"os"
+
+	"example.com/backend/internal/platform/service/strict"
+)
+
+func NoBody(w http.ResponseWriter, r *http.Request) bool {
+	if r.ContentLength != 0 {
+		Problem(w, http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func ReadBinary(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	value, ok := unencodedContentType(r.Header)
+	return readBody(w, r, limit, ok && strict.EqualFoldASCII(value, "application/octet-stream"))
+}
+
+func unencodedContentType(header http.Header) (string, bool) {
+	values := header.Values("Content-Type")
+	if len(values) != 1 || len(header.Values("Content-Encoding")) != 0 {
+		return "", false
+	}
+	return values[0], true
+}
+
+func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported bool) ([]byte, bool) {
+	reject := func(status int) ([]byte, bool) {
+		Problem(w, status)
+		return nil, false
+	}
+	switch {
+	case limit <= 0:
+		return reject(http.StatusInternalServerError)
+	case !supported:
+		return reject(http.StatusUnsupportedMediaType)
+	case r.ContentLength > limit:
+		return reject(http.StatusRequestEntityTooLarge)
+	case r.Context().Err() != nil:
+		clear(w.Header())
+		return reject(http.StatusInternalServerError)
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		_, tooLarge := errors.AsType[*http.MaxBytesError](err)
+		switch {
+		case tooLarge:
+			return reject(http.StatusRequestEntityTooLarge)
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			return reject(http.StatusRequestTimeout)
+		case r.Context().Err() != nil:
+			clear(w.Header())
+			return reject(http.StatusInternalServerError)
+		default:
+			return reject(http.StatusBadRequest)
+		}
+	}
+	if rw := observedResponse(w); rw != nil {
+		rw.unreadBody = false
+	}
+	if r.Context().Err() != nil {
+		clear(w.Header())
+		return reject(http.StatusInternalServerError)
+	}
+	return body, true
+}
