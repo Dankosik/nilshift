@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"uuid"
@@ -206,7 +207,7 @@ func TestNewProtectedAPIFailsClosedOnInvalidInputs(t *testing.T) {
 		return path
 	}
 	valid := keyFile("active", key)
-	config := booking.Config{Config: bearerapi.Config{MaxBytes: 4096}}
+	config := booking.Config{MaxBytes: 4096}
 	mount := func(db *pgxpool.Pool, delivery *booking.Delivery) error {
 		resources, err := proc.Assemble(func(extra *proc.Scope) error {
 			_, err := booking.Mount(delivery)(http.NewServeMux(), db, config, extra)
@@ -223,7 +224,7 @@ func TestNewProtectedAPIFailsClosedOnInvalidInputs(t *testing.T) {
 		{[]string{""}, "required"},
 		{[]string{filepath.Join(dir, "absent")}, "unreadable"},
 		{[]string{keyFile("zero", make([]byte, 32))}, "invalid"},
-		{[]string{keyFile("long", append(key, '\n'))}, "invalid"},
+		{[]string{keyFile("long", slices.Concat(key, []byte{'\n'}))}, "invalid"},
 		{[]string{valid, keyFile("short", key[:31])}, "invalid"},
 	} {
 		config.CursorKeyFiles = tc.files

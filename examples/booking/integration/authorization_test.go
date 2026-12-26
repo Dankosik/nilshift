@@ -28,7 +28,6 @@ import (
 	"example.com/backend/examples/booking/internal/api"
 	bookingsvc "example.com/backend/examples/booking/internal/svc"
 	bookingschema "example.com/backend/examples/booking/schema"
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -72,10 +71,11 @@ func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, de
 		path, _ := cursorKey(t)
 		keyFiles = []string{path}
 	}
-	config := booking.Config{CursorKeyFiles: keyFiles, Config: bearerapi.Config{
-		ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8,
+	config := booking.Config{
+		CursorKeyFiles: keyFiles,
+		ListenOn:       "127.0.0.1:8444", TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8,
 		TLS: web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
-	}}
+	}
 	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, bookingsvc.ScopeRead)
 	check(t, err)
 	mux := http.NewServeMux()

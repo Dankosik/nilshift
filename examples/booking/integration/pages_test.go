@@ -114,7 +114,7 @@ func TestBookingReservationPages(t *testing.T) {
 		if size == "100" {
 			t.Logf("100 four-character rooms: %d bytes JSON, %d characters in continuation", w.Body.Len(), len(*page.NextPageToken))
 		}
-		if len(*page.NextPageToken) == 0 || len(*page.NextPageToken) > 154 {
+		if *page.NextPageToken == "" || len(*page.NextPageToken) > 154 {
 			t.Fatal("continuation outside HTTP limits")
 		}
 		return *page.NextPageToken
