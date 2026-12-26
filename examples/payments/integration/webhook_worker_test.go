@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -12,10 +13,13 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/stripenotice"
 	"example.com/backend/examples/payments/internal/stripepay"
+	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -178,9 +182,21 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 		AND pay_by<now() AND poll_until>now()+interval '14 minutes' AND river_job_id=12345 AND last_error_code IS NULL`, id).Scan(&deadline))
 	f.post(t, stripeBody("evt_processing", "processing", "pi_order"))
 	pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.webhook_events
-		WHERE provider_event_id='evt_processing' AND state='completed') AND EXISTS(SELECT FROM app.payments
+		WHERE provider_event_id='evt_processing' AND state='completed' AND reference=$1::uuid::text) AND EXISTS(SELECT FROM app.payments
 		WHERE payment_id=$1 AND poll_until=$2 AND river_job_id=12345)`, id, deadline)
-	_, err := f.db.Exec(ctx, `ALTER TABLE app.river_job ADD CONSTRAINT unavailable CHECK(queue<>'publish') NOT VALID`)
+	settle, err := outcome.NewOnSettledTx()
+	check(t, err)
+	result := payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stripe", ProviderChargeID: "ch_full", PollAfter: 45 * time.Second}
+	var decision payworker.Decision
+	check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
+		d, err := payworker.ApplyExecutionTx(ctx, tx, id, result, settle, 12345, payworker.EvidenceProviderInquiry)
+		decision = d
+		return err
+	}))
+	if snooze, ok := errors.AsType[*river.JobSnoozeError](decision.JobResult(result)); !ok || snooze.Duration != 45*time.Second {
+		t.Fatal("notification changed the execution worker's polling interval")
+	}
+	_, err = f.db.Exec(ctx, `ALTER TABLE app.river_job ADD CONSTRAINT unavailable CHECK(queue<>'publish') NOT VALID`)
 	check(t, err)
 	available.Store(true)
 	retry()
@@ -193,4 +209,31 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 		AND EXISTS(SELECT FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
 			WHERE e.provider_event_id='evt_early' AND e.state='completed' AND e.outcome='applied' AND j.state='completed')
 		AND EXISTS(SELECT FROM app.payments WHERE payment_id=$1 AND status='succeeded' AND poll_until=$2 AND river_job_id=12345)`, id, deadline)
+}
+
+func (f *webhookFlow) exhausted(t *testing.T) {
+	f.reset(t)
+	unavailable := f.payment(t, "pi_outage")
+	insufficient := f.payment(t, "pi_empty")
+	for _, intent := range []string{"pi_unbound", "pi_outage", "pi_empty"} {
+		f.post(t, stripeBody("evt_"+intent, "succeeded", intent))
+	}
+	_, err := f.db.Exec(t.Context(), `UPDATE app.river_job SET max_attempts=1 WHERE kind='webhook_v1'`)
+	check(t, err)
+	f.serve(t, nil, inquiryTransport(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/payment_intents/pi_outage":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/v1/payment_intents/pi_empty":
+			_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_empty","livemode":false,"currency":"usd","amount":1200,"amount_received":1200,"status":"succeeded"}`))
+		default:
+			t.Errorf("unexpected intent %s", r.URL.Path)
+		}
+	}))
+	pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=3 AND bool_and(e.state='blocked' AND j.state='completed' AND j.attempt=1)
+		AND count(*) FILTER(WHERE e.blocked_reason='binding_missing' AND e.reference IS NULL)=1
+		AND count(*) FILTER(WHERE e.blocked_reason='status_unavailable' AND e.reference=$1)=1
+		AND count(*) FILTER(WHERE e.blocked_reason='status_unconfirmed' AND e.reference=$2)=1
+		AND NOT EXISTS(TABLE app.payment_facts)
+		FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id`, unavailable, insufficient)
 }

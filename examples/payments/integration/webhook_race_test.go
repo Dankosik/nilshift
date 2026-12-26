@@ -88,6 +88,7 @@ func TestStripeNoticeSettlement(t *testing.T) {
 			if publish == nil {
 				t.Run("conflict_during_inquiry", f.conflictDuringInquiry)
 				t.Run("conflict_after_settlement", f.conflictAfterSettlement)
+				t.Run("exhausted", f.exhausted)
 			} else {
 				t.Run("recover_pending", f.recoverPending)
 			}

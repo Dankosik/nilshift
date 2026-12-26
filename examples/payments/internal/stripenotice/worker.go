@@ -1,6 +1,7 @@
 package stripenotice
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -46,14 +47,14 @@ func (w worker) work(ctx context.Context, job *river.Job[ingest.Args]) error {
 	}
 	notice, err := Decode(w.source, receipt)
 	if err != nil {
-		return w.block(ctx, job, "unsupported_projection")
+		return w.block(ctx, job, "unsupported_projection", "")
 	}
 	binding, err := stripepay.Lookup(ctx, w.pool, w.source, notice.PaymentIntentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if job.Attempt < job.MaxAttempts {
 			return payworker.ErrUnconfirmed
 		}
-		return w.block(ctx, job, "binding_missing")
+		return w.block(ctx, job, "binding_missing", "")
 	}
 	if err != nil {
 		return err
@@ -63,7 +64,10 @@ func (w worker) work(ctx context.Context, job *river.Job[ingest.Args]) error {
 		if job.Attempt < job.MaxAttempts {
 			return payworker.ErrUnconfirmed
 		}
-		return w.block(ctx, job, "status_unconfirmed")
+		if errors.Is(err, stripepay.ErrUnavailable) {
+			return w.block(ctx, job, "status_unavailable", binding.PaymentID)
+		}
+		return w.block(ctx, job, "status_unconfirmed", binding.PaymentID)
 	}
 	if err != nil {
 		return err
@@ -98,10 +102,10 @@ func (w worker) work(ctx context.Context, job *river.Job[ingest.Args]) error {
 	return err
 }
 
-func (w worker) block(ctx context.Context, job *river.Job[ingest.Args], reason string) error {
+func (w worker) block(ctx context.Context, job *river.Job[ingest.Args], reason, reference string) error {
 	return postgres.Transact(ctx, w.pool, func(tx pgx.Tx) error {
 		return ingest.CompleteTx(ctx, tx, job, func() (ingest.Decision, error) {
-			return ingest.Decision{BlockedReason: reason}, nil
+			return ingest.Decision{BlockedReason: reason, Reference: reference}, nil
 		})
 	})
 }
@@ -129,5 +133,5 @@ func (w worker) apply(ctx context.Context, tx pgx.Tx, n stripe.Notice, b stripep
 	default:
 		return ingest.Decision{}, payworker.ErrUnconfirmed
 	}
-	return ingest.Decision{Outcome: string(d.Kind), Reference: d.EventID}, nil
+	return ingest.Decision{Outcome: string(d.Kind), Reference: cmp.Or(d.EventID, b.PaymentID)}, nil
 }
