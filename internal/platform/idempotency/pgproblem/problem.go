@@ -20,9 +20,9 @@ func Handle(ctx context.Context, w http.ResponseWriter, err error) bool {
 	case command.IsOutcomeUnknown(err):
 		web.OutcomeUnknown(w)
 	case errors.Is(err, idempotency.ErrMismatch):
-		web.PayloadMismatch(w)
+		web.IdempotencyPayloadMismatch(w)
 	case errors.Is(err, idempotency.ErrInProgress):
-		web.InProgress(w)
+		web.IdempotencyInProgress(w)
 	case errors.Is(ctx.Err(), context.Canceled):
 		return true
 	case kind == postgres.Timeout:

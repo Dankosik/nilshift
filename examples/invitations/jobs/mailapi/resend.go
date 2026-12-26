@@ -56,6 +56,7 @@ func (s server) ResendInvitation(w http.ResponseWriter, r *http.Request, id uuid
 	case err != nil:
 		s.policy.Problem(r.Context(), w, err)
 	default:
-		web.JSON(w, http.StatusAccepted, accepted, "/v1/invitations/"+accepted.InvitationID)
+		w.Header().Set("Location", "/v1/invitations/"+accepted.InvitationID)
+		web.JSON(w, http.StatusAccepted, accepted)
 	}
 }

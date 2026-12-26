@@ -105,7 +105,7 @@ func (s *Server) sessionView(w http.ResponseWriter, r *http.Request) {
 	}
 	web.JSON(w, http.StatusOK, struct {
 		ID uuid.UUID `json:"accountId"`
-	}{ID: id}, "")
+	}{ID: id})
 }
 
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request, mode idleDeadlineMode) (uuid.UUID, bool) {

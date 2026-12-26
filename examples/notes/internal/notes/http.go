@@ -27,14 +27,14 @@ func decodeNote[T any](s *ServiceContext, w http.ResponseWriter, r *http.Request
 }
 
 func writeNote(w http.ResponseWriter, note Note) {
-	web.JSON(w, http.StatusOK, note, "")
+	web.JSON(w, http.StatusOK, note)
 }
 
 func writeDisplayNote(w http.ResponseWriter, note Note) {
 	web.JSON(w, http.StatusOK, struct {
 		Title    string `json:"title"`
 		Revision int64  `json:"revision"`
-	}{Title: note.Title, Revision: note.Revision}, "")
+	}{Title: note.Title, Revision: note.Revision})
 }
 
 func (s *ServiceContext) get(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +124,7 @@ func (s *ServiceContext) serveRename(
 	case errors.Is(err, ErrVersionConflict):
 		web.VersionConflict(w)
 	case mismatch:
-		web.PayloadMismatch(w)
+		web.IdempotencyPayloadMismatch(w)
 	case errors.Is(err, ErrUnavailable):
 		web.Problem(w, http.StatusServiceUnavailable)
 	case errors.Is(err, ErrOutcomeUnknown):
@@ -139,6 +139,6 @@ func (s *ServiceContext) serveRename(
 		}
 		web.JSON(w, http.StatusOK, struct {
 			Revision int64 `json:"revision"`
-		}{Revision: result.Revision}, "")
+		}{Revision: result.Revision})
 	}
 }

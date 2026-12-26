@@ -50,5 +50,5 @@ func (s *server) Confirm(w http.ResponseWriter, r *http.Request) {
 		web.DependencyUnavailable(w)
 		return
 	}
-	web.JSON(w, http.StatusOK, api.ConfirmResponse{AccountID: id.String(), Value: *req.Value}, "")
+	web.JSON(w, http.StatusOK, api.ConfirmResponse{AccountID: id.String(), Value: *req.Value})
 }
