@@ -33,7 +33,7 @@ func reconcileChecksums(ctx context.Context, db *sql.DB, sources []source, hasRi
 		return cmp.Or(ctx.Err(), fmt.Errorf("inspect migration tables: %w", ErrHistory))
 	}
 	if !hasRiver && hasRiverTable {
-		return cmp.Or(ctx.Err(), fmt.Errorf("River history present but River disabled: %w", ErrHistory))
+		return cmp.Or(ctx.Err(), fmt.Errorf("found River history with River disabled: %w", ErrHistory))
 	}
 	if !hasChecksums {
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE migrations.applied_checksums (

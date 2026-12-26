@@ -313,7 +313,7 @@ func TestConfigErrorsIdentifyFieldsWithoutValues(t *testing.T) {
 		if pool != nil {
 			pool.Close()
 		}
-		if pool != nil || !errors.Is(err, postgres.ErrConfig) || err.Error() != field+": postgres_config" {
+		if pool != nil || !errors.Is(err, postgres.ErrConfig) || err.Error() != "invalid "+field+": postgres_config" {
 			t.Errorf("%s returned pool=%t err=%v, want only field and ErrConfig", field, pool != nil, err)
 		}
 	}

@@ -281,9 +281,9 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	case !ownerName.MatchString(owner):
 		return nil, fmt.Errorf("invalid owner: %w", ErrConfig)
 	case cfg.Database != owner:
-		return nil, fmt.Errorf("Database must match owner: %w", ErrConfig)
+		return nil, fmt.Errorf("expected Database to match owner: %w", ErrConfig)
 	case cfg.User != user:
-		return nil, fmt.Errorf("User must match role: %w", ErrConfig)
+		return nil, fmt.Errorf("expected User to match role: %w", ErrConfig)
 	case cfg.MaxConns < 1 || cfg.MaxConns > maxPostgresBackends:
 		return nil, fmt.Errorf("MaxConns out of range: %w", ErrConfig)
 	}
@@ -292,7 +292,7 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	}
 	host, port, err := endpoint.Target(cfg.Address)
 	if err != nil {
-		return nil, fmt.Errorf("Address: %w", ErrConfig)
+		return nil, fmt.Errorf("invalid Address: %w", ErrConfig)
 	}
 	for _, entry := range os.Environ() {
 		if strings.HasPrefix(entry, "PG") {
@@ -304,7 +304,7 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	}
 	roots, err := tlsroots.LoadFile(cfg.CAFile)
 	if err != nil {
-		return nil, fmt.Errorf("CAFile: %w", ErrConfig)
+		return nil, fmt.Errorf("invalid CAFile: %w", ErrConfig)
 	}
 	params := url.Values{
 		"sslmode":      {"verify-full"},
@@ -333,7 +333,7 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	conn.TLSConfig.RootCAs = roots
 	password, err := secretfile.Read(cfg.PasswordFile)
 	if err != nil {
-		return nil, fmt.Errorf("PasswordFile: %w", ErrConfig)
+		return nil, fmt.Errorf("invalid PasswordFile: %w", ErrConfig)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

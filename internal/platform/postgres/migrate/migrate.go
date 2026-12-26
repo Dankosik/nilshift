@@ -198,7 +198,7 @@ func applyGoose(ctx context.Context, db *sql.DB, sources []source) (int, error) 
 		}
 		src, ok := byVersion[result.Source.Version]
 		if !ok {
-			return applied, fmt.Errorf("Goose applied an unknown version: %w", ErrHistory)
+			return applied, fmt.Errorf("unknown version applied by Goose: %w", ErrHistory)
 		}
 		if err := recordChecksum(ctx, db, src); err != nil {
 			return applied, err
