@@ -5,7 +5,6 @@ import (
 	"io/fs"
 
 	"example.com/backend/examples/payments/internal/paymentstate"
-	"example.com/backend/internal/platform/idempotency/migrate"
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
@@ -39,6 +38,6 @@ func migrationOptions(path, expectedMode string) migrate.Options {
 		Base:            migrate.Input{FS: migrationFiles, VerifySQL: verifySQL},
 		Extra:           []migrate.Input{{FS: files, VerifySQL: verifyMode}},
 		River:           jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL, idempotencymigrate.VerifyReceiptSQL},
+		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL, migrate.VerifyReceiptSQL},
 	}
 }

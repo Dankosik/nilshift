@@ -18,9 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"example.com/backend/internal/platform/idempotency/migrate"
-	"example.com/backend/internal/platform/identity/browser/migrate"
-	"example.com/backend/internal/platform/inbox/migrate"
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/mail/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -334,7 +331,7 @@ func TestPlatformSnapshots(t *testing.T) {
 		"00004_sessions_app.sql": snapshot("identity/browser/grant_app.sql"),
 	}
 	checks := func(extra ...string) []string {
-		return append([]string{idempotencymigrate.VerifyReceiptSQL, inboxmigrate.VerifyInboxSQL, browsermigrate.VerifySessionsSQL}, extra...)
+		return append([]string{migrate.VerifyReceiptSQL, migrate.VerifyInboxSQL, migrate.VerifySessionsSQL}, extra...)
 	}
 	o := migrate.Options{
 		Owner: "service", Roles: []string{"app", "worker"}, Config: c.Config("service_migrator"),
