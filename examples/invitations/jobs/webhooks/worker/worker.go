@@ -59,13 +59,13 @@ var (
 	errWaiting    = errors.New("delivery_evidence_pending")
 )
 
-func Prepare(ctx context.Context, pool *pgxpool.Pool, tracker delivery.Tracker, receipt ingest.Receipt, recoverLost bool) (delivery.Observation, error) {
+func Prepare(ctx context.Context, pool *pgxpool.Pool, tracker delivery.Tracker, receipt ingest.Receipt, mode delivery.BindingMode) (delivery.Observation, error) {
 	var notice resendhook.Delivery
 	if receipt.Type != resendhook.Delivered || receipt.Version != resendhook.ProjectionVersion ||
 		json.Unmarshal(receipt.Projection, &notice) != nil {
 		return delivery.Observation{}, ErrProjection
 	}
-	return tracker.Prepare(ctx, pool, receipt.SourceID, notice, recoverLost)
+	return tracker.Prepare(ctx, pool, receipt.SourceID, notice, mode)
 }
 
 func (s *subscriber) Work(ctx context.Context, job *river.Job[ingest.Args]) error {
@@ -73,7 +73,11 @@ func (s *subscriber) Work(ctx context.Context, job *river.Job[ingest.Args]) erro
 	if err != nil {
 		return err
 	}
-	observation, prepErr := Prepare(ctx, s.pool, s.tracker, receipt, job.Attempt > 1)
+	mode := delivery.AwaitBinding
+	if job.Attempt > 1 {
+		mode = delivery.VerifyMissingBinding
+	}
+	observation, prepErr := Prepare(ctx, s.pool, s.tracker, receipt, mode)
 	if prepErr != nil && !errors.Is(prepErr, ErrProjection) {
 		return prepErr
 	}

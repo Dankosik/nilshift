@@ -25,7 +25,7 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, source stripe.Source, read
 		}
 		return "", err
 	}
-	return ingest.Redrive(ctx, pool, source.ID(), review, func(r ingest.Receipt) (ingest.InspectTx, error) {
+	return ingest.Redrive(ctx, pool, source.ID(), review, func(r ingest.Receipt) (ingest.AssessTx, error) {
 		n, err := Decode(source, r)
 		if errors.Is(err, payworker.ErrRejected) {
 			return func(context.Context, pgx.Tx) (ingest.Assessment, error) {
@@ -44,12 +44,12 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, source stripe.Source, read
 			return nil, err
 		}
 		return func(ctx context.Context, tx pgx.Tx) (ingest.Assessment, error) {
-			return inspect(ctx, tx, n, binding, result)
+			return assess(ctx, tx, n, binding, result)
 		}, nil
 	})
 }
 
-func inspect(ctx context.Context, tx pgx.Tx, n stripe.Notice, binding stripepay.Binding, result payworker.ChargeResult) (ingest.Assessment, error) {
+func assess(ctx context.Context, tx pgx.Tx, n stripe.Notice, binding stripepay.Binding, result payworker.ChargeResult) (ingest.Assessment, error) {
 	current, err := stripepay.Lookup(ctx, tx, n.Source, n.PaymentIntentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ingest.Assessment{Effect: ingest.Unbound}, nil
@@ -61,7 +61,7 @@ func inspect(ctx context.Context, tx pgx.Tx, n stripe.Notice, binding stripepay.
 	if current != binding {
 		return a, nil
 	}
-	d, err := payworker.InspectInquiryTx(ctx, tx, current.PaymentID, result)
+	d, err := payworker.AssessInquiryAndRecordDisputeTx(ctx, tx, current.PaymentID, result)
 	if err != nil {
 		return ingest.Assessment{}, err
 	}

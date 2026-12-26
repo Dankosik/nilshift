@@ -24,7 +24,7 @@ import (
 
 const scope = "stripe:test:acct_a:probe"
 
-func absent(ingest.Receipt) (ingest.InspectTx, error) {
+func absent(ingest.Receipt) (ingest.AssessTx, error) {
 	return func(context.Context, pgx.Tx) (ingest.Assessment, error) {
 		return ingest.Assessment{Effect: ingest.Absent}, nil
 	}, nil
@@ -95,7 +95,7 @@ func TestRedrive(t *testing.T) {
 			results := make(chan error, 2)
 			for range 2 {
 				go func() {
-					result, err := ingest.Redrive(ctx, operator, scope, command, func(r ingest.Receipt) (ingest.InspectTx, error) {
+					result, err := ingest.Redrive(ctx, operator, scope, command, func(r ingest.Receipt) (ingest.AssessTx, error) {
 						ready <- struct{}{}
 						select {
 						case <-ctx.Done():

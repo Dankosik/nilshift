@@ -15,13 +15,13 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, tracker delivery.Tracker, 
 	if tracker.Recipients == nil || tracker.Client == nil {
 		return "", ingest.ErrReview
 	}
-	return ingest.Redrive(ctx, pool, tracker.Recipients.SourceID(), review, func(r ingest.Receipt) (ingest.InspectTx, error) {
-		o, err := Prepare(ctx, pool, tracker, r, true)
+	return ingest.Redrive(ctx, pool, tracker.Recipients.SourceID(), review, func(r ingest.Receipt) (ingest.AssessTx, error) {
+		o, err := Prepare(ctx, pool, tracker, r, delivery.VerifyMissingBinding)
 		if err != nil && !errors.Is(err, ErrProjection) {
 			return nil, err
 		}
 		return func(ctx context.Context, tx pgx.Tx) (ingest.Assessment, error) {
-			d, err := o.Inspect(ctx, tx)
+			d, err := o.AssessAndRecordHoldsTx(ctx, tx)
 			if err != nil {
 				return ingest.Assessment{}, err
 			}
@@ -35,9 +35,9 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, tracker delivery.Tracker, 
 				a.Effect = ingest.Insufficient
 			case delivery.Blocked:
 				switch d.Reason {
-				case "no_authorized_attempt":
+				case delivery.ReasonNoAuthorizedAttempt:
 					a.Effect = ingest.Unbound
-				case "missing_proof", "invalid_source_or_projection":
+				case delivery.ReasonMissingProof, delivery.ReasonInvalidSourceOrProjection:
 					a.Effect = ingest.Insufficient
 				default:
 					a.Effect = ingest.Disputed

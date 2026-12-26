@@ -40,7 +40,7 @@ func TestResendRedrive(t *testing.T) {
 	check(t, stop())
 	f.exec(t, `DROP TRIGGER refuse_fact ON app.mail_delivered; DROP FUNCTION app.refuse_fact();
  DELETE FROM app.river_job WHERE kind='webhook_v1'`)
-	applyNotice(t, f.dispatchSuite, tracker, signedDelivery(t, tracker, id, msg.ID, trackedRecipient), false, delivery.Applied)
+	applyNotice(t, f.dispatchSuite, tracker, signedDelivery(t, tracker, id, msg.ID, trackedRecipient), delivery.AwaitBinding, delivery.Applied)
 	f.delivered(t, "msg_mismatch", id, msg.ID, "another@example.test")
 	f.delivered(t, "msg_unknown", uuid.NewV7().String(), "re_unknown", trackedRecipient)
 	f.exec(t, "UPDATE app.river_job SET state='cancelled',finalized_at=now() WHERE kind='webhook_v1'")

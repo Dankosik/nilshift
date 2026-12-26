@@ -46,12 +46,12 @@ type Assessment struct {
 	Reference string
 }
 
-type InspectTx func(context.Context, pgx.Tx) (Assessment, error)
+type AssessTx func(context.Context, pgx.Tx) (Assessment, error)
 
 const authorized = ` FROM app.webhook_events e JOIN app.webhook_operators o USING(source_id)
     WHERE e.id=$1 AND e.source_id=$2 AND o.login=session_user AND current_user=session_user`
 
-func Redrive(ctx context.Context, pool *pgxpool.Pool, sourceID string, review Review, prepare func(Receipt) (InspectTx, error)) (string, error) {
+func Redrive(ctx context.Context, pool *pgxpool.Pool, sourceID string, review Review, prepare func(Receipt) (AssessTx, error)) (string, error) {
 	if pool == nil || sourceID == "" || prepare == nil || !strict.ValidUUID(review.OperationID) ||
 		!strict.ValidUUID(review.ReceiptID) || !strict.ValidUUID(review.EvidenceID) ||
 		(review.ConflictID != "" && (!strict.ValidUUID(review.ConflictID) || review.Action == Retry)) ||
@@ -70,17 +70,17 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, sourceID string, review Re
 	if decision, err := review.replay(ctx, pool); err != nil || decision != "" {
 		return decision, err
 	}
-	inspect, err := prepare(r)
+	assess, err := prepare(r)
 	if err != nil {
 		return "", err
 	}
-	if inspect == nil {
+	if assess == nil {
 		return "", ErrReview
 	}
 	var decision string
 	err = postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
 		var err error
-		decision, err = review.record(ctx, tx, sourceID, inspect)
+		decision, err = review.record(ctx, tx, sourceID, assess)
 		return err
 	})
 	if err != nil {
@@ -102,7 +102,7 @@ func (r Review) permitted(state string) bool {
 	}
 }
 
-func (r Review) record(ctx context.Context, tx pgx.Tx, sourceID string, inspect InspectTx) (string, error) {
+func (r Review) record(ctx context.Context, tx pgx.Tx, sourceID string, assess AssessTx) (string, error) {
 	var state string
 	var jobID int64
 	err := tx.QueryRow(ctx, `SELECT state,coalesce(river_job_id,0)`+authorized+` FOR UPDATE OF e`, r.ReceiptID, sourceID).Scan(&state, &jobID)
@@ -119,7 +119,7 @@ func (r Review) record(ctx context.Context, tx pgx.Tx, sourceID string, inspect 
 	if !r.permitted(state) {
 		return "", ErrReview
 	}
-	missing, err := r.stopped(ctx, tx, jobID)
+	missing, err := r.checkPriorJob(ctx, tx, jobID)
 	if err != nil {
 		return "", err
 	}
@@ -133,7 +133,7 @@ func (r Review) record(ctx context.Context, tx pgx.Tx, sourceID string, inspect 
 	case open:
 		decision = "conflict"
 	default:
-		assessment, err := inspect(ctx, tx)
+		assessment, err := assess(ctx, tx)
 		if err != nil {
 			return "", err
 		}
@@ -170,10 +170,10 @@ func (r Review) replay(ctx context.Context, db interface {
 	return decision, nil
 }
 
-func (r Review) stopped(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
+func (r Review) checkPriorJob(ctx context.Context, tx pgx.Tx, id int64) (missing bool, err error) {
 	var state rivertype.JobState
 	var matches bool
-	err := tx.QueryRow(ctx, `SELECT state,kind=$2 AND queue=$3 AND args=jsonb_build_object('receipt_id',$4::text)
+	err = tx.QueryRow(ctx, `SELECT state,kind=$2 AND queue=$3 AND args=jsonb_build_object('receipt_id',$4::text)
         FROM app.river_job WHERE id=$1 FOR UPDATE`, id, Kind, Queue, r.ReceiptID).Scan(&state, &matches)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var other bool
@@ -236,25 +236,10 @@ func (r Review) apply(ctx context.Context, tx pgx.Tx, id int64, missing bool, a 
 	case r.Action == Close:
 		state, decision = "completed", "operator_closed"
 	case a.Effect == Absent:
-		client, err := enqueue.NewInserter()
+		var err error
+		decision, id, err = r.retryOrReplaceTx(ctx, tx, id, missing)
 		if err != nil {
 			return "", 0, err
-		}
-		if missing {
-			result, err := client.InsertTx(ctx, tx, Args{ReceiptID: r.ReceiptID}, nil)
-			if err != nil {
-				return "", 0, err
-			}
-			id, decision = result.Job.ID, "replaced"
-		} else {
-			row, err := client.JobRetryTx(ctx, tx, id)
-			if err != nil {
-				return "", 0, err
-			}
-			if row == nil || row.ID != id || row.State != rivertype.JobStateAvailable {
-				return "", 0, ErrReview
-			}
-			decision = "retried"
 		}
 		state = "pending"
 	case a.Effect == Disputed || a.Effect == Unbound || a.Effect == Insufficient:
@@ -273,4 +258,26 @@ func (r Review) apply(ctx context.Context, tx pgx.Tx, id int64, missing bool, a 
 		return "", 0, ErrReview
 	}
 	return decision, id, nil
+}
+
+func (r Review) retryOrReplaceTx(ctx context.Context, tx pgx.Tx, priorID int64, missing bool) (decision string, jobID int64, err error) {
+	client, err := enqueue.NewInserter()
+	if err != nil {
+		return "", 0, err
+	}
+	if missing {
+		result, err := client.InsertTx(ctx, tx, Args{ReceiptID: r.ReceiptID}, nil)
+		if err != nil {
+			return "", 0, err
+		}
+		return "replaced", result.Job.ID, nil
+	}
+	row, err := client.JobRetryTx(ctx, tx, priorID)
+	if err != nil {
+		return "", 0, err
+	}
+	if row == nil || row.ID != priorID || row.State != rivertype.JobStateAvailable {
+		return "", 0, ErrReview
+	}
+	return "retried", priorID, nil
 }

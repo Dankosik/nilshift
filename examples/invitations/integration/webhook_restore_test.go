@@ -46,7 +46,7 @@ func TestMailIndependentRestore(t *testing.T) {
 			t.Fatal("provider did not accept original delivery")
 		}
 		if i == 0 {
-			applyNotice(t, s, tracker, signedDelivery(t, tracker, ids[i], m.ID, trackedRecipient), false, delivery.Applied)
+			applyNotice(t, s, tracker, signedDelivery(t, tracker, ids[i], m.ID, trackedRecipient), delivery.AwaitBinding, delivery.Applied)
 		} else {
 			m.LastEvent = "delivered"
 			s.mailSrv.mu.Lock()

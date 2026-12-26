@@ -29,10 +29,23 @@ type Decision struct {
 	Reason     string
 }
 
+const (
+	ReasonNoAuthorizedAttempt       = "no_authorized_attempt"
+	ReasonMissingProof              = "missing_proof"
+	ReasonInvalidSourceOrProjection = "invalid_source_or_projection"
+)
+
+type BindingMode bool
+
+const (
+	AwaitBinding         BindingMode = false
+	VerifyMissingBinding BindingMode = true
+)
+
 type Observation struct {
-	recipients *resendhook.Recipients
-	notice     resendhook.Delivery
-	recovery   Decision
+	recipients      *resendhook.Recipients
+	notice          resendhook.Delivery
+	bindingRecovery Decision
 }
 
 var ErrUnconfirmed = errors.New("resend_delivery_unconfirmed")
@@ -53,22 +66,22 @@ func (t Tracker) PrepareStatus(ctx context.Context, deliveryID, emailID string) 
 		return Observation{}, err
 	}
 	return Observation{
-		recipients: t.Recipients,
-		notice:     resendhook.Delivery{DeliveryID: deliveryID, EmailID: emailID, Recipient: w},
-		recovery:   Decision{Outcome: Blocked, Reason: "missing_binding"},
+		recipients:      t.Recipients,
+		notice:          resendhook.Delivery{DeliveryID: deliveryID, EmailID: emailID, Recipient: w},
+		bindingRecovery: Decision{Outcome: Blocked, Reason: "missing_binding"},
 	}, nil
 }
 
-func (t Tracker) Prepare(ctx context.Context, pool *pgxpool.Pool, sourceID string, n resendhook.Delivery, recoverLost bool) (Observation, error) {
+func (t Tracker) Prepare(ctx context.Context, pool *pgxpool.Pool, sourceID string, n resendhook.Delivery, mode BindingMode) (Observation, error) {
 	if t.Recipients == nil || sourceID != t.Recipients.SourceID() || sourceID == "" || n.OccurredAt.IsZero() || n.EmailID == "" ||
 		(n.DeliveryID != "" && !strict.ValidUUID(n.DeliveryID)) {
 		return Observation{}, nil
 	}
-	o := Observation{recipients: t.Recipients, notice: n, recovery: Decision{Outcome: Waiting, Reason: "awaiting_binding"}}
-	if !recoverLost {
+	o := Observation{recipients: t.Recipients, notice: n, bindingRecovery: Decision{Outcome: Waiting, Reason: "awaiting_binding"}}
+	if mode == AwaitBinding {
 		return o, nil
 	}
-	o.recovery = Decision{Outcome: Blocked, Reason: "missing_proof"}
+	o.bindingRecovery = Decision{Outcome: Blocked, Reason: ReasonMissingProof}
 	if n.DeliveryID == "" {
 		return o, nil
 	}
@@ -88,20 +101,20 @@ func (t Tracker) Prepare(ctx context.Context, pool *pgxpool.Pool, sourceID strin
 	email, err := t.Client.Retrieve(ctx, n.EmailID)
 	if err != nil {
 		if !errors.Is(err, mail.ErrPermanent) {
-			o.recovery = Decision{Outcome: Waiting, Reason: "resend_unavailable"}
+			o.bindingRecovery = Decision{Outcome: Waiting, Reason: "resend_unavailable"}
 		}
 		return o, ctx.Err()
 	}
 	apiRecipient, err := t.Recipients.Witness(email.Recipient)
 	if err == nil && email.DeliveryID == n.DeliveryID && t.Recipients.Match(recipient, apiRecipient) && t.Recipients.Match(n.Recipient, apiRecipient) {
-		o.recovery = Decision{Outcome: Applied}
+		o.bindingRecovery = Decision{Outcome: Ready}
 	}
 	return o, nil
 }
 
-func (o Observation) Inspect(ctx context.Context, tx pgx.Tx) (Decision, error) {
+func (o Observation) AssessAndRecordHoldsTx(ctx context.Context, tx pgx.Tx) (Decision, error) {
 	if o.recipients == nil {
-		return Decision{Outcome: Blocked, Reason: "invalid_source_or_projection"}, nil
+		return Decision{Outcome: Blocked, Reason: ReasonInvalidSourceOrProjection}, nil
 	}
 	n := o.notice
 	source := o.recipients.SourceID()
@@ -119,10 +132,10 @@ func (o Observation) Inspect(ctx context.Context, tx pgx.Tx) (Decision, error) {
 		return Decision{}, err
 	}
 	if len(candidates) == 0 {
-		if n.DeliveryID == "" && o.recovery.Outcome == Waiting {
-			return o.recovery, nil
+		if n.DeliveryID == "" && o.bindingRecovery.Outcome == Waiting {
+			return o.bindingRecovery, nil
 		}
-		return Decision{Outcome: Blocked, Reason: "no_authorized_attempt"}, nil
+		return Decision{Outcome: Blocked, Reason: ReasonNoAuthorizedAttempt}, nil
 	}
 	if len(candidates) > 1 {
 		for _, id := range candidates {
@@ -132,10 +145,10 @@ func (o Observation) Inspect(ctx context.Context, tx pgx.Tx) (Decision, error) {
 		}
 		return Decision{Outcome: Blocked, Reason: "tag_conflict"}, nil
 	}
-	return o.inspectLocked(ctx, tx, candidates[0])
+	return o.assessAndHoldLocked(ctx, tx, candidates[0])
 }
 
-func (o Observation) inspectLocked(ctx context.Context, tx pgx.Tx, id string) (Decision, error) {
+func (o Observation) assessAndHoldLocked(ctx context.Context, tx pgx.Tx, id string) (Decision, error) {
 	n := o.notice
 	var recipient resendhook.Witness
 	var provider, localID, holdReason, boundID string
@@ -148,27 +161,31 @@ func (o Observation) inspectLocked(ctx context.Context, tx pgx.Tx, id string) (D
 	if err != nil {
 		return Decision{}, err
 	}
+	decision := Decision{Outcome: Ready}
+	var writeHold bool
 	switch {
 	case holdReason == "send_conflict":
-		return Decision{Outcome: Blocked, DeliveryID: id, Reason: holdReason}, nil
+		decision = Decision{Outcome: Blocked, Reason: holdReason}
 	case n.DeliveryID != "" && n.DeliveryID != id:
-		return blocked(ctx, tx, id, "tag_conflict")
+		decision, writeHold = Decision{Outcome: Blocked, Reason: "tag_conflict"}, true
 	case !o.recipients.Match(recipient, n.Recipient):
-		return blocked(ctx, tx, id, "recipient_conflict")
+		decision, writeHold = Decision{Outcome: Blocked, Reason: "recipient_conflict"}, true
 	case (provider != "" && provider != "resend") || (localID != "" && localID != n.EmailID) || (boundID != "" && boundID != n.EmailID):
-		return blocked(ctx, tx, id, "email_conflict")
+		decision, writeHold = Decision{Outcome: Blocked, Reason: "email_conflict"}, true
 	case delivered:
-		return Decision{Outcome: AlreadyApplied, DeliveryID: id}, nil
-	case localID == "" && boundID == "" && o.recovery.Outcome != Applied:
-		result := o.recovery
-		result.DeliveryID = id
-		return result, hold(ctx, tx, id, result.Reason)
+		decision = Decision{Outcome: AlreadyApplied}
+	case localID == "" && boundID == "" && o.bindingRecovery.Outcome != Ready:
+		decision, writeHold = o.bindingRecovery, true
 	}
-	return Decision{Outcome: Ready, DeliveryID: id}, nil
+	decision.DeliveryID = id
+	if writeHold {
+		return decision, hold(ctx, tx, id, decision.Reason)
+	}
+	return decision, nil
 }
 
 func (o Observation) Apply(ctx context.Context, tx pgx.Tx) (Decision, error) {
-	d, err := o.Inspect(ctx, tx)
+	d, err := o.AssessAndRecordHoldsTx(ctx, tx)
 	if err != nil || d.Outcome != Ready {
 		return d, err
 	}
@@ -178,13 +195,10 @@ func (o Observation) Apply(ctx context.Context, tx pgx.Tx) (Decision, error) {
 		return Decision{}, err
 	}
 	if !ok {
-		return blocked(ctx, tx, id, "email_conflict")
+		d = Decision{Outcome: Blocked, DeliveryID: id, Reason: "email_conflict"}
+		return d, hold(ctx, tx, id, d.Reason)
 	}
 	return record(ctx, tx, id, o.notice)
-}
-
-func blocked(ctx context.Context, tx pgx.Tx, id, reason string) (Decision, error) {
-	return Decision{Outcome: Blocked, DeliveryID: id, Reason: reason}, hold(ctx, tx, id, reason)
 }
 
 func record(ctx context.Context, tx pgx.Tx, id string, n resendhook.Delivery) (Decision, error) {

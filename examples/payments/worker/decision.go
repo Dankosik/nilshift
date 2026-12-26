@@ -59,7 +59,7 @@ func lockPayment(ctx context.Context, tx pgx.Tx, id string) (lockedPayment, erro
 	return p, err
 }
 
-func InspectInquiryTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult) (Decision, error) {
+func AssessInquiryAndRecordDisputeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult) (Decision, error) {
 	if tx == nil {
 		return Decision{}, jobs.ErrRegistry
 	}
