@@ -42,9 +42,8 @@ func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64, dst *T) 
 		Problem(w, http.StatusInternalServerError)
 		return false
 	}
-	body, status := readBody(w, r, limit)
-	if status != 0 {
-		Problem(w, status)
+	body, ok := ReadJSONBody(w, r, limit)
+	if !ok {
 		return false
 	}
 	var fresh T
@@ -58,6 +57,15 @@ func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64, dst *T) 
 	}
 	*dst = fresh
 	return true
+}
+
+func ReadJSONBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	body, status := readBody(w, r, limit)
+	if status != 0 {
+		Problem(w, status)
+		return nil, false
+	}
+	return body, true
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, int) {

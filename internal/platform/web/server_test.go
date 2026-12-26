@@ -1167,6 +1167,143 @@ func TestImplicitResponseBeforeUpload(t *testing.T) {
 	}
 }
 
+func TestReadJSONBodyBeforeParsing(t *testing.T) {
+	const payload = "{\"label\":\"private-marker\", \"label\":\"other\"}\n"
+	logs := captureLogs(t)
+	recorder := recordSpans(t)
+	metrics := oteltest.RecordMetrics(t)
+	serve := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, r *http.Request) {
+			body, ok := web.ReadJSONBody(w, r, config().MaxBytes)
+			if !ok {
+				if body != nil {
+					t.Error("published failed input")
+				}
+				return
+			}
+			if string(body) != payload {
+				t.Error("did not preserve input before verification")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		mux.HandleFunc("POST /command", func(w http.ResponseWriter, r *http.Request) {
+			if web.Decode(w, r, config().MaxBytes, &input{}) {
+				t.Error("accepted invalid command")
+			}
+		})
+	})
+	w := httptest.NewRecorder()
+	serve.ServeHTTP(w, request(payload))
+	if w.Code != 204 {
+		t.Fatal("body was parsed before verification")
+	}
+	for _, invalid := range []string{payload, `{"extra":"private-marker"}`} {
+		r := request(invalid)
+		r.URL.Path = "/command"
+		w := httptest.NewRecorder()
+		serve.ServeHTTP(w, r)
+		checkProblem(t, w, 400, "invalid_request")
+	}
+
+	r := request(payload + strings.Repeat(" ", int(config().MaxBytes)))
+	r.ContentLength = -1
+	w = httptest.NewRecorder()
+	serve.ServeHTTP(w, r)
+	checkProblem(t, w, 413, "too_large")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r = request("").WithContext(ctx)
+	r.Body = io.NopCloser(cancelOnRead{cancel, io.EOF})
+	r.ContentLength = -1
+	w = httptest.NewRecorder()
+	serve.ServeHTTP(w, r)
+	checkProblem(t, w, 500, "internal")
+
+	spans := recorder.Ended()
+	if len(spans) != 5 || strings.Count(logs.String(), "http request") != 5 || strings.Contains(logs.String(), "private-marker") {
+		t.Fatal("expected one safe log and span per request")
+	}
+	for _, span := range spans {
+		if strings.Contains(fmt.Sprint(span.Name(), span.Attributes(), span.Status(), span.Events()), "private-marker") {
+			t.Error("body leaked into span")
+		}
+	}
+	points := oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, metrics), "http.server.request.duration")
+	for _, p := range points {
+		if strings.Contains(fmt.Sprint(p.Attributes.ToSlice()), "private-marker") {
+			t.Error("body leaked into metrics")
+		}
+	}
+}
+
+func TestReadJSONBodyOnHTTP1(t *testing.T) {
+	c := config()
+	const payload = " \n{\"z\": \"private-marker\", \"a\": 1}\r\n"
+	exact := payload + strings.Repeat(" ", int(c.MaxBytes)-len(payload))
+	var accepted atomic.Int32
+	server := httptest.NewTestServer(t, mountConfig(t, c, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, r *http.Request) {
+			body, ok := web.ReadJSONBody(w, r, c.MaxBytes)
+			if !ok {
+				if body != nil {
+					t.Error("returned partial input on failure")
+				}
+				return
+			}
+			if string(body) != exact {
+				t.Error("changed or truncated the uploaded bytes")
+			}
+			accepted.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}))
+	web.ConfigureServerForTest(server.Config, c.Server())
+	server.Start()
+
+	const start = "POST / HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\n"
+	fixed := func(body string) string {
+		return fmt.Sprintf("%sContent-Length: %d\r\n\r\n%s", start, len(body), body)
+	}
+	chunked := func(body string) string {
+		return fmt.Sprintf("%sTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n0\r\n\r\n", start, len(body), body)
+	}
+	conn := connect(t, server)
+	defer conn.Close()
+	reader := bufio.NewReader(conn)
+	for _, wire := range []string{fixed(exact), chunked(exact)} {
+		send(t, conn, wire)
+		checkReply(t, reader, 204, "")
+	}
+	send(t, conn, "GET /livez HTTP/1.1\r\nHost: local\r\n\r\n")
+	checkReply(t, reader, 200, "")
+
+	for _, tc := range []struct {
+		wire   string
+		status int
+		code   string
+	}{
+		{fixed(exact + " "), 413, "too_large"},
+		{chunked(exact + " "), 413, "too_large"},
+		{start + "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}", 415, "unsupported_media_type"},
+		{start + "Content-Encoding: gzip\r\nContent-Length: 2\r\n\r\n{}", 415, "unsupported_media_type"},
+		{start + "Content-Length: 2\r\n\r\n{", 408, "request_timeout"},
+	} {
+		conn := connect(t, server)
+		send(t, conn, tc.wire)
+		reader := bufio.NewReader(conn)
+		checkReply(t, reader, tc.status, tc.code)
+		_, err := reader.ReadByte()
+		conn.Close()
+		if !errors.Is(err, io.EOF) {
+			t.Errorf("expected server to close after %d, got %v", tc.status, err)
+		}
+	}
+	if n := accepted.Load(); n != 2 {
+		t.Errorf("accepted %d uploads, want 2", n)
+	}
+}
+
 func TestRejectionAfterUploadKeepsConnection(t *testing.T) {
 	server := httptest.NewTestServer(t, mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, r *http.Request) {
