@@ -170,6 +170,7 @@ func (db database) unknown(t *testing.T) {
 			} else {
 				db.assert(t, empty)
 			}
+			db.exec(t, "ALTER TABLE app.webhook_events DISABLE TRIGGER hold")
 			retry := mounted(t, db.app, "acct_a")
 			expect(t, retry, request(ctx, retry, payload), 200, "")
 			db.assert(t, one)
