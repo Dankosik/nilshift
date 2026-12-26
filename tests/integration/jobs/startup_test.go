@@ -37,6 +37,7 @@ import (
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"go.yaml.in/yaml/v3"
 	"google.golang.org/protobuf/proto"
 
@@ -524,6 +525,7 @@ type observedSpan struct {
 	traceID string
 	attrs   map[string]string
 	status  string
+	code    tracepb.Status_StatusCode
 }
 
 type observedMetrics struct {
@@ -559,6 +561,7 @@ func (c *otlpCollector) spans(t *testing.T, name string) ([]observedSpan, string
 						traceID: hex.EncodeToString(sp.GetTraceId()),
 						attrs:   kvMap(sp.GetAttributes()),
 						status:  sp.GetStatus().GetMessage(),
+						code:    sp.GetStatus().GetCode(),
 					})
 				}
 			}
@@ -814,8 +817,12 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 
 	runRegistry := func(ctx context.Context, pool *pgxpool.Pool) error {
 		r := jobs.NewRegistry()
-		jobs.Register(r, testQueue, 1, river.WorkFunc(func(_ context.Context, job *river.Job[telemetryJobArgs]) error {
+		jobs.Register(r, testQueue, 1, river.WorkFunc(func(jobCtx context.Context, job *river.Job[telemetryJobArgs]) error {
 			switch job.Args.Case {
+			case "remote_cancel", "interrupt":
+				_, _ = fmt.Fprintln(os.Stdout, job.Args.Case)
+				<-jobCtx.Done()
+				return fmt.Errorf("worker stopped: %w", context.Cause(jobCtx))
 			case "fail_private":
 				return fmt.Errorf("provider failure %s %s %s", job.Args.Email, job.Args.Token, probe.Marker)
 			case "hold":
@@ -1332,6 +1339,46 @@ func (e *telemetryEnv) testCollectorOutage(t *testing.T) {
 	assertNoLeader(t, e.db)
 }
 
+func (e *telemetryEnv) testCancellationSignals(t *testing.T) {
+	e.reset(t, "app.river_job, app.river_leader, app.river_queue")
+	cancelID := e.insertJob(t, telemetryJobArgs{Case: "remote_cancel"}, testQueue, 1, "", "")
+	endpoint, caFile, captured := startLocalOTLPCollector(t)
+	cfg := writeWorkerTelemetryYAML(t, e.c.Config("orders_worker"), &telemetry.Config{
+		Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1, ExportIntervalMillis: 100,
+	}, "cancellation")
+	watcher := newLineWatcher("remote_cancel", "interrupt")
+	proc := startTelemetrySubprocess(t, "main_with", cfg, nil, watcher)
+	awaitMarkerLine(t, proc, watcher, "remote_cancel", 15*time.Second, "running job")
+	check(t, pgx.BeginFunc(t.Context(), e.db, func(tx pgx.Tx) error {
+		_, err := e.inserter.JobCancelTx(t.Context(), tx, cancelID)
+		return err
+	}))
+	pgtest.AwaitSQL(t, e.db, 5*time.Second, 20*time.Millisecond,
+		`SELECT state='cancelled' AND finalized_at IS NOT NULL FROM app.river_job WHERE id=$1`, cancelID)
+
+	interruptID := e.insertJob(t, telemetryJobArgs{Case: "interrupt"}, testQueue, 1, "", "")
+	awaitMarkerLine(t, proc, watcher, "interrupt", 15*time.Second, "job before shutdown")
+	check(t, proc.Stop())
+	if job := inspectJob(t, e.db, interruptID); job.state != "available" || job.attempt != 0 || job.errorCount != 0 {
+		t.Fatalf("interrupted job lost its final attempt: %+v", job)
+	}
+	checkAttemptLog(t, watcher.String(), cancelID, "cancelled", "job_cancelled_remotely")
+	checkAttemptLog(t, watcher.String(), interruptID, "interrupted", "context canceled")
+	spans, _ := captured.spans(t, "river.attempt")
+	want := map[string]string{strconv.FormatInt(cancelID, 10): "cancelled", strconv.FormatInt(interruptID, 10): "interrupted"}
+	for _, span := range spans {
+		id := span.attrs["job.id"]
+		if outcome, ok := want[id]; !ok || span.attrs["job.outcome"] != outcome ||
+			span.code != tracepb.Status_STATUS_CODE_UNSET || span.attrs["job.exhausted"] != "false" {
+			t.Fatalf("unexpected cancellation span: %+v", span)
+		}
+		delete(want, id)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing cancellation spans: %v", want)
+	}
+}
+
 func (e *telemetryEnv) testNormalShutdownFlushesTelemetry(t *testing.T) {
 	e.reset(t, "app.river_job, app.river_leader, app.river_queue")
 	const opRef = "1122334455667788"
@@ -1508,6 +1555,7 @@ func TestRiverWorkerTelemetryLifecycle(t *testing.T) {
 	t.Run("enabled_export_main_with_signals_pool_and_markers", env.testEnabledExportMainWith)
 	t.Run("enabled_export_real_orders_jobs_command", env.testEnabledExportRealOrdersJobs)
 	t.Run("collector_outage_never_alters_job_or_blocks_shutdown", env.testCollectorOutage)
+	t.Run("remote_cancel_and_shutdown", env.testCancellationSignals)
 	t.Run("normal_shutdown_with_accepted_inflight_job_flushes_telemetry", env.testNormalShutdownFlushesTelemetry)
 	t.Run("startup_canceled_with_blackhole_collector_and_healthy_recovery", env.testStartupCanceledAndRecovery)
 	t.Run("drain_timeout_with_stop_budget_and_held_pool_conn", env.testDrainTimeoutWithStopBudget)

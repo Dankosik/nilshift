@@ -21,8 +21,9 @@ type commitError struct {
 	cause   error
 }
 
-func (e commitError) Error() string   { return e.outcome.Error() }
-func (e commitError) Unwrap() []error { return []error{e.outcome, e.cause} }
+func (e commitError) Error() string        { return e.outcome.Error() }
+func (e commitError) Is(target error) bool { return target == e.outcome }
+func (e commitError) Unwrap() error        { return e.cause }
 
 func WorkContext(op context.Context, commitReserve time.Duration) (context.Context, context.CancelFunc) {
 	deadline, ok := op.Deadline()

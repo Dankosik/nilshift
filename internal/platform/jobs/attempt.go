@@ -1,7 +1,6 @@
 package jobs
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -28,6 +27,7 @@ var (
 	errTargetRejected = errors.New("job_target_rejected")
 	errDBUnavailable  = errors.New("job_db_unavailable")
 	errDBTimeout      = errors.New("job_db_timeout")
+	errRemoteCancel   = errors.New("job_cancelled_remotely")
 )
 
 type attemptOutcome string
@@ -45,6 +45,7 @@ type attemptResult struct {
 	outcome attemptOutcome
 	reason  string
 	err     error
+	failed  bool
 }
 
 type ReasonError interface {
@@ -93,7 +94,7 @@ func attemptMiddleware() rivertype.Plugin {
 				attribute.String("job.reason", result.reason),
 				attribute.Bool("job.exhausted", exhausted),
 			)
-			if result.outcome != outcomeSuccess && result.outcome != outcomeSnoozed {
+			if result.failed {
 				span.SetStatus(otelcodes.Error, result.reason)
 			}
 			span.End()
@@ -130,58 +131,86 @@ func startJobSpan(ctx context.Context, job *rivertype.JobRow, parent, opRef stri
 }
 
 func safeReason(err error) error {
+	if errors.Is(err, postgres.ErrCommitUnknown) {
+		return errCommitUnknown
+	}
 	if re, ok := errors.AsType[ReasonError](err); ok && !isNilValue(re) {
 		if code := re.JobReason(); reasonPattern.MatchString(code) {
 			return safeTokenError(code)
 		}
 	}
+	if errors.Is(err, postgres.ErrTarget) {
+		return errTargetRejected
+	}
 	return nil
 }
 
+func isControlSignal(err, target error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if err == target { //nolint:errorlint // River matches all JobCancel errors with Is. Only accept the exact signal on a single chain.
+			return true
+		}
+	}
+	return false
+}
+
 func classifyFailure(ctx context.Context, err error) attemptResult {
-	remoteCancel := errors.Is(context.Cause(ctx), rivertype.ErrJobCancelledRemotely)
-	if snooze, ok := errors.AsType[*river.JobSnoozeError](err); ok && snooze != nil {
-		if remoteCancel {
-			return cancelledAttempt(errFailed)
-		}
-		if snooze.Duration >= 0 {
-			return attemptResult{outcome: outcomeSnoozed, reason: "job_snoozed", err: river.JobSnooze(snooze.Duration)}
-		}
-		return attemptWithError(outcomeFailed, errFailed)
+	remote := isControlSignal(context.Cause(ctx), rivertype.ErrJobCancelledRemotely)
+	snooze, _ := errors.AsType[*river.JobSnoozeError](err)
+	validSnooze := snooze != nil && snooze.Duration >= 0
+	if !remote && validSnooze {
+		return attemptResult{outcome: outcomeSnoozed, reason: "job_snoozed", err: river.JobSnooze(snooze.Duration)}
 	}
-	if cancel, ok := errors.AsType[*river.JobCancelError](err); ok && cancel != nil {
-		return cancelledAttempt(cmp.Or(safeReason(cancel.Unwrap()), errFailed))
-	}
+	cancel, _ := errors.AsType[*river.JobCancelError](err)
 	reason := safeReason(err)
-	if remoteCancel {
-		return cancelledAttempt(cmp.Or(reason, errFailed))
+	if reason == nil {
+		switch {
+		case remote && isControlSignal(err, rivertype.ErrJobCancelledRemotely),
+			validSnooze && isControlSignal(err, snooze):
+			return cancelledAttempt(errRemoteCancel)
+		case cancel == nil && interrupted(ctx, err):
+			if remote {
+				return cancelledAttempt(errRemoteCancel)
+			}
+			return attemptResult{outcome: outcomeInterrupted, reason: context.Canceled.Error(), err: context.Canceled}
+		default:
+			reason = failureReason(ctx, err)
+		}
 	}
-	if reason != nil {
-		return attemptWithError(outcomeFailed, reason)
+	if remote || cancel != nil {
+		return cancelledAttempt(reason)
 	}
-	if errors.Is(err, postgres.ErrCommitUnknown) {
-		return attemptWithError(outcomeFailed, errCommitUnknown)
+	return attemptWithError(outcomeFailed, reason)
+}
+
+func interrupted(ctx context.Context, err error) bool {
+	if ctx.Err() != context.Canceled {
+		return false
 	}
-	if errors.Is(err, postgres.ErrTarget) {
-		return attemptWithError(outcomeFailed, errTargetRejected)
+	if _, multi := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); multi {
+		return false
 	}
-	if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
-		return attemptWithError(outcomeInterrupted, context.Canceled)
-	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(ctx))
+}
+
+func failureReason(ctx context.Context, err error) error {
 	switch kind, _ := postgres.Classify(context.WithoutCancel(ctx), err); kind {
 	case postgres.Unavailable:
-		return attemptWithError(outcomeFailed, errDBUnavailable)
+		return errDBUnavailable
 	case postgres.Timeout:
-		return attemptWithError(outcomeFailed, errDBTimeout)
+		return errDBTimeout
 	default:
-		return attemptWithError(outcomeFailed, errFailed)
+		return errFailed
 	}
 }
 
 func attemptWithError(outcome attemptOutcome, err error) attemptResult {
-	return attemptResult{outcome: outcome, reason: err.Error(), err: err}
+	return attemptResult{outcome: outcome, reason: err.Error(), err: err, failed: true}
 }
 
 func cancelledAttempt(err error) attemptResult {
-	return attemptResult{outcome: outcomeCancelled, reason: err.Error(), err: river.JobCancel(err)}
+	return attemptResult{outcome: outcomeCancelled, reason: err.Error(), err: river.JobCancel(err), failed: !errors.Is(err, errRemoteCancel)}
 }

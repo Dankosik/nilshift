@@ -25,6 +25,11 @@ type testReasonError string
 func (e testReasonError) Error() string     { return string(e) }
 func (e testReasonError) JobReason() string { return string(e) }
 
+type unconfirmedError struct{ error }
+
+func (e unconfirmedError) Unwrap() error   { return e.error }
+func (unconfirmedError) JobReason() string { return "publication_unconfirmed" }
+
 func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 	const secret = "SECRET_JOB_CANARY_9911"
 	mw, ok := attemptMiddleware().(rivertype.WorkerMiddleware)
@@ -176,34 +181,69 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 		remoteStop(rivertype.ErrJobCancelledRemotely)
 
 		for _, tc := range []struct {
-			name     string
-			ctx      context.Context
-			in       error
-			wantText string
-			wantCanc bool
+			name        string
+			ctx         context.Context
+			in          error
+			wantText    string
+			wantOutcome string
+			wantStatus  otelcodes.Code
 		}{
-			{"reason_error_wrapped", t.Context(), fmt.Errorf("wrap %s: %w", secret, testReasonError("mail_rate_limited")), "mail_rate_limited", false},
-			{"invalid_reason_token", t.Context(), testReasonError("BAD TOKEN " + secret), "job_failed", false},
-			{"commit_unknown", t.Context(), fmt.Errorf("%s: %w", secret, postgres.ErrCommitUnknown), "job_commit_unknown", false},
-			{"pg_target", t.Context(), postgres.ErrTarget, "job_target_rejected", false},
-			{"pg_timeout", t.Context(), &pgconn.PgError{Code: pgerrcode.QueryCanceled}, "job_db_timeout", false},
-			{"pg_unavailable", t.Context(), &pgconn.PgError{Code: pgerrcode.TooManyConnections}, "job_db_unavailable", false},
-			{"raw_secret", t.Context(), errors.New("raw " + secret), "job_failed", false},
-			{"context_canceled", canceled, fmt.Errorf("wait: %w", context.Canceled), context.Canceled.Error(), false},
-			{"remote_cancel_reason", remoteCtx, testReasonError("mail_retryable"), "mail_retryable", true},
-			{"remote_cancel_commit_unknown", remoteCtx, fmt.Errorf("%s: %w", secret, postgres.ErrCommitUnknown), "job_failed", true},
-			{"remote_cancel_snooze", remoteCtx, river.JobSnooze(time.Second), "job_failed", true},
+			{"reason_error_wrapped", t.Context(), fmt.Errorf("wrap %s: %w", secret, testReasonError("mail_rate_limited")), "mail_rate_limited", "failed", otelcodes.Error},
+			{"invalid_reason_token", t.Context(), testReasonError("BAD TOKEN " + secret), "job_failed", "failed", otelcodes.Error},
+			{"commit_unknown", t.Context(), fmt.Errorf("%s: %w", secret, postgres.ErrCommitUnknown), "job_commit_unknown", "failed", otelcodes.Error},
+			{"pg_target", t.Context(), postgres.ErrTarget, "job_target_rejected", "failed", otelcodes.Error},
+			{"pg_timeout", t.Context(), &pgconn.PgError{Code: pgerrcode.QueryCanceled}, "job_db_timeout", "failed", otelcodes.Error},
+			{"pg_unavailable", t.Context(), &pgconn.PgError{Code: pgerrcode.TooManyConnections}, "job_db_unavailable", "failed", otelcodes.Error},
+			{"raw_secret", t.Context(), errors.New("raw " + secret), "job_failed", "failed", otelcodes.Error},
+			{"context_canceled", canceled, fmt.Errorf("wait: %w", context.Canceled), "context canceled", "interrupted", otelcodes.Unset},
+			{"aborted_before_commit", canceled, postgres.Commit(canceled, nil), "context canceled", "interrupted", otelcodes.Unset},
+			{"remote_before_commit", remoteCtx, postgres.Commit(remoteCtx, nil), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
+			{"aborted_with_cleanup_failure", canceled, errors.Join(postgres.Commit(canceled, nil), errors.New(secret)), "job_failed", "failed", otelcodes.Error},
+			{"remote_abort_with_cleanup_failure", remoteCtx, errors.Join(postgres.Commit(remoteCtx, nil), errors.New(secret)), "job_failed", "cancelled", otelcodes.Error},
+			{"lost_commit_reply", canceled, errors.Join(postgres.ErrCommitUnknown, context.Canceled), "job_commit_unknown", "failed", otelcodes.Error},
+			{"dependency_canceled", t.Context(), context.Canceled, "job_failed", "failed", otelcodes.Error},
+			{"interrupted_publish", canceled, testReasonError("publication_unconfirmed"), "publication_unconfirmed", "failed", otelcodes.Error},
+			{"remote_cancel_context", remoteCtx, fmt.Errorf("wait: %w", remoteCtx.Err()), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
+			{"remote_cancel_cause", remoteCtx, context.Cause(remoteCtx), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
+			{"remote_cancel_wrapped_cause", remoteCtx, fmt.Errorf("wait: %w", context.Cause(remoteCtx)), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
+			{"remote_cancel_with_commit_loss", remoteCtx, errors.Join(context.Cause(remoteCtx), postgres.ErrCommitUnknown), "job_commit_unknown", "cancelled", otelcodes.Error},
+			{"remote_cancel_with_other_failure", remoteCtx, errors.Join(context.Canceled, errors.New(secret)), "job_failed", "cancelled", otelcodes.Error},
+			{"remote_cancel_snooze", remoteCtx, river.JobSnooze(time.Second), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
+			{"remote_cancel_snooze_with_cleanup_failure", remoteCtx, errors.Join(river.JobSnooze(time.Second), errors.New(secret)), "job_failed", "cancelled", otelcodes.Error},
+			{"remote_cancel_reason", remoteCtx, testReasonError("mail_retryable"), "mail_retryable", "cancelled", otelcodes.Error},
+			{"remote_cancel_unconfirmed", remoteCtx, unconfirmedError{context.Canceled}, "publication_unconfirmed", "cancelled", otelcodes.Error},
+			{"remote_cancel_commit_unknown", remoteCtx, fmt.Errorf("%s: %w", secret, postgres.ErrCommitUnknown), "job_commit_unknown", "cancelled", otelcodes.Error},
+			{"remote_cancel_db_timeout", remoteCtx, &pgconn.PgError{Code: pgerrcode.QueryCanceled}, "job_db_timeout", "cancelled", otelcodes.Error},
+			{"remote_cancel_permanent", remoteCtx, river.JobCancel(testReasonError("mail_permanent")), "mail_permanent", "cancelled", otelcodes.Error},
+			{"remote_cancel_unknown", remoteCtx, errors.New(secret), "job_failed", "cancelled", otelcodes.Error},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				spans := oteltest.RecordSpans(t)
 				got := mw.Work(tc.ctx, job, func(context.Context) error { return tc.in })
-				if len(spans.Ended()) != 1 || spans.Ended()[0].Status().Description != tc.wantText {
-					t.Fatalf("unexpected span, want status description %q: %+v", tc.wantText, spans.Ended())
+				if len(spans.Ended()) != 1 {
+					t.Fatalf("ended spans = %d, want 1", len(spans.Ended()))
+				}
+				span := spans.Ended()[0]
+				attrs := attribute.NewSet(span.Attributes()...)
+				outcome, _ := attrs.Value("job.outcome")
+				reason, _ := attrs.Value("job.reason")
+				if outcome.AsString() != tc.wantOutcome || reason.AsString() != tc.wantText {
+					t.Errorf("outcome and reason = %s/%s, want %s/%s", outcome.AsString(), reason.AsString(), tc.wantOutcome, tc.wantText)
+				}
+				var description string
+				if tc.wantStatus == otelcodes.Error {
+					description = tc.wantText
+				}
+				if status := span.Status(); status.Code != tc.wantStatus || status.Description != description {
+					t.Errorf("span status = %+v, want %s %q", status, tc.wantStatus, description)
+				}
+				if tc.wantOutcome == "interrupted" && !errors.Is(got, context.Canceled) {
+					t.Fatalf("interrupted work returned %v, want context.Canceled", got)
 				}
 				if strings.Contains(got.Error(), secret) {
 					t.Fatalf("secret leaked in error %q", got.Error())
 				}
-				if tc.wantCanc {
+				if tc.wantOutcome == "cancelled" {
 					c, ok := errors.AsType[*river.JobCancelError](got)
 					if !ok || c.Unwrap().Error() != tc.wantText {
 						t.Fatalf("got %v, want JobCancel(%q)", got, tc.wantText)
