@@ -67,7 +67,7 @@ func (inv Invitations) CheckMailSource(ctx context.Context) error {
 	return inv.observer().CheckPredicate(ctx, "ready", `SELECT NOT pg_is_in_recovery()
 		AND NOT EXISTS (`+mailSourceProjection+` WHERE false)
 		AND count(*) = 3 FROM pg_catalog.pg_attribute
-		WHERE attrelid = 'app.invitations'::regclass AND attnotnull AND NOT attisdropped
+		WHERE attrelid = 'app.invitations'::regclass AND NOT attisdropped AND `+requiredColumnSQL+`
 		AND ((attname = 'id' AND atttypid = 'uuid'::regtype)
 			OR (attname = 'email' AND atttypid = 'text'::regtype)
 			OR (attname = 'access_revoked' AND atttypid = 'boolean'::regtype))`)
