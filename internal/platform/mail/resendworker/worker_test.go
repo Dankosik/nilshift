@@ -93,7 +93,7 @@ func TestLocalRunValidationStartupAccessAndConfig(t *testing.T) {
 		src := resendworker.Local{
 			CheckAccess: func(context.Context, *pgxpool.Pool) error {
 				checkCalls++
-				return nil
+				return jobs.ErrAccess
 			},
 			PrepareTx: noopPrepareTx,
 		}
@@ -101,15 +101,14 @@ func TestLocalRunValidationStartupAccessAndConfig(t *testing.T) {
 			name        string
 			pool        *pgxpool.Pool
 			sender      mailworker.Sender
-			maxWorkers  int
 			sendTimeout time.Duration
 		}{
-			{"nil_pool", nil, sender, 1, time.Second},
-			{"nil_sender", pool, nil, 1, time.Second},
-			{"negative_send_timeout", pool, sender, 1, -time.Millisecond},
-			{"excessive_send_timeout", pool, sender, 1, 8 * time.Second},
+			{"nil_pool", nil, sender, time.Second},
+			{"nil_sender", pool, nil, time.Second},
+			{"negative_send_timeout", pool, sender, -time.Millisecond},
+			{"excessive_send_timeout", pool, sender, 8 * time.Second},
 		} {
-			if err := src.Run(t.Context(), tc.pool, tc.sender, tc.maxWorkers, tc.sendTimeout); !errors.Is(err, jobs.ErrRegistry) {
+			if err := src.Run(t.Context(), tc.pool, tc.sender, 1, tc.sendTimeout); !errors.Is(err, jobs.ErrRegistry) {
 				t.Fatalf("%s Run = %v, want jobs.ErrRegistry", tc.name, err)
 			}
 		}

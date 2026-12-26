@@ -20,6 +20,11 @@ import (
 )
 
 func TestConfigValidationAndRedaction(t *testing.T) {
+	var diagnostics bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&diagnostics, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+
 	srv := smtptest.Start(t, smtptest.STARTTLS, "")
 	passPath := filepath.Join(t.TempDir(), "smtp.pass")
 	const passSecret = "smtp_pass_canary_4422"
@@ -90,6 +95,9 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 				t.Errorf("unexpected field diagnostic %q %q", provider, field)
 			}
 		})
+	}
+	if diagnostics.Len() != 0 {
+		t.Fatal("New emitted diagnostics")
 	}
 }
 
