@@ -32,6 +32,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
@@ -39,6 +40,7 @@ import (
 	colmetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
@@ -248,6 +250,15 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	counter.Add(spanCtx, 1)
+	const durationName = "http.server.request.duration"
+	duration, err := otel.Meter("telemetry-test").Float64Histogram(durationName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duration.Record(t.Context(), 0.012, metric.WithAttributes(
+		attribute.String("http.route", "/items/{id}"),
+		attribute.String("request.id", "private-request"),
+	))
 	logCtx := correlation.WithOperationRef(spanCtx, opRef)
 	slog.InfoContext(logCtx, "telemetry_check",
 		slog.String("phase", "write"),
@@ -284,12 +295,16 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 		}
 	}
 	metricNames := map[string]bool{}
+	var durations []*metricspb.HistogramDataPoint
 	for _, req := range metricReqs {
 		combined.WriteString(req.String())
 		for _, rm := range req.GetResourceMetrics() {
 			for _, sm := range rm.GetScopeMetrics() {
 				for _, m := range sm.GetMetrics() {
 					metricNames[m.GetName()] = true
+					if m.GetName() == durationName {
+						durations = append(durations, m.GetHistogram().GetDataPoints()...)
+					}
 				}
 			}
 		}
@@ -297,8 +312,17 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 	if len(spanNames) != 1 || spanNames[0] != "telemetry.write" {
 		t.Fatalf("exported spans = %v, want [telemetry.write]", spanNames)
 	}
-	if !metricNames["telemetry_test_ops_total"] {
-		t.Fatalf("missing exported metric telemetry_test_ops_total (got %v)", metricNames)
+	if !metricNames["telemetry_test_ops_total"] || len(durations) == 0 {
+		t.Fatalf("missing exported counter or duration (got %v)", metricNames)
+	}
+	for _, point := range durations {
+		attrs := point.GetAttributes()
+		if len(attrs) != 1 || attrs[0].GetKey() != "http.route" || attrs[0].GetValue().GetStringValue() != "/items/{id}" {
+			t.Fatalf("unexpected exported duration attributes: %v", attrs)
+		}
+		if !slices.Contains(point.GetExplicitBounds(), 0.025) {
+			t.Fatalf("missing 25ms export boundary: %v", point.GetExplicitBounds())
+		}
 	}
 	if !strings.Contains(logOut, `"phase":"write"`) || !strings.Contains(logOut, `"op_ref":"`+opRef+`"`) || !strings.Contains(logOut, `"trace_id":"`+traceID+`"`) || !strings.Contains(logOut, `"telemetry delivery failed"`) {
 		t.Fatalf("expected safe structured fields in logs: %s", logOut)
