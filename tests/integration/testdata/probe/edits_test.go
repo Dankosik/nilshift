@@ -118,6 +118,85 @@ func TestEdits(t *testing.T) {
 	request(ctx, api, rename, change(13, 1, 133, "thirteen")).expect(t, 409, "version_conflict")
 	assertSQL(t, observer, `SELECT title='thirteen' AND revision=4 AND (SELECT count(*)=3 FROM app.edit WHERE note_id=13)
     FROM app.note WHERE space_id=1 AND id=13`)
+	verifyEditLocks(t)
+}
+
+func verifyEditLocks(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	observer := session(t, "postgres")
+	blocker := session(t, "postgres")
+	revoke := session(t, "postgres")
+	remove := session(t, "postgres")
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		execCleanupSQL(t, blocker, "ROLLBACK")
+		wg.Wait()
+		execCleanupSQL(t, observer, "DROP TRIGGER IF EXISTS pause_edit ON app.note; DROP FUNCTION IF EXISTS app.pause_edit()")
+		execCleanupSQL(t, observer, "UPDATE app.space_member SET can_read=true, can_edit=true WHERE space_id=1 AND actor=7")
+	}()
+	execSQL(t, observer, `INSERT INTO app.note(space_id,id,title) VALUES(1,17,'before'),(1,18,'before');
+ CREATE FUNCTION app.pause_edit() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+    PERFORM pg_advisory_xact_lock(712);
+    RETURN NULL;
+ END;
+ $$;
+ CREATE TRIGGER pause_edit BEFORE UPDATE ON app.note FOR EACH STATEMENT EXECUTE FUNCTION app.pause_edit()`)
+	execSQL(t, blocker, "BEGIN; SELECT pg_advisory_xact_lock(712)")
+	body := change(17, 1, 17, "saved")
+	done := make(chan reply, 1)
+	wg.Go(func() { done <- request(ctx, api, rename, body) })
+	held(t, observer, "notes_app", 1)
+	waiting := make(chan error, 2)
+	revokePID, removePID := revoke.PgConn().PID(), remove.PgConn().PID()
+	wg.Go(func() {
+		_, err := revoke.Exec(ctx, "UPDATE app.space_member SET can_read=false WHERE space_id=1 AND actor=7")
+		waiting <- err
+	})
+	wg.Go(func() {
+		_, err := remove.Exec(ctx, "DELETE FROM app.note WHERE space_id=1 AND id=17")
+		waiting <- err
+	})
+	pgtest.AwaitSQL(t, observer, time.Second, time.Millisecond, `SELECT EXISTS (
+    SELECT FROM pg_stat_activity WHERE usename='notes_app' AND query LIKE 'UPDATE app.note%'
+    AND $1=ANY(pg_blocking_pids(pid)) AND pid=ANY(pg_blocking_pids($2)) AND pid=ANY(pg_blocking_pids($3)))`,
+		blocker.PgConn().PID(), revokePID, removePID)
+	execSQL(t, blocker, "COMMIT")
+	(<-done).expect(t, 200, `{"revision":2}`)
+	for range 2 {
+		if err := <-waiting; err != nil {
+			t.Fatalf("waiting operation failed: %s", sqlState(err))
+		}
+	}
+	request(ctx, replica, rename, body).expect(t, 403, "forbidden")
+	request(ctx, api, "/v1/notes/get", item(10)).expect(t, 403, "forbidden")
+	request(ctx, api, "/v1/notes/get", item(17)).expect(t, 403, "forbidden")
+	execSQL(t, observer, "UPDATE app.space_member SET can_read=true WHERE space_id=1 AND actor=7")
+	request(ctx, replica, rename, body).expect(t, 404, "not_found")
+	request(ctx, api, rename, change(18, 1, 17, "saved")).expect(t, 404, "not_found")
+	assertSQL(t, observer, `SELECT revision=1 AND title='before' AND
+    (SELECT count(*)=1 AND bool_and(note_id=17 AND expected=1 AND title='saved') FROM app.edit WHERE note_id IN (17,18))
+    FROM app.note WHERE space_id=1 AND id=18`)
+
+	first := func(mutation, requestBody string) reply {
+		t.Helper()
+		execSQL(t, blocker, "BEGIN")
+		execSQL(t, blocker, mutation)
+		wg.Go(func() { done <- request(ctx, api, rename, requestBody) })
+		pgtest.AwaitSQL(t, observer, time.Second, time.Millisecond,
+			"SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename='notes_app' AND $1=ANY(pg_blocking_pids(pid)))", blocker.PgConn().PID())
+		execSQL(t, blocker, "COMMIT")
+		return <-done
+	}
+	original := change(10, 1, 1, "accepted")
+	first("UPDATE app.space_member SET can_edit=false WHERE space_id=1 AND actor=7", original).expect(t, 403, "forbidden")
+	request(ctx, replica, rename, change(10, 1, 1, "changed")).expect(t, 403, "forbidden")
+	execSQL(t, observer, "UPDATE app.space_member SET can_edit=true WHERE space_id=1 AND actor=7")
+	request(ctx, replica, rename, original).expect(t, 200, `{"revision":2}`)
+	first("DELETE FROM app.note WHERE space_id=1 AND id=18", change(18, 1, 18, "deleted")).expect(t, 404, "not_found")
+	assertSQL(t, observer, "SELECT NOT EXISTS(SELECT FROM app.edit WHERE note_id=18)")
 }
 
 func TestInput(t *testing.T) {
@@ -187,15 +266,25 @@ func TestCancelEdit(t *testing.T) {
 	done := make(chan reply, 1)
 	wg.Go(func() { done <- request(ctx, api, rename, body) })
 	held(t, observer, "notes_app", 1)
+	retry := make(chan reply, 1)
+	wg.Go(func() { retry <- request(t.Context(), replica, rename, body) })
+	pgtest.AwaitSQL(t, observer, time.Second, time.Millisecond, `SELECT EXISTS (
+    SELECT FROM pg_stat_activity a JOIN pg_stat_activity b ON a.pid=ANY(pg_blocking_pids(b.pid))
+    WHERE a.usename='notes_app' AND a.query LIKE 'UPDATE app.note%' AND b.usename='notes_app'
+    AND b.query LIKE 'INSERT INTO app.edit%')`)
 	cancel()
 	if r := <-done; r.status != 0 || !errors.Is(r.err, context.Canceled) {
 		t.Fatal("canceled request unexpectedly completed")
 	}
 	pgtest.AwaitSQL(t, observer, time.Second, time.Millisecond,
-		"SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE usename='notes_app' AND xact_start IS NOT NULL)")
-	execSQL(t, blocker, "ROLLBACK")
+		"SELECT count(*)=1 AND bool_and(query LIKE 'UPDATE app.note%') FROM pg_stat_activity WHERE usename='notes_app' AND xact_start IS NOT NULL")
 	assertSQL(t, observer, "SELECT title='initial' AND revision=1 AND NOT EXISTS(SELECT FROM app.edit WHERE note_id=50) FROM app.note WHERE space_id=1 AND id=50")
+	execSQL(t, blocker, "ROLLBACK")
+	(<-retry).expect(t, 200, `{"revision":2}`)
 	request(t.Context(), api, rename, body).expect(t, 200, `{"revision":2}`)
+	assertSQL(t, observer, "SELECT revision=2 AND (SELECT count(*)=1 FROM app.edit WHERE note_id=50) FROM app.note WHERE space_id=1 AND id=50")
+	pgtest.AwaitSQL(t, observer, time.Second, time.Millisecond,
+		"SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE usename='notes_app' AND xact_start IS NOT NULL)")
 }
 
 func TestDeferred(t *testing.T) {
