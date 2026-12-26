@@ -173,8 +173,8 @@ func TestScopedIdentities(t *testing.T) {
 	wrongName := s.Config(broker.Publisher)
 	wrongName.URL = strings.Replace(wrongName.URL, "127.0.0.1", "localhost", 1)
 	for _, bad := range []jetstream.Config{unknown, wrongCA, wrongName} {
-		if err := failedOpen(t, ctx, bad); err == nil {
-			t.Fatal("unverified TLS identity")
+		if err := failedOpen(t, ctx, bad); !errors.Is(err, jetstream.ErrUnavailable) {
+			t.Fatalf("peer verification = %v, want jetstream unavailable", err)
 		}
 	}
 	for _, tt := range []struct{ role, target string }{
