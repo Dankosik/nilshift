@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -200,7 +201,7 @@ func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration) (*river
 		SoftStopTimeout:             softStop,
 		CancelledJobRetentionPeriod: retainIndefinitely,
 		DiscardedJobRetentionPeriod: retainIndefinitely,
-		CompletedJobRetentionPeriod: 7 * 24 * time.Hour,
+		CompletedJobRetentionPeriod: cmp.Or(r.completedRetention, retainIndefinitely),
 		ReindexerIndexNames:         []string{},
 		FetchOnlyKnownKinds:         true,
 		Workers:                     workers,
