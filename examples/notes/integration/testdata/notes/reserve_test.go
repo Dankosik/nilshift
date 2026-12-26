@@ -115,7 +115,7 @@ func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *gore
 	}
 	expectRefusal(t, ctx, e.reader, first, 142)
 	if e.reader.Stat().AcquiredConns() != 2 || e.reads(t, ctx)-before != 2 {
-		t.Fatal("expected two active leases and two SELECTs across views")
+		t.Fatal("expected two active leases and two SELECT statements across views")
 	}
 
 	follower := &subscriptionContext{Context: ctx, joined: make(chan struct{})}

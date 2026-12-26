@@ -424,7 +424,7 @@ func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
 		checkCommands(t, metrics, map[string]uint64{"get/timeout": 3, "get/invalid": 2, "get/miss": 1, "get/hit": 2, "set/ok": 1})
 		counts := displayCounts(t, metrics)
 		if !maps.Equal(counts, map[string]int64{"reader": 8, "load": 6, "source": 3, "postgres_rejected": 3}) || e.reads(t, ctx)-before != 3 {
-			t.Fatalf("expected three SELECTs during recovery, got %v", counts)
+			t.Fatalf("expected three SELECT statements during recovery, got %v", counts)
 		}
 	})
 }
