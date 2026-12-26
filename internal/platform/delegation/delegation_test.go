@@ -580,6 +580,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		{"canceled_uncommitted", liveCreds, uncommitted, status.Error(codes.Canceled, "Canceled"), 500, "internal"},
 		{"internal_uncommitted", liveCreds, uncommitted, status.Error(codes.Internal, "Internal"), 500, "internal"},
 		{"internal", liveCreds, nil, status.Error(codes.Internal, "Internal"), 500, "outcome_unknown"},
+		{"unknown_status", liveCreds, uncommitted, status.Error(codes.Unknown, "Unknown"), 500, "outcome_unknown"},
 	} {
 		t.Run("write/"+tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -588,6 +589,23 @@ func TestWriteRPCProblems(t *testing.T) {
 			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
 		})
 	}
+	t.Run("write/local_refusal", func(t *testing.T) {
+		conn, err := rpcclient.ConnectLocal("owner", rpcclient.Caller{ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 4096}, rpcclient.Target{Target: "127.0.0.1:8081", TimeoutMillis: 500})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		_, err = health.NewHealthClient(conn).Check(ctx, &health.HealthCheckRequest{})
+		if !rpcclient.NotInvoked(err) {
+			t.Fatalf("expected local refusal, got %v", err)
+		}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/op", nil)
+		exchanger.WriteRPCWriteProblem(w, r, err, liveCreds, nil)
+		checkProblem(t, w, 504, "timeout")
+	})
 	t.Run("write/canceled_parent", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -619,6 +637,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		{"exhausted_oversize", liveCreds, nil, status.Error(codes.ResourceExhausted, "ResourceExhausted"), 502, "invalid_reply"},
 		{"deadline", liveCreds, nil, status.Error(codes.DeadlineExceeded, "DeadlineExceeded"), 504, "timeout"},
 		{"canceled_live", liveCreds, nil, status.Error(codes.Canceled, "Canceled"), 500, "internal"},
+		{"internal", liveCreds, nil, status.Error(codes.Internal, "Internal"), 500, "internal"},
 	} {
 		t.Run("read/"+tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()

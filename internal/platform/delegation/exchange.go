@@ -145,6 +145,10 @@ func (e *Exchanger) HasTarget(name string) bool {
 	return ok
 }
 
+func (e *Exchanger) Expired(creds Credentials) bool {
+	return !creds.Access.ExpiresAt.After(e.trust.Now())
+}
+
 type exchangeResponse struct {
 	AccessToken     string `json:"access_token"`
 	TokenType       string `json:"token_type"`
