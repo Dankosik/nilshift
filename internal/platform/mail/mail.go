@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"errors"
 	netmail "net/mail"
 	"time"
 
@@ -62,6 +63,8 @@ func ResolveSendTimeoutMillis(ms int64) (time.Duration, bool) {
 	}
 	return time.Duration(ms) * time.Millisecond, true
 }
+
+var ErrInProgress = errors.New("mail_in_progress")
 
 const (
 	ErrRetryable   = reason.ErrRetryable

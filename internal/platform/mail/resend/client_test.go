@@ -260,11 +260,29 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 				wantErr: mail.ErrPermanent,
 			},
 			{
-				name: "409_concurrent_idempotent_retryable",
+				name: "409_concurrent_idempotent_in_progress",
 				handler: func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusConflict)
 					_, _ = w.Write([]byte(`{"name":"concurrent_idempotent_requests","message":"in flight"}`))
+				},
+				wantErr: mail.ErrInProgress,
+			},
+			{
+				name: "409_changed_payload_permanent",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusConflict)
+					_, _ = w.Write([]byte(`{"name":"invalid_idempotent_request","message":"payload changed"}`))
+				},
+				wantErr: mail.ErrPermanent,
+			},
+			{
+				name: "timeout_remains_retryable",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusRequestTimeout)
+					_, _ = w.Write([]byte(`{"name":"concurrent_idempotent_requests","message":"timeout"}`))
 				},
 				wantErr: mail.ErrRetryable,
 			},

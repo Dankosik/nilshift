@@ -237,7 +237,8 @@ func (l *lab) restart(t *testing.T) {
 		Scan(&leader, &jobID, &deadline))
 	killWorker(t, first)
 	l.assert(t, `SELECT count(*)=1 FROM app.river_job j JOIN app.order_draft d ON d.expires_at=j.scheduled_at
-		WHERE j.id=$1 AND j.state='scheduled' AND j.attempt=0 AND d.status='draft' AND d.revision=4
+		WHERE j.id=$1 AND j.state IN ('scheduled','available') AND j.attempt=0 AND j.attempted_at IS NULL
+		AND d.status='draft' AND d.revision=4
 		AND d.expires_at=$2 AND d.expires_at>clock_timestamp()`, jobID, deadline)
 	l.await(t, `SELECT expires_at<=now() FROM app.order_draft`)
 	second := l.child(t)
