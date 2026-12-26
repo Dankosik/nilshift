@@ -2,7 +2,9 @@ package jobs
 
 import (
 	"context"
+	"maps"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/riverqueue/river"
@@ -16,14 +18,33 @@ type WorkerValidator interface {
 }
 
 type Registry struct {
-	add         []func(*river.Workers) error
-	periodic    []*river.PeriodicJob
-	queues      map[string]river.QueueConfig
-	queueByKind map[string]string
-	checks      []func() error
-	invalid     bool
-	softStop    time.Duration
-	totalDrain  time.Duration
+	add                []func(*river.Workers) error
+	periodic           []*river.PeriodicJob
+	queues             map[string]river.QueueConfig
+	queueByKind        map[string]string
+	checks             []func() error
+	invalid            bool
+	softStop           time.Duration
+	totalDrain         time.Duration
+	completedRetention time.Duration
+}
+
+func (r *Registry) EnableSchemaWideCompletedCleanup(retention time.Duration, approvedKinds ...string) {
+	if r == nil {
+		return
+	}
+	if retention <= 0 || r.completedRetention != 0 {
+		r.invalid = true
+		return
+	}
+	r.completedRetention = retention
+	approved := slices.Sorted(slices.Values(approvedKinds))
+	r.checks = append(r.checks, func() error {
+		if !slices.Equal(approved, slices.Sorted(maps.Keys(r.queueByKind))) {
+			return ErrRegistry
+		}
+		return nil
+	})
 }
 
 func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Duration) {

@@ -37,6 +37,7 @@ import (
 	v1 "example.com/backend/examples/payments/events/gen/events/payments/v1"
 	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/events/outcome"
+	"example.com/backend/examples/payments/maintenance"
 	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
@@ -828,6 +829,22 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 		AND COALESCE((SELECT bool_and(state='completed' AND attempt=1 AND coalesce(cardinality(errors),0)=0)
 			FROM app.river_job WHERE kind='payment_reconcile_v1' AND id > $2), false)
 		FROM app.payments WHERE payment_id=$1`, p1, originalJob)
+	var inquiryID int64
+	if err := e.payAdmin.QueryRow(ctx, `UPDATE app.river_job SET finalized_at=now()-interval '2 days'
+		WHERE id=(SELECT max(id) FROM app.river_job
+			WHERE kind='payment_reconcile_v1' AND state='completed' AND id > $1)
+		RETURNING id`, originalJob).Scan(&inquiryID); err != nil {
+		t.Fatal(err)
+	}
+	pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	result, err := maintenance.PruneReconciliationChecks(pruneCtx, e.payWorkerPool, jobs.PruneOptions{
+		Mode: jobs.PruneExecute, ApprovedFinalizationCutoff: time.Now().Add(-24 * time.Hour), BatchSize: 1,
+	})
+	cancel()
+	if err != nil || result.DeletedCount == nil || *result.DeletedCount != 1 {
+		t.Fatalf("prune completed inquiry: %+v, %v", result, err)
+	}
+	assertSignal(t, e.payAdmin, "SELECT NOT EXISTS (SELECT FROM app.river_job WHERE id=$1)", inquiryID)
 	for i, wantState := range []string{"cancelled", "completed"} {
 		e.assertPaymentRows(t, ctx, p1, "processing", 0, 0)
 		assertSignal(t, e.payAdmin, `SELECT last_error_code='payment_review' AND poll_until IS NULL AND inquiry_count=$2
@@ -838,7 +855,7 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 		e.assertStock(t, ctx, e.tenant, sku, 1, 0)
 		var jobID int64
 		if err := postgres.Transact(ctx, e.payWorkerPool, func(tx pgx.Tx) error {
-			job, err := e.payInserter.InsertTx(ctx, tx, payworker.ReconcileArgs{PaymentID: p1}, nil)
+			job, err := e.payInserter.InsertTx(ctx, tx, payenqueue.ReconcileArgs{PaymentID: p1}, nil)
 			if err == nil {
 				jobID = job.Job.ID
 			}

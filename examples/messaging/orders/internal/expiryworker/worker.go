@@ -159,10 +159,10 @@ func expire(ctx context.Context, tx pgx.Tx, check expiry.DraftExpiryCheck) error
 		check.Revision = revision
 		var covered bool
 		err = tx.QueryRow(ctx, `SELECT EXISTS (
-			SELECT FROM app.river_job WHERE queue='default' AND kind=$1
-				AND args @> $2::jsonb AND args=$2::jsonb
+			SELECT FROM app.river_job WHERE queue=$1 AND kind=$2
+				AND args @> $3::jsonb AND args=$3::jsonb
 				AND state IN ('scheduled','available','running','retryable')
-		)`, check.Kind(), check).Scan(&covered)
+		)`, expiry.Queue, check.Kind(), check).Scan(&covered)
 		if err != nil {
 			return preCommitError(ctx, err)
 		}
