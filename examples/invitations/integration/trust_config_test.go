@@ -108,16 +108,19 @@ func TestInvitationTrustConfigAndLifecycle(t *testing.T) {
 		}
 	})
 
+	apiCfgPath := writeJSONFile(t, t.TempDir(), "invitations.yaml", struct {
+		app.Config
+		ResendDisabled bool
+	}{Config: validAPICfg, ResendDisabled: true})
 	deliveryGrants := []string{"UPDATE (requested_at) ON app.invitation_resends", "INSERT (args) ON app.river_job"}
 	for _, permission := range deliveryGrants {
 		_, err = admin.Exec(ctx, "REVOKE "+permission+" FROM invitations_app")
 		check(t, err)
-		refuseStartup(t, apiBin, validAPICfg, "postgres_target", nil)
+		refuseStartupFile(t, apiBin, validAPICfg, apiCfgPath, "postgres_target", nil)
 		_, err = admin.Exec(ctx, "GRANT "+permission+" TO invitations_app")
 		check(t, err)
 	}
 
-	apiCfgPath := writeJSONFile(t, t.TempDir(), "invitations.yaml", validAPICfg)
 	apiProc := probe.StartProcess(t, probe.ProcessConfig{WaitDelay: 8 * time.Second}, apiBin, "-f", apiCfgPath)
 
 	roots, err := tlsroots.LoadFile(filepath.Join(dir, "ca.pem"))
@@ -217,11 +220,12 @@ func TestInvitationTrustConfigAndLifecycle(t *testing.T) {
 	check(t, err)
 	resend.Header.Set("Authorization", "Bearer "+validTok)
 	resend.Header.Set("Idempotency-Key", req.Header.Get("Idempotency-Key"))
-	if got := probe.SendWith(client, resend, 4096); got.Err != nil || got.Status != http.StatusAccepted {
-		t.Fatalf("local mail API resend: HTTP %d, %v", got.Status, got.Err)
-	}
-	expect(t, admin, `SELECT count(*) = 2 AND count(DISTINCT delivery_id) = 2
-		FROM app.mail_deliveries WHERE source_id=$1`, created.ID)
+	resp, err = client.Do(resend)
+	check(t, err)
+	checkResponse(t, resp, http.StatusForbidden, "forbidden").hides(t, created.ID)
+	expect(t, admin, `SELECT (SELECT count(*) FROM app.request_receipt)=1
+		AND (SELECT count(*) FROM app.mail_deliveries)=1 AND (SELECT count(*) FROM app.river_job)=1
+		AND NOT EXISTS (SELECT FROM app.invitation_resends)`)
 
 	if err := apiProc.Stop(); err != nil {
 		t.Fatalf("invitations API did not stop cleanly: %v\n%s", err, apiProc.Output())
