@@ -109,18 +109,8 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 			if client != nil || !errors.Is(err, resend.ErrConfig) || err.Error() != "field "+tc.field+": resend_config" {
 				t.Fatalf("New(%s) = %v, want resend.ErrConfig identifying only %s", tc.name, err, tc.field)
 			}
-			for _, canary := range []string{apiKey, cfg.APIKeyFile, cfg.CAFile, cfg.From, cfg.ReplyTo, "re_url_canary"} {
-				if strings.Contains(logBuf.String(), canary) {
-					t.Fatal("constructor failure diagnostic leaked a config value")
-				}
-			}
-			var entry map[string]string
-			if err := json.Unmarshal(logBuf.Bytes(), &entry); err != nil {
-				t.Fatalf("wanted one JSON diagnostic: %v", err)
-			}
-			if len(entry) != 5 || entry["level"] != "ERROR" || entry["msg"] != "mail sender configuration failed" ||
-				entry["provider"] != "resend" || entry["reason"] != "resend_config" || entry["time"] == "" {
-				t.Fatalf("unexpected constructor failure diagnostic: %v", entry)
+			if logBuf.Len() != 0 {
+				t.Fatal("New logged a configuration failure")
 			}
 		})
 	}

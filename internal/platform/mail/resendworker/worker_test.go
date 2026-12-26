@@ -183,8 +183,12 @@ func TestLocalRunValidationStartupAccessAndConfig(t *testing.T) {
 				From:       "Team <no-reply@example.test>",
 			},
 		}
-		if err := src.RunWithConfig(t.Context(), pool, badCfg); !errors.Is(err, jobs.ErrConfig) || !errors.Is(err, resend.ErrConfig) || checkCalls != 0 {
+		err := src.RunWithConfig(t.Context(), pool, badCfg)
+		if !errors.Is(err, jobs.ErrConfig) || !errors.Is(err, resend.ErrConfig) || checkCalls != 0 {
 			t.Fatalf("invalid mail config = %v (checkCalls=%d), want both config errors and zero access checks", err, checkCalls)
+		}
+		if got := jobs.StartupReason(fmt.Errorf("private URL %s: %w", badCfg.Mail.BaseURL, err)); got != "worker_config_invalid provider=resend field=BaseURL" {
+			t.Fatalf("unexpected startup diagnostic %q", got)
 		}
 		validCfg := resendworker.Config{
 			Mail: resend.Config{
@@ -267,12 +271,11 @@ MaxWorkers: 2
 
 	baseEnv := cleanPGEnv(os.Environ())
 	cases := []struct {
-		name               string
-		mode               string
-		defaultCfg         string
-		flagCfg            string
-		wantStderr         string
-		wantMailDiagnostic int
+		name       string
+		mode       string
+		defaultCfg string
+		flagCfg    string
+		wantStderr string
 	}{
 		{
 			name:       "missing_callbacks_fails_before_loading_valid_config",
@@ -301,12 +304,11 @@ MaxWorkers: 2
 			wantStderr: "test jobs failed job_access_check_failed",
 		},
 		{
-			name:               "invalid_mail_keeps_stderr_and_logs_one_diagnostic",
-			mode:               "flag_f_config",
-			defaultCfg:         validYAML,
-			flagCfg:            badMailYAML,
-			wantStderr:         "test jobs failed worker_config_invalid",
-			wantMailDiagnostic: 1,
+			name:       "invalid_mail_reports_field_once_on_stderr",
+			mode:       "flag_f_config",
+			defaultCfg: validYAML,
+			flagCfg:    badMailYAML,
+			wantStderr: "test jobs failed worker_config_invalid provider=resend field=From",
 		},
 		{
 			name:       "invalid_enabled_telemetry_fails_before_access_check",
@@ -330,8 +332,8 @@ MaxWorkers: 2
 			if exit, ok := errors.AsType[*exec.ExitError](runErr); !ok || exit.ExitCode() != 1 || stderr.String() != tc.wantStderr+"\n" {
 				t.Fatalf("got err=%v stderr=%q, want exit 1 and %q", runErr, stderr.String(), tc.wantStderr+"\n")
 			}
-			if count := bytes.Count(stdout, []byte("mail sender configuration failed")); count != tc.wantMailDiagnostic {
-				t.Fatalf("got %d mail configuration diagnostics, want %d", count, tc.wantMailDiagnostic)
+			if bytes.Contains(stdout, []byte("mail sender configuration failed")) || bytes.Contains(stdout, []byte("resend_config")) {
+				t.Fatal("mail configuration failure also logged to stdout")
 			}
 			for _, canary := range []string{mailCanary, telSecretMarker, keyPath, caPath, passPath, "re_test_key", "secret-worker-pass"} {
 				if bytes.Contains(stdout, []byte(canary)) || strings.Contains(stderr.String(), canary) {

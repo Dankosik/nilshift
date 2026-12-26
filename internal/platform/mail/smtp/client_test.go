@@ -16,6 +16,7 @@ import (
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/smtp"
 	"example.com/backend/internal/platform/mail/smtp/smtptest"
+	"example.com/backend/internal/platform/runtime/configerr"
 )
 
 func TestConfigValidationAndRedaction(t *testing.T) {
@@ -67,8 +68,8 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		{"control_in_host", "Host", func(c *smtp.Config) { c.Host = "smtp\x00.test" }},
 		{"unix_socket_rejected", "Host", func(c *smtp.Config) { c.Host = "unix:///tmp/mail.sock" }},
 		{"port_out_of_range", "Port", func(c *smtp.Config) { c.Port = 70000 }},
-		{"username_without_password", "Username and PasswordFile", func(c *smtp.Config) { c.PasswordFile = "" }},
-		{"password_without_username", "Username and PasswordFile", func(c *smtp.Config) { c.Username = "" }},
+		{"username_without_password", "PasswordFile", func(c *smtp.Config) { c.PasswordFile = "" }},
+		{"password_without_username", "Username", func(c *smtp.Config) { c.Username = "" }},
 		{"invalid_from", "From", func(c *smtp.Config) { c.From = "not-valid" }},
 		{"crlf_reply_to", "ReplyTo", func(c *smtp.Config) { c.ReplyTo = "a@b.test\r\nBcc: evil@x.test" }},
 		{"timeout_too_small", "RequestTimeoutMillis", func(c *smtp.Config) { c.RequestTimeoutMillis = 50 }},
@@ -84,6 +85,9 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 			client, err := smtp.New(cfg)
 			if client != nil || !errors.Is(err, smtp.ErrConfig) || err.Error() != "field "+tc.field+": smtp_config" {
 				t.Fatalf("New(%s) = %v, want smtp.ErrConfig identifying only %s", tc.name, err, tc.field)
+			}
+			if provider, field, ok := configerr.ProviderField(err); !ok || provider != "smtp" || field != tc.field {
+				t.Errorf("unexpected field diagnostic %q %q", provider, field)
 			}
 		})
 	}
