@@ -136,7 +136,7 @@ func TestBookingAdoption(t *testing.T) {
 	defer stopCLI()
 	cmd := exec.CommandContext(invalidCLI, baseAPI, "-f", apiCfgFile, "-f", apiCfgFile)
 	cmd.Env = cleanPGEnv(os.Environ())
-	if out, err := cmd.CombinedOutput(); err == nil || strings.TrimSpace(string(out)) != "booking phase=startup outcome=failed cause=configuration_invalid" {
+	if out, err := cmd.CombinedOutput(); err == nil || strings.TrimSpace(string(out)) != "booking phase=startup outcome=failed cause=configuration_invalid component=config field=-f reason=invalid" {
 		t.Fatalf("duplicate booking configuration flags did not produce a safe startup rejection: %v", err)
 	}
 

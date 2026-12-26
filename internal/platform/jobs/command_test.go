@@ -621,6 +621,8 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 	invalidTelFile := writeWorkerYAML(t, "orders", addr, caPath, passPath,
 		"Telemetry:\n  Enabled: true\n  Endpoint: https://"+secretMarker+".test:4318\n  CAFile: /"+secretMarker+"/ca.pem\n  SampleRatio: 1\n")
 	invalidPGFile := writeWorkerYAML(t, "orders", addr, caPath, filepath.Join(t.TempDir(), secretMarker+"-missing-pass"), "")
+	invalidSample := writeWorkerYAML(t, "orders", addr, caPath, passPath,
+		"Telemetry:\n  Enabled: true\n  Endpoint: collector.test:4318\n  CAFile: /"+secretMarker+"/ca.pem\n  SampleRatio: 1.5\n")
 	validFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, "")
 
 	pgFn := func(c *Config) postgres.Config { return c.Postgres }
@@ -634,12 +636,13 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 		run        func(context.Context, *pgxpool.Pool, Config) error
 		wantStderr string
 	}{
-		{"invalid_enabled_telemetry", validFile, []string{"-f", invalidTelFile}, okRun, "orders jobs failed worker_config_invalid\n"},
-		{"invalid_postgres_config", validFile, []string{"-f", invalidPGFile}, okRun, "orders jobs failed worker_config_invalid\n"},
-		{"extra_positional_arg", validFile, []string{"-f", validFile, secretMarker}, okRun, "orders jobs failed worker_config_invalid\n"},
-		{"unknown_flag_name_redacted", validFile, []string{"--" + secretMarker + "=leak"}, okRun, "orders jobs failed worker_config_invalid\n"},
-		{"duplicate_f_flag_rejected", validFile, []string{"-f", validFile, "-f", secretMarker}, okRun, "orders jobs failed worker_config_invalid\n"},
-		{"blank_f_flag_rejected", validFile, []string{"-f", "   "}, okRun, "orders jobs failed worker_config_invalid\n"},
+		{"invalid_sample", validFile, []string{"-f", invalidSample}, okRun, "orders jobs failed configuration_invalid component=telemetry field=SampleRatio reason=out_of_range\n"},
+		{"invalid_enabled_telemetry", validFile, []string{"-f", invalidTelFile}, okRun, "orders jobs failed configuration_invalid component=telemetry field=Endpoint reason=invalid\n"},
+		{"invalid_postgres_config", validFile, []string{"-f", invalidPGFile}, okRun, "orders jobs failed configuration_invalid component=postgres field=PasswordFile reason=unreadable\n"},
+		{"extra_positional_arg", validFile, []string{"-f", validFile, secretMarker}, okRun, "orders jobs failed configuration_invalid component=config field=-f reason=invalid\n"},
+		{"unknown_flag_name_redacted", validFile, []string{"--" + secretMarker + "=leak"}, okRun, "orders jobs failed configuration_invalid component=config field=-f reason=invalid\n"},
+		{"duplicate_f_flag_rejected", validFile, []string{"-f", validFile, "-f", secretMarker}, okRun, "orders jobs failed configuration_invalid component=config field=-f reason=invalid\n"},
+		{"blank_f_flag_rejected", validFile, []string{"-f", "   "}, okRun, "orders jobs failed configuration_invalid component=config field=-f reason=invalid\n"},
 		{"nil_run", validFile, []string{"-f", validFile}, nil, "orders jobs failed job_registry_invalid\n"},
 		{"nil_run_without_default_file", "", nil, nil, "orders jobs failed job_registry_invalid\n"},
 		{"access_failure_preserves_reason", validFile, []string{"-f", validFile}, func(context.Context, *pgxpool.Pool, Config) error { return ErrAccess }, "orders jobs failed job_access_check_failed\n"},
@@ -831,7 +834,7 @@ func TestMainSubprocessGuards(t *testing.T) {
 		wantStderr string
 	}{
 		{"main_nil_run", "main_nil_run", "orders jobs failed job_registry_invalid\n"},
-		{"main_with_unknown_flag", "main_with_unknown_flag", "orders jobs failed worker_config_invalid\n"},
+		{"main_with_unknown_flag", "main_with_unknown_flag", "orders jobs failed configuration_invalid component=config field=-f reason=invalid\n"},
 		{"main_with_drain_timeout", "main_with_drain_timeout", "orders jobs failed job_drain_timeout\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

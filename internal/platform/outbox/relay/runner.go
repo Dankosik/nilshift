@@ -186,8 +186,6 @@ func reason(err error) string {
 		return reason
 	}
 	switch {
-	case errors.Is(err, jetstream.ErrConfig):
-		return jobs.ErrConfig.Error()
 	case errors.Is(err, jetstream.ErrUnavailable):
 		return jetstream.ErrUnavailable.Error()
 	case errors.Is(err, jetstream.ErrDrain):

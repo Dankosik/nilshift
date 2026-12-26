@@ -2,7 +2,9 @@ package bearerapi
 
 import (
 	"context"
-	"errors"
+	"fmt"
+
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 type Checks struct {
@@ -12,7 +14,7 @@ type Checks struct {
 
 func (c Checks) startup(ctx context.Context) error {
 	if c.Schema == nil || c.Access == nil {
-		return errors.New("schema and access checks required")
+		return fmt.Errorf("schema and access checks required: %w", configerr.ErrAssembly)
 	}
 	if err := c.Schema(ctx); err != nil {
 		return err

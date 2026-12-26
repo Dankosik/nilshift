@@ -23,6 +23,7 @@ import (
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -109,8 +110,8 @@ func TestClosedByDefault(t *testing.T) {
 	} {
 		t.Run("dependencies/"+tc.name, func(t *testing.T) {
 			_, err := browser.New(cfg, tc.trust, tc.pool, tc.accounts)
-			if !errors.Is(err, identity.ErrConfig) || !strings.Contains(err.Error(), tc.requirement) {
-				t.Fatalf("New = %v, want identity.ErrConfig naming requirement %q", err, tc.requirement)
+			if !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) || !strings.Contains(err.Error(), tc.requirement) {
+				t.Fatalf("New = %v, want assembly error naming requirement %q", err, tc.requirement)
 			}
 		})
 	}

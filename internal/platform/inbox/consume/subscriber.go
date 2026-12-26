@@ -17,6 +17,7 @@ import (
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const (
@@ -46,13 +47,18 @@ func NewSubscriber(ctx context.Context, pool *pgxpool.Pool) (*Subscriber, error)
 }
 
 func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsumer, generation string, apply Apply) error {
-	if s == nil || s.pool == nil {
-		return ErrConfig
+	if s == nil || s.pool == nil || apply == nil {
+		return configerr.ErrAssembly
 	}
 	info, maxDeliver := jetstream.CheckedPullInfo(consumer)
-	if info == nil || apply == nil ||
-		!ValidSubscriptionName(logicalConsumer) || !ValidSubscriptionName(generation) {
-		return ErrConfig
+	if info == nil {
+		return ErrConfig.Field("Consumer", configerr.Invalid)
+	}
+	if !ValidSubscriptionName(logicalConsumer) {
+		return ErrConfig.Field("LogicalConsumer", configerr.Invalid)
+	}
+	if !ValidSubscriptionName(generation) {
+		return ErrConfig.Field("Generation", configerr.Invalid)
 	}
 	if ctx.Err() != nil {
 		return nil

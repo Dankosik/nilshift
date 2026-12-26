@@ -23,6 +23,7 @@ import (
 	"github.com/redis/go-redis/v9/maintnotifications"
 
 	"example.com/backend/internal/platform/redis"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const filePassword = " literal+%?&user=other@host "
@@ -257,7 +258,7 @@ func TestNewClientRejectsInvalidConfig(t *testing.T) {
 		if client != nil {
 			_ = client.Close()
 		}
-		if client != nil || !errors.Is(err, redis.ErrConfig) {
+		if client != nil || !errors.Is(err, redis.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
 			t.Fatalf("NewClient returned handle=%t, err=%v, want only ErrConfig", client != nil, err)
 		}
 		if strings.Contains(err.Error(), canary) {
@@ -305,8 +306,8 @@ func TestNewClientRejectsInvalidConfig(t *testing.T) {
 		} {
 			cfg := base
 			tc.mutate(&cfg)
-			got := requireRefusal(t, cfg, tc.field, "milliseconds")
-			want := tc.field + " (milliseconds): redis_config"
+			got := requireRefusal(t, cfg, tc.field, "out_of_range")
+			want := "configuration_invalid component=redis field=" + tc.field + " reason=out_of_range"
 			if got != want {
 				t.Errorf("NewClient error = %q, want %q", got, want)
 			}

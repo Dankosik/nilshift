@@ -19,6 +19,7 @@ import (
 
 	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/regfile"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/tlsroots"
 )
@@ -43,7 +44,7 @@ type Client struct {
 const openTimeout = 3 * time.Second
 
 var (
-	ErrConfig      = errors.New("jetstream_config")
+	ErrConfig      = configerr.New("jetstream")
 	ErrUnavailable = errors.New("jetstream_unavailable")
 	ErrDrain       = errors.New("jetstream_drain")
 	inbox          = regexp.MustCompile(`^_INBOX\.[a-zA-Z0-9_-]+$`)
@@ -58,7 +59,10 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 		return nil, err
 	}
 	if !cfg.validEndpoint() {
-		return nil, ErrConfig
+		return nil, ErrConfig.Field("URL", configerr.Invalid)
+	}
+	if !inbox.MatchString(cfg.InboxPrefix) {
+		return nil, ErrConfig.Field("InboxPrefix", configerr.Invalid)
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
@@ -131,7 +135,7 @@ func openError(parent, startup context.Context, cause error) error {
 		return err
 	}
 	if errors.Is(cause, ErrConfig) {
-		return ErrConfig
+		return cause
 	}
 	deadline, _ := startup.Deadline()
 	if !time.Now().Before(deadline) {
@@ -212,7 +216,7 @@ func (d *startupDialer) enableReconnect() {
 
 func (cfg Config) validEndpoint() bool {
 	u, err := url.Parse(cfg.URL)
-	if err != nil || u.Scheme != "tls" || cfg.URL != "tls://"+u.Host || !inbox.MatchString(cfg.InboxPrefix) {
+	if err != nil || u.Scheme != "tls" || cfg.URL != "tls://"+u.Host {
 		return false
 	}
 	port := u.Port()
@@ -228,7 +232,7 @@ func (cfg Config) validEndpoint() bool {
 func (cfg Config) rootCAs() (*x509.CertPool, error) {
 	roots, err := tlsroots.LoadFile(cfg.CAFile)
 	if err != nil {
-		return nil, ErrConfig
+		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	return roots, nil
 }
@@ -237,15 +241,15 @@ func (cfg Config) clientCertificate() (tls.Certificate, error) {
 	const maxTLSFileBytes = 4 << 20
 	cert, err := regfile.Read(cfg.CertFile, maxTLSFileBytes)
 	if err != nil {
-		return tls.Certificate{}, ErrConfig
+		return tls.Certificate{}, ErrConfig.Field("CertFile", configerr.Unreadable)
 	}
 	key, err := regfile.Read(cfg.KeyFile, maxTLSFileBytes)
 	if err != nil {
-		return tls.Certificate{}, ErrConfig
+		return tls.Certificate{}, ErrConfig.Field("KeyFile", configerr.Unreadable)
 	}
 	pair, err := tls.X509KeyPair(cert, key)
 	if err != nil {
-		return tls.Certificate{}, ErrConfig
+		return tls.Certificate{}, ErrConfig.Field("CertFile", configerr.Invalid)
 	}
 	return pair, nil
 }

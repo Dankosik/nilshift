@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -19,8 +20,10 @@ func Main(file string, spaceID, actor int64, allowed func() bool) {
 	if err := run(file, spaceID, actor, allowed); err != nil {
 		if errors.Is(err, web.ErrListen) {
 			fmt.Fprintln(os.Stderr, "notes listen_failed")
+		} else if reason, ok := configerr.Diagnostic(err); ok {
+			fmt.Fprintln(os.Stderr, "notes", reason)
 		} else {
-			fmt.Fprintln(os.Stderr, "notes failed, check local configuration, database readiness and shutdown events")
+			fmt.Fprintln(os.Stderr, "notes startup or shutdown failed")
 		}
 		os.Exit(1)
 	}

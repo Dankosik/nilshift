@@ -351,19 +351,20 @@ func TestExecuteFlagsRedactionAndReasonPrecedence(t *testing.T) {
 			name       string
 			args       []string
 			defaultCfg string
+			want       string
 		}{
-			{"unknown_flag", []string{"--" + canaryMarker + "=1"}, validPath},
-			{"duplicate_f", []string{"-f", validPath, "-f", canaryMarker}, validPath},
-			{"blank_f", []string{"-f", "   "}, validPath},
-			{"extra_positional", []string{"-f", validPath, canaryMarker}, validPath},
-			{"blank_default_config", nil, "   "},
-			{"missing_config_file", []string{"-f", filepath.Join(t.TempDir(), canaryMarker+".yaml")}, validPath},
-			{"invalid_yaml_field", []string{"-f", invalidYAML}, validPath},
+			{"unknown_flag", []string{"--" + canaryMarker + "=1"}, validPath, "field=-f reason=invalid"},
+			{"duplicate_f", []string{"-f", validPath, "-f", canaryMarker}, validPath, "field=-f reason=invalid"},
+			{"blank_f", []string{"-f", "   "}, validPath, "field=-f reason=invalid"},
+			{"extra_positional", []string{"-f", validPath, canaryMarker}, validPath, "field=-f reason=invalid"},
+			{"blank_default_config", nil, "   ", "field=-f reason=invalid"},
+			{"missing_config_file", []string{"-f", filepath.Join(t.TempDir(), canaryMarker+".yaml")}, validPath, "reason=unreadable"},
+			{"invalid_yaml_field", []string{"-f", invalidYAML}, validPath, "reason=schema"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var stderr bytes.Buffer
 				code := validRunner().execute(t.Context(), tc.args, &stderr, tc.defaultCfg)
-				want := "orders worker failed worker_config_invalid\n"
+				want := "orders worker failed configuration_invalid component=config " + tc.want + "\n"
 				if code != 1 || stderr.String() != want {
 					t.Fatalf("%s got code=%d stderr=%q, want %q", tc.name, code, stderr.String(), want)
 				}
@@ -396,9 +397,9 @@ func TestExecuteFlagsRedactionAndReasonPrecedence(t *testing.T) {
 			{"clean_exit", nil, 0, ""},
 			{"drain_timeout", jobs.ErrDrainTimeout, 1, "orders worker failed job_drain_timeout\n"},
 			{"registry_over_drain", errors.Join(jobs.ErrRegistry, jetstream.ErrDrain), 1, "orders worker failed job_registry_invalid\n"},
-			{"jobs_config", jobs.ErrConfig, 1, "orders worker failed worker_config_invalid\n"},
-			{"worker_config", worker.ErrConfig, 1, "orders worker failed worker_config_invalid\n"},
-			{"jetstream_config", jetstream.ErrConfig, 1, "orders worker failed worker_config_invalid\n"},
+			{"jobs_config", jobs.ErrConfig, 1, "orders worker failed configuration_invalid component=worker\n"},
+			{"worker_config", worker.ErrConfig, 1, "orders worker failed configuration_invalid component=worker\n"},
+			{"jetstream_config", jetstream.ErrConfig, 1, "orders worker failed configuration_invalid component=jetstream\n"},
 			{"access_over_drain", errors.Join(jobs.ErrAccess, jetstream.ErrDrain), 1, "orders worker failed job_access_check_failed\n"},
 			{"unknown_kind_over_drain", errors.Join(jobs.ErrUnknownKind, jetstream.ErrDrain), 1, "orders worker failed job_kind_unregistered, restore a worker with compatible job decoders before retrying\n"},
 			{"unavailable_over_drain", errors.Join(jetstream.ErrUnavailable, jetstream.ErrDrain), 1, "orders worker failed jetstream_unavailable\n"},

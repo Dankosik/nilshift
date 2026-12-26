@@ -22,6 +22,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
+
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
@@ -112,7 +114,8 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 			}}
 			c, err := openWithDialer(t.Context(), cfg, tcp, openTimeout)
 			requireNoClient(t, c)
-			if !errors.Is(err, ErrConfig) || err.Error() != "jetstream_config" {
+			d, ok := configerr.Details(err)
+			if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field == "" || d.Reason == "" || err.Error() != d.String() {
 				t.Fatalf("local TLS error = %v, want jetstream_config", err)
 			}
 		})
@@ -157,28 +160,28 @@ func TestPublishRequiresStableIdentity(t *testing.T) {
 	validMsg := nats.NewMsg("sample.created.v1")
 	validMsg.Header.Set("ce-id", "a")
 	validMsg.Header.Set(js.MsgIDHeader, "a")
-	if _, err := c.Publish(t.Context(), "", validMsg); !errors.Is(err, ErrConfig) {
+	if _, err := c.Publish(t.Context(), "", validMsg); !errors.Is(err, ErrInvalidMessage) {
 		t.Fatal("accepted an empty stream")
 	}
-	if _, err := c.Publish(t.Context(), "SAMPLE", nil); !errors.Is(err, ErrConfig) {
+	if _, err := c.Publish(t.Context(), "SAMPLE", nil); !errors.Is(err, ErrInvalidMessage) {
 		t.Fatal("accepted a nil message")
 	}
 	msg := nats.NewMsg("sample.created.v1")
-	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrConfig) {
+	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrInvalidMessage) {
 		t.Fatal("accepted missing IDs")
 	}
 	msg.Header.Set("ce-id", "a")
-	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrConfig) {
+	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrInvalidMessage) {
 		t.Fatal("accepted missing Nats-Msg-Id")
 	}
 	msg.Header.Del("ce-id")
 	msg.Header.Set(js.MsgIDHeader, "a")
-	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrConfig) {
+	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrInvalidMessage) {
 		t.Fatal("accepted missing ce-id")
 	}
 	msg.Header.Set("ce-id", "a")
 	msg.Header.Set(js.MsgIDHeader, "b")
-	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrConfig) {
+	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrInvalidMessage) {
 		t.Fatal("accepted conflicting IDs")
 	}
 	msg.Header.Set(js.MsgIDHeader, "a")
@@ -188,8 +191,8 @@ func TestPublishRequiresStableIdentity(t *testing.T) {
 	for _, key := range []string{"ce-id", js.MsgIDHeader} {
 		for _, ids := range [][]string{{"a", "b"}, {}} {
 			msg.Header[key] = ids
-			if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrConfig) {
-				t.Errorf("Publish with %s=%q got %v, want ErrConfig", key, ids, err)
+			if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrInvalidMessage) {
+				t.Errorf("Publish with %s=%q got %v, want ErrInvalidMessage", key, ids, err)
 			}
 		}
 		msg.Header.Set(key, "a")

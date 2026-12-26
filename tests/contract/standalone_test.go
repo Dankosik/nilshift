@@ -59,7 +59,7 @@ func TestStandaloneCommand(t *testing.T) {
 			output, err := cmd.CombinedOutput()
 			exitErr, ok := errors.AsType[*exec.ExitError](err)
 			logs := string(output)
-			if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 || !strings.Contains(logs, "standalone failed to start or close") ||
+			if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 || !strings.Contains(logs, "standalone configuration_invalid component=config ") ||
 				strings.Contains(logs, marker) || strings.Contains(logs, addr) || strings.Contains(logs, customAddr) {
 				t.Fatalf("expected a safe configuration refusal with exit status 1, got %v %q", err, logs)
 			}

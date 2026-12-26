@@ -19,11 +19,12 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )
 
-var ErrConfig = errors.New("configuration_invalid")
+var ErrConfig = configerr.New("api")
 
 type Config struct {
 	service.Server `yaml:",inline"`
@@ -68,33 +69,43 @@ func Main[C Settings](opts Options, mount Mount[C]) {
 func execute[C Settings](ctx context.Context, opts Options, args []string, mount Mount[C]) error {
 	file, err := service.ParseConfigFlag(opts.Owner, "", args)
 	if err != nil {
-		return ErrConfig
+		return err
 	}
 	c, err := service.Load[C](file)
 	if err != nil {
-		return ErrConfig
+		return err
 	}
 	return Run(ctx, opts, c, mount)
 }
 
 func (opts Options) validate(c Config) error {
-	if !identity.ValidScope(opts.Scope) || !telemetry.ValidServiceName(opts.ServiceName) || opts.StartupTimeout <= 0 {
-		return ErrConfig
-	}
-	if opts.WriteReserve <= 0 || c.TimeoutMillis <= opts.WriteReserve.Milliseconds() || c.TLS.CertFile == "" || c.TLS.KeyFile == "" {
-		return ErrConfig
+	switch {
+	case !identity.ValidScope(opts.Scope):
+		return ErrConfig.Field("Scope", configerr.Invalid)
+	case !telemetry.ValidServiceName(opts.ServiceName):
+		return ErrConfig.Field("ServiceName", configerr.Invalid)
+	case opts.StartupTimeout <= 0:
+		return ErrConfig.Field("StartupTimeout", configerr.OutOfRange)
+	case opts.WriteReserve <= 0:
+		return ErrConfig.Field("WriteReserve", configerr.OutOfRange)
+	case c.TimeoutMillis <= opts.WriteReserve.Milliseconds():
+		return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
+	case c.TLS.CertFile == "":
+		return web.ErrConfig.Field("CertFile", configerr.Required)
+	case c.TLS.KeyFile == "":
+		return web.ErrConfig.Field("KeyFile", configerr.Required)
 	}
 	if err := web.ValidateHTTPS(c.Server); err != nil {
-		return ErrConfig
+		return err
 	}
 	if err := c.Identity.TrustSource.Validate(); err != nil {
-		return errors.Join(ErrConfig, err)
+		return err
 	}
 	if err := c.Identity.Profile.Validate(); err != nil {
-		return errors.Join(ErrConfig, err)
+		return err
 	}
-	if c.Telemetry != nil && c.Telemetry.Validate() != nil {
-		return errors.Join(ErrConfig, telemetry.ErrConfig)
+	if c.Telemetry != nil {
+		return c.Telemetry.Validate()
 	}
 	return nil
 }
@@ -104,8 +115,11 @@ func Run[C Settings](ctx context.Context, opts Options, c C, mount Mount[C]) err
 	if err := opts.validate(base); err != nil {
 		return err
 	}
-	if mount == nil || c.Validate() != nil {
-		return ErrConfig
+	if mount == nil {
+		return configerr.ErrAssembly
+	}
+	if err := c.Validate(); err != nil {
+		return configerr.Validation(err)
 	}
 	return pgapi.Run(ctx, pgapi.Options{
 		Owner: opts.Owner, ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout, Postgres: base.Postgres, Telemetry: base.Telemetry,
@@ -177,7 +191,10 @@ func startupCause(err error) string {
 	case errors.Is(err, identity.ErrUnavailable):
 		return web.ErrTrust.Error()
 	}
-	for _, known := range []error{telemetry.ErrConfig, postgres.ErrConfig, postgres.ErrTarget, identity.ErrConfig, web.ErrTrust, web.ErrListen, ErrConfig} {
+	if diagnostic, ok := configerr.Diagnostic(err); ok {
+		return diagnostic
+	}
+	for _, known := range []error{postgres.ErrTarget, web.ErrTrust, web.ErrListen} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

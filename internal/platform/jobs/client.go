@@ -37,12 +37,10 @@ func StartupReason(err error) string {
 }
 
 func KnownStartupReason(err error) (string, bool) {
+	if diagnostic, ok := configerr.Diagnostic(err); ok {
+		return diagnostic, true
+	}
 	switch {
-	case errors.Is(err, ErrConfig):
-		if provider, field, ok := configerr.ProviderField(err); ok {
-			return ErrConfig.Error() + " provider=" + provider + " field=" + field, true
-		}
-		return ErrConfig.Error(), true
 	case errors.Is(err, ErrRegistry):
 		return ErrRegistry.Error(), true
 	case errors.Is(err, ErrUnknownKind):

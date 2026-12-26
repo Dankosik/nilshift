@@ -16,6 +16,8 @@ import (
 	"strings"
 
 	jose "github.com/go-jose/go-jose/v4"
+
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 var allSafeAlgs = []jose.SignatureAlgorithm{
@@ -33,10 +35,10 @@ func parseAllowedAlgs(in []string) ([]jose.SignatureAlgorithm, error) {
 	for i, raw := range in {
 		alg := jose.SignatureAlgorithm(raw)
 		if !slices.Contains(allSafeAlgs, alg) {
-			return nil, fmt.Errorf("identity signing algorithm at index %d is not an allowed asymmetric algorithm: %w", i, ErrConfig)
+			return nil, fmt.Errorf("identity signing algorithm at index %d is not an allowed asymmetric algorithm: %w", i, ErrConfig.Field("AllowedAlgs", configerr.Unsupported))
 		}
 		if slices.Contains(out, alg) {
-			return nil, fmt.Errorf("duplicate identity signing algorithm %q: %w", alg, ErrConfig)
+			return nil, fmt.Errorf("duplicate identity signing algorithm: %w", ErrConfig.Field("AllowedAlgs", configerr.Conflict))
 		}
 		out = append(out, alg)
 	}

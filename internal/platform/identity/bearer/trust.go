@@ -16,6 +16,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 
 	"example.com/backend/internal/platform/endpoint"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/tlsroots"
 )
 
@@ -29,12 +30,12 @@ const (
 )
 
 var (
-	ErrConfig         = errors.New("identity_config")
+	ErrConfig         = configerr.New("identity")
 	ErrUnavailable    = errors.New("identity dependency unavailable")
 	ErrRefreshLimited = fmt.Errorf("refresh limited: %w", ErrUnavailable)
 	ErrInvalid        = errors.New("invalid identity token")
 	ErrExpired        = fmt.Errorf("expired: %w", ErrInvalid)
-	errClockSkew      = fmt.Errorf("identity clock skew must be between 0 and %s: %w", maxClockSkew, ErrConfig)
+	errClockSkew      = fmt.Errorf("identity clock skew must be between 0 and %s: %w", maxClockSkew, ErrConfig.Field("ClockSkewMillis", configerr.OutOfRange))
 )
 
 type TrustSource struct {
@@ -52,7 +53,7 @@ func (s TrustSource) Validate() error {
 		return err
 	}
 	if s.CAFile == "" || strings.TrimSpace(s.CAFile) != s.CAFile {
-		return fmt.Errorf("identity CA file is required: %w", ErrConfig)
+		return fmt.Errorf("identity CA file is required: %w", ErrConfig.Field("CAFile", configerr.Required))
 	}
 	if s.ClockSkewMillis < 0 || s.ClockSkewMillis > maxClockSkew.Milliseconds() {
 		return errClockSkew
@@ -68,9 +69,9 @@ func OpenTrust(src TrustSource) (*Trust, error) {
 	roots, err := tlsroots.Load(src.CAFile)
 	if err != nil {
 		if src.CAFile == tlsroots.System {
-			return nil, fmt.Errorf("load identity system trust store: %w", ErrConfig)
+			return nil, fmt.Errorf("load identity system trust store: %w", ErrConfig.Field("CAFile", configerr.Unreadable))
 		}
-		return nil, fmt.Errorf("load identity CA file: %s: %w", err.Error(), ErrConfig)
+		return nil, fmt.Errorf("load identity CA file: %w", ErrConfig.File("CAFile", err, tlsroots.ErrInvalid))
 	}
 	return NewTrust(Config{
 		Issuer:          src.Issuer,
@@ -129,10 +130,10 @@ type keySnapshot struct {
 
 func validateTrustURLs(issuer, jwksURL string) error {
 	if !validHTTPSURL(issuer) {
-		return fmt.Errorf("identity issuer must be a canonical HTTPS URL: %w", ErrConfig)
+		return fmt.Errorf("identity issuer must be a canonical HTTPS URL: %w", ErrConfig.Field("Issuer", configerr.Invalid))
 	}
 	if jwksURL != "" && !validHTTPSURL(jwksURL) {
-		return fmt.Errorf("identity JWKS URL must be a canonical HTTPS URL: %w", ErrConfig)
+		return fmt.Errorf("identity JWKS URL must be a canonical HTTPS URL: %w", ErrConfig.Field("JWKSURL", configerr.Invalid))
 	}
 	return nil
 }
@@ -142,7 +143,7 @@ func NewTrust(cfg Config) (*Trust, error) {
 		return nil, err
 	}
 	if cfg.Roots == nil || cfg.Roots.Equal(x509.NewCertPool()) {
-		return nil, fmt.Errorf("identity trust requires non-empty certificate roots: %w", ErrConfig)
+		return nil, fmt.Errorf("identity trust requires non-empty certificate roots: %w", ErrConfig.Field("Roots", configerr.Required))
 	}
 	if cfg.ClockSkew < 0 || cfg.ClockSkew > maxClockSkew {
 		return nil, errClockSkew
@@ -155,16 +156,16 @@ func NewTrust(cfg Config) (*Trust, error) {
 		return nil, err
 	}
 	if cfg.RefreshInterval <= 0 {
-		return nil, fmt.Errorf("identity refresh interval must be positive: %w", ErrConfig)
+		return nil, fmt.Errorf("identity refresh interval must be positive: %w", ErrConfig.Field("RefreshInterval", configerr.OutOfRange))
 	}
 	if cfg.MaxAge < cfg.RefreshInterval {
-		return nil, fmt.Errorf("identity max age must be at least the refresh interval: %w", ErrConfig)
+		return nil, fmt.Errorf("identity max age must be at least the refresh interval: %w", ErrConfig.Field("MaxAge", configerr.Conflict))
 	}
 	if cfg.Timeout <= 0 {
-		return nil, fmt.Errorf("identity timeout must be positive: %w", ErrConfig)
+		return nil, fmt.Errorf("identity timeout must be positive: %w", ErrConfig.Field("Timeout", configerr.OutOfRange))
 	}
 	if cfg.MaxBytes <= 0 {
-		return nil, fmt.Errorf("identity max bytes must be positive: %w", ErrConfig)
+		return nil, fmt.Errorf("identity max bytes must be positive: %w", ErrConfig.Field("MaxBytes", configerr.OutOfRange))
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now

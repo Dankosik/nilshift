@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	js "github.com/nats-io/nats.go/jetstream"
+
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func TestRetryDelayFollowsDurable(t *testing.T) {
@@ -34,11 +36,11 @@ func TestSubscriberFailClosedOnNilAndCanceledStartup(t *testing.T) {
 	expired, expireCancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer expireCancel()
 
-	if err := CheckAccess(t.Context(), &pgxpool.Pool{}, ""); !errors.Is(err, ErrConfig) {
-		t.Fatalf("CheckAccess(empty query) = %v, want ErrConfig", err)
+	if err := CheckAccess(t.Context(), &pgxpool.Pool{}, ""); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("CheckAccess(empty query) = %v, want configerr.ErrAssembly", err)
 	}
-	if err := CheckAccess(t.Context(), &pgxpool.Pool{}, "   \t\n"); !errors.Is(err, ErrConfig) {
-		t.Fatalf("CheckAccess(blank query) = %v, want ErrConfig", err)
+	if err := CheckAccess(t.Context(), &pgxpool.Pool{}, "   \t\n"); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("CheckAccess(blank query) = %v, want configerr.ErrAssembly", err)
 	}
 	if err := CheckAccess(t.Context(), nil, "SELECT true"); !errors.Is(err, ErrAccess) {
 		t.Fatalf("CheckAccess(nil pool) = %v, want ErrAccess", err)
@@ -182,14 +184,14 @@ func TestProcessAndTransactFailClosedOnNilDependencies(t *testing.T) {
 	noopWork := func(pgx.Tx) error { return nil }
 	finalDelivery := Delivery{Final: true}
 
-	if err := Process(t.Context(), &pgxpool.Pool{}, finalDelivery, nil); !errors.Is(err, ErrConfig) {
-		t.Fatalf("Process(nil apply) = %v, want ErrConfig", err)
+	if err := Process(t.Context(), &pgxpool.Pool{}, finalDelivery, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("Process(nil apply) = %v, want configerr.ErrAssembly", err)
 	}
 	if err := Process(t.Context(), nil, finalDelivery, noopApply); !errors.Is(err, ErrAccess) {
 		t.Fatalf("Process(nil pool) = %v, want ErrAccess", err)
 	}
-	if err := Transact(t.Context(), &pgxpool.Pool{}, nil); !errors.Is(err, ErrConfig) {
-		t.Fatalf("Transact(nil work) = %v, want ErrConfig", err)
+	if err := Transact(t.Context(), &pgxpool.Pool{}, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("Transact(nil work) = %v, want configerr.ErrAssembly", err)
 	}
 	if err := Transact(t.Context(), nil, noopWork); !errors.Is(err, ErrAccess) {
 		t.Fatalf("Transact(nil pool) = %v, want ErrAccess", err)

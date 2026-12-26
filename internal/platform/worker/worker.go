@@ -16,6 +16,7 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 )
 
@@ -26,7 +27,7 @@ const (
 )
 
 var (
-	ErrConfig       = errors.New("worker_config_invalid")
+	ErrConfig       = configerr.New("worker")
 	ErrStartup      = errors.New("worker_startup_failed")
 	ErrDrainTimeout = errors.New("job_drain_timeout")
 )
@@ -45,7 +46,7 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		return err
 	}
 	if run == nil {
-		return ErrConfig
+		return configerr.ErrAssembly
 	}
 
 	var telCfg telemetry.Config
@@ -139,14 +140,14 @@ func LoadConfig[C any](ctx context.Context, serviceName, defaultFile string, arg
 	var zero C
 	file, err := service.ParseConfigFlag(serviceName, defaultFile, args)
 	if err != nil {
-		return zero, ErrConfig
+		return zero, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
 	cfg, err := service.Load[C](file)
 	if err != nil {
-		return zero, ErrConfig
+		return zero, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
 	return cfg, nil
 }

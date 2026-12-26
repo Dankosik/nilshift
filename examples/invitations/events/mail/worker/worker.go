@@ -14,6 +14,7 @@ import (
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 )
 
@@ -30,7 +31,7 @@ type Config struct {
 
 func RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
 	if pool == nil {
-		return jobs.ErrConfig
+		return configerr.ErrAssembly
 	}
 	maxWorkers, err := mailworker.ResolveWorkerCount(cfg.MaxWorkers)
 	if err != nil {
@@ -43,11 +44,11 @@ func RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
 	defer sender.CloseIdleConnections()
 	prepareTimeout := cfg.Source.Timeout()
 	if mailworker.ValidateTimeouts(prepareTimeout, sender.Timeout()) != nil {
-		return jobs.ErrConfig
+		return jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.Conflict)
 	}
 	conn, err := mailsource.Connect(cfg.Source, cfg.WorkloadTLS)
 	if err != nil {
-		return jobs.ErrConfig
+		return err
 	}
 	defer func() { _ = conn.Close() }()
 	source := invmailv1.NewInvitationsMailServiceClient(conn)

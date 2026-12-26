@@ -19,6 +19,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
@@ -90,8 +91,8 @@ func TestRunLifecycleAndDrainTimeoutLeakGuard(t *testing.T) {
 	})
 
 	t.Run("rejects_nil_run_and_canceled_context", func(t *testing.T) {
-		if err := worker.Run(t.Context(), opts, nil); !errors.Is(err, worker.ErrConfig) {
-			t.Fatalf("nil run returned %v, want ErrConfig", err)
+		if err := worker.Run(t.Context(), opts, nil); !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
+			t.Fatalf("nil run returned %v, want ErrAssembly", err)
 		}
 		canceled, cancel := context.WithCancel(t.Context())
 		cancel()

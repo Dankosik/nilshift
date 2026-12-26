@@ -19,6 +19,8 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	identity "example.com/backend/internal/platform/identity/bearer"
+
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const (
@@ -93,28 +95,34 @@ func (*Exchanger) LogValue() slog.Value { return slog.StringValue("[redacted]") 
 
 func NewExchanger(trust *identity.Trust, cfg ExchangerConfig) (*Exchanger, error) {
 	if trust == nil || trust.Issuer() == "" {
-		return nil, fmt.Errorf("token exchange requires an initialized trust source: %w", identity.ErrConfig)
+		return nil, fmt.Errorf("token exchange requires an initialized trust source: %w", configerr.ErrAssembly)
 	}
-	if !identity.ValidStrictName(cfg.ClientID) || strings.TrimSpace(cfg.ClientSecret) == "" {
-		return nil, fmt.Errorf("token exchange requires client credentials: %w", identity.ErrConfig)
+	if !identity.ValidStrictName(cfg.ClientID) {
+		return nil, identity.ErrConfig.Field("ClientID", configerr.Invalid)
 	}
-	if cfg.Timeout <= 0 || cfg.MaxBytes <= 0 {
-		return nil, fmt.Errorf("token exchange requires positive timeout and size limit: %w", identity.ErrConfig)
+	if strings.TrimSpace(cfg.ClientSecret) == "" {
+		return nil, identity.ErrConfig.Field("ClientSecret", configerr.Required)
+	}
+	if cfg.Timeout <= 0 {
+		return nil, identity.ErrConfig.Field("Timeout", configerr.OutOfRange)
+	}
+	if cfg.MaxBytes <= 0 {
+		return nil, identity.ErrConfig.Field("MaxBytes", configerr.OutOfRange)
 	}
 	if len(cfg.Targets) == 0 {
-		return nil, fmt.Errorf("delegation exchanger requires at least one target: %w", identity.ErrConfig)
+		return nil, identity.ErrConfig.Field("Targets", configerr.Required)
 	}
 	targets := make(map[string]frozenTarget, len(cfg.Targets))
 	for name, target := range cfg.Targets {
 		if strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name {
-			return nil, fmt.Errorf("delegation target name %q must be non-empty and trimmed: %w", name, identity.ErrConfig)
+			return nil, identity.ErrConfig.Field("Targets", configerr.Invalid)
 		}
 		profile := identity.DelegatedProfile{DelegatorClientID: cfg.ClientID, Audience: target.Audience}
 		if err := profile.Validate(); err != nil {
-			return nil, fmt.Errorf("delegation target %q: %w", name, err)
+			return nil, err
 		}
 		if target.AudienceScope != "" && !validDelegationScope(target.AudienceScope) {
-			return nil, fmt.Errorf("delegation target %q has invalid audience scope: %w", name, identity.ErrConfig)
+			return nil, identity.ErrConfig.Field("AudienceScope", configerr.Invalid)
 		}
 		targets[name] = frozenTarget{name: name, profile: profile, audienceScope: target.AudienceScope}
 	}

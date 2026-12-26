@@ -30,6 +30,7 @@ import (
 
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
@@ -127,7 +128,11 @@ func TestProtectedStartup(t *testing.T) {
 		{mw: unreadyMW},
 		{mw: unreadyMW, ready: unreadyCheck},
 	} {
-		if s, err := web.NewWithAuth(t.Context(), c, http.NotFoundHandler(), invalid.mw, invalid.ready, web.WithTLS(files)); s != nil || !errors.Is(err, web.ErrTrust) {
+		want := web.ErrTrust
+		if invalid.mw == nil || invalid.ready == nil {
+			want = configerr.ErrAssembly
+		}
+		if s, err := web.NewWithAuth(t.Context(), c, http.NotFoundHandler(), invalid.mw, invalid.ready, web.WithTLS(files)); s != nil || !errors.Is(err, want) {
 			t.Errorf("missing or unready verifier did not block startup: (%v, %v)", s, err)
 		}
 	}
@@ -157,7 +162,7 @@ func TestProtectedStartup(t *testing.T) {
 			t.Fatal(err)
 		}
 		invalid := web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"}
-		if s, err := web.NewWithAuth(t.Context(), c, http.NotFoundHandler(), mw, alwaysReady, web.WithTLS(invalid)); s != nil || !errors.Is(err, web.ErrTrust) {
+		if s, err := web.NewWithAuth(t.Context(), c, http.NotFoundHandler(), mw, alwaysReady, web.WithTLS(invalid)); s != nil || !errors.Is(err, web.ErrConfig) || errors.Is(err, web.ErrTrust) {
 			t.Errorf("accepted server identity with time offset %v", offset)
 		}
 	}

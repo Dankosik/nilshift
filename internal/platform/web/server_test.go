@@ -1434,8 +1434,8 @@ func TestNewProtectedTrustAndHealthProbeBoundaries(t *testing.T) {
 		{"dir_as_key", web.TLS{CertFile: validFiles.CertFile, KeyFile: dir}},
 	} {
 		t.Run("trust/"+tc.name, func(t *testing.T) {
-			if _, err := web.NewWithAuth(t.Context(), httpsCfg, http.NewServeMux(), authMW, authReady, web.WithTLS(tc.files)); !errors.Is(err, web.ErrTrust) {
-				t.Fatalf("NewWithAuth(%s) = %v, want ErrTrust", tc.name, err)
+			if _, err := web.NewWithAuth(t.Context(), httpsCfg, http.NewServeMux(), authMW, authReady, web.WithTLS(tc.files)); !errors.Is(err, web.ErrConfig) || errors.Is(err, web.ErrTrust) {
+				t.Fatalf("NewWithAuth(%s) = %v, want ErrConfig", tc.name, err)
 			}
 		})
 	}

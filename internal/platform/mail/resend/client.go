@@ -31,7 +31,7 @@ const (
 	maxRetryAfter    = time.Hour
 )
 
-const ErrConfig = configerr.ProviderError(providerName)
+var ErrConfig = configerr.New(providerName)
 
 type Config struct {
 	BaseURL              string `json:"BaseURL" yaml:"BaseURL"`
@@ -65,25 +65,28 @@ func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 func New(cfg Config) (*Client, error) {
 	baseURL, err := parseBaseURL(cmp.Or(cfg.BaseURL, defaultBaseURL))
 	if err != nil {
-		return nil, ErrConfig.Field("BaseURL")
+		return nil, ErrConfig.Field("BaseURL", configerr.Invalid)
 	}
 	if mail.ParseSender(cfg.From) == nil {
-		return nil, ErrConfig.Field("From")
+		return nil, ErrConfig.Field("From", configerr.Invalid)
 	}
 	if cfg.ReplyTo != "" && mail.ParseSender(cfg.ReplyTo) == nil {
-		return nil, ErrConfig.Field("ReplyTo")
+		return nil, ErrConfig.Field("ReplyTo", configerr.Invalid)
 	}
 	timeout, ok := mail.ResolveSendTimeoutMillis(cfg.RequestTimeoutMillis)
 	if !ok {
-		return nil, ErrConfig.Field("RequestTimeoutMillis")
+		return nil, ErrConfig.Field("RequestTimeoutMillis", configerr.OutOfRange)
 	}
 	apiKey, err := secretfile.Read(cfg.APIKeyFile)
-	if err != nil || !strict.CleanText(apiKey) {
-		return nil, ErrConfig.Field("APIKeyFile")
+	if err != nil {
+		return nil, ErrConfig.File("APIKeyFile", err, secretfile.ErrInvalid)
+	}
+	if !strict.CleanText(apiKey) {
+		return nil, ErrConfig.Field("APIKeyFile", configerr.Invalid)
 	}
 	roots, err := tlsroots.Load(cmp.Or(cfg.CAFile, tlsroots.System))
 	if err != nil {
-		return nil, ErrConfig.Field("CAFile")
+		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	baseTransport := &http.Transport{
 		Proxy:                 nil,
