@@ -11,8 +11,8 @@ import (
 )
 
 var (
-	ErrAccount     = errors.New("Stripe account mismatch")
-	ErrUnavailable = errors.New("Stripe inquiry unavailable")
+	ErrAccount     = errors.New("unexpected Stripe account")
+	ErrUnavailable = errors.New("unable to query Stripe")
 )
 
 type boundedTransport struct {
