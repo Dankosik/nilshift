@@ -13,15 +13,16 @@ if [[ $# -eq 2 ]]; then
 fi
 
 cp dev/typescript/*.ts "$stage/"
-for service in invitations invitations/jobs payments; do
+for service in invitations invitations/jobs payments tickets; do
   spec="examples/$service/api/openapi.yaml"
   types="$stage/${service//\//-}.d.ts"
   "$generate" "$spec" -o "$types"
   "$generate" "$spec" -o "$types" --check
 done
 "$stage/node_modules/.bin/tsc" -p "$stage"
+node --test "$stage/export.test.ts"
 export TYPESCRIPT_DIR="$stage"
-for service in invitations payments; do
+for service in invitations payments tickets; do
   go run ./dev/checknoskip -- go test -race -count=1 -tags=integration,typescript \
     -run '^TestTypeScriptClient$' -timeout=3m "./examples/$service/integration"
 done

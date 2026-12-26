@@ -14,6 +14,8 @@ func TestJobReasonCodes(t *testing.T) {
 		{reason.ErrRetryable, "mail_retryable"},
 		{reason.ErrPermanent, "mail_permanent"},
 		{reason.ErrRateLimited, "mail_rate_limited"},
+		{reason.ErrDailyQuota, "mail_daily_quota_exceeded"},
+		{reason.ErrMonthlyQuota, "mail_monthly_quota_exceeded"},
 		{reason.ErrRenderFailed, "mail_render_failed"},
 		{reason.ErrRecipientMissing, "mail_recipient_missing"},
 		{reason.ErrSourceUnavailable, "mail_source_unavailable"},
