@@ -22,12 +22,12 @@ func run(args []string) int {
 	defer stop()
 	path, err := service.ParseConfigFlag("paystripe-api", "", args)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, app.ErrConfig)
+		fmt.Fprintln(os.Stderr, app.Failure(err))
 		return 1
 	}
 	cfg, err := service.Load[app.StripeConfig](path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, app.ErrConfig)
+		fmt.Fprintln(os.Stderr, app.Failure(err))
 		return 1
 	}
 	if err := app.RunStripe(ctx, cfg); err != nil {

@@ -47,6 +47,8 @@ Never treat connection-pool exhaustion as a SQL error, and never raise pool limi
 
 ## Jobs and delivery recovery
 
+For signed deliveries, distinguish [a receipt awaiting a decision](webhook-redrive.md) from [a missing notification](webhook-gaps.md). Start with the verified source and event identity. Stop both recovery paths if local history may have rolled back.
+
 Inspect authoritative state before authorizing any repair—never mutate queue rows manually or auto-replay malformed records:
 
 * **Stalled or exhausted local jobs:** Check maintenance leader liveness, overdue queue age, and retained discarded or cancelled rows directly in the owning database. Separate transient pre-dispatch failures from post-dispatch uncertainty.
@@ -108,6 +110,8 @@ Drain all settlement and reconciliation workers and disable restarts of older bi
 Run the release migrator, refresh the diagnostic view and its owner's column grants, and verify the backlog before starting the new workers. If the lock times out, remove the contention and rerun the migrator. Once independent polling deadlines exist, recover with a compatible worker or repair forward. Keep older workers stopped.
 
 ### Overdue payments
+
+A dispute about a payment blocks dispatch, polling decisions and targeted reconciliation on that payment. An ordinary review marker alone still permits targeted reconciliation. Inspect the dispute alongside the original fact. A dispute about the contents of a webhook stops that receipt only. Independent inquiry may still establish the payment outcome.
 
 Confirmed processing keeps the reservation held. The settlement worker defers its next status inquiry without spending a retry attempt. A provider adapter can specify a positive delay with each processing response. Otherwise the worker uses the service default. Choose a delay that fits provider limits and the number of payments in flight.
 

@@ -48,7 +48,10 @@ LEFT JOIN app.payment_disputes AS d ON d.payment_id = p.payment_id
 LEFT JOIN LATERAL (
     SELECT j.id, j.state, j.attempt, j.max_attempts, j.metadata
     FROM app.river_job AS j
-    WHERE j.kind = 'payment_settle_v1' AND j.queue = 'payments'
+    WHERE (
+        (j.kind = 'payment_settle_v1' AND j.queue = 'payments')
+        OR (j.kind = 'stripe_settle_v1' AND j.queue = 'stripe_payments')
+    )
         AND (p.river_job_id IS NULL OR j.id = p.river_job_id)
         AND j.args @> jsonb_build_object('payment_id', p.payment_id::text)
     ORDER BY j.id DESC

@@ -12,6 +12,7 @@ import (
 
 	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/secretfile"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
@@ -34,9 +35,12 @@ func newTestClient(ctx context.Context, source stripehook.Source, apiKeyFile str
 		return nil, ErrAccount
 	}
 	key, err := secretfile.Read(apiKeyFile)
+	if err != nil {
+		return nil, stripehook.ErrConfig.File("APIKeyFile", err, secretfile.ErrInvalid)
+	}
 	token, ok := strings.CutPrefix(key, "rk_test_")
-	if err != nil || !ok || token == "" || !strict.CleanText(token) || strings.ContainsFunc(token, unicode.IsSpace) {
-		return nil, stripehook.ErrConfig.Field("APIKeyFile")
+	if !ok || token == "" || !strict.CleanText(token) || strings.ContainsFunc(token, unicode.IsSpace) {
+		return nil, stripehook.ErrConfig.Field("APIKeyFile", configerr.Invalid)
 	}
 	return newClient(ctx, source.AccountID, key, transport)
 }

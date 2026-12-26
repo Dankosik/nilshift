@@ -19,9 +19,8 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-const ErrConfig = configerr.ProviderError("stripe")
-
 var (
+	ErrConfig       = configerr.New("stripe")
 	ErrUntrusted    = errors.New("untrusted Stripe delivery")
 	ErrEnvelope     = errors.New("invalid Stripe notification envelope")
 	ErrUnsubscribed = errors.New("unsubscribed Stripe event type")
@@ -73,17 +72,20 @@ func (*Verifier) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Verifier, error) {
 	if !ValidAccountID(cfg.Source.AccountID) || !token(cfg.Source.Scope) {
-		return nil, ErrConfig.Field("Source")
+		return nil, ErrConfig.Field("Source", configerr.Invalid)
 	}
 	if len(cfg.SecretFiles) == 0 {
-		return nil, ErrConfig.Field("SecretFiles")
+		return nil, ErrConfig.Field("SecretFiles", configerr.Required)
 	}
 	v := &Verifier{source: cfg.Source}
 	for _, path := range cfg.SecretFiles {
 		secret, err := secretfile.Read(path)
+		if err != nil {
+			return nil, ErrConfig.File("SecretFiles", err, secretfile.ErrInvalid)
+		}
 		key, ok := strings.CutPrefix(secret, "whsec_")
-		if err != nil || !ok || !token(key) {
-			return nil, ErrConfig.Field("SecretFiles")
+		if !ok || !token(key) {
+			return nil, ErrConfig.Field("SecretFiles", configerr.Invalid)
 		}
 		v.secrets = append(v.secrets, secret)
 	}

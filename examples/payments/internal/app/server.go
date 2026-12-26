@@ -109,7 +109,7 @@ type StripeConfig struct {
 
 func RunStripe(ctx context.Context, c StripeConfig) error {
 	if c.AccountID == "" {
-		return ErrConfig
+		return ErrConfig.Field("AccountID", configerr.Required)
 	}
 	return run(ctx, c.Config, paymentstate.StripeOwner, c.AccountID)
 }

@@ -38,6 +38,7 @@ import (
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/tests/fixtures/broker"
+	"example.com/backend/tests/fixtures/pgtest"
 )
 
 func TestStripeRelease(t *testing.T) {
@@ -49,6 +50,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	t.Helper()
 	ctx := t.Context()
 	f := stripeWebhook(t, events)
+	diagnostics := pgtest.DiagnosticReader(t, f.db, "payments_saga.sql")
 	var publish stripepay.Publication
 	plan := payments.StripeLocalMigrations()
 	if events {
@@ -97,12 +99,20 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	}
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, executor) })
 	want, evidence, decision := "completed", "provider_direct", "already_applied"
+	publications := 0
 	if events {
 		want, evidence, decision = "discarded", "provider_inquiry", "applied"
+		publications = 1
 	}
 	awaitSQLOrDone(t, ctx, f.db, done, wait, 20*time.Second, 25*time.Millisecond,
 		"SELECT state::text=$1 FROM app.river_job WHERE queue='stripe_payments'", want)
 	check(t, stop())
+	var visible bool
+	check(t, diagnostics.QueryRow(ctx, `SELECT payment_job_id IS NOT NULL AND payment_job_state IS NOT DISTINCT FROM $2
+		AND payment_job_attempt=1 FROM diagnostics.payments_saga WHERE payment_id=$1`, spec.PaymentID, want).Scan(&visible))
+	if !visible {
+		t.Fatal("the operator cannot locate the Stripe execution attempt")
+	}
 	body := stripeBody("evt_release", "succeeded", "pi_order")
 	f.post(t, body)
 	f.server.Close()
@@ -129,7 +139,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 		AND (SELECT count(*) FROM app.river_job WHERE queue='publish')=$3
 		FROM app.payment_facts fact JOIN app.payments p USING(payment_id)
 		JOIN app.stripe_intents i USING(payment_id) CROSS JOIN app.webhook_events e
-		WHERE p.payment_id=$1`, spec.PaymentID, evidence, map[bool]int{false: 0, true: 1}[events]).Scan(&eventID, &correct))
+		WHERE p.payment_id=$1`, spec.PaymentID, evidence, publications).Scan(&eventID, &correct))
 	if !correct || creates.Load() != 1 || confirms.Load() != 1 {
 		t.Fatalf("durable proof=%v, creates=%d confirms=%d", correct, creates.Load(), confirms.Load())
 	}

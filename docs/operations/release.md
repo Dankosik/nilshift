@@ -24,7 +24,7 @@ For local invitation mail, apply the resend migration and verify application and
 
 ### Enabling signed deliveries
 
-Fence incompatible executors first. Disable restarts, remove their database access and end old sessions. Isolate demo and test payment data, credentials and processes across every release. Verify the provider account and settlement mode separately. Only the signed payment operation belongs on the external listener. Keep local payment commands private.
+Fence incompatible executors first, including any writer that can settle a disputed payment. Disable restarts, remove their database access and end old sessions. Isolate demo and test payment data, credentials and processes across every release. Verify the provider account and settlement mode separately. Only the signed payment operation belongs on the external listener. Keep local payment commands private.
 
 Apply additive migrations and verify both runtime roles. Test readers against retained projections and job kinds, including cancelled, exhausted and completed jobs. Exercise worker restart and maintenance leadership transfer before admitting a new delivery. Check that the first processing observation keeps its original polling deadline independently of dispatch permission.
 

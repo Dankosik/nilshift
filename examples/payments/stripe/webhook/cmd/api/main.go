@@ -10,6 +10,7 @@ import (
 
 	"example.com/backend/examples/payments/stripe/webhook"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func main() {
@@ -21,17 +22,19 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	path, err := service.ParseConfigFlag("payments-stripe-webhook", "", args)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "configuration_invalid")
-		return 1
+	if err == nil {
+		var cfg webhook.Config
+		cfg, err = service.Load[webhook.Config](path)
+		if err == nil {
+			err = webhook.Run(ctx, cfg)
+		}
 	}
-	cfg, err := service.Load[webhook.Config](path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "configuration_invalid")
-		return 1
-	}
-	if err := webhook.Run(ctx, cfg); err != nil {
-		fmt.Fprintln(os.Stderr, "webhook_server_failed")
+		reason, ok := configerr.Diagnostic(err)
+		if !ok {
+			reason = "webhook_server_failed"
+		}
+		fmt.Fprintln(os.Stderr, reason)
 		return 1
 	}
 	return 0

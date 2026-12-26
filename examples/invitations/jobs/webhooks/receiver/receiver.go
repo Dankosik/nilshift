@@ -15,6 +15,7 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/secretfile"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/webhook/ingest"
 )
 
@@ -31,18 +32,18 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, extra *proc.Scope) 
 	}
 	recipients, err := c.Source.Open()
 	if err != nil {
-		return bearerapi.Checks{}, bearerapi.ErrConfig
+		return bearerapi.Checks{}, bearerapi.ErrConfig.Field("Source", configerr.Invalid)
 	}
 	secrets := make([]string, len(c.SigningSecretFiles))
 	for i, path := range c.SigningSecretFiles {
 		secrets[i], err = secretfile.Read(path)
 		if err != nil {
-			return bearerapi.Checks{}, bearerapi.ErrConfig
+			return bearerapi.Checks{}, bearerapi.ErrConfig.File("SigningSecretFiles", err, secretfile.ErrInvalid)
 		}
 	}
 	endpoint, err := resendhook.New(recipients, secrets...)
 	if err != nil {
-		return bearerapi.Checks{}, bearerapi.ErrConfig
+		return bearerapi.Checks{}, bearerapi.ErrConfig.Field("SigningSecretFiles", configerr.Invalid)
 	}
 	checks.SignedPOST = func(ctx context.Context) (string, http.Handler, error) {
 		handler, err := ingest.New(ctx, pool, c.MaxBytes, app.Options().WriteReserve, verify(endpoint), recipients.Equivalent)
