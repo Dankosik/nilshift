@@ -211,6 +211,7 @@ func TestCacheAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientRejectsInvalidConfig"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientAppliesCustomTimeouts"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCacheAside"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestCloseDetachedPreview"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewSingleflightCoalescingAndCancellation"},
 	)
 }

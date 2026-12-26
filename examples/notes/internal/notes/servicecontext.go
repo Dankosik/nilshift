@@ -91,14 +91,30 @@ func (s *ServiceContext) Close(parent context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), web.CleanupTimeout)
 	defer cancel()
-	s.Preview.Wait()
-	var err error
-	if s.cache != nil {
-		if err = s.cache.Close(); err != nil {
-			slog.Error("notes shutdown", slog.String("phase", "cache_close_failed"))
-		} else {
-			slog.Info("notes shutdown", slog.String("phase", "cache_closed"))
+	done := make(chan error, 1)
+	go func() {
+		s.Preview.Wait()
+		if ctx.Err() != nil {
+			return
 		}
+		slog.Info("notes shutdown", slog.String("phase", "users_done"))
+		if s.cache == nil {
+			done <- nil
+			return
+		}
+		done <- s.cache.Close()
+	}()
+	var err error
+	select {
+	case <-ctx.Done():
+		slog.Error("notes shutdown", slog.String("phase", "cleanup_timeout"))
+		return ctx.Err()
+	case err = <-done:
+	}
+	if err != nil {
+		slog.Error("notes shutdown", slog.String("phase", "cache_close_failed"))
+	} else if s.cache != nil {
+		slog.Info("notes shutdown", slog.String("phase", "cache_closed"))
 	}
 	if s.Notes.DB != nil {
 		if closeErr := postgres.ClosePool(ctx, s.Notes.DB); closeErr != nil {

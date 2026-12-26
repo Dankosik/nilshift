@@ -29,7 +29,7 @@ func Main(file string, spaceID, actor int64, allowed func() bool) {
 	}
 }
 
-func run(file string, spaceID, actor int64, allowed func() bool) (err error) {
+func run(file string, spaceID, actor int64, allowed func() bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -52,17 +52,11 @@ func run(file string, spaceID, actor int64, allowed func() bool) (err error) {
 	if err != nil {
 		return errors.Join(err, svcCtx.Close(ctx))
 	}
-	defer func() {
-		if errors.Is(err, web.ErrDrainTimeout) {
-			return
-		}
-		err = errors.Join(err, svcCtx.Close(ctx))
-		slog.Info("notes shutdown", slog.String("phase", "logger_closing"))
-	}()
-	if err := server.Serve(ctx); err != nil {
+	err = server.Serve(ctx)
+	if errors.Is(err, web.ErrDrainTimeout) {
 		return err
 	}
-	svcCtx.Preview.Wait()
-	slog.Info("notes shutdown", slog.String("phase", "users_done"))
-	return nil
+	err = errors.Join(err, svcCtx.Close(ctx))
+	slog.Info("notes shutdown", slog.String("phase", "logger_closing"))
+	return err
 }

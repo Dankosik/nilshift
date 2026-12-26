@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -13,10 +14,10 @@ import (
 )
 
 const (
-	displayTTL    = 2 * time.Second
-	getTimeout    = 120 * time.Millisecond
-	sourceTimeout = 450 * time.Millisecond
-	writeTimeout  = 90 * time.Millisecond
+	displayTTL        = 2 * time.Second
+	getTimeout        = 120 * time.Millisecond
+	sharedLoadTimeout = readBudget
+	writeTimeout      = 90 * time.Millisecond
 )
 
 var ErrPermission = errors.New("display permission denied")
@@ -78,36 +79,38 @@ func (p *Preview) Show(ctx context.Context, id int64, allowed func() bool) (Note
 	}
 	key := displayKey(p.spaceID, id)
 	note, disposition := p.getCached(ctx, key, id)
-	if disposition == cacheHit {
-		if !allowed() {
-			return Note{}, ErrPermission
+	var err error
+	if disposition != cacheHit {
+		if err := ctx.Err(); err != nil {
+			return Note{}, err
 		}
-		return note, nil
+		note, err = p.waitForSharedLoad(ctx, key, id, disposition)
 	}
-	if err := ctx.Err(); err != nil {
-		return Note{}, err
-	}
-	loaded, err := p.waitForSharedLoad(ctx, key, id, disposition)
 	if err := ctx.Err(); err != nil {
 		return Note{}, err
 	}
 	if !allowed() {
 		return Note{}, ErrPermission
 	}
-	return loaded, err
+	return note, err
 }
 
 func (p *Preview) waitForSharedLoad(ctx context.Context, key string, id int64, disposition cacheDisposition) (Note, error) {
 	p.inFlight.Add(1)
-	ch := p.group.DoChan(key, func() (any, error) {
-		sharedCtx := context.WithoutCancel(ctx)
-		loadCtx, cancel := context.WithTimeout(sharedCtx, sourceTimeout)
+	ch := p.group.DoChan(key, func() (result any, err error) {
+		defer func() {
+			if recover() != nil {
+				slog.Error("notes display", slog.String("outcome", "panic"))
+				result, err = nil, errors.New("display load failed")
+			}
+		}()
+		sharedCtx, cancel := context.WithTimeout(context.Background(), sharedLoadTimeout)
 		defer cancel()
 		load := p.load
 		if load == nil {
 			load = (Notes{}).Get
 		}
-		loaded, err := load(loadCtx, id)
+		loaded, err := load(sharedCtx, id)
 		if err != nil {
 			return Note{}, err
 		}
@@ -164,6 +167,9 @@ func (p *Preview) setCached(ctx context.Context, key string, id int64, note Note
 	}
 	setCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
+	if setCtx.Err() != nil {
+		return
+	}
 	_ = p.cache.Set(setCtx, key, raw, displayTTL).Err()
 }
 
