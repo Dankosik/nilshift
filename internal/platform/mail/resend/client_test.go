@@ -224,12 +224,21 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		}
 	})
 
+	captureLimits := func(t *testing.T) *bytes.Buffer {
+		t.Helper()
+		var logs bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		return &logs
+	}
 	for _, tc := range []struct {
 		header string
 		want   time.Duration
 	}{
 		{"4", 4 * time.Second},
 		{"7200", 2 * time.Hour},
+		{"9223372036", 9223372036 * time.Second},
 		{"9223372037", math.MaxInt64},
 		{"184467440737095516160", math.MaxInt64},
 		{"184467440737095516160x", 0},
@@ -240,6 +249,8 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 		{"", 0},
 	} {
 		t.Run("rate_limit_429_"+tc.header, func(t *testing.T) {
+			reader := oteltest.RecordMetrics(t)
+			logs := captureLimits(t)
 			_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Retry-After", tc.header)
@@ -256,6 +267,14 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			rl, ok := errors.AsType[*mail.RateLimitError](err)
 			if !ok || !errors.Is(err, mail.ErrRateLimited) || rl.Kind != mail.RequestRate || rl.RetryAfter != tc.want {
 				t.Fatalf("Send(429) = %+v, want delay %v", rl, tc.want)
+			}
+			if tc.want == 0 {
+				if !strings.Contains(logs.String(), `"level":"WARN"`) {
+					t.Fatal("expected a warning for a rate limit without a usable delay")
+				}
+				if _, recorded := oteltest.CollectMetrics(t, reader)["mail_provider_retry_after_seconds"]; recorded {
+					t.Fatal("unusable Retry-After recorded as a provider delay")
+				}
 			}
 		})
 	}
@@ -294,10 +313,7 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
-			var logs bytes.Buffer
-			prev := slog.Default()
-			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-			t.Cleanup(func() { slog.SetDefault(prev) })
+			logs := captureLimits(t)
 			_, cfg, _ := newTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Retry-After", "7200")
