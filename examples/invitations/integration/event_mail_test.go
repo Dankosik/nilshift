@@ -164,7 +164,7 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 			Stream:      contract.Stream,
 			Subject:     contract.Created.Subject,
 			CheckAccess: mailsub.CheckAccess,
-			Apply:       func(string) (inbox.Apply, error) { return mailsub.NewApply() },
+			Apply:       func(string) (inbox.Handler, error) { return mailsub.NewApply() },
 		},
 		generation: uuid.New().String(),
 	}

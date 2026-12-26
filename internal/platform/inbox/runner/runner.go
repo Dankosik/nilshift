@@ -54,7 +54,7 @@ type Subscriber struct {
 	Stream      string
 	Subject     string
 	CheckAccess func(context.Context, *pgxpool.Pool) error
-	Apply       func(logicalConsumer string) (inbox.Apply, error)
+	Apply       func(logicalConsumer string) (inbox.Handler, error)
 }
 
 func (s Subscriber) Main(defaultConfig string) {
@@ -95,7 +95,7 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 	if err != nil {
 		return err
 	}
-	if apply == nil {
+	if !apply.Valid() {
 		return configerr.ErrAssembly
 	}
 	var subscriber *inbox.Subscriber

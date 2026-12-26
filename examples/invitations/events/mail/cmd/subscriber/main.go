@@ -14,7 +14,7 @@ func mailSubscriber() runner.Subscriber {
 		Stream:      contract.Stream,
 		Subject:     contract.Created.Subject,
 		CheckAccess: subscriber.CheckAccess,
-		Apply: func(string) (inbox.Apply, error) {
+		Apply: func(string) (inbox.Handler, error) {
 			return subscriber.NewApply()
 		},
 	}

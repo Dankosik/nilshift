@@ -68,8 +68,8 @@ func checkSubscription(consumer js.Consumer, logicalConsumer, generation string)
 	return info, maxDeliver, nil
 }
 
-func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsumer, generation string, apply Apply) error {
-	if s == nil || s.pool == nil || apply == nil {
+func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsumer, generation string, apply Handler) error {
+	if s == nil || s.pool == nil || !apply.Valid() {
 		return configerr.ErrAssembly
 	}
 	info, maxDeliver, err := checkSubscription(consumer, logicalConsumer, generation)
@@ -126,7 +126,7 @@ func retryDelay(cfg *js.ConsumerConfig, attempt uint64) time.Duration {
 	return delay - rand.N(min(delay/10, delay-HandlerBudget)) //nolint:gosec // G404: non-security retry jitter
 }
 
-func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, cfg *js.ConsumerConfig, attempt uint64, apply Apply) (failure error) {
+func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, cfg *js.ConsumerConfig, attempt uint64, apply Handler) (failure error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), HandlerBudget)
 	defer cancel()
 	retry := attempt > 1
