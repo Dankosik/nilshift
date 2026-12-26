@@ -36,6 +36,12 @@ Separate four failure classes before acting—each requires a different response
 * **Dependency or trust-source failure:** Required upstream peer, identity provider, or authorization store timed out or became unavailable. Separate caller budget exhaustion (check upstream latency first) from peer outage; optional preview paths may degrade explicitly while required operations fail closed.
 * **Unknown write outcome:** Connection drop or timeout occurred after commit dispatch (or on an unconfirmed downstream write). Never infer rollback from a timeout or generic error—correlate via operation reference across logs or authoritative primary receipts, and recover strictly by retrying the original request under its original idempotency key.
 
+## Worker probes
+
+Choose how to observe the worker and who can reach diagnostics. Workers open no diagnostic listener by default. If a profile requires a listener, it must bind before work starts. A bind failure prevents intake. Unexpected listener loss withdraws readiness and starts a bounded shutdown. Configure the supervisor to restart a failed process.
+
+While the process is running, a missing grant or disconnected broker can make it unready without pausing consumption. Check the worker and API independently. Broker connectivity alone cannot confirm permission to publish the next event. After restoring access, verify readiness on the same process, follow a new operation to completion and reconcile outstanding work separately. Inspect exhausted attempts, delivery deadlines and provider evidence before retrying an uncertain send or charge.
+
 ## Database and pool failures
 
 Never treat connection-pool exhaustion as a SQL error, and never raise pool limits above cluster connection budgets (which must cover overlapping rollout replicas, workers, dedicated listener sessions, migrations, and operator reserve):

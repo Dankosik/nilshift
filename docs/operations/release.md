@@ -24,6 +24,10 @@ For local invitation mail, apply the resend migration and verify application and
 
 ## Rollout, rollback, and forward repair
 
+Before routing by a new probe, compare its result with real operations under each runtime role. Exercise both existing sessions and fresh connections. Keep healthy predecessors serving until the replacement passes. Verify failover, pooler behavior and supervisor timing in the target environment.
+
+For a probe-only release, restore the compatible binary and its configuration together. Leave schema history and queued obligations intact. Check the [payment polling upgrade](README.md#upgrading-payment-polling) before restoring a worker. Once independent polling deadlines exist, a worker that uses the dispatch deadline for inquiries is ineligible even if it can read the table.
+
 * **Expand-contract order:** Apply additive schema changes first, deploy compatible readers (including maintenance leaders and subscribers) next, enable new writers only after coexistence is verified, and contract old schemas or decoders only after rollback, backlog, quarantine, and restore windows close.
 * **Rollback cutoff:** Rolling back to a prior binary digest and configuration is safe only while the predecessor can still read and process every stored field, receipt, job, and event written since upgrade. The first incompatible write closes the rollback window.
 * **Forward repair:** Once rollback is unsafe, fence or pause affected writers, preserve all durable state and ledgers, and ship a verified forward corrective release. Never edit receipts or queue history manually to force compatibility.
