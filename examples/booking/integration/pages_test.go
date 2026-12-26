@@ -51,10 +51,17 @@ func TestBookingReservationPages(t *testing.T) {
 			header string
 			values []string
 		}{
-			{"Page-Size", []string{""}}, {"Page-Size", []string{"1", "1"}}, {"Page-Size", []string{"1, 1"}},
-			{"Page-Size", []string{"0"}}, {"Page-Size", []string{"-1"}}, {"Page-Size", []string{"101"}},
-			{"Page-Size", []string{"9223372036854775808"}}, {"Page-Size", []string{"1.5"}},
-			{"Page-Token", []string{""}}, {"Page-Token", []string{"x", "y"}}, {"Page-Token", []string{"x,y"}},
+			{"Page-Size", []string{""}},
+			{"Page-Size", []string{"1", "1"}},
+			{"Page-Size", []string{"1, 1"}},
+			{"Page-Size", []string{"0"}},
+			{"Page-Size", []string{"-1"}},
+			{"Page-Size", []string{"101"}},
+			{"Page-Size", []string{"9223372036854775808"}},
+			{"Page-Size", []string{"1.5"}},
+			{"Page-Token", []string{""}},
+			{"Page-Token", []string{"x", "y"}},
+			{"Page-Token", []string{"x,y"}},
 			{"Idempotency-Key", []string{""}},
 		} {
 			r := request()
