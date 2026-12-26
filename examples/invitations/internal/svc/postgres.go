@@ -42,9 +42,15 @@ func (inv Invitations) db() postgres.Operation {
 	}
 }
 
+const requiredColumnSQL = `attnotnull AND EXISTS (
+	SELECT FROM pg_catalog.pg_constraint
+	WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+		AND contype = 'n' AND conenforced AND convalidated
+)`
+
 func (inv Invitations) CheckSchema(ctx context.Context) error {
 	return inv.observer().CheckPredicate(ctx, "schema", `SELECT count(*) = 22 FROM pg_catalog.pg_attribute
-		WHERE attnotnull AND NOT attisdropped AND CASE attrelid
+		WHERE NOT attisdropped AND `+requiredColumnSQL+` AND CASE attrelid
 		WHEN 'app.invitations'::regclass THEN
 			(attname IN ('id', 'team_id', 'created_by') AND atttypid = 'uuid'::regtype)
 			OR (attname = 'email' AND atttypid = 'text'::regtype)
@@ -65,8 +71,7 @@ func (inv Invitations) CheckSchema(ctx context.Context) error {
 
 func (inv Invitations) CheckStoreAccess(ctx context.Context) error {
 	start := time.Now()
-	err := postgres.CheckPredicate(ctx, inv.DB, `SELECT NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
+	err := postgres.CheckAccess(ctx, inv.DB, `SELECT `+postgres.WritableSQL+`
 		AND has_column_privilege('app.invitations', 'id', 'INSERT')
 		AND has_column_privilege('app.invitations', 'team_id', 'INSERT')
 		AND has_column_privilege('app.invitations', 'created_by', 'INSERT')

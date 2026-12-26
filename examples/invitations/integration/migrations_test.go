@@ -4,13 +4,44 @@ package integration_test
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"testing"
 
 	"example.com/backend/examples/invitations"
+	"example.com/backend/examples/invitations/internal/svc"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 )
+
+func TestInvitationRequiredEmail(t *testing.T) {
+	site := newSite(t)
+	ctx := t.Context()
+	opened, err := svc.Profile(svc.NoDelivery).Open(site.App)
+	check(t, err)
+	t.Cleanup(opened.Close)
+	check(t, opened.CheckStartup(ctx))
+	site.exec(t, `ALTER TABLE app.invitations ALTER COLUMN email DROP NOT NULL;
+		INSERT INTO app.invitations (team_id,id,created_by,email)
+			VALUES (gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),NULL);
+		ALTER TABLE app.invitations ADD CONSTRAINT required_email NOT NULL email NOT VALID`)
+	applied, err := migrate.Run(ctx, migrate.Options{
+		Owner: "invitations", Roles: []string{"app"}, Base: invitations.Migrations(),
+		Config: site.Cluster.Config("invitations_migrator"),
+	})
+	if applied != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("unvalidated email constraint: applied=%d err=%v", applied, err)
+	}
+	if err := opened.CheckStartup(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Errorf("startup with historical NULL email: %v", err)
+	}
+	site.exec(t, `UPDATE app.invitations SET email='alex@example.test' WHERE email IS NULL;
+		ALTER TABLE app.invitations VALIDATE CONSTRAINT required_email`)
+	migrateInvitations(t, site.Cluster, invitations.Migrations(), 0)
+	site.exec(t, "ALTER TABLE app.invitations ADD COLUMN optional_note text")
+	check(t, opened.CheckStartup(ctx))
+}
 
 func TestInvitationHistory(t *testing.T) {
 	t.Run("repeat", func(t *testing.T) {

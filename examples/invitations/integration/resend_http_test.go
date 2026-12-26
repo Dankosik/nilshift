@@ -18,16 +18,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations/events/producer"
+	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/examples/invitations/internal/app"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/examples/invitations/jobs/mailapi"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/pgtest"
+	"example.com/backend/tests/fixtures/probe"
 )
 
 func (site *invitationSite) serveProfile(t *testing.T, mount bearerapi.Mount[app.Config]) *httptest.Server {
@@ -42,20 +45,21 @@ func (site *invitationSite) serveProfile(t *testing.T, mount bearerapi.Mount[app
 	check(t, err)
 	cfg := service.Server{ShutdownWaitMillis: 4000, ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, MaxBytes: 4096, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
+	var checks bearerapi.Checks
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
-		checks, err := mount(mux, site.App, app.Config{Server: cfg, TeamID: site.team}, extra)
-		if err != nil {
-			return err
-		}
-		if err := checks.Schema(t.Context()); err != nil {
-			return err
-		}
-		return checks.Access(t.Context())
+		var err error
+		checks, err = mount(mux, site.App, app.Config{Server: cfg, TeamID: site.team}, extra)
+		return err
 	})
 	t.Cleanup(resources.Close)
 	check(t, err)
+	check(t, checks.Schema(t.Context()))
+	check(t, checks.Access(t.Context()))
 	check(t, resources.CheckAccess(t.Context()))
-	server, err := web.NewWithAuth(t.Context(), cfg, mux, auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil })
+	server, err := web.NewWithAuth(t.Context(), cfg, mux, auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil },
+		web.WithReady(func(ctx context.Context) bool {
+			return checks.Access(ctx) == nil && resources.CheckAccess(ctx) == nil
+		}))
 	check(t, err)
 	api := httptest.NewTestServer(t, server)
 	api.Start()
@@ -85,12 +89,113 @@ func TestResendRequiresLocalMail(t *testing.T) {
 				site = newSite(t)
 			}
 			api := site.serveProfile(t, mount)
+			send(t, api, request(t, api, http.MethodGet, "/readyz", ""), 200, "")
 			id := create(t, api, site.signed(t, post(t, api, payload), "admin"))
+			send(t, api, site.signed(t, request(t, api, http.MethodGet, collection+"/"+id, ""), "admin"), 200, "")
 			r := request(t, api, http.MethodPost, collection+"/"+id+"/resends", "")
 			send(t, api, site.signed(t, r, "admin"), 404, "not_found")
 			site.count(t, 1)
+			if profile == "events" {
+				site.exec(t, "REVOKE INSERT (args) ON app.river_job FROM invitations_app")
+				if got := probe.Get(t.Context(), api.URL+"/readyz", 4096); got.Status != 503 {
+					t.Fatalf("events readiness without job insert: %d %v", got.Status, got.Err)
+				}
+				site.exec(t, "GRANT INSERT (args) ON app.river_job TO invitations_app")
+				send(t, api, request(t, api, http.MethodGet, "/readyz", ""), 200, "")
+			}
 		})
 	}
+}
+
+func TestResendReadiness(t *testing.T) {
+	s := newDelegationSuite(t)
+	cfg := app.Config{
+		ListenOn: freeAddress(t), TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8,
+		TLS:    web.TLS{CertFile: s.dir + "/server.pem", KeyFile: s.dir + "/server.key"},
+		TeamID: s.site.team, Postgres: s.site.Cluster.Config("invitations_app"),
+	}
+	cfg.Identity.Issuer, cfg.Identity.CAFile = s.site.issuer.Issuer, s.dir+"/oidc-ca.pem"
+	cfg.Identity.ClientID, cfg.Identity.Audience = "team-web", "team-api"
+	bin := buildBinary(t, s.dir, "jobs-api", "../jobs/cmd/api")
+	server := probe.StartProcess(t, probe.ProcessConfig{WaitDelay: 8 * time.Second}, bin, "-f", writeJSONFile(t, s.dir, "api.yaml", cfg))
+	s.waitPortal(t, server, cfg.ListenOn, 200)
+	defer s.stopChild(t, server)
+	t.Logf("Local Mail API PID %d", server.PID())
+	health := s.dialRPC(t, s.rpc1Addr, "probe.test")
+	token := s.site.issuer.SignAccess(t, map[string]any{
+		"sub": "admin", "client_id": "team-web", "aud": "team-api", "scope": "invitations.get invitations.create",
+	})
+	createAndRead := func(addr, bearer string) string {
+		t.Helper()
+		status, headers, body := s.portalPost(t, addr, bearer, `"`+uuid.New().String()+`"`, payload)
+		if status != 201 {
+			t.Fatalf("create HTTP %d: %s", status, body)
+		}
+		status, _, body = s.portalGet(t, addr, bearer, headers.Get("Location"))
+		var got api.Invitation
+		check(t, json.Unmarshal(body, &got))
+		if status != 200 || got.Email != email || headers.Get("Location") != collection+"/"+got.ID {
+			t.Fatalf("get HTTP %d: %s", status, body)
+		}
+		return got.ID
+	}
+	resend := func(id, key string, want int, code string) reply {
+		t.Helper()
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+cfg.ListenOn+collection+"/"+id+"/resends", http.NoBody)
+		check(t, err)
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Idempotency-Key", `"`+key+`"`)
+		resp, err := s.httpsClient.Do(r)
+		check(t, err)
+		return checkResponse(t, resp, want, code)
+	}
+	accept := func(id, key string) string {
+		t.Helper()
+		var got svc.ResendAccepted
+		check(t, json.Unmarshal(resend(id, key, 202, "").body, &got))
+		if got.InvitationID != id || got.RequestID == "" {
+			t.Fatalf("unexpected acceptance: %+v", got)
+		}
+		return got.RequestID
+	}
+	db := connectConn(t, s.site.Cluster.AdminDSN("invitations"))
+	old, oldKey := createAndRead(cfg.ListenOn, token), uuid.New().String()
+	previous := accept(old, oldKey)
+	fresh, newKey := createAndRead(s.portal1Addr, s.userToken), uuid.New().String()
+	for _, permission := range []string{"SELECT ON app.invitation_resend_source", "UPDATE (requested_at) ON app.invitation_resends"} {
+		s.site.exec(t, "REVOKE "+permission+" FROM invitations_app")
+		s.waitPortal(t, server, cfg.ListenOn, 503)
+		status, _, _ := s.portalGet(t, cfg.ListenOn, token, "/livez")
+		if status != 200 || !rpcclient.Ready(t.Context(), health) {
+			t.Fatalf("%s affected liveness or Create/Get RPC", permission)
+		}
+		createAndRead(s.portal1Addr, s.userToken)
+		var jobs []int64
+		check(t, db.QueryRow(t.Context(), "SELECT array_agg(id ORDER BY id) FROM app.river_job").Scan(&jobs))
+		resend(fresh, newKey, 503, "dependency_unavailable")
+		expect(t, db, `SELECT NOT EXISTS (SELECT FROM app.request_receipt WHERE idempotency_key=$1)
+			AND NOT EXISTS (SELECT FROM app.invitation_resends WHERE invitation_id=$2)
+			AND (SELECT count(*)=1 AND bool_and(delivery_key = 'invitation:' || source_id::text)
+				FROM app.mail_deliveries WHERE source_id=$2)
+			AND (SELECT array_agg(id ORDER BY id) FROM app.river_job)=$3`, newKey, fresh, jobs)
+		if accept(old, oldKey) != previous {
+			t.Fatal("resend replay lost the original request")
+		}
+		s.site.exec(t, "UPDATE app.invitations SET access_revoked=true WHERE id=$1", old)
+		resend(old, oldKey, 403, "forbidden").hides(t, previous)
+		s.site.exec(t, "UPDATE app.invitations SET access_revoked=false WHERE id=$1", old)
+		s.site.exec(t, "GRANT "+permission+" TO invitations_app")
+		s.waitPortal(t, server, cfg.ListenOn, 200)
+	}
+	requestID := accept(fresh, newKey)
+	if accept(fresh, newKey) != requestID {
+		t.Fatal("recovered resend did not replay")
+	}
+	expect(t, db, `SELECT count(*)=1 AND (SELECT count(*) FROM app.mail_deliveries WHERE source_id=$1)=2
+		FROM app.mail_deliveries d JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
+		JOIN app.invitation_resends r ON r.invitation_id=d.source_id
+		WHERE d.source_id=$1 AND d.delivery_key=$2 AND j.kind='mail_send_v1' AND d.status='pending'`,
+		fresh, "invitation:resend:"+requestID)
 }
 
 func TestResendHTTP(t *testing.T) {
