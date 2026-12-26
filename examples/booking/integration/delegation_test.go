@@ -218,7 +218,7 @@ func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed
 	booking, conn, err := bookingportal.OpenTarget(ex, unary.Destination{
 		Name: "booking", ServerName: "server.test",
 		Caller: rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
-		Target: rpcclient.Target{Target: target, TimeoutMillis: bookingRPCTimeout.Milliseconds()},
+		Peer:   rpcclient.Target{Target: target, TimeoutMillis: bookingRPCTimeout.Milliseconds()},
 		TLS: peer.TLS{
 			CAFile:   filepath.Join(dir, "ca.pem"),
 			CertFile: filepath.Join(dir, "portal.test.pem"),

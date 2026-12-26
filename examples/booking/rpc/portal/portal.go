@@ -26,7 +26,7 @@ import (
 const maxPortalBytes = 4096
 
 func OpenTarget(ex *delegation.Exchanger, dest unary.Destination, newClient func(grpc.ClientConnInterface) bookingv1.BookingServiceClient) (*unary.Target[bookingv1.BookingServiceClient], *grpc.ClientConn, error) {
-	if err := svc.ValidateWriteTimeout(dest.Target.TimeoutMillis); err != nil {
+	if err := svc.ValidateWriteTimeout(dest.Peer.TimeoutMillis); err != nil {
 		return nil, nil, err
 	}
 	return unary.Open(ex, dest, newClient)

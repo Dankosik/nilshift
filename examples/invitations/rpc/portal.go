@@ -3,6 +3,7 @@ package invitationsrpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -24,8 +25,8 @@ import (
 const maxPortalBytes = 4096
 
 func OpenTarget(ex *delegation.Exchanger, dest unary.Destination) (*unary.Target[invitationsv1.InvitationsServiceClient], *grpc.ClientConn, error) {
-	if dest.Target.TimeoutMillis <= svc.WriteReserve.Milliseconds() {
-		return nil, nil, errors.New("invitations RPC TimeoutMillis must leave time for a write")
+	if err := validateRPCWriteTimeout(dest.Peer.TimeoutMillis); err != nil {
+		return nil, nil, err
 	}
 	return unary.Open(ex, dest, invitationsv1.NewInvitationsServiceClient)
 }
@@ -41,8 +42,9 @@ func MountPortal(ctx context.Context, cfg PortalConfig, trust *identity.Trust, t
 	if !target.Valid() {
 		return nil, errors.New("invitations portal requires a delegated RPC target")
 	}
-	if cfg.Server.TimeoutMillis <= (svc.WriteReserve + budget.CallerReserve).Milliseconds() {
-		return nil, errors.New("invitations portal TimeoutMillis must leave time for a write")
+	cutoff := (svc.WriteReserve + budget.CallerReserve).Milliseconds()
+	if cfg.Server.TimeoutMillis <= cutoff {
+		return nil, fmt.Errorf("invitations portal TimeoutMillis must exceed %d ms", cutoff)
 	}
 	auth, err := identity.Bearer(trust, cfg.Profile, string(svc.GetInvitation))
 	if err != nil {

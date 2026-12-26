@@ -3,6 +3,7 @@ package invitationsrpc_test
 import (
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -66,6 +67,8 @@ func (s invitationOwner) GetInvitation(_ context.Context, req *invitationsv1.Get
 }
 
 func TestHandlerAndPortalValidation(t *testing.T) {
+	rpcCutoff := svc.WriteReserve.Milliseconds()
+	rpcTimeoutError := fmt.Sprintf("invitations RPC TimeoutMillis must exceed %d ms", rpcCutoff)
 	t.Run("handler_and_server_guards", func(t *testing.T) {
 		if _, err := invitationsrpc.NewHandler("", svc.Invitations{}); err == nil {
 			t.Fatal("accepted empty team ID")
@@ -73,13 +76,19 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 		if _, err := invitationsrpc.NewHandler(uuid.New().String(), svc.Invitations{}); err == nil {
 			t.Fatal("accepted nil database pool")
 		}
-		for _, timeout := range []int64{500, svc.WriteReserve.Milliseconds()} {
-			if _, err := invitationsrpc.NewServer(t.Context(), invitationsrpc.ServerConfig{
-				Server: service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: timeout, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
-				TeamID: uuid.New().String(),
-			}, nil, nil); err == nil || !strings.Contains(err.Error(), "TimeoutMillis") {
-				t.Fatalf("timeout=%d: got %v, want TimeoutMillis rejection", timeout, err)
+		cfg := invitationsrpc.ServerConfig{
+			Server: service.Server{ListenOn: "127.0.0.1:8443", MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
+			TeamID: uuid.New().String(),
+		}
+		for _, timeout := range []int64{rpcCutoff - 1, rpcCutoff} {
+			cfg.Server.TimeoutMillis = timeout
+			if srv, err := invitationsrpc.NewServer(t.Context(), cfg, nil, nil); err == nil || err.Error() != rpcTimeoutError || srv != nil {
+				t.Errorf("server timeout %d ms = %v, want %q and nil server", timeout, err, rpcTimeoutError)
 			}
+		}
+		cfg.Server.TimeoutMillis = rpcCutoff + 1
+		if _, err := invitationsrpc.NewServer(t.Context(), cfg, nil, nil); err == nil || err.Error() != "invitations RPC requires a canonical team ID and database" {
+			t.Fatalf("server timeout %d ms = %v, want handler validation to reject missing database", cfg.Server.TimeoutMillis, err)
 		}
 		var nilHandler *invitationsrpc.Handler
 		if _, err := nilHandler.CreateInvitation(t.Context(), &invitationsv1.CreateInvitationRequest{}); status.Code(err) != codes.Unavailable {
@@ -155,18 +164,18 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 	dest := unary.Destination{
 		Name: "invitations", ServerName: "server.test", TLS: peertest.TLSFiles(dir, "portal.test"),
 		Caller: rpcclient.Caller{ListenOn: portal.Server.ListenOn, TimeoutMillis: portal.Server.TimeoutMillis, MaxBytes: portal.Server.MaxBytes},
-		Target: rpcclient.Target{Target: addr, TimeoutMillis: svc.WriteReserve.Milliseconds() + 1},
+		Peer:   rpcclient.Target{Target: addr, TimeoutMillis: rpcCutoff + 1},
 	}
 	t.Run("portal_rpc_timeout", func(t *testing.T) {
-		for _, timeout := range []int64{svc.WriteReserve.Milliseconds() - 1, svc.WriteReserve.Milliseconds()} {
+		for _, timeout := range []int64{rpcCutoff - 1, rpcCutoff} {
 			short := dest
-			short.Target.TimeoutMillis = timeout
-			target, conn, err := invitationsrpc.OpenTarget(ex, short)
+			short.Peer.TimeoutMillis = timeout
+			target, conn, err := invitationsrpc.OpenTarget(nil, short)
 			if conn != nil {
 				_ = conn.Close()
 			}
-			if err == nil || conn != nil || target != nil {
-				t.Errorf("opened invitations target with RPC timeout %dms", timeout)
+			if err == nil || err.Error() != rpcTimeoutError || conn != nil || target != nil {
+				t.Errorf("portal RPC timeout %d ms = %v, want %q and nil handles", timeout, err, rpcTimeoutError)
 			}
 		}
 	})
@@ -177,13 +186,15 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 	defer conn.Close()
 
 	t.Run("portal_startup", func(t *testing.T) {
-		if _, err := invitationsrpc.MountPortal(t.Context(), portal, trust, new(unary.Target[invitationsv1.InvitationsServiceClient])); err == nil {
-			t.Fatal("accepted unbound target")
-		}
 		cfg := portal
-		cfg.Server.TimeoutMillis = (svc.WriteReserve + budget.CallerReserve).Milliseconds()
-		if _, err := invitationsrpc.MountPortal(t.Context(), cfg, trust, target); err == nil {
-			t.Fatal("portal accepted a timeout with no remaining write budget")
+		httpCutoff := (svc.WriteReserve + budget.CallerReserve).Milliseconds()
+		cfg.Server.TimeoutMillis = httpCutoff
+		if _, err := invitationsrpc.MountPortal(t.Context(), cfg, trust, new(unary.Target[invitationsv1.InvitationsServiceClient])); err == nil || err.Error() != "invitations portal requires a delegated RPC target" {
+			t.Fatalf("mount with unbound target and short timeout = %v, want target rejection", err)
+		}
+		want := fmt.Sprintf("invitations portal TimeoutMillis must exceed %d ms", httpCutoff)
+		if srv, err := invitationsrpc.MountPortal(t.Context(), cfg, trust, target); err == nil || err.Error() != want || srv != nil {
+			t.Fatalf("portal timeout %d ms = %v, want %q and nil server", cfg.Server.TimeoutMillis, err, want)
 		}
 		cfg.Server.TimeoutMillis++
 		if _, err := invitationsrpc.MountPortal(t.Context(), cfg, trust, target); err != nil {

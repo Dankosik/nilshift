@@ -188,7 +188,7 @@ func servePortalChild(t *testing.T) {
 	target, conn, err := invitationsrpc.OpenTarget(ex, unary.Destination{
 		Name: "invitations", ServerName: "server.test",
 		Caller: rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
-		Target: rpcclient.Target{Target: os.Getenv("TEST_DELEG_TARGET"), TimeoutMillis: 2000},
+		Peer:   rpcclient.Target{Target: os.Getenv("TEST_DELEG_TARGET"), TimeoutMillis: 2000},
 		TLS: peer.TLS{
 			CAFile:   filepath.Join(dir, "ca.pem"),
 			CertFile: filepath.Join(dir, "portal.test.pem"),

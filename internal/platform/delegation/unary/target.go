@@ -13,7 +13,7 @@ import (
 type Destination struct {
 	Name       string
 	Caller     rpcclient.Caller
-	Target     rpcclient.Target
+	Peer       rpcclient.Target
 	TLS        rpctls.TLS
 	ServerName string
 }
@@ -25,10 +25,13 @@ type Target[C any] struct {
 }
 
 func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.ClientConnInterface) C) (*Target[C], *grpc.ClientConn, error) {
-	if !ex.HasTarget(d.Name) || newClient == nil {
-		return nil, nil, errors.New("delegation requires a configured target and client constructor")
+	if !ex.HasTarget(d.Name) {
+		return nil, nil, errors.New("delegation requires a configured target")
 	}
-	conn, err := rpcclient.ConnectTLS(d.Name, d.Caller, d.Target, d.TLS, d.ServerName)
+	if newClient == nil {
+		return nil, nil, errors.New("delegation requires a client constructor")
+	}
+	conn, err := rpcclient.ConnectTLS(d.Name, d.Caller, d.Peer, d.TLS, d.ServerName)
 	if err != nil {
 		return nil, nil, err
 	}

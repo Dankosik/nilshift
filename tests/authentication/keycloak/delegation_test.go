@@ -151,7 +151,7 @@ func serveKCPortal(t *testing.T) {
 	booking, conn, err := bookingportal.OpenTarget(ex, unary.Destination{
 		Name: "booking", ServerName: "server.test",
 		Caller: rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
-		Target: rpcclient.Target{Target: os.Getenv("TEST_KC_TARGET"), TimeoutMillis: 2500},
+		Peer:   rpcclient.Target{Target: os.Getenv("TEST_KC_TARGET"), TimeoutMillis: 2500},
 		TLS: peer.TLS{
 			CAFile:   filepath.Join(dir, "ca.pem"),
 			CertFile: filepath.Join(dir, "portal.test.pem"),

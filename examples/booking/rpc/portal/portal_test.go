@@ -85,11 +85,11 @@ func TestBookingPortalValidation(t *testing.T) {
 	dest := unary.Destination{
 		Name: "booking", ServerName: "server.test", TLS: peertest.TLSFiles(dir, "portal.test"),
 		Caller: rpcclient.Caller{ListenOn: cfg.Server.ListenOn, TimeoutMillis: cfg.Server.TimeoutMillis, MaxBytes: cfg.Server.MaxBytes},
-		Target: rpcclient.Target{Target: "127.0.0.1:8445", TimeoutMillis: 601},
+		Peer:   rpcclient.Target{Target: "127.0.0.1:8445", TimeoutMillis: 601},
 	}
 	for _, timeout := range []int64{599, 600} {
 		short := dest
-		short.Target.TimeoutMillis = timeout
+		short.Peer.TimeoutMillis = timeout
 		if target, conn, err := bookingportal.OpenTarget(ex, short, bookingv1.NewBookingServiceClient); err == nil || conn != nil || target != nil {
 			t.Fatalf("portal opened an RPC target with %d ms and no time for a reservation write", timeout)
 		}

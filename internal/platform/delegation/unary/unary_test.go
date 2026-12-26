@@ -53,7 +53,7 @@ func destination(dir, addr string) unary.Destination {
 	return unary.Destination{
 		Name: "owner", ServerName: "server.test", TLS: peertest.TLSFiles(dir, "portal.test"),
 		Caller: rpcclient.Caller{ListenOn: "127.0.0.2:8080", TimeoutMillis: 4000, MaxBytes: 4096},
-		Target: rpcclient.Target{Target: addr, TimeoutMillis: 3000},
+		Peer:   rpcclient.Target{Target: addr, TimeoutMillis: 3000},
 	}
 }
 
@@ -64,15 +64,28 @@ func TestOpen(t *testing.T) {
 	missing, noTLS, noBudget := d, d, d
 	missing.Name = "other"
 	noTLS.ServerName = ""
-	noBudget.Target.TimeoutMillis = 0
-	for _, invalid := range []unary.Destination{missing, noTLS, noBudget} {
+	noBudget.Peer.TimeoutMillis = 0
+	for _, invalid := range []unary.Destination{noTLS, noBudget} {
 		if target, conn, err := unary.Open(ex, invalid, health.NewHealthClient); err == nil || conn != nil || target != nil {
 			t.Fatal("invalid destination opened")
 		}
 	}
-	if _, _, err := unary.Open[health.HealthClient](ex, d, nil); err == nil {
-		t.Fatal("accepted missing constructor")
-	}
+	t.Run("unknown_target", func(t *testing.T) {
+		const want = "delegation requires a configured target"
+		missing.ServerName = ""
+		if target, conn, err := unary.Open[health.HealthClient](ex, missing, nil); err == nil || err.Error() != want || target != nil || conn != nil {
+			t.Fatalf("Open with unknown target and missing constructor = %v, want %q and nil handles", err, want)
+		}
+		if target, conn, err := unary.Open(nil, d, health.NewHealthClient); err == nil || err.Error() != want || target != nil || conn != nil {
+			t.Fatalf("Open with nil exchanger = %v, want %q and nil handles", err, want)
+		}
+	})
+	t.Run("missing_constructor", func(t *testing.T) {
+		const want = "delegation requires a client constructor"
+		if target, conn, err := unary.Open[health.HealthClient](ex, noTLS, nil); err == nil || err.Error() != want || target != nil || conn != nil {
+			t.Fatalf("Open with missing constructor = %v, want %q and nil handles", err, want)
+		}
+	})
 	if _, _, err := unary.Open(ex, d, func(grpc.ClientConnInterface) health.HealthClient { return nil }); err == nil {
 		t.Fatal("accepted missing client")
 	}
@@ -133,7 +146,7 @@ func setup(t *testing.T, owner func(context.Context, string) error) *fixture {
 	f.dest = destination(dir, listener.Addr().String())
 	_ = listener.Close()
 	bound := make(chan struct{})
-	server, err := peer.NewTLSServer(service.Server{ListenOn: f.dest.Target.Target, TimeoutMillis: 3000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 6000},
+	server, err := peer.NewTLSServer(service.Server{ListenOn: f.dest.Peer.Target, TimeoutMillis: 3000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 6000},
 		peertest.TLSFiles(dir, "server"), guard.AllowedPeers(), func(*grpc.Server) { close(bound) }, peer.WithUnaryInterceptors(
 			func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 				f.received.Add(1)
