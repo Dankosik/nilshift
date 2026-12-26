@@ -46,19 +46,15 @@ Exercise the selected binaries on a fresh database before release. For event del
 
 Size admission limits, worker concurrency and connection pools against the service's bottleneck resource. Keep telemetry and shutdown hooks at the process boundary. Keep secrets and personal data out of diagnostics.
 
-### Delegate one unary RPC on behalf of a user
+### Choose the display read path
 
-At startup, bind the exchange target to the owner's endpoint, expected TLS name and generated client. Keep the audience in the exchange configuration. Verify that only the intended owner can present that TLS identity. The process owns readiness, draining and connection cleanup.
+Start with direct reads. Measure how often identical reads overlap on one replica before sharing in-flight work, and how often finished results are reused before adding Valkey. Compare successful latency, refusals, actual SQL and the effect on writes and readiness. Keep direct access for read-after-write and any decision that requires current values.
 
-For writes, require the HTTP timeout to exceed the sum of the portal's response reserve and the owner's write reserve. The configured RPC timeout must also exceed the owner's reserve. Measure both stages under load. Token exchange and the RPC share the remaining HTTP budget, so a slow exchange can still leave too little time.
+For a delay-tolerant display, define the public fields, validation, lifetime and access checks. Scope shared work and copies by environment, service, source and history, format, tenant, visibility, locale, object and any other input that changes the result. Keep personal fields and reader credentials out of shared work. Authorize before decoding protected input and again before revealing the result, including absence ([ADR 008](decisions/008-cache.md)).
 
-Check the caller's scopes before decoding and request those same scopes at exchange. Choose write semantics for any operation that can commit a change and read semantics for queries. Layer 2 exchanges the token, isolates outgoing metadata and makes one logical call. Put the original key in the typed request only for the same operation. The owner verifies the peer, method and user, then checks current access before acting or disclosing a saved result or mismatch. The portal handles domain conflicts and validates the reply before reporting success.
+Size for a cold cache across all replicas, including a rolling update. Keep the display limit below total HTTP concurrency and the pool-wide read limit below the display limit where capacity permits. Reserve connections for writes, direct reads and readiness. A single connection can support one optional load with no reserve. A single HTTP slot offers no reserve either. These limits bound occupancy and cannot guarantee admission or eliminate database locks.
 
-A read timeout returns 504. A write timeout returns 504 only with proof that the client stopped before dispatch or the owner confirmed no commit. Otherwise return 500 with `outcome_unknown`. A refusal settles only this attempt. For different semantics, compose the Layer 1 exchange, deadline reserve, peer client and server policy directly. Apply the shared failure policy immediately on return, before a delay in writing the HTTP response can change the token expiry assessment.
-
-After a lost reply or unknown outcome, check the resource if known. Confirm the original key scope and retention window before replaying the same operation with the same user, key and parameters. If the first attempt never committed, this replay may create the resource. After an office transfer, for example, the same Booking key can create a second reservation. Stop automatic recovery and reconcile with the owner if access is denied, the scope or window is uncertain, or the owner returns an unusable success reply.
-
-Before rollout, verify clock agreement, trailer propagation and intermediary retry policies. Correlate failures by trace, stage, operation kind, public code and source of evidence. Exclude tokens, raw metadata, keys and personal data. While wire contracts and stored decisions remain compatible, roll back the portal alone. Preserve records, receipts, pending work and original keys without mass replay.
+Omitting cache settings in Notes retains local coalescing and the linked client code. A service that never imports the cache client can omit it from the binary entirely.
 
 ### Choose what to limit
 
@@ -78,6 +74,20 @@ For example, after checking membership, try to take one token without waiting. R
 To protect account lookup itself, check the budget earlier and document which refusal takes precedence. Check authentication (401) and required scopes (403) first. An early 429 can then precede a membership denial (403).
 
 Each replica has an independent budget. New and restarted replicas can start with a full bucket. Limiting attempts cannot guarantee any caller a share of capacity. A strict shared ceiling requires a separate assessment of coordination across replicas. Services that omit attempt limits retain server admission and their business rules. The optional display cache plays no role in either decision.
+
+### Delegate one unary RPC on behalf of a user
+
+At startup, bind the exchange target to the owner's endpoint, expected TLS name and generated client. Keep the audience in the exchange configuration. Verify that only the intended owner can present that TLS identity. The process owns readiness, draining and connection cleanup.
+
+For writes, require the HTTP timeout to exceed the sum of the portal's response reserve and the owner's write reserve. The configured RPC timeout must also exceed the owner's reserve. Measure both stages under load. Token exchange and the RPC share the remaining HTTP budget, so a slow exchange can still leave too little time.
+
+Check the caller's scopes before decoding and request those same scopes at exchange. Choose write semantics for any operation that can commit a change and read semantics for queries. Layer 2 exchanges the token, isolates outgoing metadata and makes one logical call. Put the original key in the typed request only for the same operation. The owner verifies the peer, method and user, then checks current access before acting or disclosing a saved result or mismatch. The portal handles domain conflicts and validates the reply before reporting success.
+
+A read timeout returns 504. A write timeout returns 504 only with proof that the client stopped before dispatch or the owner confirmed no commit. Otherwise return 500 with `outcome_unknown`. A refusal settles only this attempt. For different semantics, compose the Layer 1 exchange, deadline reserve, peer client and server policy directly. Apply the shared failure policy immediately on return, before a delay in writing the HTTP response can change the token expiry assessment.
+
+After a lost reply or unknown outcome, check the resource if known. Confirm the original key scope and retention window before replaying the same operation with the same user, key and parameters. If the first attempt never committed, this replay may create the resource. After an office transfer, for example, the same Booking key can create a second reservation. Stop automatic recovery and reconcile with the owner if access is denied, the scope or window is uncertain, or the owner returns an unusable success reply.
+
+Before rollout, verify clock agreement, trailer propagation and intermediary retry policies. Correlate failures by trace, stage, operation kind, public code and source of evidence. Exclude tokens, raw metadata, keys and personal data. While wire contracts and stored decisions remain compatible, roll back the portal alone. Preserve records, receipts, pending work and original keys without mass replay.
 
 ### Recover a write by key
 

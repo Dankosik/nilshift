@@ -197,6 +197,13 @@ func (l *lab) access(t *testing.T) {
 	if !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("missing cleanup grant: %v", err)
 	}
+	l.exec(t, `REVOKE SELECT ON app.tickets FROM tickets_worker;
+		GRANT SELECT(tenant_id,ticket_id,status) ON app.tickets TO tickets_worker`)
+	err = worker.Run(ctx, l.pool)
+	l.exec(t, `GRANT SELECT(title) ON app.tickets TO tickets_worker`)
+	if !errors.Is(err, jobs.ErrAccess) {
+		t.Fatalf("missing title grant: %v", err)
+	}
 	assert(t, l.db, `SELECT state='available' AND attempt=0 FROM app.river_job`)
 	assert(t, l.diag, `SELECT oldest_due IS NOT NULL AND job_count=1 FROM diagnostics.river_backlog`)
 	for _, query := range []string{"SELECT result_bytes FROM app.ticket_exports", "SELECT args FROM app.river_job", "SELECT intent FROM app.request_receipt"} {
