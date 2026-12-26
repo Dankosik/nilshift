@@ -153,12 +153,13 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 		t.Fatal("local worker admitted to events")
 	}
 	f.serve(t, jobregistry.StripePublication, transport)
-	awaitRetry := func(attempt int) {
+	awaitRetry := func(attempt int, reason string) {
 		t.Helper()
 		pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.webhook_events e
 			JOIN app.river_job j ON j.id=e.river_job_id WHERE e.provider_event_id='evt_early' AND e.state='pending'
-			AND j.state='retryable' AND j.attempt>=$1) AND NOT EXISTS(TABLE app.payment_facts)
-			AND NOT EXISTS(SELECT FROM app.river_job WHERE queue='publish')`, attempt)
+			AND j.state='retryable' AND j.attempt>=$1 AND j.errors[cardinality(j.errors)]->>'error'=$2)
+			AND NOT EXISTS(TABLE app.payment_facts)
+			AND NOT EXISTS(SELECT FROM app.river_job WHERE queue='publish')`, attempt, reason)
 	}
 	retry := func() {
 		t.Helper()
@@ -166,7 +167,7 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 			WHERE id=(SELECT river_job_id FROM app.webhook_events WHERE provider_event_id='evt_early') AND state='retryable'`)
 		check(t, err)
 	}
-	awaitRetry(1)
+	awaitRetry(1, "payment_unconfirmed")
 	var count int
 	check(t, f.db.QueryRow(ctx, "SELECT count(*) FROM app.stripe_intents").Scan(&count))
 	if count != 0 || calls.Load() != 0 {
@@ -174,9 +175,9 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 	}
 	f.bind(t, id, "pi_order")
 	retry()
-	awaitRetry(2)
+	awaitRetry(2, "payment_unconfirmed")
 	retry()
-	awaitRetry(3)
+	awaitRetry(3, "payment_unconfirmed")
 	var deadline time.Time
 	check(t, f.db.QueryRow(ctx, `SELECT poll_until FROM app.payments WHERE payment_id=$1 AND status='processing'
 		AND pay_by<now() AND poll_until>now()+interval '14 minutes' AND river_job_id=12345 AND last_error_code IS NULL`, id).Scan(&deadline))
@@ -200,7 +201,7 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 	check(t, err)
 	available.Store(true)
 	retry()
-	awaitRetry(4)
+	awaitRetry(4, "job_failed")
 	_, err = f.db.Exec(ctx, `ALTER TABLE app.river_job DROP CONSTRAINT unavailable`)
 	check(t, err)
 	retry()

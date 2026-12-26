@@ -11,9 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/internal/stripepay"
+	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -70,9 +75,12 @@ func heldInquiry(t *testing.T) (http.RoundTripper, func(), func()) {
 func (f *webhookFlow) reconcile(t *testing.T, publish stripepay.Publication, transport http.RoundTripper) {
 	t.Helper()
 	ctx := t.Context()
-	registry, err := stripepay.ReconcileWorker(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, transport, publish)
+	pool := openWorkerPool(t, "paystripe", f.cluster.Config("paystripe_worker"))
+	registry, err := stripepay.ReconcileWorker(ctx, pool, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, transport, publish)
 	check(t, err)
-	startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, registry) })
+	done, wait, _ := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, pool, registry) })
+	awaitSQLOrDone(t, ctx, f.db, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(
+		SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')`)
 }
 
 func (f *webhookFlow) reset(t *testing.T) {
@@ -96,19 +104,29 @@ func TestStripeNoticeSettlement(t *testing.T) {
 				t.Run(winner, func(t *testing.T) {
 					ctx := t.Context()
 					f.reset(t)
-					id := f.payment(t, "pi_order")
-					_, err := f.db.Exec(ctx, `UPDATE app.payments SET status='processing',provider_name='stripe',provider_charge_id='ch_full',
-						poll_until=now()-interval '1 second' WHERE payment_id=$1`, id)
-					check(t, err)
-					body := stripeBody("evt_initial", "succeeded", "pi_order")
-					f.loseReply(t, body)
-					var jobID int64
-					check(t, f.db.QueryRow(ctx, `SELECT j.id FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
-						WHERE e.state='pending' AND j.kind='webhook_v1' AND j.attempt=0`).Scan(&jobID))
 					incoming, started, release := heldInquiry(t)
 					background, checking, finish := heldInquiry(t)
 					f.serve(t, publish, incoming)
 					f.reconcile(t, publish, background)
+					client, err := enqueue.NewInserter()
+					check(t, err)
+					id := f.payment(t, "pi_order")
+					_, err = f.db.Exec(ctx, `UPDATE app.payments SET status='processing',provider_name='stripe',provider_charge_id='ch_full',
+						poll_until=now()+interval '1 minute' WHERE payment_id=$1`, id)
+					check(t, err)
+					body := stripeBody("evt_initial", "succeeded", "pi_order")
+					f.loseReply(t, body)
+					var jobID, reconcileID int64
+					check(t, f.db.QueryRow(ctx, `SELECT j.id FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
+						WHERE e.state='pending' AND j.kind='webhook_v1' AND j.attempt<=1`).Scan(&jobID))
+					check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
+						res, err := client.InsertTx(ctx, tx, payworker.ReconcileArgs{PaymentID: id}, nil)
+						if err != nil {
+							return err
+						}
+						reconcileID = res.Job.ID
+						return nil
+					}))
 					started()
 					checking()
 					f.post(t, body)
@@ -123,7 +141,7 @@ func TestStripeNoticeSettlement(t *testing.T) {
 					release()
 					finish()
 					pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, `SELECT EXISTS(SELECT FROM app.river_job WHERE id=$1 AND attempt=1 AND state='completed')
-						AND EXISTS(SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')`, jobID)
+						AND EXISTS(SELECT FROM app.river_job WHERE id=$2 AND kind='payment_reconcile_v1' AND state='completed')`, jobID, reconcileID)
 					f.post(t, stripeBody("evt_late", "processing", "pi_order"))
 					pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, `SELECT EXISTS (SELECT FROM app.webhook_events WHERE provider_event_id='evt_late' AND outcome='stale')`)
 					var valid bool
