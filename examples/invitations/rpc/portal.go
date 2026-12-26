@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -29,7 +28,6 @@ type PortalConfig struct {
 	TLS        web.TLS
 	Profile    identity.Profile
 	TargetName string
-	Now        func() time.Time
 	Ready      func(context.Context) bool
 }
 
@@ -40,17 +38,14 @@ func MountPortal(ctx context.Context, cfg PortalConfig, trust *identity.Trust, e
 	if cfg.Server.TimeoutMillis <= (svc.WriteReserve + local.CallerReserve).Milliseconds() {
 		return nil, errors.New("invitations portal TimeoutMillis must leave time for a write")
 	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
 	auth, err := identity.Bearer(trust, cfg.Profile, string(svc.GetInvitation))
 	if err != nil {
 		return nil, err
 	}
 	limit := min(cfg.Server.MaxBytes, maxPortalBytes)
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/invitations", createPortalHandler(limit, cfg.TargetName, cfg.Now, exchanger, client))
-	mux.HandleFunc("GET /v1/invitations/{id}", getPortalHandler(cfg.TargetName, cfg.Now, exchanger, client))
+	mux.HandleFunc("POST /v1/invitations", createPortalHandler(limit, cfg.TargetName, exchanger, client))
+	mux.HandleFunc("GET /v1/invitations/{id}", getPortalHandler(cfg.TargetName, exchanger, client))
 	return web.NewWithAuth(
 		ctx,
 		cfg.Server,
@@ -62,7 +57,7 @@ func MountPortal(ctx context.Context, cfg PortalConfig, trust *identity.Trust, e
 	)
 }
 
-func createPortalHandler(limit int64, target string, now func() time.Time, exchanger *delegation.Exchanger, client invitationsv1.InvitationsServiceClient) http.HandlerFunc {
+func createPortalHandler(limit int64, target string, exchanger *delegation.Exchanger, client invitationsv1.InvitationsServiceClient) http.HandlerFunc {
 	scopes := svc.CreateInvitation.RequiredScopes()
 	slices.Sort(scopes)
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -103,12 +98,7 @@ func createPortalHandler(limit int64, target string, now func() time.Time, excha
 			Email:          new(*req.Email),
 		}, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
 		if err != nil {
-			delegation.WriteRPCWriteProblem(w, r, delegation.RPCFailure{
-				Err:     err,
-				Creds:   creds,
-				Trailer: trailer,
-				Now:     now,
-			})
+			exchanger.WriteRPCWriteProblem(w, r, err, creds, trailer)
 			return
 		}
 		if !strict.ValidUUID(reply.GetId()) {
@@ -120,7 +110,7 @@ func createPortalHandler(limit int64, target string, now func() time.Time, excha
 	}
 }
 
-func getPortalHandler(target string, now func() time.Time, exchanger *delegation.Exchanger, client invitationsv1.InvitationsServiceClient) http.HandlerFunc {
+func getPortalHandler(target string, exchanger *delegation.Exchanger, client invitationsv1.InvitationsServiceClient) http.HandlerFunc {
 	scopes := svc.GetInvitation.RequiredScopes()
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := identity.Caller(r.Context())
@@ -154,12 +144,7 @@ func getPortalHandler(target string, now func() time.Time, exchanger *delegation
 			Id: new(id),
 		}, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
 		if err != nil {
-			delegation.WriteRPCReadProblem(w, r, delegation.RPCFailure{
-				Err:     err,
-				Creds:   creds,
-				Trailer: trailer,
-				Now:     now,
-			})
+			exchanger.WriteRPCReadProblem(w, r, err, creds, trailer)
 			return
 		}
 		if reply.GetId() != id || !strict.ValidBareEmail(reply.GetEmail()) {

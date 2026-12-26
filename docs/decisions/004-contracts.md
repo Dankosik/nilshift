@@ -18,6 +18,12 @@ Keep wire contracts next to the service that owns them—**OpenAPI** specificati
 * **Bearer-protected APIs** take each method and path from OpenAPI. Registration fails at startup if a generated operation lacks an explicit Bearer requirement or its scopes differ from the service policy. Authenticate and check scopes before binding request parameters or reading the body. The data owner verifies current resource permissions before reading, writing, or disclosing saved idempotent outcomes or payload-mismatch conflicts.
 * **Write uncertainty:** Map confirmed pre-commit timeouts and pre-execution unavailability distinctly from unconfirmed writes; any write whose commit outcome cannot be verified must surface as an unknown outcome so callers reconcile under the original idempotency key rather than inventing a new one.
 
+### Browser key rotation and delegation failures
+
+Each browser replica needs one active key to issue login and logout cookies. During rotation, make the new key readable on every replica before switching issuance. Keep the old key for reading until the last attempt issued with it has expired. Established sessions survive key retirement because they use separate database handles.
+
+An invalid subject token at exchange requires fresh authentication (401). A policy denial returns 403. Keycloak can report a revoked subject token as an invalid request after logout. Recognize that specific response without treating every invalid request as an authentication failure. Verify this distinction when changing providers.
+
 ## Client recovery
 
 Give each protected operation a stable identifier and one explicit Bearer rule with its required scopes. Describe the request, response headers, success body and machine-readable failures in the service specification. Generate the bindings, register the handler with its matching policy, then exercise the mounted route with an authorized caller and a denied caller. Verify the response against the contract and regenerate again to catch drift.
