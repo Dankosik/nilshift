@@ -18,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 type Grant uint8
@@ -62,26 +63,26 @@ type Server struct {
 
 func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 	if len(cfg.Peers) == 0 {
-		return nil, fmt.Errorf("delegation server requires at least one peer policy: %w", identity.ErrConfig)
+		return nil, identity.ErrConfig.Field("Peers", configerr.Required)
 	}
 	peers := make(map[string]frozenPeer, len(cfg.Peers))
 	seenClients := make(map[string]struct{})
 	needsTrust := false
 	for peerDNS, policy := range cfg.Peers {
 		if !endpoint.ValidDNSName(peerDNS) {
-			return nil, fmt.Errorf("delegation peer %q must be an explicit DNS name: %w", peerDNS, identity.ErrConfig)
+			return nil, identity.ErrConfig.Field("Peers", configerr.Invalid)
 		}
 		if len(policy.Methods) == 0 {
-			return nil, fmt.Errorf("delegation peer %q requires at least one method grant: %w", peerDNS, identity.ErrConfig)
+			return nil, identity.ErrConfig.Field("Methods", configerr.Required)
 		}
 		methods := make(map[string]Grant, len(policy.Methods))
 		peerNeedsUser := false
 		for method, grant := range policy.Methods {
 			if !peer.ValidFullMethod(method) {
-				return nil, fmt.Errorf("delegation peer %q method %q must be a canonical gRPC full method name: %w", peerDNS, method, identity.ErrConfig)
+				return nil, identity.ErrConfig.Field("Methods", configerr.Invalid)
 			}
 			if grant != ServiceOnly && grant != RequiresUser {
-				return nil, fmt.Errorf("delegation peer %q method %q grant must be ServiceOnly or RequiresUser: %w", peerDNS, method, identity.ErrConfig)
+				return nil, identity.ErrConfig.Field("Methods", configerr.Unsupported)
 			}
 			if grant == RequiresUser {
 				peerNeedsUser = true
@@ -93,19 +94,19 @@ func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 		if peerNeedsUser {
 			profile = identity.DelegatedProfile{DelegatorClientID: policy.ClientID, Audience: cfg.Audience}
 			if err := profile.Validate(); err != nil {
-				return nil, fmt.Errorf("delegation peer %q: %w", peerDNS, err)
+				return nil, err
 			}
 			if _, exists := seenClients[policy.ClientID]; exists {
-				return nil, fmt.Errorf("delegation peer %q client ID %q duplicates another peer: %w", peerDNS, policy.ClientID, identity.ErrConfig)
+				return nil, identity.ErrConfig.Field("ClientID", configerr.Conflict)
 			}
 			seenClients[policy.ClientID] = struct{}{}
 		} else if policy.ClientID != "" {
-			return nil, fmt.Errorf("service-only delegation peer %q must not configure a client ID: %w", peerDNS, identity.ErrConfig)
+			return nil, identity.ErrConfig.Field("ClientID", configerr.Conflict)
 		}
 		peers[peerDNS] = frozenPeer{profile: profile, methods: methods}
 	}
 	if needsTrust && (trust == nil || trust.Issuer() == "") {
-		return nil, fmt.Errorf("delegation server with RequiresUser methods requires an initialized trust source: %w", identity.ErrConfig)
+		return nil, fmt.Errorf("delegation server with RequiresUser methods requires an initialized trust source: %w", configerr.ErrAssembly)
 	}
 	allowedPeers := slices.Sorted(maps.Keys(peers))
 	return &Server{

@@ -2,7 +2,6 @@ package redis
 
 import (
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -14,6 +13,7 @@ import (
 
 	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/secretfile"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/tlsroots"
 )
 
@@ -38,54 +38,54 @@ type Config struct {
 }
 
 var (
-	ErrConfig = errors.New("redis_config")
+	ErrConfig = configerr.New("redis")
 	userName  = regexp.MustCompile("^[a-z][a-z0-9_-]{0,62}$")
 )
 
-func timeoutOrDefault(field string, ms int64, fallback time.Duration) (time.Duration, error) {
+func timeoutOrDefault(ms int64, fallback time.Duration) (time.Duration, bool) {
 	if ms == 0 {
-		return fallback, nil
+		return fallback, true
 	}
 	if ms < 0 || ms > maxTimeoutMillis {
-		return 0, fmt.Errorf("%s (milliseconds): %w", field, ErrConfig)
+		return 0, false
 	}
-	return time.Duration(ms) * time.Millisecond, nil
+	return time.Duration(ms) * time.Millisecond, true
 }
 
 func NewClient(cfg Config) (*goredis.Client, error) {
 	if !userName.MatchString(cfg.User) {
-		return nil, fmt.Errorf("%w: User must match %s", ErrConfig, userName)
+		return nil, fmt.Errorf("%w: User must match %s", ErrConfig.Field("User", configerr.Invalid), userName)
 	}
 	if cfg.MaxConns < 1 || cfg.MaxConns > math.MaxInt32 {
-		return nil, fmt.Errorf("%w: MaxConns must be between 1 and %d", ErrConfig, math.MaxInt32)
+		return nil, fmt.Errorf("%w: MaxConns must be between 1 and %d", ErrConfig.Field("MaxConns", configerr.OutOfRange), math.MaxInt32)
 	}
-	poolTimeout, err := timeoutOrDefault("PoolTimeoutMillis", cfg.PoolTimeoutMillis, defaultPoolTimeout)
-	if err != nil {
-		return nil, err
+	poolTimeout, ok := timeoutOrDefault(cfg.PoolTimeoutMillis, defaultPoolTimeout)
+	if !ok {
+		return nil, ErrConfig.Field("PoolTimeoutMillis", configerr.OutOfRange)
 	}
-	dialTimeout, err := timeoutOrDefault("DialTimeoutMillis", cfg.DialTimeoutMillis, defaultDialTimeout)
-	if err != nil {
-		return nil, err
+	dialTimeout, ok := timeoutOrDefault(cfg.DialTimeoutMillis, defaultDialTimeout)
+	if !ok {
+		return nil, ErrConfig.Field("DialTimeoutMillis", configerr.OutOfRange)
 	}
-	readTimeout, err := timeoutOrDefault("ReadTimeoutMillis", cfg.ReadTimeoutMillis, defaultReadTimeout)
-	if err != nil {
-		return nil, err
+	readTimeout, ok := timeoutOrDefault(cfg.ReadTimeoutMillis, defaultReadTimeout)
+	if !ok {
+		return nil, ErrConfig.Field("ReadTimeoutMillis", configerr.OutOfRange)
 	}
-	writeTimeout, err := timeoutOrDefault("WriteTimeoutMillis", cfg.WriteTimeoutMillis, defaultWriteTimeout)
-	if err != nil {
-		return nil, err
+	writeTimeout, ok := timeoutOrDefault(cfg.WriteTimeoutMillis, defaultWriteTimeout)
+	if !ok {
+		return nil, ErrConfig.Field("WriteTimeoutMillis", configerr.OutOfRange)
 	}
 	host, _, err := endpoint.Target(cfg.Address)
 	if err != nil {
-		return nil, fmt.Errorf("%w: Address: %s", ErrConfig, err.Error())
+		return nil, fmt.Errorf("%w: %w", ErrConfig.Field("Address", configerr.Invalid), err)
 	}
 	roots, err := tlsroots.Load(cfg.CAFile)
 	if err != nil {
-		return nil, fmt.Errorf("%w: CAFile: %s", ErrConfig, err.Error())
+		return nil, fmt.Errorf("%w: %w", ErrConfig.File("CAFile", err, tlsroots.ErrInvalid), err)
 	}
 	password, err := secretfile.Read(cfg.PasswordFile)
 	if err != nil {
-		return nil, fmt.Errorf("%w: PasswordFile: %s", ErrConfig, err.Error())
+		return nil, fmt.Errorf("%w: %w", ErrConfig.File("PasswordFile", err, secretfile.ErrInvalid), err)
 	}
 
 	logging.Disable()

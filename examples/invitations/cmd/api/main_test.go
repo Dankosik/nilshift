@@ -39,21 +39,21 @@ func TestCommandRejectsBadConfiguration(t *testing.T) {
 		args  []string
 		cause string
 	}{
-		{"missingFlag", nil, "configuration_invalid"},
-		{"emptyFlag", []string{"-f", ""}, "configuration_invalid"},
-		{"blankFlag", []string{"-f", "   "}, "configuration_invalid"},
-		{"duplicateFlag", []string{"-f", dir + "/wrong.yaml", "-f", dir + "/wrong.yaml"}, "configuration_invalid"},
-		{"unknownFlag", []string{"-f", dir + "/wrong.yaml", "-canary"}, "configuration_invalid"},
-		{"extraArgument", []string{"-f", dir + "/wrong.yaml", "canary"}, "configuration_invalid"},
-		{"missingFile", []string{"-f", dir + "/canary.yaml"}, "configuration_invalid"},
-		{"fileIdentity", []string{"-f", dir + "/legacy.yaml"}, "configuration_invalid"},
-		{"wrongDatabase", []string{"-f", dir + "/wrong.yaml"}, "postgres_config"},
+		{"missingFlag", nil, "configuration_invalid component=config field=-f reason=required"},
+		{"emptyFlag", []string{"-f", ""}, "configuration_invalid component=config field=-f reason=required"},
+		{"blankFlag", []string{"-f", "   "}, "configuration_invalid component=config field=-f reason=required"},
+		{"duplicateFlag", []string{"-f", dir + "/wrong.yaml", "-f", dir + "/wrong.yaml"}, "configuration_invalid component=config field=-f reason=conflict"},
+		{"unknownFlag", []string{"-f", dir + "/wrong.yaml", "-canary"}, "configuration_invalid component=config reason=invalid_flags"},
+		{"extraArgument", []string{"-f", dir + "/wrong.yaml", "canary"}, "configuration_invalid component=config reason=invalid_flags"},
+		{"missingFile", []string{"-f", dir + "/canary.yaml"}, "configuration_invalid component=config reason=unreadable"},
+		{"fileIdentity", []string{"-f", dir + "/legacy.yaml"}, "configuration_invalid component=config reason=schema"},
+		{"wrongDatabase", []string{"-f", dir + "/wrong.yaml"}, "configuration_invalid component=postgres field=Database reason=conflict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			output, err := exec.CommandContext(t.Context(), dir+"/invitations", tc.args...).CombinedOutput()
 			exit, ok := errors.AsType[*exec.ExitError](err)
 			if !ok || exit.ExitCode() != 1 || string(output) != "invitations phase=startup outcome=failed cause="+tc.cause+"\n" {
-				t.Fatalf("expected exit 1 and only the safe startup diagnostic %q", tc.cause)
+				t.Fatalf("expected exit 1 and only the safe startup diagnostic %q, got %q", tc.cause, output)
 			}
 		})
 	}
@@ -65,7 +65,7 @@ func TestCommandFailureReasons(t *testing.T) {
 		err          error
 		phase, cause string
 	}{
-		{identity.ErrConfig, "startup", "identity_config"},
+		{identity.ErrConfig, "startup", "configuration_invalid component=identity"},
 		{identity.ErrUnavailable, "startup", "trust_unavailable"},
 		{web.ErrTrust, "startup", "trust_unavailable"},
 		{web.ErrListen, "startup", "listen_failed"},

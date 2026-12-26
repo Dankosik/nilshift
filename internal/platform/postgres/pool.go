@@ -19,6 +19,7 @@ import (
 
 	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/secretfile"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/tlsroots"
 )
 
@@ -62,7 +63,7 @@ type poolTimeouts struct {
 }
 
 var (
-	ErrConfig         = errors.New("postgres_config")
+	ErrConfig         = configerr.New("postgres")
 	ErrTarget         = errors.New("postgres_target")
 	ErrAcquireTimeout = errors.New("postgres acquire wait exceeded")
 	ownerName         = regexp.MustCompile("^[a-z][a-z0-9]{0,30}$")
@@ -81,23 +82,23 @@ func resolveMillis(val, def, maxVal int) (int, bool) {
 func resolveTimeouts(cfg Config, lockDefault, statementDefault int) (poolTimeouts, error) {
 	lock, ok := resolveMillis(cfg.LockTimeoutMillis, lockDefault, maxLockTimeoutMillis)
 	if !ok {
-		return poolTimeouts{}, fmt.Errorf("LockTimeoutMillis (milliseconds): %w", ErrConfig)
+		return poolTimeouts{}, ErrConfig.Field("LockTimeoutMillis", configerr.OutOfRange)
 	}
 	stmt, ok := resolveMillis(cfg.StatementTimeoutMillis, statementDefault, maxStatementTimeoutMillis)
 	if !ok {
-		return poolTimeouts{}, fmt.Errorf("StatementTimeoutMillis (milliseconds): %w", ErrConfig)
+		return poolTimeouts{}, ErrConfig.Field("StatementTimeoutMillis", configerr.OutOfRange)
 	}
 	idle, ok := resolveMillis(cfg.IdleInTxTimeoutMillis, defaultIdleInTxTimeoutMillis, maxIdleInTxTimeoutMillis)
 	if !ok {
-		return poolTimeouts{}, fmt.Errorf("IdleInTxTimeoutMillis (milliseconds): %w", ErrConfig)
+		return poolTimeouts{}, ErrConfig.Field("IdleInTxTimeoutMillis", configerr.OutOfRange)
 	}
 	writeLock, ok := resolveMillis(cfg.WriteLockTimeoutMillis, defaultWriteLockTimeoutMs, maxLockTimeoutMillis)
 	if !ok {
-		return poolTimeouts{}, fmt.Errorf("WriteLockTimeoutMillis (milliseconds): %w", ErrConfig)
+		return poolTimeouts{}, ErrConfig.Field("WriteLockTimeoutMillis", configerr.OutOfRange)
 	}
 	writeStmt, ok := resolveMillis(cfg.WriteStatementTimeoutMillis, defaultWriteStatementMs, maxStatementTimeoutMillis)
 	if !ok {
-		return poolTimeouts{}, fmt.Errorf("WriteStatementTimeoutMillis (milliseconds): %w", ErrConfig)
+		return poolTimeouts{}, ErrConfig.Field("WriteStatementTimeoutMillis", configerr.OutOfRange)
 	}
 	return poolTimeouts{
 		lockMillis:      lock,
@@ -262,7 +263,7 @@ func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.P
 		return nil, err
 	}
 	if cfg.MaxConns != 1 {
-		return nil, fmt.Errorf("MaxConns must be 1 for migrations: %w", ErrConfig)
+		return nil, fmt.Errorf("MaxConns must be 1 for migrations: %w", ErrConfig.Field("MaxConns", configerr.Conflict))
 	}
 	timeouts, err := resolveTimeouts(cfg, defaultMigrationLockMs, defaultMigrationStatementMs)
 	if err != nil {
@@ -296,36 +297,36 @@ func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.P
 func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgxpool.Config, error) {
 	connectMs, ok := resolveMillis(cfg.ConnectTimeoutMillis, defaultConnectTimeoutMillis, maxConnectTimeoutMillis)
 	if !ok {
-		return nil, fmt.Errorf("ConnectTimeoutMillis (milliseconds): %w", ErrConfig)
+		return nil, ErrConfig.Field("ConnectTimeoutMillis", configerr.OutOfRange)
 	}
 	switch {
 	case !ownerName.MatchString(owner):
-		return nil, fmt.Errorf("invalid owner: %w", ErrConfig)
+		return nil, fmt.Errorf("invalid owner: %w", ErrConfig.Field("Owner", configerr.Invalid))
 	case cfg.Database != owner:
-		return nil, fmt.Errorf("expected Database to match owner: %w", ErrConfig)
+		return nil, fmt.Errorf("expected Database to match owner: %w", ErrConfig.Field("Database", configerr.Conflict))
 	case cfg.User != user:
-		return nil, fmt.Errorf("expected User to match role: %w", ErrConfig)
+		return nil, fmt.Errorf("expected User to match role: %w", ErrConfig.Field("User", configerr.Conflict))
 	case cfg.MaxConns < 1 || cfg.MaxConns > maxPostgresBackends:
-		return nil, fmt.Errorf("MaxConns out of range: %w", ErrConfig)
+		return nil, fmt.Errorf("MaxConns out of range: %w", ErrConfig.Field("MaxConns", configerr.OutOfRange))
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		return nil, fmt.Errorf("context deadline required: %w", ErrConfig)
+		return nil, fmt.Errorf("context deadline required: %w", configerr.ErrAssembly)
 	}
 	host, port, err := endpoint.Target(cfg.Address)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Address: %w", ErrConfig)
+		return nil, ErrConfig.Field("Address", configerr.Invalid)
 	}
 	for _, entry := range os.Environ() {
 		if strings.HasPrefix(entry, "PG") {
-			return nil, fmt.Errorf("unexpected PG environment variable: %w", ErrConfig)
+			return nil, fmt.Errorf("unexpected PG environment variable: %w", ErrConfig.Field("Environment", configerr.Conflict))
 		}
 	}
 	if cfg.CAFile == tlsroots.System {
-		return nil, fmt.Errorf("CAFile must specify a file: %w", ErrConfig)
+		return nil, fmt.Errorf("CAFile must specify a file: %w", ErrConfig.Field("CAFile", configerr.Unsupported))
 	}
 	roots, err := tlsroots.LoadFile(cfg.CAFile)
 	if err != nil {
-		return nil, fmt.Errorf("invalid CAFile: %w", ErrConfig)
+		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	params := url.Values{
 		"sslmode":      {"verify-full"},
@@ -343,18 +344,18 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 	}
 	pool, err := pgxpool.ParseConfig(dsn.String())
 	if err != nil {
-		return nil, fmt.Errorf("parse connection settings: %w", ErrConfig)
+		return nil, fmt.Errorf("parse connection settings: %w", ErrConfig.Field("Address", configerr.Invalid))
 	}
 	conn := pool.ConnConfig
 	if conn.Host != host || conn.Port != port || conn.Database != owner || conn.User != user ||
 		len(conn.Fallbacks) != 0 || conn.TLSConfig == nil || conn.TLSConfig.InsecureSkipVerify ||
 		conn.TLSConfig.ServerName != conn.Host || conn.SSLCertMode != "disable" {
-		return nil, fmt.Errorf("unexpected connection target or TLS settings: %w", ErrConfig)
+		return nil, fmt.Errorf("unexpected connection target or TLS settings: %w", ErrConfig.Field("Address", configerr.Conflict))
 	}
 	conn.TLSConfig.RootCAs = roots
 	password, err := secretfile.Read(cfg.PasswordFile)
 	if err != nil {
-		return nil, fmt.Errorf("invalid PasswordFile: %w", ErrConfig)
+		return nil, ErrConfig.File("PasswordFile", err, secretfile.ErrInvalid)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

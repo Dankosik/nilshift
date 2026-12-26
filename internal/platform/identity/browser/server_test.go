@@ -23,6 +23,7 @@ import (
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -63,8 +64,6 @@ func TestClosedByDefault(t *testing.T) {
 		func(c *browser.Config) { c.Origin = "https://bad_host" },
 		func(c *browser.Config) { c.Origin = "https://app.example.test." },
 		func(c *browser.Config) { c.CookieKey = nil; c.PreviousCookieKeys = nil },
-		func(c *browser.Config) { c.CookieKey = []byte{1} },
-		func(c *browser.Config) { c.PreviousCookieKeys = [][]byte{{1}} },
 	} {
 		bad := cfg
 		invalid(&bad)
@@ -79,6 +78,8 @@ func TestClosedByDefault(t *testing.T) {
 		{"ClientID", func(c *browser.Config) { c.ClientID = "" }},
 		{"Origin", func(c *browser.Config) { c.Origin = "https://accounts.example/callback" }},
 		{"ClientSecret", func(c *browser.Config) { c.ClientSecret = "" }},
+		{"CookieKey", func(c *browser.Config) { c.CookieKey = []byte{1} }},
+		{"PreviousCookieKeys", func(c *browser.Config) { c.PreviousCookieKeys = [][]byte{{1}} }},
 		{"Audience", func(c *browser.Config) { c.Audience = "" }},
 		{"AttemptTTL", func(c *browser.Config) { c.AttemptTTL = 0 }},
 		{"IdleTTL", func(c *browser.Config) { c.IdleTTL = 0 }},
@@ -109,8 +110,8 @@ func TestClosedByDefault(t *testing.T) {
 	} {
 		t.Run("dependencies/"+tc.name, func(t *testing.T) {
 			_, err := browser.New(cfg, tc.trust, tc.pool, tc.accounts)
-			if !errors.Is(err, identity.ErrConfig) || !strings.Contains(err.Error(), tc.requirement) {
-				t.Fatalf("New = %v, want identity.ErrConfig naming requirement %q", err, tc.requirement)
+			if !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) || !strings.Contains(err.Error(), tc.requirement) {
+				t.Fatalf("New = %v, want assembly error naming requirement %q", err, tc.requirement)
 			}
 		})
 	}

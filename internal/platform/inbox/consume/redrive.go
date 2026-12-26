@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const investigating = "investigating"
@@ -27,8 +28,11 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID uuid.UUID, ap
 }
 
 func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Apply) error {
-	if quarantineID == uuid.Nil() || apply == nil {
-		return ErrConfig
+	if apply == nil {
+		return configerr.ErrAssembly
+	}
+	if quarantineID == uuid.Nil() {
+		return ErrInvalid
 	}
 	if tx == nil {
 		return ErrAccess
@@ -40,7 +44,7 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply App
 	d, id := target.delivery, target.identity
 	key, ok := d.redriveKey(tx, id)
 	if !ok {
-		return ErrConfig
+		return configerr.ErrAssembly
 	}
 	ctx, span := d.Message.StartRetryAttempt(ctx, "inbox.redrive")
 	defer span.End()

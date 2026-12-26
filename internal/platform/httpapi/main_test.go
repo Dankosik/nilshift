@@ -37,7 +37,6 @@ func TestMainValidatesBeforeMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	const refused = "counter failed to start or close, check configuration and local ports\n"
 	for _, tc := range []struct {
 		name    string
 		profile string
@@ -45,8 +44,8 @@ func TestMainValidatesBeforeMount(t *testing.T) {
 		want    string
 	}{
 		{"configured", "local", false, "mounted local 750 1024 3\ncounter listen_failed\n"},
-		{"invalidProfile", "private-canary", false, refused},
-		{"missingMount", "local", true, refused},
+		{"invalidProfile", "private-canary", false, "counter configuration_invalid component=server field=Profile reason=invalid\n"},
+		{"missingMount", "local", true, "counter assembly_invalid\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "counter.yaml")

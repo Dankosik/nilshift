@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpctls"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func standardPKI(t *testing.T, now time.Time) string {
@@ -124,7 +126,7 @@ func TestCredentialsValidationAndTrustBundle(t *testing.T) {
 			{"invalidCA", "trust bundle", func(f *rpctls.TLS, _ *string) { f.CAFile = f.KeyFile }},
 			{"leafAsCA", "trust bundle", func(f *rpctls.TLS, _ *string) { f.CAFile = f.CertFile }},
 			{"caWithoutCertSign", "trust bundle", func(f *rpctls.TLS, _ *string) { f.CAFile = filepath.Join(dir, "ca-nosign.pem") }},
-			{"mismatch", "key pair", func(f *rpctls.TLS, _ *string) { f.CertFile = f.CAFile }},
+			{"mismatch", "CertFile/KeyFile", func(f *rpctls.TLS, _ *string) { f.CertFile = f.CAFile }},
 			{"missingCA", "CAFile", func(f *rpctls.TLS, _ *string) { f.CAFile = filepath.Join(dir, "missing") }},
 			{"missingCert", "CertFile", func(f *rpctls.TLS, _ *string) { f.CertFile = filepath.Join(dir, "missing") }},
 			{"missingKey", "KeyFile", func(f *rpctls.TLS, _ *string) { f.KeyFile = "" }},
@@ -135,7 +137,7 @@ func TestCredentialsValidationAndTrustBundle(t *testing.T) {
 				trust, peerName := files(role), "peer.test"
 				invalid.edit(&trust, &peerName)
 				creds, err := makeCreds(trust, peerName)
-				if err == nil || creds != nil || !strings.Contains(err.Error(), invalid.want) || strings.Contains(err.Error(), dir) {
+				if !errors.Is(err, configerr.ErrInvalid) || !errors.Is(err, rpctls.ErrConfig) || creds != nil || !strings.Contains(err.Error(), invalid.want) || strings.Contains(err.Error(), dir) {
 					t.Errorf("want safe %s diagnostic, got (%v, %v)", invalid.want, creds, err)
 				}
 			})

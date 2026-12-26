@@ -23,6 +23,7 @@ import (
 	"example.com/backend/examples/rpc/gen/catalogv1"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 type counted struct {
@@ -66,11 +67,15 @@ func main() {
 	flags.SetOutput(io.Discard)
 	file := flags.String("f", "", "service configuration")
 	if err := flags.Parse(os.Args[1:]); err != nil || flags.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "catalog startup or shutdown failed")
+		fmt.Fprintln(os.Stderr, "catalog", configerr.New("config").Field("", "invalid_flags"))
 		os.Exit(1)
 	}
 	if err := run(*file); err != nil {
-		fmt.Fprintln(os.Stderr, "catalog startup or shutdown failed")
+		reason, ok := configerr.Diagnostic(err)
+		if !ok {
+			reason = "startup or shutdown failed"
+		}
+		fmt.Fprintln(os.Stderr, "catalog", reason)
 		os.Exit(1)
 	}
 }

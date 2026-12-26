@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 type stubTx struct {
@@ -34,11 +36,11 @@ func TestRedriveTxValidationAndClosedStates(t *testing.T) {
 	noopApply := func(context.Context, pgx.Tx, Delivery) error { return nil }
 	id := uuid.NewV7()
 
-	if err := RedriveTx(t.Context(), &stubTx{}, uuid.Nil(), noopApply); !errors.Is(err, ErrConfig) {
-		t.Fatalf("nil uuid returned %v, want ErrConfig", err)
+	if err := RedriveTx(t.Context(), &stubTx{}, uuid.Nil(), noopApply); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("nil uuid returned %v, want ErrInvalid", err)
 	}
-	if err := RedriveTx(t.Context(), &stubTx{}, id, nil); !errors.Is(err, ErrConfig) {
-		t.Fatalf("nil apply returned %v, want ErrConfig", err)
+	if err := RedriveTx(t.Context(), &stubTx{}, id, nil); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil apply returned %v, want ErrAssembly", err)
 	}
 	if err := RedriveTx(t.Context(), nil, id, noopApply); !errors.Is(err, ErrAccess) {
 		t.Fatalf("nil tx returned %v, want ErrAccess", err)

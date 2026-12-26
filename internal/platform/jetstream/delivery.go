@@ -16,18 +16,19 @@ const (
 )
 
 var (
-	ErrUnconfirmed = errors.New("jetstream_unconfirmed")
-	ErrRejected    = errors.New("jetstream_rejected")
-	ErrConsumer    = errors.New("jetstream_consumer")
+	ErrInvalidMessage = errors.New("jetstream_invalid_message")
+	ErrUnconfirmed    = errors.New("jetstream_unconfirmed")
+	ErrRejected       = errors.New("jetstream_rejected")
+	ErrConsumer       = errors.New("jetstream_consumer")
 )
 
 func (c *Client) Publish(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
 	if stream == "" || msg == nil {
-		return nil, ErrConfig
+		return nil, ErrInvalidMessage
 	}
 	ids, eventIDs := msg.Header[js.MsgIDHeader], msg.Header["ce-id"]
 	if len(ids) != 1 || len(eventIDs) != 1 || ids[0] == "" || ids[0] != eventIDs[0] {
-		return nil, ErrConfig
+		return nil, ErrInvalidMessage
 	}
 	if c == nil || c.JS == nil {
 		return nil, ErrUnavailable

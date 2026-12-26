@@ -195,7 +195,7 @@ func TestLocalRunValidationStartupAccessAndConfig(t *testing.T) {
 		if !errors.Is(err, jobs.ErrConfig) || !errors.Is(err, resend.ErrConfig) || checkCalls != 0 {
 			t.Fatalf("invalid mail config = %v (checkCalls=%d), want both config errors and zero access checks", err, checkCalls)
 		}
-		if got := jobs.StartupReason(fmt.Errorf("private URL %s: %w", badCfg.Mail.BaseURL, err)); got != "worker_config_invalid provider=resend field=BaseURL" {
+		if got := jobs.StartupReason(fmt.Errorf("private URL %s: %w", badCfg.Mail.BaseURL, err)); got != "configuration_invalid component=resend field=BaseURL reason=invalid" {
 			t.Fatalf("unexpected startup diagnostic %q", got)
 		}
 		validCfg := resendworker.Config{
@@ -302,7 +302,7 @@ MaxWorkers: 2
 			mode:       "flag_f_config",
 			defaultCfg: validYAML,
 			flagCfg:    badYAML,
-			wantStderr: "test jobs failed worker_config_invalid",
+			wantStderr: "test jobs failed configuration_invalid component=config reason=schema",
 		},
 		{
 			name:       "flag_f_overrides_bad_default_with_valid_config",
@@ -316,14 +316,14 @@ MaxWorkers: 2
 			mode:       "flag_f_config",
 			defaultCfg: validYAML,
 			flagCfg:    badMailYAML,
-			wantStderr: "test jobs failed worker_config_invalid provider=resend field=From",
+			wantStderr: "test jobs failed configuration_invalid component=resend field=From reason=invalid",
 		},
 		{
 			name:       "invalid_enabled_telemetry_fails_before_access_check",
 			mode:       "flag_f_config",
 			defaultCfg: validYAML,
 			flagCfg:    badTelYAML,
-			wantStderr: "test jobs failed worker_config_invalid",
+			wantStderr: "test jobs failed configuration_invalid component=telemetry field=Endpoint reason=invalid",
 		},
 	}
 	for _, tc := range cases {

@@ -17,6 +17,7 @@ import (
 	"example.com/backend/examples/messaging/orders/internal/svc"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -35,15 +36,18 @@ func (c config) Validate() error {
 func main() {
 	slog.SetDefault(service.NewLogger(os.Stdout))
 	file, err := service.ParseConfigFlag("orders", "examples/messaging/orders/etc/orders.yaml", os.Args[1:])
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "orders startup or shutdown failed")
-		os.Exit(1)
+	if err == nil {
+		err = run(file)
 	}
-	if err := run(file); err != nil {
+	if err != nil {
 		if errors.Is(err, web.ErrListen) {
 			fmt.Fprintln(os.Stderr, "orders listen_failed")
 		} else {
-			fmt.Fprintln(os.Stderr, "orders startup or shutdown failed")
+			reason, ok := configerr.Diagnostic(err)
+			if !ok {
+				reason = "startup or shutdown failed"
+			}
+			fmt.Fprintln(os.Stderr, "orders", reason)
 		}
 		os.Exit(1)
 	}

@@ -12,24 +12,30 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"example.com/backend/internal/platform/regfile"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 const maxConfigBytes = 1 << 20
 
+var errFile = configerr.New("config")
+
 func Load[T any](file string) (T, error) {
 	var zero T
 	if reflect.TypeFor[T]().Kind() != reflect.Struct {
-		return zero, errors.New("expected a configuration struct")
+		return zero, fmt.Errorf("expected a configuration struct: %w", configerr.ErrAssembly)
 	}
 	if ext := strings.ToLower(filepath.Ext(file)); ext != ".yaml" && ext != ".yml" {
-		return zero, errors.New("expected a .yaml or .yml configuration")
+		return zero, errFile.Field("", configerr.Unsupported)
 	}
 	data, err := regfile.Read(file, maxConfigBytes)
-	if errors.Is(err, regfile.ErrNotRegular) {
-		return zero, errors.New("expected a regular configuration file")
-	}
 	if err != nil {
-		return zero, err
+		reason := configerr.Unreadable
+		if errors.Is(err, regfile.ErrNotRegular) {
+			reason = "not_regular"
+		} else if errors.Is(err, regfile.ErrTooLarge) {
+			reason = "too_large"
+		}
+		return zero, fmt.Errorf("%w: %w", errFile.Field("", reason), err)
 	}
 	var cfg T
 	if err := decodeStrictMapping(data, &cfg); err != nil {
@@ -37,7 +43,7 @@ func Load[T any](file string) (T, error) {
 	}
 	if v, ok := any(&cfg).(interface{ Validate() error }); ok {
 		if err := v.Validate(); err != nil {
-			return zero, err
+			return zero, configerr.Validation(err)
 		}
 	}
 	return cfg, nil
@@ -47,16 +53,16 @@ func decodeStrictMapping(data []byte, target any) error {
 	docDec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
 	if err := docDec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
-		return errors.New("invalid YAML syntax")
+		return errFile.Field("", "syntax")
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 ||
 		doc.Content[0].Kind != yaml.MappingNode || len(doc.Content[0].Content) == 0 {
-		return errors.New("expected a non-empty mapping in YAML configuration")
+		return errFile.Field("", "expected_nonempty_mapping")
 	}
 	if err := docDec.Decode(new(yaml.Node)); err == nil {
-		return errors.New("multiple YAML documents")
+		return errFile.Field("", "multiple_documents")
 	} else if !errors.Is(err, io.EOF) {
-		return errors.New("invalid YAML syntax")
+		return errFile.Field("", "syntax")
 	}
 	if err := validateMappingKeys(doc.Content[0]); err != nil {
 		return err
@@ -64,7 +70,7 @@ func decodeStrictMapping(data []byte, target any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(target); err != nil {
-		return errors.New("YAML does not match configuration schema")
+		return errFile.Field("", "schema")
 	}
 	return nil
 }
@@ -86,13 +92,13 @@ func validateMappingKeys(n *yaml.Node) error {
 				k = k.Alias
 			}
 			if k.Value == "<<" {
-				return fmt.Errorf("unsupported YAML merge key at line %d", line)
+				return errFile.AtLine("merge_key", line)
 			}
 			if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
-				return fmt.Errorf("expected YAML string key at line %d", line)
+				return errFile.AtLine("non_string_key", line)
 			}
 			if _, dup := seen[k.Value]; dup {
-				return fmt.Errorf("duplicate key at line %d", line)
+				return errFile.AtLine("duplicate_key", line)
 			}
 			seen[k.Value] = struct{}{}
 			if err := validateMappingKeys(n.Content[i+1]); err != nil {

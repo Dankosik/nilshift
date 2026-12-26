@@ -15,6 +15,7 @@ import (
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/inbox/consume"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -169,8 +170,11 @@ func stockDecision(pb *v1.PaymentOutcome) (stock.Outcome, stock.Reason, error) {
 }
 
 func NewApply(sagaPrincipal uuid.UUID, authorize stock.Authorizer) (inbox.Apply, error) {
-	if sagaPrincipal == uuid.Nil() || authorize == nil {
-		return nil, ErrConfig
+	if authorize == nil {
+		return nil, configerr.ErrAssembly
+	}
+	if sagaPrincipal == uuid.Nil() {
+		return nil, ErrConfig.Field("SagaPrincipal", configerr.Required)
 	}
 	return inbox.Handle(Decode, func(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, _ event.Identity, fact Outcome) error {
 		actor := stock.Actor{TenantID: fact.TenantID, PrincipalID: sagaPrincipal}
@@ -207,7 +211,7 @@ func NewApply(sagaPrincipal uuid.UUID, authorize stock.Authorizer) (inbox.Apply,
 
 func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Delivery) (bool, error), error) {
 	if sagaPrincipal == uuid.Nil() {
-		return nil, ErrConfig
+		return nil, ErrConfig.Field("SagaPrincipal", configerr.Required)
 	}
 	return func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) (bool, error) {
 		id, fact, err := Decode(d.Message)
@@ -267,6 +271,9 @@ func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Deli
 }
 
 func NewConsumerApply(logicalConsumer string) (inbox.Apply, error) {
+	if strings.TrimSpace(logicalConsumer) == "" {
+		return nil, ErrConfig.Field("LogicalConsumer", configerr.Invalid)
+	}
 	principal := ServicePrincipal(logicalConsumer)
 	return NewApply(principal, AuthorizePrincipal(principal))
 }

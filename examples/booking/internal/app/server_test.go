@@ -11,6 +11,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 )
 
@@ -57,7 +58,7 @@ func TestConfigValidation(t *testing.T) {
 			cfg.Postgres = postgres.Config{}
 			mutate(&cfg)
 			err := bearerapi.Run(t.Context(), app.Options(), cfg, booking.Mount(nil))
-			if !errors.Is(err, bearerapi.ErrConfig) {
+			if !errors.Is(err, configerr.ErrInvalid) {
 				t.Fatalf("invalid configuration reached PostgreSQL: %v", err)
 			}
 			if name == "http_issuer" && !errors.Is(err, identity.ErrConfig) {

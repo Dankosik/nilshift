@@ -19,6 +19,7 @@ import (
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )
@@ -187,7 +188,7 @@ func TestConfigRejectsTimeoutBelowWriteReserve(t *testing.T) {
 }
 
 func TestLoadConfigLoadsCheckedInYAML(t *testing.T) {
-	if _, err := app.LoadConfig([]string{"-f", "ignored.yaml", "-f", "../../cmd/api/api.yaml"}); !errors.Is(err, app.ErrConfig) {
+	if _, err := app.LoadConfig([]string{"-f", "ignored.yaml", "-f", "../../cmd/api/api.yaml"}); !errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("duplicate file flag returned %v", err)
 	}
 	c, err := app.LoadConfig([]string{"-f", "../../cmd/api/api.yaml"})
@@ -210,7 +211,7 @@ func TestLoadConfigClassifiesInvalidTelemetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = app.LoadConfig([]string{"-f", file})
-	if !errors.Is(err, app.ErrConfig) || app.Failure(err) != "telemetry_config" || strings.Contains(err.Error(), "private") {
+	if !errors.Is(err, configerr.ErrInvalid) || !errors.Is(err, telemetry.ErrConfig) || app.Failure(err) != "configuration_invalid component=telemetry field=Endpoint reason=invalid" || strings.Contains(err.Error(), "private") {
 		t.Fatalf("invalid telemetry returned %v", err)
 	}
 }
@@ -220,9 +221,9 @@ func TestFailureRedactsRawErrors(t *testing.T) {
 		err  error
 		want string
 	}{
-		{err: app.ErrConfig, want: "configuration_invalid"},
-		{err: fmt.Errorf("%w: %w", app.ErrConfig, telemetry.ErrConfig), want: "telemetry_config"},
-		{err: postgres.ErrConfig, want: "postgres_config"},
+		{err: app.ErrConfig, want: "configuration_invalid component=payments"},
+		{err: fmt.Errorf("private: %w", telemetry.ErrConfig), want: "configuration_invalid component=telemetry"},
+		{err: postgres.ErrConfig, want: "configuration_invalid component=postgres"},
 		{err: postgres.ErrTarget, want: "postgres_target"},
 		{err: web.ErrListen, want: "listen_failed"},
 		{err: web.ErrServe, want: "serve_failed"},
