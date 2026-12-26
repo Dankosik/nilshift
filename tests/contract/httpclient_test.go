@@ -77,6 +77,9 @@ func (e rateEndpoint) read(ctx context.Context, zone, postalCode string) (int64,
 	if json.Unmarshal(data, &rate) != nil || rate.Cents == nil || *rate.Cents < 0 {
 		return 0, errInvalidRate
 	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	return *rate.Cents, nil
 }
 
@@ -156,6 +159,24 @@ func TestDirectRateBudget(t *testing.T) {
 	}
 	if err := parent.Err(); err != nil {
 		t.Fatalf("no time left for the caller: %v", err)
+	}
+}
+
+func TestDirectRateCanceledAtEndOfBody(t *testing.T) {
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"cents":425}`)
+	}))
+	server.StartTLS()
+	rates := newRateEndpoint(t, server)
+	defer rates.client.CloseIdleConnections()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		PutIdleConn: func(error) { cancel() },
+	})
+	if got, err := rates.read(ctx, "west", "12345"); got != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("rate at cancellation = %d, %v", got, err)
 	}
 }
 
