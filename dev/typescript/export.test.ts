@@ -73,6 +73,28 @@ test("forbidden, conflicts and uncertain responses persist a stop across new ses
   }
 });
 
+test("a broken 202 permits the original replay, a 410 on the saved path preserves success", async (t) => {
+  const keys: string[] = [];
+  const site = await setup(t, (req, res) => {
+    if (req.method === "POST") {
+      keys.push(String(req.headers["idempotency-key"]));
+      if (keys.length > 1) return reply(res, 202, { export_id: id }, "1");
+      res.writeHead(202, { Location: location, "Retry-After": "1", "Content-Length": 100, Connection: "close" });
+      return res.end('{"export_id":');
+    }
+    if (req.url === location) return ready(res, location + "/file");
+    reply(res, 410, { status: 410, code: "gone" });
+  });
+  assert.equal(await site.run("start"), "paused");
+  assert.equal(site.read().decision, "awaiting");
+  assert.equal(await site.run("resume"), "succeeded expired");
+  assert.deepEqual(keys, Array(2).fill(JSON.stringify(site.read().key)));
+  assert.deepEqual(site.requests, [
+    "POST /v1/ticket-exports", "POST /v1/ticket-exports", "GET " + location, "GET " + location + "/file",
+  ]);
+  assert.ok(!existsSync(join(site.dir, "tickets.csv")));
+});
+
 test("interrupted replacement keeps the old intent, cancellation after replacement keeps the link", async (t) => {
   let original: object = {};
   const site = await setup(t, (req, res) => {

@@ -103,16 +103,16 @@ async function run() {
     }
 
     if (intent.decision === "awaiting") {
-      let received = false;
+      let receivedStatus: number | undefined;
       const result = await client.POST("/v1/ticket-exports", {
         params: { header: { "Idempotency-Key": JSON.stringify(intent.key) } }, body: intent.body,
         fetch: async (request) => {
           const response = await fetch(request);
-          received = true;
+          receivedStatus = response.status;
           return response;
         },
       }).catch((error) => {
-        if (!received) throw error;
+        if (receivedStatus === undefined || (receivedStatus === 202 && !(error instanceof SyntaxError))) throw error;
       });
       if (!result) return stop();
       const { response, data, error } = result;
