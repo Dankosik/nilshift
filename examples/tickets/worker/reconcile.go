@@ -18,8 +18,10 @@ type Reconcile struct {
 	Pool *pgxpool.Pool
 }
 
-const matches = `j.kind=$1 AND j.queue=$2 AND j.args=jsonb_build_object('export_id',e.export_id)`
-const stopped = `(` + matches + ` AND j.state IN ('available','running','scheduled','retryable')) IS NOT TRUE`
+const (
+	matches = `j.kind=$1 AND j.queue=$2 AND j.args=jsonb_build_object('export_id',e.export_id)`
+	stopped = `(` + matches + ` AND j.state IN ('available','running','scheduled','retryable')) IS NOT TRUE`
+)
 
 const failStopped = `WITH candidates AS (
 	SELECT e.export_id,e.river_job_id,j.id IS NULL AS missing

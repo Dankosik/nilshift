@@ -209,7 +209,8 @@ func (l *lab) access(t *testing.T) {
 
 func (l *lab) cleanup(t *testing.T) {
 	l.seed(t, 2)
-	l.exec(t, `INSERT INTO app.request_receipt
+	l.exec(t, `UPDATE app.river_job SET metadata='{"token":"private-canary"}';
+		INSERT INTO app.request_receipt
 		(tenant_id,principal_id,operation,idempotency_key,comparison_version,intent,response_version,http_status,response)
 		SELECT tenant_id,user_id,'start',gen_random_uuid(),1,'{}',1,202,jsonb_build_object('export_id',export_id)
 		FROM app.ticket_exports`)
@@ -219,7 +220,7 @@ func (l *lab) cleanup(t *testing.T) {
 		WHERE e.status='succeeded' AND j.state='completed' AND e.result_bytes=$1
 		AND EXISTS (SELECT FROM app.river_job WHERE kind='tickets_reconcile_exports' AND state='completed')`, []byte(tickettest.ClosedCSV))
 	tickettest.Check(t, first.Stop())
-	if strings.Contains(first.Output(), probe.Marker) || strings.Contains(first.Output(), "Login, again") || strings.Contains(first.Output(), "closed") {
+	if strings.Contains(first.Output(), probe.Marker) || strings.Contains(first.Output(), "Login, again") || strings.Contains(first.Output(), "private-canary") {
 		t.Fatal("worker output contains private data")
 	}
 	l.scan(t)
@@ -228,8 +229,10 @@ func (l *lab) cleanup(t *testing.T) {
 	tickettest.Check(t, l.db.QueryRow(t.Context(), `SELECT export_id FROM app.ticket_exports WHERE river_job_id=1`).Scan(&id))
 	tickettest.Expire(t, l.db, id)
 	assert(t, l.diag, `SELECT cleanup_overdue>interval '0' AND NOT premature_loss
-		AND to_jsonb(d)::text NOT LIKE '%Login, again%' AND to_jsonb(d)::text NOT LIKE '%closed%'
-		FROM diagnostics.ticket_exports d WHERE river_job_id=1`)
+		AND NOT to_jsonb(d) ?| array['args','intent','metadata','result_bytes','filter_status']
+		AND to_jsonb(d)::text NOT LIKE '%'||encode($1,'hex')||'%'
+		AND to_jsonb(d)::text NOT LIKE '%private-canary%' AND to_jsonb(d)::text NOT LIKE '%closed%'
+		FROM diagnostics.ticket_exports d WHERE river_job_id=1`, []byte(tickettest.ClosedCSV))
 	l.exec(t, `CREATE TEMP TABLE expired AS SELECT * FROM app.ticket_exports WHERE river_job_id=1`)
 	l.scan(t)
 	l.scan(t)
@@ -295,7 +298,9 @@ func (l *lab) scan(t *testing.T) {
 
 func (l *lab) continuation(t *testing.T) {
 	l.seed(t, 13)
-	l.exec(t, `DELETE FROM app.river_job WHERE id=1;
+	l.exec(t, `INSERT INTO app.river_job(kind,queue,args,max_attempts)
+			SELECT kind,queue,args,max_attempts FROM app.river_job WHERE id=1;
+		DELETE FROM app.river_job WHERE id=1;
 		UPDATE app.river_job SET queue='another_queue' WHERE id=2;
 		UPDATE app.river_job SET kind='tickets_reconcile_exports' WHERE id=3;
 		UPDATE app.river_job SET args=(SELECT args FROM app.river_job WHERE id=5) WHERE id=4;
