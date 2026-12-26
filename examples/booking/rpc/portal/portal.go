@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -31,7 +30,6 @@ type Config struct {
 	TLS        web.TLS
 	Profile    identity.Profile
 	TargetName string
-	Now        func() time.Time
 	Ready      func(context.Context) bool
 }
 
@@ -43,17 +41,14 @@ func Mount(ctx context.Context, cfg Config, trust *identity.Trust, exchanger *de
 	if cfg.Server.TimeoutMillis <= reserved.Milliseconds() {
 		return nil, fmt.Errorf("booking portal TimeoutMillis must exceed %d for reservation writes", reserved.Milliseconds())
 	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
 	auth, err := identity.Bearer(trust, cfg.Profile, svc.ScopeRead)
 	if err != nil {
 		return nil, err
 	}
 	limit := min(cfg.Server.MaxBytes, maxPortalBytes)
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/reservations", createPortalHandler(limit, cfg.TargetName, cfg.Now, exchanger, client))
-	mux.HandleFunc("GET /v1/reservations/{id}", getPortalHandler(cfg.TargetName, cfg.Now, exchanger, client))
+	mux.HandleFunc("POST /v1/reservations", createPortalHandler(limit, cfg.TargetName, exchanger, client))
+	mux.HandleFunc("GET /v1/reservations/{id}", getPortalHandler(cfg.TargetName, exchanger, client))
 	return web.NewWithAuth(
 		ctx,
 		cfg.Server,
@@ -65,7 +60,7 @@ func Mount(ctx context.Context, cfg Config, trust *identity.Trust, exchanger *de
 	)
 }
 
-func createPortalHandler(limit int64, target string, now func() time.Time, exchanger *delegation.Exchanger, client bookingv1.BookingServiceClient) http.HandlerFunc {
+func createPortalHandler(limit int64, target string, exchanger *delegation.Exchanger, client bookingv1.BookingServiceClient) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := identity.Caller(r.Context())
 		if !ok {
@@ -113,12 +108,7 @@ func createPortalHandler(limit int64, target string, now func() time.Time, excha
 				web.Problem(w, http.StatusConflict)
 				return
 			}
-			delegation.WriteRPCWriteProblem(w, r, delegation.RPCFailure{
-				Err:     err,
-				Creds:   creds,
-				Trailer: trailer,
-				Now:     now,
-			})
+			exchanger.WriteRPCWriteProblem(w, r, err, creds, trailer)
 			return
 		}
 		if !strict.ValidUUID(reply.GetId()) {
@@ -130,7 +120,7 @@ func createPortalHandler(limit int64, target string, now func() time.Time, excha
 	}
 }
 
-func getPortalHandler(target string, now func() time.Time, exchanger *delegation.Exchanger, client bookingv1.BookingServiceClient) http.HandlerFunc {
+func getPortalHandler(target string, exchanger *delegation.Exchanger, client bookingv1.BookingServiceClient) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := identity.Caller(r.Context())
 		if !ok {
@@ -164,12 +154,7 @@ func getPortalHandler(target string, now func() time.Time, exchanger *delegation
 			Id: new(id),
 		}, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
 		if err != nil {
-			delegation.WriteRPCReadProblem(w, r, delegation.RPCFailure{
-				Err:     err,
-				Creds:   creds,
-				Trailer: trailer,
-				Now:     now,
-			})
+			exchanger.WriteRPCReadProblem(w, r, err, creds, trailer)
 			return
 		}
 		if reply.GetId() != id || reply.GetRoom() == "" {

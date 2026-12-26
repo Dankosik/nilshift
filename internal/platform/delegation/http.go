@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -35,15 +34,8 @@ func WriteExchangeProblem(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-type RPCFailure struct {
-	Err     error
-	Creds   Credentials
-	Trailer metadata.MD
-	Now     func() time.Time
-}
-
-func WriteRPCWriteProblem(w http.ResponseWriter, r *http.Request, f RPCFailure) {
-	switch code := status.Code(f.Err); code {
+func (e *Exchanger) WriteRPCWriteProblem(w http.ResponseWriter, r *http.Request, err error, creds Credentials, trailer metadata.MD) {
+	switch code := status.Code(err); code {
 	case codes.InvalidArgument:
 		web.Problem(w, http.StatusBadRequest)
 	case codes.PermissionDenied:
@@ -51,12 +43,12 @@ func WriteRPCWriteProblem(w http.ResponseWriter, r *http.Request, f RPCFailure) 
 	case codes.FailedPrecondition:
 		web.IdempotencyPayloadMismatch(w)
 	case codes.Unauthenticated:
-		writeUnauthenticated(w, f)
+		e.writeUnauthenticated(w, creds)
 	case codes.Unavailable, codes.ResourceExhausted, codes.DeadlineExceeded, codes.Canceled, codes.Internal:
 		if code == codes.Canceled && r.Context().Err() != nil {
 			return
 		}
-		if !peer.Uncommitted(f.Trailer) {
+		if !peer.Uncommitted(trailer) {
 			web.OutcomeUnknown(w)
 			return
 		}
@@ -73,8 +65,8 @@ func WriteRPCWriteProblem(w http.ResponseWriter, r *http.Request, f RPCFailure) 
 	}
 }
 
-func WriteRPCReadProblem(w http.ResponseWriter, r *http.Request, f RPCFailure) {
-	switch status.Code(f.Err) {
+func (e *Exchanger) WriteRPCReadProblem(w http.ResponseWriter, r *http.Request, err error, creds Credentials, trailer metadata.MD) {
+	switch status.Code(err) {
 	case codes.InvalidArgument:
 		web.Problem(w, http.StatusBadRequest)
 	case codes.PermissionDenied:
@@ -82,11 +74,11 @@ func WriteRPCReadProblem(w http.ResponseWriter, r *http.Request, f RPCFailure) {
 	case codes.NotFound:
 		web.Problem(w, http.StatusNotFound)
 	case codes.Unauthenticated:
-		writeUnauthenticated(w, f)
+		e.writeUnauthenticated(w, creds)
 	case codes.Unavailable:
 		web.DependencyUnavailable(w)
 	case codes.ResourceExhausted:
-		if peer.Uncommitted(f.Trailer) {
+		if peer.Uncommitted(trailer) {
 			web.DependencyUnavailable(w)
 			return
 		}
@@ -103,12 +95,8 @@ func WriteRPCReadProblem(w http.ResponseWriter, r *http.Request, f RPCFailure) {
 	}
 }
 
-func writeUnauthenticated(w http.ResponseWriter, f RPCFailure) {
-	now := f.Now
-	if now == nil {
-		now = time.Now
-	}
-	if !f.Creds.Access.ExpiresAt.After(now()) {
+func (e *Exchanger) writeUnauthenticated(w http.ResponseWriter, creds Credentials) {
+	if !creds.Access.ExpiresAt.After(e.trust.Now()) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		web.Problem(w, http.StatusUnauthorized)
 		return

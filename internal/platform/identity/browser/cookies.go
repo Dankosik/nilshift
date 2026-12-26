@@ -25,7 +25,7 @@ type authState struct {
 
 func (s *Server) sealState(w http.ResponseWriter, st authState) error {
 	st.Origin = s.cfg.Origin
-	st.ExpiresAtUnixNano = s.cfg.Now().Add(s.cfg.AttemptTTL).UnixNano()
+	st.ExpiresAtUnixNano = s.trust.Now().Add(s.cfg.AttemptTTL).UnixNano()
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -56,7 +56,7 @@ func (s *Server) openState(r *http.Request, state string, signingOut bool) (auth
 		return authState{}, false
 	}
 	if st.SigningOut != signingOut || st.Origin != s.cfg.Origin ||
-		!s.cfg.Now().Before(time.Unix(0, st.ExpiresAtUnixNano)) ||
+		!s.trust.Now().Before(time.Unix(0, st.ExpiresAtUnixNano)) ||
 		subtle.ConstantTimeCompare([]byte(state), []byte(st.State)) != 1 {
 		return authState{}, false
 	}

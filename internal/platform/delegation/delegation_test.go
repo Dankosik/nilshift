@@ -508,7 +508,16 @@ func TestWriteRPCProblems(t *testing.T) {
 		}
 	})
 
+	issuer := bearertest.NewIssuer(t)
 	now := time.Unix(1_700_000_000, 0)
+	issuer.Clock.Store(now.Unix())
+	exchanger, err := delegation.NewExchanger(issuer.Trust(t), delegation.ExchangerConfig{
+		ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
+		Targets: map[string]delegation.Target{"target": {Audience: "target-rpc"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	liveCreds := delegation.Credentials{Access: identity.Access{ExpiresAt: now.Add(time.Minute)}}
 	expiredCreds := delegation.Credentials{Access: identity.Access{ExpiresAt: now.Add(-time.Second)}}
 	expiringCreds := delegation.Credentials{Access: identity.Access{ExpiresAt: now}}
@@ -543,12 +552,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		t.Run("write/"+tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/op", nil)
-			delegation.WriteRPCWriteProblem(w, r, delegation.RPCFailure{
-				Err:     tc.err,
-				Creds:   tc.creds,
-				Trailer: tc.trailer,
-				Now:     func() time.Time { return now },
-			})
+			exchanger.WriteRPCWriteProblem(w, r, tc.err, tc.creds, tc.trailer)
 			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
 		})
 	}
@@ -557,11 +561,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		cancel()
 		w := httptest.NewRecorder()
 		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/op", nil)
-		delegation.WriteRPCWriteProblem(w, r, delegation.RPCFailure{
-			Err:   status.Error(codes.Canceled, "Canceled"),
-			Creds: liveCreds,
-			Now:   func() time.Time { return now },
-		})
+		exchanger.WriteRPCWriteProblem(w, r, status.Error(codes.Canceled, "Canceled"), liveCreds, nil)
 		if w.Body.Len() != 0 {
 			t.Fatalf("canceled parent wrote write problem: %s", w.Body.String())
 		}
@@ -591,12 +591,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		t.Run("read/"+tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/op/1", nil)
-			delegation.WriteRPCReadProblem(w, r, delegation.RPCFailure{
-				Err:     tc.err,
-				Creds:   tc.creds,
-				Trailer: tc.trailer,
-				Now:     func() time.Time { return now },
-			})
+			exchanger.WriteRPCReadProblem(w, r, tc.err, tc.creds, tc.trailer)
 			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
 		})
 	}
@@ -605,11 +600,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		cancel()
 		w := httptest.NewRecorder()
 		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/op/1", nil)
-		delegation.WriteRPCReadProblem(w, r, delegation.RPCFailure{
-			Err:   status.Error(codes.Canceled, "Canceled"),
-			Creds: liveCreds,
-			Now:   func() time.Time { return now },
-		})
+		exchanger.WriteRPCReadProblem(w, r, status.Error(codes.Canceled, "Canceled"), liveCreds, nil)
 		if w.Body.Len() != 0 {
 			t.Fatalf("canceled parent wrote read problem: %s", w.Body.String())
 		}

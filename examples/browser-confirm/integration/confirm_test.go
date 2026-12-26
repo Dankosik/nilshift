@@ -150,7 +150,7 @@ func TestInvitationsReadyAndConfirmBoundaries(t *testing.T) {
 		t.Cleanup(trust.Close)
 		cfg := browser.Config{
 			Origin: origin, ClientID: "invitations-web", Audience: "invitations-api",
-			Scope: scope, ClientSecret: identitytest.Secret, Now: idp.Now,
+			Scope: scope, ClientSecret: identitytest.Secret,
 			CookieKey:  bytes.Repeat([]byte{1}, 32),
 			AttemptTTL: time.Minute, IdleTTL: 15 * time.Minute, AbsoluteTTL: time.Hour,
 			TokenTimeout: time.Second,

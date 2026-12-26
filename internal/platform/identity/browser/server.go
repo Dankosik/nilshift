@@ -35,18 +35,17 @@ type AccountQuery struct {
 type Accounts func(ctx context.Context, q AccountQuery) (uuid.UUID, error)
 
 type Config struct {
-	Origin       string
-	ClientID     string
-	Audience     string
-	ClientSecret string
-	Scope        string
-	CookieKey    []byte
-	CookieKeys   [][]byte
-	Now          func() time.Time
-	IdleTTL      time.Duration
-	AbsoluteTTL  time.Duration
-	AttemptTTL   time.Duration
-	TokenTimeout time.Duration
+	Origin             string
+	ClientID           string
+	Audience           string
+	ClientSecret       string
+	Scope              string
+	CookieKey          []byte
+	PreviousCookieKeys [][]byte
+	IdleTTL            time.Duration
+	AbsoluteTTL        time.Duration
+	AttemptTTL         time.Duration
+	TokenTimeout       time.Duration
 }
 
 func (Config) String() string       { return "[redacted]" }
@@ -104,15 +103,12 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 	if cfg.TokenTimeout == 0 {
 		cfg.TokenTimeout = defaultTokenTimeout
 	}
-	aeads, err := buildAEADs(cfg.CookieKey, cfg.CookieKeys)
+	aeads, err := buildAEADs(cfg.CookieKey, cfg.PreviousCookieKeys)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
 	secret := cfg.ClientSecret
-	cfg.ClientSecret, cfg.CookieKey, cfg.CookieKeys = "", nil, nil
+	cfg.ClientSecret, cfg.CookieKey, cfg.PreviousCookieKeys = "", nil, nil
 	return &Server{
 		cfg: cfg, trust: trust, pool: pool, accounts: accounts,
 		clientSecret: secret, aeads: aeads, client: trust.Client(0),
@@ -120,15 +116,8 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 	}, nil
 }
 
-func buildAEADs(primary []byte, extras [][]byte) ([]cipher.AEAD, error) {
-	keys := make([][]byte, 0, len(extras)+1)
-	if len(primary) > 0 {
-		keys = append(keys, primary)
-	}
-	keys = append(keys, extras...)
-	if len(keys) == 0 {
-		return nil, fmt.Errorf("browser auth requires at least one 32-byte cookie key: %w", identity.ErrConfig)
-	}
+func buildAEADs(primary []byte, previous [][]byte) ([]cipher.AEAD, error) {
+	keys := append([][]byte{primary}, previous...)
 	aeads := make([]cipher.AEAD, 0, len(keys))
 	for _, key := range keys {
 		if len(key) != 32 {
