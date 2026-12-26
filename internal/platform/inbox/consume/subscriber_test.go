@@ -89,6 +89,21 @@ func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 	apply := func(context.Context, pgx.Tx, Delivery) error { return nil }
 	subscriber := &Subscriber{pool: &pgxpool.Pool{}}
 
+	for _, tc := range []struct {
+		sub   *Subscriber
+		apply Apply
+	}{
+		{nil, apply},
+		{&Subscriber{}, apply},
+		{subscriber, nil},
+	} {
+		consumer := &cachedConsumer{info: valid}
+		err := tc.sub.Run(ctx, consumer, "orders.created", "g1", tc.apply)
+		if !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) || consumer.reads != 0 {
+			t.Fatalf("incomplete subscriber: got %v after %d reads, want assembly failure before consumer access", err, consumer.reads)
+		}
+	}
+
 	consumer := &cachedConsumer{info: valid, next: unlimited}
 	if err := subscriber.Run(ctx, consumer, "orders.created", "g1", apply); err != nil {
 		t.Fatalf("Run with a valid first snapshot = %v, want nil", err)

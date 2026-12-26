@@ -44,6 +44,7 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{
+		"tls://localhost:not-a-port",
 		"nats://localhost:4222", "TLS://localhost:4222", "tls://u:synthetic-secret-marker@localhost:4222",
 		"tls://localhost:0", "tls://localhost:000", "tls://localhost:65536", "tls://localhost:065536",
 		"tls://localhost:4222?x=y", "tls://localhost:4222/path", "tls://localhost:4222#frag",
