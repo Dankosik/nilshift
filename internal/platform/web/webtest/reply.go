@@ -25,12 +25,11 @@ func LoseReply(handler http.Handler, req *http.Request) (LostReply, error) {
 	var attempts atomic.Int32
 	var completed *httptest.ResponseRecorder
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		if attempts.Add(1) != 1 {
-			panic(http.ErrAbortHandler)
+		if attempts.Add(1) == 1 {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, r)
+			completed = rec
 		}
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, r)
-		completed = rec
 		panic(http.ErrAbortHandler)
 	}))
 	server.Config.ConnContext = func(parent context.Context, _ net.Conn) context.Context {
@@ -47,10 +46,10 @@ func LoseReply(handler http.Handler, req *http.Request) (LostReply, error) {
 	server.Close()
 	if resp != nil {
 		_ = resp.Body.Close()
-		return LostReply{}, errors.New("client received a response")
+		return LostReply{}, fmt.Errorf("client received a response (HTTP %d)", resp.StatusCode)
 	}
-	if ctx.Err() != nil {
-		return LostReply{}, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return LostReply{}, err
 	}
 	if n := attempts.Load(); n != 1 {
 		return LostReply{}, fmt.Errorf("handler called %d times, want one", n)

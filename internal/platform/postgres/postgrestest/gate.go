@@ -20,14 +20,14 @@ type Gate struct {
 	stop    func()
 }
 
-func NewGate(t testing.TB, cfg postgres.Config) *Gate {
+func NewGate(t testing.TB, upstream postgres.Config) *Gate {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	g := &Gate{Config: cfg, waiting: make(chan struct{}, 1), done: ctx.Done()}
+	g := &Gate{Config: upstream, waiting: make(chan struct{}, 1), done: ctx.Done()}
 	g.Config.Address = listener.Addr().String()
 	var sessions sync.WaitGroup
 	g.stop = sync.OnceFunc(func() {
@@ -42,14 +42,14 @@ func NewGate(t testing.TB, cfg postgres.Config) *Gate {
 			if err != nil {
 				return
 			}
-			sessions.Go(func() { g.forward(ctx, app, cfg.Address) })
+			sessions.Go(func() { g.forward(ctx, app, upstream.Address) })
 		}
 	})
 	return g
 }
 
-func (g *Gate) forward(ctx context.Context, app net.Conn, address string) {
-	db, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", address)
+func (g *Gate) forward(ctx context.Context, app net.Conn, upstreamAddr string) {
+	db, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", upstreamAddr)
 	if err != nil {
 		_ = app.Close()
 		return

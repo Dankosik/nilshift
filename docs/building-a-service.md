@@ -70,10 +70,14 @@ Use the direct HTTP path for a bodyless request. Keep generated routing and the 
 Test the mounted route in the product module. Reuse the platform's test helpers for local identities, blocked writes and lost replies. Supply the request, permissions and expected effects. For invitation creation with local mail, give each case an isolated PostgreSQL database prepared by the product migrator. Connect over TLS as the application. Leave workers and queue cleanup off. Acceptance needs no broker or external identity provider.
 
 * **Check the first decision.** From a separate connection, take a consistent snapshot of all committed changes. Count every row before checking links. Filtering by the expected queue or delivery can hide an extra job. Expect one invitation, its receipt, one pending delivery and one available job targeting that delivery.
-* **Prove contention.** Send the same command twice with one key and two database sessions. Use a separate control connection to block writes until both sessions are waiting on the intended table. Release them, check both replies and verify that only one decision and its work committed.
+* **Prove contention.** Prepare one database session per concurrent writer. Use a separate control connection to the same database to block writes on the intended table. Send the same command twice with one key. Both sessions must reach the lock within the short observation window. Release the lock and let the writes finish under the caller's deadline. Check both replies and verify that only one decision and its work committed.
 * **Recover a lost reply.** A missing row while a transaction is running cannot prove rollback. Within the guaranteed replay window, repeat the same authorized request with its original key. Once the first commit is visible, replay must return the same resource identity and preserve the entire snapshot, including job identities. If access lapses or the window is uncertain, stop and reconcile.
 
-Drop the completed HTTP response on loopback or the commit acknowledgement on a dedicated database connection. Start a worker to check execution and a real broker to check redelivery. Loopback and a simulated provider exercise local recovery. Verify production ingress and provider guarantees separately.
+To simulate a lost commit acknowledgement, route a dedicated connection through the proxy and pause replies when the operation reaches commit. The proxy only observes withheld bytes. Confirm the commit through a separate connection before disconnecting. Resuming traffic keeps the proxy available. Shutting it down closes all proxied sessions and waits for them to finish.
+
+For a lost HTTP reply, let the handler finish once on loopback and confirm that the client saw a disconnect. The transport takes ownership of the request body. Build a fresh request with the same key and payload, then compare the replay with the response captured at the handler.
+
+Start a worker to check execution and a real broker to check redelivery. Loopback and a simulated provider exercise local recovery. Verify production ingress and provider guarantees separately.
 
 ### Optional TypeScript client
 

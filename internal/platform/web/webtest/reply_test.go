@@ -70,6 +70,16 @@ func TestLoseReplyRequiresCompletion(t *testing.T) {
 		}
 		return r
 	}
+	t.Run("unexpected_response", func(t *testing.T) {
+		req := request(t.Context())
+		req.Header.Set("Expect", "unsupported")
+		_, err := webtest.LoseReply(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("rejected request reached handler")
+		}), req)
+		if err == nil || !strings.Contains(err.Error(), "HTTP 417") {
+			t.Fatalf("expected the HTTP rejection status, got %v", err)
+		}
+	})
 	t.Run("before_dispatch", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
