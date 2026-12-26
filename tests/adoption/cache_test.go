@@ -38,10 +38,15 @@ func (l *lab) cachePasswords(t *testing.T) {
 func (l *lab) startCache(t *testing.T) string {
 	t.Helper()
 	l.cachePasswords(t)
+	return l.startValkey(t, "/valkey.conf")
+}
+
+func (l *lab) startValkey(t *testing.T, args ...string) string {
+	t.Helper()
 	return l.start(t, "999:1000", "valkey-server", []string{
 		"--mount", bind(l.scratch+"/valkey", "/server"),
 		"--mount", bind(l.checkout+"/deploy/valkey.conf", "/valkey.conf"), "--tmpfs", "/tmp:rw,noexec,nosuid,mode=1777", "--memory", "128m",
-	}, valkeyImage, "/valkey.conf")
+	}, valkeyImage, args...)
 }
 
 func TestCache(t *testing.T) {
@@ -62,6 +67,22 @@ func TestCache(t *testing.T) {
 		app := l.prepareService(t, noCacheConfig)
 		docker(t, "start", app)
 		l.probe(t, "TestNoCache")
+		stop(t, app)
+	})
+	t.Run("invalidCache", func(t *testing.T) {
+		app := l.serve(t)
+		logs := expectExit(t, app, 1)
+		assertLogsRedacted(t, logs, "/run/notes/cache")
+		if !strings.Contains(logs, "notes failed, check local configuration") ||
+			!slices.Equal(notesShutdownPhases(t, logs), []string{"users_done", "postgres_closed"}) {
+			t.Fatal("missing cache credentials did not fail startup and release PostgreSQL")
+		}
+	})
+	t.Run("offlineStartup", func(t *testing.T) {
+		l.cachePasswords(t)
+		app := l.serve(t)
+		l.probe(t, "TestOfflineStartup")
+		requireCacheFailure(t, app, "get", "error")
 		stop(t, app)
 	})
 	cache := l.startCache(t)
@@ -129,6 +150,8 @@ Telemetry:
 			"--mount", bind(l.scratch+"/notes_app", "/run/notes"),
 			"--mount", bind(l.configPath, "/config/service.yaml"),
 		), withSubtests("mixed_gets", "late_set",
+			"readers", "readers/no_cache", "readers/offline", "readers/revoked", "readers/revoked_offline",
+			"readers/missing", "readers/missing_offline",
 			"contention", "contention/valkey_unavailable", "contention/no_cache", "contention/recovery",
 			"pools", "pools/release", "admission", "admission/route", "admission/source", "admission/single_http", "canceled_rename"))
 	})
@@ -266,7 +289,7 @@ func TestCacheAdoption(t *testing.T) {
 			pkg:  "./services/notes/cmd/notes",
 		},
 	})
-	adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/redis/...", "./services/notes/..."},
+	result := adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/redis/...", "./services/notes/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientRejectsInvalidConfig"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientAppliesCustomTimeouts"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewCacheAside"},
@@ -276,4 +299,5 @@ func TestCacheAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestCloseDetachedPreview"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/notes", Test: "TestPreviewSingleflightCoalescingAndCancellation"},
 	)
+	t.Logf("rewritten Notes and cache client executed %d packages (%d tests/subtests)", len(result.Packages), len(result.Tests))
 }

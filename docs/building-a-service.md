@@ -46,6 +46,16 @@ Exercise the selected binaries on a fresh database before release. For event del
 
 Size admission limits, worker concurrency and connection pools against the service's bottleneck resource. Keep telemetry and shutdown hooks at the process boundary. Keep secrets and personal data out of diagnostics.
 
+### Choose the display read path
+
+Start with direct reads. Measure how often identical reads overlap on one replica before sharing in-flight work, and how often finished results are reused before adding Valkey. Compare successful latency, refusals, actual SQL and the effect on writes and readiness. Keep direct access for read-after-write and any decision that requires current values.
+
+For a delay-tolerant display, define the public fields, validation, lifetime and access checks. Scope shared work and copies by environment, service, source and history, format, tenant, visibility, locale, object and any other input that changes the result. Keep personal fields and reader credentials out of shared work. Authorize before decoding protected input and again before revealing the result, including absence ([ADR 008](decisions/008-cache.md)).
+
+Size for a cold cache across all replicas, including a rolling update. Keep the display limit below total HTTP concurrency and the pool-wide read limit below the display limit where capacity permits. Reserve connections for writes, direct reads and readiness. A single connection can support one optional load with no reserve. A single HTTP slot offers no reserve either. These limits bound occupancy and cannot guarantee admission or eliminate database locks.
+
+Omitting cache settings in Notes retains local coalescing and the linked client code. A service that never imports the cache client can omit it from the binary entirely.
+
 ### Recover a write by key
 
 Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, recheck mutable permissions in the transaction and prepare the response and receipt without writing business data. The runner elects a single writer. Only that writer applies the change and queues any required work in the same transaction.

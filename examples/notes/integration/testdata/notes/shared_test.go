@@ -37,6 +37,119 @@ func (c *subscriptionContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
+func (e *previewEnv) twoReaders(t *testing.T, ctx context.Context, view *Preview, id int64, revoke bool, afterCancel func()) displayResult {
+	t.Helper()
+	before := e.reads(t, ctx)
+	leader, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer view.Wait()
+	follower := &subscriptionContext{Context: ctx, joined: make(chan struct{})}
+	hook := &failedGetHook{previewTrace: e.trace, failed: make(chan struct{})}
+	if view.cache != nil {
+		view.cache.AddHook(hook)
+		follower.afterGet = hook.failed
+	}
+	first, release := e.holdDisplay(t, leader, view, id)
+	var readers sync.WaitGroup
+	defer func() {
+		release()
+		readers.Wait()
+	}()
+	hook.armed.Store(true)
+	var revoked atomic.Bool
+	second := make(chan displayResult, 1)
+	readers.Go(func() {
+		note, err := view.Show(follower, id, func() bool { return !revoked.Load() })
+		second <- displayResult{note, err}
+	})
+	select {
+	case <-follower.joined:
+	case <-second:
+		t.Fatal("second reader returned before subscribing to the held snapshot")
+	case <-ctx.Done():
+		t.Fatal("second reader did not subscribe")
+	}
+	cancel()
+	select {
+	case left := <-first:
+		if !errors.Is(left.err, context.Canceled) || left.note != (Note{}) {
+			t.Fatal("first reader did not leave without a value")
+		}
+	case <-ctx.Done():
+		t.Fatal("first reader still waiting for the snapshot")
+	}
+	if afterCancel != nil {
+		afterCancel()
+	}
+	revoked.Store(revoke)
+	release()
+	result := <-second
+	if e.reads(t, ctx)-before != 1 || e.reader.Stat().AcquiredConns() != 0 {
+		t.Fatal("expected one shared SELECT and no outstanding reader lease")
+	}
+	return result
+}
+
+func (e *previewEnv) readers(t *testing.T, ctx context.Context) {
+	offline := unavailableCache(t)
+	offline.AddHook(e.trace)
+	for _, tc := range []struct {
+		name            string
+		id              byte
+		cache           *goredis.Client
+		revoke, missing bool
+		events          string
+	}{
+		{"no_cache", 151, nil, false, false, "source"},
+		{"offline", 152, offline, false, false, "get source get del"},
+		{"revoked", 153, e.cache, true, false, "get source get del set"},
+		{"revoked_offline", 154, offline, true, false, "get source get del"},
+		{"missing", 155, e.cache, true, true, "get source get"},
+		{"missing_offline", 156, offline, true, true, "get source get"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := int64(tc.id)
+			e.trace.reset()
+			view := NewPreview(e.notes, tc.cache)
+			var update func()
+			if !tc.missing {
+				if _, err := e.observer.Exec(ctx, "INSERT INTO app.note(space_id,id,title,revision) VALUES(1,$1,'before',7)", id); err != nil {
+					t.Fatal("cannot seed prior revision")
+				}
+				update = func() {
+					editor := Notes{DB: e.writer, SpaceID: 1, preview: view}
+					got, err := editor.Rename(ctx, Edit{ID: id, Actor: 7, Expected: 7, Op: [16]byte{tc.id}, Title: "after"})
+					if err != nil || got != (EditResult{Revision: 8, Changed: true}) {
+						t.Fatal("concurrent change did not commit")
+					}
+				}
+			}
+			got := e.twoReaders(t, ctx, view, id, tc.revoke, update)
+			if observed := strings.Join(e.trace.takeEvents(), " "); observed != tc.events {
+				t.Fatalf("shared reads: got %q, want %q", observed, tc.events)
+			}
+			prior := Note{Title: "before", Revision: 7}
+			if !tc.revoke {
+				if got.err != nil || got.note != prior {
+					t.Fatal("failed cache reads lost the shared snapshot")
+				}
+				return
+			}
+			if !errors.Is(got.err, ErrPermission) || errors.Is(got.err, ErrNotFound) || got.note != (Note{}) {
+				t.Fatal("revocation exposed the value or source outcome")
+			}
+			switch {
+			case tc.missing:
+				e.trace.show(t, ctx, view, id, Note{}, ErrNotFound, "get source")
+			case tc.cache == e.cache:
+				e.trace.show(t, ctx, view, id, prior, nil, "get")
+			default:
+				e.trace.show(t, ctx, view, id, Note{Title: "after", Revision: 8}, nil, "get source")
+			}
+		})
+	}
+}
+
 type mixedGetTrace struct {
 	*previewTrace
 	afterGet chan struct{}

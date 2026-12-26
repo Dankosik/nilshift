@@ -242,8 +242,9 @@ func TestPreview(t *testing.T) {
 	t.Run("late_set", func(t *testing.T) {
 		reader := oteltest.RecordMetrics(t)
 		env.lateSet(t, ctx)
-		checkCommands(t, oteltest.CollectMetrics(t, reader), map[string]uint64{"get/miss": 2, "get/hit": 1, "set/ok": 2, "del/ok": 1})
+		checkCommands(t, oteltest.CollectMetrics(t, reader), map[string]uint64{"get/miss": 3, "get/hit": 1, "set/ok": 2, "del/ok": 1})
 	})
+	t.Run("readers", func(t *testing.T) { env.readers(t, ctx) })
 	t.Run("contention", func(t *testing.T) { env.contention(t, ctx) })
 	t.Run("pools", func(t *testing.T) { env.pools(t, ctx) })
 	t.Run("admission", func(t *testing.T) { env.admission(t, ctx) })
@@ -331,21 +332,21 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 		}
 	}
 	defer func() { e.trace.beforeDel = nil }()
-	e.trace.setAfterSelect(func() {
+	follower := e.twoReaders(t, ctx, view, 140, false, func() {
 		if e.witness.Set(ctx, key, `{"id":140,"title":"before","revision":7}`, displayTTL).Err() != nil {
-			t.Error("could not warm the display before rename")
-			return
+			t.Fatal("could not warm the display before rename")
 		}
 		result, err := editor.Rename(ctx, edit)
 		if err != nil || result != (EditResult{Revision: 8, Changed: true}) {
-			t.Error("concurrent edit failed")
-			return
+			t.Fatal("concurrent edit failed")
 		}
 		if !errors.Is(e.witness.Get(ctx, key).Err(), goredis.Nil) {
-			t.Error("invalidation did not remove the old value")
+			t.Fatal("invalidation did not remove the old value")
 		}
 	})
-	e.trace.show(t, ctx, view, 140, prior, nil, "get source del set")
+	if got := strings.Join(e.trace.takeEvents(), " "); got != "get source get del set" || follower.note != prior || follower.err != nil {
+		t.Fatalf("subscriber lost the original snapshot or command order: %s", got)
+	}
 	raw, err := e.witness.Get(ctx, key).Bytes()
 	var cached displayNote
 	if err != nil || json.Unmarshal(raw, &cached, json.RejectUnknownMembers(true)) != nil ||
@@ -392,7 +393,8 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 	e.trace.show(t, ctx, view, 140, current, nil, "get source set")
 }
 
-func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
+func unavailableCache(t *testing.T) *goredis.Client {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal("could not reserve closed cache port")
@@ -407,7 +409,11 @@ func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
 		t.Fatal("unavailable cache client setup failed")
 	}
 	t.Cleanup(func() { _ = deadCache.Close() })
+	return deadCache
+}
 
+func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
+	deadCache := unavailableCache(t)
 	t.Run("valkey_unavailable", func(t *testing.T) { e.checkReserve(t, ctx, deadCache, 144) })
 	t.Run("no_cache", func(t *testing.T) { e.checkReserve(t, ctx, nil, 145) })
 	t.Run("recovery", func(t *testing.T) {

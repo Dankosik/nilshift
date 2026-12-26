@@ -176,6 +176,17 @@ func TestNoCache(t *testing.T) {
 	get(ctx, api, "/readyz").expect(t, 200, "")
 }
 
+func TestOfflineStartup(t *testing.T) {
+	awaitReady(t, api)
+	observer := session(t, "postgres")
+	before := reads(t, observer)
+	request(t.Context(), api, display, item(5)).expect(t, 200, representation(5))
+	if reads(t, observer) != before+1 {
+		t.Fatal("unavailable cache at startup did not fall back to one source read")
+	}
+	get(t.Context(), api, "/readyz").expect(t, 200, "")
+}
+
 func readsCtx(t *testing.T, ctx context.Context, c *pgx.Conn) int {
 	t.Helper()
 	var n int
