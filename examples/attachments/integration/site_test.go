@@ -150,7 +150,8 @@ func (r *replica) send(t *testing.T, req *http.Request, status int, code string)
 	if res.Status != status || res.Header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("want %d no-store, got %d %s", status, res.Status, res.Body)
 	}
-	if code != "" {
+	switch {
+	case code != "":
 		var problem struct {
 			Code   string `json:"code"`
 			Status int    `json:"status"`
@@ -160,11 +161,11 @@ func (r *replica) send(t *testing.T, req *http.Request, status int, code string)
 		if res.Media != "application/problem+json" || problem.Code != code || problem.Status != status || problem.Title == "" {
 			t.Fatalf("want %d %s, got %s", status, code, res.Body)
 		}
-	} else if status == http.StatusNoContent {
+	case status == http.StatusNoContent:
 		if len(res.Body) != 0 {
 			t.Fatal("204 carried content")
 		}
-	} else if res.Media != "application/json" {
+	case res.Media != "application/json":
 		t.Fatalf("unexpected media %s", res.Media)
 	}
 	return res

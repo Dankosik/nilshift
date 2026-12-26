@@ -64,8 +64,10 @@ func (s *server) uploadTarget(parent context.Context, caller identity.Access, id
 	return s.db.Read(ctx, "upload", func(conn *pgx.Conn) (uploadTarget, error) {
 		var target uploadTarget
 		var due bool
-		err := conn.QueryRow(ctx, `SELECT u.object_key,u.expected_size,u.expected_sha256,u.state,
- u.expires_at <= clock_timestamp()`+uploadJoin, caller.Issuer, caller.Subject, id).
+		err := conn.QueryRow(ctx, `WITH locked AS (
+ SELECT u.object_key,u.expected_size,u.expected_sha256,u.state,u.expires_at`+lockedUploadJoin+`)
+ SELECT object_key,expected_size,expected_sha256,state,expires_at <= clock_timestamp()
+ FROM locked`, caller.Issuer, caller.Subject, id).
 			Scan(&target.key, &target.size, &target.digest, &target.state, &due)
 		if err != nil {
 			return uploadTarget{}, conceal(err)

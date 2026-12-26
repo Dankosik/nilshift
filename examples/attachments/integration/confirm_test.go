@@ -47,7 +47,33 @@ func TestConfirmation(t *testing.T) {
 	t.Run("author and replay", r.authorConfirmation)
 	t.Run("expiry", r.expiry)
 	t.Run("deadline after wait", r.lateConfirmation)
+	t.Run("replay during confirmation", r.replayDuringConfirmation)
 	t.Run("commit", func(t *testing.T) { r.commitConfirmation(t, gate) })
+}
+
+func (r *replica) replayDuringConfirmation(t *testing.T) {
+	ctx := t.Context()
+	id := r.reserve(t)
+	r.verifyUpload(t, id)
+	observer := connect(t, r.cluster.AdminDSN("attachments"))
+	r.exec(t, "UPDATE app.attachment_upload SET expires_at=clock_timestamp()+interval '1 second' WHERE upload_id=$1", id)
+	tx := begin(t, r.admin)
+	var onTime bool
+	check(t, tx.QueryRow(ctx, `UPDATE app.attachment_upload SET state='confirmed',confirmed_at=clock_timestamp()
+ WHERE upload_id=$1 RETURNING confirmed_at < expires_at`, id).Scan(&onTime))
+	if !onTime {
+		t.Fatal("confirmation missed the deadline")
+	}
+	pgtest.AwaitSQL(t, observer, 3*time.Second, 10*time.Millisecond,
+		"SELECT state='verified' AND expires_at <= clock_timestamp() FROM app.attachment_upload WHERE upload_id=$1", id)
+	waiting := r.pending(t, r.put(t, id, "abc"))
+	awaitBlocked(t, observer, tx)
+	check(t, tx.Commit(ctx))
+	got := <-waiting
+	check(t, got.Err)
+	if got.Status != http.StatusNoContent || len(got.Body) != 0 {
+		t.Fatalf("PUT after timely confirmation: %d %s", got.Status, got.Body)
+	}
 }
 
 func (r *replica) authorConfirmation(t *testing.T) {
