@@ -23,6 +23,11 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+const (
+	comparisonV1 = 1
+	responseV1   = 1
+)
+
 type intent struct {
 	Ticket string            `json:"ticketId"`
 	File   api.UploadRequest `json:"file"`
@@ -53,11 +58,19 @@ func (s *server) CreateUpload(w http.ResponseWriter, r *http.Request, ticket api
 		problem(ctx, w, err)
 		return
 	}
-	w.Header().Set("Location", "/v1/uploads/"+created.UploadID)
+	w.Header().Set("Location", uploadStatusPathV1(created.UploadID))
 	web.JSON(w, http.StatusCreated, created)
 }
 
-func digest(file api.UploadRequest) ([]byte, error) {
+func uploadStatusPathV1(id string) string {
+	return "/v1/uploads/" + id
+}
+
+func uploadContentPathV1(id string) string {
+	return uploadStatusPathV1(id) + "/content"
+}
+
+func validateUploadMetadata(file api.UploadRequest) ([]byte, error) {
 	sum, err := base64.StdEncoding.Strict().DecodeString(file.Sha256)
 	if err != nil || len(sum) != sha256.Size || len(file.Sha256) != base64.StdEncoding.EncodedLen(sha256.Size) ||
 		file.Size <= 0 || strings.TrimSpace(file.Filename) == "" || utf8.RuneCountInString(file.Filename) > 255 || !strict.CleanText(file.Filename) {
@@ -67,7 +80,7 @@ func digest(file api.UploadRequest) ([]byte, error) {
 }
 
 func (s *server) create(parent context.Context, caller identity.Access, a author, key string, req intent) (api.Created, error) {
-	sum, err := digest(req.File)
+	sum, err := validateUploadMetadata(req.File)
 	if err != nil {
 		return api.Created{}, err
 	}
@@ -89,7 +102,7 @@ func (s *server) create(parent context.Context, caller identity.Access, a author
 				return api.Created{}, idempotency.Receipt{}, conceal(err)
 			}
 			id := uuid.New().String()
-			result := api.Created{UploadID: id, ExpiresAt: now.UTC().Add(s.lifetime), UploadPath: "/v1/uploads/" + id + "/content"}
+			result := api.Created{UploadID: id, ExpiresAt: now.UTC().Add(s.lifetime), UploadPath: uploadContentPathV1(id)}
 			receipt, err := req.receipt(result)
 			return result, receipt, err
 		},
@@ -123,14 +136,17 @@ func (req intent) receipt(result api.Created) (idempotency.Receipt, error) {
 	if err != nil {
 		return idempotency.Receipt{}, err
 	}
-	return idempotency.Receipt{ComparisonVersion: 1, Intent: input, ResponseVersion: 1, HTTPStatus: http.StatusCreated, Response: response}, nil
+	return idempotency.Receipt{
+		ComparisonVersion: comparisonV1, Intent: input,
+		ResponseVersion: responseV1, HTTPStatus: http.StatusCreated, Response: response,
+	}, nil
 }
 
 func (req intent) replay(ctx context.Context, db idempotency.RowQuerier, caller identity.Access, saved idempotency.Receipt) (api.Created, error) {
 	var result api.Created
-	if saved.ResponseVersion != 1 || saved.HTTPStatus != http.StatusCreated ||
+	if saved.ResponseVersion != responseV1 || saved.HTTPStatus != http.StatusCreated ||
 		json.Unmarshal(saved.Response, &result, json.RejectUnknownMembers(true)) != nil || !strict.ValidUUID(result.UploadID) ||
-		result.ExpiresAt.IsZero() || result.UploadPath != "/v1/uploads/"+result.UploadID+"/content" {
+		result.ExpiresAt.IsZero() || result.UploadPath != uploadContentPathV1(result.UploadID) {
 		return api.Created{}, idempotency.ErrUnresolved
 	}
 	if _, err := status(ctx, db, caller, result.UploadID); err != nil {
@@ -138,10 +154,10 @@ func (req intent) replay(ctx context.Context, db idempotency.RowQuerier, caller 
 	}
 	_, err := saved.Match(func(version int, data jsontext.Value) (bool, error) {
 		var original intent
-		if version != 1 || json.Unmarshal(data, &original, json.RejectUnknownMembers(true)) != nil || !strict.ValidUUID(original.Ticket) {
+		if version != comparisonV1 || json.Unmarshal(data, &original, json.RejectUnknownMembers(true)) != nil || !strict.ValidUUID(original.Ticket) {
 			return false, idempotency.ErrUnresolved
 		}
-		if _, err := digest(original.File); err != nil {
+		if _, err := validateUploadMetadata(original.File); err != nil {
 			return false, idempotency.ErrUnresolved
 		}
 		return req == original, nil

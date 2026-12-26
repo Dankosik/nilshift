@@ -25,6 +25,7 @@ func TestUploadIntent(t *testing.T) {
 		{"validation", r.invalidRequests},
 		{"access", r.scopes},
 		{"lost reply", r.lostReply},
+		{"receipt format", r.receiptFormat},
 		{"concurrent", r.concurrent},
 		{"lock timeout", r.lockTimeout},
 		{"revocation", r.revoke},
@@ -70,6 +71,30 @@ func TestUploadIntent(t *testing.T) {
 	r.send(t, r.post(t, "author", s.second, next, large), 413, "too_large")
 	r.send(t, r.post(t, "author", s.second, next, file), 201, "")
 	s.count(t, 2)
+}
+
+func (r *replica) receiptFormat(t *testing.T) {
+	key := uuid.New().String()
+	create := func(status int, code string) {
+		r.send(t, r.post(t, "author", r.ticket, key, file), status, code)
+	}
+	create(201, "")
+	var v1 bool
+	check(t, r.admin.QueryRow(t.Context(), `SELECT comparison_version=1 AND response_version=1
+ FROM app.request_receipt WHERE idempotency_key=$1`, key).Scan(&v1))
+	if !v1 {
+		t.Fatal("expected V1 intent and response")
+	}
+	r.exec(t, "UPDATE app.request_receipt SET comparison_version=2 WHERE idempotency_key=$1", key)
+	create(500, "outcome_unknown")
+	r.exec(t, "UPDATE app.request_receipt SET comparison_version=1,response_version=2 WHERE idempotency_key=$1", key)
+	create(500, "outcome_unknown")
+	r.exec(t, "UPDATE app.request_receipt SET response_version=1 WHERE idempotency_key=$1", key)
+	create(201, "")
+	r.exec(t, `UPDATE app.request_receipt SET response=jsonb_set(response,'{uploadPath}','"/unexpected"')
+ WHERE idempotency_key=$1`, key)
+	create(500, "outcome_unknown")
+	r.count(t, 1)
 }
 
 func (s *site) count(t *testing.T, want int) {
