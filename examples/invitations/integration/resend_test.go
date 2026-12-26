@@ -38,8 +38,19 @@ func TestInvitationResend(t *testing.T) {
 	if replay, outcome, err := service.Create(ctx, actor, key, email); err != nil || replay != initial || outcome != idempotency.OutcomeReplayed {
 		t.Fatalf("replayed create = %+v, %s, %v", replay, outcome, err)
 	}
-	var first string
-	check(t, s.admin.QueryRow(ctx, "SELECT delivery_id FROM app.mail_deliveries WHERE delivery_key=$1", "invitation:"+initial.ID).Scan(&first))
+	pending := func(operation, deliveryKey string) (string, int64) {
+		t.Helper()
+		var delivery string
+		var job int64
+		check(t, s.admin.QueryRow(ctx, `SELECT d.delivery_id, j.id
+			FROM app.mail_deliveries d JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
+			WHERE d.source_id=$1 AND d.delivery_key=$2 AND d.status='pending'
+			AND j.state='available' AND j.attempt=0 AND j.kind='mail_send_v1' AND j.queue='mail'
+			AND EXISTS (SELECT FROM app.request_receipt WHERE operation=$3 AND idempotency_key=$4)`,
+			initial.ID, deliveryKey, operation, key).Scan(&delivery, &job))
+		return delivery, job
+	}
+	first, firstJob := pending("invitations.create", "invitation:"+initial.ID)
 	accepted, outcome, err := service.Resend(ctx, actor, key, initial.ID)
 	check(t, err)
 	if outcome != idempotency.OutcomeCreated || accepted.InvitationID != initial.ID || !strict.ValidUUID(accepted.RequestID) || accepted.RequestID == key {
@@ -48,19 +59,19 @@ func TestInvitationResend(t *testing.T) {
 	if replay, outcome, err := service.Resend(ctx, actor, key, initial.ID); err != nil || replay != accepted || outcome != idempotency.OutcomeReplayed {
 		t.Fatalf("replayed resend = %+v, %s, %v", replay, outcome, err)
 	}
-	var second string
-	check(t, s.admin.QueryRow(ctx, `SELECT delivery_id FROM app.mail_deliveries
-		WHERE source_id=$1 AND delivery_key=$2`, initial.ID, "invitation:resend:"+accepted.RequestID).Scan(&second))
-	if second == first {
-		t.Fatal("resend replaced the initial delivery")
+	second, secondJob := pending("invitations.resend", "invitation:resend:"+accepted.RequestID)
+	if second == first || secondJob == firstJob {
+		t.Fatal("resend reused the initial delivery or job")
 	}
 	s.mailSrv.queue(second, stubMailAction{dropAfterAccept: true})
-	s.runUntil(t, s.client, `SELECT count(*)=2 AND bool_and(status='sent')
-		FROM app.mail_deliveries WHERE source_id=$1`, initial.ID)
+	s.runUntil(t, s.client, `SELECT count(*)=2 AND bool_and(status='sent' AND j.state='completed')
+		FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.source_id=$1`, initial.ID)
+	s.assertSQL(t, `SELECT count(*)=2 FROM app.mail_deliveries
+		WHERE (delivery_id=$1 AND river_job_id=$2) OR (delivery_id=$3 AND river_job_id=$4)`, first, firstJob, second, secondJob)
 	for id, calls := range map[string]int{first: 1, second: 2} {
 		m, ok := s.mailSrv.byKey(id)
 		if !ok || len(m.To) != 1 || m.To[0] != email || !strings.Contains(m.Text, initial.ID) || s.mailSrv.callsFor(id) != calls {
-			t.Fatalf("delivery %s: got %+v after %d calls", id, m, s.mailSrv.callsFor(id))
+			t.Fatalf("unexpected delivery or attempt count after %d calls", s.mailSrv.callsFor(id))
 		}
 	}
 	s.assertSQL(t, `SELECT (SELECT count(*) FROM app.invitations)=1

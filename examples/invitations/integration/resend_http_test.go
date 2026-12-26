@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/web/webtest"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -80,6 +82,71 @@ func TestResendRequiresLocalMail(t *testing.T) {
 	}
 }
 
+type resendState struct {
+	receipts, deliveries, jobs []string
+	requestedAt                time.Time
+}
+
+func (site *invitationSite) observeResend(t *testing.T, id, operationKey string, body []byte) resendState {
+	t.Helper()
+	var state resendState
+	var linked bool
+	check(t, site.Admin.QueryRow(t.Context(), `SELECT
+		ARRAY(SELECT to_jsonb(r)::text FROM app.request_receipt r ORDER BY operation, idempotency_key),
+		ARRAY(SELECT to_jsonb(d)::text FROM app.mail_deliveries d ORDER BY delivery_id),
+		ARRAY(SELECT to_jsonb(j)::text FROM app.river_job j ORDER BY id),
+		(SELECT requested_at FROM app.invitation_resends WHERE invitation_id=$1),
+		NOT EXISTS (SELECT FROM app.mail_deliveries WHERE source_id<>$1)
+		AND EXISTS (SELECT FROM app.request_receipt r
+			JOIN app.mail_deliveries d ON d.delivery_key='invitation:resend:' || (r.response->>'request_id')
+			JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
+			WHERE r.operation='invitations.resend' AND r.idempotency_key=$2 AND r.http_status=202 AND r.response=$3::jsonb
+			AND d.source_id=$1 AND d.status='pending' AND j.kind='mail_send_v1' AND j.queue='mail'
+			AND j.state='available' AND j.attempt=0)`, id, strings.Trim(operationKey, `"`), body).
+		Scan(&state.receipts, &state.deliveries, &state.jobs, &state.requestedAt, &linked))
+	if !linked {
+		t.Fatal("expected only this invitation's deliveries and a pending mail job for the accepted resend")
+	}
+	return state
+}
+
+func (s resendState) requireSame(t *testing.T, after resendState) {
+	t.Helper()
+	if !s.requestedAt.Equal(after.requestedAt) {
+		t.Error("resend moved the quota window")
+	}
+	if !slices.Equal(s.receipts, after.receipts) {
+		t.Errorf("receipts changed (%d to %d rows)", len(s.receipts), len(after.receipts))
+	}
+	if !slices.Equal(s.deliveries, after.deliveries) {
+		t.Errorf("deliveries changed (%d to %d rows)", len(s.deliveries), len(after.deliveries))
+	}
+	if !slices.Equal(s.jobs, after.jobs) {
+		t.Errorf("jobs changed (%d to %d rows)", len(s.jobs), len(after.jobs))
+	}
+}
+
+func (s resendState) requireAdditionalResend(t *testing.T, after resendState) {
+	t.Helper()
+	if !after.requestedAt.After(s.requestedAt) {
+		t.Fatal("new resend did not claim a fresh quota window")
+	}
+	oneMore := func(name string, before, now []string) {
+		t.Helper()
+		if len(now) != len(before)+1 {
+			t.Fatalf("%s changed from %d to %d rows, want one additional row", name, len(before), len(now))
+		}
+		for _, row := range before {
+			if !slices.Contains(now, row) {
+				t.Fatalf("new resend replaced an existing row in %s", name)
+			}
+		}
+	}
+	oneMore("receipts", s.receipts, after.receipts)
+	oneMore("deliveries", s.deliveries, after.deliveries)
+	oneMore("jobs", s.jobs, after.jobs)
+}
+
 func TestResendHTTP(t *testing.T) {
 	site := newMailSite(t)
 	api := site.serveProfile(t, mailapi.Mount())
@@ -110,44 +177,57 @@ func TestResendHTTP(t *testing.T) {
 
 	lost, err := webtest.LoseReply(api.Config.Handler, resend(path, ""))
 	check(t, err)
-	var accepted struct {
-		RequestID    string `json:"request_id"`
-		InvitationID string `json:"invitation_id"`
-	}
-	if lost.StatusCode != http.StatusAccepted || lost.Header.Get("Location") != collection+"/"+id ||
-		json.Unmarshal(lost.Body, &accepted, json.RejectUnknownMembers(true)) != nil || accepted.RequestID == "" || accepted.InvitationID != id {
+	if lost.StatusCode != http.StatusAccepted {
 		t.Fatalf("invalid resend acceptance before disconnect (HTTP %d)", lost.StatusCode)
 	}
-	requestID := accepted.RequestID
-	resendJob := func() int64 {
+	acceptance := func(h http.Header, body []byte) string {
 		t.Helper()
-		var jobID int64
-		check(t, site.Admin.QueryRow(t.Context(), `SELECT j.id FROM app.request_receipt r
-			JOIN app.mail_deliveries d ON d.delivery_key='invitation:resend:' || (r.response->>'request_id')
-			JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
-			WHERE r.operation='invitations.resend' AND r.http_status=202 AND r.response=$1::jsonb
-			AND d.source_id=$2 AND d.status='pending' AND j.kind='mail_send_v1' AND j.queue='mail'
-			AND (SELECT count(*) FROM app.request_receipt)=2 AND (SELECT count(*) FROM app.mail_deliveries)=2
-			AND (SELECT count(*) FROM app.river_job)=2`, lost.Body, id).Scan(&jobID))
-		return jobID
+		var accepted struct {
+			RequestID    string `json:"request_id"`
+			InvitationID string `json:"invitation_id"`
+		}
+		if !slices.Equal(h.Values("Location"), []string{collection + "/" + id}) ||
+			json.Unmarshal(body, &accepted, json.RejectUnknownMembers(true)) != nil || !strict.ValidUUID(accepted.RequestID) || accepted.InvitationID != id {
+			t.Fatal("invalid resend acceptance or Location")
+		}
+		return accepted.RequestID
 	}
-	jobID := resendJob()
-	replay := send(t, api, resend(path, ""), 202, "")
-	if !bytes.Equal(replay.body, lost.Body) || replay.header.Get("Location") != lost.Header.Get("Location") || resendJob() != jobID {
-		t.Fatal("replay changed the accepted resend or its delivery job")
+	requestID := acceptance(lost.Header, lost.Body)
+	first := site.observeResend(t, id, key, lost.Body)
+	if len(first.receipts) != 2 || len(first.deliveries) != 2 || len(first.jobs) != 2 {
+		t.Fatal("expected create and one resend")
 	}
-	again := resend(path, "")
-	again.Header.Set("Idempotency-Key", `"`+uuid.New().String()+`"`)
-	send(t, api, again, 429, "rate_limited")
+	requestWithKey := func(k string) *http.Request {
+		r := resend(path, "")
+		r.Header.Set("Idempotency-Key", k)
+		return r
+	}
+	requireReplay := func(k string, body []byte, before resendState) {
+		t.Helper()
+		replay := send(t, api, requestWithKey(k), 202, "")
+		if !bytes.Equal(replay.body, body) || !slices.Equal(replay.header.Values("Location"), lost.Header.Values("Location")) {
+			t.Fatal("replay changed the accepted resend or its Location")
+		}
+		before.requireSame(t, site.observeResend(t, id, k, body))
+	}
+	requireReplay(key, lost.Body, first)
+	next := `"` + uuid.New().String() + `"`
+	send(t, api, requestWithKey(next), 429, "rate_limited")
+	first.requireSame(t, site.observeResend(t, id, key, lost.Body))
+	requireReplay(key, lost.Body, first)
+
+	site.exec(t, "UPDATE app.invitation_resends SET requested_at=clock_timestamp()-interval '1 minute' WHERE invitation_id=$1", id)
+	again := send(t, api, requestWithKey(next), 202, "")
+	if acceptance(again.header, again.body) == requestID {
+		t.Fatal("the previously limited key did not yield a new acceptance")
+	}
+	second := site.observeResend(t, id, next, again.body)
+	first.requireAdditionalResend(t, second)
+	requireReplay(next, again.body, second)
 	other := collection + "/" + missingID + "/resends"
 	send(t, api, resend(other, ""), 422, "idempotency_payload_mismatch").hides(t, id)
 	site.exec(t, "UPDATE app.invitations SET access_revoked=true WHERE id=$1", id)
 	send(t, api, resend(other, ""), 403, "forbidden").hides(t, requestID)
 	send(t, api, resend(path, ""), 403, "forbidden").hides(t, requestID)
-	var intact bool
-	check(t, site.Admin.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM app.request_receipt)=2
-		AND (SELECT count(*) FROM app.river_job)=2 AND count(*)=2 FROM app.mail_deliveries WHERE source_id=$1`, id).Scan(&intact))
-	if !intact {
-		t.Fatal("expected only the first email and one resend")
-	}
+	second.requireSame(t, site.observeResend(t, id, next, again.body))
 }
