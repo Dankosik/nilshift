@@ -14,7 +14,7 @@ import (
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/outbox/record"
-	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/service/correlation"
 )
 
 var errConfiguration = errors.New("publication_worker_incomplete")

@@ -28,8 +28,8 @@ import (
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -985,7 +985,7 @@ func (s *invitationsDBSuite) testAcquireDiagnosticPanicReleasesSlot(t *testing.T
 	func() {
 		prev := slog.Default()
 		defer slog.SetDefault(prev)
-		slog.SetDefault(local.NewLogger(panickingLogWriter{}))
+		slog.SetDefault(service.NewLogger(panickingLogWriter{}))
 		defer func() { caught = recover() }()
 		conn, err := observer.Acquire(ctx, time.Second, 0)
 		check(t, err)

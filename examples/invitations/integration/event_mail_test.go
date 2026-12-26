@@ -49,7 +49,7 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/mtls"
 	identitytest "example.com/backend/tests/fixtures/oidc"
@@ -126,7 +126,7 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", mailserver.Config{
 		Postgres: cluster.Config("invitations_app"),
 		RPC: mailserver.ServerConfig{
-			Server: local.Server{ListenOn: rpcAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
+			Server: service.Server{ListenOn: rpcAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{
 				CAFile:   filepath.Join(certDir, "ca.pem"),
 				CertFile: filepath.Join(certDir, "server.pem"),
@@ -576,7 +576,7 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 	outageCfgPath := writeJSONFile(t, dir, "outage-mail-source.yaml", mailserver.Config{
 		Postgres: s.cluster.Config("invitations_app"),
 		RPC: mailserver.ServerConfig{
-			Server: local.Server{ListenOn: outageAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
+			Server: service.Server{ListenOn: outageAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{
 				CAFile:   filepath.Join(s.certDir, "ca.pem"),
 				CertFile: filepath.Join(s.certDir, "server.pem"),

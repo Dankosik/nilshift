@@ -69,7 +69,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 	if wholeLibrary {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform"), os.DirFS(filepath.Join(root, "internal", "platform"))))
 	} else {
-		for _, pkg := range []string{"endpoint", "httpapi", "regfile", "runtime", "web"} {
+		for _, pkg := range []string{"endpoint", "httpapi", "regfile", "service", "web"} {
 			check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 		}
 	}
@@ -103,10 +103,10 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 	required := []adoptiontest.RequiredTest{
 		{Package: module + "/internal/platform/endpoint", Test: "TestTarget"},
 		{Package: module + "/internal/platform/regfile", Test: "TestReadAcceptsRegularFilesAndSymlinks"},
-		{Package: module + "/internal/platform/runtime", Test: "TestServerConfig"},
-		{Package: module + "/internal/platform/runtime", Test: "TestLoggerRedactsSecretsAndCorrelatesContext"},
-		{Package: module + "/internal/platform/runtime", Test: "TestLoadStrictnessPointersMapsAndSideEffectFree"},
-		{Package: module + "/internal/platform/runtime/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
+		{Package: module + "/internal/platform/service", Test: "TestServerConfig"},
+		{Package: module + "/internal/platform/service", Test: "TestLoggerRedactsSecretsAndCorrelatesContext"},
+		{Package: module + "/internal/platform/service", Test: "TestLoadStrictnessPointersMapsAndSideEffectFree"},
+		{Package: module + "/internal/platform/service/correlation", Test: "TestParseTraceparentMatchesOTelExtractor"},
 		{Package: module + "/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
 		{Package: module + "/internal/platform/web", Test: "TestLocalServer"},
 		{Package: module + "/" + standaloneProductApp + "/cmd/standalone", Test: "TestLoadsCheckedInConfig"},
@@ -194,8 +194,8 @@ func assertStandaloneExecutedTests(t *testing.T, full, selected *adoptedStandalo
 		return rel == "internal/platform/endpoint" ||
 			rel == "internal/platform/httpapi" ||
 			rel == "internal/platform/regfile" ||
-			rel == "internal/platform/runtime" ||
-			strings.HasPrefix(rel, "internal/platform/runtime/") ||
+			rel == "internal/platform/service" ||
+			strings.HasPrefix(rel, "internal/platform/service/") ||
 			rel == "internal/platform/web" ||
 			strings.HasPrefix(rel, standaloneProductApp+"/")
 	}

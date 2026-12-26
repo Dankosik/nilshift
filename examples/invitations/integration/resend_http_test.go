@@ -19,7 +19,7 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -34,7 +34,7 @@ func (site *invitationSite) serveProfile(t *testing.T, mount bearerapi.Mount[app
 	t.Cleanup(trust.Close)
 	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, app.Options().Scope)
 	check(t, err)
-	cfg := local.Server{ShutdownWaitMillis: 4000, ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, MaxBytes: 4096, TimeoutMillis: 2000}
+	cfg := service.Server{ShutdownWaitMillis: 4000, ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, MaxBytes: 4096, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
 		checks, err := mount(mux, site.App, app.Config{Server: cfg, TeamID: site.team}, extra)

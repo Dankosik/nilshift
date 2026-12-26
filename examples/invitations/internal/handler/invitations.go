@@ -10,7 +10,7 @@ import (
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 )
 

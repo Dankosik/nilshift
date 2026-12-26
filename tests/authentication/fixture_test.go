@@ -21,7 +21,7 @@ import (
 	browserconfirm "example.com/backend/examples/browser-confirm"
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
-	local "example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	identitytest "example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -137,7 +137,7 @@ func (f *fixture) trust(t *testing.T, overrides ...func(*identity.Config)) *iden
 
 func (f *fixture) replica(t *testing.T) http.Handler {
 	t.Helper()
-	c := local.Config{
+	c := service.LocalConfig{
 		Profile: "local", ListenOn: "127.0.0.1:8080",
 		TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8,
 	}

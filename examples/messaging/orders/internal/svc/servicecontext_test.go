@@ -6,18 +6,18 @@ import (
 
 	"example.com/backend/examples/messaging/orders/internal/svc"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestNewValidatesRemoteBeforePostgres(t *testing.T) {
-	cfg := local.Config{
+	cfg := service.LocalConfig{
 		ListenOn:      "127.0.0.1:8080",
 		Profile:       "local",
 		MaxConcurrent: 8,
 		MaxBytes:      4096,
 		TimeoutMillis: 1800,
 	}
-	remote := local.Peer{Target: cfg.ListenOn, TimeoutMillis: 400}
+	remote := service.Peer{Target: cfg.ListenOn, TimeoutMillis: 400}
 	want := remote.Validate(cfg)
 	if want == nil {
 		t.Fatal("expected invalid peer configuration")

@@ -13,7 +13,7 @@ import (
 	"example.com/backend/examples/booking/internal/svc"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -34,7 +34,7 @@ func customers(pool *pgxpool.Pool) browser.Accounts {
 	}
 }
 
-func New(c local.Config, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool) (*web.Server, error) {
+func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool) (*web.Server, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}

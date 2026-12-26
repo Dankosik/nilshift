@@ -28,7 +28,7 @@ import (
 	"example.com/backend/examples/messaging/orders/internal/svc"
 	"example.com/backend/examples/rpc/gen/catalogv1"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 

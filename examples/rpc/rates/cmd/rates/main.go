@@ -14,12 +14,12 @@ import (
 	"example.com/backend/examples/rpc/gen/ratesv1"
 	"example.com/backend/examples/rpc/rates"
 	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func main() {
-	slog.SetDefault(local.NewLogger(os.Stdout))
-	file, err := local.ParseConfigFlag("rates", "examples/rpc/rates/etc/rates.yaml", os.Args[1:])
+	slog.SetDefault(service.NewLogger(os.Stdout))
+	file, err := service.ParseConfigFlag("rates", "examples/rpc/rates/etc/rates.yaml", os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "rates failed to start or close, check configuration and local ports")
 		os.Exit(1)
@@ -38,7 +38,7 @@ func run(file string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	c, err := local.Load[local.Config](file)
+	c, err := service.Load[service.LocalConfig](file)
 	if err != nil {
 		return err
 	}

@@ -20,7 +20,7 @@ import (
 	"example.com/backend/internal/platform/delegation"
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service/oteltest"
 )
 
 type exchangeProvider struct {

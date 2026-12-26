@@ -20,8 +20,8 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime/correlation"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/oteltest"
 )
 
 type syncLogBuffer struct {

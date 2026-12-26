@@ -10,8 +10,8 @@ import (
 
 	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/runtime/correlation"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const accountSQL = `SELECT account_id FROM app.invitation_accounts WHERE issuer=$1 AND subject=$2`

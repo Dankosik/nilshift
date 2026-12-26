@@ -11,11 +11,11 @@ import (
 	"google.golang.org/grpc/connectivity"
 
 	"example.com/backend/examples/rpc/calculations/internal/logic"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestCloseRatesOnCatalogFailure(t *testing.T) {
-	c, err := local.Load[config]("../../etc/calculations.yaml")
+	c, err := service.Load[config]("../../etc/calculations.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

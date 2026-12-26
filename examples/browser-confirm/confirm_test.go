@@ -9,12 +9,12 @@ import (
 
 	"example.com/backend/examples/browser-confirm/internal/handler"
 	"example.com/backend/examples/browser-confirm/internal/svc"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
 func TestConfirmFailsClosedWithoutSessionMiddleware(t *testing.T) {
-	c := local.Config{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, MaxBytes: 256, TimeoutMillis: 1000}
+	c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, MaxBytes: 256, TimeoutMillis: 1000}
 	mux := http.NewServeMux()
 	handler.Mount(mux, &svc.ServiceContext{MaxBytes: c.MaxBytes})
 	server, err := web.New(c.Server(), mux)

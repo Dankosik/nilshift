@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 type syncServeLogBuffer struct {
@@ -115,7 +115,7 @@ func TestHTTPSShutdownMinimum(t *testing.T) {
 		{1000, 4550, "4549ms", "4550ms"},
 		{5000, 7050, "7049ms", "7050ms"},
 	} {
-		c := local.Server{
+		c := service.Server{
 			ListenOn: "127.0.0.1:8443", MaxBytes: 4096, MaxConcurrent: 1,
 			TimeoutMillis: tc.timeout, ShutdownWaitMillis: tc.minimum - 1,
 		}
@@ -132,15 +132,15 @@ func TestHTTPSShutdownMinimum(t *testing.T) {
 func TestShutdownBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		cfg  local.Server
+		cfg  service.Server
 		want time.Duration
 	}{
-		{"min_https", local.Server{TimeoutMillis: 1000, ShutdownWaitMillis: 4550}, 2550 * time.Millisecond},
-		{"shipped_https", local.Server{TimeoutMillis: 2000, ShutdownWaitMillis: 5000}, 3000 * time.Millisecond},
-		{"long_timeout_https", local.Server{TimeoutMillis: 5000, ShutdownWaitMillis: 7050}, 5050 * time.Millisecond},
-		{"local_1s", local.Server{TimeoutMillis: 1000, ShutdownWaitMillis: 4000}, 2000 * time.Millisecond},
-		{"local_2s", local.Server{TimeoutMillis: 2000, ShutdownWaitMillis: 4000}, 2000 * time.Millisecond},
-		{"bounded_large_wait", local.Server{TimeoutMillis: 1000, ShutdownWaitMillis: 60000}, 2550 * time.Millisecond},
+		{"min_https", service.Server{TimeoutMillis: 1000, ShutdownWaitMillis: 4550}, 2550 * time.Millisecond},
+		{"shipped_https", service.Server{TimeoutMillis: 2000, ShutdownWaitMillis: 5000}, 3000 * time.Millisecond},
+		{"long_timeout_https", service.Server{TimeoutMillis: 5000, ShutdownWaitMillis: 7050}, 5050 * time.Millisecond},
+		{"local_1s", service.Server{TimeoutMillis: 1000, ShutdownWaitMillis: 4000}, 2000 * time.Millisecond},
+		{"local_2s", service.Server{TimeoutMillis: 2000, ShutdownWaitMillis: 4000}, 2000 * time.Millisecond},
+		{"bounded_large_wait", service.Server{TimeoutMillis: 1000, ShutdownWaitMillis: 60000}, 2550 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := shutdownBudget(tc.cfg); got != tc.want {
@@ -193,10 +193,10 @@ func TestProtectedTLSAndTransportLogBoundaries(t *testing.T) {
 	files, roots := writeTestCertPair(t, t.TempDir(), "server", now.Add(-time.Hour), now.Add(time.Hour), []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 	logs := &syncServeLogBuffer{}
 	prevLogger := slog.Default()
-	slog.SetDefault(local.NewLogger(logs))
+	slog.SetDefault(service.NewLogger(logs))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
-	srv, err := NewWithAuth(t.Context(), local.Server{
+	srv, err := NewWithAuth(t.Context(), service.Server{
 		ListenOn:           "127.0.0.1:8443",
 		TimeoutMillis:      1000,
 		ShutdownWaitMillis: 5000,
@@ -361,7 +361,7 @@ func TestServePreCanceledDoesNotOpenPort(t *testing.T) {
 	}
 	defer occupied.Close()
 
-	srv, err := New(local.Config{
+	srv, err := New(service.LocalConfig{
 		Profile: "local", ListenOn: occupied.Addr().String(),
 		TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
 	}.Server(), http.NewServeMux())
@@ -377,7 +377,7 @@ func TestServePreCanceledDoesNotOpenPort(t *testing.T) {
 
 func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 	prevLogger := slog.Default()
-	slog.SetDefault(local.NewLogger(&syncServeLogBuffer{}))
+	slog.SetDefault(service.NewLogger(&syncServeLogBuffer{}))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	addrA := freeLocalAddr(t)
@@ -396,7 +396,7 @@ func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	srvA, err := New(local.Config{
+	srvA, err := New(service.LocalConfig{
 		Profile: "local", ListenOn: addrA,
 		TimeoutMillis: 1500, MaxBytes: 4096, MaxConcurrent: 4,
 	}.Server(), muxA)
@@ -409,7 +409,7 @@ func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 	muxB.HandleFunc("GET /work", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	srvB, err := New(local.Config{
+	srvB, err := New(service.LocalConfig{
 		Profile: "local", ListenOn: addrB,
 		TimeoutMillis: 1500, MaxBytes: 4096, MaxConcurrent: 4,
 	}.Server(), muxB)
@@ -522,7 +522,7 @@ func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 
 func TestServeBoundReturnsErrServeOnStuckHandler(t *testing.T) {
 	prevLogger := slog.Default()
-	slog.SetDefault(local.NewLogger(&syncServeLogBuffer{}))
+	slog.SetDefault(service.NewLogger(&syncServeLogBuffer{}))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	entered := make(chan struct{})
@@ -585,7 +585,7 @@ func TestServeBoundReturnsErrServeOnStuckHandler(t *testing.T) {
 func TestServeLogsProcessRuntimeOnlyAfterBind(t *testing.T) {
 	logs := &syncServeLogBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(logs))
+	slog.SetDefault(service.NewLogger(logs))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	occupied, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -594,7 +594,7 @@ func TestServeLogsProcessRuntimeOnlyAfterBind(t *testing.T) {
 	}
 	defer occupied.Close()
 
-	badSrv, err := New(local.Server{
+	badSrv, err := New(service.Server{
 		ListenOn:           occupied.Addr().String(),
 		TimeoutMillis:      1000,
 		ShutdownWaitMillis: 4000,
@@ -618,7 +618,7 @@ func TestServeLogsProcessRuntimeOnlyAfterBind(t *testing.T) {
 	addr := ln.Addr().String()
 	_ = ln.Close()
 
-	srv, err := New(local.Server{
+	srv, err := New(service.Server{
 		ListenOn:           addr,
 		TimeoutMillis:      1000,
 		ShutdownWaitMillis: 4000,

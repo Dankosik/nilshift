@@ -32,7 +32,7 @@ import (
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
-	local "example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/mtls"
 	identitytest "example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/probe"
@@ -104,7 +104,7 @@ func connect(t *testing.T, addr, dir, client string) *grpc.ClientConn {
 func startRates(t *testing.T, dir string, profile rpc.Profile, logs io.Writer) (string, *rates, func()) {
 	t.Helper()
 	addr := address(t)
-	cfg := local.Server{ListenOn: addr, MaxConcurrent: 2, MaxBytes: 4096, TimeoutMillis: 1000, ShutdownWaitMillis: 4000}
+	cfg := service.Server{ListenOn: addr, MaxConcurrent: 2, MaxBytes: 4096, TimeoutMillis: 1000, ShutdownWaitMillis: 4000}
 	svc := &rates{expectDelegate: profile.GetRate == rpc.RequiresUser}
 	server, err := rpc.NewServer(cfg, files(dir, "server"), profile, svc)
 	if err != nil {
@@ -112,7 +112,7 @@ func startRates(t *testing.T, dir string, profile rpc.Profile, logs io.Writer) (
 	}
 	if logs != nil {
 		prev := slog.Default()
-		slog.SetDefault(local.NewLogger(logs))
+		slog.SetDefault(service.NewLogger(logs))
 		t.Cleanup(func() { slog.SetDefault(prev) })
 	}
 	done := make(chan error, 1)
@@ -194,7 +194,7 @@ func TestNewServerRejectsNilServiceAndInvalidGrant(t *testing.T) {
 	if err := mtls.Write(dir, "probe.test"); err != nil {
 		t.Fatal(err)
 	}
-	cfg := local.Server{ListenOn: address(t), MaxConcurrent: 2, MaxBytes: 4096, TimeoutMillis: 1000, ShutdownWaitMillis: 4000}
+	cfg := service.Server{ListenOn: address(t), MaxConcurrent: 2, MaxBytes: 4096, TimeoutMillis: 1000, ShutdownWaitMillis: 4000}
 	tlsCfg := files(dir, "server")
 
 	t.Run("nil_rates", func(t *testing.T) {

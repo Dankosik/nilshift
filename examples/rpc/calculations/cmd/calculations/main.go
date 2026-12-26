@@ -12,13 +12,13 @@ import (
 
 	"example.com/backend/examples/rpc/calculations/internal/logic"
 	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
 func main() {
-	slog.SetDefault(local.NewLogger(os.Stdout))
-	file, err := local.ParseConfigFlag("calculations", "examples/rpc/calculations/etc/calculations.yaml", os.Args[1:])
+	slog.SetDefault(service.NewLogger(os.Stdout))
+	file, err := service.ParseConfigFlag("calculations", "examples/rpc/calculations/etc/calculations.yaml", os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "calculations startup or shutdown failed")
 		os.Exit(1)
@@ -33,7 +33,7 @@ func run(file string) (err error) {
 	runCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	c, err := local.Load[config](file)
+	c, err := service.Load[config](file)
 	if err != nil {
 		return err
 	}
@@ -66,7 +66,7 @@ func handler(limit int64, calculate func(context.Context, string, string) (logic
 		if !web.Decode(w, r, limit, &req) {
 			return
 		}
-		reads, cancel := rpcclient.WithReserve(r.Context(), local.CallerReserve)
+		reads, cancel := rpcclient.WithReserve(r.Context(), service.CallerReserve)
 		defer cancel()
 		result, err := calculate(reads, req.Tier, req.ProductID)
 		if err == nil {

@@ -10,7 +10,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
-	"example.com/backend/internal/platform/runtime/otelmetric"
+	"example.com/backend/internal/platform/service/otelmetric"
 )
 
 const ScopeName = "example.com/backend/internal/platform/jobs"

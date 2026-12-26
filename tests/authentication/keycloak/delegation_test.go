@@ -40,7 +40,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
 	identitytest "example.com/backend/tests/fixtures/oidc"
@@ -75,7 +75,7 @@ func loadKCTrust(t *testing.T, issuerURL, caFile string) *identity.Trust {
 
 func serveKCBookingRPC(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_KC_DIR")
 	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_KC_DSN"))
 	check(t, err)
@@ -92,7 +92,7 @@ func serveKCBookingRPC(t *testing.T) {
 	defer trust.Close()
 
 	server, closeResources, err := bookingrpc.NewServer(ctx, bookingrpc.ServerConfig{
-		Server: local.Server{
+		Server: service.Server{
 			ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 3000,
 			MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 		},
@@ -130,12 +130,12 @@ func serveKCBookingRPC(t *testing.T) {
 
 func serveKCPortal(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_KC_DIR")
 	trust := loadKCTrust(t, os.Getenv("TEST_KC_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
 	defer trust.Close()
 
-	srvCfg := local.Server{
+	srvCfg := service.Server{
 		ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 4000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 7000,
 	}

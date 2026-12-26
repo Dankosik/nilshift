@@ -15,7 +15,7 @@ import (
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/inbox/consume"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const (

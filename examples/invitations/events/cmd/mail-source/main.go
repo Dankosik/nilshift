@@ -14,7 +14,7 @@ import (
 	"example.com/backend/examples/invitations/rpc/mailserver"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 const defaultConfigFile = "examples/invitations/events/cmd/mail-source/source.yaml"
@@ -26,7 +26,7 @@ var (
 )
 
 func parseConfigFlag(args []string) (string, error) {
-	file, err := local.ParseConfigFlag("mail-source", defaultConfigFile, args)
+	file, err := service.ParseConfigFlag("mail-source", defaultConfigFile, args)
 	if err != nil {
 		return "", errConfig
 	}
@@ -34,7 +34,7 @@ func parseConfigFlag(args []string) (string, error) {
 }
 
 func main() {
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	file, err := parseConfigFlag(os.Args[1:])
 	if err == nil {
 		err = run(file)
@@ -75,7 +75,7 @@ func run(file string) error {
 }
 
 func runWithContext(ctx context.Context, file string) error {
-	c, err := local.Load[mailserver.Config](file)
+	c, err := service.Load[mailserver.Config](file)
 	if err != nil {
 		return errConfig
 	}

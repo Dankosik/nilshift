@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/mail/internal/reason"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const EntityRefHeader = "X-Entity-Ref-ID"

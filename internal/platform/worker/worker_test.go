@@ -18,8 +18,8 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
-	local "example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -188,7 +188,7 @@ func TestRunLogsProcessRuntimeOnlyAfterStartup(t *testing.T) {
 	isolateTelemetry(t)
 	var logs bytes.Buffer
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(&logs))
+	slog.SetDefault(service.NewLogger(&logs))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	fix := postgrestest.WriteFixture(t, "worker-runtime-log-canary\n")

@@ -16,7 +16,7 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/endpoint"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 type Config struct {

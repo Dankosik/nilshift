@@ -5,7 +5,7 @@ import (
 
 	"example.com/backend/examples/standalone/internal/api"
 	"example.com/backend/examples/standalone/internal/logic"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -13,7 +13,7 @@ type server struct {
 	maxBytes int64
 }
 
-func Mount(mux *http.ServeMux, cfg local.Config) {
+func Mount(mux *http.ServeMux, cfg service.LocalConfig) {
 	api.HandlerWithOptions(&server{maxBytes: cfg.MaxBytes}, api.StdHTTPServerOptions{
 		BaseRouter:       mux,
 		ErrorHandlerFunc: web.BindingError,

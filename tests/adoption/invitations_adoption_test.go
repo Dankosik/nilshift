@@ -84,7 +84,7 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 
 func invitationPlatform() []string {
 	return []string{
-		"endpoint", "regfile", "runtime", "secretfile", "tlsroots", "telemetry", "web",
+		"endpoint", "regfile", "service", "secretfile", "tlsroots", "telemetry", "web",
 		"bearerapi", "proc", "pgapi", "postgres", "idempotency", "identity/bearer",
 	}
 }

@@ -14,7 +14,7 @@ import (
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/peer/rpctls"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const (

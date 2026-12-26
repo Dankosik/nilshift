@@ -30,8 +30,8 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/oteltest"
 )
 
 type syncLogBuffer struct {
@@ -61,7 +61,7 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 	t.Helper()
 	buf := &syncLogBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(buf))
+	slog.SetDefault(service.NewLogger(buf))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }
@@ -168,7 +168,7 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 	}
 	var logBuf bytes.Buffer
 	var nilEx *delegation.Exchanger
-	local.NewLogger(&logBuf).Info("delegation_redaction",
+	service.NewLogger(&logBuf).Info("delegation_redaction",
 		slog.Any("ex", ex),
 		slog.Any("nil_ex", nilEx),
 		slog.Any("cfg", exCfg),
@@ -294,7 +294,7 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 	_ = l.Close()
 
 	spans := oteltest.RecordSpans(t)
-	srv, err := peer.NewTLSServer(local.Server{
+	srv, err := peer.NewTLSServer(service.Server{
 		ListenOn: addr, TimeoutMillis: 250, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 4000,
 	}, peertest.TLSFiles(dir, "server"), guard.AllowedPeers(), func(*grpc.Server) {}, peer.WithUnaryInterceptors(
 		guard.UnaryServerInterceptor(),

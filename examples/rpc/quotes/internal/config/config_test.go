@@ -4,11 +4,11 @@ import (
 	"testing"
 
 	"example.com/backend/examples/rpc/quotes/internal/config"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestLoadsCheckedInConfig(t *testing.T) {
-	c, err := local.Load[config.Config]("../../etc/quotes.yaml")
+	c, err := service.Load[config.Config]("../../etc/quotes.yaml")
 	if err != nil {
 		t.Fatalf("load quotes.yaml: %v", err)
 	}

@@ -41,9 +41,9 @@ import (
 
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpctls"
-	"example.com/backend/internal/platform/runtime/correlation"
-	"example.com/backend/internal/platform/runtime/otelconfig"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/otelconfig"
+	"example.com/backend/internal/platform/service/oteltest"
 )
 
 type syncLogBuffer struct {

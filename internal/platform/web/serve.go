@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 var (
@@ -33,7 +33,7 @@ type serverTimeouts struct {
 	request, readHeader, write, tlsAndHeaders time.Duration
 }
 
-func timeouts(c local.Server) serverTimeouts {
+func timeouts(c service.Server) serverTimeouts {
 	request := time.Duration(c.TimeoutMillis) * time.Millisecond
 	header := min(request, headerLimit)
 	return serverTimeouts{
@@ -44,7 +44,7 @@ func timeouts(c local.Server) serverTimeouts {
 	}
 }
 
-func ValidateHTTPS(c local.Server) error {
+func ValidateHTTPS(c service.Server) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -64,7 +64,7 @@ func (redactedTransportLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func configureServer(server *http.Server, c local.Server) {
+func configureServer(server *http.Server, c service.Server) {
 	t := timeouts(c)
 	server.ErrorLog = log.New(redactedTransportLog{}, "", 0)
 	server.ReadHeaderTimeout = t.readHeader
@@ -130,7 +130,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	return s.serveBound(ctx, server, listener, shutdownBudget(s.config))
 }
 
-func shutdownBudget(c local.Server) time.Duration {
+func shutdownBudget(c service.Server) time.Duration {
 	t := timeouts(c)
 	budget := max(t.tlsAndHeaders, t.write) + shutdownPoll
 	wait := time.Duration(c.ShutdownWaitMillis) * time.Millisecond
@@ -158,7 +158,7 @@ func (s *Server) serveBound(ctx context.Context, server *http.Server, listener n
 	}
 	serveCtx := ctx
 	s.serveCtx.Store(&serveCtx)
-	local.LogRuntime(ctx, "http")
+	service.LogRuntime(ctx, "http")
 
 	serveDone := make(chan struct{})
 	stopped := make(chan error, 1)

@@ -12,7 +12,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
-	"example.com/backend/internal/platform/runtime/otelmetric"
+	"example.com/backend/internal/platform/service/otelmetric"
 	"example.com/backend/internal/platform/web"
 )
 

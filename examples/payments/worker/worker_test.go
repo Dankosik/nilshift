@@ -16,7 +16,7 @@ import (
 	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres/postgrestest"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestStartupChecksPreserveCancellation(t *testing.T) {
@@ -39,14 +39,14 @@ func TestWorkerConfigBeforeStartup(t *testing.T) {
 		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := local.Load[payworker.WorkerConfig](file); !errors.Is(err, jobs.ErrConfig) {
+		if _, err := service.Load[payworker.WorkerConfig](file); !errors.Is(err, jobs.ErrConfig) {
 			t.Errorf("%s loaded with error %v, want invalid config", raw, err)
 		}
 	}
 	if err := os.WriteFile(file, []byte("MaxWorkers: 0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := local.Load[payworker.WorkerConfig](file); err != nil {
+	if _, err := service.Load[payworker.WorkerConfig](file); err != nil {
 		t.Fatalf("default concurrency rejected: %v", err)
 	}
 	if cmd := payworker.WorkerCommand(file, nil); cmd.Run != nil {

@@ -7,8 +7,8 @@ import (
 
 	"go.opentelemetry.io/otel"
 
-	"example.com/backend/internal/platform/runtime/correlation"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/oteltest"
 )
 
 func TestAttemptCorrelation(t *testing.T) {

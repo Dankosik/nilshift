@@ -7,12 +7,12 @@ import (
 	"example.com/backend/examples/payments/events/jobregistry"
 	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestLoadsCheckedInConfig(t *testing.T) {
 	t.Parallel()
-	c, err := local.Load[payworker.WorkerConfig]("worker.yaml")
+	c, err := service.Load[payworker.WorkerConfig]("worker.yaml")
 	if err != nil {
 		t.Fatalf("load worker.yaml: %v", err)
 	}

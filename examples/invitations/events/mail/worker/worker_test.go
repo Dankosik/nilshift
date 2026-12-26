@@ -22,7 +22,7 @@ import (
 	"example.com/backend/internal/platform/mail/resend"
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 type stubSource func(context.Context, *invmailv1.GetInvitationMailDataRequest, ...grpc.CallOption) (*invmailv1.GetInvitationMailDataResponse, error)
@@ -171,7 +171,7 @@ func TestPrepareRemoteOutcomes(t *testing.T) {
 }
 
 func TestWorkerConfigLoadsExampleYAML(t *testing.T) {
-	cfg, err := local.Load[Config]("../cmd/worker/worker.yaml")
+	cfg, err := service.Load[Config]("../cmd/worker/worker.yaml")
 	if err != nil {
 		t.Fatalf("worker.yaml failed to load: %v", err)
 	}

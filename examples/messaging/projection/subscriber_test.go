@@ -15,7 +15,7 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/inbox/consume"
-	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/service/correlation"
 )
 
 type stubConsumer struct {

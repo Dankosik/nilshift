@@ -29,7 +29,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -517,7 +517,7 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 		os.Args = []string{"orders-relay", "-f", cfgPath}
 		r.Main(cfgPath)
 	case "run":
-		cfg, err := local.Load[relay.Config](cfgPath)
+		cfg, err := service.Load[relay.Config](cfgPath)
 		if err != nil {
 			t.Fatal(err)
 		}

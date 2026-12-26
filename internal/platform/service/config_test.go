@@ -1,4 +1,4 @@
-package local
+package service
 
 import (
 	"os"
@@ -9,8 +9,8 @@ import (
 )
 
 type ownerConfig struct {
-	Config `yaml:",inline"`
-	Peers  struct {
+	LocalConfig `yaml:",inline"`
+	Peers       struct {
 		Rates Peer `yaml:"Rates"`
 	} `yaml:"Peers"`
 	Display struct {
@@ -18,7 +18,7 @@ type ownerConfig struct {
 	} `yaml:"Display"`
 }
 
-func (c *ownerConfig) Validate() error { return c.Peers.Rates.Validate(c.Config) }
+func (c *ownerConfig) Validate() error { return c.Peers.Rates.Validate(c.LocalConfig) }
 
 func TestServerConfig(t *testing.T) {
 	const valid = `Profile: local
@@ -41,7 +41,7 @@ Display:
 		{"owner", valid, true},
 		{"document end marker", valid + "...\n", true},
 		{"extra", valid + "MaxBytez: 256\n", false},
-		{"embedded name", valid + "Config: {}\n", false},
+		{"embedded name", valid + "LocalConfig: {}\n", false},
 		{"unknown child", valid + "  Suffix: public\n", false},
 		{"missing required", strings.Replace(valid, "MaxBytes: 512\n", "", 1), false},
 		{"wrong case listenon", strings.Replace(valid, "ListenOn", "listenon", 1), false},
@@ -214,21 +214,21 @@ MaxBytes: 4096
 }
 
 func TestConfigValidateBounds(t *testing.T) {
-	minimum := Config{Profile: "local", ListenOn: "127.0.0.1:1", TimeoutMillis: 100, MaxBytes: 256, MaxConcurrent: 1}
-	maximum := Config{Profile: "local", ListenOn: "127.0.0.1:65535", TimeoutMillis: 2000, MaxBytes: 1 << 20, MaxConcurrent: 1024}
-	for _, c := range []Config{minimum, maximum} {
+	minimum := LocalConfig{Profile: "local", ListenOn: "127.0.0.1:1", TimeoutMillis: 100, MaxBytes: 256, MaxConcurrent: 1}
+	maximum := LocalConfig{Profile: "local", ListenOn: "127.0.0.1:65535", TimeoutMillis: 2000, MaxBytes: 1 << 20, MaxConcurrent: 1024}
+	for _, c := range []LocalConfig{minimum, maximum} {
 		if err := c.Validate(); err != nil {
 			t.Errorf("rejected valid boundary %+v: %v", c, err)
 		}
 	}
-	for name, invalidate := range map[string]func(*Config){
-		"profile":          func(c *Config) { c.Profile = "production" },
-		"short timeout":    func(c *Config) { c.TimeoutMillis = 99 },
-		"long timeout":     func(c *Config) { c.TimeoutMillis = 2001 },
-		"small body limit": func(c *Config) { c.MaxBytes = 255 },
-		"large body limit": func(c *Config) { c.MaxBytes = 1<<20 + 1 },
-		"no concurrency":   func(c *Config) { c.MaxConcurrent = 0 },
-		"high concurrency": func(c *Config) { c.MaxConcurrent = 1025 },
+	for name, invalidate := range map[string]func(*LocalConfig){
+		"profile":          func(c *LocalConfig) { c.Profile = "production" },
+		"short timeout":    func(c *LocalConfig) { c.TimeoutMillis = 99 },
+		"long timeout":     func(c *LocalConfig) { c.TimeoutMillis = 2001 },
+		"small body limit": func(c *LocalConfig) { c.MaxBytes = 255 },
+		"large body limit": func(c *LocalConfig) { c.MaxBytes = 1<<20 + 1 },
+		"no concurrency":   func(c *LocalConfig) { c.MaxConcurrent = 0 },
+		"high concurrency": func(c *LocalConfig) { c.MaxConcurrent = 1025 },
 	} {
 		c := minimum
 		invalidate(&c)
@@ -239,7 +239,7 @@ func TestConfigValidateBounds(t *testing.T) {
 }
 
 func TestLocalEndpointsRequireCanonicalLoopback(t *testing.T) {
-	c := Config{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 100, MaxBytes: 256, MaxConcurrent: 1}
+	c := LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 100, MaxBytes: 256, MaxConcurrent: 1}
 	for _, address := range []string{
 		"", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:08081",
 		"localhost:8081", "0.0.0.0:8081", "127.0.0.2:8081", "[::1]:8081",
@@ -258,7 +258,7 @@ func TestLocalEndpointsRequireCanonicalLoopback(t *testing.T) {
 }
 
 func TestPeerValidate(t *testing.T) {
-	c := Config{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 100, MaxBytes: 256, MaxConcurrent: 1}
+	c := LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 100, MaxBytes: 256, MaxConcurrent: 1}
 	peer := Peer{Target: "127.0.0.1:8081", TimeoutMillis: 25}
 	for _, tc := range []struct {
 		caller  int64
@@ -312,10 +312,10 @@ func TestLoadStrictnessPointersMapsAndSideEffectFree(t *testing.T) {
 		Limit   int64 `yaml:"Limit"`
 	}
 	type optionalConfig struct {
-		Config   `yaml:",inline"`
-		Optional *optionalBlock    `yaml:"Optional"`
-		Labels   map[string]string `yaml:"Labels"`
-		Ignored  string            `yaml:"-"`
+		LocalConfig `yaml:",inline"`
+		Optional    *optionalBlock    `yaml:"Optional"`
+		Labels      map[string]string `yaml:"Labels"`
+		Ignored     string            `yaml:"-"`
 	}
 	const valid = `Profile: local
 ListenOn: 127.0.0.1:8080
@@ -337,7 +337,7 @@ MaxBytes: 512
 		{"map keys", valid + "Labels:\n  Env: dev\n", true, false, 0},
 		{"lowercase field", strings.Replace(valid, "MaxBytes", "maxbytes", 1), false, false, 0},
 		{"unknown field", valid + "Extra: 1\n", false, false, 0},
-		{"embedded struct name", valid + "Config: {}\n", false, false, 0},
+		{"embedded struct name", valid + "LocalConfig: {}\n", false, false, 0},
 		{"ignored yaml tag", valid + "Ignored: secret\n", false, false, 0},
 		{"delimiter mismatch", strings.Replace(valid, "MaxBytes", "max_bytes", 1), false, false, 0},
 		{"unicode long-s mismatch", strings.Replace(valid, "MaxBytes", "MaxByte\u017f", 1), false, false, 0},

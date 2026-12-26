@@ -42,8 +42,8 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )
@@ -479,7 +479,7 @@ func emitWebMetrics(t *testing.T) {
 		identity.RecordAuthSourceError(r.Context(), identity.AuthSourceUnavailable)
 		web.OutcomeUnknown(w)
 	})
-	srv, err := web.New(local.Server{
+	srv, err := web.New(service.Server{
 		ListenOn:           "127.0.0.1:8080",
 		TimeoutMillis:      1000,
 		ShutdownWaitMillis: 5000,
@@ -503,7 +503,7 @@ func emitRPCMetrics(t *testing.T) {
 	for callerAddr == peerAddr {
 		callerAddr = address(t)
 	}
-	srv, err := peer.NewServer(local.Config{
+	srv, err := peer.NewServer(service.LocalConfig{
 		Profile:       "local",
 		ListenOn:      peerAddr,
 		TimeoutMillis: 1000,

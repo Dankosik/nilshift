@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/peer/peertest"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -45,7 +45,7 @@ func TestTLSIdentityUsageMatchesCertificateVerifier(t *testing.T) {
 				_, err := pair.Leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "example.test", KeyUsages: []x509.ExtKeyUsage{usage}})
 				return err
 			}
-			cfg := local.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2}
+			cfg := service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2}
 			_, webErr := web.NewWithAuth(t.Context(), cfg, http.NotFoundHandler(),
 				func(h http.Handler) http.Handler { return h },
 				func(context.Context) bool { return true },

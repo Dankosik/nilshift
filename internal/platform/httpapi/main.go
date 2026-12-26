@@ -10,12 +10,12 @@ import (
 	"os/signal"
 	"syscall"
 
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
-func Main(name, defaultFile string, mount func(*http.ServeMux, local.Config)) {
-	slog.SetDefault(local.NewLogger(os.Stdout))
+func Main(name, defaultFile string, mount func(*http.ServeMux, service.LocalConfig)) {
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	if err := run(name, defaultFile, mount); err != nil {
 		fmt.Fprintln(os.Stderr, name, failure(err))
 		os.Exit(1)
@@ -31,8 +31,8 @@ func failure(err error) string {
 	return "failed to start or close, check configuration and local ports"
 }
 
-func run(name, defaultFile string, mount func(*http.ServeMux, local.Config)) error {
-	file, err := local.ParseConfigFlag(name, defaultFile, os.Args[1:])
+func run(name, defaultFile string, mount func(*http.ServeMux, service.LocalConfig)) error {
+	file, err := service.ParseConfigFlag(name, defaultFile, os.Args[1:])
 	if err != nil {
 		return err
 	}
@@ -41,7 +41,7 @@ func run(name, defaultFile string, mount func(*http.ServeMux, local.Config)) err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	cfg, err := local.Load[local.Config](file)
+	cfg, err := service.Load[service.LocalConfig](file)
 	if err != nil {
 		return err
 	}

@@ -4,11 +4,11 @@ import (
 	"testing"
 
 	"example.com/backend/examples/notes/internal/notes"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestLoadsCheckedInConfig(t *testing.T) {
-	c, err := local.Load[notes.Config]("../../etc/notes.yaml")
+	c, err := service.Load[notes.Config]("../../etc/notes.yaml")
 	if err != nil {
 		t.Fatalf("load notes.yaml: %v", err)
 	}

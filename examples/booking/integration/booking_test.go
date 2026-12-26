@@ -23,7 +23,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/oidc"
 )
 
@@ -38,7 +38,7 @@ type bookingSiteEnv struct {
 	provider  *identitytest.Provider
 	trust     *identity.Trust
 	browser   browser.Config
-	serverCfg local.Config
+	serverCfg service.LocalConfig
 	site      http.HandlerFunc
 	api       http.HandlerFunc
 }
@@ -65,7 +65,7 @@ func newBookingSiteEnv(t *testing.T, dsn string) *bookingSiteEnv {
 		IdleTTL: 15 * time.Minute, AbsoluteTTL: time.Hour, AttemptTTL: time.Minute,
 		TokenTimeout: time.Second,
 	}
-	c := local.Config{
+	c := service.LocalConfig{
 		Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 8,
 		TimeoutMillis: 2000, MaxBytes: 4096,
 	}
@@ -146,7 +146,7 @@ func TestBooking(t *testing.T) {
 		missingProfile, public := e.serverCfg, e.serverCfg
 		missingProfile.Profile = ""
 		public.ListenOn = "0.0.0.0:8080"
-		for _, cfg := range []local.Config{missingProfile, public} {
+		for _, cfg := range []service.LocalConfig{missingProfile, public} {
 			if site, err := bookingsite.New(cfg, e.browser, e.trust, e.pool); err == nil || site != nil {
 				t.Errorf("accepted invalid local site configuration %+v", cfg)
 			}

@@ -13,11 +13,11 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"example.com/backend/internal/platform/redis"
-	local "example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestCloseClients(t *testing.T) {
-	c, err := local.Load[Config]("/config/service.yaml")
+	c, err := service.Load[Config]("/config/service.yaml")
 	if err != nil {
 		t.Fatal("missing service settings")
 	}

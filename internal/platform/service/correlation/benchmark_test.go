@@ -8,7 +8,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
-	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/service/correlation"
 )
 
 const parentHeader = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa01234567-01"

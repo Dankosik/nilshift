@@ -17,8 +17,8 @@ import (
 	resendapi "github.com/resend/resend-go/v4"
 
 	"example.com/backend/internal/platform/mail"
-	"example.com/backend/internal/platform/runtime/strict"
 	"example.com/backend/internal/platform/secretfile"
+	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/tlsroots"
 )
 

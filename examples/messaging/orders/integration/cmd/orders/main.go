@@ -16,25 +16,25 @@ import (
 	"example.com/backend/examples/messaging/orders/internal/handler"
 	"example.com/backend/examples/messaging/orders/internal/svc"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
 type config struct {
-	local.Config `yaml:",inline"`
-	Peers        struct {
-		Catalog local.Peer `yaml:"Catalog"`
+	service.LocalConfig `yaml:",inline"`
+	Peers               struct {
+		Catalog service.Peer `yaml:"Catalog"`
 	} `yaml:"Peers"`
 	Postgres postgres.Config `yaml:"Postgres"`
 }
 
 func (c config) Validate() error {
-	return c.Peers.Catalog.Validate(c.Config)
+	return c.Peers.Catalog.Validate(c.LocalConfig)
 }
 
 func main() {
-	slog.SetDefault(local.NewLogger(os.Stdout))
-	file, err := local.ParseConfigFlag("orders", "examples/messaging/orders/etc/orders.yaml", os.Args[1:])
+	slog.SetDefault(service.NewLogger(os.Stdout))
+	file, err := service.ParseConfigFlag("orders", "examples/messaging/orders/etc/orders.yaml", os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "orders startup or shutdown failed")
 		os.Exit(1)
@@ -53,11 +53,11 @@ func run(file string) (err error) {
 	runCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	c, err := local.Load[config](file)
+	c, err := service.Load[config](file)
 	if err != nil {
 		return err
 	}
-	service, err := svc.New(runCtx, c.Config, c.Peers.Catalog, c.Postgres)
+	service, err := svc.New(runCtx, c.LocalConfig, c.Peers.Catalog, c.Postgres)
 	if err != nil {
 		return err
 	}

@@ -16,12 +16,12 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 type ServerConfig struct {
-	Server   local.Server
+	Server   service.Server
 	TLS      peer.TLS
 	TeamID   string
 	Audience string

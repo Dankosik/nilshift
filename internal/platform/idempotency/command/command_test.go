@@ -12,13 +12,13 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestRunLogsOnlyValidOperationNames(t *testing.T) {
 	var logs bytes.Buffer
 	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(local.NewLogger(&logs))
+	slog.SetDefault(service.NewLogger(&logs))
 	denied := errors.New("access denied")
 	for operation, want := range map[string]any{"payment.start": "payment.start", "private@example.test": nil} {
 		logs.Reset()

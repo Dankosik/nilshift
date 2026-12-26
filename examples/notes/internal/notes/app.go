@@ -10,12 +10,12 @@ import (
 	"os/signal"
 	"syscall"
 
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
 func Main(file string, spaceID, actor int64, allowed func() bool) {
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	if err := run(file, spaceID, actor, allowed); err != nil {
 		if errors.Is(err, web.ErrListen) {
 			fmt.Fprintln(os.Stderr, "notes listen_failed")
@@ -30,7 +30,7 @@ func run(file string, spaceID, actor int64, allowed func() bool) (err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	c, err := local.Load[Config](file)
+	c, err := service.Load[Config](file)
 	if err != nil {
 		return err
 	}

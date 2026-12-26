@@ -10,8 +10,8 @@ import (
 	"example.com/backend/examples/messaging/orders/internal/repository"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
-	"example.com/backend/internal/platform/runtime/correlation"
-	"example.com/backend/internal/platform/runtime/strict"
+	"example.com/backend/internal/platform/service/correlation"
+	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 )
 

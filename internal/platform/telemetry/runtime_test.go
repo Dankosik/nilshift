@@ -241,7 +241,7 @@ func TestStartExportsRuntimeMetricsOverOTLP(t *testing.T) {
 	debug.SetMemoryLimit(configuredLimit)
 
 	srv, caFile, captured := newTLSCollector(t, http.StatusOK)
-	rt, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
+	tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
 		Enabled:              true,
 		Endpoint:             strings.TrimPrefix(srv.URL, "https://"),
 		CAFile:               caFile,
@@ -251,7 +251,7 @@ func TestStartExportsRuntimeMetricsOverOTLP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start(enabled) = %v", err)
 	}
-	if err := rt.Shutdown(2 * time.Second); err != nil {
+	if err := tel.Shutdown(2 * time.Second); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
 

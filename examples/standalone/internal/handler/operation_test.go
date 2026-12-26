@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestHTTPOperation(t *testing.T) {
 	mux := http.NewServeMux()
-	Mount(mux, local.Config{MaxBytes: 4096})
+	Mount(mux, service.LocalConfig{MaxBytes: 4096})
 
 	for _, tc := range []struct {
 		name string

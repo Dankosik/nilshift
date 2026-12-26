@@ -21,8 +21,8 @@ import (
 
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
-	local "example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -53,7 +53,7 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 	t.Helper()
 	buf := &syncLogBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(buf))
+	slog.SetDefault(service.NewLogger(buf))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }
@@ -93,7 +93,7 @@ type bearerAPI struct {
 
 func mountBearer(t *testing.T, trust *identity.Trust, audience string) *bearerAPI {
 	t.Helper()
-	cfg := local.Config{
+	cfg := service.LocalConfig{
 		Profile: "local", ListenOn: "127.0.0.1:8080",
 		TimeoutMillis: 2000, MaxBytes: 256, MaxConcurrent: 1,
 	}

@@ -16,7 +16,7 @@ import (
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestBookingRPCValidation(t *testing.T) {
@@ -53,7 +53,7 @@ func TestBookingRPCValidation(t *testing.T) {
 
 		trust := bearertest.NewTrustServer(t, http.NotFound)
 		_, _, err = bookingrpc.NewServer(t.Context(), bookingrpc.ServerConfig{
-			Server: local.Server{
+			Server: service.Server{
 				ListenOn:           "127.0.0.1:8444",
 				TimeoutMillis:      2000,
 				MaxBytes:           4096,

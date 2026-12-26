@@ -32,8 +32,8 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -43,7 +43,7 @@ func captureLogs(t testing.TB) *probe.SyncBuffer {
 	t.Helper()
 	buf := &probe.SyncBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(local.NewLogger(buf))
+	slog.SetDefault(service.NewLogger(buf))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }
@@ -66,8 +66,8 @@ func cancelDraft(ctx context.Context, serve http.HandlerFunc, draftID string, ex
 
 func mountWithConfig(t *testing.T, cfg postgres.Config, target string, authorize func(*http.Request) handler.Buyer) (*svc.ServiceContext, http.HandlerFunc) {
 	t.Helper()
-	config := local.Config{ListenOn: "127.0.0.1:8080", Profile: "local", MaxConcurrent: 32, MaxBytes: 4096, TimeoutMillis: 1800}
-	service, err := svc.New(t.Context(), config, local.Peer{Target: target, TimeoutMillis: 400}, cfg)
+	config := service.LocalConfig{ListenOn: "127.0.0.1:8080", Profile: "local", MaxConcurrent: 32, MaxBytes: 4096, TimeoutMillis: 1800}
+	service, err := svc.New(t.Context(), config, service.Peer{Target: target, TimeoutMillis: 400}, cfg)
 	check(t, err)
 	t.Cleanup(func() { check(t, service.Close()) })
 	check(t, service.Drafts.Store.Pool.Ping(t.Context()))

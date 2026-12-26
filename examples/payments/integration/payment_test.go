@@ -32,7 +32,7 @@ import (
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -88,17 +88,17 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 	appPool := openPool(t, "payments", cluster.Config("payments_app"))
 	workerPool := openWorkerPool(t, "payments", cluster.Config("payments_worker"))
 
-	service, err := svc.New(appPool)
+	paymentSvc, err := svc.New(appPool)
 	check(t, err)
 	actor := svc.Actor{TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String()}
 	addr := freePort(t)
-	srv, err := app.Mount(local.Config{
+	srv, err := app.Mount(service.LocalConfig{
 		Profile:       "local",
 		ListenOn:      addr,
 		TimeoutMillis: 2000,
 		MaxBytes:      4096,
 		MaxConcurrent: 16,
-	}, service, actor)
+	}, paymentSvc, actor)
 	check(t, err)
 	_, _, stopAPI := startBackground(t, ctx, srv.Serve)
 	baseURL := "http://" + addr
@@ -109,7 +109,7 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		tx, err := appPool.Begin(ctx)
 		check(t, err)
 		defer func() { _ = postgres.Rollback(ctx, tx) }()
-		id, err := payenqueue.StartTx(ctx, tx, service.Inserter, payenqueue.Spec{
+		id, err := payenqueue.StartTx(ctx, tx, paymentSvc.Inserter, payenqueue.Spec{
 			TenantID: actor.TenantID, PrincipalID: actor.PrincipalID,
 			ReservationID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(),
 			AmountMinor: 2500, Currency: "USD", PayBy: time.Now().Add(time.Hour),

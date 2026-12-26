@@ -1,4 +1,4 @@
-package local
+package service
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	goruntime "runtime"
 	"runtime/metrics"
 
-	"example.com/backend/internal/platform/runtime/correlation"
+	"example.com/backend/internal/platform/service/correlation"
 )
 
 func NewLogger(w io.Writer) *slog.Logger {

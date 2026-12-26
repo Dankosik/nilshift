@@ -31,7 +31,7 @@ import (
 	"example.com/backend/examples/rpc/gen/ratesv1"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/probe"
@@ -100,9 +100,9 @@ func startProtectedRates(t *testing.T, addr, dir string) *process {
 	return p
 }
 
-func serveProtectedRates(t *testing.T, c local.Config, dir string) {
+func serveProtectedRates(t *testing.T, c service.LocalConfig, dir string) {
 	t.Helper()
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func requireUnavailable(t *testing.T, ch *grpc.ClientConn) {
 }
 
 func TestProtectedPeer(t *testing.T) {
-	c := local.Config{Profile: "local", ListenOn: os.Getenv("TEST_RATES_ADDRESS"), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 1}
+	c := service.LocalConfig{Profile: "local", ListenOn: os.Getenv("TEST_RATES_ADDRESS"), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 1}
 	if c.ListenOn != "" {
 		serveProtectedRates(t, c, os.Getenv("TEST_RATES_DIR"))
 		return

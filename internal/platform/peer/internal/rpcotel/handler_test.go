@@ -14,7 +14,7 @@ import (
 
 	"example.com/backend/internal/platform/peer/internal/rpcotel"
 	"example.com/backend/internal/platform/peer/peertest"
-	"example.com/backend/internal/platform/runtime/oteltest"
+	"example.com/backend/internal/platform/service/oteltest"
 )
 
 func TestRedactionPreservesRPCErrorAndSanitizesBothSpans(t *testing.T) {

@@ -10,11 +10,11 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/outbox/relay"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestCheckedInExampleYAMLConfigsDecode(t *testing.T) {
-	checkExampleConfig[local.Config](t, "examples/rpc/catalog/etc/catalog.yaml")
+	checkExampleConfig[service.LocalConfig](t, "examples/rpc/catalog/etc/catalog.yaml")
 	checkExampleConfig[resendworker.Config](t, "examples/booking/jobs/cmd/worker/worker.yaml")
 	checkExampleConfig[resendworker.Config](t, "examples/invitations/jobs/cmd/worker/worker.yaml")
 	checkExampleConfig[relay.Config](t, "examples/invitations/events/cmd/worker/worker.yaml")
@@ -31,7 +31,7 @@ func TestCheckedInExampleYAMLConfigsDecode(t *testing.T) {
 func checkExampleConfig[T any](t *testing.T, rel string) {
 	t.Helper()
 	t.Run(rel, func(t *testing.T) {
-		if _, err := local.Load[T](filepath.Join("..", "..", rel)); err != nil {
+		if _, err := service.Load[T](filepath.Join("..", "..", rel)); err != nil {
 			t.Fatal(err)
 		}
 	})

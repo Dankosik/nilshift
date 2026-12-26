@@ -44,7 +44,7 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
@@ -87,7 +87,7 @@ func loadTrustFromFile(t *testing.T, issuerURL, caFile string) *identity.Trust {
 
 func serveInvitationsRPCChild(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_DELEG_DIR")
 	dbJSON, err := os.ReadFile(os.Getenv("TEST_DELEG_DB"))
 	check(t, err)
@@ -127,7 +127,7 @@ func serveInvitationsRPCChild(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	server, err := invitationsrpc.NewServer(ctx, invitationsrpc.ServerConfig{
-		Server: local.Server{
+		Server: service.Server{
 			ListenOn: os.Getenv("TEST_DELEG_LISTEN"), TimeoutMillis: 2500,
 			MaxBytes: 4096, MaxConcurrent: maxConcurrent, ShutdownWaitMillis: 5000,
 		},
@@ -170,12 +170,12 @@ func serveInvitationsRPCChild(t *testing.T) {
 
 func servePortalChild(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_DELEG_DIR")
 	trust := loadTrustFromFile(t, os.Getenv("TEST_DELEG_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
 	defer trust.Close()
 
-	srvCfg := local.Server{
+	srvCfg := service.Server{
 		ListenOn: os.Getenv("TEST_DELEG_LISTEN"), TimeoutMillis: 3000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 	}

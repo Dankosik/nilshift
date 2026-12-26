@@ -13,15 +13,15 @@ import (
 	"example.com/backend/examples/rpc/gen/catalogv1"
 	"example.com/backend/examples/rpc/gen/ratesv1"
 	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
 type config struct {
-	local.Config `yaml:",inline"`
-	Peers        struct {
-		Rates   local.Peer `yaml:"Rates"`
-		Catalog local.Peer `yaml:"Catalog"`
+	service.LocalConfig `yaml:",inline"`
+	Peers               struct {
+		Rates   service.Peer `yaml:"Rates"`
+		Catalog service.Peer `yaml:"Catalog"`
 	} `yaml:"Peers"`
 }
 
@@ -29,7 +29,7 @@ func (c config) Validate() error {
 	if c.Peers.Rates.Target == c.Peers.Catalog.Target {
 		return errors.New("rates and catalog require distinct targets")
 	}
-	return errors.Join(c.Peers.Rates.Validate(c.Config), c.Peers.Catalog.Validate(c.Config))
+	return errors.Join(c.Peers.Rates.Validate(c.LocalConfig), c.Peers.Catalog.Validate(c.LocalConfig))
 }
 
 type serviceContext struct {

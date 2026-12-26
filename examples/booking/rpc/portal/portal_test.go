@@ -22,7 +22,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer/peertest"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -115,7 +115,7 @@ func TestBookingPortalValidation(t *testing.T) {
 		},
 	}
 	if _, err := bookingportal.Mount(t.Context(), bookingportal.Config{
-		Server:     local.Server{ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
+		Server:     service.Server{ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
 		TLS:        serverTLS,
 		Profile:    identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
 		TargetName: "missing-target",
@@ -123,7 +123,7 @@ func TestBookingPortalValidation(t *testing.T) {
 		t.Fatal("accepted unknown target name in portal.Mount")
 	}
 	cfg := bookingportal.Config{
-		Server:     local.Server{ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
+		Server:     service.Server{ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
 		TLS:        serverTLS,
 		Profile:    identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
 		TargetName: "booking",

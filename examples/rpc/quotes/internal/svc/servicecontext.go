@@ -18,7 +18,7 @@ type ServiceContext struct {
 }
 
 func NewServiceContext(c config.Config) (*ServiceContext, error) {
-	if err := c.Peers.Rates.Validate(c.Config); err != nil {
+	if err := c.Peers.Rates.Validate(c.LocalConfig); err != nil {
 		return nil, err
 	}
 	conn, err := rpcclient.ConnectLocal("rates",

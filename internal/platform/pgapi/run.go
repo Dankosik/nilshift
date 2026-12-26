@@ -33,7 +33,7 @@ func Run(ctx context.Context, opts Options, mount func(context.Context, *pgxpool
 	}
 
 	var (
-		tel                  *telemetry.Runtime
+		tel                  *telemetry.Handle
 		stopMetrics, release func()
 	)
 	defer func() {
@@ -79,7 +79,7 @@ func Run(ctx context.Context, opts Options, mount func(context.Context, *pgxpool
 	return err
 }
 
-func cleanup(ctx context.Context, owner string, pool *pgxpool.Pool, tel *telemetry.Runtime, stopMetrics, release func()) error {
+func cleanup(ctx context.Context, owner string, pool *pgxpool.Pool, tel *telemetry.Handle, stopMetrics, release func()) error {
 	closeCtx, done := context.WithTimeout(context.WithoutCancel(ctx), web.CleanupTimeout)
 	defer done()
 	if release != nil {

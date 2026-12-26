@@ -18,7 +18,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func main() {
@@ -30,7 +30,7 @@ func main() {
 }
 
 func serve(ctx context.Context, configFile, addr string) error {
-	cfg, err := local.Load[bearerapi.Config](configFile)
+	cfg, err := service.Load[bearerapi.Config](configFile)
 	if err != nil {
 		return err
 	}

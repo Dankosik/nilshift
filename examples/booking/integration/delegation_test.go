@@ -37,7 +37,7 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
@@ -119,7 +119,7 @@ func waitBookingReady(t *testing.T, client *http.Client, addr string, rpc, porta
 
 func serveBookingRPCChild(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_BKG_DIR")
 	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_BKG_DSN"))
 	check(t, err)
@@ -137,7 +137,7 @@ func serveBookingRPCChild(t *testing.T) {
 	defer trust.Close()
 
 	server, closeResources, err := bookingrpc.NewServer(ctx, bookingrpc.ServerConfig{
-		Server: local.Server{
+		Server: service.Server{
 			ListenOn: os.Getenv("TEST_BKG_LISTEN"), TimeoutMillis: 2500,
 			MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 5000,
 		},
@@ -173,12 +173,12 @@ func serveBookingRPCChild(t *testing.T) {
 
 func serveBookingPortalChild(t *testing.T) {
 	t.Helper()
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_BKG_DIR")
 	trust := loadBookingTrust(t, os.Getenv("TEST_BKG_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
 	defer trust.Close()
 
-	srvCfg := local.Server{
+	srvCfg := service.Server{
 		ListenOn: os.Getenv("TEST_BKG_LISTEN"), TimeoutMillis: 3000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 	}

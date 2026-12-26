@@ -15,7 +15,7 @@ import (
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -26,12 +26,12 @@ func TestTypeScriptClient(t *testing.T) {
 	opts.Config = cluster.Config("payments_migrator")
 	_, err := migrate.Run(t.Context(), opts)
 	check(t, err)
-	service, err := svc.New(openPool(t, "payments", cluster.Config("payments_app")))
+	paymentSvc, err := svc.New(openPool(t, "payments", cluster.Config("payments_app")))
 	check(t, err)
 	actor := svc.Actor{TenantID: uuid.New().String(), PrincipalID: uuid.New().String()}
-	api, err := app.Mount(local.Config{
+	api, err := app.Mount(service.LocalConfig{
 		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 2,
-	}, service, actor)
+	}, paymentSvc, actor)
 	check(t, err)
 
 	var first atomic.Bool

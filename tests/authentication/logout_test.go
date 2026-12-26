@@ -19,7 +19,7 @@ import (
 	"time"
 
 	browserconfirm "example.com/backend/examples/browser-confirm"
-	local "example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 )
 
 func (s authSuite) testSSOReturnAndGracefulDegradationWithoutEndSession(t *testing.T) {
@@ -205,7 +205,7 @@ func (s authSuite) testBackchannelRevokesConcurrentSameSIDRelogin(t *testing.T) 
 func (s authSuite) testBackchannelBodyTimeoutReturns408(t *testing.T) {
 	f := s.setup(t)
 	logs := captureLogs(t)
-	c := local.Config{
+	c := service.LocalConfig{
 		Profile: "local", ListenOn: "127.0.0.1:8080",
 		TimeoutMillis: 150, MaxBytes: 65536, MaxConcurrent: 8,
 	}

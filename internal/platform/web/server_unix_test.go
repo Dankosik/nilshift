@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -25,7 +25,7 @@ func TestNewProtectedRejectsFIFOWithoutBlocking(t *testing.T) {
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	httpsCfg := local.Server{
+	httpsCfg := service.Server{
 		ListenOn:           "127.0.0.1:8443",
 		TimeoutMillis:      1000,
 		ShutdownWaitMillis: 5000,

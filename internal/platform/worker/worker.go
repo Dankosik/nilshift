@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
-	local "example.com/backend/internal/platform/runtime"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry"
 )
 
@@ -52,7 +52,7 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 	if opts.Telemetry != nil {
 		telCfg = *opts.Telemetry
 	}
-	rt, err := telemetry.Start(ctx, opts.ServiceName, telCfg)
+	tel, err := telemetry.Start(ctx, opts.ServiceName, telCfg)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -73,7 +73,7 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		} else if closePool != nil {
 			closePool()
 		}
-		_ = rt.Shutdown(telemetryShutdownTimeout)
+		_ = tel.Shutdown(telemetryShutdownTimeout)
 	}()
 
 	timeout := opts.StartupTimeout
@@ -110,7 +110,7 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		return err
 	}
 	started = true
-	local.LogRuntime(ctx, "worker")
+	service.LogRuntime(ctx, "worker")
 	return run(ctx, pool)
 }
 
@@ -137,14 +137,14 @@ func CommandLabel(serviceName, fallback string) string {
 
 func LoadConfig[C any](ctx context.Context, serviceName, defaultFile string, args []string) (C, error) {
 	var zero C
-	file, err := local.ParseConfigFlag(serviceName, defaultFile, args)
+	file, err := service.ParseConfigFlag(serviceName, defaultFile, args)
 	if err != nil {
 		return zero, ErrConfig
 	}
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	cfg, err := local.Load[C](file)
+	cfg, err := service.Load[C](file)
 	if err != nil {
 		return zero, ErrConfig
 	}
@@ -152,7 +152,7 @@ func LoadConfig[C any](ctx context.Context, serviceName, defaultFile string, arg
 }
 
 func Main(exec func(ctx context.Context, args []string, stderr io.Writer) int) {
-	slog.SetDefault(local.NewLogger(os.Stdout))
+	slog.SetDefault(service.NewLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	var args []string
 	if len(os.Args) > 1 {
