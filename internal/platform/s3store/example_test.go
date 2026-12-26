@@ -4,33 +4,31 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
+	"net/http"
+	"strings"
+	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-
-	"example.com/backend/internal/platform/s3store"
 )
 
-func ExampleStore_Client() {
-	cfg := s3store.Config{
-		Endpoint: "https://storage.example.org", Region: "us-east-1", Bucket: "private-bucket",
-		CAFile: "/run/secrets/ca.pem", AccessKeyIDFile: "/run/secrets/access", SecretAccessKeyFile: "/run/secrets/secret",
-		RequestTimeoutMillis: 5000,
-	}
-	store, err := s3store.New(cfg)
-	if err != nil {
-		slog.Error("storage configuration rejected", "error", err)
-		return
-	}
-	defer store.CloseIdleConnections()
+func TestNativeClientExample(t *testing.T) {
+	cfg := config(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("versionId") != "snapshot" {
+			http.Error(w, "private error", http.StatusForbidden)
+			return
+		}
+		_, _ = io.WriteString(w, "backup")
+	})
+	store := openStore(t, cfg)
 
-	export := func(ctx context.Context, dst io.Writer) error {
+	unavailable := errors.New("snapshot unavailable")
+	export := func(ctx context.Context, version string, dst io.Writer) error {
 		out, err := store.Client().GetObject(ctx, &s3.GetObjectInput{
-			Bucket: &cfg.Bucket, Key: aws.String("backups/snapshot"), VersionId: aws.String("version"),
+			Bucket: &cfg.Bucket, Key: aws.String("backups/latest"), VersionId: &version,
 		})
 		if err != nil {
-			return errors.New("snapshot unavailable")
+			return unavailable
 		}
 		defer out.Body.Close()
 		if _, err := io.Copy(dst, out.Body); err != nil {
@@ -38,7 +36,11 @@ func ExampleStore_Client() {
 		}
 		return nil
 	}
-	if err := export(context.Background(), io.Discard); err != nil {
-		slog.Error("export failed", "error", err)
+	var dst strings.Builder
+	if err := export(t.Context(), "snapshot", &dst); err != nil || dst.String() != "backup" {
+		t.Fatal("snapshot not exported")
+	}
+	if err := export(t.Context(), "missing", io.Discard); !errors.Is(err, unavailable) {
+		t.Fatal("expected safe export failure")
 	}
 }
