@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/ingest"
@@ -29,12 +31,19 @@ type Config struct {
 
 const commitReserve = 550 * time.Millisecond
 
+var errConfig = configerr.New("stripe_webhook")
+
 func (c Config) Validate() error {
 	if err := web.ValidateHTTPS(c.Server); err != nil {
 		return err
 	}
-	if time.Duration(c.TimeoutMillis)*time.Millisecond <= commitReserve || c.Stripe.Source.Scope != paymentstate.StripeWebhookScope || c.Stripe.Source.LiveMode {
-		return ingest.ErrConfig
+	switch {
+	case time.Duration(c.TimeoutMillis)*time.Millisecond <= commitReserve:
+		return fmt.Errorf("%w: %w", errConfig.Field("TimeoutMillis", configerr.Conflict), ingest.ErrConfig)
+	case c.Stripe.Source.Scope != paymentstate.StripeWebhookScope:
+		return fmt.Errorf("%w: %w", errConfig.Field("Stripe.Source.Scope", configerr.Invalid), ingest.ErrConfig)
+	case c.Stripe.Source.LiveMode:
+		return fmt.Errorf("%w: %w", errConfig.Field("Stripe.Source.LiveMode", configerr.Unsupported), ingest.ErrConfig)
 	}
 	if c.Telemetry != nil {
 		return c.Telemetry.Validate()
@@ -81,7 +90,7 @@ func Mount(ctx context.Context, pool *pgxpool.Pool, c Config) (*web.Server, erro
 	}
 	mux := api.HandlerWithOptions(subscription{receive}, api.StdHTTPServerOptions{ErrorHandlerFunc: web.BindingError})
 	return web.New(c.Server, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RequestURI() != "/webhooks/stripe" {
+		if r.URL.RequestURI() != api.ReceiveStripePath {
 			web.Problem(w, http.StatusNotFound)
 			return
 		}

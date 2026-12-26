@@ -81,6 +81,8 @@ type ServerInterface interface {
 	ReceiveStripe(w http.ResponseWriter, r *http.Request)
 }
 
+const ReceiveStripePath = "/webhooks/stripe"
+
 // ServerInterfaceWrapper converts contexts to parameters.
 type ServerInterfaceWrapper struct {
 	Handler            ServerInterface

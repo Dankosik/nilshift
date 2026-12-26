@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"example.com/backend/examples/payments/internal/startup"
 	"example.com/backend/examples/payments/stripe/webhook"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
@@ -30,12 +31,18 @@ func run(args []string) int {
 		}
 	}
 	if err != nil {
-		reason, ok := configerr.Diagnostic(err)
-		if !ok {
-			reason = "webhook_server_failed"
-		}
-		fmt.Fprintln(os.Stderr, reason)
+		fmt.Fprintln(os.Stderr, failureReason(err))
 		return 1
 	}
 	return 0
+}
+
+func failureReason(err error) string {
+	if reason, ok := configerr.Diagnostic(err); ok {
+		return reason
+	}
+	if reason, ok := startup.Reason(err); ok {
+		return reason
+	}
+	return "webhook_server_failed"
 }
