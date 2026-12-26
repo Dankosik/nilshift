@@ -169,12 +169,12 @@ func stockDecision(pb *v1.PaymentOutcome) (stock.Outcome, stock.Reason, error) {
 	}
 }
 
-func NewApply(sagaPrincipal uuid.UUID, authorize stock.Authorizer) (inbox.Apply, error) {
+func NewApply(sagaPrincipal uuid.UUID, authorize stock.Authorizer) (inbox.Handler, error) {
 	if authorize == nil {
-		return nil, configerr.ErrAssembly
+		return inbox.Handler{}, configerr.ErrAssembly
 	}
 	if sagaPrincipal == uuid.Nil() {
-		return nil, ErrConfig.Field("SagaPrincipal", configerr.Required)
+		return inbox.Handler{}, ErrConfig.Field("SagaPrincipal", configerr.Required)
 	}
 	return inbox.Handle(Decode, func(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, _ event.Identity, fact Outcome) error {
 		actor := stock.Actor{TenantID: fact.TenantID, PrincipalID: sagaPrincipal}
@@ -270,10 +270,10 @@ func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Deli
 	}, nil
 }
 
-func NewConsumerApply(logicalConsumer string) (inbox.Apply, error) {
+func NewConsumerApply(logicalConsumer string) (inbox.Handler, error) {
 	principal := ServicePrincipal(logicalConsumer)
 	if principal == uuid.Nil() {
-		return nil, ErrConfig.Field("LogicalConsumer", configerr.Invalid)
+		return inbox.Handler{}, ErrConfig.Field("LogicalConsumer", configerr.Invalid)
 	}
 	return NewApply(principal, AuthorizePrincipal(principal))
 }

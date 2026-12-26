@@ -13,10 +13,8 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 )
 
-var applyHandler = inbox.Handle(drafted.Decode, record)
-
-func Apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
-	return applyHandler(ctx, tx, d)
+func Handler() inbox.Handler {
+	return inbox.Handle(drafted.Decode, Record)
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
@@ -25,7 +23,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 			'quantity','amount_minor','currency','offer_revision']) AS col`)
 }
 
-func record(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
+func Record(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
 	tag, err := tx.Exec(ctx, `INSERT INTO app.audit_entry
             (logical_consumer,event_id,draft_id,product_id,quantity,amount_minor,currency,offer_revision)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,

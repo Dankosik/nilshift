@@ -54,7 +54,7 @@ type Subscriber struct {
 	Stream      string
 	Subject     string
 	CheckAccess func(context.Context, *pgxpool.Pool) error
-	Apply       func(logicalConsumer string) (inbox.Apply, error)
+	Apply       func(logicalConsumer string) (inbox.Handler, error)
 	Prepare     worker.Prepare
 }
 
@@ -96,7 +96,7 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 	if err != nil {
 		return err
 	}
-	if apply == nil {
+	if !apply.Valid() {
 		return configerr.ErrAssembly
 	}
 	err = worker.Run(ctx, worker.Options{
@@ -114,7 +114,7 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 	return err
 }
 
-func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config, apply inbox.Apply) (runErr error) {
+func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config, apply inbox.Handler) (runErr error) {
 	startup, cancel := worker.StartupContext(runCtx)
 	defer cancel()
 	subscriber, err := inbox.NewSubscriber(startup, pool)

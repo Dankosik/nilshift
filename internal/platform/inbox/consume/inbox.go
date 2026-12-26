@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 var (
@@ -25,27 +26,67 @@ type Delivery struct {
 	Final           bool          `json:"Final"`
 }
 
-type Apply func(context.Context, pgx.Tx, Delivery) error
+type Handler struct {
+	apply func(context.Context, pgx.Tx, Delivery) error
+}
 
-func Handle[T any](decode func(event.Message) (event.Identity, T, error), effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error) Apply {
-	return func(ctx context.Context, tx pgx.Tx, d Delivery) error {
+func (h Handler) Valid() bool { return h.apply != nil }
+
+func (h Handler) ApplyTx(ctx context.Context, tx pgx.Tx, d Delivery) error {
+	if !h.Valid() {
+		return configerr.ErrAssembly
+	}
+	if tx == nil {
+		return ErrAccess
+	}
+	return h.apply(ctx, tx, d)
+}
+
+func Handle[T any](decode func(event.Message) (event.Identity, T, error), effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error) Handler {
+	if decode == nil || effect == nil {
+		return Handler{}
+	}
+	return Handler{apply: func(ctx context.Context, tx pgx.Tx, d Delivery) error {
 		id, fact, err := decode(d.Message)
 		if err != nil {
 			return err
 		}
-		return d.ApplyTx(ctx, tx, id, func() error {
-			return effect(ctx, tx, d, id, fact)
-		})
-	}
+		return applyEffect(ctx, tx, d, id, fact, effect)
+	}}
 }
 
-func (d Delivery) ApplyTx(ctx context.Context, tx pgx.Tx, id event.Identity, effect func() error) error {
+func HandleStaged[T any](
+	decode func(Delivery) (event.Identity, T, error),
+	stage func(context.Context, pgx.Tx, Delivery, event.Identity, T) (Delivery, bool, error),
+	effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
+) Handler {
+	if decode == nil || stage == nil || effect == nil {
+		return Handler{}
+	}
+	return Handler{apply: func(ctx context.Context, tx pgx.Tx, d Delivery) error {
+		id, fact, err := decode(d)
+		if err != nil {
+			return err
+		}
+		original, ready, err := stage(ctx, tx, d, id, fact)
+		if err != nil || !ready {
+			return err
+		}
+		saved, err := event.Parse(original.Message)
+		if err != nil || saved != id || original.LogicalConsumer != d.LogicalConsumer {
+			return ErrConflict
+		}
+		return applyEffect(ctx, tx, original, id, fact, effect)
+	}}
+}
+
+func applyEffect[T any](ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, fact T, effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error) error {
 	inserted, err := recordReceiptTx(ctx, tx, d, id)
 	if err != nil {
 		return err
 	}
 	if inserted {
-		return effect()
+		return effect(ctx, tx, d, id, fact)
 	}
 	deliveryLogger(d).InfoContext(ctx, "inbox_duplicate", slog.String("event_id", id.ID))
 	return nil

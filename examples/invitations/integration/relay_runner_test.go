@@ -159,7 +159,7 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 				_, err := pool.Exec(checkCtx, "SELECT event_id, invitation_id FROM app.invitation_created LIMIT 0")
 				return err
 			},
-			Apply: func(string) (inbox.Apply, error) { return audit.Apply, nil },
+			Apply: func(string) (inbox.Handler, error) { return audit.Handler(), nil },
 		}
 		subDone, subErrFn, stopSub := startBackground(t, ctx, func(subCtx context.Context) error {
 			return auditSub.Run(subCtx, runner.Config{

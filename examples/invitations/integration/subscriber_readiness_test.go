@@ -33,7 +33,7 @@ func TestEventMailSubscriberReadiness(t *testing.T) {
 		Owner: "mail", ServiceName: "mail-subscriber",
 		Stream: contract.Stream, Subject: contract.Created.Subject,
 		CheckAccess: mailsub.CheckAccess,
-		Apply:       func(string) (inbox.Apply, error) { return mailsub.NewApply() },
+		Apply:       func(string) (inbox.Handler, error) { return mailsub.NewApply() },
 		Prepare: func(_ context.Context, ready func(context.Context) bool) error {
 			probes <- ready
 			return nil

@@ -48,10 +48,10 @@ func deliveryIdentityFromSpec(spec mailenqueue.Spec) deliveryIdentity {
 	}
 }
 
-func NewApply() (inbox.Apply, error) {
+func NewApply() (inbox.Handler, error) {
 	inserter, err := enqueue.NewInserter()
 	if err != nil {
-		return nil, err
+		return inbox.Handler{}, err
 	}
 	return inbox.Handle(contract.DecodeCreated, func(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, _ event.Identity, inv contract.InvitationCreated) error {
 		return recordMail(ctx, tx, inserter, inv)

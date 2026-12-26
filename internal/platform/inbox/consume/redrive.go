@@ -20,14 +20,14 @@ var (
 	ErrNotApplied         = errors.New("inbox event not applied")
 )
 
-func Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID uuid.UUID, apply Apply) error {
+func Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID uuid.UUID, apply Handler) error {
 	return Transact(ctx, pool, func(tx pgx.Tx) error {
 		return RedriveTx(ctx, tx, quarantineID, apply)
 	})
 }
 
-func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Apply) error {
-	if apply == nil {
+func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Handler) error {
+	if !apply.Valid() {
 		return configerr.ErrAssembly
 	}
 	if quarantineID == uuid.Nil() {
@@ -48,7 +48,7 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply App
 		return err
 	}
 	if !found {
-		if err := apply(ctx, tx, d); err != nil {
+		if err := apply.ApplyTx(ctx, tx, d); err != nil {
 			return err
 		}
 		found, err = d.Match(ctx, tx, id)
