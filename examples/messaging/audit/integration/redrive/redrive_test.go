@@ -20,6 +20,7 @@ import (
 	v1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -237,8 +238,8 @@ func TestRedriveTx(t *testing.T) {
 				sample float64
 			}{tx, math.NaN()}
 			for _, invalid := range []pgx.Tx{wrapped, unstable} {
-				if err := inbox.RedriveTx(ctx, invalid, qID, consumer.Apply); !errors.Is(err, inbox.ErrConfig) {
-					t.Fatalf("redrive with unstable transaction key = %v, want ErrConfig", err)
+				if err := inbox.RedriveTx(ctx, invalid, qID, consumer.Apply); !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
+					t.Fatalf("redrive with unstable transaction key = %v, want only an assembly failure", err)
 				}
 			}
 			return consumer.Apply(ctx, wrapped, d)
