@@ -5,6 +5,12 @@ AND has_column_privilege('attachments_app', 'app.ticket_member', 'lock_anchor', 
 AND has_table_privilege('attachments_app', 'app.attachment_upload', 'SELECT')
 AND NOT has_table_privilege('attachments_app', 'app.attachment_upload', 'DELETE,TRUNCATE')
 AND NOT has_table_privilege('attachments_worker', 'app.attachment_upload', 'DELETE,TRUNCATE')
+AND has_table_privilege('attachments_worker', 'app.attachment_scan', 'SELECT')
+AND NOT has_table_privilege('attachments_worker', 'app.attachment_scan', 'INSERT,DELETE,TRUNCATE')
+AND NOT has_table_privilege('attachments_app', 'app.attachment_scan', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+AND (SELECT bool_and(has_column_privilege('attachments_worker', attrelid, attnum, 'UPDATE') = (attname <> 'singleton'))
+    FROM pg_catalog.pg_attribute
+    WHERE attrelid = 'app.attachment_scan'::regclass AND attnum > 0 AND NOT attisdropped)
 AND EXISTS (
     SELECT FROM pg_catalog.pg_trigger
     WHERE tgrelid = 'app.attachment_upload'::regclass AND tgname = 'upload_transition' AND tgenabled = 'O'
@@ -18,8 +24,8 @@ AND (
         (attname IN ('state', 'version_id', 'size', 'sha256', 'confirmed_at'))
         AND NOT has_column_privilege('attachments_worker', attrelid, attnum, 'INSERT')
         AND has_column_privilege('attachments_worker', attrelid, attnum, 'UPDATE') = (attname = 'state')
-        AND (attname NOT IN ('upload_id', 'expires_at', 'state', 'object_key')
-             OR has_column_privilege('attachments_worker', attrelid, attnum, 'SELECT'))
+        AND has_column_privilege('attachments_worker', attrelid, attnum, 'SELECT') =
+            (attname IN ('upload_id', 'expires_at', 'state', 'object_key', 'version_id'))
     )
     FROM pg_catalog.pg_attribute
     WHERE attrelid = 'app.attachment_upload'::regclass AND attnum > 0 AND NOT attisdropped
