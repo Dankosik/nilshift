@@ -34,6 +34,12 @@ Exchange restricted, sanitized owner exports (keeping raw payloads and credentia
 
 For Payments, verify the restored [settlement mode](README.md#payments-settlement-mode) against the release decision before starting any worker. Reconciliation can query status and record a proven result with its required publication. It cannot initiate a charge. Only the execution worker can [resume an eligible attempt](README.md#overdue-payments). If the fact and publication survived, trace the original event through the Inventory inbox and verify the corresponding reservation decision.
 
+### A signed delivery survives on only one side
+
+Stop ordinary replay and status reconciliation across the affected interval. Compare provider history, receipts, outstanding jobs, conflicts and local facts against the last trustworthy timeline. A fresh signature proves the new delivery attempt only. It cannot establish that the restored database contains all earlier decisions.
+
+If Inventory already acted on a lost payment event, recover the original payment binding, fact, saved response and publication with the original identity and bytes from verified history. Compare them with the surviving consumer receipt and reservation before resuming. Never publish a replacement occurrence derived from the current payment status. Record an owner and the unresolved interval and keep dispatch and publication stopped wherever evidence is missing.
+
 ### Example when only Mail rolls back
 
 Suppose the provider accepted an invitation email and Mail is restored to just before it consumed the event. Invitations and JetStream still have the event. The restored database has neither the inbox receipt nor the delivery. Replaying even the original bytes can allocate a fresh delivery ID and send a second email under a different provider key.
