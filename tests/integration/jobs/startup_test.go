@@ -341,7 +341,18 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		check(t, jobs.CheckWorkerAccess(ctx, pool))
-		err = jobs.Run(ctx, pool, newStartupRegistry())
+		var ready func(context.Context) bool
+		runner := jobs.Runner{Prepare: func(startup context.Context, signal func(context.Context) bool) error {
+			ready = signal
+			if signal(startup) {
+				t.Fatal("ready before client.Start")
+			}
+			return nil
+		}}
+		err = runner.Run(ctx, pool, newStartupRegistry())
+		if ready == nil || ready(ctx) {
+			t.Fatal("missing or positive signal after failed client.Start")
+		}
 		if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege ||
 			!errors.Is(err, jobs.ErrAccess) || err.Error() != "job_access_check_failed" {
 			t.Fatalf("client.Start = %v, want safe ErrAccess with SQLSTATE 42501", err)

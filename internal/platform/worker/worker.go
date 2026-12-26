@@ -41,6 +41,15 @@ type Options struct {
 	CheckAccess    func(context.Context, *pgxpool.Pool) error
 }
 
+type startupDeadline struct{}
+
+func StartupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Value(startupDeadline{}).(time.Time); ok {
+		return context.WithDeadline(ctx, deadline)
+	}
+	return context.WithTimeout(ctx, StartupTimeout)
+}
+
 func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.Pool) error) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -49,11 +58,18 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		return configerr.ErrAssembly
 	}
 
+	timeout := opts.StartupTimeout
+	if timeout <= 0 {
+		timeout = StartupTimeout
+	}
+	ctx = context.WithValue(ctx, startupDeadline{}, time.Now().Add(timeout))
+	startup, cancelStartup := StartupContext(ctx)
+	defer cancelStartup()
 	var telCfg telemetry.Config
 	if opts.Telemetry != nil {
 		telCfg = *opts.Telemetry
 	}
-	tel, err := telemetry.Start(ctx, opts.ServiceName, telCfg)
+	tel, err := telemetry.Start(startup, opts.ServiceName, telCfg)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -77,12 +93,6 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		_ = tel.Shutdown(telemetryShutdownTimeout)
 	}()
 
-	timeout := opts.StartupTimeout
-	if timeout <= 0 {
-		timeout = StartupTimeout
-	}
-	startup, cancelStartup := context.WithTimeout(ctx, timeout)
-	defer cancelStartup()
 	pool, err := postgres.NewWorkerPool(startup, opts.Owner, opts.Postgres)
 	if err != nil {
 		if errors.Is(err, postgres.ErrConfig) {
@@ -105,6 +115,9 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		if err := opts.CheckAccess(startup, pool); err != nil {
 			return classifyStartupError(ctx, startup, err)
 		}
+	}
+	if err := startup.Err(); err != nil {
+		return classifyStartupError(ctx, startup, err)
 	}
 	cancelStartup()
 	if err := ctx.Err(); err != nil {
