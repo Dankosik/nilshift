@@ -65,11 +65,19 @@ On replay, validate the saved response and check current access to the original 
 
 Use the direct HTTP path for a bodyless request. Keep generated routing and the same authorization policy, validate the bound key and resource identifier, reject unexpected input and map the operation result once. Publish the extension only to clients of an executable that mounts it.
 
+### Make background work recoverable
+
+Use the business resource as the status page when it identifies a single request. Tickets creates a separate export because each run can capture a different snapshot. The receipt always identifies the original run. The export records the decision, and the queue tracks attempts. A successful export stays successful when its file expires.
+
+Start with the protected API, receipt workflow and PostgreSQL worker. Commit the receipt, export and job together. The product chooses the snapshot, size bound and access policy. Tickets reads the winning attempt's snapshot and commits the bounded file with the decision. Recheck access before publication and download. A reader who cannot download gets no file link.
+
+Give each attempt a limited right to publish. A newer claim supersedes the older one. Reconcile a missing or terminal job only after checking the product decision and any live claim. This works for a reproducible file. An external charge requires evidence from the provider before another attempt is safe.
+
 ### Optional TypeScript client
 
 With Node and npm available, run `just generate-typescript <openapi.yaml> <client.d.ts>` for your service and use the generated paths with `openapi-fetch`. Regenerate when the service contract changes. The generator and compiler install in a temporary directory. Go builds and ordinary Go checks remain independent of Node. Run `just check-typescript` with local Docker to verify the examples against their HTTP services.
 
-The examples keep requests in memory through a lost reply. A product owns authentication, recovery across restarts, the receipt window and the waiting budget. Preserve the original caller, key and intent securely. Keep credentials and payment tokens out of logs and persisted client state. If the original request cannot be recovered safely, retain the operation reference for reconciliation. Treat generated types as compile-time checks. Reject monetary values outside JavaScript’s safe integer range or use an exact representation end to end.
+Tickets persists the caller, tenant, intent, key and original replay deadline before sending. On restart, recover a missing receipt only within that window and under the same identity. Once the resource link is known, resume by reading it. Preserve a decision to stop automatic retries across sign-ins. A product owns secure storage, authentication and the waiting budget. Keep credentials and payment tokens out of logs and persisted client state. Treat generated types as compile-time checks. Reject monetary values outside JavaScript’s safe integer range or use an exact representation end to end.
 
 ## 4. Morning handoff checklist
 
