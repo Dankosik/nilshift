@@ -4,7 +4,7 @@ import (
 	"io/fs"
 
 	"example.com/backend/internal/platform/postgres/migrate"
-	"example.com/backend/internal/platform/webhook/ingest"
+	"example.com/backend/internal/platform/webhook/ingest/schema"
 )
 
 func stripeNoticeMigration() migrate.Input {
@@ -12,5 +12,5 @@ func stripeNoticeMigration() migrate.Input {
 	if err != nil {
 		return migrate.Input{}
 	}
-	return migrate.Input{FS: files, VerifySQL: ingest.VerifySQL}
+	return migrate.Input{FS: files, VerifySQL: schema.VerifySQL}
 }
