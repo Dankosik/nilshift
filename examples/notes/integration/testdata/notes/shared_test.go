@@ -1,6 +1,6 @@
 //go:build integration
 
-package notes
+package legacy
 
 import (
 	"context"
@@ -11,6 +11,9 @@ import (
 	"testing"
 
 	goredis "github.com/redis/go-redis/v9"
+
+	"example.com/backend/examples/notes/internal/display"
+	"example.com/backend/examples/notes/internal/notes"
 )
 
 type subscriptionContext struct {
@@ -37,7 +40,7 @@ func (c *subscriptionContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-func (e *previewEnv) twoReaders(t *testing.T, ctx context.Context, view *Preview, id int64, revoke bool, afterCancel func()) displayResult {
+func (e *previewEnv) twoReaders(t *testing.T, ctx context.Context, view *display.Preview, cache *goredis.Client, id int64, revoke bool, afterCancel func()) displayResult {
 	t.Helper()
 	before := e.reads(t, ctx)
 	leader, cancel := context.WithCancel(ctx)
@@ -45,8 +48,8 @@ func (e *previewEnv) twoReaders(t *testing.T, ctx context.Context, view *Preview
 	defer view.Wait()
 	follower := &subscriptionContext{Context: ctx, joined: make(chan struct{})}
 	hook := &failedGetHook{previewTrace: e.trace, failed: make(chan struct{})}
-	if view.cache != nil {
-		view.cache.AddHook(hook)
+	if cache != nil {
+		cache.AddHook(hook)
 		follower.afterGet = hook.failed
 	}
 	first, release := e.holdDisplay(t, leader, view, id)
@@ -72,7 +75,7 @@ func (e *previewEnv) twoReaders(t *testing.T, ctx context.Context, view *Preview
 	cancel()
 	select {
 	case left := <-first:
-		if !errors.Is(left.err, context.Canceled) || left.note != (Note{}) {
+		if !errors.Is(left.err, context.Canceled) || left.note != (display.Note{}) {
 			t.Fatal("first reader did not leave without a value")
 		}
 	case <-ctx.Done():
@@ -110,7 +113,7 @@ func (e *previewEnv) readers(t *testing.T, ctx context.Context) {
 		t.Run(tc.name, func(t *testing.T) {
 			id := int64(tc.id)
 			e.trace.reset()
-			view := NewPreview(e.notes, tc.cache)
+			view := e.notes.Preview(tc.cache, nil)
 			var update func()
 			if !tc.missing {
 				if _, err := e.observer.Exec(ctx, "INSERT INTO app.note(space_id,id,title,revision) VALUES(1,$1,'before',7)", id); err != nil {
@@ -118,34 +121,34 @@ func (e *previewEnv) readers(t *testing.T, ctx context.Context) {
 				}
 				update = func() {
 					editor := e.writer
-					editor.preview = view
-					got, err := editor.Rename(ctx, Edit{ID: id, Actor: 7, Expected: 7, Op: [16]byte{tc.id}, Title: "after"})
-					if err != nil || got != (EditResult{Revision: 8, Changed: true}) {
+					editor.Invalidate = view.Invalidate
+					got, err := editor.Rename(ctx, alice, notes.Edit{ID: id, Expected: 7, Op: [16]byte{tc.id}, Title: "after"})
+					if err != nil || got != (notes.EditResult{Revision: 8, Changed: true}) {
 						t.Fatal("concurrent change did not commit")
 					}
 				}
 			}
-			got := e.twoReaders(t, ctx, view, id, tc.revoke, update)
+			got := e.twoReaders(t, ctx, view, tc.cache, id, tc.revoke, update)
 			if observed := strings.Join(e.trace.takeEvents(), " "); observed != tc.events {
 				t.Fatalf("shared reads: got %q, want %q", observed, tc.events)
 			}
-			prior := Note{Title: "before", Revision: 7}
+			prior := display.Note{Title: "before", Revision: 7}
 			if !tc.revoke {
 				if got.err != nil || got.note != prior {
 					t.Fatal("failed cache reads lost the shared snapshot")
 				}
 				return
 			}
-			if !errors.Is(got.err, ErrPermission) || errors.Is(got.err, ErrNotFound) || got.note != (Note{}) {
+			if !errors.Is(got.err, display.ErrPermission) || errors.Is(got.err, notes.ErrNotFound) || got.note != (display.Note{}) {
 				t.Fatal("revocation exposed the value or source outcome")
 			}
 			switch {
 			case tc.missing:
-				e.trace.show(t, ctx, view, id, Note{}, ErrNotFound, "get source")
+				e.trace.show(t, ctx, view, id, display.Note{}, notes.ErrNotFound, "get source")
 			case tc.cache == e.cache:
 				e.trace.show(t, ctx, view, id, prior, nil, "get")
 			default:
-				e.trace.show(t, ctx, view, id, Note{Title: "after", Revision: 8}, nil, "get source")
+				e.trace.show(t, ctx, view, id, display.Note{Title: "after", Revision: 8}, nil, "get source")
 			}
 		})
 	}
@@ -182,7 +185,7 @@ func (e *previewEnv) mixedGets(t *testing.T, ctx context.Context) {
 	for _, leaderMiss := range []bool{true, false} {
 		cache := newDisplayCache(t)
 		afterGet := make(chan struct{})
-		view := NewPreview(e.notes, cache)
+		view := e.notes.Preview(cache, nil)
 		seed := func(client *goredis.Client, miss bool) error {
 			if err := client.Del(ctx, key).Err(); err != nil || miss {
 				return err

@@ -31,7 +31,7 @@ func (s *Store) Run(ctx context.Context, consumer js.Consumer, logical, generati
 		return s.repairLoop(runCtx, logical)
 	})
 	group.Go(func() error {
-		return subscriber.Run(runCtx, consumer, logical, generation, s.Apply)
+		return subscriber.Run(runCtx, consumer, logical, generation, s.Handler())
 	})
 	return group.Wait()
 }

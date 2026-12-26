@@ -86,6 +86,9 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) err
 	if !strict.ValidUUID(job.Args.DeliveryID) {
 		return river.JobCancel(mail.ErrPermanent)
 	}
+	if err := w.checkQuotaHold(ctx, job); err != nil {
+		return err
+	}
 	ready, err := w.prepareOrFinishAttempt(ctx, job)
 	if err != nil || ready == nil {
 		return err
@@ -290,15 +293,20 @@ func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue
 		return river.JobCancel(mail.ErrPermanent)
 	}
 	if errors.Is(sendErr, mail.ErrInProgress) {
-		return w.deferSubmission(ctx, job, inProgressDelay)
+		return w.deferSubmission(ctx, job, inProgressDelay, nil)
 	}
-	if limit, ok := errors.AsType[*mail.RateLimitError](sendErr); ok && limit != nil && limit.RetryAfter > 0 {
-		job.Args.RetryAt = time.Now().Add(limit.RetryAfter)
-		if job.Args.RetryAt.After(attempt.dbSendBy) {
-			job.Args.RetryAt = attempt.dbSendBy
-		}
-		if limit.Kind == mail.RequestRate {
-			return w.deferSubmission(ctx, job, limit.RetryAfter)
+	if limit, ok := errors.AsType[*mail.RateLimitError](sendErr); ok && limit != nil {
+		now := time.Now()
+		remaining := max(0, attempt.dbSendBy.Sub(now))
+		switch {
+		case limit.Kind == mail.DailyQuota || limit.Kind == mail.MonthlyQuota:
+			job.Args.RetryAt = quotaWake(now, attempt.dbSendBy, limit)
+			return w.deferSubmission(ctx, job, 0, limit)
+		case limit.RetryAfter > 0:
+			job.Args.RetryAt = now.Add(min(limit.RetryAfter, remaining))
+			if limit.Kind == mail.RequestRate {
+				return w.deferSubmission(ctx, job, limit.RetryAfter, nil)
+			}
 		}
 	}
 	code := safeReason(sendErr, mail.ErrRetryable)
@@ -308,24 +316,41 @@ func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue
 	return code
 }
 
-func (w *Worker) deferSubmission(ctx context.Context, job *river.Job[mailenqueue.Args], delay time.Duration) error {
+func (w *Worker) deferSubmission(ctx context.Context, job *river.Job[mailenqueue.Args], delay time.Duration, quota *mail.RateLimitError) error {
+	var code *string
+	if quota != nil {
+		code = new(quota.JobReason())
+	}
 	var attempts int64
-	var deadline, now time.Time
+	var deadline, now, wakeAt time.Time
 	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `UPDATE app.mail_deliveries
-			SET attempt_count = attempt_count + 1, last_error_code = NULL, river_job_id = $2
+			SET attempt_count = attempt_count + 1, last_error_code = $3, river_job_id = $2
 			WHERE delivery_id = $1 AND status = 'pending'
-			RETURNING attempt_count, send_by, clock_timestamp()`, job.Args.DeliveryID, job.ID).Scan(&attempts, &deadline, &now)
+			RETURNING attempt_count, send_by, clock_timestamp()`, job.Args.DeliveryID, job.ID, code).Scan(&attempts, &deadline, &now)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
+		if err != nil || quota == nil {
+			return err
+		}
+		wakeAt = quotaWake(now, deadline, quota)
+		client, err := river.ClientFromContextSafely[pgx.Tx](ctx)
+		if err != nil {
+			return err
+		}
+		_, err = client.JobUpdateTx(ctx, tx, job.ID, &river.JobUpdateParams{Output: quotaHold{
+			WakeAt: wakeAt, NotBefore: now.Add(max(0, quota.RetryAfter)),
+		}})
 		return err
 	})
 	if err != nil || attempts == 0 {
 		return err
 	}
-	backoff := time.Second << min(attempts-1, 4)
-	delay = max(delay, backoff)
+	if quota != nil {
+		return river.JobSnooze(max(0, time.Until(wakeAt)))
+	}
+	delay = max(delay, time.Second<<min(attempts-1, 4))
 	return river.JobSnooze(max(0, min(delay, deadline.Sub(now))))
 }
 

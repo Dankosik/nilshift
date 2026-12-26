@@ -1,0 +1,48 @@
+package unary
+
+import (
+	"errors"
+
+	"google.golang.org/grpc"
+
+	"example.com/backend/internal/platform/delegation"
+	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/peer/rpctls"
+)
+
+type Destination struct {
+	Name       string
+	Caller     rpcclient.Caller
+	Peer       rpcclient.Target
+	TLS        rpctls.TLS
+	ServerName string
+}
+
+type Target[C any] struct {
+	exchanger *delegation.Exchanger
+	name      string
+	client    C
+}
+
+func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.ClientConnInterface) C) (*Target[C], *grpc.ClientConn, error) {
+	if !ex.HasTarget(d.Name) {
+		return nil, nil, errors.New("delegation requires a configured target")
+	}
+	if newClient == nil {
+		return nil, nil, errors.New("delegation requires a client constructor")
+	}
+	conn, err := rpcclient.ConnectTLS(d.Name, d.Caller, d.Peer, d.TLS, d.ServerName)
+	if err != nil {
+		return nil, nil, err
+	}
+	client := newClient(conn)
+	if any(client) == nil {
+		_ = conn.Close()
+		return nil, nil, errors.New("missing delegated RPC client")
+	}
+	return &Target[C]{exchanger: ex, name: d.Name, client: client}, conn, nil
+}
+
+func (t *Target[C]) Valid() bool {
+	return t != nil && t.exchanger != nil
+}

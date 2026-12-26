@@ -23,7 +23,7 @@ Start with what must survive a successful commit. A file importer that finishes 
 | External HTTP API | OpenAPI contract + standard HTTP server bindings, hardened HTTP server brick, strict JSON decode and RFC 9457 problem responses, structured logging, optional OTLP telemetry |
 | Recover a result after a lost reply | Business uniqueness or a stored receipt in the same transaction. Define which requests are equivalent and check current read access on replay |
 | Finish work later in the same service | Enqueue a River job alongside the business change and run a worker with its own database role. Decide what to do if retries run out |
-| Multi-service synchronous calls | Protobuf contracts, mTLS unary gRPC server and deadline-budgeted peer client, explicit user token exchange where acting on a user's behalf |
+| Multi-service synchronous calls | Protobuf contracts, mTLS unary gRPC server and deadline-budgeted peer client. Use Layer 2 delegation for calls on a user's behalf |
 | Notify another service reliably | Store the event identity, destination and encoded bytes in the transactional outbox. Give a separate relay the JetStream publishing credentials |
 | React independently to a fact | Use a durable JetStream consumer. Commit the inbox receipt, local decision and any required follow-up together before acknowledging. Add River only for queued follow-up work |
 | End-user sign-in | OIDC/OAuth2 Bearer verification for APIs and browser OIDC sessions for web apps, wired through the server's fail-closed auth boundary |
@@ -83,6 +83,20 @@ To protect account lookup itself, check the budget earlier and document which re
 
 Each replica has an independent budget. New and restarted replicas can start with a full bucket. Limiting attempts cannot guarantee any caller a share of capacity. A strict shared ceiling requires a separate assessment of coordination across replicas. Services that omit attempt limits retain server admission and their business rules. The optional display cache plays no role in either decision.
 
+### Delegate one unary RPC on behalf of a user
+
+At startup, bind the exchange target to the owner's endpoint, expected TLS name and generated client. Keep the audience in the exchange configuration. Verify that only the intended owner can present that TLS identity. The process owns readiness, draining and connection cleanup.
+
+For writes, require the HTTP timeout to exceed the sum of the portal's response reserve and the owner's write reserve. The configured RPC timeout must also exceed the owner's reserve. Measure both stages under load. Token exchange and the RPC share the remaining HTTP budget, so a slow exchange can still leave too little time.
+
+Check the caller's scopes before decoding and request those same scopes at exchange. Choose write semantics for any operation that can commit a change and read semantics for queries. Layer 2 exchanges the token, isolates outgoing metadata and makes one logical call. Put the original key in the typed request only for the same operation. The owner verifies the peer, method and user, then checks current access before acting or disclosing a saved result or mismatch. The portal handles domain conflicts and validates the reply before reporting success.
+
+A read timeout returns 504. A write timeout returns 504 only with proof that the client stopped before dispatch or the owner confirmed no commit. Otherwise return 500 with `outcome_unknown`. A refusal settles only this attempt. For different semantics, compose the Layer 1 exchange, deadline reserve, peer client and server policy directly. Apply the shared failure policy immediately on return, before a delay in writing the HTTP response can change the token expiry assessment.
+
+After a lost reply or unknown outcome, check the resource if known. Confirm the original key scope and retention window before replaying the same operation with the same user, key and parameters. If the first attempt never committed, this replay may create the resource. After an office transfer, for example, the same Booking key can create a second reservation. Stop automatic recovery and reconcile with the owner if access is denied, the scope or window is uncertain, or the owner returns an unusable success reply.
+
+Before rollout, verify clock agreement, trailer propagation and intermediary retry policies. Correlate failures by trace, stage, operation kind, public code and source of evidence. Exclude tokens, raw metadata, keys and personal data. While wire contracts and stored decisions remain compatible, roll back the portal alone. Preserve records, receipts, pending work and original keys without mass replay.
+
 ### Recover a write by key
 
 Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, prepare the response and receipt in the transaction without writing business data. The runner elects a single writer. That writer rechecks mutable permissions and object access in the transaction, then checks whether the feature is enabled before consuming quota. Commit the receipt, quota change, business data and required work together or roll them all back.
@@ -100,6 +114,14 @@ Keep receipt lookup open when refusing new obligations. Attempt limits or server
 * For managed segments or percentages, consider a provider SDK that evaluates locally by team. Define how long a snapshot remains usable. Replicas can disagree.
 
 If a required rollout source is unavailable, refuse new work with `503 dependency_unavailable` and keep replay independent of that source.
+
+### Save a reviewed revision
+
+Start with the command runner and its standard receipt when the tenant and caller have stable UUIDs and the product can prepare the result before the change. Include the target, reviewed revision and proposed change in the intent. **Check the revision only in the winning write.** An earlier check could reject a retry that should recover a successful save. The receipt confirms that save. Read the resource again for its current state.
+
+Notes uses a direct PostgreSQL transaction and its existing edit history as the sole receipt. Each accepted edit advances the revision once. For a stale edit, keep the draft, review the latest state and submit a new decision with a fresh key. See [Conditional editing and recovery](architecture/conditional-editing.md) for permissions, retention and upgrades.
+
+Protect the invariant shared by competing writers. Booking enforces room exclusivity across reservations because each reservation has its own identity. Services without conditional edits need no additional infrastructure.
 
 ### Distinguish replay, repair and a new request
 

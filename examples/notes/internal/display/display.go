@@ -1,4 +1,4 @@
-package notes
+package display
 
 import (
 	"context"
@@ -11,17 +11,28 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
+
+	"example.com/backend/examples/notes/internal/title"
 )
 
 const (
 	maxDisplayParticipants = 8
 	displayTTL             = 2 * time.Second
 	getTimeout             = 120 * time.Millisecond
-	sharedLoadTimeout      = readBudget
+	sharedLoadTimeout      = 450 * time.Millisecond
 	writeTimeout           = 90 * time.Millisecond
 )
 
-var ErrPermission = errors.New("display permission denied")
+var (
+	ErrPermission  = errors.New("display permission denied")
+	ErrUnavailable = errors.New("display unavailable")
+	ErrNotFound    = errors.New("display not found")
+)
+
+type Note struct {
+	Title    string `json:"title"`
+	Revision int64  `json:"revision"`
+}
 
 type displayNote struct {
 	ID       int64  `json:"id"`
@@ -42,12 +53,20 @@ const (
 	cacheHit
 )
 
+type Source struct {
+	load  func(context.Context, int64) (Note, error)
+	slots chan struct{}
+}
+
+func PostgresSource(maxConns int32, load func(context.Context, int64) (Note, error)) Source {
+	const writeAndReadinessReserve = 2
+	return Source{load: load, slots: make(chan struct{}, max(1, maxConns-writeAndReadinessReserve))}
+}
+
 type Preview struct {
-	spaceID              int64
-	immutable            bool
+	Source
 	cache                *redis.Client
 	draining             func() bool
-	load                 func(context.Context, int64) (Note, error)
 	group                singleflight.Group
 	initParticipantSlots sync.Once
 	participantSlots     chan struct{}
@@ -55,19 +74,28 @@ type Preview struct {
 }
 
 func (p *Preview) displayKey(id int64) string {
-	namespace := "local:notes:display:"
-	if p.immutable {
-		namespace += "immutable:"
+	if p.slots == nil {
+		return fmt.Sprintf("local:notes:display:immutable:v2:1:public:ru:%d", id)
 	}
-	return fmt.Sprintf("%sv2:%d:public:ru:%d", namespace, p.spaceID, id)
+	return fmt.Sprintf("local:notes:display:v2:1:public:ru:%d", id)
 }
 
-func NewPreview(notes Notes, cache *redis.Client) *Preview {
-	return newPreview(notes, cache, nil)
+func (s Source) Preview(cache *redis.Client, draining func() bool) *Preview {
+	view := &Preview{Source: s, cache: cache, draining: draining}
+	if view.slots == nil {
+		view.load = immutable
+	}
+	return view
 }
 
-func newPreview(notes Notes, cache *redis.Client, draining func() bool) *Preview {
-	return &Preview{spaceID: notes.SpaceID, immutable: notes.source.pool == nil, load: notes.loadDisplay, cache: cache, draining: draining}
+func immutable(ctx context.Context, id int64) (Note, error) {
+	if err := ctx.Err(); err != nil {
+		return Note{}, err
+	}
+	if id != 1 {
+		return Note{}, ErrNotFound
+	}
+	return Note{Title: "local", Revision: 1}, nil
 }
 
 func (p *Preview) isDraining() bool {
@@ -162,11 +190,7 @@ func (p *Preview) sharedLoad(lookup displayLookup, disposition cacheDisposition)
 		countDisplay(sharedCtx, "load")
 		activeDisplay(sharedCtx, "load", 1)
 		defer activeDisplay(sharedCtx, "load", -1)
-		load := p.load
-		if load == nil {
-			load = (Notes{}).loadDisplay
-		}
-		loaded, err := load(sharedCtx, lookup.id)
+		loaded, err := p.loadSource(sharedCtx, lookup.id)
 		if err != nil {
 			return Note{}, err
 		}
@@ -175,6 +199,23 @@ func (p *Preview) sharedLoad(lookup displayLookup, disposition cacheDisposition)
 		}
 		return loaded, nil
 	})
+}
+
+func (s Source) loadSource(ctx context.Context, id int64) (Note, error) {
+	if s.slots != nil {
+		select {
+		case s.slots <- struct{}{}:
+			defer func() { <-s.slots }()
+		default:
+			reportDisplayRejection(ctx, postgresRejected)
+			return Note{}, ErrUnavailable
+		}
+	}
+	countDisplay(ctx, "source")
+	if s.slots == nil && s.load == nil {
+		return immutable(ctx, id)
+	}
+	return s.load(ctx, id)
 }
 
 func (p *Preview) getCached(ctx context.Context, lookup displayLookup) (Note, cacheDisposition) {
@@ -201,7 +242,7 @@ func classifyDisplayLookup(raw []byte, err error, id int64) (Note, cacheDisposit
 	}
 	var cached displayNote
 	if json.Unmarshal(raw, &cached, json.RejectUnknownMembers(true)) == nil &&
-		cached.ID == id && cached.Revision > 0 && validTitle(cached.Title) {
+		cached.ID == id && cached.Revision > 0 && title.Valid(cached.Title) {
 		return Note{Title: cached.Title, Revision: cached.Revision}, cacheHit, cacheSignal{outcome: "hit"}
 	}
 	return Note{}, cacheRefill, cacheSignal{outcome: cacheInvalid}
@@ -222,7 +263,7 @@ func (p *Preview) setCached(ctx context.Context, lookup displayLookup, note Note
 	recordCommand(ctx, "set", time.Since(start), commandOutcome(err))
 }
 
-func (p *Preview) invalidate(ctx context.Context, id int64) {
+func (p *Preview) Invalidate(ctx context.Context, id int64) {
 	if p == nil || p.cache == nil || ctx.Err() != nil || p.isDraining() {
 		return
 	}

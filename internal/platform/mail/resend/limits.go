@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	resendapi "github.com/resend/resend-go/v4"
 	"go.opentelemetry.io/otel/attribute"
@@ -37,8 +38,10 @@ func providerLimit(ctx context.Context, response *resendapi.RateLimitError) erro
 		}
 	case "daily_quota_exceeded":
 		limit.Kind, label = mail.DailyQuota, "daily_quota"
+		limit.QuotaResetAt = nextQuotaReset(time.Now(), mail.DailyQuota)
 	case "monthly_quota_exceeded":
 		limit.Kind, label = mail.MonthlyQuota, "monthly_quota"
+		limit.QuotaResetAt = nextQuotaReset(time.Now(), mail.MonthlyQuota)
 	}
 	seconds := limit.RetryAfter.Seconds()
 	slog.LogAttrs(ctx, level, "mail provider limit",
@@ -51,4 +54,12 @@ func providerLimit(ctx context.Context, response *resendapi.RateLimitError) erro
 		}
 	}
 	return limit
+}
+
+func nextQuotaReset(now time.Time, kind mail.LimitKind) time.Time {
+	year, month, day := now.UTC().Date()
+	if kind == mail.MonthlyQuota {
+		return time.Date(year, month+1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	return time.Date(year, month, day+1, 0, 0, 0, 0, time.UTC)
 }

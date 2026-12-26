@@ -17,6 +17,7 @@ import (
 	"example.com/backend/examples/messaging/audit/internal/consumer"
 	"example.com/backend/examples/messaging/internal/drafted"
 	v1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -77,9 +78,14 @@ func verify(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	}
 }
 
+func decodeDelivery(d inbox.Delivery) (event.Identity, *v1.OrderDrafted, error) {
+	return drafted.Decode(d.Message)
+}
+
 func TestRedriveTx(t *testing.T) {
 	_, pool := provisionAudit(t)
 	ctx := t.Context()
+	handler := consumer.Handler()
 
 	t.Run("applies_quarantined_event_atomically_and_blocks_repeat", func(t *testing.T) {
 		draftID := uuid.New().String()
@@ -87,29 +93,25 @@ func TestRedriveTx(t *testing.T) {
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 
 		check(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, qID, func(ctx context.Context, workTx pgx.Tx, d inbox.Delivery) error {
-				id, _, err := drafted.Decode(d.Message)
-				if err != nil {
-					return err
-				}
-				if found, err := d.Match(ctx, tx, id); err != nil || found {
-					t.Fatalf("receipt before apply = %t, %v", found, err)
-				}
-				if err := consumer.Apply(ctx, workTx, d); err != nil {
-					return err
-				}
-				if found, err := d.Match(ctx, tx, id); err != nil || !found {
-					t.Fatalf("receipt after apply = %t, %v", found, err)
-				}
-				return consumer.Apply(ctx, tx, d)
-			})
+			id, _, err := drafted.Decode(d.Message)
+			check(t, err)
+			if found, err := d.Match(ctx, tx, id); err != nil || found {
+				t.Fatalf("receipt before apply = %t, %v", found, err)
+			}
+			if err := inbox.RedriveTx(ctx, tx, qID, handler); err != nil {
+				return err
+			}
+			if found, err := d.Match(ctx, tx, id); err != nil || !found {
+				t.Fatalf("receipt after apply = %t, %v", found, err)
+			}
+			return handler.ApplyTx(ctx, tx, d)
 		}))
 		verify(t, pool, `SELECT (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$1)
 			AND (SELECT count(*)=1 FROM app.inbox WHERE stream_sequence=1)
 			AND (SELECT count(*)=1 FROM app.audit_entry WHERE draft_id=$2)`, qID, draftID)
 
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, qID, consumer.Apply)
+			return inbox.RedriveTx(ctx, tx, qID, handler)
 		})
 		if !errors.Is(err, inbox.ErrQuarantineClosed) {
 			t.Fatalf("repeat RedriveTx = %v, want ErrQuarantineClosed", err)
@@ -121,12 +123,12 @@ func TestRedriveTx(t *testing.T) {
 		d := newDelivery(t, 10, draftID)
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 
-		check(t, inbox.Redrive(ctx, pool, qID, func(_ context.Context, workTx pgx.Tx, got inbox.Delivery) error {
-			if err := consumer.Apply(ctx, workTx, got); err != nil {
+		check(t, inbox.Redrive(ctx, pool, qID, inbox.Handle(drafted.Decode, func(_ context.Context, workTx pgx.Tx, got inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+			if err := consumer.Record(ctx, workTx, got, id, fact); err != nil {
 				return err
 			}
-			return consumer.Apply(ctx, workTx, got)
-		}))
+			return handler.ApplyTx(ctx, workTx, got)
+		})))
 		verify(t, pool, `SELECT (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$1)
 			AND (SELECT count(*)=1 FROM app.inbox WHERE stream_sequence=10)
 			AND (SELECT count(*)=1 FROM app.audit_entry WHERE draft_id=$2)`, qID, draftID)
@@ -136,12 +138,12 @@ func TestRedriveTx(t *testing.T) {
 		draftID := uuid.New().String()
 		d := newDelivery(t, 11, draftID)
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
-		check(t, inbox.Redrive(ctx, pool, qID, func(ctx context.Context, tx pgx.Tx, got inbox.Delivery) error {
-			id, _, err := drafted.Decode(got.Message)
+		check(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			id, _, err := drafted.Decode(d.Message)
 			if err != nil {
 				return err
 			}
-			raw, err := json.Marshal(got)
+			raw, err := json.Marshal(d)
 			if err != nil {
 				return err
 			}
@@ -151,7 +153,7 @@ func TestRedriveTx(t *testing.T) {
 			}
 			rollback := errors.New("roll back nested effect")
 			if err := pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
-				if err := consumer.Apply(ctx, sub, restored); err != nil {
+				if err := inbox.RedriveTx(ctx, sub, qID, handler); err != nil {
 					return err
 				}
 				if found, err := restored.Match(ctx, sub, id); err != nil || !found {
@@ -163,19 +165,19 @@ func TestRedriveTx(t *testing.T) {
 			}
 			other := restored
 			other.LogicalConsumer = "second.order_drafted"
-			if err := consumer.Apply(ctx, tx, other); err != nil {
+			if err := handler.ApplyTx(ctx, tx, other); err != nil {
 				return err
 			}
 			if found, err := restored.Match(ctx, tx, id); err != nil || found {
 				t.Fatalf("receipt before applying restored data = %t, %v", found, err)
 			}
-			if err := consumer.Apply(ctx, tx, restored); err != nil {
+			if err := handler.ApplyTx(ctx, tx, restored); err != nil {
 				return err
 			}
-			if found, err := got.Match(ctx, tx, id); err != nil || !found {
+			if found, err := d.Match(ctx, tx, id); err != nil || !found {
 				t.Fatalf("receipt after applying restored data = %t, %v", found, err)
 			}
-			return got.ApplyTx(ctx, tx, id, func() error { return errors.New("effect repeated") })
+			return inbox.RedriveTx(ctx, tx, qID, handler)
 		}))
 		verify(t, pool, `SELECT (SELECT count(*)=2 FROM app.inbox WHERE stream_sequence=11)
 			AND (SELECT count(*)=2 FROM app.audit_entry WHERE draft_id=$1)`, draftID)
@@ -186,14 +188,12 @@ func TestRedriveTx(t *testing.T) {
 		second := newDelivery(t, 13, uuid.New().String())
 		firstCase := captureQuarantine(t, pool, first, inbox.Exhausted)
 		secondCase := captureQuarantine(t, pool, second, inbox.Missing)
-		check(t, inbox.Redrive(ctx, pool, firstCase, func(ctx context.Context, tx pgx.Tx, outer inbox.Delivery) error {
-			return inbox.RedriveTx(ctx, tx, secondCase, func(ctx context.Context, tx pgx.Tx, inner inbox.Delivery) error {
-				if err := consumer.Apply(ctx, tx, outer); err != nil {
-					return err
-				}
-				return consumer.Apply(ctx, tx, inner)
-			})
-		}))
+		check(t, inbox.Redrive(ctx, pool, firstCase, inbox.Handle(drafted.Decode, func(ctx context.Context, tx pgx.Tx, outer inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+			if err := inbox.RedriveTx(ctx, tx, secondCase, handler); err != nil {
+				return err
+			}
+			return consumer.Record(ctx, tx, outer, id, fact)
+		})))
 		verify(t, pool, `SELECT (SELECT count(*)=2 FROM app.inbox_quarantine
 			WHERE quarantine_id IN ($1,$2) AND resolution_state='resolved_redriven')
 			AND (SELECT count(*)=2 FROM app.audit_entry WHERE event_id IN ($3,$4))`,
@@ -212,13 +212,13 @@ func TestRedriveTx(t *testing.T) {
 					t.Fatalf("unexpected panic: %v", got)
 				}
 			}()
-			_ = inbox.Redrive(ctx, pool, qID, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
-				return d.ApplyTx(ctx, tx, id, func() error { panic(sentinel) })
-			})
+			_ = inbox.Redrive(ctx, pool, qID, inbox.Handle(drafted.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
+				panic(sentinel)
+			}))
 		}()
 		verify(t, pool, `SELECT (SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1)
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence=14)`, qID)
-		check(t, inbox.Redrive(ctx, pool, qID, consumer.Apply))
+		check(t, inbox.Redrive(ctx, pool, qID, handler))
 		verify(t, pool, `SELECT count(*)=1 FROM app.audit_entry WHERE event_id=$1`, id.ID)
 	})
 
@@ -231,10 +231,10 @@ func TestRedriveTx(t *testing.T) {
 				pgx.Tx
 				tags []string
 			}{tx, []string{"audit"}}
-			if err := inbox.RedriveTx(ctx, wrapped, qID, consumer.Apply); err != nil {
+			if err := inbox.RedriveTx(ctx, wrapped, qID, handler); err != nil {
 				return err
 			}
-			return consumer.Apply(ctx, wrapped, d)
+			return handler.ApplyTx(ctx, wrapped, d)
 		}))
 		verify(t, pool, `SELECT (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$1)
 			AND (SELECT count(*)=1 FROM app.audit_entry WHERE draft_id=$2)`, qID, draftID)
@@ -244,16 +244,47 @@ func TestRedriveTx(t *testing.T) {
 		draftID := uuid.New().String()
 		d := newDelivery(t, 16, draftID)
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
-		err := inbox.Redrive(ctx, pool, qID, func(ctx context.Context, tx pgx.Tx, got inbox.Delivery) error {
+		staged := inbox.HandleStaged(decodeDelivery, func(_ context.Context, _ pgx.Tx, got inbox.Delivery, _ event.Identity, _ *v1.OrderDrafted) (inbox.Delivery, bool, error) {
 			got.LogicalConsumer = "second.order_drafted"
-			return consumer.Apply(ctx, tx, got)
-		})
-		if !errors.Is(err, inbox.ErrNotApplied) {
-			t.Fatalf("redrive with another consumer's receipt = %v, want ErrNotApplied", err)
+			return got, true, nil
+		}, consumer.Record)
+		if err := inbox.Redrive(ctx, pool, qID, staged); !errors.Is(err, inbox.ErrConflict) {
+			t.Fatalf("redrive with another consumer = %v, want ErrConflict", err)
 		}
 		verify(t, pool, `SELECT (SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1)
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence=16)
 			AND NOT EXISTS (SELECT FROM app.audit_entry WHERE draft_id=$2)`, qID, draftID)
+	})
+
+	t.Run("staging_cannot_substitute_another_event", func(t *testing.T) {
+		d := newDelivery(t, 18, uuid.New().String())
+		other := newDelivery(t, 19, uuid.New().String())
+		qID := captureQuarantine(t, pool, d, inbox.Missing)
+		staged := inbox.HandleStaged(decodeDelivery, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) (inbox.Delivery, bool, error) {
+			return other, true, nil
+		}, consumer.Record)
+		if err := inbox.Redrive(ctx, pool, qID, staged); !errors.Is(err, inbox.ErrConflict) {
+			t.Fatalf("redrive with another event = %v, want ErrConflict", err)
+		}
+		verify(t, pool, `SELECT (SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1)
+			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence IN (18,19))`, qID)
+	})
+
+	t.Run("ready_stage_cannot_repeat_the_effect", func(t *testing.T) {
+		d := newDelivery(t, 20, uuid.New().String())
+		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
+		calls := 0
+		staged := inbox.HandleStaged(decodeDelivery, func(_ context.Context, _ pgx.Tx, d inbox.Delivery, _ event.Identity, _ *v1.OrderDrafted) (inbox.Delivery, bool, error) {
+			return d, true, nil
+		}, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+			calls++
+			return consumer.Record(ctx, tx, d, id, fact)
+		})
+		check(t, inbox.Redrive(ctx, pool, qID, staged))
+		check(t, inbox.Process(ctx, pool, d, staged))
+		if calls != 1 {
+			t.Fatalf("effect ran %d times, want one", calls)
+		}
 	})
 
 	t.Run("rollback_on_apply_error_leaves_row_investigating", func(t *testing.T) {
@@ -262,9 +293,9 @@ func TestRedriveTx(t *testing.T) {
 		sentinel := errors.New("apply failed")
 
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, qID, func(context.Context, pgx.Tx, inbox.Delivery) error {
+			return inbox.RedriveTx(ctx, tx, qID, inbox.Handle(drafted.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
 				return sentinel
-			})
+			}))
 		})
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("RedriveTx apply failure = %v, want %v", err, sentinel)
@@ -277,31 +308,32 @@ func TestRedriveTx(t *testing.T) {
 		draftID := uuid.New().String()
 		d := newDelivery(t, 3, draftID)
 		qID := captureQuarantine(t, pool, d, inbox.Missing)
-		err := inbox.Redrive(ctx, pool, qID, func(context.Context, pgx.Tx, inbox.Delivery) error {
-			return nil
-		})
+		pending := inbox.HandleStaged(decodeDelivery, func(_ context.Context, _ pgx.Tx, d inbox.Delivery, _ event.Identity, _ *v1.OrderDrafted) (inbox.Delivery, bool, error) {
+			return d, false, nil
+		}, consumer.Record)
+		err := inbox.Redrive(ctx, pool, qID, pending)
 		if !errors.Is(err, inbox.ErrNotApplied) {
 			t.Fatalf("redrive without an applied receipt = %v, want ErrNotApplied", err)
 		}
 		verify(t, pool, `SELECT (SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1)
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence=3)
 			AND NOT EXISTS (SELECT FROM app.audit_entry WHERE draft_id=$2)`, qID, draftID)
-		check(t, inbox.Redrive(ctx, pool, qID, consumer.Apply))
+		check(t, inbox.Redrive(ctx, pool, qID, handler))
 		verify(t, pool, `SELECT count(*)=1 FROM app.audit_entry WHERE draft_id=$1`, draftID)
 	})
 
 	t.Run("already_applied_event_converges_without_reapplying", func(t *testing.T) {
 		draftID := uuid.New().String()
 		d := newDelivery(t, 4, draftID)
-		check(t, inbox.Process(ctx, pool, d, consumer.Apply))
+		check(t, inbox.Process(ctx, pool, d, handler))
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 
 		called := false
 		check(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, qID, func(context.Context, pgx.Tx, inbox.Delivery) error {
+			return inbox.RedriveTx(ctx, tx, qID, inbox.Handle(func(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
 				called = true
-				return nil
-			})
+				return drafted.Decode(m)
+			}, consumer.Record))
 		}))
 		if called {
 			t.Fatal("apply was invoked for an already-applied event")
@@ -329,10 +361,10 @@ func TestRedriveTx(t *testing.T) {
 				_ = postgres.Rollback(ctx, winner)
 				wg.Wait()
 			}()
-			check(t, consumer.Apply(ctx, winner, d))
+			check(t, handler.ApplyTx(ctx, winner, d))
 			result := make(chan error, 1)
 			wg.Go(func() {
-				result <- inbox.Redrive(ctx, pool, qID, consumer.Apply)
+				result <- inbox.Redrive(ctx, pool, qID, handler)
 			})
 			observer, err := pool.Acquire(ctx)
 			check(t, err)
@@ -348,7 +380,7 @@ func TestRedriveTx(t *testing.T) {
 
 	t.Run("conflicting_inbox_row_refused_and_rolls_back", func(t *testing.T) {
 		d1 := newDelivery(t, 5, uuid.New().String())
-		check(t, inbox.Process(ctx, pool, d1, consumer.Apply))
+		check(t, inbox.Process(ctx, pool, d1, handler))
 
 		eventID := d1.Message.Header["ce-id"][0]
 		conflictMsg, err := drafted.Encode(eventID, time.Now(), &v1.OrderDrafted{
@@ -366,7 +398,7 @@ func TestRedriveTx(t *testing.T) {
 		qID := captureQuarantine(t, pool, dConflict, inbox.Conflict)
 
 		err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, qID, consumer.Apply)
+			return inbox.RedriveTx(ctx, tx, qID, handler)
 		})
 		if !errors.Is(err, inbox.ErrConflict) {
 			t.Fatalf("conflicting RedriveTx = %v, want ErrConflict", err)
@@ -377,10 +409,10 @@ func TestRedriveTx(t *testing.T) {
 	t.Run("changed_identity_inside_redrive_rolls_back", func(t *testing.T) {
 		d := newDelivery(t, 9, uuid.New().String())
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
-		err := inbox.Redrive(ctx, pool, qID, func(ctx context.Context, tx pgx.Tx, got inbox.Delivery) error {
-			got.Message.Header["ce-time"] = []string{"2024-01-02T03:04:05.123456Z"}
-			return consumer.Apply(ctx, tx, got)
-		})
+		err := inbox.Redrive(ctx, pool, qID, inbox.Handle(func(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
+			m.Header["ce-time"] = []string{"2024-01-02T03:04:05.123456Z"}
+			return drafted.Decode(m)
+		}, consumer.Record))
 		if !errors.Is(err, inbox.ErrConflict) {
 			t.Fatalf("changed event = %v, want ErrConflict", err)
 		}
@@ -390,7 +422,7 @@ func TestRedriveTx(t *testing.T) {
 
 	t.Run("missing_and_discarded_cases_rejected", func(t *testing.T) {
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, uuid.NewV7(), consumer.Apply)
+			return inbox.RedriveTx(ctx, tx, uuid.NewV7(), handler)
 		})
 		if !errors.Is(err, inbox.ErrQuarantineNotFound) {
 			t.Fatalf("missing ID RedriveTx = %v, want ErrQuarantineNotFound", err)
@@ -401,7 +433,7 @@ func TestRedriveTx(t *testing.T) {
 		_, err = pool.Exec(ctx, "UPDATE app.inbox_quarantine SET resolution_state='resolved_discarded' WHERE quarantine_id=$1", qID)
 		check(t, err)
 		err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, qID, consumer.Apply)
+			return inbox.RedriveTx(ctx, tx, qID, handler)
 		})
 		if !errors.Is(err, inbox.ErrQuarantineClosed) {
 			t.Fatalf("discarded case RedriveTx = %v, want ErrQuarantineClosed", err)

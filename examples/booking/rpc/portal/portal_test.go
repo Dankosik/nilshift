@@ -3,7 +3,6 @@ package portal_test
 import (
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,9 +18,11 @@ import (
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	bookingportal "example.com/backend/examples/booking/rpc/portal"
 	"example.com/backend/internal/platform/delegation"
+	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
@@ -73,8 +74,26 @@ func TestBookingPortalValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tlsFiles := peertest.TLSFiles(peertest.WriteStandardPKI(t, time.Now()), "server")
+	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test")
+	tlsFiles := peertest.TLSFiles(dir, "server")
 	serverTLS := web.TLS{CertFile: tlsFiles.CertFile, KeyFile: tlsFiles.KeyFile}
+	cfg := bookingportal.Config{
+		Server:  service.Server{ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
+		TLS:     serverTLS,
+		Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
+	}
+	dest := unary.Destination{
+		Name: "booking", ServerName: "server.test", TLS: peertest.TLSFiles(dir, "portal.test"),
+		Caller: rpcclient.Caller{ListenOn: cfg.Server.ListenOn, TimeoutMillis: cfg.Server.TimeoutMillis, MaxBytes: cfg.Server.MaxBytes},
+		Peer:   rpcclient.Target{Target: "127.0.0.1:8445", TimeoutMillis: 601},
+	}
+	for _, timeout := range []int64{599, 600} {
+		short := dest
+		short.Peer.TimeoutMillis = timeout
+		if target, conn, err := bookingportal.OpenTarget(ex, short, bookingv1.NewBookingServiceClient); err == nil || conn != nil || target != nil {
+			t.Fatalf("portal opened an RPC target with %d ms and no time for a reservation write", timeout)
+		}
+	}
 
 	var (
 		rpcErr     error
@@ -86,61 +105,43 @@ func TestBookingPortalValidation(t *testing.T) {
 	resetRPC := func() {
 		rpcErr, rpcReply, getErr, getReply, rpcTrailer = nil, nil, nil, nil, nil
 	}
-	applyTrailer := func(opts []grpc.CallOption) error {
-		if len(opts) != 2 {
-			return errors.New("missing per-RPC credentials or trailer option")
-		}
-		for _, opt := range opts {
-			if tOpt, ok := opt.(grpc.TrailerCallOption); ok && rpcTrailer != nil {
-				*tOpt.TrailerAddr = rpcTrailer
-			}
-		}
-		return nil
-	}
 	var rpcCalls int
 	client := stubBookingClient{
 		createFn: func(_ context.Context, _ *bookingv1.CreateReservationRequest, opts ...grpc.CallOption) (*bookingv1.CreateReservationResponse, error) {
 			rpcCalls++
-			if err := applyTrailer(opts); err != nil {
-				return nil, err
+			for _, opt := range opts {
+				if trailer, ok := opt.(grpc.TrailerCallOption); ok {
+					*trailer.TrailerAddr = rpcTrailer
+				}
 			}
 			return rpcReply, rpcErr
 		},
-		getFn: func(_ context.Context, _ *bookingv1.GetReservationRequest, opts ...grpc.CallOption) (*bookingv1.GetReservationResponse, error) {
+		getFn: func(context.Context, *bookingv1.GetReservationRequest, ...grpc.CallOption) (*bookingv1.GetReservationResponse, error) {
 			rpcCalls++
-			if err := applyTrailer(opts); err != nil {
-				return nil, err
-			}
 			return getReply, getErr
 		},
 	}
-	if _, err := bookingportal.Mount(t.Context(), bookingportal.Config{
-		Server:     service.Server{ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
-		TLS:        serverTLS,
-		Profile:    identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
-		TargetName: "missing-target",
-	}, trust, ex, client); err == nil {
-		t.Fatal("accepted unknown target name in portal.Mount")
+	target, conn, err := bookingportal.OpenTarget(ex, dest, func(grpc.ClientConnInterface) bookingv1.BookingServiceClient { return client })
+	if err != nil {
+		t.Fatalf("portal rejected an RPC budget above the write reserve: %v", err)
 	}
-	cfg := bookingportal.Config{
-		Server:     service.Server{ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
-		TLS:        serverTLS,
-		Profile:    identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
-		TargetName: "booking",
+	defer conn.Close()
+	if _, err := bookingportal.Mount(t.Context(), cfg, trust, new(unary.Target[bookingv1.BookingServiceClient])); err == nil {
+		t.Fatal("portal accepted an unbound target")
 	}
-	for _, timeout := range []int64{500, 650} {
+	for _, timeout := range []int64{649, 650} {
 		short := cfg
 		short.Server.TimeoutMillis = timeout
-		if _, err := bookingportal.Mount(t.Context(), short, trust, ex, client); err == nil {
+		if _, err := bookingportal.Mount(t.Context(), short, trust, target); err == nil {
 			t.Errorf("portal accepted %d ms without time for a reservation write", timeout)
 		}
 	}
 	boundary := cfg
 	boundary.Server.TimeoutMillis = 651
-	if _, err := bookingportal.Mount(t.Context(), boundary, trust, ex, client); err != nil {
+	if _, err := bookingportal.Mount(t.Context(), boundary, trust, target); err != nil {
 		t.Fatalf("portal rejected a budget above the write reserve: %v", err)
 	}
-	srv, err := bookingportal.Mount(t.Context(), cfg, trust, ex, client)
+	srv, err := bookingportal.Mount(t.Context(), cfg, trust, target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +185,9 @@ func TestBookingPortalValidation(t *testing.T) {
 	if w := call(t, fullTok, "bad", `{"room":"R1"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad key HTTP %d, want 400", w.Code)
 	}
+	if iss.TokenRequests.Load() != 0 || rpcCalls != 0 {
+		t.Fatal("rejected input reached token exchange or RPC")
+	}
 
 	createdID := uuid.New().String()
 	rpcReply, rpcErr = &bookingv1.CreateReservationResponse{Id: new(createdID)}, nil
@@ -214,8 +218,8 @@ func TestBookingPortalValidation(t *testing.T) {
 			Status int    `json:"status"`
 			Code   string `json:"code"`
 		}
-		if w.Code != wantHTTP || json.Unmarshal(w.Body.Bytes(), &p) != nil || p.Code != wantCode {
-			t.Fatalf("got %d %s, want %d %s", w.Code, p.Code, wantHTTP, wantCode)
+		if w.Code != wantHTTP || json.Unmarshal(w.Body.Bytes(), &p) != nil || p.Status != wantHTTP || p.Code != wantCode || len(w.Header().Values("Location")) != 0 {
+			t.Fatalf("got HTTP %d problem=%+v Location=%q, want %d %s without Location", w.Code, p, w.Header().Get("Location"), wantHTTP, wantCode)
 		}
 	}
 

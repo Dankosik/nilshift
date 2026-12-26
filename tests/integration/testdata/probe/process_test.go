@@ -308,7 +308,7 @@ func TestTerm(t *testing.T) {
 	wg.Go(func() { show <- request(reqCtx, api, display, item(203)) })
 	held(t, observer, "notes_app", 2)
 	signalAndCheckDrain(t, pid)
-	assertSQL(t, observer, `SELECT count(*)=2 AND bool_or(query LIKE 'UPDATE app.note%') AND bool_or(query LIKE 'SELECT title,%')
+	assertSQL(t, observer, `SELECT count(*)=2 AND bool_or(query LIKE 'SELECT 1 FROM app.note%FOR KEY SHARE') AND bool_or(query LIKE 'SELECT title,%')
  FROM pg_stat_activity WHERE usename='notes_app' AND wait_event_type='Lock' AND cardinality(pg_blocking_pids(pid))>0`)
 	execSQL(t, blocker, "ROLLBACK")
 	(<-show).expect(t, 200, representation(203))

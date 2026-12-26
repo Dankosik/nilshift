@@ -45,6 +45,11 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 	if err != nil {
 		return err
 	}
+	stop, err := ObserveQuotaBacklog(w.readQuotaBacklog)
+	if err != nil {
+		return err
+	}
+	defer stop()
 	r := jobs.NewRegistry()
 	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
 	jobs.Register(r, mailenqueue.Queue, count, w)

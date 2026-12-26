@@ -33,13 +33,13 @@ type stubRow struct {
 func (r stubRow) Scan(dest ...any) error { return r.scan(dest...) }
 
 func TestRedriveTxValidationAndClosedStates(t *testing.T) {
-	noopApply := func(context.Context, pgx.Tx, Delivery) error { return nil }
+	noopApply := Handler{apply: func(context.Context, pgx.Tx, Delivery) error { return nil }}
 	id := uuid.NewV7()
 
 	if err := RedriveTx(t.Context(), &stubTx{}, uuid.Nil(), noopApply); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("nil uuid returned %v, want ErrInvalid", err)
 	}
-	if err := RedriveTx(t.Context(), &stubTx{}, id, nil); !errors.Is(err, configerr.ErrAssembly) {
+	if err := RedriveTx(t.Context(), &stubTx{}, id, Handler{}); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("nil apply returned %v, want ErrAssembly", err)
 	}
 	if err := RedriveTx(t.Context(), nil, id, noopApply); !errors.Is(err, ErrAccess) {
@@ -84,10 +84,10 @@ func TestRedriveTxValidationAndClosedStates(t *testing.T) {
 					}}
 				},
 			}
-			err := RedriveTx(t.Context(), tx, id, func(context.Context, pgx.Tx, Delivery) error {
+			err := RedriveTx(t.Context(), tx, id, Handler{apply: func(context.Context, pgx.Tx, Delivery) error {
 				called = true
 				return nil
-			})
+			}})
 			if !errors.Is(err, ErrQuarantineClosed) || called {
 				t.Fatalf("closed state %s returned err=%v called=%t, want ErrQuarantineClosed/false", closedState, err, called)
 			}

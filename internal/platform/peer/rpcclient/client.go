@@ -173,6 +173,17 @@ func WithReserve(ctx context.Context, reserve time.Duration) (context.Context, c
 	return context.WithDeadlineCause(ctx, end.Add(-reserve), errCallerReserve)
 }
 
+type stoppedBeforeDispatchError struct{ error }
+
+func (e stoppedBeforeDispatchError) Unwrap() error { return e.error }
+
+func (e stoppedBeforeDispatchError) GRPCStatus() *status.Status { return status.Convert(e.error) }
+
+func StoppedBeforeDispatch(err error) bool {
+	_, ok := errors.AsType[stoppedBeforeDispatchError](err)
+	return ok
+}
+
 func callBudget(peerName string, timeout time.Duration, reserveCaller bool) grpc.UnaryClientInterceptor {
 	return func(parent context.Context, fullMethod string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		start := time.Now()
@@ -193,7 +204,7 @@ func callBudget(peerName string, timeout time.Duration, reserveCaller bool) grpc
 			}
 			code := status.Code(err)
 			logClientCall(parent, peerName, fullMethod, code, budgetExhausted, time.Since(start))
-			return err
+			return stoppedBeforeDispatchError{err}
 		}
 		err := invoke(ctx, fullMethod, req, reply, conn, opts...)
 		if ctx.Err() != nil {

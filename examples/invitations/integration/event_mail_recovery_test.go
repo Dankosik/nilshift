@@ -285,17 +285,15 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 			LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: "g1", Sequence: 3, Message: msg, Final: true,
 		}
 		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
+			if matched, err := mailsub.Match(ctx, tx, d); matched || !errors.Is(err, inbox.ErrConflict) {
+				t.Fatalf("mail match = %t, %v, want conflict", matched, err)
+			}
 			return inbox.CaptureTx(ctx, tx, d, inbox.Missing)
 		}))
 		var caseID uuid.UUID
 		check(t, admin.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine WHERE stream_sequence=3").Scan(&caseID))
 
-		err = inbox.Redrive(ctx, pool, caseID, func(workCtx context.Context, workTx pgx.Tx, del inbox.Delivery) error {
-			if _, matchErr := mailsub.Match(workCtx, workTx, del); matchErr != nil {
-				return matchErr
-			}
-			return apply(workCtx, workTx, del)
-		})
+		err = inbox.Redrive(ctx, pool, caseID, apply)
 		if !errors.Is(err, inbox.ErrConflict) {
 			t.Fatalf("Redrive with conflicting delivery = %v, want inbox.ErrConflict", err)
 		}
@@ -445,7 +443,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 		check(t, err)
 		d1 := inbox.Delivery{
 			LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: "g1", Sequence: seq1,
-			Message: event.Message{Subject: raw1.Subject, Header: raw1.Header, Data: raw1.Data}, Final: true,
+			Message: retainedInvitation(t, s.invAdmin, inv1, evt1, raw1), Final: true,
 		}
 		check(t, inbox.Transact(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
 			return inbox.CaptureTx(ctx, tx, d1, inbox.Missing)
@@ -456,14 +454,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 			mailsub.LogicalConsumer, seq1).Scan(&case1))
 
 		callsBefore := s.mailSrv.callsTotal()
-		original := retainedInvitation(t, s.invAdmin, inv1, evt1, raw1)
-		check(t, inbox.Redrive(ctx, s.mailWorkerPool, case1, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
-			d.Message = original
-			if _, err := mailsub.Match(ctx, tx, d); err != nil {
-				return err
-			}
-			return applyFn(ctx, tx, d)
-		}))
+		check(t, inbox.Redrive(ctx, s.mailWorkerPool, case1, applyFn))
 		expect(t, s.mailAdmin, `SELECT (SELECT count(*)=1 FROM app.inbox WHERE event_id=$1)
 			AND (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$2)
 			AND (SELECT count(*)=1 FROM app.mail_deliveries WHERE source_id=$3 AND status='pending' AND attempt_count=0)

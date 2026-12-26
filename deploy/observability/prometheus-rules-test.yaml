@@ -562,24 +562,130 @@ tests:
         exp_alerts:
           - exp_labels:
               job: invitations-jobs
-              provider: resend
               limit_kind: daily_quota
               signal_class: capacity
-              tuning_required: "no"
+              tuning_required: no
             exp_annotations:
-              summary: resend daily_quota exhausted in invitations-jobs
-              description: Check the provider quota and pending mail deadlines before resuming delivery. A quota refusal does not establish delivery.
+              summary: Mail daily_quota refusal or outstanding delivery in invitations-jobs
+              description: Check provider allowance, the quota backlog and its earliest send deadline. A quota refusal does not establish delivery.
               runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
           - exp_labels:
               job: invitations-jobs
-              provider: resend
               limit_kind: monthly_quota
               signal_class: capacity
-              tuning_required: "no"
+              tuning_required: no
             exp_annotations:
-              summary: resend monthly_quota exhausted in invitations-jobs
-              description: Check the provider quota and pending mail deadlines before resuming delivery. A quota refusal does not establish delivery.
+              summary: Mail monthly_quota refusal or outstanding delivery in invitations-jobs
+              description: Check provider allowance, the quota backlog and its earliest send deadline. A quota refusal does not establish delivery.
               runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
       - eval_time: 8m
         alertname: BackendMailQuotaExceeded
+        exp_alerts: []
+  - name: outstanding_quota_survives_event_window_until_recovery
+    interval: 1m
+    input_series:
+      - series: mail_provider_limits_total{job="invitations-jobs",provider="resend",limit_kind="daily_quota"}
+        values: 0 1+0x9
+      - series: mail_quota_blocked_deliveries{job="invitations-jobs",instance="w1",limit_kind="daily_quota"}
+        values: 0 2+0x7 0 0
+      - series: mail_quota_blocked_deliveries{job="invitations-jobs",instance="w2",limit_kind="daily_quota"}
+        values: 0 2+0x7 0 0
+      - series: mail_quota_at_risk_deliveries{job="invitations-jobs",instance="w1",limit_kind="daily_quota"}
+        values: 0 0 1+0x5 0 0 0
+      - series: mail_quota_backlog_read_success{job="invitations-jobs",instance="w1"}
+        values: 1+0x10
+      - series: mail_quota_backlog_read_success{job="invitations-jobs",instance="w2"}
+        values: 0+0x10
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BackendMailQuotaExceeded
+        exp_alerts:
+          - exp_labels:
+              job: invitations-jobs
+              limit_kind: daily_quota
+              signal_class: capacity
+              tuning_required: no
+            exp_annotations:
+              summary: Mail daily_quota refusal or outstanding delivery in invitations-jobs
+              description: Check provider allowance, the quota backlog and its earliest send deadline. A quota refusal does not establish delivery.
+              runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
+      - eval_time: 1m
+        alertname: BackendMailQuotaDeadlineAtRisk
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: BackendMailQuotaExceeded
+        exp_alerts:
+          - exp_labels:
+              job: invitations-jobs
+              limit_kind: daily_quota
+              signal_class: capacity
+              tuning_required: no
+            exp_annotations:
+              summary: Mail daily_quota refusal or outstanding delivery in invitations-jobs
+              description: Check provider allowance, the quota backlog and its earliest send deadline. A quota refusal does not establish delivery.
+              runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
+      - eval_time: 7m
+        alertname: BackendMailQuotaDeadlineAtRisk
+        exp_alerts:
+          - exp_labels:
+              job: invitations-jobs
+              limit_kind: daily_quota
+              signal_class: reconciliation
+              tuning_required: no
+            exp_annotations:
+              summary: Mail blocked by daily_quota in invitations-jobs may miss its deadline
+              description: A pending delivery is overdue or lacks a scheduled retry before expiry. Check provider recovery and escalate time-sensitive notices to their owner.
+              runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
+      - eval_time: 8m
+        alertname: BackendMailQuotaDeadlineAtRisk
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BackendMailQuotaExceeded
+        exp_alerts:
+          - exp_labels:
+              job: invitations-jobs
+              limit_kind: daily_quota
+              signal_class: capacity
+              tuning_required: no
+            exp_annotations:
+              summary: Mail daily_quota refusal or outstanding delivery in invitations-jobs
+              description: Check provider allowance, the quota backlog and its earliest send deadline. A quota refusal does not establish delivery.
+              runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
+      - eval_time: 10m
+        alertname: BackendMailQuotaExceeded
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: BackendMailQuotaBacklogUnavailable
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: BackendRiverJobExhausted
+        exp_alerts: []
+  - name: mail_quota_read_failure_requires_persistent_loss
+    interval: 1m
+    input_series:
+      - series: mail_quota_backlog_read_success{job="invitations-jobs",instance="w1"}
+        values: 1 0+0x6 1
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: BackendMailQuotaBacklogUnavailable
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: BackendMailQuotaBacklogUnavailable
+        exp_alerts:
+          - exp_labels:
+              job: invitations-jobs
+              signal_class: dependency
+              tuning_required: product
+            exp_annotations:
+              summary: Unable to read the mail quota backlog in invitations-jobs
+              description: Check worker database access and pool pressure. Missing observations cannot confirm quota recovery.
+              runbook_section: docs/operations/README.md#mail-acceptance-and-duplicate-risk
+      - eval_time: 8m
+        alertname: BackendMailQuotaBacklogUnavailable
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: BackendMailQuotaExceeded
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: BackendMailQuotaDeadlineAtRisk
         exp_alerts: []

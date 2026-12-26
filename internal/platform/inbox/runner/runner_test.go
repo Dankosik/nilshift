@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
 
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
@@ -29,8 +30,11 @@ import (
 
 func noopCheckAccess(context.Context, *pgxpool.Pool) error { return nil }
 
-func noopApply(string) (inbox.Apply, error) {
-	return func(context.Context, pgx.Tx, inbox.Delivery) error { return nil }, nil
+func noopApply(string) (inbox.Handler, error) {
+	return inbox.Handle(func(m event.Message) (event.Identity, struct{}, error) {
+		id, err := event.Parse(m)
+		return id, struct{}{}, err
+	}, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, struct{}) error { return nil }), nil
 }
 
 func validSpec() Subscriber {
@@ -72,9 +76,9 @@ Generation: g1
 
 func TestSubscriberValidation(t *testing.T) {
 	applyCalls := 0
-	countingApply := func(string) (inbox.Apply, error) {
+	countingApply := func(string) (inbox.Handler, error) {
 		applyCalls++
-		return func(context.Context, pgx.Tx, inbox.Delivery) error { return nil }, nil
+		return noopApply("")
 	}
 	validCfg := Config{LogicalConsumer: "orders.created", Durable: "ORDERS_CREATED", Generation: "g1"}
 
@@ -119,16 +123,16 @@ func TestSubscriberValidation(t *testing.T) {
 	}
 
 	nilApplySpec := validSpec()
-	nilApplySpec.Apply = func(string) (inbox.Apply, error) { return nil, nil }
+	nilApplySpec.Apply = func(string) (inbox.Handler, error) { return inbox.Handler{}, nil }
 	if err := nilApplySpec.Run(t.Context(), validCfg); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("nil apply return = %v, want ErrAssembly", err)
 	}
 
 	var gotConsumer string
 	errApplySpec := validSpec()
-	errApplySpec.Apply = func(logical string) (inbox.Apply, error) {
+	errApplySpec.Apply = func(logical string) (inbox.Handler, error) {
 		gotConsumer = logical
-		return nil, ErrAccess
+		return inbox.Handler{}, ErrAccess
 	}
 	if err := errApplySpec.Run(t.Context(), validCfg); !errors.Is(err, ErrAccess) || gotConsumer != validCfg.LogicalConsumer {
 		t.Fatalf("apply error got err=%v consumer=%q", err, gotConsumer)

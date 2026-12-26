@@ -145,6 +145,10 @@ func (e *Exchanger) HasTarget(name string) bool {
 	return ok
 }
 
+func (e *Exchanger) Expired(access identity.Access) bool {
+	return !access.ExpiresAt.After(e.trust.Now())
+}
+
 type exchangeResponse struct {
 	AccessToken     string `json:"access_token"`
 	TokenType       string `json:"token_type"`
@@ -181,7 +185,7 @@ func (e *Exchanger) Exchange(ctx context.Context, targetName string, scopes ...s
 		target.recordExchange(ctx, "invalid_subject")
 		return Credentials{}, identity.ErrInvalid
 	}
-	if !subj.Access.ExpiresAt.After(e.trust.Now()) {
+	if e.Expired(subj.Access) {
 		target.recordExchange(ctx, "expired_subject")
 		return Credentials{}, identity.ErrExpired
 	}
