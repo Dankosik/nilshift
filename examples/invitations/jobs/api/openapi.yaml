@@ -10,15 +10,29 @@ paths:
       summary: Request another email for an existing invitation
       description: |
         Only the original creator with current read and create permissions can
-        resend an invitation while access remains active. Send no body or query.
-        One new resend per invitation is allowed each minute, starting immediately
-        after creation. A 429 rate_limited response consumes no key or quota.
-        Save the invitation ID and key before sending. After a lost reply or
-        outcome_unknown, repeat with the same ID and key as the original user in
-        the same team while the receipt is retained. Replay consumes no quota.
-        On idempotency_in_progress wait before checking the same command.
-        Stop on forbidden or idempotency_payload_mismatch. If the recovery
-        window is uncertain, reconcile before making a new request.
+        resend while access remains active. Send no body or query. The first
+        resend is available immediately. Stored slot timestamps for accepted
+        resends of the same invitation are at least one minute apart. Replay
+        does not move the slot. This interval does not apply to delivery times.
+
+        Before sending, save the team, account, operation, invitation ID and key.
+        Use a fresh key only for a separate request for another email. A 429
+        rate_limited response creates no effect for this attempt. It cannot
+        rule out earlier acceptance. A refusal before receipt lookup tells
+        nothing about an earlier attempt with the same key.
+
+        After a lost reply or 500 outcome_unknown, recover only the original
+        command with the same identity and key. During recovery, 429 rate_limited,
+        503 unavailable and 409 idempotency_in_progress can delay the next check.
+        Use one retry owner, increasing delays with jitter and a total wait budget.
+        Replay returns the original 202, request_id, invitation_id and Location.
+
+        Retry only within a known recovery window while receipts remain intact.
+        The resend interval does not define this window. If the window is unknown
+        or expired, receipts may have been lost after restore, or the budget is
+        spent, stop and reconcile. Stop on 403 forbidden. On 422
+        idempotency_payload_mismatch, check the original intent. Reconcile
+        unrecognized or inconsistent status and problem codes without retrying.
       security:
         - bearerAuth:
             - invitations.get
