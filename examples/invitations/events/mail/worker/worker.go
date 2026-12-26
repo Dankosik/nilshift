@@ -63,9 +63,9 @@ func Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender,
 	w := &mailworker.Worker{
 		Pool:   pool,
 		Sender: sender,
-		Prepare: func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
+		Source: mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
 			return mailsource.Prepare(ctx, source, d)
-		},
+		}),
 		PrepareTimeout: prepareTimeout,
 		SendTimeout:    sendTimeout,
 	}

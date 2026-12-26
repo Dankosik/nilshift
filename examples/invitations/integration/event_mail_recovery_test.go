@@ -82,11 +82,11 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 			reg.SetStopBudget(mailworker.DefaultSoftStop, mailworker.DefaultDrain)
 			jobs.Register(reg, mailenqueue.Queue, 1, &mailworker.Worker{
 				Pool: pool, Sender: resendClient, SendTimeout: 2 * time.Second,
-				PrepareTx: func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
+				Source: mailworker.TxSource(func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
 					return mailworker.Ready("race@example.test", mailtemplate.Rendered{
 						Subject: "Invitation", Text: "Hello", HTML: "<p>Hello</p>",
 					}), nil
-				},
+				}),
 			})
 			done, errFn, stopRun := startBackground(t, ctx, func(runCtx context.Context) error {
 				return jobs.Run(runCtx, pool, reg)

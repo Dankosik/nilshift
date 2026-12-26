@@ -68,7 +68,7 @@ func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Se
 	w := &mailworker.Worker{
 		Pool:        pool,
 		Sender:      sender,
-		PrepareTx:   l.PrepareTx,
+		Source:      mailworker.TxSource(l.PrepareTx),
 		SendTimeout: sendTimeout,
 	}
 	return mailworker.Run(ctx, w, maxWorkers, l.CheckAccess)

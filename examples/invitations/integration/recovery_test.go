@@ -259,9 +259,9 @@ func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 	job := &river.Job[mailenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: mailenqueue.Args{DeliveryID: id}}
 	worker := mailworker.Worker{
 		Pool: s.pool, Sender: s.client,
-		Prepare: func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
+		Source: mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
 			return mailworker.Ready("limited@example.test", mailtemplate.Rendered{Subject: "Welcome", Text: "Hello", HTML: "<p>Hello</p>"}), nil
-		},
+		}),
 	}
 	s.mailSrv.queue(id, stubMailAction{status: 429, errorName: "rate_limit_exceeded", retryAfter: "60"})
 	lock, err := s.admin.Begin(ctx)
@@ -404,12 +404,12 @@ func (s *dispatchSuite) testRemotePrepareAfterPoolWait(t *testing.T) {
 	w := mailworker.Worker{
 		Pool:   pool,
 		Sender: s.client,
-		Prepare: func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
+		Source: mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
 			if pool.Stat().AcquiredConns() != 0 {
 				t.Fatal("remote preparation holds a database connection")
 			}
 			return mailworker.Retry(mailworker.ErrRecipientMissing), nil
-		},
+		}),
 	}
 	err = w.Work(ctx, &river.Job[mailenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: mailenqueue.Args{DeliveryID: id}})
 	if !errors.Is(err, mailworker.ErrRecipientMissing) {
@@ -428,10 +428,10 @@ func (s *dispatchSuite) testNonFiniteSendBy(t *testing.T) {
 	w := mailworker.Worker{
 		Pool:   s.pool,
 		Sender: s.client,
-		Prepare: func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
+		Source: mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
 			prepared = true
 			return mailworker.Retry(mailworker.ErrRecipientMissing), nil
-		},
+		}),
 	}
 
 	s.exec(t, "UPDATE app.mail_deliveries SET send_by='infinity' WHERE delivery_id=$1", id)
@@ -461,13 +461,13 @@ func (s *dispatchSuite) testPrepareCallbackErrors(t *testing.T) {
 	local := &mailworker.Worker{
 		Pool:   s.pool,
 		Sender: s.client,
-		PrepareTx: func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
+		Source: mailworker.TxSource(func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
 			_, err := tx.Exec(ctx, "UPDATE app.mail_deliveries SET last_error_code='mail_retryable' WHERE delivery_id=$1", d.ID)
 			if err != nil {
 				return mailworker.Prepared{}, err
 			}
 			return mailworker.Retry(mailworker.ErrRecipientMissing), sourceErr
-		},
+		}),
 	}
 	if err := local.Work(ctx, job); !errors.Is(err, sourceErr) {
 		t.Fatalf("local Work error = %v, want %v", err, sourceErr)
@@ -475,9 +475,9 @@ func (s *dispatchSuite) testPrepareCallbackErrors(t *testing.T) {
 	s.assertSQL(t, `SELECT status='pending' AND attempt_count=0 AND last_error_code IS NULL
 		FROM app.mail_deliveries WHERE delivery_id=$1`, deliveryID)
 
-	local.PrepareTx = func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
+	local.Source = mailworker.TxSource(func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
 		return mailworker.Prepared{}, nil
-	}
+	})
 	job.Args.RetryAt = time.Now().Add(time.Hour)
 	if err := local.Work(ctx, job); err == nil || !local.NextRetry(job).IsZero() {
 		t.Fatalf("empty preparation returned %v with retry at %v", err, local.NextRetry(job))
@@ -487,9 +487,9 @@ func (s *dispatchSuite) testPrepareCallbackErrors(t *testing.T) {
 	remote := &mailworker.Worker{
 		Pool:   s.pool,
 		Sender: s.client,
-		Prepare: func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
+		Source: mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
 			return mailworker.Retry(mailworker.ErrRecipientMissing), sourceErr
-		},
+		}),
 	}
 	if err := remote.Work(ctx, job); !errors.Is(err, mailworker.ErrSourceUnavailable) {
 		t.Fatalf("remote Work error = %v, want %v", err, mailworker.ErrSourceUnavailable)
