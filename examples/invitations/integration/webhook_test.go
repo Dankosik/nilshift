@@ -1,0 +1,195 @@
+//go:build integration
+
+package integration_test
+
+import (
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+	"uuid"
+
+	"example.com/backend/examples/invitations/internal/app"
+	"example.com/backend/examples/invitations/jobs/webhooks/receiver"
+	"example.com/backend/examples/invitations/jobs/webhooks/source"
+	"example.com/backend/examples/invitations/jobs/webhooks/worker"
+	"example.com/backend/internal/platform/mail/resendworker"
+	"example.com/backend/internal/platform/tlsroots"
+	"example.com/backend/internal/platform/webhook/svix/svixtest"
+	"example.com/backend/tests/fixtures/mtls"
+	"example.com/backend/tests/fixtures/probe"
+)
+
+const (
+	webhookPath = "/webhooks/resend"
+	signingKey  = "fixture endpoint secret"
+)
+
+type webhookFlow struct {
+	*dispatchSuite
+	site   *invitationSite
+	url    string
+	http   *http.Client
+	api    *probe.Process
+	source source.Config
+}
+
+func newWebhookFlow(t *testing.T) *webhookFlow {
+	t.Helper()
+	s := newDispatchSuite(t)
+	s.assertSQL(t, "SELECT to_regclass('app.webhook_events') IS NULL")
+	if out, err := s.cluster.Migration(t, "../jobs/webhooks", "invitations").CombinedOutput(); err != nil {
+		t.Fatalf("migrate: %v %s", err, out)
+	}
+	site := seedSite(t, openDB(t, s.cluster))
+	dir := t.TempDir()
+	check(t, mtls.Write(dir))
+	check(t, os.WriteFile(dir+"/issuer.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: site.issuer.Certificate().Raw}), 0o600))
+	check(t, os.WriteFile(dir+"/signing", []byte("whsec_"+base64.StdEncoding.EncodeToString([]byte(signingKey))), 0o600))
+	check(t, os.WriteFile(dir+"/recipient", []byte(strings.Repeat("x", 32)), 0o600))
+	cfg := receiver.Config{
+		Config: app.Config{ListenOn: freeAddress(t), TimeoutMillis: 2500, MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 5000,
+			Postgres: s.cluster.Config("invitations_app"), TeamID: site.team},
+		Source:             source.Config{SourceID: "resend:test:account:invitations", RecipientKeyFiles: map[string]string{"v1": dir + "/recipient"}},
+		SigningSecretFiles: []string{dir + "/signing"},
+	}
+	cfg.TLS.CertFile, cfg.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
+	cfg.Identity.ClientID, cfg.Identity.Audience = "team-web", "team-api"
+	cfg.Identity.Issuer, cfg.Identity.CAFile = site.issuer.Issuer, dir+"/issuer.pem"
+	api := probe.StartProcess(t, probe.ProcessConfig{}, buildBinary(t, dir, "receiver", "../jobs/webhooks/cmd/api"),
+		"-f", writeJSONFile(t, dir, "api.yaml", cfg))
+	roots, err := tlsroots.LoadFile(dir + "/ca.pem")
+	check(t, err)
+	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}}
+	t.Cleanup(client.CloseIdleConnections)
+	f := &webhookFlow{dispatchSuite: s, site: site, url: "https://" + cfg.ListenOn, http: client, api: api, source: cfg.Source}
+	awaitCondOrDone(t, t.Context(), "mixed API readiness", api.Done(), api.Wait, func() bool {
+		return probe.SendWith(client, f.request(t, "GET", "/readyz", ""), 4096).Status == 200
+	})
+	return f
+}
+
+func (f *webhookFlow) request(t *testing.T, method, path, body string) *http.Request {
+	t.Helper()
+	r, err := http.NewRequestWithContext(t.Context(), method, f.url+path, strings.NewReader(body))
+	check(t, err)
+	return r
+}
+
+func (f *webhookFlow) send(t *testing.T, r *http.Request, status int, code string) reply {
+	t.Helper()
+	res, err := f.http.Do(r)
+	check(t, err)
+	return checkResponse(t, res, status, code)
+}
+
+func (f *webhookFlow) signedEvent(t *testing.T, event, body string) *http.Request {
+	t.Helper()
+	r := f.request(t, "POST", webhookPath, body)
+	r.Header = svixtest.Headers([]byte(signingKey), event, time.Now(), []byte(body))
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+func (f *webhookFlow) delivered(t *testing.T, event, id, emailID, to string) {
+	t.Helper()
+	body := fmt.Sprintf(`{"type":"email.delivered","created_at":"2026-03-04T18:35:12.123Z","data":{"email_id":%q,"to":[%q],"subject":"delivery subject canary","tags":{"delivery_id":%q}}}`, emailID, to, id)
+	f.send(t, f.signedEvent(t, event, body), 200, "")
+}
+
+func TestResendWebhook(t *testing.T) {
+	f := newWebhookFlow(t)
+	t.Run("HTTP", f.testHTTP)
+	dir := t.TempDir()
+	cfg := worker.Config{
+		Config: resendworker.Config{Postgres: f.cluster.Config("invitations_worker"), Mail: f.mailSrv.config("Invitations <no-reply@example.test>")},
+		Source: f.source,
+	}
+	cfg.Mail.RequestTimeoutMillis = 6500
+	bin := buildBinary(t, dir, "worker", "../jobs/webhooks/cmd/worker")
+	config := writeJSONFile(t, dir, "worker.yaml", cfg)
+	start := func() *probe.Process {
+		return probe.StartProcess(t, probe.ProcessConfig{WaitDelay: 10 * time.Second}, bin, "-f", config)
+	}
+	id := f.createInvitation(t, uuid.New().String(), trackedRecipient)
+	accepted, release := make(chan string, 1), make(chan string, 1)
+	f.mailSrv.queue(id, stubMailAction{accepted: accepted, release: release})
+	p := start()
+	var message string
+	select {
+	case message = <-accepted:
+	case <-p.Done():
+		t.Fatal(p.Output())
+	case <-time.After(10 * time.Second):
+		t.Fatal("send did not reach provider")
+	}
+	f.delivered(t, "msg_early", id, message, trackedRecipient)
+	f.await(t, p, `SELECT a.hold_reason='awaiting_binding' AND d.status='pending' AND j.state='running'
+		FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
+		JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text WHERE d.delivery_id=$1`, id)
+	release <- ""
+	f.await(t, p, `SELECT d.status='sent' AND d.provider_message_id=$2 AND j.state='completed'
+		AND f.delivered_at='2026-03-04T18:35:12.123Z' AND e.outcome='applied'
+		FROM app.mail_deliveries d JOIN app.mail_delivered f USING(delivery_id)
+		JOIN app.webhook_events e ON e.reference=d.delivery_id::text JOIN app.river_job j ON e.river_job_id=j.id
+		WHERE d.delivery_id=$1 AND e.provider_event_id='msg_early'`, id, message)
+	f.delivered(t, "msg_early", id, message, trackedRecipient)
+	f.delivered(t, "msg_second", id, message, trackedRecipient)
+	f.await(t, p, `SELECT outcome='already_applied' AND reference=$1 FROM app.webhook_events WHERE provider_event_id='msg_second'`, id)
+	f.delivered(t, "msg_early", id, "re_other", trackedRecipient)
+	f.send(t, f.signedEvent(t, "msg_late", `{"type":"email.sent"}`), 200, "")
+	f.assertSQL(t, `SELECT count(*)=1 AND (SELECT count(*) FROM app.mail_delivered WHERE delivery_id=$1)=1
+		FROM app.webhook_events e JOIN app.webhook_conflicts c ON e.id=c.receipt_id
+		WHERE e.provider_event_id='msg_early' AND e.state='completed' AND e.outcome='applied' AND e.reference=$1::uuid::text`, id)
+	if f.mailSrv.callsFor(id) != 1 {
+		t.Fatal("webhook repeated Send")
+	}
+	check(t, p.Stop())
+}
+
+func (f *webhookFlow) await(t *testing.T, p *probe.Process, sql string, args ...any) {
+	t.Helper()
+	query := "SELECT coalesce((" + sql + "),false)"
+	awaitSQLOrDone(t, t.Context(), f.admin, p.Done(), p.Wait, 20*time.Second, 25*time.Millisecond, query, args...)
+}
+
+func (f *webhookFlow) testHTTP(t *testing.T) {
+	auth := func(r *http.Request) *http.Request { return f.site.signed(t, r, "admin") }
+	notSigned := auth(f.request(t, "POST", webhookPath, `{"type":"email.sent"}`))
+	notSigned.Header.Set("Content-Type", "application/json")
+	f.send(t, notSigned, 400, "invalid_request")
+	if r := f.send(t, f.request(t, "GET", webhookPath, ""), 405, "method_not_allowed"); r.header.Get("Allow") != "POST" {
+		t.Fatal("expected POST only")
+	}
+	for _, path := range []string{webhookPath + "/other", "/webhooks/%72esend"} {
+		f.send(t, f.request(t, "POST", path, ""), 401, "unauthorized")
+		f.send(t, auth(f.request(t, "POST", path, "")), 404, "not_found")
+	}
+	f.send(t, f.signedEvent(t, "msg_other", `{"type":"email.sent"}`), 200, "")
+	f.send(t, f.signedEvent(t, "msg_bad", `{"type":"email.delivered"}`), 503, "unavailable")
+	f.assertSQL(t, "SELECT NOT EXISTS (SELECT FROM app.webhook_events)")
+	id := uuid.New().String()
+	f.exec(t, "INSERT INTO app.invitations (id,team_id,created_by,email) VALUES ($1,$2,$3,$4)", id, f.site.team, f.site.account, email)
+	command := func() *http.Request {
+		r := f.request(t, "POST", collection+"/"+id+"/resends", "")
+		r.Header.Set("Idempotency-Key", key)
+		return r
+	}
+	unsigned := command()
+	unsigned.Header = svixtest.Headers([]byte(signingKey), "msg_command", time.Now(), nil)
+	f.send(t, unsigned, 401, "unauthorized")
+	f.send(t, f.site.signed(t, command(), "stranger"), 403, "forbidden")
+	f.send(t, auth(command()), 202, "")
+	f.delivered(t, "msg_accepted", uuid.New().String(), "re_missing", email)
+	f.assertSQL(t, `SELECT count(*)=1 AND (SELECT count(*) FROM app.invitation_resends)=1
+		FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
+		WHERE e.provider_event_id='msg_accepted' AND e.state='pending' AND j.kind='webhook_v1'`)
+	if f.mailSrv.callsTotal() != 0 {
+		t.Fatal("receipt attempted an outbound call")
+	}
+}
