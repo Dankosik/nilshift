@@ -27,7 +27,7 @@ const (
 	defaultImplicitPort = 465
 )
 
-const ErrConfig = configerr.Provider(providerName)
+const ErrConfig = configerr.ProviderError(providerName)
 
 type Config struct {
 	Host                 string `json:"Host" yaml:"Host"`

@@ -31,7 +31,7 @@ const (
 	maxRetryAfter    = time.Hour
 )
 
-const ErrConfig = configerr.Provider(providerName)
+const ErrConfig = configerr.ProviderError(providerName)
 
 type Config struct {
 	BaseURL              string `json:"BaseURL" yaml:"BaseURL"`

@@ -2,16 +2,16 @@ package configerr
 
 import "errors"
 
-type Provider string
+type ProviderError string
 
-func (p Provider) Error() string { return string(p) + "_config" }
+func (p ProviderError) Error() string { return string(p) + "_config" }
 
-func (p Provider) Field(name string) error {
+func (p ProviderError) Field(name string) error {
 	return fieldError{provider: p, name: name}
 }
 
 type fieldError struct {
-	provider Provider
+	provider ProviderError
 	name     string
 }
 
