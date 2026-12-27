@@ -51,7 +51,11 @@ func TestRemoteSourceLifetime(t *testing.T) {
 			c.Source.TimeoutMillis = tc.millis
 			var conn *grpc.ClientConn
 			cmd := resendremote.Command("dispatch", "worker.yaml", "warehouse", func(cc grpc.ClientConnInterface) health.HealthClient {
-				conn = cc.(*grpc.ClientConn)
+				var ok bool
+				conn, ok = cc.(*grpc.ClientConn)
+				if !ok {
+					t.Fatal("expected a direct gRPC connection")
+				}
 				return health.NewHealthClient(cc)
 			}, func(context.Context, health.HealthClient, mailworker.Delivery) (mailworker.Prepared, error) {
 				return mailworker.Cancel("revoked"), nil
@@ -72,7 +76,7 @@ func TestRemoteSourceLifetime(t *testing.T) {
 				t.Fatalf("prepare returned %v, want %v", err, tc.want)
 			}
 			resources.Stop()
-			if tc.want == jobs.ErrConfig {
+			if errors.Is(tc.want, jobs.ErrConfig) {
 				if conn != nil {
 					t.Fatal("invalid budget opened a client")
 				}

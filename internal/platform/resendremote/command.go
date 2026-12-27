@@ -51,7 +51,7 @@ func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnI
 		if source.TimeoutMillis < 100 || source.TimeoutMillis > mailworker.MaxPrepareTimeout.Milliseconds() {
 			return jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.OutOfRange)
 		}
-		sender, err := c.Config.Prepare(life)
+		sender, err := c.Prepare(life)
 		if err != nil {
 			return err
 		}

@@ -160,7 +160,10 @@ func TestParcelMailOwnership(t *testing.T) {
 		cmd := resendremote.Command("dispatch", "worker.yaml", "warehouse", pb.NewShipmentServiceClient,
 			func(ctx context.Context, source pb.ShipmentServiceClient, d mailworker.Delivery) (mailworker.Prepared, error) {
 				reply, err := source.GetShipment(ctx, &pb.GetShipmentRequest{Id: d.SourceID})
-				if err != nil || reply.GetId() != d.SourceID {
+				if err != nil {
+					return mailworker.Prepared{}, err
+				}
+				if reply.GetId() != d.SourceID {
 					return mailworker.Retry(mailworker.ErrSourceUnavailable), nil
 				}
 				return ready(reply.GetDescription()), nil
