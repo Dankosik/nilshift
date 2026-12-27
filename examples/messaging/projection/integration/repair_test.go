@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -306,7 +307,8 @@ func TestProjectionRepairRetry(t *testing.T) {
 	cluster := db(t)
 	gate := cluster.Gate(t, "projection_worker")
 	pool, handler := worker(t, gate.Config)
-	for i, m := range []event.Message{message(t, entity, 2, 2), message(t, entity, 3, 3), message(t, entity, 1, 1)} {
+	second := message(t, entity, 2, 2)
+	for i, m := range []event.Message{second, message(t, entity, 3, 3), message(t, entity, 1, 1)} {
 		d := inbox.Delivery{Message: m, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: uint64(i + 1)}
 		check(t, inbox.Process(ctx, pool, d, handler))
 	}
@@ -345,6 +347,10 @@ func TestProjectionRepairRetry(t *testing.T) {
 	}()
 	_, err = lock.Exec(ctx, "SELECT FROM app.projection FOR UPDATE")
 	check(t, err)
+	var logs probe.SyncBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	wg.Go(func() { done <- reconciler(pool, handler, logical).Run(run) })
 	await := func(query string) {
 		t.Helper()
@@ -370,6 +376,22 @@ func TestProjectionRepairRetry(t *testing.T) {
 	cancel()
 	check(t, <-done)
 	wg.Wait()
+	var retryEventID string
+	for line := range strings.Lines(logs.String()) {
+		var entry struct {
+			Message string `json:"msg"`
+			Reason  string `json:"reason"`
+			EventID string `json:"event_id"`
+		}
+		check(t, json.Unmarshal([]byte(line), &entry))
+		if entry.Message == "inbox_repair_retry" && entry.Reason == "uncertain" {
+			retryEventID = entry.EventID
+			break
+		}
+	}
+	if want := event.ExtractID(second); retryEventID != want {
+		t.Fatalf("uncertain repair logged event ID %q, want %q", retryEventID, want)
+	}
 	_, err = admin.Exec(ctx, "REVOKE SELECT ON app.projection_changes FROM projection_worker")
 	check(t, err)
 	t.Cleanup(func() {

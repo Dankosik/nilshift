@@ -21,6 +21,10 @@ type Reconciler struct {
 	LogicalConsumer, Stream, Generation string
 }
 
+func (r Reconciler) subscriptionKey() subscriptionKey {
+	return subscriptionKey{logicalConsumer: r.LogicalConsumer, stream: r.Stream, generation: r.Generation}
+}
+
 type position struct {
 	Received time.Time
 	ID       string
@@ -90,7 +94,7 @@ func (r Reconciler) Run(ctx context.Context) error {
 	}
 	var cursor sweep
 	for ctx.Err() == nil {
-		progress, err := r.batch(ctx, &cursor)
+		progress, eventID, err := r.batch(ctx, &cursor)
 		if err != nil {
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return nil
@@ -100,7 +104,11 @@ func (r Reconciler) Run(ctx context.Context) error {
 				return err
 			}
 			if ctx.Err() == nil {
-				r.logger().ErrorContext(ctx, "inbox_repair_retry", slog.String("reason", cause))
+				logger := r.logger()
+				if eventID != "" {
+					logger = logger.With(slog.String("event_id", eventID))
+				}
+				logger.ErrorContext(ctx, "inbox_repair_retry", slog.String("reason", cause))
 			}
 		}
 		if !progress || err != nil {
@@ -134,16 +142,16 @@ func sweepRetryCause(ctx context.Context, err error) (cause string, retry bool) 
 	}
 }
 
-func (r Reconciler) batch(ctx context.Context, cursor *sweep) (bool, error) {
+func (r Reconciler) batch(ctx context.Context, cursor *sweep) (bool, string, error) {
 	const limit = 32
 	items, err := r.candidates(ctx, cursor, limit)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	progress := false
 	for _, item := range items {
 		if ctx.Err() != nil {
-			return false, ctx.Err()
+			return false, "", ctx.Err()
 		}
 		done, err := r.repair(ctx, item.ID)
 		if err != nil {
@@ -151,7 +159,7 @@ func (r Reconciler) batch(ctx context.Context, cursor *sweep) (bool, error) {
 			kind, cause := postgres.Classify(ctx, err)
 			temporarilyBlocked := kind == postgres.Timeout || cause == pgerrcode.LockNotAvailable || cause == pgerrcode.DeadlockDetected
 			if errors.Is(err, ErrUncertain) || !temporarilyBlocked {
-				return false, err
+				return false, item.ID, err
 			}
 			if ctx.Err() == nil {
 				r.logger().WarnContext(ctx, "inbox_repair_blocked",
@@ -167,7 +175,7 @@ func (r Reconciler) batch(ctx context.Context, cursor *sweep) (bool, error) {
 		}
 		*cursor = sweep{}
 	}
-	return progress, nil
+	return progress, "", nil
 }
 
 func (r Reconciler) repair(ctx context.Context, eventID string) (bool, error) {
@@ -189,7 +197,7 @@ func (r Reconciler) repair(ctx context.Context, eventID string) (bool, error) {
 			return err
 		}
 		changed = true
-		original, id, ok := restoreDelivery(raw, r.LogicalConsumer, r.Stream, r.Generation)
+		original, id, ok := restoreDelivery(raw, r.subscriptionKey())
 		if !ok || id.ID != eventID || id.Entity != entity || id.Revision != revision {
 			blocked = Conflict
 		} else {

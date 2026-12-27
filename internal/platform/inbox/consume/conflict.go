@@ -34,7 +34,7 @@ func RepairConflict(ctx context.Context, pool *pgxpool.Pool, caseID uuid.UUID, h
 		}
 		d, id := target.delivery, target.identity
 		original := approval.Original
-		if d.LogicalConsumer != original.LogicalConsumer || d.Stream != original.Stream || d.Generation != original.Generation || d.Sequence != original.Sequence {
+		if d.subscriptionKey() != original.subscriptionKey() || d.Sequence != original.Sequence {
 			return ErrConflict
 		}
 		found, err := lockAndMatchQuarantine(ctx, tx, original)

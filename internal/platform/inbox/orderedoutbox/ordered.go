@@ -36,7 +36,7 @@ func New[T any](
 	if err != nil {
 		return inbox.Handler{}, err
 	}
-	complete := func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact T) error {
+	applyAndMarkWithContinuationTx := func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact T) error {
 		data, err := apply(ctx, tx, d, id, fact)
 		if err != nil {
 			return err
@@ -59,7 +59,7 @@ func New[T any](
 		}
 		return err
 	}
-	check := func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity) error {
+	verifyContinuationTx := func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity) error {
 		actual, fact, err := decode(d)
 		if err != nil {
 			return err
@@ -89,7 +89,7 @@ func New[T any](
 		}
 		return nil
 	}
-	return inbox.HandleOrderedContinuation(decode, complete, access, check), nil
+	return inbox.HandleOrderedContinuation(decode, applyAndMarkWithContinuationTx, access, verifyContinuationTx), nil
 }
 
 func Authorizer(binding event.Binding, destination string) func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error {

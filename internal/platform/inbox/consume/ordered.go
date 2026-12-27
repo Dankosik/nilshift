@@ -19,7 +19,7 @@ func HandleOrdered[T any](
 	if effect == nil {
 		return Handler{}
 	}
-	complete := func(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, fact T) error {
+	applyAndMarkTx := func(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, fact T) error {
 		if err := effect(ctx, tx, d, id, fact); err != nil {
 			return err
 		}
@@ -30,31 +30,31 @@ func HandleOrdered[T any](
 		}
 		return err
 	}
-	return orderedHandler(decode, complete, &orderedProfile{})
+	return orderedHandler(decode, applyAndMarkTx, &orderedProfile{})
 }
 
 type orderedProfile struct {
-	access string
-	verify Verification
+	access               string
+	verifyContinuationTx Verification
 }
 
-func (p orderedProfile) hasContinuation() bool { return p.verify != nil }
+func (p orderedProfile) hasContinuation() bool { return p.verifyContinuationTx != nil }
 
 func (h Handler) Ordered() bool { return h.ordered != nil }
 
 func HandleOrderedContinuation[T any](
 	decode func(Delivery) (event.Identity, T, error),
-	complete func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
-	access string, verify Verification,
+	applyAndMarkWithContinuationTx func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
+	access string, verifyContinuationTx Verification,
 ) Handler {
-	if verify == nil || access == "" {
+	if verifyContinuationTx == nil || access == "" {
 		return Handler{}
 	}
-	return orderedHandler(decode, complete, &orderedProfile{access: access, verify: verify})
+	return orderedHandler(decode, applyAndMarkWithContinuationTx, &orderedProfile{access: access, verifyContinuationTx: verifyContinuationTx})
 }
 
-func orderedHandler[T any](decode func(Delivery) (event.Identity, T, error), complete func(context.Context, pgx.Tx, Delivery, event.Identity, T) error, profile *orderedProfile) Handler {
-	if decode == nil || complete == nil {
+func orderedHandler[T any](decode func(Delivery) (event.Identity, T, error), applyAndMarkTx func(context.Context, pgx.Tx, Delivery, event.Identity, T) error, profile *orderedProfile) Handler {
+	if decode == nil || applyAndMarkTx == nil {
 		return Handler{}
 	}
 	return Handler{ordered: profile, apply: func(ctx context.Context, tx pgx.Tx, incoming Delivery) error {
@@ -76,7 +76,7 @@ func orderedHandler[T any](decode func(Delivery) (event.Identity, T, error), com
 		if !inserted {
 			return ErrConflict
 		}
-		if err := complete(ctx, tx, retained, id, incomingFact); err != nil {
+		if err := applyAndMarkTx(ctx, tx, retained, id, incomingFact); err != nil {
 			return err
 		}
 		return checkApplied(ctx, tx, retained, id)
@@ -102,7 +102,7 @@ func checkApplied(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity)
 }
 
 func retainedDelivery(raw []byte, expected Delivery, id event.Identity) (Delivery, error) {
-	retained, saved, ok := restoreDelivery(raw, expected.LogicalConsumer, expected.Stream, expected.Generation)
+	retained, saved, ok := restoreDelivery(raw, expected.subscriptionKey())
 	if !ok || saved != id {
 		return Delivery{}, ErrConflict
 	}
@@ -133,7 +133,7 @@ func (h Handler) verifyRevision(ctx context.Context, tx pgx.Tx, d Delivery, id e
 		return err
 	}
 	if h.ordered.hasContinuation() {
-		return h.ordered.verify(ctx, tx, d, id)
+		return h.ordered.verifyContinuationTx(ctx, tx, d, id)
 	}
 	return nil
 }
@@ -184,10 +184,10 @@ func retainRevision(ctx context.Context, tx pgx.Tx, incoming Delivery, id event.
 	return retained, false, nil
 }
 
-func restoreDelivery(raw []byte, logical, stream, generation string) (Delivery, event.Identity, bool) {
+func restoreDelivery(raw []byte, expected subscriptionKey) (Delivery, event.Identity, bool) {
 	var d Delivery
-	if json.Unmarshal(raw, &d) != nil || logical == "" || d.LogicalConsumer != logical ||
-		stream == "" || d.Stream != stream || generation == "" || d.Generation != generation || d.Sequence == 0 ||
+	if json.Unmarshal(raw, &d) != nil || expected.logicalConsumer == "" || expected.stream == "" ||
+		expected.generation == "" || d.subscriptionKey() != expected || d.Sequence == 0 ||
 		d.Sequence > math.MaxInt64 || d.Message.Data == nil {
 		return Delivery{}, event.Identity{}, false
 	}

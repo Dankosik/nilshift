@@ -26,6 +26,16 @@ type Delivery struct {
 	Final           bool          `json:"Final"`
 }
 
+type subscriptionKey struct {
+	logicalConsumer string
+	stream          string
+	generation      string
+}
+
+func (d Delivery) subscriptionKey() subscriptionKey {
+	return subscriptionKey{logicalConsumer: d.LogicalConsumer, stream: d.Stream, generation: d.Generation}
+}
+
 type Handler struct {
 	apply   func(context.Context, pgx.Tx, Delivery) error
 	ordered *orderedProfile
