@@ -64,7 +64,16 @@ func TestStripeInquiry(t *testing.T) {
 			select {
 			case result := <-replies:
 				if result.code == 0 {
+					_, _ = w.Write([]byte(result.body))
+					if err := http.NewResponseController(w).Flush(); err != nil {
+						t.Error(err)
+					}
 					<-r.Context().Done()
+					return
+				}
+				if result.code == -1 {
+					w.Header().Set("Content-Length", "65536")
+					_, _ = w.Write([]byte(result.body))
 					return
 				}
 				if result.code == http.StatusFound {
@@ -122,7 +131,10 @@ func TestStripeInquiry(t *testing.T) {
 		{"unavailable", reply{503, `{"error":{"message":"private_provider_details"}}`}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
 		{"empty", reply{200, ""}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
 		{"malformed", reply{200, "{"}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
-		{"timeout", reply{}, payworker.ChargeResult{}, context.DeadlineExceeded},
+		{"timeout", reply{0, success}, payworker.ChargeResult{}, context.DeadlineExceeded},
+		{"interrupted", reply{-1, success}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
+		{"limit", reply{200, success + strings.Repeat(" ", (1<<20)-len(success))}, paid, nil},
+		{"overflow", reply{200, success + strings.Repeat(" ", (1<<20)+1-len(success))}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)

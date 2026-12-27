@@ -47,7 +47,7 @@ func Register(parent context.Context, pool *pgxpool.Pool, c stripepay.ReconcileC
 	if err != nil {
 		return nil, err
 	}
-	if err := jobs.CheckAccess(ctx, pool, "SELECT "+schema.WorkerAccessSQL+" AND has_table_privilege('app.stripe_intents','SELECT')"); err != nil {
+	if err := jobs.CheckAccess(ctx, pool, "SELECT "+schema.WorkerAccessSQL); err != nil {
 		return nil, err
 	}
 	source := stripe.Source{AccountID: c.AccountID, Scope: paymentstate.StripeWebhookScope}

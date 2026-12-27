@@ -73,3 +73,26 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestStripeInquiryRequiresImmutableBinding(t *testing.T) {
+	f := stripeWebhook(t, false)
+	ctx := t.Context()
+	cfg := stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}
+	transport := inquiryTransport(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("startup attempted to read a payment")
+	})
+	for _, invalid := range []string{
+		"REVOKE SELECT ON app.stripe_intents FROM paystripe_worker",
+		"GRANT UPDATE(intent_id) ON app.stripe_intents TO paystripe_worker",
+	} {
+		_, err := f.db.Exec(ctx, invalid)
+		check(t, err)
+		if _, err := stripepay.ReconcileWorker(ctx, f.worker, cfg, transport, nil); err == nil {
+			t.Errorf("inquiry admitted after %s", invalid)
+		}
+		_, err = f.db.Exec(ctx, "GRANT SELECT ON app.stripe_intents TO paystripe_worker; REVOKE UPDATE(intent_id) ON app.stripe_intents FROM paystripe_worker")
+		check(t, err)
+	}
+	_, err := stripepay.ReconcileWorker(ctx, f.worker, cfg, transport, nil)
+	check(t, err)
+}
