@@ -29,10 +29,9 @@ type Notes struct {
 
 func (n Notes) db() postgres.Operation {
 	return writes.Operation(postgres.Observer{
-		Pool:      n.DB,
-		Message:   "notes postgres",
-		MapError:  mapNoteError,
-		MapCommit: mapNoteCommit,
+		Pool:     n.DB,
+		Message:  "notes postgres",
+		MapError: mapNoteError,
 	})
 }
 
@@ -76,12 +75,6 @@ func mapNoteError(ctx context.Context, err error) postgres.Result {
 	return postgres.Result{Outcome: outcome(mapped, kind), Cause: cause, Err: mapped}
 }
 
-func mapNoteCommit(err error) postgres.Result {
-	mapped := commitFailure(err)
-	kind, cause := postgres.Classify(context.Background(), mapped)
-	return postgres.Result{Outcome: outcome(mapped, kind), Cause: cause, Err: mapped}
-}
-
 func outcome(err error, kind postgres.Kind) string {
 	switch {
 	case err == nil:
@@ -98,8 +91,6 @@ func outcome(err error, kind postgres.Kind) string {
 		return "unavailable"
 	case errors.Is(err, ErrOutcomeUnknown):
 		return "outcome_unknown"
-	case errors.Is(err, ErrAborted):
-		return "aborted"
 	case errors.Is(err, ErrInvariant):
 		return "invariant"
 	case kind == postgres.Canceled:

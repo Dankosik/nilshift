@@ -70,12 +70,12 @@ var cancelObservation = command.Observation{LogMessage: "cancel draft", Unknown:
 
 func (s Store) cancelDB() postgres.Operation {
 	return postgres.DefaultWriteBudget().Operation(postgres.Observer{
-		Pool: s.Pool, Message: "orders cancel postgres", MapError: mapCancelError, MapCommit: mapCancelCommit,
+		Pool: s.Pool, Message: "orders cancel postgres", MapError: mapCancelError,
 	})
 }
 
 func (s Store) Cancel(parent context.Context, req CancelRequest) (CancelResponse, idempotency.Outcome, error) {
-	return command.Run(parent, s.cancelDB(), command.Op[CancelResponse]{
+	response, outcome, err := command.Run(parent, s.cancelDB(), command.Op[CancelResponse]{
 		Scope: req.Scope(), Observation: cancelObservation,
 		CheckBeforeLookup: func() error {
 			if req.CanOrder == nil || !strict.ValidUUID(req.TenantID) || !strict.ValidUUID(req.PrincipalID) {
@@ -99,6 +99,10 @@ func (s Store) Cancel(parent context.Context, req CancelRequest) (CancelResponse
 			return replayCancel(ctx, db, req, saved)
 		},
 	})
+	if errors.Is(err, postgres.ErrCommitAborted) && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return response, outcome, err
+	}
+	return response, outcome, draftWriteError(err)
 }
 
 func (req CancelRequest) cancelTx(ctx context.Context, tx pgx.Tx, candResp CancelResponse) error {
@@ -190,17 +194,6 @@ func authorizeSavedDraft(ctx context.Context, db idempotency.RowQuerier, req Can
 		return errReplayDenied
 	}
 	return err
-}
-
-func mapCancelCommit(err error) postgres.Result {
-	_, cause := postgres.Classify(context.Background(), err)
-	if errors.Is(err, postgres.ErrCommitAborted) {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return postgres.Result{Outcome: "aborted", Cause: cause, Err: err}
-		}
-		return postgres.Result{Outcome: "aborted", Cause: cause, Err: errors.Join(ErrUnavailable, err)}
-	}
-	return postgres.Result{Outcome: "outcome_unknown", Cause: cause, Err: errors.Join(ErrUnknown, err)}
 }
 
 func mapCancelError(ctx context.Context, err error) postgres.Result {
