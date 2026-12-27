@@ -99,15 +99,16 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) err
 	if err != nil {
 		return w.finishPreparation(ctx, job, delivery.ID, prepDecision{action: prepFailRender})
 	}
-	deadline := ready.attempt.sendDeadline
-	if limit := ready.prepared.sendDeadline; !limit.IsZero() && limit.Before(deadline) {
-		deadline = limit
-	}
 	now := time.Now()
-	if !now.Before(deadline) {
+	window := ready.prepared.sendDeadline
+	if ready.attempt.expiredAt(now) || !window.IsZero() && !now.Before(window) {
 		return w.finishPreparation(ctx, job, delivery.ID, prepDecision{action: prepCancel, cancelReason: expiredReason})
 	}
-	sendCtx, cancel := context.WithDeadline(ctx, now.Add(min(deadline.Sub(now), cmp.Or(w.SendTimeout, mail.DefaultSendTimeout))))
+	timeout := cmp.Or(w.SendTimeout, mail.DefaultSendTimeout)
+	if !window.IsZero() {
+		timeout = min(timeout, window.Sub(now), ready.attempt.sendDeadline.Sub(now))
+	}
+	sendCtx, cancel := context.WithDeadline(ctx, now.Add(timeout))
 	receipt, sendErr := w.Sender.Send(sendCtx, msg)
 	cancel()
 	if sendErr == nil {

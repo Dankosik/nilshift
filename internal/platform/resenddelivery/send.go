@@ -13,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resendworker"
+	"example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/webhook/resendhook"
 )
@@ -40,7 +41,7 @@ func (t Tracker) Outgoing(source Local, sender *resend.Client) resendworker.Loca
 			}
 			msg, err := prepared.Message(d)
 			if err != nil {
-				return prepared, nil
+				return mailworker.Prepared{}, mailtemplate.ErrInvalid
 			}
 			return t.authorize(ctx, tx, prepared, sender.Resolve(msg))
 		},
@@ -48,8 +49,8 @@ func (t Tracker) Outgoing(source Local, sender *resend.Client) resendworker.Loca
 	}
 }
 
-func (source Local) checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	if err := source.CheckAccess(ctx, pool); err != nil {
+func (l Local) checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := l.CheckAccess(ctx, pool); err != nil {
 		return err
 	}
 	return jobs.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.resend_attempts','SELECT')

@@ -17,10 +17,10 @@ import (
 
 	"example.com/backend/examples/invitations/jobs/webhooks"
 	"example.com/backend/examples/invitations/notice"
-	delivery "example.com/backend/internal/platform/mail/resenddelivery"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	delivery "example.com/backend/internal/platform/resenddelivery"
 	"example.com/backend/internal/platform/webhook/resendhook"
 	"example.com/backend/internal/platform/webhook/svix/svixtest"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -214,6 +214,24 @@ func TestResendDeliveryFacts(t *testing.T) {
 		applyNotice(t, s, tracker, n, delivery.VerifyMissingBinding, delivery.Applied)
 		s.assertSQL(t, `SELECT status='sent' AND provider_message_id=$2 AND hold_reason IS NULL
 			FROM app.mail_deliveries JOIN app.resend_attempts USING(delivery_id) WHERE delivery_id=$1`, id, emailID)
+	})
+	t.Run("rotation preserves original request and key", func(t *testing.T) {
+		id, emailID := lostReply(t, s, uuid.New().String())
+		rotated := tracker
+		var err error
+		rotated.Recipients, err = resendhook.NewRecipients(tracker.Recipients.SourceID(), map[string][]byte{
+			"v1": bytes.Repeat([]byte{1}, 32), "v2": bytes.Repeat([]byte{2}, 32),
+		})
+		check(t, err)
+		retry := *s
+		retry.mailWorker = rotated.Outgoing(trackedMail, retry.client)
+		s.exec(t, `UPDATE app.river_job SET state='available', finalized_at=NULL, scheduled_at=now(), max_attempts=2
+			WHERE args->>'delivery_id'=$1`, id)
+		retry.runUntil(t, s.client, `SELECT status='sent' AND provider_message_id=$2 FROM app.mail_deliveries WHERE delivery_id=$1`, id, emailID)
+		if s.mailSrv.callsFor(id) != 2 {
+			t.Fatal("lost original delivery key on retry")
+		}
+		applyNotice(t, s, rotated, signedDelivery(t, tracker, id, emailID, trackedRecipient), delivery.AwaitBinding, delivery.Applied)
 	})
 	t.Run("recipient changed after lost reply", func(t *testing.T) {
 		invite := uuid.New().String()

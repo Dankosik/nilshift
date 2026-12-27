@@ -16,15 +16,14 @@ import (
 
 	"example.com/backend/examples/invitations/jobs/prepare"
 	"example.com/backend/examples/invitations/jobs/webhooks/receiver"
-	"example.com/backend/internal/platform/mail/resenddelivery"
-	"example.com/backend/internal/platform/webhook/resendhook"
-
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/resenddelivery"
 	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/webhook/resendhook"
 )
 
 func TestRecipientKeyStartupDiagnostics(t *testing.T) {

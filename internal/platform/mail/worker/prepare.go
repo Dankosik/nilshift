@@ -49,7 +49,7 @@ func (p Prepared) WithReplyTo(replyTo string) Prepared {
 }
 
 func (p Prepared) WithSendDeadline(deadline time.Time) Prepared {
-	if p.sendDeadline.IsZero() || deadline.Before(p.sendDeadline) {
+	if !deadline.IsZero() && (p.sendDeadline.IsZero() || deadline.Before(p.sendDeadline)) {
 		p.sendDeadline = deadline
 	}
 	return p

@@ -27,7 +27,7 @@ func TestResendDeliveryAdoption(t *testing.T) {
 		"queue/00002_producer.sql":   "jobs/migrate/enqueue_app.sql",
 		"mail/00003_mail.sql":        "mail/enqueue/schema.sql",
 		"mail/00004_sender.sql":      "mail/enqueue/enqueue_app.sql",
-		"tracked/00005_tracking.sql": "mail/resenddelivery/schema/schema.sql",
+		"tracked/00005_tracking.sql": "resenddelivery/schema/schema.sql",
 		"tracked/00006_webhooks.sql": "webhook/ingest/schema.sql",
 		"tracked/00007_recovery.sql": "webhook/ingest/redrive.sql",
 	} {

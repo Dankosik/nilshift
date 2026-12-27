@@ -9,8 +9,7 @@ import (
 	"time"
 	"uuid"
 
-	delivery "example.com/backend/internal/platform/mail/resenddelivery"
-
+	delivery "example.com/backend/internal/platform/resenddelivery"
 	"example.com/backend/internal/platform/webhook/ingest"
 )
 
@@ -46,7 +45,10 @@ func TestResendRedrive(t *testing.T) {
 	f.delivered(t, "msg_mismatch", id, msg.ID, "another@example.test")
 	f.delivered(t, "msg_unknown", uuid.NewV7().String(), "re_unknown", trackedRecipient)
 	f.exec(t, "UPDATE app.river_job SET state='cancelled',finalized_at=now() WHERE kind='webhook_v1'")
-	for event, want := range map[string]string{"msg_match": "already_applied", "msg_mismatch": "disputed", "msg_unknown": "unbound"} {
+	for _, tc := range []struct{ event, want string }{
+		{"msg_match", "already_applied"}, {"msg_mismatch", "disputed"}, {"msg_unknown", "unbound"},
+	} {
+		event, want := tc.event, tc.want
 		t.Run(event, func(t *testing.T) {
 			command := ingest.Review{OperationID: uuid.NewV7().String(), EvidenceID: uuid.NewV7().String(), Action: ingest.Retry}
 			check(t, f.admin.QueryRow(t.Context(), "SELECT id FROM app.webhook_events WHERE provider_event_id=$1", event).Scan(&command.ReceiptID))

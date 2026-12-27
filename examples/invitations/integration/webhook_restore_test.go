@@ -10,10 +10,9 @@ import (
 
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/examples/invitations/jobs/webhooks"
-	delivery "example.com/backend/internal/platform/mail/resenddelivery"
-
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres/migrate"
+	delivery "example.com/backend/internal/platform/resenddelivery"
 	"example.com/backend/internal/platform/webhook/ingest"
 )
 

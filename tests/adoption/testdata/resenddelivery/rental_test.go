@@ -21,15 +21,15 @@ import (
 
 	"example.com/backend/internal/platform/mail/migrate"
 	"example.com/backend/internal/platform/mail/resend"
-	"example.com/backend/internal/platform/mail/resenddelivery"
-	"example.com/backend/internal/platform/mail/resenddelivery/schema"
 	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/mailjob"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/webhook/ingest/resendpost"
+	"example.com/backend/internal/platform/resenddelivery"
+	"example.com/backend/internal/platform/resenddelivery/schema"
 	"example.com/backend/internal/platform/webhook/resendhook"
+	"example.com/backend/internal/platform/webhook/resendpost"
 	"example.com/backend/internal/platform/webhook/svix/svixtest"
 )
 
@@ -92,7 +92,11 @@ func TestRentalReady(t *testing.T) {
 			return
 		}
 		n := calls.Add(1)
-		accepted <- r.Header.Get("Idempotency-Key")
+		select {
+		case accepted <- r.Header.Get("Idempotency-Key"):
+		case <-r.Context().Done():
+			return
+		}
 		if n == 2 {
 			select {
 			case <-release:
@@ -113,12 +117,22 @@ func TestRentalReady(t *testing.T) {
 		t.Helper()
 		check(postgres.Transact(ctx, app, func(tx pgx.Tx) error { return enqueue(ctx, tx, uuid.New().String()) }))
 		work, stop := context.WithCancel(ctx)
-		done := make(chan error, 1)
-		go func() { done <- run(work) }()
-		defer func() { stop(); check(<-done) }()
+		done := make(chan struct{})
+		var runErr error
+		go func() {
+			defer close(done)
+			runErr = run(work)
+		}()
+		defer func() {
+			stop()
+			<-done
+			check(runErr)
+		}()
 		var id string
 		select {
 		case id = <-accepted:
+		case <-done:
+			t.Fatal("worker stopped before submission")
 		case <-ctx.Done():
 			t.Fatal("send not observed")
 		}
@@ -133,6 +147,8 @@ func TestRentalReady(t *testing.T) {
 			}
 			select {
 			case <-time.After(20 * time.Millisecond):
+			case <-done:
+				t.Fatal("worker stopped before delivery settled")
 			case <-ctx.Done():
 				t.Fatal("delivery did not settle")
 			}

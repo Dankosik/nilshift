@@ -14,7 +14,7 @@ import (
 	"example.com/backend/internal/platform/webhook/resendhook"
 )
 
-var apiConfig = configerr.New("api")
+var errAPIConfig = configerr.New("api")
 
 type Subscription struct {
 	endpoint   *resendhook.Endpoint
@@ -24,21 +24,21 @@ type Subscription struct {
 func Prepare(source resendhook.Source, signingSecretFiles []string) (*Subscription, error) {
 	recipients, err := source.Open()
 	if err != nil {
-		if issue := resendhook.RecipientKeyFileConfigError(err, apiConfig); issue != nil {
+		if issue := resendhook.RecipientKeyFileConfigError(err, errAPIConfig); issue != nil {
 			return nil, issue
 		}
-		return nil, apiConfig.Field("Source", configerr.Invalid)
+		return nil, errAPIConfig.Field("Source", configerr.Invalid)
 	}
 	secrets := make([]string, len(signingSecretFiles))
 	for i, path := range signingSecretFiles {
 		secrets[i], err = secretfile.Read(path)
 		if err != nil {
-			return nil, apiConfig.Field("SigningSecretFiles", configerr.FileReason(err, secretfile.ErrInvalid))
+			return nil, errAPIConfig.Field("SigningSecretFiles", configerr.FileReason(err, secretfile.ErrInvalid))
 		}
 	}
 	endpoint, err := resendhook.New(recipients, secrets...)
 	if err != nil {
-		return nil, apiConfig.Field("SigningSecretFiles", configerr.Invalid)
+		return nil, errAPIConfig.Field("SigningSecretFiles", configerr.Invalid)
 	}
 	return &Subscription{endpoint: endpoint, recipients: recipients}, nil
 }

@@ -11,8 +11,8 @@ import (
 	"example.com/backend/examples/invitations/jobs/webhooks/internal/api"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/webhook/ingest/resendpost"
 	"example.com/backend/internal/platform/webhook/resendhook"
+	"example.com/backend/internal/platform/webhook/resendpost"
 )
 
 type Config struct {

@@ -2,7 +2,7 @@ package main
 
 import (
 	"example.com/backend/examples/invitations/jobs/prepare"
-	"example.com/backend/internal/platform/mail/resenddelivery"
+	"example.com/backend/internal/platform/resenddelivery"
 )
 
 func main() {

@@ -9,8 +9,7 @@ import (
 	"time"
 	"uuid"
 
-	delivery "example.com/backend/internal/platform/mail/resenddelivery"
-
+	delivery "example.com/backend/internal/platform/resenddelivery"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/tests/fixtures/pgtest"
 )

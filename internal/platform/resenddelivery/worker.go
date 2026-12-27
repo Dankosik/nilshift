@@ -60,18 +60,23 @@ func (l Local) prepare(_ context.Context, c *Config, life *proc.Scope) error {
 		}
 		return jobs.ErrConfig
 	}
-	c.sender, err = c.Config.Prepare(life)
+	c.sender, err = c.Prepare(life)
 	if err != nil {
 		return err
 	}
-	if c.LookupAPIKeyFile == "" || c.LookupAPIKeyFile == c.Mail.APIKeyFile {
-		return jobs.ErrConfig.Field("LookupAPIKeyFile", configerr.Invalid)
+	if c.LookupAPIKeyFile == "" {
+		return jobs.ErrConfig.Field("LookupAPIKeyFile", configerr.Required)
 	}
-	lookup := c.Config
+	if c.LookupAPIKeyFile == c.Mail.APIKeyFile {
+		return jobs.ErrConfig.Field("LookupAPIKeyFile", configerr.Conflict)
+	}
+	lookup := resendworker.Config{Mail: c.Mail}
 	lookup.Mail.APIKeyFile = c.LookupAPIKeyFile
 	if c.LookupBaseURL != "" {
 		lookup.Mail.BaseURL = c.LookupBaseURL
 		lookup.Mail.CAFile = c.LookupCAFile
+	} else if c.LookupCAFile != "" {
+		return jobs.ErrConfig.Field("LookupCAFile", configerr.Conflict)
 	}
 	reader, err := lookup.Prepare(life)
 	if err != nil {
