@@ -127,7 +127,7 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 	if err := s.CheckAccess(startup, pool); err != nil {
 		return classifyStartupError(runCtx, startup, err)
 	}
-	receive := func(ctx context.Context, consumer js.Consumer) error {
+	receive := func(ctx context.Context, consumer js.Consumer, _ *worker.Readiness) error {
 		return subscriber.Run(ctx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
 	}
 	var checkOrdered func(context.Context, *pgxpool.Pool) error
@@ -191,7 +191,7 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 		slog.InfoContext(runCtx, s.readyEvent())
 		return func() { signal.Close() }, nil
 	}
-	return receive(runCtx, consumer)
+	return receive(runCtx, consumer, signal)
 }
 
 func classifyStartupError(ctx, startup context.Context, err error) error {

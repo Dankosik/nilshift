@@ -23,7 +23,7 @@ type Ordered struct {
 }
 
 type orderedReceiver struct {
-	run   func(context.Context, js.Consumer) error
+	run   func(context.Context, js.Consumer, *worker.Readiness) error
 	check func(context.Context, *pgxpool.Pool) error
 }
 
@@ -42,9 +42,12 @@ func (o Ordered) subscriber() Subscriber {
 				return orderedReceiver{}, configerr.ErrAssembly
 			}
 			r := inbox.Reconciler{Pool: pool, Handler: h, LogicalConsumer: cfg.LogicalConsumer, Stream: o.Stream, Generation: cfg.Generation}
-			run := func(ctx context.Context, consumer js.Consumer) error {
+			run := func(ctx context.Context, consumer js.Consumer, signal *worker.Readiness) error {
 				group, work := errgroup.WithContext(ctx)
-				group.Go(func() error { return r.Run(work) })
+				group.Go(func() error {
+					defer signal.Close()
+					return r.Run(work)
+				})
 				group.Go(func() error { return subscriber.Run(work, consumer, cfg.LogicalConsumer, cfg.Generation, h) })
 				return group.Wait()
 			}
