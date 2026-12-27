@@ -15,7 +15,7 @@ func BenchmarkServeHTTP(b *testing.B) {
 	mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	server, err := web.New(config().Server(), mux)
+	server, err := web.New(web.LocalServer(config()), mux)
 	if err != nil {
 		b.Fatal(err)
 	}

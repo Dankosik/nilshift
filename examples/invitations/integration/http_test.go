@@ -50,7 +50,7 @@ func mountInvitations(t *testing.T, svcCtx *svc.ServiceContext, ready func(conte
 	if ready != nil {
 		opts = append(opts, web.WithReady(ready))
 	}
-	server, err := web.New(cfg.Server(), mux, opts...)
+	server, err := web.New(web.LocalServer(cfg), mux, opts...)
 	check(t, err)
 	s := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = observedBody{r.Body, reads}

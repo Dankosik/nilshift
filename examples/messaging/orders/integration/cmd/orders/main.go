@@ -58,7 +58,7 @@ func run(file string) (err error) {
 	}
 	mux := http.NewServeMux()
 	handler.Register(mux, orderSvc.Drafts, c.MaxBytes, buyer.Access(os.Getenv("ORDERS_ACCESS_FILE")))
-	s, err := web.New(c.Server(), mux, web.WithReady(orderSvc.Ready))
+	s, err := web.New(web.LocalServer(c), mux, web.WithReady(orderSvc.Ready))
 	if err != nil {
 		return errors.Join(err, orderSvc.Close())
 	}

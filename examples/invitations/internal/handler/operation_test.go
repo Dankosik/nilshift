@@ -146,7 +146,7 @@ func startServerWithLimit(t *testing.T, maxBytes int64) (*httptest.Server, *stub
 	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 2, MaxBytes: svcCtx.MaxBytes, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
 	handler.Mount(mux, svcCtx)
-	server, err := web.New(cfg.Server(), mux, web.WithNoStore())
+	server, err := web.New(web.LocalServer(cfg), mux, web.WithNoStore())
 	if err != nil {
 		t.Fatal(err)
 	}

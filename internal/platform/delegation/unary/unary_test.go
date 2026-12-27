@@ -552,7 +552,7 @@ func TestMountedCancellation(t *testing.T) {
 		<-r.Context().Done()
 		unary.WriteProblem(w, r, err)
 	})
-	srv, err := web.New(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2}.Server(), mux)
+	srv, err := web.New(web.LocalServer(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2}), mux)
 	if err != nil {
 		t.Fatal(err)
 	}

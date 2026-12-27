@@ -106,7 +106,7 @@ func mountConfig(t *testing.T, c service.LocalConfig, ready func(context.Context
 		allOpts = append(allOpts, web.WithReady(ready))
 	}
 	allOpts = append(allOpts, opts...)
-	server, err := web.New(c.Server(), mux, allOpts...)
+	server, err := web.New(web.LocalServer(c), mux, allOpts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,12 +155,12 @@ func TestLocalServer(t *testing.T) {
 	if get(serveReady, "/readyz").Code != 200 || !checked {
 		t.Fatal("readiness exceeded its separate 250 ms budget")
 	}
-	if _, err := web.New(c.Server(), nil); err == nil {
+	if _, err := web.New(web.LocalServer(c), nil); err == nil {
 		t.Fatal("accepted nil handler")
 	}
 	bad := c
 	bad.ListenOn = "not-an-addr"
-	if _, err := web.New(bad.Server(), http.NewServeMux()); err == nil {
+	if _, err := web.New(web.LocalServer(bad), http.NewServeMux()); err == nil {
 		t.Fatal("accepted invalid listen address")
 	}
 	withoutChecks := mounted(t, nil, nil)
@@ -535,7 +535,7 @@ func TestTransparentWritersPreserveUploadAndProblemCode(t *testing.T) {
 			web.OutcomeUnknown(w)
 		}
 	}))))
-	serve, err := web.New(config().Server(), mux)
+	serve, err := web.New(web.LocalServer(config()), mux)
 	if err != nil {
 		t.Fatal(err)
 	}

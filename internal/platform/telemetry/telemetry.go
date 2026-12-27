@@ -89,18 +89,39 @@ func Start(ctx context.Context, serviceName string, cfg Config) (*Handle, error)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	start, err := Prepare(serviceName, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return start(ctx)
+}
+
+func Prepare(serviceName string, cfg Config) (func(context.Context) (*Handle, error), error) {
 	if !ValidServiceName(serviceName) {
 		return nil, ErrConfig.Field("ServiceName", configerr.Invalid)
+	}
+	var roots *x509.CertPool
+	if cfg.Enabled {
+		var err error
+		roots, err = cfg.validateAndLoadRoots()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return func(ctx context.Context) (*Handle, error) {
+		return startPrepared(ctx, serviceName, cfg, roots)
+	}, nil
+}
+
+func startPrepared(ctx context.Context, serviceName string, cfg Config, roots *x509.CertPool) (*Handle, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if !cfg.Enabled {
 		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
 		otel.SetTracerProvider(tp)
 		oteltrace.Configure()
 		return &Handle{tracerProvider: tp}, nil
-	}
-	roots, err := cfg.validateAndLoadRoots()
-	if err != nil {
-		return nil, err
 	}
 	tel := &Handle{client: newCollectorClient(roots)}
 	if err := tel.startExport(ctx, serviceName, cfg); err != nil {

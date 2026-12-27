@@ -100,7 +100,7 @@ func (f sessionTest) withPool(t *testing.T, cfg *pgxpool.Config) *sessionReplica
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	server, err := web.New(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}.Server(), srv.Handler(mux))
+	server, err := web.New(web.LocalServer(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}), srv.Handler(mux))
 	if err != nil {
 		t.Fatal(err)
 	}

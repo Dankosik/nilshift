@@ -49,7 +49,7 @@ type TLS struct {
 var ErrTrust = errors.New("trust_unavailable")
 
 type options struct {
-	tls            *TLS
+	tls            func() (*tls.Certificate, error)
 	ready          []func(context.Context) bool
 	withoutProbes  bool
 	noStore        bool
@@ -61,9 +61,20 @@ type Option func(*options)
 
 func WithTLS(files TLS) Option {
 	return func(o *options) {
-		o.tls = &files
+		o.tls = func() (*tls.Certificate, error) { return loadServerCert(files) }
 		o.noStore = true
 	}
+}
+
+func PrepareTLS(files TLS) (Option, error) {
+	cert, err := loadServerCert(files)
+	if err != nil {
+		return nil, err
+	}
+	return func(o *options) {
+		o.tls = func() (*tls.Certificate, error) { return cert, nil }
+		o.noStore = true
+	}, nil
 }
 
 func WithReady(checks ...func(context.Context) bool) Option {
@@ -114,11 +125,7 @@ func parseOptions(opts []Option, noStore bool) options {
 }
 
 func validateBase(cfg service.Server, handler http.Handler, hasTLS bool) error {
-	if hasTLS {
-		if err := ValidateHTTPS(cfg); err != nil {
-			return err
-		}
-	} else if err := cfg.Validate(); err != nil {
+	if err := validateShutdown(cfg, hasTLS); err != nil {
 		return err
 	}
 	if handler == nil {
@@ -151,7 +158,7 @@ func New(cfg service.Server, handler http.Handler, opts ...Option) (*Server, err
 	}
 	var identity *tls.Certificate
 	if o.tls != nil {
-		cert, err := loadServerCert(*o.tls)
+		cert, err := o.tls()
 		if err != nil {
 			return nil, err
 		}
@@ -177,7 +184,7 @@ func NewWithAuth(
 	}
 	var identity *tls.Certificate
 	if o.tls != nil {
-		cert, err := loadServerCert(*o.tls)
+		cert, err := o.tls()
 		if err != nil {
 			return nil, err
 		}
