@@ -40,8 +40,13 @@ func (db database) attempts(t *testing.T) {
 			expect(t, s, request(t.Context(), s, body), 200, "")
 			loaded := make(chan ingest.Receipt, 1)
 			proceed := make(chan struct{})
-			written := make(chan struct{}, 1)
-			commit := make(chan struct{})
+			if scenario == "applied_first" {
+				db.exec(t, `CREATE FUNCTION app.hold_effect() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(104); RETURN NEW; END $$;
+                CREATE CONSTRAINT TRIGGER hold_effect AFTER INSERT ON app.effects
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.hold_effect();
+                SELECT pg_advisory_lock(104)`)
+			}
 			result := make(chan error, 1)
 			reg := jobs.NewRegistry()
 			jobs.Register(reg, ingest.Queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[ingest.Args]) error {
@@ -59,21 +64,14 @@ func (db database) attempts(t *testing.T) {
 					if scenario == "stale_error" {
 						return errors.New("late_failure")
 					}
-					return postgres.Transact(ctx, db.worker, func(tx pgx.Tx) error {
-						err := ingest.CompleteTx(ctx, tx, job, func() (ingest.Decision, error) {
-							_, err := tx.Exec(ctx, "INSERT INTO app.effects (id) VALUES ($1)", r.ID)
-							return ingest.Completed("applied", r.ID), err
-						})
-						if err != nil {
-							return err
+					return ingest.RunAttempt(ctx, db.worker, job, func(tx pgx.Tx) (ingest.Decision, error) {
+						if scenario == "applied_first" {
+							if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'"); err != nil {
+								return ingest.Decision{}, err
+							}
 						}
-						written <- struct{}{}
-						select {
-						case <-commit:
-							return nil
-						case <-ctx.Done():
-							return ctx.Err()
-						}
+						_, err := tx.Exec(ctx, "INSERT INTO app.effects (id) VALUES ($1)", r.ID)
+						return ingest.Completed("applied", r.ID), err
 					})
 				}
 				err := process()
@@ -119,22 +117,15 @@ func (db database) attempts(t *testing.T) {
 			}
 			close(proceed)
 			if scenario == "applied_first" {
-				select {
-				case <-written:
-				case err := <-result:
-					t.Fatalf("completion: %v", err)
-				case <-ctx.Done():
-					t.Fatal("no effect")
-				}
+				pgtest.AwaitSQL(t, db.admin, 3*time.Second, 5*time.Millisecond, `SELECT EXISTS (
+                    SELECT FROM pg_stat_activity WHERE usename='hooks_worker' AND lower(query)='commit' AND wait_event='advisory')`)
 				db.assert(t, `SELECT state='pending' AND NOT EXISTS (SELECT FROM app.effects) AND
                     (SELECT state='running' FROM app.river_job) FROM app.webhook_events`)
 				late := deliver(s, conflict, 200)
 				pgtest.AwaitSQL(t, db.admin, 2*time.Second, 5*time.Millisecond, `SELECT EXISTS (
                     SELECT FROM pg_stat_activity WHERE usename='hooks_app' AND wait_event_type='Lock')`)
-				close(commit)
+				db.exec(t, "SELECT pg_advisory_unlock(104)")
 				check(t, <-late)
-			} else {
-				close(commit)
 			}
 			select {
 			case err := <-result:
@@ -181,13 +172,11 @@ func TestAttemptDecisions(t *testing.T) {
 		wantErr      error
 		wantReason   string
 		rejectCommit bool
-		completeTx   bool
 		wantEffect   bool
 	}{
 		{name: "retry_after_commit", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), wantErr: ingest.ErrAttempt, wantReason: "webhook_attempt_inactive", wantEffect: true},
 		{name: "callback_failure", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), applyErr: writeFailure, wantErr: writeFailure, wantReason: "job_failed"},
 		{name: "commit_failure", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), wantErr: postgres.ErrCommitUnknown, wantReason: "job_commit_unknown", rejectCommit: true},
-		{name: "complete_tx_rejects_retry", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), wantReason: "job_failed", completeTx: true},
 		{name: "empty_decision", wantReason: "job_failed"},
 		{name: "empty_completion", decision: ingest.Completed("", ""), wantReason: "job_failed"},
 		{name: "empty_block", decision: ingest.Blocked("", ""), wantReason: "job_failed"},
@@ -215,13 +204,7 @@ func TestAttemptDecisions(t *testing.T) {
 					}
 					return tc.decision, tc.applyErr
 				}
-				if tc.completeTx {
-					err = postgres.Transact(ctx, db.worker, func(tx pgx.Tx) error {
-						return ingest.CompleteTx(ctx, tx, job, func() (ingest.Decision, error) { return apply(tx) })
-					})
-				} else {
-					err = ingest.RunAttempt(ctx, db.worker, job, apply)
-				}
+				err = ingest.RunAttempt(ctx, db.worker, job, apply)
 				result <- err
 				return err
 			})

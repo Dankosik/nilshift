@@ -76,10 +76,15 @@ func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitR
 			web.Problem(w, http.StatusBadRequest)
 			return
 		}
-		if n.Status == Supported && (n.Version < 1 || n.OccurredAt.IsZero()) {
+		if n.Status == Unsubscribed {
+			outcome = "ignored"
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if n.Version < 1 || n.OccurredAt.IsZero() {
 			n.Status = Incompatible
 		}
-		if n.Status != Supported {
+		if n.Status == Incompatible {
 			n.Version = 0
 		}
 		fingerprint := sha256.Sum256(body)

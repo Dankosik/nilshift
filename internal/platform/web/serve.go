@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"sync"
 	"time"
 
 	"example.com/backend/internal/platform/service"
@@ -27,7 +26,7 @@ const (
 	headerLimit    = time.Second
 	writeReserve   = 500 * time.Millisecond
 	shutdownDelay  = time.Second
-	shutdownPoll   = 550 * time.Millisecond
+	drainReserve   = 550 * time.Millisecond
 	CleanupTimeout = time.Second
 )
 
@@ -62,7 +61,7 @@ func minimumShutdown(c service.Server, secure bool) int64 {
 	if secure {
 		setup = shutdownDelay + t.tlsAndHeaders
 	}
-	return max(setup, t.write).Milliseconds() + (shutdownPoll + CleanupTimeout).Milliseconds()
+	return max(setup, t.write).Milliseconds() + (drainReserve + CleanupTimeout).Milliseconds()
 }
 
 func validateShutdown(c service.Server, secure bool) error {
@@ -195,7 +194,7 @@ func (s *Server) Start(lifetime, startup context.Context, cancelLifetime context
 
 func shutdownBudget(c service.Server) time.Duration {
 	t := timeouts(c)
-	budget := max(t.tlsAndHeaders, t.write) + shutdownPoll
+	budget := max(t.tlsAndHeaders, t.write) + drainReserve
 	wait := time.Duration(c.ShutdownWaitMillis) * time.Millisecond
 	return min(budget, max(writeReserve, wait-shutdownDelay-CleanupTimeout))
 }
@@ -224,62 +223,37 @@ func (s *Server) serveBound(ctx context.Context, server *http.Server, listener n
 	s.serveCtx.Store(&serveCtx)
 	service.LogRuntime(ctx, "http")
 
-	beginShutdown := sync.OnceValue(func() time.Time {
-		cancel()
-		wait := time.Duration(s.config.ShutdownWaitMillis) * time.Millisecond
-		shutdownDeadline := time.Now().Add(wait)
-		if stopping != nil {
-			stopping(shutdownDeadline)
+	done := make(chan struct{})
+	var serveErr error
+	go func() {
+		defer close(done)
+		if server.TLSConfig == nil {
+			serveErr = server.Serve(listener)
+		} else {
+			serveErr = server.ServeTLS(listener, "", "")
 		}
-		return shutdownDeadline
-	})
-	shutdown := func(shutdownDeadline time.Time) error {
-		return shutdownServer(ctx, server, min(budget, time.Until(shutdownDeadline.Add(-CleanupTimeout))))
-	}
-	serveDone := make(chan struct{})
-	stopped := make(chan error, 1)
-	var watcher sync.WaitGroup
-	watcher.Go(func() {
-		select {
-		case <-ctx.Done():
-			shutdownDeadline := beginShutdown()
-			if s.shutdownDelay > 0 {
-				timer := time.NewTimer(s.shutdownDelay)
-				select {
-				case <-timer.C:
-				case <-serveDone:
-					timer.Stop()
-					return
-				}
-			}
-			stopped <- shutdown(shutdownDeadline)
-		case <-serveDone:
-		}
-	})
-
-	var err error
-	if server.TLSConfig == nil {
-		err = server.Serve(listener)
-	} else {
-		err = server.ServeTLS(listener, "", "")
-	}
-	close(serveDone)
-	shutdownDeadline := beginShutdown()
-	watcher.Wait()
+	}()
 
 	select {
-	case stopErr := <-stopped:
-		if stopErr != nil {
-			return stopErr
-		}
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return ErrServe
-	default:
+	case <-ctx.Done():
+	case <-done:
 	}
-	if stopErr := shutdown(shutdownDeadline); stopErr != nil {
+	cancel()
+	deadline := time.Now().Add(time.Duration(s.config.ShutdownWaitMillis) * time.Millisecond)
+	if stopping != nil {
+		stopping(deadline)
+	}
+	select {
+	case <-done:
+	case <-time.After(s.shutdownDelay):
+	}
+	stopErr := shutdownServer(ctx, server, min(budget, time.Until(deadline.Add(-CleanupTimeout))))
+	<-done
+	if stopErr != nil {
 		return stopErr
 	}
-	return ErrServe
+	if !errors.Is(serveErr, http.ErrServerClosed) {
+		return ErrServe
+	}
+	return nil
 }

@@ -112,7 +112,7 @@ func TestLossyValuesAndDiagnostics(t *testing.T) {
 		Hidden string `json:"-"`
 	}
 	key := []byte(strings.Repeat("secret-key-test-", 2))
-	c, err := cursor.New[partial, partial](key)
+	c, err := cursor.New[partial, partial](1024, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,9 +143,9 @@ func TestLossyValuesAndDiagnostics(t *testing.T) {
 	}
 }
 
-func newCodec[P any](t *testing.T, key []byte, readers ...[]byte) *cursor.Codec[P, binding] {
+func newCodec[P any](t *testing.T, keys ...[]byte) *cursor.Codec[P, binding] {
 	t.Helper()
-	c, err := cursor.New[P, binding](key, readers...)
+	c, err := cursor.New[P, binding](1024, keys...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,8 +164,11 @@ func TestInvalidConfiguration(t *testing.T) {
 	if got, err := valid.Open(token, scope); got != "position" || err != nil {
 		t.Fatal("valid configuration failed")
 	}
-	for _, keys := range [][][]byte{{nil, key}, {key[:31]}, {make([]byte, 32)}, {key, key[:16]}} {
-		if c, err := cursor.New[string, binding](keys[0], keys[1:]...); c != nil || !errors.Is(err, cursor.ErrConfig) {
+	if c, err := cursor.New[string, binding](0, key); c != nil || !errors.Is(err, cursor.ErrConfig) {
+		t.Error("accepted missing token limit")
+	}
+	for _, keys := range [][][]byte{nil, {nil, key}, {key[:31]}, {make([]byte, 32)}, {key, key[:16]}} {
+		if c, err := cursor.New[string, binding](1024, keys...); c != nil || !errors.Is(err, cursor.ErrConfig) {
 			t.Error("invalid key configuration accepted")
 		}
 	}
@@ -228,6 +231,16 @@ func TestTokenLengthAndWireFormat(t *testing.T) {
 	}
 	if got, err := c.Open(token, scope); got != position || err != nil {
 		t.Fatalf("at limit: length = %d, err = %v", len(got), err)
+	}
+	smaller, err := cursor.New[string, binding](1023, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := smaller.Open(token, scope); !errors.Is(err, cursor.ErrInvalid) {
+		t.Errorf("opened a token outside the transport limit: %v", err)
+	}
+	if _, err := smaller.Issue(position, scope, expires); !errors.Is(err, cursor.ErrIssue) {
+		t.Errorf("issued a token outside the transport limit: %v", err)
 	}
 	if got, err := c.Issue(position+"x", scope, expires); got != "" || !errors.Is(err, cursor.ErrIssue) {
 		t.Errorf("oversize issue: length = %d, err = %v", len(got), err)
