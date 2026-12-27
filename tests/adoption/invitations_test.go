@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/probe"

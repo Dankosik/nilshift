@@ -15,7 +15,7 @@ import (
 	"time"
 	"uuid"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"example.com/backend/examples/invitations/jobs/prepare"
 	"example.com/backend/examples/invitations/jobs/webhooks/receiver"

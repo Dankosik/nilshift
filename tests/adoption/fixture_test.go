@@ -3,23 +3,15 @@
 package adoption_test
 
 import (
-	"bytes"
-	"errors"
-	"io"
 	"os"
 	"testing"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func unmarshalStrictYAML(t *testing.T, data []byte, target any) {
 	t.Helper()
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	check(t, dec.Decode(target))
-	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		t.Fatalf("unexpected trailing YAML document: %v", err)
-	}
+	check(t, yaml.Load(data, target, yaml.WithKnownFields()))
 }
 
 type servicePostgresYAML struct {

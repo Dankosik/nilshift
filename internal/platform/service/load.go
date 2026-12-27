@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
@@ -67,9 +67,7 @@ func decodeStrictMapping(data []byte, target any) error {
 	if err := validateMappingKeys(doc.Content[0]); err != nil {
 		return err
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	if err := dec.Decode(target); err != nil {
+	if err := doc.Load(target, yaml.WithKnownFields()); err != nil {
 		return errConfigInput.WithReason("schema")
 	}
 	return nil

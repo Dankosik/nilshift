@@ -20,7 +20,7 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"example.com/backend/examples/tickets/internal/api"
 	"example.com/backend/examples/tickets/internal/app"

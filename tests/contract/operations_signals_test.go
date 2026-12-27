@@ -1,7 +1,6 @@
 package contract_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json/v2"
 	"encoding/pem"
@@ -31,7 +30,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -114,13 +113,8 @@ func readPrometheusRules(t *testing.T, root string) prometheusRulesDoc {
 		t.Fatal(err)
 	}
 	var doc prometheusRulesDoc
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&doc); err != nil {
+	if err := yaml.Load(raw, &doc, yaml.WithKnownFields()); err != nil {
 		t.Fatal(err)
-	}
-	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		t.Fatalf("unexpected trailing YAML document: %v", err)
 	}
 	return doc
 }
