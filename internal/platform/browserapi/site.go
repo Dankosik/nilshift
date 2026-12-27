@@ -10,6 +10,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/pgapi"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
@@ -54,7 +55,14 @@ func (s Site) Run(ctx context.Context, opts Options, c Config) error {
 			if err != nil {
 				return err
 			}
-			return life.OnClose(func(context.Context) error { trust.Close(); return nil })
+			if err := life.OnClose(func(context.Context) error {
+				trust.Close()
+				return nil
+			}); err != nil {
+				trust.Close()
+				return err
+			}
+			return nil
 		},
 	}, func(start context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
 		server, err := s.server(c.Server, cfg, trust, pool, tls)
@@ -83,10 +91,11 @@ func (s Site) Local(c service.LocalConfig, cfg browser.Config, trust *identity.T
 
 func (s Site) access(pool *pgxpool.Pool) func(context.Context) error {
 	return func(ctx context.Context) error {
-		if err := browser.CheckAccess(ctx, pool); err != nil {
-			return err
+		err := browser.CheckAccess(ctx, pool)
+		if err == nil {
+			err = s.CheckAccess(ctx, pool)
 		}
-		return s.CheckAccess(ctx, pool)
+		return postgres.RequiredAccessError(ctx, err)
 	}
 }
 

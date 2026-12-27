@@ -20,8 +20,10 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-const defaultTokenTimeout = 5 * time.Second
-const CookieKeyBytes = 32
+const (
+	defaultTokenTimeout = 5 * time.Second
+	CookieKeyBytes      = 32
+)
 
 var ErrForbidden = errors.New("account or scope denied")
 

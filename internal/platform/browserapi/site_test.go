@@ -40,7 +40,7 @@ func TestBrowserPreflight(t *testing.T) {
 	c.Identity.AttemptTTL = time.Minute
 	c.Identity.IdleTTL = time.Hour
 	c.Identity.AbsoluteTTL = time.Hour
-	if err := os.WriteFile(c.Identity.CookieKeyFile, make([]byte, 32), 0600); err != nil {
+	if err := os.WriteFile(c.Identity.CookieKeyFile, make([]byte, 32), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {

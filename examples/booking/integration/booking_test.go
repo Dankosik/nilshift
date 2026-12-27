@@ -302,7 +302,6 @@ func TestBooking(t *testing.T) {
 		expect(t, e.site, get(t, "/readyz", nil), http.StatusOK)
 		expect(t, e.api, get(t, "/readyz", nil), http.StatusServiceUnavailable)
 	})
-
 }
 
 func assertReadInputs(t *testing.T, serve http.HandlerFunc, location string, credentials http.Header) {
