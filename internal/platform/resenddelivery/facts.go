@@ -17,7 +17,7 @@ import (
 type Outcome string
 
 const (
-	Ready          Outcome = "ready"
+	ready          Outcome = "ready"
 	Applied        Outcome = "applied"
 	AlreadyApplied Outcome = "already_applied"
 	Blocked        Outcome = "blocked"
@@ -140,12 +140,12 @@ func (t Tracker) verifyMissingBinding(ctx context.Context, pool *pgxpool.Pool, s
 	o.apiDeliveryID = email.DeliveryID
 	apiRecipient, err := t.Recipients.Witness(email.Recipient)
 	if err == nil && o.apiDeliveryID == n.DeliveryID && t.Recipients.Match(recipient, apiRecipient) && t.Recipients.Match(n.Recipient, apiRecipient) {
-		o.bindingRecovery = Decision{Outcome: Ready}
+		o.bindingRecovery = Decision{Outcome: ready}
 	}
 	return o, nil
 }
 
-func (o Observation) AssessAndRecordHoldsTx(ctx context.Context, tx pgx.Tx) (Decision, error) {
+func (o Observation) assessTx(ctx context.Context, tx pgx.Tx) (Decision, error) {
 	if o.recipients == nil {
 		return Decision{Outcome: Blocked, Reason: ReasonInvalidSourceOrProjection}, nil
 	}
@@ -198,7 +198,7 @@ func (o Observation) assessAndHoldLocked(ctx context.Context, tx pgx.Tx, id stri
 
 func (o Observation) assessAttempt(id string, attempt lockedAttempt) (Decision, bool) {
 	n := o.notice
-	decision := Decision{Outcome: Ready}
+	decision := Decision{Outcome: ready}
 	var writeHold bool
 	switch {
 	case attempt.holdReason == reasonSendConflict || attempt.holdReason == reasonTagConflict ||
@@ -213,7 +213,7 @@ func (o Observation) assessAttempt(id string, attempt lockedAttempt) (Decision, 
 		decision, writeHold = Decision{Outcome: Blocked, Reason: reasonEmailConflict}, true
 	case attempt.delivered:
 		decision = Decision{Outcome: AlreadyApplied}
-	case attempt.receiptEmailID == "" && attempt.boundEmailID == "" && o.bindingRecovery.Outcome != Ready:
+	case attempt.receiptEmailID == "" && attempt.boundEmailID == "" && o.bindingRecovery.Outcome != ready:
 		decision, writeHold = o.bindingRecovery, true
 	}
 	decision.DeliveryID = id
@@ -221,8 +221,8 @@ func (o Observation) assessAttempt(id string, attempt lockedAttempt) (Decision, 
 }
 
 func (o Observation) Apply(ctx context.Context, tx pgx.Tx) (Decision, error) {
-	d, err := o.AssessAndRecordHoldsTx(ctx, tx)
-	if err != nil || d.Outcome != Ready {
+	d, err := o.assessTx(ctx, tx)
+	if err != nil || d.Outcome != ready {
 		return d, err
 	}
 	id := d.DeliveryID
