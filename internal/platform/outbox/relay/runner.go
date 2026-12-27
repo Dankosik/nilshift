@@ -180,7 +180,7 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 
 func reason(err error) string {
 	if diagnostic, ok := jobs.KnownStartupReason(err); ok {
-		if diagnostic.Phase == proc.ErrCleanup && errors.Is(err, jetstream.ErrDrain) {
+		if errors.Is(diagnostic.Phase, proc.ErrCleanup) && errors.Is(err, jetstream.ErrDrain) {
 			return jetstream.ErrDrain.Error()
 		}
 		return diagnostic.Text

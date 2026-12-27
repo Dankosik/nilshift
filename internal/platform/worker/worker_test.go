@@ -342,7 +342,7 @@ func TestManagedCleanupFailurePreservesLaunchPhase(t *testing.T) {
 				t.Fatalf("expected launch and cleanup errors, got %v", err)
 			}
 			failure, startup := errors.AsType[*proc.StartupError](err)
-			if startup == tc.started || startup && (failure.Primary != launchErr || !errors.Is(failure.Cleanup, closeErr)) {
+			if startup == tc.started || startup && (!errors.Is(failure.Primary, launchErr) || !errors.Is(failure.Cleanup, closeErr)) {
 				t.Fatalf("unexpected startup error: %v", err)
 			}
 			if pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {

@@ -52,7 +52,7 @@ func (c WorkerConfig) writeKey() (stripeclient.Key, error) {
 	return stripeclient.WriteKey(stripehook.Source{AccountID: c.AccountID}, c.WriteKeyFile)
 }
 
-func (c ReconcileConfig) readKey() (stripeclient.Key, error) {
+func (c *ReconcileConfig) readKey() (stripeclient.Key, error) {
 	return stripeclient.ReadKey(stripehook.Source{AccountID: c.AccountID}, c.ReadKeyFile)
 }
 

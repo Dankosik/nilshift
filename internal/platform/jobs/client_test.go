@@ -337,7 +337,7 @@ func TestKnownStartupReasonSelectsPhaseFromPrimaryError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := jobs.KnownStartupReason(tc.err)
-			if !ok || got.Phase != tc.phase || got.Text != tc.text {
+			if !ok || !errors.Is(got.Phase, tc.phase) || got.Text != tc.text {
 				t.Fatalf("diagnostic %+v, known=%t, want phase=%v text=%q", got, ok, tc.phase, tc.text)
 			}
 		})
