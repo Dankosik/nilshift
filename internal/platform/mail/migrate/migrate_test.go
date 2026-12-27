@@ -33,13 +33,13 @@ func TestProfileComposition(t *testing.T) {
 		"00001_river.sql": &fstest.MapFile{Data: []byte("-- +goose Up\nSELECT 1;")},
 	}}
 	dispatch := mailmigrate.WorkerProducer("dispatch", input)
-	split := migrate.WithInbox(migrate.WithInbox(dispatch))
+	split := migrate.WithInboxVerification(migrate.WithInboxVerification(dispatch))
 	plan, err := split.Plan()
 	if err != nil || !plan.River || !slices.Equal(plan.Roles, []string{"worker"}) || len(split.SchemaVerifySQL) != 3 {
 		t.Fatalf("split worker: %+v, %v", plan, err)
 	}
 	app := migrate.Options{Owner: "lab", Roles: []string{"app"}, Base: input}
-	for _, invalid := range []migrate.Options{migrate.WithReceipts(dispatch), migrate.WithSessions(dispatch), migrate.WithInbox(app)} {
+	for _, invalid := range []migrate.Options{migrate.WithReceiptVerification(dispatch), migrate.WithSessionVerification(dispatch), migrate.WithInboxVerification(app)} {
 		if _, err := invalid.Plan(); !errors.Is(err, migrate.ErrSources) {
 			t.Errorf("invalid profile plan: %v", err)
 		}
@@ -48,7 +48,7 @@ func TestProfileComposition(t *testing.T) {
 		}
 	}
 	local := mailmigrate.AppProducer("lab", input, migrate.Input{VerifySQL: "SELECT true"})
-	combined := migrate.WithSessions(migrate.WithReceipts(local))
+	combined := migrate.WithSessionVerification(migrate.WithReceiptVerification(local))
 	combined.Roles[0] = "worker"
 	combined.Extra[0].VerifySQL = "SELECT false"
 	combined.SchemaVerifySQL[0] = "SELECT false"

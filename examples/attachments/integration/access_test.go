@@ -39,8 +39,8 @@ func TestCleanupAccess(t *testing.T) {
 	if err := checkAccess(); !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("unexpected authority: %v", err)
 	}
-	if out, err := db.cluster.Migration(t, "..", "attachments").CombinedOutput(); err == nil || string(out) != "migration_postconditions\n" {
-		t.Fatal("migrator accepted excess cursor privileges")
+	if out, err := db.cluster.Migration(t, "..", "attachments").CombinedOutput(); err == nil || string(out) != "migration_postconditions check=SchemaVerifySQL[1] cause=\"expected true\"\n" {
+		t.Fatalf("migrator check for excess cursor privileges: %v %q", err, out)
 	}
 	db.exec(t, "REVOKE UPDATE (singleton) ON app.attachment_scan FROM attachments_worker")
 	check(t, checkAccess())

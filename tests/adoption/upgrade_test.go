@@ -265,7 +265,7 @@ func (l *lab) upgrade(t *testing.T) {
 				l.psql(t, "notes", change.apply+";")
 				defer l.psql(t, "notes", change.restore+";")
 				got := expectExit(t, l.releaseJob(t, d), 1)
-				if got != "migration_postconditions" {
+				if got != `migration_postconditions check=Base.VerifySQL cause="expected true"` {
 					t.Fatal("empty Up hid a grant or primary-key change")
 				}
 			}()

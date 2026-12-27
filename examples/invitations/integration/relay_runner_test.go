@@ -56,7 +56,7 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 	auditVerifySQL, err := os.ReadFile(auditRoot + "/verify.sql")
 	check(t, err)
 	cluster.Prepare(t, "audit", "worker")
-	_, err = migrate.Run(ctx, migrate.WithInbox(migrate.Options{
+	_, err = migrate.Run(ctx, migrate.WithInboxVerification(migrate.Options{
 		Owner:  "audit",
 		Roles:  []string{"worker"},
 		Base:   migrate.Input{FS: os.DirFS(auditMigDir), VerifySQL: string(auditVerifySQL)},

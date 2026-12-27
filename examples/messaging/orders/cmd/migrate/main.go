@@ -7,7 +7,7 @@ import (
 )
 
 func main() {
-	migrate.WithReceipts(migrate.Options{
+	migrate.WithReceiptVerification(migrate.Options{
 		Owner:           "orders",
 		Roles:           []string{"app", "worker"},
 		Base:            migrate.Input{FS: orders.MigrationsFS, VerifySQL: orders.VerifySQL},

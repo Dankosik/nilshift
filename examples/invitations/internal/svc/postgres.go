@@ -8,6 +8,7 @@ import (
 
 	"example.com/backend/examples/invitations/internal/access"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/schema"
 	"example.com/backend/internal/platform/postgres"
 )
 
@@ -52,9 +53,9 @@ const invitationSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 		('app.team_members'::regclass, 'active', 'boolean'::regtype),
 		('app.team_members'::regclass, 'can_invite', 'boolean'::regtype),
 		('app.team_members'::regclass, 'can_read_invitations', 'boolean'::regtype),
-		` + idempotency.SaveRequiredColumnsSQL + `
+		` + schema.SaveRequiredColumnsSQL + `
 	)
-	SELECT ` + postgres.ReceiptShapeSQL + ` AND count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+	SELECT ` + schema.ReceiptShapeSQL + ` AND count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
 		WHERE NOT attisdropped AND ` + requiredColumnSQL + ` AND EXISTS (
 			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
 		)`

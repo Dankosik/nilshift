@@ -14,7 +14,7 @@ func Options() migrate.Options {
 	const registration = `SELECT has_column_privilege('booking_app', 'app.customers', 'issuer', 'INSERT')
 		AND has_column_privilege('booking_app', 'app.customers', 'subject', 'INSERT')
 		AND NOT has_column_privilege('booking_app', 'app.customers', 'account_id', 'INSERT')`
-	return migrate.WithSessions(migrate.Options{
+	return migrate.WithSessionVerification(migrate.Options{
 		Owner: "booking", Roles: []string{"app"}, Base: schema.SiteBase(),
 		Extra: []migrate.Input{{FS: migrations, VerifySQL: registration}},
 	})

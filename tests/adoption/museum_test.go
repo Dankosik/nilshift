@@ -57,7 +57,7 @@ func TestMuseumAdoption(t *testing.T) {
 	migration("applied=0", true)
 	_, err = admin.Exec(t.Context(), "GRANT UPDATE(title) ON app.titles TO museum_worker")
 	check(t, err)
-	migration("migration_postconditions", false)
+	migration(`migration_postconditions check=Base.VerifySQL cause="expected true"`, false)
 	_, err = admin.Exec(t.Context(), "REVOKE UPDATE(title) ON app.titles FROM museum_worker")
 	check(t, err)
 	migration("applied=0", true)

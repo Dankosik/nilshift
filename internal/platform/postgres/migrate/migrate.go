@@ -92,13 +92,13 @@ func (o Options) Main() {
 		timeout()
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, errorCode(err))
+		fmt.Fprintln(os.Stderr, failureDiagnostic(err))
 		os.Exit(1)
 	}
 	fmt.Printf("applied=%d\n", applied) //nolint:forbidigo // CLI command result on stdout
 }
 
-func errorCode(err error) string {
+func failureDiagnostic(err error) string {
 	switch {
 	case errors.Is(err, errSession):
 		return "migration_session"
@@ -111,7 +111,10 @@ func errorCode(err error) string {
 	case errors.Is(err, ErrHistory):
 		return "migration_history"
 	case errors.Is(err, ErrPostconditions):
-		return "migration_postconditions"
+		if failure, ok := errors.AsType[postconditionError](err); ok {
+			return fmt.Sprintf("%s check=%s cause=%q", ErrPostconditions, failure.source, failure.cause)
+		}
+		return ErrPostconditions.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return "migration_timeout"
 	default:

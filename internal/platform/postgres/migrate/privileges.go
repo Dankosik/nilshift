@@ -1,6 +1,6 @@
 package migrate
 
-import "example.com/backend/internal/platform/postgres"
+import "example.com/backend/internal/platform/idempotency/schema"
 
 const RuntimeRolesSQL = `WITH roles AS (
     SELECT to_regrole(current_database() || '_app') AS login, false AS worker
@@ -21,7 +21,7 @@ const appOnlyTable = `AND c.relkind = 'r' AND c.relpersistence = 'p' AND NOT c.r
             WHERE attrelid = c.oid AND (grantee <> (current_database() || '_app')::regrole OR is_grantable))`
 
 const VerifyReceiptSQL = RuntimeRolesSQL + `
-SELECT ` + postgres.ReceiptShapeSQL + `
+SELECT ` + schema.ReceiptShapeSQL + `
 AND EXISTS (
     SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.request_receipt'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable

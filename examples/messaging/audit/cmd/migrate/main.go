@@ -6,7 +6,7 @@ import (
 )
 
 func main() {
-	migrate.WithInbox(migrate.Options{
+	migrate.WithInboxVerification(migrate.Options{
 		Owner: "audit",
 		Roles: []string{"worker"},
 		Base:  migrate.Input{FS: audit.MigrationsFS, VerifySQL: audit.VerifySQL},

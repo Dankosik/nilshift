@@ -15,6 +15,7 @@ import (
 	"example.com/backend/examples/payments/internal/api"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/idempotency/schema"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
@@ -148,7 +149,7 @@ const paymentSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 		('app.payments'::regclass, 'pay_by', 'timestamptz'::regtype),
 		('app.payments'::regclass, 'created_at', 'timestamptz'::regtype),
 		('app.payments'::regclass, 'finalized_at', 'timestamptz'::regtype),
-		` + idempotency.SaveRequiredColumnsSQL + `
+		` + schema.SaveRequiredColumnsSQL + `
 	)
 	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
 		WHERE NOT attisdropped AND (

@@ -40,7 +40,7 @@ func TestStatements(t *testing.T) {
 	}
 	cluster := pgtest.Start(t)
 	cluster.Prepare(t, "shipping", "app,worker")
-	opts := migrate.WithReceipts(exportmigrate.AppProducer("shipping", migrate.Input{FS: migrations}))
+	opts := migrate.WithReceiptVerification(exportmigrate.AppProducer("shipping", migrate.Input{FS: migrations}))
 	opts.Config = cluster.Config("shipping_migrator")
 	_, err := migrate.Run(ctx, opts)
 	check(err)

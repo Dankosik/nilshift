@@ -120,7 +120,7 @@ func TestParcelMailOwnership(t *testing.T) {
 		files := base()
 		files["00003_inbox.sql"] = snapshot("inbox/consume/schema.sql")
 		files["00004_mail_worker.sql"] = snapshot("mail/enqueue/enqueue_worker.sql")
-		plan := migrate.WithInbox(mailmigrate.WorkerProducer("dispatch", migrate.Input{FS: files}))
+		plan := migrate.WithInboxVerification(mailmigrate.WorkerProducer("dispatch", migrate.Input{FS: files}))
 		plan.Config = cluster.Config("dispatch_migrator")
 		_, err := migrate.Run(ctx, plan)
 		check(t, err)

@@ -82,16 +82,6 @@ const saveSQL = `INSERT INTO app.request_receipt
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 		ON CONFLICT (tenant_id, principal_id, operation, idempotency_key) DO NOTHING`
 
-const SaveRequiredColumnsSQL = `('app.request_receipt'::regclass, 'tenant_id', 'uuid'::regtype),
-		('app.request_receipt'::regclass, 'principal_id', 'uuid'::regtype),
-		('app.request_receipt'::regclass, 'operation', 'text'::regtype),
-		('app.request_receipt'::regclass, 'idempotency_key', 'uuid'::regtype),
-		('app.request_receipt'::regclass, 'comparison_version', 'bigint'::regtype),
-		('app.request_receipt'::regclass, 'intent', 'jsonb'::regtype),
-		('app.request_receipt'::regclass, 'response_version', 'bigint'::regtype),
-		('app.request_receipt'::regclass, 'http_status', 'bigint'::regtype),
-		('app.request_receipt'::regclass, 'response', 'jsonb'::regtype)`
-
 func CheckSaveSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	_, err := pool.Exec(ctx, "EXPLAIN "+saveSQL, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	return err

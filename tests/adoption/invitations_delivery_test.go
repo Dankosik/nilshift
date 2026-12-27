@@ -34,12 +34,12 @@ func TestInvitationObligations(t *testing.T) {
 				extensionRevoke, extensionGrant = "REVOKE SELECT ON app.river_queue FROM invitations_worker", "GRANT SELECT ON app.river_queue TO invitations_worker"
 			}
 			i.migrate(t, "invitations", applied)
-			for _, change := range []struct{ revoke, grant string }{
-				{"REVOKE SELECT ON app.invitation_accounts FROM invitations_app", "GRANT SELECT ON app.invitation_accounts TO invitations_app"},
-				{extensionRevoke, extensionGrant},
+			for _, change := range []struct{ revoke, grant, want string }{
+				{"REVOKE SELECT ON app.invitation_accounts FROM invitations_app", "GRANT SELECT ON app.invitation_accounts TO invitations_app", `migration_postconditions check=Base.VerifySQL cause="expected true"`},
+				{extensionRevoke, extensionGrant, `migration_postconditions check=Extra[0].VerifySQL cause="expected true"`},
 			} {
 				i.psql(t, "invitations", change.revoke+";")
-				i.migrate(t, "invitations", "migration_postconditions")
+				i.migrate(t, "invitations", change.want)
 				i.psql(t, "invitations", change.grant+";")
 			}
 			i.migrate(t, "invitations", "applied=0")

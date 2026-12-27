@@ -47,7 +47,7 @@ func TestLabReceiptUpgrade(t *testing.T) {
 		assertSQL(t, t.Context(), admin, `SELECT array_agg(filename ORDER BY version)=$1
 			AND array_agg(sha256 ORDER BY version)=$2 FROM migrations.applied_checksums`, plan.Files, sums)
 	}
-	appOnly := migrate.WithReceipts(migrate.Options{Owner: "lab", Roles: []string{"app"}, Base: base})
+	appOnly := migrate.WithReceiptVerification(migrate.Options{Owner: "lab", Roles: []string{"app"}, Base: base})
 	release(appOnly, 1, nil)
 	app := connect(t, c.DSN("lab_app"))
 	assert(t, app, "SELECT to_regrole('lab_worker') IS NULL AND to_regclass('app.river_job') IS NULL")
@@ -63,7 +63,7 @@ func TestLabReceiptUpgrade(t *testing.T) {
 	assert(t, app, "SELECT response->>'accepted'='true' AND accepted_at IS NOT NULL FROM app.request_receipt")
 
 	sql(t, admin, "CREATE ROLE lab_worker LOGIN; GRANT USAGE ON SCHEMA app TO lab_worker")
-	local := migrate.WithReceipts(mailmigrate.AppProducer("lab", base, migrate.Input{FS: extra}))
+	local := migrate.WithReceiptVerification(mailmigrate.AppProducer("lab", base, migrate.Input{FS: extra}))
 	release(local, 4, nil)
 	sql(t, admin, "REVOKE INSERT ON app.request_receipt FROM lab_app")
 	release(local, 0, migrate.ErrPostconditions)

@@ -31,6 +31,23 @@ type postcondition struct {
 	query  string
 }
 
+type postconditionError struct {
+	source string
+	cause  string
+}
+
+func (e postconditionError) Error() string {
+	return fmt.Sprintf("%s: %s: %s", e.source, e.cause, ErrPostconditions)
+}
+
+func (e postconditionError) Unwrap() error {
+	return ErrPostconditions
+}
+
+func (p postcondition) failure(cause string) error {
+	return postconditionError{source: p.source, cause: cause}
+}
+
 func (o Options) verifyQueries() []postcondition {
 	var checks []postcondition
 	add := func(source, query string) {
@@ -75,27 +92,27 @@ func verifyPostconditions(ctx context.Context, db *sql.DB, checks []postconditio
 func (p postcondition) verify(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, p.query)
 	if err != nil {
-		return fmt.Errorf("%s: query failed: %w", p.source, ErrPostconditions)
+		return p.failure("query failed")
 	}
 	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if rows.Err() != nil {
-			return fmt.Errorf("%s: query failed: %w", p.source, ErrPostconditions)
+			return p.failure("query failed")
 		}
-		return fmt.Errorf("%s: no rows: %w", p.source, ErrPostconditions)
+		return p.failure("no rows")
 	}
 	var value any
 	if rows.Scan(&value) != nil {
-		return fmt.Errorf("%s: expected one column: %w", p.source, ErrPostconditions)
+		return p.failure("expected one column")
 	}
 	if value != true {
-		return fmt.Errorf("%s: expected true: %w", p.source, ErrPostconditions)
+		return p.failure("expected true")
 	}
 	if rows.Next() || rows.NextResultSet() {
-		return fmt.Errorf("%s: unexpected additional results: %w", p.source, ErrPostconditions)
+		return p.failure("unexpected additional results")
 	}
 	if rows.Close() != nil || rows.Err() != nil {
-		return fmt.Errorf("%s: read results: %w", p.source, ErrPostconditions)
+		return p.failure("read results")
 	}
 	return nil
 }

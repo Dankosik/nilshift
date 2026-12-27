@@ -227,7 +227,7 @@ type testDB struct {
 
 func migrateInvitations(t *testing.T, cluster *pgtest.Cluster, want int) {
 	t.Helper()
-	applied, err := migrate.Run(t.Context(), migrate.WithReceipts(migrate.Options{
+	applied, err := migrate.Run(t.Context(), migrate.WithReceiptVerification(migrate.Options{
 		Owner:  "invitations",
 		Roles:  []string{"app"},
 		Base:   invitations.Migrations(),

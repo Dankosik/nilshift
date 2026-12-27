@@ -36,7 +36,7 @@ func TestUpgradeOrderedInbox(t *testing.T) {
 		check(t, err)
 		old[e.Name()] = &fstest.MapFile{Data: data}
 	}
-	_, err = migrate.Run(ctx, migrate.WithInbox(migrate.Options{
+	_, err = migrate.Run(ctx, migrate.WithInboxVerification(migrate.Options{
 		Owner: "projection", Roles: []string{"worker"}, Config: cluster.Config("projection_migrator"),
 		Base: migrate.Input{FS: old}, River: jobsmigrate.Apply,
 	}))
@@ -85,7 +85,7 @@ func TestUpgradeOrderedInbox(t *testing.T) {
 	_, err = admin.Exec(ctx, "REVOKE UPDATE(publication_binding) ON app.inbox_revisions FROM projection_worker")
 	check(t, err)
 	out, err := cluster.Migration(t, "..", "projection").CombinedOutput()
-	if err == nil || strings.TrimSpace(string(out)) != "migration_postconditions" {
+	if err == nil || strings.TrimSpace(string(out)) != `migration_postconditions check=SchemaVerifySQL[1] cause="expected true"` {
 		t.Fatalf("missing view grant: %q, %v", out, err)
 	}
 	err = projection.Subscriber().Run(ctx, runner.Config{Postgres: cfg, LogicalConsumer: logical, Generation: "test", Durable: "PROJECTION_ORDERS"})

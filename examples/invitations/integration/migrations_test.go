@@ -23,7 +23,7 @@ func TestPreviousMailSource(t *testing.T) {
 	const river = "00003_river.sql"
 	data, err := os.ReadFile("../events/migrations/" + river)
 	check(t, err)
-	n, err := migrate.Run(t.Context(), migrate.WithReceipts(migrate.Options{
+	n, err := migrate.Run(t.Context(), migrate.WithReceiptVerification(migrate.Options{
 		Owner: "invitations", Roles: []string{"app", "worker"}, Base: invitations.Migrations(),
 		Config: c.Config("invitations_migrator"), River: jobsmigrate.Apply,
 		Extra: []migrate.Input{{FS: fstest.MapFS{river: &fstest.MapFile{Data: data}}}},
@@ -56,7 +56,7 @@ func TestInvitationRequiredEmail(t *testing.T) {
 		INSERT INTO app.invitations (team_id,id,created_by,email)
 			VALUES (gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),NULL);
 		ALTER TABLE app.invitations ADD CONSTRAINT required_email NOT NULL email NOT VALID`)
-	applied, err := migrate.Run(ctx, migrate.WithReceipts(migrate.Options{
+	applied, err := migrate.Run(ctx, migrate.WithReceiptVerification(migrate.Options{
 		Owner: "invitations", Roles: []string{"app"}, Base: invitations.Migrations(),
 		Config: site.Cluster.Config("invitations_migrator"),
 	}))

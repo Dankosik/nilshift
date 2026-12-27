@@ -7,7 +7,7 @@ import (
 )
 
 func main() {
-	migrate.WithInbox(migrate.Options{
+	migrate.WithInboxVerification(migrate.Options{
 		Owner: "inventory",
 		Roles: []string{"app", "worker"},
 		Base:  inventory.Migrations(),

@@ -8,5 +8,5 @@ import (
 
 func main() {
 	producer := mailmigrate.WorkerProducer("mail", migrate.Input{FS: mail.MigrationsFS})
-	migrate.WithInbox(producer).Main()
+	migrate.WithInboxVerification(producer).Main()
 }

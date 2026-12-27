@@ -13,5 +13,5 @@ import (
 var files embed.FS
 
 func Migrations() migrate.Options {
-	return migrate.WithReceipts(schema.AppProducer("invitations", invitations.Migrations(), jobs.Migrations(), files))
+	return migrate.WithReceiptVerification(schema.AppProducer("invitations", invitations.Migrations(), jobs.Migrations(), files))
 }

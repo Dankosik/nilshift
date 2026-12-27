@@ -24,5 +24,5 @@ func main() {
  FROM rights CROSS JOIN pg_catalog.pg_attribute
  WHERE attnum>0 AND NOT attisdropped AND attrelid IN
   ('app.editors'::regclass,'app.exhibitions'::regclass,'app.titles'::regclass,'app.contacts'::regclass)`}
-	migrate.WithReceipts(mailmigrate.AppProducer("museum", base, migrate.Input{FS: notifications})).Main()
+	migrate.WithReceiptVerification(mailmigrate.AppProducer("museum", base, migrate.Input{FS: notifications})).Main()
 }

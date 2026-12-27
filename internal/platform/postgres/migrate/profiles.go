@@ -5,15 +5,15 @@ import (
 	"slices"
 )
 
-func WithReceipts(o Options) Options {
+func WithReceiptVerification(o Options) Options {
 	return o.withCheck(VerifyReceiptSQL)
 }
 
-func WithSessions(o Options) Options {
+func WithSessionVerification(o Options) Options {
 	return o.withCheck(VerifySessionsSQL)
 }
 
-func WithInbox(o Options) Options {
+func WithInboxVerification(o Options) Options {
 	return o.withCheck(VerifyInboxSQL)
 }
 

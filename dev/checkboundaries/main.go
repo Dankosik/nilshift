@@ -276,7 +276,7 @@ func isBrick(rel string) bool {
 		return false
 	}
 	switch pkg {
-	case "idempotency", "mail", "postgres":
+	case "idempotency", "idempotency/schema", "mail", "postgres":
 		return true
 	}
 	return matchesPrefix(pkg,

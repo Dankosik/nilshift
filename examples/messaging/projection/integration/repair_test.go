@@ -46,7 +46,7 @@ func TestOrderedEffectOnlyAfterPredecessor(t *testing.T) {
 		GRANT INSERT ON app.effects TO projection_worker;`)},
 		"00003_ordered.sql": schema("ordered"),
 	}
-	_, err := migrate.Run(ctx, migrate.WithInbox(migrate.Options{
+	_, err := migrate.Run(ctx, migrate.WithInboxVerification(migrate.Options{
 		Owner: "projection", Roles: []string{"worker"},
 		Config: cluster.Config("projection_migrator"), Base: migrate.Input{FS: files},
 		SchemaVerifySQL: []string{inboxmigrate.VerifyOrderedSQL},

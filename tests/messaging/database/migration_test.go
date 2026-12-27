@@ -138,7 +138,7 @@ func TestRiverMigration(t *testing.T) {
 	assert(t, admin, "SELECT count(*)=8 AND bool_and(line='main') FROM app.river_migration")
 	assert(t, admin, "SELECT array_agg(version ORDER BY version)=ARRAY[1,2,3]::bigint[] FROM migrations.applied_checksums")
 	sql(t, admin, "REVOKE SELECT ON app.request_receipt FROM orders_app")
-	migration(t, run(t), "migration_postconditions")
+	migration(t, run(t), `migration_postconditions check=Base.VerifySQL cause="expected true"`)
 	sql(t, admin, "GRANT SELECT ON app.request_receipt TO orders_app")
 	migration(t, run(t), "applied=0")
 
@@ -470,13 +470,13 @@ func TestLocalMailPrivilegesUpgrade(t *testing.T) {
 			assert(t, worker, "SELECT count(*)=1 AND bool_and(status='pending') FROM app.mail_deliveries")
 			migration(t, run(), "applied=0")
 			admin := connect(t, c.AdminDSN(owner))
-			for _, change := range []struct{ breakGrant, restore string }{
-				{"REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM " + owner + "_app", "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO " + owner + "_app"},
-				{"REVOKE UPDATE(provider_message_id) ON app.mail_deliveries FROM " + owner + "_worker", "GRANT UPDATE(provider_message_id) ON app.mail_deliveries TO " + owner + "_worker"},
-				{"GRANT INSERT(send_by) ON app.mail_deliveries TO " + owner + "_worker", "REVOKE INSERT(send_by) ON app.mail_deliveries FROM " + owner + "_worker"},
+			for _, change := range []struct{ breakGrant, restore, want string }{
+				{"REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM " + owner + "_app", "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO " + owner + "_app", `migration_postconditions check=SchemaVerifySQL[0] cause="expected true"`},
+				{"REVOKE UPDATE(provider_message_id) ON app.mail_deliveries FROM " + owner + "_worker", "GRANT UPDATE(provider_message_id) ON app.mail_deliveries TO " + owner + "_worker", `migration_postconditions check=SchemaVerifySQL[1] cause="expected true"`},
+				{"GRANT INSERT(send_by) ON app.mail_deliveries TO " + owner + "_worker", "REVOKE INSERT(send_by) ON app.mail_deliveries FROM " + owner + "_worker", `migration_postconditions check=SchemaVerifySQL[1] cause="expected true"`},
 			} {
 				sql(t, admin, change.breakGrant)
-				migration(t, run(), "migration_postconditions")
+				migration(t, run(), change.want)
 				sql(t, admin, change.restore)
 				migration(t, run(), "applied=0")
 			}
