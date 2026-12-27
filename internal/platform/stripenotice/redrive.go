@@ -27,24 +27,27 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, source stripe.Source, read
 		return "", err
 	}
 	return ingest.Redrive(ctx, pool, source.ID(), review, func(r ingest.Receipt) (ingest.AssessTx, error) {
-		n, err := Decode(source, r)
-		if err != nil {
-			return func(context.Context, pgx.Tx) (ingest.Assessment, error) {
-				return ingest.Assessment{Effect: ingest.Insufficient}, nil
-			}, nil
+		if n, err := Decode(source, r); err == nil {
+			return prepareAssessment(ctx, pool, reader, n)
 		}
-		binding, err := stripepay.Lookup(ctx, pool, source, n.PaymentIntentID)
-		var result payworker.ChargeResult
-		if err == nil {
-			result, err = reader.Retrieve(ctx, binding)
-		}
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) && !errors.Is(err, stripeclient.ErrUnavailable) {
-			return nil, err
-		}
-		return func(ctx context.Context, tx pgx.Tx) (ingest.Assessment, error) {
-			return assess(ctx, tx, n, binding, result)
+		return func(context.Context, pgx.Tx) (ingest.Assessment, error) {
+			return ingest.Assessment{Effect: ingest.Insufficient}, nil
 		}, nil
 	})
+}
+
+func prepareAssessment(ctx context.Context, pool *pgxpool.Pool, reader *stripepay.Reader, n stripe.Notice) (ingest.AssessTx, error) {
+	binding, err := stripepay.Lookup(ctx, pool, n.Source, n.PaymentIntentID)
+	var result payworker.ChargeResult
+	if err == nil {
+		result, err = reader.Retrieve(ctx, binding)
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) && !errors.Is(err, stripeclient.ErrUnavailable) {
+		return nil, err
+	}
+	return func(ctx context.Context, tx pgx.Tx) (ingest.Assessment, error) {
+		return assess(ctx, tx, n, binding, result)
+	}, nil
 }
 
 func assess(ctx context.Context, tx pgx.Tx, n stripe.Notice, binding stripepay.Binding, result payworker.ChargeResult) (ingest.Assessment, error) {
