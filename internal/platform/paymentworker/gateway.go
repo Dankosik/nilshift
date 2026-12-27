@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -12,9 +13,9 @@ type ChargeStatus string
 
 const (
 	StatusNotAccepted  ChargeStatus = "not_accepted"
-	StatusProcessing   ChargeStatus = "processing"
-	StatusSucceeded    ChargeStatus = "succeeded"
-	StatusDeclined     ChargeStatus = "declined"
+	StatusProcessing   ChargeStatus = ChargeStatus(paymentstate.StatusProcessing)
+	StatusSucceeded    ChargeStatus = ChargeStatus(paymentstate.StatusSucceeded)
+	StatusDeclined     ChargeStatus = ChargeStatus(paymentstate.StatusDeclined)
 	StatusInsufficient ChargeStatus = "insufficient"
 	StatusConflict     ChargeStatus = "conflict"
 

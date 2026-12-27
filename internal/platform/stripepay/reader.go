@@ -82,6 +82,7 @@ func observe(b Binding, intent *stripe.PaymentIntent) payworker.ChargeResult {
 		*proof.Amount != b.AmountMinor || proof.Currency != strings.ToLower(b.Currency) {
 		return conflict
 	}
+	var status payworker.ChargeStatus
 	switch proof.Status {
 	case stripe.PaymentIntentStatusSucceeded:
 		if proof.Received == nil {
@@ -90,12 +91,14 @@ func observe(b Binding, intent *stripe.PaymentIntent) payworker.ChargeResult {
 		if *proof.Received != b.AmountMinor {
 			return conflict
 		}
+		status = payworker.StatusSucceeded
 	case stripe.PaymentIntentStatusProcessing:
+		status = payworker.StatusProcessing
 	default:
 		return insufficient
 	}
 	if !chargeID.MatchString(proof.Charge) || !payworker.ValidProviderProof("stripe", proof.Charge) {
 		return insufficient
 	}
-	return payworker.ChargeResult{Status: payworker.ChargeStatus(proof.Status), ProviderName: "stripe", ProviderChargeID: proof.Charge}
+	return payworker.ChargeResult{Status: status, ProviderName: "stripe", ProviderChargeID: proof.Charge}
 }

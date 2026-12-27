@@ -102,8 +102,6 @@ func AssessInquiryAndRecordDisputeTx(ctx context.Context, tx pgx.Tx, id string, 
 		if !confirmed {
 			return Decision{Kind: DecisionInsufficient, insufficientReason: ErrInvalidReply}, nil
 		}
-	case DecisionApplied:
-		kind = DecisionReady
 	case DecisionInsufficient:
 		return Decision{Kind: kind, EventID: p.eventID, insufficientReason: insufficientReason(res)}, nil
 	default:
@@ -139,12 +137,15 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 			_, err = tx.Exec(ctx, `UPDATE app.payments SET inquiry_count=inquiry_count+$2,
 				last_error_code=$3, river_job_id=$4 WHERE payment_id=$1`, id, write.inquiryIncrement, string(decision.insufficientReason), write.jobID)
 		}
-	case DecisionApplied:
+	case DecisionReady:
 		if res.Status == StatusProcessing {
 			decision.pollAfter = res.PollAfter
 			decision.pollUntil, err = processingTx(ctx, tx, id, res, write)
 		} else {
 			decision.EventID, err = finalizeTx(ctx, tx, id, res, write, record)
+		}
+		if err == nil {
+			decision.Kind = DecisionApplied
 		}
 	default:
 	}
@@ -159,7 +160,7 @@ func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionK
 		if !p.beforeFirstDispatch() || p.underReview || p.eventID != "" {
 			return DecisionStale
 		}
-		return DecisionApplied
+		return DecisionReady
 	}
 	switch res.Status {
 	case StatusProcessing, StatusSucceeded:
@@ -193,7 +194,7 @@ func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionK
 		}
 		return DecisionConflict
 	}
-	return DecisionApplied
+	return DecisionReady
 }
 
 func disputeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, eventID string) error {

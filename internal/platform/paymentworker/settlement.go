@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	persistTimeout                = 1500 * time.Millisecond
+	PersistTimeout                = 1500 * time.Millisecond
 	defaultProcessingPollInterval = 30 * time.Second
 )
 
@@ -75,7 +75,7 @@ func alreadyCountedInquiryWrite() settlementWrite {
 }
 
 func (s settlement) persist(ctx context.Context, id string, res ChargeResult, write settlementWrite, job *river.Job[payenqueue.Args]) error {
-	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistTimeout)
 	defer cancel()
 	write.bridge = s.bridge
 	if job != nil {

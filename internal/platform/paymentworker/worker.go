@@ -18,8 +18,7 @@ import (
 )
 
 const (
-	nonFinalPaymentSQL  = "status NOT IN ('" + string(paymentstate.StatusSucceeded) + "', '" + string(paymentstate.StatusDeclined) + "')"
-	automaticPaymentSQL = nonFinalPaymentSQL + " AND last_error_code IS DISTINCT FROM '" + paymentstate.ReviewCode + "'"
+	automaticPaymentSQL = paymentstate.NonFinalStatusSQL + " AND last_error_code IS DISTINCT FROM '" + paymentstate.ReviewCode + "'"
 
 	EvidenceProviderDirect   = "provider_direct"
 	EvidenceProviderInquiry  = "provider_inquiry"
@@ -92,14 +91,13 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 	if err != nil {
 		return err
 	}
-	if row.status == paymentstate.StatusSucceeded || row.status == paymentstate.StatusDeclined || row.markedForReview {
+	if row.status.IsFinal() || row.markedForReview {
 		return nil
 	}
 
 	if row.status == paymentstate.StatusProcessing && row.pollingEnded {
 		return nil
 	}
-	var redispatchUntil time.Time
 	if row.status == paymentstate.StatusUncertain || row.status == paymentstate.StatusProcessing {
 		res, exists, inqErr := w.settlement().inquire(ctx, row.id)
 		if inqErr != nil || !exists {
@@ -109,12 +107,15 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 		if row.status != paymentstate.StatusUncertain || !hasRedispatchProof {
 			return w.applyResult(ctx, job, res, InquiryAttempt)
 		}
-		redispatchUntil = until
 		if err := w.recordAttempt(ctx, row.id, job.ID, InquiryAttempt, ""); err != nil {
 			return err
 		}
+		return w.dispatchPayment(ctx, job, row, until)
 	}
+	return w.dispatchPayment(ctx, job, row, time.Time{})
+}
 
+func (w *Worker) dispatchPayment(ctx context.Context, job *river.Job[payenqueue.Args], row paymentRow, redispatchUntil time.Time) error {
 	decision, err := w.claimDispatch(ctx, row, job.ID, redispatchUntil)
 	if err != nil {
 		return err
@@ -154,19 +155,17 @@ func (w *Worker) applyResult(ctx context.Context, job *river.Job[payenqueue.Args
 
 func (w *Worker) loadRow(ctx context.Context, id string) (paymentRow, error) {
 	r := paymentRow{id: id}
-	var dbStatus string
 	err := w.Pool.QueryRow(ctx, `SELECT reservation_id::text,
 		amount_minor, currency, COALESCE(payment_token, ''), status,
 		dispatch_count, last_error_code IS NOT DISTINCT FROM '`+paymentstate.ReviewCode+`',
 		COALESCE(poll_until, pay_by) <= clock_timestamp()
 		FROM app.payments WHERE payment_id = $1`, id).Scan(
 		&r.reservationID, &r.amountMinor,
-		&r.currency, &r.token, &dbStatus, &r.dispatchCount, &r.markedForReview, &r.pollingEnded,
+		&r.currency, &r.token, &r.status, &r.dispatchCount, &r.markedForReview, &r.pollingEnded,
 	)
 	if err != nil {
 		return paymentRow{}, err
 	}
-	r.status = paymentstate.Status(dbStatus)
 	return r, nil
 }
 
@@ -238,7 +237,7 @@ func (w *Worker) recordUnconfirmed(ctx context.Context, id string, jobID int64, 
 }
 
 func (w *Worker) recordAttempt(ctx context.Context, id string, jobID int64, attempt ProviderAttempt, reason reasonError) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistTimeout)
 	defer cancel()
 	return postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE app.payments
