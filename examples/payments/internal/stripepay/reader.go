@@ -9,7 +9,7 @@ import (
 
 	"github.com/stripe/stripe-go/v87"
 
-	payworker "example.com/backend/examples/payments/worker"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"

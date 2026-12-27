@@ -19,8 +19,8 @@ import (
 	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/stripenotice"
 	"example.com/backend/examples/payments/internal/stripepay"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
 )

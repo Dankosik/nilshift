@@ -11,7 +11,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/payments/internal/stripepay"
-	payworker "example.com/backend/examples/payments/worker"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/stripe"
 )

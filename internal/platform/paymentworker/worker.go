@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	payenqueue "example.com/backend/examples/payments/enqueue"
-	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/internal/platform/jobs"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -116,6 +116,7 @@ type paymentRow struct {
 	amountMinor     int64
 	markedForReview bool
 	pollingEnded    bool
+	retryUntil      time.Time
 }
 
 func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) error {
@@ -144,10 +145,10 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 		if inqErr != nil || !exists {
 			return w.recordUnconfirmed(ctx, row.id, job.ID, inquiryAttempt)
 		}
-		canRedispatch := row.status == paymentstate.StatusUncertain && confirmsNotAccepted(res)
-		if !canRedispatch {
+		if row.status != paymentstate.StatusUncertain || !res.permitsRetry(row.id) {
 			return w.applyResult(ctx, job, res, inquiryAttempt)
 		}
+		row.retryUntil = res.Redispatch.DeduplicatedUntil
 		if err := w.recordAttempt(ctx, row.id, job.ID, inquiryAttempt, ""); err != nil {
 			return err
 		}
@@ -228,11 +229,16 @@ func (w *Worker) claimDispatch(ctx context.Context, row paymentRow, jobID int64)
 }
 
 func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64) (dispatchDecision, error) {
-	tag, err := tx.Exec(ctx, `SELECT FROM app.payments
+	tag, err := tx.Exec(ctx, `SELECT FROM app.payments p
 			WHERE payment_id = $1 AND status = $2 AND dispatch_count = $3 AND `+automaticPaymentSQL+`
+			AND `+paymentstate.NoDisputeSQL+`
 			FOR UPDATE`, row.id, string(row.status), row.dispatchCount)
 	if err != nil || tag.RowsAffected() == 0 {
 		return dispatchSkipped, err
+	}
+	fresh := row.status == paymentstate.StatusPending && row.dispatchCount == 0
+	if !fresh && (row.status != paymentstate.StatusUncertain || row.retryUntil.IsZero() || row.token == "") {
+		return dispatchSkipped, ErrUnconfirmed
 	}
 	if row.token == "" {
 		var expired bool
@@ -248,12 +254,17 @@ func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64
 	tag, err = tx.Exec(ctx, `UPDATE app.payments
 			SET status = '`+string(paymentstate.StatusUncertain)+`', dispatch_count = dispatch_count + 1,
 				uncertain_since = COALESCE(uncertain_since, clock_timestamp()), river_job_id = $2
-			WHERE payment_id = $1 AND pay_by > clock_timestamp()`, row.id, jobID)
+			WHERE payment_id = $1 AND pay_by > clock_timestamp()
+				AND ($3 OR $4::timestamptz > clock_timestamp())
+				AND payment_token = $5`, row.id, jobID, fresh, row.retryUntil, row.token)
 	if err != nil {
 		return dispatchSkipped, err
 	}
 	if tag.RowsAffected() == 1 {
 		return dispatchClaimed, nil
+	}
+	if !fresh {
+		return dispatchSkipped, ErrUnconfirmed
 	}
 	return dispatchExpired, nil
 }
@@ -280,6 +291,8 @@ func (w *Worker) recordUnconfirmed(ctx context.Context, id string, jobID int64, 
 }
 
 func (w *Worker) recordAttempt(ctx context.Context, id string, jobID int64, kind attemptKind, reason reasonError) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
+	defer cancel()
 	return postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE app.payments
 			SET inquiry_count = inquiry_count + $3,

@@ -12,7 +12,7 @@ import (
 	"example.com/backend/examples/payments/events/contract"
 	v1 "example.com/backend/examples/payments/events/gen/events/payments/v1"
 	"example.com/backend/examples/payments/events/outcome"
-	payworker "example.com/backend/examples/payments/worker"
+	payworker "example.com/backend/internal/platform/paymentworker"
 )
 
 func validSucceededOutcome() payworker.Outcome {

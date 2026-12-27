@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/service"
 )
 

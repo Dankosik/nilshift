@@ -5,8 +5,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/paymentstate"
 )
 
 func CheckLocalMode(ctx context.Context, pool *pgxpool.Pool) error {

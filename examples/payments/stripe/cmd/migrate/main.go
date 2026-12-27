@@ -1,5 +1,5 @@
 package main
 
-import "example.com/backend/examples/payments"
+import payments "example.com/backend/internal/platform/paymentschema"
 
 func main() { payments.StripeLocalMigrations().Main() }

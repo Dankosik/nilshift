@@ -16,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	sdk "github.com/stripe/stripe-go/v87"
 
-	"example.com/backend/examples/payments"
 	"example.com/backend/examples/payments/stripe/webhook"
+	payments "example.com/backend/internal/platform/paymentschema"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/stripe"

@@ -1,6 +1,6 @@
 package main
 
-import payworker "example.com/backend/examples/payments/worker"
+import payworker "example.com/backend/internal/platform/paymentworker"
 
 func main() {
 	payworker.WorkerCommand("examples/payments/cmd/worker/worker.yaml", payworker.LocalWorker).Main()

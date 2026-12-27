@@ -1,0 +1,103 @@
+//go:build integration
+
+package adoption_test
+
+import (
+	"context"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+
+	payments "example.com/backend/internal/platform/paymentschema"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payworker "example.com/backend/internal/platform/paymentworker"
+	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/tests/fixtures/pgtest"
+)
+
+type rentalGateway struct {
+	ready  chan struct{}
+	resume chan struct{}
+}
+
+func (g rentalGateway) Charge(ctx context.Context, req payworker.ChargeRequest) (payworker.ChargeResult, error) {
+	select {
+	case g.ready <- struct{}{}:
+	case <-ctx.Done():
+		return payworker.ChargeResult{}, ctx.Err()
+	}
+	select {
+	case <-g.resume:
+		return payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "rental", ProviderChargeID: "paid_" + req.PaymentID}, nil
+	case <-ctx.Done():
+		return payworker.ChargeResult{}, ctx.Err()
+	}
+}
+
+func (g rentalGateway) Status(context.Context, string) (payworker.ChargeResult, bool, error) {
+	return payworker.ChargeResult{Status: payworker.StatusNotAccepted}, true, nil
+}
+
+func TestRentalLateDispatch(t *testing.T) {
+	ctx, finish := context.WithTimeout(t.Context(), 30*time.Second)
+	defer finish()
+	c := pgtest.Start(t)
+	c.Prepare(t, "payments", "app,worker")
+	opts := payments.LocalMigrations()
+	opts.Config = c.Config("payments_migrator")
+	_, err := migrate.Run(ctx, opts)
+	check(t, err)
+	db := adoptionAdmin(t, c, "payments")
+	api, err := postgres.NewPool(ctx, "payments", c.Config("payments_app"))
+	check(t, err)
+	defer api.Close()
+	worker, err := postgres.NewWorkerPool(ctx, "payments", c.Config("payments_worker"))
+	check(t, err)
+	defer worker.Close()
+	client, err := enqueue.NewInserter()
+	check(t, err)
+	order := payenqueue.Spec{PaymentID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(),
+		TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(), AmountMinor: 1800, Currency: "EUR", PaymentToken: "rental", PayBy: time.Now().Add(time.Hour)}
+	check(t, postgres.Transact(ctx, api, func(tx pgx.Tx) error {
+		_, err := payenqueue.StartTx(ctx, tx, client, order)
+		return err
+	}))
+	gateway := rentalGateway{ready: make(chan struct{}), resume: make(chan struct{})}
+	r, err := payworker.LocalWorker(ctx, worker, 2, gateway)
+	check(t, err)
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- jobs.Run(run, worker, r) }()
+	defer func() { cancel(); check(t, <-done) }()
+	select {
+	case <-gateway.ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("sender never obtained permission")
+	}
+	_, err = db.Exec(ctx, "UPDATE app.payments SET pay_by=clock_timestamp() WHERE payment_id=$1", order.PaymentID)
+	check(t, err)
+	var contender int64
+	check(t, postgres.Transact(ctx, api, func(tx pgx.Tx) error {
+		result, err := client.InsertTx(ctx, tx, payenqueue.Args{PaymentID: order.PaymentID}, &river.InsertOpts{MaxAttempts: 1})
+		if err == nil {
+			contender = result.Job.ID
+		}
+		return err
+	}))
+	pgtest.AwaitSQL(t, db, 4*time.Second, 10*time.Millisecond, "SELECT finalized_at IS NOT NULL FROM app.river_job WHERE id=$1", contender)
+	var held bool
+	check(t, db.QueryRow(ctx, `SELECT status='uncertain' AND dispatch_count=1 AND inquiry_count=1
+ AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=$1) FROM app.payments WHERE payment_id=$1`, order.PaymentID).Scan(&held))
+	close(gateway.resume)
+	if !held {
+		t.Fatal("reservation released while the first sender could still charge")
+	}
+	pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT count(*)=1 AND bool_and(outcome='succeeded' AND reservation_id=$2)
+ FROM app.payment_facts WHERE payment_id=$1`, order.PaymentID, order.ReservationID)
+}

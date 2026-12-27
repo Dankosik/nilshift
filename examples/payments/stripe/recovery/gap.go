@@ -7,10 +7,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	payenqueue "example.com/backend/examples/payments/enqueue"
-	"example.com/backend/examples/payments/internal/paymentstate"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	"example.com/backend/internal/platform/paymentstate"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/stripe"

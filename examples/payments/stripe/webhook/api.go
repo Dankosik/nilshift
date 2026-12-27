@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/examples/payments/stripe/internal/api"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"

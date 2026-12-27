@@ -1,10 +1,10 @@
-package payments
+package paymentschema
 
 import (
 	"io/fs"
 	"strings"
 
-	"example.com/backend/examples/payments/internal/paymentstate"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 

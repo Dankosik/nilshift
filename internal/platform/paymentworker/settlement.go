@@ -10,7 +10,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
-	payenqueue "example.com/backend/examples/payments/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/postgres"
 )
 

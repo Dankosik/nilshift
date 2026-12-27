@@ -1,11 +1,11 @@
 package relay
 
 import (
-	"example.com/backend/examples/payments/internal/paymentstate"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
+	"example.com/backend/internal/platform/paymentstate"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/webhook/ingest"
 )
 

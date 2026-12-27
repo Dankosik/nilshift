@@ -14,10 +14,10 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"example.com/backend/examples/payments"
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/events/outcome"
-	payworker "example.com/backend/examples/payments/worker"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -187,10 +187,7 @@ func holdInFlightInquiry(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id stri
 		}
 	}
 	close(release)
-	var wantErr error
-	if late.Status == payworker.StatusSucceeded {
-		wantErr = payworker.ErrInvalidReply
-	}
+	wantErr := payworker.ErrInvalidReply
 	if err := runErr(); !errors.Is(err, wantErr) {
 		t.Fatalf("late result = %v, want %v", err, wantErr)
 	}

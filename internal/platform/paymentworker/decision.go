@@ -7,8 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -151,7 +151,7 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 
 func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionKind {
 	if write.evidenceSource == EvidencePreSendRejected {
-		if p.dispatchSnapshot != write.preSendSnapshot || p.underReview || p.eventID != "" {
+		if p.status != paymentstate.StatusPending || p.dispatchCount != 0 || p.dispatchSnapshot != write.preSendSnapshot || p.underReview || p.eventID != "" {
 			return DecisionStale
 		}
 		return DecisionApplied
@@ -208,7 +208,7 @@ func processingTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, w
 	var deadline, dbNow time.Time
 	var underReview bool
 	err := tx.QueryRow(ctx, `UPDATE app.payments
-		SET status = 'processing', inquiry_count = inquiry_count + @inquiry_increment,
+		SET status = 'processing', payment_token = NULL, inquiry_count = inquiry_count + @inquiry_increment,
 			provider_name = @provider_name, provider_charge_id = @provider_charge_id,
 			poll_until = CASE
 				WHEN last_error_code = @review THEN poll_until

@@ -5,8 +5,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/internal/platform/jobs"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
 )
 
 func PruneReconciliationChecks(ctx context.Context, pool *pgxpool.Pool, options jobs.PruneOptions) (jobs.PruneResult, error) {

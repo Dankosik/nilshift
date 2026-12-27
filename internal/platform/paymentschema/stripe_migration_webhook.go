@@ -1,4 +1,4 @@
-package payments
+package paymentschema
 
 import (
 	"io/fs"

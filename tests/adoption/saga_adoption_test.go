@@ -33,7 +33,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 	}
 	platformDirs := []string{
 		"endpoint", "event", "idempotency", "inbox/consume", "inbox/runner",
-		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "postgres",
+		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "postgres", "paymentworker", "paymentstate", "paymentjob", "paymentschema",
 		"regfile", "service", "secretfile", "telemetry", "tlsroots", "web", "webhook/ingest", "webhook/stripe", "worker",
 	}
 	for _, rel := range platformDirs {
@@ -76,7 +76,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/riverqueue/river"},
 			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{
-				"example.org/acme/services/payments/worker",
+				"example.org/acme/internal/platform/paymentworker",
 				"example.org/acme/services/inventory",
 			},
 		},
@@ -134,8 +134,8 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/nats-io/nats.go"},
 			forbidMods: []string{"github.com/riverqueue/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{
-				"example.org/acme/services/payments/worker",
-				"example.org/acme/services/payments/enqueue",
+				"example.org/acme/internal/platform/paymentworker",
+				"example.org/acme/internal/platform/paymentjob",
 			},
 		},
 	})

@@ -6,9 +6,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/payments/events/outcome"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
+	payworker "example.com/backend/internal/platform/paymentworker"
 )
 
 func StripePublication(ctx context.Context, pool *pgxpool.Pool, r *jobs.Registry) (payworker.OnSettledTx, error) {

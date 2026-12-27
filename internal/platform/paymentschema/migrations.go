@@ -1,11 +1,11 @@
-package payments
+package paymentschema
 
 import (
 	"embed"
 	"io/fs"
 
-	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 

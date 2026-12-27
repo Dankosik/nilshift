@@ -23,16 +23,16 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
-	"example.com/backend/examples/payments"
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/examples/payments/maintenance"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
@@ -107,7 +107,7 @@ func processingUntilReview(t *testing.T, mode string) {
 			AND j.scheduled_at BETWEEN least(j.attempted_at + ($3::int-1)*interval '1 second', p.poll_until - interval '1 second')
 				AND least(clock_timestamp() + ($3::int+1)*interval '1 second', p.poll_until + interval '1 second')
 			AND p.poll_until IS NOT NULL AND p.poll_until < p.pay_by
-			AND p.status='processing' AND p.provider_charge_id='ref_processing' AND p.last_error_code IS NULL
+			AND p.status='processing' AND p.payment_token IS NULL AND p.provider_charge_id='ref_processing' AND p.last_error_code IS NULL
 			AND p.dispatch_count=1 AND p.inquiry_count=$2 AND p.outcome_event_id IS NULL
 			FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE j.id=$1`, jobID, inquiry, pollSeconds).Scan(&deadline, &snoozed))
 		if !expectedDeadline.IsZero() && !deadline.Equal(expectedDeadline) {
@@ -504,7 +504,8 @@ func TestPaymentsReconciliation(t *testing.T) {
 			case <-call.Done():
 				return payworker.ChargeResult{}, false, call.Err()
 			}
-			return payworker.ChargeResult{Status: payworker.StatusNotAccepted}, true, nil
+			return payworker.ChargeResult{Status: payworker.StatusNotAccepted,
+				Redispatch: payworker.RedispatchProof{PaymentID: id, PriorSendersExcluded: true, DeduplicatedUntil: time.Now().Add(time.Hour)}}, true, nil
 		}
 		res := payworker.ChargeResult{
 			ProviderName: "stub", ProviderChargeID: "ref_" + id,

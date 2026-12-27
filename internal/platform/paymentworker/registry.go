@@ -8,8 +8,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/internal/platform/jobs"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/service/configerr"
 )
 

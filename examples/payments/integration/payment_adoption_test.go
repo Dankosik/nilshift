@@ -49,6 +49,10 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		"internal/platform/idempotency",
 		"internal/platform/jobs",
 		"internal/platform/pgapi",
+		"internal/platform/paymentstate",
+		"internal/platform/paymentworker",
+		"internal/platform/paymentjob",
+		"internal/platform/paymentschema",
 		"internal/platform/postgres",
 		"internal/platform/regfile",
 		"internal/platform/service",
@@ -106,9 +110,9 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/telemetry", Test: "TestConfigValidation"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/worker", Test: "TestRunLifecycleAndDrainTimeoutLeakGuard"},
-		adoptiontest.RequiredTest{Package: "example.com/acme-payments/services/payments/enqueue", Test: "TestSpecValidation"},
-		adoptiontest.RequiredTest{Package: "example.com/acme-payments/services/payments/worker", Test: "TestReasonErrorsImplementJobReason"},
-		adoptiontest.RequiredTest{Package: "example.com/acme-payments/services/payments/worker", Test: "TestWorkerValidation"},
+		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/paymentjob", Test: "TestSpecValidation"},
+		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/paymentworker", Test: "TestReasonErrorsImplementJobReason"},
+		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/paymentworker", Test: "TestWorkerValidation"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/services/payments/internal/app", Test: "TestMountedPaymentValidationGuards"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/services/payments/internal/app", Test: "TestConfigRejectsTimeoutBelowWriteReserve"},
 	)
@@ -135,7 +139,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		exact     []string
 	}{
 		{"payments-api", "./services/payments/cmd/api", []string{
-			"example.com/acme-payments/services/payments/worker",
+			"example.com/acme-payments/internal/platform/paymentworker",
 			"example.com/acme-payments/services/payments/events",
 		}, []string{
 			"example.com/acme-payments/internal/platform/jobs",

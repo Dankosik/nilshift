@@ -7,9 +7,9 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/payments/events/outcome"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
+	payworker "example.com/backend/internal/platform/paymentworker"
 )
 
 func PaymentWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*jobs.Registry, error) {

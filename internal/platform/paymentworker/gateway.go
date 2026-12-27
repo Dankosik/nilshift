@@ -37,10 +37,19 @@ type ChargeResult struct {
 	ProviderChargeID string
 	DeclineCode      string
 	PollAfter        time.Duration
+	Redispatch       RedispatchProof
 }
 
-func confirmsNotAccepted(res ChargeResult) bool {
-	return res == (ChargeResult{Status: StatusNotAccepted})
+type RedispatchProof struct {
+	PaymentID            string
+	PriorSendersExcluded bool
+	DeduplicatedUntil    time.Time
+}
+
+func (res ChargeResult) permitsRetry(id string) bool {
+	p := res.Redispatch
+	return res == (ChargeResult{Status: StatusNotAccepted, Redispatch: p}) &&
+		p.PaymentID == id && p.PriorSendersExcluded && !p.DeduplicatedUntil.IsZero()
 }
 
 type Gateway interface {
