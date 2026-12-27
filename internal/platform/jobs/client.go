@@ -107,7 +107,7 @@ const workerAccessSQL = `has_table_privilege('app.river_job', 'SELECT')
 		AND has_table_privilege('app.river_leader', 'DELETE')
 		AND has_function_privilege('app.river_job_state_in_bitmask(bit, app.river_job_state)', 'EXECUTE')`
 
-func CheckWorkerAccess(ctx context.Context, pool *pgxpool.Pool) error {
+func CheckBaseWorkerAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return checkWorkerAccess(ctx, pool, false)
 }
 
@@ -191,10 +191,10 @@ func (runner Runner) Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) e
 	}
 	drained := signal.Close()
 	stop()
-	return drain(stopped, drained, totalDrain, startErr)
+	return cmp.Or(drain(stopped, drained, totalDrain), startErr)
 }
 
-func drain(stopped, drained <-chan struct{}, totalDrain time.Duration, startErr error) error {
+func drain(stopped, drained <-chan struct{}, totalDrain time.Duration) error {
 	timer := time.NewTimer(totalDrain)
 	defer timer.Stop()
 	select {
@@ -204,7 +204,7 @@ func drain(stopped, drained <-chan struct{}, totalDrain time.Duration, startErr 
 	}
 	select {
 	case <-drained:
-		return startErr
+		return nil
 	case <-timer.C:
 		return ErrDrainTimeout
 	}

@@ -139,11 +139,11 @@ func (s *Server) listen(ctx context.Context) (net.Listener, error) {
 	return listener, nil
 }
 
-func (s *Server) Start(ctx, startup context.Context, fail context.CancelCauseFunc) (net.Listener, <-chan error, error) {
-	if ctx == nil || fail == nil {
+func (s *Server) Start(lifetime, startup context.Context, cancelLifetime context.CancelCauseFunc) (listener net.Listener, serveDone <-chan error, err error) {
+	if lifetime == nil || cancelLifetime == nil {
 		return nil, nil, ErrServe
 	}
-	listener, err := s.listen(startup)
+	bound, err := s.listen(startup)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -151,19 +151,19 @@ func (s *Server) Start(ctx, startup context.Context, fail context.CancelCauseFun
 	started := make(chan struct{})
 	server.BaseContext = func(net.Listener) context.Context {
 		close(started)
-		return context.WithoutCancel(ctx)
+		return context.WithoutCancel(lifetime)
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- s.serveBound(ctx, server, listener, shutdownBudget(s.config), fail)
+		done <- s.serveBound(lifetime, server, bound, shutdownBudget(s.config), cancelLifetime)
 	}()
 	select {
 	case <-started:
-		return listener, done, nil
+		return bound, done, nil
 	case err := <-done:
 		return nil, nil, err
 	case <-startup.Done():
-		fail(startup.Err())
+		cancelLifetime(startup.Err())
 		return nil, nil, errors.Join(startup.Err(), <-done)
 	}
 }

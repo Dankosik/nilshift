@@ -192,5 +192,5 @@ func (e *telemetryEnv) liveReadiness(t *testing.T, pool *pgxpool.Pool) {
 	if <-result || ctx.Err() != nil || ready(ctx) {
 		t.Fatal("stopped client remained ready or did not cancel probe")
 	}
-	check(t, jobs.CheckWorkerAccess(ctx, pool))
+	check(t, jobs.CheckBaseWorkerAccess(ctx, pool))
 }
