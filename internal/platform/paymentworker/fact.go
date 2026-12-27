@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/paymentstate"
 )
 
 type Outcome struct {
@@ -24,14 +25,23 @@ type Outcome struct {
 	DecidedAt        time.Time
 }
 
-type SettlementRecorder func(ctx context.Context, tx pgx.Tx, o Outcome) error
+type SettlementRecorder struct {
+	publish func(context.Context, pgx.Tx, Outcome) error
+	after   func(context.Context, pgx.Tx, Outcome) error
+}
 
-func RecordFactTx(ctx context.Context, tx pgx.Tx, o Outcome) error {
-	_, err := tx.Exec(ctx, `INSERT INTO app.payment_facts
+func (r *SettlementRecorder) RecordTx(ctx context.Context, tx pgx.Tx, o Outcome) error {
+	o.DecidedAt = o.DecidedAt.UTC().Truncate(time.Microsecond)
+	mode := paymentstate.SettlementLocal
+	if r.publish != nil {
+		mode = paymentstate.SettlementEvents
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO app.payment_facts
 		(event_id, payment_id, tenant_id, reservation_id, order_id, outcome,
 		 provider_name, provider_charge_id, decline_code, evidence_source, decided_at)
-		VALUES (@event_id, @payment_id, @tenant_id, @reservation_id, @order_id, @outcome,
-			@provider_name, @provider_charge_id, @decline_code, @evidence_source, @decided_at)`, pgx.StrictNamedArgs{
+		SELECT @event_id, @payment_id, @tenant_id, @reservation_id, @order_id, @outcome,
+			@provider_name, @provider_charge_id, @decline_code, @evidence_source, @decided_at WHERE (SELECT mode FROM app.settlement_mode) = @mode`, pgx.StrictNamedArgs{
+		"mode":               mode,
 		"event_id":           o.EventID,
 		"payment_id":         o.PaymentID,
 		"tenant_id":          o.TenantID,
@@ -42,9 +52,28 @@ func RecordFactTx(ctx context.Context, tx pgx.Tx, o Outcome) error {
 		"provider_charge_id": nullableText(o.ProviderChargeID),
 		"decline_code":       nullableText(o.DeclineCode),
 		"evidence_source":    o.EvidenceSource,
-		"decided_at":         o.DecidedAt.UTC(),
+		"decided_at":         o.DecidedAt,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return jobs.ErrRegistry
+	}
+	if r.publish != nil {
+		if err := r.publish(ctx, tx, o); err != nil {
+			return err
+		}
+	}
+	if r.after != nil {
+		if err := r.after(ctx, tx, o); err != nil {
+			return err
+		}
+	}
+	if r.publish != nil {
+		return verifyPublicationTx(ctx, tx, o.EventID)
+	}
+	return nil
 }
 
 func CheckFactAccess(ctx context.Context, pool *pgxpool.Pool) error {

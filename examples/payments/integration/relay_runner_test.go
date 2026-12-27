@@ -132,7 +132,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 			string(status), provName, provCharge, declCode, o.EvidenceSource, eventID)
 		check(t, err)
 		check(t, pgx.BeginFunc(subCtx, payWorkerPool, func(tx pgx.Tx) error {
-			return onSettled(subCtx, tx, o)
+			return onSettled.RecordTx(subCtx, tx, o)
 		}))
 		check(t, payAdmin.QueryRow(subCtx, `SELECT id FROM app.river_job WHERE queue='publish' AND args->>'event_id'=$1`, eventID).Scan(&pubJobID))
 		return paymentID, eventID, pubJobID
@@ -525,13 +525,13 @@ func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
 			}
 			publish, err := outcome.NewSettlementRecorder()
 			check(t, err)
-			apply := func(sink payworker.SettlementRecorder) error {
+			apply := func(sink *payworker.SettlementRecorder) error {
 				return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 					_, err := payworker.ApplyInquiryTx(ctx, tx, id, payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "shop", ProviderChargeID: "paid"}, sink)
 					return err
 				})
 			}
-			if apply(payworker.RecordFactTx) == nil {
+			if apply(&payworker.SettlementRecorder{}) == nil {
 				t.Fatal("fact committed without an obligation")
 			}
 			_, err = admin.Exec(ctx, "REVOKE INSERT ON app.payment_publications FROM "+owner+"_worker")

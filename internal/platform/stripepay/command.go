@@ -56,13 +56,13 @@ func WorkerCommand(plan payworker.SettlementPlan, transport http.RoundTripper) j
 }
 
 func ReconcileCommand(plan payworker.SettlementPlan, transport http.RoundTripper) jobs.Command[ReconcileConfig] {
-	return ReaderCommand(plan, transport, nil, func(r *jobs.Registry, pool *pgxpool.Pool, reader *Reader, settle payworker.SettlementRecorder, count int) {
+	return ReaderCommand(plan, transport, nil, func(r *jobs.Registry, pool *pgxpool.Pool, reader *Reader, settle *payworker.SettlementRecorder, count int) {
 		w := reconciler{pool: pool, source: stripehook.Source{AccountID: reader.AccountID()}, reader: reader, settle: settle}
 		jobs.Register(r, payenqueue.Queue, count, river.WorkFunc(w.work))
 	})
 }
 
-func ReaderCommand(plan payworker.SettlementPlan, transport http.RoundTripper, check func(context.Context, *pgxpool.Pool) error, register func(*jobs.Registry, *pgxpool.Pool, *Reader, payworker.SettlementRecorder, int)) jobs.Command[ReconcileConfig] {
+func ReaderCommand(plan payworker.SettlementPlan, transport http.RoundTripper, check func(context.Context, *pgxpool.Pool) error, register func(*jobs.Registry, *pgxpool.Pool, *Reader, *payworker.SettlementRecorder, int)) jobs.Command[ReconcileConfig] {
 	return jobs.Command[ReconcileConfig]{
 		Owner:          paymentstate.StripeOwner,
 		Postgres:       func(c *ReconcileConfig) postgres.Config { return c.Postgres },

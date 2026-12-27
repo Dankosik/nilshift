@@ -36,23 +36,11 @@ func LocalWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gatewa
 	return Register(ctx, pool, maxWorkers, Profile{Provider: gateway})
 }
 
-func LocalBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*jobs.Registry, error) {
-	return register(ctx, pool, maxWorkers, Profile{Provider: gateway}, true)
-}
-
 func EventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway, publication Publication) (*jobs.Registry, error) {
 	return Register(ctx, pool, maxWorkers, Profile{Provider: gateway, Settlement: EventsSettlement(publication)})
 }
 
-func EventsBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway, publication Publication) (*jobs.Registry, error) {
-	return register(ctx, pool, maxWorkers, Profile{Provider: gateway, Settlement: EventsSettlement(publication)}, true)
-}
-
-func Register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, profile Profile) (*jobs.Registry, error) {
-	return register(ctx, pool, maxWorkers, profile, false)
-}
-
-func register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile, bridge bool) (*jobs.Registry, error) {
+func Register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile) (*jobs.Registry, error) {
 	if maxWorkers < 1 || p.Provider == nil {
 		return nil, jobs.ErrRegistry
 	}
@@ -62,11 +50,12 @@ func register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	settle, err := p.recorder()
+	settle, err := p.Settlement.Recorder()
 	if err != nil {
 		return nil, err
 	}
-	worker := &Worker{Pool: pool, Gateway: p.Provider, RecordSettlementTx: settle, bridge: bridge}
+	settle.after = p.AfterSettlementRecordedTx
+	worker := &Worker{Pool: pool, Gateway: p.Provider, Recorder: settle}
 	r := jobs.NewRegistry()
 	r.CheckAccess = func(ctx context.Context) error {
 		if err := jobs.CheckAccessFor(ctx, pool, "payments_database", "SELECT current_database()='"+paymentstate.Owner+"'"); err != nil {
@@ -79,22 +68,6 @@ func register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile
 	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
 	p.Settlement.DeclareJobs(r)
 	return DeclareJobsAndScheduleReconciliation(r), nil
-}
-
-func (p Profile) recorder() (SettlementRecorder, error) {
-	record, err := p.Settlement.Recorder()
-	if err != nil {
-		return nil, err
-	}
-	if p.AfterSettlementRecordedTx == nil {
-		return record, nil
-	}
-	return func(ctx context.Context, tx pgx.Tx, o Outcome) error {
-		if err := record(ctx, tx, o); err != nil {
-			return err
-		}
-		return p.AfterSettlementRecordedTx(ctx, tx, o)
-	}, nil
 }
 
 func DeclareJobsAndScheduleReconciliation(r *jobs.Registry) *jobs.Registry {

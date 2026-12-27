@@ -79,7 +79,7 @@ func Encode(o payworker.Outcome) (event.Message, error) {
 	return msg, err
 }
 
-func NewSettlementRecorder() (payworker.SettlementRecorder, error) {
+func NewSettlementRecorder() (*payworker.SettlementRecorder, error) {
 	return Settlement().Recorder()
 }
 

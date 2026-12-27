@@ -6,13 +6,11 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 	"uuid"
 
@@ -28,6 +26,7 @@ import (
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/examples/payments/maintenance"
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
@@ -341,12 +340,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 	c.Prepare(t, "payments", "app,worker")
 	opts := payments.EventsMigrations()
 	opts.Config = c.Config("payments_migrator")
-	old := opts
-	old.Extra = nil
-	first, err := fs.ReadFile(opts.Base.FS, "migrations/00001_river.sql")
-	check(t, err)
-	old.Base = migrate.Input{FS: fstest.MapFS{"00001_river.sql": {Data: first}}}
-	_, err = migrate.Run(ctx, old)
+	_, err := migrate.Run(ctx, opts)
 	check(t, err)
 	db := connectAdmin(t, ctx, c.AdminDSN("payments"))
 	workerConfig := c.Config("payments_worker")
@@ -372,6 +366,8 @@ func TestPaymentsReconciliation(t *testing.T) {
 	_, err = db.Exec(ctx, `UPDATE app.payments SET status='pending', dispatch_count=0, uncertain_since=NULL
 		WHERE payment_id IN ($1, $2, $3)`, deadline, late, finalized)
 	check(t, err)
+	_, err = db.Exec(ctx, "REVOKE SELECT (last_error_code) ON app.payments FROM payments_app")
+	check(t, err)
 	paymentSvc, err := svc.New(openPool(t, "payments", c.Config("payments_app")))
 	check(t, err)
 	if !errors.Is(paymentSvc.CheckAccess(ctx), postgres.ErrTarget) {
@@ -379,7 +375,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 	}
 	var owner svc.Actor
 	check(t, db.QueryRow(ctx, "SELECT tenant_id::text, principal_id::text FROM app.payments WHERE payment_id=$1", overdue).Scan(&owner.TenantID, &owner.PrincipalID))
-	_, err = migrate.Run(ctx, opts)
+	_, err = db.Exec(ctx, "GRANT SELECT (last_error_code) ON app.payments TO payments_app")
 	check(t, err)
 	reader := pgtest.DiagnosticReader(t, db, "payments_saga.sql")
 	check(t, paymentSvc.CheckAccess(ctx))
@@ -409,17 +405,17 @@ func TestPaymentsReconciliation(t *testing.T) {
 		}))
 		return id
 	}
-	t.Run("not_accepted_with_provider_proof_cannot_redispatch", func(t *testing.T) {
+	t.Run("unknown_status_cannot_authorize_charge", func(t *testing.T) {
 		gateway := newStubGateway()
 		gateway.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
 			return payworker.ChargeResult{
-				Status: payworker.StatusNotAccepted, ProviderName: "stub", ProviderChargeID: "ref_1",
+				Status: "unknown", ProviderName: "stub", ProviderChargeID: "ref_1",
 			}, true, nil
 		}
 		gateway.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) {
 			return payworker.ChargeResult{}, errors.New("unexpected charge")
 		}
-		worker := payworker.Worker{Pool: pool, Gateway: gateway, RecordSettlementTx: payworker.RecordFactTx}
+		worker := payworker.Worker{Pool: pool, Gateway: gateway, Recorder: &payworker.SettlementRecorder{}}
 		job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: 1}, Args: payenqueue.Args{PaymentID: malformed}}
 		err := worker.Work(t.Context(), job)
 		if !errors.Is(err, payworker.ErrInvalidReply) {
@@ -439,10 +435,11 @@ func TestPaymentsReconciliation(t *testing.T) {
 	t.Run("inquiry_and_settlement_roll_back_together", func(t *testing.T) {
 		gateway := newStubGateway()
 		failSink := errors.New("publication unavailable")
-		worker := payworker.Worker{
-			Pool: pool, Gateway: gateway,
-			RecordSettlementTx: func(context.Context, pgx.Tx, payworker.Outcome) error { return failSink },
-		}
+		recorder, err := payworker.EventsSettlement(payworker.Publication{
+			Stream: "PAYMENTS", Encode: func(payworker.Outcome) (event.Message, error) { return event.Message{}, failSink },
+		}).Recorder()
+		check(t, err)
+		worker := payworker.Worker{Pool: pool, Gateway: gateway, Recorder: recorder}
 		job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: 1}, Args: payenqueue.Args{PaymentID: active}}
 		for _, interrupted := range []bool{false, true} {
 			work, cancel := context.WithCancel(t.Context())
@@ -502,7 +499,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 			case 1:
 				return payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stub", ProviderChargeID: "ref_processing"}, true, nil
 			case 2:
-				return payworker.ChargeResult{Status: payworker.StatusNotAccepted}, true, nil
+				return payworker.ChargeResult{Status: payworker.StatusInsufficient}, true, nil
 			case 3:
 				return payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stub", ProviderChargeID: "different"}, true, nil
 			}
@@ -526,10 +523,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 			case <-call.Done():
 				return payworker.ChargeResult{}, false, call.Err()
 			}
-			return payworker.ChargeResult{
-				Status:     payworker.StatusNotAccepted,
-				Redispatch: payworker.RedispatchProof{PaymentID: id, PriorSendersExcluded: true, DeduplicatedUntil: time.Now().Add(time.Hour)},
-			}, true, nil
+			return payworker.ChargeResult{Status: payworker.StatusDeclined, ProviderName: "stub", ProviderChargeID: "ref_" + id, DeclineCode: "private_provider_canary"}, true, nil
 		}
 		res := payworker.ChargeResult{
 			ProviderName: "stub", ProviderChargeID: "ref_" + id,
@@ -553,7 +547,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 				}
 				return res, true, call.Err()
 			case 6:
-				return payworker.ChargeResult{Status: payworker.StatusNotAccepted}, true, nil
+				return payworker.ChargeResult{Status: payworker.StatusInsufficient}, true, nil
 			}
 		}
 		return res, true, nil
