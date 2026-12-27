@@ -3,7 +3,7 @@ package handler
 import (
 	"net/http"
 
-	"example.com/backend/examples/booking/internal/api"
+	"example.com/backend/examples/booking/internal/ownerapi"
 	"example.com/backend/examples/booking/internal/svc"
 	"example.com/backend/internal/platform/web"
 )
@@ -22,5 +22,5 @@ func (s *server) CountReservations(w http.ResponseWriter, r *http.Request) {
 		problem(r.Context(), w, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, api.ReservationCount{Count: count})
+	web.JSON(w, http.StatusOK, ownerapi.ReservationCount{Count: count})
 }

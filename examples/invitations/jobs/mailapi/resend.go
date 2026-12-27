@@ -25,9 +25,9 @@ func registerResend(mux *http.ServeMux, service *svc.ServiceContext) {
 		Handler:          server{service, policy},
 		ErrorHandlerFunc: web.BindingError,
 	}
-	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
+	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
 		api.OperationResendInvitation: policy.Route(),
-	}))
+	})
 }
 
 type server struct {

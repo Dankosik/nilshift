@@ -10,14 +10,14 @@ import (
 
 func TestProtectedRegistration(t *testing.T) {
 	mux := http.NewServeMux()
-	register := web.MustProtect(mux, map[string]web.RoutePolicy{
+	policies := map[string]web.RoutePolicy{
 		"read": {Scopes: []string{"files.read", "account"}, Protect: func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("X-Policy", "read")
 				next.ServeHTTP(w, r)
 			})
 		}},
-	})
+	}
 	handler := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	for _, tc := range []struct {
 		name, operation string
@@ -40,14 +40,34 @@ func TestProtectedRegistration(t *testing.T) {
 					t.Fatalf("registered refused pattern %s", pattern)
 				}
 			}()
-			register("GET "+path, tc.operation, tc.scopes, handler)
+			web.MustProtect(mux, func(register web.RegisterRoute) { register("GET "+path, tc.operation, tc.scopes, handler) }, policies)
 		})
 	}
 
-	register("GET /files/{id}", "read", []string{"account", "files.read"}, handler)
+	web.MustProtect(mux, func(register web.RegisterRoute) {
+		register("GET /files/{id}", "read", []string{"account", "files.read"}, handler)
+	}, policies)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/files/1", nil))
 	if w.Code != http.StatusNoContent || w.Header().Get("X-Policy") != "read" {
 		t.Fatalf("HEAD got %d %v", w.Code, w.Header())
+	}
+}
+
+func TestExactOperationSet(t *testing.T) {
+	for _, names := range [][]string{nil, {"read"}, {"read", "read"}, {"read", "other"}} {
+		t.Run("reject", func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("accepted %q", names)
+				}
+			}()
+			p := web.RoutePolicy{Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}
+			web.MustProtect(http.NewServeMux(), func(register web.RegisterRoute) {
+				for i, name := range names {
+					register([]string{"GET /one", "GET /two"}[i], name, p.Scopes, func(http.ResponseWriter, *http.Request) {})
+				}
+			}, map[string]web.RoutePolicy{"read": p, "write": p})
+		})
 	}
 }

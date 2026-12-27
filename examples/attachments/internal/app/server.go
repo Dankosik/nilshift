@@ -77,12 +77,12 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, scope *proc.Scope) 
 		maxBytes: min(c.MaxBytes, 1<<20),
 	}
 	routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
-	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
+	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
 		api.OperationCreateUpload: s.writes.Route(), api.OperationGetUpload: s.reads.Route(),
 		api.OperationConfirmUpload:      s.writes.Route(),
 		api.OperationPutUploadContent:   s.writes.Route(),
 		api.OperationDownloadAttachment: s.reads.Route(),
-	}))
+	})
 	return bearerapi.Checks{Schema: s.schema, Access: s.access}, nil
 }
 

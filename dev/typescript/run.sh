@@ -13,14 +13,14 @@ if [[ $# -eq 2 ]]; then
 fi
 
 cp dev/typescript/*.ts "$stage/"
-for service in invitations invitations/jobs payments tickets booking notes; do
+for service in invitations invitations/jobs payments tickets booking booking/internal/ownerapi attachments notes; do
   spec="examples/$service/api/openapi.yaml"
   types="$stage/${service//\//-}.d.ts"
   "$generate" "$spec" -o "$types"
   "$generate" "$spec" -o "$types" --check
 done
 "$stage/node_modules/.bin/tsc" -p "$stage"
-node --test "$stage/export.test.ts"
+node --test "$stage/idempotency.test.ts" "$stage/export.test.ts"
 node --test --test-timeout=30000 "$stage/edit.test.ts"
 export TYPESCRIPT_DIR="$stage"
 for service in invitations payments tickets booking notes; do

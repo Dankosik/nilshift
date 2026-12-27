@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"example.com/backend/examples/booking/internal/api"
+	"example.com/backend/examples/booking/internal/ownerapi"
 )
 
 func TestTypeScriptClient(t *testing.T) {
@@ -34,7 +34,7 @@ func TestTypeScriptClient(t *testing.T) {
 			r.Header.Del("Page-Token")
 			reply := httptest.NewRecorder()
 			second.ServeHTTP(reply, r)
-			var page api.ReservationPage
+			var page ownerapi.ReservationPage
 			if reply.Code != 200 || json.Unmarshal(reply.Body.Bytes(), &page) != nil ||
 				len(page.Items) != 2 || page.Items[0].Room != "room-A" || page.Items[1].Room != "room-B" {
 				t.Error("stripped token did not return the first page")

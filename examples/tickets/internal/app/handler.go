@@ -70,14 +70,14 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, _ *proc.Scope) (b
 		history:  policy(svc.CanViewHistory, "tickets.history.read"),
 	}
 	routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
-	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
+	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
 		api.OperationGetTicket:            s.current.Route(),
 		api.OperationGetAssignmentHistory: s.history.Route(),
 		api.OperationReassignTicket:       s.reassign.Route(),
 		api.OperationStartTicketExport:    s.start.Route(),
 		api.OperationGetTicketExport:      s.read.Route(),
 		api.OperationDownloadTicketExport: s.download.Route(),
-	}))
+	})
 	return bearerapi.Checks{Schema: service.CheckSchema, Access: service.CheckAccess}, nil
 }
 

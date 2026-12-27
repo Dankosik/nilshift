@@ -15,8 +15,18 @@ func BindingError(w http.ResponseWriter, _ *http.Request, _ error) {
 	Problem(w, http.StatusBadRequest)
 }
 
-func MustProtect(mux *http.ServeMux, policies map[string]RoutePolicy) func(pattern, operation string, scopes []string, next http.HandlerFunc) {
-	return func(pattern, operation string, scopes []string, next http.HandlerFunc) {
+type RegisterRoute = func(pattern, operation string, scopes []string, next http.HandlerFunc)
+
+func MustProtect(mux *http.ServeMux, register func(RegisterRoute), policies map[string]RoutePolicy) {
+	if len(policies) == 0 {
+		panic("missing operation policies")
+	}
+	seen := make(map[string]bool, len(policies))
+	register(func(pattern, operation string, scopes []string, next http.HandlerFunc) {
+		if seen[operation] {
+			panic("duplicate operation ID: " + operation)
+		}
+		seen[operation] = true
 		if operation == "" {
 			panic("missing operation ID for " + pattern)
 		}
@@ -31,5 +41,10 @@ func MustProtect(mux *http.ServeMux, policies map[string]RoutePolicy) func(patte
 			panic(fmt.Sprintf("route policy scope mismatch for %s %s: expected %q, configured %q", operation, pattern, scopes, p.Scopes))
 		}
 		mux.Handle(pattern, p.Protect(next))
+	})
+	for name := range policies {
+		if !seen[name] {
+			panic("missing operation: " + name)
+		}
 	}
 }

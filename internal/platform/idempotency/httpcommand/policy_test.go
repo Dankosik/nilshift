@@ -54,7 +54,7 @@ func TestRunJSON(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			mux := http.NewServeMux()
-			register := web.MustProtect(mux, map[string]web.RoutePolicy{"write": incomplete.Route()})
+
 			defer func() {
 				if recover() == nil {
 					t.Fatal("registration accepted an incomplete policy")
@@ -63,13 +63,14 @@ func TestRunJSON(t *testing.T) {
 					t.Fatalf("registered refused pattern %s", pattern)
 				}
 			}()
-			register("POST /write", "write", write.Scopes, next)
+			web.MustProtect(mux, func(register web.RegisterRoute) { register("POST /write", "write", write.Scopes, next) }, map[string]web.RoutePolicy{"write": incomplete.Route()})
 		})
 	}
 	mux := http.NewServeMux()
-	register := web.MustProtect(mux, map[string]web.RoutePolicy{"write": write.Route(), "other": other.Route()})
-	register("POST /write", "write", write.Scopes, next)
-	register("POST /other", "other", write.Scopes, next)
+	web.MustProtect(mux, func(register web.RegisterRoute) {
+		register("POST /write", "write", write.Scopes, next)
+		register("POST /other", "other", write.Scopes, next)
+	}, map[string]web.RoutePolicy{"write": write.Route(), "other": other.Route()})
 	mux.HandleFunc("POST /missing", next)
 	for _, tc := range []struct {
 		path string

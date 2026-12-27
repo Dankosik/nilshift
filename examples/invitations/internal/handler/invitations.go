@@ -33,10 +33,10 @@ func Mount(mux *http.ServeMux, s *svc.ServiceContext) {
 		Handler:          srv,
 		ErrorHandlerFunc: web.BindingError,
 	}
-	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
+	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
 		api.OperationCreateInvitation: srv.writes.Route(),
 		api.OperationGetInvitation:    srv.reads.Route(),
-	}))
+	})
 }
 
 func Policy(s *svc.ServiceContext, action svc.Action) *web.ActorPolicy[svc.Actor] {

@@ -6,26 +6,5 @@ generate:
   embedded-spec: false
 output-options:
   user-templates:
-    server-handler.tmpl: |
-      const (
-        {{- range .}}
-          Operation{{.HandlerName}} = {{.SpecOperationId | toGoString}}
-        {{- end}}
-      )
-
-      func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
-        {{- range .}}
-        {{- $rule := .Spec.Security }}
-        handle({{printf "%s %s" .Method (.Path | swaggerUriToStdHttpUri) | toGoString}}, Operation{{.HandlerName}}, []string{
-          {{- if and $rule (eq (len $rule) 1) (eq (len (index $rule 0)) 1) (eq (len .SecurityDefinitions) 1)}}
-            {{- $scopes := index .Spec.Extensions "x-required-scopes"}}
-            {{- range $name, $values := index $rule 0}}
-              {{- if and (eq $name "bearerAuth") (not $values)}}
-                {{- range $scopes}}{{. | toGoString}},{{end}}
-              {{- end}}
-            {{- end}}
-          {{- end -}}
-        }, w.{{.HandlerName}})
-        {{- end}}
-      }
+    server-handler.tmpl: ../../../dev/generate/bearer.tmpl
   name-normalizer: ToCamelCaseWithInitialisms

@@ -10,7 +10,7 @@ paths:
       summary: Request another email for an existing invitation
       description: |
         Only the original creator with current read and create permissions can
-        resend while access remains active. Send no body or query. When new
+        resend while access remains active. Send no body or query, including a bare question mark. When new
         resends are disabled, a new request returns 403 forbidden without
         consuming the key or quota. Authorized replays remain available and
         previously queued email is unaffected.
@@ -104,6 +104,6 @@ paths:
 components:
   securitySchemes:
     bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
+      type: openIdConnect
+      openIdConnectUrl: https://issuer.example.invalid/.well-known/openid-configuration
+      description: Present a Bearer access token for this API. ID tokens and browser sessions grant no access.

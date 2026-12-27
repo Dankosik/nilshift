@@ -13,8 +13,8 @@ import (
 	"time"
 	"uuid"
 
-	"example.com/backend/examples/booking/internal/api"
 	"example.com/backend/examples/booking/internal/handler"
+	"example.com/backend/examples/booking/internal/ownerapi"
 	"example.com/backend/examples/booking/internal/pages"
 	"example.com/backend/examples/booking/internal/svc"
 	"example.com/backend/internal/platform/cursor"
@@ -97,7 +97,7 @@ func TestBookingReservationPages(t *testing.T) {
 		if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/json; charset=utf-8" {
 			t.Fatal("expected a private JSON page")
 		}
-		var page api.ReservationPage
+		var page ownerapi.ReservationPage
 		check(t, json.Unmarshal(w.Body.Bytes(), &page, json.RejectUnknownMembers(true)))
 		if page.Items == nil || len(page.Items) != n || (page.NextPageToken != nil) != more ||
 			strings.Contains(w.Body.String(), `"next_page_token"`) != more {

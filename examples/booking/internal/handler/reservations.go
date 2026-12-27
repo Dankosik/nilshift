@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/examples/booking/internal/api"
+	"example.com/backend/examples/booking/internal/ownerapi"
 	"example.com/backend/examples/booking/internal/svc"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
@@ -20,7 +21,7 @@ import (
 
 var ErrInvalidCursor = errors.New("invalid reservation cursor")
 
-type List func(context.Context, svc.Staff, int, string) (api.ReservationPage, error)
+type List func(context.Context, svc.Staff, int, string) (ownerapi.ReservationPage, error)
 
 type server struct {
 	svc              *svc.ServiceContext
@@ -42,15 +43,18 @@ func Mount(mux *http.ServeMux, s *svc.ServiceContext, list List) {
 		ErrorHandlerFunc: web.BindingError,
 	}
 	read := reads.Route()
-	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
-		api.OperationListReservations:  read,
-		api.OperationCountReservations: read,
+	owner := ownerapi.ServerInterfaceWrapper{Handler: srv, ErrorHandlerFunc: web.BindingError}
+	web.MustProtect(mux, owner.Register, map[string]web.RoutePolicy{
+		ownerapi.OperationListReservations:  read,
+		ownerapi.OperationCountReservations: read,
+	})
+	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
 		api.OperationGetReservation:    read,
 		api.OperationCreateReservation: srv.writes.Route(),
-	}))
+	})
 }
 
-func (s *server) ListReservations(w http.ResponseWriter, r *http.Request, p api.ListReservationsParams) {
+func (s *server) ListReservations(w http.ResponseWriter, r *http.Request, p ownerapi.ListReservationsParams) {
 	member, ok := s.requireRead(w, r)
 	if !ok {
 		return

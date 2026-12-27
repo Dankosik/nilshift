@@ -277,3 +277,13 @@ test("HTTP errors with HTML, broken bodies and malformed receipts cannot reopen 
     assert.equal(site.requests.length, 1);
   }
 });
+
+test("unknown intent versions stop recovery without dispatch", async (t) => {
+  const site = await setup(t, (_, res) => reply(res, 401, { status: 401, code: "unauthorized" }));
+  assert.equal(await site.run("start"), "authenticate");
+  const saved = site.read();
+  assert.equal(saved.version, 1);
+  site.write({ ...saved, version: 2 });
+  assert.equal(await site.run("resume"), "reconcile");
+  assert.deepEqual(site.requests, ["POST /v1/ticket-exports"]);
+});
