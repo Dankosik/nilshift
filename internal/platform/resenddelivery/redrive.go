@@ -24,27 +24,24 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, tracker Tracker, review in
 			if err != nil {
 				return ingest.Assessment{}, err
 			}
-			a := ingest.Assessment{Reference: d.DeliveryID}
-			switch d.Outcome {
-			case Ready:
-				a.Effect = ingest.Absent
-			case AlreadyApplied:
-				a.Effect = ingest.Matched
-			case Waiting:
-				a.Effect = ingest.Insufficient
-			case Blocked:
-				switch d.Reason {
-				case ReasonNoAuthorizedAttempt:
-					a.Effect = ingest.Unbound
-				case ReasonMissingProof, ReasonInvalidSourceOrProjection:
-					a.Effect = ingest.Insufficient
-				default:
-					a.Effect = ingest.Disputed
-				}
-			default:
-				return ingest.Assessment{}, ingest.ErrReview
-			}
-			return a, nil
+			return redriveAssessment(d)
 		}, nil
 	})
+}
+
+func redriveAssessment(d Decision) (ingest.Assessment, error) {
+	var effect ingest.Effect
+	switch d.Outcome {
+	case Ready:
+		effect = ingest.Absent
+	case AlreadyApplied:
+		effect = ingest.Matched
+	case Waiting:
+		effect = ingest.Insufficient
+	case Blocked:
+		effect = blockedRedriveEffect(d.Reason)
+	default:
+		return ingest.Assessment{}, ingest.ErrReview
+	}
+	return ingest.Assessment{Effect: effect, Reference: d.DeliveryID}, nil
 }

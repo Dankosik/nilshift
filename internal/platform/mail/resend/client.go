@@ -118,7 +118,7 @@ func (c *Client) CloseIdleConnections() {
 	}
 }
 
-func (c *Client) Resolve(msg mail.Message) mail.Message {
+func (c *Client) ApplySenderDefaults(msg mail.Message) mail.Message {
 	msg.From = cmp.Or(msg.From, c.from)
 	msg.ReplyTo = cmp.Or(msg.ReplyTo, c.replyTo)
 	return msg
@@ -139,7 +139,7 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 		}
 		tags = append(tags, resendapi.Tag{Name: "template", Value: tpl})
 	}
-	msg = c.Resolve(msg)
+	msg = c.ApplySenderDefaults(msg)
 	params := &resendapi.SendEmailRequest{
 		From:    msg.From,
 		To:      []string{msg.To},

@@ -43,10 +43,13 @@ func TestPrepareRemoteOutcomes(t *testing.T) {
 			RecipientEmail: new("colleague@example.test"),
 		}, nil
 	}), delivery)
-	to, rendered, ok := got.IsReady()
-	if err != nil || !ok || to != "colleague@example.test" ||
-		!strings.Contains(rendered.Text, invID) || !strings.Contains(rendered.HTML, "<code>"+invID+"</code>") {
+	if err != nil || !got.IsReady() {
 		t.Fatalf("active prepare = (%+v, %v)", got, err)
+	}
+	msg, err := got.Message(delivery)
+	if err != nil || msg.To != "colleague@example.test" ||
+		!strings.Contains(msg.Text, invID) || !strings.Contains(msg.HTML, "<code>"+invID+"</code>") {
+		t.Fatalf("active message = (%+v, %v)", msg, err)
 	}
 
 	for _, tc := range []struct {
@@ -82,7 +85,7 @@ func TestPrepareRemoteOutcomes(t *testing.T) {
 				return tc.reply, tc.rpcErr
 			}), delivery)
 			reason, canceled := p.CancelReason()
-			if err != nil || !canceled || reason != tc.reason {
+			if err != nil || p.IsReady() || !canceled || reason != tc.reason {
 				t.Fatalf("%s: got (%+v, %v), want Cancel(%q)", tc.name, p, err, tc.reason)
 			}
 		})
@@ -136,7 +139,7 @@ func TestPrepareRemoteOutcomes(t *testing.T) {
 			p, err := mailsource.Prepare(t.Context(), stubSource(func(context.Context, *invmailv1.GetInvitationMailDataRequest, ...grpc.CallOption) (*invmailv1.GetInvitationMailDataResponse, error) {
 				return tc.reply, tc.rpcErr
 			}), delivery)
-			if err != nil || !errors.Is(p.RetryErr(), mailworker.ErrSourceUnavailable) {
+			if err != nil || p.IsReady() || !errors.Is(p.RetryErr(), mailworker.ErrSourceUnavailable) {
 				t.Fatalf("%s: got (%+v, %v), want Retry(ErrSourceUnavailable)", tc.name, p, err)
 			}
 		})

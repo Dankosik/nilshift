@@ -36,14 +36,14 @@ func (t Tracker) Outgoing(source Local, sender *resend.Client) resendworker.Loca
 		CheckAccess: source.checkAccess,
 		PrepareTx: func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
 			prepared, err := source.PrepareTx(ctx, tx, d)
-			if _, _, ready := prepared.IsReady(); err != nil || !ready {
+			if err != nil || !prepared.IsReady() {
 				return prepared, err
 			}
 			msg, err := prepared.Message(d)
 			if err != nil {
 				return mailworker.Prepared{}, mailtemplate.ErrInvalid
 			}
-			return t.authorize(ctx, tx, prepared, sender.Resolve(msg))
+			return t.authorize(ctx, tx, prepared, sender.ApplySenderDefaults(msg))
 		},
 		BeforeMarkSentTx: t.recordSendReceiptTx,
 	}

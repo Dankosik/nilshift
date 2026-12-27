@@ -436,26 +436,6 @@ func recordAttemptTx(ctx context.Context, tx pgx.Tx, deliveryID string, jobID in
 	return err
 }
 
-func (p Prepared) Message(d Delivery) (mail.Message, error) {
-	if !strict.ValidBareEmail(p.to) || (p.replyTo != "" && !strict.ValidBareEmail(p.replyTo)) {
-		return mail.Message{}, ErrRenderFailed
-	}
-	rendered, err := p.rendered.Normalize()
-	if err != nil {
-		return mail.Message{}, ErrRenderFailed
-	}
-	return mail.Message{
-		DeliveryID:      d.ID,
-		To:              p.to,
-		ReplyTo:         p.replyTo,
-		Subject:         rendered.Subject,
-		Text:            rendered.Text,
-		HTML:            rendered.HTML,
-		TemplateName:    d.TemplateName,
-		TemplateVersion: d.TemplateVersion,
-	}, nil
-}
-
 func safeReason(err error, fallback reason.Error) reason.Error {
 	if r, ok := errors.AsType[reason.Error](err); ok && r.Error() != "" {
 		return r

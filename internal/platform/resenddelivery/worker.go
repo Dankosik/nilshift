@@ -47,6 +47,26 @@ func (c Config) lookupConfig() (resend.Config, error) {
 	return lookup, nil
 }
 
+func (c Config) lookupClientError(err error) error {
+	detail, ok := configerr.Details(err)
+	if !ok || !errors.Is(err, resend.ErrConfig) {
+		return err
+	}
+	reason := configerr.Reason(detail.Reason)
+	var issue error
+	switch {
+	case detail.Field == "APIKeyFile":
+		issue = resend.ErrConfig.Field("LookupAPIKeyFile", reason)
+	case detail.Field == "BaseURL" && c.LookupBaseURL != "":
+		issue = resend.ErrConfig.Field("LookupBaseURL", reason)
+	case detail.Field == "CAFile" && c.LookupCAFile != "":
+		issue = resend.ErrConfig.Field("LookupCAFile", reason)
+	default:
+		return err
+	}
+	return configerr.Validation(errors.Join(issue, err))
+}
+
 func (l Local) Main(owner, configFile string) {
 	jobs.Command[Config]{
 		Owner: owner, ConfigFile: configFile,
@@ -87,19 +107,27 @@ func (l Local) prepare(_ context.Context, c Config, life *proc.Scope) (jobs.Asse
 	}
 	reader, err := resendworker.OpenClient(lookup, life)
 	if err != nil {
-		return nil, err
+		return nil, c.lookupClientError(err)
 	}
 	tracker := Tracker{Recipients: recipients, Retrieve: reader.Retrieve}
 	return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-		local := tracker.Outgoing(l, prepared.Sender)
-		local.Register = func(_ context.Context, r *jobs.Registry, count int) error {
+		return tracker.assembleOutgoing(ctx, pool, life, l, prepared, func(_ context.Context, r *jobs.Registry, count int) error {
 			jobs.Register(r, ingest.Queue, count, &subscriber{pool: pool, tracker: tracker})
 			return life.Require(func(check context.Context) error {
 				return jobs.CheckAccessFor(check, pool, "webhook_ingest", "SELECT "+schema.WorkerAccessSQL)
 			})
-		}
-		return local.Assemble(ctx, pool, prepared.Sender, prepared.WorkerCount, prepared.Sender.Timeout(), life)
+		})
 	}, nil
+}
+
+func (t Tracker) assembleOutgoing(
+	ctx context.Context, pool *pgxpool.Pool, life *proc.Scope, source Local,
+	prepared resendworker.Prepared, register func(context.Context, *jobs.Registry, int) error,
+) (*jobs.Registry, error) {
+	sender := prepared.Sender
+	local := t.Outgoing(source, sender)
+	local.Register = register
+	return local.Assemble(ctx, pool, sender, prepared.WorkerCount, sender.Timeout(), life)
 }
 
 type subscriber struct {

@@ -10,6 +10,7 @@ import (
 
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/resendhook"
 )
 
@@ -43,6 +44,17 @@ const (
 	reasonAwaitingBinding   = "awaiting_binding"
 	reasonResendUnavailable = "resend_unavailable"
 )
+
+func blockedRedriveEffect(reason string) ingest.Effect {
+	switch reason {
+	case ReasonNoAuthorizedAttempt:
+		return ingest.Unbound
+	case ReasonMissingProof, ReasonInvalidSourceOrProjection:
+		return ingest.Insufficient
+	default:
+		return ingest.Disputed
+	}
+}
 
 type BindingMode bool
 
