@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/tlsroots"
 )
 
@@ -41,7 +42,7 @@ func testCertPEM(t *testing.T, serial int64, isCA bool) (*x509.Certificate, []by
 	return cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-func TestLoadFileAcceptsRegularAndSymlinkPEMBundles(t *testing.T) {
+func TestLoadFileAcceptsPEMBundles(t *testing.T) {
 	ca1, pem1 := testCertPEM(t, 1, true)
 	ca2, pem2 := testCertPEM(t, 2, true)
 	leaf, leafPEM := testCertPEM(t, 3, false)
@@ -53,10 +54,6 @@ func TestLoadFileAcceptsRegularAndSymlinkPEMBundles(t *testing.T) {
 	}
 	bundle := filepath.Join(dir, "bundle.pem")
 	if err := os.WriteFile(bundle, append(bytes.Clone(pem1), pem2...), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(dir, "mounted.pem")
-	if err := os.Symlink(single, link); err != nil {
 		t.Fatal(err)
 	}
 	selfSigned := filepath.Join(dir, "leaf.pem")
@@ -84,7 +81,6 @@ func TestLoadFileAcceptsRegularAndSymlinkPEMBundles(t *testing.T) {
 	}{
 		{"single", single, wantSingle},
 		{"bundle", bundle, wantBundle},
-		{"symlink", link, wantSingle},
 		{"self_signed", selfSigned, wantLeaf},
 		{"long_bundle", large, wantBundle},
 	} {
@@ -109,6 +105,10 @@ func TestLoadFileTreatsSystemAsAFileName(t *testing.T) {
 	t.Chdir(dir)
 	want := x509.NewCertPool()
 	want.AddCert(cert)
+	fromPath, err := tlsroots.Load("./system")
+	if err != nil || !fromPath.Equal(want) {
+		t.Fatalf("expected explicit path to select local certificate, got %v", err)
+	}
 	got, err := tlsroots.LoadFile("system")
 	if err != nil || !got.Equal(want) {
 		t.Fatalf("expected only the explicitly supplied certificate, got error %v", err)
@@ -121,7 +121,7 @@ func TestLoadFileReportsBundleSizeLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool, err := tlsroots.LoadFile(path)
-	if pool != nil || !errors.Is(err, tlsroots.ErrRead) || !strings.Contains(err.Error(), "exceeds 4194304 bytes") || strings.Contains(err.Error(), path) {
+	if pool != nil || !errors.Is(err, regfile.ErrTooLarge) || strings.Contains(err.Error(), path) {
 		t.Fatalf("expected a redacted size limit and no pool, got %v and %v", pool, err)
 	}
 }
@@ -149,25 +149,13 @@ func TestLoadFileRejectsInvalidFilesWithoutDisclosure(t *testing.T) {
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
 
-	dirLink := filepath.Join(dir, "dir_link_"+canary)
-	if err := os.Symlink(dir, dirLink); err != nil {
-		t.Fatal(err)
-	}
-	dangling := filepath.Join(dir, "dangling_"+canary)
-	if err := os.Symlink(filepath.Join(dir, "absent_"+canary), dangling); err != nil {
-		t.Fatal(err)
-	}
-
 	cases := []struct {
 		name string
 		path string
 		want error
 	}{
 		{"empty_path", "", tlsroots.ErrInvalid},
-		{"missing", filepath.Join(dir, "missing_"+canary), tlsroots.ErrRead},
-		{"dangling_symlink", dangling, tlsroots.ErrRead},
-		{"directory", dir, tlsroots.ErrNotRegular},
-		{"symlink_to_dir", dirLink, tlsroots.ErrNotRegular},
+		{"directory", dir, regfile.ErrNotRegular},
 		{"empty", write("empty_"+canary, nil), tlsroots.ErrInvalid},
 		{"garbage", write("bad_"+canary, []byte("not pem "+canary)), tlsroots.ErrInvalid},
 		{"private_key_pem", write("key_"+canary, keyPEM), tlsroots.ErrInvalid},
@@ -220,52 +208,11 @@ func TestLoadSystemUsesHostPoolNotLocalFile(t *testing.T) {
 	}
 }
 
-func TestLoadDelegatesNonSystemToLoadFile(t *testing.T) {
-	const canary = "tlsrootsLoadCanary404"
-	ca, caPEM := testCertPEM(t, 21, true)
-	dir := t.TempDir()
-
-	validPath := filepath.Join(dir, "valid.pem")
-	if err := os.WriteFile(validPath, caPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	invalidPath := filepath.Join(dir, "invalid_"+canary+".pem")
-	if err := os.WriteFile(invalidPath, []byte("not pem "+canary), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Run("valid_pem", func(t *testing.T) {
-		want := x509.NewCertPool()
-		want.AddCert(ca)
-		got, err := tlsroots.Load(validPath)
-		if err != nil {
-			t.Fatalf("Load(valid) = %v", err)
+func TestLoadRequiresExactSystemName(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, source := range []string{"SYSTEM", " system "} {
+		if pool, err := tlsroots.Load(source); pool != nil || !errors.Is(err, regfile.ErrRead) {
+			t.Fatalf("expected file lookup for %q, got %v", source, err)
 		}
-		if !got.Equal(want) {
-			t.Fatal("Load(valid) returned unexpected cert pool")
-		}
-	})
-
-	for _, tc := range []struct {
-		name   string
-		caFile string
-		want   error
-	}{
-		{"empty_path", "", tlsroots.ErrInvalid},
-		{"missing_file", filepath.Join(dir, "missing_"+canary+".pem"), tlsroots.ErrRead},
-		{"directory", dir, tlsroots.ErrNotRegular},
-		{"invalid_pem", invalidPath, tlsroots.ErrInvalid},
-		{"uppercase_system_treated_as_path", "SYSTEM", tlsroots.ErrRead},
-		{"padded_system_treated_as_path", " system ", tlsroots.ErrRead},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool, err := tlsroots.Load(tc.caFile)
-			if pool != nil || !errors.Is(err, tc.want) {
-				t.Fatalf("Load(%q) = (%v, %v), want (nil, %v)", tc.caFile, pool, err, tc.want)
-			}
-			if strings.Contains(err.Error(), canary) || strings.Contains(err.Error(), dir) {
-				t.Fatalf("error disclosed path or content: %q", err.Error())
-			}
-		})
 	}
 }

@@ -25,10 +25,9 @@ import (
 )
 
 const (
-	ProviderName           = "resend"
-	defaultBaseURL         = "https://api.resend.com"
-	maxResponseHeaderBytes = 10 << 20
-	maxResponseBytes       = 64 << 10
+	ProviderName     = "resend"
+	defaultBaseURL   = "https://api.resend.com"
+	maxResponseBytes = 64 << 10
 )
 
 var ErrConfig = configerr.New(ProviderName)
@@ -88,9 +87,8 @@ func New(cfg Config) (*Client, error) {
 		return nil, ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
 	}
 	httpClient, err := httpclient.New(*baseURL, roots, httpclient.Limits{
-		Timeout:                timeout,
-		MaxResponseHeaderBytes: maxResponseHeaderBytes,
-		MaxResponseBytes:       maxResponseBytes,
+		Timeout:          timeout,
+		MaxResponseBytes: maxResponseBytes,
 	})
 	if err != nil {
 		return nil, ErrConfig.Field("CAFile", configerr.Invalid)

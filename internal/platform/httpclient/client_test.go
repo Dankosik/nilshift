@@ -19,7 +19,7 @@ import (
 )
 
 func limits() httpclient.Limits {
-	return httpclient.Limits{Timeout: 5 * time.Second, MaxResponseHeaderBytes: 1024, MaxResponseBytes: 8}
+	return httpclient.Limits{Timeout: 5 * time.Second, MaxResponseBytes: 8}
 }
 
 func trust(server *httptest.Server) *x509.CertPool {
@@ -82,9 +82,6 @@ func TestConfiguration(t *testing.T) {
 		bounds.Timeout = time.Duration(n)
 		reject(base, roots, bounds)
 		bounds = l
-		bounds.MaxResponseHeaderBytes = n
-		reject(base, roots, bounds)
-		bounds = l
 		bounds.MaxResponseBytes = n
 		reject(base, roots, bounds)
 	}
@@ -121,6 +118,8 @@ func TestRequestDestination(t *testing.T) {
 		"opaque":        func(r *http.Request) { r.URL.Opaque = "//another.test" },
 		"host override": func(r *http.Request) { r.Host = "another.test:" + r.URL.Port() },
 		"host port":     func(r *http.Request) { r.Host = r.URL.Hostname() },
+		"host suffix":   func(r *http.Request) { r.Host = r.URL.Host + ":443" },
+		"fragment":      func(r *http.Request) { r.URL.Fragment = "fragment" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var connections atomic.Int32
@@ -234,7 +233,7 @@ func TestResponseLimit(t *testing.T) {
 	}
 }
 
-func TestResponseHeaderLimit(t *testing.T) {
+func TestRestrictPreservesTransportHeaderLimit(t *testing.T) {
 	for _, proto := range []string{"HTTP/1.1", "HTTP/2.0"} {
 		t.Run(proto, func(t *testing.T) {
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -246,14 +245,27 @@ func TestResponseHeaderLimit(t *testing.T) {
 			}))
 			server.EnableHTTP2 = proto == "HTTP/2.0"
 			server.StartTLS()
-			base, roots := parseURL(t, server.URL), trust(server)
-			l := limits()
-			if resp, err := newClient(t, base, roots, l).Get(server.URL); err == nil {
+			base := parseURL(t, server.URL)
+			raw, ok := server.Client().Transport.(*http.Transport)
+			if !ok {
+				t.Fatal("missing TLS test transport")
+			}
+			client := func(limit int64) *http.Client {
+				t.Helper()
+				tr := raw.Clone()
+				tr.MaxResponseHeaderBytes = limit
+				c, err := httpclient.Restrict(base, tr, limits().Timeout, limits().MaxResponseBytes)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(c.CloseIdleConnections)
+				return c
+			}
+			if resp, err := client(1024).Get(server.URL); err == nil {
 				resp.Body.Close()
 				t.Fatal("accepted oversized headers")
 			}
-			l.MaxResponseHeaderBytes = 8192
-			resp, err := newClient(t, base, roots, l).Get(server.URL)
+			resp, err := client(8192).Get(server.URL)
 			if err != nil {
 				t.Fatal(err)
 			}

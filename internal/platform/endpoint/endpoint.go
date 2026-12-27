@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"errors"
+	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -36,12 +37,9 @@ func parsePort(raw string) (uint16, bool) {
 }
 
 func Target(address string) (string, uint16, error) {
-	if ap, err := Listener(address); err == nil && !ap.Addr().IsUnspecified() {
-		return ap.Addr().String(), ap.Port(), nil
-	}
-	host, rawPort, _ := strings.Cut(address, ":")
+	host, rawPort, err := net.SplitHostPort(address)
 	port, ok := parsePort(rawPort)
-	if !ok || !ValidDNSName(host) {
+	if err != nil || !ok || !ValidTargetHost(host) || net.JoinHostPort(host, rawPort) != address {
 		return "", 0, errTarget
 	}
 	return host, port, nil
@@ -82,20 +80,17 @@ func ValidURLHost(u *url.URL) bool {
 	if u == nil {
 		return false
 	}
+	if u.Port() != "" {
+		_, _, err := Target(u.Host)
+		return err == nil
+	}
 	host := u.Hostname()
 	if !ValidTargetHost(host) {
 		return false
 	}
-	port := u.Port()
 	wantHost := host
 	if strings.Contains(host, ":") {
 		wantHost = "[" + host + "]"
-	}
-	if port != "" {
-		if _, ok := parsePort(port); !ok {
-			return false
-		}
-		wantHost += ":" + port
 	}
 	return u.Host == wantHost
 }

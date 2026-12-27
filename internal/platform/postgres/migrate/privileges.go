@@ -39,6 +39,17 @@ SELECT EXISTS (
     SELECT FROM pg_catalog.pg_class c WHERE c.oid = 'app.identity_sessions'::regclass
 ` + appOnlyTable + `)
 AND EXISTS (
+    SELECT FROM pg_catalog.pg_class c WHERE c.oid = 'app.identity_session_revocations'::regclass
+` + appOnlyTable + `)
+AND EXISTS (
+    SELECT FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'app.identity_session_revocations'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
+        AND pg_get_constraintdef(oid) = 'PRIMARY KEY (issuer, client_id, sid)')
+AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLATE "C") = ARRAY[
+        'client_id text','expires_at timestamp with time zone','issuer text','sid text']
+    FROM pg_catalog.pg_attribute
+    WHERE attrelid = 'app.identity_session_revocations'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
+AND EXISTS (
     SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.identity_sessions'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
         AND pg_get_constraintdef(oid) = 'PRIMARY KEY (cookie_hash)')
@@ -55,14 +66,14 @@ AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLA
     FROM pg_catalog.pg_attribute
     WHERE attrelid = 'app.identity_sessions'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
 AND bool_or(NOT worker) AND bool_and(scoped
-    AND NOT has_table_privilege(login, 'app.identity_sessions', 'TRUNCATE,TRIGGER,MAINTAIN')
-    AND NOT has_any_column_privilege(login, 'app.identity_sessions', 'REFERENCES')
-    AND has_table_privilege(login, 'app.identity_sessions', 'DELETE') = (NOT worker)
-    AND CASE WHEN worker THEN NOT has_any_column_privilege(login, 'app.identity_sessions', 'SELECT,INSERT,UPDATE')
-        ELSE has_table_privilege(login, 'app.identity_sessions', 'SELECT')
-         AND has_table_privilege(login, 'app.identity_sessions', 'INSERT')
-         AND has_table_privilege(login, 'app.identity_sessions', 'UPDATE') END)
-FROM rights`
+    AND NOT has_table_privilege(login, relation, 'TRUNCATE,TRIGGER,MAINTAIN')
+    AND NOT has_any_column_privilege(login, relation, 'REFERENCES')
+    AND has_table_privilege(login, relation, 'DELETE') = (NOT worker)
+    AND CASE WHEN worker THEN NOT has_any_column_privilege(login, relation, 'SELECT,INSERT,UPDATE')
+        ELSE has_table_privilege(login, relation, 'SELECT')
+         AND has_table_privilege(login, relation, 'INSERT')
+         AND has_table_privilege(login, relation, 'UPDATE') END)
+FROM rights CROSS JOIN (VALUES ('app.identity_sessions'), ('app.identity_session_revocations')) AS tables(relation)`
 
 const VerifyInboxSQL = RuntimeRolesSQL + `
 SELECT EXISTS (
@@ -88,15 +99,12 @@ AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLA
 AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attnum) = ARRAY[
         'quarantine_id uuid','logical_consumer text','stream text','stream_generation text','stream_sequence bigint',
         'subject text','original_headers bytea','original_payload bytea','payload_sha256 text','event_id uuid',
-        'failure_class text','failure_code text','first_seen_at timestamp with time zone',
-        'last_seen_at timestamp with time zone','attempt_count bigint','recovery_deadline timestamp with time zone',
+        'failure_code text','first_seen_at timestamp with time zone',
         'resolution_state text']
-        AND bool_and(attnotnull = (attname NOT IN ('event_id','recovery_deadline'))
+        AND bool_and(attnotnull = (attname <> 'event_id')
             AND pg_get_expr(adbin, adrelid) IS NOT DISTINCT FROM CASE attname
                 WHEN 'quarantine_id' THEN 'gen_random_uuid()'
                 WHEN 'first_seen_at' THEN 'clock_timestamp()'
-                WHEN 'last_seen_at' THEN 'clock_timestamp()'
-                WHEN 'attempt_count' THEN '1'
                 WHEN 'resolution_state' THEN $$'investigating'::text$$
             END)
     FROM pg_catalog.pg_attribute
@@ -111,7 +119,7 @@ AND bool_or(worker) AND bool_and(scoped
     AND has_column_privilege(login, attrelid, attnum, 'INSERT') = worker
     AND has_column_privilege(login, attrelid, attnum, 'UPDATE') =
         (worker AND attrelid = 'app.inbox_quarantine'::regclass
-            AND attname IN ('last_seen_at','attempt_count','resolution_state')))
+            AND attname = 'resolution_state'))
 FROM rights CROSS JOIN pg_catalog.pg_attribute
 WHERE attrelid IN ('app.inbox'::regclass, 'app.inbox_quarantine'::regclass)
 AND attnum > 0 AND NOT attisdropped`

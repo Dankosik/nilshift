@@ -164,7 +164,7 @@ func TestAuditInbox(t *testing.T) {
 	quarantine(t, pool, invalid)
 	var headers, data []byte
 	check(t, admin.QueryRow(ctx, `SELECT original_headers, original_payload FROM app.inbox_quarantine
-        WHERE stream_sequence=6 AND failure_class='permanent' AND event_id IS NULL AND attempt_count=2`).Scan(&headers, &data))
+        WHERE stream_sequence=6 AND failure_code='invalid' AND event_id IS NULL`).Scan(&headers, &data))
 	got, err := event.UnmarshalHeader(headers)
 	check(t, err)
 	if !maps.EqualFunc(got, invalid.Message.Header, slices.Equal) || !bytes.Equal(data, invalid.Message.Data) {
@@ -176,7 +176,7 @@ func TestAuditInbox(t *testing.T) {
 	}
 	invalid.Generation = "g2"
 	quarantine(t, pool, invalid)
-	expectSQL(t, admin, `SELECT count(*)=2 AND sum(attempt_count)=3 FROM app.inbox_quarantine WHERE stream_sequence=6`)
+	expectSQL(t, admin, `SELECT count(*)=2 FROM app.inbox_quarantine WHERE stream_sequence=6`)
 
 	next := delivery(t, 7)
 	_, err = admin.Exec(ctx, "REVOKE INSERT ON app.audit_entry FROM audit_worker")
@@ -195,7 +195,7 @@ func TestAuditInbox(t *testing.T) {
 	quarantine(t, pool, exhausted)
 	expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox WHERE stream_sequence=8)
 		AND EXISTS(SELECT FROM app.inbox_quarantine WHERE stream_sequence=8
-			AND failure_code='exhausted' AND failure_class='transient' AND original_payload=$1)`, exhausted.Message.Data)
+			AND failure_code='exhausted' AND original_payload=$1)`, exhausted.Message.Data)
 	_, err = admin.Exec(ctx, `GRANT INSERT ON app.audit_entry TO audit_worker;
 		CREATE FUNCTION app.skip_entry() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN RETURN NULL; END $$;

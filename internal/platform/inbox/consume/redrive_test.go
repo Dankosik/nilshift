@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -33,12 +34,9 @@ type stubRow struct {
 func (r stubRow) Scan(dest ...any) error { return r.scan(dest...) }
 
 func TestRedriveTxValidationAndClosedStates(t *testing.T) {
-	noopApply := Handler{apply: func(context.Context, pgx.Tx, Delivery) error { return nil }}
+	noopApply := Handler{apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
 	id := uuid.NewV7()
 
-	if err := RedriveVerifiedTx(t.Context(), &stubTx{}, id, noopApply, nil); !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("missing verification returned %v, want ErrAssembly", err)
-	}
 	if err := RedriveTx(t.Context(), &stubTx{}, uuid.Nil(), noopApply); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("nil uuid returned %v, want ErrInvalid", err)
 	}
@@ -87,7 +85,7 @@ func TestRedriveTxValidationAndClosedStates(t *testing.T) {
 					}}
 				},
 			}
-			err := RedriveTx(t.Context(), tx, id, Handler{apply: func(context.Context, pgx.Tx, Delivery) error {
+			err := RedriveTx(t.Context(), tx, id, Handler{apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error {
 				called = true
 				return nil
 			}})

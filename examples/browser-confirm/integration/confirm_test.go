@@ -46,7 +46,7 @@ func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 	cluster.Prepare(t, "confirmations", "app")
 	opts := schema.Options()
 	opts.Config = cluster.Config("confirmations_migrator")
-	for _, want := range []int{4, 0} {
+	for _, want := range []int{5, 0} {
 		if applied, err := migrate.Run(ctx, opts); err != nil || applied != want {
 			t.Fatalf("applied %d, want %d, error %v", applied, want, err)
 		}
@@ -92,6 +92,7 @@ func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 		{"SELECT", "employees"},
 		{"INSERT", "confirmations"},
 		{"DELETE", "identity_sessions"},
+		{"DELETE", "identity_session_revocations"},
 	} {
 		if _, err := pool.Exec(ctx, "REVOKE "+revoke.priv+" ON "+revoke.table+" FROM "+role); err != nil {
 			t.Fatal(err)
@@ -193,6 +194,9 @@ func testSite(t *testing.T, pool *pgxpool.Pool, accounts browser.Accounts, confi
 			t.Fatal(err)
 		}
 		t.Cleanup(handlerPool.Close)
+		if err := handlerPool.Ping(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	site := browserapi.Site{

@@ -55,20 +55,17 @@ func AccountID(ctx context.Context) (uuid.UUID, bool) {
 }
 
 func (s *Server) Handler(protected http.Handler) http.Handler {
-	if s == nil || s.pool == nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Referrer-Policy", "no-referrer")
-			reject(w, r, "server", http.StatusServiceUnavailable)
-		})
-	}
 	if protected == nil {
 		protected = http.NotFoundHandler()
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if spec, matched, valid := matchAuthRoute(r, authRoutes, s.settings.Origin); matched {
+		if s == nil || s.pool == nil {
+			reject(w, r, "server", http.StatusServiceUnavailable)
+			return
+		}
+		if spec, matched, valid := matchAuthRoute(r, s.settings.Origin); matched {
 			if !valid {
 				reject(w, r, "route", http.StatusBadRequest)
 				return
@@ -89,9 +86,9 @@ func (s *Server) Handler(protected http.Handler) http.Handler {
 	})
 }
 
-func matchAuthRoute(r *http.Request, specs []authRoute, origin string) (spec authRoute, matched, valid bool) {
+func matchAuthRoute(r *http.Request, origin string) (spec authRoute, matched, valid bool) {
 	clean := path.Clean(r.URL.Path)
-	for _, spec := range specs {
+	for _, spec := range authRoutes {
 		if r.Method == spec.method && clean == spec.path {
 			ok := r.URL.EscapedPath() == spec.path &&
 				(!spec.requireOrigin || ("https://"+r.Host == origin && (r.URL.Scheme == "" || r.URL.Scheme == "https")))
@@ -239,9 +236,9 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		rejectErr(w, r, "account", err)
 		return
 	}
-	cookie, err := s.createSession(ctx, st.PreviousSessionCookieHash, account, principal)
+	cookie, err := s.createSession(ctx, st, account, principal)
 	if err != nil {
-		rejectUnavailable(w, r, "callback", err)
+		rejectErr(w, r, "callback", err)
 		return
 	}
 	clearCookie(w, authCookie)

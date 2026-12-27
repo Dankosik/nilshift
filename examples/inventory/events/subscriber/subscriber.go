@@ -167,8 +167,9 @@ func NewApply(sagaPrincipal uuid.UUID, authorize stock.Authorizer) (inbox.Handle
 	if authorize == nil {
 		return inbox.Handler{}, configerr.ErrAssembly
 	}
-	if sagaPrincipal == uuid.Nil() {
-		return inbox.Handler{}, ErrConfig.Field("SagaPrincipal", configerr.Required)
+	match, err := NewMatch(sagaPrincipal)
+	if err != nil {
+		return inbox.Handler{}, err
 	}
 	return inbox.Handle(Decode, func(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, _ event.Identity, fact Outcome) error {
 		actor := stock.Actor{TenantID: fact.TenantID, PrincipalID: sagaPrincipal}
@@ -200,7 +201,7 @@ func NewApply(sagaPrincipal uuid.UUID, authorize stock.Authorizer) (inbox.Handle
 		default:
 			return err
 		}
-	}), nil
+	}).WithRedriveCheck(match), nil
 }
 
 func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Delivery) (bool, error), error) {
