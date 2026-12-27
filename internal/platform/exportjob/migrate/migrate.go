@@ -1,6 +1,7 @@
 package exportmigrate
 
 import (
+	"example.com/backend/internal/platform/exportjob/schema"
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
@@ -18,10 +19,9 @@ SELECT bool_or(worker) AND bool_or(NOT worker) AND bool_and(scoped
  AND NOT has_column_privilege(login,attrelid,attnum,'REFERENCES')
  AND has_column_privilege(login,attrelid,attnum,'SELECT')
  AND has_column_privilege(login,attrelid,attnum,'INSERT') = (NOT worker AND attname IN (
-    'export_id','tenant_id','user_id','intent_version','input','river_job_id'))
+    ` + schema.ProducerInsertColumns + `))
  AND has_column_privilege(login,attrelid,attnum,'UPDATE') = (worker AND attname IN (
-    'status','generation','lease_until','snapshot_at','finalized_at','expires_at',
-    'result_bytes','size_bytes','cleaned_at','failure_code')))
+    ` + schema.WorkerUpdateColumns + `)))
  AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='app.export_runs'::regclass
     AND contype='p' AND NOT condeferrable AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (export_id)')
  AND EXISTS (SELECT FROM pg_constraint WHERE conrelid='app.export_runs'::regclass

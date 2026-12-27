@@ -17,7 +17,7 @@ type filter struct {
 func TestRestore(t *testing.T) {
 	validations := 0
 	p := exportjob.Profile[filter]{
-		Queue: "statements", Version: 1, Lifetime: 12 * time.Hour, MaxBytes: 512 << 10,
+		Queue: "statements", IntentVersion: 1, ResultTTL: 12 * time.Hour, MaxResultBytes: 512 << 10,
 		Validate: func(f filter) bool {
 			validations++
 			return f.Warehouse != ""

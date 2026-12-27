@@ -27,7 +27,7 @@ type Filter struct {
 
 func Profile() exportjob.Profile[Filter] {
 	return exportjob.Profile[Filter]{
-		Queue: Queue, Version: 1, MaxBytes: MaxCSVBytes, Lifetime: ResultTTL,
+		Queue: Queue, IntentVersion: 1, MaxResultBytes: MaxCSVBytes, ResultTTL: ResultTTL,
 		Validate: func(f Filter) bool { return f.Format == "csv" && (f.Status == "closed" || f.Status == "open") },
 	}
 }
@@ -48,9 +48,7 @@ func insert(ctx context.Context, tx pgx.Tx, id string, jobID int64, actor export
 	return err
 }
 
-type GenerateArgs struct {
-	ExportID string `json:"export_id"`
-}
+type GenerateArgs exportjob.GenerateArgs
 
 func (GenerateArgs) Kind() string { return "tickets_generate_export" }
 

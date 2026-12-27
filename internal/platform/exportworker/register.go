@@ -9,6 +9,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/exportjob"
+	"example.com/backend/internal/platform/exportjob/schema"
 	"example.com/backend/internal/platform/jobs"
 )
 
@@ -33,8 +34,7 @@ func Register[T any](ctx context.Context, pool *pgxpool.Pool, r *jobs.Registry, 
 
 const access = `SELECT has_table_privilege('app.export_runs','SELECT')
  AND (SELECT bool_and(has_column_privilege('app.export_runs',col,'UPDATE'))
- FROM unnest(ARRAY['generation','lease_until','status','snapshot_at','finalized_at',
- 'expires_at','result_bytes','size_bytes','cleaned_at','failure_code']) col)`
+ FROM unnest(ARRAY[` + schema.WorkerUpdateColumns + `]) col)`
 
 func (w Workers[A, R, T]) Register(ctx context.Context, r *jobs.Registry) error {
 	if r == nil || w.Pool == nil || !w.Profile.Valid() || w.Snapshot == nil || w.LockPermission == nil || w.Concurrency < 1 || w.BatchSize < 1 || w.Every < time.Second {

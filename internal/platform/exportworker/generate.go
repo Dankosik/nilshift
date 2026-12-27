@@ -19,7 +19,7 @@ type attempt[T any] struct {
 	actor             exportjob.Actor
 	jobID, generation int64
 	filter            T
-	lifetime          time.Duration
+	resultTTL         time.Duration
 }
 
 func (w Workers[A, R, T]) Generate(ctx context.Context, job *river.Job[A]) error {
@@ -29,14 +29,14 @@ func (w Workers[A, R, T]) Generate(ctx context.Context, job *river.Job[A]) error
 	if err != nil || a.generation == 0 {
 		return w.resolve(ctx, a, "claim", err)
 	}
-	result, err := capture(work, w.Profile.MaxBytes, w.Snapshot, a.actor, a.filter)
+	result, err := capture(work, w.Profile.MaxResultBytes, w.Snapshot, a.actor, a.filter)
 	if err != nil {
 		return err
 	}
 	err = postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		return w.publish(ctx, tx, a, result)
 	})
-	if errors.Is(err, errSuperseded) || errors.Is(err, errExpired) {
+	if errors.Is(err, errSuperseded) || errors.Is(err, errLeaseExpired) {
 		slog.WarnContext(ctx, "export publication rejected", "reason", err.Error(), "job_id", a.jobID, "generation", a.generation)
 		if errors.Is(err, errSuperseded) {
 			return nil
@@ -61,7 +61,7 @@ func (w Workers[A, R, T]) claim(ctx context.Context, job *river.Job[A]) (attempt
 		if err != nil {
 			return err
 		}
-		a.filter, a.lifetime, err = w.Profile.Restore(version, raw)
+		a.filter, a.resultTTL, err = w.Profile.Restore(version, raw)
 		if err != nil {
 			return err
 		}
@@ -85,8 +85,8 @@ func (w Workers[A, R, T]) claim(ctx context.Context, job *river.Job[A]) (attempt
 }
 
 var (
-	errExpired    = errors.New("lease_expired")
-	errSuperseded = errors.New("superseded")
+	errLeaseExpired = errors.New("lease_expired")
+	errSuperseded   = errors.New("superseded")
 )
 
 func (w Workers[A, R, T]) publish(ctx context.Context, tx pgx.Tx, a attempt[T], result outcome) error {
@@ -113,11 +113,11 @@ func (w Workers[A, R, T]) publish(ctx context.Context, tx pgx.Tx, a attempt[T], 
 			expires_at=CASE WHEN @failure='' THEN ts+@ttl::interval END
 		FROM decision WHERE export_id=@id AND river_job_id=@job AND generation=@generation
 			AND status='pending' AND lease_until>ts`, pgx.StrictNamedArgs{
-		"failure": result.failure, "data": result.data, "snapshot": result.at, "ttl": a.lifetime,
+		"failure": result.failure, "data": result.data, "snapshot": result.at, "ttl": a.resultTTL,
 		"id": a.exportID, "job": a.jobID, "generation": a.generation,
 	})
 	if err == nil && tag.RowsAffected() != 1 {
-		return errExpired
+		return errLeaseExpired
 	}
 	return err
 }
@@ -125,7 +125,7 @@ func (w Workers[A, R, T]) publish(ctx context.Context, tx pgx.Tx, a attempt[T], 
 func (w Workers[A, R, T]) resolve(ctx context.Context, a attempt[T], phase string, err error) error {
 	if errors.Is(err, postgres.ErrCommitUnknown) {
 		slog.WarnContext(ctx, "export commit unconfirmed", "reason", "job_commit_unknown", "phase", phase, "job_id", a.jobID, "generation", a.generation)
-	} else if !errors.Is(err, errExpired) {
+	} else if !errors.Is(err, errLeaseExpired) {
 		return err
 	}
 	read, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)

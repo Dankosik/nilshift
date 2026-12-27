@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
+	"example.com/backend/internal/platform/exportjob/schema"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -22,9 +23,9 @@ type (
 func Attach[T any](life *proc.Scope, pool *pgxpool.Pool, p Profile[T]) (Submit[T], error) {
 	const access = `has_table_privilege('app.export_runs','SELECT')
  AND (SELECT bool_and(has_column_privilege('app.export_runs',col,'INSERT'))
- FROM unnest(ARRAY['export_id','tenant_id','user_id','intent_version','input','river_job_id']) col)`
+ FROM unnest(ARRAY[` + schema.ProducerInsertColumns + `]) col)`
 	return AttachWithInsert[GenerateArgs](life, pool, p, access, func(ctx context.Context, tx pgx.Tx, id string, jobID int64, actor Actor, version int64, filter T) error {
-		raw, err := json.Marshal(input[T]{filter, p.Lifetime.Microseconds()})
+		raw, err := json.Marshal(input[T]{Filter: filter, ResultTTLMicros: p.ResultTTL.Microseconds()})
 		if err != nil || len(raw) > maxInputBytes {
 			return postgres.ErrTarget
 		}
@@ -60,6 +61,6 @@ func AttachWithInsert[A GenerateJobArgs, T any](life *proc.Scope, pool *pgxpool.
 		if err != nil {
 			return err
 		}
-		return insert(ctx, tx, id, inserted.Job.ID, actor, p.Version, filter)
+		return insert(ctx, tx, id, inserted.Job.ID, actor, p.IntentVersion, filter)
 	}, nil
 }
