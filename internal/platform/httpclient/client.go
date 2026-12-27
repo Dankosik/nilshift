@@ -104,6 +104,10 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		_ = resp.Body.Close()
+		return nil, errors.New("unexpected HTTP protocol switch")
+	}
 	resp.Body = http.MaxBytesReader(nil, resp.Body, t.maxBytes)
 	return resp, nil
 }

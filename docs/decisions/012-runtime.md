@@ -25,7 +25,7 @@ Establish fail-closed, bounded runtime defaults across HTTP servers, unary gRPC 
 
 * Enforcing strict HTTP/1.1 TLS or synchronous admission limits favors predictable drain and memory bounds over maximum multiplexing; re-qualify protocol negotiation, stream cancellation, and drain behavior before enabling HTTP/2 or streaming RPCs.
 * The provider client adds no retry loop and prevents the transport from recreating a request body for replay. Bodyless requests and protocol recovery can still cause additional sends. Cancellation stops waiting and leaves remote effects uncertain. The operation owner decides whether to retry or reconcile. An SDK that hides response data needed to make this decision requires a different adapter or direct HTTP.
-* Arbitrary destinations, streaming responses and explicit proxies need separate policies. Identity discovery and telemetry export retain their own trust and lifecycle rules.
+* The finite response transport rejects protocol switches because they transfer connection ownership to the caller. Arbitrary destinations, streaming responses and explicit proxies need separate policies. Identity discovery and telemetry export retain their own trust and lifecycle rules.
 * Leaving `GOMEMLIMIT` to deployment templates avoids silent GC thrashing, fixed-percentage OOMs on small containers, and blind spots around non-Go memory; introduce an explicit opt-in cgroup helper only if adopting products deploy into platforms that cannot derive `GOMEMLIMIT` alongside container memory limits.
 
 [Building a service](../building-a-service.md) · [Architecture](../architecture/README.md) · [Graceful shutdown study](../patterns/research/graceful-shutdown.md) · [Timeout budget study](../patterns/research/timeout-budget.md)
