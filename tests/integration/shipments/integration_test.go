@@ -183,8 +183,10 @@ func TestShipmentOwner(t *testing.T) {
 	check(t, err)
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}}
 	defer client.CloseIdleConnections()
-	const secret = "local-exchange-fixture"
-	provider.EnableTokenExchange(clientID, secret, time.Minute, audience)
+	secret := probe.Password()
+	secretFile := dir + "/exchange-secret"
+	check(t, os.WriteFile(secretFile, secret, 0o600))
+	provider.EnableTokenExchange(clientID, string(secret), time.Minute, audience)
 	open := func(target string) string {
 		endpoint := address(t)
 		server := bearerhttp.Config{
@@ -192,7 +194,7 @@ func TestShipmentOwner(t *testing.T) {
 			TLS:    web.TLS{CertFile: cfg.TLS.CertFile, KeyFile: cfg.TLS.KeyFile},
 			Trust:  cfg.Trust, Profile: identity.Profile{ClientID: "customer", Audience: clientID},
 		}
-		exchange := delegation.ExchangerConfig{ClientID: clientID, ClientSecret: secret, Timeout: time.Second, MaxBytes: 8192, Targets: map[string]delegation.Target{"shipments": {Audience: audience}}}
+		exchange := unary.ExchangeConfig{ClientID: clientID, ClientSecretFile: secretFile, Timeout: time.Second, MaxBytes: 8192, Targets: map[string]delegation.Target{"shipments": {Audience: audience}}}
 		dest := unary.Destination{Name: "shipments", TLS: peertest.TLSFiles(dir, peerName), ServerName: "server.test", Peer: rpcclient.Target{Target: target, TimeoutMillis: 1800}}
 		start(t, func(ctx context.Context) error { return portal.Run(ctx, server, exchange, dest) })
 		base := "https://" + endpoint
