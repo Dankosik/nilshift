@@ -415,7 +415,7 @@ func TestExecuteFlagsRedactionAndReasonPrecedence(t *testing.T) {
 			{"worker_config", worker.ErrConfig, 1, "orders worker failed configuration_invalid component=worker\n"},
 			{"jetstream_config", jetstream.ErrConfig, 1, "orders worker failed configuration_invalid component=jetstream\n"},
 			{"access_over_drain", errors.Join(jobs.ErrAccess, jetstream.ErrDrain), 1, "orders worker failed job_access_check_failed\n"},
-			{"unknown_kind_over_drain", errors.Join(jobs.ErrUnknownKind, jetstream.ErrDrain), 1, "orders worker failed job_kind_unregistered, restore a worker with compatible job decoders before retrying\n"},
+			{"unknown_kind_over_drain", errors.Join(jobs.ErrUnknownKind, jetstream.ErrDrain), 1, "orders worker failed job_kind_unregistered, restore a worker with compatible job decoders and queue bindings before retrying\n"},
 			{"unavailable_over_drain", errors.Join(jetstream.ErrUnavailable, jetstream.ErrDrain), 1, "orders worker failed jetstream_unavailable\n"},
 			{"canceled_over_drain", errors.Join(context.Canceled, jetstream.ErrDrain), 1, "orders worker failed startup_canceled\n"},
 			{"startup_timeout", context.DeadlineExceeded, 1, "orders worker failed startup_timeout\n"},

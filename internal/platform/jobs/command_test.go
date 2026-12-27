@@ -239,6 +239,13 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	if err := os.WriteFile(validFile, []byte("Postgres:\n  Address: 127.0.0.1:5432\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	nilPrepared := cmd
+	nilPrepared.Assemble = nil
+	nilPrepared.Prepare = func(context.Context, custom, *proc.Scope) (Assemble, error) { return nil, nil }
+	if err := nilPrepared.serve(t.Context(), []string{"-f", validFile}); !errors.Is(err, ErrRegistry) {
+		t.Fatalf("nil prepared assembly returned %v, want ErrRegistry before pool setup", err)
+	}
+
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	noEnter := Command[custom]{

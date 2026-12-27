@@ -39,7 +39,7 @@ func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job
 		}
 		return err
 	}
-	err := postgres.WriteTx(ctx, pool, func(tx pgx.Tx) error {
+	err := postgres.TransactWithWriteTimeouts(ctx, pool, func(tx pgx.Tx) error {
 		if err := check(ctx, tx, rivertype.JobStateRunning); err != nil {
 			return err
 		}

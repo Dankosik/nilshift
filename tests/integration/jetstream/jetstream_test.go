@@ -412,12 +412,23 @@ func TestConsumerDrift(t *testing.T) {
 
 func TestDrain(t *testing.T) {
 	s := broker.Start(t)
+	runErr := errors.New("subscriber failed")
 	for _, tc := range []struct {
-		name  string
-		force bool
+		name        string
+		drain       func(*jetstream.Client, context.Context) error
+		cancelDrain bool
+		waitForCap  bool
+		want        error
 	}{
-		{name: "graceful", force: false},
-		{name: "forced", force: true},
+		{name: "graceful", drain: (*jetstream.Client).Drain},
+		{name: "forced", drain: (*jetstream.Client).Drain, cancelDrain: true, want: context.Canceled},
+		{name: "bounded_canceled", drain: (*jetstream.Client).DrainBounded, cancelDrain: true, want: jetstream.ErrDrain},
+		{name: "bounded_timeout", drain: (*jetstream.Client).DrainBounded, waitForCap: true, want: jetstream.ErrDrain},
+		{name: "after_run", drain: func(pub *jetstream.Client, ctx context.Context) error {
+			ended, cancel := context.WithCancel(ctx)
+			cancel()
+			return pub.DrainAfterRun(ended, runErr)
+		}, want: runErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pub := open(t, s, broker.Publisher)
@@ -427,8 +438,10 @@ func TestDrain(t *testing.T) {
 			callbackDone := make(chan struct{})
 			var drainWG sync.WaitGroup
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			drainCtx, cancelDrain := context.WithCancel(t.Context())
 			defer func() {
 				cancel()
+				cancelDrain()
 				releaseGate()
 				drainWG.Wait()
 				pub.Conn.Close()
@@ -447,7 +460,7 @@ func TestDrain(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			msg := message(strconv.FormatBool(tc.force))
+			msg := message(tc.name)
 			msg.Reply = inbox
 			if err := pub.Conn.PublishMsg(msg); err != nil {
 				t.Fatal(err)
@@ -458,7 +471,7 @@ func TestDrain(t *testing.T) {
 				t.Fatal("publish confirmation callback did not run")
 			}
 			done := make(chan error, 1)
-			drainWG.Go(func() { done <- pub.Drain(ctx) })
+			drainWG.Go(func() { done <- tc.drain(pub, drainCtx) })
 			_, _ = backoff.Retry(ctx, func() (struct{}, error) {
 				if pub.Conn.IsDraining() {
 					return struct{}{}, nil
@@ -473,21 +486,21 @@ func TestDrain(t *testing.T) {
 				t.Fatal("Drain returned during the active callback", err)
 			default:
 			}
-			if tc.force {
-				cancel()
-				err := <-done
-				releaseGate()
-				if !errors.Is(err, context.Canceled) {
-					t.Fatal("forced drain", err)
-				}
-			} else {
-				releaseGate()
-				err := <-done
-				cancel()
-				if err != nil {
-					t.Fatal(err)
-				}
+			if tc.cancelDrain {
+				cancelDrain()
 			}
+			if !tc.cancelDrain && !tc.waitForCap {
+				releaseGate()
+			}
+			select {
+			case err := <-done:
+				if err != tc.want {
+					t.Fatalf("drain error = %v, want %v", err, tc.want)
+				}
+			case <-ctx.Done():
+				t.Fatal("drain exceeded the shutdown budget")
+			}
+			releaseGate()
 			select {
 			case <-callbackDone:
 			case <-time.After(2 * time.Second):
@@ -518,6 +531,9 @@ func TestDrain(t *testing.T) {
 	}
 	if err := pub.Drain(ctx); !errors.Is(err, jetstream.ErrDrain) {
 		t.Fatalf("Drain on already-closed connection = %v, want ErrDrain", err)
+	}
+	if err := pub.DrainAfterRun(ctx, runErr); !errors.Is(err, runErr) || !errors.Is(err, jetstream.ErrDrain) {
+		t.Fatalf("DrainAfterRun on already-closed connection = %v, want run and drain errors", err)
 	}
 }
 

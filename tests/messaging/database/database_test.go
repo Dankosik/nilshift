@@ -238,7 +238,7 @@ func TestWorkerWriteTimeouts(t *testing.T) {
 	check(t, err)
 	pid := conn.Conn().PgConn().PID()
 	wait, stop := context.WithTimeout(ctx, 25*time.Millisecond)
-	err = postgres.WriteTx(wait, pool, func(pgx.Tx) error { return errors.New("acquired occupied pool") })
+	err = postgres.TransactWithWriteTimeouts(wait, pool, func(pgx.Tx) error { return errors.New("acquired occupied pool") })
 	stop()
 	conn.Release()
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -255,7 +255,7 @@ func TestWorkerWriteTimeouts(t *testing.T) {
 			return nil
 		}
 	}
-	check(t, postgres.WriteTx(ctx, pool, settings("810ms", "920ms")))
+	check(t, postgres.TransactWithWriteTimeouts(ctx, pool, settings("810ms", "920ms")))
 	check(t, postgres.Transact(ctx, pool, settings("75ms", "250ms")))
 }
 

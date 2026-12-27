@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
@@ -84,12 +83,7 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 			if client == nil {
 				return nil
 			}
-			drain, cancel := context.WithTimeout(ctx, time.Second)
-			defer cancel()
-			if client.Drain(drain) != nil {
-				return jetstream.ErrDrain
-			}
-			return nil
+			return client.DrainBounded(ctx)
 		}); err != nil {
 			return nil, err
 		}

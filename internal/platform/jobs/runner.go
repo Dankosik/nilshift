@@ -1,0 +1,246 @@
+package jobs
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/worker"
+)
+
+const (
+	softStopTimeout = time.Second
+	drainTimeout    = 3 * time.Second
+)
+
+type Assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error)
+
+type Runner struct {
+	Ready        func(context.Context) bool
+	BeforeIntake worker.BeforeIntake
+}
+
+func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
+	return (Runner{}).Run(ctx, pool, r)
+}
+
+func (runner Runner) Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
+	startup, cancel := worker.StartupContext(ctx)
+	defer cancel()
+	run, err := runner.prepare(startup, pool, r)
+	if err != nil {
+		return err
+	}
+	return run(ctx, cancel)
+}
+
+func RunManaged(ctx context.Context, opts worker.Options, assemble Assemble) error {
+	return (Runner{}).RunManaged(ctx, opts, assemble)
+}
+
+func (runner Runner) RunManaged(ctx context.Context, opts worker.Options, assemble Assemble) error {
+	if assemble == nil {
+		return ErrRegistry
+	}
+	return worker.RunManaged(ctx, opts, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
+		return runner.prepareRegistry(startup, pool, life, opts.CheckAccess, assemble)
+	})
+}
+
+func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) error {
+	return (Runner{}).RunWithPool(ctx, pool, assemble)
+}
+
+func (runner Runner) RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if pool == nil || assemble == nil {
+		return ErrRegistry
+	}
+	startup, cancel := worker.StartupContext(ctx)
+	defer cancel()
+	var run worker.Launch
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		var err error
+		run, err = runner.prepareRegistry(startup, pool, life, nil, assemble)
+		return err
+	})
+	defer func() {
+		resources.Stop()
+		if errors.Is(err, ErrDrainTimeout) {
+			return
+		}
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer stop()
+		if closeErr := resources.Close(cleanup); closeErr != nil {
+			if err != nil {
+				err = &proc.StartupError{Primary: err, Cleanup: closeErr}
+			} else {
+				err = closeErr
+			}
+		}
+	}()
+	if err != nil {
+		return cmp.Or(startup.Err(), err)
+	}
+	if err := resources.CheckAccess(startup); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, resources.Stop)
+	defer stop()
+	return run(ctx, cancel)
+}
+
+func (runner Runner) prepareRegistry(startup context.Context, pool *pgxpool.Pool, life *proc.Scope, check func(context.Context, *pgxpool.Pool) error, assemble Assemble) (worker.Launch, error) {
+	r, err := assemble(startup, pool, life)
+	if err != nil {
+		return nil, err
+	}
+	ready := runner.Ready
+	runner.Ready = func(ctx context.Context) bool {
+		return (check == nil || check(ctx, pool) == nil) && life.CheckAccess(ctx) == nil && (ready == nil || ready(ctx))
+	}
+	return runner.prepare(startup, pool, r)
+}
+
+func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Registry) (worker.Launch, error) {
+	if err := startup.Err(); err != nil {
+		return nil, err
+	}
+	if r == nil || r.invalid || len(r.queues) == 0 || pool == nil {
+		return nil, ErrRegistry
+	}
+	softStop, totalDrain := softStopTimeout, drainTimeout
+	if r.softStop != 0 || r.totalDrain != 0 {
+		if r.softStop <= 0 || r.totalDrain <= r.softStop {
+			return nil, ErrRegistry
+		}
+		softStop, totalDrain = r.softStop, r.totalDrain
+	}
+	cleaner := new(riverCleanerLogHandler)
+	client, err := r.newClient(pool, softStop, cleaner)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.access(startup, pool); err != nil {
+		return nil, err
+	}
+	if err := r.checkKinds(startup, pool); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, started func()) error {
+		if err := startup.Err(); err != nil {
+			return err
+		}
+		signal := worker.NewReadiness(ctx)
+		if runner.BeforeIntake != nil {
+			if err := runner.BeforeIntake(startup, signal.Ready); err != nil || startup.Err() != nil {
+				signal.Close()
+				return cmp.Or(startup.Err(), err)
+			}
+		}
+		cleaner.reportRetention(ctx, pool.Config().ConnConfig.Database, client, r.effectiveCompletedRetention())
+		process := riverProcess{
+			client: client, pool: pool, totalDrain: totalDrain, signal: signal,
+			ready: func(probe context.Context) bool {
+				return r.access(probe, pool) == nil && (r.Ready == nil || r.Ready(probe)) &&
+					(runner.Ready == nil || runner.Ready(probe))
+			},
+		}
+		return process.serve(ctx, startup, started)
+	}, nil
+}
+
+type riverProcess struct {
+	client     *river.Client[pgx.Tx]
+	pool       *pgxpool.Pool
+	totalDrain time.Duration
+	signal     *worker.Readiness
+	ready      func(context.Context) bool
+}
+
+func (p riverProcess) serve(ctx, startup context.Context, notify func()) error {
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	started := make(chan error, 1)
+	go func() {
+		start := time.Now()
+		err := p.client.Start(run)
+		obs := postgres.Observer{Pool: p.pool, Message: "jobs_database"}
+		started <- obs.Observe(startup, "river_start", start, err)
+	}()
+	var startupErr error
+	var pendingStart <-chan error
+	select {
+	case err := <-started:
+		if err != nil {
+			p.signal.Close()
+			return startupError(startup, err)
+		}
+		startupErr = startup.Err()
+	case <-startup.Done():
+		startupErr = startup.Err()
+		pendingStart = started
+	}
+	if startupErr == nil {
+		notify()
+		stopped := p.client.Stopped()
+		p.signal.Start(func(probe context.Context) bool {
+			return running(stopped) && p.ready(probe) && running(stopped)
+		})
+		select {
+		case <-stopped:
+		case <-ctx.Done():
+		}
+	}
+	readinessDrained := p.signal.Close()
+	cancel()
+	return p.drain(pendingStart, readinessDrained, startupErr)
+}
+
+func (p riverProcess) drain(pendingStart <-chan error, readinessDrained <-chan struct{}, startupErr error) error {
+	drainFailure := ErrDrainTimeout
+	if startupErr != nil {
+		drainFailure = &proc.StartupError{Primary: startupErr, Cleanup: ErrDrainTimeout}
+	}
+	timer := time.NewTimer(p.totalDrain)
+	defer timer.Stop()
+	if pendingStart != nil {
+		select {
+		case err := <-pendingStart:
+			if err != nil {
+				return startupErr
+			}
+		case <-timer.C:
+			return drainFailure
+		}
+	}
+	select {
+	case <-p.client.Stopped():
+	case <-timer.C:
+		return drainFailure
+	}
+	select {
+	case <-readinessDrained:
+		return startupErr
+	case <-timer.C:
+		return drainFailure
+	}
+}
+
+func running(stopped <-chan struct{}) bool {
+	select {
+	case <-stopped:
+		return false
+	default:
+		return true
+	}
+}

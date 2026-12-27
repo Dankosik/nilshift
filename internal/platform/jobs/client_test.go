@@ -309,7 +309,7 @@ func TestStartupReasonDistinguishesInterruptionsFromDependencyFailures(t *testin
 		{"config", jobs.ErrConfig, "configuration_invalid component=worker"},
 		{"worker_config", worker.ErrConfig, "configuration_invalid component=worker"},
 		{"registry", jobs.ErrRegistry, "job_registry_invalid"},
-		{"unknown_kind", jobs.ErrUnknownKind, "job_kind_unregistered, restore a worker with compatible job decoders before retrying"},
+		{"unknown_kind", jobs.ErrUnknownKind, "job_kind_unregistered, restore a worker with compatible job decoders and queue bindings before retrying"},
 		{"access", jobs.ErrAccess, "job_access_check_failed"},
 		{"drain_timeout", jobs.ErrDrainTimeout, "job_drain_timeout"},
 		{"canceled", context.Canceled, "startup_canceled"},

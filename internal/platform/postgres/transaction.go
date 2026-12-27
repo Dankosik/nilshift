@@ -190,7 +190,7 @@ func Transact(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) 
 	return transact(ctx, tx, work)
 }
 
-func WriteTx(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) error {
+func TransactWithWriteTimeouts(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) error {
 	if pool == nil {
 		return ErrTarget
 	}
