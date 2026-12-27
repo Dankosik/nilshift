@@ -73,10 +73,12 @@ func Register[T river.JobArgs](registry *jobs.Registry, queue string, w *Reconci
 		if err != nil {
 			outcome = err.Error()
 		}
-		fields := []any{"job_id", job.ID, "attempt", job.Attempt, "outcome", outcome,
+		fields := []any{
+			"job_id", job.ID, "attempt", job.Attempt, "outcome", outcome,
 			"deleting", w.prepared.deleting, "expired", report.Expired, "oldest_due_seconds", report.OldestDueSeconds,
 			"pages", report.Pages, "candidates", len(report.Candidates), "deleted", report.Deleted, "discrepancies", report.Discrepancies,
-			"complete", report.Complete, "last_complete", report.LastComplete}
+			"complete", report.Complete, "last_complete", report.LastComplete,
+		}
 		if report.DatabaseStage != "" {
 			fields = append(fields, "database_stage", string(report.DatabaseStage))
 		}
