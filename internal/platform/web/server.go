@@ -87,6 +87,10 @@ func WithReady(checks ...func(context.Context) bool) Option {
 	}
 }
 
+func (s *Server) Require(check func(context.Context) error) {
+	s.ready = append(s.ready, func(ctx context.Context) bool { return check(ctx) == nil })
+}
+
 func WithoutProbes() Option {
 	return func(o *options) {
 		o.withoutProbes = true

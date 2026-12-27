@@ -1,0 +1,86 @@
+package pgapi
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry"
+	"example.com/backend/internal/platform/web"
+)
+
+type Config struct {
+	service.Server `yaml:",inline"`
+	TLS            web.TLS           `yaml:"TLS"`
+	Postgres       postgres.Config   `yaml:"Postgres"`
+	Telemetry      *telemetry.Config `yaml:"Telemetry"`
+}
+
+type LocalConfig struct {
+	service.LocalConfig `yaml:",inline"`
+	Postgres            postgres.Config   `yaml:"Postgres"`
+	Telemetry           *telemetry.Config `yaml:"Telemetry"`
+}
+
+func (c Config) base() Config            { return c }
+func (c LocalConfig) local() LocalConfig { return c }
+
+type Profile struct {
+	Owner          string
+	ServiceName    string
+	StartupTimeout time.Duration
+	Role           Role
+}
+
+type Mount[C any] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) error
+
+func HTTPS[C interface {
+	base() Config
+	Validate() error
+}](profile Profile, mount Mount[C]) {
+	Command(profile.Owner, func(ctx context.Context, c C) error {
+		cfg := c.base()
+		if err := web.ValidateHTTPS(cfg.Server); err != nil {
+			return err
+		}
+		option, err := web.PrepareTLS(cfg.TLS)
+		if err != nil {
+			return err
+		}
+		return serve(ctx, profile, cfg, c, mount, option)
+	})
+}
+
+func Local[C interface {
+	local() LocalConfig
+	Validate() error
+}](ctx context.Context, profile Profile, c C, mount Mount[C]) error {
+	if err := c.Validate(); err != nil {
+		return configerr.Validation(err)
+	}
+	cfg := c.local()
+	if err := cfg.LocalConfig.Validate(); err != nil {
+		return err
+	}
+	return serve(ctx, profile, Config{Server: web.LocalServer(cfg.LocalConfig), Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}, c, mount, web.WithNoStore())
+}
+
+func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C], option web.Option) error {
+	if p.Role == "" || mount == nil {
+		return configerr.ErrAssembly
+	}
+	opts := Options{Owner: p.Owner, ServiceName: p.ServiceName, StartupTimeout: p.StartupTimeout, Role: p.Role, Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}
+	return Run(ctx, opts, func(_ context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+		mux := http.NewServeMux()
+		if err := mount(mux, pool, c, life); err != nil {
+			return nil, err
+		}
+		return web.New(cfg.Server, mux, option)
+	})
+}

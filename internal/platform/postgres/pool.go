@@ -194,6 +194,22 @@ func acquireError(ctx, wait context.Context) error {
 }
 
 func runtimePool(ctx context.Context, owner, login string, cfg Config) (*pgxpool.Pool, error) {
+	open, err := prepareRuntimePool(ctx, owner, login, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return open()
+}
+
+func PreparePool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
+	return prepareRuntimePool(ctx, owner, owner+"_app", cfg)
+}
+
+func PrepareReaderPool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
+	return prepareRuntimePool(ctx, owner, owner+"_reader", cfg)
+}
+
+func prepareRuntimePool(ctx context.Context, owner, login string, cfg Config) (func() (*pgxpool.Pool, error), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -222,7 +238,12 @@ func runtimePool(ctx context.Context, owner, login string, cfg Config) (*pgxpool
 		verified.Store(true)
 		return nil
 	}
-	return pgxpool.NewWithConfig(ctx, poolCfg)
+	return func() (*pgxpool.Pool, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return pgxpool.NewWithConfig(ctx, poolCfg)
+	}, nil
 }
 
 func CheckPredicate(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
