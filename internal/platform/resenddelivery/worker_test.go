@@ -53,7 +53,7 @@ func TestLookupNeedsSeparateCredentialsBeforeDatabaseAccess(t *testing.T) {
 	}
 	cfg.LookupCAFile = dir + "/missing-ca"
 	err = local.Run(t.Context(), pool, cfg)
-	if detail, ok := configerr.Details(err); !ok || detail.Field != "LookupCAFile" || detail.Reason != configerr.Conflict {
+	if detail, ok := configerr.Details(err); !ok || detail.Field != "LookupCAFile" || detail.Reason != string(configerr.Conflict) {
 		t.Fatalf("lookup CA override without a URL: %v", err)
 	}
 	cfg.LookupBaseURL = "https://lookup.example.test"
