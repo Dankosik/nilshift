@@ -58,6 +58,19 @@ func TestStandaloneLibraryAdoptionModes(t *testing.T) {
 	}
 }
 
+func copyTelemetryMailTypes(t *testing.T, root, dir string) {
+	t.Helper()
+	const mail = "internal/platform/mail"
+	for _, pkg := range []string{"internal", "resend"} {
+		check(t, os.CopyFS(filepath.Join(dir, mail, pkg), os.DirFS(filepath.Join(root, mail, pkg))))
+	}
+	files, err := filepath.Glob(filepath.Join(root, mail, "*.go"))
+	check(t, err)
+	for _, file := range files {
+		write(t, filepath.Join(dir, mail, filepath.Base(file)), read(t, file))
+	}
+}
+
 func copyInstrumentation(t *testing.T, root, dir string) {
 	t.Helper()
 	for _, pkg := range []string{"correlation", "otelmetric", "oteltest", "oteltrace", "otelviews"} {

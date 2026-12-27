@@ -52,7 +52,7 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 	const mailPkg = "example.org/acme/internal/platform/mail"
 	const mailJob = "example.org/acme/internal/platform/mailjob"
 	for _, name := range deps {
-		if (name == jobs || strings.HasPrefix(name, jobs+"/")) && name != jobs+"/enqueue" {
+		if (name == jobs || strings.HasPrefix(name, jobs+"/")) && name != jobs+"/enqueue" && name != jobs+"/producer" {
 			t.Fatalf("producer API pulled in %s", name)
 		} else if (name == mailPkg || strings.HasPrefix(name, mailPkg+"/")) && name != mailPkg+"/enqueue" {
 			t.Fatalf("producer API pulled in %s", name)
@@ -60,7 +60,7 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 	}
 	const platform = "example.org/acme/internal/platform/"
 	deps.Reject(t, platform+"delegation", platform+"delegation/", platform+"peer", platform+"peer/")
-	if deps.Has(jobs+"/enqueue") != (profile != "") {
+	if deps.Has(jobs+"/enqueue") != (profile != "") || deps.Has(jobs+"/producer") != (profile != "") {
 		t.Fatal("unexpected enqueue dependency")
 	}
 	if deps.Has(mailPkg+"/enqueue") != (profile == "jobs") || deps.Has(mailJob) != (profile == "jobs") {
@@ -95,6 +95,9 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 	platform := invitationPlatform()
 	product := []string{"api", "cmd", "internal", "notice", "migrations"}
 	files := []string{"migrations.go", "verify.sql"}
+	if profile != "jobs" {
+		copyTelemetryMailTypes(t, l.root, l.checkout)
+	}
 	switch profile {
 	case "jobs":
 		product = append(product, "jobs/api", "jobs/cmd", "jobs/intent", "jobs/internal", "jobs/mailapi",

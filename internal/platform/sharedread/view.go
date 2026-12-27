@@ -133,7 +133,7 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	if raw == "" {
 		return zero, ErrConfig
 	}
-	ch := v.load(raw, key) //nolint:contextcheck // Shared work has its own deadline and never inherits reader values.
+	ch := v.load(raw, key)
 	var res singleflight.Result
 	select {
 	case <-ctx.Done():
