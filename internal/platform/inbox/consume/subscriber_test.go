@@ -229,14 +229,10 @@ func TestIncompleteHandlerCannotConsume(t *testing.T) {
 		return nil
 	}
 	decodeDelivery := func(d Delivery) (event.Identity, int, error) { return decode(d.Message) }
-	stage := func(context.Context, pgx.Tx, Delivery, event.Identity, int) (Delivery, bool, error) {
-		t.Fatal("incomplete handler reached staging")
-		return Delivery{}, false, nil
-	}
 	for _, h := range []Handler{
 		{},
 		Handle(nil, effect), Handle(decode, nil),
-		HandleStaged(nil, stage, effect), HandleStaged(decodeDelivery, nil, effect), HandleStaged(decodeDelivery, stage, nil),
+		HandleOrdered(nil, effect), HandleOrdered(decodeDelivery, nil),
 	} {
 		if err := Process(t.Context(), &pgxpool.Pool{}, Delivery{Final: true}, h); !errors.Is(err, configerr.ErrAssembly) {
 			t.Fatalf("incomplete handler = %v, want assembly failure before database access", err)

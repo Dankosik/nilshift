@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"math"
 	"time"
 	"uuid"
 
@@ -75,97 +74,18 @@ func New(pool *pgxpool.Pool) (*Store, error) {
 	return &Store{pool: pool, inserter: client}, nil
 }
 
-func retainedDelivery(raw []byte, logical string) (inbox.Delivery, bool) {
-	var d inbox.Delivery
-	if json.Unmarshal(raw, &d) != nil || logical == "" || d.LogicalConsumer != logical ||
-		d.Stream != drafted.Destination || d.Generation == "" || d.Sequence == 0 || d.Sequence > math.MaxInt64 ||
-		d.Message.Data == nil {
-		return inbox.Delivery{}, false
-	}
-	return d, true
-}
-
 func (s *Store) Handler() inbox.Handler {
-	return inbox.HandleStaged(decode, stage, s.apply)
-}
-
-func stage(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) (inbox.Delivery, bool, error) {
-	tag, err := tx.Exec(ctx, `INSERT INTO app.projection_changes
-		(logical_consumer, event_id, entity, revision, delivery)
-		VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, d.LogicalConsumer, id.ID, id.Entity, id.Revision, d)
-	if err != nil {
-		return inbox.Delivery{}, false, err
-	}
-	if tag.RowsAffected() == 0 {
-		original, applied, err := loadRetainedChange(ctx, tx, d, id)
-		if err != nil || applied {
-			return inbox.Delivery{}, false, err
-		}
-		d = original
-	}
-	return readyChange(ctx, tx, d, id, payload)
-}
-
-func loadRetainedChange(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity) (inbox.Delivery, bool, error) {
-	var raw []byte
-	var status string
-	err := tx.QueryRow(ctx, `SELECT delivery, status FROM app.projection_changes
-		WHERE logical_consumer=$1 AND event_id=$2 AND entity=$3 AND revision=$4 FOR UPDATE`,
-		d.LogicalConsumer, id.ID, id.Entity, id.Revision).Scan(&raw, &status)
-	if errors.Is(err, pgx.ErrNoRows) || status == "conflict" {
-		return inbox.Delivery{}, false, inbox.ErrConflict
-	}
-	if err != nil {
-		return inbox.Delivery{}, false, err
-	}
-	original, ok := retainedDelivery(raw, d.LogicalConsumer)
-	if !ok {
-		return inbox.Delivery{}, false, inbox.ErrConflict
-	}
-	saved, _, err := decode(original)
-	if err != nil || saved != id {
-		return inbox.Delivery{}, false, inbox.ErrConflict
-	}
-	if status == "applied" {
-		found, err := d.Match(ctx, tx, id)
-		if err == nil && !found {
-			return inbox.Delivery{}, false, inbox.ErrConflict
-		}
-		return inbox.Delivery{}, true, err
-	}
-	return original, false, nil
-}
-
-func readyChange(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) (inbox.Delivery, bool, error) {
-	if id.Revision > 1 {
-		var current int64
-		var product string
-		var quantity int32
-		err := tx.QueryRow(ctx, `SELECT revision, product_id::text, quantity FROM app.projection
-			WHERE logical_consumer=$1 AND entity=$2 FOR UPDATE`, d.LogicalConsumer, id.Entity).
-			Scan(&current, &product, &quantity)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return d, false, nil
-		}
-		if err != nil {
-			return d, false, err
-		}
-		if current < id.Revision-1 {
-			return d, false, nil
-		}
-		if current != id.Revision-1 || product != payload.GetProductId() || quantity == payload.GetQuantity() {
-			return d, false, inbox.ErrConflict
-		}
-	}
-	return d, true, nil
+	return inbox.HandleOrdered(decode, s.apply)
 }
 
 func (s *Store) apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
-	tag, err := tx.Exec(ctx, `INSERT INTO app.projection AS p
-			(logical_consumer, entity, product_id, quantity, revision) VALUES ($1,$2,$3,$4,$5)
-			ON CONFLICT (logical_consumer,entity) DO UPDATE SET
-				quantity=excluded.quantity, revision=excluded.revision
-			WHERE p.revision=excluded.revision-1`,
+	query := `UPDATE app.projection SET quantity=$4, revision=$5
+		WHERE logical_consumer=$1 AND entity=$2 AND product_id=$3 AND quantity<>$4 AND revision=$5-1`
+	if id.Revision == 1 {
+		query = `INSERT INTO app.projection (logical_consumer, entity, product_id, quantity, revision)
+			VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`
+	}
+	tag, err := tx.Exec(ctx, query,
 		d.LogicalConsumer, id.Entity, payload.GetProductId(), payload.GetQuantity(), id.Revision)
 	if err != nil {
 		return err

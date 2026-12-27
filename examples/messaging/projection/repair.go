@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/examples/messaging/internal/drafted"
 	v1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
@@ -16,7 +17,7 @@ import (
 var ErrPending = errors.New("projection predecessor pending")
 
 func (s *Store) Redrive(ctx context.Context, caseID uuid.UUID) error {
-	handler := inbox.HandleStaged(decode, stage, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
+	handler := inbox.HandleOrdered(decode, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
 		if err := s.apply(ctx, tx, d, id, payload); err != nil {
 			return err
 		}
@@ -48,11 +49,9 @@ func (s *Store) Repair(ctx context.Context, logical string) (bool, error) {
 	var blocked inbox.Reason
 	err := inbox.Transact(ctx, s.pool, func(tx pgx.Tx) error {
 		var item pendingChange
-		err := tx.QueryRow(ctx, `SELECT c.event_id::text, c.entity::text,
-			c.revision, c.delivery FROM app.projection_changes c
-			JOIN app.projection p USING (logical_consumer, entity)
-			WHERE c.logical_consumer=$1 AND c.status='pending' AND c.revision-1=p.revision
-			ORDER BY c.received_at, c.event_id LIMIT 1 FOR UPDATE OF c SKIP LOCKED`, logical).
+		err := tx.QueryRow(ctx, `SELECT event_id::text, entity::text, revision, delivery
+			FROM app.inbox_revisions WHERE logical_consumer=$1 AND status='pending' AND ready
+			ORDER BY received_at, event_id LIMIT 1 FOR UPDATE SKIP LOCKED`, logical).
 			Scan(&item.eventID, &item.entity, &item.revision, &item.raw)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -82,7 +81,7 @@ func (s *Store) repairChange(ctx context.Context, tx pgx.Tx, logical string, ite
 		}
 		return reason, nil
 	}
-	d, ok := retainedDelivery(item.raw, logical)
+	d, ok := inbox.RestoreDelivery(item.raw, logical, drafted.Destination)
 	if !ok {
 		return block(inbox.Conflict)
 	}
@@ -105,7 +104,7 @@ func (s *Store) repairChange(ctx context.Context, tx pgx.Tx, logical string, ite
 			return "", err
 		}
 		err = pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
-			return inbox.HandleStaged(decode, readyChange, s.apply).ApplyTx(ctx, sub, d)
+			return s.Handler().ApplyTx(ctx, sub, d)
 		})
 		if !errors.Is(err, inbox.ErrConflict) {
 			return "", err
