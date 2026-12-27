@@ -144,9 +144,7 @@ func CanInviteEmail(email string) bool {
 		result(t, client, "TestRolloutCommitLossDrain")
 		expectExit(t, v1Relay, 0)
 		logs := i.output(t, v1Relay)
-		if !strings.Contains(logs, "invitations phase=users_done acquired=0") {
-			t.Fatal("missing drained users_done phase in v1 logs")
-		}
+		assertShutdownPhases(t, logs, "invitations", standardShutdownPhases...)
 		requireHTTPEvent(t, logs, httpLogEvent{
 			Status: 500, Code: "outcome_unknown",
 			OpRef: refB, OpOutcome: "unknown",

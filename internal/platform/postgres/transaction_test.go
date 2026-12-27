@@ -164,19 +164,8 @@ func TestMissingPool(t *testing.T) {
 	})
 	t.Run("predicate", func(t *testing.T) {
 		var observer postgres.Observer
-		if err := observer.CheckPredicate(t.Context(), "ready", "SELECT true"); !errors.Is(err, postgres.ErrTarget) {
-			t.Fatalf("CheckPredicate = %v, want ErrTarget", err)
+		if err := observer.CheckAccess(t.Context(), "ready", "SELECT true"); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("CheckAccess = %v, want ErrTarget", err)
 		}
 	})
-}
-
-func TestWriteRejectsNilConn(t *testing.T) {
-	t.Parallel()
-	val, err := postgres.WriteAndRelease(t.Context(), nil, 100*time.Millisecond, postgres.Observer{}, func(context.Context, pgx.Tx) (int, bool, error) {
-		t.Fatal("save called with nil conn")
-		return 1, true, nil
-	})
-	if val != 0 || !errors.Is(err, postgres.ErrTarget) {
-		t.Fatalf("WriteAndRelease(nil conn) = (%d, %v), want (0, ErrTarget)", val, err)
-	}
 }

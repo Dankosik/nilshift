@@ -83,7 +83,7 @@ func TestPollingDeadlineUpgrade(t *testing.T) {
 	pgtest.AwaitSQLWhileRunning(t, db, proc, 5*time.Second, time.Millisecond, `SELECT EXISTS (
 		SELECT FROM pg_locks WHERE relation='app.payments'::regclass
 		AND mode='AccessExclusiveLock' AND NOT granted)`)
-	check(t, postgres.CheckPredicate(ctx, app, "SELECT count(payment_id)=4 FROM app.payments"))
+	check(t, postgres.CheckAccess(ctx, app, "SELECT count(payment_id)=4 FROM app.payments"))
 	if proc.Wait() == nil || strings.TrimSpace(proc.Stderr()) != "migration_failed" {
 		t.Fatalf("upgrade under a competing write: %q", proc.Output())
 	}
@@ -202,14 +202,6 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					apply(opts, 5+tc.wantPublications)
 				}
 				apply(opts, 0)
-				if installation == "upgrade" {
-					tag, err := db.Exec(ctx, `DELETE FROM migrations.applied_checksums
-						WHERE version=(SELECT max(version_id) FROM migrations.goose_db_version)`)
-					check(t, err)
-					if tag.RowsAffected() != 1 {
-						t.Fatal("expected one interrupted checksum write")
-					}
-				}
 				other := tc.opposite
 				other.Config = opts.Config
 				if n, err := migrate.Run(ctx, other); n != 0 || !errors.Is(err, migrate.ErrHistory) {

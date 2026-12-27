@@ -144,17 +144,21 @@ func (c *Client) Retrieve(ctx context.Context, intentID string) (*stripe.Payment
 	return intent, nil
 }
 
+const (
+	confirmationMethod = "manual"
+	captureMethod      = "automatic"
+)
+
 func (c *Client) Create(ctx context.Context, paymentID string, amount int64, currency string) (*stripe.PaymentIntent, error) {
 	if c == nil || !c.write || !strict.ValidUUID(paymentID) || amount <= 0 || currency == "" {
 		return nil, ErrAccount
 	}
-	terms := createTerms(amount, currency)
 	params := &stripe.PaymentIntentCreateParams{
-		Amount:                    &terms.amount,
-		Currency:                  &terms.currency,
+		Amount:                    &amount,
+		Currency:                  new(strings.ToLower(currency)),
 		Confirm:                   new(false),
-		ConfirmationMethod:        &terms.confirmationMethod,
-		CaptureMethod:             &terms.captureMethod,
+		ConfirmationMethod:        new(confirmationMethod),
+		CaptureMethod:             new(captureMethod),
 		AllowedPaymentMethodTypes: []*string{new("card")},
 	}
 	params.SetIdempotencyKey("create:" + paymentID)
@@ -165,29 +169,9 @@ func (c *Client) Create(ctx context.Context, paymentID string, amount int64, cur
 	return intent, nil
 }
 
-type intentTerms struct {
-	amount             int64
-	currency           string
-	confirmationMethod string
-	captureMethod      string
-}
-
-func createTerms(amount int64, currency string) intentTerms {
-	return intentTerms{
-		amount:             amount,
-		currency:           strings.ToLower(currency),
-		confirmationMethod: "manual",
-		captureMethod:      "automatic",
-	}
-}
-
 func MatchesCreateTerms(intent *stripe.PaymentIntent, amount int64, currency string) bool {
-	return intentTerms{
-		amount:             intent.Amount,
-		currency:           string(intent.Currency),
-		confirmationMethod: string(intent.ConfirmationMethod),
-		captureMethod:      string(intent.CaptureMethod),
-	} == createTerms(amount, currency)
+	return intent.Amount == amount && string(intent.Currency) == strings.ToLower(currency) &&
+		intent.ConfirmationMethod == confirmationMethod && intent.CaptureMethod == captureMethod
 }
 
 func (c *Client) Confirm(ctx context.Context, paymentID, intentID string) (*stripe.PaymentIntent, error) {

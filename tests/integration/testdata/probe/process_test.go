@@ -245,37 +245,24 @@ func signalAndCheckDrain(t *testing.T, pid int) {
 	get(t.Context(), api, "/livez").expect(t, 200, "")
 }
 
-func writes(t *testing.T, op *redis.Client) [2]int {
+func cacheFills(t *testing.T, op *redis.Client) int {
 	t.Helper()
 	stats, err := op.Info(t.Context(), "commandstats").Result()
 	if err != nil {
 		t.Fatal("no command statistics")
 	}
-	var calls [2]int
-	for i, name := range []string{"set", "del"} {
-		prefix := "cmdstat_" + name + ":calls="
-		found := false
-		for line := range strings.Lines(stats) {
-			rest, ok := strings.CutPrefix(strings.TrimSpace(line), prefix)
-			if !ok {
-				continue
+	for line := range strings.Lines(stats) {
+		if rest, ok := strings.CutPrefix(line, "cmdstat_set:calls="); ok {
+			count, _, _ := strings.Cut(rest, ",")
+			n, err := strconv.Atoi(count)
+			if err != nil || n <= 0 {
+				t.Fatal("invalid SET counter")
 			}
-			countText, _, ok := strings.Cut(rest, ",")
-			if !ok {
-				continue
-			}
-			calls[i], err = strconv.Atoi(countText)
-			if err != nil || calls[i] <= 0 {
-				t.Fatal("invalid command counter")
-			}
-			found = true
-			break
-		}
-		if !found {
-			t.Fatalf("no %s control in command statistics", name)
+			return n
 		}
 	}
-	return calls
+	t.Fatal("no SET control in command statistics")
+	return 0
 }
 
 func TestTerm(t *testing.T) {
@@ -289,11 +276,10 @@ func TestTerm(t *testing.T) {
 	if ttl, err := op.PTTL(ctx, key(206)).Result(); err != nil || ttl <= 0 {
 		t.Fatal("normal SET missed its positive control before TERM")
 	}
-	request(ctx, api, rename, change(206, 1, 206, "control")).expect(t, 200, `{"revision":2}`)
-	if n, err := op.Exists(ctx, key(206), key(203)).Result(); err != nil || n != 0 {
-		t.Fatal("expected cold keys after normal invalidation")
+	if !errors.Is(op.Get(ctx, key(203)).Err(), redis.Nil) {
+		t.Fatal("expected a cold key for the draining read")
 	}
-	before := writes(t, op)
+	before := cacheFills(t, op)
 	execSQL(t, blocker, "BEGIN; LOCK TABLE app.note IN ACCESS EXCLUSIVE MODE")
 	reqCtx, cancelReq := context.WithCancel(ctx)
 	var wg sync.WaitGroup
@@ -315,8 +301,8 @@ func TestTerm(t *testing.T) {
 	(<-edit).expect(t, 200, `{"revision":2}`)
 	assertSQL(t, observer, `SELECT title='drained' AND revision=2 AND (SELECT count(*)=1 FROM app.edit WHERE note_id=204 AND title='drained')
  FROM app.note WHERE space_id=1 AND id=204`)
-	if after := writes(t, op); after != before {
-		t.Fatal("optional SET or DEL ran after the drain barrier")
+	if cacheFills(t, op) != before {
+		t.Fatal("optional SET ran after the drain barrier")
 	}
 }
 

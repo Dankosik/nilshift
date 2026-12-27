@@ -14,7 +14,6 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	goredis "github.com/redis/go-redis/v9"
 
-	"example.com/backend/examples/notes/internal/display"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
@@ -90,8 +89,9 @@ func checkClose(t *testing.T, c Config, timeout bool) {
 	if err := cache.Get(ctx, key).Err(); !errors.Is(err, goredis.Nil) {
 		t.Fatal("expected an authenticated miss before close")
 	}
-	if err := cache.Del(ctx, display.DatabaseKey(1)).Err(); err != nil {
-		t.Fatal("could not prepare a cold display")
+	id := int64(112)
+	if timeout {
+		id = 113
 	}
 	gate := &delayedSet{previewTrace: &previewTrace{}, entered: make(chan struct{}), release: make(chan struct{})}
 	cache.AddHook(gate)
@@ -99,7 +99,7 @@ func checkClose(t *testing.T, c Config, timeout bool) {
 	defer unblock()
 	request, leave := context.WithCancel(ctx)
 	defer leave()
-	reader := showAsync(request, s.Display, 1)
+	reader := showAsync(request, s.Display, id)
 	select {
 	case <-gate.entered:
 	case <-reader:

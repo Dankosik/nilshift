@@ -84,7 +84,7 @@ func TestStripeGap(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	})
-	registry, err := stripepay.ReconcileWorker(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, transport, outcome.Settlement())
+	registry, err := assembleStripe(t, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, stripepay.ReconcileCommand(outcome.Settlement(), transport))
 	check(t, err)
 	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, registry) })
 	awaitSQLOrDone(t, ctx, f.db, done, runErr, 15*time.Second, 25*time.Millisecond, `SELECT state='completed' FROM app.river_job WHERE id=$1`, lateJob)

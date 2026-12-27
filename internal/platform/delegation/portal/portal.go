@@ -61,13 +61,14 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange Exchan
 	if p.Mount == nil || p.NewClient == nil {
 		return configerr.ErrAssembly
 	}
-	if err := p.Writes.ValidatePortalTimeout(c.Server.TimeoutMillis); err != nil {
+	if err := c.Server.Validate(); err != nil {
 		return err
 	}
 	if err := p.Writes.ValidateTimeout(endpoint.Peer.TimeoutMillis); err != nil {
 		return err
 	}
-	if err := endpoint.Peer.ValidateServer(c.Server); err != nil {
+	caller := c.Server.Caller()
+	if err := endpoint.Peer.ValidateCaller(caller); err != nil {
 		return err
 	}
 	exchangeConfig, err := exchange.load()
@@ -76,7 +77,7 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange Exchan
 	}
 	destination := unary.Destination{
 		Name:           endpoint.Name,
-		Caller:         c.Server.Caller(),
+		Caller:         caller,
 		Peer:           endpoint.Peer,
 		TLS:            endpoint.TLS,
 		ServerName:     endpoint.ServerName,

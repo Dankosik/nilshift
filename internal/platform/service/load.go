@@ -1,10 +1,8 @@
 package service
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -50,19 +48,13 @@ func Load[T any](file string) (T, error) {
 }
 
 func decodeStrictMapping(data []byte, target any) error {
-	docDec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
-	if err := docDec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
-		return errConfigInput.WithReason("syntax")
+	if err := yaml.Load(data, &doc); err != nil {
+		return errConfigInput.WithReason("invalid_document")
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 ||
 		doc.Content[0].Kind != yaml.MappingNode || len(doc.Content[0].Content) == 0 {
 		return errConfigInput.WithReason("expected_nonempty_mapping")
-	}
-	if err := docDec.Decode(new(yaml.Node)); err == nil {
-		return errConfigInput.WithReason("multiple_documents")
-	} else if !errors.Is(err, io.EOF) {
-		return errConfigInput.WithReason("syntax")
 	}
 	if err := validateMappingKeys(doc.Content[0]); err != nil {
 		return err

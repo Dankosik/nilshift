@@ -25,12 +25,9 @@ const (
 )
 
 type Options struct {
-	Owner          string
-	ServiceName    string
-	StartupTimeout time.Duration
-	Postgres       postgres.Config
-	Telemetry      *telemetry.Config
-	Role           Role
+	Profile
+	Postgres  postgres.Config
+	Telemetry *telemetry.Config
 }
 
 type BuildServer func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error)
@@ -42,7 +39,7 @@ type process struct {
 	stopMetrics func()
 }
 
-func Run(ctx context.Context, opts Options, build func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error)) error {
+func Run(ctx context.Context, opts Options, build BuildServer) error {
 	if build == nil {
 		return configerr.ErrAssembly
 	}
@@ -65,8 +62,6 @@ func RunPrepared(ctx context.Context, opts Options, prepareBeforePool func(life 
 	}
 	preparePool := postgres.PreparePool
 	switch opts.Role {
-	case "":
-		opts.Role = App
 	case App:
 	case Reader:
 		preparePool = postgres.PrepareReaderPool
@@ -79,10 +74,9 @@ func RunPrepared(ctx context.Context, opts Options, prepareBeforePool func(life 
 	}
 	p := process{owner: opts.Owner}
 	app := httpassembly.Managed{
-		CheckStartup:       true,
-		PreferCancellation: true,
-		Stopping:           func() { fmt.Fprintln(os.Stderr, p.owner, "phase=stopping") },
-		Cleanup:            p.cleanup,
+		CheckStartup: true,
+		Stopping:     func() { fmt.Fprintln(os.Stderr, p.owner, "phase=stopping") },
+		Cleanup:      p.cleanup,
 	}
 	err = app.Run(ctx, startup, cancel, func(life *proc.Scope) (*web.Server, error) {
 		build, err := prepareBeforePool(life)
@@ -103,13 +97,15 @@ func RunPrepared(ctx context.Context, opts Options, prepareBeforePool func(life 
 		p.stopMetrics = postgres.ObservePool(p.pool, string(opts.Role))
 		return build(startup, p.pool, life)
 	})
-	if errors.Is(err, web.ErrDrainTimeout) && p.pool != nil {
+	if err == nil {
+		fmt.Fprintln(os.Stderr, p.owner, "phase=stopped")
+	} else if errors.Is(err, web.ErrDrainTimeout) && p.pool != nil {
 		fmt.Fprintf(os.Stderr, "%s phase=drain_timeout acquired=%d\n", p.owner, p.pool.Stat().AcquiredConns())
 	}
 	return err
 }
 
-func (p *process) cleanup(ctx context.Context, err error, served bool) error {
+func (p *process) cleanup(ctx context.Context, err error) error {
 	if !proc.CanReleaseDependencies(err) {
 		phase := "release_timeout"
 		if errors.Is(err, proc.ErrDrain) {
@@ -125,17 +121,9 @@ func (p *process) cleanup(ctx context.Context, err error, served bool) error {
 	if p.pool == nil {
 		return err
 	}
-	if served {
-		fmt.Fprintf(os.Stderr, "%s phase=users_done acquired=%d\n", p.owner, p.pool.Stat().AcquiredConns())
-	}
-	if err == nil {
-		fmt.Fprintln(os.Stderr, p.owner, "phase=resources_closed")
-	} else {
-		fmt.Fprintln(os.Stderr, p.owner, "phase=resources_closed outcome=failed")
-	}
 	deadline, _ := ctx.Deadline()
 	if p.tel != nil {
-		wait := min(web.CleanupTimeout, time.Until(deadline)) / 2
+		wait := time.Until(deadline) / 2
 		if wait <= 0 {
 			fmt.Fprintf(os.Stderr, "%s phase=telemetry_skipped cause=cleanup_timeout acquired=%d\n", p.owner, p.pool.Stat().AcquiredConns())
 			return errors.Join(err, proc.ErrCleanupTimeout)
@@ -144,16 +132,11 @@ func (p *process) cleanup(ctx context.Context, err error, served bool) error {
 		p.stopMetrics()
 		if shutdownErr != nil {
 			fmt.Fprintln(os.Stderr, p.owner, "phase=telemetry_stopped outcome=failed")
-		} else {
-			fmt.Fprintln(os.Stderr, p.owner, "phase=telemetry_stopped")
 		}
 	}
 	if time.Until(deadline) <= 0 || postgres.ClosePool(ctx, p.pool) != nil {
 		fmt.Fprintf(os.Stderr, "%s phase=postgres_close_timeout acquired=%d\n", p.owner, p.pool.Stat().AcquiredConns())
 		err = errors.Join(err, proc.ErrCleanupTimeout)
-	} else {
-		fmt.Fprintln(os.Stderr, p.owner, "phase=postgres_closed")
 	}
-	fmt.Fprintln(os.Stderr, p.owner, "phase=logger_closing")
 	return err
 }
