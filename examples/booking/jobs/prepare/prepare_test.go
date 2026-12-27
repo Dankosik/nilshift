@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 )
 
@@ -23,7 +24,9 @@ func TestSourceAccessPreservesFailures(t *testing.T) {
 }
 
 func TestBookingConfirmationTemplateV1(t *testing.T) {
-	rendered, err := RenderConfirmation(1, "044bd3a3-4f66-4776-868f-258e951ef287", "west", "R<script>1</script>")
+	rendered, err := templates.Render(mail.TemplateRef{Name: "booking_confirmation", Version: 1}, bookingTemplateData{
+		ReservationID: "044bd3a3-4f66-4776-868f-258e951ef287", Office: "west", Room: "R<script>1</script>",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

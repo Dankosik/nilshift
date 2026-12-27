@@ -98,9 +98,6 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) err
 	if err != nil {
 		return w.finishPreparation(ctx, job, Prepared{kind: preparedRenderFailed})
 	}
-	if w.MaxDeliveryAge > 0 {
-		ready.prepared = ready.prepared.LimitSendDeadline(ready.localSendBy)
-	}
 	deadline, ok := ready.deadlineForSend(time.Now(), w.SendTimeout)
 	if !ok {
 		return w.finishPreparation(ctx, job, Cancel(expiredReason))
@@ -144,15 +141,11 @@ func (r readyDelivery) deadlineForSend(now time.Time, timeout time.Duration) (ti
 	if r.expiredAt(now) {
 		return time.Time{}, false
 	}
-	timeout = cmp.Or(timeout, mail.DefaultSendTimeout)
-	sourceSendDeadline := r.prepared.sourceSendDeadline
-	if sourceSendDeadline.IsZero() {
-		return now.Add(timeout), true
+	remaining := min(cmp.Or(timeout, mail.DefaultSendTimeout), r.localSendBy.Sub(now))
+	if limit := r.prepared.sourceSendDeadline; !limit.IsZero() {
+		remaining = min(remaining, limit.Sub(now))
 	}
-	if !now.Before(sourceSendDeadline) {
-		return time.Time{}, false
-	}
-	return now.Add(min(timeout, sourceSendDeadline.Sub(now), r.localSendBy.Sub(now))), true
+	return now.Add(remaining), remaining > 0
 }
 
 func (w *Worker) prepareOrFinishAttempt(ctx context.Context, job *river.Job[mailenqueue.Args]) (*readyDelivery, error) {
@@ -397,7 +390,7 @@ func (w *Worker) loadDelivery(ctx context.Context, db rowQuerier, id string, loc
 	var created, dbSendBy, dbStatementStart time.Time
 	queryStart := time.Now()
 	err := db.QueryRow(ctx, query, id).Scan(
-		&delivery.DeliveryKey, &delivery.SourceKind, &delivery.SourceID, &delivery.TemplateName, &delivery.TemplateVersion,
+		&delivery.DeliveryKey, &delivery.SourceKind, &delivery.SourceID, &delivery.Template.Name, &delivery.Template.Version,
 		&created, &dbSendBy, &status, &dbStatementStart,
 	)
 	if err != nil {

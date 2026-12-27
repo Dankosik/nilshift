@@ -3,6 +3,7 @@ package mail
 import (
 	"errors"
 	netmail "net/mail"
+	"regexp"
 	"time"
 
 	"example.com/backend/internal/platform/mail/internal/reason"
@@ -13,6 +14,23 @@ const (
 	EntityRefHeader = "X-Entity-Ref-ID"
 	DeliveryIDTag   = "delivery_id"
 )
+
+var templateName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+type TemplateRef struct {
+	Name    string
+	Version int64
+}
+
+func (t TemplateRef) Validate() error {
+	if !templateName.MatchString(t.Name) {
+		return errors.New("TemplateName")
+	}
+	if t.Version < 1 {
+		return errors.New("TemplateVersion")
+	}
+	return nil
+}
 
 type Message struct {
 	DeliveryID      string

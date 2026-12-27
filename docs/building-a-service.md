@@ -34,7 +34,8 @@ Start with what must survive a successful commit. A file importer that finishes 
 | Overlapping public reads | Share bounded local loads across equivalent requests. Add Valkey only for small projections that may lag behind a commit |
 | Private attachments | Bounded HTTP bodies and [immutable object storage](architecture/attachments.md). The product owns access, confirmation and cleanup decisions in PostgreSQL |
 | Read a finite response from a configured provider | [Attach a managed HTTPS endpoint](#call-a-provider) and supply the provider's routes and response rules |
-| Common external SaaS (email, payments) | Thin provider adapters over official SDKs or standard protocols with explicit delivery and reconciliation rules |
+| [Send transactional email](#send-transactional-email) | Local mail producer or independent mail subscriber, versioned templates and a separate sending worker |
+| Common external SaaS (payments and other providers) | Thin provider adapters over official SDKs or standard protocols with explicit delivery and reconciliation rules |
 
 **Choose one settlement mode per Payments database.** Run the matching migrator and worker. The `local` profile records a payment fact. When Inventory depends on payment outcomes, choose `events` to commit the fact and publication job together and run the relay. Workers and relays check the database mode before starting River. Only the release owner can select the mode for an [existing database](operations/README.md#payments-settlement-mode).
 
@@ -186,8 +187,6 @@ Scope each key to the tenant, caller and operation. Check shared domain rules be
 
 Choose the obligation when assembling the executable. A local mail producer registers its delivery and queue access checks for startup and readiness. Supply the product's delivery identity, template and deadline. A new command must create a new delivery and job or roll back. For an independent subscriber, the producer records a publication job instead. The subscriber verifies duplicate events against its inbox before acknowledging them. Keep provider and broker calls outside the transaction and their credentials with the processes that use them.
 
-An independent mail subscriber may reuse an obligation only when the original key, source kind, source identity and versioned template match. Preserve the first deadline. A pending delivery needs evidence of runnable work. If the job is missing, parked or terminal, keep the case open for reconciliation. A finalized delivery can outlive its job. A newly authorized resend needs a new key.
-
 Replay the same way whether lookup finds the receipt or a concurrent writer wins the insert. Validate the saved response and check current access to the original object before comparing intent. Skip feature and quota checks on replay. The product defines which request fields determine intent. Keep rollout settings out of that comparison. If a choice changes deferred work, save its version and inputs at acceptance. Workers honor that choice and check the deadline and current eligibility before each attempt.
 
 Keep receipt lookup open when refusing new obligations. Attempt limits or server overload can still delay it. After a lost reply or `500 outcome_unknown`, neither 429 nor 503 tells the caller whether an earlier write committed. Retry only the original request under the same scoped key within a confirmed recovery window and a bounded wait. If no command committed, current admission rules apply. If the window is unknown or expired, or a restore may have lost receipts, stop and [reconcile](decisions/004-contracts.md#client-recovery).
@@ -262,17 +261,26 @@ Give each attempt a limited right to publish. A newer claim supersedes the older
 Start with the product decision and the evidence it needs.
 
 | Requirement | Assembly |
-|---|---|
-| Queue one email with a successful command | Use the local mail producer in the winning transaction. Give a deliberate resend a new delivery key. |
-| Send from the same database | Use the local worker. Supply the source access check and transactional preparation. |
-| Send from an independent subscriber | Use the inbox mail producer and the remote worker with a generated RPC client. Check the returned identity and current eligibility. |
-| Recover lost acceptance from a signed event or confirm arrival at a recipient’s server | Use [tracked local Resend delivery](operations/resend-delivery.md). The worker handles both queues and the signed endpoint supplies verification and replay comparison. |
+| --- | --- |
+| Queue one email with a successful command | Attach the local mail producer at startup and call it in the winning transaction. Propagate any error. Give a deliberate resend a new delivery key. |
+| Send from the same database | Use the local Resend or SMTP worker. Supply the source access check and transactional preparation, keeping credentials with the worker. |
+| Send from an independent subscriber | Use the inbox mail producer and a remote worker with a generated RPC client. Base expiry on the event time so delays cannot extend it, and check the returned identity and current eligibility. |
+| Recover lost acceptance from a signed event or confirm arrival at a recipient's server | Use [tracked local Resend delivery](operations/resend-delivery.md). The worker handles both queues and the signed endpoint supplies verification and replay comparison. |
 | Display progress | Opt into the mail status projection for the chosen profile. Authorize the business resource and use its original delivery key. |
 | Act on delivery | Supply a local transaction function to the tracked worker. Record the business effect or its durable obligation in that transaction. |
 
-Use the source kind and identity to find the business record and the delivery key to distinguish separate requests for that record. Preparation runs again on retries. Recheck permission, use the saved template version and keep inputs stable. Return a cancellation with a short, non-sensitive reason when permission ends. Keep the provider call outside the transaction.
+Keep one ordered sequence of [migration snapshots](decisions/011-postgres.md#reusing-platform-sql) per database. Both profiles install River and verify the delivery schema and role grants; add checks for the product's own data.
 
-Set the business deadline according to the product. Ordinary local and remote Resend workers also bound submission from queue creation. A sufficiently old job can expire before its first send. Tracking measures the provider window from the first authorized attempt and checks the original parameters locally. See [acceptance and duplicate risk](operations/README.md#mail-acceptance-and-duplicate-risk).
+| Who creates the delivery | Snapshots after queue installation | Verification |
+| --- | --- | --- |
+| Application | Queue worker rights, delivery table, application grants for queue and delivery | Local mail producer profile |
+| Independent subscriber | Queue worker rights, delivery table, inbox and worker delivery grant | Worker producer profile with inbox verification |
+
+Give each authorized send a stable delivery key, source kind, source UUID, versioned template and deadline. Replaying a command returns the saved result. Redelivery of the same event checks the inbox receipt. A different event may reuse a key only for the same source and template, preserving the original deadline. A finalized delivery can outlive its job. A pending delivery needs a runnable job. Missing, parked or terminal work prevents reuse and keeps [recovery](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive) open. Never create a replacement job to resolve an uncertain send.
+
+Preparation runs again on retries with the saved source and template references. Decide which inputs must remain frozen, recheck current eligibility and render the saved version for the authorized address. Return a cancellation with a short, non-sensitive reason when permission ends, or retry a temporary lookup failure. Register subject, plain text and HTML together and test rendering with representative product data. Deploy workers that can read both versions before producing new work, and keep older templates through retries, rollback and recovery; an unknown version fails the delivery.
+
+The worker releases the transaction before contacting the provider or relay. It sets the send context to the earliest of the delivery deadline, any shorter source deadline and the transport timeout. SMTP setup can outlast the context; the client checks expiry after setup before submitting the message. A timeout cannot retract accepted mail. Ordinary local and remote Resend workers also bound submission from queue creation, so a sufficiently old job can expire before its first send. Tracking measures the provider window from the first authorized attempt and checks the original parameters locally. Queue acceptance proves only that the obligation was recorded, and SMTP acceptance can still produce two copies with the same message identifier after a lost reply. Choose the transport accordingly and decide who investigates [exhausted or uncertain sends](operations/README.md#mail-acceptance-and-duplicate-risk).
 
 ### Receive signed notifications
 

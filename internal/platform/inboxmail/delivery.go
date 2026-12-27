@@ -17,7 +17,10 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-var ErrTerminalJob = fmt.Errorf("pending mail with terminal job: %w", inbox.ErrUncertain)
+var (
+	errNoRunnableJob = errors.New("pending mail without runnable job")
+	ErrTerminalJob   = fmt.Errorf("terminal job: %w", errNoRunnableJob)
+)
 
 type Delivery struct {
 	handler inbox.Handler
@@ -38,7 +41,11 @@ func New[T any](decode func(event.Message) (event.Identity, T, error), spec func
 		if err != nil || created {
 			return err
 		}
-		if err := checkDuplicateDelivery(ctx, tx, want); err != nil {
+		err = verifyDeliveryJob(ctx, tx, want)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return inbox.ErrConflict
+		}
+		if err != nil && !errors.Is(err, errNoRunnableJob) {
 			return err
 		}
 		slog.InfoContext(ctx, "mail_delivery_duplicate",
@@ -47,7 +54,7 @@ func New[T any](decode func(event.Message) (event.Identity, T, error), spec func
 			slog.String("stream", d.Stream),
 			slog.String("stream_generation", d.Generation),
 			slog.Uint64("sequence", d.Sequence))
-		return nil
+		return err
 	})
 	return Delivery{
 		handler: handler,
@@ -68,7 +75,7 @@ func (d Delivery) Handler() inbox.Handler {
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return inbox.CheckAccess(ctx, pool, "SELECT "+enqueue.InsertAccess+" AND "+mailenqueue.DeliveryAccess+`
 		AND (SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'SELECT'))
-			FROM unnest(ARRAY['delivery_key','source_kind','source_id','template_name','template_version']) AS col)`)
+			FROM unnest(ARRAY['delivery_id','delivery_key','source_kind','source_id','template_name','template_version','status']) AS col)`)
 }
 
 func Subscriber(owner, service, stream, subject string, open func() (Delivery, error)) runner.Subscriber {
@@ -104,8 +111,11 @@ func (d Delivery) Match(ctx context.Context, tx pgx.Tx, msg inbox.Delivery) (boo
 		}
 		return false, nil
 	}
-	if err != nil && !errors.Is(err, inbox.ErrUncertain) {
-		return false, err
+	if err != nil {
+		if !errors.Is(err, errNoRunnableJob) {
+			return false, err
+		}
+		err = errors.Join(inbox.ErrUncertain, err)
 	}
 	if !found {
 		matched, matchErr := msg.Match(ctx, tx, id)
@@ -126,18 +136,9 @@ func deliveryArgs(spec mailenqueue.Spec) pgx.StrictNamedArgs {
 		"delivery_key":     spec.DeliveryKey,
 		"source_kind":      spec.SourceKind,
 		"source_id":        spec.SourceID,
-		"template_name":    spec.TemplateName,
-		"template_version": spec.TemplateVersion,
+		"template_name":    spec.Template.Name,
+		"template_version": spec.Template.Version,
 	}
-}
-
-func checkDuplicateDelivery(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) error {
-	var same bool
-	err := tx.QueryRow(ctx, "SELECT "+deliveryIdentitySQL+deliveryKeySQL, deliveryArgs(spec)).Scan(&same)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !same) {
-		return inbox.ErrConflict
-	}
-	return err
 }
 
 func verifyDeliveryJob(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) error {
@@ -161,7 +162,7 @@ func verifyDeliveryJob(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) er
 	case !same:
 		return inbox.ErrConflict
 	case accounted == nil:
-		return inbox.ErrUncertain
+		return errNoRunnableJob
 	case !*accounted:
 		return ErrTerminalJob
 	default:

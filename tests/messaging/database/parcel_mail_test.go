@@ -25,6 +25,7 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inboxmail"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/mail/migrate"
 	"example.com/backend/internal/platform/mail/resend"
@@ -69,7 +70,7 @@ func TestParcelMailOwnership(t *testing.T) {
 	notice := func(key string, at time.Time) mailenqueue.Spec {
 		return mailenqueue.Spec{
 			DeliveryKey: key, SourceKind: "parcel", SourceID: parcel,
-			TemplateName: "issued", TemplateVersion: 1, SendBy: at.Add(time.Hour),
+			Template: mail.TemplateRef{Name: "issued", Version: 1}, SendBy: at.Add(time.Hour),
 		}
 	}
 	ready := func(description string) mailworker.Prepared {
@@ -99,7 +100,7 @@ func TestParcelMailOwnership(t *testing.T) {
 		check(t, resources.CheckAccess(ctx))
 		issue := func(tx pgx.Tx) error { return notify(ctx, tx, parcel) }
 		check(t, pgx.BeginFunc(ctx, app, issue))
-		if err := pgx.BeginFunc(ctx, app, issue); !errors.Is(err, postgres.ErrTarget) {
+		if err := pgx.BeginFunc(ctx, app, issue); !errors.Is(err, mailjob.ErrDeliveryConflict) || !errors.Is(err, postgres.ErrTarget) {
 			t.Fatalf("duplicate local issue returned %v", err)
 		}
 		check(t, pgx.BeginFunc(ctx, app, func(tx pgx.Tx) error { return notify(ctx, tx, uuid.NewV7().String()) }))
