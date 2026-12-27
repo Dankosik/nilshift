@@ -19,7 +19,7 @@ import (
 	"example.com/backend/tests/fixtures/probe"
 )
 
-func TestOrderedAdoption(t *testing.T) {
+func TestIndependentDeliveryAdoption(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	check(t, err)
 	dir, bin := t.TempDir(), t.TempDir()
@@ -31,19 +31,12 @@ func TestOrderedAdoption(t *testing.T) {
 	for _, name := range []string{"journal", "mileage"} {
 		write(t, dir+"/delivery/"+name+"/cmd/migrate/migrations/00001_inbox.sql", read(t, dir+"/internal/platform/inbox/consume/schema.sql"))
 	}
-	for name, source := range map[string]string{
-		"00003_publication.sql": "inbox/orderedoutbox/continuation.sql",
-		"00004_river.sql":       "jobs/migrate/schema.sql",
-		"00005_repair.sql":      "inbox/consume/conflict_repair.sql",
-	} {
-		write(t, dir+"/delivery/mileage/cmd/migrate/migrations/"+name, read(t, dir+"/internal/platform/"+source))
-	}
 	rewriteProduct(t, dir)
 	assertNoTemplateReferences(t, dir)
 	run(t, dir, "go", "mod", "tidy")
 	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{
 		{name: "journal", pkg: "./delivery/journal/cmd/consume", forbidMods: []string{"github.com/riverqueue/", "github.com/pressly/goose/v3"}},
-		{name: "mileage", pkg: "./delivery/mileage/cmd/consume", reqMods: []string{"github.com/riverqueue/river"}, forbidMods: []string{"github.com/pressly/goose/v3"}},
+		{name: "mileage", pkg: "./delivery/mileage/cmd/consume", forbidMods: []string{"github.com/riverqueue/", "github.com/pressly/goose/v3"}},
 	})
 	cluster := pgtest.StartFrom(t, dir)
 	for _, name := range []string{"journal", "mileage"} {
@@ -63,28 +56,38 @@ func TestOrderedAdoption(t *testing.T) {
 		})
 	}
 	audit := start("journal", broker.Subscriber, "AUDIT_MOVE")
-	ordered := start("mileage", broker.Secondary, "SECOND_MOVE")
+	counter := start("mileage", broker.Secondary, "SECOND_MOVE")
 	producer, err := jetstream.Open(t.Context(), server.Config(broker.Publisher))
 	check(t, err)
 	defer producer.Conn.Close()
 	move := event.Binding{Subject: "shipments.moved.v1", Source: "urn:shipping", Type: "shipping.move", Schema: "urn:shipping:distance"}
-	send := func(revision, metres int64) {
-		msg, err := move.EncodeProto(uuid.NewV7().String(), "tenant-one/trip-12", revision, time.Now(), wrapperspb.Int64(metres))
+	send := func(id string, at time.Time, revision, metres int64) uint64 {
+		msg, err := move.EncodeProto(id, "tenant-one/trip-12", revision, at, wrapperspb.Int64(metres))
 		check(t, err)
-		_, err = producer.Publish(t.Context(), "SHIPMENTS", &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
+		ack, err := producer.Publish(t.Context(), "SHIPMENTS", &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
 		check(t, err)
+		return ack.Sequence
 	}
-	send(2, 70)
-	pgtest.AwaitSQLWhileRunning(t, mileage, ordered, 15*time.Second, 25*time.Millisecond, `SELECT
-		EXISTS (SELECT FROM app.inbox_history WHERE status='pending' AND revision=2)
-		AND NOT EXISTS (SELECT FROM app.inbox) AND NOT EXISTS (SELECT FROM app.river_job)`)
-	send(1, 60)
+	id, at := uuid.NewV7().String(), time.Now()
+	first := send(id, at, 2, 70)
+	pgtest.AwaitSQLWhileRunning(t, mileage, counter, 15*time.Second, 25*time.Millisecond, `SELECT
+ EXISTS (SELECT FROM app.trips WHERE metres=70)
+ AND to_regclass('app.river_job') IS NULL AND (SELECT count(*)=1 FROM app.inbox)`)
+	send(uuid.NewV7().String(), time.Now(), 1, 60)
+	pgtest.AwaitSQLWhileRunning(t, mileage, counter, 15*time.Second, 25*time.Millisecond, "SELECT EXISTS (SELECT FROM app.trips WHERE metres=130)")
+	deadline := time.After(10 * time.Second)
+	for send(id, at, 2, 70) == first {
+		select {
+		case <-deadline:
+			t.Fatal("broker never admitted duplicate publication")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	send(uuid.NewV7().String(), time.Now(), 3, 15)
 	pgtest.AwaitSQLWhileRunning(t, journal, audit, 15*time.Second, 25*time.Millisecond, `SELECT
-		to_regclass('app.river_job') IS NULL AND count(*)=2 AND sum(metres)=130 FROM app.moves`)
-	pgtest.AwaitSQLWhileRunning(t, mileage, ordered, 15*time.Second, 25*time.Millisecond, `SELECT
-		EXISTS (SELECT FROM app.trips WHERE entity='tenant-one/trip-12' AND metres=130 AND revision=2)
-		AND (SELECT count(*)=2 AND bool_and(status='applied') FROM app.inbox_history)
-		AND (SELECT count(*)=2 FROM app.river_job) AND (SELECT count(*)=2 FROM app.inbox)`)
+ to_regclass('app.river_job') IS NULL AND count(*)=3 AND sum(metres)=145 FROM app.moves`)
+	pgtest.AwaitSQLWhileRunning(t, mileage, counter, 15*time.Second, 25*time.Millisecond, `SELECT
+ EXISTS (SELECT FROM app.trips WHERE metres=145) AND (SELECT count(*)=3 FROM app.inbox)`)
 	stopHostProc(t, audit, "journal")
-	stopHostProc(t, ordered, "mileage")
+	stopHostProc(t, counter, "mileage")
 }

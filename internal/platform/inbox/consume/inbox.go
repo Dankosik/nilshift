@@ -26,19 +26,17 @@ type Delivery struct {
 	Final           bool          `json:"Final"`
 }
 
-type subscriptionKey struct {
-	logicalConsumer string
-	stream          string
-	generation      string
-}
-
-func (d Delivery) subscriptionKey() subscriptionKey {
-	return subscriptionKey{logicalConsumer: d.LogicalConsumer, stream: d.Stream, generation: d.Generation}
-}
-
 type Handler struct {
-	apply   func(context.Context, pgx.Tx, Delivery) error
-	ordered *orderedProfile
+	apply  func(context.Context, pgx.Tx, Delivery, *event.Identity) error
+	verify func(context.Context, pgx.Tx, Delivery) (bool, error)
+}
+
+func (h Handler) WithRedriveCheck(check func(context.Context, pgx.Tx, Delivery) (bool, error)) Handler {
+	if check == nil || h.verify != nil {
+		return Handler{}
+	}
+	h.verify = check
+	return h
 }
 
 func (h Handler) Valid() bool { return h.apply != nil }
@@ -50,17 +48,20 @@ func (h Handler) ApplyTx(ctx context.Context, tx pgx.Tx, d Delivery) error {
 	if tx == nil {
 		return ErrAccess
 	}
-	return h.apply(ctx, tx, d)
+	return h.apply(ctx, tx, d, nil)
 }
 
 func Handle[T any](decode func(event.Message) (event.Identity, T, error), effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error) Handler {
 	if decode == nil || effect == nil {
 		return Handler{}
 	}
-	return Handler{apply: func(ctx context.Context, tx pgx.Tx, d Delivery) error {
+	return Handler{apply: func(ctx context.Context, tx pgx.Tx, d Delivery, expected *event.Identity) error {
 		id, fact, err := decode(d.Message)
 		if err != nil {
 			return err
+		}
+		if expected != nil && id != *expected {
+			return ErrConflict
 		}
 		inserted, err := recordReceiptTx(ctx, tx, d, id)
 		if err != nil {

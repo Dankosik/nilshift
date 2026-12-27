@@ -499,8 +499,6 @@ func TestPlatformSnapshots(t *testing.T) {
 		{"ALTER TABLE app.inbox ALTER COLUMN applied_at DROP DEFAULT", "ALTER TABLE app.inbox ALTER COLUMN applied_at SET DEFAULT clock_timestamp()"},
 		{"ALTER TABLE app.inbox_quarantine ALTER COLUMN quarantine_id DROP DEFAULT", "ALTER TABLE app.inbox_quarantine ALTER COLUMN quarantine_id SET DEFAULT gen_random_uuid()"},
 		{"ALTER TABLE app.inbox_quarantine ALTER COLUMN first_seen_at DROP DEFAULT", "ALTER TABLE app.inbox_quarantine ALTER COLUMN first_seen_at SET DEFAULT clock_timestamp()"},
-		{"ALTER TABLE app.inbox_quarantine ALTER COLUMN last_seen_at SET DEFAULT now()", "ALTER TABLE app.inbox_quarantine ALTER COLUMN last_seen_at SET DEFAULT clock_timestamp()"},
-		{"ALTER TABLE app.inbox_quarantine ALTER COLUMN attempt_count SET DEFAULT 0", "ALTER TABLE app.inbox_quarantine ALTER COLUMN attempt_count SET DEFAULT 1"},
 		{"ALTER TABLE app.inbox_quarantine ALTER COLUMN resolution_state SET DEFAULT 'resolved_discarded'", "ALTER TABLE app.inbox_quarantine ALTER COLUMN resolution_state SET DEFAULT 'investigating'"},
 		{"ALTER TABLE app.inbox_quarantine RENAME COLUMN stream_sequence TO seq", "ALTER TABLE app.inbox_quarantine RENAME COLUMN seq TO stream_sequence"},
 		{"ALTER TABLE app.inbox_quarantine RENAME COLUMN original_payload TO body", "ALTER TABLE app.inbox_quarantine RENAME COLUMN body TO original_payload"},

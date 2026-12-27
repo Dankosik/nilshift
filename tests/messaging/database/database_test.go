@@ -166,9 +166,9 @@ func TestWorkerRoles(t *testing.T) {
 		t.Fatal("worker able to connect across services")
 	}
 	openPool(t, c, "audit_worker")
-	c.Provision(t, fixture+"/projection", "projection", "worker")
-	projection := connect(t, c.DSN("projection_worker"))
-	assert(t, projection, "SELECT to_regrole('projection_app') IS NULL AND has_column_privilege('app.river_job','kind','UPDATE')")
+	c.Provision(t, fixture+"/projection", "snapshots", "worker")
+	projection := connect(t, c.DSN("snapshots_worker"))
+	assert(t, projection, "SELECT to_regrole('snapshots_app') IS NULL AND to_regclass('app.river_job') IS NULL AND has_column_privilege('app.projection','revision','UPDATE')")
 }
 
 func TestWorkerTransactionRetryAfterRollback(t *testing.T) {
