@@ -90,8 +90,8 @@ func (c LocalConfig) Server() Server {
 	}
 }
 
-func (s Server) Caller() Caller {
-	return Caller{ListenOn: s.ListenOn, TimeoutMillis: s.TimeoutMillis, MaxBytes: s.MaxBytes}
+func (c Server) Caller() Caller {
+	return Caller{ListenOn: c.ListenOn, TimeoutMillis: c.TimeoutMillis, MaxBytes: c.MaxBytes}
 }
 
 type Peer struct {
