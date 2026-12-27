@@ -11,6 +11,29 @@ import (
 	"example.com/backend/internal/platform/proc"
 )
 
+func TestServerResultPreservesStartupAndServePhases(t *testing.T) {
+	startup := errors.New("startup")
+	serve := errors.New("serve")
+	cleanup := errors.New("cleanup")
+	err := proc.ServerResult(startup, cleanup, serve)
+	failure, ok := errors.AsType[*proc.StartupError](err)
+	if !ok || failure.Primary != startup || failure.Cleanup != cleanup || !errors.Is(err, startup) || !errors.Is(err, cleanup) {
+		t.Fatalf("startup and cleanup: %v", err)
+	}
+	err = proc.ServerResult(errors.Join(serve, startup), cleanup, serve)
+	if _, ok := errors.AsType[*proc.StartupError](err); ok || !errors.Is(err, serve) || !errors.Is(err, cleanup) {
+		t.Fatalf("serve and cleanup: %v", err)
+	}
+	for _, err := range []error{proc.ServerResult(startup, nil, serve), proc.ServerResult(nil, cleanup, serve)} {
+		if _, ok := errors.AsType[*proc.StartupError](err); ok || err == nil {
+			t.Fatalf("single failure: %v", err)
+		}
+	}
+	if err := proc.ServerResult(nil, nil, serve); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestResourcesFrozenAfterAssembly(t *testing.T) {
 	var saved *proc.Scope
 	var closed []int

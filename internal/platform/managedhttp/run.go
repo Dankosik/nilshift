@@ -151,10 +151,7 @@ func run(ctx context.Context, name string, timeout time.Duration, telCfg *teleme
 			slog.WarnContext(ctx, "HTTP shutdown", "phase", "telemetry_stopped", "outcome", "failed")
 		}
 	}
-	if release != nil && err != nil && !errors.Is(err, web.ErrServe) {
-		return &proc.StartupError{Primary: err, Cleanup: release}
-	}
-	return errors.Join(err, release)
+	return proc.ServerResult(err, release, web.ErrServe)
 }
 
 func reason(err error) string {

@@ -116,10 +116,7 @@ func run(ctx context.Context, c Config, opts Options, check Check, register Regi
 		}
 	}
 	release := cleanup(ctx, deadline, resources, pool)
-	if release != nil && err != nil && !errors.Is(err, peer.ErrServe) {
-		return &proc.StartupError{Primary: err, Cleanup: release}
-	}
-	return errors.Join(err, release)
+	return proc.ServerResult(err, release, peer.ErrServe)
 }
 
 func cleanup(ctx context.Context, deadline time.Time, resources *proc.Resources, pool *pgxpool.Pool) error {

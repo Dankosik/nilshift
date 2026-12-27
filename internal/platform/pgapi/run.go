@@ -124,10 +124,7 @@ func RunPrepared(ctx context.Context, opts Options, prepare func(*proc.Scope) (B
 	clean, done := proc.CleanupContext(ctx, shutdownDeadline, web.CleanupTimeout)
 	defer done()
 	cleanupErr := p.cleanup(clean, resources, err == nil)
-	if cleanupErr != nil && err != nil && !errors.Is(err, web.ErrServe) {
-		return &proc.StartupError{Primary: err, Cleanup: cleanupErr}
-	}
-	return errors.Join(err, cleanupErr)
+	return proc.ServerResult(err, cleanupErr, web.ErrServe)
 }
 
 func (p *process) cleanup(ctx context.Context, resources *proc.Resources, served bool) error {

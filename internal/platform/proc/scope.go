@@ -22,6 +22,13 @@ type StartupError struct{ Primary, Cleanup error }
 func (*StartupError) Error() string     { return "startup and cleanup failed" }
 func (e *StartupError) Unwrap() []error { return []error{e.Primary, e.Cleanup} }
 
+func ServerResult(primary, cleanup, serveErr error) error {
+	if cleanup != nil && primary != nil && !errors.Is(primary, serveErr) {
+		return &StartupError{Primary: primary, Cleanup: cleanup}
+	}
+	return errors.Join(primary, cleanup)
+}
+
 type Scope struct {
 	resources *Resources
 }
