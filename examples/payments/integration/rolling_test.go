@@ -110,7 +110,7 @@ func TestPollingWorkerRollout(t *testing.T) {
 				predecessor, unblock = start(legacy)
 				pending = submit("hold")
 				await(predecessor, pending, "p.status='uncertain' AND j.state='running'")
-				if out, err := migrator.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "applied=1" {
+				if out, err := migrator.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "applied=3" {
 					t.Fatalf("polling expansion: %v: %s", err, out)
 				}
 			}

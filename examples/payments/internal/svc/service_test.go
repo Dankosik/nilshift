@@ -68,4 +68,19 @@ func TestCheckAccessPreservesContextErrors(t *testing.T) {
 			t.Fatalf("CheckAccess(live failed connect) = %v, want postgres.ErrTarget", err)
 		}
 	})
+	t.Run("stripe_profile_check_preserves_failure_contract", func(t *testing.T) {
+		t.Parallel()
+		stripe, err := svc.NewStripe(pool, "acct_test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := stripe.CheckAccess(t.Context()); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("profile lookup failure = %v, want postgres.ErrTarget", err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := stripe.CheckAccess(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled profile check = %v, want context.Canceled", err)
+		}
+	})
 }

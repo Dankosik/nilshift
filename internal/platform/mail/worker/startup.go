@@ -19,7 +19,9 @@ func ResolveWorkerCount(configured int) (int, error) {
 	return cmp.Or(configured, 2), nil
 }
 
-func Run(ctx context.Context, w *Worker, maxWorkers int, runner jobs.Runner) error {
+func Run(ctx context.Context, w *Worker, maxWorkers int, runner jobs.Runner,
+	register func(context.Context, *jobs.Registry, int) error,
+) error {
 	count, err := ResolveWorkerCount(maxWorkers)
 	if err != nil {
 		return err
@@ -30,28 +32,37 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, runner jobs.Runner) err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if checkSource := runner.CheckAccess; checkSource != nil {
-		ctx = worker.WithStartupTimeout(ctx, worker.StartupTimeout)
-		startup, cancel := worker.StartupContext(ctx)
-		err := checkSource(startup)
-		err = cmp.Or(startup.Err(), err)
-		cancel()
-		if err != nil {
-			return err
+	ctx = worker.WithStartupTimeout(ctx, worker.StartupTimeout)
+	startup, cancel := worker.StartupContext(ctx)
+	checkDelivery := func(check context.Context) error {
+		if runner.CheckAccess != nil {
+			if err := runner.CheckAccess(check); err != nil {
+				return err
+			}
 		}
-		ready := runner.Ready
-		runner.Ready = func(probe context.Context) bool {
-			return checkSource(probe) == nil && (ready == nil || ready(probe))
-		}
+		return CheckAccess(check, w.Pool)
 	}
-	runner.CheckAccess = func(check context.Context) error { return CheckAccess(check, w.Pool) }
+	err = checkDelivery(startup)
+	r := jobs.NewRegistry()
+	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
+	jobs.Register(r, mailenqueue.Queue, count, w)
+	if err == nil && register != nil {
+		err = register(startup, r, count)
+	}
+	err = cmp.Or(startup.Err(), err)
+	cancel()
+	if err != nil {
+		return err
+	}
 	stop, err := ObserveQuotaBacklog(w.readQuotaBacklog)
 	if err != nil {
 		return err
 	}
 	defer stop()
-	r := jobs.NewRegistry()
-	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
-	jobs.Register(r, mailenqueue.Queue, count, w)
-	return runner.Run(ctx, w.Pool, r)
+	return jobs.Runner{
+		Prepare: runner.Prepare,
+		Ready: func(probe context.Context) bool {
+			return checkDelivery(probe) == nil && (runner.Ready == nil || runner.Ready(probe))
+		},
+	}.Run(ctx, w.Pool, r)
 }

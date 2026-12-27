@@ -103,17 +103,14 @@ func (w *Worker) ValidateWorker() error {
 	return nil
 }
 
-type paymentIdentity struct {
-	id, tenantID, reservationID, orderID string
-}
-
 type dispatchSnapshot struct {
 	status        paymentstate.Status
 	dispatchCount int64
 }
 
 type paymentRow struct {
-	paymentIdentity
+	id            string
+	reservationID string
 	dispatchSnapshot
 	currency, token string
 	amountMinor     int64
@@ -149,7 +146,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 		}
 		canRedispatch := row.status == paymentstate.StatusUncertain && confirmsNotAccepted(res)
 		if !canRedispatch {
-			return w.applyResult(ctx, job, row.paymentIdentity, res, inquiryAttempt)
+			return w.applyResult(ctx, job, res, inquiryAttempt)
 		}
 		if err := w.recordAttempt(ctx, row.id, job.ID, inquiryAttempt, ""); err != nil {
 			return err
@@ -181,37 +178,27 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 	if chargeErr != nil {
 		return w.recordUnconfirmed(ctx, row.id, job.ID, dispatchAttempt)
 	}
-	return w.applyResult(ctx, job, row.paymentIdentity, res, dispatchAttempt)
+	return w.applyResult(ctx, job, res, dispatchAttempt)
 }
 
 func (w *Worker) settlePreSendDecline(ctx context.Context, job *river.Job[payenqueue.Args], row paymentRow, code string) error {
-	return w.settlement().settleTx(ctx, row.paymentIdentity, ChargeResult{Status: StatusDeclined, DeclineCode: code},
-		preSendWrite(job, row.dispatchSnapshot))
+	return w.settlement().persist(ctx, row.id, ChargeResult{Status: StatusDeclined, DeclineCode: code},
+		settlementWrite{evidenceSource: EvidencePreSendRejected, preSendSnapshot: row.dispatchSnapshot}, job)
 }
 
-func (w *Worker) applyResult(ctx context.Context, job *river.Job[payenqueue.Args], payment paymentIdentity, res ChargeResult, kind attemptKind) error {
-	if !validTerminal(res) && !validProcessing(res) {
-		if err := w.recordAttempt(ctx, payment.id, job.ID, kind, ErrInvalidReply); err != nil {
-			return err
-		}
-		return ErrInvalidReply
-	}
-	write := providerWrite(job, kind)
-	if res.Status == StatusProcessing {
-		return w.settlement().markProcessing(ctx, payment.id, res, write)
-	}
-	return w.settlement().settleTx(ctx, payment, res, write)
+func (w *Worker) applyResult(ctx context.Context, job *river.Job[payenqueue.Args], res ChargeResult, kind attemptKind) error {
+	return w.settlement().persist(ctx, job.Args.PaymentID, res, providerWrite(kind), job)
 }
 
 func (w *Worker) loadRow(ctx context.Context, id string) (paymentRow, error) {
 	r := paymentRow{id: id}
 	var dbStatus string
-	err := w.Pool.QueryRow(ctx, `SELECT tenant_id::text, reservation_id::text, order_id::text,
+	err := w.Pool.QueryRow(ctx, `SELECT reservation_id::text,
 		amount_minor, currency, COALESCE(payment_token, ''), status,
 		dispatch_count, last_error_code IS NOT DISTINCT FROM '`+paymentstate.ReviewCode+`',
 		COALESCE(poll_until, pay_by) <= clock_timestamp()
 		FROM app.payments WHERE payment_id = $1`, id).Scan(
-		&r.tenantID, &r.reservationID, &r.orderID, &r.amountMinor,
+		&r.reservationID, &r.amountMinor,
 		&r.currency, &r.token, &dbStatus, &r.dispatchCount, &r.markedForReview, &r.pollingEnded,
 	)
 	if err != nil {
@@ -271,11 +258,11 @@ func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64
 	return dispatchExpired, nil
 }
 
-type attemptKind uint8
+type attemptKind string
 
 const (
-	dispatchAttempt attemptKind = iota
-	inquiryAttempt
+	dispatchAttempt attemptKind = EvidenceProviderDirect
+	inquiryAttempt  attemptKind = EvidenceProviderInquiry
 )
 
 func (kind attemptKind) inquiryIncrement() int64 {

@@ -96,7 +96,9 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 	files := []string{"migrations.go", "verify.sql"}
 	switch profile {
 	case "jobs":
-		product = append(product, "jobs")
+		product = append(product, "jobs/api", "jobs/cmd", "jobs/intent", "jobs/internal", "jobs/mailapi",
+			"jobs/migrations", "jobs/prepare", "jobs/producer")
+		files = append(files, "jobs/migrations.go", "jobs/verify.sql")
 		platform = append(platform, "httpclient", "jobs", "mail", "mailjob", "worker", "workerhttp")
 	case "events":
 		product = append(product, "events/cmd/api", "events/cmd/migrate", "events/api", "events/contract", "events/producer", "events/migrations")

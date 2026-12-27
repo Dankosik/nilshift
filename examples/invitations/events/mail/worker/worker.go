@@ -80,5 +80,5 @@ func Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender,
 	return mailworker.Run(ctx, w, maxWorkers, jobs.Runner{
 		Ready:   func(probe context.Context) bool { return rpcclient.Ready(probe, conn) },
 		Prepare: prepare,
-	})
+	}, nil)
 }

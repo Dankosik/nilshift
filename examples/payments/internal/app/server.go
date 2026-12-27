@@ -2,13 +2,14 @@ package app
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/payments/internal/api"
+	"example.com/backend/examples/payments/internal/paymentstate"
+	"example.com/backend/examples/payments/internal/startup"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
@@ -30,30 +31,10 @@ type Config struct {
 var ErrConfig = configerr.New("payments")
 
 func Failure(err error) string {
-	switch {
-	case errors.Is(err, web.ErrServe):
-		return web.ErrServe.Error()
-	case errors.Is(err, context.Canceled):
-		return "startup_canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "startup_timeout"
+	if reason, ok := startup.Reason(err); ok {
+		return reason
 	}
-	if diagnostic, ok := configerr.Diagnostic(err); ok {
-		return diagnostic
-	}
-	for _, known := range []error{postgres.ErrTarget, web.ErrListen} {
-		if errors.Is(err, known) {
-			return known.Error()
-		}
-	}
-	switch kind, _ := postgres.Classify(context.Background(), err); kind {
-	case postgres.Timeout:
-		return "postgres_timeout"
-	case postgres.Unavailable:
-		return "postgres_unavailable"
-	default:
-		return "unexpected_error"
-	}
+	return "unexpected_error"
 }
 
 func LoadConfig(args []string) (Config, error) {
@@ -98,14 +79,37 @@ func Mount(c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) (*we
 }
 
 func Run(ctx context.Context, c Config) error {
+	return run(ctx, c, "")
+}
+
+type StripeConfig struct {
+	Config    `yaml:",inline"`
+	AccountID string `yaml:"AccountID"`
+}
+
+func RunStripe(ctx context.Context, c StripeConfig) error {
+	if c.AccountID == "" {
+		return ErrConfig.Field("AccountID", configerr.Required)
+	}
+	return run(ctx, c.Config, c.AccountID)
+}
+
+func run(ctx context.Context, c Config, accountID string) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
+	owner, newService := "payments", svc.New
+	if accountID != "" {
+		owner = paymentstate.StripeOwner
+		newService = func(pool *pgxpool.Pool) (*svc.Service, error) {
+			return svc.NewStripe(pool, accountID)
+		}
+	}
 	return pgapi.Run(ctx, pgapi.Options{
-		Owner: "payments", ServiceName: "payments-api", StartupTimeout: 10 * time.Second,
+		Owner: owner, ServiceName: owner + "-api", StartupTimeout: 10 * time.Second,
 		Postgres: c.Postgres, Telemetry: c.Telemetry,
 	}, func(startup context.Context, pool *pgxpool.Pool) (*web.Server, func(), error) {
-		paymentSvc, err := svc.New(pool)
+		paymentSvc, err := newService(pool)
 		if err != nil {
 			return nil, nil, err
 		}

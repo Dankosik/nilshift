@@ -11,10 +11,12 @@ import (
 type ChargeStatus string
 
 const (
-	StatusNotAccepted ChargeStatus = "not_accepted"
-	StatusProcessing  ChargeStatus = "processing"
-	StatusSucceeded   ChargeStatus = "succeeded"
-	StatusDeclined    ChargeStatus = "declined"
+	StatusNotAccepted  ChargeStatus = "not_accepted"
+	StatusProcessing   ChargeStatus = "processing"
+	StatusSucceeded    ChargeStatus = "succeeded"
+	StatusDeclined     ChargeStatus = "declined"
+	StatusInsufficient ChargeStatus = "insufficient"
+	StatusConflict     ChargeStatus = "conflict"
 
 	MaxProviderNameBytes     = 64
 	MaxProviderChargeIDBytes = 256
@@ -39,24 +41,6 @@ type ChargeResult struct {
 
 func confirmsNotAccepted(res ChargeResult) bool {
 	return res == (ChargeResult{Status: StatusNotAccepted})
-}
-
-func validProcessing(res ChargeResult) bool {
-	return res.Status == StatusProcessing && ValidProviderProof(res.ProviderName, res.ProviderChargeID)
-}
-
-func validTerminal(res ChargeResult) bool {
-	if !ValidProviderProof(res.ProviderName, res.ProviderChargeID) {
-		return false
-	}
-	switch res.Status {
-	case StatusSucceeded:
-		return res.DeclineCode == ""
-	case StatusDeclined:
-		return strict.CleanBounded(res.DeclineCode, MaxDeclineCodeBytes)
-	default:
-		return false
-	}
 }
 
 type Gateway interface {

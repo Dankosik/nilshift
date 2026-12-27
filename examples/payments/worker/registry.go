@@ -38,6 +38,9 @@ func (r *Runner) Run(ctx context.Context, prepare worker.Prepare) error {
 }
 
 func (r *Runner) checkAccess(ctx context.Context) error {
+	if err := jobs.CheckAccess(ctx, r.pool, "SELECT current_database()='payments'"); err != nil {
+		return err
+	}
 	if err := checkMode(ctx, r.pool, r.mode); err != nil {
 		return err
 	}
@@ -93,16 +96,22 @@ func registerWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, mode st
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, w)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(w.settlement().reconcile))
-	registerReconciliationSchedule(r)
+	RegisterReconciliationSchedule(r)
 	return &Runner{Registry: r, pool: pool, mode: mode, checkOutcome: checkOutcome}, nil
 }
 
 func RegisterMaintenance(r *jobs.Registry) {
 	jobs.RegisterMaintenance[payenqueue.Args](r)
 	jobs.RegisterMaintenance[payenqueue.ReconcileArgs](r)
-	registerReconciliationSchedule(r)
+	RegisterReconciliationSchedule(r)
 }
 
-func registerReconciliationSchedule(r *jobs.Registry) {
+func RegisterStripeMaintenance(r *jobs.Registry) {
+	jobs.RegisterMaintenance[payenqueue.StripeArgs](r)
+	jobs.RegisterMaintenance[payenqueue.ReconcileArgs](r)
+	RegisterReconciliationSchedule(r)
+}
+
+func RegisterReconciliationSchedule(r *jobs.Registry) {
 	jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
 }

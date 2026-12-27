@@ -87,7 +87,7 @@ func TestPollingDeadlineUpgrade(t *testing.T) {
 		t.Fatalf("upgrade under a competing write: %q", proc.Output())
 	}
 	check(t, writer.Commit(ctx))
-	for _, want := range []string{"applied=1", "applied=0"} {
+	for _, want := range []string{"applied=3", "applied=0"} {
 		out, err := c.Migration(t, "..", "payments").CombinedOutput()
 		if err != nil || strings.TrimSpace(string(out)) != want {
 			t.Fatalf("upgrade returned %q, want %q: %v", out, want, err)
@@ -149,7 +149,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					old.Extra = nil
 					apply(old, 2)
 				} else {
-					apply(opts, 5)
+					apply(opts, 7)
 				}
 
 				db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
@@ -198,7 +198,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				}
 				if installation == "upgrade" {
 					refuse(tc.worker, "job_startup_failed")
-					apply(opts, 3)
+					apply(opts, 5)
 				}
 				apply(opts, 0)
 				if installation == "upgrade" {
@@ -231,6 +231,11 @@ func TestPaymentsSettlementMode(t *testing.T) {
 						_, err := db.Exec(ctx, sql, args...)
 						check(t, err)
 					}
+					exec("GRANT UPDATE (intent_id) ON app.stripe_intents TO payments_worker")
+					if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+						t.Fatalf("mutable Stripe binding: applied=%d err=%v", n, err)
+					}
+					exec("REVOKE UPDATE (intent_id) ON app.stripe_intents FROM payments_worker")
 					exec("REVOKE UPDATE (poll_until) ON app.payments FROM payments_worker")
 					refuse(tc.worker, "job_access_check_failed")
 					if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
@@ -239,11 +244,12 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					exec("GRANT UPDATE (poll_until) ON app.payments TO payments_worker")
 					exec(`REVOKE SELECT ON app.payments FROM payments_worker;
 						GRANT SELECT(payment_id, tenant_id, reservation_id, order_id, amount_minor, currency,
+							decline_code, outcome_event_id,
 							payment_token, status, dispatch_count, inquiry_count, uncertain_since, provider_name,
 							provider_charge_id, last_error_code, river_job_id, created_at, pay_by, poll_until)
 							ON app.payments TO payments_worker`)
 					check(t, payworker.CheckAccess(ctx, worker))
-					for _, missing := range []string{"pay_by", "poll_until"} {
+					for _, missing := range []string{"pay_by", "poll_until", "decline_code", "outcome_event_id"} {
 						exec("REVOKE SELECT (" + missing + ") ON app.payments FROM payments_worker")
 						if !errors.Is(payworker.CheckAccess(ctx, worker), jobs.ErrAccess) {
 							t.Fatalf("worker accepted missing SELECT(%s)", missing)
@@ -252,6 +258,12 @@ func TestPaymentsSettlementMode(t *testing.T) {
 						check(t, payworker.CheckAccess(ctx, worker))
 					}
 					exec("GRANT SELECT ON app.payments TO payments_worker")
+					exec("REVOKE INSERT ON app.payment_disputes FROM payments_worker")
+					refuse(tc.worker, "job_access_check_failed")
+					if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+						t.Fatalf("missing dispute grant: applied=%d err=%v", n, err)
+					}
+					exec("GRANT INSERT ON app.payment_disputes TO payments_worker")
 					exec("REVOKE SELECT ON app.settlement_mode FROM payments_worker")
 					refuse(tc.worker, "job_access_check_failed")
 					exec("GRANT SELECT ON app.settlement_mode TO payments_worker")

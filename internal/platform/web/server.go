@@ -35,6 +35,7 @@ type Server struct {
 	otel          http.Handler
 	slots         chan struct{}
 	ready         []func(context.Context) bool
+	withoutProbes bool
 	noStore       bool
 	shutdownDelay time.Duration
 	serveCtx      atomic.Pointer[context.Context]
@@ -50,6 +51,7 @@ var ErrTrust = errors.New("trust_unavailable")
 type options struct {
 	tls            *TLS
 	ready          []func(context.Context) bool
+	withoutProbes  bool
 	noStore        bool
 	meterProvider  metric.MeterProvider
 	tracerProvider trace.TracerProvider
@@ -71,6 +73,12 @@ func WithReady(checks ...func(context.Context) bool) Option {
 				o.ready = append(o.ready, check)
 			}
 		}
+	}
+}
+
+func WithoutProbes() Option {
+	return func(o *options) {
+		o.withoutProbes = true
 	}
 }
 
@@ -216,6 +224,7 @@ func finishServer(
 		handler:       appHandler,
 		slots:         make(chan struct{}, max(cfg.MaxConcurrent, 1)),
 		ready:         ready,
+		withoutProbes: o.withoutProbes,
 		noStore:       o.noStore,
 		shutdownDelay: shutdownDelay,
 	}
@@ -310,12 +319,12 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		}
 	}()
 
-	if isExactProbe(r, "/livez") {
+	if !s.withoutProbes && isExactProbe(r, "/livez") {
 		probeRoute = "/livez"
 		rw.WriteHeader(http.StatusOK)
 		return
 	}
-	if isExactProbe(r, "/readyz") {
+	if !s.withoutProbes && isExactProbe(r, "/readyz") {
 		probeRoute = "/readyz"
 		s.serveReady(rw, r, &interrupted)
 		return

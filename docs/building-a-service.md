@@ -23,6 +23,7 @@ Start with what must survive a successful commit. A file importer that finishes 
 | External HTTP API | OpenAPI contract + standard HTTP server bindings, hardened HTTP server brick, strict JSON decode and RFC 9457 problem responses, structured logging, optional OTLP telemetry |
 | Recover a result after a lost reply | Business uniqueness or a stored receipt in the same transaction. Define which requests are equivalent and check current read access on replay |
 | Finish work later in the same service | Enqueue a River job alongside the business change and run a worker with its own database role. Decide what to do if retries run out |
+| Accept a signed provider notification | Mount a separate operation with the provider verifier and transactional intake. The product binds verified objects to local owners and decides what the evidence proves |
 | Multi-service synchronous calls | Protobuf contracts, mTLS unary gRPC server and deadline-budgeted peer client. Use Layer 2 delegation for calls on a user's behalf |
 | Notify another service reliably | Store the event identity, destination and encoded bytes in the transactional outbox. Give a separate relay the JetStream publishing credentials |
 | React independently to a fact | Use a durable JetStream consumer. Commit the inbox receipt, local decision and any required follow-up together before acknowledging. Add River only for queued follow-up work |
@@ -167,6 +168,18 @@ Use the business resource as the status page when it identifies a single request
 Start with the protected API, receipt workflow and PostgreSQL worker. Commit the receipt, export and job together. The product chooses the snapshot, size bound and access policy. Tickets reads the winning attempt's snapshot and commits the bounded file with the decision. Recheck access before publication and download. A reader who cannot download gets no file link.
 
 Give each attempt a limited right to publish. A newer claim supersedes the older one. Reconcile a missing or terminal job only after checking the product decision and any live claim. This works for a reproducible file. An external charge requires evidence from the provider before another attempt is safe.
+
+### Receive signed notifications
+
+Choose the account, environment and subscription in trusted configuration. Keep them stable through endpoint key rotation. Expose only the exact signed operation on the external listener. Give its process the verification keys and receipt permissions. Keep permission to initiate payments or send mail with the outgoing executor.
+
+Use the shared intake to read the bounded body, verify it, compare a replay and commit a receipt with one River job. Supply the verifier, a minimal versioned projection and the comparison rule. Install the receipt schema and role grants as service migrations. Register the webhook job type with every maintenance leader before admitting traffic.
+
+In the worker, obtain external proof before starting the transaction. The shared attempt runner locks the receipt and verifies the current job attempt. The product rechecks the local binding, applies its decision and chooses whether to complete, block or retry. Completion and blocking commit the product changes, any required publication, the receipt decision and job completion together.
+
+When evidence is still pending, the product can save progress or a hold and request a retry after commit. The runner leaves the receipt pending and reports the retry only after a successful commit. A transaction error takes precedence. The product decides what to do on the last attempt.
+
+Give the business fact its own unique key because different notifications can prove the same result. Keep jobs free of provider payloads. For a short local effect with no network calls, the product can use the body reader and verifier directly and commit its own receipt and effect in one transaction.
 
 ### Call a provider
 

@@ -34,7 +34,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 	platformDirs := []string{
 		"endpoint", "event", "idempotency", "inbox/consume", "inbox/runner",
 		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "postgres",
-		"regfile", "service", "secretfile", "telemetry", "tlsroots", "web", "worker",
+		"regfile", "service", "secretfile", "telemetry", "tlsroots", "web", "webhook/ingest", "webhook/stripe", "worker",
 	}
 	for _, rel := range platformDirs {
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform", rel), filepath.Join(dir, "internal", "platform", rel), nil)
@@ -52,6 +52,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 
 	paymentDir := filepath.Join(dir, "services", "payments")
 	regenerateOpenAPI(t, root, paymentDir)
+	regenerateOpenAPI(t, root, filepath.Join(paymentDir, "stripe"))
 	regenerateProto(t, filepath.Join(paymentDir, "events"), "api/events", "gen")
 	run(t, dir, "go", "mod", "tidy")
 	assertNoTemplateReferences(t, dir)
@@ -155,9 +156,9 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 				runAdoptedMigrate(t, filepath.Join(binDir, binary), serviceDir, cfg, "applied=0")
 			}
 			if mode == "local" {
-				migrate("payments", "payments-local-migrate", "applied=5")
+				migrate("payments", "payments-local-migrate", "applied=7")
 			} else {
-				migrate("payments", "payments-migrate", "applied=5")
+				migrate("payments", "payments-migrate", "applied=7")
 				migrate("inventory", "inventory-migrate", "applied=2")
 			}
 			verifyAdoptedSaga(t, cluster, t.TempDir(), binDir, mode)

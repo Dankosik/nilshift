@@ -59,7 +59,7 @@ var (
 		"examples/rpc/quotes/cmd/quotes",
 		"examples/rpc/rates/cmd/rates",
 	}
-	backgroundSuffixes = []string{"/cmd/worker", "/cmd/relay", "/cmd/subscriber", "-worker", "-jobs"}
+	backgroundSuffixes = []string{"/cmd/worker", "/cmd/relay", "/cmd/subscriber", "/cmd/reconcile", "-worker", "-jobs"}
 	suiteTags          = strings.Split(suiteTagList, ",")
 	platformTags       = []string{"unix", "linux", "darwin"}
 )
