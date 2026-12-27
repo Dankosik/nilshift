@@ -85,20 +85,9 @@ func (s *server) ListReservations(w http.ResponseWriter, r *http.Request, p owne
 }
 
 func staffPolicy(s *svc.ServiceContext, scopes []string) *web.ActorPolicy[svc.Staff] {
-	return &web.ActorPolicy[svc.Staff]{
-		Scopes: scopes,
-		Authorize: func(ctx context.Context) (svc.Staff, error) {
-			caller, ok := identity.Caller(ctx)
-			if !ok {
-				return svc.Staff{}, web.StatusError(http.StatusInternalServerError)
-			}
-			if !caller.HasAllScopes(scopes) {
-				return svc.Staff{}, web.StatusError(http.StatusForbidden)
-			}
-			return lookupStaff(ctx, s)
-		},
-		Problem: problem,
-	}
+	return identity.ActorPolicy(scopes, func(ctx context.Context, _ identity.Access) (svc.Staff, error) {
+		return lookupStaff(ctx, s)
+	}, problem)
 }
 
 func lookupStaff(ctx context.Context, s *svc.ServiceContext) (svc.Staff, error) {

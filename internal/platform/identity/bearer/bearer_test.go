@@ -157,7 +157,8 @@ func checkBearerProblem(t *testing.T, resp *http.Response, want int, wantCode st
 		problem.Code != wantCode || problem.Title != wantTitle || resp.Header.Get("Content-Type") != "application/problem+json" {
 		t.Fatalf("got %d %q %q, want problem %d %q %q", resp.StatusCode, problem.Code, problem.Title, want, wantCode, wantTitle)
 	}
-	if (resp.Header.Get("WWW-Authenticate") == "Bearer") != (want == 401) {
+	challenge := resp.Header.Get("WWW-Authenticate")
+	if (challenge == "Bearer" || challenge == `Bearer error="invalid_token"`) != (want == 401) {
 		t.Fatalf("unexpected challenge for status %d", want)
 	}
 	if want == 405 && resp.Header.Get("Allow") != "POST" {
@@ -226,6 +227,59 @@ func TestBearerRejectsInvalidCredentialsBeforeOperation(t *testing.T) {
 	api.request(t, 405, "GET", "/items", "", http.Header{"Authorization": {valid}})
 	other := newBearerIssuer(t)
 	api.post(t, 401, other.signBearer(t, issuer.claims("a")))
+	for _, test := range []struct{ header, want string }{
+		{"", "Bearer"},
+		{"Bearer invalid", `Bearer error="invalid_token"`},
+		{other.signBearer(t, issuer.claims("a")), `Bearer error="invalid_token"`},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/new", http.NoBody)
+		if test.header != "" {
+			r.Header.Set("Authorization", test.header)
+		}
+		w := httptest.NewRecorder()
+		api.server.Config.Handler.ServeHTTP(w, r)
+		if w.Code != 401 || w.Header().Get("WWW-Authenticate") != test.want {
+			t.Errorf("challenge = %d %q, want 401 %q", w.Code, w.Header().Get("WWW-Authenticate"), test.want)
+		}
+	}
+}
+
+func TestBearerRouteScopesBeforeAuthorization(t *testing.T) {
+	issuer := newBearerIssuer(t)
+	auth, err := identity.BearerForRoutes(issuer.Trust(t), identity.Profile{ClientID: "web", Audience: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	required := []string{"read", "create"}
+	policy := identity.ActorPolicy(required, func(_ context.Context, caller identity.Access) (string, error) {
+		calls++
+		return caller.Subject, nil
+	}, func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) })
+	required[1] = "read"
+	mux := http.NewServeMux()
+	web.MustProtect(mux, func(register web.RegisterRoute) {
+		register("POST /items", "create", []string{"read", "create"}, func(w http.ResponseWriter, r *http.Request) {
+			if subject, ok := policy.RequireActor(w, r); ok && subject == "private-user" {
+				w.WriteHeader(http.StatusCreated)
+			}
+		})
+	}, map[string]web.RoutePolicy{"create": policy.Route()})
+	handler := auth(mux)
+	for _, tc := range []struct {
+		scope         string
+		status, calls int
+	}{{"read", 403, 0}, {"create", 403, 0}, {"create read", 201, 1}} {
+		claims := issuer.claims("a")
+		claims["scope"] = tc.scope
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/items", http.NoBody)
+		r.Header.Set("Authorization", issuer.signBearer(t, claims))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != tc.status || calls != tc.calls {
+			t.Errorf("%s: status=%d authorizations=%d", tc.scope, w.Code, calls)
+		}
+	}
 }
 
 func TestBearerRequiresConfiguration(t *testing.T) {

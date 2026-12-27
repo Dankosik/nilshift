@@ -17,6 +17,7 @@ import (
 	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/web"
 )
 
 type ExchangeConfig struct {
@@ -86,6 +87,14 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange Exchan
 	return bearerhttp.Run(ctx, p.ServiceName, p.StartupTimeout, p.Scope, c, func(mux *http.ServeMux, life *proc.Scope, trust *identity.Trust) error {
 		ex, err := delegation.NewExchanger(trust, exchangeConfig)
 		if err != nil {
+			return err
+		}
+		if err := life.Require(func(ctx context.Context) error {
+			if _, err := trust.TokenEndpoint(ctx); err != nil {
+				return web.ErrTrust
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 		owner, err := unary.Attach(life, ex, destination, p.NewClient)

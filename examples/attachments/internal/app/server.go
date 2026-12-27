@@ -92,17 +92,9 @@ func Prepare(c Config, scope *proc.Scope) (bearerapi.Mount[Config], error) {
 }
 
 func policy(scopes ...string) *web.ActorPolicy[identity.Access] {
-	return &web.ActorPolicy[identity.Access]{
-		Scopes: scopes,
-		Authorize: func(ctx context.Context) (identity.Access, error) {
-			caller, ok := identity.Caller(ctx)
-			if !ok || !caller.HasAllScopes(scopes) {
-				return identity.Access{}, web.StatusError(http.StatusForbidden)
-			}
-			return caller, nil
-		},
-		Problem: problem,
-	}
+	return identity.ActorPolicy(scopes, func(_ context.Context, caller identity.Access) (identity.Access, error) {
+		return caller, nil
+	}, problem)
 }
 
 func (s *server) schema(ctx context.Context) error {

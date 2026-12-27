@@ -205,16 +205,11 @@ func (e *Exchanger) Exchange(ctx context.Context, targetName string, scopes ...s
 	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 
-	ep, err := e.trust.Endpoints(callCtx)
+	tokenURL, err := e.trust.TokenEndpoint(callCtx)
 	if err != nil {
 		return Credentials{}, target.transportError(ctx, callCtx)
 	}
-	if ep.TokenURL == "" {
-		target.recordExchange(ctx, "unavailable")
-		return Credentials{}, identity.ErrUnavailable
-	}
-
-	rawToken, err := e.requestExchange(ctx, callCtx, ep.TokenURL, subj.Raw(), target, delegatedScopes)
+	rawToken, err := e.requestExchange(ctx, callCtx, tokenURL, subj.Raw(), target, delegatedScopes)
 	if err != nil {
 		return Credentials{}, err
 	}

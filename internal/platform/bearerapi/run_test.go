@@ -17,6 +17,7 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
@@ -107,7 +108,7 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 				want = "configuration_invalid component=api field=TimeoutMillis reason=conflict"
 			}
 			if want != "" {
-				if _, cause := bearerapi.Failure(err); cause != want {
+				if _, cause := pgapi.Failure(err); cause != want {
 					t.Fatalf("startup cause = %q, want %q", cause, want)
 				}
 			}

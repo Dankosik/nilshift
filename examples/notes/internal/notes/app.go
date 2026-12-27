@@ -39,15 +39,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, _ *proc.S
 }
 
 func policy(scopes ...string) *web.ActorPolicy[Identity] {
-	return &web.ActorPolicy[Identity]{
-		Scopes: scopes,
-		Authorize: func(ctx context.Context) (Identity, error) {
-			caller, ok := identity.Caller(ctx)
-			if !ok || !caller.HasAllScopes(scopes) {
-				return Identity{}, ErrPermission
-			}
-			return Identity{Issuer: caller.Issuer, Subject: caller.Subject}, nil
-		},
-		Problem: Problem,
-	}
+	return identity.ActorPolicy(scopes, func(_ context.Context, caller identity.Access) (Identity, error) {
+		return Identity{Issuer: caller.Issuer, Subject: caller.Subject}, nil
+	}, Problem)
 }

@@ -48,18 +48,10 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, life *proc.Scope)
 	}
 	service := svc.Service{Pool: pool, Submit: submit, Accepting: cfg.Accepting}
 	policy := func(permission svc.Permission, scopes ...string) *web.ActorPolicy[caller] {
-		return &web.ActorPolicy[caller]{
-			Scopes: scopes,
-			Authorize: func(ctx context.Context) (caller, error) {
-				access, ok := identity.Caller(ctx)
-				if !ok || !access.HasAllScopes(scopes) {
-					return caller{}, svc.ErrForbidden
-				}
-				actor, err := service.Authorize(ctx, cfg.TenantID, access.Issuer, access.Subject, permission)
-				return caller{actor: actor, canDownload: access.HasScope(downloadScope)}, err
-			},
-			Problem: problem,
-		}
+		return identity.ActorPolicy(scopes, func(ctx context.Context, access identity.Access) (caller, error) {
+			actor, err := service.Authorize(ctx, cfg.TenantID, access.Issuer, access.Subject, permission)
+			return caller{actor: actor, canDownload: access.HasScope(downloadScope)}, err
+		}, problem)
 	}
 	s := &server{
 		service: service, maxBytes: cfg.MaxBytes,

@@ -7,60 +7,52 @@ import (
 )
 
 type Endpoints struct {
-	AuthURL         string
-	TokenURL        string
-	JWKSURL         string
-	EndSessionURL   string
-	AuthResponseISS bool
+	AuthURL         string `json:"authorization_endpoint"`
+	TokenURL        string `json:"token_endpoint"`
+	JWKSURL         string `json:"jwks_uri"`
+	EndSessionURL   string `json:"end_session_endpoint"`
+	AuthResponseISS bool   `json:"authorization_response_iss_parameter_supported"`
+}
+
+func (t *Trust) metadata(ctx context.Context) (Endpoints, error) {
+	if !t.initialized() || t.ctx.Err() != nil {
+		return Endpoints{}, ErrUnavailable
+	}
+	t.mu.Lock()
+	ep := t.endpoints
+	t.mu.Unlock()
+	if ep.JWKSURL == "" {
+		if err := t.Ready(ctx); err != nil {
+			return Endpoints{}, err
+		}
+		t.mu.Lock()
+		ep = t.endpoints
+		t.mu.Unlock()
+	}
+	return ep, nil
+}
+
+func (t *Trust) TokenEndpoint(ctx context.Context) (string, error) {
+	ep, err := t.metadata(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !validHTTPSURL(ep.TokenURL) {
+		return "", ErrUnavailable
+	}
+	return ep.TokenURL, nil
 }
 
 func (t *Trust) Endpoints(ctx context.Context) (Endpoints, error) {
-	if !t.initialized() {
-		return Endpoints{}, ErrUnavailable
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.ctx.Err() != nil {
-		return Endpoints{}, ErrUnavailable
-	}
-	if t.endpoints != nil {
-		return *t.endpoints, nil
-	}
-	if err := ctx.Err(); err != nil {
+	ep, err := t.metadata(ctx)
+	if err != nil {
 		return Endpoints{}, err
 	}
-	if t.discoverPending == nil {
-		t.discoverPending = make(chan struct{})
-		go t.runDiscovery(context.WithoutCancel(ctx))
-	}
-	pending := t.discoverPending
-	t.mu.Unlock()
-	select {
-	case <-ctx.Done():
-	case <-pending:
-	}
-	t.mu.Lock()
-	if t.ctx.Err() != nil {
+	if !validHTTPSURL(ep.AuthURL) || !validHTTPSURL(ep.TokenURL) ||
+		(ep.EndSessionURL != "" && !validHTTPSURL(ep.EndSessionURL)) {
 		return Endpoints{}, ErrUnavailable
 	}
-	if err := ctx.Err(); err != nil {
-		return Endpoints{}, err
-	}
-	if t.endpoints != nil {
-		return *t.endpoints, nil
-	}
-	return Endpoints{}, ErrUnavailable
-}
-
-func (t *Trust) runDiscovery(ctx context.Context) {
-	ep, err := t.fetchDiscovery(ctx)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if err == nil {
-		t.endpoints = &ep
-	}
-	close(t.discoverPending)
-	t.discoverPending = nil
+	return ep, nil
 }
 
 func (t *Trust) fetchDiscovery(ctx context.Context) (Endpoints, error) {
@@ -68,30 +60,9 @@ func (t *Trust) fetchDiscovery(ctx context.Context) (Endpoints, error) {
 	if err != nil {
 		return Endpoints{}, ErrUnavailable
 	}
-	var meta struct {
-		JWKSURL         string `json:"jwks_uri"`
-		EndSessionURL   string `json:"end_session_endpoint"`
-		RevocationURL   string `json:"revocation_endpoint"`
-		AuthResponseISS bool   `json:"authorization_response_iss_parameter_supported"`
-	}
-	if err := provider.Claims(&meta); err != nil {
+	var endpoints Endpoints
+	if err := provider.Claims(&endpoints); err != nil || !validHTTPSURL(endpoints.JWKSURL) {
 		return Endpoints{}, ErrUnavailable
-	}
-	ep := provider.Endpoint()
-	endpoints := Endpoints{
-		AuthURL:         ep.AuthURL,
-		TokenURL:        ep.TokenURL,
-		JWKSURL:         meta.JWKSURL,
-		EndSessionURL:   meta.EndSessionURL,
-		AuthResponseISS: meta.AuthResponseISS,
-	}
-	if !validHTTPSURL(endpoints.JWKSURL) {
-		return Endpoints{}, ErrUnavailable
-	}
-	for _, optional := range []string{endpoints.AuthURL, endpoints.TokenURL, endpoints.EndSessionURL, meta.RevocationURL} {
-		if optional != "" && !validHTTPSURL(optional) {
-			return Endpoints{}, ErrUnavailable
-		}
 	}
 	return endpoints, nil
 }
