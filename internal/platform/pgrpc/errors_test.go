@@ -1,4 +1,4 @@
-package bookingrpc
+package pgrpc_test
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/peer"
+	"example.com/backend/internal/platform/pgrpc"
 	"example.com/backend/internal/platform/postgres"
 )
 
@@ -53,7 +54,7 @@ func TestRPCErrorCommitClassification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := new(commitStream)
 			ctx := grpc.NewContextWithServerTransportStream(t.Context(), stream)
-			err := rpcError(ctx, tc.err)
+			err := pgrpc.Errors{}.CommandError(ctx, tc.err)
 			st := status.Convert(err)
 			if st.Code() != tc.code || st.Message() != tc.msg || peer.Uncommitted(stream.trailer) != tc.uncommitted {
 				t.Fatalf("got (%s, %q) trailer=%v, want (%s, %q) uncommitted=%t", st.Code(), st.Message(), stream.trailer, tc.code, tc.msg, tc.uncommitted)
@@ -66,8 +67,12 @@ func TestRPCErrorCanceledCallerBeforeCommit(t *testing.T) {
 	stream := new(commitStream)
 	ctx, cancel := context.WithCancel(grpc.NewContextWithServerTransportStream(t.Context(), stream))
 	cancel()
-	err := rpcError(ctx, errors.Join(postgres.ErrCommitAborted, context.Canceled))
+	err := pgrpc.Errors{}.CommandError(ctx, errors.Join(postgres.ErrCommitAborted, context.Canceled))
 	if status.Code(err) != codes.Canceled || peer.Uncommitted(stream.trailer) {
 		t.Fatalf("caller cancellation got %v trailer=%v, want Canceled without uncommitted trailer", err, stream.trailer)
+	}
+	err = pgrpc.Errors{}.CommandError(ctx, errors.Join(postgres.ErrCommitUnknown, context.Canceled))
+	if status.Code(err) != codes.Internal || peer.Uncommitted(stream.trailer) {
+		t.Fatalf("lost confirmation got %v trailer=%v", err, stream.trailer)
 	}
 }

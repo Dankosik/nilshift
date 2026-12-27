@@ -42,6 +42,19 @@ import (
 	"example.com/backend/internal/platform/telemetry/otelviews"
 )
 
+func TestHandlerFailureSurvivesLateCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	serve := unaryServer(make(chan struct{}, 1), time.Second, nil, nil)
+	_, err := serve(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/example.Service/Write"}, func(context.Context, any) (any, error) {
+		cancel()
+		return nil, status.Error(codes.Internal, "outcome_unknown")
+	})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("owner outcome replaced by %v", err)
+	}
+}
+
 type syncLogBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

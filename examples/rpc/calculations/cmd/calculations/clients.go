@@ -7,6 +7,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/examples/rpc/calculations/internal/logic"
@@ -64,9 +65,10 @@ func (s *serviceContext) ready(ctx context.Context) bool {
 }
 
 func (s *serviceContext) rate(ctx context.Context, tier string) (int64, error) {
-	r, err := s.Rates.GetRate(ctx, &ratesv1.GetRateRequest{Tier: &tier})
+	var trailer metadata.MD
+	r, err := s.Rates.GetRate(ctx, &ratesv1.GetRateRequest{Tier: &tier}, grpc.Trailer(&trailer))
 	if err != nil {
-		return 0, lookupError(ctx, err)
+		return 0, lookupError(ctx, err, trailer)
 	}
 	if r.GetTier() != tier || r.RateBps == nil {
 		return 0, logic.ErrInvalidReply
@@ -75,9 +77,10 @@ func (s *serviceContext) rate(ctx context.Context, tier string) (int64, error) {
 }
 
 func (s *serviceContext) amount(ctx context.Context, product string) (int64, error) {
-	r, err := s.Catalog.GetOffer(ctx, &catalogv1.GetOfferRequest{ProductId: product})
+	var trailer metadata.MD
+	r, err := s.Catalog.GetOffer(ctx, &catalogv1.GetOfferRequest{ProductId: product}, grpc.Trailer(&trailer))
 	if err != nil {
-		return 0, lookupError(ctx, err)
+		return 0, lookupError(ctx, err, trailer)
 	}
 	if r.GetProductId() != product || r.AmountMinor == nil || r.GetCurrency() != "USD" || r.GetOfferRevision() < 1 {
 		return 0, logic.ErrInvalidReply
@@ -85,17 +88,14 @@ func (s *serviceContext) amount(ctx context.Context, product string) (int64, err
 	return r.GetAmountMinor(), nil
 }
 
-func lookupError(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
+func lookupError(ctx context.Context, err error, trailer metadata.MD) error {
+	err = rpcclient.ReadError(ctx, err, trailer)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
 	}
 	switch status.Code(err) {
 	case codes.Unavailable:
 		return logic.ErrUnavailable
-	case codes.DeadlineExceeded:
-		return context.DeadlineExceeded
-	case codes.PermissionDenied, codes.Unauthenticated:
-		return web.StatusError(http.StatusForbidden)
 	case codes.NotFound:
 		return web.StatusError(http.StatusNotFound)
 	case codes.Aborted, codes.FailedPrecondition:

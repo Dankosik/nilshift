@@ -17,7 +17,7 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/pgrpc"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/strict"
@@ -52,6 +52,9 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, poo
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := guard.Ready(ctx); err != nil {
+		return nil, nil, err
+	}
 	handler := new(Handler)
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
 		reservations, err := svc.NewReservations(extra, pool, cfg.Delivery)
@@ -74,7 +77,7 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, poo
 	server, err = peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), func(g *grpc.Server) {
 		bookingv1.RegisterBookingServiceServer(g, handler)
 	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
-		return (trust == nil || trust.Ready(ctx) == nil) && resources.CheckAccess(ctx) == nil
+		return guard.Ready(ctx) == nil && resources.CheckAccess(ctx) == nil
 	}))
 	if err != nil {
 		resources.Close()
@@ -154,30 +157,15 @@ func (h *Handler) GetReservation(ctx context.Context, req *bookingv1.GetReservat
 }
 
 func rpcError(ctx context.Context, err error) error {
-	aborted := errors.Is(err, postgres.ErrCommitAborted)
-	kind, _ := postgres.Classify(ctx, err)
 	switch {
 	case command.IsOutcomeUnknown(err):
-		return status.Error(codes.Internal, "outcome_unknown")
+		return pgrpc.Unknown()
 	case errors.Is(err, svc.ErrRoomDenied):
 		return status.Error(codes.PermissionDenied, "forbidden")
 	case errors.Is(err, svc.ErrOccupied):
 		return status.Error(codes.AlreadyExists, "conflict")
 	case errors.Is(err, idempotency.ErrMismatch):
 		return status.Error(codes.FailedPrecondition, "idempotency_payload_mismatch")
-	case (errors.Is(err, context.Canceled) || kind == postgres.Canceled) && (ctx.Err() != nil || !aborted):
-		if ctx.Err() == nil {
-			peer.MarkUncommitted(ctx)
-		}
-		return status.Error(codes.Canceled, "canceled")
-	case errors.Is(err, context.DeadlineExceeded) || kind == postgres.Timeout:
-		peer.MarkUncommitted(ctx)
-		return status.Error(codes.DeadlineExceeded, "timeout")
-	case kind == postgres.Unavailable || kind == postgres.Target || aborted:
-		peer.MarkUncommitted(ctx)
-		return status.Error(codes.Unavailable, "dependency_unavailable")
-	default:
-		peer.MarkUncommitted(ctx)
-		return status.Error(codes.Internal, "internal")
 	}
+	return pgrpc.Errors{}.CommandError(ctx, err)
 }

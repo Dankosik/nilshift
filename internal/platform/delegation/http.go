@@ -85,9 +85,6 @@ func WriteRPCProblem(w http.ResponseWriter, r *http.Request, err error, op RPCOp
 	case op == ReadOperation && code == codes.NotFound:
 		web.Problem(w, http.StatusNotFound)
 		return
-	case op != ReadOperation && code == codes.FailedPrecondition:
-		web.IdempotencyPayloadMismatch(w)
-		return
 	}
 	if op == ReadOperation || facts.BeforeDispatch || facts.OwnerConfirmedUncommitted {
 		switch {

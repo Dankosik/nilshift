@@ -66,6 +66,27 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 	return buf
 }
 
+func TestServerReadinessRequiresTrustOnlyForUserMethods(t *testing.T) {
+	broken := bearertest.NewTrustServer(t, http.NotFound)
+	for _, tc := range []struct {
+		methods delegation.PeerPolicy
+		ready   bool
+	}{
+		{delegation.PeerPolicy{Methods: map[string]delegation.Grant{health.Health_Check_FullMethodName: delegation.ServiceOnly}}, true},
+		{delegation.PeerPolicy{ClientID: "portal-api", Methods: map[string]delegation.Grant{"/svc/Write": delegation.RequiresUser}}, false},
+	} {
+		guard, err := delegation.NewServer(broken, delegation.ServerConfig{
+			Audience: "target-rpc", Peers: map[string]delegation.PeerPolicy{"portal.test": tc.methods},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := guard.Ready(t.Context()); (err == nil) != tc.ready {
+			t.Fatalf("want ready=%t, got %v", tc.ready, err)
+		}
+	}
+}
+
 func TestNewServerAndExchangerValidation(t *testing.T) {
 	trust := bearertest.NewTrustServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -565,7 +586,7 @@ func TestWriteRPCProblems(t *testing.T) {
 	}{
 		{"invalid_arg", liveCreds, nil, status.Error(codes.InvalidArgument, "InvalidArgument"), 400, "invalid_request"},
 		{"denied", liveCreds, nil, status.Error(codes.PermissionDenied, "PermissionDenied"), 403, "forbidden"},
-		{"mismatch", liveCreds, nil, status.Error(codes.FailedPrecondition, "FailedPrecondition"), 422, "idempotency_payload_mismatch"},
+		{"unspecified_precondition", liveCreds, nil, status.Error(codes.FailedPrecondition, "idempotency_payload_mismatch"), 500, "outcome_unknown"},
 		{"unauth_live", liveCreds, nil, status.Error(codes.Unauthenticated, "Unauthenticated"), 503, "dependency_unavailable"},
 		{"unauth_expired", expiredCreds, nil, status.Error(codes.Unauthenticated, "Unauthenticated"), 401, "unauthorized"},
 		{"unauth_at_expiry", expiringCreds, nil, status.Error(codes.Unauthenticated, "Unauthenticated"), 401, "unauthorized"},
@@ -666,7 +687,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		wantCode string
 	}{
 		{"zero_operation", "", codes.Unavailable, delegation.RPCEvidence{}, 500, "outcome_unknown"},
-		{"unknown_operation", "other", codes.FailedPrecondition, delegation.RPCEvidence{}, 422, "idempotency_payload_mismatch"},
+		{"unknown_operation", "other", codes.FailedPrecondition, delegation.RPCEvidence{}, 500, "outcome_unknown"},
 		{"read_unknown_status", delegation.ReadOperation, codes.Unknown, delegation.RPCEvidence{}, 500, "internal"},
 		{"local_exhausted", delegation.WriteOperation, codes.ResourceExhausted, delegation.RPCEvidence{BeforeDispatch: true}, 502, "invalid_reply"},
 		{"local_exhausted_with_confirmation", delegation.WriteOperation, codes.ResourceExhausted, delegation.RPCEvidence{BeforeDispatch: true, OwnerConfirmedUncommitted: true}, 503, "dependency_unavailable"},

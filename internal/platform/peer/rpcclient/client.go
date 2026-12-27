@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	health "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/endpoint"
@@ -256,6 +257,20 @@ func logClientCall(ctx context.Context, peerName, fullMethod string, code codes.
 		slog.String("outcome", rpcOutcome(code, budgetExhausted)),
 		slog.Duration("duration", elapsed),
 	)
+}
+
+func ReadError(ctx context.Context, err error, trailer metadata.MD) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	code := status.Code(err)
+	if code == codes.DeadlineExceeded {
+		return context.DeadlineExceeded
+	}
+	if code == codes.ResourceExhausted && rpcstatus.Uncommitted(trailer) {
+		return status.Error(codes.Unavailable, "busy")
+	}
+	return err
 }
 
 func Ready(ctx context.Context, conn *grpc.ClientConn) bool {

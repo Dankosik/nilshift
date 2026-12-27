@@ -29,6 +29,7 @@ import (
 
 	"example.com/backend/examples/rpc/gen/catalogv1"
 	"example.com/backend/examples/rpc/gen/ratesv1"
+	"example.com/backend/internal/platform/peer"
 )
 
 const (
@@ -123,10 +124,15 @@ func (s *rates) GetRate(ctx context.Context, req *ratesv1.GetRateRequest) (*rate
 type catalog struct {
 	catalogv1.UnimplementedCatalogServiceServer
 	control
+	busy  atomic.Bool
 	reply atomic.Pointer[catalogv1.GetOfferResponse]
 }
 
 func (s *catalog) GetOffer(ctx context.Context, req *catalogv1.GetOfferRequest) (*catalogv1.GetOfferResponse, error) {
+	if s.busy.Load() {
+		peer.MarkUncommitted(ctx)
+		return nil, status.Error(codes.ResourceExhausted, "busy")
+	}
 	if req.GetProductId() != product {
 		return nil, fmt.Errorf("unexpected product %q", req.GetProductId())
 	}
@@ -391,6 +397,7 @@ func TestCalculations(t *testing.T) {
 	if !t.Run("startupAndRecovery", h.testStartupAndRecovery) {
 		return
 	}
+	t.Run("overload", h.testOverload)
 	t.Run("invalidReplies", h.testInvalidReplies)
 	t.Run("deadlines", h.testDeadlines)
 	t.Run("cancellation", h.testCancellation)
@@ -420,6 +427,23 @@ func (h *calcHarness) testStartupAndRecovery(t *testing.T) {
 	h.both(t, 503, "dependency_unavailable")
 	h.ratesServer = h.startRates(t)
 	h.recovered(t)
+}
+
+func (h *calcHarness) testOverload(t *testing.T) {
+	t.Cleanup(func() {
+		h.catalog.busy.Store(false)
+		h.catalog.refusal.Store(nil)
+		h.catalog.reply.Store(nil)
+	})
+	h.catalog.busy.Store(true)
+	post(t.Context(), h.base, "/preview").check(t, 200, partial)
+	post(t.Context(), h.base, "/final").check(t, 503, "dependency_unavailable")
+	h.catalog.busy.Store(false)
+	h.catalog.refusal.Store(status.New(codes.ResourceExhausted, "busy"))
+	h.both(t, 502, "invalid_reply")
+	h.catalog.refusal.Store(nil)
+	h.catalog.reply.Store(&catalogv1.GetOfferResponse{ProductId: strings.Repeat("x", 4097)})
+	h.both(t, 502, "invalid_reply")
 }
 
 func (h *calcHarness) testInvalidReplies(t *testing.T) {
@@ -464,7 +488,8 @@ func (h *calcHarness) testInvalidReplies(t *testing.T) {
 		status  int
 		problem string
 	}{
-		{codes.PermissionDenied, 403, "forbidden"},
+		{codes.PermissionDenied, 502, "invalid_reply"},
+		{codes.Unauthenticated, 502, "invalid_reply"},
 		{codes.FailedPrecondition, 409, "conflict"},
 		{codes.NotFound, 404, "not_found"},
 		{codes.Internal, 502, "invalid_reply"},
