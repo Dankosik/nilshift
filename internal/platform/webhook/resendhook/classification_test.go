@@ -24,8 +24,13 @@ func TestClassification(t *testing.T) {
 	if err != nil || n.SourceID != "resend:test:other:invitations" {
 		t.Fatal("missing second account identity")
 	}
-	ignored, err := verify(e, `{"type":"email.sent","data":"unrelated"}`)
-	if err != nil || ignored.Type != "email.sent" || ignored.SourceID != source || ignored.EventID != "msg_123" || ignored.Delivery.Recipient != nil {
+	sent, err := verify(e, strings.Replace(delivered, "email.delivered", "email.sent", 1))
+	if err != nil || sent.Type != "email.sent" || sent.Delivery.EmailID != emailID || sent.Delivery.DeliveryID != deliveryID ||
+		!r.Match(sent.Delivery.Recipient, witness(t, r, address)) {
+		t.Fatal("sent event lost the authorized recipient or identifiers")
+	}
+	ignored, err := verify(e, `{"type":"email.opened","data":"unrelated"}`)
+	if err != nil || ignored.Type != "email.opened" || ignored.SourceID != source || ignored.EventID != "msg_123" || ignored.Delivery.Recipient != nil {
 		t.Fatal("foreign event lost identity")
 	}
 	for _, invalid := range []string{"{}", delivered + "{}", `{"type":"email.delivered","type":"email.sent"}`, `{"type":"email.sent","data":{"key":1,"key":2}}`} {

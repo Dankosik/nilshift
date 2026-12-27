@@ -58,7 +58,7 @@ func verify(endpoint *resendhook.Endpoint) func(http.Header, []byte) ingest.Noti
 			event.Status = ingest.Incompatible
 		case err != nil:
 			return ingest.Notice[resendhook.Delivery]{}
-		case n.Type != resendhook.Delivered:
+		case n.Type != resendhook.Sent && n.Type != resendhook.Delivered:
 			event.Status = ingest.Unsubscribed
 		default:
 			event.Status = ingest.Supported

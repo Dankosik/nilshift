@@ -162,7 +162,6 @@ func TestRentalReady(t *testing.T) {
 	_, err = migrate.Run(ctx, tracked)
 	check(err)
 	cfg.Source = resendhook.Source{SourceID: "rentals:test", RecipientKeyFiles: map[string]string{"active": put("recipient", strings.Repeat("x", 32))}}
-	cfg.LookupAPIKeyFile = put("read", "lookup-only")
 	key := []byte("signed rentals email")
 	sub, err := resendpost.Prepare(cfg.Source, []string{put("sign", "whsec_"+base64.StdEncoding.EncodeToString(key))})
 	check(err)

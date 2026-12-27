@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	Sent              = "email.sent"
 	Delivered         = "email.delivered"
 	ProjectionVersion = 1
 )
@@ -72,7 +73,7 @@ func (e *Endpoint) Verify(headers http.Header, body []byte) (Notice, error) {
 		return Notice{}, ErrEnvelope
 	}
 	n := Notice{SourceID: id.SourceID, EventID: id.EventID, Type: envelope.Type}
-	if n.Type != Delivered {
+	if n.Type != Sent && n.Type != Delivered {
 		return n, nil
 	}
 	n.Delivery, err = e.recipients.delivery(body)

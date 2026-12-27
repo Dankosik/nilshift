@@ -2,6 +2,7 @@ package resenddelivery
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -12,10 +13,17 @@ func bind(ctx context.Context, tx pgx.Tx, id, source, emailID string) (bool, err
 	if err != nil || tag.RowsAffected() == 1 {
 		return err == nil, err
 	}
-	var matches bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.resend_bindings
-		WHERE delivery_id=$1 AND source_id=$2 AND email_id=$3)`, id, source, emailID).Scan(&matches)
-	return matches, err
+	var owner string
+	err = tx.QueryRow(ctx, `SELECT d.delivery_id::text FROM app.resend_bindings b
+		JOIN app.mail_deliveries d USING(delivery_id)
+		WHERE b.source_id=$1 AND b.email_id=$2 FOR UPDATE OF d`, source, emailID).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || owner == id {
+		return err == nil, err
+	}
+	return false, hold(ctx, tx, owner, reasonTagConflict)
 }
 
 func hold(ctx context.Context, tx pgx.Tx, id, reason string) error {
