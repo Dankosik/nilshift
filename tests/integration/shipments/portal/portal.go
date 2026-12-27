@@ -55,7 +55,7 @@ func (s *server) CreateShipment(w http.ResponseWriter, r *http.Request, p api.Cr
 	}
 	reply, err := unary.Write(r.Context(), s.target, scopes, shipmentsv1.ShipmentServiceClient.CreateShipment, &shipmentsv1.CreateShipmentRequest{RequestKey: key, Description: req.Description})
 	if err != nil {
-		if unary.OwnerCode(r.Context(), err) == codes.FailedPrecondition {
+		if unary.RPCStageCode(r.Context(), err) == codes.FailedPrecondition {
 			web.IdempotencyPayloadMismatch(w)
 			return
 		}

@@ -16,7 +16,7 @@ type Errors struct {
 	TimedOut, Unavailable error
 }
 
-func Unknown() error {
+func OutcomeUnknown() error {
 	return status.Error(codes.Internal, "outcome_unknown")
 }
 
@@ -25,7 +25,7 @@ func (e Errors) CommandError(ctx context.Context, err error) error {
 		return nil
 	}
 	if command.IsOutcomeUnknown(err) {
-		return Unknown()
+		return OutcomeUnknown()
 	}
 	if ctx.Err() != nil {
 		return status.FromContextError(ctx.Err()).Err()

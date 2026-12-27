@@ -54,7 +54,7 @@ func (s *server) CreateInvitation(w http.ResponseWriter, r *http.Request, p api.
 	}
 	reply, err := unary.Write(r.Context(), s.target, scopes, invitationsv1.InvitationsServiceClient.CreateInvitation, &invitationsv1.CreateInvitationRequest{IdempotencyKey: new(key), Email: req.Email})
 	if err != nil {
-		if unary.OwnerCode(r.Context(), err) == codes.FailedPrecondition {
+		if unary.RPCStageCode(r.Context(), err) == codes.FailedPrecondition {
 			web.IdempotencyPayloadMismatch(w)
 			return
 		}

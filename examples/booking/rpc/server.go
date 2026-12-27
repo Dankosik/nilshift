@@ -181,7 +181,7 @@ func (h *Handler) GetReservation(ctx context.Context, req *bookingv1.GetReservat
 func rpcError(ctx context.Context, err error) error {
 	switch {
 	case command.IsOutcomeUnknown(err):
-		return pgrpc.Unknown()
+		return pgrpc.OutcomeUnknown()
 	case errors.Is(err, svc.ErrRoomDenied):
 		return status.Error(codes.PermissionDenied, "forbidden")
 	case errors.Is(err, svc.ErrOccupied):

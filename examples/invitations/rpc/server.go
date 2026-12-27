@@ -132,7 +132,7 @@ func (h *Handler) GetInvitation(ctx context.Context, req *invitationsv1.GetInvit
 func rpcError(ctx context.Context, err error) error {
 	switch {
 	case command.IsOutcomeUnknown(err):
-		return pgrpc.Unknown()
+		return pgrpc.OutcomeUnknown()
 	case errors.Is(err, idempotency.ErrMismatch):
 		return status.Error(codes.FailedPrecondition, "idempotency_payload_mismatch")
 	case errors.Is(err, svc.ErrForbidden):

@@ -15,8 +15,7 @@ func Local(life *proc.Scope, c service.LocalConfig, name string, target service.
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	caller := rpcclient.Caller{ListenOn: c.ListenOn, TimeoutMillis: c.TimeoutMillis, MaxBytes: c.MaxBytes}
-	conn, err := rpcclient.ConnectLocal(name, caller, target)
+	conn, err := rpcclient.ConnectLocal(name, c.Server().Caller(), target)
 	if err != nil {
 		return nil, err
 	}

@@ -629,30 +629,68 @@ func TestConcurrentCalls(t *testing.T) {
 
 func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 	f := setup(t, func(context.Context, string) error { return nil })
-	f.dest.MinimumTimeout = 600 * time.Millisecond
+	f.dest.MinWriteBudget = 600 * time.Millisecond
 	target := f.open(t, nil)
-	attempt := func(ctx context.Context, exchanges int32) {
+	attempt := func(t *testing.T, ctx context.Context, exchanges int32, wantBudgetReason bool) {
 		t.Helper()
+		spans := oteltest.RecordSpans(t)
+		ctx, span := otel.Tracer("test").Start(ctx, "operation")
+		var failureLog string
+		capture(t, func(line string) {
+			if strings.Contains(line, `"msg":"delegated RPC failure"`) {
+				failureLog = line
+			}
+		})
 		reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
+		span.End()
 		failure, ok := errors.AsType[*unary.CallError](err)
-		if !ok || failure.Stage != unary.BeforeDispatch || reply != nil || f.iss.TokenRequests.Load() != exchanges || f.received.Load() != 0 {
+		if !ok || failure.Stage != unary.BeforeDispatch || status.Code(err) != codes.DeadlineExceeded || reply != nil || f.iss.TokenRequests.Load() != exchanges || f.received.Load() != 0 {
 			t.Fatalf("write: %v, exchanges=%d, received=%d", err, f.iss.TokenRequests.Load(), f.received.Load())
 		}
 		checkProblem(t, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), err, 504, "timeout")
+		const reason = "insufficient_owner_budget"
+		if failureLog == "" || strings.Contains(failureLog, `"reason":"`+reason+`"`) != wantBudgetReason {
+			t.Errorf("failure log %q, want budget reason present = %t", failureLog, wantBudgetReason)
+		}
+		var events int
+		for _, recorded := range spans.Ended() {
+			for _, event := range recorded.Events() {
+				if event.Name != "delegated RPC failure" {
+					continue
+				}
+				events++
+				hasBudgetReason := slices.Contains(event.Attributes, attribute.String("reason", reason))
+				if hasBudgetReason != wantBudgetReason {
+					t.Errorf("failure event %v, want budget reason present = %t", event.Attributes, wantBudgetReason)
+				}
+			}
+		}
+		if events != 1 {
+			t.Errorf("recorded %d failure events, want one", events)
+		}
 	}
-	short, cancel := context.WithTimeout(f.ctx, 650*time.Millisecond)
-	defer cancel()
-	attempt(short, 0)
-	long, stop := context.WithTimeout(f.ctx, time.Second)
-	defer stop()
-	end, _ := long.Deadline()
-	f.iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
-		cutoff, release := context.WithDeadline(r.Context(), end.Add(-600*time.Millisecond))
-		defer release()
-		<-cutoff.Done()
-		tokenReply(w, f.delegated)
+	t.Run("deadline_exhausted", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(f.ctx, budget.CallerReserve)
+		defer cancel()
+		attempt(t, ctx, 0, false)
 	})
-	attempt(long, 1)
+	t.Run("before_exchange", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(f.ctx, 350*time.Millisecond)
+		defer cancel()
+		attempt(t, ctx, 0, true)
+	})
+	t.Run("after_exchange", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
+		defer cancel()
+		end, _ := ctx.Deadline()
+		f.iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
+			cutoff, release := context.WithDeadline(r.Context(), end.Add(-600*time.Millisecond))
+			defer release()
+			<-cutoff.Done()
+			tokenReply(w, f.delegated)
+		})
+		attempt(t, ctx, 1, true)
+	})
 	read, finish := context.WithTimeout(f.ctx, 600*time.Millisecond)
 	defer finish()
 	reply, err := unary.Read(read, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
@@ -668,7 +706,7 @@ func TestSharedDeadline(t *testing.T) {
 		received <- deadline
 		return nil
 	})
-	f.dest.MinimumTimeout = 600 * time.Millisecond
+	f.dest.MinWriteBudget = 600 * time.Millisecond
 	waited := make(chan time.Time, 1)
 	f.iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
 		pause, stop := context.WithTimeout(r.Context(), 2*budget.CallerReserve)

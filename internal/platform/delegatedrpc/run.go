@@ -9,7 +9,6 @@ import (
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/peerapi"
 	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -45,11 +44,7 @@ func Run(ctx context.Context, cfg Config, opts Options, check pgpeer.Check, regi
 	if err := validateMethods(opts.Peers); err != nil {
 		return err
 	}
-	c := pgpeer.Config{Postgres: cfg.Postgres, RPC: peerapi.Config{
-		Server: cfg.Server, TLS: cfg.TLS,
-	}}
-	db := pgpeer.Options{Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight}
-	return pgpeer.RunDelegated(ctx, c, db, check, register, func(_ context.Context, life *proc.Scope) (pgpeer.PreparedDelegation, error) {
+	prepare := func(_ context.Context, life *proc.Scope) (pgpeer.PreparedDelegation, error) {
 		trust, err := identity.OpenTrust(cfg.Trust)
 		if err != nil {
 			return pgpeer.PreparedDelegation{}, err
@@ -72,7 +67,11 @@ func Run(ctx context.Context, cfg Config, opts Options, check pgpeer.Check, regi
 			}
 			return err
 		})
-	})
+	}
+	return pgpeer.RunDelegated(ctx, pgpeer.DelegatedOptions{
+		Server: cfg.Server, TLS: cfg.TLS, Postgres: cfg.Postgres,
+		Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight, Prepare: prepare,
+	}, check, register)
 }
 
 func validateMethods(peers map[string]delegation.PeerPolicy) error {

@@ -15,7 +15,6 @@ import (
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/secretfile"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
 )
@@ -26,6 +25,20 @@ type ExchangeConfig struct {
 	Timeout          time.Duration
 	MaxBytes         int64
 	Targets          map[string]delegation.Target
+}
+
+func (c ExchangeConfig) load() (delegation.ExchangerConfig, error) {
+	if c.ClientSecretFile == "" {
+		return delegation.ExchangerConfig{}, identity.ErrConfig.Field("ClientSecretFile", configerr.Required)
+	}
+	secret, err := secretfile.Read(c.ClientSecretFile)
+	if err != nil {
+		return delegation.ExchangerConfig{}, identity.ErrConfig.Field("ClientSecretFile", configerr.FileReason(err, secretfile.ErrInvalid))
+	}
+	return delegation.ExchangerConfig{
+		ClientID: c.ClientID, ClientSecret: secret, Timeout: c.Timeout,
+		MaxBytes: c.MaxBytes, Targets: c.Targets,
+	}, nil
 }
 
 type Endpoint struct {
@@ -57,26 +70,20 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange Exchan
 	if err := endpoint.Peer.ValidateServer(c.Server); err != nil {
 		return err
 	}
-	if exchange.ClientSecretFile == "" {
-		return identity.ErrConfig.Field("ClientSecretFile", configerr.Required)
-	}
-	secret, err := secretfile.Read(exchange.ClientSecretFile)
+	exchangeConfig, err := exchange.load()
 	if err != nil {
-		return identity.ErrConfig.Field("ClientSecretFile", configerr.FileReason(err, secretfile.ErrInvalid))
+		return err
 	}
 	destination := unary.Destination{
 		Name:           endpoint.Name,
-		Caller:         service.Caller{ListenOn: c.Server.ListenOn, MaxBytes: c.Server.MaxBytes, TimeoutMillis: c.Server.TimeoutMillis},
+		Caller:         c.Server.Caller(),
 		Peer:           endpoint.Peer,
 		TLS:            endpoint.TLS,
 		ServerName:     endpoint.ServerName,
-		MinimumTimeout: p.Writes.Reserve(),
+		MinWriteBudget: p.Writes.Reserve(),
 	}
 	return bearerhttp.Run(ctx, p.ServiceName, p.StartupTimeout, p.Scope, c, func(mux *http.ServeMux, life *proc.Scope, trust *identity.Trust) error {
-		ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
-			ClientID: exchange.ClientID, ClientSecret: secret, Timeout: exchange.Timeout,
-			MaxBytes: exchange.MaxBytes, Targets: exchange.Targets,
-		})
+		ex, err := delegation.NewExchanger(trust, exchangeConfig)
 		if err != nil {
 			return err
 		}

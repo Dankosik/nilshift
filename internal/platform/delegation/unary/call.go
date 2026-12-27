@@ -38,6 +38,7 @@ type CallError struct {
 	Expired                   bool
 	cause                     error
 	syntheticStatus           bool
+	insufficientOwnerBudget   bool
 }
 
 func (f *CallError) Error() string {
@@ -45,7 +46,7 @@ func (f *CallError) Error() string {
 }
 func (f *CallError) Unwrap() error { return f.cause }
 
-func OwnerCode(ctx context.Context, err error) codes.Code {
+func RPCStageCode(ctx context.Context, err error) codes.Code {
 	failure, ok := errors.AsType[*CallError](err)
 	if !ok || failure.Stage != RPC || errors.Is(ctx.Err(), context.Canceled) {
 		return codes.Unknown
@@ -75,6 +76,9 @@ func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
 	if st, ok := status.FromError(f.cause); ok && !f.syntheticStatus {
 		add("grpc_code", st.Code().String())
 	}
+	if f.insufficientOwnerBudget {
+		add("reason", "insufficient_owner_budget")
+	}
 	slog.LogAttrs(ctx, slog.LevelWarn, "delegated RPC failure", fields...)
 	trace.SpanFromContext(ctx).AddEvent("delegated RPC failure", trace.WithAttributes(attrs...))
 	return f
@@ -96,13 +100,21 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 	}
 	stage, cancel := rpcclient.WithReserve(ctx, budget.CallerReserve)
 	defer cancel()
-	checkWrite := func() error {
-		if end, ok := stage.Deadline(); ok && kind == delegation.WriteOperation && target.minimumTimeout > 0 && time.Until(end) <= target.minimumTimeout {
-			return target.reportFailure(ctx, &CallError{Kind: kind, Stage: BeforeDispatch, cause: status.Error(codes.DeadlineExceeded, "deadline exceeded")})
+	checkWriteBudget := func() error {
+		end, ok := stage.Deadline()
+		if !ok || kind != delegation.WriteOperation || target.minWriteBudget <= 0 {
+			return nil
+		}
+		remaining := time.Until(end)
+		if remaining <= target.minWriteBudget {
+			return target.reportFailure(ctx, &CallError{
+				Kind: kind, Stage: BeforeDispatch, cause: status.Error(codes.DeadlineExceeded, "deadline exceeded"),
+				insufficientOwnerBudget: remaining > 0,
+			})
 		}
 		return nil
 	}
-	if err := checkWrite(); err != nil {
+	if err := checkWriteBudget(); err != nil {
 		return nil, err
 	}
 	ex := target.exchanger
@@ -121,7 +133,7 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 	if err := stage.Err(); err != nil {
 		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: BeforeDispatch, cause: status.FromContextError(err).Err()})
 	}
-	if err := checkWrite(); err != nil {
+	if err := checkWriteBudget(); err != nil {
 		return nil, err
 	}
 	var trailer metadata.MD

@@ -90,6 +90,10 @@ func (c LocalConfig) Server() Server {
 	}
 }
 
+func (s Server) Caller() Caller {
+	return Caller{ListenOn: s.ListenOn, TimeoutMillis: s.TimeoutMillis, MaxBytes: s.MaxBytes}
+}
+
 type Peer struct {
 	Target        string `yaml:"Target"`
 	TimeoutMillis int64  `yaml:"TimeoutMillis"`

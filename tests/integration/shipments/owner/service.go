@@ -137,7 +137,7 @@ func (s *Server) CreateShipment(ctx context.Context, req *shipmentsv1.CreateShip
 	id, err := Create(ctx, s.Pool, caller.Access, req.GetRequestKey(), req.GetDescription())
 	switch {
 	case command.IsOutcomeUnknown(err):
-		return nil, pgrpc.Unknown()
+		return nil, pgrpc.OutcomeUnknown()
 	case errors.Is(err, errDenied):
 		return nil, status.Error(codes.PermissionDenied, "forbidden")
 	case errors.Is(err, command.ErrInvalid):

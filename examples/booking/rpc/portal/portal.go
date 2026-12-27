@@ -54,7 +54,7 @@ func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, p api
 	}
 	reply, err := unary.Write(r.Context(), s.target, scopes, bookingv1.BookingServiceClient.CreateReservation, &bookingv1.CreateReservationRequest{RequestKey: new(key), Room: new(req.Room)})
 	if err != nil {
-		switch unary.OwnerCode(r.Context(), err) {
+		switch unary.RPCStageCode(r.Context(), err) {
 		case codes.AlreadyExists:
 			web.Problem(w, http.StatusConflict)
 		case codes.FailedPrecondition:
