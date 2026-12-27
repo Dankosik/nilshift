@@ -43,26 +43,26 @@ func Attach(life *proc.Scope, cfg *redis.Config, timeouts Timeouts) (*Client, er
 
 func (c *Client) Raw() *goredis.Client { return c.raw }
 
-type copies[K, V any] struct {
+type copies[V any] struct {
 	*Client
 	ttl time.Duration
 }
 
-func JSON[K, V any](c *Client, ttl time.Duration) sharedread.Copies[K, V] {
+func JSON[V any](c *Client, ttl time.Duration) sharedread.Copies[V] {
 	if c == nil {
 		return nil
 	}
-	return copies[K, V]{c, ttl}
+	return copies[V]{c, ttl}
 }
 
-func (c copies[K, V]) Check() error {
+func (c copies[V]) Check() error {
 	if c.raw == nil || c.ttl < time.Millisecond || c.ttl%time.Millisecond != 0 {
 		return sharedread.ErrConfig
 	}
 	return nil
 }
 
-func (c copies[K, V]) Get(parent context.Context, raw string, key K, validate func(K, V) error) (value V, lookup sharedread.Lookup) {
+func (c copies[V]) Get(parent context.Context, raw string, validate func(V) error) (value V, lookup sharedread.Lookup) {
 	ctx, cancel := context.WithTimeout(parent, c.timeouts.Get)
 	defer cancel()
 	start := time.Now()
@@ -79,17 +79,16 @@ func (c copies[K, V]) Get(parent context.Context, raw string, key K, validate fu
 	defer func() {
 		if recover() != nil {
 			recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheError, cause: "codec"})
-			var zero V
-			value, lookup = zero, sharedread.Bypass
+			lookup = sharedread.Bypass
 		}
 	}()
-	if json.Unmarshal(data, &value, json.RejectUnknownMembers(true)) != nil || validate(key, value) != nil {
+	var decoded V
+	if json.Unmarshal(data, &decoded, json.RejectUnknownMembers(true)) != nil || validate(decoded) != nil {
 		recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheInvalid})
-		var zero V
-		return zero, sharedread.Refill
+		return value, sharedread.Refill
 	}
 	recordCommand(parent, "get", elapsed, cacheSignal{outcome: "hit"})
-	return value, sharedread.Hit
+	return decoded, sharedread.Hit
 }
 
 func (c *Client) writable(ctx context.Context) bool {
@@ -101,7 +100,7 @@ func (c *Client) writable(ctx context.Context) bool {
 	}
 }
 
-func (c copies[K, V]) Set(parent context.Context, raw string, value V) {
+func (c copies[V]) Set(parent context.Context, raw string, value V) {
 	ctx, cancel := context.WithTimeout(parent, c.timeouts.Write)
 	defer cancel()
 	start := time.Now()
@@ -132,12 +131,4 @@ func (c *Client) Delete(parent context.Context, raw string) {
 	start := time.Now()
 	err := c.raw.Del(ctx, raw).Err()
 	recordCommand(parent, "del", time.Since(start), commandOutcome(err))
-}
-
-func Invalidator[K any](client *Client, key func(K) string) func(context.Context, K) {
-	return func(ctx context.Context, id K) {
-		if client != nil && key != nil {
-			client.Delete(ctx, key(id))
-		}
-	}
 }

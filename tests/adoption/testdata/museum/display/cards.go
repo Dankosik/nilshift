@@ -41,7 +41,7 @@ type Card struct {
 	Title string
 }
 
-func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, copies sharedread.Copies[Key, Card]) error {
+func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, copies sharedread.Copies[Card]) error {
 	if err := life.Require(func(ctx context.Context) error { return postgres.CheckReaderAccess(ctx, pool, "cards") }); err != nil {
 		return err
 	}
@@ -51,7 +51,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, c
 	}
 	view, err := sharedread.New(source, sharedread.Projection[Key, Card]{
 		Name: "cards", Participants: 3, LoadTimeout: 1500 * time.Millisecond,
-		Key: func(k Key) string {
+		SharedKey: func(k Key) string {
 			return "local:museum:display:primary:" + c.History + ":public:v1:" + k.Museum + ":" + k.Exhibition + ":" + k.Locale
 		},
 		Authorize: func(ctx context.Context, k Key) error {

@@ -36,7 +36,7 @@ func source(t *testing.T, limit int) (*sharedread.Source, *proc.Resources) {
 func projection() sharedread.Projection[int, int] {
 	return sharedread.Projection[int, int]{
 		Name: "postcard", Participants: 8, LoadTimeout: 450 * time.Millisecond,
-		Key:       strconv.Itoa,
+		SharedKey: strconv.Itoa,
 		Authorize: func(context.Context, int) error { return nil },
 		Validate: func(key, value int) error {
 			if value != key {
@@ -79,7 +79,7 @@ func TestConfiguration(t *testing.T) {
 		func(p *sharedread.Projection[int, int]) { p.Name = "" },
 		func(p *sharedread.Projection[int, int]) { p.Participants = 0 },
 		func(p *sharedread.Projection[int, int]) { p.LoadTimeout = -1 },
-		func(p *sharedread.Projection[int, int]) { p.Key = nil },
+		func(p *sharedread.Projection[int, int]) { p.SharedKey = nil },
 		func(p *sharedread.Projection[int, int]) { p.Authorize = nil },
 		func(p *sharedread.Projection[int, int]) { p.Load = nil },
 		func(p *sharedread.Projection[int, int]) { p.Validate = nil },
@@ -92,7 +92,7 @@ func TestConfiguration(t *testing.T) {
 	}
 	type mutable struct{ Buffer [1][]byte }
 	if _, err := sharedread.New(s, sharedread.Projection[int, mutable]{
-		Name: "mutable", Participants: 1, LoadTimeout: time.Second, Key: strconv.Itoa, Authorize: projection().Authorize,
+		Name: "mutable", Participants: 1, LoadTimeout: time.Second, SharedKey: strconv.Itoa, Authorize: projection().Authorize,
 		Load:     func(context.Context, int) (mutable, error) { return mutable{}, nil },
 		Validate: func(int, mutable) error { return nil },
 	}, nil); !errors.Is(err, sharedread.ErrConfig) {
@@ -112,7 +112,7 @@ func TestConfiguration(t *testing.T) {
 
 var errInvalidCopies = errors.New("invalid copies")
 
-type invalidCopies struct{ sharedread.Copies[int, int] }
+type invalidCopies struct{ sharedread.Copies[int] }
 
 func (*invalidCopies) Check() error { return errInvalidCopies }
 

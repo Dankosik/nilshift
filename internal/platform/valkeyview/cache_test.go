@@ -170,7 +170,7 @@ func setup(t *testing.T) fixture {
 
 func projection() sharedread.Projection[int, card] {
 	return sharedread.Projection[int, card]{
-		Name: "cards", Participants: 2, LoadTimeout: 450 * time.Millisecond, Key: strconv.Itoa,
+		Name: "cards", Participants: 2, LoadTimeout: 450 * time.Millisecond, SharedKey: strconv.Itoa,
 		Load: func(_ context.Context, id int) (card, error) { return card{id, "local"}, nil },
 		Validate: func(id int, c card) error {
 			if c.ID != id || c.Title == "" {
@@ -184,7 +184,7 @@ func projection() sharedread.Projection[int, card] {
 
 func (f fixture) view(t *testing.T, p sharedread.Projection[int, card]) *sharedread.View[int, card] {
 	t.Helper()
-	v, err := sharedread.New(f.source, p, valkeyview.JSON[int, card](f.client, 2*time.Second))
+	v, err := sharedread.New(f.source, p, valkeyview.JSON[card](f.client, 2*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestCacheAside(t *testing.T) {
 	}
 	f.resources.Stop()
 	require(t.Context(), want, nil, "get")
-	valkeyview.Invalidator(f.client, p.Key)(t.Context(), 42)
+	f.client.Delete(t.Context(), p.SharedKey(42))
 	v.Invalidate(t.Context(), 42)
 	if len(h.takeCmds()) != 0 {
 		t.Fatal("invalidated after stopping")
@@ -274,10 +274,10 @@ func TestCodecPanic(t *testing.T) {
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(service.NewLogger(&logs))
 	v, err := sharedread.New(f.source, sharedread.Projection[int, brokenCodec]{
-		Name: "prices", Participants: 1, LoadTimeout: time.Second, Key: strconv.Itoa, Authorize: projection().Authorize,
+		Name: "prices", Participants: 1, LoadTimeout: time.Second, SharedKey: strconv.Itoa, Authorize: projection().Authorize,
 		Load:     func(_ context.Context, id int) (brokenCodec, error) { return brokenCodec(id), nil },
 		Validate: func(int, brokenCodec) error { return nil },
-	}, valkeyview.JSON[int, brokenCodec](f.client, time.Second))
+	}, valkeyview.JSON[brokenCodec](f.client, time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

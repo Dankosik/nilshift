@@ -6,11 +6,13 @@ import (
 	"sync"
 
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 var (
 	ErrConfig      = errors.New("invalid shared read configuration")
 	ErrUnavailable = errors.New("shared read unavailable")
+	configuration  = configerr.New("sharedread")
 )
 
 type Source struct {
@@ -22,8 +24,11 @@ type Source struct {
 }
 
 func Attach(life *proc.Scope, limit int) (*Source, error) {
-	if limit <= 0 || life == nil {
-		return nil, ErrConfig
+	if limit <= 0 {
+		return nil, errors.Join(ErrConfig, configuration.Field("Limit", configerr.OutOfRange))
+	}
+	if life == nil {
+		return nil, errors.Join(ErrConfig, configuration.Field("Scope", configerr.Required))
 	}
 	s := &Source{slots: make(chan struct{}, limit)}
 	if err := life.OnDrain(s.drain); err != nil {

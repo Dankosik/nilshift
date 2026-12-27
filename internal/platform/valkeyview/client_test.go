@@ -48,7 +48,7 @@ func TestAttach(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := valkeyview.JSON[int, int](client, 0).Check(); !errors.Is(err, sharedread.ErrConfig) {
+	if err := valkeyview.JSON[int](client, 0).Check(); !errors.Is(err, sharedread.ErrConfig) {
 		t.Fatalf("ttl: %v", err)
 	}
 	if err := r.CheckAccess(t.Context()); err != nil {

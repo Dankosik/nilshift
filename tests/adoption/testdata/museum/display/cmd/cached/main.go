@@ -25,6 +25,6 @@ func main() {
 		if err != nil {
 			return err
 		}
-		return display.Mount(mux, pool, c.Config, life, valkeyview.JSON[display.Key, display.Card](client, time.Minute))
+		return display.Mount(mux, pool, c.Config, life, valkeyview.JSON[display.Card](client, time.Minute))
 	})
 }

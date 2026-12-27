@@ -8,13 +8,15 @@ import (
 	"time"
 
 	"golang.org/x/sync/singleflight"
+
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 type Projection[K, V any] struct {
 	Name         string
 	Participants int
 	LoadTimeout  time.Duration
-	Key          func(K) string
+	SharedKey    func(K) string
 	Authorize    func(context.Context, K) error
 	Load         func(context.Context, K) (V, error)
 	Validate     func(K, V) error
@@ -28,9 +30,9 @@ const (
 	Hit
 )
 
-type Copies[K, V any] interface {
+type Copies[V any] interface {
 	Check() error
-	Get(context.Context, string, K, func(K, V) error) (V, Lookup)
+	Get(context.Context, string, func(V) error) (V, Lookup)
 	Set(context.Context, string, V)
 	Delete(context.Context, string)
 }
@@ -40,14 +42,31 @@ type View[K, V any] struct {
 	projection   Projection[K, V]
 	participants chan struct{}
 	group        singleflight.Group
-	copies       Copies[K, V]
+	copies       Copies[V]
 }
 
-func New[K, V any](source *Source, p Projection[K, V], copies Copies[K, V]) (*View[K, V], error) {
-	if source == nil || source.slots == nil || p.Name == "" || p.Participants <= 0 || p.LoadTimeout <= 0 ||
-		p.Key == nil || p.Authorize == nil || p.Load == nil || p.Validate == nil ||
-		!immutable(reflect.TypeFor[K]()) || !immutable(reflect.TypeFor[V]()) {
-		return nil, ErrConfig
+func New[K, V any](source *Source, p Projection[K, V], copies Copies[V]) (*View[K, V], error) {
+	switch {
+	case source == nil || source.slots == nil:
+		return nil, errors.Join(ErrConfig, configuration.Field("Source", configerr.Invalid))
+	case p.Name == "":
+		return nil, errors.Join(ErrConfig, configuration.Field("Name", configerr.Required))
+	case p.Participants <= 0:
+		return nil, errors.Join(ErrConfig, configuration.Field("Participants", configerr.OutOfRange))
+	case p.LoadTimeout <= 0:
+		return nil, errors.Join(ErrConfig, configuration.Field("LoadTimeout", configerr.OutOfRange))
+	case p.SharedKey == nil:
+		return nil, errors.Join(ErrConfig, configuration.Field("SharedKey", configerr.Required))
+	case p.Authorize == nil:
+		return nil, errors.Join(ErrConfig, configuration.Field("Authorize", configerr.Required))
+	case p.Load == nil:
+		return nil, errors.Join(ErrConfig, configuration.Field("Load", configerr.Required))
+	case p.Validate == nil:
+		return nil, errors.Join(ErrConfig, configuration.Field("Validate", configerr.Required))
+	case !immutable(reflect.TypeFor[K]()):
+		return nil, errors.Join(ErrConfig, configuration.Field("KeyType", configerr.Unsupported))
+	case !immutable(reflect.TypeFor[V]()):
+		return nil, errors.Join(ErrConfig, configuration.Field("ValueType", configerr.Unsupported))
 	}
 	if copies != nil {
 		if err := copies.Check(); err != nil {
@@ -105,7 +124,7 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	}
 	active(ctx, p.Name, "participant", 1)
 	count(ctx, p.Name, "reader")
-	raw := p.Key(key)
+	raw := p.SharedKey(key)
 	if raw == "" {
 		return zero, ErrConfig
 	}
@@ -113,7 +132,9 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	var err error
 	disposition := Bypass
 	if v.copies != nil {
-		value, disposition = v.copies.Get(ctx, raw, key, p.Validate)
+		value, disposition = v.copies.Get(ctx, raw, func(value V) error {
+			return p.Validate(key, value)
+		})
 	} else {
 		count(ctx, p.Name, "disabled")
 	}
@@ -208,7 +229,7 @@ func (v *View[K, V]) Invalidate(ctx context.Context, key K) {
 		return
 	}
 	defer v.source.end()
-	if raw := v.projection.Key(key); raw != "" && v.source.allowsCacheWrites() {
+	if raw := v.projection.SharedKey(key); raw != "" && v.source.allowsCacheWrites() {
 		v.copies.Delete(ctx, raw)
 	}
 }
