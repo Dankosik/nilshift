@@ -490,7 +490,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		execSQL("REVOKE CREATE ON SCHEMA app FROM invitations_app")
 		execSQL("REVOKE CONNECT ON DATABASE invitations FROM invitations_app")
 		defer execRestore("GRANT CONNECT ON DATABASE invitations TO invitations_app")
-		refuse(c, "postgres_unavailable")
+		refuse(c, "postgres_target")
 		execSQL("GRANT CONNECT ON DATABASE invitations TO invitations_app")
 		execSQL("ALTER TABLE app.invitations ALTER COLUMN email DROP NOT NULL")
 		defer execRestore("ALTER TABLE app.invitations ALTER COLUMN email SET NOT NULL")

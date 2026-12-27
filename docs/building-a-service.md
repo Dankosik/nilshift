@@ -63,6 +63,8 @@ Size admission limits, worker concurrency and connection pools against the servi
 
 Provision logins separately from the service release. Keep a single ordered sequence of embedded migration snapshots. Create the tables before granting access and install the queue schema before the first queue grant. Pair each selected profile with its schema and role checks. Add the product's own checks for business columns, constraints and access. Run the migrator again with no pending changes and verify that a missing grant still fails. Use a forward migration to correct a released database.
 
+Inspect the migration plan before connecting. For a service with receipts and local mail, include the receipt schema, the queue installation step, the queue producer grant, the delivery schema and the delivery producer grant. The application needs permission to enqueue a job and to create its delivery record. The profile checks both grants against the deployed roles. Provision the optional reader separately.
+
 For example, an exhibition editor needs permission to change a reviewed title, record a receipt and enqueue a notice in one transaction. A visitor process needs only the public projection. The mail worker rechecks the recipient's eligibility and needs its own sending credentials. Keep those credentials out of both web processes. Supply both plain text and HTML when rendering the notice.
 
 ### Choose the display read path
