@@ -15,7 +15,7 @@ Isolate relational state per service and separate schema management strictly fro
 
 ## Rolling schema changes
 
-Keep the duration of exclusive table locks independent of the number of business rows wherever possible. A queued schema change can block later reads before it acquires the lock. Choose a migration lock wait below the serving clients' wait budget, or request the lock without waiting when the release can safely retry. This bounds acquisition only. PostgreSQL normally retains the lock until transaction end.
+Keep the duration of exclusive table locks independent of the number of business rows wherever possible. A queued schema change can block later reads before it acquires the lock. The default migration lock wait is shorter than the default application lock wait so a blocked migration can yield to traffic. Preserve that margin when tuning client budgets, or request the lock without waiting when the release can safely retry. A service can explicitly allow a longer wait during a maintenance window. This bounds each acquisition only. PostgreSQL normally retains the lock until transaction end.
 
 Expand with a short, atomic change that includes the necessary grants. Keep the old representation readable and define which value wins during overlap. If readers can derive missing values safely, leave old rows in place. Otherwise backfill in separately committed, bounded batches that can resume without overwriting concurrent changes. Revisit skipped rows and verify completeness after old writers drain. Contract only after old readers, retries and rollback targets no longer depend on the previous representation.
 
