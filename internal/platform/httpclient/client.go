@@ -46,15 +46,17 @@ func Restrict(baseURL url.URL, base http.RoundTripper, timeout time.Duration, ma
 		return nil, errors.New("missing transport or invalid HTTP limits")
 	}
 	return &http.Client{
-		Transport: &transport{base: base, target: address(&baseURL), maxBytes: maxResponseBytes},
-		Timeout:   timeout,
-		CheckRedirect: func(next *http.Request, _ []*http.Request) error {
-			if next.Body != nil {
-				_ = next.Body.Close()
-			}
-			return http.ErrUseLastResponse
-		},
+		Transport:     &transport{base: base, target: address(&baseURL), maxBytes: maxResponseBytes},
+		Timeout:       timeout,
+		CheckRedirect: NoRedirect,
 	}, nil
+}
+
+func NoRedirect(next *http.Request, _ []*http.Request) error {
+	if next.Body != nil {
+		_ = next.Body.Close()
+	}
+	return http.ErrUseLastResponse
 }
 
 func validURL(u *url.URL) bool {

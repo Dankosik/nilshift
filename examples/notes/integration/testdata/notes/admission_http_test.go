@@ -5,6 +5,7 @@ package legacy
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	goredis "github.com/redis/go-redis/v9"
 
 	"example.com/backend/internal/platform/service"
@@ -30,14 +32,12 @@ const (
 type slowGets struct {
 	*previewTrace
 	count   atomic.Int32
-	entered chan struct{}
 	release chan struct{}
 }
 
 func (g *slowGets) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 	return func(ctx context.Context, cmd goredis.Cmder) error {
-		if cmd.Name() == "get" && g.count.Add(1) <= routeLimit {
-			g.entered <- struct{}{}
+		if cmd.Name() == "get" && g.count.Add(1) == 1 {
 			<-g.release
 		}
 		return next(ctx, cmd)
@@ -61,14 +61,9 @@ func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
 	server := serveNotes(t, s)
 	defer server.Close()
 	t.Run("route", func(t *testing.T) {
-		reader := oteltest.RecordMetrics(t)
-		gate := &slowGets{previewTrace: e.trace, entered: make(chan struct{}, routeLimit), release: make(chan struct{})}
+		gate := &slowGets{previewTrace: e.trace, release: make(chan struct{})}
 		cache.AddHook(gate)
 		e.routeFull(t, server, gate)
-		counts := displayCounts(t, oteltest.CollectMetrics(t, reader))
-		if counts["view_rejected"] != 1 || counts["source_rejected"] != 0 {
-			t.Fatalf("expected one route refusal, got %v", counts)
-		}
 	})
 	t.Run("source", func(t *testing.T) {
 		reader := oteltest.RecordMetrics(t)
@@ -152,6 +147,7 @@ func expectHTTP(t *testing.T, server *httptest.Server, path, body string, status
 
 func (e *previewEnv) routeFull(t *testing.T, server *httptest.Server, gate *slowGets) {
 	t.Helper()
+	reader := oteltest.RecordMetrics(t)
 	var held sync.WaitGroup
 	release := sync.OnceFunc(func() { close(gate.release) })
 	defer func() {
@@ -165,17 +161,23 @@ func (e *previewEnv) routeFull(t *testing.T, server *httptest.Server, gate *slow
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	for range routeLimit {
-		select {
-		case <-gate.entered:
-		case <-ctx.Done():
-			t.Fatalf("only %d displays reached GET", gate.count.Load())
+	_, err := backoff.Retry(ctx, func() (struct{}, error) {
+		if gate.count.Load() == 1 && displayCounts(t, oteltest.CollectMetrics(t, reader))["reader"] == routeLimit {
+			return struct{}{}, nil
 		}
+		return struct{}{}, errors.New("expected eight readers sharing one GET")
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(time.Millisecond)))
+	if err != nil {
+		t.Fatal(err)
 	}
 	expectHTTP(t, server, displayPath, `{"id":171}`, 503, "unavailable")
 	after := e.reader.Stat()
-	if gate.count.Load() != routeLimit || after.AcquiredConns() != 0 || before.AcquireCount() != after.AcquireCount() ||
-		before.CanceledAcquireCount() != after.CanceledAcquireCount() || len(e.trace.takeEvents()) != routeLimit {
+	counts := displayCounts(t, oteltest.CollectMetrics(t, reader))
+	if counts["view_rejected"] != 1 || counts["source_rejected"] != 0 {
+		t.Fatalf("expected one route refusal, got %v", counts)
+	}
+	if gate.count.Load() != 1 || after.AcquiredConns() != 0 || before.AcquireCount() != after.AcquireCount() ||
+		before.CanceledAcquireCount() != after.CanceledAcquireCount() || !slices.Equal(e.trace.takeEvents(), []string{"get"}) {
 		t.Fatal("a display reached the cache or database beyond the route limit")
 	}
 	const edit = `{"id":171,"expected":1,"title":"changed","op":"ff8f7dee-594a-4410-8aa2-ce15807d0511"}`

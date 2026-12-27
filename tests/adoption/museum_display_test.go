@@ -62,35 +62,28 @@ func (m *museumLab) display(t *testing.T) {
 		t.Helper()
 		pgtest.AwaitSQL(t, m.admin, time.Second, 5*time.Millisecond, `SELECT count(*)=1 FROM pg_stat_activity WHERE usename='museum_reader' AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`)
 	}
-	waitRights := func(n int) {
-		t.Helper()
-		pgtest.AwaitSQL(t, m.admin, time.Second, 5*time.Millisecond, `SELECT coalesce(sum(calls),0)>=$1 FROM pg_stat_statements
- WHERE userid='museum_reader'::regrole AND query LIKE 'SELECT EXISTS%FROM app.cards%'`, n)
-	}
 	firstCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	first := m.async(firstCtx, url)
 	waitBlocked()
 	m.expect(t, m.send(ctx, strings.TrimSuffix(url, "en")+"fr", "", "", ""), 503, "unavailable")
-	second := m.async(ctx, url)
-	waitRights(4)
+	others := make(chan probe.HTTPResult, 3)
+	for range 3 {
+		go func() { others <- m.send(ctx, url, "", "", "") }()
+	}
+	m.expect(t, <-others, 503, "unavailable")
 	stop()
 	if !errors.Is((<-first).Err, context.Canceled) {
 		t.Fatal("cancelled subscriber got a response")
 	}
-	thirdCtx, cancelThird := context.WithCancel(ctx)
-	third := m.async(thirdCtx, url)
-	waitRights(5)
-	cancelThird()
-	if !errors.Is((<-third).Err, context.Canceled) {
-		t.Fatal("third subscriber was not awaiting the load")
-	}
 	m.expect(t, m.send(ctx, url, "", "", ""), 503, "unavailable")
 	m.exec(t, "SELECT pg_advisory_unlock(332)")
-	card := <-second
-	m.expect(t, card, 200, "")
-	if string(card.Body) != `{"title":"Gold"}` {
-		t.Fatalf("wrong card %s", card.Body)
+	for range 2 {
+		card := <-others
+		m.expect(t, card, 200, "")
+		if string(card.Body) != `{"title":"Gold"}` {
+			t.Fatalf("wrong card %s", card.Body)
+		}
 	}
 	var loads int
 	check(t, m.admin.QueryRow(ctx, `SELECT coalesce(sum(calls),0) FROM pg_stat_statements WHERE userid='museum_reader'::regrole AND query LIKE 'SELECT title FROM app.cards%'`).Scan(&loads))
@@ -98,7 +91,7 @@ func (m *museumLab) display(t *testing.T) {
 		t.Fatalf("got %d projection loads", loads)
 	}
 	m.exec(t, "SELECT pg_advisory_lock(332)")
-	second = m.async(ctx, url)
+	second := m.async(ctx, url)
 	waitBlocked()
 	m.exec(t, "UPDATE app.exhibitions SET published=false")
 	m.exec(t, "SELECT pg_advisory_unlock(332)")

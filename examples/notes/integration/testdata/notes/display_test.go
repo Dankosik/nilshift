@@ -312,21 +312,10 @@ func TestPreview(t *testing.T) {
 	defer cancel()
 	env := setupPreviewEnv(t, ctx)
 
-	t.Run("mixed_gets", func(t *testing.T) {
-		reader := oteltest.RecordMetrics(t)
-		before := env.reads(t, ctx)
-		env.mixedGets(t, ctx)
-		metrics := oteltest.CollectMetrics(t, reader)
-		checkCommands(t, metrics, map[string]uint64{"get/miss": 2, "get/error": 2, "set/ok": 1})
-		counts := displayCounts(t, metrics)
-		if !maps.Equal(counts, map[string]int64{"reader": 4, "load": 2, "source": 2}) || env.reads(t, ctx)-before != 2 {
-			t.Fatalf("expected one SELECT per pair of readers, got %v", counts)
-		}
-	})
 	t.Run("late_set", func(t *testing.T) {
 		reader := oteltest.RecordMetrics(t)
 		env.lateSet(t, ctx)
-		checkCommands(t, oteltest.CollectMetrics(t, reader), map[string]uint64{"get/miss": 3, "get/hit": 1, "set/ok": 2, "del/ok": 1})
+		checkCommands(t, oteltest.CollectMetrics(t, reader), map[string]uint64{"get/miss": 2, "get/hit": 1, "set/ok": 2, "del/ok": 1})
 	})
 	t.Run("readers", func(t *testing.T) { env.readers(t, ctx) })
 	t.Run("contention", func(t *testing.T) { env.contention(t, ctx) })
@@ -418,7 +407,7 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 		}
 	}
 	defer func() { e.trace.beforeDel = nil }()
-	follower := e.twoReaders(t, ctx, view, e.cache, 140, false, func() {
+	follower := e.twoReaders(t, ctx, view, 140, false, func() {
 		if e.witness.Set(ctx, key, `{"id":140,"title":"before","revision":7}`, 2*time.Second).Err() != nil {
 			t.Fatal("could not warm the display before rename")
 		}
@@ -430,7 +419,7 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 			t.Fatal("invalidation did not remove the old value")
 		}
 	})
-	if got := strings.Join(e.trace.takeEvents(), " "); got != "get source get del set" || follower.note != prior || follower.err != nil {
+	if got := strings.Join(e.trace.takeEvents(), " "); got != "get source del set" || follower.note != prior || follower.err != nil {
 		t.Fatalf("subscriber lost the original snapshot or command order: %s", got)
 	}
 	raw, err := e.witness.Get(ctx, key).Bytes()

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,28 +78,8 @@ func expectRefusal(t *testing.T, ctx context.Context, pool *pgxpool.Pool, view *
 	}
 }
 
-type failedGetHook struct {
-	*previewTrace
-	armed  atomic.Bool
-	failed chan struct{}
-}
-
-func (h *failedGetHook) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
-	return func(ctx context.Context, cmd goredis.Cmder) error {
-		err := next(ctx, cmd)
-		if cmd.Name() == "get" && err != nil && h.armed.Swap(false) {
-			close(h.failed)
-		}
-		return err
-	}
-}
-
 func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *observedCache, id int64) {
 	t.Helper()
-	hook := &failedGetHook{previewTrace: e.trace, failed: make(chan struct{})}
-	if cache != nil {
-		cache.AddHook(hook)
-	}
 	first, second := testView(t, e.notes, cache), testView(t, e.notes, cache)
 	e.notes.Invalidate = first.Invalidate
 	defer func() { e.notes.Invalidate = nil }()
@@ -122,10 +101,6 @@ func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *obse
 	}
 
 	follower := &subscriptionContext{Context: ctx, joined: make(chan struct{})}
-	if cache != nil {
-		hook.armed.Store(true)
-		follower.afterGet = hook.failed
-	}
 	waiting := showAsync(follower, first, id)
 	select {
 	case <-follower.joined:

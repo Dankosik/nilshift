@@ -10,6 +10,7 @@ import (
 	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
+	"io"
 	"maps"
 	"math/big"
 	"net"
@@ -625,6 +626,43 @@ func TestConcurrentMissesShareOneBoundedFetch(t *testing.T) {
 	}
 	if iss.JWKSRequests.Load() != 2 {
 		t.Fatalf("requests = %d", iss.JWKSRequests.Load())
+	}
+}
+
+type redirectBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *redirectBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestClientClosesDeclinedRedirectBody(t *testing.T) {
+	iss := bearertest.NewIssuer(t)
+	iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+	})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, iss.TokenURL, strings.NewReader("grant"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reopened *redirectBody
+	req.GetBody = func() (io.ReadCloser, error) {
+		reopened = &redirectBody{Reader: strings.NewReader("grant")}
+		return reopened, nil
+	}
+	resp, err := iss.Trust(t).Client(2 * time.Second).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTemporaryRedirect || iss.TokenRequests.Load() != 1 {
+		t.Fatalf("redirect: status %d, token requests %d", resp.StatusCode, iss.TokenRequests.Load())
+	}
+	if reopened != nil && !reopened.closed {
+		t.Fatal("declined redirect left the reopened request body open")
 	}
 }
 
