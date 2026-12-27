@@ -5,9 +5,8 @@ SELECT e.id AS receipt_id, current_database() AS owner, e.created_at, e.state, e
     CASE WHEN e.state = 'blocked' THEN
         CASE WHEN e.blocked_reason IN ('conflict', 'disputed', 'insufficient', 'unbound',
             'binding_missing', 'binding_changed', 'payment_dispute', 'unsupported_projection',
-            'status_unconfirmed', 'status_unavailable', 'unsupported_delivery_projection',
-            'no_authorized_attempt', 'missing_proof', 'invalid_source_or_projection',
-            'awaiting_binding', 'resend_unavailable', 'missing_binding',
+            'status_unconfirmed', 'status_unavailable',
+            'no_authorized_attempt', 'invalid_source_or_projection',
             'send_conflict', 'recipient_conflict', 'tag_conflict', 'email_conflict')
             THEN e.blocked_reason ELSE 'product_review' END
         WHEN e.state = 'pending' THEN

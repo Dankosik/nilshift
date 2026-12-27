@@ -309,7 +309,6 @@ type sentMail struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
 	} `json:"tags"`
-	LastEvent string `json:"last_event"`
 }
 
 type stubMailAction struct {
@@ -401,10 +400,6 @@ func (s *resendStub) handle(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	if r.Method == http.MethodGet {
-		s.retrieve(w, r)
-		return
-	}
 	if r.Method != http.MethodPost || r.RequestURI != s.basePath+"/emails" {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -478,17 +473,4 @@ func (s *resendStub) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = fmt.Fprintf(w, `{"id":%q}`, stored.ID)
-}
-
-func (s *resendStub) retrieve(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, m := range s.accepted {
-		if r.RequestURI == s.basePath+"/emails/"+m.ID {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.MarshalWrite(w, map[string]any{"object": "email", "id": m.ID, "to": m.To, "tags": m.Tags, "last_event": m.LastEvent})
-			return
-		}
-	}
-	w.WriteHeader(http.StatusNotFound)
 }

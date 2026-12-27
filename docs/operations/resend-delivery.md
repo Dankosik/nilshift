@@ -10,16 +10,20 @@ Use ordinary local mail when the product only needs to know that a message enter
 4. Prepare the subscription before opening network connections. Mount exactly one signed POST beside the protected API. Give it only verification secrets, comparison keys and application database access. A user token cannot authenticate a delivery notice.
 5. Start the tracked local worker with the product's existing source access check and transactional preparation. It processes both mail and receipt jobs. Drain the previous sender before enabling new tracked submissions. Preserve the earlier job identities and deadlines through restarts and rollbacks.
 
-## Separate provider permissions
+## Provider permissions and trust
 
-Use a sending key restricted to the approved domain. Provision a different credential file for lookups. By default the worker reads from the same provider endpoint. A separate HTTPS endpoint and trust roots can route lookups through a restricted gateway.
+Give the worker a [sending key](https://resend.com/docs/dashboard/api-keys/permissions) restricted to the approved domain. Keep verification secrets at intake. The worker and recovery tool need no provider read credentials.
 
-[Resend's API key permissions](https://resend.com/docs/dashboard/api-keys/permissions) provide sending or full access. A sending key cannot retrieve a message. For enforced read-only access, keep the full-access credential behind a gateway that allows only retrieval in the approved account. Separate file paths and a lookup-only application interface cannot enforce provider permissions. Give recovery operators access to that lookup path and the dedicated database role. Keep provider execution credentials out of operator tools.
+Subscribe to [email.sent](https://resend.com/docs/webhooks/emails/sent) and [email.delivered](https://resend.com/docs/webhooks/emails/delivered). The sender's response and either signed event can establish the same association between an authorized attempt and a provider email. Only delivery confirms arrival at the recipient's mail server. Events can arrive in either order. Later acceptance cannot erase delivery or undo a local cancellation.
+
+Use this profile only where all senders that can attach the product's delivery tags are trusted. A signature authenticates the provider event. The tag is supplied by the sender. To establish a new association, a notification must identify the authorized attempt by tag and match its source and single recipient. An existing association can identify an untagged notification. Conflicting evidence requires review.
 
 ## Handle uncertainty
 
 The worker records the recipient and request evidence before sending. A retry requires the same parameters and delivery key within both the business deadline and the [provider's deduplication window](https://resend.com/docs/dashboard/emails/idempotency-keys), measured conservatively from initial authorization. If a legacy attempt lacks request evidence, suspend automatic resend and reconcile the original delivery. Never switch transports to resolve uncertainty.
 
-An early notice can wait for the sender's receipt. If the receipt never arrives, verification can use the signed delivery tag and a matching provider lookup. Contradictions hold affected deliveries for review. Keep any earlier confirmed fact. A status lookup alone cannot supply an exact delivery time.
+After a lost reply, wait for a signed event or an eligible retry of the original request. A missing event leaves the result unknown. Use [receipt recovery](webhook-redrive.md) for accepted events and [provider replay](webhook-gaps.md) for missing notifications. Preserve original identities and verify local history before resuming after an [independent restore](restore.md).
 
-Use [receipt recovery](webhook-redrive.md) for accepted events and [gap reconciliation](webhook-gaps.md) for missing history. Check both the provider and local records before resuming after an independent restore. Never infer that a message was unsent from an empty queue.
+## Upgrade an existing subscription
+
+Drain old workers and remove lookup settings and credentials from the new worker configuration. Deploy readers for both event types before enabling the additional subscription event. Keep compatible readers while any such receipts remain open, including during rollback. Review older held attempts with their original receipts. Do not clear holds or issue a fresh send to resolve uncertainty.
