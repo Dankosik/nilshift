@@ -39,16 +39,18 @@ func RenderInvitation(version int64, invitationID string) (mailtemplate.Rendered
 	return templates.Render(intent.TemplateName, version, invitationTemplateData{InvitationID: invitationID})
 }
 
+const readSource = `SELECT email, access_revoked
+	FROM app.invitation_mail_source
+	WHERE id = $1`
+
 func CheckSourceAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return jobs.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.invitation_mail_source', 'SELECT')`)
+	return jobs.CheckAccessFor(ctx, pool, "mail_source", "SELECT NOT EXISTS ("+readSource+" LIMIT 0)", nil)
 }
 
 func Prepare(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
 	var email string
 	var revoked bool
-	err := tx.QueryRow(ctx, `SELECT email, access_revoked
-		FROM app.invitation_mail_source
-		WHERE id = $1`, d.SourceID).Scan(&email, &revoked)
+	err := tx.QueryRow(ctx, readSource, d.SourceID).Scan(&email, &revoked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mailworker.Cancel("not_found"), nil
 	}

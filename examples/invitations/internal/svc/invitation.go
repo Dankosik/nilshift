@@ -3,7 +3,6 @@ package svc
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,7 +22,30 @@ const invitationSQL = `SELECT i.id, i.email, i.team_id, i.created_by, i.access_r
 	JOIN app.team_members m ON m.team_id=i.team_id AND m.account_id=$2
 	WHERE i.team_id=$1 AND i.id=$3`
 
-const mailSourceSQL = `SELECT id::text, email, access_revoked FROM app.invitation_mail_source WHERE id=$1`
+const mailSourceProjection = `SELECT id::text, email, access_revoked FROM app.invitation_mail_source`
+
+const mailSourceSQL = mailSourceProjection + " WHERE id=$1"
+
+const mailSourceRequiredColumnsSQL = `('app.invitations'::regclass, 'id', 'uuid'::regtype),
+		('app.invitations'::regclass, 'email', 'text'::regtype),
+		('app.invitations'::regclass, 'access_revoked', 'boolean'::regtype)`
+
+const mailSourceSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
+		` + mailSourceRequiredColumnsSQL + `
+	)
+	SELECT ` + postgres.PrimarySQL + `
+		AND NOT EXISTS (` + mailSourceProjection + ` WHERE false)
+		AND NOT EXISTS (
+			SELECT FROM required r WHERE NOT EXISTS (
+				SELECT FROM pg_catalog.pg_attribute
+				WHERE attrelid = 'app.invitation_mail_source'::regclass
+					AND NOT attisdropped AND attname = r.col AND atttypid = r.kind
+			)
+		)
+		AND count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+		WHERE NOT attisdropped AND ` + requiredColumnSQL + ` AND EXISTS (
+			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
+		)`
 
 type MailSource struct {
 	ID            string
@@ -64,9 +86,7 @@ func (inv Invitations) Get(parent context.Context, actor Actor, id string) (api.
 }
 
 func (inv Invitations) CheckMailSource(ctx context.Context) error {
-	start := time.Now()
-	_, err := inv.DB.Exec(ctx, mailSourceSQL+" LIMIT 0", nil)
-	return postgres.RequiredAccessError(ctx, inv.observer().Observe(ctx, "ready", start, err))
+	return postgres.RequiredAccessError(ctx, inv.observer().CheckPredicate(ctx, "ready", mailSourceSchemaSQL))
 }
 
 func (inv Invitations) MailSource(parent context.Context, id string) (MailSource, error) {

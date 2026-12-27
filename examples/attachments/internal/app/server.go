@@ -116,8 +116,7 @@ func (s *server) access(ctx context.Context) error {
 	if err := idempotency.CheckLookupAccess(ctx, s.db.Pool); err != nil {
 		return err
 	}
-	return s.db.CheckPredicate(ctx, "ready", `SELECT NOT pg_is_in_recovery()
- AND NOT current_setting('transaction_read_only')::boolean
+	return s.db.CheckPredicate(ctx, "ready", `SELECT `+postgres.WritableSQL+`
  AND has_table_privilege('app.request_receipt','INSERT')
  AND has_table_privilege('app.attachment_upload','SELECT')
  AND (SELECT bool_and(has_column_privilege('app.attachment_upload',col,'UPDATE'))

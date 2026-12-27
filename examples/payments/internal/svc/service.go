@@ -134,24 +134,75 @@ func (s *Service) db() postgres.Operation {
 	return Writes().Operation(postgres.Observer{Pool: s.Pool, Message: "payments postgres", MapError: mapPaymentError})
 }
 
+const paymentSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
+		('app.payments'::regclass, 'payment_id', 'uuid'::regtype),
+		('app.payments'::regclass, 'tenant_id', 'uuid'::regtype),
+		('app.payments'::regclass, 'principal_id', 'uuid'::regtype),
+		('app.payments'::regclass, 'reservation_id', 'uuid'::regtype),
+		('app.payments'::regclass, 'order_id', 'uuid'::regtype),
+		('app.payments'::regclass, 'currency', 'text'::regtype),
+		('app.payments'::regclass, 'payment_token', 'text'::regtype),
+		('app.payments'::regclass, 'status', 'text'::regtype),
+		('app.payments'::regclass, 'last_error_code', 'text'::regtype),
+		('app.payments'::regclass, 'amount_minor', 'bigint'::regtype),
+		('app.payments'::regclass, 'pay_by', 'timestamptz'::regtype),
+		('app.payments'::regclass, 'created_at', 'timestamptz'::regtype),
+		('app.payments'::regclass, 'finalized_at', 'timestamptz'::regtype),
+		` + idempotency.SaveRequiredColumnsSQL + `
+	)
+	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+		WHERE NOT attisdropped AND (
+			(attrelid = 'app.payments'::regclass AND attname IN ('payment_token','last_error_code','finalized_at'))
+			OR EXISTS (
+				SELECT FROM pg_catalog.pg_constraint
+				WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+					AND contype = 'n' AND conenforced AND convalidated
+			)
+		) AND EXISTS (
+			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
+		)`
+
+func (s *Service) CheckStartup(ctx context.Context) error {
+	if err := s.CheckAccess(ctx); err != nil {
+		return err
+	}
+	start := time.Now()
+	err := postgres.CheckAccess(ctx, s.Pool, paymentSchemaSQL)
+	if err == nil {
+		err = idempotency.CheckSaveSchema(ctx, s.Pool)
+	}
+	return s.db().Observe(ctx, "schema", start, err)
+}
+
 func (s *Service) CheckAccess(ctx context.Context) error {
 	if s == nil || s.Pool == nil || s.Inserter == nil {
 		return ErrDependencyUnavailable
 	}
+	start := time.Now()
+	err := s.probeAccess(ctx)
+	err = cmp.Or(ctx.Err(), err)
+	_ = s.db().Observe(ctx, "ready", start, err)
+	if err != nil {
+		return cmp.Or(ctx.Err(), postgres.ErrTarget)
+	}
+	return nil
+}
+
+func (s *Service) probeAccess(ctx context.Context) error {
 	profile := "current_database()='payments'"
 	if s.stripeAccount != "" {
 		if err := paymentstate.CheckStripe(ctx, s.Pool, s.stripeAccount); err != nil {
-			return cmp.Or(ctx.Err(), postgres.ErrTarget)
+			return err
 		}
 		profile = "has_column_privilege('app.payments','stripe_account','INSERT')"
 	}
-	var ready bool
-	err := s.Pool.QueryRow(ctx, `SELECT `+profile+` AND NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
+	if err := postgres.CheckAccess(ctx, s.Pool, `SELECT `+profile+` AND `+postgres.WritableSQL+`
 		AND has_table_privilege('app.request_receipt', 'INSERT')
-		AND `+payenqueue.InsertAccessSQL+" AND "+paymentstate.ReadAccessSQL).Scan(&ready)
-	if err != nil || !ready {
-		return cmp.Or(ctx.Err(), postgres.ErrTarget)
+		AND `+payenqueue.InsertAccessSQL); err != nil {
+		return err
+	}
+	if err := paymentstate.CheckCurrentAccess(ctx, s.Pool); err != nil {
+		return err
 	}
 	return idempotency.CheckLookupAccess(ctx, s.Pool)
 }

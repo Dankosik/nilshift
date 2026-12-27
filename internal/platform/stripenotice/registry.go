@@ -44,13 +44,10 @@ func Register(parent context.Context, pool *pgxpool.Pool, c stripepay.ReconcileC
 		ctx, cancel = context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
 	}
-	r := jobs.NewRegistry()
-	r.SetStopBudget(6*time.Second, 8*time.Second)
-	settle, err := stripepay.Settlement(ctx, pool, c.AccountID, r, publish)
+	r, settle, err := stripepay.Settlement(ctx, pool, c.AccountID, publish, func(ctx context.Context) error {
+		return jobs.CheckAccessFor(ctx, pool, "stripe_notice", "SELECT "+schema.WorkerAccessSQL)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if err := jobs.CheckAccess(ctx, pool, "SELECT "+schema.WorkerAccessSQL); err != nil {
 		return nil, err
 	}
 	source := stripe.Source{AccountID: c.AccountID, Scope: paymentstate.StripeWebhookScope}

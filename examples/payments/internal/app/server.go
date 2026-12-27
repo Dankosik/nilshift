@@ -87,9 +87,12 @@ func run(ctx context.Context, c Config, accountID string) error {
 	}
 	return pgapi.Local(ctx, pgapi.Profile{
 		Owner: owner, ServiceName: owner + "-api", StartupTimeout: 10 * time.Second, Role: pgapi.App,
-	}, c, func(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope) error {
+	}, c, func(startup context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope) error {
 		paymentSvc, err := newService(pool)
 		if err != nil {
+			return err
+		}
+		if err := paymentSvc.CheckStartup(startup); err != nil {
 			return err
 		}
 		register(mux, c.LocalConfig.LocalConfig, paymentSvc, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/messaging/orders/internal/expiry"
@@ -100,4 +101,19 @@ func TestExpireEarlyWakeupWithoutRiverClientFailsWithoutPanic(t *testing.T) {
 	if !errors.Is(err, expiry.ErrSchedule) {
 		t.Fatalf("expire without river client in context = %v, want ErrSchedule", err)
 	}
+}
+
+func TestExpiryAssembly(t *testing.T) {
+	t.Run("nil_register_rejected", func(t *testing.T) {
+		if _, err := Assemble(new(pgxpool.Pool), nil, nil); !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("Assemble(nil register) = %v, want ErrRegistry", err)
+		}
+	})
+
+	t.Run("nil_pool_rejected", func(t *testing.T) {
+		reg := func(river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry { return jobs.NewRegistry() }
+		if _, err := Assemble(nil, reg, nil); !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("Assemble(nil pool) = %v, want ErrRegistry", err)
+		}
+	})
 }

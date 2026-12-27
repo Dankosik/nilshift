@@ -45,7 +45,30 @@ type Options struct {
 
 type Launch func(ctx context.Context, started func()) error
 
+type startupDeadline struct{}
+
+func WithStartupBudget(ctx context.Context, timeout time.Duration) context.Context {
+	if timeout <= 0 {
+		timeout = StartupTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	if original, ok := ctx.Value(startupDeadline{}).(time.Time); ok && original.Before(deadline) {
+		return ctx
+	}
+	return context.WithValue(ctx, startupDeadline{}, deadline)
+}
+
+func StartupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Value(startupDeadline{}).(time.Time); ok {
+		return context.WithDeadline(ctx, deadline)
+	}
+	return context.WithTimeout(ctx, StartupTimeout)
+}
+
 func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.Pool) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if run == nil {
 		return configerr.ErrAssembly
 	}
@@ -130,11 +153,8 @@ func RunManaged(ctx context.Context, opts Options, assemble func(context.Context
 	if assemble == nil || opts.StartupTimeout < 0 {
 		return configerr.ErrAssembly
 	}
-	timeout := opts.StartupTimeout
-	if timeout == 0 {
-		timeout = StartupTimeout
-	}
-	startup, cancel := context.WithTimeout(ctx, timeout)
+	ctx = WithStartupBudget(ctx, opts.StartupTimeout)
+	startup, cancel := StartupContext(ctx)
 	defer cancel()
 	var p process
 	var run Launch

@@ -15,31 +15,50 @@ const accessProjectionSQL = `SELECT i.tenant_id, i.sku, i.available,
 	CROSS JOIN app.stock_reservation_decision d
 	LIMIT 0`
 
+const DecisionInsertAccessSQL = `has_column_privilege('app.stock_reservation_decision', 'tenant_id', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'reservation_id', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'principal_id', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'request_key', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'outcome', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'reason', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'evidence_ref', 'INSERT')`
+
+const stockSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
+		('app.stock_item'::regclass, 'tenant_id', 'uuid'::regtype),
+		('app.stock_item'::regclass, 'sku', 'text'::regtype),
+		('app.stock_item'::regclass, 'available', 'bigint'::regtype),
+		('app.stock_reservation'::regclass, 'tenant_id', 'uuid'::regtype),
+		('app.stock_reservation'::regclass, 'reservation_id', 'uuid'::regtype),
+		('app.stock_reservation'::regclass, 'order_id', 'uuid'::regtype),
+		('app.stock_reservation'::regclass, 'principal_id', 'uuid'::regtype),
+		('app.stock_reservation'::regclass, 'request_key', 'uuid'::regtype),
+		('app.stock_reservation'::regclass, 'sku', 'text'::regtype),
+		('app.stock_reservation'::regclass, 'quantity', 'bigint'::regtype),
+		('app.stock_reservation'::regclass, 'created_at', 'timestamptz'::regtype),
+		('app.stock_reservation_decision'::regclass, 'tenant_id', 'uuid'::regtype),
+		('app.stock_reservation_decision'::regclass, 'reservation_id', 'uuid'::regtype),
+		('app.stock_reservation_decision'::regclass, 'principal_id', 'uuid'::regtype),
+		('app.stock_reservation_decision'::regclass, 'request_key', 'uuid'::regtype),
+		('app.stock_reservation_decision'::regclass, 'outcome', 'text'::regtype),
+		('app.stock_reservation_decision'::regclass, 'reason', 'text'::regtype),
+		('app.stock_reservation_decision'::regclass, 'evidence_ref', 'text'::regtype),
+		('app.stock_reservation_decision'::regclass, 'decided_at', 'timestamptz'::regtype)
+	)
+	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+		WHERE NOT attisdropped AND EXISTS (
+			SELECT FROM pg_catalog.pg_constraint
+			WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+				AND contype = 'n' AND conenforced AND convalidated
+		) AND EXISTS (
+			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
+		)`
+
 func (s Store) CheckStartup(ctx context.Context) error {
 	if s.DB == nil {
 		return postgres.ErrTarget
 	}
 	start := time.Now()
-	var compatible bool
-	err := s.DB.QueryRow(ctx, `SELECT count(*) = 19 FROM pg_catalog.pg_attribute
-		WHERE attnotnull AND NOT attisdropped AND CASE attrelid
-		WHEN 'app.stock_item'::regclass THEN
-			(attname = 'tenant_id' AND atttypid = 'uuid'::regtype)
-			OR (attname = 'sku' AND atttypid = 'text'::regtype)
-			OR (attname = 'available' AND atttypid = 'bigint'::regtype)
-		WHEN 'app.stock_reservation'::regclass THEN
-			(attname IN ('tenant_id', 'reservation_id', 'order_id', 'principal_id', 'request_key') AND atttypid = 'uuid'::regtype)
-			OR (attname = 'sku' AND atttypid = 'text'::regtype)
-			OR (attname = 'quantity' AND atttypid = 'bigint'::regtype)
-			OR (attname = 'created_at' AND atttypid = 'timestamptz'::regtype)
-		WHEN 'app.stock_reservation_decision'::regclass THEN
-			(attname IN ('tenant_id', 'reservation_id', 'principal_id', 'request_key') AND atttypid = 'uuid'::regtype)
-			OR (attname IN ('outcome', 'reason', 'evidence_ref') AND atttypid = 'text'::regtype)
-			OR (attname = 'decided_at' AND atttypid = 'timestamptz'::regtype)
-		END`).Scan(&compatible)
-	if err == nil && !compatible {
-		err = postgres.ErrTarget
-	}
+	err := postgres.CheckAccess(ctx, s.DB, stockSchemaSQL)
 	if err := s.db().Observe(ctx, "schema", start, err); err != nil {
 		return err
 	}
@@ -52,9 +71,8 @@ func (s Store) Ready(ctx context.Context) bool {
 
 func (s Store) checkAccess(ctx context.Context) error {
 	start := time.Now()
-	var ready bool
-	err := s.DB.QueryRow(ctx, `SELECT NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
+	err := postgres.CheckAccess(ctx, s.DB, `SELECT `+postgres.WritableSQL+`
+		AND NOT EXISTS (`+accessProjectionSQL+`)
 		AND has_column_privilege('app.stock_item', 'available', 'UPDATE')
 		AND has_column_privilege('app.stock_reservation', 'tenant_id', 'INSERT')
 		AND has_column_privilege('app.stock_reservation', 'reservation_id', 'INSERT')
@@ -63,18 +81,6 @@ func (s Store) checkAccess(ctx context.Context) error {
 		AND has_column_privilege('app.stock_reservation', 'request_key', 'INSERT')
 		AND has_column_privilege('app.stock_reservation', 'sku', 'INSERT')
 		AND has_column_privilege('app.stock_reservation', 'quantity', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'tenant_id', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'reservation_id', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'principal_id', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'request_key', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'outcome', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'reason', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'evidence_ref', 'INSERT')`).Scan(&ready)
-	if err == nil && !ready {
-		err = postgres.ErrTarget
-	}
-	if err == nil {
-		_, err = s.DB.Exec(ctx, accessProjectionSQL)
-	}
+		AND `+DecisionInsertAccessSQL)
 	return s.db().Observe(ctx, "ready", start, err)
 }

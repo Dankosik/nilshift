@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
+	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/demo"
 	"example.com/backend/examples/payments/internal/svc"
@@ -68,6 +69,7 @@ func TestStripeProfile(t *testing.T) {
 			if _, err := worker.Exec(ctx, "UPDATE app.stripe_profile SET account_id='acct_other'"); err == nil {
 				t.Fatal("worker switched profile")
 			}
+			checkDemoAdmission(t, worker, mode, false)
 			client, err := enqueue.NewInserter()
 			check(t, err)
 			spec := payenqueue.Spec{
@@ -86,9 +88,6 @@ func TestStripeProfile(t *testing.T) {
 				t.Fatal("accepted a different token or account")
 			}
 			check(t, start(stripeAccount, spec.PaymentToken))
-			if _, err := payworker.LocalWorker(ctx, worker, 1, demo.Gateway{}); err == nil {
-				t.Fatal("demo worker admitted to Stripe")
-			}
 			var intact bool
 			check(t, admin.QueryRow(ctx, `SELECT p.status='pending' AND p.dispatch_count=0 AND p.stripe_account=$2 AND j.queue='stripe_payments'
                 AND j.kind='stripe_settle_v1' AND j.attempt=0 FROM app.payments p JOIN app.river_job j ON j.args->>'payment_id'=p.payment_id::text
@@ -164,7 +163,12 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 		check(t, err)
 	}
 	exec("UPDATE app.river_job SET max_attempts=1")
-	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, worker, registry) })
+	probes := make(chan func(context.Context) bool, 1)
+	runner := jobs.Runner{BeforeIntake: func(_ context.Context, ready func(context.Context) bool) error {
+		probes <- ready
+		return nil
+	}}
+	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return runner.Run(ctx, worker, registry) })
 	retry := func(tries int, change string) {
 		t.Helper()
 		awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=$2 AND bool_and(state='discarded')
@@ -186,6 +190,23 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 	awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT j.state='completed' AND p.dispatch_count=1 AND p.status='succeeded' AND
                     (SELECT count(*)=1 FROM app.payment_facts WHERE payment_id=p.payment_id AND provider_charge_id='ch_created' AND evidence_source='provider_inquiry')
                     FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, spec.PaymentID)
+	var ready func(context.Context) bool
+	select {
+	case ready = <-probes:
+	default:
+		t.Fatal("Stripe execution did not expose readiness")
+	}
+	if !ready(ctx) {
+		t.Fatal("Stripe worker not ready after settlement")
+	}
+	exec("REVOKE UPDATE (confirm_authorized_at) ON app.stripe_dispatch FROM paystripe_worker")
+	if ready(ctx) {
+		t.Fatal("Stripe worker ready without confirmation access")
+	}
+	exec("GRANT UPDATE (confirm_authorized_at) ON app.stripe_dispatch TO paystripe_worker")
+	if !ready(ctx) {
+		t.Fatal("Stripe worker did not recover confirmation access")
+	}
 	check(t, stop())
 	mu.Lock()
 	defer mu.Unlock()
@@ -231,8 +252,22 @@ func verifySeparateDatabase(t *testing.T, c *pgtest.Cluster, spec payenqueue.Spe
 	if !untouched {
 		t.Fatal("Stripe worker consumed demo work")
 	}
-	if _, err := payworker.LocalWorker(ctx, worker, 1, demo.Gateway{}); err != nil {
-		t.Fatal(err)
+	checkDemoAdmission(t, worker, "local", true)
+}
+
+func checkDemoAdmission(t *testing.T, pool *pgxpool.Pool, mode string, allowed bool) {
+	t.Helper()
+	assemble := payworker.LocalWorker
+	if mode == "events" {
+		assemble = jobregistry.PaymentWorker
+	}
+	registry, err := assemble(t.Context(), pool, 1, demo.Gateway{})
+	check(t, err)
+	prepared := errors.New("stop before claiming work")
+	runner := jobs.Runner{BeforeIntake: func(context.Context, func(context.Context) bool) error { return prepared }}
+	err = runner.Run(t.Context(), pool, registry)
+	if allowed && !errors.Is(err, prepared) || !allowed && !errors.Is(err, jobs.ErrAccess) {
+		t.Fatalf("demo worker admission in %s mode: allowed=%v, got %v", mode, allowed, err)
 	}
 }
 

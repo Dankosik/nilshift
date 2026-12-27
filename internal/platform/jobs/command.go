@@ -30,6 +30,8 @@ type Command[C any] struct {
 	StartupTimeout time.Duration
 	Prepare        func(context.Context, *C, *proc.Scope) error
 	CheckAccess    func(context.Context, *pgxpool.Pool) error
+	BeforeIntake   worker.BeforeIntake
+	Diagnostics    func(context.Context, C, func(context.Context, worker.BeforeIntake) error) error
 	Assemble       func(context.Context, *pgxpool.Pool, C, *proc.Scope) (*Registry, error)
 }
 
@@ -46,14 +48,30 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 	if c.Postgres == nil || c.Telemetry == nil || c.Assemble == nil || !worker.ValidIdentity(c.Owner, c.Owner+"-jobs") {
 		return ErrRegistry
 	}
-	cfg, err := worker.LoadConfig[C](ctx, c.Owner+"-jobs", c.ConfigFile, args)
+	ctx = worker.WithStartupBudget(ctx, c.StartupTimeout)
+	startup, cancel := worker.StartupContext(ctx)
+	defer cancel()
+	cfg, err := worker.LoadConfig[C](startup, c.Owner+"-jobs", c.ConfigFile, args)
 	if err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := startup.Err(); err != nil {
 		return err
 	}
-	return RunManaged(ctx, worker.Options{
+	cancel()
+	if c.Diagnostics != nil {
+		if c.BeforeIntake != nil {
+			return ErrRegistry
+		}
+		return c.Diagnostics(ctx, cfg, func(life context.Context, bind worker.BeforeIntake) error {
+			return c.run(life, cfg, bind)
+		})
+	}
+	return c.run(ctx, cfg, c.BeforeIntake)
+}
+
+func (c Command[C]) run(ctx context.Context, cfg C, before worker.BeforeIntake) error {
+	return (Runner{BeforeIntake: before}).RunManaged(ctx, worker.Options{
 		Owner:          c.Owner,
 		ServiceName:    c.Owner + "-jobs",
 		Postgres:       c.Postgres(&cfg),
@@ -72,6 +90,10 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 }
 
 func RunManaged(ctx context.Context, opts worker.Options, assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error)) error {
+	return (Runner{}).RunManaged(ctx, opts, assemble)
+}
+
+func (runner Runner) RunManaged(ctx context.Context, opts worker.Options, assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error)) error {
 	if assemble == nil {
 		return ErrRegistry
 	}
@@ -80,18 +102,30 @@ func RunManaged(ctx context.Context, opts worker.Options, assemble func(context.
 		if err != nil {
 			return nil, err
 		}
-		return prepare(startup, pool, r)
+		return runner.managed(life, pool, opts.CheckAccess).prepare(startup, pool, r)
 	})
 }
 
-func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble func(context.Context, *proc.Scope) (*Registry, error)) (err error) {
+func (runner Runner) managed(life *proc.Scope, pool *pgxpool.Pool, check func(context.Context, *pgxpool.Pool) error) Runner {
+	ready := runner.Ready
+	runner.Ready = func(ctx context.Context) bool {
+		return (check == nil || check(ctx, pool) == nil) && life.CheckAccess(ctx) == nil && (ready == nil || ready(ctx))
+	}
+	return runner
+}
+
+func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble func(context.Context, *proc.Scope) (*Registry, error)) error {
+	return (Runner{}).RunWithPool(ctx, pool, assemble)
+}
+
+func (runner Runner) RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble func(context.Context, *proc.Scope) (*Registry, error)) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if pool == nil || assemble == nil {
 		return ErrRegistry
 	}
-	startup, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
+	startup, cancel := worker.StartupContext(ctx)
 	defer cancel()
 	var run worker.Launch
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
@@ -99,7 +133,7 @@ func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble func(context.
 		if err != nil {
 			return err
 		}
-		run, err = prepare(startup, pool, r)
+		run, err = runner.managed(life, pool, nil).prepare(startup, pool, r)
 		return err
 	})
 	defer func() {

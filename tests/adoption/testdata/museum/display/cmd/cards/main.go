@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -11,7 +12,7 @@ import (
 )
 
 func main() {
-	pgapi.HTTPS(display.Profile, func(mux *http.ServeMux, pool *pgxpool.Pool, c display.Config, life *proc.Scope) error {
+	pgapi.HTTPS(display.Profile, func(_ context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c display.Config, life *proc.Scope) error {
 		return display.Mount(mux, pool, c, life, nil)
 	})
 }

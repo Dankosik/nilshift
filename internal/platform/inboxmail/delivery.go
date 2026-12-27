@@ -62,8 +62,9 @@ func (d Delivery) Handler() inbox.Handler {
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return inbox.CheckAccess(ctx, pool, "SELECT "+mailenqueue.AccessSQL+
-		" AND has_table_privilege('app.mail_deliveries', 'SELECT')")
+	return inbox.CheckAccess(ctx, pool, "SELECT "+mailenqueue.AccessSQL+`
+		AND (SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'SELECT'))
+			FROM unnest(ARRAY['delivery_key','source_kind','source_id','template_name','template_version']) AS col)`)
 }
 
 func Subscriber(owner, service, stream, subject string, open func() (Delivery, error)) runner.Subscriber {
@@ -131,20 +132,24 @@ func (d Delivery) Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID 
 }
 
 func checkDelivery(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec, verifyJob bool) error {
-	var same bool
-	var accounted *bool
-	err := tx.QueryRow(ctx, `SELECT d.source_kind=$2 AND d.source_id::text=$3 AND d.template_name=$4 AND d.template_version=$5,
-		NOT $6::boolean OR d.status <> 'pending' OR (
+	const identity = `SELECT d.source_kind=$2 AND d.source_id::text=$3 AND d.template_name=$4 AND d.template_version=$5, `
+	const delivery = ` FROM app.mail_deliveries d WHERE d.delivery_key=$1`
+	query := identity + "true" + delivery
+	args := []any{spec.DeliveryKey, spec.SourceKind, spec.SourceID, spec.TemplateName, spec.TemplateVersion}
+	if verifyJob {
+		query = identity + `d.status <> 'pending' OR (
 			SELECT CASE
 				WHEN bool_or(j.state IN ('available','running','scheduled','retryable')) THEN true
 				WHEN bool_and(j.state IN ('completed','cancelled','discarded')) THEN false
 			END
 			FROM app.river_job j
-			WHERE j.kind=$7 AND j.queue=$8 AND j.args @> jsonb_build_object('delivery_id', d.delivery_id::text)
-		)
-		FROM app.mail_deliveries d WHERE d.delivery_key=$1`,
-		spec.DeliveryKey, spec.SourceKind, spec.SourceID, spec.TemplateName, spec.TemplateVersion,
-		verifyJob, mailenqueue.Kind, mailenqueue.Queue).Scan(&same, &accounted)
+			WHERE j.kind=$6 AND j.queue=$7 AND j.args @> jsonb_build_object('delivery_id', d.delivery_id::text)
+		)` + delivery
+		args = append(args, mailenqueue.Kind, mailenqueue.Queue)
+	}
+	var same bool
+	var accounted *bool
+	err := tx.QueryRow(ctx, query, args...).Scan(&same, &accounted)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows) && !verifyJob:
 		return inbox.ErrConflict

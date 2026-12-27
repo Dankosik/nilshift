@@ -24,6 +24,7 @@ type Config struct {
 	Source              SourceConfig `yaml:"Source"`
 	WorkloadTLS         rpctls.TLS   `yaml:"WorkloadTLS"`
 	worker              mailworker.Worker
+	conn                *grpc.ClientConn
 }
 
 type SourceConfig struct {
@@ -72,6 +73,7 @@ func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnI
 		if any(remote) == nil {
 			return configerr.ErrAssembly
 		}
+		c.conn = conn
 		c.worker = mailworker.Worker{
 			Sender: sender, PrepareTimeout: timeout, SendTimeout: sender.Timeout(),
 			Source: mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
@@ -82,7 +84,12 @@ func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnI
 	}
 	cmd.Assemble = func(ctx context.Context, pool *pgxpool.Pool, c Config, life *proc.Scope) (*jobs.Registry, error) {
 		c.worker.Pool = pool
-		return mailworker.Assemble(ctx, &c.worker, c.MaxWorkers, life, nil)
+		r, err := mailworker.Assemble(ctx, &c.worker, c.MaxWorkers, life, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		r.Ready = func(probe context.Context) bool { return rpcclient.Ready(probe, c.conn) }
+		return r, nil
 	}
 	return cmd
 }

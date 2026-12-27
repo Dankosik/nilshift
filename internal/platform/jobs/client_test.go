@@ -293,7 +293,7 @@ func TestRegistryZeroValueValidationAndReuse(t *testing.T) {
 }
 
 func TestWorkerAccessNeedsPool(t *testing.T) {
-	if err := jobs.CheckWorkerAccess(t.Context(), nil); !errors.Is(err, jobs.ErrAccess) {
+	if err := jobs.CheckBaseWorkerAccess(t.Context(), nil); !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("nil worker pool returned %v", err)
 	}
 }

@@ -53,8 +53,7 @@ func (s Service) CheckSchema(ctx context.Context) error {
 	return err
 }
 
-const reassignmentAccess = `SELECT NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
+const reassignmentAccess = `SELECT ` + postgres.WritableSQL + `
 		AND has_table_privilege('app.ticket_users', 'SELECT')
 		AND has_column_privilege('app.ticket_members', 'lock_anchor','UPDATE')
 		AND (SELECT bool_and(has_column_privilege('app.ticket_members',col,'SELECT'))

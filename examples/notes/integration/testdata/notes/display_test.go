@@ -266,9 +266,17 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 		t.Fatal("reader pool failed")
 	}
 	t.Cleanup(reader.Close)
-	if writer.Ping(ctx) != nil || reader.Ping(ctx) != nil {
+	if writer.Ping(ctx) != nil {
 		t.Fatal("application login failed")
 	}
+	for range readerCfg.MaxConns {
+		conn, err := reader.Acquire(ctx)
+		if err != nil {
+			t.Fatal("could not prepare display connections before tracing reads")
+		}
+		defer conn.Release()
+	}
+	trace.reset()
 	notes := testStore(t, reader)
 	cache, witness := newDisplayCache(t), newDisplayCache(t)
 	adminOpts := *witness.Options()

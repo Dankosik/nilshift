@@ -102,7 +102,7 @@ func classifyError(err error) (Kind, string) {
 	}
 	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil {
 		switch pg.Code {
-		case pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected,
+		case pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected, pgerrcode.ReadOnlySQLTransaction,
 			pgerrcode.InsufficientPrivilege, pgerrcode.UndefinedTable, pgerrcode.UndefinedColumn,
 			pgerrcode.TooManyConnections, pgerrcode.LockNotAvailable,
 			pgerrcode.AdminShutdown, pgerrcode.CrashShutdown, pgerrcode.CannotConnectNow,

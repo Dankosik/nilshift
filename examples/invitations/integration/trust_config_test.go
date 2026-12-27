@@ -112,13 +112,34 @@ func TestInvitationTrustConfigAndLifecycle(t *testing.T) {
 		app.Config
 		ResendDisabled bool
 	}{Config: validAPICfg, ResendDisabled: true})
+	execSQL := func(sql string) {
+		t.Helper()
+		_, err := admin.Exec(ctx, sql)
+		check(t, err)
+	}
+	verifyMigration := func(want string) {
+		t.Helper()
+		out, err := cluster.Migration(t, "../jobs", "invitations").CombinedOutput()
+		if (err == nil) != (want == "applied=0") || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("jobs migration got %q, %v, want %s", out, err, want)
+		}
+	}
+	execSQL("ALTER VIEW app.invitation_resend_source RENAME COLUMN created_by TO incompatible")
+	refuseStartup(t, apiBin, validAPICfg, "postgres_target", nil)
+	verifyMigration("migration_postconditions")
+	execSQL("ALTER VIEW app.invitation_resend_source RENAME COLUMN incompatible TO created_by")
+	execSQL(`ALTER TABLE app.invitation_resends ALTER COLUMN requested_at DROP NOT NULL;
+		ALTER TABLE app.invitation_resends ADD CONSTRAINT resend_time NOT NULL requested_at NOT VALID`)
+	refuseStartup(t, apiBin, validAPICfg, "postgres_target", nil)
+	verifyMigration("migration_postconditions")
+	execSQL("ALTER TABLE app.invitation_resends VALIDATE CONSTRAINT resend_time")
+	verifyMigration("applied=0")
+
 	deliveryGrants := []string{"UPDATE (requested_at) ON app.invitation_resends", "INSERT (args) ON app.river_job"}
 	for _, permission := range deliveryGrants {
-		_, err = admin.Exec(ctx, "REVOKE "+permission+" FROM invitations_app")
-		check(t, err)
+		execSQL("REVOKE " + permission + " FROM invitations_app")
 		refuseStartupFile(t, apiBin, validAPICfg, apiCfgPath, "postgres_target", nil)
-		_, err = admin.Exec(ctx, "GRANT "+permission+" TO invitations_app")
-		check(t, err)
+		execSQL("GRANT " + permission + " TO invitations_app")
 	}
 
 	apiProc := probe.StartProcess(t, probe.ProcessConfig{WaitDelay: 8 * time.Second}, apiBin, "-f", apiCfgPath)
@@ -174,13 +195,23 @@ func TestInvitationTrustConfigAndLifecycle(t *testing.T) {
 	}
 	verifyStatus(http.MethodGet, "/unknown", http.StatusUnauthorized)
 	verifyStatus(http.MethodDelete, "/v1/invitations", http.StatusUnauthorized)
+	execSQL("ALTER TABLE app.invitation_resends DROP CONSTRAINT invitation_resends_pkey")
+	verifyStatus(http.MethodGet, "/readyz", http.StatusOK)
+	refuseStartup(t, apiBin, validAPICfg, "postgres_target", nil)
+	verifyMigration("migration_postconditions")
+	execSQL("ALTER TABLE app.invitation_resends ADD PRIMARY KEY (invitation_id)")
+	execSQL(`REVOKE SELECT, INSERT ON app.invitation_resends FROM invitations_app;
+		GRANT SELECT (invitation_id, requested_at), INSERT (invitation_id) ON app.invitation_resends TO invitations_app;
+		REVOKE SELECT ON app.invitation_resend_source FROM invitations_app;
+		GRANT SELECT (id, team_id, created_by, access_revoked) ON app.invitation_resend_source TO invitations_app`)
+	verifyStatus(http.MethodGet, "/readyz", http.StatusOK)
+	deliveryGrants = append(deliveryGrants, "SELECT (created_by) ON app.invitation_resend_source",
+		"SELECT (requested_at) ON app.invitation_resends", "SELECT (invitation_id) ON app.invitation_resends", "INSERT (invitation_id) ON app.invitation_resends")
 	for _, permission := range append(deliveryGrants, "INSERT (email) ON app.invitations", "INSERT ON app.request_receipt", "INSERT (delivery_id) ON app.mail_deliveries") {
-		_, err = admin.Exec(ctx, "REVOKE "+permission+" FROM invitations_app")
-		check(t, err)
+		execSQL("REVOKE " + permission + " FROM invitations_app")
 		verifyStatus(http.MethodGet, "/readyz", http.StatusServiceUnavailable)
 		verifyStatus(http.MethodGet, "/livez", http.StatusOK)
-		_, err = admin.Exec(ctx, "GRANT "+permission+" TO invitations_app")
-		check(t, err)
+		execSQL("GRANT " + permission + " TO invitations_app")
 		verifyStatus(http.MethodGet, "/readyz", http.StatusOK)
 	}
 

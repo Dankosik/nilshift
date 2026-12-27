@@ -28,7 +28,11 @@ SELECT count(*) = 3 AND bool_and(
     AND (SELECT count(*) FROM pg_catalog.pg_index WHERE indrelid = c.oid AND indisunique) = 1
     AND (
         SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attnum) = e.columns AND bool_and(
-            (attnotnull OR attname = 'lock_anchor')
+            (attname = 'lock_anchor' OR (attnotnull AND EXISTS (
+                SELECT FROM pg_catalog.pg_constraint
+                WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+                    AND contype = 'n' AND conenforced AND convalidated
+            )))
             AND has_column_privilege('invitations_app', attrelid, attnum, 'SELECT') = (attname <> 'lock_anchor')
             AND has_column_privilege('invitations_app', attrelid, attnum, 'INSERT') =
                 (attrelid = 'app.invitations'::regclass AND attname <> 'access_revoked')

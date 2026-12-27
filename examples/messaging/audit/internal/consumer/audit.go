@@ -18,7 +18,9 @@ func Handler() inbox.Handler {
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return inbox.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.audit_entry', 'INSERT')`)
+	return inbox.CheckAccess(ctx, pool, `SELECT bool_and(has_column_privilege('app.audit_entry', col, 'INSERT'))
+		FROM unnest(ARRAY['logical_consumer','event_id','draft_id','product_id',
+			'quantity','amount_minor','currency','offer_revision']) AS col`)
 }
 
 func Record(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {

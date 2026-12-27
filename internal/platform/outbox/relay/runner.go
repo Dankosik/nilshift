@@ -3,7 +3,6 @@ package relay
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"time"
 
@@ -27,11 +26,12 @@ type Config struct {
 }
 
 type Runner struct {
-	Owner       string
-	ServiceName string
-	CheckAccess func(context.Context, *pgxpool.Pool) error
-	Policy      Policy
-	Register    func(*Worker) *jobs.Registry
+	Owner        string
+	ServiceName  string
+	CheckAccess  func(context.Context, *pgxpool.Pool) error
+	BeforeIntake worker.BeforeIntake
+	Policy       Policy
+	Register     func(*Worker) *jobs.Registry
 }
 
 func SingleQueue(maxWorkers int) func(*Worker) *jobs.Registry {
@@ -59,7 +59,19 @@ func (r Runner) Run(ctx context.Context, cfg Config) error {
 }
 
 func (r Runner) runProcess(ctx context.Context, cfg Config) error {
-	return jobs.RunManaged(ctx, worker.Options{
+	var client *jetstream.Client
+	runner := jobs.Runner{
+		BeforeIntake: func(startup context.Context, ready func(context.Context) bool) error {
+			var err error
+			client, err = jetstream.Open(startup, cfg.JetStream)
+			if err != nil || r.BeforeIntake == nil {
+				return err
+			}
+			return r.BeforeIntake(startup, ready)
+		},
+		Ready: func(context.Context) bool { return client.Conn.IsConnected() },
+	}
+	return runner.RunManaged(ctx, worker.Options{
 		Owner:       r.Owner,
 		ServiceName: r.ServiceName,
 		Postgres:    cfg.Postgres,
@@ -67,12 +79,11 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 		CheckAccess: func(startup context.Context, pool *pgxpool.Pool) error {
 			return r.checkStartupAccess(ctx, startup, pool)
 		},
-	}, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-		client, err := jetstream.Open(startup, cfg.JetStream)
-		if err != nil {
-			return nil, err
-		}
+	}, func(_ context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
 		if err := life.OnClose(func(ctx context.Context) error {
+			if client == nil {
+				return nil
+			}
 			drain, cancel := context.WithTimeout(ctx, time.Second)
 			defer cancel()
 			if client.Drain(drain) != nil {
@@ -80,10 +91,12 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 			}
 			return nil
 		}); err != nil {
-			client.Conn.Close()
 			return nil, err
 		}
-		return r.Register(&Worker{Pool: pool, Policy: r.Policy, Publish: client.Publish}), nil
+		publish := func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
+			return client.Publish(ctx, stream, msg)
+		}
+		return r.Register(&Worker{Pool: pool, Policy: r.Policy, Publish: publish}), nil
 	})
 }
 
@@ -98,7 +111,11 @@ func (r Runner) RunWithPublisher(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return jobs.RunWithPool(ctx, pool, func(startup context.Context, _ *proc.Scope) (*jobs.Registry, error) {
+	runner := jobs.Runner{BeforeIntake: r.BeforeIntake}
+	if r.CheckAccess != nil {
+		runner.Ready = func(probe context.Context) bool { return r.CheckAccess(probe, pool) == nil }
+	}
+	return runner.RunWithPool(ctx, pool, func(startup context.Context, _ *proc.Scope) (*jobs.Registry, error) {
 		if err := r.checkStartupAccess(ctx, startup, pool); err != nil {
 			return nil, err
 		}
@@ -133,15 +150,17 @@ func (r Runner) checkStartupAccess(parent, startup context.Context, pool *pgxpoo
 		if err := r.CheckAccess(startup, pool); err != nil {
 			return classifyAccessError(parent, startup, err)
 		}
-		if err := parent.Err(); err != nil {
-			return err
-		}
 	}
-	if err := jobs.CheckWorkerAccess(startup, pool); err != nil {
+	if err := startup.Err(); err != nil {
 		return classifyAccessError(parent, startup, err)
 	}
 	return parent.Err()
 }
+
+type accessError struct{ category, cause error }
+
+func (e accessError) Error() string   { return e.category.Error() }
+func (e accessError) Unwrap() []error { return []error{e.category, e.cause} }
 
 func classifyAccessError(parent, startup context.Context, err error) error {
 	if parentErr := parent.Err(); parentErr != nil {
@@ -151,7 +170,7 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 		return err
 	}
 	if postgres.IsInsufficientPrivilege(err) {
-		return fmt.Errorf("%w: %w", jobs.ErrAccess, err)
+		return accessError{jobs.ErrAccess, err}
 	}
 	if errors.Is(err, outbox.ErrInvalid) {
 		return jobs.ErrRegistry
@@ -159,7 +178,7 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 	if startup.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return jobs.ErrStartup
 	}
-	return fmt.Errorf("%w: %w", jobs.ErrStartup, err)
+	return accessError{jobs.ErrStartup, err}
 }
 
 func reason(err error) string {

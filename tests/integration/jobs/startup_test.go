@@ -187,9 +187,8 @@ func awaitLeaderWithBlockedQueue(t *testing.T, db *pgx.Conn) {
 }
 
 func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
-	c := pgtest.Start(t)
-	c.Provision(t, ordersRoot, "orders", "app,worker")
-	db := adminConn(t, c)
+	env := newTelemetryEnv(t)
+	c, db := env.c, env.db
 
 	t.Run("retained_kind_canceled", func(t *testing.T) {
 		_, err := db.Exec(t.Context(), "TRUNCATE app.river_job, app.river_leader, app.river_queue")
@@ -285,9 +284,14 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		release := lockTableExclusive(t, c, "app.river_queue")
 
 		ctx, cancel := context.WithCancel(t.Context())
+		prepared := make(chan func(context.Context) bool, 1)
+		runner := jobs.Runner{BeforeIntake: func(_ context.Context, signal func(context.Context) bool) error {
+			prepared <- signal
+			return nil
+		}}
 		done := make(chan error, 1)
 		var wg sync.WaitGroup
-		wg.Go(func() { done <- jobs.Run(ctx, pool, newStartupRegistry()) })
+		wg.Go(func() { done <- runner.Run(ctx, pool, newStartupRegistry()) })
 		defer func() {
 			cancel()
 			release()
@@ -295,6 +299,17 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		}()
 
 		awaitLeaderWithBlockedQueue(t, db)
+		probe, stopProbe := context.WithTimeout(t.Context(), time.Second)
+		defer stopProbe()
+		check(t, jobs.CheckBaseWorkerAccess(probe, pool))
+		select {
+		case ready := <-prepared:
+			if ready(probe) || probe.Err() != nil {
+				t.Fatal("blocked client.Start did not reject readiness on a live pool")
+			}
+		default:
+			t.Fatal("client.Start ran before preparation")
+		}
 
 		cancelAt := time.Now()
 		cancel()
@@ -352,13 +367,24 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		check(t, jobs.CheckWorkerAccess(ctx, pool))
+		check(t, jobs.CheckBaseWorkerAccess(ctx, pool))
+		var ready func(context.Context) bool
+		runner := jobs.Runner{BeforeIntake: func(startup context.Context, signal func(context.Context) bool) error {
+			ready = signal
+			if signal(startup) {
+				return errors.New("ready before client.Start")
+			}
+			return nil
+		}}
 		release := lockTableExclusive(t, c, "app.river_queue")
 		done := make(chan error, 1)
-		go func() { done <- jobs.Run(ctx, pool, newStartupRegistry()) }()
+		go func() { done <- runner.Run(ctx, pool, newStartupRegistry()) }()
 		awaitLeaderWithBlockedQueue(t, db)
 		release()
 		err = <-done
+		if ready == nil || ready(ctx) {
+			t.Fatal("missing or positive signal after failed client.Start")
+		}
 		if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege ||
 			!errors.Is(err, jobs.ErrAccess) || err.Error() != "job_access_check_failed" {
 			t.Fatalf("client.Start = %v, want safe ErrAccess with SQLSTATE 42501", err)
@@ -375,7 +401,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		check(t, err)
 		defer appPool.Close()
 
-		check(t, jobs.CheckWorkerAccess(t.Context(), workerPool))
+		check(t, jobs.CheckBaseWorkerAccess(t.Context(), workerPool))
 		const accessQuery = "SELECT has_table_privilege('app.river_job', 'SELECT')"
 		check(t, jobs.CheckAccess(t.Context(), workerPool, accessQuery))
 		if err := jobs.CheckAccess(t.Context(), workerPool, "SELECT false"); !errors.Is(err, jobs.ErrAccess) {
@@ -385,8 +411,8 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		if pg, ok := errors.AsType[*pgconn.PgError](missing); !ok || pg.Code != pgerrcode.UndefinedTable || errors.Is(missing, jobs.ErrAccess) {
 			t.Fatalf("missing table = %v, want undefined table without access denial", missing)
 		}
-		if err := jobs.CheckWorkerAccess(t.Context(), appPool); !errors.Is(err, jobs.ErrAccess) {
-			t.Fatalf("CheckWorkerAccess(orders_app) = %v, want jobs.ErrAccess", err)
+		if err := jobs.CheckBaseWorkerAccess(t.Context(), appPool); !errors.Is(err, jobs.ErrAccess) {
+			t.Fatalf("CheckBaseWorkerAccess(orders_app) = %v, want jobs.ErrAccess", err)
 		}
 
 		for _, tc := range []struct {
@@ -458,18 +484,18 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 						t.Errorf("restore %s: %v", tc.name, restoreErr)
 					}
 				}()
-				checkErr := jobs.CheckWorkerAccess(t.Context(), workerPool)
+				checkErr := jobs.CheckBaseWorkerAccess(t.Context(), workerPool)
 				startup, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				runErr := jobs.Run(startup, workerPool, newStartupRegistry())
 				if !errors.Is(runErr, jobs.ErrAccess) || !errors.Is(checkErr, jobs.ErrAccess) {
-					t.Errorf("Run = %v, CheckWorkerAccess = %v, want ErrAccess for both", runErr, checkErr)
+					t.Errorf("Run = %v, CheckBaseWorkerAccess = %v, want ErrAccess for both", runErr, checkErr)
 				}
 				if tc.wantCode != "" {
 					for name, denied := range map[string]error{
-						"CheckWorkerAccess": checkErr,
-						"CheckAccess":       jobs.CheckAccess(t.Context(), workerPool, accessQuery),
-						"Run":               runErr,
+						"CheckBaseWorkerAccess": checkErr,
+						"CheckAccess":           jobs.CheckAccess(t.Context(), workerPool, accessQuery),
+						"Run":                   runErr,
 					} {
 						if pg, ok := errors.AsType[*pgconn.PgError](denied); !ok || pg.Code != tc.wantCode ||
 							!errors.Is(denied, jobs.ErrAccess) || denied.Error() != "job_access_check_failed" ||
@@ -481,10 +507,12 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 			})
 		}
 
-		check(t, jobs.CheckWorkerAccess(t.Context(), workerPool))
+		check(t, jobs.CheckBaseWorkerAccess(t.Context(), workerPool))
 		workerPool.Close()
 		awaitWorkerSessionsClosed(t, db)
 	})
+
+	t.Run("readiness", env.testReadiness)
 }
 
 type telemetryJobArgs struct {

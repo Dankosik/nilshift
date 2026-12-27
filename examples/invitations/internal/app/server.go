@@ -97,12 +97,14 @@ func mount(profile svc.Profile, registerResend func(*http.ServeMux, *svc.Service
 			return bearerapi.Checks{}, configerr.ErrAssembly
 		}
 		handler.Mount(mux, service)
+		checks := bearerapi.Checks{Schema: inv.CheckSchema, Access: inv.CheckStoreAccess}
 		if registerResend != nil {
+			checks.Schema = inv.CheckSchemaWithResend
 			if err := extra.Require(inv.CheckResendAccess); err != nil {
 				return bearerapi.Checks{}, err
 			}
 			registerResend(mux, service)
 		}
-		return bearerapi.Checks{Schema: inv.CheckSchema, Access: inv.CheckStoreAccess}, nil
+		return checks, nil
 	}
 }

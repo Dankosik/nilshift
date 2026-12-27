@@ -7,7 +7,7 @@ import (
 )
 
 func NewReaderPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	return runtimePool(ctx, owner, owner+"_reader", cfg)
+	return runtimePool(ctx, owner, owner+"_reader", readPrimary, cfg)
 }
 
 func CheckReaderAccess(ctx context.Context, pool *pgxpool.Pool, projection string) error {

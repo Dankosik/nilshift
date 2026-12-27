@@ -48,14 +48,13 @@ func (p Publication) Settlement() (OnSettledTx, error) {
 
 const publicationReadSQL = `has_table_privilege('app.payment_publications','SELECT')
  AND NOT has_any_column_privilege('app.payment_publications','UPDATE')
- AND NOT has_table_privilege('app.payment_publications','DELETE,TRUNCATE')
- AND has_table_privilege('app.payment_facts','SELECT')`
+ AND NOT has_table_privilege('app.payment_publications','DELETE,TRUNCATE')`
 
 func CheckPublicationAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := CheckFactAccess(ctx, pool); err != nil {
 		return err
 	}
-	return jobs.CheckAccess(ctx, pool, "SELECT "+enqueue.InsertAccess+" AND "+publicationReadSQL+
+	return jobs.CheckAccessFor(ctx, pool, "payments_publication", "SELECT "+enqueue.InsertAccess+" AND "+publicationReadSQL+
 		" AND has_table_privilege('app.payment_publications','INSERT')")
 }
 
@@ -63,7 +62,8 @@ func CheckRelayAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := CheckEventsMode(ctx, pool); err != nil {
 		return err
 	}
-	return jobs.CheckAccess(ctx, pool, "SELECT "+publicationReadSQL+`
+	return jobs.CheckAccessFor(ctx, pool, "payments_relay", "SELECT "+publicationReadSQL+`
+ AND has_table_privilege('app.payment_facts','SELECT')
  AND NOT EXISTS (SELECT FROM app.river_job j
  WHERE j.kind='publish_event_v1' AND j.queue='publish' AND j.state NOT IN ('completed','cancelled','discarded')
  AND NOT EXISTS (SELECT FROM app.payment_publications b JOIN app.payment_facts f USING(event_id)

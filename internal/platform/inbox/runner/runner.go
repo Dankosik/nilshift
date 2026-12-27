@@ -50,16 +50,15 @@ func (c Config) Validate() error {
 	return nil
 }
 
-type receive func(context.Context, js.Consumer) error
-
 type Subscriber struct {
-	Owner       string
-	ServiceName string
-	Stream      string
-	Subject     string
-	CheckAccess func(context.Context, *pgxpool.Pool) error
-	Apply       func(logicalConsumer string) (inbox.Handler, error)
-	ordered     func(context.Context, *pgxpool.Pool, Config, *inbox.Subscriber) (receive, error)
+	Owner        string
+	ServiceName  string
+	Stream       string
+	Subject      string
+	CheckAccess  func(context.Context, *pgxpool.Pool) error
+	Apply        func(logicalConsumer string) (inbox.Handler, error)
+	BeforeIntake worker.BeforeIntake
+	ordered      func(*pgxpool.Pool, Config, *inbox.Subscriber) (orderedReceiver, error)
 }
 
 func (s Subscriber) Main(defaultConfig string) {
@@ -107,60 +106,92 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 			return configerr.ErrAssembly
 		}
 	}
-	var run receive
-	err = worker.Run(ctx, worker.Options{
+	return worker.Run(ctx, worker.Options{
 		Owner:          s.Owner,
 		ServiceName:    s.ServiceName,
 		Postgres:       cfg.Postgres,
 		Telemetry:      cfg.Telemetry,
 		StartupTimeout: startupTimeout,
-		CheckAccess: func(startup context.Context, pool *pgxpool.Pool) error {
-			ready, err := inbox.NewSubscriber(startup, pool)
-			if err != nil {
-				return err
-			}
-			if err := s.CheckAccess(startup, pool); err != nil {
-				return err
-			}
-			if s.ordered != nil {
-				run, err = s.ordered(startup, pool, cfg, ready)
-				return err
-			}
-			run = func(ctx context.Context, consumer js.Consumer) error {
-				return ready.Run(ctx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
-			}
-			return nil
-		},
-	}, func(runCtx context.Context, _ *pgxpool.Pool) (runErr error) {
-		startup, cancel := context.WithTimeout(runCtx, startupTimeout)
-		defer cancel()
-		client, err := jetstream.Open(startup, cfg.JetStream)
+	}, func(runCtx context.Context, pool *pgxpool.Pool) error {
+		return s.serve(runCtx, pool, cfg, apply)
+	})
+}
+
+func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config, apply inbox.Handler) (runErr error) {
+	startup, cancel := worker.StartupContext(runCtx)
+	defer cancel()
+	subscriber, err := inbox.NewSubscriber(startup, pool)
+	if err != nil {
+		return classifyStartupError(runCtx, startup, err)
+	}
+	if err := s.CheckAccess(startup, pool); err != nil {
+		return classifyStartupError(runCtx, startup, err)
+	}
+	receive := func(ctx context.Context, consumer js.Consumer) error {
+		return subscriber.Run(ctx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
+	}
+	var checkOrdered func(context.Context, *pgxpool.Pool) error
+	if s.ordered != nil {
+		ordered, err := s.ordered(pool, cfg, subscriber)
 		if err != nil {
 			return classifyStartupError(runCtx, startup, err)
 		}
-		defer func() {
-			runErr = client.DrainAfterRun(runCtx, runErr)
-		}()
-		consumer, err := client.Bind(startup, jetstream.ConsumerSpec{
-			Stream:        s.Stream,
-			Durable:       cfg.Durable,
-			Subject:       s.Subject,
-			HandlerBudget: inbox.HandlerBudget,
-		})
-		if err != nil {
+		if err := ordered.check(startup, pool); err != nil {
 			return classifyStartupError(runCtx, startup, err)
+		}
+		receive, checkOrdered = ordered.run, ordered.check
+	}
+	client, err := jetstream.Open(startup, cfg.JetStream)
+	if err != nil {
+		return classifyStartupError(runCtx, startup, err)
+	}
+	defer func() {
+		if !errors.Is(runErr, worker.ErrDrainTimeout) {
+			runErr = client.DrainAfterRun(runCtx, runErr)
+		}
+	}()
+	consumer, err := client.Bind(startup, jetstream.ConsumerSpec{
+		Stream:        s.Stream,
+		Durable:       cfg.Durable,
+		Subject:       s.Subject,
+		HandlerBudget: inbox.HandlerBudget,
+	})
+	if err != nil {
+		return classifyStartupError(runCtx, startup, err)
+	}
+	signal := worker.NewReadiness(runCtx)
+	defer func() {
+		select {
+		case <-signal.Close():
+		case <-time.After(time.Second):
+			runErr = errors.Join(runErr, worker.ErrDrainTimeout)
+		}
+	}()
+	if s.BeforeIntake != nil && startup.Err() == nil {
+		if err := s.BeforeIntake(startup, signal.Ready); err != nil {
+			return classifyStartupError(runCtx, startup, err)
+		}
+	}
+	if err := startup.Err(); err != nil {
+		return classifyStartupError(runCtx, startup, err)
+	}
+	subscriber.OnIteratorOpen = func() (func(), error) {
+		if err := startup.Err(); err != nil {
+			return nil, classifyStartupError(runCtx, startup, err)
 		}
 		cancel()
-		if err := runCtx.Err(); err != nil {
-			return err
+		if !client.Conn.IsConnected() {
+			return nil, jetstream.ErrUnavailable
 		}
+		signal.Start(func(probe context.Context) bool {
+			return client.Conn.IsConnected() && inbox.CheckInboxAccess(probe, pool) == nil &&
+				s.CheckAccess(probe, pool) == nil && (checkOrdered == nil || checkOrdered(probe, pool) == nil) &&
+				client.Conn.IsConnected()
+		})
 		slog.InfoContext(runCtx, s.readyEvent())
-		return run(runCtx, consumer)
-	})
-	if errors.Is(err, worker.ErrStartup) {
-		return errStartup
+		return func() { signal.Close() }, nil
 	}
-	return err
+	return receive(runCtx, consumer)
 }
 
 func classifyStartupError(ctx, startup context.Context, err error) error {
@@ -195,6 +226,8 @@ func (s Subscriber) reason(err error) string {
 		return "startup_timeout"
 	case errors.Is(err, errStartup), errors.Is(err, worker.ErrStartup):
 		return s.logPrefix() + "_failed"
+	case errors.Is(err, worker.ErrDrainTimeout):
+		return "subscriber_drain_timeout"
 	case errors.Is(err, jetstream.ErrDrain):
 		return jetstream.ErrDrain.Error()
 	case errors.Is(err, proc.ErrCleanupTimeout):

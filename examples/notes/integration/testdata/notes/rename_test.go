@@ -64,6 +64,7 @@ func (l *phaseLog) snapshot() []string {
 
 type renameTraceConfig struct {
 	afterUpdate      func(context.Context, *pgx.Conn)
+	cancelOnAcquire  context.CancelFunc
 	cancelOnRollback context.CancelFunc
 	holdAcquire      bool
 	disconnect       bool
@@ -86,6 +87,7 @@ type renameTrace struct {
 	commands         []string
 	state            string
 	afterUpdate      func(context.Context, *pgx.Conn)
+	cancelOnAcquire  context.CancelFunc
 	cancelOnRollback context.CancelFunc
 	holdAcquire      bool
 	disconnect       bool
@@ -101,6 +103,7 @@ func (r *renameTrace) reset(cfg renameTraceConfig) {
 	r.commands = nil
 	r.state = ""
 	r.afterUpdate = cfg.afterUpdate
+	r.cancelOnAcquire = cfg.cancelOnAcquire
 	r.cancelOnRollback = cfg.cancelOnRollback
 	r.holdAcquire = cfg.holdAcquire
 	r.disconnect = cfg.disconnect
@@ -131,12 +134,16 @@ func (*renameTrace) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pg
 }
 
 func (r *renameTrace) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
-	r.mu.Lock()
-	hold := r.holdAcquire && data.Err == nil
-	if hold {
-		r.holdAcquire = false
+	if data.Err != nil {
+		return
 	}
+	r.mu.Lock()
+	hold, cancel := r.holdAcquire, r.cancelOnAcquire
+	r.holdAcquire = false
 	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if hold {
 		<-ctx.Done()
 	}
@@ -148,12 +155,13 @@ func (r *renameTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, data pgx
 		return ctx
 	}
 	verb := strings.ToUpper(fields[0])
-	if verb == "SELECT" && c.PgConn().TxStatus() == 'I' {
-		return ctx
-	}
 	var cancelOnRollback context.CancelFunc
 	var disconnect bool
 	r.mu.Lock()
+	if verb == "SELECT" && c.PgConn().TxStatus() == 'I' && r.cancelOnAcquire == nil {
+		r.mu.Unlock()
+		return ctx
+	}
 	if r.pid == 0 {
 		r.pid = c.PgConn().PID()
 	}
@@ -266,6 +274,19 @@ func (e *rollbackEnv) verifyAcquireTimeoutAndCommitReserve(t *testing.T, ctx con
 		e.trace.snapshot().holdAcquire || e.pool.Stat().AcquiredConns() != 0 {
 		t.Fatal("late acquisition did not return the slot and report only the wait timeout")
 	}
+	t.Run("cancel_at_acquire", func(t *testing.T) {
+		call, stop := context.WithCancel(ctx)
+		defer stop()
+		e.trace.reset(renameTraceConfig{cancelOnAcquire: stop})
+		defer e.trace.reset(renameTraceConfig{})
+		before := e.pool.Stat().AcquireCount()
+		note, err := e.notes.Get(call, alice, 1)
+		stat, commands := e.pool.Stat(), e.trace.snapshot().commands
+		if !errors.Is(err, context.Canceled) || note != (notes.Note{}) || stat.AcquiredConns() != 0 ||
+			stat.AcquireCount() != before+1 || len(commands) != 0 {
+			t.Fatalf("interrupted note lookup returned outcome=%T, commands=%v, held=%d", err, commands, stat.AcquiredConns())
+		}
+	})
 	t.Run("cancel_after_acquire", func(t *testing.T) {
 		call, stop := context.WithCancel(ctx)
 		defer stop()

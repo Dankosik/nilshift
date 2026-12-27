@@ -22,6 +22,8 @@ type WorkerValidator interface {
 }
 
 type Registry struct {
+	CheckAccess        func(context.Context) error
+	Ready              func(context.Context) bool
 	add                []func(*river.Workers) error
 	periodic           []*river.PeriodicJob
 	queues             map[string]river.QueueConfig

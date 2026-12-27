@@ -59,7 +59,8 @@ func TestBlockedRiverStartupRetainsBothCauses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = serveClient(t.Context(), startup, client, drainTimeout, func() { t.Fatal("admitted before startup completed") })
+		process := riverProcess{client: client, pool: pool, totalDrain: drainTimeout, signal: worker.NewReadiness(t.Context())}
+		err = process.serve(t.Context(), startup, func() { t.Fatal("admitted before startup completed") })
 		var output bytes.Buffer
 		worker.ReportFailure(&output, "orders", err, StartupReason)
 		if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrDrainTimeout) ||

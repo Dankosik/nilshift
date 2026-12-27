@@ -45,8 +45,12 @@ func RenderConfirmation(version int64, reservationID, office, room string) (mail
 	})
 }
 
+const readSource = `SELECT email, office, room, still_eligible
+	FROM app.booking_mail_source
+	WHERE reservation_id = $1`
+
 func CheckSourceAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return jobs.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.booking_mail_source', 'SELECT')`)
+	return jobs.CheckAccessFor(ctx, pool, "mail_source", "SELECT NOT EXISTS ("+readSource+" LIMIT 0)", nil)
 }
 
 func Prepare(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
@@ -56,9 +60,7 @@ func Prepare(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.
 		room     string
 		eligible bool
 	)
-	err := tx.QueryRow(ctx, `SELECT email, office, room, still_eligible
-		FROM app.booking_mail_source
-		WHERE reservation_id = $1`, d.SourceID).Scan(&email, &office, &room, &eligible)
+	err := tx.QueryRow(ctx, readSource, d.SourceID).Scan(&email, &office, &room, &eligible)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mailworker.Cancel("reservation_inactive"), nil
 	}

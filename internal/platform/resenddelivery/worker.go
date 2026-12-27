@@ -88,12 +88,11 @@ func (l Local) prepare(_ context.Context, c *Config, life *proc.Scope) error {
 
 func (l Local) assemble(ctx context.Context, pool *pgxpool.Pool, c Config, life *proc.Scope) (*jobs.Registry, error) {
 	local := c.tracker.Outgoing(l, c.sender)
-	local.Register = func(ctx context.Context, r *jobs.Registry, count int) error {
-		if err := jobs.CheckAccess(ctx, pool, "SELECT "+schema.WorkerAccessSQL); err != nil {
-			return err
-		}
+	local.Register = func(_ context.Context, r *jobs.Registry, count int) error {
 		jobs.Register(r, ingest.Queue, count, &subscriber{pool: pool, tracker: c.tracker})
-		return nil
+		return life.Require(func(check context.Context) error {
+			return jobs.CheckAccessFor(check, pool, "webhook_ingest", "SELECT "+schema.WorkerAccessSQL)
+		})
 	}
 	return local.Assemble(ctx, pool, c.sender, c.MaxWorkers, c.sender.Timeout(), life)
 }

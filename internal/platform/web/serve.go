@@ -133,24 +133,64 @@ func (s *Server) Serve(ctx context.Context) error {
 }
 
 func (s *Server) ServeManaged(ctx context.Context, stopping func(time.Time)) error {
+	listener, err := s.listen(ctx)
+	if err != nil {
+		return err
+	}
+	return s.serveBound(ctx, s.httpServer(), listener, shutdownBudget(s.config), stopping)
+}
+
+func (s *Server) listen(ctx context.Context) (net.Listener, error) {
 	if s == nil || s.otel == nil {
-		return errors.New("HTTP server is not initialized")
+		return nil, errors.New("HTTP server is not initialized")
 	}
 	if ctx == nil {
-		return errors.New("HTTP server requires a context")
+		return nil, errors.New("HTTP server requires a context")
 	}
-	server := s.httpServer()
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", s.config.ListenOn)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+			return nil, ctxErr
 		}
-		return ErrListen
+		return nil, ErrListen
 	}
-	return s.serveBound(ctx, server, listener, shutdownBudget(s.config), stopping)
+	return listener, nil
+}
+
+func (s *Server) Start(lifetime, startup context.Context, cancelLifetime context.CancelCauseFunc) (listener net.Listener, serveDone <-chan error, err error) {
+	if lifetime == nil || cancelLifetime == nil {
+		return nil, nil, ErrServe
+	}
+	bound, err := s.listen(startup)
+	if err != nil {
+		return nil, nil, err
+	}
+	server := s.httpServer()
+	started := make(chan struct{})
+	server.BaseContext = func(net.Listener) context.Context {
+		close(started)
+		return context.WithoutCancel(lifetime)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- s.serveBound(lifetime, server, bound, shutdownBudget(s.config), func(time.Time) {
+			if lifetime.Err() == nil {
+				cancelLifetime(ErrServe)
+			}
+		})
+	}()
+	select {
+	case <-started:
+		return bound, done, nil
+	case err := <-done:
+		return nil, nil, err
+	case <-startup.Done():
+		cancelLifetime(startup.Err())
+		return nil, nil, errors.Join(startup.Err(), <-done)
+	}
 }
 
 func shutdownBudget(c service.Server) time.Duration {

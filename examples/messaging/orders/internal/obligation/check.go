@@ -2,19 +2,23 @@ package obligation
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/messaging/internal/drafted"
 	"example.com/backend/internal/platform/outbox/record"
+	"example.com/backend/internal/platform/postgres"
 )
 
 const bindingSQL = `SELECT event_id::text, publication_job_id, publication_binding
 	FROM app.draft_request WHERE event_id=$1 AND draft_id=$2`
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	start := time.Now()
 	_, err := pool.Exec(ctx, bindingSQL+" LIMIT 0", nil, nil)
-	return err
+	obs := postgres.Observer{Pool: pool, Message: "orders_database"}
+	return obs.Observe(ctx, "publication_binding", start, err)
 }
 
 func Check(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) error {

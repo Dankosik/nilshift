@@ -57,20 +57,24 @@ func register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile
 	if maxWorkers < 1 || p.Provider == nil {
 		return nil, jobs.ErrRegistry
 	}
-	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	settle, err := p.settlement(startup, pool)
+	if pool == nil {
+		return nil, jobs.ErrAccess
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	settle, err := p.settlement()
 	if err != nil {
-		return nil, err
-	}
-	if err := jobs.CheckAccess(startup, pool, "SELECT current_database()='payments'"); err != nil {
-		return nil, err
-	}
-	if err := CheckAccess(startup, pool); err != nil {
 		return nil, err
 	}
 	worker := &Worker{Pool: pool, Gateway: p.Provider, OnSettledTx: settle, bridge: bridge}
 	r := jobs.NewRegistry()
+	r.CheckAccess = func(ctx context.Context) error {
+		if err := jobs.CheckAccessFor(ctx, pool, "payments_database", "SELECT current_database()='payments'"); err != nil {
+			return err
+		}
+		return CheckSettlementAccess(ctx, pool, p.Publication != nil)
+	}
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, worker)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
@@ -80,22 +84,14 @@ func register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile
 	return Complete(r), nil
 }
 
-func (p Profile) settlement(ctx context.Context, pool *pgxpool.Pool) (OnSettledTx, error) {
+func (p Profile) settlement() (OnSettledTx, error) {
 	record := OnSettledTx(RecordFactTx)
-	checkMode, checkAccess := CheckLocalMode, CheckFactAccess
 	if p.Publication != nil {
 		var err error
 		record, err = p.Publication.Settlement()
 		if err != nil {
 			return nil, err
 		}
-		checkMode, checkAccess = CheckEventsMode, CheckPublicationAccess
-	}
-	if err := checkMode(ctx, pool); err != nil {
-		return nil, err
-	}
-	if err := checkAccess(ctx, pool); err != nil {
-		return nil, err
 	}
 	if p.OnSettledTx == nil {
 		return record, nil

@@ -35,7 +35,7 @@ type Sender interface {
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return jobs.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.mail_deliveries', 'SELECT')
+	return jobs.CheckAccessFor(ctx, pool, "mail_delivery", `SELECT has_table_privilege('app.mail_deliveries', 'SELECT')
 		AND (SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'UPDATE'))
 			FROM unnest(ARRAY['status','provider_name','provider_message_id',
 				'attempt_count','last_error_code','river_job_id','finalized_at']) AS col)`)

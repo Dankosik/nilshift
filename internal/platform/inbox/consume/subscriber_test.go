@@ -136,9 +136,13 @@ type stagedIterator struct {
 	msg     js.Msg
 	err     error
 	stopped bool
+	onNext  func()
 }
 
 func (it *stagedIterator) Next(...js.NextOpt) (js.Msg, error) {
+	if it.onNext != nil {
+		it.onNext()
+	}
 	return it.msg, it.err
 }
 
@@ -184,7 +188,27 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 				t.Fatal("pull failure reached the delivery handler")
 				return nil
 			}}
+			started, stopped := false, false
+			subscriber.OnIteratorOpen = func() (func(), error) {
+				started = true
+				return func() {
+					if tc.iter.stopped {
+						t.Error("stopped the iterator before withdrawing readiness")
+					}
+					stopped = true
+				}, nil
+			}
+			if tc.iter != nil {
+				tc.iter.onNext = func() {
+					if !started || stopped {
+						t.Error("read without an active signal")
+					}
+				}
+			}
 			err := subscriber.Run(t.Context(), consumer, "orders.created", "g1", apply)
+			if started != (tc.iter != nil) || started != stopped {
+				t.Fatalf("unexpected lifecycle: started=%v stopped=%v", started, stopped)
+			}
 			if !errors.Is(err, tc.want) || errors.Is(err, brokerErr) || err.Error() != tc.want.Error() {
 				t.Fatalf("Run = %v, want only the safe failure %v", err, tc.want)
 			}

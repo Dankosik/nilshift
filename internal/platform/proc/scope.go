@@ -82,6 +82,22 @@ func (s *Scope) Stopping() <-chan struct{} {
 	return s.resources.stopping
 }
 
+func (s *Scope) CheckAccess(ctx context.Context) error {
+	r := s.resources
+	r.mu.Lock()
+	sealed := r.sealed
+	r.mu.Unlock()
+	if !sealed {
+		return ErrAssembly
+	}
+	select {
+	case <-r.stopping:
+		return context.Canceled
+	default:
+		return r.CheckAccess(ctx)
+	}
+}
+
 func (r *Resources) Stop() {
 	r.stop.Do(func() { close(r.stopping) })
 }

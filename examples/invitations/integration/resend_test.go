@@ -31,6 +31,22 @@ func TestInvitationResend(t *testing.T) {
 	check(t, err)
 	cleanupResources(t, opened.Close)
 	check(t, opened.CheckStartup(ctx))
+	t.Run("schema_diagnostics", func(t *testing.T) {
+		inv := opened.Service()
+		before := s.logs.String()
+		s.exec(t, "ALTER TABLE app.invitation_resends ALTER COLUMN requested_at DROP DEFAULT")
+		err := inv.CheckSchemaWithResend(t.Context())
+		s.execCleanup(t, "ALTER TABLE app.invitation_resends ALTER COLUMN requested_at SET DEFAULT clock_timestamp()")
+		if !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("CheckSchemaWithResend without requested_at default = %v, want target rejection", err)
+		}
+		events := parsePGDiagnosticEvents(strings.TrimPrefix(s.logs.String(), before), "")
+		if len(events) != 2 || events[0].Phase != "schema" || events[0].Outcome != "ok" ||
+			events[1].Phase != "resend_schema" || events[1].Outcome != "unavailable" || events[1].Cause != "target" {
+			t.Fatalf("schema diagnostics = %+v, want schema success followed by resend schema target failure", events)
+		}
+		check(t, inv.CheckSchemaWithResend(t.Context()))
+	})
 	service, err := svc.NewServiceContext(4096, actor.TenantID, opened.Service())
 	check(t, err)
 	key := uuid.New().String()

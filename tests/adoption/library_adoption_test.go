@@ -285,6 +285,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"internal/platform/web/webtest",
 		"internal/platform/webhook",
 		"internal/platform/worker",
+		"internal/platform/workerhttp",
 	}
 
 	clientDeps := adoptiontest.Paths(strings.Fields(run(t, full.dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/httpclient")))

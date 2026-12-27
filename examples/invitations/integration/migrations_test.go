@@ -45,7 +45,59 @@ func TestPreviousMailSource(t *testing.T) {
 	expect(t, reader, "SELECT email='old@example.test' AND NOT access_revoked FROM app.invitation_mail_source WHERE id=$1", id)
 }
 
+func TestInvitationRequiredEmail(t *testing.T) {
+	site := newSite(t)
+	ctx := t.Context()
+	opened, err := svc.Profile(svc.NoDelivery).Open(site.App)
+	check(t, err)
+	cleanupResources(t, opened.Close)
+	check(t, opened.CheckStartup(ctx))
+	site.exec(t, `ALTER TABLE app.invitations ALTER COLUMN email DROP NOT NULL;
+		INSERT INTO app.invitations (team_id,id,created_by,email)
+			VALUES (gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),NULL);
+		ALTER TABLE app.invitations ADD CONSTRAINT required_email NOT NULL email NOT VALID`)
+	applied, err := migrate.Run(ctx, migrate.WithReceipts(migrate.Options{
+		Owner: "invitations", Roles: []string{"app"}, Base: invitations.Migrations(),
+		Config: site.Cluster.Config("invitations_migrator"),
+	}))
+	if applied != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("unvalidated email constraint: applied=%d err=%v", applied, err)
+	}
+	if err := opened.CheckStartup(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Errorf("startup with historical NULL email: %v", err)
+	}
+	site.exec(t, `UPDATE app.invitations SET email='alex@example.test' WHERE email IS NULL;
+		ALTER TABLE app.invitations VALIDATE CONSTRAINT required_email`)
+	migrateInvitations(t, site.Cluster, 0)
+	site.exec(t, "ALTER TABLE app.invitations ADD COLUMN optional_note text")
+	check(t, opened.CheckStartup(ctx))
+}
+
 func TestInvitationHistory(t *testing.T) {
+	t.Run("receipt column type", func(t *testing.T) {
+		site := newSite(t)
+		inv := svc.Invitations{DB: site.App}
+		site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN response_version TYPE integer")
+		if err := inv.CheckSchema(t.Context()); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("schema with an integer receipt version: got %v, want target rejection", err)
+		}
+		site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN response_version TYPE bigint")
+		check(t, inv.CheckSchema(t.Context()))
+	})
+	t.Run("receipt conflict target", func(t *testing.T) {
+		site := newSite(t)
+		ctx := t.Context()
+		opened, err := svc.Profile(svc.NoDelivery).Open(site.App)
+		check(t, err)
+		cleanupResources(t, opened.Close)
+		check(t, opened.CheckStartup(ctx))
+		site.exec(t, "ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey")
+		if err := opened.CheckStartup(ctx); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("startup without a unique receipt key: got %T, want postgres target rejection", err)
+		}
+		site.exec(t, "ALTER TABLE app.request_receipt ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)")
+		check(t, opened.CheckStartup(ctx))
+	})
 	t.Run("repeat", func(t *testing.T) {
 		db := startDB(t)
 		migrateInvitations(t, db.Cluster, 0)

@@ -381,7 +381,7 @@ func TestData(t *testing.T) {
 	write(t, l.scratch+"/hosts", []byte("127.0.0.1 postgres.test other.test\n"))
 	t.Run("sessions", func(t *testing.T) { l.probe(t, "TestSessions", withHosts()) })
 	t.Run("rollback", func(t *testing.T) {
-		l.probe(t, "TestRollback", withRepoBinary(), withSubtests("panic", "cancel", "cancel_after_acquire", "cancel_after_write", "stale", "update", "timeout", "aborted"))
+		l.probe(t, "TestRollback", withRepoBinary(), withSubtests("panic", "cancel", "cancel_at_acquire", "cancel_after_acquire", "cancel_after_write", "stale", "update", "timeout", "aborted"))
 	})
 	api := l.serve(t)
 	t.Run("readiness", func(t *testing.T) { l.probe(t, "TestReadiness") })

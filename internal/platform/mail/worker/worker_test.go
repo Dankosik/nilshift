@@ -35,6 +35,37 @@ func TestMailAccessDistinguishesClosedPoolAndDeadline(t *testing.T) {
 	}
 }
 
+func TestRemoteWorkerStartupCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/mail?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
+		cancel()
+		return context.Canceled
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	w := &mailworker.Worker{
+		Pool:   pool,
+		Sender: stubSender{},
+		Source: mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
+			return mailworker.Cancel("noop"), nil
+		}),
+	}
+	if err := mailworker.Run(ctx, w, -1, nil, nil); !errors.Is(err, jobs.ErrConfig) || ctx.Err() != nil {
+		t.Fatalf("invalid worker count returned %v, context %v", err, ctx.Err())
+	}
+	if err := mailworker.Run(ctx, w, 1, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("startup canceled during access check returned %v", err)
+	}
+}
+
 func TestWorkerValidation(t *testing.T) {
 	if err := (&mailworker.Worker{}).ValidateWorker(); !errors.Is(err, jobs.ErrRegistry) {
 		t.Fatalf("empty worker returned %v, want ErrRegistry", err)

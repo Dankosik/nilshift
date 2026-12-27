@@ -18,6 +18,9 @@ func TestResourcesFrozenAfterAssembly(t *testing.T) {
 	down := errors.New("down")
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
 		saved = extra
+		if extra.CheckAccess(t.Context()) == nil {
+			t.Fatal("access permitted during assembly")
+		}
 		if err := extra.OnClose(func(context.Context) error { closed = append(closed, 1); return nil }); err != nil {
 			return err
 		}
@@ -41,10 +44,13 @@ func TestResourcesFrozenAfterAssembly(t *testing.T) {
 	if saved.Require(func(context.Context) error { return down }) == nil || saved.OnClose(func(context.Context) error { return nil }) == nil {
 		t.Fatal("late registration accepted")
 	}
-	if !errors.Is(resources.CheckAccess(t.Context()), down) || resources.CheckAccess(t.Context()) != nil || calls != 2 {
+	if !errors.Is(resources.CheckAccess(t.Context()), down) || saved.CheckAccess(t.Context()) != nil || calls != 2 {
 		t.Fatal("expected current access once per check")
 	}
 	resources.Stop()
+	if saved.CheckAccess(t.Context()) == nil || calls != 2 {
+		t.Fatal("stopped resources admitted a check")
+	}
 	for range 2 {
 		if err := resources.Close(t.Context()); !errors.Is(err, down) || !errors.Is(err, proc.ErrCleanup) {
 			t.Fatalf("close: %v", err)

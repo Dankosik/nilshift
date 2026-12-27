@@ -2,6 +2,7 @@ package svc
 
 import (
 	"context"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -42,18 +43,46 @@ func NewReservations(extra *proc.Scope, pool *pgxpool.Pool, delivery *Delivery) 
 	return Reservations{Pool: pool, enqueue: enqueue}, nil
 }
 
+const reservationSchemaSQL = `SELECT NOT EXISTS (
+	SELECT FROM (VALUES
+		('customers', 'account_id', 'uuid'),
+		('customers', 'issuer', 'text'),
+		('customers', 'subject', 'text'),
+		('office_staff', 'customer_id', 'uuid'),
+		('office_staff', 'office', 'text'),
+		('office_staff', 'rooms', 'text[]'),
+		('office_staff', 'manages', 'text[]'),
+		('reservations', 'reservation_id', 'uuid'),
+		('reservations', 'customer_id', 'uuid'),
+		('reservations', 'office', 'text'),
+		('reservations', 'room', 'text'),
+		('reservations', 'request_key', 'uuid')
+	) AS required(rel, col, kind)
+	LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = required.rel::regclass
+		AND a.attname = required.col AND a.atttypid = required.kind::regtype AND NOT a.attisdropped
+	LEFT JOIN pg_catalog.pg_constraint n ON n.conrelid = a.attrelid AND n.conkey = ARRAY[a.attnum]
+		AND n.contype = 'n' AND n.conenforced AND n.convalidated
+	WHERE n.oid IS NULL OR (required.col = 'reservation_id' AND NOT a.atthasdef)
+)`
+
 func (s Reservations) CheckSchema(ctx context.Context) error {
-	_, err := s.Pool.Exec(ctx, "EXPLAIN "+insertReservationSQL, nil, nil, nil, nil)
-	return postgres.RequiredAccessError(ctx, err)
+	start := time.Now()
+	err := postgres.CheckAccess(ctx, s.Pool, reservationSchemaSQL)
+	if err == nil {
+		_, err = s.Pool.Exec(ctx, "EXPLAIN "+insertReservationSQL, nil, nil, nil, nil)
+	}
+	return postgres.RequiredAccessError(ctx, bookingDB(s.Pool).Observe(ctx, "schema", start, err))
 }
 
 func (s Reservations) CheckAccess(ctx context.Context) error {
-	if _, err := s.Pool.Exec(ctx, ReservationProjection+" FOR UPDATE OF m"); err != nil {
-		return postgres.RequiredAccessError(ctx, err)
-	}
-	return postgres.RequiredAccessError(ctx, postgres.CheckPredicate(ctx, s.Pool, `SELECT NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
-		AND has_table_privilege('reservations', 'INSERT')`))
+	start := time.Now()
+	err := postgres.CheckAccess(ctx, s.Pool, `SELECT `+postgres.WritableSQL+`
+		AND has_column_privilege('reservations', 'customer_id', 'INSERT')
+		AND has_column_privilege('reservations', 'office', 'INSERT')
+		AND has_column_privilege('reservations', 'request_key', 'INSERT')
+		AND has_column_privilege('reservations', 'room', 'INSERT')
+		AND NOT EXISTS (`+ReservationProjection+` FOR UPDATE OF m)`)
+	return postgres.RequiredAccessError(ctx, bookingDB(s.Pool).Observe(ctx, "ready", start, err))
 }
 
 type ServiceContext struct {

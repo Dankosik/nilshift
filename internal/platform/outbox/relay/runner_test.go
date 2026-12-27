@@ -152,7 +152,7 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 	})
 
 	t.Run("check_access_deadline_and_error_classification", func(t *testing.T) {
-		denied := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}
+		denied := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "RELAY_SQL_CANARY"}
 		var sawDeadline bool
 		var remaining time.Duration
 		failRegister := func(*Worker) *jobs.Registry {
@@ -168,7 +168,8 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 			Policy:   Verified(noopAuthorize),
 			Register: failRegister,
 		}
-		if err := r.RunWithPublisher(t.Context(), pool, noopPublish); !errors.Is(err, jobs.ErrAccess) || !errors.Is(err, denied) {
+		if err := r.RunWithPublisher(t.Context(), pool, noopPublish); !errors.Is(err, jobs.ErrAccess) || !errors.Is(err, denied) ||
+			err.Error() != jobs.ErrAccess.Error() {
 			t.Fatalf("42501 error = %v, want jobs.ErrAccess and original SQL error", err)
 		}
 		if !sawDeadline || remaining <= 0 || remaining > worker.StartupTimeout {

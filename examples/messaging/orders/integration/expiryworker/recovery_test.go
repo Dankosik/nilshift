@@ -16,6 +16,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
@@ -26,10 +27,12 @@ import (
 
 	"example.com/backend/examples/messaging/orders/internal/expiry"
 	"example.com/backend/examples/messaging/orders/internal/expiryworker"
+	"example.com/backend/examples/messaging/orders/internal/jobregistry"
 	"example.com/backend/examples/messaging/orders/internal/repository"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -187,6 +190,7 @@ func TestBrokerlessExpiryRecovery(t *testing.T) {
 		name string
 		run  func(*testing.T)
 	}{
+		{"readiness", l.readiness},
 		{"rollback_and_restart", l.restart},
 		{"extend_boundaries", l.extendBoundaries},
 		{"extension", func(t *testing.T) { l.obsolete(t, false) }},
@@ -209,6 +213,63 @@ func TestBrokerlessExpiryRecovery(t *testing.T) {
 		_, err := db.Exec(t.Context(), "TRUNCATE app.order_draft, app.request_receipt, app.river_job, app.river_leader CASCADE")
 		check(t, err)
 		t.Run(tc.name, tc.run)
+	}
+}
+
+func (l *lab) readiness(t *testing.T) {
+	t.Helper()
+	pool := workerPool(t, l.c.Config("orders_worker"))
+	run, stop := context.WithCancel(t.Context())
+	prepared := make(chan func(context.Context) bool, 1)
+	var result error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runner := jobs.Runner{BeforeIntake: func(_ context.Context, signal func(context.Context) bool) error {
+			prepared <- signal
+			return nil
+		}}
+		result = runner.RunWithPool(run, pool, func(_ context.Context, life *proc.Scope) (*jobs.Registry, error) {
+			return expiryworker.Assemble(pool, jobregistry.Local, life)
+		})
+	}()
+	defer func() {
+		stop()
+		<-done
+		if result != nil {
+			t.Error(result)
+		}
+	}()
+	var ready func(context.Context) bool
+	select {
+	case ready = <-prepared:
+	case <-done:
+		t.Fatalf("expiry startup failed: %v", result)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err := backoff.Retry(ctx, func() (bool, error) {
+		if !ready(ctx) {
+			return false, errors.New("expiry worker not ready")
+		}
+		return true, nil
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(10*time.Millisecond)))
+	check(t, err)
+	for _, access := range []string{"UPDATE (status) ON app.order_draft", "INSERT (args) ON app.river_job"} {
+		l.exec(t, "REVOKE "+access+" FROM orders_worker")
+		got := ready(ctx)
+		l.exec(t, "GRANT "+access+" TO orders_worker")
+		if got || !ready(ctx) {
+			t.Fatalf("unexpected readiness after revoking or restoring %s", access)
+		}
+	}
+	l.save(t, time.Now().Add(-time.Minute), true)
+	l.await(t, `SELECT count(*)=1 FROM app.river_job j CROSS JOIN app.order_draft d
+		WHERE j.state='completed' AND j.attempt=1 AND d.status='expired' AND d.revision=5`)
+	stop()
+	<-done
+	if ready(t.Context()) {
+		t.Fatal("ready after expiry worker stopped")
 	}
 }
 

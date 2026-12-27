@@ -15,6 +15,7 @@ import (
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/inbox/consume"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -27,8 +28,7 @@ const (
 	maxDeclineCodeBytes         = 128
 	maxProviderChargeIDBytes    = 256
 
-	AccessSQL = `SELECT NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
+	AccessSQL = `SELECT ` + postgres.WritableSQL + `
 		AND has_column_privilege('app.stock_item', 'tenant_id', 'SELECT')
 		AND has_column_privilege('app.stock_item', 'sku', 'SELECT')
 		AND has_column_privilege('app.stock_item', 'available', 'SELECT')
@@ -47,13 +47,7 @@ const (
 		AND has_column_privilege('app.stock_reservation_decision', 'reason', 'SELECT')
 		AND has_column_privilege('app.stock_reservation_decision', 'evidence_ref', 'SELECT')
 		AND has_column_privilege('app.stock_reservation_decision', 'decided_at', 'SELECT')
-		AND has_column_privilege('app.stock_reservation_decision', 'tenant_id', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'reservation_id', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'principal_id', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'request_key', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'outcome', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'reason', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'evidence_ref', 'INSERT')`
+		AND ` + stock.DecisionInsertAccessSQL
 )
 
 var (

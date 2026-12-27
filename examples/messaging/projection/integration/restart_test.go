@@ -85,6 +85,49 @@ func eventually(t *testing.T, condition func() bool) {
 	}
 }
 
+func TestOrderedReadinessRequiresContinuationAccess(t *testing.T) {
+	cluster := db(t)
+	server := broker.StartProjection(t)
+	admin := connectAdmin(t, cluster)
+	cfg := runner.Config{
+		Postgres: cluster.Config("projection_worker"), JetStream: server.Config(broker.ProjectionSubscriber),
+		LogicalConsumer: logical, Durable: "PROJECTION_ORDERS", Generation: "test",
+	}
+	s := projection.Subscriber()
+	prepared := make(chan func(context.Context) bool, 1)
+	s.BeforeIntake = func(_ context.Context, ready func(context.Context) bool) error {
+		prepared <- ready
+		return nil
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx, cfg) }()
+	var ready func(context.Context) bool
+	select {
+	case ready = <-prepared:
+	case err := <-done:
+		t.Fatalf("subscriber exited before preparation: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	defer func() {
+		stop()
+		check(t, <-done)
+	}()
+	eventually(t, func() bool { return ready(ctx) })
+	_, err := admin.Exec(ctx, "REVOKE UPDATE(publication_binding) ON app.inbox_revisions FROM projection_worker")
+	check(t, err)
+	if ready(ctx) {
+		t.Fatal("ordered subscriber ready without continuation access")
+	}
+	_, err = admin.Exec(ctx, "GRANT UPDATE(publication_binding) ON app.inbox_revisions TO projection_worker")
+	check(t, err)
+	if !ready(ctx) {
+		t.Fatal("ordered subscriber did not recover after restoring continuation access")
+	}
+}
+
 func TestProjectionRepairAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	if config := os.Getenv("PROJECTION_SUBSCRIBER"); config != "" {
