@@ -38,14 +38,20 @@ type Options struct {
 }
 
 func Main(file string, opts Options, check Check, register Register) {
+	MainConfig(file, opts.Name, func(ctx context.Context, c Config) error {
+		return Run(ctx, c, opts, check, register)
+	})
+}
+
+func MainConfig[C any](file, name string, run func(context.Context, C) error) {
 	slog.SetDefault(service.NewLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	path, err := service.ParseConfigFlag(opts.Name, file, os.Args[1:])
+	path, err := service.ParseConfigFlag(name, file, os.Args[1:])
 	if err == nil {
-		var c Config
-		c, err = service.Load[Config](path)
+		var c C
+		c, err = service.Load[C](path)
 		if err == nil {
-			err = Run(ctx, c, opts, check, register)
+			err = run(ctx, c)
 		}
 	}
 	stop()
@@ -56,7 +62,7 @@ func Main(file string, opts Options, check Check, register Register) {
 		} else if errors.Is(err, peer.ErrServe) {
 			phase = "serve"
 		}
-		fmt.Fprintf(os.Stderr, "%s phase=%s outcome=failed cause=%s\n", opts.Name, phase, Reason(err))
+		fmt.Fprintf(os.Stderr, "%s phase=%s outcome=failed cause=%s\n", name, phase, Reason(err))
 		os.Exit(1)
 	}
 }
