@@ -32,15 +32,11 @@ type Decision struct {
 	pollUntil          time.Time
 }
 
-func (decision Decision) NewlyFinalized() bool {
-	return decision.Kind == DecisionApplied && decision.EventID != ""
-}
-
-func ApplyInquiryTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, record SettlementRecorder) (Decision, error) {
+func ApplyInquiryTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, record *SettlementRecorder) (Decision, error) {
 	return applyTx(ctx, tx, paymentID, result, providerWrite(InquiryAttempt), record)
 }
 
-func ApplyProviderResultForJobTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, record SettlementRecorder, jobID int64, attempt ProviderAttempt) (Decision, error) {
+func ApplyProviderResultForJobTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, record *SettlementRecorder, jobID int64, attempt ProviderAttempt) (Decision, error) {
 	if jobID <= 0 || (attempt != DirectAttempt && attempt != InquiryAttempt) {
 		return Decision{}, ErrRejected
 	}
@@ -109,7 +105,7 @@ func AssessInquiryAndRecordDisputeTx(ctx context.Context, tx pgx.Tx, id string, 
 	return Decision{Kind: kind, EventID: p.eventID}, nil
 }
 
-func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, record SettlementRecorder) (Decision, error) {
+func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, record *SettlementRecorder) (Decision, error) {
 	if tx == nil || record == nil {
 		return Decision{}, jobs.ErrRegistry
 	}
@@ -220,7 +216,6 @@ func processingTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, w
 			poll_until = CASE
 				WHEN last_error_code = @review THEN poll_until
 				WHEN status = 'processing' THEN COALESCE(poll_until, pay_by)
-				WHEN @bridge THEN pay_by
 				ELSE clock_timestamp() + interval '15 minutes'
 			END,
 			last_error_code = CASE WHEN last_error_code = @review THEN last_error_code END,
@@ -233,7 +228,6 @@ func processingTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, w
 		"river_job_id":       write.jobID,
 		"inquiry_increment":  write.inquiryIncrement,
 		"review":             paymentstate.ReviewCode,
-		"bridge":             write.bridge,
 	}).Scan(&deadline, &dbNow, &underReview)
 	if err != nil || write.jobID == nil || underReview {
 		return time.Time{}, err
@@ -241,7 +235,7 @@ func processingTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, w
 	return time.Now().Add(deadline.Sub(dbNow)), nil
 }
 
-func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, record SettlementRecorder) (string, error) {
+func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, record *SettlementRecorder) (string, error) {
 	o := Outcome{
 		EventID: uuid.NewV7().String(), PaymentID: id, Status: res.Status, ProviderName: res.ProviderName,
 		ProviderChargeID: res.ProviderChargeID, DeclineCode: res.DeclineCode, EvidenceSource: write.evidenceSource,
@@ -269,27 +263,8 @@ func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, wri
 	if err != nil {
 		return "", err
 	}
-	if err := record(ctx, tx, o); err != nil {
-		return "", err
-	}
-	if err := verifySettlementTx(ctx, tx, o.EventID, id); err != nil {
+	if err := record.RecordTx(ctx, tx, o); err != nil {
 		return "", err
 	}
 	return o.EventID, nil
-}
-
-func verifySettlementTx(ctx context.Context, tx pgx.Tx, eventID, paymentID string) error {
-	var mode string
-	if err := tx.QueryRow(ctx, `SELECT mode FROM app.settlement_mode WHERE EXISTS (
-        SELECT FROM app.payment_facts WHERE event_id=$1 AND payment_id=$2)`, eventID, paymentID).Scan(&mode); err != nil {
-		return err
-	}
-	switch mode {
-	case paymentstate.SettlementEvents:
-		return verifyPublicationTx(ctx, tx, eventID)
-	case paymentstate.SettlementLocal:
-		return nil
-	default:
-		return jobs.ErrRegistry
-	}
 }

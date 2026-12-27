@@ -45,7 +45,7 @@ func (g rentalGateway) Charge(ctx context.Context, req payworker.ChargeRequest) 
 }
 
 func (rentalGateway) Status(context.Context, string) (payworker.ChargeResult, bool, error) {
-	return payworker.ChargeResult{Status: payworker.StatusNotAccepted}, true, nil
+	return payworker.ChargeResult{Status: payworker.StatusInsufficient}, true, nil
 }
 
 func TestRentalLateDispatch(t *testing.T) {
@@ -79,7 +79,9 @@ func exerciseRental(t *testing.T, events bool) {
 		PaymentID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(),
 		TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(), AmountMinor: 1800, Currency: "EUR", PaymentToken: "rental", PayBy: time.Now().Add(time.Hour),
 	}
-	gateway := rentalGateway{ready: make(chan struct{}), resume: make(chan struct{})}
+	rejected := order
+	rejected.PaymentID, rejected.ReservationID, rejected.OrderID = uuid.NewV7().String(), uuid.NewV7().String(), uuid.NewV7().String()
+	gateway := rentalGateway{ready: make(chan struct{}, 1), resume: make(chan struct{})}
 	publication := payworker.Publication{Stream: "RENTALS", Encode: func(o payworker.Outcome) (event.Message, error) {
 		binding := event.Binding{Subject: "rentals.paid.v1", Source: "urn:rental:charges", Type: "rental.paid.v1", Schema: "urn:rental:paid:v1"}
 		return binding.Encode(o.EventID, o.ReservationID, 1, o.DecidedAt, []byte(o.PaymentID))
@@ -91,8 +93,13 @@ func exerciseRental(t *testing.T, events bool) {
 		if o.Status != payworker.StatusSucceeded {
 			return nil
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO app.rental_ready VALUES ($1,$2)`, o.ReservationID, o.EventID)
-		return err
+		if _, err := tx.Exec(ctx, `INSERT INTO app.rental_ready VALUES ($1,$2)`, o.ReservationID, o.EventID); err != nil {
+			return err
+		}
+		if o.ReservationID == rejected.ReservationID {
+			return errors.New("rental unavailable")
+		}
+		return nil
 	}}
 	if events {
 		profile.Settlement = payworker.EventsSettlement(publication)
@@ -146,11 +153,21 @@ func exerciseRental(t *testing.T, events bool) {
 	}
 	pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT count(*)=1 AND bool_and(outcome='succeeded' AND reservation_id=$2)
  FROM app.payment_facts JOIN app.rental_ready USING(event_id,reservation_id) WHERE payment_id=$1`, order.PaymentID, order.ReservationID)
+	check(t, postgres.Transact(ctx, api, func(tx pgx.Tx) error {
+		_, err := payenqueue.StartTx(ctx, tx, client, rejected)
+		return err
+	}))
+	pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT p.status='uncertain' AND p.dispatch_count=1
+		AND p.outcome_event_id IS NULL AND cardinality(j.errors)>0
+		AND NOT EXISTS (SELECT FROM app.rental_ready WHERE reservation_id=p.reservation_id)
+		AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=p.payment_id)
+		AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event_v1')=$2
+		FROM app.payments p JOIN app.river_job j ON p.river_job_id=j.id WHERE p.payment_id=$1`, rejected.PaymentID, map[bool]int{false: 0, true: 1}[events])
 	if !events {
 		return
 	}
 	stop()
-	next, err := payworker.EventsBridgeWorker(ctx, worker, 1, gateway, publication)
+	next, err := payworker.EventsWorker(ctx, worker, 1, gateway, publication)
 	check(t, err)
 	stopNext := start(next)
 	defer stopNext()

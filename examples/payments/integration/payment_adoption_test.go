@@ -55,6 +55,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		"internal/platform/idempotency",
 		"internal/platform/jobs",
 		"internal/platform/pgapi",
+		"internal/platform/internal/httpassembly",
 		"internal/platform/proc",
 		"internal/platform/paymentstate",
 		"internal/platform/paymentworker",
@@ -197,7 +198,7 @@ func verifyPaymentsStandaloneRuntime(t *testing.T, productDir, binDir, runtimeDi
 	planOut := strings.TrimSpace(runInDir(t, serviceDir, migrateBin, "--plan"))
 	if err := json.Unmarshal([]byte(planOut), &plan); err != nil ||
 		!slices.Equal(plan.Roles, []string{"app", "worker"}) ||
-		!plan.River || !slices.Equal(plan.Files, []string{"00001_river.sql", "00002_payment_review.sql", "00003_settlement_mode.sql", "00004_local.sql", "00006_poll_until.sql", "00007_payment_disputes.sql", "00008_stripe_intents.sql"}) {
+		!plan.River || !slices.Equal(plan.Files, []string{"00001_river.sql", "00004_local.sql"}) {
 		t.Fatalf("unexpected standalone payments-migrate --plan output: %s (err=%v)", planOut, err)
 	}
 
@@ -224,7 +225,7 @@ func verifyPaymentsStandaloneRuntime(t *testing.T, productDir, binDir, runtimeDi
 	payAdmin := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 
 	migCfg := cluster.Config("payments_migrator")
-	for _, want := range []string{"applied=7", "applied=0"} {
+	for _, want := range []string{"applied=2", "applied=0"} {
 		out, migErr := runCommandCleanPG(t, serviceDir, migrateBin,
 			"DATA_ADDRESS="+migCfg.Address,
 			"DATA_PASSWORD_FILE="+migCfg.PasswordFile,

@@ -1,4 +1,8 @@
 -- +goose Up
+ALTER TABLE app.payments
+    VALIDATE CONSTRAINT stripe_account_required,
+    VALIDATE CONSTRAINT stripe_account_profile;
+
 CREATE TABLE app.stripe_dispatch (
     payment_id uuid PRIMARY KEY REFERENCES app.stripe_intents(payment_id),
     confirm_authorized_at timestamptz,

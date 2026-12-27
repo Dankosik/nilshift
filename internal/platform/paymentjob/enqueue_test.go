@@ -42,6 +42,7 @@ func TestSpecValidation(t *testing.T) {
 		{"negative_amount", func(s *payenqueue.Spec) { s.AmountMinor = -10 }},
 		{"lowercase_currency", func(s *payenqueue.Spec) { s.Currency = "usd" }},
 		{"short_currency", func(s *payenqueue.Spec) { s.Currency = "US" }},
+		{"missing_token", func(s *payenqueue.Spec) { s.PaymentToken = "" }},
 		{"control_token", func(s *payenqueue.Spec) { s.PaymentToken = "tok\nbad" }},
 		{"spaced_token", func(s *payenqueue.Spec) { s.PaymentToken = " tok_synth_ok" }},
 		{"zero_pay_by", func(s *payenqueue.Spec) { s.PayBy = time.Time{} }},

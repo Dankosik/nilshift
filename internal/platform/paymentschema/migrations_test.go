@@ -22,7 +22,7 @@ func TestSettlementProfiles(t *testing.T) {
 				t.Fatalf("profile %s: plan=%v err=%v", tc.owner, plan, err)
 			}
 			events := slices.Contains(plan.Files, "00005_events.sql")
-			if events == slices.Contains(plan.Files, "00004_local.sql") || events != slices.Contains(plan.Files, "00012_publications.sql") || (tc.owner == "paystripe") != slices.Contains(plan.Files, "00009_stripe_execution.sql") {
+			if slices.Contains(plan.Files, "00008_stripe_intents.sql") != (tc.owner == "paystripe") || events == slices.Contains(plan.Files, "00004_local.sql") || events != slices.Contains(plan.Files, "00012_publications.sql") || (tc.owner == "paystripe") != slices.Contains(plan.Files, "00009_stripe_execution.sql") {
 				t.Fatalf("incompatible migrations for %s: %v", tc.owner, plan.Files)
 			}
 		}

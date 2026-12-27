@@ -112,7 +112,7 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		id, err := payenqueue.StartTx(ctx, tx, paymentSvc.Inserter, payenqueue.Spec{
 			TenantID: actor.TenantID, PrincipalID: actor.PrincipalID,
 			ReservationID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(),
-			AmountMinor: 2500, Currency: "USD", PayBy: time.Now().Add(time.Hour),
+			AmountMinor: 2500, Currency: "USD", PaymentToken: "tok_rollback", PayBy: time.Now().Add(time.Hour),
 		})
 		check(t, err)
 		check(t, tx.Rollback(ctx))
@@ -230,18 +230,7 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 			}
 			return payworker.ChargeResult{}, errors.New("connection reset after charge committed")
 		case "tok_lost_before_provider":
-			if charges, _ := gw.counts(req.PaymentID); charges == 1 {
-				settledAtGW[req.PaymentID] = payworker.ChargeResult{
-					Status:     payworker.StatusNotAccepted,
-					Redispatch: payworker.RedispatchProof{PaymentID: req.PaymentID, PriorSendersExcluded: true, DeduplicatedUntil: time.Now().Add(time.Hour)},
-				}
-				return payworker.ChargeResult{}, errors.New("dial reset before reaching provider")
-			}
-			return payworker.ChargeResult{
-				Status:           payworker.StatusSucceeded,
-				ProviderName:     "stubpay",
-				ProviderChargeID: "chg_retry_" + req.PaymentID[:8],
-			}, nil
+			return payworker.ChargeResult{}, errors.New("dial reset before reaching provider")
 		default:
 			return payworker.ChargeResult{
 				Status:           payworker.StatusProcessing,
@@ -305,45 +294,38 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 	var p2 svc.AcceptedPayment
 	check(t, json.Unmarshal(body2, &p2))
 	awaitSQLOrDone(t, ctx, admin, done, runErr, 20*time.Second, 25*time.Millisecond,
-		`SELECT status='uncertain' AND dispatch_count=1 FROM app.payments WHERE payment_id=$1`, p2.PaymentID)
-	_, err = admin.Exec(ctx, `UPDATE app.river_job SET state='available', scheduled_at=now() WHERE queue='payments' AND args->>'payment_id'=$1`, p2.PaymentID)
+		`SELECT p.status='uncertain' AND p.dispatch_count=1 AND j.state='retryable' FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE payment_id=$1`, p2.PaymentID)
+	_, err = admin.Exec(ctx, `UPDATE app.river_job SET state='available', scheduled_at=now(),max_attempts=2 WHERE queue='payments' AND args->>'payment_id'=$1`, p2.PaymentID)
 	check(t, err)
 	awaitSQLOrDone(t, ctx, admin, done, runErr, 20*time.Second, 25*time.Millisecond,
-		`SELECT status='succeeded' AND evidence_source='provider_direct' AND dispatch_count=2 AND inquiry_count=1 FROM app.payments WHERE payment_id=$1`, p2.PaymentID)
+		`SELECT p.status='uncertain' AND dispatch_count=1 AND inquiry_count=1 AND outcome_event_id IS NULL AND j.state='discarded' FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE payment_id=$1`, p2.PaymentID)
 	charges2, statuses2 := gw.counts(p2.PaymentID)
-	if charges2 != 2 || statuses2 != 1 {
-		t.Fatalf("pre-provider failure called Charge=%d Status=%d, want 2/1", charges2, statuses2)
+	if charges2 != 1 || statuses2 != 1 {
+		t.Fatalf("pre-provider failure called Charge=%d Status=%d, want 1/1", charges2, statuses2)
 	}
 
 	inserter, err := jobenqueue.NewInserter()
 	check(t, err)
-	for _, tc := range []struct {
-		name        string
-		payByOffset time.Duration
-		declineCode string
-	}{
-		{"expired_with_missing_token", -time.Hour, "expired_before_dispatch"},
-		{"missing_token_before_expiry", time.Hour, "payment_token_missing"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			paymentID := uuid.NewV7().String()
-			check(t, postgres.Transact(ctx, appPool, func(tx pgx.Tx) error {
-				_, err := payenqueue.StartTx(ctx, tx, inserter, payenqueue.Spec{
-					PaymentID:     paymentID,
-					TenantID:      actor.TenantID,
-					PrincipalID:   actor.PrincipalID,
-					ReservationID: uuid.NewV7().String(),
-					OrderID:       uuid.NewV7().String(),
-					AmountMinor:   1800,
-					Currency:      "USD",
-					PayBy:         time.Now().Add(tc.payByOffset),
-				})
-				return err
-			}))
+	t.Run("expired_before_dispatch", func(t *testing.T) {
+		ctx := t.Context()
+		paymentID := uuid.NewV7().String()
+		check(t, postgres.Transact(ctx, appPool, func(tx pgx.Tx) error {
+			_, err := payenqueue.StartTx(ctx, tx, inserter, payenqueue.Spec{
+				PaymentID:     paymentID,
+				TenantID:      actor.TenantID,
+				PrincipalID:   actor.PrincipalID,
+				ReservationID: uuid.NewV7().String(),
+				OrderID:       uuid.NewV7().String(),
+				AmountMinor:   1800,
+				Currency:      "USD",
+				PaymentToken:  "tok_expired",
+				PayBy:         time.Now().Add(-time.Hour),
+			})
+			return err
+		}))
 
-			awaitSQLOrDone(t, ctx, admin, done, runErr, 20*time.Second, 25*time.Millisecond,
-				`SELECT p.status='declined' AND p.evidence_source='pre_send_rejected' AND p.decline_code=$2
+		awaitSQLOrDone(t, ctx, admin, done, runErr, 20*time.Second, 25*time.Millisecond,
+			`SELECT p.status='declined' AND p.evidence_source='pre_send_rejected' AND p.decline_code=$2
 					AND p.dispatch_count=0 AND p.inquiry_count=0
 					AND p.provider_name IS NULL AND p.provider_charge_id IS NULL
 					AND f.outcome='declined' AND f.evidence_source='pre_send_rejected' AND f.decline_code=$2
@@ -352,12 +334,11 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 				  FROM app.payments p
 				  JOIN app.payment_facts f ON f.event_id=p.outcome_event_id
 				  JOIN app.river_job j ON j.id=p.river_job_id
-				  WHERE p.payment_id=$1`, paymentID, tc.declineCode)
-			if charges, statuses := gw.counts(paymentID); charges != 0 || statuses != 0 {
-				t.Fatalf("pre-send decline called Charge=%d Status=%d, want 0/0", charges, statuses)
-			}
-		})
-	}
+				  WHERE p.payment_id=$1`, paymentID, "expired_before_dispatch")
+		if charges, statuses := gw.counts(paymentID); charges != 0 || statuses != 0 {
+			t.Fatalf("pre-send decline called Charge=%d Status=%d, want 0/0", charges, statuses)
+		}
+	})
 
 	t.Run("publication_failure_rolls_back_settlement", func(t *testing.T) {
 		ctx := t.Context()

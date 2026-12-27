@@ -26,13 +26,11 @@ For a [rolling schema change](../decisions/011-postgres.md#rolling-schema-change
 
 On contention, pause the rollout. Inspect waiting locks and blocking sessions, including idle transactions. Let blockers finish and retry the same release with a bounded retry budget. Repeated attempts can queue new requests behind the migrator. If contention persists, choose a quieter window. Confirm postconditions and application traffic before advancing.
 
-Before upgrading an unmarked Payments database, have the release owner [declare the settlement mode](README.md#payments-settlement-mode). Fence older executors that can claim work without checking it. Inventory requires the event-producing profile, compatible maintenance leaders and a relay. Verify a reservation decision through the subscriber before reopening intake.
+Choose the [Payments settlement mode](README.md#payments-settlement-mode) before initialization. Inventory requires the event-producing profile, compatible maintenance leaders and a relay. Verify a reservation decision through the subscriber before reopening intake.
+
+Use the consolidated Payments baseline for fresh databases. Products with an applied history must keep their original migration files and checksums and port changes through new migrations. Fence executors that can repeat an authorized charge before handing off open work. Inspect outstanding payments and preserve their original dispatch and polling deadlines.
 
 For local invitation mail, apply the resend migration and verify application and worker grants before exposing the extra operation. Keep readers for existing creation receipts and pending deliveries. A rollback must still let callers recover accepted sends and workers finish queued mail.
-
-For the [two-stage polling rollout](README.md#upgrading-payment-polling), build separate immutable artifacts with the usual container target argument. The local profile uses `./examples/payments/cmd/bridge-worker` then `./examples/payments/cmd/worker`. The events profile uses `./examples/payments/events/cmd/bridge-worker` then `./examples/payments/events/cmd/worker`. Use the same mounted worker configuration for both stages. Retain the bridge digest as the rollback target.
-
-The Payments integration job checks out the dispatch-only release and builds both generations alongside the bridge with a controlled gateway. For the same full rehearsal locally, set `PAYMENTS_PREVIOUS_ROOT` to the absolute Payments service directory of that checkout. Without that source the test exercises the bridge, the independent worker and rollback on the expanded schema.
 
 ### Enabling signed deliveries
 
@@ -56,7 +54,7 @@ Rotate each [AES-GCM key with random nonces](https://pkg.go.dev/crypto/cipher#Ne
 
 Before routing by a new probe, compare its result with real operations under each runtime role. Exercise both existing sessions and fresh connections. Keep healthy predecessors serving until the replacement passes. Verify failover, pooler behavior and supervisor timing in the target environment.
 
-For a probe-only release, restore the compatible binary and its configuration together. Leave schema history and queued obligations intact. Check the [payment polling upgrade](README.md#upgrading-payment-polling) before restoring a worker. Once independent polling deadlines exist, a worker that uses the dispatch deadline for inquiries is ineligible even if it can read the table.
+For a probe-only release, restore the compatible binary and its configuration together. Leave schema history and queued obligations intact. Restore only payment workers that honor stored polling deadlines and the single charge authorization.
 
 * **Expand-contract order:** Apply additive schema changes first, deploy compatible readers (including maintenance leaders and subscribers) next, enable new writers only after coexistence is verified, and contract old schemas or decoders only after rollback, backlog, quarantine, and restore windows close.
 * **Rollback cutoff:** Rolling back to a prior binary digest and configuration is safe only while the predecessor can still read and process every stored field, receipt, job, and event written since upgrade. The first incompatible write closes the rollback window.

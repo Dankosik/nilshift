@@ -2,7 +2,6 @@ package paymentschema
 
 import (
 	"io/fs"
-	"strings"
 
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -17,11 +16,15 @@ func stripeMigrations(options migrate.Options) migrate.Options {
 		return migrate.Options{}
 	}
 	options.Owner = paymentstate.StripeOwner
-	roles := strings.NewReplacer("'payments_app'", "'paystripe_app'", "'payments_worker'", "'paystripe_worker'")
-	options.Base = migrate.Input{FS: files, VerifySQL: roles.Replace(verifySQL)}
-	options.Extra = append(options.Extra, stripeNoticeMigration())
+	options.Extra = append(options.Extra, migrate.Input{FS: files}, stripeNoticeMigration())
 	options.SchemaVerifySQL = append(options.SchemaVerifySQL, `SELECT
-        has_column_privilege('paystripe_app','app.payments','stripe_account','INSERT')
+        has_table_privilege('paystripe_worker','app.stripe_intents','SELECT')
+        AND has_table_privilege('paystripe_worker','app.stripe_intents','INSERT')
+        AND NOT has_any_column_privilege('paystripe_worker','app.stripe_intents','UPDATE')
+        AND NOT has_table_privilege('paystripe_worker','app.stripe_intents','DELETE,TRUNCATE')
+        AND NOT has_any_column_privilege('paystripe_app','app.stripe_intents','SELECT,INSERT,UPDATE')
+        AND NOT has_table_privilege('paystripe_app','app.stripe_intents','DELETE,TRUNCATE')
+        AND has_column_privilege('paystripe_app','app.payments','stripe_account','INSERT')
         AND NOT has_column_privilege('paystripe_worker','app.payments','stripe_account','UPDATE')
         AND NOT has_any_column_privilege('paystripe_app','app.stripe_dispatch','SELECT,INSERT,UPDATE')
         AND NOT has_table_privilege('paystripe_app','app.stripe_dispatch','DELETE,TRUNCATE')
