@@ -11,19 +11,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/examples/booking/internal/access"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
 )
 
 const (
-	OperationReserve     = "booking.reserve"
-	acquireTimeout       = 50 * time.Millisecond
-	slowAcquireThreshold = 10 * time.Millisecond
-	readTimeout          = 450 * time.Millisecond
-	writeTimeout         = 1350 * time.Millisecond
-	commitReserve        = 550 * time.Millisecond
-	WriteReserve         = commitReserve + budget.CallerReserve
+	OperationReserve = "booking.reserve"
+	readTimeout      = 450 * time.Millisecond
+	writeTimeout     = 1350 * time.Millisecond
+	commitReserve    = 550 * time.Millisecond
+	WriteReserve     = commitReserve + budget.CallerReserve
 )
 
 func ValidateWriteTimeout(timeoutMillis int64) error {
@@ -49,15 +48,12 @@ const visibleReservationSQL = `FROM reservations r JOIN office_staff m USING (of
 
 const ownReservationsSQL = visibleReservationSQL + " AND r.customer_id = $1"
 
+func Writes() postgres.WriteBudget {
+	return postgres.WriteBudget{Write: access.Writes()}
+}
+
 func bookingDB(pool *pgxpool.Pool) postgres.Operation {
-	return postgres.Operation{
-		Pool:                 pool,
-		Message:              "booking postgres",
-		MapError:             mapBookingError,
-		AcquireTimeout:       acquireTimeout,
-		SlowAcquireThreshold: slowAcquireThreshold,
-		CommitReserve:        commitReserve,
-	}
+	return Writes().Operation(postgres.Observer{Pool: pool, Message: "booking postgres", MapError: mapBookingError})
 }
 
 func mapBookingError(ctx context.Context, err error) postgres.Result {

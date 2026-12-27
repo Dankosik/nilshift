@@ -8,10 +8,27 @@ import (
 
 	"example.com/backend/examples/attachments/internal/app"
 	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
+
+func TestUploadRequiresTimeBeforeFinalWrite(t *testing.T) {
+	cfg, err := service.Load[app.Config]("../../cmd/api/attachments.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Postgres = postgres.Config{}
+	cfg.TimeoutMillis = 1400
+	if err := bearerapi.Run(t.Context(), app.Options(), cfg, app.Mount); !errors.Is(err, bearerapi.ErrConfig) {
+		t.Fatalf("no time for upload: %v", err)
+	}
+	cfg.TimeoutMillis++
+	if err := bearerapi.Run(t.Context(), app.Options(), cfg, app.Mount); !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("positive upload window: %v", err)
+	}
+}
 
 func TestUploadLifetimeConfiguration(t *testing.T) {
 	cfg, err := service.Load[app.Config]("../../cmd/api/attachments.yaml")

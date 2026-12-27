@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -48,7 +47,7 @@ func (d *Drafts) Create(ctx context.Context, req repository.Request) (repository
 }
 
 func (d *Drafts) offer(ctx context.Context, intent repository.Intent) error {
-	stage, cancel := rpcclient.WithReserve(ctx, 900*time.Millisecond)
+	stage, cancel := rpcclient.WithReserve(ctx, repository.DraftBudget().Reserve())
 	defer cancel()
 	if err := stage.Err(); err != nil {
 		return err

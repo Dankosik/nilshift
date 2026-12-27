@@ -52,6 +52,9 @@ func (c Config) Validate() error {
 }
 
 func Run(ctx context.Context, c Config) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
 	return pgapi.Run(ctx, pgapi.Options{
 		Owner: paymentstate.StripeOwner, ServiceName: "payments-stripe-webhook", StartupTimeout: 10 * time.Second,
 		Postgres: c.Postgres, Telemetry: c.Telemetry,

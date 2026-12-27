@@ -26,14 +26,10 @@ import (
 )
 
 const (
-	defaultPayBySeconds  = int64(900)
-	maxPayBySeconds      = int64(86400)
-	acquireTimeout       = 50 * time.Millisecond
-	slowAcquireThreshold = 10 * time.Millisecond
-	readTimeout          = 450 * time.Millisecond
-	writeTimeout         = 2 * time.Second
-	commitReserve        = 550 * time.Millisecond
-	WriteReserve         = commitReserve + budget.CallerReserve
+	defaultPayBySeconds = int64(900)
+	maxPayBySeconds     = int64(86400)
+	readTimeout         = 450 * time.Millisecond
+	writeTimeout        = 2 * time.Second
 
 	comparisonV1 = 1
 	responseV1   = 1
@@ -130,15 +126,14 @@ func New(pool *pgxpool.Pool) (*Service, error) {
 	return &Service{Pool: pool, Inserter: inserter}, nil
 }
 
+func Writes() postgres.WriteBudget {
+	b := postgres.DefaultWriteBudget()
+	b.Timeout = writeTimeout
+	return b
+}
+
 func (s *Service) db() postgres.Operation {
-	return postgres.Operation{
-		Pool:                 s.Pool,
-		Message:              "payments postgres",
-		MapError:             mapPaymentError,
-		AcquireTimeout:       acquireTimeout,
-		SlowAcquireThreshold: slowAcquireThreshold,
-		CommitReserve:        commitReserve,
-	}
+	return Writes().Operation(postgres.Observer{Pool: s.Pool, Message: "payments postgres", MapError: mapPaymentError})
 }
 
 func (s *Service) CheckAccess(ctx context.Context) error {

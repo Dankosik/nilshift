@@ -7,7 +7,22 @@ import (
 	"example.com/backend/examples/messaging/orders/internal/svc"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 )
+
+func TestNewRequiresTimeForCatalogBeforeWrite(t *testing.T) {
+	cfg := service.LocalConfig{
+		ListenOn: "127.0.0.1:8080", Profile: "local", MaxConcurrent: 8, MaxBytes: 4096, TimeoutMillis: 900,
+	}
+	remote := service.Peer{Target: "127.0.0.1:8081", TimeoutMillis: 400}
+	if _, err := svc.New(t.Context(), cfg, remote, postgres.Config{}); !errors.Is(err, configerr.ErrInvalid) || errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("zero time for Catalog: %v", err)
+	}
+	cfg.TimeoutMillis++
+	if _, err := svc.New(t.Context(), cfg, remote, postgres.Config{}); !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("positive Catalog window: %v", err)
+	}
+}
 
 func TestNewValidatesRemoteBeforePostgres(t *testing.T) {
 	cfg := service.LocalConfig{

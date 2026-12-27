@@ -71,9 +71,8 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, ope
 }
 
 func validateRPCWriteTimeout(ms int64) error {
-	cutoff := svc.WriteReserve.Milliseconds()
-	if ms <= cutoff {
-		return fmt.Errorf("invitations RPC TimeoutMillis must exceed %d ms", cutoff)
+	if svc.Writes().ValidateTimeout(ms) != nil {
+		return fmt.Errorf("invitations RPC TimeoutMillis must exceed %d ms", svc.Writes().Reserve().Milliseconds())
 	}
 	return nil
 }

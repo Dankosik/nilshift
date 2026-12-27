@@ -22,11 +22,8 @@ import (
 )
 
 const (
-	CancelOperation            = "cancel_draft"
-	cancelAcquireTimeout       = 50 * time.Millisecond
-	cancelSlowAcquireThreshold = 10 * time.Millisecond
-	cancelWriteTimeout         = 1350 * time.Millisecond
-	cancelCommitReserve        = 550 * time.Millisecond
+	CancelOperation    = "cancel_draft"
+	cancelWriteTimeout = 1350 * time.Millisecond
 )
 
 var (
@@ -94,15 +91,9 @@ func encodeCancelReceipt(intent CancelIntent, resp CancelResponse) (idempotency.
 }
 
 func (s Store) cancelDB() postgres.Operation {
-	return postgres.Operation{
-		Pool:                 s.Pool,
-		Message:              "orders cancel postgres",
-		MapError:             mapCancelError,
-		MapCommit:            mapCancelCommit,
-		AcquireTimeout:       cancelAcquireTimeout,
-		SlowAcquireThreshold: cancelSlowAcquireThreshold,
-		CommitReserve:        cancelCommitReserve,
-	}
+	return postgres.DefaultWriteBudget().Operation(postgres.Observer{
+		Pool: s.Pool, Message: "orders cancel postgres", MapError: mapCancelError, MapCommit: mapCancelCommit,
+	})
 }
 
 type cancelWriteOutcome struct {

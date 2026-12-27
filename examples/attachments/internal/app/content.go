@@ -83,8 +83,7 @@ func contentUploadExpired(state api.UploadStatusState, due bool) bool {
 }
 
 func (s *server) storeUpload(parent context.Context, key string, body []byte) (s3store.ObjectVersion, error) {
-	finishUploadReserve := writeTimeout + budget.CallerReserve
-	ctx, cancel := postgres.WorkContext(parent, finishUploadReserve)
+	ctx, cancel := postgres.WorkContext(parent, uploadBudget().Reserve())
 	defer cancel()
 	if err := s.files.CheckVersioning(ctx); err != nil {
 		return s3store.ObjectVersion{}, err
@@ -93,7 +92,7 @@ func (s *server) storeUpload(parent context.Context, key string, body []byte) (s
 }
 
 func (s *server) finishUpload(parent context.Context, caller identity.Access, id string, matches bool, object s3store.ObjectVersion) error {
-	ctx, cancel := budget.OperationContext(parent, writeTimeout)
+	ctx, cancel := s.db.OperationContext(parent)
 	defer cancel()
 	_, err := s.db.Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (struct{}, bool, error) {
 		var state api.UploadStatusState

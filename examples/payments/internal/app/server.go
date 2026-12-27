@@ -49,7 +49,7 @@ func (c Config) Validate() error {
 	if err := c.LocalConfig.Validate(); err != nil {
 		return err
 	}
-	if time.Duration(c.TimeoutMillis)*time.Millisecond <= svc.WriteReserve {
+	if svc.Writes().ValidateTimeout(c.TimeoutMillis) != nil {
 		return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
 	}
 	if !strict.ValidUUID(c.TenantID) {

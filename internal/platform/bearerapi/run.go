@@ -38,7 +38,7 @@ type Options struct {
 	Scope          string
 	PerRouteScopes bool
 	StartupTimeout time.Duration
-	WriteReserve   time.Duration
+	Writes         []postgres.WriteBudget
 }
 
 type Settings interface {
@@ -70,14 +70,15 @@ func (opts Options) validate(c Config) error {
 		return ErrConfig.Field("ServiceName", configerr.Invalid)
 	case opts.StartupTimeout <= 0:
 		return ErrConfig.Field("StartupTimeout", configerr.OutOfRange)
-	case opts.WriteReserve <= 0:
-		return ErrConfig.Field("WriteReserve", configerr.OutOfRange)
-	case c.TimeoutMillis <= opts.WriteReserve.Milliseconds():
-		return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
 	case c.TLS.CertFile == "":
 		return web.ErrConfig.Field("CertFile", configerr.Required)
 	case c.TLS.KeyFile == "":
 		return web.ErrConfig.Field("KeyFile", configerr.Required)
+	}
+	for _, writes := range opts.Writes {
+		if err := writes.ValidateTimeout(c.TimeoutMillis); err != nil {
+			return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
+		}
 	}
 	if err := web.ValidateHTTPS(c.Server); err != nil {
 		return err

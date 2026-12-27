@@ -17,15 +17,12 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 )
 
 const (
-	comparisonV1  = 1
-	responseV1    = 1
-	commitReserve = 550 * time.Millisecond
-	WriteReserve  = commitReserve + budget.CallerReserve
+	comparisonV1 = 1
+	responseV1   = 1
 )
 
 type Actor struct {
@@ -39,15 +36,14 @@ type Service struct {
 	Accepting bool
 }
 
+func Writes() postgres.WriteBudget {
+	b := postgres.DefaultWriteBudget()
+	b.Timeout = 2 * time.Second
+	return b
+}
+
 func (s Service) db() postgres.Operation {
-	return postgres.Operation{
-		Pool:                 s.Pool,
-		Message:              "tickets postgres",
-		MapError:             mapError,
-		AcquireTimeout:       50 * time.Millisecond,
-		SlowAcquireThreshold: 10 * time.Millisecond,
-		CommitReserve:        commitReserve,
-	}
+	return Writes().Operation(postgres.Observer{Pool: s.Pool, Message: "tickets postgres", MapError: mapError})
 }
 
 func (s Service) StartExport(ctx context.Context, actor Actor, key string, req api.StartTicketExportRequest) (api.AcceptedTicketExport, idempotency.Outcome, error) {

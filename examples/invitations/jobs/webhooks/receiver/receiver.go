@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/examples/invitations/internal/access"
 	"example.com/backend/examples/invitations/internal/app"
 	"example.com/backend/examples/invitations/jobs/mailapi"
 	"example.com/backend/examples/invitations/jobs/resendhook"
@@ -49,7 +50,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, extra *proc.Scope) 
 		return bearerapi.Checks{}, bearerapi.ErrConfig.Field("SigningSecretFiles", configerr.Invalid)
 	}
 	checks.SignedPOST = func(ctx context.Context) (string, http.Handler, error) {
-		handler, err := ingest.New(ctx, pool, c.MaxBytes, app.Options().WriteReserve, verify(endpoint), recipients.Equivalent)
+		handler, err := ingest.New(ctx, pool, c.MaxBytes, access.Writes().Reserve(), verify(endpoint), recipients.Equivalent)
 		return api.ReceiveResendEventPattern, handler, err
 	}
 	return checks, nil

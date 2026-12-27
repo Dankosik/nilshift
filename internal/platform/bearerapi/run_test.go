@@ -14,6 +14,7 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -22,7 +23,7 @@ import (
 func TestFailedAssemblyReleasesResources(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
-	opts := bearerapi.Options{Owner: "orders", ServiceName: "orders-api", Scope: "orders.read", StartupTimeout: time.Second, WriteReserve: time.Second}
+	opts := bearerapi.Options{Owner: "orders", ServiceName: "orders-api", Scope: "orders.read", StartupTimeout: time.Second}
 	cfg := bearerapi.Config{ListenOn: "127.0.0.1:8443", MaxBytes: 4096, MaxConcurrent: 8, TimeoutMillis: 2000, ShutdownWaitMillis: 5000, Postgres: fix.Config("orders", "orders_app")}
 	dir := peertest.WriteStandardPKI(t, time.Now())
 	cfg.TLS.CertFile, cfg.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
@@ -38,7 +39,12 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 		"scope":           func(o *bearerapi.Options) { o.Scope = "orders.read orders.write" },
 		"service":         func(o *bearerapi.Options) { o.ServiceName = "invalid name" },
 		"timeout":         func(o *bearerapi.Options) { o.StartupTimeout = 0 },
-		"reserve":         func(o *bearerapi.Options) { o.WriteReserve = 0 },
+		"zero_profile":    func(o *bearerapi.Options) { o.Writes = []postgres.WriteBudget{{}} },
+		"second_write": func(o *bearerapi.Options) {
+			long := postgres.DefaultWriteBudget()
+			long.MinimumRequest = 2 * time.Second
+			o.Writes = []postgres.WriteBudget{postgres.DefaultWriteBudget(), long}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			invalid := opts

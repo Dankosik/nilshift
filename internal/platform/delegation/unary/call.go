@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -87,6 +88,15 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 	}
 	stage, cancel := rpcclient.WithReserve(ctx, budget.CallerReserve)
 	defer cancel()
+	checkWrite := func() error {
+		if end, ok := stage.Deadline(); ok && kind == delegation.WriteOperation && target.minimumTimeout > 0 && time.Until(end) <= target.minimumTimeout {
+			return target.reportFailure(ctx, &CallError{Kind: kind, Stage: BeforeDispatch, cause: status.Error(codes.DeadlineExceeded, "deadline exceeded")})
+		}
+		return nil
+	}
+	if err := checkWrite(); err != nil {
+		return nil, err
+	}
 	ex := target.exchanger
 	creds, err := ex.Exchange(stage, target.name, scopes...)
 	if err != nil {
@@ -102,6 +112,9 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 	}
 	if err := stage.Err(); err != nil {
 		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: BeforeDispatch, cause: status.FromContextError(err).Err()})
+	}
+	if err := checkWrite(); err != nil {
+		return nil, err
 	}
 	var trailer metadata.MD
 	reply, err := invoke(target.client, outgoing, req, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))

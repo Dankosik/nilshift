@@ -19,7 +19,10 @@ import (
 const scopeRead = "notes.read"
 
 func Options() bearerapi.Options {
-	return bearerapi.Options{Owner: "notes", ServiceName: "notes-api", StartupTimeout: 3 * time.Second, Scope: scopeRead, WriteReserve: renameCommitReserve}
+	return bearerapi.Options{
+		Owner: "notes", ServiceName: "notes-api", StartupTimeout: 3 * time.Second,
+		Scope: scopeRead, Writes: []postgres.WriteBudget{writes},
+	}
 }
 
 func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, _ *proc.Scope) (bearerapi.Checks, error) {

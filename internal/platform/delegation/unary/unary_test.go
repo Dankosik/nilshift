@@ -618,6 +618,40 @@ func TestConcurrentCalls(t *testing.T) {
 	}
 }
 
+func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
+	f := setup(t, func(context.Context, string) error { return nil })
+	f.dest.MinimumTimeout = 600 * time.Millisecond
+	target := f.open(t, nil)
+	attempt := func(ctx context.Context, exchanges int32) {
+		t.Helper()
+		reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
+		failure, ok := errors.AsType[*unary.CallError](err)
+		if !ok || failure.Stage != unary.BeforeDispatch || reply != nil || f.iss.TokenRequests.Load() != exchanges || f.received.Load() != 0 {
+			t.Fatalf("write: %v, exchanges=%d, received=%d", err, f.iss.TokenRequests.Load(), f.received.Load())
+		}
+		checkProblem(t, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), err, 504, "timeout")
+	}
+	short, cancel := context.WithTimeout(f.ctx, 650*time.Millisecond)
+	defer cancel()
+	attempt(short, 0)
+	long, stop := context.WithTimeout(f.ctx, time.Second)
+	defer stop()
+	end, _ := long.Deadline()
+	f.iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
+		cutoff, release := context.WithDeadline(r.Context(), end.Add(-600*time.Millisecond))
+		defer release()
+		<-cutoff.Done()
+		tokenReply(w, f.delegated)
+	})
+	attempt(long, 1)
+	read, finish := context.WithTimeout(f.ctx, 600*time.Millisecond)
+	defer finish()
+	reply, err := unary.Read(read, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
+	if err != nil || reply.GetStatus() != health.HealthCheckResponse_SERVING || f.received.Load() != 1 {
+		t.Fatalf("short read: %v, %v", reply, err)
+	}
+}
+
 func TestSharedDeadline(t *testing.T) {
 	received := make(chan time.Time, 1)
 	f := setup(t, func(ctx context.Context, _ string) error {
@@ -625,6 +659,7 @@ func TestSharedDeadline(t *testing.T) {
 		received <- deadline
 		return nil
 	})
+	f.dest.MinimumTimeout = 600 * time.Millisecond
 	waited := make(chan time.Time, 1)
 	f.iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
 		pause, stop := context.WithTimeout(r.Context(), 2*budget.CallerReserve)

@@ -12,7 +12,7 @@ type Write struct {
 	AcquireTimeout       time.Duration
 	SlowAcquireThreshold time.Duration
 	CommitReserve        time.Duration
-	RequireFullTimeout   bool
+	MinimumRequest       time.Duration
 }
 
 func DefaultWrite() Write {
@@ -26,17 +26,24 @@ func DefaultWrite() Write {
 
 func (b Write) Validate() error {
 	if b.AcquireTimeout <= 0 || b.SlowAcquireThreshold <= 0 || b.CommitReserve <= 0 ||
-		b.Timeout <= b.CommitReserve || b.Timeout > math.MaxInt64-CallerReserve {
+		b.Timeout <= b.CommitReserve || b.Timeout > math.MaxInt64-CallerReserve || b.MinimumRequest < 0 {
 		return configerr.New("write").WithReason(configerr.OutOfRange)
 	}
 	return nil
 }
 
 func (b Write) Reserve() time.Duration {
-	if b.RequireFullTimeout {
-		return b.Timeout + CallerReserve
+	if b.Validate() != nil {
+		return math.MaxInt64
 	}
-	return b.CommitReserve + CallerReserve
+	return max(b.CommitReserve+CallerReserve, b.MinimumRequest)
+}
+
+func (b Write) FullReserve() time.Duration {
+	if b.Validate() != nil {
+		return math.MaxInt64
+	}
+	return b.Timeout + CallerReserve
 }
 
 func (b Write) ValidateTimeout(ms int64) error {

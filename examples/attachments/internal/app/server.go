@@ -15,16 +15,14 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/s3store"
-	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
 const (
-	accessScope   = "attachments.access"
-	commitReserve = 550 * time.Millisecond
-	writeTimeout  = 1350 * time.Millisecond
-	readTimeout   = 450 * time.Millisecond
+	accessScope  = "attachments.access"
+	writeTimeout = 1350 * time.Millisecond
+	readTimeout  = 450 * time.Millisecond
 )
 
 type Config struct {
@@ -41,10 +39,16 @@ func (c Config) Validate() error {
 	return nil
 }
 
+func uploadBudget() postgres.WriteBudget {
+	b := postgres.DefaultWriteBudget()
+	b.MinimumRequest = b.FullReserve()
+	return b
+}
+
 func Options() bearerapi.Options {
 	return bearerapi.Options{
 		Owner: "attachments", ServiceName: "attachments", Scope: accessScope,
-		StartupTimeout: 3 * time.Second, WriteReserve: writeTimeout + budget.CallerReserve,
+		StartupTimeout: 3 * time.Second, Writes: []postgres.WriteBudget{uploadBudget()},
 	}
 }
 
@@ -67,11 +71,8 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, scope *proc.Scope) 
 		return bearerapi.Checks{}, err
 	}
 	s := &server{
-		files: files,
-		db: postgres.Operation{
-			Observer:       postgres.Observer{Pool: pool, Message: "attachments postgres"},
-			AcquireTimeout: 50 * time.Millisecond, SlowAcquireThreshold: 10 * time.Millisecond, CommitReserve: commitReserve,
-		},
+		files:  files,
+		db:     uploadBudget().Operation(postgres.Observer{Pool: pool, Message: "attachments postgres"}),
 		writes: policy(accessScope, "uploads.write"), reads: policy(accessScope),
 		acceptUploads: c.AcceptUploads, lifetime: time.Duration(c.UploadLifetimeSeconds) * time.Second,
 		maxBytes: min(c.MaxBytes, 1<<20),

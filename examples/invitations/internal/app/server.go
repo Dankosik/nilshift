@@ -10,6 +10,7 @@ import (
 	"example.com/backend/examples/invitations/internal/handler"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
@@ -54,7 +55,7 @@ func (c MailConfig) decodeResendDisabled() (bool, error) {
 func Options() bearerapi.Options {
 	return bearerapi.Options{
 		Owner: "invitations", ServiceName: "invitations", StartupTimeout: 3 * time.Second,
-		Scope: string(svc.GetInvitation), WriteReserve: svc.WriteReserve,
+		Scope: string(svc.GetInvitation), Writes: []postgres.WriteBudget{svc.Writes()},
 	}
 }
 

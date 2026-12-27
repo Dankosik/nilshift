@@ -42,7 +42,7 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, poo
 	if err := cfg.Server.Validate(); err != nil {
 		return nil, nil, err
 	}
-	if err := svc.ValidateWriteTimeout(cfg.Server.TimeoutMillis); err != nil {
+	if err := svc.Writes().ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
 		return nil, nil, err
 	}
 	guard, err := delegation.NewServer(trust, delegation.ServerConfig{

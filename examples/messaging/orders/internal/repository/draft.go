@@ -22,11 +22,8 @@ import (
 )
 
 const (
-	CreateOperation           = "create_draft"
-	draftAcquireTimeout       = 50 * time.Millisecond
-	draftSlowAcquireThreshold = 10 * time.Millisecond
-	draftReadTimeout          = 450 * time.Millisecond
-	draftCommitReserve        = 550 * time.Millisecond
+	CreateOperation  = "create_draft"
+	draftReadTimeout = 450 * time.Millisecond
 )
 
 var (
@@ -84,15 +81,16 @@ func (s Store) CheckReplay(ctx context.Context) error {
 	return err
 }
 
+func DraftBudget() postgres.WriteBudget {
+	b := postgres.DefaultWriteBudget()
+	b.MinimumRequest = 900 * time.Millisecond
+	return b
+}
+
 func (s Store) draftDB() postgres.Operation {
-	return postgres.Operation{
-		Pool:                 s.Pool,
-		Message:              "orders draft postgres",
-		MapCommit:            mapDraftCommit,
-		AcquireTimeout:       draftAcquireTimeout,
-		SlowAcquireThreshold: draftSlowAcquireThreshold,
-		CommitReserve:        draftCommitReserve,
-	}
+	return DraftBudget().Operation(postgres.Observer{
+		Pool: s.Pool, Message: "orders draft postgres", MapCommit: mapDraftCommit,
+	})
 }
 
 func mapDraftCommit(err error) postgres.Result {

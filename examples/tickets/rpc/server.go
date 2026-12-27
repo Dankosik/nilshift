@@ -35,7 +35,7 @@ type handler struct {
 }
 
 func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, tickets svc.Service) (*peer.Server, error) {
-	if !strict.ValidUUID(cfg.TenantID) || tickets.Pool == nil || cfg.Server.TimeoutMillis <= svc.WriteReserve.Milliseconds() {
+	if !strict.ValidUUID(cfg.TenantID) || tickets.Pool == nil || svc.Writes().ValidateTimeout(cfg.Server.TimeoutMillis) != nil {
 		return nil, errors.New("tickets RPC requires a tenant, database and sufficient write budget")
 	}
 	guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: cfg.Audience, Peers: cfg.Peers})

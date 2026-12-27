@@ -48,15 +48,15 @@ func TestOperationBudget(t *testing.T) {
 		if db.AcquireTimeout != 50*time.Millisecond || db.SlowAcquireThreshold != 10*time.Millisecond {
 			t.Fatal("unexpected acquisition policy")
 		}
-		for _, tc := range []struct{ incoming, op, work time.Duration }{
+		for _, tc := range []struct{ incoming, op, work int64 }{
 			{1600, 1350, 800}, {700, 650, 100}, {601, 551, 1}, {600, 550, 0},
 		} {
-			ctx, cancel := context.WithTimeout(t.Context(), tc.incoming*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Duration(tc.incoming)*time.Millisecond)
 			op, stop := db.OperationContext(ctx)
 			work, release := postgres.WorkContext(op, db.CommitReserve)
 			end, _ := op.Deadline()
 			cutoff, _ := work.Deadline()
-			if time.Until(end) != tc.op*time.Millisecond || time.Until(cutoff) != tc.work*time.Millisecond ||
+			if time.Until(end) != time.Duration(tc.op)*time.Millisecond || time.Until(cutoff) != time.Duration(tc.work)*time.Millisecond ||
 				errors.Is(work.Err(), context.DeadlineExceeded) != (tc.work == 0) {
 				t.Errorf("incoming %dms: operation %v, work %v", tc.incoming, time.Until(end), time.Until(cutoff))
 			}

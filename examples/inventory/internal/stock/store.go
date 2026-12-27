@@ -18,14 +18,10 @@ import (
 )
 
 const (
-	acquireTimeout       = 50 * time.Millisecond
-	slowAcquireThreshold = 10 * time.Millisecond
-	readTimeout          = 450 * time.Millisecond
-	writeTimeout         = 1350 * time.Millisecond
-	commitReserve        = 550 * time.Millisecond
-	WriteReserve         = commitReserve + budget.CallerReserve
-	maxSKULength         = 128
-	maxEvidenceLength    = 256
+	readTimeout       = 450 * time.Millisecond
+	writeTimeout      = 1350 * time.Millisecond
+	maxSKULength      = 128
+	maxEvidenceLength = 256
 )
 
 var (
@@ -166,14 +162,7 @@ func validateDecisionRequest(outcome Outcome, req DecisionRequest) error {
 }
 
 func (s Store) db() postgres.Operation {
-	return postgres.Operation{
-		Pool:                 s.DB,
-		Message:              "inventory postgres",
-		MapError:             mapStockError,
-		AcquireTimeout:       acquireTimeout,
-		SlowAcquireThreshold: slowAcquireThreshold,
-		CommitReserve:        commitReserve,
-	}
+	return postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: s.DB, Message: "inventory postgres", MapError: mapStockError})
 }
 
 func (s Store) Get(parent context.Context, actor Actor, reservationID uuid.UUID) (Reservation, error) {
