@@ -126,11 +126,16 @@ func generateOpenAPI(ctx context.Context, rootDir, stage string, out map[string]
 		return err
 	}
 	if data, err := root.ReadFile(template); err == nil {
-		target := filepath.Join(stage, "openapi", template)
-		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+		scratch, err := os.OpenRoot(stage)
+		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(target, data, 0o600); err != nil {
+		defer func() { _ = scratch.Close() }()
+		const target = "openapi/" + template
+		if err := scratch.MkdirAll(path.Dir(target), 0o750); err != nil {
+			return err
+		}
+		if err := scratch.WriteFile(target, data, 0o600); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {

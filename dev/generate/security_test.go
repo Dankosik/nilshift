@@ -50,7 +50,7 @@ func TestPublishedOperations(t *testing.T) {
 	}
 	for service, want := range contracts {
 		t.Run(service, func(t *testing.T) {
-			data, err := os.ReadFile(filepath.Join("../../examples", service, "api/openapi.yaml"))
+			data, err := os.ReadFile(filepath.Join("..", "..", "examples", service, "api", "openapi.yaml"))
 			if err != nil {
 				t.Fatal(err)
 			}

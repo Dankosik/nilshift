@@ -8,7 +8,6 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"example.com/backend/internal/platform/bearerhttp"
-
 	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/service/budget"

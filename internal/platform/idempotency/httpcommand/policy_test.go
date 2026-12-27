@@ -119,7 +119,7 @@ func TestBodylessCommand(t *testing.T) {
 				if result != "accepted" {
 					t.Fatal("unexpected success")
 				}
-				w.WriteHeader(202)
+				w.WriteHeader(http.StatusAccepted)
 			})
 		})
 	}, map[string]web.RoutePolicy{"action": policy.Route()})

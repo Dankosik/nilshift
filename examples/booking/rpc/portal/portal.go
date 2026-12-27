@@ -56,12 +56,11 @@ func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, p api
 		switch unary.OwnerCode(r.Context(), err) {
 		case codes.AlreadyExists:
 			web.Problem(w, http.StatusConflict)
-			return
 		case codes.FailedPrecondition:
 			web.IdempotencyPayloadMismatch(w)
-			return
+		default:
+			unary.WriteProblem(w, r, err)
 		}
-		unary.WriteProblem(w, r, err)
 		return
 	}
 	if !strict.ValidUUID(reply.GetId()) {
