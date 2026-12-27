@@ -54,7 +54,7 @@ func local[C Settings](ctx context.Context, name string, c C, mount Mount[C]) er
 		if err := mount(mux, c, life); err != nil {
 			return nil, err
 		}
-		return web.New(web.LocalServer(base.LocalConfig), mux, web.WithNoStore())
+		return web.New(web.LocalServer(base.LocalConfig), mux)
 	})
 }
 
