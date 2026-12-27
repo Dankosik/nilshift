@@ -7,5 +7,5 @@ import (
 )
 
 func main() {
-	bearerapi.Prepared(app.Options(), receiver.Prepare)
+	bearerapi.MainPrepared(app.Options(), receiver.Prepare)
 }

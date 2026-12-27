@@ -66,7 +66,11 @@ type Options struct {
 	TLS            web.TLS
 }
 
-type ProtectedMount func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error)
+type ProtectedMount func(
+	startup context.Context,
+	mux *http.ServeMux,
+	life *proc.Scope,
+) (middleware func(http.Handler) http.Handler, trustReady func(context.Context) bool, err error)
 
 func HTTPS(ctx context.Context, opts Options, mount ProtectedMount) error {
 	if mount == nil {
@@ -84,11 +88,11 @@ func HTTPS(ctx context.Context, opts Options, mount ProtectedMount) error {
 	}
 	return run(ctx, opts.ServiceName, opts.StartupTimeout, opts.Telemetry, true, func(startup context.Context, life *proc.Scope) (*web.Server, error) {
 		mux := http.NewServeMux()
-		auth, trust, err := mount(startup, mux, life)
+		middleware, trustReady, err := mount(startup, mux, life)
 		if err != nil {
 			return nil, err
 		}
-		return web.NewWithAuth(startup, opts.Server, mux, auth, trust, secure)
+		return web.NewWithAuth(startup, opts.Server, mux, middleware, trustReady, secure)
 	})
 }
 
@@ -130,7 +134,7 @@ func run(ctx context.Context, name string, timeout time.Duration, telCfg *teleme
 	}
 	cancel()
 	if err == nil {
-		server.Require(resources.CheckAccess)
+		server.AddReadinessCheck(resources.CheckAccess)
 		err = server.ServeManaged(ctx, func(deadline time.Time) {
 			shutdownDeadline = deadline
 			resources.Stop()

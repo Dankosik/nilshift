@@ -1561,6 +1561,9 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			web.Problem(w, http.StatusForbidden)
 		})
+		mux.HandleFunc("POST /unknown-problem", func(w http.ResponseWriter, _ *http.Request) {
+			web.Problem(w, http.StatusTeapot)
+		})
 		mux.HandleFunc("POST /bad-request", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", "GET")
 			w.Header().Set("WWW-Authenticate", "Bearer")
@@ -1587,6 +1590,7 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 	}{
 		{"/panic", http.StatusInternalServerError, "internal"},
 		{"/problem", http.StatusForbidden, "forbidden"},
+		{"/unknown-problem", http.StatusInternalServerError, "internal"},
 		{"/bad-request", http.StatusBadRequest, "invalid_request"},
 		{"/marshal", http.StatusInternalServerError, "internal"},
 	} {
@@ -1626,6 +1630,36 @@ func writeProtectedCertPair(t *testing.T, dir, name string, notBefore, notAfter 
 	t.Helper()
 	files, _ := web.WriteTestCertPairForTest(t, dir, name, notBefore, notAfter, eku)
 	return files
+}
+
+func TestTLSOptionsSetNoStore(t *testing.T) {
+	discardLogs(t)
+	now := time.Now()
+	files := writeProtectedCertPair(t, t.TempDir(), "server", now.Add(-time.Hour), now.Add(time.Hour), nil)
+	prepared, err := web.PrepareTLS(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := service.Server{
+		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000,
+		MaxBytes: 4096, MaxConcurrent: 1,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /items", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	for name, option := range map[string]web.Option{"prepared": prepared, "deferred": web.WithTLS(files)} {
+		t.Run(name, func(t *testing.T) {
+			srv, err := web.New(cfg, mux, option)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := get(srv, "https://example.test/items")
+			if got := w.Result().Header.Values("Cache-Control"); w.Code != http.StatusNoContent || !slices.Equal(got, []string{"no-store"}) {
+				t.Fatalf("GET /items returned %d and Cache-Control %q, want 204 and no-store", w.Code, got)
+			}
+		})
+	}
 }
 
 func TestNewProtectedTrustAndHealthProbeBoundaries(t *testing.T) {

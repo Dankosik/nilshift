@@ -39,7 +39,7 @@ func (c Config) Validate() error {
 	return c.Identity.TrustSource.Validate()
 }
 
-func (c Config) session() (browser.Config, error) {
+func (c Config) loadSessionConfig() (browser.Config, error) {
 	src := c.Identity
 	secret, err := secretfile.Read(src.ClientSecretFile)
 	if err != nil {

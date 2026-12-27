@@ -110,7 +110,7 @@ func RunPrepared(ctx context.Context, opts Options, prepare func(*proc.Scope) (B
 	cancel()
 	var shutdownDeadline time.Time
 	if err == nil {
-		server.Require(resources.CheckAccess)
+		server.AddReadinessCheck(resources.CheckAccess)
 		err = server.ServeManaged(ctx, func(deadline time.Time) {
 			shutdownDeadline = deadline
 			resources.Stop()

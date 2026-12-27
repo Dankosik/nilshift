@@ -132,7 +132,7 @@ func (cfg Config) Validate() error {
 	case cfg.TokenTimeout < 0:
 		return fmt.Errorf("browser auth requires non-negative TokenTimeout: %w", identity.ErrConfig.Field("TokenTimeout", configerr.OutOfRange))
 	case len(cfg.CookieKey) != CookieKeyBytes:
-		return fmt.Errorf("browser cookie key must be 32 bytes: %w", identity.ErrConfig.Field("CookieKey", configerr.Invalid))
+		return fmt.Errorf("browser cookie key must be %d bytes: %w", CookieKeyBytes, identity.ErrConfig.Field("CookieKey", configerr.Invalid))
 	}
 	for _, k := range cfg.PreviousCookieKeys {
 		if len(k) != CookieKeyBytes {

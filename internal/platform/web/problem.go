@@ -42,9 +42,6 @@ func Error(w http.ResponseWriter, err error) {
 }
 
 func Problem(w http.ResponseWriter, status int) {
-	if problemCodes[status] == "" {
-		status = http.StatusInternalServerError
-	}
 	WriteProblem(w, status, problemCodes[status], http.StatusText(status))
 }
 

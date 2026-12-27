@@ -37,7 +37,7 @@ func (s Site) Run(ctx context.Context, opts Options, c Config) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	cfg, err := c.session()
+	cfg, err := c.loadSessionConfig()
 	if err != nil {
 		return err
 	}
@@ -78,7 +78,7 @@ func (s Site) Local(c service.LocalConfig, cfg browser.Config, trust *identity.T
 	if err != nil {
 		return nil, err
 	}
-	server.Require(s.access(pool))
+	server.AddReadinessCheck(s.access(pool))
 	return server, nil
 }
 

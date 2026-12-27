@@ -14,9 +14,11 @@ import (
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
@@ -24,7 +26,13 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
 	opts := bearerapi.Options{Owner: "orders", ServiceName: "orders-api", Scope: "orders.read", StartupTimeout: time.Second}
-	cfg := bearerapi.Config{ListenOn: "127.0.0.1:8443", MaxBytes: 4096, MaxConcurrent: 8, TimeoutMillis: 2000, ShutdownWaitMillis: 5000, Postgres: fix.Config("orders", "orders_app")}
+	cfg := bearerapi.Config{Config: pgapi.Config{
+		Server: service.Server{
+			ListenOn: "127.0.0.1:8443", MaxBytes: 4096, MaxConcurrent: 8,
+			TimeoutMillis: 2000, ShutdownWaitMillis: 5000,
+		},
+		Postgres: fix.Config("orders", "orders_app"),
+	}}
 	dir := peertest.WriteStandardPKI(t, time.Now())
 	cfg.TLS.CertFile, cfg.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
 	cfg.Identity.ClientID, cfg.Identity.Audience = "orders-web", "orders-api"

@@ -62,7 +62,6 @@ type Option func(*options)
 func WithTLS(files TLS) Option {
 	return func(o *options) {
 		o.tls = func() (*tls.Certificate, error) { return loadServerCert(files) }
-		o.noStore = true
 	}
 }
 
@@ -73,7 +72,6 @@ func PrepareTLS(files TLS) (Option, error) {
 	}
 	return func(o *options) {
 		o.tls = func() (*tls.Certificate, error) { return cert, nil }
-		o.noStore = true
 	}, nil
 }
 
@@ -87,7 +85,7 @@ func WithReady(checks ...func(context.Context) bool) Option {
 	}
 }
 
-func (s *Server) Require(check func(context.Context) error) {
+func (s *Server) AddReadinessCheck(check func(context.Context) error) {
 	s.ready = append(s.ready, func(ctx context.Context) bool { return check(ctx) == nil })
 }
 
@@ -122,9 +120,7 @@ func parseOptions(opts []Option, noStore bool) options {
 			opt(&o)
 		}
 	}
-	if noStore {
-		o.noStore = true
-	}
+	o.noStore = o.noStore || noStore || o.tls != nil
 	return o
 }
 

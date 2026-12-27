@@ -12,7 +12,6 @@ import (
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
@@ -21,11 +20,8 @@ import (
 var ErrConfig = configerr.New("api")
 
 type Config struct {
-	service.Server `yaml:",inline"`
-	TLS            web.TLS           `yaml:"TLS"`
-	Postgres       postgres.Config   `yaml:"Postgres"`
-	Telemetry      *telemetry.Config `yaml:"Telemetry"`
-	Identity       struct {
+	pgapi.Config `yaml:",inline"`
+	Identity     struct {
 		identity.TrustSource `yaml:",inline"`
 		identity.Profile     `yaml:",inline"`
 	} `yaml:"Identity"`
@@ -55,7 +51,7 @@ func Main[C Settings](opts Options, mount Mount[C]) {
 	pgapi.Command(opts.Owner, func(ctx context.Context, c C) error { return Run(ctx, opts, c, mount) })
 }
 
-func Prepared[C Settings](opts Options, prepare Prepare[C]) {
+func MainPrepared[C Settings](opts Options, prepare Prepare[C]) {
 	pgapi.Command(opts.Owner, func(ctx context.Context, c C) error { return RunPrepared(ctx, opts, c, prepare) })
 }
 
