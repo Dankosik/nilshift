@@ -1,7 +1,7 @@
 package mailapi
 
 import (
-	"errors"
+	"context"
 	"net/http"
 	"uuid"
 
@@ -11,7 +11,7 @@ import (
 	"example.com/backend/examples/invitations/jobs/internal/api"
 	"example.com/backend/examples/invitations/jobs/producer"
 	"example.com/backend/internal/platform/bearerapi"
-	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -36,27 +36,15 @@ type server struct {
 }
 
 func (s server) ResendInvitation(w http.ResponseWriter, r *http.Request, id uuid.UUID, params api.ResendInvitationParams) {
-	actor, ok := s.policy.RequireActor(w, r)
-	if !ok {
-		return
-	}
-	key, err := idempotency.ParseKey(params.IdempotencyKey)
-	rawID := r.PathValue("id")
-	if err != nil || id == uuid.Nil() || id.String() != rawID || r.URL.RawQuery != "" {
-		web.Problem(w, http.StatusBadRequest)
-		return
-	}
-	if !web.NoBody(w, r) {
-		return
-	}
-	accepted, _, err := s.service.Resend(r.Context(), actor, key, rawID)
-	switch {
-	case errors.Is(err, svc.ErrResendLimited):
-		web.RateLimited(w)
-	case err != nil:
-		s.policy.Problem(r.Context(), w, err)
-	default:
+	httpcommand.NoBody(s.policy, w, r, params.IdempotencyKey, func(ctx context.Context, actor svc.Actor, key string) (svc.ResendAccepted, error) {
+		rawID := r.PathValue("id")
+		if id == uuid.Nil() || id.String() != rawID {
+			return svc.ResendAccepted{}, web.StatusError(http.StatusBadRequest)
+		}
+		accepted, _, err := s.service.Resend(ctx, actor, key, rawID)
+		return accepted, err
+	}, func(w http.ResponseWriter, accepted svc.ResendAccepted) {
 		w.Header().Set("Location", "/v1/invitations/"+accepted.InvitationID)
 		web.JSON(w, http.StatusAccepted, accepted)
-	}
+	})
 }

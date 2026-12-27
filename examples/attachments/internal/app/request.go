@@ -9,7 +9,7 @@ import (
 )
 
 func requireRequestTarget(w http.ResponseWriter, r *http.Request, id api.Identifier) bool {
-	if !strict.ValidUUID(id) || r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
+	if !strict.ValidUUID(id) || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Idempotency-Key")) != 0 {
 		web.Problem(w, http.StatusBadRequest)
 		return false
 	}

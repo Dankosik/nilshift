@@ -91,7 +91,7 @@ func positiveInt64(raw string) (int64, error) {
 
 func (s *server) ReassignTicket(w http.ResponseWriter, r *http.Request, id api.TicketID, p api.ReassignTicketParams) {
 	ticketID, err := positiveInt64(id)
-	if err != nil || r.URL.RawQuery != "" {
+	if err != nil {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
@@ -113,10 +113,6 @@ func (s *server) ReassignTicket(w http.ResponseWriter, r *http.Request, id api.T
 }
 
 func (s *server) StartTicketExport(w http.ResponseWriter, r *http.Request, p api.StartTicketExportParams) {
-	if r.URL.RawQuery != "" {
-		web.Problem(w, http.StatusBadRequest)
-		return
-	}
 	httpcommand.RunJSON(s.start, w, r, p.IdempotencyKey, s.maxBytes,
 		func(ctx context.Context, c caller, key string, body api.StartTicketExportRequest) (api.AcceptedTicketExport, error) {
 			receipt, _, err := s.service.StartExport(ctx, c.actor, key, body)
@@ -129,11 +125,11 @@ func (s *server) StartTicketExport(w http.ResponseWriter, r *http.Request, p api
 }
 
 func allowRead(w http.ResponseWriter, r *http.Request, id string) bool {
-	if !strict.ValidUUID(id) || r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
+	if !strict.ValidUUID(id) {
 		web.Problem(w, http.StatusBadRequest)
 		return false
 	}
-	return web.NoBody(w, r)
+	return web.NoParameters(w, r)
 }
 
 func (s *server) GetTicketExport(w http.ResponseWriter, r *http.Request, id api.ExportID) {

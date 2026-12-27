@@ -27,11 +27,11 @@ func positive(raw string) (int64, bool) {
 
 func (s *server) GetNote(w http.ResponseWriter, r *http.Request, raw api.NoteID) {
 	who, ok := s.reads.RequireActor(w, r)
-	if !ok || !web.NoBody(w, r) {
+	if !ok || !web.NoParameters(w, r) {
 		return
 	}
 	id, ok := positive(raw)
-	if !ok || r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
+	if !ok {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
@@ -45,7 +45,7 @@ func (s *server) GetNote(w http.ResponseWriter, r *http.Request, raw api.NoteID)
 
 func (s *server) RenameNote(w http.ResponseWriter, r *http.Request, raw api.NoteID, p api.RenameNoteParams) {
 	id, ok := positive(raw)
-	if !ok || r.URL.RawQuery != "" || hasPrecondition(r.Header) {
+	if !ok || hasPrecondition(r.Header) {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}

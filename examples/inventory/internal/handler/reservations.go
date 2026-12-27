@@ -6,7 +6,7 @@ import (
 	"uuid"
 
 	"example.com/backend/examples/inventory/internal/stock"
-	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
@@ -168,7 +168,7 @@ func authenticateActor(w http.ResponseWriter, r *http.Request, authenticate Auth
 }
 
 func parseOperationKey(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	raw, err := idempotency.Key(r.Header)
+	raw, err := httpcommand.Key(r.Header)
 	if err != nil {
 		web.Problem(w, http.StatusBadRequest)
 		return uuid.Nil(), false

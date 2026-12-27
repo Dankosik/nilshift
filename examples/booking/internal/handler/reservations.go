@@ -124,11 +124,7 @@ func newBrowserReadServer(s *svc.ServiceContext) *server {
 
 func (s *server) requireRead(w http.ResponseWriter, r *http.Request) (svc.Staff, bool) {
 	member, ok := s.requireReadStaff(w, r)
-	if !ok || !web.NoBody(w, r) {
-		return svc.Staff{}, false
-	}
-	if r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
-		web.Problem(w, http.StatusBadRequest)
+	if !ok || !web.NoParameters(w, r) {
 		return svc.Staff{}, false
 	}
 	return member, true
@@ -176,10 +172,6 @@ func (s *server) getReservation(w http.ResponseWriter, r *http.Request, member s
 }
 
 func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, p api.CreateReservationParams) {
-	if r.URL.RawQuery != "" {
-		web.Problem(w, http.StatusBadRequest)
-		return
-	}
 	httpcommand.RunJSON(s.writes, w, r, p.IdempotencyKey, s.svc.MaxBytes, s.createReservation, writeCreated)
 }
 

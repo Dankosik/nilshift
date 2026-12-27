@@ -15,11 +15,11 @@ func (s *server) GetTicket(w http.ResponseWriter, r *http.Request, id api.Ticket
 		return
 	}
 	ticketID, err := positiveInt64(id)
-	if err != nil || r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
+	if err != nil {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	if !web.NoBody(w, r) {
+	if !web.NoParameters(w, r) {
 		return
 	}
 	ticket, err := s.service.GetTicket(r.Context(), c.actor, ticketID)

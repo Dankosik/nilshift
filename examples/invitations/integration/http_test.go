@@ -18,7 +18,7 @@ import (
 	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/examples/invitations/internal/handler"
 	"example.com/backend/examples/invitations/internal/svc"
-	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
@@ -112,7 +112,7 @@ func checkResponse(t *testing.T, res *http.Response, status int, code string) re
 		t.Fatalf("unsafe problem: %v %s", h, body)
 	}
 	wire := fmt.Sprint(h) + string(body)
-	if id, err := idempotency.Key(r.Header); err == nil && strings.Contains(wire, id) {
+	if id, err := httpcommand.Key(r.Header); err == nil && strings.Contains(wire, id) {
 		t.Fatal("echoed the operation key")
 	}
 	if strings.Contains(wire, "second@example.test") || strings.Contains(wire, "guest@outside.test") {

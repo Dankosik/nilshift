@@ -130,7 +130,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		required = append(required,
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/delegation", Test: "TestNewServerAndExchangerValidation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/httpclient", Test: "TestRequestDestination"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency", Test: "TestKey"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/httpcommand", Test: "TestKey"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/identity/bearer", Test: "TestBearerRejectsInvalidCredentialsBeforeOperation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/inbox/consume", Test: "TestRetryDelayFollowsDurable"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/jetstream", Test: "TestPublishRequiresStableIdentity"},

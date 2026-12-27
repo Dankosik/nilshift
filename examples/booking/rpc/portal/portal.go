@@ -15,7 +15,7 @@ import (
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/delegation/unary"
-	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
@@ -82,7 +82,7 @@ func createPortalHandler(limit int64, target *unary.Target[bookingv1.BookingServ
 			web.Problem(w, http.StatusBadRequest)
 			return
 		}
-		key, err := idempotency.Key(r.Header)
+		key, err := httpcommand.Key(r.Header)
 		if err != nil {
 			web.Problem(w, http.StatusBadRequest)
 			return

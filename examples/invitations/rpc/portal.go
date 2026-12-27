@@ -14,7 +14,7 @@ import (
 	"example.com/backend/examples/invitations/rpc/gen/invitationsv1"
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/delegation/unary"
-	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
@@ -78,7 +78,7 @@ func createPortalHandler(limit int64, target *unary.Target[invitationsv1.Invitat
 			web.Problem(w, http.StatusForbidden)
 			return
 		}
-		key, err := idempotency.Key(r.Header)
+		key, err := httpcommand.Key(r.Header)
 		if err != nil {
 			web.Problem(w, http.StatusBadRequest)
 			return

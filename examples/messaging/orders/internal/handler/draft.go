@@ -9,6 +9,7 @@ import (
 	"example.com/backend/examples/messaging/orders/internal/logic"
 	"example.com/backend/examples/messaging/orders/internal/repository"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/telemetry/correlation"
@@ -43,7 +44,7 @@ func authorizeBuyer(w http.ResponseWriter, r *http.Request, authorize func(*http
 		web.Problem(w, http.StatusForbidden)
 		return Buyer{}, "", false
 	}
-	key, err := idempotency.Key(r.Header)
+	key, err := httpcommand.Key(r.Header)
 	if err != nil {
 		web.Problem(w, http.StatusBadRequest)
 		return Buyer{}, "", false

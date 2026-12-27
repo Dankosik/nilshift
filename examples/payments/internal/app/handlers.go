@@ -6,7 +6,7 @@ import (
 
 	"example.com/backend/examples/payments/internal/api"
 	"example.com/backend/examples/payments/internal/svc"
-	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
@@ -21,7 +21,7 @@ type demoServer struct {
 }
 
 func (s *demoServer) StartPayment(w http.ResponseWriter, r *http.Request, _ api.StartPaymentParams) {
-	key, err := idempotency.Key(r.Header)
+	key, err := httpcommand.Key(r.Header)
 	if err != nil {
 		web.Problem(w, http.StatusBadRequest)
 		return
