@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river/rivertype"
 
@@ -31,56 +32,17 @@ type Review struct {
 	Action                                         Action
 }
 
-type Effect string
-
-const (
-	Absent       Effect = "absent"
-	Matched      Effect = "already_applied"
-	Disputed     Effect = "disputed"
-	Insufficient Effect = "insufficient"
-	Unbound      Effect = "unbound"
-)
-
-type Assessment struct {
-	Effect    Effect
-	Reference string
-}
-
-type AssessTx func(context.Context, pgx.Tx) (Assessment, error)
-
-const authorized = ` FROM app.webhook_events e JOIN app.webhook_operators o USING(source_id)
-    WHERE e.id=$1 AND e.source_id=$2 AND o.login=session_user AND current_user=session_user`
-
-func Redrive(ctx context.Context, pool *pgxpool.Pool, sourceID string, review Review, prepare func(Receipt) (AssessTx, error)) (string, error) {
-	if pool == nil || sourceID == "" || prepare == nil || !strict.ValidUUID(review.OperationID) ||
+func Redrive(ctx context.Context, pool *pgxpool.Pool, sourceID string, review Review) (string, error) {
+	if pool == nil || sourceID == "" || !strict.ValidUUID(review.OperationID) ||
 		!strict.ValidUUID(review.ReceiptID) || !strict.ValidUUID(review.EvidenceID) ||
 		(review.ConflictID != "" && (!strict.ValidUUID(review.ConflictID) || review.Action == Retry)) ||
 		(review.Action != Retry && review.Action != Resume && review.Action != Close) {
 		return "", ErrReview
 	}
-	r := Receipt{ID: review.ReceiptID, SourceID: sourceID}
-	err := pool.QueryRow(ctx, `SELECT provider_event_id,event_type,occurred_at,projection_version,projection`+authorized,
-		r.ID, r.SourceID).Scan(&r.EventID, &r.Type, &r.OccurredAt, &r.Version, &r.Projection)
-	if errors.Is(err, pgx.ErrNoRows) || postgres.IsInsufficientPrivilege(err) {
-		return "", ErrReview
-	}
-	if err != nil {
-		return "", err
-	}
-	if decision, err := review.replay(ctx, pool); err != nil || decision != "" {
-		return decision, err
-	}
-	assess, err := prepare(r)
-	if err != nil {
-		return "", err
-	}
-	if assess == nil {
-		return "", ErrReview
-	}
 	var decision string
-	err = postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+	err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
 		var err error
-		decision, err = review.record(ctx, tx, sourceID, assess)
+		decision, err = review.record(ctx, tx, sourceID)
 		return err
 	})
 	if err != nil {
@@ -102,11 +64,14 @@ func (r Review) permitted(state string) bool {
 	}
 }
 
-func (r Review) record(ctx context.Context, tx pgx.Tx, sourceID string, assess AssessTx) (string, error) {
+func (r Review) record(ctx context.Context, tx pgx.Tx, sourceID string) (string, error) {
 	var state string
 	var jobID int64
-	err := tx.QueryRow(ctx, `SELECT state,coalesce(river_job_id,0)`+authorized+` FOR UPDATE OF e`, r.ReceiptID, sourceID).Scan(&state, &jobID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	err := tx.QueryRow(ctx, `SELECT e.state,coalesce(e.river_job_id,0)
+        FROM app.webhook_events e JOIN app.webhook_operators o USING(source_id)
+        WHERE e.id=$1 AND e.source_id=$2 AND o.login=session_user AND current_user=session_user
+        FOR UPDATE OF e`, r.ReceiptID, sourceID).Scan(&state, &jobID)
+	if errors.Is(err, pgx.ErrNoRows) || postgres.IsInsufficientPrivilege(err) {
 		return "", ErrReview
 	}
 	if err != nil {
@@ -128,18 +93,29 @@ func (r Review) record(ctx context.Context, tx pgx.Tx, sourceID string, assess A
 		return "", err
 	}
 	switch {
-	case state == "completed":
-		decision = "operator_closed"
 	case open:
 		decision = "conflict"
+	case state == "completed":
+		decision = "operator_closed"
 	default:
-		assessment, err := assess(ctx, tx)
+		var tag pgconn.CommandTag
+		if r.Action == Close {
+			decision = "operator_closed"
+			tag, err = tx.Exec(ctx, `UPDATE app.webhook_events SET state='completed', blocked_reason=NULL,
+                outcome='operator_closed', completed_at=clock_timestamp() WHERE id=$1`, r.ReceiptID)
+		} else {
+			decision, jobID, err = r.retryOrReplaceTx(ctx, tx, jobID, missing)
+			if err != nil {
+				return "", err
+			}
+			tag, err = tx.Exec(ctx, `UPDATE app.webhook_events SET state='pending', blocked_reason=NULL,
+                river_job_id=$2 WHERE id=$1`, r.ReceiptID, jobID)
+		}
 		if err != nil {
 			return "", err
 		}
-		decision, jobID, err = r.apply(ctx, tx, jobID, missing, assessment)
-		if err != nil {
-			return "", err
+		if tag.RowsAffected() != 1 {
+			return "", ErrReview
 		}
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO app.webhook_actions
@@ -149,10 +125,7 @@ func (r Review) record(ctx context.Context, tx pgx.Tx, sourceID string, assess A
 	return decision, err
 }
 
-func (r Review) replay(ctx context.Context, db interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-},
-) (string, error) {
+func (r Review) replay(ctx context.Context, db pgx.Tx) (string, error) {
 	var decision string
 	var same bool
 	err := db.QueryRow(ctx, `SELECT decision, receipt_id=$2 AND evidence_id=$3 AND action=$4
@@ -222,42 +195,6 @@ func (r Review) resolve(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return false, ErrReview
 	}
 	return open, err
-}
-
-func (r Review) apply(ctx context.Context, tx pgx.Tx, id int64, missing bool, a Assessment) (string, int64, error) {
-	decision := string(a.Effect)
-	state := "blocked"
-	switch {
-	case a.Effect == Matched:
-		if !strict.ValidUUID(a.Reference) {
-			return "", 0, ErrReview
-		}
-		state = "completed"
-	case r.Action == Close:
-		state, decision = "completed", "operator_closed"
-	case a.Effect == Absent:
-		var err error
-		decision, id, err = r.retryOrReplaceTx(ctx, tx, id, missing)
-		if err != nil {
-			return "", 0, err
-		}
-		state = "pending"
-	case a.Effect == Disputed || a.Effect == Unbound || a.Effect == Insufficient:
-	default:
-		return "", 0, ErrReview
-	}
-	tag, err := tx.Exec(ctx, `UPDATE app.webhook_events SET state=$2,
-        blocked_reason=CASE WHEN $2='blocked' THEN $3 END,
-        outcome=CASE WHEN $2='completed' THEN $3 END,
-        completed_at=CASE WHEN $2='completed' THEN clock_timestamp() END,
-        reference=nullif($4,''),river_job_id=nullif($5::bigint,0) WHERE id=$1`, r.ReceiptID, state, decision, a.Reference, id)
-	if err != nil {
-		return "", 0, err
-	}
-	if tag.RowsAffected() != 1 {
-		return "", 0, ErrReview
-	}
-	return decision, id, nil
 }
 
 func (r Review) retryOrReplaceTx(ctx context.Context, tx pgx.Tx, priorID int64, missing bool) (decision string, jobID int64, err error) {
