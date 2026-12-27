@@ -42,7 +42,7 @@ func Prepare(_ context.Context, c Config, scope *proc.Scope) (jobs.Assemble, err
 
 func Open(ctx context.Context, pool *pgxpool.Pool, prepared *versionsweep.Prepared) (*versionsweep.Reconciler, error) {
 	return prepared.Open(ctx, pool, versionsweep.Policy{
-		Cursor: versionsweep.Attachments, Prefix: objectkey.Prefix, CheckAccess: CheckAccess, ExpireTx: Expire,
+		CursorTable: versionsweep.Attachments, Prefix: objectkey.Prefix, CheckAccess: CheckAccess, ExpireTx: Expire,
 		State: func(ctx context.Context, key string) (versionsweep.State, error) {
 			var state, version string
 			err := pool.QueryRow(ctx, `SELECT state,COALESCE(version_id,'') FROM app.attachment_upload WHERE object_key=$1`, key).Scan(&state, &version)

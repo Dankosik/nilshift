@@ -30,7 +30,7 @@ func Expired() State         { return State{status: expired} }
 func Pinned(id string) State { return State{status: pinned, version: id} }
 
 type Policy struct {
-	Cursor      Cursor
+	CursorTable CursorTable
 	Prefix      string
 	CheckAccess func(context.Context, *pgxpool.Pool) error
 	ExpireTx    func(context.Context, pgx.Tx, int) (Expiry, error)
@@ -122,11 +122,14 @@ func (w *Reconciler) Run(ctx context.Context, pages int) (Report, error) {
 	})
 	if err != nil {
 		err = failure(ctx, err, errDB)
-		result.recordDatabaseStage(expireStage, err)
+		if errors.Is(err, errDB) || errors.Is(err, postgres.ErrCommitUnknown) {
+			result.DatabaseStage = expireStage
+		}
 		return result, err
 	}
 	result.Expiry = expiry
-	revision, pos, err := w.loadCursor(ctx, &result.LastComplete)
+	position, err := w.loadCursor(ctx)
+	result.LastComplete = position.completedAt
 	if err != nil {
 		err = failure(ctx, err, errDB)
 		result.recordDatabaseStage(loadCursorStage, err)
@@ -143,11 +146,12 @@ func (w *Reconciler) Run(ctx context.Context, pages int) (Report, error) {
 			}
 			break
 		}
-		step, err := w.page(ctx, pos, &result)
+		step, err := w.page(ctx, position.after, &result)
 		if err != nil {
 			return result, err
 		}
-		err = w.saveCursor(ctx, revision, step, &result.LastComplete)
+		position, err = w.saveCursor(ctx, position, step)
+		result.LastComplete = position.completedAt
 		if errors.Is(err, pgx.ErrNoRows) {
 			break
 		}
@@ -160,24 +164,22 @@ func (w *Reconciler) Run(ctx context.Context, pages int) (Report, error) {
 		if step.complete {
 			break
 		}
-		revision++
-		pos = step.after
 	}
 	return result, nil
 }
 
 func (w *Reconciler) page(ctx context.Context, pos s3store.Version, result *Report) (pageStep, error) {
-	page, err := w.prepared.store.ListVersion(ctx, w.policy.Prefix, pos)
+	page, found, err := w.prepared.store.ListVersion(ctx, w.policy.Prefix, pos)
 	if err != nil {
 		return pageStep{}, failure(ctx, err, errList)
+	}
+	if !found {
+		return pageStep{complete: true}, nil
 	}
 	next := pageStep{complete: true}
 	v := page.Version
 	if page.More {
 		next = pageStep{after: v}
-	}
-	if v == (s3store.Version{}) {
-		return next, nil
 	}
 	if page.DeleteMarker || !v.Valid() {
 		result.Discrepancies++

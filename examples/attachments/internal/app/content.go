@@ -43,7 +43,7 @@ func (s *server) uploadTarget(parent context.Context, caller identity.Access, id
 			return fileflow.Target{}, errUploadExpired
 		}
 		target.SHA256 = [32]byte(digest)
-		target.Accepted = state == api.Verified || state == api.Confirmed
+		target.AlreadyAccepted = state == api.Verified || state == api.Confirmed
 		return target, nil
 	})
 }
@@ -71,7 +71,7 @@ func (s *server) finishUpload(parent context.Context, caller identity.Access, id
 		case state == api.Verified || state == api.Confirmed:
 			return struct{}{}, false, nil
 		}
-		object, uploaded := seen.NewVersion()
+		object, uploaded := seen.UploadedVersion()
 		if !uploaded {
 			return struct{}{}, false, fileflow.ErrBindingChanged
 		}

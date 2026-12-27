@@ -32,17 +32,17 @@ func ValidPrefix(prefix string) bool {
 	return ok && len(prefix) < 1024 && validKey(key)
 }
 
-func (s *Store) ListVersion(ctx context.Context, prefix string, after Version) (VersionPage, error) {
+func (s *Store) ListVersion(ctx context.Context, prefix string, after Version) (VersionPage, bool, error) {
 	if s == nil || s.sdk == nil {
-		return VersionPage{}, ErrConfig
+		return VersionPage{}, false, ErrConfig
 	}
 	if !ValidPrefix(prefix) {
-		return VersionPage{}, ErrInvalid
+		return VersionPage{}, false, ErrInvalid
 	}
 	input := &s3.ListObjectVersionsInput{Bucket: &s.bucket, Prefix: &prefix, MaxKeys: aws.Int32(1)}
 	if after != (Version{}) {
 		if !after.validMarker(prefix) {
-			return VersionPage{}, ErrInvalid
+			return VersionPage{}, false, ErrInvalid
 		}
 		input.KeyMarker, input.VersionIdMarker = &after.Key, &after.VersionID
 	}
@@ -50,14 +50,14 @@ func (s *Store) ListVersion(ctx context.Context, prefix string, after Version) (
 	defer cancel()
 	out, err := s.sdk.ListObjectVersions(ctx, input)
 	if err != nil {
-		return VersionPage{}, versionError(err)
+		return VersionPage{}, false, versionError(err)
 	}
 	return parseVersionPage(out, prefix, after)
 }
 
-func parseVersionPage(out *s3.ListObjectVersionsOutput, prefix string, after Version) (VersionPage, error) {
+func parseVersionPage(out *s3.ListObjectVersionsOutput, prefix string, after Version) (VersionPage, bool, error) {
 	if out.IsTruncated == nil || len(out.Versions)+len(out.DeleteMarkers) > 1 || len(out.CommonPrefixes) > 0 {
-		return VersionPage{}, ErrIntegrity
+		return VersionPage{}, false, ErrIntegrity
 	}
 	page := VersionPage{More: *out.IsTruncated}
 	next := Version{Key: aws.ToString(out.NextKeyMarker), VersionID: aws.ToString(out.NextVersionIdMarker)}
@@ -71,18 +71,18 @@ func parseVersionPage(out *s3.ListObjectVersionsOutput, prefix string, after Ver
 		page.Version = Version{Key: aws.ToString(v.Key), VersionID: aws.ToString(v.VersionId)}
 	default:
 		if page.More || next != (Version{}) {
-			return VersionPage{}, ErrIntegrity
+			return VersionPage{}, false, ErrIntegrity
 		}
-		return page, nil
+		return page, false, nil
 	}
 	v := page.Version
 	if !v.validMarker(prefix) || v.Key < after.Key || v == after {
-		return VersionPage{}, ErrIntegrity
+		return VersionPage{}, false, ErrIntegrity
 	}
 	if next != v && (page.More || next != (Version{})) {
-		return VersionPage{}, ErrIntegrity
+		return VersionPage{}, false, ErrIntegrity
 	}
-	return page, nil
+	return page, true, nil
 }
 
 func (v Version) validMarker(prefix string) bool {

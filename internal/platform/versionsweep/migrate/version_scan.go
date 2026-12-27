@@ -19,8 +19,7 @@ SELECT bool_or(worker) AND bool_and(scoped
     AND NOT has_table_privilege(login, attrelid, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
     AND NOT has_column_privilege(login, attrelid, attnum, 'INSERT,REFERENCES')
     AND has_column_privilege(login, attrelid, attnum, 'SELECT') = worker
-    AND has_column_privilege(login, attrelid, attnum, 'UPDATE') = (worker AND attname IN (
-        'revision','deleting','key_marker','version_marker','completed_at')))
+    AND has_column_privilege(login, attrelid, attnum, 'UPDATE') = (worker AND attname IN (` + schema.UpdateColumnsSQL + `)))
 FROM rights CROSS JOIN cursor_table CROSS JOIN pg_catalog.pg_attribute
 WHERE attrelid = id AND attnum > 0 AND NOT attisdropped
-HAVING count(DISTINCT attnum)=6`
+HAVING count(DISTINCT attnum)=` + schema.ColumnCountSQL

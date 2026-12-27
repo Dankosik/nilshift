@@ -46,14 +46,14 @@ func TestVersionPages(t *testing.T) {
 				}
 				_, _ = fmt.Fprint(w, "<ListVersionsResult>"+tc.xml+"</ListVersionsResult>")
 			}))
-			page, err := store.ListVersion(t.Context(), "acts/", pos)
+			page, found, err := store.ListVersion(t.Context(), "acts/", pos)
 			if !tc.valid {
-				if !errors.Is(err, s3store.ErrIntegrity) {
+				if found || !errors.Is(err, s3store.ErrIntegrity) {
 					t.Fatalf("unusable page accepted: %v", err)
 				}
 				return
 			}
-			if err != nil || page.More != strings.Contains(tc.xml, more) || page.DeleteMarker != (tc.name == "delete marker") || (tc.name != "empty" && page.Version.VersionID != "2") {
+			if err != nil || found != (tc.name != "empty") || page.More != strings.Contains(tc.xml, more) || page.DeleteMarker != (tc.name == "delete marker") || (tc.name != "empty" && page.Version.VersionID != "2") {
 				t.Fatalf("bad page: %+v %v", page, err)
 			}
 		})
@@ -81,12 +81,12 @@ func TestNullVersionMarkerCanContinueListing(t *testing.T) {
 			t.Error("unexpected list request")
 		}
 	}))
-	first, err := store.ListVersion(t.Context(), "acts/", s3store.Version{})
-	if err != nil || !first.More || first.Version.Valid() {
+	first, found, err := store.ListVersion(t.Context(), "acts/", s3store.Version{})
+	if err != nil || !found || !first.More || first.Version.Valid() {
 		t.Fatalf("expected a listing marker for an unusable object version: %v", err)
 	}
-	last, err := store.ListVersion(t.Context(), "acts/", first.Version)
-	if err != nil || last.More || last.Version != (s3store.Version{}) {
+	last, found, err := store.ListVersion(t.Context(), "acts/", first.Version)
+	if err != nil || found || last.More || last.Version != (s3store.Version{}) {
 		t.Fatalf("unexpected result after continuing the list: %v", err)
 	}
 }
@@ -126,7 +126,7 @@ func TestExactVersionOperations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := store.ListVersion(t.Context(), "acts/", s3store.Version{Key: "acts/a"}); !errors.Is(err, s3store.ErrInvalid) || requests.Load() != 0 {
+	if _, found, err := store.ListVersion(t.Context(), "acts/", s3store.Version{Key: "acts/a"}); found || !errors.Is(err, s3store.ErrInvalid) || requests.Load() != 0 {
 		t.Fatal("invalid target reached network")
 	}
 	for _, id := range []string{"missing", "mismatch", "marker", "v/2+3"} {

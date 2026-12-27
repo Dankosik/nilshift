@@ -9,6 +9,7 @@ import (
 
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/s3store"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
@@ -24,9 +25,8 @@ type Limits struct {
 }
 
 type Files struct {
-	store   *s3store.Store
-	limits  Limits
-	timeout time.Duration
+	store  *s3store.Store
+	limits Limits
 }
 
 func Attach(scope *proc.Scope, cfg s3store.Config, limits Limits) (*Files, error) {
@@ -40,7 +40,7 @@ func Attach(scope *proc.Scope, cfg s3store.Config, limits Limits) (*Files, error
 	if err := scope.OwnClose(store.CloseIdleConnections); err != nil {
 		return nil, err
 	}
-	return &Files{store: store, limits: limits, timeout: time.Duration(cfg.RequestTimeoutMillis) * time.Millisecond}, nil
+	return &Files{store: store, limits: limits}, nil
 }
 
 func (f *Files) ReadAuthorized(ctx context.Context, visible func(context.Context) (s3store.ObjectVersion, error)) ([]byte, error) {
@@ -69,10 +69,10 @@ func (f *Files) ReadAuthorized(ctx context.Context, visible func(context.Context
 }
 
 type Target struct {
-	Key      string
-	Size     int64
-	SHA256   [sha256.Size]byte
-	Accepted bool
+	Key             string
+	Size            int64
+	SHA256          [sha256.Size]byte
+	AlreadyAccepted bool
 }
 
 type Observation struct {
@@ -81,7 +81,7 @@ type Observation struct {
 }
 
 func (o Observation) ContentMatches() bool { return o.matches }
-func (o Observation) NewVersion() (s3store.ObjectVersion, bool) {
+func (o Observation) UploadedVersion() (s3store.ObjectVersion, bool) {
 	return o.object, o.object.VersionID != ""
 }
 
@@ -89,11 +89,11 @@ type Handler[A any] func(http.ResponseWriter, *http.Request, A, string)
 
 func Upload[A any](files *Files,
 	load func(context.Context, A, string) (Target, error),
-	bind func(context.Context, A, string, Observation) error,
+	finalizeObservation func(context.Context, A, string, Observation) error,
 	problem func(context.Context, http.ResponseWriter, error),
 ) Handler[A] {
 	return func(w http.ResponseWriter, r *http.Request, actor A, id string) {
-		if files == nil || files.store == nil || load == nil || bind == nil || problem == nil {
+		if files == nil || files.store == nil || load == nil || finalizeObservation == nil || problem == nil {
 			web.Problem(w, http.StatusInternalServerError)
 			return
 		}
@@ -108,14 +108,14 @@ func Upload[A any](files *Files,
 			return
 		}
 		seen := Observation{matches: int64(len(body)) == target.Size && sha256.Sum256(body) == target.SHA256}
-		if seen.matches && !target.Accepted {
+		if seen.matches && !target.AlreadyAccepted {
 			seen.object, err = files.put(ctx, target.Key, body)
 			if err != nil {
 				problem(ctx, w, errors.Join(ErrStorage, err))
 				return
 			}
 		}
-		if err := bind(ctx, actor, id, seen); err != nil {
+		if err := finalizeObservation(ctx, actor, id, seen); err != nil {
 			problem(ctx, w, err)
 			return
 		}
@@ -128,11 +128,7 @@ func Upload[A any](files *Files,
 }
 
 func (f *Files) put(ctx context.Context, key string, body []byte) (s3store.ObjectVersion, error) {
-	end := time.Now().Add(f.timeout)
-	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-f.limits.BindReserve).Before(end) {
-		end = deadline.Add(-f.limits.BindReserve)
-	}
-	ctx, cancel := context.WithDeadline(ctx, end)
+	ctx, cancel := budget.OperationContextWithReserve(ctx, f.store.RequestTimeout(), f.limits.BindReserve)
 	defer cancel()
 	if err := f.store.CheckVersioning(ctx); err != nil {
 		return s3store.ObjectVersion{}, err

@@ -65,10 +65,10 @@ func TestSignedAct(t *testing.T) {
 	digest := sha256.Sum256([]byte("signed"))
 	upload := fileflow.Upload(files, func(ctx context.Context, actor, id string) (fileflow.Target, error) {
 		target := fileflow.Target{Key: key, Size: 6, SHA256: digest}
-		err := app.QueryRow(ctx, "SELECT version_id IS NOT NULL FROM app.act WHERE visible AND employee=$1 AND object_key=$2", actor, id).Scan(&target.Accepted)
+		err := app.QueryRow(ctx, "SELECT version_id IS NOT NULL FROM app.act WHERE visible AND employee=$1 AND object_key=$2", actor, id).Scan(&target.AlreadyAccepted)
 		return target, err
 	}, func(ctx context.Context, actor, id string, seen fileflow.Observation) error {
-		v, ok := seen.NewVersion()
+		v, ok := seen.UploadedVersion()
 		if !ok {
 			return errors.New("act requires a verified signature")
 		}

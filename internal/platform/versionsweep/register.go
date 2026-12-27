@@ -46,7 +46,7 @@ func Prepare(scope *proc.Scope, c Config) (*Prepared, error) {
 	if err := scope.OwnClose(store.CloseIdleConnections); err != nil {
 		return nil, err
 	}
-	return &Prepared{store: store, deleting: c.DeleteVersions, pageBudget: pageRequests*time.Duration(c.S3.RequestTimeoutMillis)*time.Millisecond + 2*dbTime}, nil
+	return &Prepared{store: store, deleting: c.DeleteVersions, pageBudget: pageRequests*store.RequestTimeout() + 2*dbTime}, nil
 }
 
 func (p *Prepared) Open(ctx context.Context, pool *pgxpool.Pool, policy Policy) (*Reconciler, error) {
@@ -56,7 +56,7 @@ func (p *Prepared) Open(ctx context.Context, pool *pgxpool.Pool, policy Policy) 
 	if err := policy.CheckAccess(ctx, pool); err != nil {
 		return nil, err
 	}
-	if err := policy.Cursor.CheckAccess(ctx, pool); err != nil {
+	if err := policy.CursorTable.CheckAccess(ctx, pool); err != nil {
 		return nil, err
 	}
 	return &Reconciler{pool: pool, prepared: p, policy: policy}, nil
