@@ -327,7 +327,8 @@ func generateProtoRoot(ctx context.Context, rootDir, stage, tmplRel string, out 
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".pb.go") {
 			return err
 		}
-		if !strings.HasPrefix(rel, protoOutputDir+"/") && !strings.HasPrefix(rel, "internal/"+protoOutputDir+"/") {
+		local := strings.HasPrefix(svcRoot, "internal/platform/") && path.Dir(rel) == "."
+		if !local && !strings.HasPrefix(rel, protoOutputDir+"/") && !strings.HasPrefix(rel, "internal/"+protoOutputDir+"/") {
 			return fmt.Errorf("unexpected binding %s from %s", rel, tmplRel)
 		}
 		data, err := stageRoot.ReadFile(rel)
@@ -389,7 +390,7 @@ func checkUnexpectedBindings(rootDir string, files map[string][]byte, includeHTT
 		}
 		relSlash := filepath.ToSlash(rel)
 		isHTTP := includeHTTP && (strings.Contains(relSlash, "/"+openapiDir+"/") || d.Name() == "api.gen.go")
-		isProto := includeProto && strings.Contains(relSlash, "/"+protoOutputDir+"/")
+		isProto := includeProto && (strings.Contains(relSlash, "/"+protoOutputDir+"/") || strings.HasSuffix(d.Name(), ".pb.go"))
 		if _, ok := files[relSlash]; (isHTTP || isProto) && !ok {
 			return fmt.Errorf("review unexpected binding %s: no matching generated output", relSlash)
 		}

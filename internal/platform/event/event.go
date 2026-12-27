@@ -11,7 +11,6 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"example.com/backend/internal/platform/event/gen/eventv1"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -48,7 +47,7 @@ func ValidID(s string) bool {
 	return ok && id[6]>>4 == 7 && id[8]>>6 == 2
 }
 
-func valid(e *eventv1.Event) bool {
+func valid(e *Envelope) bool {
 	return Subject(e.GetSubject()).Valid() && ValidID(e.GetId()) && e.GetRevision() >= 0 &&
 		e.GetEntityId() != "" && strict.CleanText(e.GetEntityId()) &&
 		(e.GetCausationId() == "" || ValidID(e.GetCausationId()) && e.GetCausationId() != e.GetId()) &&
@@ -68,7 +67,7 @@ func (s Subject) Encode(id, entity string, revision int64, at time.Time, data []
 }
 
 func (s Subject) EncodeCaused(id, entity string, revision int64, at time.Time, data []byte, cause string) (Message, error) {
-	e := &eventv1.Event{Id: id, Subject: string(s), EntityId: entity, Revision: revision, CausationId: cause, OccurredAt: timestamppb.New(at), Payload: data}
+	e := &Envelope{Id: id, Subject: string(s), EntityId: entity, Revision: revision, CausationId: cause, OccurredAt: timestamppb.New(at), Payload: data}
 	if !valid(e) {
 		return Message{}, ErrInvalid
 	}
@@ -82,7 +81,7 @@ func (s Subject) EncodeCaused(id, entity string, revision int64, at time.Time, d
 func (id Identity) DigestHex() string { return hex.EncodeToString(id.Digest[:]) }
 
 func Decode(data []byte) (Identity, []byte, error) {
-	var e eventv1.Event
+	var e Envelope
 	if proto.Unmarshal(data, &e) != nil || !valid(&e) {
 		return Identity{}, nil, ErrInvalid
 	}

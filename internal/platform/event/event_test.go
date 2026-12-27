@@ -10,7 +10,6 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/event/gen/eventv1"
 )
 
 func TestEvent(t *testing.T) {
@@ -28,7 +27,7 @@ func TestEvent(t *testing.T) {
 	if err != nil || p.GetValue() != "A" || got.Entity != "заказ" || got.ID != id || got.CausationID != cause || got.Revision != 2 || !got.OccurredAt.Equal(at) {
 		t.Fatalf("decoded %+v %v %v", got, p, err)
 	}
-	var e eventv1.Event
+	var e event.Envelope
 	if err := proto.Unmarshal(m.Data, &e); err != nil || e.GetSubject() != string(subject) || !bytes.Equal(e.GetPayload(), []byte{10, 1, 65}) {
 		t.Fatal(&e, err)
 	}
@@ -38,9 +37,9 @@ func TestEvent(t *testing.T) {
 	if _, _, err := event.Subject("orders.other.v1").DecodeProto[wrapperspb.StringValue](m); !errors.Is(err, event.ErrUnsupported) {
 		t.Fatal(err)
 	}
-	for _, bad := range []func(*eventv1.Event){
-		func(e *eventv1.Event) { e.Id = "bad" }, func(e *eventv1.Event) { e.CausationId = id }, func(e *eventv1.Event) { e.Revision = -1 },
-		func(e *eventv1.Event) { e.EntityId = "" }, func(e *eventv1.Event) { e.OccurredAt = nil }, func(e *eventv1.Event) { e.OccurredAt.Nanos = -1 },
+	for _, bad := range []func(*event.Envelope){
+		func(e *event.Envelope) { e.Id = "bad" }, func(e *event.Envelope) { e.CausationId = id }, func(e *event.Envelope) { e.Revision = -1 },
+		func(e *event.Envelope) { e.EntityId = "" }, func(e *event.Envelope) { e.OccurredAt = nil }, func(e *event.Envelope) { e.OccurredAt.Nanos = -1 },
 	} {
 		x := proto.CloneOf(&e)
 		bad(x)

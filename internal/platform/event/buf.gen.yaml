@@ -4,4 +4,4 @@ plugins:
     out: .
     opt:
       - module=example.com/backend/internal/platform/event
-      - Mnilshift/event/v1/event.proto=example.com/backend/internal/platform/event/gen/eventv1;eventv1
+      - Mnilshift/event/v1/event.proto=example.com/backend/internal/platform/event;event

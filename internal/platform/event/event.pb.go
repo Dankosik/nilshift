@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: nilshift/event/v1/event.proto
 
-package eventv1
+package event
 
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
@@ -22,7 +22,7 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type Event struct {
+type Envelope struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Subject       string                 `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
@@ -35,20 +35,20 @@ type Event struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *Event) Reset() {
-	*x = Event{}
+func (x *Envelope) Reset() {
+	*x = Envelope{}
 	mi := &file_nilshift_event_v1_event_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *Event) String() string {
+func (x *Envelope) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*Event) ProtoMessage() {}
+func (*Envelope) ProtoMessage() {}
 
-func (x *Event) ProtoReflect() protoreflect.Message {
+func (x *Envelope) ProtoReflect() protoreflect.Message {
 	mi := &file_nilshift_event_v1_event_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -60,54 +60,54 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use Event.ProtoReflect.Descriptor instead.
-func (*Event) Descriptor() ([]byte, []int) {
+// Deprecated: Use Envelope.ProtoReflect.Descriptor instead.
+func (*Envelope) Descriptor() ([]byte, []int) {
 	return file_nilshift_event_v1_event_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *Event) GetId() string {
+func (x *Envelope) GetId() string {
 	if x != nil {
 		return x.Id
 	}
 	return ""
 }
 
-func (x *Event) GetSubject() string {
+func (x *Envelope) GetSubject() string {
 	if x != nil {
 		return x.Subject
 	}
 	return ""
 }
 
-func (x *Event) GetEntityId() string {
+func (x *Envelope) GetEntityId() string {
 	if x != nil {
 		return x.EntityId
 	}
 	return ""
 }
 
-func (x *Event) GetRevision() int64 {
+func (x *Envelope) GetRevision() int64 {
 	if x != nil {
 		return x.Revision
 	}
 	return 0
 }
 
-func (x *Event) GetCausationId() string {
+func (x *Envelope) GetCausationId() string {
 	if x != nil {
 		return x.CausationId
 	}
 	return ""
 }
 
-func (x *Event) GetOccurredAt() *timestamppb.Timestamp {
+func (x *Envelope) GetOccurredAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.OccurredAt
 	}
 	return nil
 }
 
-func (x *Event) GetPayload() []byte {
+func (x *Envelope) GetPayload() []byte {
 	if x != nil {
 		return x.Payload
 	}
@@ -118,8 +118,8 @@ var File_nilshift_event_v1_event_proto protoreflect.FileDescriptor
 
 const file_nilshift_event_v1_event_proto_rawDesc = "" +
 	"\n" +
-	"\x1dnilshift/event/v1/event.proto\x12\x11nilshift.event.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe4\x01\n" +
-	"\x05Event\x12\x0e\n" +
+	"\x1dnilshift/event/v1/event.proto\x12\x11nilshift.event.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe7\x01\n" +
+	"\bEnvelope\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\asubject\x18\x02 \x01(\tR\asubject\x12\x1b\n" +
 	"\tentity_id\x18\x03 \x01(\tR\bentityId\x12\x1a\n" +
@@ -143,11 +143,11 @@ func file_nilshift_event_v1_event_proto_rawDescGZIP() []byte {
 
 var file_nilshift_event_v1_event_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
 var file_nilshift_event_v1_event_proto_goTypes = []any{
-	(*Event)(nil),                 // 0: nilshift.event.v1.Event
+	(*Envelope)(nil),              // 0: nilshift.event.v1.Envelope
 	(*timestamppb.Timestamp)(nil), // 1: google.protobuf.Timestamp
 }
 var file_nilshift_event_v1_event_proto_depIdxs = []int32{
-	1, // 0: nilshift.event.v1.Event.occurred_at:type_name -> google.protobuf.Timestamp
+	1, // 0: nilshift.event.v1.Envelope.occurred_at:type_name -> google.protobuf.Timestamp
 	1, // [1:1] is the sub-list for method output_type
 	1, // [1:1] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name
