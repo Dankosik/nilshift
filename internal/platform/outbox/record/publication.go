@@ -40,6 +40,23 @@ func (r Recording) Match(jobID int64, pub PublishEventV1) error {
 	return nil
 }
 
+func (r Recording) Load(ctx context.Context, tx pgx.Tx) (PublishEventV1, error) {
+	var kind, queue string
+	var raw []byte
+	err := tx.QueryRow(ctx, "SELECT kind, queue, args FROM app.river_job WHERE id=$1", r.JobID).Scan(&kind, &queue, &raw)
+	if err != nil {
+		return PublishEventV1{}, err
+	}
+	var pub PublishEventV1
+	if kind != Kind || queue != Queue || json.Unmarshal(raw, &pub) != nil || r.Match(r.JobID, pub) != nil {
+		return PublishEventV1{}, ErrInvalid
+	}
+	if _, err := pub.Message(); err != nil {
+		return PublishEventV1{}, err
+	}
+	return pub, nil
+}
+
 type PublishEventV1 struct {
 	EnvelopeVersion     int                 `json:"envelope_version"`
 	Destination         string              `json:"destination"`
