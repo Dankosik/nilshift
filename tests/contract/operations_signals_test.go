@@ -561,13 +561,14 @@ func emitRPCMetrics(t *testing.T) {
 	}
 	checkCtx, cancelCheck := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancelCheck()
+	run, cancel := context.WithCancel(t.Context())
 	serveErr := make(chan error, 1)
 	go func() {
-		serveErr <- srv.Serve(t.Context())
+		serveErr <- srv.Serve(run)
 		cancelCheck()
 	}()
 	stopServer := sync.OnceFunc(func() {
-		srv.Stop()
+		cancel()
 		if err := <-serveErr; err != nil {
 			t.Errorf("peer server stopped with error: %v", err)
 		}

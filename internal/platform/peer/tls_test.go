@@ -129,23 +129,12 @@ func TestMultiPeerTLSIdentifiesEachAllowedPeerAndRejectsAmbiguity(t *testing.T) 
 
 func TestServiceOnlyInterceptor(t *testing.T) {
 	const allowedMethod = "/example.v1.Service/Lookup"
-	for _, bad := range []struct {
-		name    string
-		peers   []string
-		methods []string
-	}{
-		{"no_peers", nil, []string{allowedMethod}},
-		{"no_methods", []string{"worker.test"}, nil},
-		{"bad_method", []string{"worker.test"}, []string{"no-leading-slash"}},
-		{"dup_method", []string{"worker.test"}, []string{allowedMethod, allowedMethod}},
-	} {
-		t.Run("invalid/"+bad.name, func(t *testing.T) {
-			if _, err := ServiceOnlyInterceptor(bad.peers, bad.methods); err == nil {
-				t.Fatalf("accepted invalid config %s", bad.name)
-			}
-		})
+	for _, methods := range [][]string{nil, {"no-leading-slash"}, {allowedMethod, allowedMethod}} {
+		if _, err := serviceOnlyInterceptor(methods); err == nil {
+			t.Fatalf("accepted invalid methods %v", methods)
+		}
 	}
-	interceptor, err := ServiceOnlyInterceptor([]string{"worker.test"}, []string{allowedMethod})
+	interceptor, err := serviceOnlyInterceptor([]string{allowedMethod})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +162,6 @@ func TestServiceOnlyInterceptor(t *testing.T) {
 		want   codes.Code
 	}{
 		{"missing_identity", t.Context(), allowedMethod, codes.PermissionDenied},
-		{"unlisted_peer", context.WithValue(t.Context(), identityKey{}, "other.test"), allowedMethod, codes.PermissionDenied},
 		{"unlisted_method", authed, "/example.v1.Service/Other", codes.PermissionDenied},
 		{"authorization_header", metadata.NewIncomingContext(authed, metadata.Pairs("authorization", "Bearer token")), allowedMethod, codes.Unauthenticated},
 		{"extra_metadata", metadata.NewIncomingContext(authed, metadata.Pairs("x-extra", "1")), allowedMethod, codes.Unauthenticated},

@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
-	health "google.golang.org/grpc/health/grpc_health_v1"
 
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/peertest"
@@ -42,7 +41,7 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 		},
 		Postgres: postgres.Config{Address: lis.Addr().String(), User: "schedule_app", Database: "schedule", CAFile: files.CAFile, PasswordFile: password, MaxConns: 2},
 	}
-	opts := pgpeer.Options{Name: "schedule", Open: postgres.NewPool, Methods: []string{"/schedule.Route/Read", health.Health_Check_FullMethodName}}
+	opts := pgpeer.Options{Name: "schedule", Open: postgres.NewPool, Methods: []string{"/schedule.Route/Read"}}
 	checked := false
 	run := func() error {
 		return pgpeer.Run(t.Context(), c, opts, func(ctx context.Context, pool *pgxpool.Pool) error {
@@ -56,11 +55,11 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 		t.Fatalf("before pool: checked=%v err=%v", checked, err)
 	}
 	c.RPC.TLS = files
-	opts.Methods = opts.Methods[:1]
+	opts.Methods = nil
 	if err := run(); checked || !errors.Is(err, configerr.ErrInvalid) {
-		t.Fatalf("missing health policy: %v", err)
+		t.Fatalf("missing methods: %v", err)
 	}
-	opts.Methods = append(opts.Methods, health.Health_Check_FullMethodName)
+	opts.Methods = []string{"/schedule.Route/Read"}
 	if err := lis.Close(); err != nil {
 		t.Fatal(err)
 	}

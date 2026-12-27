@@ -42,7 +42,9 @@ func TestMarkUncommittedAndUncommittedTrailer(t *testing.T) {
 		{"different_value", metadata.Pairs("write-outcome", "committed"), false},
 		{"blank_value", metadata.Pairs("write-outcome", ""), false},
 		{"exact", metadata.Pairs("write-outcome", "uncommitted"), true},
-		{"mixed_values", metadata.Pairs("write-outcome", "other", "write-outcome", "uncommitted"), true},
+		{"mixed_values", metadata.Pairs("write-outcome", "other", "write-outcome", "uncommitted"), false},
+		{"conflicting", metadata.Pairs("write-outcome", "uncommitted", "write-outcome", "committed"), false},
+		{"duplicate", metadata.Pairs("write-outcome", "uncommitted", "write-outcome", "uncommitted"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := peer.Uncommitted(tc.trailer); got != tc.want {

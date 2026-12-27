@@ -5,15 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 
 	"google.golang.org/grpc"
-	health "google.golang.org/grpc/health/grpc_health_v1"
 
 	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/configerr"
 )
 
 type Config struct {
@@ -23,9 +19,6 @@ type Config struct {
 }
 
 func Service(c Config, methods []string, register func(*grpc.Server), opts ...peer.ServerOption) (*peer.Server, error) {
-	if !slices.Contains(methods, health.Health_Check_FullMethodName) {
-		return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Required)
-	}
 	return peer.NewServiceServer(c.Server, c.TLS, c.AllowedPeers, methods, register, opts...)
 }
 

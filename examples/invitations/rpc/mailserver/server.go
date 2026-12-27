@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/examples/invitations/internal/svc"
@@ -31,7 +30,6 @@ func Options() pgpeer.Options {
 		},
 		Methods: []string{
 			invitationsmailv1.InvitationsMailService_GetInvitationMailData_FullMethodName,
-			health.Health_Check_FullMethodName,
 		},
 	}
 }
