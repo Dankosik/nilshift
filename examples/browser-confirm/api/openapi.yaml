@@ -7,6 +7,11 @@ paths:
     post:
       operationId: confirm
       summary: Record a confirmed value for the signed-in employee
+      description: |
+        Each submission records a new confirmation, even for an identical value.
+        There is no operation key. If the response is lost or the server reports
+        outcome_unknown, check the outcome before another confirmation.
+        Never resubmit automatically.
       security:
         - browserSession: []
       requestBody:
@@ -30,14 +35,34 @@ paths:
           $ref: '#/components/responses/Problem'
         '405':
           $ref: '#/components/responses/Problem'
+        '408':
+          description: The request body did not arrive in time (request_timeout)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '413':
           $ref: '#/components/responses/Problem'
         '415':
           $ref: '#/components/responses/Problem'
         '500':
-          $ref: '#/components/responses/Problem'
+          description: Internal failure (internal) or unconfirmed commit (outcome_unknown)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '503':
-          $ref: '#/components/responses/Problem'
+          description: Server busy (unavailable) or a dependency unavailable before confirmation (dependency_unavailable)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '504':
+          description: The operation timed out before commit (timeout)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         default:
           $ref: '#/components/responses/Problem'
 components:
