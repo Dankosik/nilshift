@@ -262,6 +262,15 @@ func (s *site) commitLoss(t *testing.T, c call) {
 	s.exec(t, "BEGIN; LOCK TABLE app.note IN ACCESS EXCLUSIVE MODE")
 	s.expect(t, p, c, 503, "unavailable")
 	s.exec(t, "ROLLBACK")
+	s.exec(t, `CREATE FUNCTION app.abort_edit() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+  RAISE EXCEPTION 'serialization failure' USING ERRCODE = '40001';
+ END;
+ $$;
+ CREATE CONSTRAINT TRIGGER abort_edit AFTER INSERT ON app.edit DEFERRABLE INITIALLY DEFERRED
+ FOR EACH ROW EXECUTE FUNCTION app.abort_edit()`)
+	s.expect(t, p, c, 503, "unavailable")
+	s.exec(t, "DROP TRIGGER abort_edit ON app.edit; DROP FUNCTION app.abort_edit()")
 	s.exec(t, `CREATE FUNCTION app.hold_edit() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN
   PERFORM pg_advisory_xact_lock(451);
@@ -294,6 +303,7 @@ func (s *site) commitLoss(t *testing.T, c call) {
 	gate.Drop()
 	expectResponse(t, c, <-response, 500, "outcome_unknown")
 	check(t, p.Stop())
+	checkDiagnostics(t, p, c.token, c.key, "commit", "aborted", 503, "unavailable")
 	checkDiagnostics(t, p, c.token, c.key, "commit", "outcome_unknown", 500, "outcome_unknown")
 }
 

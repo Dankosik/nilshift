@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func (s authSuite) testSSOReturnAndGracefulDegradationWithoutEndSession(t *testing.T) {
@@ -135,9 +137,23 @@ func (s authSuite) testBackchannelRevokesOnlyMatchingSessionsEvenOnRetry(t *test
 }
 
 func (s authSuite) testBackchannelRevokesConcurrentSameSIDRelogin(t *testing.T) {
+	t.Run("same session", func(t *testing.T) { s.logoutDuringInsert(t, "device-a") })
+	t.Run("new session", func(t *testing.T) { s.logoutDuringInsert(t, "device-b") })
+}
+
+func (s authSuite) logoutDuringInsert(t *testing.T, previousSID string) {
 	f := s.setup(t)
-	peer := f.replica(t)
-	original := f.login(t, "device-a")
+	cfg := f.pool.Config()
+	cfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	remote := *f
+	remote.pool = pool
+	remote.api = remote.replica(t)
+	original := remote.login(t, previousSID)
 	f.exec(t, `CREATE FUNCTION pause_relogin() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
 			PERFORM pg_advisory_xact_lock(hashtext(current_schema()), 1);
@@ -173,15 +189,15 @@ func (s authSuite) testBackchannelRevokesConcurrentSameSIDRelogin(t *testing.T) 
 	wg.Go(func() {
 		rel = send(f.api, get(callback, original, binding))
 	})
-	awaitLockWaiters(t, f.pool, "relogin trigger lock", 1, `SELECT count(*) FROM pg_locks
+	awaitLockWaiters(t, gate, "relogin trigger lock", 1, `SELECT count(*) FROM pg_locks
 		WHERE locktype='advisory' AND NOT granted AND objsubid=2
 		AND classid=(hashtext(current_schema())::bit(32)::bigint)::oid AND objid=1::oid`)
 	logoutToken := f.idp.SignLogout(t, nil)
 	wg.Go(func() {
-		rev = send(peer, notice(logoutToken))
+		rev = send(remote.api, notice(logoutToken))
 	})
 	sidSum := sha256.Sum256([]byte(f.idp.Issuer + "\x00" + f.cfg.ClientID + "\x00device-a"))
-	awaitLockWaiters(t, f.pool, "backchannel SID lock", 1, `SELECT count(*) FROM pg_locks
+	awaitLockWaiters(t, gate, "backchannel SID lock", 1, `SELECT count(*) FROM pg_locks
 		WHERE locktype='advisory' AND NOT granted AND objsubid=1
 		AND classid=$1::oid AND objid=$2::oid`,
 		binary.BigEndian.Uint32(sidSum[:4]), binary.BigEndian.Uint32(sidSum[4:8]))
@@ -191,12 +207,68 @@ func (s authSuite) testBackchannelRevokesConcurrentSameSIDRelogin(t *testing.T) 
 		t.Fatalf("back-channel logout returned %d, want 200", rev.Code)
 	}
 	f.count(t, "SELECT count(*) FROM identity_sessions", 0)
-	for _, api := range []http.Handler{f.api, peer} {
+	for _, api := range []http.Handler{f.api, remote.api} {
 		expect(t, api, get(session, original), 401)
 		if rel.Code == 303 {
 			expect(t, api, get(session, cookie(t, rel, http.SameSiteStrictMode)), 401)
 		}
 	}
+}
+
+func (s authSuite) testBackchannelBeforeSessionInsert(t *testing.T) {
+	t.Run("revoked", func(t *testing.T) {
+		s.lateCallback(t, func(f *fixture, peer http.Handler) {
+			expect(t, peer, notice(f.idp.SignLogout(t, map[string]any{"sid": "device-a"})), http.StatusOK)
+		})
+	})
+	t.Run("expired", func(t *testing.T) {
+		s.lateCallback(t, func(f *fixture, _ http.Handler) {
+			f.idp.Advance(f.cfg.AttemptTTL)
+		})
+	})
+}
+
+func (s authSuite) lateCallback(t *testing.T, whileBlocked func(*fixture, http.Handler)) {
+	f := s.setup(t)
+	peer := f.replica(t)
+	other := f.login(t, "device-b")
+	location, binding := begin(t, f.api, other)
+	callback := f.idp.Authorize(t, location, "employee", "device-a")
+	tx, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	release := sync.OnceFunc(func() {
+		ctx, cancel := cleanupContext(t)
+		defer cancel()
+		if err := tx.Rollback(ctx); err != nil {
+			t.Error(err)
+		}
+		wg.Wait()
+	})
+	defer release()
+	if _, err := tx.Exec(t.Context(), "LOCK TABLE employees IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	var result *httptest.ResponseRecorder
+	wg.Go(func() {
+		result = send(f.api, get(callback, other, binding))
+	})
+	awaitLockWaiters(t, f.pool, "callback account lookup", 1, `SELECT count(*) FROM pg_locks
+		WHERE relation='employees'::regclass AND mode='AccessShareLock' AND NOT granted`)
+	whileBlocked(f, peer)
+	release()
+	if result.Code == http.StatusSeeOther {
+		late := cookie(t, result, http.SameSiteStrictMode)
+		t.Fatalf("late callback issued a session, peer returned %d", send(peer, get(session, late)).Code)
+	}
+	if result.Code != http.StatusForbidden {
+		t.Fatalf("late callback returned %d, want 403", result.Code)
+	}
+	f.count(t, "SELECT count(*) FROM identity_sessions WHERE sid='device-a'", 0)
+	checkSession(t, peer, other)
+	checkSession(t, peer, f.login(t, "device-c"))
 }
 
 func (s authSuite) testBackchannelBodyTimeoutReturns408(t *testing.T) {
