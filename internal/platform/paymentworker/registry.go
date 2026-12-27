@@ -5,6 +5,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
@@ -26,82 +27,85 @@ func ResolveMaxWorkers(configured int) (int, error) {
 	return cmp.Or(configured, defaultMaxWorkers), nil
 }
 
+type Profile struct {
+	Provider    Gateway
+	OnSettledTx OnSettledTx
+	Publication *Publication
+}
+
 func LocalWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*jobs.Registry, error) {
-	return localWorker(ctx, pool, maxWorkers, gateway, false)
+	return Register(ctx, pool, maxWorkers, Profile{Provider: gateway})
 }
 
 func LocalBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*jobs.Registry, error) {
-	return localWorker(ctx, pool, maxWorkers, gateway, true)
+	return register(ctx, pool, maxWorkers, Profile{Provider: gateway}, true)
 }
 
-func localWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway, bridge bool) (*jobs.Registry, error) {
-	if maxWorkers < 1 || gateway == nil {
+func EventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway, publication Publication) (*jobs.Registry, error) {
+	return Register(ctx, pool, maxWorkers, Profile{Provider: gateway, Publication: &publication})
+}
+
+func EventsBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway, publication Publication) (*jobs.Registry, error) {
+	return register(ctx, pool, maxWorkers, Profile{Provider: gateway, Publication: &publication}, true)
+}
+
+func Register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, profile Profile) (*jobs.Registry, error) {
+	return register(ctx, pool, maxWorkers, profile, false)
+}
+
+func register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile, bridge bool) (*jobs.Registry, error) {
+	if maxWorkers < 1 || p.Provider == nil {
 		return nil, jobs.ErrRegistry
 	}
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := CheckLocalMode(startup, pool); err != nil {
-		return nil, err
-	}
-	if err := CheckFactAccess(startup, pool); err != nil {
-		return nil, err
-	}
-	return registerWorker(startup, maxWorkers, &Worker{Pool: pool, Gateway: gateway, OnSettledTx: RecordFactTx, bridge: bridge})
-}
-
-func EventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
-	publication Publication,
-) (*jobs.Registry, error) {
-	return eventsWorker(ctx, pool, maxWorkers, gateway, publication, false)
-}
-
-func EventsBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
-	publication Publication,
-) (*jobs.Registry, error) {
-	return eventsWorker(ctx, pool, maxWorkers, gateway, publication, true)
-}
-
-func eventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
-	publication Publication, bridge bool,
-) (*jobs.Registry, error) {
-	if maxWorkers < 1 || gateway == nil {
-		return nil, jobs.ErrRegistry
-	}
-	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	onSettled, err := publication.Settlement()
+	settle, err := p.settlement(startup, pool)
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckEventsMode(startup, pool); err != nil {
+	if err := jobs.CheckAccess(startup, pool, "SELECT current_database()='payments'"); err != nil {
 		return nil, err
 	}
-	if err := CheckPublicationAccess(startup, pool); err != nil {
+	if err := CheckAccess(startup, pool); err != nil {
 		return nil, err
 	}
-	r, err := registerWorker(startup, maxWorkers, &Worker{Pool: pool, Gateway: gateway, OnSettledTx: onSettled, bridge: bridge})
-	if err != nil {
-		return nil, err
-	}
-	jobs.Know[outbox.PublishEventV1](r, outbox.Queue)
-	return r, nil
-}
-
-func registerWorker(ctx context.Context, maxWorkers int, worker *Worker) (*jobs.Registry, error) {
-	if err := worker.ValidateWorker(); err != nil {
-		return nil, err
-	}
-	if err := jobs.CheckAccess(ctx, worker.Pool, "SELECT current_database()='payments'"); err != nil {
-		return nil, err
-	}
-	if err := CheckAccess(ctx, worker.Pool); err != nil {
-		return nil, err
-	}
+	worker := &Worker{Pool: pool, Gateway: p.Provider, OnSettledTx: settle, bridge: bridge}
 	r := jobs.NewRegistry()
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, worker)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
+	if p.Publication != nil {
+		jobs.Know[outbox.PublishEventV1](r, outbox.Queue)
+	}
 	return Complete(r), nil
+}
+
+func (p Profile) settlement(ctx context.Context, pool *pgxpool.Pool) (OnSettledTx, error) {
+	record := OnSettledTx(RecordFactTx)
+	checkMode, checkAccess := CheckLocalMode, CheckFactAccess
+	if p.Publication != nil {
+		var err error
+		record, err = p.Publication.Settlement()
+		if err != nil {
+			return nil, err
+		}
+		checkMode, checkAccess = CheckEventsMode, CheckPublicationAccess
+	}
+	if err := checkMode(ctx, pool); err != nil {
+		return nil, err
+	}
+	if err := checkAccess(ctx, pool); err != nil {
+		return nil, err
+	}
+	if p.OnSettledTx == nil {
+		return record, nil
+	}
+	return func(ctx context.Context, tx pgx.Tx, o Outcome) error {
+		if err := record(ctx, tx, o); err != nil {
+			return err
+		}
+		return p.OnSettledTx(ctx, tx, o)
+	}, nil
 }
 
 func Complete(r *jobs.Registry) *jobs.Registry {

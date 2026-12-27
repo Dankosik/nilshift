@@ -84,12 +84,20 @@ func exerciseRental(t *testing.T, events bool) {
 		binding := event.Binding{Subject: "rentals.paid.v1", Source: "urn:rental:charges", Type: "rental.paid.v1", Schema: "urn:rental:paid:v1"}
 		return binding.Encode(o.EventID, o.ReservationID, 1, o.DecidedAt, []byte(o.PaymentID))
 	}}
-	var r *jobs.Registry
+	_, err = db.Exec(ctx, `CREATE TABLE app.rental_ready(reservation_id uuid PRIMARY KEY,event_id uuid NOT NULL REFERENCES app.payment_facts(event_id));
+	GRANT INSERT ON app.rental_ready TO payments_worker`)
+	check(t, err)
+	profile := payworker.Profile{Provider: gateway, OnSettledTx: func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
+		if o.Status != payworker.StatusSucceeded {
+			return nil
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO app.rental_ready VALUES ($1,$2)`, o.ReservationID, o.EventID)
+		return err
+	}}
 	if events {
-		r, err = payworker.EventsWorker(ctx, worker, 2, gateway, publication)
-	} else {
-		r, err = payworker.LocalWorker(ctx, worker, 2, gateway)
+		profile.Publication = &publication
 	}
+	r, err := payworker.Register(ctx, worker, 2, profile)
 	check(t, err)
 	start := func(reg *jobs.Registry) func() {
 		run, cancel := context.WithCancel(ctx)
@@ -137,7 +145,7 @@ func exerciseRental(t *testing.T, events bool) {
 		t.Fatal("reservation released while the first sender could still charge")
 	}
 	pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT count(*)=1 AND bool_and(outcome='succeeded' AND reservation_id=$2)
- FROM app.payment_facts WHERE payment_id=$1`, order.PaymentID, order.ReservationID)
+ FROM app.payment_facts JOIN app.rental_ready USING(event_id,reservation_id) WHERE payment_id=$1`, order.PaymentID, order.ReservationID)
 	if !events {
 		return
 	}
