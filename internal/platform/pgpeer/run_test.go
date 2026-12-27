@@ -82,6 +82,7 @@ func TestReasonRedactsAndPrioritizesDrain(t *testing.T) {
 		{context.Canceled, "startup_canceled"},
 		{context.DeadlineExceeded, "startup_timeout"},
 		{postgres.ErrTarget, "postgres_target"},
+		{pgpeer.ErrTrust, "trust_unavailable"},
 		{nil, "unexpected_error"},
 	} {
 		got := pgpeer.Reason(errors.Join(tc.err, errors.New("private-canary")))

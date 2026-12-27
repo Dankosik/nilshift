@@ -21,6 +21,8 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
+var ErrTrust = errors.New("trust_unavailable")
+
 type Config struct {
 	Postgres postgres.Config `yaml:"Postgres"`
 	RPC      peerapi.Config  `yaml:"RPC"`
@@ -176,7 +178,7 @@ func Reason(err error) string {
 	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
 		err = failure.Primary
 	}
-	for _, e := range []error{peer.ErrDrainTimeout, proc.ErrDrain, proc.ErrCleanupTimeout, proc.ErrCleanup, peer.ErrServe, peer.ErrListen, proc.ErrAssembly, postgres.ErrTarget} {
+	for _, e := range []error{peer.ErrDrainTimeout, proc.ErrDrain, proc.ErrCleanupTimeout, proc.ErrCleanup, peer.ErrServe, peer.ErrListen, proc.ErrAssembly, postgres.ErrTarget, ErrTrust} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}
