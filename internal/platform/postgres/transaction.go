@@ -40,6 +40,7 @@ type writeConn interface {
 
 type Operation struct {
 	Observer
+	Timeout              time.Duration
 	AcquireTimeout       time.Duration
 	SlowAcquireThreshold time.Duration
 	CommitReserve        time.Duration
