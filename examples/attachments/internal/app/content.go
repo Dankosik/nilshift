@@ -66,13 +66,13 @@ func (s *server) finishUpload(parent context.Context, caller identity.Access, id
 			return struct{}{}, false, conceal(err)
 		case contentUploadExpired(state, due):
 			return struct{}{}, false, errUploadExpired
-		case !seen.Matches():
+		case !seen.ContentMatches():
 			return struct{}{}, false, errContentMismatch
 		case state == api.Verified || state == api.Confirmed:
 			return struct{}{}, false, nil
 		}
-		object, verified := seen.Verified()
-		if !verified {
+		object, uploaded := seen.NewVersion()
+		if !uploaded {
 			return struct{}{}, false, fileflow.ErrBindingChanged
 		}
 		tag, err := tx.Exec(ctx, `UPDATE app.attachment_upload

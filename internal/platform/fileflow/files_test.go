@@ -103,8 +103,8 @@ func TestUploadRechecksBeforeDisclosingMismatch(t *testing.T) {
 		upload := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
 			return fileflow.Target{Key: "acts/a", Size: 3, SHA256: sha256.Sum256([]byte("abc")), Accepted: true}, nil
 		}, func(_ context.Context, actor, id string, seen fileflow.Observation) error {
-			_, verified := seen.Verified()
-			checked = actor == "owner" && id == "a" && !verified && seen.Matches() == (body == "abc")
+			_, uploaded := seen.NewVersion()
+			checked = actor == "owner" && id == "a" && !uploaded && seen.ContentMatches() == (body == "abc")
 			return errors.New("hidden")
 		}, func(_ context.Context, w http.ResponseWriter, _ error) { w.WriteHeader(http.StatusNotFound) })
 		mux := http.NewServeMux()

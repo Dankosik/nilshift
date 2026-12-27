@@ -66,6 +66,22 @@ func openCleanup(t *testing.T, cfg cleanup.Config) *versionsweep.Reconciler {
 	return worker
 }
 
+func cleanupHTTPConfig(t *testing.T, db database, server *httptest.Server) cleanup.Config {
+	t.Helper()
+	dir := t.TempDir()
+	check(t, os.WriteFile(dir+"/ca", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+	check(t, os.WriteFile(dir+"/access", []byte(rand.Text()), 0o600))
+	check(t, os.WriteFile(dir+"/secret", []byte(rand.Text()), 0o600))
+	return cleanup.Config{
+		Postgres:        db.cluster.Config("attachments_worker"),
+		HistoryVerified: true, DeleteVersions: true,
+		S3: s3store.Config{
+			Endpoint: server.URL, CAFile: dir + "/ca", Region: seaweed.Region, Bucket: seaweed.Bucket,
+			AccessKeyIDFile: dir + "/access", SecretAccessKeyFile: dir + "/secret", RequestTimeoutMillis: 2000,
+		},
+	}
+}
+
 func TestExpiryCommitUnknown(t *testing.T) {
 	db := newDatabase(t)
 	due := object{key: "attachments/" + rand.Text(), id: rand.Text(), body: rand.Text()}
@@ -76,19 +92,9 @@ func TestExpiryCommitUnknown(t *testing.T) {
 		panic(http.ErrAbortHandler)
 	}))
 	t.Cleanup(server.Close)
-	dir := t.TempDir()
-	check(t, os.WriteFile(dir+"/ca", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
-	check(t, os.WriteFile(dir+"/access", []byte(rand.Text()), 0o600))
-	check(t, os.WriteFile(dir+"/secret", []byte(rand.Text()), 0o600))
+	cfg := cleanupHTTPConfig(t, db, server)
 	gate := db.cluster.Gate(t, "attachments_worker")
-	cfg := cleanup.Config{
-		Postgres:        gate.Config,
-		HistoryVerified: true, DeleteVersions: true,
-		S3: s3store.Config{
-			Endpoint: server.URL, CAFile: dir + "/ca", Region: seaweed.Region, Bucket: seaweed.Bucket,
-			AccessKeyIDFile: dir + "/access", SecretAccessKeyFile: dir + "/secret", RequestTimeoutMillis: 2000,
-		},
-	}
+	cfg.Postgres = gate.Config
 	cfg.Postgres.LockTimeoutMillis = 8000
 	cfg.Postgres.StatementTimeoutMillis = 8000
 	cfg.Postgres.ConnectTimeoutMillis = 3000
@@ -118,6 +124,64 @@ func TestExpiryCommitUnknown(t *testing.T) {
 	pgtest.AwaitSQL(t, observer, time.Second, time.Millisecond, `SELECT count(*)=1 FROM app.attachment_upload WHERE state='expired'`)
 	if _, err := w.Run(ctx, 1); err == nil || requests.Load() != 0 {
 		t.Fatal("cleanup continued without the primary")
+	}
+}
+
+func TestSweepDatabaseStage(t *testing.T) {
+	db := newDatabase(t)
+	version := object{key: "attachments/database-stage", id: "v1", body: "fixture"}
+	var deletes atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Query().Has("versions"):
+			_, _ = io.WriteString(w, `<ListVersionsResult><IsTruncated>false</IsTruncated>
+ <Version><Key>attachments/database-stage</Key><VersionId>v1</VersionId></Version></ListVersionsResult>`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/"+seaweed.Bucket+"/"+version.key && r.URL.Query().Get("versionId") == version.id:
+			deletes.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Error("unexpected S3 request")
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+	worker := openCleanup(t, cleanupHTTPConfig(t, db, server))
+
+	for _, tc := range []struct{ stage, permission string }{
+		{"expire", "UPDATE (state) ON app.attachment_upload"},
+		{"load_cursor", "SELECT ON app.attachment_scan"},
+		{"lookup_state", "SELECT (version_id) ON app.attachment_upload"},
+		{"save_cursor", "UPDATE (revision) ON app.attachment_scan"},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			if tc.stage == "save_cursor" {
+				version.seed(t, db, "verified", true)
+			}
+			db.exec(t, "REVOKE "+tc.permission+" FROM attachments_worker")
+			defer db.exec(t, "GRANT "+tc.permission+" TO attachments_worker")
+
+			report, err := worker.Run(t.Context(), 1)
+			reason, ok := errors.AsType[interface {
+				error
+				JobReason() string
+			}](err)
+			if !ok || reason.JobReason() != "version_database_failure" || string(report.DatabaseStage) != tc.stage {
+				t.Fatalf("stage %q, error %v", report.DatabaseStage, err)
+			}
+			if report.Pages != 0 || report.Complete {
+				t.Fatal("database failure advanced the cursor")
+			}
+			if tc.stage == "save_cursor" {
+				if report.Expired != 1 || report.Deleted != 1 || len(report.Candidates) != 1 {
+					t.Fatal("cursor write failure lost the effects already reported")
+				}
+				if deletes.Load() != 1 || report.Candidates[0] != (s3store.Version{Key: version.key, VersionID: version.id}) {
+					t.Fatal("expected the candidate and acknowledged deletion of its exact version")
+				}
+			} else if report.Expired != 0 || report.Deleted != 0 || len(report.Candidates) != 0 || deletes.Load() != 0 {
+				t.Fatal("failure before candidate selection reported new effects")
+			}
+		})
 	}
 }
 

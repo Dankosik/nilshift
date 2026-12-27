@@ -80,8 +80,8 @@ type Observation struct {
 	object  s3store.ObjectVersion
 }
 
-func (o Observation) Matches() bool { return o.matches }
-func (o Observation) Verified() (s3store.ObjectVersion, bool) {
+func (o Observation) ContentMatches() bool { return o.matches }
+func (o Observation) NewVersion() (s3store.ObjectVersion, bool) {
 	return o.object, o.object.VersionID != ""
 }
 

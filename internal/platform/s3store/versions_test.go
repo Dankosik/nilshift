@@ -60,6 +60,37 @@ func TestVersionPages(t *testing.T) {
 	}
 }
 
+func TestNullVersionMarkerCanContinueListing(t *testing.T) {
+	var requests atomic.Int32
+	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch requests.Add(1) {
+		case 1:
+			if q.Has("key-marker") || q.Has("version-id-marker") {
+				t.Error("initial list sent continuation markers")
+			}
+			_, _ = fmt.Fprint(w, `<ListVersionsResult><IsTruncated>true</IsTruncated>
+ <Version><Key>acts/a</Key><VersionId>null</VersionId></Version>
+ <NextKeyMarker>acts/a</NextKeyMarker><NextVersionIdMarker>null</NextVersionIdMarker></ListVersionsResult>`)
+		case 2:
+			if q.Get("key-marker") != "acts/a" || q.Get("version-id-marker") != "null" {
+				t.Error("continuation lost the null version marker")
+			}
+			_, _ = fmt.Fprint(w, `<ListVersionsResult><IsTruncated>false</IsTruncated></ListVersionsResult>`)
+		default:
+			t.Error("unexpected list request")
+		}
+	}))
+	first, err := store.ListVersion(t.Context(), "acts/", s3store.Version{})
+	if err != nil || !first.More || first.Version.Valid() {
+		t.Fatalf("expected a listing marker for an unusable object version: %v", err)
+	}
+	last, err := store.ListVersion(t.Context(), "acts/", first.Version)
+	if err != nil || last.More || last.Version != (s3store.Version{}) {
+		t.Fatalf("unexpected result after continuing the list: %v", err)
+	}
+}
+
 func TestExactVersionOperations(t *testing.T) {
 	var requests atomic.Int32
 	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {

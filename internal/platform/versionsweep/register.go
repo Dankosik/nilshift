@@ -27,9 +27,9 @@ type Config struct {
 }
 
 type Prepared struct {
-	store    *s3store.Store
-	deleting bool
-	step     time.Duration
+	store      *s3store.Store
+	deleting   bool
+	pageBudget time.Duration
 }
 
 func Prepare(scope *proc.Scope, c Config) (*Prepared, error) {
@@ -46,7 +46,7 @@ func Prepare(scope *proc.Scope, c Config) (*Prepared, error) {
 	if err := scope.OwnClose(store.CloseIdleConnections); err != nil {
 		return nil, err
 	}
-	return &Prepared{store: store, deleting: c.DeleteVersions, step: pageRequests*time.Duration(c.S3.RequestTimeoutMillis)*time.Millisecond + 2*dbTime}, nil
+	return &Prepared{store: store, deleting: c.DeleteVersions, pageBudget: pageRequests*time.Duration(c.S3.RequestTimeoutMillis)*time.Millisecond + 2*dbTime}, nil
 }
 
 func (p *Prepared) Open(ctx context.Context, pool *pgxpool.Pool, policy Policy) (*Reconciler, error) {
@@ -73,10 +73,14 @@ func Register[T river.JobArgs](registry *jobs.Registry, queue string, w *Reconci
 		if err != nil {
 			outcome = err.Error()
 		}
-		slog.InfoContext(ctx, "version reconciliation", "job_id", job.ID, "attempt", job.Attempt, "outcome", outcome,
+		fields := []any{"job_id", job.ID, "attempt", job.Attempt, "outcome", outcome,
 			"deleting", w.prepared.deleting, "expired", report.Expired, "oldest_due_seconds", report.OldestDueSeconds,
 			"pages", report.Pages, "candidates", len(report.Candidates), "deleted", report.Deleted, "discrepancies", report.Discrepancies,
-			"complete", report.Complete, "last_complete", report.LastComplete)
+			"complete", report.Complete, "last_complete", report.LastComplete}
+		if report.DatabaseStage != "" {
+			fields = append(fields, "database_stage", string(report.DatabaseStage))
+		}
+		slog.InfoContext(ctx, "version reconciliation", fields...)
 		return err
 	}))
 	jobs.RegisterPeriodic[T](registry, queue, time.Minute)

@@ -68,7 +68,7 @@ func TestSignedAct(t *testing.T) {
 		err := app.QueryRow(ctx, "SELECT version_id IS NOT NULL FROM app.act WHERE visible AND employee=$1 AND object_key=$2", actor, id).Scan(&target.Accepted)
 		return target, err
 	}, func(ctx context.Context, actor, id string, seen fileflow.Observation) error {
-		v, ok := seen.Verified()
+		v, ok := seen.NewVersion()
 		if !ok {
 			return errors.New("act requires a verified signature")
 		}

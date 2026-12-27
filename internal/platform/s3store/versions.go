@@ -41,7 +41,7 @@ func (s *Store) ListVersion(ctx context.Context, prefix string, after Version) (
 	}
 	input := &s3.ListObjectVersionsInput{Bucket: &s.bucket, Prefix: &prefix, MaxKeys: aws.Int32(1)}
 	if after != (Version{}) {
-		if !strings.HasPrefix(after.Key, prefix) || !strict.CleanBounded(after.Key, 1024) || !strict.CleanBounded(after.VersionID, 1024) {
+		if !after.validMarker(prefix) {
 			return VersionPage{}, ErrInvalid
 		}
 		input.KeyMarker, input.VersionIdMarker = &after.Key, &after.VersionID
@@ -76,13 +76,17 @@ func parseVersionPage(out *s3.ListObjectVersionsOutput, prefix string, after Ver
 		return page, nil
 	}
 	v := page.Version
-	if !strings.HasPrefix(v.Key, prefix) || v.Key < after.Key || v == after || !strict.CleanBounded(v.Key, 1024) || !strict.CleanBounded(v.VersionID, 1024) {
+	if !v.validMarker(prefix) || v.Key < after.Key || v == after {
 		return VersionPage{}, ErrIntegrity
 	}
 	if next != v && (page.More || next != (Version{})) {
 		return VersionPage{}, ErrIntegrity
 	}
 	return page, nil
+}
+
+func (v Version) validMarker(prefix string) bool {
+	return strings.HasPrefix(v.Key, prefix) && strict.CleanBounded(v.Key, 1024) && strict.CleanBounded(v.VersionID, 1024)
 }
 
 func (v Version) Valid() bool { return validKey(v.Key) && ValidVersionID(v.VersionID) }

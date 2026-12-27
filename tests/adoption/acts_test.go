@@ -14,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/s3store"
+	sweepmigrate "example.com/backend/internal/platform/versionsweep/migrate"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/seaweed"
@@ -50,7 +50,7 @@ func TestSignedActAdoption(t *testing.T) {
 	assertPrivileges := func(want bool) {
 		t.Helper()
 		var ok bool
-		check(t, migrator.QueryRow(ctx, migrate.VerifyVersionScanSQL).Scan(&ok))
+		check(t, migrator.QueryRow(ctx, sweepmigrate.VerifyVersionScanSQL).Scan(&ok))
 		if ok != want {
 			t.Fatalf("cursor grants accepted=%t want %t", ok, want)
 		}

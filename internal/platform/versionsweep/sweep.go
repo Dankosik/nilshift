@@ -48,6 +48,22 @@ type Report struct {
 	Discrepancies, Deleted, Pages int
 	Complete                      bool
 	LastComplete                  *time.Time
+	DatabaseStage                 DatabaseStage
+}
+
+type DatabaseStage string
+
+const (
+	expireStage      DatabaseStage = "expire"
+	loadCursorStage  DatabaseStage = "load_cursor"
+	lookupStateStage DatabaseStage = "lookup_state"
+	saveCursorStage  DatabaseStage = "save_cursor"
+)
+
+func (r *Report) recordDatabaseStage(stage DatabaseStage, err error) {
+	if errors.Is(err, errDB) {
+		r.DatabaseStage = stage
+	}
 }
 
 type Reconciler struct {
@@ -61,6 +77,14 @@ type pageStep struct {
 	complete bool
 }
 
+type disposition uint8
+
+const (
+	retain disposition = iota
+	discrepancy
+	deleteCandidate
+)
+
 type scanError string
 
 func (e scanError) Error() string     { return string(e) }
@@ -73,14 +97,14 @@ const (
 	ErrDeleteUnknown scanError = "version_delete_unknown"
 )
 
-func failure(ctx context.Context, err error, stage scanError) error {
+func failure(ctx context.Context, err error, reason scanError) error {
 	if errors.Is(err, postgres.ErrCommitUnknown) {
 		return postgres.ErrCommitUnknown
 	}
 	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return ctx.Err()
 	}
-	return stage
+	return reason
 }
 
 func (w *Reconciler) Run(ctx context.Context, pages int) (Report, error) {
@@ -97,26 +121,23 @@ func (w *Reconciler) Run(ctx context.Context, pages int) (Report, error) {
 		return err
 	})
 	if err != nil {
-		return result, failure(ctx, err, errDB)
+		err = failure(ctx, err, errDB)
+		result.recordDatabaseStage(expireStage, err)
+		return result, err
 	}
 	result.Expiry = expiry
-	var revision int64
-	var pos s3store.Version
-	table := w.policy.Cursor.table()
-	err = w.pool.QueryRow(ctx, `SELECT revision,
- COALESCE(CASE WHEN deleting=$1 THEN key_marker END,''),
- COALESCE(CASE WHEN deleting=$1 THEN version_marker END,''),
- CASE WHEN deleting=$1 THEN completed_at END
- FROM `+table+` WHERE singleton`, w.prepared.deleting).Scan(&revision, &pos.Key, &pos.VersionID, &result.LastComplete)
+	revision, pos, err := w.loadCursor(ctx, &result.LastComplete)
 	if err != nil {
-		return result, failure(ctx, err, errDB)
+		err = failure(ctx, err, errDB)
+		result.recordDatabaseStage(loadCursorStage, err)
+		return result, err
 	}
 	end, _ := ctx.Deadline()
 	for range pages {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		if time.Until(end) < w.prepared.step {
+		if time.Until(end) < w.prepared.pageBudget {
 			if result.Pages == 0 {
 				return result, context.DeadlineExceeded
 			}
@@ -131,6 +152,7 @@ func (w *Reconciler) Run(ctx context.Context, pages int) (Report, error) {
 			break
 		}
 		if err != nil {
+			result.DatabaseStage = saveCursorStage
 			return result, errDB
 		}
 		result.Pages++
@@ -142,19 +164,6 @@ func (w *Reconciler) Run(ctx context.Context, pages int) (Report, error) {
 		pos = step.after
 	}
 	return result, nil
-}
-
-func (w *Reconciler) saveCursor(ctx context.Context, revision int64, step pageStep, lastComplete **time.Time) error {
-	var key, id *string
-	if !step.complete && step.after.Key != "" {
-		key, id = &step.after.Key, &step.after.VersionID
-	}
-	write, stop := context.WithTimeout(ctx, dbTime)
-	defer stop()
-	return w.pool.QueryRow(write, `UPDATE `+w.policy.Cursor.table()+` SET revision=revision+1,
- key_marker=$2,version_marker=$3,deleting=$4,
- completed_at=CASE WHEN $5 THEN clock_timestamp() WHEN deleting=$4 THEN completed_at END
- WHERE singleton AND revision=$1 RETURNING completed_at`, revision, key, id, w.prepared.deleting, step.complete).Scan(lastComplete)
 }
 
 func (w *Reconciler) page(ctx context.Context, pos s3store.Version, result *Report) (pageStep, error) {
@@ -174,37 +183,20 @@ func (w *Reconciler) page(ctx context.Context, pos s3store.Version, result *Repo
 		result.Discrepancies++
 		return next, nil
 	}
-	query, stop := context.WithTimeout(ctx, dbTime)
-	state, err := w.policy.State(query, v.Key)
-	stop()
+	classification, err := w.classifyVersion(ctx, v)
 	if err != nil {
-		return pageStep{}, failure(ctx, err, errDB)
+		result.recordDatabaseStage(lookupStateStage, err)
+		return pageStep{}, err
 	}
-	switch state.status {
-	case active:
+	switch classification {
+	case retain:
 		return next, nil
-	case expired:
-	case pinned:
-		if state.version == v.VersionID {
-			return next, nil
-		}
-		if !s3store.ValidVersionID(state.version) {
-			result.Discrepancies++
-			return next, nil
-		}
-		present, err := w.prepared.store.HasVersion(ctx, s3store.Version{Key: v.Key, VersionID: state.version})
-		if err != nil {
-			return pageStep{}, failure(ctx, err, errHead)
-		}
-		if !present {
-			result.Discrepancies++
-			return next, nil
-		}
+	case deleteCandidate:
+		result.Candidates = append(result.Candidates, v)
 	default:
 		result.Discrepancies++
 		return next, nil
 	}
-	result.Candidates = append(result.Candidates, v)
 	if !w.prepared.deleting {
 		return next, nil
 	}
@@ -216,4 +208,36 @@ func (w *Reconciler) page(ctx context.Context, pos s3store.Version, result *Repo
 	}
 	result.Deleted++
 	return pageStep{after: pos}, nil
+}
+
+func (w *Reconciler) classifyVersion(ctx context.Context, v s3store.Version) (disposition, error) {
+	query, stop := context.WithTimeout(ctx, dbTime)
+	state, err := w.policy.State(query, v.Key)
+	stop()
+	if err != nil {
+		return retain, failure(ctx, err, errDB)
+	}
+	switch state.status {
+	case active:
+		return retain, nil
+	case expired:
+		return deleteCandidate, nil
+	case pinned:
+		if state.version == v.VersionID {
+			return retain, nil
+		}
+		if !s3store.ValidVersionID(state.version) {
+			return discrepancy, nil
+		}
+		present, err := w.prepared.store.HasVersion(ctx, s3store.Version{Key: v.Key, VersionID: state.version})
+		if err != nil {
+			return retain, failure(ctx, err, errHead)
+		}
+		if !present {
+			return discrepancy, nil
+		}
+		return deleteCandidate, nil
+	default:
+		return discrepancy, nil
+	}
 }

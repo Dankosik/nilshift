@@ -1,8 +1,17 @@
 package migrate
 
+import (
+	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/versionsweep/schema"
+)
+
 const (
-	VerifyVersionScanSQL    = RuntimeRolesSQL + ", cursor_table(id) AS (VALUES ('app.version_scan'::regclass))" + scanRights + " AND EXISTS (SELECT FROM app.version_scan WHERE singleton AND revision>=0)"
-	VerifyAttachmentScanSQL = RuntimeRolesSQL + ", cursor_table(id) AS (VALUES ('app.attachment_scan'::regclass))" + scanRights + " AND EXISTS (SELECT FROM app.attachment_scan WHERE singleton AND revision>=0)"
+	verifyPrefix = migrate.RuntimeRolesSQL + ", cursor_table(id) AS (VALUES ('"
+	verifyRights = "'::regclass))" + scanRights + " AND EXISTS (SELECT FROM "
+	verifySuffix = " WHERE singleton AND revision>=0)"
+
+	VerifyVersionScanSQL    = verifyPrefix + schema.StandardTable + verifyRights + schema.StandardTable + verifySuffix
+	VerifyAttachmentScanSQL = verifyPrefix + schema.AttachmentTable + verifyRights + schema.AttachmentTable + verifySuffix
 )
 
 const scanRights = `
