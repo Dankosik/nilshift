@@ -92,16 +92,8 @@ func DraftBudget() postgres.WriteBudget {
 
 func (s Store) draftDB() postgres.Operation {
 	return DraftBudget().Operation(postgres.Observer{
-		Pool: s.Pool, Message: "orders draft postgres", MapCommit: mapDraftCommit,
+		Pool: s.Pool, Message: "orders draft postgres",
 	})
-}
-
-func mapDraftCommit(err error) postgres.Result {
-	_, cause := postgres.Classify(context.Background(), err)
-	if errors.Is(err, postgres.ErrCommitAborted) {
-		return postgres.Result{Outcome: "aborted", Cause: cause, Err: errors.Join(ErrUnavailable, err)}
-	}
-	return postgres.Result{Outcome: "outcome_unknown", Cause: cause, Err: errors.Join(ErrUnknown, err)}
 }
 
 func (s Store) Lookup(ctx context.Context, req Request) (Response, bool, error) {
@@ -167,7 +159,20 @@ func (s Store) Save(ctx context.Context, req Request) (Response, idempotency.Out
 	got, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (draftWriteOutcome, bool, error) {
 		return saveDraftTx(ctx, tx, s.Inserter, req)
 	})
-	return got.resp, got.outcome, err
+	return got.resp, got.outcome, draftWriteError(CreateOperation, err)
+}
+
+func draftWriteError(operation string, err error) error {
+	switch {
+	case errors.Is(err, postgres.ErrCommitUnknown):
+		return errors.Join(ErrUnknown, err)
+	case errors.Is(err, postgres.ErrCommitAborted):
+		if operation == CancelOperation && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			return err
+		}
+		return errors.Join(ErrUnavailable, err)
+	}
+	return err
 }
 
 func saveDraftTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], req Request) (draftWriteOutcome, bool, error) {

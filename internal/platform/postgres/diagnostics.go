@@ -133,10 +133,9 @@ type Result struct {
 }
 
 type Observer struct {
-	Pool      *pgxpool.Pool
-	Message   string
-	MapError  func(ctx context.Context, err error) Result
-	MapCommit func(err error) Result
+	Pool     *pgxpool.Pool
+	Message  string
+	MapError func(ctx context.Context, err error) Result
 }
 
 func TechnicalOutcome(ctx context.Context, err error) (kind Kind, outcome, cause string) {
@@ -204,17 +203,6 @@ func (o Observer) observe(ctx context.Context, phase string, elapsed time.Durati
 	res := o.classify(ctx, err)
 	o.emit(ctx, phase, elapsed, res.Outcome, res.Cause)
 	return cmp.Or(res.Err, err)
-}
-
-func (o Observer) observeCommit(ctx context.Context, elapsed time.Duration, err error) error {
-	if err != nil && o.MapCommit != nil {
-		res := o.MapCommit(err)
-		o.emit(ctx, commitPhase, elapsed, res.Outcome, res.Cause)
-		return cmp.Or(res.Err, err)
-	}
-	_, outcome, cause := TechnicalOutcome(ctx, err)
-	o.emit(ctx, commitPhase, elapsed, outcome, cause)
-	return err
 }
 
 func (o Observer) classify(ctx context.Context, err error) Result {

@@ -144,7 +144,8 @@ func write[T any](op, work context.Context, conn writeConn,
 		}
 		conn.Release()
 		if committed || (err != nil && phase == commitPhase) {
-			err = obs.observeCommit(ctx, phaseElapsed, err)
+			_, outcome, cause := TechnicalOutcome(ctx, err)
+			obs.emit(ctx, commitPhase, phaseElapsed, outcome, cause)
 		} else if err != nil {
 			err = obs.observe(ctx, phase, phaseElapsed, err)
 		}

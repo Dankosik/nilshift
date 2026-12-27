@@ -140,7 +140,6 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 	logs := captureWriteLogs(t)
 
 	sentinel := errors.New("mapped_unavailable")
-	commitMapped := errors.New("mapped_commit")
 	obs := Observer{
 		Pool:    pool,
 		Message: "ledger postgres",
@@ -151,11 +150,7 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 			}
 			return Result{Outcome: outcome, Cause: cause, Err: err}
 		},
-		MapCommit: func(error) Result {
-			return Result{Outcome: "aborted", Cause: "23514", Err: commitMapped}
-		},
 	}
-	defaultCommitObs := Observer{Pool: pool, Message: "ledger postgres", MapError: obs.MapError}
 
 	released := 0
 	connWith := func(tx pgx.Tx, beginErr error) stubConn {
@@ -196,33 +191,26 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 		t.Fatalf("committed write = (%d, %v), want (9, nil)", v, err)
 	}
 
-	if _, err := write(t.Context(), t.Context(), connWith(stubTx{
-		commit:   func(context.Context) error { return &pgconn.PgError{Code: "40001"} },
+	serialization := &pgconn.PgError{Code: "40001"}
+	if value, err := write(t.Context(), t.Context(), connWith(stubTx{
+		commit:   func(context.Context) error { return serialization },
 		rollback: func(context.Context) error { return pgconn.ErrConnClosed },
 	}, nil), defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, bool, error) {
 		return 1, true, nil
-	}); !errors.Is(err, commitMapped) {
-		t.Fatalf("mapped commit error = %v, want %v", err, commitMapped)
+	}); value != 0 || !errors.Is(err, ErrCommitAborted) || !errors.Is(err, serialization) {
+		t.Fatalf("serialization failure returned (%d, %v), want no value and confirmed abort with cause", value, err)
 	}
 
-	if _, err := write(t.Context(), t.Context(), connWith(stubTx{
+	if value, err := write(t.Context(), t.Context(), connWith(stubTx{
 		commit: func(context.Context) error { return io.ErrUnexpectedEOF },
-	}, nil), defaultWriteOptions, defaultCommitObs, func(context.Context, pgx.Tx) (int, bool, error) {
+	}, nil), defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, bool, error) {
 		return 1, true, nil
-	}); !errors.Is(err, ErrCommitUnknown) {
-		t.Fatalf("default unknown commit error = %v, want ErrCommitUnknown", err)
+	}); value != 0 || !errors.Is(err, ErrCommitUnknown) || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("lost commit response returned (%d, %v), want no value and unknown outcome with cause", value, err)
 	}
 
-	if _, err := write(t.Context(), t.Context(), connWith(stubTx{
-		commit: func(context.Context) error { return &pgconn.PgError{Code: "40001"} },
-	}, nil), defaultWriteOptions, defaultCommitObs, func(context.Context, pgx.Tx) (int, bool, error) {
-		return 1, true, nil
-	}); !errors.Is(err, ErrCommitAborted) {
-		t.Fatalf("default aborted commit error = %v, want ErrCommitAborted", err)
-	}
-
-	if released != 7 {
-		t.Fatalf("conn.Release calls = %d, want 7", released)
+	if released != 6 {
+		t.Fatalf("conn.Release calls = %d, want 6", released)
 	}
 	want := []string{
 		"begin=unavailable/connection",
@@ -233,30 +221,13 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 		"write=ok/none",
 		"commit=ok/none",
 		"write=ok/none",
-		"commit=aborted/23514",
+		"commit=aborted/40001",
 		"rollback=unavailable/connection",
 		"write=ok/none",
 		"commit=outcome_unknown/connection",
-		"write=ok/none",
-		"commit=aborted/40001",
 	}
 	if got := parsePhaseLogs(t, logs); !slices.Equal(got, want) {
 		t.Fatalf("observed phases = %v, want %v", got, want)
-	}
-}
-
-func TestCommitMapperCannotHideUnknownOutcome(t *testing.T) {
-	obs := Observer{MapCommit: func(error) Result {
-		return Result{Outcome: "outcome_unknown", Cause: "connection"}
-	}}
-	conn := stubConn{beginTx: func(context.Context, pgx.TxOptions) (pgx.Tx, error) {
-		return stubTx{commit: func(context.Context) error { return io.ErrUnexpectedEOF }}, nil
-	}}
-	value, err := write(t.Context(), t.Context(), conn, defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, bool, error) {
-		return 42, true, nil
-	})
-	if value != 0 || !errors.Is(err, ErrCommitUnknown) || !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("lost commit response returned (%d, %v), want no value and unknown outcome", value, err)
 	}
 }
 
