@@ -33,7 +33,7 @@ func TestUploadContent(t *testing.T) {
 		if res.Request.Method == http.MethodPut && losePut.Swap(false) {
 			return errors.New("lost reply")
 		}
-		if res.Request.Method == http.MethodGet && res.Request.URL.Query().Has("versionId") {
+		if res.Request.Method == http.MethodPut {
 			select {
 			case pause := <-hold:
 				return pause(res)
@@ -73,16 +73,20 @@ func TestUploadContent(t *testing.T) {
 	t.Run("lost reply", func(t *testing.T) {
 		id := r.reserve(t)
 		losePut.Store(true)
+		before := proxy.Requests.Load()
 		r.send(t, r.put(t, id, "abc"), 503, "dependency_unavailable")
 		r.requireOpen(t, id)
 		r.send(t, r.put(t, id, "abc"), 204, "")
+		if proxy.Requests.Load() != before+3 {
+			t.Fatal("expected lost PUT then conditional retry and verification GET")
+		}
 	})
 	t.Run("decision", func(t *testing.T) { r.uploadDecision(t, hold) })
 	check(t, r.Stop())
-	var object, version string
-	check(t, r.admin.QueryRow(t.Context(), "SELECT object_key,version_id FROM app.attachment_upload WHERE upload_id=$1", id).Scan(&object, &version))
+	var object string
+	check(t, r.admin.QueryRow(t.Context(), "SELECT object_key FROM app.attachment_upload WHERE upload_id=$1", id).Scan(&object))
 	logs := r.Output() + proxy.Logs.String() + bucket.Logs(t)
-	for _, private := range []string{object, version, bucket.API.AccessKeyID, bucket.API.SecretAccessKey, proxy.Endpoint, "fixture.txt", "ungWv48Bz+pBQUDe", probe.Marker} {
+	for _, private := range []string{object, bucket.API.AccessKeyID, bucket.API.SecretAccessKey, proxy.Endpoint, "fixture.txt", "ungWv48Bz+pBQUDe", probe.Marker} {
 		if strings.Contains(logs, private) {
 			t.Fatal("private upload data in logs")
 		}
@@ -92,10 +96,10 @@ func TestUploadContent(t *testing.T) {
 func (r *replica) requireOpen(t *testing.T, id string) {
 	t.Helper()
 	var open bool
-	check(t, r.admin.QueryRow(t.Context(), `SELECT state='open' AND version_id IS NULL
+	check(t, r.admin.QueryRow(t.Context(), `SELECT state='open'
  FROM app.attachment_upload WHERE upload_id=$1`, id).Scan(&open))
 	if !open {
-		t.Fatal("rejected upload bound a version")
+		t.Fatal("rejected upload bound an object")
 	}
 }
 
@@ -197,11 +201,11 @@ func (r *replica) uploadDecision(t *testing.T, hold chan<- func(*http.Response) 
 	for _, scenario := range []string{"revoke", "expire", "concurrent", "cancel", "timeout"} {
 		t.Run(scenario, func(t *testing.T) {
 			id := r.reserve(t)
-			arrived, release := make(chan string, 1), make(chan struct{})
+			arrived, release := make(chan struct{}, 1), make(chan struct{})
 			done := make(chan struct{})
 			hold <- func(res *http.Response) error {
 				defer close(done)
-				arrived <- res.Request.URL.Query().Get("versionId")
+				arrived <- struct{}{}
 				select {
 				case <-release:
 					return nil
@@ -212,11 +216,10 @@ func (r *replica) uploadDecision(t *testing.T, hold chan<- func(*http.Response) 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			result := r.pending(t, r.put(t, id, "abc").WithContext(ctx))
-			var version string
 			select {
-			case version = <-arrived:
+			case <-arrived:
 			case got := <-result:
-				t.Fatalf("no version read: %d %v", got.Status, got.Err)
+				t.Fatalf("no PUT response: %d %v", got.Status, got.Err)
 			}
 			switch scenario {
 			case "revoke":
@@ -230,17 +233,11 @@ func (r *replica) uploadDecision(t *testing.T, hold chan<- func(*http.Response) 
 				expectProblem(t, <-result, 410, "upload_expired")
 			case "concurrent":
 				r.send(t, r.put(t, id, "abc"), 204, "")
-				var winner string
-				check(t, r.admin.QueryRow(ctx, "SELECT version_id FROM app.attachment_upload WHERE upload_id=$1", id).Scan(&winner))
 				close(release)
 				if got := <-result; got.Status != 204 {
-					t.Fatalf("loser returned %d %v", got.Status, got.Err)
+					t.Fatalf("concurrent caller returned %d", got.Status)
 				}
-				var kept bool
-				check(t, r.admin.QueryRow(ctx, "SELECT state='verified' AND version_id=$2 FROM app.attachment_upload WHERE upload_id=$1", id, winner).Scan(&kept))
-				if !kept {
-					t.Fatal("loser changed the verified version")
-				}
+				r.download(t, r.publish(t, id))
 				return
 			case "timeout":
 				expectProblem(t, <-result, 504, "timeout")
@@ -258,13 +255,68 @@ func (r *replica) uploadDecision(t *testing.T, hold chan<- func(*http.Response) 
 			r.requireOpen(t, id)
 			var key string
 			check(t, r.admin.QueryRow(t.Context(), "SELECT object_key FROM app.attachment_upload WHERE upload_id=$1", id).Scan(&key))
-			body, err := files.ReadVerified(t.Context(), s3store.ObjectVersion{
-				Key: key, VersionID: version, Size: 3, SHA256: sha256.Sum256([]byte("abc")),
+			body, err := files.ReadVerified(t.Context(), s3store.Object{
+				Key: key, Size: 3, SHA256: sha256.Sum256([]byte("abc")),
 			}, 3)
 			check(t, err)
 			if string(body) != "abc" {
-				t.Fatal("unbound version unavailable for reconciliation")
+				t.Fatal("unbound object unavailable for reconciliation")
 			}
 		})
 	}
+}
+
+func TestLatePut(t *testing.T) {
+	site := newSite(t)
+	bucket := seaweed.Start(t)
+	cfg := cleanupConfig(t, site.database, bucket)
+	cfg.DeleteObjects = true
+	worker := openCleanup(t, cfg)
+	again := openCleanup(t, cfg)
+	arrived, release := make(chan struct{}), make(chan struct{})
+	proxy := bucket.ProxyBefore(t, func(req *http.Request) {
+		if req.Method == http.MethodPut {
+			close(arrived)
+			select {
+			case <-release:
+			case <-req.Context().Done():
+			}
+		}
+	}, nil)
+	site.useStorage(t, bucket, proxy)
+	r := site.start(t)
+	id := r.reserve(t)
+	var file object
+	file.body = "abc"
+	check(t, site.admin.QueryRow(t.Context(), "SELECT object_key FROM app.attachment_upload WHERE upload_id=$1", id).Scan(&file.key))
+	reply := r.pending(t, r.put(t, id, file.body))
+	select {
+	case <-arrived:
+	case got := <-reply:
+		t.Fatalf("PUT did not reach storage: %d", got.Status)
+	}
+	r.ageUpload(t, id)
+	for i := range 2 {
+		if i > 0 {
+			site.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now() WHERE upload_id=$1", id)
+		}
+		report, err := worker.Run(t.Context(), 1)
+		check(t, err)
+		if report.Deleted != 1 {
+			t.Fatal("cleanup failed to delete before PUT")
+		}
+	}
+	file.expect(t, bucket, false)
+	close(release)
+	expectProblem(t, <-reply, 410, "upload_expired")
+	file.expect(t, bucket, true)
+	r.send(t, r.confirm(t, id), 410, "upload_expired")
+	site.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now() WHERE upload_id=$1", id)
+	result, err := again.Run(t.Context(), 1)
+	check(t, err)
+	if result.Deleted != 1 {
+		t.Fatal("lost late write after restart")
+	}
+	file.expect(t, bucket, false)
+	check(t, r.Stop())
 }

@@ -14,7 +14,7 @@ import (
 
 func TestNativeClientExample(t *testing.T) {
 	cfg := config(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("versionId") != "snapshot" {
+		if r.URL.Path != "/private-bucket/backups/snapshot" {
 			http.Error(w, "private error", http.StatusForbidden)
 			return
 		}
@@ -23,9 +23,9 @@ func TestNativeClientExample(t *testing.T) {
 	store := openStore(t, cfg)
 
 	unavailable := errors.New("snapshot unavailable")
-	export := func(ctx context.Context, version string, dst io.Writer) error {
+	export := func(ctx context.Context, key string, dst io.Writer) error {
 		out, err := store.Client().GetObject(ctx, &s3.GetObjectInput{
-			Bucket: &cfg.Bucket, Key: aws.String("backups/latest"), VersionId: &version,
+			Bucket: &cfg.Bucket, Key: aws.String("backups/" + key),
 		})
 		if err != nil {
 			return unavailable

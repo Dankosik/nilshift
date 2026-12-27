@@ -116,7 +116,7 @@ paths:
   /v1/uploads/{uploadID}/content:
     put:
       operationId: putUploadContent
-      summary: Verify and bind one private version before confirmation
+      summary: Verify and bind one private object before confirmation
       description: |
         Send the exact bytes reserved by the author, without Content-Encoding
         or an Idempotency-Key. The example accepts opaque bytes of any format.
@@ -147,7 +147,7 @@ paths:
               maxLength: 1048576
       responses:
         '204':
-          description: The verified version is bound or an identical upload was replayed.
+          description: The object was accepted or an identical upload was replayed.
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
@@ -234,7 +234,7 @@ paths:
       operationId: downloadAttachment
       summary: Download a confirmed attachment as current ticket staff
       description: |
-        Send no body or query parameters. Access and the confirmed version
+        Send no body or query parameters. Access and the confirmed object
         are rechecked before sending headers. HEAD performs the same checks.
         Range is ignored. Discard incomplete downloads and retry the full GET.
       security:

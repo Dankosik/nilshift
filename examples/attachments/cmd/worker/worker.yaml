@@ -13,5 +13,5 @@ S3:
   AccessKeyIDFile: /config/worker_access
   SecretAccessKeyFile: /config/worker_secret
   RequestTimeoutMillis: 2000
-DeleteVersions: false
+DeleteObjects: false
 HistoryVerified: false

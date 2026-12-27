@@ -32,7 +32,7 @@ Start with what must survive a successful commit. A file importer that finishes 
 | Require every transition in sequence | The product owns predecessor checks, recovery of gaps and progress after restart. Choose a [delivery contract](architecture/messaging.md#ordering-and-mixed-release-evolution) before publishing |
 | End-user sign-in | OIDC/OAuth2 Bearer verification for APIs and browser OIDC sessions for web apps, wired through the server's fail-closed auth boundary |
 | Overlapping public reads | Share bounded local loads across equivalent requests. Add Valkey only for small projections that may lag behind a commit |
-| Private attachments | Bounded HTTP bodies and a [versioned object store](architecture/attachments.md). The product owns access, confirmation and cleanup decisions in PostgreSQL |
+| Private attachments | Bounded HTTP bodies and [immutable object storage](architecture/attachments.md). The product owns access, confirmation and cleanup decisions in PostgreSQL |
 | Read a finite response from a configured provider | Shared HTTPS client, provider-specific routes and response validation |
 | Common external SaaS (email, payments) | Thin provider adapters over official SDKs or standard protocols with explicit delivery and reconciliation rules |
 

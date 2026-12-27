@@ -36,12 +36,12 @@ For Payments, verify the restored [settlement mode](README.md#payments-settlemen
 
 ### When attachment confirmation rolls back
 
-A restored database can show a verified upload past its deadline even though the customer already received confirmation. The stored version can still match every byte and checksum. Running expiry against that snapshot could turn an accepted file into a deletion candidate.
+A restored database may show an expired deadline for a verified file that the customer already confirmed. Cleanup could permanently delete it. Matching bytes cannot establish the history of confirmation.
 
-1. Isolate the affected bucket and database. Stop API writers, all worker replicas and old deployments. Revoke their access, terminate sessions and account for in-flight object operations before opening the restored database. Keep queued work fenced. A reporting worker can still expire uploads.
-2. Record the uncertain interval, protected scope and person responsible for resolving it. Preserve all versions, including keys without a row. Reconstruct decisions and receipts from a later consistent backup, archived database history or a verified decision journal. Never infer confirmation from matching bytes or ask a client to confirm again.
-3. Check both directions. Read every confirmed version by its recorded identity and verify length and digest. Compare the full object inventory against the database, including noncurrent versions and missing rows. A listing cannot reveal a completely missing key. If restoring bytes assigned a new version, verify the full contents against authoritative evidence before a controlled, recorded change of binding while writers remain isolated.
-4. Keep each unresolved scope closed until its history is complete or the owner explicitly resolves each gap. Verify original confirmation replies and authorized downloads through compatible readers. Review [cleanup candidates](../architecture/attachments.md#rollout-and-rollback) against the reconciled history before restoring deletion privileges. Recheck old queued work and restart only approved processes with fresh credentials.
+1. Isolate the bucket and database. Stop API writers, every worker and old deployments. Revoke their access, terminate sessions and account for in-flight operations. Keep queued work fenced.
+2. Record the uncertain interval, protected scope and person responsible for resolving it. Preserve all objects, including keys without a row. Reconstruct decisions and receipts from a later consistent backup, archived database history or a verified decision journal.
+3. Check both directions. Verify every confirmed key against its recorded length and SHA-256. Compare an authorized inventory against the database. Restore missing or corrupt bytes from an independent backup under isolation. A deleted object has no recoverable previous version in the live bucket.
+4. Keep unresolved scopes closed. Verify original confirmation replies and authorized downloads. Review [cleanup candidates](../architecture/attachments.md#rollout-and-rollback) against reconciled history before restoring deletion privileges. Restart only approved processes with fresh credentials.
 
 ### A signed delivery survives on only one side
 

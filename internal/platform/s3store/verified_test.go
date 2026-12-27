@@ -14,19 +14,8 @@ import (
 	"example.com/backend/internal/platform/s3store"
 )
 
-func reference() s3store.ObjectVersion {
-	return s3store.ObjectVersion{Key: "files/keyCanary", VersionID: "versionCanary+/=", Size: 3, SHA256: sha256.Sum256([]byte("abc"))}
-}
-
-func TestValidVersionID(t *testing.T) {
-	if !s3store.ValidVersionID("opaque+/=") || !s3store.ValidVersionID(strings.Repeat("é", 512)) {
-		t.Fatal("valid version ID rejected")
-	}
-	for _, id := range []string{"", "null", " v", "v ", "v\x00", "\xff", strings.Repeat("é", 513)} {
-		if s3store.ValidVersionID(id) {
-			t.Error("invalid version ID accepted")
-		}
-	}
+func reference() s3store.Object {
+	return s3store.Object{Key: "files/keyCanary", Size: 3, SHA256: sha256.Sum256([]byte("abc"))}
 }
 
 func TestPutAndRead(t *testing.T) {
@@ -37,18 +26,17 @@ func TestPutAndRead(t *testing.T) {
 			!strings.Contains(r.Header.Get("Authorization"), "/us-east-1/s3/") {
 			t.Error("wrong path, credentials or signing region")
 		}
-		w.Header().Set("X-Amz-Version-Id", want.VersionID)
 		switch r.Method {
 		case http.MethodPut:
 			puts.Add(1)
 			body, err := io.ReadAll(r.Body)
-			if err != nil || string(body) != "abc" || r.ContentLength != 3 || r.Header.Get("X-Amz-Checksum-Sha256") != "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=" {
+			if r.Header.Get("If-None-Match") != "*" || err != nil || string(body) != "abc" || r.ContentLength != 3 || r.Header.Get("X-Amz-Checksum-Sha256") != "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=" {
 				t.Error("wrong PUT content, length or SHA-256")
 			}
 		case http.MethodGet:
 			gets.Add(1)
-			if r.URL.Query().Get("versionId") != want.VersionID {
-				t.Error("GET did not select the specified version")
+			if r.URL.Query().Has("versionId") {
+				t.Error("unexpected version")
 			}
 			_, _ = io.WriteString(w, "abc")
 		default:
@@ -63,11 +51,11 @@ func TestPutAndRead(t *testing.T) {
 	input := []byte("abc")
 	got, err := store.PutVerified(t.Context(), want.Key, input)
 	clear(input)
-	if err != nil || got != want || puts.Load() != 1 || gets.Load() != 1 {
-		t.Fatalf("want one PUT and exact verified version: %v", err)
+	if err != nil || got != want || puts.Load() != 1 || gets.Load() != 0 {
+		t.Fatalf("want one conditional PUT: %v", err)
 	}
 	body, err := store.ReadVerified(t.Context(), got, got.Size)
-	if err != nil || string(body) != "abc" || gets.Load() != 2 {
+	if err != nil || string(body) != "abc" || gets.Load() != 1 {
 		t.Fatalf("want complete content: %v", err)
 	}
 }
@@ -76,59 +64,68 @@ func TestRejectInvalidReferenceBeforeNetwork(t *testing.T) {
 	var calls atomic.Int32
 	store := openStore(t, config(t, func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	for _, tc := range []struct {
-		key, version string
-		size, limit  int64
+		key         string
+		size, limit int64
 	}{
-		{"", "v", 1, 1}, {"a/../b", "v", 1, 1}, {"k", "", 1, 1}, {"k", "null", 1, 1}, {"k", "v", -1, 1}, {"k", "v", 2, 1}, {"k", "v", math.MaxInt64, math.MaxInt64},
+		{"", 1, 1}, {"a/../b", 1, 1}, {"k", -1, 1}, {"k", 2, 1}, {"k", math.MaxInt64, math.MaxInt64},
 	} {
-		obj := s3store.ObjectVersion{Key: tc.key, VersionID: tc.version, Size: tc.size}
+		obj := s3store.Object{Key: tc.key, Size: tc.size}
 		if body, err := store.ReadVerified(t.Context(), obj, tc.limit); body != nil || !errors.Is(err, s3store.ErrInvalid) {
 			t.Errorf("invalid reference not rejected: %v", err)
 		}
 	}
-	if obj, err := store.PutVerified(t.Context(), "", nil); obj != (s3store.ObjectVersion{}) || !errors.Is(err, s3store.ErrInvalid) || calls.Load() != 0 {
-		t.Fatal("invalid input reached storage or returned a version")
+	if obj, err := store.PutVerified(t.Context(), "", nil); obj != (s3store.Object{}) || !errors.Is(err, s3store.ErrInvalid) || calls.Load() != 0 {
+		t.Fatal("invalid input reached storage or returned an object")
 	}
 }
 
-func TestPutRequiresVersion(t *testing.T) {
-	for _, id := range []string{"", "null"} {
-		var calls atomic.Int32
-		store := openStore(t, config(t, func(w http.ResponseWriter, _ *http.Request) {
-			calls.Add(1)
-			w.Header().Set("X-Amz-Version-Id", id)
-		}))
-		if obj, err := store.PutVerified(t.Context(), "key", []byte("abc")); obj != (s3store.ObjectVersion{}) || !errors.Is(err, s3store.ErrIntegrity) || calls.Load() != 1 {
-			t.Errorf("unversioned PUT %q published or attempted readback: %v", id, err)
-		}
+func TestRejectUnexpectedStorageResult(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		status int
+		header string
+		want   error
+	}{
+		{"conflict", 409, "", s3store.ErrUnavailable},
+		{"versioning", 200, "X-Amz-Version-Id", s3store.ErrIntegrity},
+		{"checksum", 200, "X-Amz-Checksum-Sha256", s3store.ErrIntegrity},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPut {
+					t.Error("unexpected read")
+				}
+				if test.header != "" {
+					w.Header().Set(test.header, "unexpected")
+				}
+				w.WriteHeader(test.status)
+			}))
+			if obj, err := store.PutVerified(t.Context(), "key", []byte("abc")); obj != (s3store.Object{}) || !errors.Is(err, test.want) {
+				t.Fatalf("invalid result: %v", err)
+			}
+		})
 	}
 }
 
 func TestReadbackFailures(t *testing.T) {
 	want := reference()
 	for _, tc := range []struct {
-		name, version, length, body string
+		name, length, body string
 	}{
-		{"wrong version", "later", "3", "abc"},
-		{"empty version", "", "3", "abc"},
-		{"null version", "null", "3", "abc"},
-		{"false length", want.VersionID, "4", "abc"},
-		{"truncated", want.VersionID, "3", "ab"},
-		{"extra byte", want.VersionID, "", "abcd"},
-		{"wrong hash", want.VersionID, "3", "xyz"},
+		{"false length", "4", "abc"},
+		{"truncated", "3", "ab"},
+		{"extra byte", "", "abcd"},
+		{"wrong hash", "3", "xyz"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var gets atomic.Int32
 			store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodPut {
-					w.Header().Set("X-Amz-Version-Id", want.VersionID)
+					w.WriteHeader(http.StatusPreconditionFailed)
+					_, _ = io.WriteString(w, "<Error><Code>PreconditionFailed</Code></Error>")
 					return
 				}
 				gets.Add(1)
-				if r.URL.Query().Get("versionId") != want.VersionID {
-					t.Error("GET fell back to latest")
-				}
-				w.Header().Set("X-Amz-Version-Id", tc.version)
 				if tc.length != "" {
 					w.Header().Set("Content-Length", tc.length)
 				}
@@ -137,7 +134,7 @@ func TestReadbackFailures(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, tc.body)
 			}))
-			if obj, err := store.PutVerified(t.Context(), want.Key, []byte("abc")); obj != (s3store.ObjectVersion{}) || err == nil {
+			if obj, err := store.PutVerified(t.Context(), want.Key, []byte("abc")); obj != (s3store.Object{}) || err == nil {
 				t.Fatal("published despite readback failure")
 			}
 			if body, err := store.ReadVerified(t.Context(), want, 10); body != nil || err == nil || gets.Load() != 2 {
@@ -151,7 +148,6 @@ func TestBoundedReadReleasesConnection(t *testing.T) {
 	obj := reference()
 	released := make(chan struct{})
 	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Amz-Version-Id", obj.VersionID)
 		_, _ = io.WriteString(w, "abcd")
 		if err := http.NewResponseController(w).Flush(); err != nil {
 			t.Error(err)
@@ -170,5 +166,24 @@ func TestBoundedReadReleasesConnection(t *testing.T) {
 	case <-released:
 	case <-time.After(time.Second):
 		t.Error("request not released")
+	}
+}
+
+func TestVersionedBucketCannotPassOnReplay(t *testing.T) {
+	obj := reference()
+	store := openStore(t, config(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = io.WriteString(w, "<Error><Code>PreconditionFailed</Code></Error>")
+			return
+		}
+		w.Header().Set("X-Amz-Version-Id", "unexpected")
+		_, _ = io.WriteString(w, "abc")
+	}))
+	if got, err := store.PutVerified(t.Context(), obj.Key, []byte("abc")); got != (s3store.Object{}) || !errors.Is(err, s3store.ErrIntegrity) {
+		t.Errorf("accepted versioned replay: %v", err)
+	}
+	if got, err := store.ReadVerified(t.Context(), obj, 3); got != nil || !errors.Is(err, s3store.ErrIntegrity) {
+		t.Errorf("accepted versioned download: %v", err)
 	}
 }

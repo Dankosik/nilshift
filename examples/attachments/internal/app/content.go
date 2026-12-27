@@ -71,14 +71,14 @@ func (s *server) finishUpload(parent context.Context, caller identity.Access, id
 		case state == api.Verified || state == api.Confirmed:
 			return struct{}{}, false, nil
 		}
-		object, uploaded := seen.UploadedVersion()
+		object, uploaded := seen.UploadedObject()
 		if !uploaded {
 			return struct{}{}, false, fileflow.ErrBindingChanged
 		}
 		tag, err := tx.Exec(ctx, `UPDATE app.attachment_upload
- SET state='verified',version_id=$2,size=$3,sha256=$4
- WHERE upload_id=$1 AND state='open' AND expires_at > clock_timestamp() AND object_key=$5 AND expected_size=$3 AND expected_sha256=$4`,
-			id, object.VersionID, object.Size, object.SHA256[:], object.Key)
+ SET state='verified'
+ WHERE upload_id=$1 AND state='open' AND expires_at > clock_timestamp() AND object_key=$2 AND expected_size=$3 AND expected_sha256=$4`,
+			id, object.Key, object.Size, object.SHA256[:])
 		if err != nil {
 			return struct{}{}, false, err
 		}

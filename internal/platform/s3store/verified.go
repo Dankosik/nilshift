@@ -14,7 +14,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 
 	"example.com/backend/internal/platform/service/strict"
@@ -24,95 +23,77 @@ var (
 	ErrInvalid     = errors.New("invalid object or size limit")
 	ErrUnavailable = errors.New("storage unavailable")
 	ErrIntegrity   = errors.New("object integrity failure")
-	ErrNotFound    = errors.New("version not found")
+	ErrNotFound    = errors.New("object not found")
 )
 
-type ObjectVersion struct {
-	Key       string
-	VersionID string
-	Size      int64
-	SHA256    [sha256.Size]byte
+type Object struct {
+	Key    string
+	Size   int64
+	SHA256 [sha256.Size]byte
 }
 
-func (ObjectVersion) String() string       { return "[redacted]" }
-func (ObjectVersion) GoString() string     { return "s3store.ObjectVersion{[redacted]}" }
-func (ObjectVersion) LogValue() slog.Value { return slog.StringValue("[redacted]") }
-
-func (s *Store) CheckVersioning(ctx context.Context) error {
-	if s == nil || s.sdk == nil {
-		return ErrConfig
-	}
-	out, err := s.sdk.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: &s.bucket})
-	if err != nil {
-		return fmt.Errorf("s3 versioning: %w", classify(ctx, err))
-	}
-	if out.Status != types.BucketVersioningStatusEnabled {
-		return fmt.Errorf("s3 versioning disabled: %w", ErrUnavailable)
-	}
-	return nil
-}
+func (Object) String() string       { return "[redacted]" }
+func (Object) GoString() string     { return "s3store.Object{[redacted]}" }
+func (Object) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func validKey(key string) bool {
 	return strict.CleanBounded(key, 1024) && fs.ValidPath(key) && key != "."
 }
 
-func ValidVersionID(id string) bool {
-	return strict.CleanBounded(id, 1024) && id != "null"
-}
-
-func (s *Store) PutVerified(ctx context.Context, key string, body []byte) (ObjectVersion, error) {
+func (s *Store) PutVerified(ctx context.Context, key string, body []byte) (Object, error) {
 	if s == nil || s.sdk == nil {
-		return ObjectVersion{}, ErrConfig
+		return Object{}, ErrConfig
 	}
 	if !validKey(key) {
-		return ObjectVersion{}, fmt.Errorf("s3 put: %w", ErrInvalid)
+		return Object{}, fmt.Errorf("s3 put: %w", ErrInvalid)
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return ObjectVersion{}, fmt.Errorf("s3 put: %w", err)
+		return Object{}, fmt.Errorf("s3 put: %w", err)
 	}
-	obj := ObjectVersion{Key: key, Size: int64(len(body)), SHA256: sha256.Sum256(body)}
+	obj := Object{Key: key, Size: int64(len(body)), SHA256: sha256.Sum256(body)}
+	digest := base64.StdEncoding.EncodeToString(obj.SHA256[:])
 	out, err := s.sdk.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: &s.bucket, Key: &key, ContentLength: &obj.Size, Body: bytes.NewReader(bytes.Clone(body)),
-		ChecksumSHA256: aws.String(base64.StdEncoding.EncodeToString(obj.SHA256[:])),
+		IfNoneMatch: aws.String("*"), ChecksumSHA256: &digest,
 	})
 	if err != nil {
-		return ObjectVersion{}, fmt.Errorf("s3 put: %w", classify(ctx, err))
-	}
-	obj.VersionID = aws.ToString(out.VersionId)
-	if !ValidVersionID(obj.VersionID) {
-		return ObjectVersion{}, fmt.Errorf("s3 put: %w", ErrIntegrity)
-	}
-	if _, err := s.readAndVerifyVersion(ctx, obj); err != nil {
-		return ObjectVersion{}, fmt.Errorf("s3 put verification: %w", err)
+		if api, ok := errors.AsType[smithy.APIError](err); !ok || api.ErrorCode() != "PreconditionFailed" {
+			return Object{}, fmt.Errorf("s3 put: %w", classify(ctx, err))
+		}
+		if _, err := s.readAndVerify(ctx, obj); err != nil {
+			return Object{}, fmt.Errorf("s3 put verification: %w", err)
+		}
+	} else if aws.ToString(out.VersionId) != "" || out.ChecksumSHA256 != nil && *out.ChecksumSHA256 != digest {
+		return Object{}, fmt.Errorf("s3 put: %w", ErrIntegrity)
 	}
 	return obj, nil
 }
 
-func (s *Store) ReadVerified(ctx context.Context, obj ObjectVersion, maxBytes int64) ([]byte, error) {
+func (s *Store) ReadVerified(ctx context.Context, obj Object, maxBytes int64) ([]byte, error) {
 	if s == nil || s.sdk == nil {
 		return nil, ErrConfig
 	}
-	if !validKey(obj.Key) || !ValidVersionID(obj.VersionID) || maxBytes <= 0 || obj.Size < 0 || obj.Size > maxBytes || obj.Size >= math.MaxInt {
+	if !validKey(obj.Key) || maxBytes <= 0 || obj.Size < 0 || obj.Size > maxBytes || obj.Size >= math.MaxInt {
 		return nil, fmt.Errorf("s3 read: %w", ErrInvalid)
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	body, err := s.readAndVerifyVersion(ctx, obj)
+	body, err := s.readAndVerify(ctx, obj)
 	if err != nil {
 		return nil, fmt.Errorf("s3 read: %w", err)
 	}
 	return body, nil
 }
 
-func (s *Store) readAndVerifyVersion(ctx context.Context, obj ObjectVersion) ([]byte, error) {
-	out, err := s.sdk.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &obj.Key, VersionId: &obj.VersionID})
+func (s *Store) readAndVerify(ctx context.Context, obj Object) ([]byte, error) {
+	out, err := s.sdk.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &obj.Key})
 	if err != nil {
 		return nil, classify(ctx, err)
 	}
 	defer func() { _ = out.Body.Close() }()
-	if aws.ToString(out.VersionId) != obj.VersionID || (out.ContentLength != nil && *out.ContentLength != obj.Size) {
+	if aws.ToString(out.VersionId) != "" || out.ContentLength != nil && *out.ContentLength != obj.Size {
 		return nil, ErrIntegrity
 	}
 	body, err := io.ReadAll(io.LimitReader(out.Body, obj.Size+1))
@@ -128,6 +109,28 @@ func (s *Store) readAndVerifyVersion(ctx context.Context, obj ObjectVersion) ([]
 	return body, nil
 }
 
+func (s *Store) Delete(ctx context.Context, key string) error {
+	if s == nil || s.sdk == nil {
+		return ErrConfig
+	}
+	if !validKey(key) {
+		return ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	out, err := s.sdk.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &s.bucket, Key: &key})
+	if err != nil {
+		return fmt.Errorf("s3 delete: %w", classify(ctx, err))
+	}
+	if aws.ToBool(out.DeleteMarker) || aws.ToString(out.VersionId) != "" {
+		return ErrIntegrity
+	}
+	return nil
+}
+
 func classify(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -137,7 +140,7 @@ func classify(ctx context.Context, err error) error {
 	}
 	if api, ok := errors.AsType[smithy.APIError](err); ok {
 		switch api.ErrorCode() {
-		case "NoSuchKey", "NoSuchVersion":
+		case "NoSuchKey":
 			return ErrNotFound
 		case "BadDigest":
 			return ErrIntegrity
