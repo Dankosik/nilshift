@@ -86,8 +86,8 @@ func (l Local) Prepare(_ context.Context, cfg Config, life *proc.Scope) (jobs.As
 	if err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-		return l.Assemble(ctx, pool, prepared, life)
+	return func(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+		return l.Assemble(ctx, pool, prepared)
 	}, nil
 }
 
@@ -101,19 +101,19 @@ func (l Local) RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config
 }
 
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) error {
-	return (jobs.Runner{BeforeIntake: l.BeforeIntake}).RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-		return l.assemble(startup, pool, sender, maxWorkers, sendTimeout, life)
+	return (jobs.Runner{BeforeIntake: l.BeforeIntake}).RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+		return l.assemble(startup, pool, sender, maxWorkers, sendTimeout)
 	})
 }
 
-func (l Local) Assemble(ctx context.Context, pool *pgxpool.Pool, prepared Prepared, life *proc.Scope) (*jobs.Registry, error) {
+func (l Local) Assemble(ctx context.Context, pool *pgxpool.Pool, prepared Prepared) (*jobs.Registry, error) {
 	if prepared.Sender == nil {
 		return nil, jobs.ErrRegistry
 	}
-	return l.assemble(ctx, pool, prepared.Sender, prepared.WorkerCount, prepared.Sender.Timeout(), life)
+	return l.assemble(ctx, pool, prepared.Sender, prepared.WorkerCount, prepared.Sender.Timeout())
 }
 
-func (l Local) assemble(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration, life *proc.Scope) (*jobs.Registry, error) {
+func (l Local) assemble(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) (*jobs.Registry, error) {
 	if !l.valid() {
 		return nil, jobs.ErrRegistry
 	}
@@ -124,5 +124,5 @@ func (l Local) assemble(ctx context.Context, pool *pgxpool.Pool, sender mailwork
 		BeforeMarkSentTx: l.BeforeMarkSentTx,
 		SendTimeout:      sendTimeout,
 	}
-	return mailworker.Assemble(ctx, w, maxWorkers, life, l.CheckAccess, l.Register)
+	return mailworker.Assemble(ctx, w, maxWorkers, l.CheckAccess, l.Register)
 }

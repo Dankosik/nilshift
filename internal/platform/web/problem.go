@@ -17,28 +17,24 @@ var problemCodes = map[int]string{
 	http.StatusGone:                  "gone",
 	http.StatusRequestEntityTooLarge: "too_large",
 	http.StatusUnsupportedMediaType:  "unsupported_media_type",
+	http.StatusUnprocessableEntity:   "unprocessable_entity",
+	http.StatusTooManyRequests:       "rate_limited",
 	http.StatusInternalServerError:   "internal",
 	http.StatusBadGateway:            "invalid_reply",
 	http.StatusServiceUnavailable:    "unavailable",
 	http.StatusGatewayTimeout:        "timeout",
 }
 
-type statusError interface {
-	error
-	HTTPStatus() int
-}
-
 type StatusError int
 
-func (s StatusError) Error() string   { return http.StatusText(int(s)) }
-func (s StatusError) HTTPStatus() int { return int(s) }
+func (s StatusError) Error() string { return http.StatusText(int(s)) }
 
 func Error(w http.ResponseWriter, err error) {
-	status := http.StatusInternalServerError
-	if problem, ok := errors.AsType[statusError](err); ok {
-		status = problem.HTTPStatus()
+	if status, ok := errors.AsType[StatusError](err); ok {
+		Problem(w, int(status))
+		return
 	}
-	Problem(w, status)
+	Problem(w, http.StatusInternalServerError)
 }
 
 func Problem(w http.ResponseWriter, status int) {
@@ -47,10 +43,6 @@ func Problem(w http.ResponseWriter, status int) {
 
 func OutcomeUnknown(w http.ResponseWriter) {
 	WriteProblem(w, http.StatusInternalServerError, "outcome_unknown", "Retry only the original request with the same operation key")
-}
-
-func InvalidCursor(w http.ResponseWriter) {
-	WriteProblem(w, http.StatusBadRequest, "invalid_cursor", "Restart from the first page")
 }
 
 func IdempotencyPayloadMismatch(w http.ResponseWriter) {
@@ -63,14 +55,6 @@ func IdempotencyInProgress(w http.ResponseWriter) {
 
 func VersionConflict(w http.ResponseWriter) {
 	WriteProblem(w, http.StatusConflict, "version_conflict", "Check the latest version before retrying")
-}
-
-func Conflict(w http.ResponseWriter, code, title string) {
-	WriteProblem(w, http.StatusConflict, code, title)
-}
-
-func RateLimited(w http.ResponseWriter) {
-	WriteProblem(w, http.StatusTooManyRequests, "rate_limited", http.StatusText(http.StatusTooManyRequests))
 }
 
 func DependencyUnavailable(w http.ResponseWriter) {

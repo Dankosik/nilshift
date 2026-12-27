@@ -13,7 +13,7 @@ import (
 	"example.com/backend/internal/platform/cursor"
 )
 
-const maxTokenLength = 154
+const MaxTokenLength = 154
 
 type Binding struct {
 	Operation string    `json:"operation"`
@@ -40,9 +40,6 @@ func (p Reservations) List(ctx context.Context, member svc.Staff, size int, toke
 	binding := For(member)
 	var after *uuid.UUID
 	if token != "" {
-		if len(token) > maxTokenLength {
-			return ownerapi.ReservationPage{}, handler.ErrInvalidCursor
-		}
 		id, err := p.Cursors.Open(token, binding)
 		if errors.Is(err, cursor.ErrInvalid) {
 			return ownerapi.ReservationPage{}, handler.ErrInvalidCursor
@@ -60,8 +57,8 @@ func (p Reservations) List(ctx context.Context, member svc.Staff, size int, toke
 	if len(rows) > size {
 		rows = rows[:size]
 		next, err := p.Cursors.Issue(rows[size-1].ID, binding, time.Now().Add(15*time.Minute))
-		if err != nil || len(next) > maxTokenLength {
-			return ownerapi.ReservationPage{}, cursor.ErrIssue
+		if err != nil {
+			return ownerapi.ReservationPage{}, err
 		}
 		page.NextPageToken = &next
 	}

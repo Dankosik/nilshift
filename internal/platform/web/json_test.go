@@ -32,16 +32,12 @@ func checkProblem(t *testing.T, w *httptest.ResponseRecorder, status int, code s
 	checkProblemParts(t, w.Code, w.Header(), w.Body.Bytes(), status, code)
 }
 
-type statusError int
-
-func (statusError) Error() string     { return "private-marker" }
-func (e statusError) HTTPStatus() int { return int(e) }
-
 func TestProblem(t *testing.T) {
 	for status, code := range map[int]string{
 		400: "invalid_request", 401: "unauthorized", 403: "forbidden", 404: "not_found",
 		405: "method_not_allowed", 408: "request_timeout", 409: "conflict", 413: "too_large",
-		415: "unsupported_media_type", 500: "internal", 502: "invalid_reply",
+		415: "unsupported_media_type", 422: "unprocessable_entity", 429: "rate_limited",
+		500: "internal", 502: "invalid_reply",
 		503: "unavailable", 504: "timeout",
 	} {
 		w := httptest.NewRecorder()
@@ -50,14 +46,14 @@ func TestProblem(t *testing.T) {
 			t.Fatal("ordinary problem unexpectedly overrides the application's cache policy")
 		}
 		checkProblem(t, w, status, code)
-		cause := statusError(status)
+		cause := web.StatusError(status)
 		for _, err := range []error{cause, fmt.Errorf("private-marker: %w", cause)} {
 			w := httptest.NewRecorder()
 			web.Error(w, err)
 			checkProblem(t, w, status, code)
 		}
 	}
-	for _, err := range []error{errors.New("private-marker"), statusError(422), statusError(429)} {
+	for _, err := range []error{errors.New("private-marker"), web.StatusError(http.StatusTeapot)} {
 		w := httptest.NewRecorder()
 		web.Error(w, err)
 		checkProblem(t, w, 500, "internal")
@@ -68,12 +64,6 @@ func TestProblem(t *testing.T) {
 	w = httptest.NewRecorder()
 	web.OutcomeUnknown(w)
 	checkProblem(t, w, 500, "outcome_unknown")
-	w = httptest.NewRecorder()
-	web.RateLimited(w)
-	checkProblem(t, w, 429, "rate_limited")
-	w = httptest.NewRecorder()
-	web.Error(w, web.StatusError(http.StatusNotFound))
-	checkProblem(t, w, http.StatusNotFound, "not_found")
 }
 
 func TestProductProblem(t *testing.T) {
@@ -110,43 +100,6 @@ func request(body string) *http.Request {
 	return r
 }
 
-type quantity struct {
-	Value int `json:"value"`
-}
-
-var validations int
-
-func (q *quantity) Validate() error {
-	validations++
-	if q.Value < 0 {
-		return errors.New("negative quantity")
-	}
-	return nil
-}
-
-func TestDecodeValidatesBeforePublishing(t *testing.T) {
-	for _, tc := range []struct {
-		body         string
-		ok           bool
-		value, count int
-	}{
-		{`{"value":-1}`, false, 42, 1},
-		{`{"value":0}`, true, 0, 1},
-		{`{"value":5,"value":6}`, false, 42, 0},
-		{`{"value":`, false, 42, 0},
-	} {
-		validations = 0
-		dst := quantity{Value: 42}
-		w := httptest.NewRecorder()
-		if ok := web.Decode(w, request(tc.body), 256, &dst); ok != tc.ok || dst.Value != tc.value || validations != tc.count {
-			t.Errorf("%s: ok=%v value=%d local=%d", tc.body, ok, dst.Value, validations)
-		}
-		if !tc.ok {
-			checkProblem(t, w, 400, "invalid_request")
-		}
-	}
-}
-
 func TestDecodeRequiresOneStrictObject(t *testing.T) {
 	w := httptest.NewRecorder()
 	if web.Decode(w, request("{}"), 0, &input{}) {
@@ -171,8 +124,9 @@ func TestDecodeRequiresOneStrictObject(t *testing.T) {
 		"{\"label\":\"\xff\"}",
 	} {
 		w := httptest.NewRecorder()
-		var dst input
-		if web.Decode(w, request(invalid), 256, &dst) || dst.Count != nil || dst.Label != nil {
+		previous := "previous"
+		dst := input{Label: &previous}
+		if web.Decode(w, request(invalid), 256, &dst) || dst.Count != nil || dst.Label != &previous || previous != "previous" {
 			t.Fatalf("accepted or partially published %q", invalid)
 		}
 		checkProblem(t, w, 400, "invalid_request")

@@ -99,7 +99,7 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	}
 	switch {
 	case errors.Is(err, svc.ErrResendLimited):
-		web.RateLimited(w)
+		web.Problem(w, http.StatusTooManyRequests)
 	case errors.Is(err, svc.ErrForbidden):
 		web.Problem(w, http.StatusForbidden)
 	case errors.Is(err, svc.ErrNotFound):

@@ -95,7 +95,7 @@ func (s authSuite) testBrowserTelemetryDistinguishesDenialOutageAndRecovery(t *t
 	}
 	for _, wantMetric := range []string{
 		session + "|401|unauthorized",
-		"unmatched|403|forbidden",
+		"|403|forbidden",
 		"/auth/backchannel-logout|400|invalid_request",
 		session + "|503|dependency_unavailable",
 		session + "|200|",

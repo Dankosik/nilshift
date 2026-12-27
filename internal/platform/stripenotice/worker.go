@@ -99,7 +99,22 @@ func (w worker) apply(ctx context.Context, tx pgx.Tx, job *river.Job[ingest.Args
 	switch d.Kind {
 	case payworker.DecisionConflict, payworker.DecisionBlocked:
 		return ingest.Blocked("payment_dispute", b.PaymentID), nil
-	case payworker.DecisionAlreadyApplied:
+	case payworker.DecisionAlreadyApplied, payworker.DecisionStale:
+		var disputed, confirmed bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$1),
+            EXISTS (SELECT FROM app.payment_facts f JOIN app.payments p USING(payment_id)
+                WHERE f.payment_id=$1 AND f.event_id=$2 AND f.outcome=p.status
+                AND f.provider_name=$3 AND f.provider_charge_id=$4)`,
+			b.PaymentID, d.EventID, result.ProviderName, result.ProviderChargeID).Scan(&disputed, &confirmed)
+		if err != nil {
+			return ingest.Decision{}, err
+		}
+		if disputed {
+			return ingest.Blocked("payment_dispute", b.PaymentID), nil
+		}
+		if !confirmed {
+			return ingest.Blocked("status_unconfirmed", b.PaymentID), nil
+		}
 		if n.Type == stripe.EventProcessing {
 			receiptOutcome = payworker.DecisionStale
 		}
@@ -110,7 +125,6 @@ func (w worker) apply(ctx context.Context, tx pgx.Tx, job *river.Job[ingest.Args
 			}
 			return ingest.Blocked("status_unconfirmed", b.PaymentID), nil
 		}
-	case payworker.DecisionStale:
 	default:
 		return ingest.Decision{}, payworker.ErrUnconfirmed
 	}

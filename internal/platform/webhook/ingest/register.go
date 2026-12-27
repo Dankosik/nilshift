@@ -65,7 +65,7 @@ func register[T any](ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx
 		if err := rows.Scan(&c.hash, &c.version, &c.projection); err != nil {
 			return "", false, err
 		}
-		if matches(c, n, hash, equivalent) || (n.Status == Unsubscribed && c.version == 0) {
+		if matches(c, n, hash, equivalent) {
 			return "conflict_repeat", false, nil
 		}
 	}

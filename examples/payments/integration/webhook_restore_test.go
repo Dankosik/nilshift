@@ -33,6 +33,7 @@ func TestStripeIndependentRestore(t *testing.T) {
 	f := stripeWebhook(t, true)
 	service, err := svc.NewStripe(f.app, f.source.AccountID)
 	check(t, err)
+	check(t, service.CheckStartup(ctx))
 	actor := svc.Actor{TenantID: uuid.New().String(), PrincipalID: uuid.New().String()}
 	key := uuid.New().String()
 	request := svc.StartRequest{
@@ -125,6 +126,7 @@ func TestStripeIndependentRestore(t *testing.T) {
 	}
 	service, err = svc.NewStripe(openPool(t, "paystripe", f.cluster.Config("paystripe_app")), f.source.AccountID)
 	check(t, err)
+	check(t, service.CheckStartup(ctx))
 	if replay, status, err := service.StartPayment(ctx, actor, key, request); err != nil || status != idempotency.OutcomeReplayed || replay != saved {
 		t.Fatalf("lost payment receipt: %s %v", status, err)
 	}

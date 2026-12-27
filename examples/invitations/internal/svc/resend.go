@@ -101,7 +101,7 @@ func (inv Invitations) CheckSchemaWithResend(ctx context.Context) error {
 		return err
 	}
 	start := time.Now()
-	err := postgres.CheckPredicate(ctx, inv.DB, resendSchemaSQL)
+	err := postgres.CheckAccess(ctx, inv.DB, resendSchemaSQL)
 	if err == nil {
 		_, err = inv.DB.Exec(ctx, "EXPLAIN "+claimResendSQL, nil)
 	}

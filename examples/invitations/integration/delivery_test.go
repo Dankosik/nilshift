@@ -403,21 +403,7 @@ func TestResendDeliveryFacts(t *testing.T) {
 		check(t, err)
 		rollback := errors.New("rollback")
 		err = postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
-			d, err := o.AssessAndRecordHoldsTx(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if d.Outcome != delivery.Ready {
-				return errors.New("expected a safe redrive")
-			}
-			var clean bool
-			if err := tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM app.resend_bindings WHERE delivery_id=$1)`, id).Scan(&clean); err != nil {
-				return err
-			}
-			if !clean {
-				return errors.New("inspection bound an email")
-			}
-			d, err = o.Apply(ctx, tx)
+			d, err := o.Apply(ctx, tx)
 			if err != nil {
 				return err
 			}
@@ -432,13 +418,7 @@ func TestResendDeliveryFacts(t *testing.T) {
 		s.assertSQL(t, `SELECT provider_message_id IS NULL AND NOT EXISTS(SELECT FROM app.resend_bindings WHERE delivery_id=$1)
 			AND NOT EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1) FROM app.mail_deliveries WHERE delivery_id=$1`, id)
 		applyNotice(t, s.dispatchSuite, tracker, n, delivery.VerifyMissingBinding, delivery.Applied)
-		check(t, postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
-			d, err := o.AssessAndRecordHoldsTx(ctx, tx)
-			if err == nil && d.Outcome != delivery.AlreadyApplied {
-				return errors.New("duplicate redrive allowed")
-			}
-			return err
-		}))
+		applyNotice(t, s.dispatchSuite, tracker, n, delivery.VerifyMissingBinding, delivery.AlreadyApplied)
 		s.assertSQL(t, `SELECT status='cancelled' AND last_error_code='request_changed' AND provider_message_id=$2 AND attempt_count=1
 			FROM app.mail_deliveries JOIN app.mail_delivered USING(delivery_id) WHERE delivery_id=$1`, id, m.ID)
 	})

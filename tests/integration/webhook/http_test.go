@@ -131,7 +131,13 @@ func (db database) matrix(t *testing.T) {
 	expect(t, s, request(ctx, s, strings.Repeat("x", limit+1)), 413, "too_large")
 	expect(t, s, request(ctx, s, strings.Replace(body, "pi_123", "wrong", 1)), 503, "unavailable")
 	unknown := strings.Replace(body, "v1.payment_intent.processing", "other", 1)
+	unsigned := request(ctx, s, unknown)
+	unsigned.Header.Del("Stripe-Signature")
+	expect(t, s, unsigned, 400, "invalid_request")
+	db.exec(t, "REVOKE SELECT ON app.webhook_events FROM hooks_app")
 	expect(t, s, request(ctx, s, unknown), 200, "")
+	expect(t, s, request(ctx, s, body), 503, "unavailable")
+	db.exec(t, "GRANT SELECT ON app.webhook_events TO hooks_app")
 	db.assert(t, `SELECT NOT EXISTS(SELECT FROM app.webhook_events) AND NOT EXISTS(SELECT FROM app.river_job)`)
 	expect(t, s, request(ctx, s, body), 200, "")
 	expect(t, s, request(ctx, s, " "+body), 200, "")
@@ -142,7 +148,7 @@ func (db database) matrix(t *testing.T) {
 	db.assert(t, `SELECT e.state='blocked' AND c.event_type='v1.payment_intent.succeeded' AND c.projection IS NULL
         FROM app.webhook_events e JOIN app.webhook_conflicts c ON e.id=c.receipt_id`)
 	expect(t, s, request(ctx, s, unknown), 200, "")
-	db.assert(t, `SELECT count(*)=2 AND bool_or(c.event_type='other') AND bool_and(c.resolved_at IS NULL)
+	db.assert(t, `SELECT count(*)=1 AND bool_and(c.event_type='v1.payment_intent.succeeded' AND c.resolved_at IS NULL)
         FROM app.webhook_events e JOIN app.webhook_conflicts c ON e.id=c.receipt_id`)
 
 	s.Close()
