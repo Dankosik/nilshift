@@ -154,22 +154,27 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 			}
 		}
 	}
-	if canceled := ctx.Err(); canceled != nil {
-		count(ctx, p.Name, "canceled")
-		return zero, canceled
-	}
-	access := p.Authorize(ctx, key)
-	if canceled := ctx.Err(); canceled != nil {
-		count(ctx, p.Name, "canceled")
-		return zero, canceled
-	}
-	if access != nil {
+	if access := v.authorizeDelivery(ctx, key); access != nil {
 		return zero, access
 	}
 	if err != nil {
 		return zero, err
 	}
 	return value, nil
+}
+
+func (v *View[K, V]) authorizeDelivery(ctx context.Context, key K) error {
+	canceled := ctx.Err()
+	var access error
+	if canceled == nil {
+		access = v.projection.Authorize(ctx, key)
+		canceled = ctx.Err()
+	}
+	if canceled != nil {
+		count(ctx, v.projection.Name, "canceled")
+		return canceled
+	}
+	return access
 }
 
 func (v *View[K, V]) receive(ch <-chan singleflight.Result) {

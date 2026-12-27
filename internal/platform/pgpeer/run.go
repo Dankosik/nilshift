@@ -28,7 +28,7 @@ type (
 	Check         func(context.Context, *pgxpool.Pool) error
 	Register      func(*grpc.Server, *pgxpool.Pool)
 	Prepare       func(context.Context, *proc.Scope) (PreparedDelegation, error)
-	serverBuilder func(context.Context, *proc.Scope, func(*grpc.Server), peer.ServerOption, peer.ServerOption) (*peer.Server, error)
+	serverBuilder func(context.Context, *proc.Scope, func(*grpc.Server), ...peer.ServerOption) (*peer.Server, error)
 )
 
 type PreparedDelegation struct {
@@ -63,8 +63,8 @@ type runOptions struct {
 
 func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, register Register) error {
 	common := runOptions{postgres: c.Postgres, name: opts.Name, open: opts.Open, preflight: opts.Preflight}
-	return run(ctx, common, readinessCheck, register, func(_ context.Context, _ *proc.Scope, mount func(*grpc.Server), ready, drain peer.ServerOption) (*peer.Server, error) {
-		return peerapi.Service(c.RPC, opts.Methods, mount, ready, drain)
+	return run(ctx, common, readinessCheck, register, func(_ context.Context, _ *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
+		return peerapi.Service(c.RPC, opts.Methods, mount, serverOpts...)
 	})
 }
 
@@ -73,12 +73,13 @@ func RunDelegated(ctx context.Context, opts DelegatedOptions, readinessCheck Che
 		return configerr.ErrAssembly
 	}
 	common := runOptions{postgres: opts.Postgres, name: opts.Name, open: opts.Open, preflight: opts.Preflight}
-	return run(ctx, common, readinessCheck, register, func(ctx context.Context, life *proc.Scope, mount func(*grpc.Server), ready, drain peer.ServerOption) (*peer.Server, error) {
+	return run(ctx, common, readinessCheck, register, func(ctx context.Context, life *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
 		policy, err := opts.Prepare(ctx, life)
 		if err != nil {
 			return nil, err
 		}
-		return peer.NewTLSServer(opts.Server, opts.TLS, policy.AllowedPeers, mount, peer.WithUnaryInterceptors(policy.Interceptor), ready, drain)
+		withGuard := append([]peer.ServerOption{peer.WithUnaryInterceptors(policy.Interceptor)}, serverOpts...)
+		return peer.NewTLSServer(opts.Server, opts.TLS, policy.AllowedPeers, mount, withGuard...)
 	})
 }
 
