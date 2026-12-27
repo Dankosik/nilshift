@@ -209,7 +209,7 @@ func (s Subscriber) reason(err error) string {
 	case errors.Is(err, errStartup), errors.Is(err, worker.ErrStartup):
 		return s.logPrefix() + "_failed"
 	case errors.Is(err, worker.ErrDrainTimeout):
-		return worker.ErrDrainTimeout.Error()
+		return "subscriber_drain_timeout"
 	case errors.Is(err, jetstream.ErrDrain):
 		return jetstream.ErrDrain.Error()
 	case errors.Is(err, inbox.ErrPull):
