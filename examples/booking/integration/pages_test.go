@@ -136,7 +136,7 @@ func TestBookingReservationPages(t *testing.T) {
 	read("2", next, 101, 1, false)
 	read("1", next, 101, 1, false)
 
-	codec, err := cursor.New[uuid.UUID, pages.Binding](o.key)
+	codec, err := cursor.New[uuid.UUID, pages.Binding](pages.MaxTokenLength, o.key)
 	check(t, err)
 	binding := pages.Binding{
 		Operation: "listReservations",
@@ -165,7 +165,7 @@ func TestBookingReservationPages(t *testing.T) {
 			Reservations: store,
 			Customer:     func(context.Context) (uuid.UUID, error) { return account, nil },
 		}, pages.Reservations{Store: store}.List)
-		server, err := web.New(service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096}, auth(mux), web.WithNoStore())
+		server, err := web.New(service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096}, auth(mux))
 		check(t, err)
 		assertProblem(t, serveRec(server.ServeHTTP, request()), 500, "internal", "")
 	})
