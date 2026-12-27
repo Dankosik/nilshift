@@ -59,11 +59,11 @@ func (w worker) work(ctx context.Context, job *river.Job[ingest.Args]) error {
 	if errors.Is(err, stripeclient.ErrUnavailable) {
 		return w.retryOrBlock(ctx, job, "status_unavailable", binding.PaymentID)
 	}
-	if result.Status == payworker.StatusInsufficient {
-		return w.retryOrBlock(ctx, job, "status_unconfirmed", binding.PaymentID)
-	}
 	if err != nil {
 		return err
+	}
+	if result.Status == payworker.StatusInsufficient {
+		return w.retryOrBlock(ctx, job, "status_unconfirmed", binding.PaymentID)
 	}
 	return ingest.RunAttempt(ctx, w.pool, job, func(tx pgx.Tx) (ingest.Decision, error) {
 		return w.apply(ctx, tx, job, notice, binding, result)

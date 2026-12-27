@@ -213,7 +213,7 @@ func validateCreateReply(b Binding, intent *stripe.PaymentIntent) error {
 		return payworker.ErrUnconfirmed
 	}
 	if *proof.Live || *proof.Received != 0 || intent.Object != "payment_intent" ||
-		!stripeclient.MatchesCreateParams(intent, b.AmountMinor, b.Currency) || intent.Status != stripe.PaymentIntentStatusRequiresPaymentMethod ||
+		!stripeclient.MatchesCreateTerms(intent, b.AmountMinor, b.Currency) || intent.Status != stripe.PaymentIntentStatusRequiresPaymentMethod ||
 		intent.LatestCharge != nil || intent.PaymentMethod != nil {
 		return ErrBindingConflict
 	}

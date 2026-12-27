@@ -108,7 +108,7 @@ func TestScopedTestKeys(t *testing.T) {
 			if err != nil || intent == nil || intent.ID != "pi_order" {
 				t.Fatalf("create failed to return provider response: %v", err)
 			}
-			if stripeclient.MatchesCreateParams(intent, 1201, "USD") {
+			if stripeclient.MatchesCreateTerms(intent, 1201, "USD") {
 				t.Fatal("mismatched capture method accepted")
 			}
 		}

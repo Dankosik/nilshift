@@ -97,20 +97,26 @@ func (k Key) Open(ctx context.Context, accountID string, transport http.RoundTri
 		MaxNetworkRetries: new(int64),
 	})
 	client := stripe.NewClient(k.value, stripe.WithBackends(backends))
+	if err := verifyAccount(ctx, client, accountID); err != nil {
+		h.CloseIdleConnections()
+		return nil, err
+	}
+	return &Client{sdk: client, http: h, write: k.write}, nil
+}
+
+func verifyAccount(ctx context.Context, client *stripe.Client, accountID string) error {
 	account, err := client.V1Accounts.Retrieve(ctx, nil)
 	if err != nil || account.LastResponse.StatusCode != http.StatusOK {
-		h.CloseIdleConnections()
-		return nil, ErrUnavailable
+		return ErrUnavailable
 	}
 	var identity struct {
 		Object string `json:"object"`
 		ID     string `json:"id"`
 	}
 	if json.Unmarshal(account.LastResponse.RawJSON, &identity) != nil || identity.Object != "account" || identity.ID != accountID {
-		h.CloseIdleConnections()
-		return nil, ErrAccount
+		return ErrAccount
 	}
-	return &Client{sdk: client, http: h, write: k.write}, nil
+	return nil
 }
 
 func (c *Client) CloseIdleConnections() {
@@ -135,7 +141,15 @@ func (c *Client) Create(ctx context.Context, paymentID string, amount int64, cur
 	if c == nil || !c.write || !strict.ValidUUID(paymentID) || amount <= 0 || currency == "" {
 		return nil, ErrAccount
 	}
-	params := createParams(amount, currency)
+	terms := createTerms(amount, currency)
+	params := &stripe.PaymentIntentCreateParams{
+		Amount:                    &terms.amount,
+		Currency:                  &terms.currency,
+		Confirm:                   new(false),
+		ConfirmationMethod:        &terms.confirmationMethod,
+		CaptureMethod:             &terms.captureMethod,
+		AllowedPaymentMethodTypes: []*string{new("card")},
+	}
 	params.SetIdempotencyKey("create:" + paymentID)
 	intent, err := c.sdk.V1PaymentIntents.Create(ctx, params)
 	if err != nil {
@@ -144,17 +158,29 @@ func (c *Client) Create(ctx context.Context, paymentID string, amount int64, cur
 	return intent, nil
 }
 
-func createParams(amount int64, currency string) *stripe.PaymentIntentCreateParams {
-	return &stripe.PaymentIntentCreateParams{
-		Amount: &amount, Currency: new(strings.ToLower(currency)),
-		Confirm: new(false), ConfirmationMethod: new("manual"), CaptureMethod: new("automatic"), AllowedPaymentMethodTypes: []*string{new("card")},
+type intentTerms struct {
+	amount             int64
+	currency           string
+	confirmationMethod string
+	captureMethod      string
+}
+
+func createTerms(amount int64, currency string) intentTerms {
+	return intentTerms{
+		amount:             amount,
+		currency:           strings.ToLower(currency),
+		confirmationMethod: "manual",
+		captureMethod:      "automatic",
 	}
 }
 
-func MatchesCreateParams(intent *stripe.PaymentIntent, amount int64, currency string) bool {
-	params := createParams(amount, currency)
-	return intent.Amount == *params.Amount && string(intent.Currency) == *params.Currency &&
-		string(intent.ConfirmationMethod) == *params.ConfirmationMethod && string(intent.CaptureMethod) == *params.CaptureMethod
+func MatchesCreateTerms(intent *stripe.PaymentIntent, amount int64, currency string) bool {
+	return intentTerms{
+		amount:             intent.Amount,
+		currency:           string(intent.Currency),
+		confirmationMethod: string(intent.ConfirmationMethod),
+		captureMethod:      string(intent.CaptureMethod),
+	} == createTerms(amount, currency)
 }
 
 func (c *Client) Confirm(ctx context.Context, paymentID, intentID string) (*stripe.PaymentIntent, error) {
