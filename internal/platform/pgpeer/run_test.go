@@ -69,32 +69,20 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 	}
 }
 
-func TestDelegatedTLSUsesPreparedPeers(t *testing.T) {
-	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
-	poolError := errors.New("pool open failed")
-	opts := pgpeer.DelegatedOptions{
-		Server: service.Server{ListenOn: "127.0.0.1:1234", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
-		TLS:    peertest.TLSFiles(dir, "server"),
+func TestServerBuildBeforePool(t *testing.T) {
+	opts := pgpeer.ServerOptions{
 		Open: func(context.Context, string, postgres.Config) (*pgxpool.Pool, error) {
-			return nil, poolError
+			t.Fatal("opened database after failed server assembly")
+			return nil, nil
 		},
 	}
 	check := func(context.Context, *pgxpool.Pool) error { t.Fatal("checked without pool"); return nil }
 	register := func(*grpc.Server, *pgxpool.Pool) { t.Fatal("registered without pool") }
-	interceptor := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-		return next(ctx, req)
-	}
-	run := func(peers []string) error {
-		opts.Prepare = func(context.Context, *proc.Scope) (pgpeer.PreparedDelegation, error) {
-			return pgpeer.PreparedDelegation{Interceptor: interceptor, AllowedPeers: peers}, nil
-		}
-		return pgpeer.RunDelegated(t.Context(), opts, check, register)
-	}
-	if got, _ := configerr.Diagnostic(run([]string{"worker.test", "worker.test"})); got != "configuration_invalid component=rpc field=AllowedPeers reason=conflict" {
-		t.Fatalf("duplicate prepared peers: %s", got)
-	}
-	if err := run([]string{"worker.test"}); !errors.Is(err, poolError) {
-		t.Fatalf("valid prepared peers should reach pool open: %v", err)
+	err := pgpeer.RunServer(t.Context(), opts, check, register, func(*proc.Scope, func(*grpc.Server), ...peer.ServerOption) (*peer.Server, error) {
+		return nil, pgpeer.ErrTrust
+	})
+	if !errors.Is(err, pgpeer.ErrTrust) {
+		t.Fatalf("startup = %v", err)
 	}
 }
 

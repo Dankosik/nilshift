@@ -13,7 +13,6 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
@@ -57,9 +56,9 @@ func newTicketRPC(t *testing.T, site *apiFixture) *ticketRPC {
 	t.Cleanup(trust.Close)
 	const secret = "portal-secret-canary"
 	site.provider.EnableTokenExchange(portalID, secret, time.Minute, rpcAudience)
-	exchanger, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
+	exchanger, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
 		ClientID: portalID, ClientSecret: secret, Timeout: time.Second, MaxBytes: 8192,
-		Targets: map[string]delegation.Target{"tickets": {Audience: rpcAudience}},
+		Name: "tickets", Audience: rpcAudience,
 	})
 	tickettest.Check(t, err)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -71,14 +70,9 @@ func newTicketRPC(t *testing.T, site *apiFixture) *ticketRPC {
 		Server: service.Server{ListenOn: addr, TimeoutMillis: 2500, MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 		TLS:    peertest.TLSFiles(dir, "server"), TenantID: tickettest.TenantID, Audience: rpcAudience,
 		Peers: map[string]delegation.PeerPolicy{
-			portalPeer: {ClientID: portalID, Methods: map[string]delegation.Grant{
-				ticketsv1.TicketsService_Reassign_FullMethodName: delegation.RequiresUser,
-				health.Health_Check_FullMethodName:               delegation.ServiceOnly,
-			}},
-			"probe.test": {Methods: map[string]delegation.Grant{health.Health_Check_FullMethodName: delegation.ServiceOnly}},
-			"other.test": {ClientID: "other-api", Methods: map[string]delegation.Grant{
-				ticketsv1.TicketsService_Reassign_FullMethodName: delegation.RequiresUser,
-			}},
+			portalPeer:   {ClientID: portalID, CheckHealth: true, Methods: []string{ticketsv1.TicketsService_Reassign_FullMethodName}},
+			"probe.test": {CheckHealth: true},
+			"other.test": {ClientID: "other-api", Methods: []string{ticketsv1.TicketsService_Reassign_FullMethodName}},
 		},
 	}, trust, svc.Service{Pool: pool})
 	tickettest.Check(t, err)
@@ -113,7 +107,7 @@ func (s *ticketRPC) exchange(t *testing.T, subject string) grpc.CallOption {
 	t.Helper()
 	raw := s.site.provider.SignAccess(t, map[string]any{"sub": subject, "aud": portalID, "scope": "tickets.reassign"})
 	ctx := bearertest.AuthenticatedContext(t, s.trust, identity.Profile{ClientID: s.site.Config.Identity.ClientID, Audience: portalID}, "tickets.reassign", raw)
-	creds, err := s.exchanger.Exchange(ctx, "tickets", "tickets.reassign")
+	creds, err := s.exchanger.Exchange(ctx, "tickets.reassign")
 	tickettest.Check(t, err)
 	return grpc.PerRPCCredentials(creds)
 }

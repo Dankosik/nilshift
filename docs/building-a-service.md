@@ -32,7 +32,7 @@ Start with what must survive a successful commit. A file importer that finishes 
 | Require every transition in sequence | The product owns predecessor checks, recovery of gaps and progress after restart. Choose a [delivery contract](architecture/messaging.md#ordering-and-mixed-release-evolution) before publishing |
 | End-user sign-in | OIDC/OAuth2 Bearer verification for APIs and browser OIDC sessions for web apps, wired through the server's fail-closed auth boundary |
 | Overlapping public reads | Share bounded local loads across equivalent requests. Add Valkey only for small projections that may lag behind a commit |
-| Private attachments | Bounded HTTP bodies and a [versioned object store](architecture/attachments.md). The product owns access, confirmation and cleanup decisions in PostgreSQL |
+| Private attachments | Bounded HTTP bodies and [immutable object storage](architecture/attachments.md). The product owns access, confirmation and cleanup decisions in PostgreSQL |
 | Read a finite response from a configured provider | Shared HTTPS client, provider-specific routes and response validation |
 | Common external SaaS (email, payments) | Thin provider adapters over official SDKs or standard protocols with explicit delivery and reconciliation rules |
 
@@ -73,6 +73,12 @@ The standard runners coordinate startup and shutdown. When supplying your own li
 
 * **Worker startup.** Signal a successful start synchronously, exactly once, before waiting for the worker to stop. This ends the startup budget and determines how the runner reports cleanup failures. If startup fails, return the error without signalling success.
 * **RPC shutdown.** The server delivers the drain notification synchronously, even when startup aborts. Record the absolute shutdown deadline, signal dependent work to stop and return immediately. Wait for that work outside the callback. Calling back into server shutdown or waiting in the callback prevents the server from finishing the transition.
+
+### Keep credentials out of diagnostics
+
+Log a stable event name, an operation reference and a bounded outcome. The logger preserves application keys and group names verbatim. It does not mask a string named `access_token`. Give credential-bearing types a safe structured log representation and keep the typed value intact. Formatting, extracting a field or serializing an enclosing map can bypass that protection. Never pass an entire request, provider response or arbitrary error to the logger.
+
+Test the actual output with a synthetic credential and a useful field that must survive. If adopting the CodeQL checks, copy the log check and its model pack together. Local models resolve against the product module path at scan time. Adapt them when moving packages and add sources for product credentials. Verify the check with a deliberate leak in a disposable copy. The service runs independently of CodeQL. See [ADR 006](decisions/006-observability.md).
 
 ### Prepare a database for a new service
 
@@ -127,13 +133,15 @@ Each replica has an independent budget. New and restarted replicas can start wit
 
 ### Delegate one unary RPC on behalf of a user
 
-At startup, bind the exchange target to the owner's endpoint, expected TLS name and generated client. Keep the audience in the exchange configuration. Verify that only the intended owner can present that TLS identity. The process owns readiness, draining and connection cleanup. Choose the [evidence required for a delegated command](architecture/delegated-commands.md) before mapping failures.
+Expose the owner's HTTP operations directly when one process can own the public contract and the data. Use a [delegated portal](architecture/delegated-portals.md) when a separate service needs to act on the caller's behalf. Workload-only calls use the service RPC profile.
+
+Bind each generated client to one owner address, TLS name and audience at startup. Configure a separate client for each owner. Require issuer discovery with a token endpoint for the portal. Verify that only the intended owner can present that TLS identity. The process owns readiness, draining and connection cleanup. Choose the [evidence required for a delegated command](architecture/delegated-commands.md) before mapping failures.
 
 For writes, require the HTTP timeout to exceed the sum of the portal's response reserve and the owner's write reserve. The configured RPC timeout must also exceed the owner's reserve. Measure both stages under load. Token exchange and the RPC share the remaining HTTP budget, so a slow exchange can still leave too little time.
 
 Check the caller's scopes before decoding and request those same scopes at exchange. Choose write semantics for any operation that can commit a change and read semantics for queries. Layer 2 exchanges the token, isolates outgoing metadata and makes one logical call. Put the original key in the typed request only for the same operation. The owner verifies the peer, method and user, then checks current access before acting or disclosing a saved result or mismatch. The portal handles domain conflicts and validates the reply before reporting success.
 
-A read timeout returns 504. A write timeout returns 504 only with proof that the client stopped before dispatch or the owner confirmed no commit. Otherwise return 500 with `outcome_unknown`. A refusal settles only this attempt. For different semantics, compose the Layer 1 exchange, deadline reserve, peer client and server policy directly. Apply the shared failure policy immediately on return, before a delay in writing the HTTP response can change the token expiry assessment.
+A read timeout returns 504. A write timeout returns 504 only with proof that the client stopped before dispatch or the owner confirmed no commit. Otherwise return 500 with `outcome_unknown`. A refusal settles only this attempt. For different semantics, compose the Layer 1 exchange, deadline reserve, peer client and server policy directly. The managed call records credential expiry and dispatch evidence when it returns. Use that evidence when translating failures to HTTP.
 
 After a lost reply or unknown outcome, check the resource if known. Confirm the original key scope and retention window before replaying the same operation with the same user, key and parameters. If the first attempt never committed, this replay may create the resource. After an office transfer, for example, the same Booking key can create a second reservation. Stop automatic recovery and reconcile with the owner if access is denied, the scope or window is uncertain, or the owner returns an unusable success reply.
 

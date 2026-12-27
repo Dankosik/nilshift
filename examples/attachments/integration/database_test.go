@@ -66,7 +66,7 @@ func reject(t *testing.T, db *pgx.Conn, code, sql string, args ...any) {
 func TestUploadSchema(t *testing.T) {
 	db := newDatabase(t)
 	db.exec(t, "GRANT SELECT(response) ON app.request_receipt TO attachments_worker")
-	if out, err := db.cluster.Migration(t, "..", "attachments").CombinedOutput(); err == nil || string(out) != "migration_postconditions check=SchemaVerifySQL[2] cause=\"expected true\"\n" {
+	if out, err := db.cluster.Migration(t, "..", "attachments").CombinedOutput(); err == nil || string(out) != "migration_postconditions check=SchemaVerifySQL[1] cause=\"expected true\"\n" {
 		t.Fatalf("receipt exposed to worker: %v %s", err, out)
 	}
 	db.exec(t, "REVOKE SELECT(response) ON app.request_receipt FROM attachments_worker")
@@ -89,27 +89,25 @@ func TestUploadSchema(t *testing.T) {
 	}
 	worker := connect(t, db.cluster.DSN("attachments_worker"))
 	reject(t, worker, pgerrcode.InsufficientPrivilege, "SELECT response FROM app.request_receipt")
-	reject(t, worker, pgerrcode.InsufficientPrivilege, "UPDATE app.attachment_upload SET version_id='other'")
+	reject(t, worker, pgerrcode.InsufficientPrivilege, "UPDATE app.attachment_upload SET expected_size=2")
+	reject(t, worker, pgerrcode.CheckViolation, "UPDATE app.attachment_upload SET state='verified'")
 	ctx := t.Context()
 	tx, err := worker.Begin(ctx)
 	check(t, err)
 	count, err := cleanup.Expire(ctx, tx, 1)
 	check(t, err)
 	var expired bool
-	check(t, tx.QueryRow(ctx, `SELECT state='expired' FROM app.attachment_upload WHERE object_key='fixture'`).Scan(&expired))
+	check(t, tx.QueryRow(ctx, `SELECT state='expired' AND next_cleanup_at<=clock_timestamp() FROM app.attachment_upload WHERE object_key='fixture'`).Scan(&expired))
 	if count.Expired != 1 || !expired {
 		t.Fatal("wrong expiry target")
 	}
 	check(t, postgres.Rollback(ctx, tx))
 	reject(t, db.admin, pgerrcode.CheckViolation, `UPDATE app.attachment_upload SET state='confirmed',confirmed_at=created_at`)
-	reject(t, db.admin, pgerrcode.CheckViolation, `UPDATE app.attachment_upload SET state='verified',version_id='v1',size=2,sha256=expected_sha256`)
-	reject(t, db.admin, pgerrcode.CheckViolation, `UPDATE app.attachment_upload SET state='verified',version_id='v1',size=expected_size,sha256=sha256('wrong'::bytea)`)
-	for _, version := range []string{"NULL", "''", "'null'"} {
-		reject(t, db.admin, pgerrcode.CheckViolation, `UPDATE app.attachment_upload SET state='verified',size=expected_size,
- sha256=expected_sha256,version_id=`+version)
-	}
-	db.exec(t, `UPDATE app.attachment_upload SET state='verified',size=expected_size,sha256=expected_sha256,version_id='v1'`)
-	reject(t, db.admin, pgerrcode.CheckViolation, "UPDATE app.attachment_upload SET version_id='v2'")
+	reject(t, worker, pgerrcode.CheckViolation, "UPDATE app.attachment_upload SET next_cleanup_at=now()")
+	db.exec(t, "UPDATE app.attachment_upload SET expires_at=now()+interval '1 hour'")
+	reject(t, worker, pgerrcode.CheckViolation, "UPDATE app.attachment_upload SET state='expired'")
+	db.exec(t, "UPDATE app.attachment_upload SET state='verified'")
+	reject(t, db.admin, pgerrcode.CheckViolation, "UPDATE app.attachment_upload SET state='open'")
 	db.exec(t, `UPDATE app.attachment_upload SET state='confirmed',confirmed_at=created_at`)
 	reject(t, worker, pgerrcode.CheckViolation, `UPDATE app.attachment_upload SET state='expired'`)
 }

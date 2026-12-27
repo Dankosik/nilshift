@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"maps"
 	"net/http"
 	"strings"
@@ -33,7 +34,7 @@ func TestDownload(t *testing.T) {
 	bucket := seaweed.Start(t)
 	hold := make(chan func(*http.Response) error, 1)
 	proxy := s.storage(t, bucket, func(res *http.Response) error {
-		if res.Request.Method == http.MethodGet && res.Request.URL.Query().Has("versionId") {
+		if res.Request.Method == http.MethodGet {
 			res.Header.Set("X-Amz-Meta-Private", probe.Marker)
 			select {
 			case pause := <-hold:
@@ -47,15 +48,13 @@ func TestDownload(t *testing.T) {
 	id := r.upload(t)
 	path := r.publish(t, id)
 	r.ageUpload(t, id)
-	var key, version string
-	check(t, r.admin.QueryRow(t.Context(), "SELECT object_key,version_id FROM app.attachment_upload WHERE upload_id=$1", id).Scan(&key, &version))
+	var key string
+	check(t, r.admin.QueryRow(t.Context(), "SELECT object_key FROM app.attachment_upload WHERE upload_id=$1", id).Scan(&key))
 	files, err := s3store.New(s.config.S3)
 	check(t, err)
 	defer files.CloseIdleConnections()
-	newer, err := files.PutVerified(t.Context(), key, []byte("xyz"))
-	check(t, err)
-	if newer.VersionID == version {
-		t.Fatal("expected a distinct current version")
+	if _, err := files.PutVerified(t.Context(), key, []byte("xyz")); !errors.Is(err, s3store.ErrIntegrity) {
+		t.Fatalf("expected collision: %v", err)
 	}
 	r.download(t, path)
 	t.Run("access", func(t *testing.T) { r.downloadAccess(t, path, id, proxy) })
@@ -93,10 +92,11 @@ func TestDownload(t *testing.T) {
 		wrong := r.reserve(t)
 		var target string
 		check(t, r.admin.QueryRow(t.Context(), "SELECT object_key FROM app.attachment_upload WHERE upload_id=$1", wrong).Scan(&target))
-		v, err := files.PutVerified(t.Context(), target, []byte("xyz"))
+		_, err := files.PutVerified(t.Context(), target, []byte("xyz"))
 		check(t, err)
-		r.exec(t, `UPDATE app.attachment_upload SET state='verified',version_id=$2,size=expected_size,
- sha256=expected_sha256 WHERE upload_id=$1`, wrong, v.VersionID)
+		r.send(t, r.put(t, wrong, "abc"), 503, "dependency_unavailable")
+		r.requireOpen(t, wrong)
+		r.verifyUpload(t, wrong)
 		noAttachment(t, r.send(t, r.request(t, "staff", http.MethodGet, r.publish(t, wrong), ""), 503, "dependency_unavailable"))
 		want[diagnostic{Level: "ERROR", Reason: "integrity_failure", Stage: "object_verification"}]++
 	})
@@ -104,20 +104,15 @@ func TestDownload(t *testing.T) {
 		worker := bucket.Client(bucket.Worker)
 		for _, missing := range []string{id, r.upload(t)} {
 			saved := r.publish(t, missing)
-			var k, v string
-			check(t, r.admin.QueryRow(t.Context(), "SELECT object_key,version_id FROM app.attachment_upload WHERE upload_id=$1", missing).Scan(&k, &v))
+			var k string
+			check(t, r.admin.QueryRow(t.Context(), "SELECT object_key FROM app.attachment_upload WHERE upload_id=$1", missing).Scan(&k))
 			if _, err := worker.DeleteObject(t.Context(), &s3.DeleteObjectInput{
-				Bucket: aws.String(seaweed.Bucket), Key: &k, VersionId: &v,
+				Bucket: aws.String(seaweed.Bucket), Key: &k,
 			}); err != nil {
-				t.Fatalf("delete version: %T", err)
+				t.Fatalf("delete object: %T", err)
 			}
 			noAttachment(t, r.send(t, r.request(t, "staff", http.MethodGet, saved, ""), 503, "dependency_unavailable"))
-			want[diagnostic{Level: "ERROR", Reason: "missing_version"}]++
-		}
-		body, err := files.ReadVerified(t.Context(), newer, 3)
-		check(t, err)
-		if string(body) != "xyz" {
-			t.Fatal("lost newer version")
+			want[diagnostic{Level: "ERROR", Reason: "missing_object"}]++
 		}
 	})
 	t.Run("delivery", r.slowDownload)
@@ -141,7 +136,7 @@ func TestDownload(t *testing.T) {
 	if !strings.Contains(logs, "/v1/tickets/{ticketID}/attachments/{attachmentID}/content") {
 		t.Fatal("missing download route")
 	}
-	for _, private := range []string{key, version, path, newer.VersionID, proxy.Endpoint, "fixture.txt", "ungWv48Bz+pBQUDe", probe.Marker} {
+	for _, private := range []string{key, path, proxy.Endpoint, "fixture.txt", "ungWv48Bz+pBQUDe", probe.Marker} {
 		if strings.Contains(logs, private) {
 			t.Fatal("private attachment data in logs")
 		}
@@ -238,7 +233,7 @@ func (r *replica) downloadRecheck(t *testing.T, path, id string, hold chan<- fun
 			select {
 			case <-arrived:
 			case got := <-result:
-				t.Fatalf("no version read: %d %v", got.Status, got.Err)
+				t.Fatalf("no object read: %d %v", got.Status, got.Err)
 			}
 			r.send(t, r.request(t, "author", http.MethodGet, "/v1/uploads/"+id, ""), 200, "")
 			const member = "UPDATE app.ticket_member SET active=$1 WHERE tenant_id=$2 AND ticket_id=$3 AND role='staff'"

@@ -5,7 +5,6 @@ import (
 
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
-	sweepmigrate "example.com/backend/internal/platform/versionsweep/migrate"
 )
 
 //go:embed migrations/*.sql
@@ -19,6 +18,6 @@ func Migrations() migrate.Options {
 		Owner: "attachments", Roles: []string{"app", "worker"},
 		Base:            migrate.Input{FS: migrations, VerifySQL: verifySQL},
 		River:           jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL, sweepmigrate.VerifyAttachmentScanSQL},
+		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL},
 	})
 }

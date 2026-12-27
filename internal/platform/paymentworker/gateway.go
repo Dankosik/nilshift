@@ -2,6 +2,7 @@ package payworker
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -30,6 +31,8 @@ type ChargeRequest struct {
 	Currency      string
 	PaymentToken  string
 }
+
+func (ChargeRequest) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 type ChargeResult struct {
 	Status           ChargeStatus

@@ -64,9 +64,7 @@ func TestBookingRPCValidation(t *testing.T) {
 			Peers: map[string]delegation.PeerPolicy{
 				"portal.test": {
 					ClientID: "booking-portal",
-					Methods: map[string]delegation.Grant{
-						bookingv1.BookingService_GetReservation_FullMethodName: delegation.RequiresUser,
-					},
+					Methods:  []string{bookingv1.BookingService_GetReservation_FullMethodName},
 				},
 			},
 		}, trust, noTouchPool)

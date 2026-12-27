@@ -29,6 +29,11 @@ type Proxy struct {
 
 func (s *Server) Proxy(t testing.TB, after func(*http.Response) error) *Proxy {
 	t.Helper()
+	return s.ProxyBefore(t, nil, after)
+}
+
+func (s *Server) ProxyBefore(t testing.TB, before func(*http.Request), after func(*http.Response) error) *Proxy {
+	t.Helper()
 	target, err := url.Parse(s.Endpoint)
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +67,9 @@ func (s *Server) Proxy(t testing.TB, after func(*http.Response) error) *Proxy {
 			panic(http.ErrAbortHandler)
 		}
 		defer func() { _, _ = fmt.Fprintln(&p.Logs, r.Method, time.Since(start)) }()
+		if before != nil {
+			before(r)
+		}
 		forward.ServeHTTP(w, r)
 	}))
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}

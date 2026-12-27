@@ -21,9 +21,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-
 	"example.com/backend/examples/attachments/internal/api"
 	"example.com/backend/examples/attachments/internal/cleanup"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -62,9 +59,9 @@ func (s *journeySignals) upload(t *testing.T, r *replica) journeyUpload {
 	t.Helper()
 	u := s.reserve(t, r)
 	r.send(t, r.put(t, u.UploadID, u.body), 204, "")
-	check(t, r.admin.QueryRow(t.Context(), `SELECT object_key,version_id FROM app.attachment_upload
- WHERE upload_id=$1 AND state='verified' AND sha256=sha256($2::bytea) AND expires_at=$3`, u.UploadID, []byte(u.body), u.ExpiresAt).Scan(&u.key, &u.id))
-	s.private = append(s.private, u.key, u.id)
+	check(t, r.admin.QueryRow(t.Context(), `SELECT object_key FROM app.attachment_upload
+ WHERE upload_id=$1 AND state='verified' AND expected_sha256=sha256($2::bytea) AND expires_at=$3`, u.UploadID, []byte(u.body), u.ExpiresAt).Scan(&u.key))
+	s.private = append(s.private, u.key)
 	r.send(t, r.request(t, "staff", http.MethodGet, u.download, ""), 404, "not_found")
 	return u
 }
@@ -103,7 +100,7 @@ func (u journeyUpload) lostConfirmation(t *testing.T, r *replica) time.Time {
 	case <-lost:
 		t.Fatal("client returned before the proxy received confirmation")
 	}
-	at := r.confirmedAt(t, u.UploadID, u.id)
+	at := r.confirmedAt(t, u.UploadID)
 	release <- struct{}{}
 	if got := <-lost; got.Status != 0 || !errors.Is(got.Err, io.EOF) {
 		t.Fatal("expected disconnect without an HTTP response")
@@ -126,7 +123,7 @@ func (u journeyUpload) replay(t *testing.T, r *replica, at time.Time) {
 	got = r.send(t, r.confirm(t, u.UploadID), 200, "")
 	var confirmed api.Attachment
 	check(t, json.Unmarshal(got.Body, &confirmed, json.RejectUnknownMembers(true)))
-	if confirmed.AttachmentID != u.UploadID || confirmed.AttachmentPath != u.download || !r.confirmedAt(t, u.UploadID, u.id).Equal(at) {
+	if confirmed.AttachmentID != u.UploadID || confirmed.AttachmentPath != u.download || !r.confirmedAt(t, u.UploadID).Equal(at) {
 		t.Fatal("confirmation replay changed the decision")
 	}
 }
@@ -161,21 +158,6 @@ func (u journeyUpload) permissions(t *testing.T, r *replica) {
 	u.read(t, r)
 }
 
-func journeyVersions(t *testing.T, bucket *seaweed.Server, key string, want ...string) {
-	t.Helper()
-	page, err := bucket.Client(bucket.Worker).ListObjectVersions(t.Context(), &s3.ListObjectVersionsInput{
-		Bucket: aws.String(seaweed.Bucket), Prefix: &key,
-	})
-	if err != nil || aws.ToBool(page.IsTruncated) || len(page.DeleteMarkers) != 0 || len(page.Versions) != len(want) {
-		t.Fatalf("unexpected version list, want %d versions: %T", len(want), err)
-	}
-	for i, v := range page.Versions {
-		if aws.ToString(v.Key) != key || aws.ToString(v.VersionId) != want[i] || aws.ToBool(v.IsLatest) != (i == 0) {
-			t.Fatal("wrong version or current pointer")
-		}
-	}
-}
-
 func (s *journeySignals) cleaner(t *testing.T, site *site, cfg cleanup.Config) func(string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -183,7 +165,7 @@ func (s *journeySignals) cleaner(t *testing.T, site *site, cfg cleanup.Config) f
 	if output, err := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-o", bin, "../cmd/worker").CombinedOutput(); err != nil {
 		t.Fatalf("worker build: %v %s", err, output)
 	}
-	cfg.DeleteVersions = true
+	cfg.DeleteObjects = true
 	data, err := json.Marshal(cfg)
 	check(t, err)
 	path := dir + "/worker.yaml"
@@ -210,10 +192,9 @@ func TestAttachmentJourney(t *testing.T) {
 	site.client.Transport = journeyTransport{transport, &signals.replies}
 	var interrupt, interrupted atomic.Bool
 	proxy := site.storage(t, bucket, func(res *http.Response) error {
-		q := res.Request.URL.Query()
-		if q.Get("key-marker") != "" && q.Get("version-id-marker") != "" && interrupt.Load() {
+		if res.Request.Method == http.MethodDelete && interrupt.Load() {
 			interrupted.Store(true)
-			return errors.New("list continuation interrupted")
+			return errors.New("lost delete reply")
 		}
 		return nil
 	})
@@ -229,13 +210,12 @@ func TestAttachmentJourney(t *testing.T) {
 	pgtest.AwaitSQL(t, site.admin, 10*time.Second, 50*time.Millisecond, `SELECT count(*)=2 FROM app.attachment_upload WHERE expires_at<=clock_timestamp()`)
 	report, err := openCleanup(t, cfg).Run(t.Context(), 8)
 	check(t, err)
-	if !report.Complete || report.Discrepancies != 0 || report.Deleted != 0 || len(report.Candidates) != 1 ||
-		report.Candidates[0].Key != b.key || report.Candidates[0].VersionID != b.id {
-		t.Fatal("report should select only the abandoned version")
+	if report.Expired != 0 || report.Deleted != 0 || report.Candidates != 1 {
+		t.Fatal("preview should select only the abandoned upload")
 	}
 	b.expect(t, bucket, true)
 	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE state='completed')
- AND (SELECT deleting AND key_marker IS NULL FROM app.attachment_scan)`)
+ AND EXISTS(SELECT FROM app.attachment_upload WHERE state='expired' AND next_cleanup_at>now()+interval '1 hour')`)
 	b.expect(t, bucket, false)
 	site.client.CloseIdleConnections()
 	site.client = &http.Client{Timeout: site.client.Timeout, CheckRedirect: site.client.CheckRedirect, Transport: journeyTransport{transport.Clone(), &signals.replies}}
@@ -246,25 +226,23 @@ func TestAttachmentJourney(t *testing.T) {
 	site.config.UploadLifetimeSeconds = lifetime
 	r = site.start(t)
 	c := signals.upload(t, r)
-	committed := r.interruptConfirmation(t, gate, c.UploadID, c.id)
+	committed := r.interruptConfirmation(t, gate, c.UploadID)
 	c.replay(t, r, committed)
-	extra, late := uploadObject(t, bucket, a.key), uploadObject(t, bucket, b.key)
-	signals.private = append(signals.private, extra.id, extra.body, late.id, late.body)
-	journeyVersions(t, bucket, a.key, extra.id, a.id)
+	late := uploadObject(t, bucket, b.key)
+	signals.private = append(signals.private, late.body)
+	site.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now() WHERE state='expired'")
 	a.permissions(t, r)
 	interrupt.Store(true)
-	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE errors[1]->>'error'='version_list_failure')`)
+	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE errors[1]->>'error'='attachment_delete_unknown')`)
 	interrupt.Store(false)
 	if !interrupted.Load() {
-		t.Fatal("never observed both continuation markers")
+		t.Fatal("did not interrupt DELETE")
 	}
-	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE state='completed' AND errors[1]->>'error'='version_list_failure')
- AND (SELECT deleting AND key_marker IS NULL FROM app.attachment_scan)`)
+	site.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now() WHERE state='expired'")
+	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE state='completed' AND errors[1]->>'error'='attachment_delete_unknown')
+ AND EXISTS(SELECT FROM app.attachment_upload WHERE state='expired' AND next_cleanup_at>now()+interval '1 hour')`)
 	a.expect(t, bucket, true)
-	extra.expect(t, bucket, false)
 	late.expect(t, bucket, false)
-	journeyVersions(t, bucket, a.key, a.id)
-	journeyVersions(t, bucket, b.key)
 	r.send(t, r.confirm(t, b.UploadID), 410, "upload_expired")
 	pending := signals.reserve(t, r)
 	first, second := signals.upload(t, r), signals.upload(t, r)
@@ -288,7 +266,7 @@ func TestAttachmentJourney(t *testing.T) {
 		if confirmed.AttachmentID != verified.UploadID || confirmed.AttachmentPath != verified.download {
 			t.Fatal("wrong confirmation during storage outage")
 		}
-		r.confirmedAt(t, verified.UploadID, verified.id)
+		r.confirmedAt(t, verified.UploadID)
 		if proxy.Requests.Load() != before {
 			t.Fatal("local operations required storage")
 		}
