@@ -122,7 +122,7 @@ func (p *process) open(ctx context.Context, opts Options, life *proc.Scope) erro
 
 func (p *process) cleanup(ctx context.Context, resources *proc.Resources) error {
 	err := resources.Close(ctx)
-	if errors.Is(err, proc.ErrDrain) || errors.Is(err, proc.ErrCleanupTimeout) {
+	if !proc.CanReleaseDependencies(err) {
 		return err
 	}
 	deadline, _ := ctx.Deadline()
@@ -136,6 +136,29 @@ func (p *process) cleanup(ctx context.Context, resources *proc.Resources) error 
 		return errors.Join(err, proc.ErrCleanupTimeout)
 	}
 	return err
+}
+
+func (p *process) finish(ctx context.Context, resources *proc.Resources, starting bool, err error) error {
+	resources.Stop()
+	if errors.Is(err, ErrDrainTimeout) {
+		p.reportTimeout(ctx, ErrDrainTimeout)
+		return err
+	}
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), poolCloseTimeout+telemetryShutdownTimeout)
+	defer stop()
+	closeErr := p.cleanup(cleanup, resources)
+	if closeErr == nil {
+		return err
+	}
+	if errors.Is(closeErr, proc.ErrDrain) {
+		p.reportTimeout(ctx, proc.ErrDrain)
+	} else if errors.Is(closeErr, proc.ErrCleanupTimeout) {
+		p.reportTimeout(ctx, proc.ErrCleanupTimeout)
+	}
+	if starting {
+		return &proc.StartupError{Primary: err, Cleanup: closeErr}
+	}
+	return errors.Join(err, closeErr)
 }
 
 func (p *process) reportTimeout(ctx context.Context, reason error) {
@@ -170,27 +193,7 @@ func RunManaged(ctx context.Context, opts Options, assemble func(context.Context
 		return err
 	})
 	starting := true
-	defer func() {
-		resources.Stop()
-		if errors.Is(err, ErrDrainTimeout) {
-			p.reportTimeout(ctx, ErrDrainTimeout)
-			return
-		}
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), poolCloseTimeout+telemetryShutdownTimeout)
-		defer stop()
-		if closeErr := p.cleanup(cleanup, resources); closeErr != nil {
-			if errors.Is(closeErr, proc.ErrDrain) {
-				p.reportTimeout(ctx, proc.ErrDrain)
-			} else if errors.Is(closeErr, proc.ErrCleanupTimeout) {
-				p.reportTimeout(ctx, proc.ErrCleanupTimeout)
-			}
-			if starting {
-				err = &proc.StartupError{Primary: err, Cleanup: closeErr}
-			} else {
-				err = errors.Join(err, closeErr)
-			}
-		}
-	}()
+	defer func() { err = p.finish(ctx, resources, starting, err) }()
 	if err == nil {
 		err = resources.CheckAccess(startup)
 	}

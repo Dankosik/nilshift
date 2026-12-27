@@ -43,8 +43,7 @@ func Prepare(scope *proc.Scope, c Config) (*Prepared, error) {
 	if err != nil {
 		return nil, errors.Join(jobs.ErrConfig, err)
 	}
-	if err := scope.OnClose(func(context.Context) error { store.CloseIdleConnections(); return nil }); err != nil {
-		store.CloseIdleConnections()
+	if err := scope.OwnClose(store.CloseIdleConnections); err != nil {
 		return nil, err
 	}
 	return &Prepared{store: store, deleting: c.DeleteVersions, step: pageRequests*time.Duration(c.S3.RequestTimeoutMillis)*time.Millisecond + 2*dbTime}, nil

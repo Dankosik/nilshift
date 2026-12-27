@@ -99,11 +99,11 @@ func Run(ctx context.Context, opts Options, mount func(context.Context, *pgxpool
 		err = startup.Err()
 	}
 	cancel()
-	var deadline time.Time
+	var shutdownDeadline time.Time
 	if err == nil {
 		server.Require(resources.CheckAccess)
-		err = server.ServeManaged(ctx, func(end time.Time) {
-			deadline = end
+		err = server.ServeManaged(ctx, func(deadline time.Time) {
+			shutdownDeadline = deadline
 			resources.Stop()
 			fmt.Fprintln(os.Stderr, p.owner, "phase=stopping")
 		})
@@ -112,11 +112,7 @@ func Run(ctx context.Context, opts Options, mount func(context.Context, *pgxpool
 		fmt.Fprintf(os.Stderr, "%s phase=drain_timeout acquired=%d\n", p.owner, p.pool.Stat().AcquiredConns())
 		return err
 	}
-	end := time.Now().Add(web.CleanupTimeout)
-	if !deadline.IsZero() && deadline.Before(end) {
-		end = deadline
-	}
-	clean, done := context.WithDeadline(context.WithoutCancel(ctx), end)
+	clean, done := proc.CleanupContext(ctx, shutdownDeadline, web.CleanupTimeout)
 	defer done()
 	cleanupErr := p.cleanup(clean, resources, err == nil)
 	if cleanupErr != nil && err != nil && !errors.Is(err, web.ErrServe) {
@@ -127,7 +123,7 @@ func Run(ctx context.Context, opts Options, mount func(context.Context, *pgxpool
 
 func (p *process) cleanup(ctx context.Context, resources *proc.Resources, served bool) error {
 	err := resources.Close(ctx)
-	if errors.Is(err, proc.ErrDrain) || errors.Is(err, proc.ErrCleanupTimeout) {
+	if !proc.CanReleaseDependencies(err) {
 		phase := "release_timeout"
 		if errors.Is(err, proc.ErrDrain) {
 			phase = "resource_drain_failed"

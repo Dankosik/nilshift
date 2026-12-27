@@ -104,9 +104,9 @@ func run(ctx context.Context, name string, timeout time.Duration, telCfg *teleme
 	startup, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var (
-		server   *web.Server
-		tel      *telemetry.Handle
-		deadline time.Time
+		server           *web.Server
+		tel              *telemetry.Handle
+		shutdownDeadline time.Time
 	)
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		if err := startup.Err(); err != nil {
@@ -131,23 +131,20 @@ func run(ctx context.Context, name string, timeout time.Duration, telCfg *teleme
 	cancel()
 	if err == nil {
 		server.Require(resources.CheckAccess)
-		err = server.ServeManaged(ctx, func(end time.Time) {
-			deadline = end
+		err = server.ServeManaged(ctx, func(deadline time.Time) {
+			shutdownDeadline = deadline
 			resources.Stop()
 		})
 		if errors.Is(err, web.ErrDrainTimeout) {
 			return err
 		}
 	}
-	end := time.Now().Add(web.CleanupTimeout)
-	if !deadline.IsZero() && deadline.Before(end) {
-		end = deadline
-	}
-	cleanup, done := context.WithDeadline(context.WithoutCancel(ctx), end)
+	cleanup, done := proc.CleanupContext(ctx, shutdownDeadline, web.CleanupTimeout)
 	defer done()
 	release := resources.Close(cleanup)
-	if tel != nil && !errors.Is(release, proc.ErrDrain) && !errors.Is(release, proc.ErrCleanupTimeout) {
-		remaining := time.Until(end) / 2
+	if tel != nil && proc.CanReleaseDependencies(release) {
+		deadline, _ := cleanup.Deadline()
+		remaining := time.Until(deadline) / 2
 		if remaining <= 0 {
 			release = errors.Join(release, proc.ErrCleanupTimeout)
 		} else if tel.Shutdown(cleanup, remaining) != nil {

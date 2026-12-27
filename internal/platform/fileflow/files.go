@@ -37,8 +37,7 @@ func Attach(scope *proc.Scope, cfg s3store.Config, limits Limits) (*Files, error
 	if err != nil {
 		return nil, err
 	}
-	if err := scope.OnClose(func(context.Context) error { store.CloseIdleConnections(); return nil }); err != nil {
-		store.CloseIdleConnections()
+	if err := scope.OwnClose(store.CloseIdleConnections); err != nil {
 		return nil, err
 	}
 	return &Files{store: store, limits: limits, timeout: time.Duration(cfg.RequestTimeoutMillis) * time.Millisecond}, nil

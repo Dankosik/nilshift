@@ -309,3 +309,45 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedCleanupFailurePreservesLaunchPhase(t *testing.T) {
+	isolateTelemetry(t)
+	fix := postgrestest.WriteFixture(t, "valid-test-password\n")
+	opts := worker.Options{Owner: "orders", ServiceName: "orders-jobs", Postgres: fix.Config("orders", "orders_worker")}
+	launchErr := errors.New("launch failed")
+	closeErr := errors.New("close failed")
+	for _, tc := range []struct {
+		name    string
+		started bool
+	}{
+		{name: "startup"},
+		{name: "running", started: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pool *pgxpool.Pool
+			err := worker.RunManaged(t.Context(), opts, func(_ context.Context, p *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
+				pool = p
+				t.Cleanup(p.Close)
+				if err := life.OnClose(func(context.Context) error { return closeErr }); err != nil {
+					return nil, err
+				}
+				return func(_ context.Context, started func()) error {
+					if tc.started {
+						started()
+					}
+					return launchErr
+				}, nil
+			})
+			if !errors.Is(err, launchErr) || !errors.Is(err, closeErr) || !errors.Is(err, proc.ErrCleanup) {
+				t.Fatalf("expected launch and cleanup errors, got %v", err)
+			}
+			failure, startup := errors.AsType[*proc.StartupError](err)
+			if startup == tc.started || startup && (failure.Primary != launchErr || !errors.Is(failure.Cleanup, closeErr)) {
+				t.Fatalf("unexpected startup error: %v", err)
+			}
+			if pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
+				t.Fatal("finished cleanup left pool open")
+			}
+		})
+	}
+}

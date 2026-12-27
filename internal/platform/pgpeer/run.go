@@ -158,14 +158,11 @@ func (opts Options) server(ctx context.Context, c peerapi.Config, life *proc.Sco
 }
 
 func cleanup(ctx context.Context, deadline time.Time, resources *proc.Resources, pool *pgxpool.Pool) error {
-	end := time.Now().Add(time.Second)
-	if !deadline.IsZero() && deadline.Before(end) {
-		end = deadline
-	}
-	cleanup, done := context.WithDeadline(context.WithoutCancel(ctx), end)
+	cleanup, done := proc.CleanupContext(ctx, deadline, time.Second)
 	defer done()
 	release := resources.Close(cleanup)
-	if pool != nil && !errors.Is(release, proc.ErrDrain) && !errors.Is(release, proc.ErrCleanupTimeout) {
+	if pool != nil && proc.CanReleaseDependencies(release) {
+		end, _ := cleanup.Deadline()
 		if time.Until(end) <= 0 || postgres.ClosePool(cleanup, pool) != nil {
 			slog.ErrorContext(ctx, "RPC shutdown", "phase", "postgres_close_timeout", "acquired", pool.Stat().AcquiredConns())
 			release = errors.Join(release, proc.ErrCleanupTimeout)
