@@ -147,11 +147,6 @@ func TestResendDeliveryFacts(t *testing.T) {
 	s, tracker := newTrackedDispatch(t)
 	reader := pgtest.DiagnosticReader(t, s.admin, "resend_gaps.sql")
 	t.Run("business effect rolls back with late delivery", func(t *testing.T) {
-		t.Cleanup(func() {
-			if t.Failed() {
-				t.Log(s.logs.String())
-			}
-		})
 		invite := uuid.New().String()
 		id, emailID := lostReply(t, s, invite)
 		n := signedDelivery(t, tracker, id, emailID, trackedRecipient)

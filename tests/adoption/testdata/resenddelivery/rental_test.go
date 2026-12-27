@@ -223,7 +223,18 @@ func TestRentalReady(t *testing.T) {
 	if !pickup.Equal(want) {
 		t.Fatalf("pickup started at %v", pickup)
 	}
+	_, err = pool.Exec(ctx, `UPDATE app.resend_attempts SET hold_reason='send_conflict'
+		WHERE delivery_id=(SELECT delivery_id FROM app.mail_deliveries WHERE delivery_key=$1)`, "ready/"+second)
+	check(err)
+	result, err = mailstate.Current(ctx, app, "ready/"+second)
+	check(err)
+	if !result.UnderReview || !result.Delivered || !result.Accepted {
+		t.Fatalf("delivery under review: %+v", result)
+	}
 	if _, err := app.Exec(ctx, "SELECT recipient FROM app.resend_attempts"); !postgres.IsInsufficientPrivilege(err) {
 		t.Fatalf("application read private evidence: %v", err)
+	}
+	if _, err := app.Exec(ctx, "SELECT provider_message_id FROM app.mail_deliveries"); !postgres.IsInsufficientPrivilege(err) {
+		t.Fatalf("application read provider identifiers: %v", err)
 	}
 }

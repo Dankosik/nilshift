@@ -402,10 +402,17 @@ func (s *dispatchSuite) testSMTPDispatch(t *testing.T) {
 		CAFile: srv.CAFile, From: "sender@example.test",
 	})
 	check(t, err)
+	runSMTP := func(ctx context.Context) error {
+		w := &mailworker.Worker{
+			Pool: s.pool, Sender: client, Source: mailworker.TxSource(s.mailWorker.PrepareTx),
+			SendTimeout: 2 * time.Second,
+		}
+		return mailworker.Run(ctx, w, 1, s.mailWorker.CheckAccess, nil)
+	}
 	revoked := uuid.New().String()
 	cancelled := s.createInvitation(t, revoked, "revoked-smtp@example.test")
 	s.exec(t, "UPDATE app.invitations SET access_revoked=true WHERE id=$1", revoked)
-	s.runUntil(t, client, `SELECT status='cancelled' AND last_error_code='revoked' AND attempt_count=0
+	s.awaitDispatch(t, runSMTP, `SELECT status='cancelled' AND last_error_code='revoked' AND attempt_count=0
 		FROM app.mail_deliveries WHERE delivery_id=$1`, cancelled)
 	if len(srv.Messages()) != 0 {
 		t.Fatal("SMTP received a revoked invitation")
@@ -424,7 +431,8 @@ func (s *dispatchSuite) testSMTPDispatch(t *testing.T) {
 				srv.DropNextReply()
 			}
 			id := s.createInvitation(t, uuid.New().String(), "smtp@example.test")
-			s.runUntil(t, client, `SELECT EXISTS(
+			s.exec(t, "UPDATE app.mail_deliveries SET created_at=now()-interval '25 hours' WHERE delivery_id=$1", id)
+			s.awaitDispatch(t, runSMTP, `SELECT EXISTS(
 				SELECT FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
 				WHERE d.delivery_id=$1 AND d.status='sent' AND j.state='completed')`, id)
 			messages := srv.Messages()[before:]
@@ -448,9 +456,7 @@ func (s *dispatchSuite) testSMTPDispatch(t *testing.T) {
 		before := len(srv.Messages())
 		id, replay := s.replayableInvitation(t)
 		received := srv.HoldNextReply()
-		done, errFn, stop := startBackground(t, t.Context(), func(ctx context.Context) error {
-			return s.mailWorker.Run(ctx, s.pool, client, 1, 2*time.Second)
-		})
+		done, errFn, stop := startBackground(t, t.Context(), runSMTP)
 		select {
 		case <-received:
 		case <-done:

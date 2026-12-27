@@ -287,6 +287,10 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 		block := func(name, delay, code string) string {
 			t.Helper()
 			_, id := createInvitation(t, "quota@example.test")
+			if name == "monthly_quota_exceeded" {
+				_, err := admin.Exec(ctx, "UPDATE app.mail_deliveries SET created_at=now()-interval '12 hours' WHERE delivery_id=$1", id)
+				check(t, err)
+			}
 			if delay == "172800" {
 				_, err := admin.Exec(ctx, "UPDATE app.mail_deliveries SET send_by=now()+interval '1 hour' WHERE delivery_id=$1", id)
 				check(t, err)
@@ -299,7 +303,8 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 			expect(t, roConn, `SELECT status='pending' AND last_error_code=$2 AND attempt_count=1
 				AND job_state='scheduled' AND job_attempt=0 AND max_attempts=1
 				FROM diagnostics.mail_backlog WHERE delivery_id=$1`, id, code)
-			expect(t, admin, `SELECT coalesce(cardinality(j.errors),0)=0 AND j.scheduled_at<=d.send_by + interval '2 seconds'
+			expect(t, admin, `SELECT coalesce(cardinality(j.errors),0)=0
+				AND j.scheduled_at<=least(d.send_by, d.created_at + interval '24 hours') + interval '2 seconds'
 				FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
 			return id
 		}
@@ -308,10 +313,10 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 		held := block("daily_quota_exceeded", "172800", "mail_daily_quota_exceeded")
 		expect(t, admin, `SELECT scheduled_at BETWEEN least(send_by, reset_at)
 			AND least(send_by, reset_at + interval '30 seconds') + interval '2 seconds'
-			FROM (SELECT j.scheduled_at, d.send_by,
+			FROM (SELECT j.scheduled_at, least(d.send_by, d.created_at + interval '24 hours') AS send_by,
 				(date_trunc('day', j.attempted_at AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC' AS reset_at
 				FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1) AS timing`, daily)
-		expect(t, admin, `SELECT j.scheduled_at >= least(d.send_by,
+		expect(t, admin, `SELECT j.scheduled_at >= least(d.send_by, d.created_at + interval '24 hours',
 			(date_trunc('month', j.attempted_at AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC')
 			FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, monthly)
 		expect(t, admin, `SELECT j.scheduled_at>=d.send_by
