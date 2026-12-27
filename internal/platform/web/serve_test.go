@@ -588,7 +588,8 @@ func TestServeBoundReturnsErrServeOnStuckHandler(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- (&Server{}).serveBound(ctx, httpSrv, ln, 50*time.Millisecond, nil) }()
+	srv := &Server{config: service.Server{ShutdownWaitMillis: (2 * CleanupTimeout).Milliseconds()}}
+	go func() { done <- srv.serveBound(ctx, httpSrv, ln, 50*time.Millisecond, nil) }()
 
 	var reqWG sync.WaitGroup
 	t.Cleanup(func() {

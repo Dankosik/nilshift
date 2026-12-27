@@ -35,6 +35,10 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		Problem(w, status)
 		return nil, false
 	}
+	rejectInterrupted := func() ([]byte, bool) {
+		resetHeaders(w.Header())
+		return reject(http.StatusInternalServerError)
+	}
 	switch {
 	case limit <= 0:
 		return reject(http.StatusInternalServerError)
@@ -43,8 +47,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 	case r.ContentLength > limit:
 		return reject(http.StatusRequestEntityTooLarge)
 	case r.Context().Err() != nil:
-		resetHeaders(w.Header())
-		return reject(http.StatusInternalServerError)
+		return rejectInterrupted()
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
@@ -55,8 +58,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		case errors.Is(err, os.ErrDeadlineExceeded):
 			return reject(http.StatusRequestTimeout)
 		case r.Context().Err() != nil:
-			resetHeaders(w.Header())
-			return reject(http.StatusInternalServerError)
+			return rejectInterrupted()
 		default:
 			return reject(http.StatusBadRequest)
 		}
@@ -65,8 +67,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		rw.unreadBody = false
 	}
 	if r.Context().Err() != nil {
-		resetHeaders(w.Header())
-		return reject(http.StatusInternalServerError)
+		return rejectInterrupted()
 	}
 	return body, true
 }
