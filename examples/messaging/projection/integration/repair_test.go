@@ -24,6 +24,65 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
+func TestOrderedEffectOnlyAfterPredecessor(t *testing.T) {
+	ctx := t.Context()
+	cluster := db(t)
+	pool, store := worker(t, cluster.Config("projection_worker"))
+	admin := connectAdmin(t, cluster)
+	_, err := admin.Exec(ctx, `CREATE TABLE app.effects (seq bigint NOT NULL);
+		GRANT INSERT ON app.effects TO projection_worker`)
+	check(t, err)
+	decode := func(d inbox.Delivery) (event.Identity, int64, error) {
+		id, err := event.Parse(d.Message)
+		return id, id.Revision, err
+	}
+	write := func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, _ event.Identity, _ int64) error {
+		_, err := tx.Exec(ctx, "INSERT INTO app.effects VALUES ($1)", d.Sequence)
+		return err
+	}
+	handler := inbox.HandleOrdered(decode, write)
+	d := inbox.Delivery{Message: message(t, entity, 2, 2), LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 1}
+	check(t, inbox.Process(ctx, pool, d, handler))
+	d.Sequence = 2
+	check(t, inbox.Process(ctx, pool, d, handler))
+	var writes int
+	check(t, admin.QueryRow(ctx, "SELECT count(*) FROM app.effects").Scan(&writes))
+	if writes != 0 {
+		t.Fatalf("committed %d writes while waiting for predecessor", writes)
+	}
+	inspect(t, cluster, `SELECT (SELECT count(*)=1 FROM app.pending_event)
+		AND NOT EXISTS (SELECT FROM app.inbox)`)
+	check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
+		return inbox.CaptureTx(ctx, tx, d, inbox.Missing)
+	}))
+	var caseID uuid.UUID
+	check(t, admin.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine").Scan(&caseID))
+	if err := inbox.Redrive(ctx, pool, caseID, handler); !errors.Is(err, inbox.ErrNotApplied) {
+		t.Fatalf("pending redrive = %v, want ErrNotApplied", err)
+	}
+	first := d
+	first.Sequence, first.Message = 3, message(t, entity, 1, 1)
+	check(t, inbox.Process(ctx, pool, first, store.Handler()))
+	winner, err := pool.Begin(ctx)
+	check(t, err)
+	var wg sync.WaitGroup
+	defer func() {
+		_ = postgres.Rollback(ctx, winner)
+		wg.Wait()
+	}()
+	check(t, handler.ApplyTx(ctx, winner, d))
+	result := make(chan error, 1)
+	wg.Go(func() { result <- inbox.Redrive(ctx, pool, caseID, handler) })
+	pgtest.AwaitSQL(t, admin, 3*time.Second, 5*time.Millisecond,
+		`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`, winner.Conn().PgConn().PID())
+	check(t, winner.Commit(ctx))
+	check(t, <-result)
+	check(t, inbox.Process(ctx, pool, d, handler))
+	inspect(t, cluster, `SELECT (SELECT count(*)=1 AND min(seq)=1 FROM app.effects)
+		AND (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine)
+		AND (SELECT count(*)=2 FROM app.inbox)`)
+}
+
 func TestRedriveRetainedProjectionChange(t *testing.T) {
 	ctx := t.Context()
 	cluster := db(t)
@@ -45,6 +104,26 @@ func TestRedriveRetainedProjectionChange(t *testing.T) {
 		AND (SELECT count(*)=1 FROM app.pending_event)`)
 	d.Message, d.Sequence = message(t, entity, 1, 1), 3
 	check(t, inbox.Process(ctx, pool, d, store.Handler()))
+	admin := connectAdmin(t, cluster)
+	for _, field := range []string{"consumer", "event"} {
+		t.Run(field, func(t *testing.T) {
+			tx, err := admin.Begin(ctx)
+			check(t, err)
+			defer func() { _ = postgres.Rollback(ctx, tx) }()
+			var original inbox.Delivery
+			check(t, tx.QueryRow(ctx, "SELECT delivery FROM app.pending_event").Scan(&original))
+			if field == "consumer" {
+				original.LogicalConsumer = "another.consumer"
+			} else {
+				original.Message = message(t, entity, 2, 4)
+			}
+			_, err = tx.Exec(ctx, "UPDATE app.projection_changes SET delivery=$1 WHERE revision=2", original)
+			check(t, err)
+			if err := inbox.RedriveTx(ctx, tx, caseID, store.Handler()); !errors.Is(err, inbox.ErrConflict) {
+				t.Fatalf("redrive with substituted %s = %v, want conflict", field, err)
+			}
+		})
+	}
 	check(t, store.Redrive(ctx, caseID))
 	inspect(t, cluster, `SELECT (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine)
 		AND (SELECT count(*)=2 FROM app.inbox)
@@ -52,6 +131,15 @@ func TestRedriveRetainedProjectionChange(t *testing.T) {
 		AND (SELECT revision=2 FROM app.projection)
 		AND (SELECT count(*)=2 FROM app.river_job)
 		AND NOT EXISTS (SELECT FROM app.pending_event)`)
+	tx, err := admin.Begin(ctx)
+	check(t, err)
+	defer func() { _ = postgres.Rollback(ctx, tx) }()
+	check(t, store.Handler().ApplyTx(ctx, tx, d))
+	_, err = tx.Exec(ctx, "DELETE FROM app.inbox WHERE ce_entityrevision=1")
+	check(t, err)
+	if err := store.Handler().ApplyTx(ctx, tx, d); !errors.Is(err, inbox.ErrConflict) {
+		t.Fatalf("applied revision without receipt = %v, want conflict", err)
+	}
 }
 
 func TestProjectionRepairEvidence(t *testing.T) {
