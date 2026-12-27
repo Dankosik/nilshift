@@ -7,6 +7,11 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
+var (
+	errWrite           = configerr.New("write")
+	ErrTimeoutConflict = errWrite.Field("TimeoutMillis", configerr.Conflict)
+)
+
 type Write struct {
 	Timeout              time.Duration
 	AcquireTimeout       time.Duration
@@ -25,9 +30,17 @@ func DefaultWrite() Write {
 }
 
 func (b Write) Validate() error {
-	if b.AcquireTimeout <= 0 || b.SlowAcquireThreshold <= 0 || b.CommitReserve <= 0 ||
-		b.Timeout <= b.CommitReserve || b.Timeout > math.MaxInt64-CallerReserve || b.MinimumRequest < 0 {
-		return configerr.New("write").WithReason(configerr.OutOfRange)
+	switch {
+	case b.AcquireTimeout <= 0:
+		return errWrite.Field("AcquireTimeout", configerr.OutOfRange)
+	case b.SlowAcquireThreshold <= 0:
+		return errWrite.Field("SlowAcquireThreshold", configerr.OutOfRange)
+	case b.CommitReserve <= 0:
+		return errWrite.Field("CommitReserve", configerr.OutOfRange)
+	case b.Timeout <= b.CommitReserve || b.Timeout > math.MaxInt64-CallerReserve:
+		return errWrite.Field("Timeout", configerr.OutOfRange)
+	case b.MinimumRequest < 0:
+		return errWrite.Field("MinimumRequest", configerr.OutOfRange)
 	}
 	return nil
 }
@@ -63,7 +76,7 @@ func (b Write) validateTimeout(ms int64, extra time.Duration) error {
 		return err
 	}
 	if ms <= 0 || ms > math.MaxInt64/int64(time.Millisecond) || time.Duration(ms)*time.Millisecond-extra <= b.reserve() {
-		return configerr.New("write").Field("TimeoutMillis", configerr.Conflict)
+		return ErrTimeoutConflict
 	}
 	return nil
 }

@@ -631,7 +631,7 @@ func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 	f := setup(t, func(context.Context, string) error { return nil })
 	f.dest.MinWriteBudget = 600 * time.Millisecond
 	target := f.open(t, nil)
-	attempt := func(t *testing.T, ctx context.Context, exchanges int32, wantBudgetReason bool) {
+	attempt := func(t *testing.T, ctx context.Context, exchanges int32, wantBudgetCheck string) {
 		t.Helper()
 		spans := oteltest.RecordSpans(t)
 		ctx, span := otel.Tracer("test").Start(ctx, "operation")
@@ -649,8 +649,14 @@ func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 		}
 		checkProblem(t, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), err, 504, "timeout")
 		const reason = "insufficient_owner_budget"
-		if failureLog == "" || strings.Contains(failureLog, `"reason":"`+reason+`"`) != wantBudgetReason {
-			t.Errorf("failure log %q, want budget reason present = %t", failureLog, wantBudgetReason)
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(failureLog), &fields); err != nil {
+			t.Fatalf("decode failure log %q: %v", failureLog, err)
+		}
+		wantReason := wantBudgetCheck != ""
+		check, hasCheck := fields["budget_check"]
+		if hasCheck != wantReason || (hasCheck && check != wantBudgetCheck) || (fields["reason"] == reason) != wantReason {
+			t.Errorf("failure log %q, want budget check %q", failureLog, wantBudgetCheck)
 		}
 		var events int
 		for _, recorded := range spans.Ended() {
@@ -660,8 +666,10 @@ func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 				}
 				events++
 				hasBudgetReason := slices.Contains(event.Attributes, attribute.String("reason", reason))
-				if hasBudgetReason != wantBudgetReason {
-					t.Errorf("failure event %v, want budget reason present = %t", event.Attributes, wantBudgetReason)
+				attrs := attribute.NewSet(event.Attributes...)
+				check, hasCheck := attrs.Value("budget_check")
+				if hasCheck != wantReason || (hasCheck && check.AsString() != wantBudgetCheck) || hasBudgetReason != wantReason {
+					t.Errorf("failure event %v, want budget check %q", event.Attributes, wantBudgetCheck)
 				}
 			}
 		}
@@ -672,12 +680,12 @@ func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 	t.Run("deadline_exhausted", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(f.ctx, budget.CallerReserve)
 		defer cancel()
-		attempt(t, ctx, 0, false)
+		attempt(t, ctx, 0, "")
 	})
 	t.Run("before_exchange", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(f.ctx, 350*time.Millisecond)
 		defer cancel()
-		attempt(t, ctx, 0, true)
+		attempt(t, ctx, 0, "before_exchange")
 	})
 	t.Run("after_exchange", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
@@ -689,7 +697,7 @@ func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 			<-cutoff.Done()
 			tokenReply(w, f.delegated)
 		})
-		attempt(t, ctx, 1, true)
+		attempt(t, ctx, 1, "after_exchange")
 	})
 	read, finish := context.WithTimeout(f.ctx, 600*time.Millisecond)
 	defer finish()

@@ -59,7 +59,7 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 			var want string
 			switch name {
 			case "zero_profile":
-				want = "configuration_invalid component=write reason=out_of_range"
+				want = "configuration_invalid component=write field=AcquireTimeout reason=out_of_range"
 			case "second_write":
 				want = "configuration_invalid component=api field=TimeoutMillis reason=conflict"
 			}

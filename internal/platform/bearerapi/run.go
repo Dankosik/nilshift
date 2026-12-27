@@ -13,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
@@ -73,8 +74,7 @@ func (opts Options) validate(c Config) error {
 	}
 	for _, writes := range opts.Writes {
 		if err := writes.ValidateTimeout(c.TimeoutMillis); err != nil {
-			detail, _ := configerr.Details(err)
-			if detail.Field == "TimeoutMillis" && detail.Reason == string(configerr.Conflict) {
+			if errors.Is(err, budget.ErrTimeoutConflict) {
 				return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
 			}
 			return errors.Join(ErrConfig, err)
@@ -91,6 +91,13 @@ func (opts Options) validate(c Config) error {
 	}
 
 	return nil
+}
+
+func (opts Options) authenticate(trust *identity.Trust, profile identity.Profile) (func(http.Handler) http.Handler, error) {
+	if opts.PerRouteScopes {
+		return identity.BearerForRoutes(trust, profile)
+	}
+	return identity.Bearer(trust, profile, opts.Scope)
 }
 
 func Run[C Settings](ctx context.Context, opts Options, c C, mount Mount[C]) error {
@@ -122,12 +129,7 @@ func RunPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 		if err != nil {
 			return nil, err
 		}
-		var auth func(http.Handler) http.Handler
-		if opts.PerRouteScopes {
-			auth, err = identity.BearerForRoutes(trust, base.Identity.Profile)
-		} else {
-			auth, err = identity.Bearer(trust, base.Identity.Profile, opts.Scope)
-		}
+		auth, err := opts.authenticate(trust, base.Identity.Profile)
 		if err != nil {
 			return nil, err
 		}
