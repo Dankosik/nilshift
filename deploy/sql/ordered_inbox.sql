@@ -1,8 +1,9 @@
 CREATE OR REPLACE VIEW diagnostics.ordered_inbox WITH (security_barrier = true) AS
 WITH outstanding AS (
-    SELECT logical_consumer, entity, c.status, c.received_at, c.revision,
+    SELECT c.logical_consumer, c.entity, c.status, c.received_at, c.revision,
            c.revision=1 OR coalesce(p.revision,0)>=c.revision-1 AS ready
-    FROM app.projection_changes c LEFT JOIN app.projection p USING (logical_consumer, entity)
+    FROM app.projection_changes c LEFT JOIN app.projection p
+        ON p.logical_consumer = c.logical_consumer AND p.entity = c.entity
     WHERE c.status IN ('pending','conflict')
 )
 SELECT logical_consumer, entity, count(*) FILTER (WHERE status='pending') AS pending,
