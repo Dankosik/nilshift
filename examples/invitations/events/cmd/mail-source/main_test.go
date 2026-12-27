@@ -26,7 +26,7 @@ func TestInvalidRPCBeforePostgres(t *testing.T) {
 		{"/config/rpc_ca.crt", file + ".missing", "component=rpc field=CAFile reason=unreadable"},
 	} {
 		body := strings.Replace(string(data), tc.old, tc.new, 1)
-		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestInvalidRPCBeforePostgres$")

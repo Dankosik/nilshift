@@ -18,7 +18,7 @@ func TestTimetableAdoption(t *testing.T) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
-	adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal/platform"), filepath.Join(dir, "internal/platform"), nil)
+	adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, "internal", "platform"), filepath.Join(dir, "internal", "platform"), nil)
 	product := filepath.Join(dir, "timetable")
 	adoptiontest.CopyTreeSkip(t, "testdata/timetable", product, nil)
 	rewriteProduct(t, dir)

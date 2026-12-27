@@ -2,6 +2,7 @@ package peerapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -45,9 +46,18 @@ func Local(name, file string, register func(*grpc.Server)) {
 	}
 	stop()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, name, service.LocalStartupReason(err, peer.ErrListen))
+		fmt.Fprintln(os.Stderr, name, failure(err))
 		os.Exit(1)
 	}
+}
+
+func failure(err error) string {
+	for _, cause := range []error{peer.ErrDrainTimeout, peer.ErrServe} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	return service.LocalStartupReason(err, peer.ErrListen)
 }
 
 func run(ctx context.Context, file string, register func(*grpc.Server)) error {
