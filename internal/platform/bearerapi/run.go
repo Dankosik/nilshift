@@ -166,11 +166,3 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 		}, nil
 	})
 }
-
-func Failure(err error) (phase, cause string) {
-	phase, cause = pgapi.Failure(err)
-	if phase == "startup" && errors.Is(err, identity.ErrUnavailable) {
-		cause = web.ErrTrust.Error()
-	}
-	return phase, cause
-}

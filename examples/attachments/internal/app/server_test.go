@@ -7,6 +7,7 @@ import (
 
 	"example.com/backend/examples/attachments/internal/app"
 	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
@@ -41,7 +42,7 @@ func TestUploadLifetimeConfiguration(t *testing.T) {
 	for _, invalid := range []int32{0, -1} {
 		cfg.UploadLifetimeSeconds = invalid
 		err := bearerapi.RunPrepared(t.Context(), app.Options(), cfg, app.Prepare)
-		phase, cause := bearerapi.Failure(err)
+		phase, cause := pgapi.Failure(err)
 		if !errors.Is(err, bearerapi.ErrConfig) || phase != "startup" ||
 			cause != "configuration_invalid component=api field=UploadLifetimeSeconds reason=out_of_range" {
 			t.Fatalf("lifetime %d: unexpected startup failure %q %q", invalid, phase, cause)

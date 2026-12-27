@@ -445,7 +445,7 @@ components:
           required: true
           schema:
             type: string
-            enum: [Bearer]
+            enum: [Bearer, Bearer error="invalid_token"]
       content:
         application/problem+json:
           schema:

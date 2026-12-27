@@ -25,11 +25,7 @@ func (c Config) Validate() error {
 	if err := web.ValidateHTTPS(c.Server); err != nil {
 		return err
 	}
-	trustSource := c.Identity.TrustSource
-	if trustSource.JWKSURL != "" {
-		return identity.ErrConfig.Field("JWKSURL", configerr.Conflict)
-	}
-	return trustSource.Validate()
+	return c.Identity.Validate()
 }
 
 func (c Config) loadSessionConfig() (browser.Config, error) {

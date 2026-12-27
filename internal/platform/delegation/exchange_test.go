@@ -286,9 +286,11 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 
 func TestExchangerFailsClosedWhenTokenEndpointMissing(t *testing.T) {
 	p := newExchangeProvider(t)
-	trust := p.Trust(t, func(c *identity.Config) {
-		c.JWKSURL = p.JWKSURL
+	p.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.MarshalWrite(w, map[string]string{"issuer": p.URL, "jwks_uri": p.JWKSURL})
 	})
+	trust := p.trust(t)
 	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
 		ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
 		Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
