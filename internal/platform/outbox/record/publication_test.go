@@ -112,6 +112,20 @@ func TestRetainedPublication(t *testing.T) {
 	if err != nil || changed.BindingDigest() == binding || pub.Destination != "ORDERS" {
 		t.Fatal("destination change was not isolated to new work")
 	}
+	recorded := outbox.Recording{EventID: eventID, JobID: 42, BindingDigest: binding}
+	if err := recorded.Match(42, pub); err != nil {
+		t.Fatal(err)
+	}
+	if err := recorded.Match(43, pub); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("replacement job returned %v", err)
+	}
+	if err := recorded.Match(42, changed); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("changed destination returned %v", err)
+	}
+	recorded.EventID = "019ff8c0-7248-795e-8260-53bec31e66a1"
+	if err := recorded.Match(42, pub); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("different fact returned %v", err)
+	}
 	delete(msg.Header, "traceparent")
 	withoutTrace, err := outbox.New("ORDERS", msg)
 	if err != nil || withoutTrace.BindingDigest() != binding {

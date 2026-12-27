@@ -30,7 +30,7 @@ type Runner struct {
 	Owner       string
 	ServiceName string
 	CheckAccess func(context.Context, *pgxpool.Pool) error
-	Authorize   func(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) error
+	Policy      Policy
 	Register    func(*Worker) *jobs.Registry
 }
 
@@ -96,7 +96,7 @@ func (r Runner) RunWithPublisher(
 	pool *pgxpool.Pool,
 	publish func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error),
 ) error {
-	if r.Register == nil || pool == nil || publish == nil {
+	if r.Register == nil || !r.Policy.valid() || pool == nil || publish == nil {
 		return jobs.ErrRegistry
 	}
 	if err := ctx.Err(); err != nil {
@@ -116,12 +116,7 @@ func (r Runner) runJobs(
 	pool *pgxpool.Pool,
 	publish func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error),
 ) error {
-	w := &Worker{Publish: publish}
-	if r.Authorize != nil {
-		w.Authorize = func(workCtx context.Context, jobID int64, pub outbox.PublishEventV1) error {
-			return r.Authorize(workCtx, pool, jobID, pub)
-		}
-	}
+	w := &Worker{Pool: pool, Policy: r.Policy, Publish: publish}
 	return jobs.Run(ctx, pool, r.Register(w))
 }
 
@@ -141,7 +136,7 @@ func (r Runner) report(stderr io.Writer, err error) int {
 }
 
 func (r Runner) validateProcess() error {
-	if !worker.ValidIdentity(r.Owner, r.ServiceName) || r.Register == nil {
+	if !worker.ValidIdentity(r.Owner, r.ServiceName) || r.Register == nil || !r.Policy.valid() {
 		return jobs.ErrRegistry
 	}
 	return nil

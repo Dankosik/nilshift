@@ -33,6 +33,13 @@ type Recording struct {
 	BindingDigest [32]byte
 }
 
+func (r Recording) Match(jobID int64, pub PublishEventV1) error {
+	if jobID <= 0 || jobID != r.JobID || pub.EventID != r.EventID || pub.BindingDigest() != r.BindingDigest {
+		return ErrInvalid
+	}
+	return nil
+}
+
 type PublishEventV1 struct {
 	EnvelopeVersion     int                 `json:"envelope_version"`
 	Destination         string              `json:"destination"`
@@ -55,7 +62,7 @@ func New(destination string, msg event.Message) (PublishEventV1, error) {
 	if err != nil {
 		return PublishEventV1{}, ErrInvalid
 	}
-	if !validDestination(destination) || !producerHeaders(msg.Header, id.ID) {
+	if !ValidDestination(destination) || !producerHeaders(msg.Header, id.ID) {
 		return PublishEventV1{}, ErrInvalid
 	}
 	headers := make(map[string][]string, len(msg.Header))
@@ -79,7 +86,7 @@ func New(destination string, msg event.Message) (PublishEventV1, error) {
 	}, nil
 }
 
-func validDestination(name string) bool {
+func ValidDestination(name string) bool {
 	return name != "" && utf8.ValidString(name) && !strings.ContainsAny(name, ".*>/\\") &&
 		!strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
@@ -121,7 +128,7 @@ func (pub PublishEventV1) BoundMessage(binding event.Binding) (event.Message, ev
 }
 
 func (pub PublishEventV1) message(parse func(event.Message) (event.Identity, error)) (event.Message, event.Identity, error) {
-	if pub.EnvelopeVersion != 1 || !validDestination(pub.Destination) {
+	if pub.EnvelopeVersion != 1 || !ValidDestination(pub.Destination) {
 		return event.Message{}, event.Identity{}, ErrInvalid
 	}
 	data, err := base64.StdEncoding.Strict().DecodeString(pub.PayloadBase64)
