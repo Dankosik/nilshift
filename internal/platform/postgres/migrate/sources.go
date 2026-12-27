@@ -60,7 +60,6 @@ func readSourcesFS(fsys fs.FS) ([]source, error) {
 		return nil, fmt.Errorf("no migration files: %w", ErrSources)
 	}
 	sources := make([]source, 0, len(entries))
-	var previous int64
 	for _, entry := range entries {
 		name := entry.Name()
 		match := fileName.FindStringSubmatch(name)
@@ -71,11 +70,8 @@ func readSourcesFS(fsys fs.FS) ([]source, error) {
 		if err != nil || version == 0 {
 			return nil, fmt.Errorf("invalid version %s: %w", match[1], ErrSources)
 		}
-		if version == previous {
+		if len(sources) > 0 && sources[len(sources)-1].Version == version {
 			return nil, fmt.Errorf("duplicate version %s: %w", match[1], ErrSources)
-		}
-		if version < previous {
-			return nil, fmt.Errorf("out-of-order version %s: %w", match[1], ErrSources)
 		}
 		data, err := fs.ReadFile(dirFS, name)
 		if err != nil {
@@ -90,7 +86,6 @@ func readSourcesFS(fsys fs.FS) ([]source, error) {
 			SHA256:  fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
 			Data:    data,
 		})
-		previous = version
 	}
 	return sources, nil
 }

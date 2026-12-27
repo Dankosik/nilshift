@@ -20,7 +20,7 @@ Authenticate every release package before promotion and halt on missing scope, f
 
 The version and checksum commit together. Transactional changes share that commit. Nontransactional statements can survive without either record and will run again on retry. Inspect their effects first, including the definition and validity of any concurrent index. Repair partial changes before replay if repeating them would be unsafe. A failure during postcondition checks leaves committed migrations in place.
 
-Older releases can have recorded versions without checksums. The migrator fills those gaps from the supplied files. Verify those files against the original release before recovery because a version alone cannot establish which SQL ran.
+The migrator stops if an applied version lacks a checksum. For older installations or damaged history, restore the missing records from a verified backup or reconstruct them under operator control from the original release artifacts. Confirm the applied versions and live objects before retrying. Never infer historical checksums from the incoming release.
 
 For a [rolling schema change](../decisions/011-postgres.md#rolling-schema-changes), rehearse on a populated copy. Hold a representative write open and check that later application reads can still finish within budget while the migrator waits. Separately measure the successful migration through commit under load. A short lock wait does not limit the time spent updating rows after acquisition.
 
