@@ -7,11 +7,16 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/correlation"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 func TestRunLogsOnlyValidOperationNames(t *testing.T) {
@@ -69,7 +74,72 @@ func TestErrorOutcome(t *testing.T) {
 
 func TestMissingPreflight(t *testing.T) {
 	value, outcome, err := command.Run(t.Context(), postgres.Operation{}, command.Op[int]{})
-	if err == nil || value != 0 || outcome != "" {
+	if !errors.Is(err, command.ErrInvalid) || value != 0 || outcome != "" {
 		t.Fatalf("invalid command = %v, %v, %v", value, outcome, err)
+	}
+	if _, _, err := command.Observe[int](t.Context(), idempotency.Scope{}, command.Observation{}, nil); !errors.Is(err, command.ErrInvalid) {
+		t.Fatalf("missing operation = %v", err)
+	}
+}
+
+func TestJSONRequiresExplicitComparisonAndCompleteCallbacks(t *testing.T) {
+	op := command.JSON[int, int]{
+		Operation: "museum.rename",
+		Format:    idempotency.JSON[int, int]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 200},
+	}
+	if !errors.Is(op.Validate(), command.ErrInvalid) {
+		t.Fatal("implicit intent equality")
+	}
+	op.Equal = command.EqualValues[int]
+	if err := op.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	scope := idempotency.Scope{
+		TenantID:    "10000000-0000-4000-8000-000000000001",
+		PrincipalID: "20000000-0000-4000-8000-000000000001",
+		Key:         "30000000-0000-4000-8000-000000000001",
+	}
+	for _, missing := range []string{"plan", "apply", "verify"} {
+		plan := func(context.Context, pgx.Tx) (int, error) { return 7, nil }
+		apply := func(context.Context, pgx.Tx, int) error { return nil }
+		verify := func(context.Context, idempotency.RowQuerier, int, int) error { return nil }
+		switch missing {
+		case "plan":
+			plan = nil
+		case "apply":
+			apply = nil
+		case "verify":
+			verify = nil
+		}
+		got, outcome, err := op.Run(t.Context(), postgres.Operation{}, scope, 3, plan, apply, verify)
+		if !errors.Is(err, command.ErrInvalid) || got != 0 || outcome != "" {
+			t.Errorf("missing %s returned %d %q %v", missing, got, outcome, err)
+		}
+	}
+}
+
+func TestObservePreservesDeadlineAndOuterReference(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
+	parent, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	deadline, _ := parent.Deadline()
+	scope := idempotency.Scope{TenantID: "gallery", PrincipalID: "editor", Operation: "catalog.edit", Key: "requested"}
+	const outer = "0123456789abcdef"
+	parent = correlation.WithOperationRef(parent, outer)
+	got, outcome, err := command.Observe(parent, scope, command.Observation{}, func(ctx context.Context) (int, idempotency.Outcome, error) {
+		if until, _ := ctx.Deadline(); !until.Equal(deadline) || correlation.OperationRef(ctx) != outer {
+			t.Fatal("observation changed the budget or correlation")
+		}
+		return 7, idempotency.OutcomeCreated, errors.Join(postgres.ErrCommitUnknown, context.DeadlineExceeded)
+	})
+	if !errors.Is(err, postgres.ErrCommitUnknown) || got != 0 || outcome != "" {
+		t.Fatalf("unconfirmed value escaped: %d %q %v", got, outcome, err)
+	}
+	points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "idempotency_outcomes_total")
+	if len(points) != 1 || points[0].Value != 1 {
+		t.Fatalf("operation outcomes = %v", points)
+	}
+	if out, _ := points[0].Attributes.Value("op_outcome"); out.AsString() != "unknown" {
+		t.Fatalf("outcome = %v", out)
 	}
 }

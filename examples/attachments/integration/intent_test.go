@@ -66,6 +66,10 @@ func TestUploadIntent(t *testing.T) {
 	r.send(t, r.post(t, "author", s.ticket, key, large), 404, "not_found")
 	r.send(t, r.post(t, "author", s.second, key, file), 404, "not_found")
 	check(t, r.Stop())
+	logs := r.Output()
+	if strings.Count(logs, `"cause":"admission_closed"`) != 1 || !strings.Contains(logs, `"op_outcome":"denied"`) || strings.Contains(logs, `"op_outcome":"aborted"`) {
+		t.Fatal("paused upload should produce one database admission refusal and no aborted command")
+	}
 	s.config.AcceptUploads = true
 	r = s.start(t)
 	r.send(t, r.post(t, "author", s.second, next, large), 413, "too_large")

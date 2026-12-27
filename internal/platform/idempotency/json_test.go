@@ -45,3 +45,16 @@ func TestJSONReceipt(t *testing.T) {
 		*field--
 	}
 }
+
+func TestInvalidReceiptFormat(t *testing.T) {
+	for _, f := range []idempotency.JSON[string, string]{
+		{ComparisonVersion: 1, HTTPStatus: 201},
+		{ResponseVersion: 1, HTTPStatus: 201},
+		{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 199},
+		{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 300},
+	} {
+		if _, err := f.Encode("intent", "accepted"); err == nil {
+			t.Errorf("accepted invalid format %+v", f)
+		}
+	}
+}

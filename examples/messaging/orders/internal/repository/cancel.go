@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -17,10 +16,7 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-const (
-	CancelOperation    = "cancel_draft"
-	cancelWriteTimeout = 1350 * time.Millisecond
-)
+const CancelOperation = "cancel_draft"
 
 var (
 	ErrNotFound        = errors.New("draft not found")

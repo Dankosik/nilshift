@@ -19,7 +19,6 @@ import (
 
 const (
 	readTimeout       = 450 * time.Millisecond
-	writeTimeout      = 1350 * time.Millisecond
 	maxSKULength      = 128
 	maxEvidenceLength = 256
 )

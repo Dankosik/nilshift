@@ -518,6 +518,12 @@ func TestOrdersReplay(t *testing.T) {
 			restore: `UPDATE app.draft_request SET response_version=1 WHERE idempotency_key=$1`,
 		},
 		{
+			name:    "missing_amount",
+			payload: body,
+			alter:   `UPDATE app.draft_request SET intent=intent-'amountMinor',response=response-'amountMinor' WHERE idempotency_key=$1`,
+			restore: `UPDATE app.draft_request SET intent=jsonb_set(intent,'{amountMinor}','100'),response=jsonb_set(response,'{amountMinor}','100') WHERE idempotency_key=$1`,
+		},
+		{
 			name:    "corrupt_saved_product",
 			payload: changed,
 			alter:   `UPDATE app.draft_request SET intent=jsonb_set(intent, '{productId}', '"not-a-uuid"') WHERE idempotency_key=$1`,

@@ -45,10 +45,20 @@ Use an explicit domain revision when different representations share the same ed
 
 Apply the condition at the boundary that owns the invariant. A revision on one reservation cannot prevent another reservation for the same room. Enforce exclusivity on the shared room or protect the full set of facts that determines admission. Services without conditional edits need no additional infrastructure or common version schema.
 
+## Choosing a receipt and observing the decision
+
+For a predictable response, define a stored intent containing only the terms that bind a retry. Choose equality explicitly. Value comparison fits a record of identifiers, strings and integers. If two representations can mean the same thing, the product supplies that comparison. Keep credentials, routing details and retry deadlines out of the stored intent.
+
+The standard command prepares a candidate inside the transaction. Only the winner applies the edit and queues required work. Both an early lookup and a lost insertion race use the same replay check on the connection already held. Verify current access and the link between the saved decision and its history before comparing terms. When access depends on an identifier in the response, decode that response first and authorize it before interpreting the original intent.
+
+When a business row or history already records the decision, keep that single source and observe the enclosing command once. A helper participating in another transaction cannot report a committed result. A quota refusal, paused admission or revision conflict is a product decision. An unconfirmed commit leaves the decision unknown, even when the caller timed out. A correlation reference helps find related events and cannot establish whether a save committed.
+
 ## Retention and release
 
 The Notes recovery window covers the lifetime of the note, subject to current access. Deleting a note ends disclosure. The example retains its edit record, including the original title, and the key stays bound. Products must decide when to erase sensitive history and how long they can guarantee recovery and key recognition. Publish those limits before enabling automatic retries.
 
 Preserve the scope, interpretation and ownership of earlier receipts across releases. Never assign a shared demonstration identity's history to a real user without evidence of ownership. Before enabling protected writes, close any older path that bypasses current permissions and let its in-flight operations finish or abort. An isolated demonstration can exercise earlier data formats without access to protected data.
+
+Version the comparison and response independently. Release compatible readers before changing writers. If the saved status, format, required fields or history cannot support recovery, stop with an unknown outcome and retain the original binding. Roll back a writer only while the older release can still read every decision already accepted.
 
 Restore resources and receipts consistently. If a rollback would weaken access checks or lose the ability to interpret prior decisions, pause affected writes and repair forward. If a restore may have lost acknowledged decisions, reconcile the affected interval before resuming automatic retries.

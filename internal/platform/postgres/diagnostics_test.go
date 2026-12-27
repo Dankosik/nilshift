@@ -77,6 +77,14 @@ func discardLogs(t testing.TB) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 }
 
+func TestSourceFailureRequiresClassification(t *testing.T) {
+	for _, cause := range []error{context.DeadlineExceeded, errors.New("private failure")} {
+		if got := postgres.SourceFailure(t.Context(), cause, nil, nil); !errors.Is(got, postgres.ErrTarget) {
+			t.Errorf("missing source classification returned %v", got)
+		}
+	}
+}
+
 func TestClassify(t *testing.T) {
 	cfg, err := pgconn.ParseConfig("postgres://127.0.0.1/db?sslmode=disable")
 	if err != nil {

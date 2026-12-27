@@ -65,7 +65,8 @@ type Store struct {
 
 var draftReceipt = idempotency.JSON[Intent, Response]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusCreated}
 
-const lookupSQL = `SELECT comparison_version, intent, response_version, http_status, response,draft_id
+const lookupSQL = `SELECT comparison_version, intent, response_version, http_status, response, draft_id,
+        intent->>'amountMinor' IS NOT NULL AND response->>'amountMinor' IS NOT NULL
         FROM app.draft_request WHERE tenant_id=$1 AND principal_id=$2
         AND operation='create_draft' AND idempotency_key=$3`
 
@@ -129,13 +130,16 @@ func (s Store) Lookup(ctx context.Context, req Request) (Response, bool, error) 
 func lookup(ctx context.Context, db idempotency.RowQuerier, req Request) (Response, error) {
 	var receipt idempotency.Receipt
 	var draftID string
-	err := db.QueryRow(ctx, lookupSQL, req.TenantID, req.PrincipalID, req.Key).Scan(&receipt.ComparisonVersion, (*[]byte)(&receipt.Intent), &receipt.ResponseVersion, &receipt.HTTPStatus, (*[]byte)(&receipt.Response), &draftID)
+	var hasAmount bool
+	err := db.QueryRow(ctx, lookupSQL, req.TenantID, req.PrincipalID, req.Key).
+		Scan(&receipt.ComparisonVersion, (*[]byte)(&receipt.Intent), &receipt.ResponseVersion,
+			&receipt.HTTPStatus, (*[]byte)(&receipt.Response), &draftID, &hasAmount)
 	if err != nil {
 		return Response{}, err
 	}
 	intent, err := draftReceipt.DecodeIntent(receipt)
 	product, ok := strict.ParseUUID(intent.ProductID)
-	if err != nil || !ok || intent.Quantity <= 0 || intent.OfferRevision <= 0 || intent.Currency != "USD" || intent.AmountMinor < 0 {
+	if err != nil || !ok || intent.Quantity <= 0 || intent.OfferRevision <= 0 || intent.Currency != "USD" || !hasAmount || intent.AmountMinor < 0 {
 		return Response{}, ErrUnknown
 	}
 	result, err := draftReceipt.DecodeResponse(receipt)

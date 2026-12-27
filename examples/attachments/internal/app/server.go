@@ -20,9 +20,8 @@ import (
 )
 
 const (
-	accessScope  = "attachments.access"
-	writeTimeout = 1350 * time.Millisecond
-	readTimeout  = 450 * time.Millisecond
+	accessScope = "attachments.access"
+	readTimeout = 450 * time.Millisecond
 )
 
 type Config struct {

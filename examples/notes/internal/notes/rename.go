@@ -3,7 +3,6 @@ package notes
 import (
 	"context"
 	"errors"
-	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -12,11 +11,6 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-)
-
-const (
-	renameBudget        = 1350 * time.Millisecond
-	renameCommitReserve = 550 * time.Millisecond
 )
 
 var (

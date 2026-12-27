@@ -18,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/tickettest"
 )
@@ -125,7 +126,27 @@ func TestStartExport(t *testing.T) {
 			t.Fatal("session change or closed admission replaced the export")
 		}
 		retry.key = uuid.NewV7().String()
+		reader := oteltest.RecordMetrics(t)
 		retry.run(ctx, closed).refused(t, svc.ErrAdmissionClosed)
+		metrics := oteltest.CollectMetrics(t, reader)
+		points := oteltest.IntSumPoints(t, metrics, "idempotency_outcomes_total")
+		if len(points) != 1 || points[0].Value != 1 {
+			t.Fatalf("export refusal counted %v", points)
+		}
+		if outcome, _ := points[0].Attributes.Value("op_outcome"); outcome.AsString() != "denied" {
+			t.Fatalf("export refusal outcome = %v", outcome)
+		}
+		var paused int64
+		for _, point := range oteltest.IntSumPoints(t, metrics, "db_operations_total") {
+			outcome, _ := point.Attributes.Value("db.outcome")
+			cause, _ := point.Attributes.Value("db.cause")
+			if outcome.AsString() == "denied" && cause.AsString() == "admission_closed" {
+				paused += point.Value
+			}
+		}
+		if paused != 1 {
+			t.Fatalf("export admission recorded %d database denials", paused)
+		}
 		checkStarts(t, admin, 1)
 		if retry.run(ctx, open).accepted(t, idempotency.OutcomeCreated) == id {
 			t.Fatal("a fresh key reused an export")

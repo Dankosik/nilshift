@@ -55,6 +55,9 @@ func SourceFailure(ctx context.Context, err, timedOut, unavailable error) error 
 	if err == nil {
 		return nil
 	}
+	if timedOut == nil || unavailable == nil {
+		return ErrTarget
+	}
 	kind, cause := Classify(ctx, err)
 	switch kind {
 	case Canceled:

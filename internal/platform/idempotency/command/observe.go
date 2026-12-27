@@ -20,6 +20,10 @@ type Observation struct {
 }
 
 func Observe[T any](ctx context.Context, scope idempotency.Scope, obs Observation, run func(context.Context) (T, idempotency.Outcome, error)) (T, idempotency.Outcome, error) {
+	if run == nil {
+		var zero T
+		return zero, "", ErrInvalid
+	}
 	if correlation.OperationRef(ctx) == "" {
 		ctx = correlation.WithOperationRef(ctx, scope.Ref())
 	}
