@@ -272,7 +272,7 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 	logCtx := correlation.WithOperationRef(spanCtx, opRef)
 	slog.InfoContext(logCtx, "telemetry_check",
 		slog.String("phase", "write"),
-		slog.Any("delivery", resend.Email{Recipient: emailMarker}),
+		slog.Any("mailer", resend.Config{ReplyTo: emailMarker}),
 		slog.Any("login", identity.IDBinding{AccessToken: tokenMarker}),
 	)
 	otel.Handle(errors.New("raw failure: " + errorMarker))
@@ -334,8 +334,8 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 			t.Fatalf("missing 25ms export boundary: %v", point.GetExplicitBounds())
 		}
 	}
-	if !strings.Contains(logOut, `"delivery":"[redacted]"`) || !strings.Contains(logOut, `"login":"[redacted]"`) {
-		t.Fatal("expected redacted delivery and login values in logs")
+	if !strings.Contains(logOut, `"mailer":"[redacted]"`) || !strings.Contains(logOut, `"login":"[redacted]"`) {
+		t.Fatal("expected redacted mailer and login values in logs")
 	}
 	if !strings.Contains(logOut, `"phase":"write"`) || !strings.Contains(logOut, `"op_ref":"`+opRef+`"`) || !strings.Contains(logOut, `"trace_id":"`+traceID+`"`) || !strings.Contains(logOut, `"telemetry delivery failed"`) {
 		t.Fatalf("expected safe structured fields in logs: %s", logOut)
