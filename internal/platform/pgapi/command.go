@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -19,18 +16,7 @@ import (
 )
 
 func Command[C any](owner string, run func(context.Context, C) error) {
-	slog.SetDefault(service.NewLogger(os.Stdout))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	file, err := service.ParseConfigFlag(owner, "", os.Args[1:])
-	if err == nil {
-		var c C
-		c, err = service.Load[C](file)
-		if err == nil {
-			err = run(ctx, c)
-		}
-	}
-	stop()
-	if err != nil {
+	service.RunConfigured(owner, "", run, func(err error) {
 		phase, cause := Failure(err)
 		fmt.Fprintf(os.Stderr, "%s phase=%s outcome=failed cause=%s", owner, phase, cause)
 		if failure, ok := errors.AsType[*proc.StartupError](err); ok {
@@ -38,8 +24,7 @@ func Command[C any](owner string, run func(context.Context, C) error) {
 			fmt.Fprint(os.Stderr, " cleanup=", secondary)
 		}
 		fmt.Fprintln(os.Stderr)
-		os.Exit(1)
-	}
+	})
 }
 
 func Failure(err error) (phase, cause string) {

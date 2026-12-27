@@ -4,11 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
-	"os/signal"
 	"slices"
-	"syscall"
 
 	"google.golang.org/grpc"
 	health "google.golang.org/grpc/health/grpc_health_v1"
@@ -38,17 +35,15 @@ func Service(c Config, methods []string, register func(*grpc.Server), opts ...pe
 }
 
 func Local(name, file string, register func(*grpc.Server)) {
-	slog.SetDefault(service.NewLogger(os.Stdout))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	path, err := service.ParseConfigFlag(name, file, os.Args[1:])
-	if err == nil {
-		err = run(ctx, path, register)
-	}
-	stop()
-	if err != nil {
+	service.RunConfigured(name, file, func(ctx context.Context, c service.LocalConfig) error {
+		server, err := peer.NewServer(c, register)
+		if err != nil {
+			return err
+		}
+		return server.Serve(ctx)
+	}, func(err error) {
 		fmt.Fprintln(os.Stderr, name, failure(err))
-		os.Exit(1)
-	}
+	})
 }
 
 func failure(err error) string {
@@ -58,16 +53,4 @@ func failure(err error) string {
 		}
 	}
 	return service.LocalStartupReason(err, peer.ErrListen)
-}
-
-func run(ctx context.Context, file string, register func(*grpc.Server)) error {
-	c, err := service.Load[service.LocalConfig](file)
-	if err != nil {
-		return err
-	}
-	server, err := peer.NewServer(c, register)
-	if err != nil {
-		return err
-	}
-	return server.Serve(ctx)
 }
