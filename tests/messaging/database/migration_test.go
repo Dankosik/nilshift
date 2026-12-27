@@ -178,7 +178,9 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 		}
 	}
 
-	applied, err := migrate.Run(t.Context(), opts(baseFS()))
+	initial := opts(baseFS())
+	initial.SchemaVerifySQL = []string{"SELECT current_setting('lock_timeout') = '25ms' AND current_setting('statement_timeout') = '5s'"}
+	applied, err := migrate.Run(t.Context(), initial)
 	if applied != 2 || err != nil {
 		t.Fatalf("initial run: applied=%d err=%v, want applied=2 err=nil", applied, err)
 	}
@@ -188,7 +190,10 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 	))
 	assert(t, admin, "SELECT count(DISTINCT pid)=1 FROM public.observed")
 
-	applied, err = migrate.Run(t.Context(), opts(baseFS()))
+	custom := opts(baseFS())
+	custom.Config.LockTimeoutMillis = 150
+	custom.SchemaVerifySQL = []string{"SELECT current_setting('lock_timeout') = '150ms'"}
+	applied, err = migrate.Run(t.Context(), custom)
 	if applied != 0 || err != nil {
 		t.Fatalf("noop run: applied=%d err=%v, want applied=0 err=nil", applied, err)
 	}
