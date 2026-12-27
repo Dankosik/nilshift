@@ -1,0 +1,70 @@
+package jobs
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+
+	"example.com/backend/internal/platform/worker"
+)
+
+type blockedAcquire struct {
+	cancel  context.CancelFunc
+	release chan struct{}
+}
+
+func (b blockedAcquire) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	b.cancel()
+	<-b.release
+	return ctx
+}
+
+func (blockedAcquire) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {}
+
+func (blockedAcquire) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (blockedAcquire) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type startupProbe struct{}
+
+func (startupProbe) Kind() string { return "startup_probe" }
+
+func TestBlockedRiverStartupRetainsBothCauses(t *testing.T) {
+	cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		startup, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		release := make(chan struct{})
+		cfg.ConnConfig.Tracer = blockedAcquire{cancel: cancel, release: release}
+		pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		defer close(release)
+		r := NewRegistry()
+		Register(r, "default", 1, river.WorkFunc(func(context.Context, *river.Job[startupProbe]) error { return nil }))
+		client, err := r.newClient(pool, softStopTimeout, new(riverCleanerLogHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = serveClient(t.Context(), startup, client, drainTimeout, func() { t.Fatal("admitted before startup completed") })
+		var output bytes.Buffer
+		worker.ReportFailure(&output, "orders", err, StartupReason)
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrDrainTimeout) ||
+			output.String() != "orders failed startup_canceled cleanup=job_drain_timeout\n" {
+			t.Fatalf("error %v, report %q", err, output.String())
+		}
+	})
+}

@@ -177,6 +177,10 @@ func serveClient(ctx, startup context.Context, client *river.Client[pgx.Tx], tot
 		}
 	}
 	cancel()
+	drainFailure := ErrDrainTimeout
+	if stopErr != nil {
+		drainFailure = &proc.StartupError{Primary: stopErr, Cleanup: ErrDrainTimeout}
+	}
 	timer := time.NewTimer(totalDrain)
 	defer timer.Stop()
 	if started != nil {
@@ -186,14 +190,14 @@ func serveClient(ctx, startup context.Context, client *river.Client[pgx.Tx], tot
 				return stopErr
 			}
 		case <-timer.C:
-			return ErrDrainTimeout
+			return drainFailure
 		}
 	}
 	select {
 	case <-client.Stopped():
 		return stopErr
 	case <-timer.C:
-		return ErrDrainTimeout
+		return drainFailure
 	}
 }
 
