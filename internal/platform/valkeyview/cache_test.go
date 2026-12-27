@@ -138,7 +138,7 @@ func setup(t *testing.T) fixture {
 		if err != nil {
 			return err
 		}
-		f.client, err = valkeyview.Attach(life, config(t), valkeyview.Timeouts{Get: 120 * time.Millisecond, Write: 90 * time.Millisecond})
+		f.client, err = valkeyview.Attach(life, config(t))
 		return err
 	})
 	if err != nil {
@@ -300,6 +300,21 @@ func TestCodecPanic(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "private-") || strings.Count(logs.String(), `"cause":"codec"`) != 2 || f.hook.setCalls.Load() != 0 {
 		t.Fatal("expected redacted diagnostics and no write")
+	}
+}
+
+func TestLookupLeavesTimeForSource(t *testing.T) {
+	f := setup(t)
+	p := projection()
+	for _, timeout := range []time.Duration{80 * time.Millisecond, 120 * time.Millisecond} {
+		p.LoadTimeout = timeout
+		v, err := sharedread.New(f.source, p, valkeyview.JSON[card](f.client, time.Second))
+		if v != nil || !errors.Is(err, sharedread.ErrConfig) {
+			t.Fatalf("load budget %s leaves no time for source: %v", timeout, err)
+		}
+	}
+	if _, err := sharedread.New(f.source, p, valkeyview.JSON[card](nil, 0)); err != nil {
+		t.Fatal(err)
 	}
 }
 

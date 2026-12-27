@@ -7,6 +7,7 @@ import (
 	"example.com/backend/internal/platform/managedhttp"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/redis"
+	"example.com/backend/internal/platform/valkeyview"
 )
 
 type config struct {
@@ -19,7 +20,7 @@ func main() {
 }
 
 func mount(mux *http.ServeMux, c config, life *proc.Scope) error {
-	cache, err := display.Attach(life, c.Cache)
+	cache, err := valkeyview.Attach(life, c.Cache)
 	if err != nil {
 		return err
 	}
