@@ -12,7 +12,7 @@ Copy the full platform library, parameterized container build, and deployment/ob
 
 Each executable inside the product repository imports only the platform packages it actually needs. Because Go links only imported packages into each binary, a narrow service (such as a worker writing parsed files to PostgreSQL) carries zero bytes, runtime dependencies, migration requirements, or credentials from unused bricks like HTTP, gRPC, caching, or messaging. Unused platform packages can remain on the shelf for future services or be deleted cleanly when the product does not need them.
 
-When moving a service, update its default configuration paths as well as Go imports, OpenAPI import mappings and Protobuf package and output settings. Remove derived bindings and regenerate them from the product's contracts. A second clean generation should produce identical files. Verify the module outside the original workspace without local replacements. Check each executable's dependencies and start it with only the credentials for its role.
+When moving a service, update its default configuration paths as well as Go imports, OpenAPI import mappings and Protobuf package and output settings. Copy any selected generator templates and resolve their paths from the product's contract directory. Remove derived bindings and regenerate them from the product's contracts. A second clean generation should produce identical files. Verify the module outside the original workspace without local replacements. Check each executable's dependencies and start it with only the credentials for its role.
 
 ## 2. Select capabilities by topology
 
@@ -27,9 +27,9 @@ Start with what must survive a successful commit. A file importer that finishes 
 | Multi-service synchronous calls | Protobuf contracts, mTLS unary gRPC server and deadline-budgeted peer client. Use Layer 2 delegation for calls on a user's behalf |
 | Notify another service reliably | Store the event identity, destination and encoded bytes in the transactional outbox. Give a separate relay the JetStream publishing credentials |
 | React independently to a fact | Use a durable JetStream consumer. Commit the inbox receipt, local decision and any required follow-up together before acknowledging. Add River only for queued follow-up work |
-| Apply every revision in order | Use the [ordered inbox](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive) with a decoder and a transactional effect. Install the revision journal and its readiness view before starting workers. Define the allowed transition and schedule repair of pending revisions |
+| Apply every revision in order | Use the [ordered inbox](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive) with a decoder and a transactional effect. Install the revision journal and its readiness view. Supply the transition rule and bounds for the subscriber's repair loop |
 | End-user sign-in | OIDC/OAuth2 Bearer verification for APIs and browser OIDC sessions for web apps, wired through the server's fail-closed auth boundary |
-| Optional display cache | Valkey direct client for small, public, delay-tolerant reads outside authorization and write correctness |
+| Overlapping public reads | Share bounded local loads across equivalent requests. Add Valkey only for small projections that may lag behind a commit |
 | Private attachments | Bounded HTTP bodies and a [versioned object store](architecture/attachments.md). The product owns access, confirmation and cleanup decisions in PostgreSQL |
 | Read a finite response from a configured provider | Shared HTTPS client, provider-specific routes and response validation |
 | Common external SaaS (email, payments) | Thin provider adapters over official SDKs or standard protocols with explicit delivery and reconciliation rules |
@@ -51,10 +51,18 @@ For mixed queues, reuse the bounded operation for one exact queue and kind. The 
 3. **Choose a process runner.** The runner owns strict configuration loading, redacted diagnostics and signal handling ([ADR 012](decisions/012-runtime.md)).
    * For loopback HTTP, supply the service name, default configuration path and route registration. Handlers receive the configured limits. No database or identity provider is required.
    * For a Bearer API backed by PostgreSQL, supply the service settings and base scope, validate product settings and mount routes using the application pool. Supply a startup schema check and a storage access check that runs at startup and on every readiness probe. The runner owns identity trust. As you acquire each extra resource, register its cleanup immediately, then its access check. This lets the runner unwind even a partially built service.
-   * For custom lifecycles, unwind partial startup in reverse order. After a successful drain, release clients and trust, flush telemetry and close storage pools last under a deadline. If handlers outlive the drain budget, exit with a failure while their dependencies remain available.
+   * For a portal, publish a contract containing only the selected operations. Use a protected HTTP process with managed peer connections. An owner that serves only RPC checks the permissions of those methods. A dedicated source can run with read access to a single projection.
+   * For a browser application, supply the public HTTPS origin, identity provider, client secret, session lifetimes, cookie keys and account policy. Decide explicitly whether a new identity may create an account. Test established sessions and account revocation during a login outage.
+   * Prepare local material before connecting. Give each resource one owner. Register checks for required dependencies only. The runner stops admission, drains handlers and waits for autonomous work before it releases clients or closes the pool. A failed drain requires process exit. Never close those clients in an outer deferred call.
 4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. Supply the product operation, the error mapping and the success writer. Only one path writes a response.
 
-Size admission limits, worker concurrency and connection pools against the service's bottleneck resource. Keep telemetry and shutdown hooks at the process boundary. Keep secrets and personal data out of diagnostics.
+Size admission limits, worker concurrency and connection pools against the service's bottleneck resource. Include old and new replicas during rollout, workers, maintenance, migration and operator connections. Keep telemetry and shutdown hooks at the process boundary. Keep secrets and personal data out of diagnostics.
+
+### Prepare a database for a new service
+
+Provision logins separately from the service release. Keep a single ordered sequence of embedded migration snapshots. Create the tables before granting access and install the queue schema before the first queue grant. Pair each selected profile with its schema and role checks. Add the product's own checks for business columns, constraints and access. Run the migrator again with no pending changes and verify that a missing grant still fails. Use a forward migration to correct a released database.
+
+For example, an exhibition editor needs permission to change a reviewed title, record a receipt and enqueue a notice in one transaction. A visitor process needs only the public projection. The mail worker rechecks the recipient's eligibility and needs its own sending credentials. Keep those credentials out of both web processes.
 
 ### Choose the display read path
 
@@ -64,7 +72,7 @@ For a delay-tolerant display, define the public fields, validation, lifetime and
 
 Size for a cold cache across all replicas, including a rolling update. Keep the display limit below total HTTP concurrency and the pool-wide read limit below the display limit where capacity permits. Reserve connections for writes, direct reads and readiness. A single connection can support one optional load with no reserve. A single HTTP slot offers no reserve either. These limits bound occupancy and cannot guarantee admission or eliminate database locks.
 
-Omitting cache settings in Notes retains local coalescing and the linked client code. A service that never imports the cache client can omit it from the binary entirely.
+Use one load limit per shared source, even when two views use different keys. Readers may leave independently. The process owns the outstanding work and the shutdown wait. A confirmed change can invalidate a copy while a previous load is still running. That load may refill the old revision. Recheck publication rights before delivery and bypass both sharing and caching when a fresh revision is required.
 
 ### Choose what to limit
 
@@ -100,6 +108,10 @@ After a lost reply or unknown outcome, check the resource if known. Confirm the 
 Before rollout, verify clock agreement, trailer propagation and intermediary retry policies. Correlate failures by trace, stage, operation kind, public code and source of evidence. Exclude tokens, raw metadata, keys and personal data. While wire contracts and stored decisions remain compatible, roll back the portal alone. Preserve records, receipts, pending work and original keys without mass replay.
 
 ### Recover a write by key
+
+Choose one write budget when assembling the service. Use it for both startup validation and execution. The request must leave positive time after reserving the response and commit, including the portal's own response reserve when present. A signed notification that enters a transaction directly uses its own commit budget.
+
+Define the operation, saved response status, intent and response format versions together. Choose equality explicitly. Use value equality only when each field already has one unambiguous representation. Keep a business record that already proves the decision as the only receipt and use the direct transaction path for its own arbitration rules.
 
 Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, prepare the response and receipt in the transaction without writing business data. The runner elects a single writer. That writer rechecks mutable permissions and object access in the transaction, then checks whether the feature is enabled before consuming quota. Commit the receipt, quota change, business data and required work together or roll them all back.
 
@@ -138,7 +150,9 @@ Invitations uses one configured team ID. Check membership before binding paramet
 
 When new resends are disabled, a new request gets 403 before the quota check. When enabled, the first resend can follow creation immediately. Each invitation allows one new resend per minute. An occupied slot gives 429. Both refusals leave the new key unused. An authorized replay with the original key returns the saved 202 in either configuration. The minute governs acceptance independently of receipt retention and actual mail delivery.
 
-Use the direct HTTP path for a bodyless request. Keep generated routing and the same authorization policy, validate the bound key and resource identifier, reject unexpected input and map the operation result once. Publish the extension only to clients of an executable that mounts it.
+Use the bodyless command adapter for a keyed request without a payload. Keep generated routing and the same authorization policy, validate the resource identifier and map the operation result once. Publish the extension only to clients of an executable that mounts it.
+
+When identical submissions are separate actions, preserve that distinction. Commit explicitly and report uncertainty if the reply to commit is lost. Without a replay key the caller must reconcile before submitting again. Matching content alone cannot identify the original operation.
 
 ### Verify a write and its recovery
 
@@ -155,6 +169,10 @@ For a lost HTTP reply, let the handler finish once on loopback and confirm that 
 Start a worker to check execution and a real broker to check redelivery. Loopback and a simulated provider exercise local recovery. Verify production ingress and provider guarantees separately.
 
 ### Make background work recoverable
+
+Register every durable job kind with every eligible maintenance leader before a writer can enqueue it. Supply the execution queues, periodic work and admission limits. Keep older arguments decodable during rollout and recovery. A process that can become leader must maintain the schedule even when another process executes the job.
+
+For an event that requires a follow-up, persist the evidence linking the decision to that follow-up. Check it when recovering a duplicate receipt. A subscriber that acknowledges a future revision must resume from the stored original after restart. A producer that promises an authoritative fact must verify its binding to the recorded publication before sending or redriving the original bytes.
 
 Use the business resource as the status page when it identifies a single request. Tickets creates a separate export because each run can capture a different snapshot. The receipt always identifies the original run. The export records the decision, and the queue tracks attempts. A successful export stays successful when its file expires.
 
@@ -175,6 +193,10 @@ When evidence is still pending, the product can save progress or a hold and requ
 Give the business fact its own unique key because different notifications can prove the same result. Keep jobs free of provider payloads. For a short local effect with no network calls, the product can use the body reader and verifier directly and commit its own receipt and effect in one transaction.
 
 ### Call a provider
+
+For one payment per reservation, the product supplies the authoritative amount, currency, reservation and consequence of settlement. Keep one decision across worker replies, inquiries and signed notifications. An empty lookup cannot rule out a delayed sender. Hold conflicting evidence for review and keep the reservation until the outcome is established. Use the Stripe profile only in test mode.
+
+For mail, decide whether acceptance by the provider is sufficient. Tracking delivery to an individual recipient requires a binding between the authorized send, provider message and verified notification. Keep permission to accept notifications separate from the ability to send. Reconcile outstanding evidence before retrying or declaring delivery.
 
 Build one standard HTTP client per HTTPS origin and trust profile during process assembly. Validate the configured address before parsing it, including empty query and fragment delimiters. Load the trust roots, set a timeout and separate header and body limits, and register idle connection cleanup immediately. If registration fails, release the client yourself. A standalone process can own the client directly and close idle connections after its work finishes.
 
