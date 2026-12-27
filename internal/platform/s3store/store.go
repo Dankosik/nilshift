@@ -17,6 +17,7 @@ import (
 	"github.com/aws/smithy-go/logging"
 
 	"example.com/backend/internal/platform/endpoint"
+	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
@@ -91,7 +92,7 @@ func New(cfg Config) (*Store, error) {
 		Retryer:     aws.NopRetryer{}, Logger: logging.Nop{},
 		HTTPClient: &http.Client{
 			Transport: transport, Timeout: timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			CheckRedirect: httpclient.NoRedirect,
 		},
 	})
 	return &Store{sdk: sdk, transport: transport, bucket: cfg.Bucket, timeout: timeout}, nil
