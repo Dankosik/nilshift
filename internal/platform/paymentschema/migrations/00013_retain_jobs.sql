@@ -1,2 +1,7 @@
 -- +goose Up
-REVOKE DELETE ON app.river_job FROM payments_worker;
+-- +goose StatementBegin
+DO $$
+BEGIN
+    EXECUTE format('REVOKE DELETE ON app.river_job FROM %I', current_database() || '_worker');
+END $$;
+-- +goose StatementEnd

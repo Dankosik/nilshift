@@ -166,18 +166,9 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 
 func stripeBeforeRecovery(t *testing.T, plan migrate.Options) *webhookFlow {
 	t.Helper()
-	base := fstest.MapFS{}
-	entries, err := fs.ReadDir(plan.Base.FS, ".")
+	base, err := fs.ReadFile(plan.Base.FS, "migrations/00001_river.sql")
 	check(t, err)
-	for _, entry := range entries {
-		if entry.Name() == "00013_retain_jobs.sql" {
-			continue
-		}
-		data, err := fs.ReadFile(plan.Base.FS, entry.Name())
-		check(t, err)
-		base[entry.Name()] = &fstest.MapFile{Data: data}
-	}
-	plan.Base.FS = base
+	plan.Base.FS = fstest.MapFS{"00001_river.sql": {Data: base}}
 	plan.SchemaVerifySQL = append([]string{"SELECT has_table_privilege('paystripe_worker','app.river_job','DELETE')"}, plan.SchemaVerifySQL[1:]...)
 	const file = "00010_webhooks.sql"
 	last := len(plan.Extra) - 1

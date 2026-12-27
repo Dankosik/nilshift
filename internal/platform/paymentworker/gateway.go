@@ -12,7 +12,6 @@ import (
 type ChargeStatus string
 
 const (
-	StatusNotAccepted  ChargeStatus = "not_accepted"
 	StatusProcessing   ChargeStatus = ChargeStatus(paymentstate.StatusProcessing)
 	StatusSucceeded    ChargeStatus = ChargeStatus(paymentstate.StatusSucceeded)
 	StatusDeclined     ChargeStatus = ChargeStatus(paymentstate.StatusDeclined)
@@ -38,22 +37,6 @@ type ChargeResult struct {
 	ProviderChargeID string
 	DeclineCode      string
 	PollAfter        time.Duration
-	Redispatch       RedispatchProof
-}
-
-type RedispatchProof struct {
-	PaymentID            string
-	PriorSendersExcluded bool
-	DeduplicatedUntil    time.Time
-}
-
-func (res ChargeResult) redispatchUntil(paymentID string) (time.Time, bool) {
-	p := res.Redispatch
-	if res != (ChargeResult{Status: StatusNotAccepted, Redispatch: p}) ||
-		p.PaymentID != paymentID || !p.PriorSendersExcluded || p.DeduplicatedUntil.IsZero() {
-		return time.Time{}, false
-	}
-	return p.DeduplicatedUntil, true
 }
 
 type Gateway interface {

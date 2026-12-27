@@ -67,7 +67,7 @@ func TestStripeProfile(t *testing.T) {
 			c := pgtest.Start(t)
 			c.Prepare(t, "paystripe", "app,worker")
 			plan.Config = c.Config("paystripe_migrator")
-			steps := 11
+			steps := 7
 			if mode == "events" {
 				steps++
 			}
@@ -346,7 +346,7 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	exec("UPDATE app.payments SET status='uncertain',uncertain_since=now()-interval '25 hours' WHERE payment_id=$1", aged)
 	bind(disputed, "pi_disputed")
 	check(t, postgres.Transact(ctx, worker, func(tx pgx.Tx) error {
-		_, err := payworker.ApplyInquiryTx(ctx, tx, disputed, payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}, payworker.RecordFactTx)
+		_, err := payworker.ApplyInquiryTx(ctx, tx, disputed, payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}, &payworker.SettlementRecorder{})
 		return err
 	}))
 	local, err := svc.NewStripe(app, stripeAccount)
