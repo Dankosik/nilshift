@@ -89,6 +89,7 @@ func exerciseRental(t *testing.T, events bool) {
 	_, err = db.Exec(ctx, `CREATE TABLE app.rental_ready(reservation_id uuid PRIMARY KEY,event_id uuid NOT NULL REFERENCES app.payment_facts(event_id));
 	GRANT INSERT ON app.rental_ready TO payments_worker`)
 	check(t, err)
+	failedHook := make(chan struct{})
 	profile := payworker.Profile{Provider: gateway, AfterSettlementRecordedTx: func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
 		if o.Status != payworker.StatusSucceeded {
 			return nil
@@ -97,11 +98,14 @@ func exerciseRental(t *testing.T, events bool) {
 			return err
 		}
 		if o.ReservationID == rejected.ReservationID {
+			close(failedHook)
 			return errors.New("rental unavailable")
 		}
 		return nil
 	}}
+	publications := 0
 	if events {
+		publications = 1
 		profile.Settlement = payworker.EventsSettlement(publication)
 	}
 	r, err := payworker.Register(ctx, worker, 2, profile)
@@ -157,12 +161,18 @@ func exerciseRental(t *testing.T, events bool) {
 		_, err := payenqueue.StartTx(ctx, tx, client, rejected)
 		return err
 	}))
-	pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT p.status='uncertain' AND p.dispatch_count=1
+	select {
+	case <-failedHook:
+	case <-ctx.Done():
+		t.Fatal("product consequence never reached its rollback point")
+	}
+	pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT EXISTS (
+		SELECT FROM app.payments p JOIN app.river_job j ON p.river_job_id=j.id
+		WHERE p.payment_id=$1 AND p.status='uncertain' AND p.dispatch_count=1
 		AND p.outcome_event_id IS NULL AND cardinality(j.errors)>0
 		AND NOT EXISTS (SELECT FROM app.rental_ready WHERE reservation_id=p.reservation_id)
 		AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=p.payment_id)
-		AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event_v1')=$2
-		FROM app.payments p JOIN app.river_job j ON p.river_job_id=j.id WHERE p.payment_id=$1`, rejected.PaymentID, map[bool]int{false: 0, true: 1}[events])
+		AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event_v1')=$2)`, rejected.PaymentID, publications)
 	if !events {
 		return
 	}

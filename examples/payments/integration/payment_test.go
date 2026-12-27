@@ -248,6 +248,24 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		return payworker.ChargeResult{}, false, nil
 	}
 
+	st2, body2, _ := postPayment(t, baseURL, uuid.NewV7().String(), map[string]any{
+		"reservation_id": uuid.NewV7().String(),
+		"order_id":       uuid.NewV7().String(),
+		"amount_minor":   1800,
+		"currency":       "USD",
+		"payment_token":  "tok_lost_before_provider",
+	})
+	if st2 != http.StatusAccepted {
+		t.Fatalf("second POST = %d %s", st2, body2)
+	}
+	var p2 svc.AcceptedPayment
+	check(t, json.Unmarshal(body2, &p2))
+	tag, err := admin.Exec(ctx, `UPDATE app.river_job SET max_attempts=2 WHERE kind='payment_settle_v1' AND args->>'payment_id'=$1`, p2.PaymentID)
+	check(t, err)
+	if tag.RowsAffected() != 1 {
+		t.Fatal("expected one initial job for the interrupted payment")
+	}
+
 	r, err := jobregistry.PaymentWorker(ctx, workerPool, 2, gw)
 	check(t, err)
 	done, runErr, stopWorker := startBackground(t, ctx, func(runCtx context.Context) error {
@@ -281,22 +299,6 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		t.Fatalf("lost-reply payment called Charge=%d Status=%d, want 1/1 (no double charge)", charges, statuses)
 	}
 
-	st2, body2, _ := postPayment(t, baseURL, uuid.NewV7().String(), map[string]any{
-		"reservation_id": uuid.NewV7().String(),
-		"order_id":       uuid.NewV7().String(),
-		"amount_minor":   1800,
-		"currency":       "USD",
-		"payment_token":  "tok_lost_before_provider",
-	})
-	if st2 != http.StatusAccepted {
-		t.Fatalf("second POST = %d %s", st2, body2)
-	}
-	var p2 svc.AcceptedPayment
-	check(t, json.Unmarshal(body2, &p2))
-	awaitSQLOrDone(t, ctx, admin, done, runErr, 20*time.Second, 25*time.Millisecond,
-		`SELECT p.status='uncertain' AND p.dispatch_count=1 AND j.state='retryable' FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE payment_id=$1`, p2.PaymentID)
-	_, err = admin.Exec(ctx, `UPDATE app.river_job SET state='available', scheduled_at=now(),max_attempts=2 WHERE queue='payments' AND args->>'payment_id'=$1`, p2.PaymentID)
-	check(t, err)
 	awaitSQLOrDone(t, ctx, admin, done, runErr, 20*time.Second, 25*time.Millisecond,
 		`SELECT p.status='uncertain' AND dispatch_count=1 AND inquiry_count=1 AND outcome_event_id IS NULL AND j.state='discarded' FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE payment_id=$1`, p2.PaymentID)
 	charges2, statuses2 := gw.counts(p2.PaymentID)
