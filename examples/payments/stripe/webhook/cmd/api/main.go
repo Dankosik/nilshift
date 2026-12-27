@@ -1,10 +1,7 @@
 package main
 
-import (
-	"example.com/backend/examples/payments/stripe/webhook"
-	"example.com/backend/internal/platform/pgapi"
-)
+import "example.com/backend/examples/payments/stripe/webhook"
 
 func main() {
-	pgapi.Command("payments-stripe-webhook", webhook.Run)
+	webhook.Main()
 }

@@ -52,7 +52,18 @@ func (c Config) Validate() error {
 	return nil
 }
 
+func Main() {
+	pgapi.Command("payments-stripe-webhook", run)
+}
+
 func Run(ctx context.Context, c Config) error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	return run(ctx, c)
+}
+
+func run(ctx context.Context, c Config) error {
 	v, tls, err := prepare(c)
 	if err != nil {
 		return err
@@ -66,6 +77,9 @@ func Run(ctx context.Context, c Config) error {
 }
 
 func Mount(ctx context.Context, pool *pgxpool.Pool, c Config) (*web.Server, error) {
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
 	v, tls, err := prepare(c)
 	if err != nil {
 		return nil, err
@@ -74,9 +88,6 @@ func Mount(ctx context.Context, pool *pgxpool.Pool, c Config) (*web.Server, erro
 }
 
 func prepare(c Config) (*stripe.Verifier, web.Option, error) {
-	if err := c.Validate(); err != nil {
-		return nil, nil, err
-	}
 	tls, err := web.PrepareTLS(c.TLS)
 	if err != nil {
 		return nil, nil, err

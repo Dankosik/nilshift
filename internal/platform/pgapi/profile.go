@@ -28,8 +28,7 @@ type LocalConfig struct {
 	Telemetry           *telemetry.Config `yaml:"Telemetry"`
 }
 
-func (c Config) base() Config            { return c }
-func (c LocalConfig) local() LocalConfig { return c }
+func (c Config) base() Config { return c }
 
 type Profile struct {
 	Owner          string
@@ -57,18 +56,11 @@ func MainHTTPS[C interface {
 	})
 }
 
-func RunLocal[C interface {
-	local() LocalConfig
-	Validate() error
-}](ctx context.Context, profile Profile, c C, mount Mount[C]) error {
-	if err := c.Validate(); err != nil {
-		return configerr.Validation(err)
-	}
-	cfg := c.local()
+func RunLocal(ctx context.Context, profile Profile, cfg LocalConfig, mount Mount[LocalConfig]) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	return serve(ctx, profile, Config{Server: web.LocalServer(cfg.LocalConfig), Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}, c, mount, web.WithNoStore())
+	return serve(ctx, profile, Config{Server: web.LocalServer(cfg.LocalConfig), Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}, cfg, mount, web.WithNoStore())
 }
 
 func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C], option web.Option) error {

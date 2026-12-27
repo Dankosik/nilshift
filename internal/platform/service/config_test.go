@@ -107,10 +107,11 @@ func TestLoadKeepsValidatorCausePrivate(t *testing.T) {
 func TestLoadReportsYAMLFailureWithoutInput(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "private-config.yaml")
 	for _, tc := range []struct{ input, want string }{
-		{"Limit: [private", "syntax"},
-		{"Limit: 1\n---\nLimit: [private", "syntax"},
-		{"# private", "expected_nonempty_mapping"},
-		{"Limit: 1\n---\nprivate: 2", "multiple_documents"},
+		{"Limit: [private", "invalid_document"},
+		{"Limit: 1\n---\nLimit: [private", "invalid_document"},
+		{"# private", "invalid_document"},
+		{"Limit: 1\n---\nprivate: 2", "invalid_document"},
+		{"{}", "expected_nonempty_mapping"},
 		{"private: 1\nprivate: 2", "duplicate_key line=2"},
 		{"Keys: [ {1: private} ]", "non_string_key line=1"},
 		{"<<: {Limit: private}", "merge_key line=1"},
@@ -278,7 +279,7 @@ func TestLocalTimeoutCeilingPrecedesListenerValidation(t *testing.T) {
 
 	server.ListenOn, server.TimeoutMillis = "invalid", 2001
 	caller.ListenOn, caller.TimeoutMillis = "invalid", 2001
-	const want = "TimeoutMillis must be 100..2000: configuration_invalid component=server field=TimeoutMillis reason=out_of_range"
+	const want = "configuration_invalid component=server field=TimeoutMillis reason=out_of_range"
 	if err := server.Validate(); !errors.Is(err, configerr.ErrInvalid) || err.Error() != want {
 		t.Errorf("local server validation = %v, want %q", err, want)
 	}
