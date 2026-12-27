@@ -42,14 +42,18 @@ func (c Command[C]) execute(ctx context.Context, args []string, stderr io.Writer
 	return worker.ReportFailure(stderr, c.Owner+" jobs", err, StartupReason)
 }
 
+func (c Command[C]) serviceName() string {
+	return c.Owner + "-jobs"
+}
+
 func (c Command[C]) serve(ctx context.Context, args []string) error {
-	if c.Postgres == nil || c.Telemetry == nil || (c.Prepare == nil) == (c.Assemble == nil) || !worker.ValidIdentity(c.Owner, c.Owner+"-jobs") {
+	if c.Postgres == nil || c.Telemetry == nil || (c.Prepare == nil) == (c.Assemble == nil) || !worker.ValidIdentity(c.Owner, c.serviceName()) {
 		return ErrRegistry
 	}
 	ctx = worker.WithStartupBudget(ctx, c.StartupTimeout)
 	startup, cancel := worker.StartupContext(ctx)
 	defer cancel()
-	cfg, err := worker.LoadConfig[C](startup, c.Owner+"-jobs", c.ConfigFile, args)
+	cfg, err := worker.LoadConfig[C](startup, c.serviceName(), c.ConfigFile, args)
 	if err != nil {
 		return err
 	}
@@ -71,7 +75,7 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 func (c Command[C]) run(ctx context.Context, cfg C, before worker.BeforeIntake) error {
 	opts := worker.Options{
 		Owner:          c.Owner,
-		ServiceName:    c.Owner + "-jobs",
+		ServiceName:    c.serviceName(),
 		Postgres:       c.Postgres(&cfg),
 		Telemetry:      c.Telemetry(&cfg),
 		StartupTimeout: c.StartupTimeout,

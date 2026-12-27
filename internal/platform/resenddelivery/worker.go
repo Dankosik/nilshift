@@ -77,13 +77,9 @@ func (l Local) Main(owner, configFile string) {
 }
 
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, c Config) error {
-	return jobs.RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-		assemble, err := l.prepare(startup, c, life)
-		if err != nil {
-			return nil, err
-		}
-		return assemble(startup, pool, life)
-	})
+	return jobs.RunWithPool(ctx, pool, jobs.Prepared(func(startup context.Context, life *proc.Scope) (jobs.Assemble, error) {
+		return l.prepare(startup, c, life)
+	}))
 }
 
 func (l Local) prepare(_ context.Context, c Config, life *proc.Scope) (jobs.Assemble, error) {
@@ -92,10 +88,7 @@ func (l Local) prepare(_ context.Context, c Config, life *proc.Scope) (jobs.Asse
 	}
 	recipients, err := c.Source.Open()
 	if err != nil {
-		if issue := resendhook.RecipientKeyFileConfigError(err, jobs.ErrConfig); issue != nil {
-			return nil, issue
-		}
-		return nil, jobs.ErrConfig.Field("Source", configerr.Invalid)
+		return nil, resendhook.SourceConfigError(err, jobs.ErrConfig)
 	}
 	prepared, err := c.Prepare(life)
 	if err != nil {

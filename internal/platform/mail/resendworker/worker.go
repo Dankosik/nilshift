@@ -95,13 +95,9 @@ func (l Local) RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config
 	if !l.valid() {
 		return jobs.ErrRegistry
 	}
-	return (jobs.Runner{BeforeIntake: l.BeforeIntake}).RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-		assemble, err := l.Prepare(startup, cfg, life)
-		if err != nil {
-			return nil, err
-		}
-		return assemble(startup, pool, life)
-	})
+	return (jobs.Runner{BeforeIntake: l.BeforeIntake}).RunWithPool(ctx, pool, jobs.Prepared(func(startup context.Context, life *proc.Scope) (jobs.Assemble, error) {
+		return l.Prepare(startup, cfg, life)
+	}))
 }
 
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) error {

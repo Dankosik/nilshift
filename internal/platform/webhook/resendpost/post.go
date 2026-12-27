@@ -23,10 +23,7 @@ type Subscription struct {
 func Prepare(source resendhook.Source, signingSecretFiles []string) (*Subscription, error) {
 	recipients, err := source.Open()
 	if err != nil {
-		if issue := resendhook.RecipientKeyFileConfigError(err, errAPIConfig); issue != nil {
-			return nil, issue
-		}
-		return nil, errAPIConfig.Field("Source", configerr.Invalid)
+		return nil, resendhook.SourceConfigError(err, errAPIConfig)
 	}
 	secrets := make([]string, len(signingSecretFiles))
 	for i, path := range signingSecretFiles {

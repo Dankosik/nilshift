@@ -22,6 +22,22 @@ const (
 
 type Assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error)
 
+func Prepared(prepare func(context.Context, *proc.Scope) (Assemble, error)) Assemble {
+	if prepare == nil {
+		return nil
+	}
+	return func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*Registry, error) {
+		assemble, err := prepare(startup, life)
+		if err != nil {
+			return nil, err
+		}
+		if assemble == nil {
+			return nil, ErrRegistry
+		}
+		return assemble(startup, pool, life)
+	}
+}
+
 type Runner struct {
 	Ready        func(context.Context) bool
 	BeforeIntake worker.BeforeIntake
@@ -185,40 +201,40 @@ type riverProcess struct {
 func (p riverProcess) serve(ctx, startup context.Context, notify func()) error {
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
-	started := make(chan error, 1)
+	shutdown := func(pending <-chan error, cause error) error {
+		readinessDrained := p.signal.Close()
+		cancel()
+		return p.drain(pending, readinessDrained, cause)
+	}
+	startResult := make(chan error, 1)
 	go func() {
 		start := time.Now()
 		err := p.client.Start(run)
 		obs := postgres.Observer{Pool: p.pool, Message: "jobs_database"}
-		started <- obs.Observe(startup, "river_start", start, err)
+		startResult <- obs.Observe(startup, "river_start", start, err)
 	}()
-	var startupErr error
-	var pendingStart <-chan error
 	select {
-	case err := <-started:
+	case err := <-startResult:
 		if err != nil {
 			p.signal.Close()
 			return startupError(startup, err)
 		}
-		startupErr = startup.Err()
 	case <-startup.Done():
-		startupErr = startup.Err()
-		pendingStart = started
+		return shutdown(startResult, startup.Err())
 	}
-	if startupErr == nil {
-		notify()
-		stopped := p.client.Stopped()
-		p.signal.Start(func(probe context.Context) bool {
-			return running(stopped) && p.ready(probe) && running(stopped)
-		})
-		select {
-		case <-stopped:
-		case <-ctx.Done():
-		}
+	if err := startup.Err(); err != nil {
+		return shutdown(nil, err)
 	}
-	readinessDrained := p.signal.Close()
-	cancel()
-	return p.drain(pendingStart, readinessDrained, startupErr)
+	notify()
+	stopped := p.client.Stopped()
+	p.signal.Start(func(probe context.Context) bool {
+		return running(stopped) && p.ready(probe) && running(stopped)
+	})
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+	}
+	return shutdown(nil, nil)
 }
 
 func (p riverProcess) drain(pendingStart <-chan error, readinessDrained <-chan struct{}, startupErr error) error {
