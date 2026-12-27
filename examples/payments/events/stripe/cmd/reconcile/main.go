@@ -1,8 +1,8 @@
 package main
 
 import (
-	"example.com/backend/examples/payments/events/jobregistry"
-	"example.com/backend/examples/payments/internal/stripepay"
+	"example.com/backend/examples/payments/events/outcome"
+	"example.com/backend/internal/platform/stripepay"
 )
 
-func main() { stripepay.ReconcileCommand(jobregistry.StripePublication).Main() }
+func main() { stripepay.ReconcileCommand(outcome.Settlement()).Main() }

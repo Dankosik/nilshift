@@ -28,6 +28,9 @@ func New(parent context.Context, config service.LocalConfig, remote service.Peer
 	if err := remote.Validate(config); err != nil {
 		return nil, err
 	}
+	if err := repository.DraftBudget().ValidateTimeout(config.TimeoutMillis); err != nil {
+		return nil, err
+	}
 	client, err := enqueue.NewInserter()
 	if err != nil {
 		return nil, err

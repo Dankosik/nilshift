@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import createClient from "openapi-fetch";
-import type { components, paths } from "./booking.js";
+import type { components, paths } from "./booking-internal-ownerapi.js";
 
 type Page = components["schemas"]["ReservationPage"];
 type Viewer = { account: string; office: string };

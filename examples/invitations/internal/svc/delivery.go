@@ -2,12 +2,13 @@ package svc
 
 import (
 	"context"
-	"sync"
+	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/invitations/internal/notice"
+	"example.com/backend/examples/invitations/notice"
 	"example.com/backend/internal/platform/proc"
 )
 
@@ -62,7 +63,6 @@ func withProducer[T any](
 type OpenedInvitations struct {
 	service   Invitations
 	resources *proc.Resources
-	close     func()
 }
 
 func (p Profile) Open(pool *pgxpool.Pool) (*OpenedInvitations, error) {
@@ -79,10 +79,11 @@ func (p Profile) Open(pool *pgxpool.Pool) (*OpenedInvitations, error) {
 		return err
 	})
 	if err != nil {
-		resources.Close()
-		return nil, err
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		return nil, errors.Join(err, resources.Close(ctx))
 	}
-	return &OpenedInvitations{service: inv, resources: resources, close: sync.OnceFunc(resources.Close)}, nil
+	return &OpenedInvitations{service: inv, resources: resources}, nil
 }
 
 func (opened *OpenedInvitations) Service() Invitations {
@@ -113,8 +114,9 @@ func (opened *OpenedInvitations) checkAccess(ctx context.Context) error {
 	return opened.resources.CheckAccess(ctx)
 }
 
-func (opened *OpenedInvitations) Close() {
-	if opened != nil && opened.close != nil {
-		opened.close()
+func (opened *OpenedInvitations) Close(ctx context.Context) error {
+	if opened != nil && opened.resources != nil {
+		return opened.resources.Close(ctx)
 	}
+	return nil
 }

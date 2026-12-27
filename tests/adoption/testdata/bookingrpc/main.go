@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 )
 
@@ -29,7 +31,7 @@ func main() {
 	}
 }
 
-func serve(ctx context.Context, configFile, addr string) error {
+func serve(ctx context.Context, configFile, addr string) (err error) {
 	cfg, err := service.Load[bearerapi.Config](configFile)
 	if err != nil {
 		return err
@@ -40,15 +42,26 @@ func serve(ctx context.Context, configFile, addr string) error {
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer func() {
+		if errors.Is(err, peer.ErrDrainTimeout) || errors.Is(err, proc.ErrDrain) || errors.Is(err, proc.ErrCleanupTimeout) {
+			return
+		}
+		clean, done := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer done()
+		err = errors.Join(err, postgres.ClosePool(clean, pool))
+	}()
 	trust, err := identity.OpenTrust(cfg.Identity.TrustSource)
 	if err != nil {
 		return err
 	}
-	defer trust.Close()
+	defer func() {
+		if !errors.Is(err, peer.ErrDrainTimeout) && !errors.Is(err, proc.ErrDrain) && !errors.Is(err, proc.ErrCleanupTimeout) {
+			trust.Close()
+		}
+	}()
 	dir := filepath.Dir(configFile)
 	cfg.ListenOn = addr
-	server, closeResources, err := bookingrpc.NewServer(startup, bookingrpc.ServerConfig{
+	run, err := bookingrpc.NewServer(startup, bookingrpc.ServerConfig{
 		Server: cfg.Server,
 		TLS: peer.TLS{
 			CAFile:   filepath.Join(dir, "ca.pem"),
@@ -71,6 +84,6 @@ func serve(ctx context.Context, configFile, addr string) error {
 	if err != nil {
 		return err
 	}
-	defer closeResources()
-	return server.Serve(ctx)
+	cancel()
+	return run(ctx)
 }

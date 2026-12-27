@@ -29,7 +29,7 @@ func TestStoreSaveAndCheckReplayNilGuards(t *testing.T) {
 		{"nil_inserter", repository.Store{Pool: nonNilPool}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := tc.store.Save(t.Context(), repository.Request{}); !errors.Is(err, repository.ErrUnavailable) {
+			if _, _, err := tc.store.Save(t.Context(), repository.Request{}); !errors.Is(err, repository.ErrUnavailable) {
 				t.Fatalf("Save(%s) = %v, want ErrUnavailable", tc.name, err)
 			}
 		})

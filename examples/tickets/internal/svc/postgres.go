@@ -23,7 +23,7 @@ var (
 func mapError(ctx context.Context, err error) postgres.Result {
 	switch {
 	case errors.Is(err, ErrAdmissionClosed):
-		return postgres.Result{Outcome: "unavailable", Cause: "admission_closed", Err: ErrAdmissionClosed}
+		return postgres.Result{Outcome: "denied", Cause: "admission_closed", Err: ErrAdmissionClosed}
 	case errors.Is(err, ErrForbidden):
 		return postgres.Result{Outcome: "denied", Cause: "denied", Err: ErrForbidden}
 	case errors.Is(err, ErrVersionConflict):

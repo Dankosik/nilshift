@@ -13,13 +13,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/events/outcome"
-	"example.com/backend/examples/payments/internal/stripepay"
-	"example.com/backend/examples/payments/stripe/recovery"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/stripepay"
+	"example.com/backend/internal/platform/stripepay/recovery"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -85,7 +84,7 @@ func TestStripeGap(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	})
-	registry, err := stripepay.ReconcileWorker(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, transport, jobregistry.StripePublication)
+	registry, err := stripepay.ReconcileWorker(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, transport, outcome.Settlement())
 	check(t, err)
 	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, registry) })
 	awaitSQLOrDone(t, ctx, f.db, done, runErr, 15*time.Second, 25*time.Millisecond, `SELECT state='completed' FROM app.river_job WHERE id=$1`, lateJob)
@@ -131,7 +130,7 @@ func queueBeforeProcessing(t *testing.T, f *webhookFlow, g ingest.Gap) int64 {
 	}))
 	job, err := recovery.Enqueue(ctx, f.worker, f.source.AccountID, g, id)
 	check(t, err)
-	publish, err := outcome.NewOnSettledTx()
+	publish, err := outcome.NewSettlementRecorder()
 	check(t, err)
 	check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
 		_, err := payworker.ApplyInquiryTx(ctx, tx, id, payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stripe", ProviderChargeID: "ch_late"}, publish)

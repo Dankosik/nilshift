@@ -187,7 +187,7 @@ func TestClosedByDefault(t *testing.T) {
 	mux.HandleFunc("POST /mutate", func(http.ResponseWriter, *http.Request) {
 		t.Fatal("mutating route bypassed CSRF/origin check")
 	})
-	h, err := web.New(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxConcurrent: 4, MaxBytes: 4096}.Server(), auth.Handler(mux))
+	h, err := web.New(web.LocalServer(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxConcurrent: 4, MaxBytes: 4096}), auth.Handler(mux))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,8 +373,8 @@ func TestZeroBrowserServerFailsClosed(t *testing.T) {
 	if _, err := browser.PruneExpiredSessions(t.Context(), depPool); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("internal timeout PruneExpiredSessions = %v, want ErrUnavailable", err)
 	}
-	if browser.Ready(t.Context(), nil) || browser.Ready(t.Context(), depPool) {
-		t.Fatal("Ready must return false for nil or failing pool")
+	if browser.CheckAccess(t.Context(), nil) == nil || browser.CheckAccess(t.Context(), depPool) == nil {
+		t.Fatal("CheckAccess must reject nil or failing pool")
 	}
 	var zero browser.Server
 	for _, tc := range []struct {
@@ -387,7 +387,7 @@ func TestZeroBrowserServerFailsClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /new", func(http.ResponseWriter, *http.Request) { t.Fatal("unprotected route") })
-			h, err := web.New(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxConcurrent: 4, MaxBytes: 4096}.Server(), tc.auth.Handler(mux))
+			h, err := web.New(web.LocalServer(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxConcurrent: 4, MaxBytes: 4096}), tc.auth.Handler(mux))
 			if err != nil {
 				t.Fatal(err)
 			}

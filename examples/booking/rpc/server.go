@@ -3,6 +3,8 @@ package bookingrpc
 import (
 	"context"
 	"errors"
+	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -10,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"example.com/backend/examples/booking/internal/access"
 	"example.com/backend/examples/booking/internal/svc"
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	"example.com/backend/internal/platform/delegation"
@@ -17,7 +20,7 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/pgrpc"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/strict"
@@ -38,22 +41,35 @@ type Handler struct {
 	reservations svc.Reservations
 }
 
-func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, pool *pgxpool.Pool) (server *peer.Server, closeResources func(), err error) {
+func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, pool *pgxpool.Pool) (func(context.Context) error, error) {
 	if err := cfg.Server.Validate(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if err := svc.ValidateWriteTimeout(cfg.Server.TimeoutMillis); err != nil {
-		return nil, nil, err
+	if err := svc.Writes().ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
+		return nil, err
 	}
 	guard, err := delegation.NewServer(trust, delegation.ServerConfig{
 		Audience: cfg.Audience,
 		Peers:    cfg.Peers,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	if err := guard.Ready(ctx); err != nil {
+		return nil, err
 	}
 	handler := new(Handler)
-	resources, err := proc.Assemble(func(extra *proc.Scope) error {
+	var resources *proc.Resources
+	var deadline time.Time
+	server, err := peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), func(g *grpc.Server) {
+		bookingv1.RegisterBookingServiceServer(g, handler)
+	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
+		return guard.Ready(ctx) == nil && resources.CheckAccess(ctx) == nil
+	}), peer.WithDrainSignal(func(end time.Time) { deadline = end; resources.Stop() }))
+	if err != nil {
+		return nil, err
+	}
+	resources, err = proc.Assemble(func(extra *proc.Scope) error {
 		reservations, err := svc.NewReservations(extra, pool, cfg.Delivery)
 		if err != nil {
 			return err
@@ -67,20 +83,29 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, poo
 	if err == nil {
 		err = resources.CheckAccess(ctx)
 	}
-	if err != nil {
-		resources.Close()
-		return nil, nil, err
+	cleanup := func(ctx context.Context, err error) error {
+		end := time.Now().Add(time.Second)
+		if !deadline.IsZero() && deadline.Before(end) {
+			end = deadline
+		}
+		closeCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
+		defer cancel()
+		return errors.Join(err, resources.Close(closeCtx))
 	}
-	server, err = peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), func(g *grpc.Server) {
-		bookingv1.RegisterBookingServiceServer(g, handler)
-	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
-		return (trust == nil || trust.Ready(ctx) == nil) && resources.CheckAccess(ctx) == nil
-	}))
 	if err != nil {
-		resources.Close()
-		return nil, nil, err
+		return nil, cleanup(ctx, err)
 	}
-	return server, resources.Close, nil
+	var started atomic.Bool
+	return func(ctx context.Context) error {
+		if !started.CompareAndSwap(false, true) {
+			return proc.ErrRegistration
+		}
+		err := server.Serve(ctx)
+		if errors.Is(err, peer.ErrDrainTimeout) {
+			return err
+		}
+		return cleanup(ctx, err)
+	}, nil
 }
 
 func (h *Handler) authorizeStaff(ctx context.Context, required []string) (svc.Staff, error) {
@@ -117,7 +142,7 @@ func (h *Handler) authorizeStaff(ctx context.Context, required []string) (svc.St
 }
 
 func (h *Handler) CreateReservation(ctx context.Context, req *bookingv1.CreateReservationRequest) (*bookingv1.CreateReservationResponse, error) {
-	member, err := h.authorizeStaff(ctx, svc.CreateScopes())
+	member, err := h.authorizeStaff(ctx, access.CreateScopes())
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +159,7 @@ func (h *Handler) CreateReservation(ctx context.Context, req *bookingv1.CreateRe
 }
 
 func (h *Handler) GetReservation(ctx context.Context, req *bookingv1.GetReservationRequest) (*bookingv1.GetReservationResponse, error) {
-	member, err := h.authorizeStaff(ctx, svc.ReadScopes())
+	member, err := h.authorizeStaff(ctx, access.ReadScopes())
 	if err != nil {
 		return nil, err
 	}
@@ -154,30 +179,15 @@ func (h *Handler) GetReservation(ctx context.Context, req *bookingv1.GetReservat
 }
 
 func rpcError(ctx context.Context, err error) error {
-	aborted := errors.Is(err, postgres.ErrCommitAborted)
-	kind, _ := postgres.Classify(ctx, err)
 	switch {
 	case command.IsOutcomeUnknown(err):
-		return status.Error(codes.Internal, "outcome_unknown")
+		return pgrpc.OutcomeUnknown()
 	case errors.Is(err, svc.ErrRoomDenied):
 		return status.Error(codes.PermissionDenied, "forbidden")
 	case errors.Is(err, svc.ErrOccupied):
 		return status.Error(codes.AlreadyExists, "conflict")
 	case errors.Is(err, idempotency.ErrMismatch):
 		return status.Error(codes.FailedPrecondition, "idempotency_payload_mismatch")
-	case (errors.Is(err, context.Canceled) || kind == postgres.Canceled) && (ctx.Err() != nil || !aborted):
-		if ctx.Err() == nil {
-			peer.MarkUncommitted(ctx)
-		}
-		return status.Error(codes.Canceled, "canceled")
-	case errors.Is(err, context.DeadlineExceeded) || kind == postgres.Timeout:
-		peer.MarkUncommitted(ctx)
-		return status.Error(codes.DeadlineExceeded, "timeout")
-	case kind == postgres.Unavailable || kind == postgres.Target || aborted:
-		peer.MarkUncommitted(ctx)
-		return status.Error(codes.Unavailable, "dependency_unavailable")
-	default:
-		peer.MarkUncommitted(ctx)
-		return status.Error(codes.Internal, "internal")
 	}
+	return pgrpc.Errors{}.CommandError(ctx, err)
 }

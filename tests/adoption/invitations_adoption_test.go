@@ -85,14 +85,15 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 func invitationPlatform() []string {
 	return []string{
 		"endpoint", "regfile", "service", "secretfile", "tlsroots", "telemetry", "web",
-		"bearerapi", "proc", "pgapi", "postgres", "idempotency", "identity/bearer",
+		"bearerapi", "bearerhttp", "proc", "pgapi", "postgres", "idempotency", "identity/bearer",
+		"internal/httpassembly", "internal/trustassembly", "managedhttp", "peer",
 	}
 }
 
 func (l *lab) copyInvitations(t *testing.T, profile string) {
 	t.Helper()
 	platform := invitationPlatform()
-	product := []string{"api", "cmd", "internal", "migrations"}
+	product := []string{"api", "cmd", "internal", "notice", "migrations"}
 	files := []string{"migrations.go", "verify.sql"}
 	switch profile {
 	case "jobs":
@@ -102,7 +103,7 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 		platform = append(platform, "httpclient", "jobs", "mail", "mailjob", "worker", "workerhttp")
 	case "events":
 		product = append(product, "events/cmd/api", "events/cmd/migrate", "events/api", "events/contract", "events/producer", "events/migrations")
-		platform = append(platform, "event", "outbox/record", "jobs/enqueue", "jobs/migrate")
+		platform = append(platform, "event", "outbox/record", "outbox/outboxjob", "jobs/enqueue", "jobs/migrate")
 		files = append(files, "events/buf.gen.yaml", "events/migrations.go", "events/verify.sql")
 	}
 	copyInvitationSources(t, l.root, l.checkout, platform, product, files)
@@ -111,7 +112,7 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 func copyInvitationSources(t *testing.T, root, dst string, platform, product, files []string) {
 	t.Helper()
 	const source = "examples/invitations"
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql"} {
+	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "dev/generate/bearer.tmpl"} {
 		write(t, filepath.Join(dst, file), read(t, filepath.Join(root, file)))
 	}
 	for _, file := range files {

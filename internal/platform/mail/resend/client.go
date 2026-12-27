@@ -25,13 +25,13 @@ import (
 )
 
 const (
-	providerName           = "resend"
+	ProviderName           = "resend"
 	defaultBaseURL         = "https://api.resend.com"
 	maxResponseHeaderBytes = 10 << 20
 	maxResponseBytes       = 64 << 10
 )
 
-var ErrConfig = configerr.New(providerName)
+var ErrConfig = configerr.New(ProviderName)
 
 type Config struct {
 	BaseURL              string `json:"BaseURL" yaml:"BaseURL"`
@@ -118,6 +118,12 @@ func (c *Client) CloseIdleConnections() {
 	}
 }
 
+func (c *Client) ApplySenderDefaults(msg mail.Message) mail.Message {
+	msg.From = cmp.Or(msg.From, c.from)
+	msg.ReplyTo = cmp.Or(msg.ReplyTo, c.replyTo)
+	return msg
+}
+
 func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, error) {
 	if c == nil || c.sdk == nil || !msg.ValidDeliveryHeaders() {
 		return mail.Receipt{}, mail.ErrPermanent
@@ -133,10 +139,11 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 		}
 		tags = append(tags, resendapi.Tag{Name: "template", Value: tpl})
 	}
+	msg = c.ApplySenderDefaults(msg)
 	params := &resendapi.SendEmailRequest{
-		From:    cmp.Or(msg.From, c.from),
+		From:    msg.From,
 		To:      []string{msg.To},
-		ReplyTo: cmp.Or(msg.ReplyTo, c.replyTo),
+		ReplyTo: msg.ReplyTo,
 		Subject: msg.Subject,
 		Text:    msg.Text,
 		Html:    msg.HTML,
@@ -147,7 +154,7 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 	if err != nil {
 		return mail.Receipt{}, classifyError(ctx, err)
 	}
-	receipt := mail.Receipt{Provider: providerName, MessageID: sent.Id}
+	receipt := mail.Receipt{Provider: ProviderName, MessageID: sent.Id}
 	if !receipt.Valid() {
 		return mail.Receipt{}, mail.ErrRetryable
 	}

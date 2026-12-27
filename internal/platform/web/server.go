@@ -49,7 +49,7 @@ type TLS struct {
 var ErrTrust = errors.New("trust_unavailable")
 
 type options struct {
-	tls            *TLS
+	identity       *tls.Certificate
 	ready          []func(context.Context) bool
 	withoutProbes  bool
 	noStore        bool
@@ -59,11 +59,14 @@ type options struct {
 
 type Option func(*options)
 
-func WithTLS(files TLS) Option {
-	return func(o *options) {
-		o.tls = &files
-		o.noStore = true
+func PrepareTLS(files TLS) (Option, error) {
+	cert, err := loadServerCert(files)
+	if err != nil {
+		return nil, err
 	}
+	return func(o *options) {
+		o.identity = cert
+	}, nil
 }
 
 func WithReady(checks ...func(context.Context) bool) Option {
@@ -74,6 +77,10 @@ func WithReady(checks ...func(context.Context) bool) Option {
 			}
 		}
 	}
+}
+
+func (s *Server) AddReadinessCheck(check func(context.Context) error) {
+	s.ready = append(s.ready, func(ctx context.Context) bool { return check(ctx) == nil })
 }
 
 func WithoutProbes() Option {
@@ -107,18 +114,12 @@ func parseOptions(opts []Option, noStore bool) options {
 			opt(&o)
 		}
 	}
-	if noStore {
-		o.noStore = true
-	}
+	o.noStore = o.noStore || noStore || o.identity != nil
 	return o
 }
 
 func validateBase(cfg service.Server, handler http.Handler, hasTLS bool) error {
-	if hasTLS {
-		if err := ValidateHTTPS(cfg); err != nil {
-			return err
-		}
-	} else if err := cfg.Validate(); err != nil {
+	if err := validateShutdown(cfg, hasTLS); err != nil {
 		return err
 	}
 	if handler == nil {
@@ -146,18 +147,10 @@ func checkAuthStartup(ctx context.Context, middleware func(http.Handler) http.Ha
 
 func New(cfg service.Server, handler http.Handler, opts ...Option) (*Server, error) {
 	o := parseOptions(opts, false)
-	if err := validateBase(cfg, handler, o.tls != nil); err != nil {
+	if err := validateBase(cfg, handler, o.identity != nil); err != nil {
 		return nil, err
 	}
-	var identity *tls.Certificate
-	if o.tls != nil {
-		cert, err := loadServerCert(*o.tls)
-		if err != nil {
-			return nil, err
-		}
-		identity = cert
-	}
-	return finishServer(cfg, handler, identity, nil, nil, o), nil
+	return finishServer(cfg, handler, nil, nil, o), nil
 }
 
 func NewWithAuth(
@@ -169,30 +162,21 @@ func NewWithAuth(
 	opts ...Option,
 ) (*Server, error) {
 	o := parseOptions(opts, true)
-	if err := validateBase(cfg, handler, o.tls != nil); err != nil {
+	if err := validateBase(cfg, handler, o.identity != nil); err != nil {
 		return nil, err
 	}
 	if err := checkAuthStartup(ctx, middleware, ready); err != nil {
 		return nil, err
 	}
-	var identity *tls.Certificate
-	if o.tls != nil {
-		cert, err := loadServerCert(*o.tls)
-		if err != nil {
-			return nil, err
-		}
-		identity = cert
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return finishServer(cfg, handler, identity, middleware, ready, o), nil
+	return finishServer(cfg, handler, middleware, ready, o), nil
 }
 
 func finishServer(
 	cfg service.Server,
 	handler http.Handler,
-	identity *tls.Certificate,
 	authMiddleware func(http.Handler) http.Handler,
 	authReady func(context.Context) bool,
 	o options,
@@ -220,7 +204,7 @@ func finishServer(
 	oteltrace.Configure()
 	s := &Server{
 		config:        cfg,
-		identity:      identity,
+		identity:      o.identity,
 		handler:       appHandler,
 		slots:         make(chan struct{}, max(cfg.MaxConcurrent, 1)),
 		ready:         ready,
@@ -577,7 +561,7 @@ func (w *response) finalize(interrupted error, panicked bool) (abort bool) {
 		return panicked
 	}
 	if panicked || interrupted != nil {
-		clear(w.Header())
+		resetHeaders(w.Header())
 		Problem(w, http.StatusInternalServerError)
 	} else {
 		w.WriteHeader(http.StatusOK)

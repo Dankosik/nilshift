@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/examples/attachments/internal/api"
-	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -18,7 +17,7 @@ func (s *server) ConfirmUpload(w http.ResponseWriter, r *http.Request, id api.Id
 	if !ok || !requireBodylessTarget(w, r, id) {
 		return
 	}
-	ctx, cancel := budget.OperationContext(r.Context(), writeTimeout)
+	ctx, cancel := s.db.OperationContext(r.Context())
 	defer cancel()
 	attachment, err := s.db.Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (api.Attachment, bool, error) {
 		var ticket string

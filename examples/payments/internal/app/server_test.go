@@ -17,7 +17,9 @@ import (
 
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
+	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
@@ -188,10 +190,10 @@ func TestConfigRejectsTimeoutBelowWriteReserve(t *testing.T) {
 }
 
 func TestLoadConfigLoadsCheckedInYAML(t *testing.T) {
-	if _, err := app.LoadConfig([]string{"-f", "ignored.yaml", "-f", "../../cmd/api/api.yaml"}); !errors.Is(err, configerr.ErrInvalid) {
+	if _, err := service.ParseConfigFlag("payments-api", "", []string{"-f", "ignored.yaml", "-f", "../../cmd/api/api.yaml"}); !errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("duplicate file flag returned %v", err)
 	}
-	c, err := app.LoadConfig([]string{"-f", "../../cmd/api/api.yaml"})
+	c, err := service.Load[app.Config]("../../cmd/api/api.yaml")
 	if err != nil {
 		t.Fatalf("LoadConfig(api.yaml) failed: %v", err)
 	}
@@ -210,9 +212,25 @@ func TestLoadConfigClassifiesInvalidTelemetry(t *testing.T) {
 	if err := os.WriteFile(file, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = app.LoadConfig([]string{"-f", file})
-	if !errors.Is(err, configerr.ErrInvalid) || !errors.Is(err, telemetry.ErrConfig) || app.Failure(err) != "configuration_invalid component=telemetry field=Endpoint reason=invalid" || strings.Contains(err.Error(), "private") {
+	_, err = service.Load[app.Config](file)
+	_, cause := pgapi.Failure(err)
+	if !errors.Is(err, configerr.ErrInvalid) || !errors.Is(err, telemetry.ErrConfig) || cause != "configuration_invalid component=telemetry field=Endpoint reason=invalid" || strings.Contains(err.Error(), "private") {
 		t.Fatalf("invalid telemetry returned %v", err)
+	}
+}
+
+func TestTelemetryFileOwnedByStartup(t *testing.T) {
+	c, err := service.Load[app.Config]("../../cmd/api/api.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "127.0.0.1:4318", SampleRatio: 1, CAFile: filepath.Join(t.TempDir(), "private.pem")}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("validation opened the CA file: %v", err)
+	}
+	err = app.Run(t.Context(), c)
+	if _, cause := pgapi.Failure(err); cause != "configuration_invalid component=telemetry field=CAFile reason=unreadable" {
+		t.Fatalf("startup classification: %v", err)
 	}
 }
 
@@ -227,6 +245,8 @@ func TestFailureRedactsRawErrors(t *testing.T) {
 		{err: postgres.ErrTarget, want: "postgres_target"},
 		{err: web.ErrListen, want: "listen_failed"},
 		{err: web.ErrServe, want: "serve_failed"},
+		{err: errors.Join(web.ErrServe, web.ErrDrainTimeout, proc.ErrCleanupTimeout), want: "http_drain_timeout"},
+		{err: errors.Join(web.ErrServe, proc.ErrCleanupTimeout), want: "cleanup_timeout"},
 		{err: errors.Join(web.ErrServe, context.DeadlineExceeded), want: "serve_failed"},
 		{err: errors.Join(web.ErrServe, app.ErrConfig), want: "serve_failed"},
 		{err: errors.Join(web.ErrListen, app.ErrConfig), want: "configuration_invalid component=payments"},
@@ -237,7 +257,7 @@ func TestFailureRedactsRawErrors(t *testing.T) {
 		{err: errors.New("raw pg password=secret"), want: "unexpected_error"},
 	}
 	for _, tc := range cases {
-		if got := app.Failure(tc.err); got != tc.want {
+		if _, got := pgapi.Failure(tc.err); got != tc.want {
 			t.Fatalf("Failure(%v) = %q, want %q", tc.err, got, tc.want)
 		}
 	}

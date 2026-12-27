@@ -9,12 +9,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/tickets/internal/api"
+	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/examples/tickets/internal/svc"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
@@ -40,12 +40,12 @@ type server struct {
 	current, history      *web.ActorPolicy[caller]
 }
 
-func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, _ *proc.Scope) (bearerapi.Checks, error) {
-	inserter, err := enqueue.NewInserter()
+func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, life *proc.Scope) (bearerapi.Checks, error) {
+	submit, err := export.Attach(life, pool)
 	if err != nil {
 		return bearerapi.Checks{}, err
 	}
-	service := svc.Service{Pool: pool, Inserter: inserter, Accepting: cfg.Accepting}
+	service := svc.Service{Pool: pool, Submit: submit, Accepting: cfg.Accepting}
 	policy := func(permission svc.Permission, scopes ...string) *web.ActorPolicy[caller] {
 		return &web.ActorPolicy[caller]{
 			Scopes: scopes,
@@ -70,14 +70,14 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, _ *proc.Scope) (b
 		history:  policy(svc.CanViewHistory, "tickets.history.read"),
 	}
 	routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
-	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
+	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
 		api.OperationGetTicket:            s.current.Route(),
 		api.OperationGetAssignmentHistory: s.history.Route(),
 		api.OperationReassignTicket:       s.reassign.Route(),
 		api.OperationStartTicketExport:    s.start.Route(),
 		api.OperationGetTicketExport:      s.read.Route(),
 		api.OperationDownloadTicketExport: s.download.Route(),
-	}))
+	})
 	return bearerapi.Checks{Schema: service.CheckSchema, Access: service.CheckAccess}, nil
 }
 
@@ -91,7 +91,7 @@ func positiveInt64(raw string) (int64, error) {
 
 func (s *server) ReassignTicket(w http.ResponseWriter, r *http.Request, id api.TicketID, p api.ReassignTicketParams) {
 	ticketID, err := positiveInt64(id)
-	if err != nil || r.URL.RawQuery != "" {
+	if err != nil {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
@@ -113,10 +113,6 @@ func (s *server) ReassignTicket(w http.ResponseWriter, r *http.Request, id api.T
 }
 
 func (s *server) StartTicketExport(w http.ResponseWriter, r *http.Request, p api.StartTicketExportParams) {
-	if r.URL.RawQuery != "" {
-		web.Problem(w, http.StatusBadRequest)
-		return
-	}
 	httpcommand.RunJSON(s.start, w, r, p.IdempotencyKey, s.maxBytes,
 		func(ctx context.Context, c caller, key string, body api.StartTicketExportRequest) (api.AcceptedTicketExport, error) {
 			receipt, _, err := s.service.StartExport(ctx, c.actor, key, body)
@@ -129,11 +125,11 @@ func (s *server) StartTicketExport(w http.ResponseWriter, r *http.Request, p api
 }
 
 func allowRead(w http.ResponseWriter, r *http.Request, id string) bool {
-	if !strict.ValidUUID(id) || r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
+	if !strict.ValidUUID(id) {
 		web.Problem(w, http.StatusBadRequest)
 		return false
 	}
-	return web.NoBody(w, r)
+	return web.RequirePathOnly(w, r)
 }
 
 func (s *server) GetTicketExport(w http.ResponseWriter, r *http.Request, id api.ExportID) {

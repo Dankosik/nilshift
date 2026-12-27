@@ -2,18 +2,14 @@ package expiryworker
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
-	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/examples/messaging/orders/internal/expiry"
-	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
@@ -59,52 +55,23 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[expiry.DraftExpiryChec
 	if err := w.ValidateWorker(); err != nil {
 		return err
 	}
-	if job == nil {
-		return errFailure
-	}
-	var metadata struct {
-		Traceparent string `json:"traceparent"`
-	}
-	if err := json.Unmarshal(job.Metadata, &metadata); err != nil {
-		metadata.Traceparent = ""
-	}
-	ctx, span := event.StartAttempt(ctx, event.Attempt{
-		Name:   "order.expiry",
-		Parent: metadata.Traceparent,
-		Retry:  true,
-	})
-	defer span.End()
-	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return preCommitError(ctx, err)
-	}
-	defer func() { _ = postgres.Rollback(ctx, tx) }()
-	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout='650ms'; SET LOCAL statement_timeout='750ms'`); err != nil {
-		return preCommitError(ctx, err)
-	}
-	if err := expire(ctx, tx, job.Args); err != nil {
+	err := jobs.CompleteLocal(ctx, w.Pool, job, expire, confirmExpiry)
+	switch {
+	case err == nil, errors.Is(err, expiry.ErrSchedule), errors.Is(err, errReconcile):
 		return err
-	}
-	done, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)
-	if err != nil || done.State != rivertype.JobStateCompleted {
+	case errors.Is(err, postgres.ErrCommitUnknown):
+		return errReconcile
+	default:
 		return preCommitError(ctx, err)
 	}
-	if err := postgres.Commit(ctx, tx); err != nil {
-		if errors.Is(err, postgres.ErrCommitAborted) {
-			return preCommitError(ctx, err)
-		}
-		confirm, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
-		defer cancel()
-		var confirmed bool
-		err = w.Pool.QueryRow(confirm, `SELECT EXISTS (
-			SELECT FROM app.river_job j, app.order_draft d
-			WHERE j.id=$1 AND j.state='completed' AND d.tenant_id=$2 AND d.draft_id=$3 AND d.revision >= $4
-		)`, job.ID, job.Args.TenantID, job.Args.DraftID, job.Args.Revision).Scan(&confirmed)
-		if err != nil || !confirmed {
-			return errReconcile
-		}
-	}
-	return nil
+}
+
+func confirmExpiry(ctx context.Context, tx pgx.Tx, check expiry.DraftExpiryCheck) (bool, error) {
+	var confirmed bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM app.order_draft WHERE tenant_id=$1 AND draft_id=$2 AND revision >= $3
+	)`, check.TenantID, check.DraftID, check.Revision).Scan(&confirmed)
+	return confirmed, err
 }
 
 func preCommitError(ctx context.Context, err error) error {

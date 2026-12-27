@@ -40,6 +40,7 @@ type writeConn interface {
 
 type Operation struct {
 	Observer
+	Timeout              time.Duration
 	AcquireTimeout       time.Duration
 	SlowAcquireThreshold time.Duration
 	CommitReserve        time.Duration
@@ -186,6 +187,26 @@ func Transact(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) 
 	if err != nil {
 		return err
 	}
+	return transact(ctx, tx, work)
+}
+
+func TransactWithWriteTimeouts(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) error {
+	if pool == nil {
+		return ErrTarget
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	tx, err := conn.BeginTx(ctx, connectionWriteOptions(conn))
+	if err != nil {
+		return err
+	}
+	return transact(ctx, tx, work)
+}
+
+func transact(ctx context.Context, tx pgx.Tx, work func(pgx.Tx) error) error {
 	defer func() { _ = Rollback(ctx, tx) }()
 	if err := work(tx); err != nil {
 		return err

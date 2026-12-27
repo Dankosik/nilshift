@@ -11,8 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/backend/examples/payments/internal/stripepay"
+	"example.com/backend/internal/platform/jobs"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/stripepay"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
 
@@ -26,14 +28,14 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 		{
 			field: "WriteKeyFile",
 			start: func(path string, transport http.RoundTripper) error {
-				_, err := stripepay.Worker(ctx, f.worker, stripepay.WorkerConfig{AccountID: f.source.AccountID, WriteKeyFile: path}, transport, nil)
+				_, err := stripepay.Worker(ctx, f.worker, stripepay.WorkerConfig{AccountID: f.source.AccountID, WriteKeyFile: path}, transport, payworker.LocalSettlement())
 				return err
 			},
 		},
 		{
 			field: "ReadKeyFile",
 			start: func(path string, transport http.RoundTripper) error {
-				_, err := stripepay.ReconcileWorker(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: path}, transport, nil)
+				_, err := stripepay.ReconcileWorker(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: path}, transport, payworker.LocalSettlement())
 				return err
 			},
 		},
@@ -43,7 +45,7 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 			const file = "key_config_path_canary"
 			path := filepath.Join(t.TempDir(), file)
 			deny := stripeTransport(t, func(w http.ResponseWriter, _ *http.Request) {
-				t.Error("attempted Stripe account lookup before key validation")
+				t.Error("attempted Stripe account lookup before checking startup prerequisites")
 				w.WriteHeader(http.StatusBadRequest)
 			})
 			expect := func(reason string) {
@@ -61,6 +63,13 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 			check(t, os.WriteFile(path, []byte(secret), 0o600))
 			expect("invalid")
 			check(t, os.WriteFile(path, []byte("rk_test_key_config"), 0o600))
+			_, err := f.db.Exec(ctx, "REVOKE SELECT ON app.stripe_intents FROM paystripe_worker")
+			check(t, err)
+			if err := worker.start(path, deny); !errors.Is(err, jobs.ErrAccess) {
+				t.Errorf("expected settlement access failure, got %v", err)
+			}
+			_, err = f.db.Exec(ctx, "GRANT SELECT ON app.stripe_intents TO paystripe_worker")
+			check(t, err)
 			allow := stripeTransport(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/v1/account" || r.Header.Get("Authorization") != "Bearer rk_test_key_config" {
 					t.Error("unexpected Stripe account lookup")
@@ -72,4 +81,27 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 			check(t, worker.start(path, allow))
 		})
 	}
+}
+
+func TestStripeInquiryRequiresImmutableBinding(t *testing.T) {
+	f := stripeWebhook(t, false)
+	ctx := t.Context()
+	cfg := stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}
+	transport := inquiryTransport(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("startup attempted to read a payment")
+	})
+	for _, invalid := range []string{
+		"REVOKE SELECT ON app.stripe_intents FROM paystripe_worker",
+		"GRANT UPDATE(intent_id) ON app.stripe_intents TO paystripe_worker",
+	} {
+		_, err := f.db.Exec(ctx, invalid)
+		check(t, err)
+		if _, err := stripepay.ReconcileWorker(ctx, f.worker, cfg, transport, payworker.LocalSettlement()); err == nil {
+			t.Errorf("inquiry admitted after %s", invalid)
+		}
+		_, err = f.db.Exec(ctx, "GRANT SELECT ON app.stripe_intents TO paystripe_worker; REVOKE UPDATE(intent_id) ON app.stripe_intents FROM paystripe_worker")
+		check(t, err)
+	}
+	_, err := stripepay.ReconcileWorker(ctx, f.worker, cfg, transport, payworker.LocalSettlement())
+	check(t, err)
 }

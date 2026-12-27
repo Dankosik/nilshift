@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
@@ -19,10 +21,31 @@ import (
 
 var errConfiguration = errors.New("publication_worker_incomplete")
 
+type RecordingVerifier func(ctx context.Context, pool *pgxpool.Pool, jobID int64, publication outbox.PublishEventV1) error
+
+type Policy struct {
+	binding event.Binding
+	stream  string
+	verify  RecordingVerifier
+}
+
+func BoundEnvelope(binding event.Binding, stream string) Policy {
+	return Policy{binding: binding, stream: stream}
+}
+
+func VerifyRecordedPublication(verify RecordingVerifier) Policy {
+	return Policy{verify: verify}
+}
+
+func (p Policy) valid() bool {
+	return p.verify != nil || p.binding.Valid() && outbox.ValidDestination(p.stream)
+}
+
 type Worker struct {
 	river.WorkerDefaults[outbox.PublishEventV1]
-	Authorize func(ctx context.Context, jobID int64, pub outbox.PublishEventV1) error
-	Publish   func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error)
+	Pool    *pgxpool.Pool
+	Policy  Policy
+	Publish func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error)
 }
 
 type confirmation struct {
@@ -32,31 +55,58 @@ type confirmation struct {
 }
 
 func (w *Worker) ValidateWorker() error {
-	if w == nil || w.Publish == nil {
+	if w == nil || w.Publish == nil || !w.Policy.valid() || w.Policy.verify != nil && w.Pool == nil {
 		return errConfiguration
 	}
 	return nil
 }
 
-func (w *Worker) Work(ctx context.Context, job *river.Job[outbox.PublishEventV1]) error {
+func (w *Worker) authorize(ctx context.Context, job *river.Job[outbox.PublishEventV1]) (event.Message, error) {
 	pub := job.Args
-	msg, err := pub.Message()
-	if err != nil || job.Queue != outbox.Queue {
-		return outbox.ErrInvalid
+	if job.Queue != outbox.Queue {
+		return event.Message{}, river.JobCancel(ErrMismatch)
 	}
+	if w.Policy.verify == nil {
+		msg, _, err := pub.BoundMessage(w.Policy.binding)
+		if err != nil || pub.Destination != w.Policy.stream {
+			return event.Message{}, river.JobCancel(ErrMismatch)
+		}
+		return msg, nil
+	}
+	msg, err := pub.Message()
+	if err != nil {
+		return event.Message{}, river.JobCancel(ErrMismatch)
+	}
+	err = w.Policy.verify(ctx, w.Pool, job.ID, pub)
+	switch {
+	case err == nil:
+		return msg, nil
+	case errors.Is(err, outbox.ErrInvalid):
+		return event.Message{}, river.JobCancel(ErrMismatch)
+	case errors.Is(err, pgx.ErrNoRows):
+		return event.Message{}, river.JobCancel(ErrMissing)
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return event.Message{}, ctx.Err()
+	default:
+		return event.Message{}, ErrRead
+	}
+}
+
+func (w *Worker) Work(ctx context.Context, job *river.Job[outbox.PublishEventV1]) error {
 	if err := w.ValidateWorker(); err != nil {
 		return err
 	}
-	var authErr error
-	if w.Authorize != nil {
-		authErr = w.Authorize(ctx, job.ID, pub)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if ctx.Err() == context.Canceled && (authErr == nil || errors.Is(authErr, context.Canceled)) {
-		return context.Canceled
+	msg, err := w.authorize(ctx, job)
+	if err != nil {
+		return err
 	}
-	if authErr != nil {
-		return ErrNotAuthorized
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	pub := job.Args
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ctx, span := startPublishSpan(ctx, pub.ApprovedTraceparent, job.Attempt > 1)

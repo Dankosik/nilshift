@@ -83,7 +83,11 @@ func (l *lab) prepare(t *testing.T) {
 	l.compile(t, l.checkout, l.app, "build", "-tags=integration", "./examples/notes/integration")
 	l.compile(t, l.checkout, l.scratch+"/migrate", "build", "./examples/notes/cmd/migrate")
 	check(t, os.CopyFS(l.checkout+notes+"/integration/legacy", os.DirFS(l.checkout+notes+"/integration/testdata/notes")))
+	cacheHooks := l.checkout + "/internal/platform/valkeyview/export_test.go"
+	probeHooks := l.checkout + "/internal/platform/valkeyview/probe.go"
+	check(t, os.Rename(cacheHooks, probeHooks))
 	l.compile(t, l.checkout, l.scratch+"/repository", "test", "-c", "-tags=integration", "./examples/notes/integration/legacy")
+	check(t, os.Rename(probeHooks, cacheHooks))
 	l.prepareCase(t)
 }
 

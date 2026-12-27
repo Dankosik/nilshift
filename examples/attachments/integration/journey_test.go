@@ -253,12 +253,12 @@ func TestAttachmentJourney(t *testing.T) {
 	journeyVersions(t, bucket, a.key, extra.id, a.id)
 	a.permissions(t, r)
 	interrupt.Store(true)
-	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE errors[1]->>'error'='attachment_list_failure')`)
+	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE errors[1]->>'error'='version_list_failure')`)
 	interrupt.Store(false)
 	if !interrupted.Load() {
 		t.Fatal("never observed both continuation markers")
 	}
-	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE state='completed' AND errors[1]->>'error'='attachment_list_failure')
+	clean(`SELECT EXISTS(SELECT FROM app.river_job WHERE state='completed' AND errors[1]->>'error'='version_list_failure')
  AND (SELECT deleting AND key_marker IS NULL FROM app.attachment_scan)`)
 	a.expect(t, bucket, true)
 	extra.expect(t, bucket, false)

@@ -144,9 +144,8 @@ func setup(t *testing.T, owner func(context.Context, string) error) *fixture {
 	}
 	f.dest = destination(dir, listener.Addr().String())
 	_ = listener.Close()
-	bound := make(chan struct{})
 	server, err := peer.NewTLSServer(service.Server{ListenOn: f.dest.Peer.Target, TimeoutMillis: 3000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 6000},
-		peertest.TLSFiles(dir, "server"), guard.AllowedPeers(), func(*grpc.Server) { close(bound) }, peer.WithUnaryInterceptors(
+		peertest.TLSFiles(dir, "server"), guard.AllowedPeers(), func(*grpc.Server) {}, peer.WithUnaryInterceptors(
 			func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 				f.received.Add(1)
 				return next(ctx, req)
@@ -169,18 +168,28 @@ func setup(t *testing.T, owner func(context.Context, string) error) *fixture {
 	}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(t.Context()) }()
-	select {
-	case <-bound:
-	case err := <-done:
-		t.Fatalf("RPC server exited before binding: %v", err)
-	}
 	t.Cleanup(func() {
 		server.Stop()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
 	})
-	return f
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", f.dest.Peer.Target)
+		if err == nil {
+			_ = conn.Close()
+			return f
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("RPC listener did not start: %v", err)
+		case <-ticker.C:
+		}
+	}
 }
 
 func tokenReply(w http.ResponseWriter, raw string) {
@@ -552,7 +561,7 @@ func TestMountedCancellation(t *testing.T) {
 		<-r.Context().Done()
 		unary.WriteProblem(w, r, err)
 	})
-	srv, err := web.New(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2}.Server(), mux)
+	srv, err := web.New(web.LocalServer(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2}), mux)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,6 +627,86 @@ func TestConcurrentCalls(t *testing.T) {
 	}
 }
 
+func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
+	f := setup(t, func(context.Context, string) error { return nil })
+	f.dest.MinWriteBudget = 600 * time.Millisecond
+	target := f.open(t, nil)
+	attempt := func(t *testing.T, ctx context.Context, exchanges int32, wantBudgetCheck string) {
+		t.Helper()
+		spans := oteltest.RecordSpans(t)
+		ctx, span := otel.Tracer("test").Start(ctx, "operation")
+		var failureLog string
+		capture(t, func(line string) {
+			if strings.Contains(line, `"msg":"delegated RPC failure"`) {
+				failureLog = line
+			}
+		})
+		reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
+		span.End()
+		failure, ok := errors.AsType[*unary.CallError](err)
+		if !ok || failure.Stage != unary.BeforeDispatch || status.Code(err) != codes.DeadlineExceeded || reply != nil || f.iss.TokenRequests.Load() != exchanges || f.received.Load() != 0 {
+			t.Fatalf("write: %v, exchanges=%d, received=%d", err, f.iss.TokenRequests.Load(), f.received.Load())
+		}
+		checkProblem(t, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), err, 504, "timeout")
+		const reason = "insufficient_owner_budget"
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(failureLog), &fields); err != nil {
+			t.Fatalf("decode failure log %q: %v", failureLog, err)
+		}
+		wantReason := wantBudgetCheck != ""
+		check, hasCheck := fields["budget_check"]
+		if hasCheck != wantReason || (hasCheck && check != wantBudgetCheck) || (fields["reason"] == reason) != wantReason {
+			t.Errorf("failure log %q, want budget check %q", failureLog, wantBudgetCheck)
+		}
+		var events int
+		for _, recorded := range spans.Ended() {
+			for _, event := range recorded.Events() {
+				if event.Name != "delegated RPC failure" {
+					continue
+				}
+				events++
+				hasBudgetReason := slices.Contains(event.Attributes, attribute.String("reason", reason))
+				attrs := attribute.NewSet(event.Attributes...)
+				check, hasCheck := attrs.Value("budget_check")
+				if hasCheck != wantReason || (hasCheck && check.AsString() != wantBudgetCheck) || hasBudgetReason != wantReason {
+					t.Errorf("failure event %v, want budget check %q", event.Attributes, wantBudgetCheck)
+				}
+			}
+		}
+		if events != 1 {
+			t.Errorf("recorded %d failure events, want one", events)
+		}
+	}
+	t.Run("deadline_exhausted", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(f.ctx, budget.CallerReserve)
+		defer cancel()
+		attempt(t, ctx, 0, "")
+	})
+	t.Run("before_exchange", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(f.ctx, 350*time.Millisecond)
+		defer cancel()
+		attempt(t, ctx, 0, "before_exchange")
+	})
+	t.Run("after_exchange", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(f.ctx, time.Second)
+		defer cancel()
+		end, _ := ctx.Deadline()
+		f.iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
+			cutoff, release := context.WithDeadline(r.Context(), end.Add(-600*time.Millisecond))
+			defer release()
+			<-cutoff.Done()
+			tokenReply(w, f.delegated)
+		})
+		attempt(t, ctx, 1, "after_exchange")
+	})
+	read, finish := context.WithTimeout(f.ctx, 600*time.Millisecond)
+	defer finish()
+	reply, err := unary.Read(read, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
+	if err != nil || reply.GetStatus() != health.HealthCheckResponse_SERVING || f.received.Load() != 1 {
+		t.Fatalf("short read: %v, %v", reply, err)
+	}
+}
+
 func TestSharedDeadline(t *testing.T) {
 	received := make(chan time.Time, 1)
 	f := setup(t, func(ctx context.Context, _ string) error {
@@ -625,6 +714,7 @@ func TestSharedDeadline(t *testing.T) {
 		received <- deadline
 		return nil
 	})
+	f.dest.MinWriteBudget = 600 * time.Millisecond
 	waited := make(chan time.Time, 1)
 	f.iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
 		pause, stop := context.WithTimeout(r.Context(), 2*budget.CallerReserve)

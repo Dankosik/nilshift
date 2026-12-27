@@ -1,0 +1,222 @@
+//go:build integration
+
+package database_test
+
+import (
+	"context"
+	"encoding/pem"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"testing/fstest"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
+
+	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/inbox/consume"
+	"example.com/backend/internal/platform/inboxmail"
+	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/mail/migrate"
+	"example.com/backend/internal/platform/mail/resend"
+	"example.com/backend/internal/platform/mail/resendworker"
+	mailtemplate "example.com/backend/internal/platform/mail/template"
+	mailworker "example.com/backend/internal/platform/mail/worker"
+	"example.com/backend/internal/platform/mailjob"
+	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/resendremote"
+	"example.com/backend/tests/fixtures/pgtest"
+	pb "example.com/backend/tests/integration/shipments/gen/shipmentsv1"
+)
+
+type parcelSource struct {
+	pb.UnimplementedShipmentServiceServer
+	id string
+}
+
+func (s parcelSource) GetShipment(ctx context.Context, req *pb.GetShipmentRequest) (*pb.GetShipmentResponse, error) {
+	if req.GetId() != s.id || len(metadata.ValueFromIncomingContext(ctx, "authorization")) != 0 {
+		return nil, errors.New("unexpected shipment or user token")
+	}
+	return &pb.GetShipmentResponse{Id: s.id, Description: "Books"}, nil
+}
+
+func TestParcelMailOwnership(t *testing.T) {
+	ctx := t.Context()
+	cluster := pgtest.Start(t)
+	snapshot := func(path string) *fstest.MapFile {
+		return &fstest.MapFile{Data: []byte(platformSchema(t, path))}
+	}
+	base := func() fstest.MapFS {
+		return fstest.MapFS{
+			"00001_river.sql": snapshot("jobs/migrate/schema.sql"),
+			"00002_mail.sql":  snapshot("mail/enqueue/schema.sql"),
+		}
+	}
+	parcel := uuid.NewV7().String()
+	notice := func(key string, at time.Time) mailenqueue.Spec {
+		return mailenqueue.Spec{
+			DeliveryKey: key, SourceKind: "parcel", SourceID: parcel,
+			TemplateName: "issued", TemplateVersion: 1, SendBy: at.Add(time.Hour),
+		}
+	}
+	ready := func(description string) mailworker.Prepared {
+		return mailworker.Ready("desk@example.test", mailtemplate.Rendered{
+			Subject: "Issued", Text: description, HTML: "<p>Issued</p>",
+		})
+	}
+
+	t.Run("local_requires_new_delivery", func(t *testing.T) {
+		cluster.Prepare(t, "warehouse", "app,worker")
+		plan := mailmigrate.AppProducer("warehouse", migrate.Input{FS: base()}, migrate.Input{FS: fstest.MapFS{
+			"00003_jobs_app.sql": snapshot("jobs/migrate/enqueue_app.sql"),
+			"00004_mail_app.sql": snapshot("mail/enqueue/enqueue_app.sql"),
+		}})
+		plan.Config = cluster.Config("warehouse_migrator")
+		_, err := migrate.Run(ctx, plan)
+		check(t, err)
+		app := openPool(t, cluster, "warehouse_app")
+		var notify func(context.Context, pgx.Tx, string) error
+		resources, err := proc.Assemble(func(life *proc.Scope) error {
+			var err error
+			notify, err = mailjob.Attach(life, app, notice)
+			return err
+		})
+		check(t, err)
+		defer func() { check(t, resources.Close(ctx)) }()
+		check(t, resources.CheckAccess(ctx))
+		issue := func(tx pgx.Tx) error { return notify(ctx, tx, parcel) }
+		check(t, pgx.BeginFunc(ctx, app, issue))
+		if err := pgx.BeginFunc(ctx, app, issue); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("duplicate local issue returned %v", err)
+		}
+		check(t, pgx.BeginFunc(ctx, app, func(tx pgx.Tx) error { return notify(ctx, tx, uuid.NewV7().String()) }))
+		local := resendworker.Local{
+			CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
+			PrepareTx: func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
+				return ready("Books"), nil
+			},
+		}
+		pool := openPool(t, cluster, "warehouse_worker")
+		runParcelWorker(t, connect(t, cluster.AdminDSN("warehouse")), 2, func(ctx context.Context, cfg resend.Config) error {
+			return local.RunWithConfig(ctx, pool, resendworker.Config{Mail: cfg})
+		})
+	})
+
+	t.Run("split_accepts_matching_delivery", func(t *testing.T) {
+		cluster.Prepare(t, "dispatch", "worker")
+		files := base()
+		files["00003_inbox.sql"] = snapshot("inbox/consume/schema.sql")
+		files["00004_mail_worker.sql"] = snapshot("mail/enqueue/enqueue_worker.sql")
+		plan := migrate.WithInboxVerification(mailmigrate.WorkerProducer("dispatch", migrate.Input{FS: files}))
+		plan.Config = cluster.Config("dispatch_migrator")
+		_, err := migrate.Run(ctx, plan)
+		check(t, err)
+		pool := openPool(t, cluster, "dispatch_worker")
+		admin := connect(t, cluster.AdminDSN("dispatch"))
+		binding := event.Binding{Subject: "parcel.issued.v1", Type: "parcel.issued.v1", Source: "urn:parcel", Schema: "urn:parcel:issued:v1"}
+		deliveries, err := inboxmail.New(func(msg event.Message) (event.Identity, time.Time, error) {
+			id, req, err := binding.DecodeProto[pb.GetShipmentRequest](msg)
+			if err != nil || id.Entity != parcel || req.GetId() != parcel {
+				return event.Identity{}, time.Time{}, event.ErrInvalid
+			}
+			when, err := id.OccurredAt()
+			return id, when, err
+		}, func(when time.Time) mailenqueue.Spec {
+			return notice(parcel, when)
+		})
+		check(t, err)
+		check(t, inboxmail.CheckAccess(ctx, pool))
+		var msg inbox.Delivery
+		first := time.Now().UTC().Truncate(time.Microsecond)
+		for i := uint64(1); i <= 2; i++ {
+			encoded, err := binding.EncodeProto(uuid.NewV7().String(), parcel, 1, first.Add(time.Duration(i-1)*time.Minute), &pb.GetShipmentRequest{Id: parcel})
+			check(t, err)
+			msg = inbox.Delivery{LogicalConsumer: "dispatch", Stream: "PARCELS", Generation: "g1", Sequence: i, Message: encoded}
+			check(t, inbox.Process(ctx, pool, msg, deliveries.Handler()))
+		}
+		check(t, inbox.Process(ctx, pool, msg, deliveries.Handler()))
+		assertSQL(t, ctx, admin, `SELECT (SELECT count(*)=2 FROM app.inbox)
+			AND (SELECT count(*)=1 FROM app.river_job) AND count(*)=1 AND bool_and(send_by=$1) FROM app.mail_deliveries`, first.Add(time.Hour))
+
+		dir := peertest.WriteStandardPKI(t, time.Now(), "dispatch.test")
+		creds, err := peertest.TLSFiles(dir, "server").ServerCredentials([]string{"dispatch.test"})
+		check(t, err)
+		addr := peertest.StartServer(t, func(s *grpc.Server) {
+			pb.RegisterShipmentServiceServer(s, parcelSource{id: parcel})
+		}, grpc.Creds(creds))
+		cmd := resendremote.Command("dispatch", "worker.yaml", "warehouse", pb.NewShipmentServiceClient,
+			func(ctx context.Context, source pb.ShipmentServiceClient, d mailworker.Delivery) (mailworker.Prepared, error) {
+				reply, err := source.GetShipment(ctx, &pb.GetShipmentRequest{Id: d.SourceID})
+				if err != nil {
+					return mailworker.Prepared{}, err
+				}
+				if reply.GetId() != d.SourceID {
+					return mailworker.Retry(mailworker.ErrSourceUnavailable), nil
+				}
+				return ready(reply.GetDescription()), nil
+			})
+		runParcelWorker(t, admin, 1, func(ctx context.Context, sender resend.Config) error {
+			var cfg resendremote.Config
+			cfg.Mail = sender
+			cfg.Source = resendremote.SourceConfig{Target: addr, ServerName: "server.test", TimeoutMillis: 1000}
+			cfg.WorkloadTLS = peertest.TLSFiles(dir, "dispatch.test")
+			return jobs.RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+				assemble, err := cmd.Prepare(startup, cfg, life)
+				if err != nil {
+					return nil, err
+				}
+				return assemble(startup, pool, life)
+			})
+		})
+		sql(t, admin, "DELETE FROM app.river_job WHERE state='completed'")
+		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
+			if found, err := deliveries.Match(ctx, tx, msg); err != nil || !found {
+				t.Fatalf("after job cleanup: found=%t err=%v", found, err)
+			}
+			return nil
+		}))
+	})
+}
+
+func runParcelWorker(t *testing.T, admin *pgx.Conn, expected int32, run func(context.Context, resend.Config) error) {
+	t.Helper()
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		calls.Add(1)
+		if req.Header.Get("Idempotency-Key") == "" {
+			t.Error("missing delivery key")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"accepted"}`))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	cfg := resend.Config{BaseURL: srv.URL, From: "warehouse@example.test", APIKeyFile: filepath.Join(dir, "api.key"), CAFile: filepath.Join(dir, "ca.crt")}
+	check(t, os.WriteFile(cfg.APIKeyFile, []byte("re_test_key"), 0o600))
+	check(t, os.WriteFile(cfg.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600))
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg) }()
+	defer func() {
+		stop()
+		check(t, <-done)
+		if calls.Load() != expected {
+			t.Fatalf("provider calls=%d, want %d", calls.Load(), expected)
+		}
+	}()
+	pgtest.AwaitSQL(t, admin, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=$1 AND bool_and(status='sent')
+		AND (SELECT bool_and(state='completed') FROM app.river_job) FROM app.mail_deliveries`, expected)
+}

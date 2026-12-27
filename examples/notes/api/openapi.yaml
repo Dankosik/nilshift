@@ -3,6 +3,7 @@ info:
   title: Notes conditional editing
   version: 2.0.0
   description: |-
+    Commands reject query strings, including a bare question mark, with 400.
     A verified issuer and subject are permanently
     bound to one workspace and actor. Revocation changes permissions only.
     Do not infer a new workspace from the latest session. Stop recovery if

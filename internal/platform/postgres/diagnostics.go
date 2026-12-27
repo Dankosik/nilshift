@@ -38,9 +38,45 @@ const (
 	CauseTrust      = "trust"
 )
 
+type sourceFailureError struct {
+	sentinel error
+	kind     Kind
+	cause    string
+	deadline bool
+}
+
+func (e sourceFailureError) Error() string { return e.sentinel.Error() }
+func (e sourceFailureError) Unwrap() error { return e.sentinel }
+func (e sourceFailureError) Is(target error) bool {
+	return e.deadline && target == context.DeadlineExceeded
+}
+
+func SourceFailure(ctx context.Context, err, timedOut, unavailable error) error {
+	if err == nil {
+		return nil
+	}
+	if timedOut == nil || unavailable == nil {
+		return ErrTarget
+	}
+	kind, cause := Classify(ctx, err)
+	switch kind {
+	case Canceled:
+		return context.Canceled
+	case Timeout:
+		return sourceFailureError{sentinel: timedOut, kind: kind, cause: cause, deadline: errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)}
+	case Unavailable:
+		return sourceFailureError{sentinel: unavailable, kind: kind, cause: cause}
+	default:
+		return unavailable
+	}
+}
+
 func Classify(ctx context.Context, err error) (kind Kind, cause string) {
 	if interrupted := ctx.Err(); err != nil && interrupted != nil {
 		err = interrupted
+	}
+	if failure, ok := errors.AsType[sourceFailureError](err); ok {
+		return failure.kind, failure.cause
 	}
 	kind, cause = classifyError(err)
 	if _, ok := errors.AsType[poolAcquireError](err); ok {
@@ -146,6 +182,12 @@ func (o Observer) Acquire(ctx context.Context, maxWait, slowThreshold time.Durat
 		handedOff = true
 	}
 	return conn, nil
+}
+
+func (o Observer) CheckAccess(ctx context.Context, phase, query string, args ...any) error {
+	start := time.Now()
+	err := CheckAccess(ctx, o.Pool, query, args...)
+	return o.Observe(ctx, phase, start, err)
 }
 
 func (o Observer) CheckPredicate(ctx context.Context, phase, query string) error {

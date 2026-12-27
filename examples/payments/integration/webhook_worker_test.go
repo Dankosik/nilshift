@@ -15,13 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/events/outcome"
-	"example.com/backend/examples/payments/internal/stripenotice"
-	"example.com/backend/examples/payments/internal/stripepay"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/stripenotice"
+	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -31,9 +30,9 @@ func (f *webhookFlow) payment(t *testing.T, intent string) string {
 	id := uuid.NewV7().String()
 	_, err := f.db.Exec(ctx, `INSERT INTO app.payments
 		(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency, stripe_account, pay_by,
-		 status, uncertain_since, dispatch_count, river_job_id)
+		 status, uncertain_since, dispatch_count, river_job_id,payment_token)
 		VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1200, 'USD', $2,
-		now()-interval '1 minute', 'uncertain', now(), 1, 12345)`, id, f.source.AccountID)
+		now()-interval '1 minute', 'uncertain', now(), 1, 12345,'tok_stripe_visa')`, id, f.source.AccountID)
 	check(t, err)
 	if intent != "" {
 		f.bind(t, id, intent)
@@ -70,7 +69,7 @@ func stripeReply(w http.ResponseWriter, status, charge string) {
 		"amount_received":1200,"status":%q,"latest_charge":%q}`, status, charge)
 }
 
-func (f *webhookFlow) serve(t *testing.T, publish stripepay.Publication, transport http.RoundTripper) {
+func (f *webhookFlow) serve(t *testing.T, publish payworker.SettlementPlan, transport http.RoundTripper) {
 	t.Helper()
 	ctx := t.Context()
 	registry, err := stripenotice.Register(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, transport, publish)
@@ -84,7 +83,7 @@ func (f *webhookFlow) conflictAfterSettlement(t *testing.T) {
 	id := f.payment(t, "pi_order")
 	var conflict atomic.Bool
 	f.post(t, stripeBody("evt_initial", "succeeded", "pi_order"))
-	f.serve(t, nil, inquiryTransport(t, func(w http.ResponseWriter, r *http.Request) {
+	f.serve(t, payworker.LocalSettlement(), inquiryTransport(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/payment_intents/pi_order" {
 			t.Errorf("wrong target %s", r.URL.Path)
 		}
@@ -116,7 +115,7 @@ func (f *webhookFlow) conflictDuringInquiry(t *testing.T) {
 	id := f.payment(t, "pi_order")
 	f.post(t, stripeBody("evt_race", "succeeded", "pi_order"))
 	transport, started, resume := heldInquiry(t)
-	f.serve(t, nil, transport)
+	f.serve(t, payworker.LocalSettlement(), transport)
 	started()
 	f.post(t, stripeBody("evt_race", "succeeded", "pi_changed"))
 	resume()
@@ -124,7 +123,7 @@ func (f *webhookFlow) conflictDuringInquiry(t *testing.T) {
 		JOIN app.river_job j ON j.id=e.river_job_id WHERE e.state='blocked' AND j.state='cancelled')
 		AND NOT EXISTS(TABLE app.payment_facts) AND NOT EXISTS(TABLE app.payment_disputes)
 		AND EXISTS(SELECT FROM app.stripe_intents WHERE payment_id=$1 AND intent_id='pi_order')`, id)
-	f.reconcile(t, nil, transport)
+	f.reconcile(t, payworker.LocalSettlement(), transport)
 	pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.payment_facts
 		WHERE payment_id=$1 AND provider_charge_id='ch_full') AND EXISTS(SELECT FROM app.webhook_events WHERE state='blocked')`, id)
 }
@@ -149,10 +148,10 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 		}
 	})
 	cfg := stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}
-	if _, err := stripenotice.Register(ctx, f.worker, cfg, transport, nil); err == nil {
+	if _, err := stripenotice.Register(ctx, f.worker, cfg, transport, payworker.LocalSettlement()); err == nil {
 		t.Fatal("local worker admitted to events")
 	}
-	f.serve(t, jobregistry.StripePublication, transport)
+	f.serve(t, outcome.Settlement(), transport)
 	awaitRetry := func(attempt int, reason string) {
 		t.Helper()
 		pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.webhook_events e
@@ -179,18 +178,18 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 	retry()
 	awaitRetry(3, "payment_unconfirmed")
 	var deadline time.Time
-	check(t, f.db.QueryRow(ctx, `SELECT poll_until FROM app.payments WHERE payment_id=$1 AND status='processing'
+	check(t, f.db.QueryRow(ctx, `SELECT poll_until FROM app.payments WHERE payment_id=$1 AND status='processing' AND payment_token IS NULL
 		AND pay_by<now() AND poll_until>now()+interval '14 minutes' AND river_job_id=12345 AND last_error_code IS NULL`, id).Scan(&deadline))
 	f.post(t, stripeBody("evt_processing", "processing", "pi_order"))
 	pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.webhook_events
 		WHERE provider_event_id='evt_processing' AND state='completed' AND reference=$1::uuid::text) AND EXISTS(SELECT FROM app.payments
 		WHERE payment_id=$1 AND poll_until=$2 AND river_job_id=12345)`, id, deadline)
-	settle, err := outcome.NewOnSettledTx()
+	settle, err := outcome.NewSettlementRecorder()
 	check(t, err)
 	result := payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stripe", ProviderChargeID: "ch_full", PollAfter: 45 * time.Second}
 	var decision payworker.Decision
 	check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
-		d, err := payworker.ApplyExecutionTx(ctx, tx, id, result, settle, 12345, payworker.EvidenceProviderInquiry)
+		d, err := payworker.ApplyProviderResultForJobTx(ctx, tx, id, result, settle, 12345, payworker.InquiryAttempt)
 		decision = d
 		return err
 	}))
@@ -221,7 +220,7 @@ func (f *webhookFlow) exhausted(t *testing.T) {
 	}
 	_, err := f.db.Exec(t.Context(), `UPDATE app.river_job SET max_attempts=1 WHERE kind='webhook_v1'`)
 	check(t, err)
-	f.serve(t, nil, inquiryTransport(t, func(w http.ResponseWriter, r *http.Request) {
+	f.serve(t, payworker.LocalSettlement(), inquiryTransport(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/payment_intents/pi_outage":
 			w.WriteHeader(http.StatusServiceUnavailable)

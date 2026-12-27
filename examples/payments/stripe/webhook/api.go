@@ -2,19 +2,20 @@ package webhook
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/examples/payments/stripe/internal/api"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/stripepay/receiver"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/ingest"
@@ -46,45 +47,46 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%w: %w", errConfig.Field("Stripe.Source.LiveMode", configerr.Unsupported), ingest.ErrConfig)
 	}
 	if c.Telemetry != nil {
-		return c.Telemetry.Validate()
+		return c.Telemetry.ValidateSettings()
 	}
 	return nil
 }
 
 func Run(ctx context.Context, c Config) error {
+	v, tls, err := prepare(c)
+	if err != nil {
+		return err
+	}
 	return pgapi.Run(ctx, pgapi.Options{
 		Owner: paymentstate.StripeOwner, ServiceName: "payments-stripe-webhook", StartupTimeout: 10 * time.Second,
-		Postgres: c.Postgres, Telemetry: c.Telemetry,
-	}, func(startup context.Context, pool *pgxpool.Pool) (*web.Server, func(), error) {
-		server, err := Mount(startup, pool, c)
-		return server, nil, err
+		Postgres: c.Postgres, Telemetry: c.Telemetry, Role: pgapi.App,
+	}, func(startup context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*web.Server, error) {
+		return mount(startup, pool, c, v, tls)
 	})
 }
 
 func Mount(ctx context.Context, pool *pgxpool.Pool, c Config) (*web.Server, error) {
-	if err := c.Validate(); err != nil {
-		return nil, err
-	}
-	v, err := stripe.New(c.Stripe)
+	v, tls, err := prepare(c)
 	if err != nil {
 		return nil, err
 	}
-	if err := paymentstate.CheckStripe(ctx, pool, c.Stripe.Source.AccountID); err != nil {
-		return nil, err
+	return mount(ctx, pool, c, v, tls)
+}
+
+func prepare(c Config) (*stripe.Verifier, web.Option, error) {
+	if err := c.Validate(); err != nil {
+		return nil, nil, err
 	}
-	receive, err := ingest.New(ctx, pool, c.MaxBytes, commitReserve, func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {
-		n, err := v.Verify(header, body)
-		notice := ingest.Notice[stripe.Notice]{SourceID: n.Source.ID(), EventID: n.EventID, Type: n.Type, OccurredAt: n.Created, Version: n.Version, Projection: n}
-		switch {
-		case err == nil:
-			notice.Status = ingest.Supported
-		case errors.Is(err, stripe.ErrUnsubscribed):
-			notice.Status = ingest.Unsubscribed
-		case errors.Is(err, stripe.ErrProjection):
-			notice.Status = ingest.Incompatible
-		}
-		return notice
-	}, stripe.Notice.Equivalent)
+	tls, err := web.PrepareTLS(c.TLS)
+	if err != nil {
+		return nil, nil, err
+	}
+	v, err := receiver.Prepare(c.Stripe)
+	return v, tls, err
+}
+
+func mount(ctx context.Context, pool *pgxpool.Pool, c Config, v *stripe.Verifier, tls web.Option) (*web.Server, error) {
+	receive, err := receiver.New(ctx, pool, v, c.MaxBytes, commitReserve)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +97,7 @@ func Mount(ctx context.Context, pool *pgxpool.Pool, c Config) (*web.Server, erro
 			return
 		}
 		mux.ServeHTTP(w, r)
-	}), web.WithTLS(c.TLS), web.WithoutProbes())
+	}), tls, web.WithoutProbes())
 }
 
 type subscription struct{ receive http.Handler }

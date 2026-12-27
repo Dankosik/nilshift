@@ -2,6 +2,7 @@ openapi: 3.0.3
 info:
   title: Private ticket attachments
   version: 1.0.0
+  description: Requests with an unexpected query string, including a bare question mark, return 400.
 paths:
   /v1/tickets/{ticketID}/uploads:
     post:
@@ -292,9 +293,9 @@ paths:
 components:
   securitySchemes:
     bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
+      type: openIdConnect
+      openIdConnectUrl: https://issuer.example.invalid/.well-known/openid-configuration
+      description: Present a Bearer access token for this API. ID tokens and browser sessions grant no access.
   parameters:
     IdempotencyKey:
       name: Idempotency-Key

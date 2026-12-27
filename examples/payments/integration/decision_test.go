@@ -14,10 +14,11 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"example.com/backend/examples/payments"
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/events/outcome"
-	payworker "example.com/backend/examples/payments/worker"
+	"example.com/backend/internal/platform/jobs"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -30,12 +31,12 @@ func TestPaymentDecisions(t *testing.T) {
 			cluster := pgtest.Start(t)
 			cluster.Prepare(t, "payments", "app,worker")
 			opts := payments.LocalMigrations()
-			onSettled := payworker.OnSettledTx(payworker.RecordFactTx)
+			onSettled := payworker.SettlementRecorder(payworker.RecordFactTx)
 			wantPublications := 0
 			if mode == "events" {
 				opts = payments.EventsMigrations()
 				var err error
-				onSettled, err = outcome.NewOnSettledTx()
+				onSettled, err = outcome.NewSettlementRecorder()
 				check(t, err)
 				wantPublications = 1
 			}
@@ -46,6 +47,17 @@ func TestPaymentDecisions(t *testing.T) {
 			cfg := cluster.Config("payments_worker")
 			cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis = 3000, 4000
 			pool := openWorkerPool(t, "payments", cfg)
+			t.Run("without_fact", func(t *testing.T) {
+				assertIncompleteSettlement(t, db, pool, func(context.Context, pgx.Tx, payworker.Outcome) error { return nil }, pgx.ErrNoRows)
+			})
+			if mode == "events" {
+				t.Run("without_publication", func(t *testing.T) {
+					assertIncompleteSettlement(t, db, pool, payworker.RecordFactTx, jobs.ErrRegistry)
+				})
+			}
+			if mode == "local" {
+				t.Run("redispatch_requires_live_proof", func(t *testing.T) { checkRedispatchProof(t, db, pool) })
+			}
 			for _, winner := range []string{payworker.EvidenceProviderDirect, payworker.EvidenceProviderInquiry} {
 				t.Run(winner, func(t *testing.T) {
 					id, jobID := seedDispatched(t, db)
@@ -60,6 +72,75 @@ func TestPaymentDecisions(t *testing.T) {
 					id, jobID := seedDispatched(t, db)
 					holdInFlightInquiry(t, db, pool, id, jobID, onSettled, late)
 				})
+			}
+		})
+	}
+}
+
+func assertIncompleteSettlement(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, onSettled payworker.SettlementRecorder, wantErr error) {
+	t.Helper()
+	ctx := t.Context()
+	id, _ := seedDispatched(t, db)
+	res := payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}
+	var decision payworker.Decision
+	err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		decision, err = payworker.ApplyInquiryTx(ctx, tx, id, res, onSettled)
+		return err
+	})
+	if !errors.Is(err, wantErr) || decision.EventID != "" {
+		t.Fatalf("incomplete settlement returned decision=%+v err=%v, want no event and %v", decision, err, wantErr)
+	}
+	var intact bool
+	check(t, db.QueryRow(ctx, `SELECT status='uncertain' AND outcome_event_id IS NULL AND inquiry_count=0
+		AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=$1)
+		FROM app.payments WHERE payment_id=$1`, id).Scan(&intact))
+	if !intact {
+		t.Fatal("incomplete settlement left a partial update")
+	}
+}
+
+func checkRedispatchProof(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
+	t.Helper()
+	for _, reason := range []string{"wrong_payment", "sender_live", "dedup_expired", "payment_expired", "token_missing"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx := t.Context()
+			id, jobID := seedDispatched(t, db)
+			proof := payworker.RedispatchProof{PaymentID: id, PriorSendersExcluded: true, DeduplicatedUntil: time.Now().Add(time.Hour)}
+			switch reason {
+			case "wrong_payment":
+				proof.PaymentID = uuid.NewV7().String()
+			case "sender_live":
+				proof.PriorSendersExcluded = false
+			case "dedup_expired":
+				proof.DeduplicatedUntil = time.Now().Add(-time.Hour)
+			case "payment_expired":
+				_, err := db.Exec(ctx, "UPDATE app.payments SET pay_by=now() WHERE payment_id=$1", id)
+				check(t, err)
+			case "token_missing":
+				_, err := db.Exec(ctx, "UPDATE app.payments SET payment_token=NULL WHERE payment_id=$1", id)
+				check(t, err)
+			}
+			gw := newStubGateway()
+			gw.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
+				return payworker.ChargeResult{Status: payworker.StatusNotAccepted, Redispatch: proof}, true, nil
+			}
+			gw.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) {
+				t.Fatal("redispatched a payment without sufficient proof")
+				return payworker.ChargeResult{}, nil
+			}
+			worker := payworker.Worker{Pool: pool, Gateway: gw, RecordSettlementTx: payworker.RecordFactTx}
+			job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
+			err := worker.Work(ctx, job)
+			if !errors.Is(err, payworker.ErrUnconfirmed) && !errors.Is(err, payworker.ErrInvalidReply) {
+				t.Fatalf("unconfirmed payment returned %v", err)
+			}
+			var held bool
+			check(t, db.QueryRow(ctx, `SELECT status='uncertain' AND dispatch_count=1 AND inquiry_count=1
+				AND outcome_event_id IS NULL AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=$1)
+				FROM app.payments WHERE payment_id=$1`, id).Scan(&held))
+			if !held {
+				t.Fatal("unconfirmed dispatch no longer holds the reservation")
 			}
 		})
 	}
@@ -81,13 +162,13 @@ func seedDispatched(t *testing.T, db *pgx.Conn) (string, int64) {
 	return id, jobID
 }
 
-func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jobID int64, winner string, onSettled payworker.OnSettledTx, wantPublications int) {
+func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jobID int64, winner string, onSettled payworker.SettlementRecorder, wantPublications int) {
 	t.Helper()
 	ctx := t.Context()
 	result := payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}
 	apply := func(ctx context.Context, tx pgx.Tx, direct bool) (payworker.Decision, error) {
 		if direct {
-			return payworker.ApplyExecutionTx(ctx, tx, id, result, onSettled, jobID, payworker.EvidenceProviderDirect)
+			return payworker.ApplyProviderResultForJobTx(ctx, tx, id, result, onSettled, jobID, payworker.DirectAttempt)
 		}
 		return payworker.ApplyInquiryTx(ctx, tx, id, result, onSettled)
 	}
@@ -135,7 +216,7 @@ func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jo
 	}
 }
 
-func holdInFlightInquiry(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jobID int64, onSettled payworker.OnSettledTx, late payworker.ChargeResult) {
+func holdInFlightInquiry(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jobID int64, onSettled payworker.SettlementRecorder, late payworker.ChargeResult) {
 	t.Helper()
 	ctx := t.Context()
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -152,7 +233,7 @@ func holdInFlightInquiry(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id stri
 	gateway.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) {
 		return payworker.ChargeResult{}, errors.New("unexpected charge")
 	}
-	worker := payworker.Worker{Pool: pool, Gateway: gateway, OnSettledTx: onSettled}
+	worker := payworker.Worker{Pool: pool, Gateway: gateway, RecordSettlementTx: onSettled}
 	job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
 	done, runErr, _ := startBackground(t, ctx, func(ctx context.Context) error { return worker.Work(ctx, job) })
 	select {
@@ -187,10 +268,7 @@ func holdInFlightInquiry(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id stri
 		}
 	}
 	close(release)
-	var wantErr error
-	if late.Status == payworker.StatusSucceeded {
-		wantErr = payworker.ErrInvalidReply
-	}
+	wantErr := payworker.ErrInvalidReply
 	if err := runErr(); !errors.Is(err, wantErr) {
 		t.Fatalf("late result = %v, want %v", err, wantErr)
 	}

@@ -129,6 +129,38 @@ func TestHTTPSShutdownMinimum(t *testing.T) {
 	}
 }
 
+func TestLocalShutdownMinimum(t *testing.T) {
+	for _, tc := range []struct{ request, minimum int64 }{{100, 2650}, {1600, 3650}, {2000, 4050}} {
+		c := LocalServer(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: tc.request, MaxConcurrent: 1, MaxBytes: 256})
+		if c.ShutdownWaitMillis < tc.minimum || c.ShutdownWaitMillis > 4050 {
+			t.Errorf("local timeout %d, shutdown %d", tc.request, c.ShutdownWaitMillis)
+		}
+		c.ShutdownWaitMillis = tc.minimum
+		if _, err := New(c, http.NewServeMux()); err != nil {
+			t.Error(err)
+		}
+		c.ShutdownWaitMillis--
+		if _, err := New(c, http.NewServeMux()); !errors.Is(err, ErrConfig) {
+			t.Errorf("request %d: %v", tc.request, err)
+		}
+	}
+}
+
+func TestPreparedTLSUsesLoadedCertificate(t *testing.T) {
+	files, _ := writeTestCertPair(t, t.TempDir(), "loaded", time.Now().Add(-time.Hour), time.Now().Add(time.Hour), nil)
+	option, err := PrepareTLS(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(files.KeyFile); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(service.Server{ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxConcurrent: 1, MaxBytes: 256, ShutdownWaitMillis: 5000}, http.NewServeMux(), option)
+	if err != nil || s.httpServer().TLSConfig == nil {
+		t.Fatalf("prepared TLS: %v", err)
+	}
+}
+
 func TestShutdownBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -191,6 +223,10 @@ func TestShutdownServerBoundsStuckHandler(t *testing.T) {
 func TestProtectedTLSAndTransportLogBoundaries(t *testing.T) {
 	now := time.Now()
 	files, roots := writeTestCertPair(t, t.TempDir(), "server", now.Add(-time.Hour), now.Add(time.Hour), []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+	prepared, err := PrepareTLS(files)
+	if err != nil {
+		t.Fatal(err)
+	}
 	logs := &syncServeLogBuffer{}
 	prevLogger := slog.Default()
 	slog.SetDefault(service.NewLogger(logs))
@@ -205,7 +241,7 @@ func TestProtectedTLSAndTransportLogBoundaries(t *testing.T) {
 	}, http.NewServeMux(),
 		func(next http.Handler) http.Handler { return next },
 		func(context.Context) bool { return true },
-		WithTLS(files),
+		prepared,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -425,7 +461,8 @@ func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 
 	doneA := make(chan error, 1)
 	doneB := make(chan error, 1)
-	go func() { doneA <- srvA.Serve(ctxA) }()
+	stopping := make(chan time.Time, 1)
+	go func() { doneA <- srvA.ServeManaged(ctxA, func(deadline time.Time) { stopping <- deadline }) }()
 	go func() { doneB <- srvB.Serve(ctxB) }()
 
 	client := &http.Client{Timeout: 2 * time.Second}
@@ -455,6 +492,14 @@ func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 	}
 
 	cancelA()
+	select {
+	case deadline := <-stopping:
+		if remaining := time.Until(deadline); remaining < 3*time.Second || remaining > 4050*time.Millisecond {
+			t.Fatalf("remaining %v", remaining)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no stop signal with handler in flight")
+	}
 
 	getStatus := func(url string) int {
 		t.Helper()
@@ -547,7 +592,8 @@ func TestServeBoundReturnsErrServeOnStuckHandler(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- (&Server{}).serveBound(ctx, httpSrv, ln, 50*time.Millisecond, nil) }()
+	srv := &Server{config: service.Server{ShutdownWaitMillis: (2 * CleanupTimeout).Milliseconds()}}
+	go func() { done <- srv.serveBound(ctx, httpSrv, ln, 50*time.Millisecond, nil) }()
 
 	var reqWG sync.WaitGroup
 	t.Cleanup(func() {

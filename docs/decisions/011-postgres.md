@@ -4,11 +4,13 @@
 
 Isolate relational state per service and separate schema management strictly from request serving:
 
-* **Database and role separation:** Give each stateful service its own database and four distinct privilege boundaries:
+* **Database and role separation.** Give each stateful service its own database. Separate these responsibilities according to the processes it runs.
   * *Cluster operator:* Provisions databases, schemas, logins, network rules, and backups; never used by running apps.
   * *Migrator role:* Runs out-of-band DDL, owns created objects, and grants explicit least-privilege table/column rights; never serves user traffic.
   * *Application role:* Connects only after migrations and postconditions pass; runs application DML without DDL, temp objects, or migration-ledger access.
   * *Worker role:* Uses a dedicated login and pool scoped strictly to required queue and business projections.
+  * *Reader role.* Grant a dedicated source access only to its published projection. A separate reader needs no write, queue or migration access.
+  * *Trusted maintenance.* Keep reconciliation, repair and destructive cleanup permissions separate from ordinary request handling. Give each operator only the evidence and actions needed for the assigned procedure.
 * **Physical sessions.** Use one native pool per process, role and purpose over verified TLS and SCRAM. Check the target database, login, role, schema access and search path on every new physical connection. Require a writable primary by default. A reader that needs current revocation data may explicitly accept a primary with writes disabled. Standbys remain ineligible because replication lag could hide a revocation. Exercise the pool during startup. An idle session can outlive a privilege change.
 * **Native transactions and explicit uncertainty.** Bound connection, lock, statement and idle-in-transaction waits. Services define atomic boundaries on a single transaction without opening a second pool connection or making network calls inside it. Distinguish confirmed rollback from an unknown commit outcome so callers can reconcile uncertainty by idempotency key.
 * **Idempotency receipts:** Elect a single winning writer via scoped database uniqueness; under Read Committed isolation, a losing concurrent transaction reads the committed winner in a subsequent statement and compares semantic intent before replaying or rejecting.
@@ -21,6 +23,8 @@ Keep the duration of exclusive table locks independent of the number of business
 Expand with a short, atomic change that includes the necessary grants. Keep the old representation readable and define which value wins during overlap. If readers can derive missing values safely, leave old rows in place. Otherwise backfill in separately committed, bounded batches that can resume without overwriting concurrent changes. Revisit skipped rows and verify completeness after old writers drain. Contract only after old readers, retries and rollback targets no longer depend on the previous representation.
 
 ## Reusing platform SQL
+
+Choose the schema checks and grant checks together for the selected process roles. The profile verifies the live database even when no migration is pending. The product still owns the ordered SQL snapshots and their release.
 
 Copy each selected platform schema or grant as a complete, newly numbered service migration at assembly time. Commit that snapshot and embed it in the migrator. This keeps the plan and the checksum ledger on the same files, with no second version registry or dependency on a later platform release. Keep a single service sequence across all inputs. Install tables before their grants and enable the River migration hook before granting queue access.
 

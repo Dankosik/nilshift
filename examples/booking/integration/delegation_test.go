@@ -36,8 +36,9 @@ import (
 	bookingrpc "example.com/backend/examples/booking/rpc"
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	bookingportal "example.com/backend/examples/booking/rpc/portal"
+	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/delegation/unary"
+	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
@@ -145,13 +146,11 @@ func serveBookingRPCChild(t *testing.T) {
 	trust := loadBookingTrust(t, os.Getenv("TEST_BKG_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
 	defer trust.Close()
 
-	server, closeResources, err := bookingrpc.NewServer(ctx, bookingRPCConfig(dir, os.Getenv("TEST_BKG_LISTEN")), trust, pool)
+	run, err := bookingrpc.NewServer(ctx, bookingRPCConfig(dir, os.Getenv("TEST_BKG_LISTEN")), trust, pool)
 	check(t, err)
-	defer closeResources()
-	defer server.Stop()
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	check(t, server.Serve(runCtx))
+	check(t, run(runCtx))
 }
 
 func bookingRPCConfig(dir, listen string) bookingrpc.ServerConfig {
@@ -191,23 +190,19 @@ func serveBookingPortalChild(t *testing.T) {
 		os.Getenv("TEST_BKG_LISTEN"), os.Getenv("TEST_BKG_TARGET"), nil)
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	check(t, server.Serve(runCtx))
+	check(t, server(runCtx))
 }
 
-func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed *observedBookingClient) *web.Server {
+func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed *observedBookingClient) func(context.Context) error {
 	t.Helper()
-	trust := loadBookingTrust(t, issuer, filepath.Join(dir, "oidc-ca.pem"))
-	t.Cleanup(trust.Close)
-
 	srvCfg := service.Server{
 		ListenOn: listen, TimeoutMillis: 3000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 	}
-	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
-		ClientID: "booking-portal", ClientSecret: bookingPortalSecret, Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
+	exchange := delegatedportal.ExchangeConfig{
+		ClientID: "booking-portal", ClientSecretFile: filepath.Join(dir, "exchange.secret"), Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{"booking": {Audience: "booking-rpc"}},
-	})
-	check(t, err)
+	}
 	newClient := bookingv1.NewBookingServiceClient
 	if observed != nil {
 		newClient = func(conn grpc.ClientConnInterface) bookingv1.BookingServiceClient {
@@ -215,29 +210,24 @@ func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed
 			return observed
 		}
 	}
-	booking, conn, err := bookingportal.OpenTarget(ex, unary.Destination{
+	endpoint := delegatedportal.Endpoint{
 		Name: "booking", ServerName: "server.test",
-		Caller: rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
-		Peer:   rpcclient.Target{Target: target, TimeoutMillis: bookingRPCTimeout.Milliseconds()},
+		Peer: rpcclient.Target{Target: target, TimeoutMillis: bookingRPCTimeout.Milliseconds()},
 		TLS: peer.TLS{
 			CAFile:   filepath.Join(dir, "ca.pem"),
 			CertFile: filepath.Join(dir, "portal.test.pem"),
 			KeyFile:  filepath.Join(dir, "portal.test.key"),
 		},
-	}, newClient)
-	check(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	server, err := bookingportal.Mount(ctx, bookingportal.Config{
+	}
+	cfg := bearerhttp.Config{
+		Trust:   identity.TrustSource{Issuer: issuer, CAFile: filepath.Join(dir, "oidc-ca.pem")},
 		Server:  srvCfg,
 		TLS:     web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
 		Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
-		Ready:   func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) },
-	}, trust, booking)
-	check(t, err)
-	return server
+	}
+	profile := bookingportal.Profile()
+	profile.NewClient = newClient
+	return func(ctx context.Context) error { return profile.Run(ctx, cfg, exchange, endpoint) }
 }
 
 type observedBookingClient struct {
@@ -286,7 +276,7 @@ func (e *bookingDelegationEnv) anotherPortal(t *testing.T, observed *observedBoo
 	replica := *e
 	replica.portalAddr = bookingFreeAddr(t)
 	server := newBookingPortal(t, e.dir, e.provider.Issuer, replica.portalAddr, e.rpcAddr, observed)
-	serveBookingTest(t, server.Serve)
+	serveBookingTest(t, server)
 	waitBookingReady(t, e.httpsClient, replica.portalAddr, e.rpcProc, nil)
 	return &replica
 }
@@ -358,6 +348,7 @@ func newBookingDelegationEnv(t *testing.T) *bookingDelegationEnv {
 
 	dir := t.TempDir()
 	check(t, mtls.Write(dir, "portal.test", "probe.test"))
+	check(t, os.WriteFile(filepath.Join(dir, "exchange.secret"), []byte(bookingPortalSecret), 0o600))
 	check(t, os.WriteFile(filepath.Join(dir, "oidc-ca.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw}), 0o600))
 
 	startChild := func(env ...string) *probe.Process {
@@ -379,6 +370,7 @@ func newBookingDelegationEnv(t *testing.T) *bookingDelegationEnv {
 		"TEST_BKG_ISSUER="+provider.Issuer,
 	)
 
+	probe.WaitForRPC(t, (&bookingDelegationEnv{dir: dir, rpcAddr: rpcAddr}).dialRPC(t, "probe.test"))
 	portalAddr := bookingFreeAddr(t)
 	portalProc := startChild(
 		"TEST_BKG_ROLE=portal",

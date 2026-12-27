@@ -12,20 +12,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
-	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 const (
-	acquireTimeout       = 50 * time.Millisecond
-	slowAcquireThreshold = 10 * time.Millisecond
-	readTimeout          = 450 * time.Millisecond
-	writeTimeout         = 1350 * time.Millisecond
-	commitReserve        = 550 * time.Millisecond
-	WriteReserve         = commitReserve + budget.CallerReserve
-	maxSKULength         = 128
-	maxEvidenceLength    = 256
+	readTimeout       = 450 * time.Millisecond
+	maxSKULength      = 128
+	maxEvidenceLength = 256
 )
 
 var (
@@ -45,8 +40,8 @@ type Actor struct {
 	PrincipalID uuid.UUID
 }
 
-func (a Actor) Valid() bool {
-	return a.TenantID != uuid.Nil() && a.PrincipalID != uuid.Nil()
+func (actor Actor) Valid() bool {
+	return actor.TenantID != uuid.Nil() && actor.PrincipalID != uuid.Nil()
 }
 
 type Action string
@@ -166,14 +161,7 @@ func validateDecisionRequest(outcome Outcome, req DecisionRequest) error {
 }
 
 func (s Store) db() postgres.Operation {
-	return postgres.Operation{
-		Pool:                 s.DB,
-		Message:              "inventory postgres",
-		MapError:             mapStockError,
-		AcquireTimeout:       acquireTimeout,
-		SlowAcquireThreshold: slowAcquireThreshold,
-		CommitReserve:        commitReserve,
-	}
+	return postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: s.DB, Message: "inventory postgres", MapError: mapStockError})
 }
 
 func (s Store) Get(parent context.Context, actor Actor, reservationID uuid.UUID) (Reservation, error) {
@@ -246,19 +234,8 @@ func mapStockError(ctx context.Context, err error) postgres.Result {
 	}
 }
 
-func withOperationRef(parent context.Context, actor Actor, action Action, key uuid.UUID) context.Context {
-	if correlation.OperationRef(parent) != "" {
-		return parent
-	}
-	scope := idempotency.Scope{
-		TenantID:    actor.TenantID.String(),
-		PrincipalID: actor.PrincipalID.String(),
-		Operation:   string(action),
-		Key:         key.String(),
-	}
-	ref := scope.Ref()
-	if !correlation.ValidOperationRef(ref) {
-		return parent
-	}
-	return correlation.WithOperationRef(parent, ref)
+var stockObservation = command.Observation{LogMessage: "stock decision", Denied: []error{ErrForbidden}, TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable}
+
+func (actor Actor) scope(action Action, key uuid.UUID) idempotency.Scope {
+	return idempotency.Scope{TenantID: actor.TenantID.String(), PrincipalID: actor.PrincipalID.String(), Operation: string(action), Key: key.String()}
 }

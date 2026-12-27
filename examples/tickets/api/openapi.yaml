@@ -3,6 +3,7 @@ info:
   title: Tickets
   version: 1.0.0
   description: |
+    Commands reject query strings, including a bare question mark, with 400.
     Each API instance serves one configured tenant and resolves the verified
     issuer and subject to a local user. A new session for the same identity
     keeps ownership. Each operation requires current membership and its

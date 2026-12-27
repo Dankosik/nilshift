@@ -126,12 +126,12 @@ func TestInvitationTrustConfigAndLifecycle(t *testing.T) {
 	}
 	execSQL("ALTER VIEW app.invitation_resend_source RENAME COLUMN created_by TO incompatible")
 	refuseStartup(t, apiBin, validAPICfg, "postgres_target", nil)
-	verifyMigration("migration_postconditions")
+	verifyMigration(`migration_postconditions check=Extra[0].VerifySQL cause="expected true"`)
 	execSQL("ALTER VIEW app.invitation_resend_source RENAME COLUMN incompatible TO created_by")
 	execSQL(`ALTER TABLE app.invitation_resends ALTER COLUMN requested_at DROP NOT NULL;
 		ALTER TABLE app.invitation_resends ADD CONSTRAINT resend_time NOT NULL requested_at NOT VALID`)
 	refuseStartup(t, apiBin, validAPICfg, "postgres_target", nil)
-	verifyMigration("migration_postconditions")
+	verifyMigration(`migration_postconditions check=Extra[0].VerifySQL cause="expected true"`)
 	execSQL("ALTER TABLE app.invitation_resends VALIDATE CONSTRAINT resend_time")
 	verifyMigration("applied=0")
 
@@ -198,7 +198,7 @@ func TestInvitationTrustConfigAndLifecycle(t *testing.T) {
 	execSQL("ALTER TABLE app.invitation_resends DROP CONSTRAINT invitation_resends_pkey")
 	verifyStatus(http.MethodGet, "/readyz", http.StatusOK)
 	refuseStartup(t, apiBin, validAPICfg, "postgres_target", nil)
-	verifyMigration("migration_postconditions")
+	verifyMigration(`migration_postconditions check=Extra[0].VerifySQL cause="expected true"`)
 	execSQL("ALTER TABLE app.invitation_resends ADD PRIMARY KEY (invitation_id)")
 	execSQL(`REVOKE SELECT, INSERT ON app.invitation_resends FROM invitations_app;
 		GRANT SELECT (invitation_id, requested_at), INSERT (invitation_id) ON app.invitation_resends TO invitations_app;

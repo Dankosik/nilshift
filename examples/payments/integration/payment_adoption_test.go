@@ -46,9 +46,20 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 
 	platformDirs := []string{
 		"internal/platform/endpoint",
+		"internal/platform/event",
+		"internal/platform/httpclient",
+		"internal/platform/stripeclient",
+		"internal/platform/stripepay",
+		"internal/platform/stripenotice",
+		"internal/platform/outbox/record",
 		"internal/platform/idempotency",
 		"internal/platform/jobs",
 		"internal/platform/pgapi",
+		"internal/platform/proc",
+		"internal/platform/paymentstate",
+		"internal/platform/paymentworker",
+		"internal/platform/paymentjob",
+		"internal/platform/paymentschema",
 		"internal/platform/postgres",
 		"internal/platform/regfile",
 		"internal/platform/service",
@@ -93,7 +104,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 
 	testResult := adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./..."},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/endpoint", Test: "TestTarget"},
-		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/idempotency", Test: "TestKey"},
+		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/idempotency/httpcommand", Test: "TestKey"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/jobs", Test: "TestServeRejectsInvalidConfigAndNilHooks"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/jobs/enqueue", Test: "TestTraceMetadataInjectsAndPreservesExistingFields"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/jobs/migrate", Test: "TestRiverApplyRejectsInvalidInputsAndPreservesContext"},
@@ -106,9 +117,9 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/telemetry", Test: "TestConfigValidation"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/web", Test: "TestDecodeRejectsUnsupportedRepresentation"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/worker", Test: "TestRunLifecycleAndDrainTimeoutLeakGuard"},
-		adoptiontest.RequiredTest{Package: "example.com/acme-payments/services/payments/enqueue", Test: "TestSpecValidation"},
-		adoptiontest.RequiredTest{Package: "example.com/acme-payments/services/payments/worker", Test: "TestReasonErrorsImplementJobReason"},
-		adoptiontest.RequiredTest{Package: "example.com/acme-payments/services/payments/worker", Test: "TestWorkerValidation"},
+		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/paymentjob", Test: "TestSpecValidation"},
+		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/paymentworker", Test: "TestReasonErrorsImplementJobReason"},
+		adoptiontest.RequiredTest{Package: "example.com/acme-payments/internal/platform/paymentworker", Test: "TestWorkerValidation"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/services/payments/internal/app", Test: "TestMountedPaymentValidationGuards"},
 		adoptiontest.RequiredTest{Package: "example.com/acme-payments/services/payments/internal/app", Test: "TestConfigRejectsTimeoutBelowWriteReserve"},
 	)
@@ -135,7 +146,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		exact     []string
 	}{
 		{"payments-api", "./services/payments/cmd/api", []string{
-			"example.com/acme-payments/services/payments/worker",
+			"example.com/acme-payments/internal/platform/paymentworker",
 			"example.com/acme-payments/services/payments/events",
 		}, []string{
 			"example.com/acme-payments/internal/platform/jobs",

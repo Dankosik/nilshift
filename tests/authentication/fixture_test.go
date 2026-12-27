@@ -90,7 +90,7 @@ func (s authSuite) setupProvider(t *testing.T, idp *identitytest.Provider) *fixt
 	pool := identitytest.Pool(t, s.dsn)
 	identitytest.Apply(t, pool,
 		"internal/platform/identity/browser/schema.sql",
-		"examples/browser-confirm/migrations/00001_browser_confirm.sql")
+		"examples/browser-confirm/schema/migrations/00001_browser_confirm.sql")
 	f := &fixture{pool: pool, idp: idp, cfg: browser.Config{
 		Origin: origin, ClientID: "invitations-web", Audience: "invitations-api",
 		Scope: "invitations.write", ClientSecret: identitytest.Secret,

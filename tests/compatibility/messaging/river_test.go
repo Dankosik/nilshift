@@ -176,7 +176,7 @@ func TestRetainedRiverHistory(t *testing.T) {
 			assert(t, db, `SELECT state=$2 AND attempt=$3 AND NOT EXISTS (SELECT FROM app.river_leader)
 				FROM app.river_job WHERE id=$1`, id, state, attempt)
 
-			jobs.RegisterMaintenance[review](r)
+			jobs.DeclareKind[review](r, "reviews")
 			var first string
 			var firstRun *workerRun
 			switch state {

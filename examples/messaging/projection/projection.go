@@ -1,24 +1,18 @@
 package projection
 
 import (
-	"bytes"
 	"context"
-	"encoding/json/v2"
-	"errors"
 	"time"
-	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/messaging/internal/drafted"
 	v1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
-	"example.com/backend/internal/platform/jobs/enqueue"
-	"example.com/backend/internal/platform/outbox/record"
-	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/inbox/orderedoutbox"
+	"example.com/backend/internal/platform/inbox/runner"
 )
 
 var (
@@ -58,27 +52,32 @@ func decode(d inbox.Delivery) (event.Identity, *v1.OrderDrafted, error) {
 	return id, p, nil
 }
 
-type Store struct {
-	pool     *pgxpool.Pool
-	inserter *river.Client[pgx.Tx]
-}
+var Authorize = orderedoutbox.Authorizer(applied, destination)
 
-func New(pool *pgxpool.Pool) (*Store, error) {
-	if pool == nil {
-		return nil, configerr.ErrAssembly
+func Subscriber() runner.Ordered {
+	return runner.Ordered{
+		Owner: "projection", ServiceName: "projection-subscriber", Stream: drafted.Destination,
+		Subject: "orders.*.v1", CheckAccess: checkAccess, BuildHandler: Handler,
 	}
-	client, err := enqueue.NewInserter()
-	if err != nil {
-		return nil, err
-	}
-	return &Store{pool: pool, inserter: client}, nil
 }
 
-func (s *Store) Handler() inbox.Handler {
-	return inbox.HandleOrdered(decode, s.apply)
+func checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	return inbox.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.projection','SELECT')
+		AND has_table_privilege('app.projection','INSERT')
+		AND has_column_privilege('app.projection','revision','UPDATE')
+		AND has_column_privilege('app.projection','quantity','UPDATE')
+		AND has_table_privilege('app.projection_changes','SELECT')
+		AND (SELECT bool_and(has_column_privilege('app.projection_changes',col,'INSERT'))
+			FROM unnest(ARRAY['logical_consumer','entity','revision','event_id','delivery']) col)
+		AND (SELECT bool_and(has_column_privilege('app.projection_changes',col,'UPDATE'))
+			FROM unnest(ARRAY['status','continuation_id','publication_job_id','publication_binding']) col)`)
 }
 
-func (s *Store) apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
+func Handler() (inbox.Handler, error) {
+	return orderedoutbox.New(decode, apply, verify, applied, destination)
+}
+
+func apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) ([]byte, error) {
 	query := `UPDATE app.projection SET quantity=$4, revision=$5
 		WHERE logical_consumer=$1 AND entity=$2 AND product_id=$3 AND quantity<>$4 AND revision=$5-1`
 	if id.Revision == 1 {
@@ -88,89 +87,22 @@ func (s *Store) apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event
 	tag, err := tx.Exec(ctx, query,
 		d.LogicalConsumer, id.Entity, payload.GetProductId(), payload.GetQuantity(), id.Revision)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if tag.RowsAffected() != 1 {
+		return nil, inbox.ErrConflict
+	}
+	return d.Message.Data, nil
+}
+
+func verify(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
+	var valid bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.projection
+		WHERE logical_consumer=$1 AND entity=$2 AND product_id=$3
+		AND (revision>$4 OR (revision=$4 AND quantity=$5)))`,
+		d.LogicalConsumer, id.Entity, payload.GetProductId(), id.Revision, payload.GetQuantity()).Scan(&valid)
+	if err == nil && !valid {
 		return inbox.ErrConflict
-	}
-	return s.enqueue(ctx, tx, d, id)
-}
-
-func (s *Store) enqueue(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity) error {
-	next := uuid.NewV7()
-	msg, err := applied.Encode(next.String(), id.Entity, id.Revision, time.Now(), d.Message.Data)
-	if err != nil {
-		return err
-	}
-	msg.Header["ce-causationid"] = []string{id.ID}
-	pub, err := outbox.Record(ctx, tx, s.inserter, destination, msg)
-	if err != nil {
-		return err
-	}
-	tag, err := tx.Exec(ctx, `UPDATE app.projection_changes SET status='applied',
-		continuation_id=$3, publication_job_id=$4, publication_binding=$5
-		WHERE logical_consumer=$1 AND event_id=$2 AND status='pending'`,
-		d.LogicalConsumer, id.ID, pub.EventID, pub.JobID, pub.BindingDigest[:])
-	if err == nil && tag.RowsAffected() != 1 {
-		return inbox.ErrConflict
-	}
-	return err
-}
-
-func (*Store) Match(ctx context.Context, tx pgx.Tx, d inbox.Delivery) (bool, error) {
-	id, payload, err := decode(d)
-	if err != nil {
-		return false, err
-	}
-	if found, err := d.Match(ctx, tx, id); err != nil || !found {
-		return false, err
-	}
-	var continuation string
-	var binding, args []byte
-	var jobMatches *bool
-	err = tx.QueryRow(ctx, `SELECT c.continuation_id::text, c.publication_binding, j.args, j.kind=$5 AND j.queue=$6
-		FROM app.projection_changes c JOIN app.projection p USING (logical_consumer, entity)
-		LEFT JOIN app.river_job j ON j.id=c.publication_job_id
-		WHERE c.logical_consumer=$1 AND c.event_id=$2 AND c.entity=$3 AND c.revision=$4
-		AND c.status='applied' AND p.product_id=$7
-		AND (p.revision>c.revision OR (p.revision=c.revision AND p.quantity=$8))`,
-		d.LogicalConsumer, id.ID, id.Entity, id.Revision, outbox.Kind, outbox.Queue,
-		payload.GetProductId(), payload.GetQuantity()).
-		Scan(&continuation, &binding, &args, &jobMatches)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, inbox.ErrConflict
-	}
-	if err != nil {
-		return false, err
-	}
-	if jobMatches == nil {
-		return false, inbox.ErrUncertain
-	}
-	if !*jobMatches {
-		return false, inbox.ErrConflict
-	}
-	var pub outbox.PublishEventV1
-	if json.Unmarshal(args, &pub) != nil {
-		return false, inbox.ErrConflict
-	}
-	digest := pub.BindingDigest()
-	if continuation != pub.EventID || !bytes.Equal(binding, digest[:]) {
-		return false, inbox.ErrConflict
-	}
-	return true, nil
-}
-
-func (s *Store) Authorize(ctx context.Context, jobID int64, pub outbox.PublishEventV1) error {
-	if pub.Destination != destination || pub.Subject != applied.Subject {
-		return outbox.ErrInvalid
-	}
-	var authorized bool
-	binding := pub.BindingDigest()
-	err := s.pool.QueryRow(ctx, `SELECT publication_binding=$3 FROM app.projection_changes
-		WHERE publication_job_id=$1 AND continuation_id=$2 AND status='applied'`,
-		jobID, pub.EventID, binding[:]).Scan(&authorized)
-	if err == nil && !authorized {
-		return outbox.ErrInvalid
 	}
 	return err
 }

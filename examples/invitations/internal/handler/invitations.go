@@ -33,10 +33,10 @@ func Mount(mux *http.ServeMux, s *svc.ServiceContext) {
 		Handler:          srv,
 		ErrorHandlerFunc: web.BindingError,
 	}
-	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
+	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
 		api.OperationCreateInvitation: srv.writes.Route(),
 		api.OperationGetInvitation:    srv.reads.Route(),
-	}))
+	})
 }
 
 func Policy(s *svc.ServiceContext, action svc.Action) *web.ActorPolicy[svc.Actor] {
@@ -72,11 +72,11 @@ func (s *server) GetInvitation(w http.ResponseWriter, r *http.Request, id uuid.U
 	if !ok {
 		return
 	}
-	if !web.NoBody(w, r) {
+	if !web.RequirePathOnly(w, r) {
 		return
 	}
 	rawID := r.PathValue("id")
-	if id == uuid.Nil() || id.String() != rawID || r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
+	if id == uuid.Nil() || id.String() != rawID {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
@@ -98,6 +98,8 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, svc.ErrResendLimited):
+		web.RateLimited(w)
 	case errors.Is(err, svc.ErrForbidden):
 		web.Problem(w, http.StatusForbidden)
 	case errors.Is(err, svc.ErrNotFound):

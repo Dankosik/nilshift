@@ -31,6 +31,14 @@ flowchart LR
     end
 ```
 
+## Starting a worker
+
+Give each database profile one shared description of its job kinds, queues and schedules. Each process registers its own handlers first, then completes the shared plan. Every leader needs decoders for retained arguments and aliases, plus permission to enqueue periodic work. A worker polling a queue needs every handler for that queue. Check each eligible leader on an empty schema as well as a restored one. A startup check cannot detect a future kind that every current process omitted.
+
+Validate local settings and prepare client credentials before connecting to PostgreSQL. The worker checks application grants, assembles the final registry and starts River under one startup deadline. A publishing relay checks the worker role before connecting to its broker. Keep the startup context out of handlers. Give the process ownership of clients as soon as they open. On shutdown the soft stop is part of the total drain budget. Allow additional time for cleanup. If drain expires, leave dependencies open until process exit.
+
+For short local changes, lock the current attempt and commit the business change and job completion together. If the commit reply is lost, release the connection before checking the completed attempt and the product's durable evidence. An inconclusive read leaves the outcome uncertain. Longer operations and external effects need their own rules for ownership and reconciliation.
+
 ## Scheduling and downtime
 
 * **Repeatable maintenance.** River keeps the schedule in the leader's memory. Share one schedule across all eligible leaders in a schema, including relays. Each needs permission to enqueue, while only the assigned worker polls the target queue. Leadership changes trigger a fresh scan. Outstanding scans coalesce and missed ticks can disappear. For example, expired browser sessions can be pruned in batches, leaving locked rows for the next pass. A service without River can invoke the same cleanup from an external scheduler under a bounded deadline.
@@ -51,6 +59,15 @@ Keep operational identities separate so retries, redeliveries, and repairs never
 | Logical consumer | One subscriber's business effect | Stable across compatible releases and recovery; renaming opens a new subscription history. |
 | External provider key / ref | One remote side effect (payment, email) | Reused across safe retries and inquiries until reconciled. |
 | Trace ID / causation ID | Diagnostic correlation vs. causal link | Trace ID may change across retries (linked via span links); causation ID points to the causing event ID. |
+
+## Publication policy
+
+Choose a publication policy explicitly for every relay. The producer binds its event contract and destination at startup, checks queue access and records the original message in the business transaction. A producer that already enqueues other work can reuse its inserter.
+
+* **Fixed envelope.** Check the configured stream, subject, event contract and envelope integrity on every attempt. Invitations accepts the cost of manual reconciliation. After an independent restore, pause publication until the owner reconciles original commands and downstream effects. A valid envelope alone cannot establish that its sending decision survived.
+* **Verified decision.** Use this when another service changes inventory or incurs an obligation. Commit the event ID, queue job ID and digest of the original envelope with the owning decision. Before sending, check the contract and destination, read the immutable decision and compare all three values. A replacement job with identical bytes still fails. Orders uses its existing draft decision. Payments links publication to the accepted fact. These checks assume the owner can establish the integrity of its own history.
+
+Missing evidence and a proven mismatch each stop that publication and retain the job for investigation. A failed read allows a bounded retry. Cancellation before publication prevents sending. Once a send has started, a lost reply leaves acceptance uncertain. Retry the original job with unchanged bytes and identity. Record success only for an acknowledgement from the intended stream with a positive sequence.
 
 ## Core delivery invariants
 
@@ -74,10 +91,12 @@ Independent event delivery provides **no global ordering** and **no automatic pe
 
 * **Retain complete originals:** Commit permanently invalid, unsupported, or conflicting deliveries to durable quarantine (keyed by logical consumer, stream generation, and sequence, preserving raw headers and bytes) **before** sending a terminal broker acknowledgement.
 * **Advisories and broker counters are insufficient:** When a consumer exhausts finite delivery attempts and crashes before committing, a one-time broker max-delivery advisory can be lost, leaving pending counts at zero while the event was never applied. Operators inspect retained JetStream stream history (with standard NATS tooling) alongside read-only inbox and quarantine views to verify delivery gaps before taking recovery action.
-* **Transactional redrive.** Never auto-replay malformed or conflicting records or republish them into shared streams. After fixing the cause, lock the open case and validate its original contents. If the receipt already matches, close the case without calling the handler. Otherwise run the normal subscriber and verify the receipt against the original logical consumer and immutable event identity before resolving the case. A successful return or a pending revision alone cannot close it. Missing or conflicting evidence leaves the case open.
+* **Transactional redrive.** After fixing the cause, lock the open case and validate its original contents. Run the normal handler only when the receipt is absent. Before closing the case, compare the receipt and all evidence required by this profile on the same transaction, including when the receipt already existed. For a required publication, verify the applied revision, domain state, original job, destination, causation and binding. A missing job leaves the case open even when the business effect is visible.
 * **One committed effect.** Register a decoder and a transactional effect together. Ordinary delivery and redrive accept the same inbox handler. The inbox runs the effect only after winning the receipt insert, so duplicate deliveries cannot repeat the business change or enqueue another follow-up. When the service owns the transaction, roll it back on any error.
 * **Out-of-order revisions.** The ordered inbox retains the first delivery in a service-owned journal. Enforce uniqueness per consumer on both event identity and entity revision. The service exposes the journal and predecessor readiness through an updatable database view. The inbox validates the retained delivery, checks readiness and wins the receipt before passing a transaction to business code. A gap leaves only the pending delivery. Normal delivery, repair and redrive use this same path.
-* **Finishing a revision.** In the winning transaction, check the domain transition against the current row, apply the change, mark the journal entry applied and record any mandatory follow-up. Keep the original delivery for comparison. Leaving a successful revision pending would cause repair to select it repeatedly even though its receipt prevents another effect.
+* **Finishing a revision.** The product checks the exact predecessor and legal transition in its conditional write. The ordered handler owns journal completion and verifies it before commit. With a required publication, it also records the causally linked job and binds it to the applied revision in the same transaction. New services install one journal snapshot, either plain or with publication. Existing services extend the working view and grants before switching subscribers. Never infer historical publication evidence from an applied revision alone. Keep only one completion writer per transaction.
+* **After acknowledgement.** A parked revision belongs to the subscriber. Its reconciliation loop revisits ready revisions in bounded passes with a fixed upper position and short transactions. A locked projection can delay that entity while other entities advance. Watch the oldest wait, predecessor gaps, blocked chains, conflicts, last successful pass and uncertain acknowledgements. A quiet broker cannot establish a complete history.
+* **Conflict repair.** Stop competing work and publication for the affected stream. Compare the retained original, stream generation, position, case and receipts with an independent history. Correct the cause first. An authorized owner can supply the unchanged original and a recorded decision with its evidence reference to reopen a recoverable conflict and retry it atomically. Failure preserves the conflict and open case. If the original or continuity is unproven, follow [independent restore](../operations/restore.md) and require the owner to restore the missing history or explicitly establish a new baseline. Never publish a corrected copy into the shared stream.
 
 ## Capacity, retention, and lifecycle
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -32,8 +33,9 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	platformDirs := []string{
-		"endpoint", "event", "idempotency", "inbox/consume", "inbox/runner",
-		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "postgres",
+		"httpclient", "stripeclient", "stripepay", "stripenotice",
+		"endpoint", "event", "idempotency", "inbox/consume", "inbox/runner", "internal/httpassembly",
+		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "proc", "postgres", "paymentworker", "paymentstate", "paymentjob", "paymentschema",
 		"regfile", "service", "secretfile", "telemetry", "tlsroots", "web", "webhook/ingest", "webhook/stripe", "worker",
 	}
 	for _, rel := range platformDirs {
@@ -68,7 +70,20 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/inventory/events/subscriber", Test: "TestConstructorsAndAuthorizerFailClosed"},
 	)
 
-	write(t, filepath.Join(paymentDir, "worker", "demo_gateway.go"), read(t, "testdata/payment_gateway.go.txt"))
+	write(t, filepath.Join(paymentDir, "testgateway", "gateway.go"), read(t, "testdata/payment_gateway.go.txt"))
+	for name, assembly := range map[string]string{"local": "payworker.LocalWorker", "events": "jobregistry.PaymentWorker"} {
+		imports := ""
+		if name == "events" {
+			imports = `"example.org/acme/services/payments/events/jobregistry"`
+		}
+		write(t, filepath.Join(paymentDir, "testworker", name, "main.go"), []byte(fmt.Sprintf(`package main
+ import (
+ "example.org/acme/services/payments/testgateway"
+ payworker "example.org/acme/internal/platform/paymentworker"
+ %s
+ )
+ func main(){payworker.WorkerCommand("",testgateway.Open,%s).Main()}`, imports, assembly)))
+	}
 	verifyAdoptedCommands(t, dir, binDir, []adoptedCommandSpec{
 		{
 			name:       "payments-api",
@@ -76,13 +91,13 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/riverqueue/river"},
 			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{
-				"example.org/acme/services/payments/worker",
+				"example.org/acme/internal/platform/paymentworker",
 				"example.org/acme/services/inventory",
 			},
 		},
 		{
 			name:       "payments-local-worker",
-			pkg:        "./services/payments/cmd/worker",
+			pkg:        "./services/payments/testworker/local",
 			reqMods:    []string{"github.com/riverqueue/river"},
 			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{"example.org/acme/services/payments/events", "example.org/acme/services/inventory"},
@@ -96,7 +111,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		},
 		{
 			name:       "payments-worker",
-			pkg:        "./services/payments/events/cmd/worker",
+			pkg:        "./services/payments/testworker/events",
 			reqMods:    []string{"github.com/riverqueue/river"},
 			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{"example.org/acme/services/inventory"},
@@ -134,8 +149,8 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			reqMods:    []string{"github.com/nats-io/nats.go"},
 			forbidMods: []string{"github.com/riverqueue/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{
-				"example.org/acme/services/payments/worker",
-				"example.org/acme/services/payments/enqueue",
+				"example.org/acme/internal/platform/paymentworker",
+				"example.org/acme/internal/platform/paymentjob",
 			},
 		},
 	})
@@ -158,7 +173,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			if mode == "local" {
 				migrate("payments", "payments-local-migrate", "applied=7")
 			} else {
-				migrate("payments", "payments-migrate", "applied=7")
+				migrate("payments", "payments-migrate", "applied=8")
 				migrate("inventory", "inventory-migrate", "applied=2")
 			}
 			verifyAdoptedSaga(t, cluster, t.TempDir(), binDir, mode)

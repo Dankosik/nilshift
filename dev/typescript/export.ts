@@ -7,6 +7,7 @@ import type { components, paths } from "./tickets.js";
 import { nextAction } from "./idempotency.ts";
 
 type Intent = {
+  version: 1;
   owner: { api: string; tenant: string; issuer: string; subject: string };
   key: string;
   body: components["schemas"]["StartTicketExportRequest"];
@@ -44,13 +45,13 @@ async function run() {
   if (action === "start") {
     const now = Date.now();
     intent = {
-      owner, key: crypto.randomUUID(), body: { format: "csv", filters: { status: "closed" } },
+      version: 1, owner, key: crypto.randomUUID(), body: { format: "csv", filters: { status: "closed" } },
       first_send: now, replay_until: now + replayWindow, decision: "awaiting",
     };
     writeFileSync(path, JSON.stringify(intent), { flag: "wx", mode: 0o600, flush: true });
   } else if (action === "resume") {
     intent = JSON.parse(readFileSync(path, "utf8"));
-    if (!isDeepStrictEqual(intent.owner, owner) || intent.decision === "stopped") return "reconcile";
+    if (intent.version !== 1 || !isDeepStrictEqual(intent.owner, owner) || intent.decision === "stopped") return "reconcile";
   } else {
     return "reconcile";
   }

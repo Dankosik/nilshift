@@ -2,7 +2,6 @@ package resendworker
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/mail/resend"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -23,6 +23,11 @@ type Config struct {
 	Mail       resend.Config     `yaml:"Mail"`
 	MaxWorkers int               `yaml:"MaxWorkers"`
 	Telemetry  *telemetry.Config `yaml:"Telemetry"`
+}
+
+type Prepared struct {
+	Sender      *resend.Client
+	WorkerCount int
 }
 
 type Local struct {
@@ -38,41 +43,79 @@ func (l Local) valid() bool {
 }
 
 func (l Local) Main(owner, configFile string) {
-	var run func(context.Context, *pgxpool.Pool, Config) error
-	if l.valid() {
-		run = l.RunWithConfig
+	cmd := jobs.Command[Config]{
+		Owner: owner, ConfigFile: configFile,
+		BeforeIntake: l.BeforeIntake,
+		Postgres:     func(c *Config) postgres.Config { return c.Postgres },
+		Telemetry:    func(c *Config) *telemetry.Config { return c.Telemetry },
 	}
-	jobs.Command[Config]{
-		Owner:      owner,
-		ConfigFile: configFile,
-		Postgres:   func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry:  func(c *Config) *telemetry.Config { return c.Telemetry },
-		Run:        run,
-	}.Main()
+	if l.valid() {
+		cmd.Prepare = l.Prepare
+	}
+	cmd.Main()
+}
+
+func (c Config) Prepare(life *proc.Scope) (Prepared, error) {
+	count, err := mailworker.ResolveWorkerCount(c.MaxWorkers)
+	if err != nil {
+		return Prepared{}, err
+	}
+	sender, err := OpenClient(c.Mail, life)
+	if err != nil {
+		return Prepared{}, err
+	}
+	return Prepared{Sender: sender, WorkerCount: count}, nil
+}
+
+func OpenClient(cfg resend.Config, life *proc.Scope) (*resend.Client, error) {
+	client, err := resend.New(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", jobs.ErrConfig, err)
+	}
+	if err := life.OwnClose(client.CloseIdleConnections); err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+func (l Local) Prepare(_ context.Context, cfg Config, life *proc.Scope) (jobs.Assemble, error) {
+	if !l.valid() {
+		return nil, jobs.ErrRegistry
+	}
+	prepared, err := cfg.Prepare(life)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+		return l.Assemble(ctx, pool, prepared, life)
+	}, nil
 }
 
 func (l Local) RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
 	if !l.valid() {
 		return jobs.ErrRegistry
 	}
-	maxWorkers, err := mailworker.ResolveWorkerCount(cfg.MaxWorkers)
-	if err != nil {
-		return err
-	}
-	sender, err := resend.New(cfg.Mail)
-	if err != nil {
-		return fmt.Errorf("%w: %w", jobs.ErrConfig, err)
-	}
-	err = l.Run(ctx, pool, sender, maxWorkers, sender.Timeout())
-	if !errors.Is(err, worker.ErrDrainTimeout) {
-		sender.CloseIdleConnections()
-	}
-	return err
+	return (jobs.Runner{BeforeIntake: l.BeforeIntake}).RunWithPool(ctx, pool, jobs.Prepared(func(startup context.Context, life *proc.Scope) (jobs.Assemble, error) {
+		return l.Prepare(startup, cfg, life)
+	}))
 }
 
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) error {
+	return (jobs.Runner{BeforeIntake: l.BeforeIntake}).RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+		return l.assemble(startup, pool, sender, maxWorkers, sendTimeout, life)
+	})
+}
+
+func (l Local) Assemble(ctx context.Context, pool *pgxpool.Pool, prepared Prepared, life *proc.Scope) (*jobs.Registry, error) {
+	if prepared.Sender == nil {
+		return nil, jobs.ErrRegistry
+	}
+	return l.assemble(ctx, pool, prepared.Sender, prepared.WorkerCount, prepared.Sender.Timeout(), life)
+}
+
+func (l Local) assemble(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration, life *proc.Scope) (*jobs.Registry, error) {
 	if !l.valid() {
-		return jobs.ErrRegistry
+		return nil, jobs.ErrRegistry
 	}
 	w := &mailworker.Worker{
 		Pool:             pool,
@@ -81,8 +124,5 @@ func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Se
 		BeforeMarkSentTx: l.BeforeMarkSentTx,
 		SendTimeout:      sendTimeout,
 	}
-	return mailworker.Run(ctx, w, maxWorkers, jobs.Runner{
-		CheckAccess:  func(check context.Context) error { return l.CheckAccess(check, pool) },
-		BeforeIntake: l.BeforeIntake,
-	}, l.Register)
+	return mailworker.Assemble(ctx, w, maxWorkers, life, l.CheckAccess, l.Register)
 }

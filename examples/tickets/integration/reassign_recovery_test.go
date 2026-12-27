@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -102,7 +102,7 @@ func TestReassignmentAcrossReplicas(t *testing.T) {
 				checkChange(t, got, tickettest.B, "18")
 				apiCheck(t, <-waiter, 409, "version_conflict")
 				checkReassignmentLogs(t, processA, token, "created")
-				checkReassignmentLogs(t, processB, token, "aborted")
+				checkReassignmentLogs(t, processB, token, "failed")
 			}
 			checkAssignments(t, site, tickettest.B, 18, 1)
 			checkAssignmentReceipts(t, site, 1)
@@ -115,7 +115,7 @@ func lostDelegatedReply(t *testing.T, site *apiFixture) {
 	b, processB := site.Start(t, tickettest.TenantID, true)
 	rpc := newTicketRPC(t, site)
 	const mixedKey = `"019A0000-0000-7000-8000-000000000001"`
-	key, err := idempotency.ParseKey(mixedKey)
+	key, err := httpcommand.ParseKey(mixedKey)
 	tickettest.Check(t, err)
 	rpc.dropReply(t, rpcRequest(key, tickettest.B, 17), rpc.exchange(t, tickettest.U7Subject), func() {
 		checkAssignmentReceipts(t, site, 1)

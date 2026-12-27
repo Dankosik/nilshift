@@ -7,11 +7,13 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/examples/rpc/calculations/internal/logic"
 	"example.com/backend/examples/rpc/gen/catalogv1"
 	"example.com/backend/examples/rpc/gen/ratesv1"
+	"example.com/backend/internal/platform/managedhttp"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
@@ -19,8 +21,8 @@ import (
 )
 
 type config struct {
-	service.LocalConfig `yaml:",inline"`
-	Peers               struct {
+	managedhttp.Config `yaml:",inline"`
+	Peers              struct {
 		Rates   service.Peer `yaml:"Rates"`
 		Catalog service.Peer `yaml:"Catalog"`
 	} `yaml:"Peers"`
@@ -34,39 +36,15 @@ func (c config) Validate() error {
 }
 
 type serviceContext struct {
-	Rates          ratesv1.RatesServiceClient
-	Catalog        catalogv1.CatalogServiceClient
-	rates, catalog *grpc.ClientConn
-}
-
-func (s *serviceContext) connect(c config) error {
-	caller := rpcclient.Caller{ListenOn: c.ListenOn, TimeoutMillis: c.TimeoutMillis, MaxBytes: c.MaxBytes}
-	var err error
-	s.rates, err = rpcclient.ConnectLocal("rates", caller, c.Peers.Rates)
-	if err != nil {
-		return err
-	}
-	s.catalog, err = rpcclient.ConnectLocal("catalog", caller, c.Peers.Catalog)
-	if err != nil {
-		return errors.Join(err, s.rates.Close())
-	}
-	s.Rates = ratesv1.NewRatesServiceClient(s.rates)
-	s.Catalog = catalogv1.NewCatalogServiceClient(s.catalog)
-	return nil
-}
-
-func (s *serviceContext) close() error {
-	return errors.Join(s.catalog.Close(), s.rates.Close())
-}
-
-func (s *serviceContext) ready(ctx context.Context) bool {
-	return rpcclient.Ready(ctx, s.rates)
+	Rates   ratesv1.RatesServiceClient
+	Catalog catalogv1.CatalogServiceClient
 }
 
 func (s *serviceContext) rate(ctx context.Context, tier string) (int64, error) {
-	r, err := s.Rates.GetRate(ctx, &ratesv1.GetRateRequest{Tier: &tier})
+	var trailer metadata.MD
+	r, err := s.Rates.GetRate(ctx, &ratesv1.GetRateRequest{Tier: &tier}, grpc.Trailer(&trailer))
 	if err != nil {
-		return 0, lookupError(ctx, err)
+		return 0, lookupError(ctx, err, trailer)
 	}
 	if r.GetTier() != tier || r.RateBps == nil {
 		return 0, logic.ErrInvalidReply
@@ -75,9 +53,10 @@ func (s *serviceContext) rate(ctx context.Context, tier string) (int64, error) {
 }
 
 func (s *serviceContext) amount(ctx context.Context, product string) (int64, error) {
-	r, err := s.Catalog.GetOffer(ctx, &catalogv1.GetOfferRequest{ProductId: product})
+	var trailer metadata.MD
+	r, err := s.Catalog.GetOffer(ctx, &catalogv1.GetOfferRequest{ProductId: product}, grpc.Trailer(&trailer))
 	if err != nil {
-		return 0, lookupError(ctx, err)
+		return 0, lookupError(ctx, err, trailer)
 	}
 	if r.GetProductId() != product || r.AmountMinor == nil || r.GetCurrency() != "USD" || r.GetOfferRevision() < 1 {
 		return 0, logic.ErrInvalidReply
@@ -85,17 +64,14 @@ func (s *serviceContext) amount(ctx context.Context, product string) (int64, err
 	return r.GetAmountMinor(), nil
 }
 
-func lookupError(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
+func lookupError(ctx context.Context, err error, trailer metadata.MD) error {
+	err = rpcclient.ReadError(ctx, err, trailer)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
 	}
 	switch status.Code(err) {
 	case codes.Unavailable:
 		return logic.ErrUnavailable
-	case codes.DeadlineExceeded:
-		return context.DeadlineExceeded
-	case codes.PermissionDenied, codes.Unauthenticated:
-		return web.StatusError(http.StatusForbidden)
 	case codes.NotFound:
 		return web.StatusError(http.StatusNotFound)
 	case codes.Aborted, codes.FailedPrecondition:

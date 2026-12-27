@@ -47,11 +47,6 @@ func NewSubscriber(ctx context.Context, pool *pgxpool.Pool) (*Subscriber, error)
 	return &Subscriber{pool: pool}, nil
 }
 
-func ValidateSubscription(consumer js.Consumer, logicalConsumer, generation string) error {
-	_, _, err := checkSubscription(consumer, logicalConsumer, generation)
-	return err
-}
-
 func checkSubscription(consumer js.Consumer, logicalConsumer, generation string) (info *js.ConsumerInfo, maxDeliver uint64, err error) {
 	if consumer == nil {
 		return nil, 0, configerr.ErrAssembly
@@ -163,10 +158,12 @@ func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, cfg
 	switch {
 	case err == nil:
 		if ackErr := msg.DoubleAck(ctx); ackErr != nil {
+			observeDelivery(ctx, "ack", "uncertain")
 			log.ErrorContext(ctx, "inbox_ack_uncertain", brokerCause(ackErr))
 			return nil
 		}
 		log.InfoContext(ctx, "inbox_acknowledged")
+		observeDelivery(ctx, "ack", "success")
 	case errors.Is(err, ErrUncertain):
 		log.ErrorContext(ctx, "inbox_uncertain", processingCause(ctx, err))
 	case errors.Is(err, ErrQuarantined):

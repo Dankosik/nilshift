@@ -8,48 +8,29 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/payments/internal/api"
-	"example.com/backend/examples/payments/internal/paymentstate"
-	"example.com/backend/examples/payments/internal/startup"
 	"example.com/backend/examples/payments/internal/svc"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/pgapi"
-	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
-	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )
 
 type Config struct {
-	service.LocalConfig `yaml:",inline"`
-	Postgres            postgres.Config   `yaml:"Postgres"`
-	Telemetry           *telemetry.Config `yaml:"Telemetry"`
-	TenantID            string            `yaml:"TenantID"`
-	PrincipalID         string            `yaml:"PrincipalID"`
+	pgapi.LocalConfig `yaml:",inline"`
+	TenantID          string `yaml:"TenantID"`
+	PrincipalID       string `yaml:"PrincipalID"`
 }
 
 var ErrConfig = configerr.New("payments")
-
-func Failure(err error) string {
-	if reason, ok := startup.Reason(err); ok {
-		return reason
-	}
-	return "unexpected_error"
-}
-
-func LoadConfig(args []string) (Config, error) {
-	file, err := service.ParseConfigFlag("payments-api", "", args)
-	if err != nil {
-		return Config{}, err
-	}
-	return service.Load[Config](file)
-}
 
 func (c Config) Validate() error {
 	if err := c.LocalConfig.Validate(); err != nil {
 		return err
 	}
-	if time.Duration(c.TimeoutMillis)*time.Millisecond <= svc.WriteReserve {
+	if svc.Writes().ValidateTimeout(c.TimeoutMillis) != nil {
 		return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
 	}
 	if !strict.ValidUUID(c.TenantID) {
@@ -59,9 +40,7 @@ func (c Config) Validate() error {
 		return ErrConfig.Field("PrincipalID", configerr.Invalid)
 	}
 	if c.Telemetry != nil {
-		if err := c.Telemetry.Validate(); err != nil {
-			return err
-		}
+		return c.Telemetry.ValidateSettings()
 	}
 	return nil
 }
@@ -71,11 +50,15 @@ func Mount(c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) (*we
 		return nil, configerr.ErrAssembly
 	}
 	mux := http.NewServeMux()
+	register(mux, c, paymentSvc, actor)
+	return web.New(web.LocalServer(c), mux, web.WithNoStore(), web.WithReady(paymentSvc.Ready))
+}
+
+func register(mux *http.ServeMux, c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) {
 	api.HandlerWithOptions(&demoServer{service: paymentSvc, actor: actor, limit: c.MaxBytes}, api.StdHTTPServerOptions{
 		BaseRouter:       mux,
 		ErrorHandlerFunc: web.BindingError,
 	})
-	return web.New(c.Server(), mux, web.WithNoStore(), web.WithReady(paymentSvc.Ready))
 }
 
 func Run(ctx context.Context, c Config) error {
@@ -95,28 +78,24 @@ func RunStripe(ctx context.Context, c StripeConfig) error {
 }
 
 func run(ctx context.Context, c Config, accountID string) error {
-	if err := c.Validate(); err != nil {
-		return err
-	}
-	owner, newService := "payments", svc.New
+	owner, newService := paymentstate.Owner, svc.New
 	if accountID != "" {
 		owner = paymentstate.StripeOwner
 		newService = func(pool *pgxpool.Pool) (*svc.Service, error) {
 			return svc.NewStripe(pool, accountID)
 		}
 	}
-	return pgapi.Run(ctx, pgapi.Options{
-		Owner: owner, ServiceName: owner + "-api", StartupTimeout: 10 * time.Second,
-		Postgres: c.Postgres, Telemetry: c.Telemetry,
-	}, func(startup context.Context, pool *pgxpool.Pool) (*web.Server, func(), error) {
+	return pgapi.RunLocal(ctx, pgapi.Profile{
+		Owner: owner, ServiceName: owner + "-api", StartupTimeout: 10 * time.Second, Role: pgapi.App,
+	}, c, func(startup context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope) error {
 		paymentSvc, err := newService(pool)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 		if err := paymentSvc.CheckStartup(startup); err != nil {
-			return nil, nil, err
+			return err
 		}
-		server, err := Mount(c.LocalConfig, paymentSvc, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
-		return server, nil, err
+		register(mux, c.LocalConfig.LocalConfig, paymentSvc, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
+		return life.Require(paymentSvc.CheckAccess)
 	})
 }

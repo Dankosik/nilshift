@@ -46,11 +46,14 @@ func TestTLSIdentityUsageMatchesCertificateVerifier(t *testing.T) {
 				return err
 			}
 			cfg := service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 2}
-			_, webErr := web.NewWithAuth(t.Context(), cfg, http.NotFoundHandler(),
-				func(h http.Handler) http.Handler { return h },
-				func(context.Context) bool { return true },
-				web.WithTLS(web.TLS{CertFile: files.CertFile, KeyFile: files.KeyFile}),
-			)
+			prepared, webErr := web.PrepareTLS(web.TLS{CertFile: files.CertFile, KeyFile: files.KeyFile})
+			if webErr == nil {
+				_, webErr = web.NewWithAuth(t.Context(), cfg, http.NotFoundHandler(),
+					func(h http.Handler) http.Handler { return h },
+					func(context.Context) bool { return true },
+					prepared,
+				)
+			}
 			_, serverErr := files.ServerCredentials([]string{"example.test"})
 			_, clientErr := files.ClientCredentials("example.test")
 			for _, tc := range []struct {

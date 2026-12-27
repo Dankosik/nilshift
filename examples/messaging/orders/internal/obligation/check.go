@@ -1,12 +1,9 @@
 package obligation
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/messaging/internal/drafted"
@@ -14,41 +11,27 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
-var ErrInvalid = errors.New("publication binding invalid")
-
-const bindingSQL = `SELECT publication_binding FROM app.draft_request
-        WHERE publication_job_id=$1 AND event_id=$2 AND draft_id=$3`
+const bindingSQL = `SELECT event_id::text, publication_job_id, publication_binding
+	FROM app.draft_request WHERE event_id=$1 AND draft_id=$2`
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	start := time.Now()
-	_, err := pool.Exec(ctx, bindingSQL+" LIMIT 0", nil, nil, nil)
+	_, err := pool.Exec(ctx, bindingSQL+" LIMIT 0", nil, nil)
 	obs := postgres.Observer{Pool: pool, Message: "orders_database"}
 	return obs.Observe(ctx, "publication_binding", start, err)
 }
 
-type RowQuerier interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}
-
-func Check(ctx context.Context, db RowQuerier, jobID int64, pub outbox.PublishEventV1) error {
+func Check(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) error {
 	if pub.Destination != drafted.Destination {
-		return ErrInvalid
+		return outbox.ErrInvalid
 	}
 	payload, err := drafted.DecodePublication(pub)
 	if err != nil {
-		return ErrInvalid
+		return outbox.ErrInvalid
 	}
-	var stored []byte
-	err = db.QueryRow(ctx, bindingSQL, jobID, pub.EventID, payload.GetDraftId()).Scan(&stored)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrInvalid
-	}
+	stored, err := outbox.ScanRecording(pool.QueryRow(ctx, bindingSQL, pub.EventID, payload.GetDraftId()))
 	if err != nil {
 		return err
 	}
-	binding := pub.BindingDigest()
-	if !bytes.Equal(stored, binding[:]) {
-		return ErrInvalid
-	}
-	return nil
+	return stored.Match(jobID, pub)
 }

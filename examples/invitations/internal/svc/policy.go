@@ -1,6 +1,7 @@
 package svc
 
 import (
+	"example.com/backend/examples/invitations/internal/access"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service/strict"
@@ -9,9 +10,9 @@ import (
 type Action string
 
 const (
-	CreateInvitation Action = "invitations.create"
+	CreateInvitation Action = access.CreateInvitation
 	ResendInvitation Action = "invitations.resend"
-	GetInvitation    Action = "invitations.get"
+	GetInvitation    Action = access.GetInvitation
 )
 
 type CallerKind string

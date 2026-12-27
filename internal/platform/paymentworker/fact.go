@@ -1,0 +1,63 @@
+package payworker
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/jobs"
+)
+
+type Outcome struct {
+	EventID          string
+	TenantID         string
+	PaymentID        string
+	ReservationID    string
+	OrderID          string
+	Status           ChargeStatus
+	ProviderName     string
+	ProviderChargeID string
+	DeclineCode      string
+	EvidenceSource   string
+	DecidedAt        time.Time
+}
+
+type SettlementRecorder func(ctx context.Context, tx pgx.Tx, o Outcome) error
+
+func RecordFactTx(ctx context.Context, tx pgx.Tx, o Outcome) error {
+	_, err := tx.Exec(ctx, `INSERT INTO app.payment_facts
+		(event_id, payment_id, tenant_id, reservation_id, order_id, outcome,
+		 provider_name, provider_charge_id, decline_code, evidence_source, decided_at)
+		VALUES (@event_id, @payment_id, @tenant_id, @reservation_id, @order_id, @outcome,
+			@provider_name, @provider_charge_id, @decline_code, @evidence_source, @decided_at)`, pgx.StrictNamedArgs{
+		"event_id":           o.EventID,
+		"payment_id":         o.PaymentID,
+		"tenant_id":          o.TenantID,
+		"reservation_id":     o.ReservationID,
+		"order_id":           o.OrderID,
+		"outcome":            string(o.Status),
+		"provider_name":      nullableText(o.ProviderName),
+		"provider_charge_id": nullableText(o.ProviderChargeID),
+		"decline_code":       nullableText(o.DeclineCode),
+		"evidence_source":    o.EvidenceSource,
+		"decided_at":         o.DecidedAt.UTC(),
+	})
+	return err
+}
+
+func CheckFactAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	return jobs.CheckAccessFor(ctx, pool, "payments_fact", `SELECT has_column_privilege('app.payment_facts', 'event_id', 'SELECT')
+		AND has_column_privilege('app.payment_facts', 'payment_id', 'SELECT')
+		AND bool_and(has_column_privilege('app.payment_facts', col, 'INSERT'))
+		FROM unnest(ARRAY['event_id','payment_id','tenant_id','reservation_id','order_id','outcome',
+			'provider_name','provider_charge_id','decline_code','evidence_source','decided_at']) AS col`)
+}
+
+func nullableText(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return new(s)
+}

@@ -23,20 +23,21 @@ import (
 	"example.com/backend/examples/inventory"
 	inventoryevents "example.com/backend/examples/inventory/events"
 	"example.com/backend/examples/inventory/events/subscriber"
-	"example.com/backend/examples/payments"
-	payenqueue "example.com/backend/examples/payments/enqueue"
-	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/events/outcome"
 	striperelay "example.com/backend/examples/payments/events/stripe/relay"
-	"example.com/backend/examples/payments/internal/stripenotice"
-	"example.com/backend/examples/payments/internal/stripepay"
 	"example.com/backend/examples/payments/stripe/webhook"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/outbox/relay"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/stripenotice"
+	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/tests/fixtures/broker"
@@ -51,13 +52,15 @@ func TestStripeRelease(t *testing.T) {
 func exerciseStripeRelease(t *testing.T, events bool) {
 	t.Helper()
 	ctx := t.Context()
-	var publish stripepay.Publication
+	var publish payworker.SettlementPlan
 	plan := payments.StripeLocalMigrations()
 	if events {
-		publish = jobregistry.StripePublication
+		publish = outcome.Settlement()
 		plan = payments.StripeEventsMigrations()
 	}
 	f := stripeBeforeRecovery(t, plan)
+	plan.Config = f.cluster.Config("paystripe_migrator")
+	remaining := 1
 	diagnostics := pgtest.DiagnosticReader(t, f.db, "payments_saga.sql")
 	spec := payenqueue.Spec{
 		PaymentID: uuid.NewV7().String(), TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
@@ -70,6 +73,16 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 		_, err := payenqueue.StartStripeTx(ctx, tx, client, spec, f.source.AccountID)
 		return err
 	}))
+	if events {
+		if striperelay.Runner().CheckAccess(ctx, f.worker) == nil {
+			t.Fatal("relay accepted a database without publication bindings")
+		}
+		applied, err := migrate.Run(ctx, plan)
+		if err != nil || applied != 2 {
+			t.Fatalf("events expansion applied %d migrations: %v", applied, err)
+		}
+		remaining = 0
+	}
 	var creates, confirms atomic.Int32
 	transport := stripeTransport(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -118,8 +131,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	body := stripeBody("evt_release", "succeeded", "pi_order")
 	f.post(t, body)
 	f.server.Close()
-	plan.Config = f.cluster.Config("paystripe_migrator")
-	for _, want := range []int{1, 0} {
+	for _, want := range []int{remaining, 0} {
 		applied, err := migrate.Run(ctx, plan)
 		check(t, err)
 		if applied != want {
@@ -161,13 +173,18 @@ func stripeBeforeRecovery(t *testing.T, plan migrate.Options) *webhookFlow {
 	plan.Extra = append(plan.Extra[:last:last], migrate.Input{
 		FS: fstest.MapFS{file: &fstest.MapFile{Data: initial}}, VerifySQL: schema.VerifySQL,
 	})
+	const mode = "00005_events.sql"
+	if data, err := fs.ReadFile(plan.Extra[0].FS, mode); err == nil {
+		plan.Extra = append([]migrate.Input(nil), plan.Extra...)
+		plan.Extra[0] = migrate.Input{FS: fstest.MapFS{mode: &fstest.MapFile{Data: data}}}
+	}
 	return stripeWebhookWithPlan(t, plan)
 }
 
 func (f *webhookFlow) rejectIncompatible(t *testing.T) {
 	t.Helper()
 	r := jobs.NewRegistry()
-	jobs.RegisterMaintenance[payenqueue.StripeArgs](r)
+	jobs.DeclareKind[payenqueue.StripeArgs](r, payenqueue.StripeQueue)
 	jobs.Register(r, payenqueue.Queue, 1, river.WorkFunc(func(context.Context, *river.Job[payenqueue.ReconcileArgs]) error {
 		t.Error("incompatible reader was admitted")
 		return nil
@@ -179,7 +196,7 @@ func (f *webhookFlow) rejectIncompatible(t *testing.T) {
 	}
 }
 
-func (f *webhookFlow) finishBacklog(t *testing.T, publish stripepay.Publication, decision string) {
+func (f *webhookFlow) finishBacklog(t *testing.T, publish payworker.SettlementPlan, decision string) {
 	t.Helper()
 	ctx := t.Context()
 	transport := inquiryTransport(t, func(w http.ResponseWriter, r *http.Request) {

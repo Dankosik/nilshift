@@ -121,7 +121,7 @@ func mountBearer(t *testing.T, trust *identity.Trust, audience string) *bearerAP
 	mux.HandleFunc("GET /new", operation)
 	mux.HandleFunc("GET /readyz/details", operation)
 	mux.HandleFunc("POST /livez", operation)
-	server, err := web.New(cfg.Server(), middleware(mux), web.WithReady(func(ctx context.Context) bool {
+	server, err := web.New(web.LocalServer(cfg), middleware(mux), web.WithReady(func(ctx context.Context) bool {
 		return trust.Ready(ctx) == nil
 	}))
 	if err != nil {

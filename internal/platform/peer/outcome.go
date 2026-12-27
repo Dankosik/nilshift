@@ -2,21 +2,17 @@ package peer
 
 import (
 	"context"
-	"slices"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
-)
 
-const (
-	writeOutcomeTrailer = "write-outcome"
-	outcomeUncommitted  = "uncommitted"
+	"example.com/backend/internal/platform/peer/internal/rpcstatus"
 )
 
 func MarkUncommitted(ctx context.Context) {
-	_ = grpc.SetTrailer(ctx, metadata.Pairs(writeOutcomeTrailer, outcomeUncommitted))
+	_ = grpc.SetTrailer(ctx, metadata.Pairs(rpcstatus.WriteOutcomeTrailer, rpcstatus.OutcomeUncommitted))
 }
 
 func Uncommitted(trailer metadata.MD) bool {
-	return slices.Contains(trailer.Get(writeOutcomeTrailer), outcomeUncommitted)
+	return rpcstatus.Uncommitted(trailer)
 }

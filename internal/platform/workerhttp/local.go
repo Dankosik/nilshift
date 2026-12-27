@@ -28,7 +28,7 @@ func RunLocal(ctx context.Context, cfg *service.LocalConfig, run func(context.Co
 		if ready == nil || done != nil {
 			return worker.ErrConfig
 		}
-		server, err := web.New(cfg.Server(), http.NotFoundHandler(), web.WithReady(ready), web.WithNoStore())
+		server, err := web.New(web.LocalServer(*cfg), http.NotFoundHandler(), web.WithReady(ready), web.WithNoStore())
 		if err != nil {
 			return worker.ErrConfig
 		}

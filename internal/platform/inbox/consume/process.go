@@ -29,22 +29,19 @@ func process(ctx, work context.Context, pool *pgxpool.Pool, d Delivery, apply Ha
 		return ErrAccess
 	}
 	err := Transact(work, pool, func(tx pgx.Tx) error { return apply.ApplyTx(work, tx, d) })
-	var reason Reason
-	switch {
-	case err == nil, errors.Is(err, ErrUncertain):
+	if err == nil || errors.Is(err, ErrUncertain) {
 		return err
-	case errors.Is(err, ErrInvalid):
-		reason = Invalid
-	case errors.Is(err, ErrIncompatible):
-		reason = Incompatible
-	case errors.Is(err, ErrConflict):
-		reason = Conflict
-	case d.Final:
-		reason = Exhausted
-	case errors.Is(err, ErrQuarantined):
-		return errors.New("handler cannot confirm quarantine")
-	default:
-		return err
+	}
+	reason := quarantineReason(err)
+	if reason == "" {
+		switch {
+		case d.Final:
+			reason = Exhausted
+		case errors.Is(err, ErrQuarantined):
+			return errors.New("handler cannot confirm quarantine")
+		default:
+			return err
+		}
 	}
 	if err := Transact(ctx, pool, func(tx pgx.Tx) error { return CaptureTx(ctx, tx, d, reason) }); err != nil {
 		return err

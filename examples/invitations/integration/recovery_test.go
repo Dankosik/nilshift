@@ -23,11 +23,11 @@ import (
 	"github.com/riverqueue/river/rivertype"
 	"go.opentelemetry.io/otel/trace"
 
-	"example.com/backend/examples/invitations/internal/notice"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/examples/invitations/jobs/intent"
 	"example.com/backend/examples/invitations/jobs/prepare"
 	"example.com/backend/examples/invitations/jobs/producer"
+	"example.com/backend/examples/invitations/notice"
 	platform "example.com/backend/internal/platform/jobs"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/mail"
@@ -60,7 +60,7 @@ func TestInvitationRequiresNewMail(t *testing.T) {
 	check(t, err)
 	opened, err := svc.WithMail(producer.Attach, false).Open(s.app)
 	check(t, err)
-	t.Cleanup(opened.Close)
+	cleanupResources(t, opened.Close)
 	check(t, opened.CheckStartup(ctx))
 	service, err := newServiceContext(4096, trust, profile, team, opened.Service())
 	check(t, err)
@@ -236,14 +236,19 @@ func (s *dispatchSuite) replayableInvitation(t *testing.T) (string, func(time.Ti
 
 func (s *dispatchSuite) runUntil(t *testing.T, sender mailworker.Sender, cond string, args ...any) {
 	t.Helper()
+	s.awaitDispatch(t, func(runCtx context.Context) error {
+		return s.mailWorker.Run(runCtx, s.pool, sender, 2, 2*time.Second)
+	}, cond, args...)
+}
+
+func (s *dispatchSuite) awaitDispatch(t *testing.T, run func(context.Context) error, cond string, args ...any) {
+	t.Helper()
 	var ok bool
 	check(t, s.admin.QueryRow(t.Context(), cond, args...).Scan(&ok))
 	if ok {
 		return
 	}
-	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return s.mailWorker.Run(runCtx, s.pool, sender, 2, 2*time.Second)
-	})
+	done, errFn, stopRun := startBackground(t, t.Context(), run)
 	awaitSQLOrDone(t, t.Context(), s.admin, done, errFn, 15*time.Second, 15*time.Millisecond, cond, args...)
 	check(t, stopRun())
 }

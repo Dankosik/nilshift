@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/booking"
+	"example.com/backend/examples/booking/internal/access"
 	"example.com/backend/examples/booking/internal/api"
 	bookingsvc "example.com/backend/examples/booking/internal/svc"
 	bookingschema "example.com/backend/examples/booking/schema"
@@ -76,11 +77,15 @@ func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, de
 		ListenOn:       "127.0.0.1:8444", TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8,
 		TLS: web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
 	}
-	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, bookingsvc.ScopeRead)
+	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, access.ScopeRead)
 	check(t, err)
 	mux := http.NewServeMux()
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
-		checks, err := booking.Mount(delivery)(mux, pool, config, extra)
+		mount, err := booking.Prepare(delivery)(config, extra)
+		if err != nil {
+			return err
+		}
+		checks, err := mount(mux, pool, config, extra)
 		if err != nil {
 			return err
 		}
@@ -89,16 +94,20 @@ func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, de
 		}
 		return extra.Require(checks.Access)
 	})
-	t.Cleanup(resources.Close)
+	t.Cleanup(func() { ctx, cancel := cleanupContext(t); defer cancel(); check(t, resources.Close(ctx)) })
 	if err != nil {
 		return nil, err
 	}
 	if err := resources.CheckAccess(ctx); err != nil {
 		return nil, err
 	}
+	prepared, err := web.PrepareTLS(config.TLS)
+	if err != nil {
+		return nil, err
+	}
 	return web.NewWithAuth(ctx, config.Server, mux, auth,
 		func(ctx context.Context) bool { return trust.Ready(ctx) == nil },
-		web.WithTLS(config.TLS), web.WithReady(func(ctx context.Context) bool { return resources.CheckAccess(ctx) == nil }))
+		prepared, web.WithReady(func(ctx context.Context) bool { return resources.CheckAccess(ctx) == nil }))
 }
 
 func newOffice(t *testing.T, dsn string) office {

@@ -8,12 +8,12 @@ import (
 )
 
 func main() {
-	migrate.Options{
+	migrate.WithReceiptVerification(migrate.Options{
 		Owner:           "invitations",
 		Roles:           []string{"app", "worker"},
 		Base:            invitations.Migrations(),
 		Extra:           []migrate.Input{{FS: events.MigrationsFS, VerifySQL: events.VerifySQL}},
 		River:           jobsmigrate.Apply,
 		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL},
-	}.Main()
+	}).Main()
 }

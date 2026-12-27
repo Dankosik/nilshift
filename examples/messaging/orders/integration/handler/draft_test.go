@@ -402,12 +402,12 @@ func TestOrdersReplay(t *testing.T) {
 		TenantID: uuid.New().String(), PrincipalID: uuid.New().String(), Key: uuid.New().String(),
 		Intent: repository.Intent{ProductID: uuid.Nil().String(), Quantity: 1, AmountMinor: 100, Currency: "USD", OfferRevision: 7},
 	}
-	if _, err := service.Drafts.Store.Save(ctx, bad); err == nil {
+	if _, _, err := service.Drafts.Store.Save(ctx, bad); err == nil {
 		t.Fatal("event encoding with zero product ID unexpectedly succeeded")
 	}
 	bad.Intent.ProductID = product
 	bad.Intent.Quantity = -1
-	if _, err := service.Drafts.Store.Save(ctx, bad); err == nil {
+	if _, _, err := service.Drafts.Store.Save(ctx, bad); err == nil {
 		t.Fatal("invalid draft persisted")
 	}
 
@@ -518,6 +518,12 @@ func TestOrdersReplay(t *testing.T) {
 			restore: `UPDATE app.draft_request SET response_version=1 WHERE idempotency_key=$1`,
 		},
 		{
+			name:    "missing_amount",
+			payload: body,
+			alter:   `UPDATE app.draft_request SET intent=intent-'amountMinor',response=response-'amountMinor' WHERE idempotency_key=$1`,
+			restore: `UPDATE app.draft_request SET intent=jsonb_set(intent,'{amountMinor}','100'),response=jsonb_set(response,'{amountMinor}','100') WHERE idempotency_key=$1`,
+		},
+		{
 			name:    "corrupt_saved_product",
 			payload: changed,
 			alter:   `UPDATE app.draft_request SET intent=jsonb_set(intent, '{productId}', '"not-a-uuid"') WHERE idempotency_key=$1`,
@@ -558,7 +564,7 @@ func TestOrdersReplay(t *testing.T) {
 		if _, found, err := service.Drafts.Store.Lookup(ctx, scope); err != nil || found {
 			t.Fatalf("expected a replay miss for a different buyer scope, got found=%v err=%v", found, err)
 		}
-		other, err := service.Drafts.Store.Save(ctx, scope)
+		other, _, err := service.Drafts.Store.Save(ctx, scope)
 		check(t, err)
 		if other.DraftID == draft.DraftID {
 			t.Fatal("receipt leaked across buyer scopes")

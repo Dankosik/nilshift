@@ -59,7 +59,7 @@ func mounted(t *testing.T, pool *pgxpool.Pool, account string) *httptest.Server 
 	mux := http.NewServeMux()
 	mux.Handle("POST /hooks", h)
 	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: limit, MaxConcurrent: 8}
-	server, err := web.New(cfg.Server(), mux)
+	server, err := web.New(web.LocalServer(cfg), mux)
 	check(t, err)
 	s := httptest.NewServer(server)
 	t.Cleanup(s.Close)

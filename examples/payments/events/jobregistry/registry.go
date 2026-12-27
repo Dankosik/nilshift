@@ -1,34 +1,27 @@
 package jobregistry
 
 import (
+	"context"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/payments/events/outcome"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
+	payworker "example.com/backend/internal/platform/paymentworker"
 )
 
-func PaymentWorker(pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*payworker.Runner, error) {
-	return withMaintenance(payworker.EventsWorker(pool, maxWorkers, gateway, outcome.Publication()))
+func PaymentWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*jobs.Registry, error) {
+	return payworker.EventsWorker(ctx, pool, maxWorkers, gateway, outcome.Publication())
 }
 
-func PaymentBridgeWorker(pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*payworker.Runner, error) {
-	return withMaintenance(payworker.EventsBridgeWorker(pool, maxWorkers, gateway, outcome.Publication()))
-}
-
-func withMaintenance(r *payworker.Runner, err error) (*payworker.Runner, error) {
-	if err != nil {
-		return nil, err
-	}
-	jobs.RegisterMaintenance[outbox.PublishEventV1](r.Registry)
-	return r, nil
+func PaymentBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*jobs.Registry, error) {
+	return payworker.EventsBridgeWorker(ctx, pool, maxWorkers, gateway, outcome.Publication())
 }
 
 func Relay[W river.Worker[outbox.PublishEventV1]](worker W) *jobs.Registry {
 	r := jobs.NewRegistry()
-	payworker.RegisterMaintenance(r)
 	jobs.Register(r, outbox.Queue, 1, worker)
-	return r
+	return payworker.DeclareJobsAndScheduleReconciliation(r)
 }

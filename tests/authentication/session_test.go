@@ -100,7 +100,7 @@ func (f sessionTest) withPool(t *testing.T, cfg *pgxpool.Config) *sessionReplica
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	server, err := web.New(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}.Server(), srv.Handler(mux))
+	server, err := web.New(web.LocalServer(service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}), srv.Handler(mux))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,8 +314,8 @@ func (s authSuite) testReadyRequiresEveryBrowserPrivilege(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(rolePool.Close)
-	if !browser.Ready(ctx, rolePool) {
-		t.Fatal("Ready returned false with all required browser grants")
+	if err := browser.CheckAccess(ctx, rolePool); err != nil {
+		t.Fatalf("CheckAccess failed with all required browser grants: %v", err)
 	}
 	for _, priv := range []string{"SELECT", "INSERT", "UPDATE", "DELETE"} {
 		t.Run("identity_sessions/"+priv, func(t *testing.T) {
@@ -334,15 +334,15 @@ func (s authSuite) testReadyRequiresEveryBrowserPrivilege(t *testing.T) {
 					t.Errorf("restore %s on identity_sessions for %s: %v", priv, role, err)
 				}
 			})
-			if browser.Ready(subCtx, rolePool) {
-				t.Fatalf("Ready returned true after revoking %s on identity_sessions", priv)
+			if browser.CheckAccess(subCtx, rolePool) == nil {
+				t.Fatalf("CheckAccess succeeded after revoking %s on identity_sessions", priv)
 			}
 			if _, err := f.pool.Exec(subCtx, "GRANT "+priv+" ON identity_sessions TO "+role); err != nil {
 				t.Fatal(err)
 			}
 			restored = true
-			if !browser.Ready(subCtx, rolePool) {
-				t.Fatalf("Ready returned false after restoring %s on identity_sessions", priv)
+			if err := browser.CheckAccess(subCtx, rolePool); err != nil {
+				t.Fatalf("CheckAccess failed after restoring %s on identity_sessions: %v", priv, err)
 			}
 		})
 	}

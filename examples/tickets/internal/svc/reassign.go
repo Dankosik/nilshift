@@ -2,12 +2,10 @@ package svc
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"math"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -49,36 +47,35 @@ func (r Reassignment) decision() Change {
 	return Change{TicketID: r.TicketID, AssigneeID: r.AssigneeID, Revision: r.ExpectedRevision + 1}
 }
 
-func (s Service) Reassign(ctx context.Context, actor Actor, key string, req Reassignment, via *Intermediary) (Change, idempotency.Outcome, error) {
-	return command.Run(ctx, s.db(), command.Op[Change]{
-		Scope:       idempotency.Scope{TenantID: actor.TenantID, PrincipalID: actor.UserID, Operation: "tickets.reassign", Key: key},
-		Timeout:     2 * time.Second,
+var reassign = command.JSON[Reassignment, Change]{
+	Operation: ReassignScope,
+	Equal:     command.EqualValues[Reassignment],
+	Format:    idempotency.JSON[Reassignment, Change]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusOK},
+	Observation: command.Observation{
 		LogMessage:  "ticket reassignment",
-		Denied:      ErrForbidden,
+		Denied:      []error{ErrForbidden},
 		TimedOut:    ErrDependencyTimeout,
 		Unavailable: ErrDependencyUnavailable,
-		CheckBeforeLookup: func() error {
-			if !strict.ValidUUID(actor.TenantID) || !strict.ValidUUID(actor.UserID) ||
-				via != nil && (strings.TrimSpace(via.Peer) == "" || strings.TrimSpace(via.ClientID) == "") {
-				return ErrForbidden
-			}
-			if !strict.ValidUUID(key) || !req.valid() {
-				return ErrInvalid
-			}
-			return nil
-		},
-		PrepareCandidateTx: func(context.Context, pgx.Tx) (Change, idempotency.Receipt, error) {
-			change := req.decision()
-			receipt, err := encodeReceipt(req, change, http.StatusOK)
-			return change, receipt, err
-		},
-		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, change Change) error {
+	},
+}
+
+func (s Service) Reassign(ctx context.Context, actor Actor, key string, req Reassignment, via *Intermediary) (Change, idempotency.Outcome, error) {
+	if !strict.ValidUUID(actor.TenantID) || !strict.ValidUUID(actor.UserID) ||
+		via != nil && (strings.TrimSpace(via.Peer) == "" || strings.TrimSpace(via.ClientID) == "") {
+		return Change{}, "", ErrForbidden
+	}
+	if !strict.ValidUUID(key) || !req.valid() {
+		return Change{}, "", ErrInvalid
+	}
+	scope := idempotency.Scope{TenantID: actor.TenantID, PrincipalID: actor.UserID, Key: key}
+	return reassign.Run(ctx, s.db(), scope, req,
+		func(context.Context, pgx.Tx) (Change, error) { return req.decision(), nil },
+		func(ctx context.Context, tx pgx.Tx, change Change) error {
 			return req.apply(ctx, tx, actor, via, change)
 		},
-		Replay: func(ctx context.Context, db idempotency.RowQuerier, saved idempotency.Receipt) (Change, error) {
-			return req.replay(ctx, db, actor, saved)
-		},
-	})
+		func(ctx context.Context, db idempotency.RowQuerier, original Reassignment, change Change) error {
+			return req.verifyReplay(ctx, db, actor, original, change)
+		})
 }
 
 func (r Reassignment) apply(ctx context.Context, tx pgx.Tx, actor Actor, via *Intermediary, change Change) error {
@@ -143,13 +140,9 @@ func (r Reassignment) apply(ctx context.Context, tx pgx.Tx, actor Actor, via *In
 	return nil
 }
 
-func (r Reassignment) replay(ctx context.Context, db idempotency.RowQuerier, actor Actor, saved idempotency.Receipt) (Change, error) {
-	var original Reassignment
-	var change Change
-	if saved.ComparisonVersion != comparisonV1 || saved.ResponseVersion != responseV1 || saved.HTTPStatus != http.StatusOK ||
-		json.Unmarshal(saved.Intent, &original, json.RejectUnknownMembers(true)) != nil || !original.valid() ||
-		json.Unmarshal(saved.Response, &change, json.RejectUnknownMembers(true)) != nil || change != original.decision() {
-		return Change{}, idempotency.ErrUnresolved
+func (r Reassignment) verifyReplay(ctx context.Context, db idempotency.RowQuerier, actor Actor, original Reassignment, change Change) error {
+	if !original.valid() || change != original.decision() {
+		return idempotency.ErrUnresolved
 	}
 	var visible, recorded bool
 	err := db.QueryRow(ctx, `SELECT
@@ -161,15 +154,13 @@ func (r Reassignment) replay(ctx context.Context, db idempotency.RowQuerier, act
 		actor.TenantID, actor.UserID, change.TicketID, r.TicketID, change.Revision, change.AssigneeID).Scan(&visible, &recorded)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return Change{}, ErrForbidden
+		return ErrForbidden
 	case err != nil:
-		return Change{}, err
+		return err
 	case !visible:
-		return Change{}, ErrNotFound
+		return ErrNotFound
 	case !recorded:
-		return Change{}, idempotency.ErrUnresolved
-	case original != r:
-		return Change{}, idempotency.ErrMismatch
+		return idempotency.ErrUnresolved
 	}
-	return change, nil
+	return nil
 }

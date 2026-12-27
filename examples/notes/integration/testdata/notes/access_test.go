@@ -23,7 +23,7 @@ func TestNotesAccess(t *testing.T) {
 	ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
 	defer stop()
 	e := setupRollbackEnv(t, ctx)
-	s := ServiceContext{Notes: postgresNotes(e.pool), allowed: func() bool { return true }}
+	s := ServiceContext{Notes: testStore(t, e.pool), allowed: func() bool { return true }}
 	s.Config.LocalConfig = service.LocalConfig{
 		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1600, MaxBytes: 4096, MaxConcurrent: 1,
 	}

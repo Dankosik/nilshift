@@ -83,15 +83,17 @@ func notesShutdownPhases(t *testing.T, logs string) []string {
 	t.Helper()
 	var phases []string
 	for line := range strings.Lines(logs) {
-		var event struct {
-			Msg   string `json:"msg"`
-			Phase string `json:"phase"`
-		}
-		if json.Unmarshal([]byte(line), &event) != nil {
+		if detail, ok := strings.CutPrefix(line, "notes phase="); ok {
+			phase, _, _ := strings.Cut(strings.TrimSpace(detail), " ")
+			if phase != "stopping" {
+				phases = append(phases, phase)
+			}
 			continue
 		}
-		if event.Msg == "notes shutdown" {
-			phases = append(phases, event.Phase)
+		var event struct {
+			Msg string `json:"msg"`
+		}
+		if json.Unmarshal([]byte(line), &event) != nil {
 			continue
 		}
 		if len(phases) > 0 && (event.Msg == "http request" || event.Msg == "notes postgres") {
@@ -110,8 +112,8 @@ func verifyOrder(t *testing.T, logs string, forced bool) {
 		}
 		return
 	}
-	if !slices.Equal(phases, []string{"users_done", "cache_closed", "postgres_closed", "logger_closing"}) {
-		t.Fatal("missing or out-of-order shutdown phases")
+	if !slices.Equal(phases, []string{"users_done", "resources_closed", "telemetry_stopped", "postgres_closed", "logger_closing"}) {
+		t.Fatalf("missing or out-of-order shutdown phases: %v", phases)
 	}
 }
 

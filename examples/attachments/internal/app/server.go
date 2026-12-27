@@ -10,80 +10,85 @@ import (
 
 	"example.com/backend/examples/attachments/internal/api"
 	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/fileflow"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/s3store"
-	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
 const (
-	accessScope   = "attachments.access"
-	commitReserve = 550 * time.Millisecond
-	writeTimeout  = 1350 * time.Millisecond
-	readTimeout   = 450 * time.Millisecond
+	accessScope = "attachments.access"
+	readTimeout = 450 * time.Millisecond
 )
 
 type Config struct {
 	bearerapi.Config      `yaml:",inline"`
 	S3                    s3store.Config `yaml:"S3"`
 	AcceptUploads         bool           `yaml:"AcceptUploads"`
+	NewUploadBytes        int64          `yaml:"NewUploadBytes"`
 	UploadLifetimeSeconds int32          `yaml:"UploadLifetimeSeconds"`
 }
 
 func (c Config) Validate() error {
+	if c.NewUploadBytes <= 0 || c.NewUploadBytes > min(c.MaxBytes, 1<<20) {
+		return bearerapi.ErrConfig.Field("NewUploadBytes", configerr.Conflict)
+	}
 	if c.UploadLifetimeSeconds <= 0 {
 		return bearerapi.ErrConfig.Field("UploadLifetimeSeconds", configerr.OutOfRange)
 	}
 	return nil
 }
 
+func uploadBudget() postgres.WriteBudget {
+	b := postgres.DefaultWriteBudget()
+	b.MinimumRequest = b.FullReserve()
+	return b
+}
+
 func Options() bearerapi.Options {
 	return bearerapi.Options{
 		Owner: "attachments", ServiceName: "attachments", Scope: accessScope,
-		StartupTimeout: 3 * time.Second, WriteReserve: writeTimeout + budget.CallerReserve,
+		StartupTimeout: 3 * time.Second, Writes: []postgres.WriteBudget{uploadBudget()},
 	}
 }
 
 type server struct {
-	files         *s3store.Store
-	db            postgres.Operation
-	writes, reads *web.ActorPolicy[identity.Access]
-	acceptUploads bool
-	lifetime      time.Duration
-	maxBytes      int64
+	files                    *fileflow.Files
+	upload                   fileflow.Handler[identity.Access]
+	db                       postgres.Operation
+	writes, reads            *web.ActorPolicy[identity.Access]
+	acceptUploads            bool
+	lifetime                 time.Duration
+	maxBytes, newUploadBytes int64
 }
 
-func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, scope *proc.Scope) (bearerapi.Checks, error) {
-	files, err := s3store.New(c.S3)
+func Prepare(c Config, scope *proc.Scope) (bearerapi.Mount[Config], error) {
+	files, err := fileflow.Attach(scope, c.S3, fileflow.Limits{PutBytes: min(c.MaxBytes, 1<<20), ReadBytes: 1 << 20, BindReserve: uploadBudget().Reserve()})
 	if err != nil {
-		return bearerapi.Checks{}, errors.Join(bearerapi.ErrConfig, err)
+		return nil, errors.Join(bearerapi.ErrConfig, err)
 	}
-	if err := scope.OnClose(files.CloseIdleConnections); err != nil {
-		files.CloseIdleConnections()
-		return bearerapi.Checks{}, err
-	}
-	s := &server{
-		files: files,
-		db: postgres.Operation{
-			Observer:       postgres.Observer{Pool: pool, Message: "attachments postgres"},
-			AcquireTimeout: 50 * time.Millisecond, SlowAcquireThreshold: 10 * time.Millisecond, CommitReserve: commitReserve,
-		},
-		writes: policy(accessScope, "uploads.write"), reads: policy(accessScope),
-		acceptUploads: c.AcceptUploads, lifetime: time.Duration(c.UploadLifetimeSeconds) * time.Second,
-		maxBytes: min(c.MaxBytes, 1<<20),
-	}
-	routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
-	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
-		api.OperationCreateUpload: s.writes.Route(), api.OperationGetUpload: s.reads.Route(),
-		api.OperationConfirmUpload:      s.writes.Route(),
-		api.OperationPutUploadContent:   s.writes.Route(),
-		api.OperationDownloadAttachment: s.reads.Route(),
-	}))
-	return bearerapi.Checks{Schema: s.schema, Access: s.access}, nil
+	return func(mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (bearerapi.Checks, error) {
+		s := &server{
+			files:  files,
+			db:     uploadBudget().Operation(postgres.Observer{Pool: pool, Message: "attachments postgres", MapError: mapError}),
+			writes: policy(accessScope, "uploads.write"), reads: policy(accessScope),
+			acceptUploads: c.AcceptUploads, lifetime: time.Duration(c.UploadLifetimeSeconds) * time.Second,
+			maxBytes: c.MaxBytes, newUploadBytes: c.NewUploadBytes,
+		}
+		s.upload = fileflow.Upload(files, s.uploadTarget, s.finishUpload, fileProblem)
+		routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
+		web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+			api.OperationCreateUpload: s.writes.Route(), api.OperationGetUpload: s.reads.Route(),
+			api.OperationConfirmUpload:      s.writes.Route(),
+			api.OperationPutUploadContent:   s.writes.Route(),
+			api.OperationDownloadAttachment: s.reads.Route(),
+		})
+		return bearerapi.Checks{Schema: s.schema, Access: s.access}, nil
+	}, nil
 }
 
 func policy(scopes ...string) *web.ActorPolicy[identity.Access] {

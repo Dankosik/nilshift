@@ -42,48 +42,61 @@ func Error(w http.ResponseWriter, err error) {
 }
 
 func Problem(w http.ResponseWriter, status int) {
-	if problemCodes[status] == "" {
-		status = http.StatusInternalServerError
-	}
-	if status == http.StatusRequestTimeout {
-		clear(w.Header())
-	}
-	writeProblem(w, status, problemCodes[status], http.StatusText(status))
+	WriteProblem(w, status, problemCodes[status], http.StatusText(status))
 }
 
 func OutcomeUnknown(w http.ResponseWriter) {
-	writeProblem(w, http.StatusInternalServerError, "outcome_unknown", "Retry only the original request with the same operation key")
+	WriteProblem(w, http.StatusInternalServerError, "outcome_unknown", "Retry only the original request with the same operation key")
 }
 
 func InvalidCursor(w http.ResponseWriter) {
-	writeProblem(w, http.StatusBadRequest, "invalid_cursor", "Restart from the first page")
+	WriteProblem(w, http.StatusBadRequest, "invalid_cursor", "Restart from the first page")
 }
 
 func IdempotencyPayloadMismatch(w http.ResponseWriter) {
-	writeProblem(w, http.StatusUnprocessableEntity, "idempotency_payload_mismatch", "The operation key is bound to another request")
+	WriteProblem(w, http.StatusUnprocessableEntity, "idempotency_payload_mismatch", "The operation key is bound to another request")
 }
 
 func IdempotencyInProgress(w http.ResponseWriter) {
-	writeProblem(w, http.StatusConflict, "idempotency_in_progress", "Retry the same request later")
+	WriteProblem(w, http.StatusConflict, "idempotency_in_progress", "Retry the same request later")
 }
 
 func VersionConflict(w http.ResponseWriter) {
-	writeProblem(w, http.StatusConflict, "version_conflict", "Check the latest version before retrying")
+	WriteProblem(w, http.StatusConflict, "version_conflict", "Check the latest version before retrying")
 }
 
 func Conflict(w http.ResponseWriter, code, title string) {
-	writeProblem(w, http.StatusConflict, code, title)
+	WriteProblem(w, http.StatusConflict, code, title)
 }
 
 func RateLimited(w http.ResponseWriter) {
-	writeProblem(w, http.StatusTooManyRequests, "rate_limited", http.StatusText(http.StatusTooManyRequests))
+	WriteProblem(w, http.StatusTooManyRequests, "rate_limited", http.StatusText(http.StatusTooManyRequests))
 }
 
 func DependencyUnavailable(w http.ResponseWriter) {
-	writeProblem(w, http.StatusServiceUnavailable, "dependency_unavailable", "A dependency is unavailable")
+	WriteProblem(w, http.StatusServiceUnavailable, "dependency_unavailable", "A dependency is unavailable")
 }
 
-func writeProblem(w http.ResponseWriter, status int, code, title string) {
+func resetHeaders(h http.Header) {
+	noStore := h.Get("Cache-Control") == "no-store"
+	noReferrer := h.Get("Referrer-Policy") == "no-referrer"
+	clear(h)
+	if noStore {
+		h.Set("Cache-Control", "no-store")
+	}
+	if noReferrer {
+		h.Set("Referrer-Policy", "no-referrer")
+	}
+}
+
+func WriteProblem(w http.ResponseWriter, status int, code, title string) {
+	if status < 400 || status > 599 || code == "" || title == "" {
+		status = http.StatusInternalServerError
+		code, title = problemCodes[status], http.StatusText(status)
+	}
+	if status == http.StatusRequestTimeout {
+		resetHeaders(w.Header())
+	}
 	if rw := observedResponse(w); rw != nil {
 		rw.setErrorCode(code)
 	}

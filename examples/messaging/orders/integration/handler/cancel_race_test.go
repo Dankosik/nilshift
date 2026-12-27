@@ -73,7 +73,7 @@ func mountWithConfig(t *testing.T, cfg postgres.Config, target string, authorize
 	check(t, orderSvc.Drafts.Store.Pool.Ping(t.Context()))
 	mux := http.NewServeMux()
 	handler.Register(mux, orderSvc.Drafts, config.MaxBytes, authorize)
-	server, err := web.New(config.Server(), mux, web.WithReady(orderSvc.Ready))
+	server, err := web.New(web.LocalServer(config), mux, web.WithReady(orderSvc.Ready))
 	check(t, err)
 	return orderSvc, server.ServeHTTP
 }

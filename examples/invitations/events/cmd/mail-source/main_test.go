@@ -1,78 +1,40 @@
 package main
 
 import (
-	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
-
-	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/service/configerr"
 )
 
-func TestFailureCauseRedactsAndMaps(t *testing.T) {
-	secret := errors.New("secret-dsn-or-key-detail")
-	for _, tc := range []struct {
-		err  error
-		want string
-	}{
-		{configerr.ErrInvalid, "configuration_invalid"},
-		{errPostgres, "postgres_startup_failed"},
-		{errStartup, "rpc_startup_failed"},
-		{peer.ErrListen, peer.ErrListen.Error()},
-		{errors.Join(peer.ErrServe, peer.ErrDrainTimeout), "rpc_drain_timeout"},
-		{peer.ErrServe, peer.ErrServe.Error()},
-		{context.Canceled, "startup_canceled"},
-		{context.DeadlineExceeded, "startup_timeout"},
-		{errors.Join(errPostgres, context.Canceled), "startup_canceled"},
-		{errors.Join(errPostgres, context.DeadlineExceeded), "startup_timeout"},
-		{errors.Join(errStartup, context.Canceled), "startup_canceled"},
-		{errors.Join(errStartup, context.DeadlineExceeded), "startup_timeout"},
-		{secret, "unexpected_error"},
+func TestInvalidRPCBeforePostgres(t *testing.T) {
+	if file := os.Getenv("MAIL_SOURCE_TEST_FILE"); file != "" {
+		os.Args = []string{"mail-source", "-f", file}
+		main()
+		return
+	}
+	file := filepath.Join(t.TempDir(), "private-path.yaml")
+	data, err := os.ReadFile("source.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ old, new, want string }{
+		{"TimeoutMillis: 2000", "TimeoutMillis: 0", "component=server field=TimeoutMillis reason=conflict"},
+		{"mail-worker.backend.internal", "private.*.example", "component=rpc field=AllowedPeers reason=invalid"},
+		{"/config/rpc_ca.crt", file + ".missing", "component=rpc field=CAFile reason=unreadable"},
 	} {
-		got := failureCause(errors.Join(tc.err, secret))
-		if got != tc.want || strings.Contains(got, secret.Error()) {
-			t.Fatalf("failureCause(%v) = %q, want %q", tc.err, got, tc.want)
+		body := strings.Replace(string(data), tc.old, tc.new, 1)
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
 		}
-	}
-
-	missing := filepath.Join(t.TempDir(), "absent-secret-path.yaml")
-	err := run(missing)
-	if !errors.Is(err, configerr.ErrInvalid) || failureCause(err) != "configuration_invalid component=config reason=unreadable" || strings.Contains(err.Error(), missing) {
-		t.Fatalf("run(missing) = %v, want redacted configuration error", err)
-	}
-
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := runWithContext(canceled, "source.yaml"); !errors.Is(err, errPostgres) || !errors.Is(err, context.Canceled) || failureCause(err) != "startup_canceled" {
-		t.Fatalf("runWithContext(canceled) = %v (cause=%q), want errPostgres + context.Canceled -> startup_canceled", err, failureCause(err))
-	}
-
-	expired, stopExpired := context.WithDeadline(t.Context(), time.Unix(0, 0))
-	defer stopExpired()
-	if err := runWithContext(expired, "source.yaml"); !errors.Is(err, errPostgres) || !errors.Is(err, context.DeadlineExceeded) || failureCause(err) != "startup_timeout" {
-		t.Fatalf("runWithContext(expired) = %v (cause=%q), want errPostgres + context.DeadlineExceeded -> startup_timeout", err, failureCause(err))
-	}
-}
-
-func TestParseConfigFlag(t *testing.T) {
-	if got, err := parseConfigFlag(nil); err != nil || got != defaultConfigFile {
-		t.Fatalf("parseConfigFlag(nil) = (%q, %v), want %q", got, err, defaultConfigFile)
-	}
-	if got, err := parseConfigFlag([]string{"-f", "source.yaml"}); err != nil || got != "source.yaml" {
-		t.Fatalf("parseConfigFlag(-f source.yaml) = (%q, %v), want source.yaml", got, err)
-	}
-	for _, args := range [][]string{
-		{"-f", ""},
-		{"-f", "   "},
-		{"-f", "a.yaml", "-f", "b.yaml"},
-		{"-f", "source.yaml", "extra"},
-		{"-unknown"},
-	} {
-		if _, err := parseConfigFlag(args); !errors.Is(err, configerr.ErrInvalid) {
-			t.Fatalf("parseConfigFlag(%v) = %v, want configuration error", args, err)
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestInvalidRPCBeforePostgres$")
+		cmd.Env = append(os.Environ(), "MAIL_SOURCE_TEST_FILE="+file)
+		out, err := cmd.CombinedOutput()
+		want := "invitations phase=startup outcome=failed cause=configuration_invalid " + tc.want + "\n"
+		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 || string(out) != want {
+			t.Fatalf("startup = %v %q; want %q", err, out, want)
 		}
 	}
 }

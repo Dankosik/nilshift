@@ -66,6 +66,8 @@ type Verifier struct {
 	secrets []string
 }
 
+func (v *Verifier) Source() Source { return v.source }
+
 func (Verifier) String() string        { return "[redacted]" }
 func (Verifier) GoString() string      { return "stripe.Verifier{[redacted]}" }
 func (*Verifier) LogValue() slog.Value { return slog.StringValue("[redacted]") }

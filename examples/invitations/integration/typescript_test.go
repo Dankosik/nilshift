@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -49,7 +49,7 @@ func testResendClient(t *testing.T, site *invitationSite, api http.Handler, scen
 			api.ServeHTTP(w, r)
 			return
 		}
-		key, err := idempotency.Key(r.Header)
+		key, err := httpcommand.Key(r.Header)
 		mu.Lock()
 		if len(keys) == 0 {
 			target = r.RequestURI

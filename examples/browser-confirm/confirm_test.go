@@ -7,17 +7,30 @@ import (
 	"strings"
 	"testing"
 
+	"example.com/backend/examples/browser-confirm"
 	"example.com/backend/examples/browser-confirm/internal/handler"
 	"example.com/backend/examples/browser-confirm/internal/svc"
+	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
+
+func TestConfirmRequiresTimeForWork(t *testing.T) {
+	c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, MaxBytes: 256, TimeoutMillis: 600}
+	_, err := browserconfirm.New(c, browser.Config{}, nil, nil)
+	if detail, ok := configerr.Details(err); !ok || detail.Field != "TimeoutMillis" || detail.Reason != string(configerr.Conflict) {
+		t.Fatalf("confirmation without time to write: got %v", err)
+	}
+}
 
 func TestConfirmFailsClosedWithoutSessionMiddleware(t *testing.T) {
 	c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, MaxBytes: 256, TimeoutMillis: 1000}
 	mux := http.NewServeMux()
-	handler.Mount(mux, &svc.ServiceContext{MaxBytes: c.MaxBytes})
-	server, err := web.New(c.Server(), mux)
+	if err := handler.Mount(mux, &svc.ServiceContext{MaxBytes: c.MaxBytes}); err != nil {
+		t.Fatal(err)
+	}
+	server, err := web.New(web.LocalServer(c), mux)
 	if err != nil {
 		t.Fatal(err)
 	}

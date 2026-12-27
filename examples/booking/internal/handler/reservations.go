@@ -9,7 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/examples/booking/internal/access"
 	"example.com/backend/examples/booking/internal/api"
+	"example.com/backend/examples/booking/internal/ownerapi"
 	"example.com/backend/examples/booking/internal/svc"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
@@ -20,7 +22,7 @@ import (
 
 var ErrInvalidCursor = errors.New("invalid reservation cursor")
 
-type List func(context.Context, svc.Staff, int, string) (api.ReservationPage, error)
+type List func(context.Context, svc.Staff, int, string) (ownerapi.ReservationPage, error)
 
 type server struct {
 	svc              *svc.ServiceContext
@@ -30,27 +32,30 @@ type server struct {
 }
 
 func Mount(mux *http.ServeMux, s *svc.ServiceContext, list List) {
-	reads := staffPolicy(s, svc.ReadScopes())
+	reads := staffPolicy(s, access.ReadScopes())
 	srv := &server{
 		svc:              s,
 		list:             list,
 		requireReadStaff: reads.RequireActor,
-		writes:           staffPolicy(s, svc.CreateScopes()),
+		writes:           staffPolicy(s, access.CreateScopes()),
 	}
 	routes := api.ServerInterfaceWrapper{
 		Handler:          srv,
 		ErrorHandlerFunc: web.BindingError,
 	}
 	read := reads.Route()
-	routes.Register(web.MustProtect(mux, map[string]web.RoutePolicy{
-		api.OperationListReservations:  read,
-		api.OperationCountReservations: read,
+	owner := ownerapi.ServerInterfaceWrapper{Handler: srv, ErrorHandlerFunc: web.BindingError}
+	web.MustProtect(mux, owner.Register, map[string]web.RoutePolicy{
+		ownerapi.OperationListReservations:  read,
+		ownerapi.OperationCountReservations: read,
+	})
+	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
 		api.OperationGetReservation:    read,
 		api.OperationCreateReservation: srv.writes.Route(),
-	}))
+	})
 }
 
-func (s *server) ListReservations(w http.ResponseWriter, r *http.Request, p api.ListReservationsParams) {
+func (s *server) ListReservations(w http.ResponseWriter, r *http.Request, p ownerapi.ListReservationsParams) {
 	member, ok := s.requireRead(w, r)
 	if !ok {
 		return
@@ -120,11 +125,7 @@ func newBrowserReadServer(s *svc.ServiceContext) *server {
 
 func (s *server) requireRead(w http.ResponseWriter, r *http.Request) (svc.Staff, bool) {
 	member, ok := s.requireReadStaff(w, r)
-	if !ok || !web.NoBody(w, r) {
-		return svc.Staff{}, false
-	}
-	if r.URL.RawQuery != "" || len(r.Header.Values("Idempotency-Key")) != 0 {
-		web.Problem(w, http.StatusBadRequest)
+	if !ok || !web.RequirePathOnly(w, r) {
 		return svc.Staff{}, false
 	}
 	return member, true
@@ -172,10 +173,6 @@ func (s *server) getReservation(w http.ResponseWriter, r *http.Request, member s
 }
 
 func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, p api.CreateReservationParams) {
-	if r.URL.RawQuery != "" {
-		web.Problem(w, http.StatusBadRequest)
-		return
-	}
 	httpcommand.RunJSON(s.writes, w, r, p.IdempotencyKey, s.svc.MaxBytes, s.createReservation, writeCreated)
 }
 

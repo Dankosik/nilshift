@@ -6,8 +6,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/invitations/internal/notice"
 	"example.com/backend/examples/invitations/jobs/intent"
+	"example.com/backend/examples/invitations/notice"
 	"example.com/backend/internal/platform/mailjob"
 	"example.com/backend/internal/platform/proc"
 )

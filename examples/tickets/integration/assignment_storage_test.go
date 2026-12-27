@@ -42,9 +42,17 @@ func TestAssignmentUpgrade(t *testing.T) {
 		key:     uuid.NewV7().String(),
 		request: api.StartTicketExportRequest{Format: api.Csv, Filters: api.TicketFilters{Status: api.Closed}},
 	}
-	worker := tickettest.StartWorker(t, db.Config("tickets_worker"))
 	ready := first.run(ctx, service).accepted(t, idempotency.OutcomeCreated)
-	waitPublished(t, admin, worker, ready)
+	legacyWorker := tickettest.Connect(t, db.DSN("tickets_worker"))
+	_, err = legacyWorker.Exec(ctx, `WITH published AS (
+		UPDATE app.ticket_exports SET generation=1, status='succeeded',
+		    snapshot_at=now(), finalized_at=now(), expires_at=now()+interval '24 hours',
+		    result_bytes=$2, size_bytes=octet_length($2::bytea)
+		WHERE export_id=$1 RETURNING river_job_id
+	)
+	UPDATE app.river_job SET state='completed', finalized_at=now()
+	WHERE id IN (SELECT river_job_id FROM published)`, ready, []byte(tickettest.ClosedCSV))
+	tickettest.Check(t, err)
 	checkCSV := func(id string) {
 		t.Helper()
 		csv, err := service.File(ctx, first.actor, id)
@@ -53,7 +61,6 @@ func TestAssignmentUpgrade(t *testing.T) {
 		}
 	}
 	checkCSV(ready)
-	tickettest.Check(t, worker.Stop())
 	next := first
 	next.key = uuid.NewV7().String()
 	pending := next.run(ctx, service).accepted(t, idempotency.OutcomeCreated)
@@ -83,7 +90,7 @@ func TestAssignmentUpgrade(t *testing.T) {
 		t.Fatal("migration changed export receipts")
 	}
 	checkCSV(ready)
-	worker = tickettest.StartWorker(t, db.Config("tickets_worker"))
+	worker := tickettest.StartWorker(t, db.Config("tickets_worker"))
 	waitPublished(t, admin, worker, pending)
 	checkCSV(pending)
 	checkObligations(t, admin, 2)

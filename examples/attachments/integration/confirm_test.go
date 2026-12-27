@@ -166,8 +166,8 @@ func expireOne(t *testing.T, tx pgx.Tx, want int64) {
 	defer cancel()
 	got, err := cleanup.Expire(ctx, tx, 1)
 	check(t, err)
-	if got != want {
-		t.Fatalf("expired %d rows, want %d", got, want)
+	if got.Expired != want {
+		t.Fatalf("expired %d rows, want %d", got.Expired, want)
 	}
 }
 

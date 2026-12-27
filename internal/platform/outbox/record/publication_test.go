@@ -112,6 +112,20 @@ func TestRetainedPublication(t *testing.T) {
 	if err != nil || changed.BindingDigest() == binding || pub.Destination != "ORDERS" {
 		t.Fatal("destination change was not isolated to new work")
 	}
+	recorded := outbox.Recording{EventID: eventID, JobID: 42, BindingDigest: binding}
+	if err := recorded.Match(42, pub); err != nil {
+		t.Fatal(err)
+	}
+	if err := recorded.Match(43, pub); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("replacement job returned %v", err)
+	}
+	if err := recorded.Match(42, changed); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("changed destination returned %v", err)
+	}
+	recorded.EventID = "019ff8c0-7248-795e-8260-53bec31e66a1"
+	if err := recorded.Match(42, pub); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("different fact returned %v", err)
+	}
 	delete(msg.Header, "traceparent")
 	withoutTrace, err := outbox.New("ORDERS", msg)
 	if err != nil || withoutTrace.BindingDigest() != binding {
@@ -143,6 +157,25 @@ func TestRetainedPublication(t *testing.T) {
 				t.Fatalf("invalid job returned %v", err)
 			}
 		})
+	}
+}
+
+func TestRestoreRecording(t *testing.T) {
+	const eventID = "019b9523-d718-7871-9e50-8abedb47bcb7"
+	const jobID = 42
+	binding := [32]byte{0: 0x5b, 31: 0x4b}
+	digest := bytes.Clone(binding[:])
+	recording, err := outbox.RestoreRecording(eventID, jobID, digest)
+	digest[0] = 0
+	want := outbox.Recording{EventID: eventID, JobID: jobID, BindingDigest: binding}
+	if err != nil || recording != want {
+		t.Fatalf("restored recording %+v, error %v, want %+v", recording, err, want)
+	}
+	for _, length := range []int{31, 33} {
+		recording, err := outbox.RestoreRecording(eventID, jobID, make([]byte, length))
+		if !errors.Is(err, outbox.ErrInvalid) || recording != (outbox.Recording{}) {
+			t.Fatalf("restored %d-byte digest as %+v, error %v", length, recording, err)
+		}
 	}
 }
 

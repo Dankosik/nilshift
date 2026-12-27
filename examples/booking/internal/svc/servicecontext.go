@@ -2,13 +2,10 @@ package svc
 
 import (
 	"context"
-	"errors"
 	"time"
 	"uuid"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
@@ -74,7 +71,7 @@ func (s Reservations) CheckSchema(ctx context.Context) error {
 	if err == nil {
 		_, err = s.Pool.Exec(ctx, "EXPLAIN "+insertReservationSQL, nil, nil, nil, nil)
 	}
-	return targetAccessError(bookingDB(s.Pool).Observe(ctx, "schema", start, err))
+	return postgres.RequiredAccessError(ctx, bookingDB(s.Pool).Observe(ctx, "schema", start, err))
 }
 
 func (s Reservations) CheckAccess(ctx context.Context) error {
@@ -85,18 +82,7 @@ func (s Reservations) CheckAccess(ctx context.Context) error {
 		AND has_column_privilege('reservations', 'request_key', 'INSERT')
 		AND has_column_privilege('reservations', 'room', 'INSERT')
 		AND NOT EXISTS (`+ReservationProjection+` FOR UPDATE OF m)`)
-	return targetAccessError(bookingDB(s.Pool).Observe(ctx, "ready", start, err))
-}
-
-func targetAccessError(err error) error {
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok {
-		switch pg.Code {
-		case pgerrcode.InsufficientPrivilege, pgerrcode.ReadOnlySQLTransaction, pgerrcode.InvalidColumnReference,
-			pgerrcode.UndefinedColumn, pgerrcode.UndefinedObject, pgerrcode.UndefinedFunction, pgerrcode.UndefinedTable:
-			return postgres.ErrTarget
-		}
-	}
-	return err
+	return postgres.RequiredAccessError(ctx, bookingDB(s.Pool).Observe(ctx, "ready", start, err))
 }
 
 type ServiceContext struct {

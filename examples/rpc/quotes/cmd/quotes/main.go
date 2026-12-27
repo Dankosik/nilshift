@@ -1,64 +1,28 @@
 package main
 
 import (
-	"context"
-	"errors"
-	"fmt"
-	"log/slog"
 	"net/http"
-	"os"
-	"os/signal"
-	"syscall"
 
+	"example.com/backend/examples/rpc/gen/ratesv1"
 	"example.com/backend/examples/rpc/quotes/internal/config"
 	"example.com/backend/examples/rpc/quotes/internal/handler"
-	"example.com/backend/examples/rpc/quotes/internal/svc"
-	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/managedhttp"
+	"example.com/backend/internal/platform/peerclient"
+	"example.com/backend/internal/platform/proc"
 )
 
 func main() {
-	slog.SetDefault(service.NewLogger(os.Stdout))
-	file, err := service.ParseConfigFlag("quotes", "examples/rpc/quotes/etc/quotes.yaml", os.Args[1:])
-	if err == nil {
-		err = run(file)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "quotes", service.LocalStartupReason(err, web.ErrListen))
-		os.Exit(1)
-	}
+	managedhttp.MainLocal("quotes", "examples/rpc/quotes/etc/quotes.yaml", mount)
 }
 
-func run(file string) (err error) {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	c, err := service.Load[config.Config](file)
+func mount(mux *http.ServeMux, c config.Config, life *proc.Scope) error {
+	rates, err := peerclient.Local(life, c.LocalConfig, "rates", c.Peers.Rates)
 	if err != nil {
 		return err
 	}
-
-	svcCtx, err := svc.NewServiceContext(c)
-	if err != nil {
+	if err := life.Require(peerclient.Health(rates)); err != nil {
 		return err
 	}
-	mux := http.NewServeMux()
-	handler.Mount(mux, svcCtx)
-	s, err := web.New(c.Server(), mux, web.WithReady(svcCtx.Ready))
-	if err != nil {
-		return errors.Join(err, svcCtx.Close())
-	}
-	defer func() {
-		if errors.Is(err, web.ErrDrainTimeout) {
-			return
-		}
-		err = errors.Join(err, svcCtx.Close())
-		slog.Info("quotes shutdown", slog.String("phase", "logger_closing"))
-	}()
-	if err := s.Serve(ctx); err != nil {
-		return err
-	}
-	slog.Info("quotes shutdown", slog.String("phase", "users_done"))
-
+	handler.Mount(mux, c.MaxBytes, ratesv1.NewRatesServiceClient(rates))
 	return nil
 }

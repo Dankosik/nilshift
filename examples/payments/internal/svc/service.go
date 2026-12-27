@@ -3,8 +3,6 @@ package svc
 import (
 	"cmp"
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"time"
@@ -14,26 +12,23 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/internal/api"
-	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/idempotency/schema"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 )
 
 const (
-	defaultPayBySeconds  = int64(900)
-	maxPayBySeconds      = int64(86400)
-	acquireTimeout       = 50 * time.Millisecond
-	slowAcquireThreshold = 10 * time.Millisecond
-	readTimeout          = 450 * time.Millisecond
-	writeTimeout         = 2 * time.Second
-	commitReserve        = 550 * time.Millisecond
-	WriteReserve         = commitReserve + budget.CallerReserve
+	defaultPayBySeconds = int64(900)
+	maxPayBySeconds     = int64(86400)
+	readTimeout         = 450 * time.Millisecond
+	writeTimeout        = 2 * time.Second
 
 	comparisonV1 = 1
 	responseV1   = 1
@@ -130,15 +125,14 @@ func New(pool *pgxpool.Pool) (*Service, error) {
 	return &Service{Pool: pool, Inserter: inserter}, nil
 }
 
+func Writes() postgres.WriteBudget {
+	b := postgres.DefaultWriteBudget()
+	b.Timeout = writeTimeout
+	return b
+}
+
 func (s *Service) db() postgres.Operation {
-	return postgres.Operation{
-		Pool:                 s.Pool,
-		Message:              "payments postgres",
-		MapError:             mapPaymentError,
-		AcquireTimeout:       acquireTimeout,
-		SlowAcquireThreshold: slowAcquireThreshold,
-		CommitReserve:        commitReserve,
-	}
+	return Writes().Operation(postgres.Observer{Pool: s.Pool, Message: "payments postgres", MapError: mapPaymentError})
 }
 
 const paymentSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
@@ -155,7 +149,7 @@ const paymentSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 		('app.payments'::regclass, 'pay_by', 'timestamptz'::regtype),
 		('app.payments'::regclass, 'created_at', 'timestamptz'::regtype),
 		('app.payments'::regclass, 'finalized_at', 'timestamptz'::regtype),
-		` + idempotency.SaveRequiredColumnsSQL + `
+		` + schema.SaveRequiredColumnsSQL + `
 	)
 	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
 		WHERE NOT attisdropped AND (
@@ -196,7 +190,7 @@ func (s *Service) CheckAccess(ctx context.Context) error {
 }
 
 func (s *Service) probeAccess(ctx context.Context) error {
-	profile := "current_database()='payments'"
+	profile := "current_database()='" + paymentstate.Owner + "'"
 	if s.stripeAccount != "" {
 		if err := paymentstate.CheckStripe(ctx, s.Pool, s.stripeAccount); err != nil {
 			return err
@@ -205,8 +199,10 @@ func (s *Service) probeAccess(ctx context.Context) error {
 	}
 	if err := postgres.CheckAccess(ctx, s.Pool, `SELECT `+profile+` AND `+postgres.WritableSQL+`
 		AND has_table_privilege('app.request_receipt', 'INSERT')
-		AND `+payenqueue.InsertAccessSQL+`
-		AND NOT EXISTS (`+getPaymentSQL+` LIMIT 0)`, nil, nil, nil); err != nil {
+		AND `+payenqueue.InsertAccessSQL); err != nil {
+		return err
+	}
+	if err := paymentstate.CheckCurrentAccess(ctx, s.Pool); err != nil {
 		return err
 	}
 	return idempotency.CheckLookupAccess(ctx, s.Pool)
@@ -222,11 +218,7 @@ func (s *Service) StartPayment(parent context.Context, actor Actor, key string, 
 	}
 	return command.Run(parent, s.db(), command.Op[AcceptedPayment]{
 		Scope:       actor.StartPaymentScope(key),
-		Timeout:     writeTimeout,
-		LogMessage:  "payment start",
-		Denied:      ErrForbidden,
-		TimedOut:    ErrDependencyTimeout,
-		Unavailable: ErrDependencyUnavailable,
+		Observation: command.Observation{LogMessage: "payment start", Denied: []error{ErrForbidden}, TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable},
 		CheckBeforeLookup: func() error {
 			if !actor.valid() {
 				return ErrForbidden
@@ -255,7 +247,7 @@ func (s *Service) StartPayment(parent context.Context, actor Actor, key string, 
 				OrderID:       req.OrderID,
 				Status:        api.AcceptedPaymentStatusPending,
 			}
-			candidateReceipt, err := marshalReceipt(req, accepted)
+			candidateReceipt, err := paymentReceipt.Encode(req.storedIntent(), accepted)
 			if err != nil {
 				return AcceptedPayment{}, idempotency.Receipt{}, ErrInvalid
 			}
@@ -299,12 +291,6 @@ func (s *Service) startPaymentTx(ctx context.Context, tx pgx.Tx, actor Actor, pa
 	}
 }
 
-const ownedPaymentSQL = ` FROM app.payments
-	WHERE payment_id = $1 AND tenant_id = $2 AND principal_id = $3`
-
-const getPaymentSQL = `SELECT reservation_id::text, COALESCE(order_id::text, ''), amount_minor, currency, status,
-	last_error_code IS NOT DISTINCT FROM '` + paymentstate.ReviewCode + `', created_at, finalized_at` + ownedPaymentSQL
-
 func (s *Service) GetPayment(parent context.Context, actor Actor, paymentID string) (PaymentView, error) {
 	if !actor.valid() {
 		return PaymentView{}, ErrForbidden
@@ -318,61 +304,47 @@ func (s *Service) GetPayment(parent context.Context, actor Actor, paymentID stri
 	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	return s.db().Read(ctx, "read", func(conn *pgx.Conn) (PaymentView, error) {
-		v := PaymentView{PaymentID: paymentID}
-		var dbStatus string
-		var markedForReview bool
-		err := conn.QueryRow(ctx, getPaymentSQL, paymentID, actor.TenantID, actor.PrincipalID).Scan(
-			&v.ReservationID, &v.OrderID, &v.AmountMinor, &v.Currency, &dbStatus,
-			&markedForReview, &v.CreatedAt, &v.FinalizedAt,
-		)
-		v.Status = publicStatus(paymentstate.Status(dbStatus), markedForReview)
-		return v, err
+		p, err := paymentstate.Current(ctx, conn, paymentID, actor.TenantID, actor.PrincipalID)
+		if err != nil {
+			return PaymentView{}, err
+		}
+		return PaymentView{
+			PaymentID: paymentID, ReservationID: p.ReservationID, OrderID: p.OrderID, AmountMinor: p.AmountMinor, Currency: p.Currency,
+			Status: api.PaymentStatus(p.OwnerStatus()), CreatedAt: p.CreatedAt, FinalizedAt: p.FinalizedAt,
+		}, nil
 	})
 }
 
 func (*Service) replay(ctx context.Context, db idempotency.RowQuerier, actor Actor, saved idempotency.Receipt, req StartRequest) (AcceptedPayment, error) {
-	accepted, err := decodeAcceptedPayment(saved)
-	if err != nil {
-		return AcceptedPayment{}, err
-	}
-	var ownerExists bool
-	err = db.QueryRow(ctx, `SELECT EXISTS (SELECT`+ownedPaymentSQL+`)`,
-		accepted.PaymentID, actor.TenantID, actor.PrincipalID).Scan(&ownerExists)
-	if err != nil {
-		return AcceptedPayment{}, err
-	}
-	if !ownerExists {
-		return AcceptedPayment{}, ErrForbidden
-	}
-	_, err = saved.Match(func(version int, raw jsontext.Value) (bool, error) {
-		return matchStoredIntent(version, raw, accepted, req)
-	})
-	if err != nil {
-		return AcceptedPayment{}, err
-	}
-	return accepted, nil
-}
-
-func decodeAcceptedPayment(saved idempotency.Receipt) (AcceptedPayment, error) {
-	var accepted AcceptedPayment
-	if saved.ResponseVersion != responseV1 || saved.HTTPStatus != http.StatusAccepted ||
-		json.Unmarshal(saved.Response, &accepted, json.RejectUnknownMembers(true)) != nil ||
-		!strict.ValidUUID(accepted.PaymentID) || !strict.ValidUUID(accepted.ReservationID) ||
+	accepted, err := paymentReceipt.DecodeResponse(saved)
+	if err != nil || !strict.ValidUUID(accepted.PaymentID) || !strict.ValidUUID(accepted.ReservationID) ||
 		accepted.Status != api.AcceptedPaymentStatusPending || (accepted.OrderID != "" && !strict.ValidUUID(accepted.OrderID)) {
 		return AcceptedPayment{}, idempotency.ErrUnresolved
 	}
+	var stored storedIntent
+	err = db.QueryRow(ctx, `SELECT reservation_id, COALESCE(order_id::text,''), amount_minor, currency
+		FROM app.payments WHERE payment_id = $1 AND tenant_id = $2 AND principal_id = $3`,
+		accepted.PaymentID, actor.TenantID, actor.PrincipalID).
+		Scan(&stored.ReservationID, &stored.OrderID, &stored.AmountMinor, &stored.Currency)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AcceptedPayment{}, ErrForbidden
+	}
+	if err != nil {
+		return AcceptedPayment{}, err
+	}
+	orig, err := paymentReceipt.DecodeIntent(saved)
+	if err != nil || orig.ReservationID != accepted.ReservationID || orig.OrderID != accepted.OrderID ||
+		orig.ReservationID != stored.ReservationID || orig.OrderID != "" && orig.OrderID != stored.OrderID ||
+		orig.AmountMinor <= 0 || !payenqueue.ValidCurrency(orig.Currency) || orig.AmountMinor != stored.AmountMinor || orig.Currency != stored.Currency {
+		return AcceptedPayment{}, idempotency.ErrUnresolved
+	}
+	if orig != req.storedIntent() {
+		return AcceptedPayment{}, idempotency.ErrMismatch
+	}
 	return accepted, nil
 }
 
-func matchStoredIntent(version int, raw jsontext.Value, accepted AcceptedPayment, req StartRequest) (bool, error) {
-	var orig storedIntent
-	if version != comparisonV1 || json.Unmarshal(raw, &orig, json.RejectUnknownMembers(true)) != nil ||
-		orig.ReservationID != accepted.ReservationID || orig.OrderID != accepted.OrderID ||
-		orig.AmountMinor <= 0 || !payenqueue.ValidCurrency(orig.Currency) {
-		return false, idempotency.ErrUnresolved
-	}
-	return orig == req.storedIntent(), nil
-}
+var paymentReceipt = idempotency.JSON[storedIntent, AcceptedPayment]{ComparisonVersion: comparisonV1, ResponseVersion: responseV1, HTTPStatus: http.StatusAccepted}
 
 func (req StartRequest) storedIntent() storedIntent {
 	return storedIntent{
@@ -381,40 +353,6 @@ func (req StartRequest) storedIntent() storedIntent {
 		AmountMinor:   req.AmountMinor,
 		Currency:      req.Currency,
 	}
-}
-
-func marshalReceipt(req StartRequest, accepted AcceptedPayment) (idempotency.Receipt, error) {
-	intent, err := json.Marshal(req.storedIntent())
-	if err != nil {
-		return idempotency.Receipt{}, err
-	}
-	resp, err := json.Marshal(accepted)
-	if err != nil {
-		return idempotency.Receipt{}, err
-	}
-	return idempotency.Receipt{
-		ComparisonVersion: comparisonV1,
-		Intent:            intent,
-		ResponseVersion:   responseV1,
-		HTTPStatus:        http.StatusAccepted,
-		Response:          resp,
-	}, nil
-}
-
-func publicStatus(dbStatus paymentstate.Status, markedForReview bool) api.PaymentStatus {
-	switch dbStatus {
-	case paymentstate.StatusPending:
-		return api.PaymentStatusPending
-	case paymentstate.StatusSucceeded:
-		return api.PaymentStatusSucceeded
-	case paymentstate.StatusDeclined:
-		return api.PaymentStatusDeclined
-	case paymentstate.StatusUncertain, paymentstate.StatusProcessing:
-		if !markedForReview {
-			return api.PaymentStatusProcessing
-		}
-	}
-	return api.PaymentStatusUnderReview
 }
 
 func validateStartRequest(req StartRequest) error {

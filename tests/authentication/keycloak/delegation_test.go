@@ -36,8 +36,9 @@ import (
 	bookingrpc "example.com/backend/examples/booking/rpc"
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	bookingportal "example.com/backend/examples/booking/rpc/portal"
+	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/delegation/unary"
+	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
@@ -92,7 +93,7 @@ func serveKCBookingRPC(t *testing.T) {
 	trust := loadKCTrust(t, os.Getenv("TEST_KC_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
 	defer trust.Close()
 
-	server, closeResources, err := bookingrpc.NewServer(ctx, bookingrpc.ServerConfig{
+	run, err := bookingrpc.NewServer(ctx, bookingrpc.ServerConfig{
 		Server: service.Server{
 			ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 3000,
 			MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
@@ -122,57 +123,44 @@ func serveKCBookingRPC(t *testing.T) {
 		},
 	}, trust, pool)
 	check(t, err)
-	defer closeResources()
-	defer server.Stop()
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	check(t, server.Serve(runCtx))
+	check(t, run(runCtx))
 }
 
 func serveKCPortal(t *testing.T) {
 	t.Helper()
 	slog.SetDefault(service.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_KC_DIR")
-	trust := loadKCTrust(t, os.Getenv("TEST_KC_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
-	defer trust.Close()
-
 	srvCfg := service.Server{
 		ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 4000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 7000,
 	}
-	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
-		ClientID: "booking-portal", ClientSecret: os.Getenv("TEST_KC_PORTAL_SECRET"),
+	exchange := delegatedportal.ExchangeConfig{
+		ClientID: "booking-portal", ClientSecretFile: filepath.Join(dir, "exchange.secret"),
 		Timeout: 2 * time.Second, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{
 			"booking": {Audience: "booking-rpc", AudienceScope: "aud-booking-rpc"},
 		},
-	})
-	check(t, err)
-	booking, conn, err := bookingportal.OpenTarget(ex, unary.Destination{
+	}
+	endpoint := delegatedportal.Endpoint{
 		Name: "booking", ServerName: "server.test",
-		Caller: rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
-		Peer:   rpcclient.Target{Target: os.Getenv("TEST_KC_TARGET"), TimeoutMillis: 2500},
+		Peer: rpcclient.Target{Target: os.Getenv("TEST_KC_TARGET"), TimeoutMillis: 2500},
 		TLS: peer.TLS{
 			CAFile:   filepath.Join(dir, "ca.pem"),
 			CertFile: filepath.Join(dir, "portal.test.pem"),
 			KeyFile:  filepath.Join(dir, "portal.test.key"),
 		},
-	}, bookingv1.NewBookingServiceClient)
-	check(t, err)
-	defer conn.Close()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	server, err := bookingportal.Mount(ctx, bookingportal.Config{
+	}
+	cfg := bearerhttp.Config{
+		Trust:   identity.TrustSource{Issuer: os.Getenv("TEST_KC_ISSUER"), CAFile: filepath.Join(dir, "oidc-ca.pem")},
 		Server:  srvCfg,
 		TLS:     web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
 		Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
-		Ready:   func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) },
-	}, trust, booking)
-	check(t, err)
+	}
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	check(t, server.Serve(runCtx))
+	check(t, bookingportal.Profile().Run(runCtx, cfg, exchange, endpoint))
 }
 
 type delegationRealm struct {
@@ -535,6 +523,8 @@ func TestKeycloakDelegation(t *testing.T) {
 		"TEST_KC_ISSUER="+dr.issuer,
 	)
 
+	probe.WaitForRPC(t, (&delegationEnv{dir: dir, rpcAddr: rpcAddr}).dialRPC(t, "portal.test"))
+	check(t, os.WriteFile(filepath.Join(dir, "exchange.secret"), []byte(dr.portalSecret), 0o600))
 	portalAddr := kcFreeAddr(t)
 	portalProc := startChild(
 		"TEST_KC_ROLE=portal",
@@ -542,7 +532,6 @@ func TestKeycloakDelegation(t *testing.T) {
 		"TEST_KC_TARGET="+rpcAddr,
 		"TEST_KC_DIR="+dir,
 		"TEST_KC_ISSUER="+dr.issuer,
-		"TEST_KC_PORTAL_SECRET="+dr.portalSecret,
 	)
 
 	caPEM, err := os.ReadFile(filepath.Join(dir, "ca.pem"))

@@ -23,16 +23,16 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
-	"example.com/backend/examples/payments"
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/examples/payments/maintenance"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
@@ -83,7 +83,7 @@ func processingUntilReview(t *testing.T, mode string) {
 		status.PollAfter = 45 * time.Second
 		return status, true, nil
 	}
-	registry, err := newWorker(pool, 1, gw)
+	registry, err := newWorker(ctx, pool, 1, gw)
 	check(t, err)
 	reader := oteltest.RecordMetrics(t)
 	var logs probe.SyncBuffer
@@ -92,10 +92,10 @@ func processingUntilReview(t *testing.T, mode string) {
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	probes := make(chan func(context.Context) bool, 1)
 	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error {
-		return registry.Run(ctx, func(_ context.Context, ready func(context.Context) bool) error {
+		return jobs.Runner{BeforeIntake: func(_ context.Context, ready func(context.Context) bool) error {
 			probes <- ready
 			return nil
-		})
+		}}.Run(ctx, pool, registry)
 	})
 	await := func(query string, args ...any) {
 		t.Helper()
@@ -113,7 +113,7 @@ func processingUntilReview(t *testing.T, mode string) {
 			AND j.scheduled_at BETWEEN least(j.attempted_at + ($3::int-1)*interval '1 second', p.poll_until - interval '1 second')
 				AND least(clock_timestamp() + ($3::int+1)*interval '1 second', p.poll_until + interval '1 second')
 			AND p.poll_until IS NOT NULL AND p.poll_until < p.pay_by
-			AND p.status='processing' AND p.provider_charge_id='ref_processing' AND p.last_error_code IS NULL
+			AND p.status='processing' AND p.payment_token IS NULL AND p.provider_charge_id='ref_processing' AND p.last_error_code IS NULL
 			AND p.dispatch_count=1 AND p.inquiry_count=$2 AND p.outcome_event_id IS NULL
 			FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE j.id=$1`, jobID, inquiry, pollSeconds).Scan(&deadline, &snoozed))
 		if !expectedDeadline.IsZero() && !deadline.Equal(expectedDeadline) {
@@ -156,7 +156,7 @@ func processingUntilReview(t *testing.T, mode string) {
 	var originalWindow, scheduled time.Time
 	check(t, db.QueryRow(ctx, `SELECT p.poll_until, j.scheduled_at FROM app.payments p
 		JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id).Scan(&originalWindow, &scheduled))
-	publish, err := outcome.NewOnSettledTx()
+	publish, err := outcome.NewSettlementRecorder()
 	check(t, err)
 	var observed payworker.Decision
 	check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
@@ -171,9 +171,9 @@ func processingUntilReview(t *testing.T, mode string) {
 	if !preserved || observed.Kind != payworker.DecisionApplied || observed.EventID != "" || observed.JobResult() != nil {
 		t.Fatalf("independent observation changed the polling job or window: preserved=%t decision=%+v", preserved, observed)
 	}
-	restarted, err := newWorker(pool, 1, gw)
+	restarted, err := newWorker(ctx, pool, 1, gw)
 	check(t, err)
-	done, runErr, stop = startBackground(t, ctx, func(ctx context.Context) error { return restarted.Run(ctx, nil) })
+	done, runErr, stop = startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, pool, restarted) })
 	await(`SELECT count(*)=2 FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed'`)
 	assertSnoozed(1, 30, initial)
 	if charges, calls := gw.counts(id); charges != 1 || calls != 0 {
@@ -222,7 +222,7 @@ func processingUntilReview(t *testing.T, mode string) {
 		confirmed.Status = payworker.StatusSucceeded
 		return confirmed, true, nil
 	}
-	done, runErr, stop = startBackground(t, ctx, func(ctx context.Context) error { return registry.Run(ctx, nil) })
+	done, runErr, stop = startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, pool, registry) })
 	await(`SELECT EXISTS (SELECT FROM app.river_job j JOIN app.river_leader l ON j.attempted_by[1]=l.leader_id
 		WHERE j.kind='payment_reconcile_v1' AND j.state='completed' AND l.leader_id <> $1)`, firstLeader)
 	if charges, calls := gw.counts(id); charges != 1 || calls != 3 {
@@ -419,7 +419,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		gateway.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) {
 			return payworker.ChargeResult{}, errors.New("unexpected charge")
 		}
-		worker := payworker.Worker{Pool: pool, Gateway: gateway, OnSettledTx: payworker.RecordFactTx}
+		worker := payworker.Worker{Pool: pool, Gateway: gateway, RecordSettlementTx: payworker.RecordFactTx}
 		job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: 1}, Args: payenqueue.Args{PaymentID: malformed}}
 		err := worker.Work(t.Context(), job)
 		if !errors.Is(err, payworker.ErrInvalidReply) {
@@ -441,7 +441,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		failSink := errors.New("publication unavailable")
 		worker := payworker.Worker{
 			Pool: pool, Gateway: gateway,
-			OnSettledTx: func(context.Context, pgx.Tx, payworker.Outcome) error { return failSink },
+			RecordSettlementTx: func(context.Context, pgx.Tx, payworker.Outcome) error { return failSink },
 		}
 		job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: 1}, Args: payenqueue.Args{PaymentID: active}}
 		for _, interrupted := range []bool{false, true} {
@@ -526,7 +526,10 @@ func TestPaymentsReconciliation(t *testing.T) {
 			case <-call.Done():
 				return payworker.ChargeResult{}, false, call.Err()
 			}
-			return payworker.ChargeResult{Status: payworker.StatusNotAccepted}, true, nil
+			return payworker.ChargeResult{
+				Status:     payworker.StatusNotAccepted,
+				Redispatch: payworker.RedispatchProof{PaymentID: id, PriorSendersExcluded: true, DeduplicatedUntil: time.Now().Add(time.Hour)},
+			}, true, nil
 		}
 		res := payworker.ChargeResult{
 			ProviderName: "stub", ProviderChargeID: "ref_" + id,
@@ -555,10 +558,10 @@ func TestPaymentsReconciliation(t *testing.T) {
 		}
 		return res, true, nil
 	}
-	registry, err := jobregistry.PaymentWorker(pool, 3, gw)
+	registry, err := jobregistry.PaymentWorker(ctx, pool, 3, gw)
 	check(t, err)
 	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error {
-		return registry.Run(ctx, nil)
+		return jobs.Run(ctx, pool, registry)
 	})
 	await := func(query string, args ...any) {
 		t.Helper()
@@ -606,7 +609,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		}
 		waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: tc.id}), tc.reviewState)
 		respond <- struct{}{}
-		waitJob(original, "completed")
+		await(`SELECT finalized_at IS NOT NULL FROM app.river_job WHERE id=$1`, original)
 		var intact bool
 		check(t, db.QueryRow(ctx, `SELECT river_job_id=$2 AND dispatch_count=1 AND inquiry_count=1 AND provider_name='stub'
 			AND status=$3 AND provider_charge_id=$4 AND (last_error_code IS NOT DISTINCT FROM 'payment_review')=$5
@@ -614,6 +617,23 @@ func TestPaymentsReconciliation(t *testing.T) {
 			tc.id, original, tc.status, tc.reference, tc.id == late).Scan(&intact))
 		if !intact {
 			t.Errorf("late charge reply lost review evidence or overwrote settlement after %s review", tc.reviewState)
+		}
+		if tc.id == late {
+			waitJob(original, "completed")
+			continue
+		}
+		check(t, db.QueryRow(ctx, `SELECT EXISTS(
+			SELECT FROM app.payment_disputes d JOIN app.payment_facts f USING(payment_id)
+			JOIN app.payment_publications b ON b.event_id=f.event_id
+			WHERE d.payment_id=$1 AND d.outcome_event_id=f.event_id
+			AND d.observed_status='processing' AND d.provider_name='stub'
+			AND d.provider_charge_id='late' AND d.evidence_source='provider_direct'
+			AND f.outcome='declined' AND f.provider_charge_id=$2
+			AND (SELECT count(*)=1 AND bool_and(id=b.job_id) FROM app.river_job
+				WHERE queue='publish' AND args->>'event_id'=f.event_id::text)
+			AND (SELECT state='cancelled' FROM app.river_job WHERE id=$3))`, tc.id, tc.reference, original).Scan(&intact))
+		if !intact {
+			t.Error("late processing on another charge must open a dispute and preserve the original obligation")
 		}
 	}
 	waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: overdue}), "cancelled")

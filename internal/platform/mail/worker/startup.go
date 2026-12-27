@@ -4,12 +4,13 @@ import (
 	"cmp"
 	"context"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/worker"
 )
 
 func ResolveWorkerCount(configured int) (int, error) {
@@ -19,50 +20,48 @@ func ResolveWorkerCount(configured int) (int, error) {
 	return cmp.Or(configured, 2), nil
 }
 
-func Run(ctx context.Context, w *Worker, maxWorkers int, runner jobs.Runner,
-	register func(context.Context, *jobs.Registry, int) error,
-) error {
+func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error, register func(context.Context, *jobs.Registry, int) error) error {
+	if w == nil {
+		return jobs.ErrRegistry
+	}
+	return jobs.RunWithPool(ctx, w.Pool, func(startup context.Context, _ *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+		return Assemble(startup, w, maxWorkers, life, checkSource, register)
+	})
+}
+
+func Assemble(ctx context.Context, w *Worker, maxWorkers int, life *proc.Scope, checkSource func(context.Context, *pgxpool.Pool) error, register func(context.Context, *jobs.Registry, int) error) (*jobs.Registry, error) {
 	count, err := ResolveWorkerCount(maxWorkers)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := w.ValidateWorker(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	runCtx := worker.WithStartupBudget(ctx, worker.StartupTimeout)
-	startup, cancel := worker.StartupContext(runCtx)
-	checkDelivery := func(check context.Context) error {
-		if runner.CheckAccess != nil {
-			if err := runner.CheckAccess(check); err != nil {
+	r := jobs.NewRegistry()
+	r.CheckAccess = func(check context.Context) error {
+		if checkSource != nil {
+			if err := checkSource(check, w.Pool); err != nil {
 				return err
 			}
 		}
 		return CheckAccess(check, w.Pool)
 	}
-	err = checkDelivery(startup)
-	r := jobs.NewRegistry()
 	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
 	jobs.Register(r, mailenqueue.Queue, count, w)
-	if err == nil && register != nil {
-		err = register(startup, r, count)
-	}
-	err = cmp.Or(startup.Err(), err)
-	cancel()
-	if err != nil {
-		return err
+	if register != nil {
+		if err := register(ctx, r, count); err != nil {
+			return nil, err
+		}
 	}
 	stop, err := ObserveQuotaBacklog(w.readQuotaBacklog)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer stop()
-	return jobs.Runner{
-		BeforeIntake: runner.BeforeIntake,
-		Ready: func(probe context.Context) bool {
-			return checkDelivery(probe) == nil && (runner.Ready == nil || runner.Ready(probe))
-		},
-	}.Run(runCtx, w.Pool, r)
+	if err := life.OwnClose(stop); err != nil {
+		return nil, err
+	}
+	return r, nil
 }

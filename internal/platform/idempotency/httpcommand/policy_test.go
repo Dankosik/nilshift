@@ -54,7 +54,7 @@ func TestRunJSON(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			mux := http.NewServeMux()
-			register := web.MustProtect(mux, map[string]web.RoutePolicy{"write": incomplete.Route()})
+
 			defer func() {
 				if recover() == nil {
 					t.Fatal("registration accepted an incomplete policy")
@@ -63,13 +63,14 @@ func TestRunJSON(t *testing.T) {
 					t.Fatalf("registered refused pattern %s", pattern)
 				}
 			}()
-			register("POST /write", "write", write.Scopes, next)
+			web.MustProtect(mux, func(register web.RegisterRoute) { register("POST /write", "write", write.Scopes, next) }, map[string]web.RoutePolicy{"write": incomplete.Route()})
 		})
 	}
 	mux := http.NewServeMux()
-	register := web.MustProtect(mux, map[string]web.RoutePolicy{"write": write.Route(), "other": other.Route()})
-	register("POST /write", "write", write.Scopes, next)
-	register("POST /other", "other", write.Scopes, next)
+	web.MustProtect(mux, func(register web.RegisterRoute) {
+		register("POST /write", "write", write.Scopes, next)
+		register("POST /other", "other", write.Scopes, next)
+	}, map[string]web.RoutePolicy{"write": write.Route(), "other": other.Route()})
 	mux.HandleFunc("POST /missing", next)
 	for _, tc := range []struct {
 		path string
@@ -91,5 +92,53 @@ func TestRunJSON(t *testing.T) {
 	}
 	if approvals != 3 || calls != 2 || successes != 1 {
 		t.Fatalf("approvals=%d calls=%d successes=%d", approvals, calls, successes)
+	}
+}
+
+func TestBodylessCommand(t *testing.T) {
+	var calls int
+	policy := web.ActorPolicy[int]{
+		Scopes:    []string{"write"},
+		Authorize: func(context.Context) (int, error) { return 9, nil },
+		Problem:   func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) },
+	}
+	const key = "30000000-0000-4000-8000-0000000000ab"
+	mux := http.NewServeMux()
+	web.MustProtect(mux, func(handle web.RegisterRoute) {
+		handle("POST /action", "action", policy.Scopes, func(w http.ResponseWriter, r *http.Request) {
+			httpcommand.RunNoBody(&policy, w, r, r.Header.Get("Idempotency-Key"), func(_ context.Context, actor int, id string) (string, error) {
+				calls++
+				if actor != 9 || id != key {
+					t.Fatalf("actor=%d key=%q", actor, id)
+				}
+				if calls == 1 {
+					return "", web.StatusError(403)
+				}
+				return "accepted", nil
+			}, func(w http.ResponseWriter, result string) {
+				if result != "accepted" {
+					t.Fatal("unexpected success")
+				}
+				w.WriteHeader(http.StatusAccepted)
+			})
+		})
+	}, map[string]web.RoutePolicy{"action": policy.Route()})
+	quoted := "\"" + strings.ToUpper(key) + "\""
+	for _, tc := range []struct {
+		query, body, raw string
+		status           int
+	}{
+		{"?", "", "", 400}, {"?", "", quoted, 400}, {"?q=x", "", quoted, 400}, {"", "{}", quoted, 400}, {"", "", key, 400}, {"", "", quoted, 403}, {"", "", quoted, 202},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), "POST", "/action"+tc.query, strings.NewReader(tc.body))
+		req.Header.Set("Idempotency-Key", tc.raw)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Fatalf("%+v => %d", tc, w.Code)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("commands invoked %d times", calls)
 	}
 }

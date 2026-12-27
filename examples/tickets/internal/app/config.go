@@ -2,6 +2,7 @@ package app
 
 import (
 	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -13,7 +14,7 @@ type Config struct {
 
 func (c Config) Validate() error {
 	if !strict.ValidUUID(c.TenantID) {
-		return bearerapi.ErrConfig
+		return bearerapi.ErrConfig.Field("TenantID", configerr.Invalid)
 	}
 	return nil
 }

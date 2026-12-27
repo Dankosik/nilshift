@@ -116,6 +116,7 @@ func protectedSettings(t *testing.T) (service.Server, web.TLS) {
 
 func TestProtectedStartup(t *testing.T) {
 	c, files := protectedSettings(t)
+	prepared := prepareProtectedTLS(t, files)
 	unreadyMW := testAuthMiddleware(func(r *http.Request) (*http.Request, error) { return r, nil })
 	unreadyCheck := func(context.Context) bool { return false }
 	for _, invalid := range []struct {
@@ -132,7 +133,7 @@ func TestProtectedStartup(t *testing.T) {
 		if invalid.mw == nil || invalid.ready == nil {
 			want = configerr.ErrAssembly
 		}
-		if s, err := web.NewWithAuth(t.Context(), c, http.NotFoundHandler(), invalid.mw, invalid.ready, web.WithTLS(files)); s != nil || !errors.Is(err, want) {
+		if s, err := web.NewWithAuth(t.Context(), c, http.NotFoundHandler(), invalid.mw, invalid.ready, prepared); s != nil || !errors.Is(err, want) {
 			t.Errorf("missing or unready verifier did not block startup: (%v, %v)", s, err)
 		}
 	}
@@ -146,13 +147,13 @@ func TestProtectedStartup(t *testing.T) {
 		}
 		return false
 	}
-	if s, err := web.NewWithAuth(ctx, c, http.NotFoundHandler(), mw, cancelReady, web.WithTLS(files)); s != nil || !errors.Is(err, context.Canceled) {
+	if s, err := web.NewWithAuth(ctx, c, http.NotFoundHandler(), mw, cancelReady, prepared); s != nil || !errors.Is(err, context.Canceled) {
 		t.Errorf("cancellation during verification returned %v", err)
 	}
 	neverReady := func(context.Context) bool { t.Error("called verifier after startup deadline"); return true }
 	expired, stop := context.WithTimeout(t.Context(), 0)
 	defer stop()
-	if s, err := web.NewWithAuth(expired, c, http.NotFoundHandler(), mw, neverReady, web.WithTLS(files)); s != nil || !errors.Is(err, context.DeadlineExceeded) {
+	if s, err := web.NewWithAuth(expired, c, http.NotFoundHandler(), mw, neverReady, prepared); s != nil || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("expired startup returned %v", err)
 	}
 	alwaysReady := func(context.Context) bool { return true }
@@ -162,7 +163,7 @@ func TestProtectedStartup(t *testing.T) {
 			t.Fatal(err)
 		}
 		invalid := web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"}
-		if s, err := web.NewWithAuth(t.Context(), c, http.NotFoundHandler(), mw, alwaysReady, web.WithTLS(invalid)); s != nil || !errors.Is(err, web.ErrConfig) || errors.Is(err, web.ErrTrust) {
+		if option, err := web.PrepareTLS(invalid); option != nil || !errors.Is(err, web.ErrConfig) || errors.Is(err, web.ErrTrust) {
 			t.Errorf("accepted server identity with time offset %v", offset)
 		}
 	}
@@ -171,10 +172,19 @@ func TestProtectedStartup(t *testing.T) {
 		{ListenOn: c.ListenOn, TimeoutMillis: 5000, MaxBytes: 4096, MaxConcurrent: 1, ShutdownWaitMillis: 7049},
 		{ListenOn: "127.0.0.1:0", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 1, ShutdownWaitMillis: 5000},
 	} {
-		if s, err := web.NewWithAuth(t.Context(), invalid, http.NotFoundHandler(), mw, alwaysReady, web.WithTLS(files)); s != nil || err == nil {
+		if s, err := web.NewWithAuth(t.Context(), invalid, http.NotFoundHandler(), mw, alwaysReady, prepared); s != nil || err == nil {
 			t.Errorf("invalid HTTPS settings accepted: %+v", invalid)
 		}
 	}
+}
+
+func prepareProtectedTLS(t *testing.T, files web.TLS) web.Option {
+	t.Helper()
+	option, err := web.PrepareTLS(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return option
 }
 
 func TestProtectedRoutingFailures(t *testing.T) {
@@ -239,7 +249,7 @@ func TestProtectedRoutingFailures(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	var err error
-	s, err = web.NewWithAuth(t.Context(), c, mux, mw, readyCheck, web.WithTLS(files))
+	s, err = web.NewWithAuth(t.Context(), c, mux, mw, readyCheck, prepareProtectedTLS(t, files))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +335,7 @@ func TestTermBeforeServing(t *testing.T) {
 	startup, cancel := context.WithTimeout(runCtx, 3*time.Second)
 	defer cancel()
 	mw := testAuthMiddleware(func(r *http.Request) (*http.Request, error) { return r, nil })
-	s, err := web.NewWithAuth(startup, c, http.NotFoundHandler(), mw, func(context.Context) bool { return true }, web.WithTLS(files))
+	s, err := web.NewWithAuth(startup, c, http.NotFoundHandler(), mw, func(context.Context) bool { return true }, prepareProtectedTLS(t, files))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +440,7 @@ func runProtectedDrainChild(t *testing.T) {
 		w.Header().Set("Location", "/v1/items/"+body.Name)
 		web.JSON(w, http.StatusCreated, map[string]any{"name": body.Name, "writes": n})
 	})
-	s, err := web.NewWithAuth(startup, srvCfg, mux, auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, web.WithTLS(files))
+	s, err := web.NewWithAuth(startup, srvCfg, mux, auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, prepareProtectedTLS(t, files))
 	if err != nil {
 		t.Fatal(err)
 	}

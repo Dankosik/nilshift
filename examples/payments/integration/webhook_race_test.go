@@ -13,12 +13,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	payenqueue "example.com/backend/examples/payments/enqueue"
-	"example.com/backend/examples/payments/events/jobregistry"
-	"example.com/backend/examples/payments/internal/stripepay"
+	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -72,7 +73,7 @@ func heldInquiry(t *testing.T) (http.RoundTripper, func(), func()) {
 	}, resume
 }
 
-func (f *webhookFlow) reconcile(t *testing.T, publish stripepay.Publication, transport http.RoundTripper) {
+func (f *webhookFlow) reconcile(t *testing.T, publish payworker.SettlementPlan, transport http.RoundTripper) {
 	t.Helper()
 	ctx := t.Context()
 	pool := openWorkerPool(t, "paystripe", f.cluster.Config("paystripe_worker"))
@@ -89,11 +90,42 @@ func (f *webhookFlow) reset(t *testing.T) {
 	check(t, err)
 }
 
+func TestStripeReconciliationRechecksBinding(t *testing.T) {
+	f := stripeWebhook(t, false)
+	ctx := t.Context()
+	transport, started, resume := heldInquiry(t)
+	f.reconcile(t, payworker.LocalSettlement(), transport)
+	id := f.payment(t, "pi_order")
+	client, err := enqueue.NewInserter()
+	check(t, err)
+	var jobID int64
+	check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
+		res, err := client.InsertTx(ctx, tx, payenqueue.ReconcileArgs{PaymentID: id}, nil)
+		if err == nil {
+			jobID = res.Job.ID
+		}
+		return err
+	}))
+	started()
+	_, err = f.db.Exec(ctx, "UPDATE app.stripe_intents SET intent_id='pi_repaired' WHERE payment_id=$1", id)
+	check(t, err)
+	resume()
+	pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, "SELECT finalized_at IS NOT NULL FROM app.river_job WHERE id=$1", jobID)
+	var held bool
+	check(t, f.db.QueryRow(ctx, `SELECT p.status='uncertain' AND p.last_error_code='payment_review'
+	AND NOT EXISTS(TABLE app.payment_facts) AND j.state='cancelled'
+	FROM app.payments p CROSS JOIN app.river_job j WHERE p.payment_id=$1 AND j.id=$2`, id, jobID).Scan(&held))
+	if !held {
+		t.Fatal("applied proof read before binding repair")
+	}
+}
+
 func TestStripeNoticeSettlement(t *testing.T) {
-	for mode, publish := range map[string]stripepay.Publication{"local": nil, "events": jobregistry.StripePublication} {
+	for mode, publish := range map[string]payworker.SettlementPlan{"local": payworker.LocalSettlement(), "events": outcome.Settlement()} {
 		t.Run(mode, func(t *testing.T) {
-			f := stripeWebhook(t, publish != nil)
-			if publish == nil {
+			events := mode == "events"
+			f := stripeWebhook(t, events)
+			if !events {
 				t.Run("conflict_during_inquiry", f.conflictDuringInquiry)
 				t.Run("conflict_after_settlement", f.conflictAfterSettlement)
 				t.Run("exhausted", f.exhausted)
@@ -152,7 +184,7 @@ func TestStripeNoticeSettlement(t *testing.T) {
 						AND (SELECT count(*)=$4 FROM app.river_job WHERE queue='publish')
 						AND (SELECT count(*)=1 FROM app.payment_facts) AND p.dispatch_count=1 AND p.river_job_id=12345
 						AND p.status='succeeded' AND fact.evidence_source='provider_inquiry' AND fact.provider_charge_id='ch_full'
-						FROM app.payments p JOIN app.payment_facts fact USING(payment_id) WHERE p.payment_id=$1`, id, jobID, expected, map[bool]int{false: 0, true: 1}[publish != nil]).Scan(&valid))
+						FROM app.payments p JOIN app.payment_facts fact USING(payment_id) WHERE p.payment_id=$1`, id, jobID, expected, map[bool]int{false: 0, true: 1}[events]).Scan(&valid))
 					if !valid {
 						t.Fatal("replay, reconciliation and late processing did not converge on the first settlement")
 					}

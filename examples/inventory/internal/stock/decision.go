@@ -10,7 +10,6 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 )
 
 func (s Store) Confirm(parent context.Context, actor Actor, req DecisionRequest) (Decision, error) {
@@ -47,33 +46,32 @@ func (s Store) decide(parent context.Context, actor Actor, outcome Outcome, req 
 		return Decision{}, postgres.ErrTarget
 	}
 	action := decisionAction(outcome)
-	parent = withOperationRef(parent, actor, action, req.Key)
-	op, cancel := budget.OperationContext(parent, writeTimeout)
+	db := s.db()
+	op, cancel := db.OperationContext(parent)
 	defer cancel()
-	lookup := func(ctx context.Context, conn *pgx.Conn) (value Decision, found bool, lookupErr error) {
-		return readDecision(ctx, conn, actor, outcome, req, s.Authorize)
-	}
-	result := idempotency.OutcomeReplayed
-	decision, err := s.db().Write(op, lookup, func(ctx context.Context, tx pgx.Tx) (value Decision, shouldCommit bool, saveErr error) {
-		dec, changed, err := decideTx(ctx, tx, actor, outcome, req, s.Authorize)
-		if err != nil {
-			return Decision{}, false, err
+	decision, _, err := command.Observe(op, actor.scope(action, req.Key), stockObservation, func(op context.Context) (Decision, idempotency.Outcome, error) {
+		lookup := func(ctx context.Context, conn *pgx.Conn) (value Decision, found bool, lookupErr error) {
+			return readDecision(ctx, conn, actor, outcome, req, s.Authorize)
 		}
-		if changed && s.AfterDecision != nil {
-			if err := s.AfterDecision(ctx, tx, dec); err != nil {
+		result := idempotency.OutcomeReplayed
+		decision, err := db.Write(op, lookup, func(ctx context.Context, tx pgx.Tx) (value Decision, shouldCommit bool, saveErr error) {
+			dec, changed, err := decideTx(ctx, tx, actor, outcome, req, s.Authorize)
+			if err != nil {
 				return Decision{}, false, err
 			}
-		}
-		result = idempotency.OutcomeCreated
-		if !changed {
-			result = idempotency.OutcomeReplayedRace
-		}
-		return dec, changed, nil
+			if changed && s.AfterDecision != nil {
+				if err := s.AfterDecision(ctx, tx, dec); err != nil {
+					return Decision{}, false, err
+				}
+			}
+			result = idempotency.OutcomeCreated
+			if !changed {
+				result = idempotency.OutcomeReplayedRace
+			}
+			return dec, changed, nil
+		})
+		return decision, result, err
 	})
-	if err != nil {
-		result = command.ErrorOutcome(err, ErrForbidden)
-	}
-	idempotency.RecordOutcome(parent, string(action), result)
 	return decision, err
 }
 

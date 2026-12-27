@@ -78,7 +78,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform"), os.DirFS(filepath.Join(root, "internal", "platform"))))
 	} else {
 		copyInstrumentation(t, root, dir)
-		for _, pkg := range []string{"endpoint", "httpapi", "regfile", "service", "web"} {
+		for _, pkg := range []string{"endpoint", "httpapi", "internal/httpassembly", "proc", "regfile", "service", "web"} {
 			check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 		}
 	}
@@ -130,7 +130,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		required = append(required,
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/delegation", Test: "TestNewServerAndExchangerValidation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/httpclient", Test: "TestRequestDestination"},
-			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency", Test: "TestKey"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/httpcommand", Test: "TestKey"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/identity/bearer", Test: "TestBearerRejectsInvalidCredentialsBeforeOperation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/inbox/consume", Test: "TestRetryDelayFollowsDurable"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/jetstream", Test: "TestPublishRequiresStableIdentity"},
@@ -211,6 +211,8 @@ func assertStandaloneExecutedTests(t *testing.T, full, selected *adoptedStandalo
 	shared := func(rel string) bool {
 		return rel == "internal/platform/endpoint" ||
 			rel == "internal/platform/httpapi" ||
+			rel == "internal/platform/internal/httpassembly" ||
+			rel == "internal/platform/proc" ||
 			rel == "internal/platform/regfile" ||
 			rel == "internal/platform/service" ||
 			strings.HasPrefix(rel, "internal/platform/service/") ||

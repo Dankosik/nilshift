@@ -28,14 +28,13 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"example.com/backend/examples/invitations/events/contract"
+	mailsource "example.com/backend/examples/invitations/events/mail/source"
 	mailsub "example.com/backend/examples/invitations/events/mail/subscriber"
-	mailwkr "example.com/backend/examples/invitations/events/mail/worker"
 	"example.com/backend/examples/invitations/events/producer"
 	relayworker "example.com/backend/examples/invitations/events/worker"
 	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/examples/invitations/internal/svc"
 	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
-	"example.com/backend/examples/invitations/rpc/mailserver"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/inbox/consume"
@@ -48,7 +47,11 @@ import (
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/peerapi"
+	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/resendremote"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/mtls"
@@ -86,6 +89,7 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 	t.Helper()
 	cluster := pgtest.Start(t)
 	provisionDelivery(t, cluster, "../events")
+	cluster.ProvisionReader(t, "invitations", "invitation_mail_source")
 	provisionMailDB(t, cluster)
 
 	invAdmin := connectConn(t, cluster.AdminDSN("invitations"))
@@ -112,7 +116,7 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 
 	opened, err := svc.WithDelivery(producer.Attach).Open(invAppPool)
 	check(t, err)
-	t.Cleanup(opened.Close)
+	cleanupResources(t, opened.Close)
 	check(t, opened.CheckStartup(t.Context()))
 	serviceCtx, err := newServiceContext(4096, trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, teamID, opened.Service())
 	check(t, err)
@@ -123,9 +127,9 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 	check(t, mtls.WriteServer(certDir, "invitations-mail.test", time.Now(), "mail-worker.test", "intruder.test"))
 	rpcAddr := freeAddress(t)
 	sourceBin := buildBinary(t, certDir, "mail-source", "../events/cmd/mail-source")
-	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", mailserver.Config{
-		Postgres: cluster.Config("invitations_app"),
-		RPC: mailserver.ServerConfig{
+	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", pgpeer.Config{
+		Postgres: cluster.Config("invitations_reader"),
+		RPC: peerapi.Config{
 			Server: service.Server{ListenOn: rpcAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{
 				CAFile:   filepath.Join(certDir, "ca.pem"),
@@ -158,15 +162,8 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 		publisher:      connect(t, brokerSrv, broker.Publisher),
 		recovery:       connect(t, brokerSrv, broker.Recovery),
 		resendClient:   resendClient,
-		mailRunner: runner.Subscriber{
-			Owner:       "mail",
-			ServiceName: "mail-subscriber",
-			Stream:      contract.Stream,
-			Subject:     contract.Created.Subject,
-			CheckAccess: mailsub.CheckAccess,
-			Apply:       func(string) (inbox.Handler, error) { return mailsub.NewApply() },
-		},
-		generation: uuid.New().String(),
+		mailRunner:     mailsub.Runner(),
+		generation:     uuid.New().String(),
 	}
 
 	s.rpcServer = s.startMailRPC(t)
@@ -270,10 +267,19 @@ func (s *eventMailSuite) runSubscriberUntil(t *testing.T, cond string, args ...a
 	check(t, stopRun())
 }
 
+func runRemoteMail(ctx context.Context, pool *pgxpool.Pool, sender *resend.Client, source invmailv1.InvitationsMailServiceClient, count int) error {
+	return mailworker.Run(ctx, &mailworker.Worker{
+		Pool: pool, Sender: sender, PrepareTimeout: 1500 * time.Millisecond, SendTimeout: sender.Timeout(),
+		Source: mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
+			return mailsource.Prepare(ctx, source, d)
+		}),
+	}, count, nil, nil)
+}
+
 func (s *eventMailSuite) runMailWorkerUntil(t *testing.T, cond string, args ...any) {
 	t.Helper()
 	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, s.workerConn, 2, 1500*time.Millisecond, 2*time.Second, nil)
+		return runRemoteMail(runCtx, s.mailWorkerPool, s.resendClient, s.sourceClient, 2)
 	})
 	awaitSQLOrDone(t, t.Context(), s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
 	check(t, stopRun())
@@ -292,17 +298,18 @@ func TestInvitationEventMailDelivery(t *testing.T) {
 func (s *eventMailSuite) testSchemaAndBoundaryAccess(t *testing.T) {
 	ctx := t.Context()
 	for _, permission := range []struct {
-		privilege string
-		ready     bool
+		privilege, login string
+		ready            bool
 	}{
-		{"INSERT (args) ON app.river_job", true},
-		{"INSERT ON app.request_receipt", true},
-		{"SELECT (email) ON app.invitations", false},
+		{"INSERT (args) ON app.river_job", "invitations_app", true},
+		{"INSERT ON app.request_receipt", "invitations_app", true},
+		{"SELECT (email) ON app.invitations", "invitations_app", true},
+		{"SELECT ON app.invitation_mail_source", "invitations_reader", false},
 	} {
-		_, err := s.invAdmin.Exec(ctx, "REVOKE "+permission.privilege+" FROM invitations_app")
+		_, err := s.invAdmin.Exec(ctx, "REVOKE "+permission.privilege+" FROM "+permission.login)
 		check(t, err)
 		ready := rpcclient.Ready(ctx, s.workerConn)
-		_, err = s.invAdmin.Exec(ctx, "GRANT "+permission.privilege+" TO invitations_app")
+		_, err = s.invAdmin.Exec(ctx, "GRANT "+permission.privilege+" TO "+permission.login)
 		check(t, err)
 		if ready != permission.ready || !rpcclient.Ready(ctx, s.workerConn) {
 			t.Fatalf("mail data RPC readiness without %s: %v", permission.privilege, ready)
@@ -326,9 +333,10 @@ func (s *eventMailSuite) testSchemaAndBoundaryAccess(t *testing.T) {
 	if invVerifyWithMail {
 		t.Fatal("events/verify.sql passed while app.mail_deliveries existed")
 	}
-	mailVerify, err := os.ReadFile("../events/mail/verify.sql")
-	check(t, err)
-	expect(t, s.mailAdmin, string(mailVerify))
+	out, err := s.cluster.Migration(t, "../events/mail", "mail").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "applied=0" {
+		t.Fatalf("recheck mail grants: %v %s", err, out)
+	}
 
 	crossCfg := s.cluster.Config("mail_worker")
 	crossCfg.Database = "invitations"
@@ -382,10 +390,10 @@ func (s *eventMailSuite) testSchemaAndBoundaryAccess(t *testing.T) {
 		defer cancel()
 		_, _ = s.mailAdmin.Exec(cleanCtx, "GRANT SELECT ON app.mail_deliveries TO mail_worker")
 	}()
-	if err := s.mailRunner.Run(ctx, s.mailRunnerConfig()); !errors.Is(err, mailsub.ErrAccess) {
+	if err := s.mailRunner.Run(ctx, s.mailRunnerConfig()); !errors.Is(err, inbox.ErrAccess) {
 		t.Fatalf("subscriber without SELECT on mail_deliveries returned %v, want ErrAccess", err)
 	}
-	if err := mailwkr.Run(ctx, s.mailWorkerPool, s.resendClient, s.workerConn, 1, 1500*time.Millisecond, 2*time.Second, nil); !errors.Is(err, jobs.ErrAccess) {
+	if err := runRemoteMail(ctx, s.mailWorkerPool, s.resendClient, s.sourceClient, 1); !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("mail worker without SELECT on mail_deliveries returned %v, want jobs.ErrAccess", err)
 	}
 	_, err = s.mailAdmin.Exec(ctx, "GRANT SELECT ON app.mail_deliveries TO mail_worker")
@@ -433,10 +441,12 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 		LogicalConsumer: "mail.invitation_created", Stream: contract.Stream, Generation: s.generation, Sequence: happySeq,
 		Message: event.Message{Subject: rawHappy.Subject, Header: rawHappy.Header, Data: rawHappy.Data},
 	}
+	deliveries, err := mailsub.New()
+	check(t, err)
 	check(t, pgx.BeginFunc(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
-		ok, err := mailsub.Match(ctx, tx, happyDelivery)
+		ok, err := deliveries.Match(ctx, tx, happyDelivery)
 		if err != nil || !ok {
-			t.Fatalf("mailsub.Match pending = (%v, %v), want (true, nil)", ok, err)
+			t.Fatalf("deliveries.Match pending = (%v, %v), want (true, nil)", ok, err)
 		}
 		return nil
 	}))
@@ -446,26 +456,26 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 	unappliedMsg, err := contract.EncodeCreated(unappliedEvt.String(), unappliedInv, time.Now())
 	check(t, err)
 	check(t, pgx.BeginFunc(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
-		ok, err := mailsub.Match(ctx, tx, inbox.Delivery{
+		ok, err := deliveries.Match(ctx, tx, inbox.Delivery{
 			LogicalConsumer: "mail.invitation_created", Stream: contract.Stream, Generation: s.generation, Sequence: 99,
 			Message: unappliedMsg,
 		})
 		if err != nil || ok {
-			t.Fatalf("mailsub.Match unapplied = (%v, %v), want (false, nil)", ok, err)
+			t.Fatalf("deliveries.Match unapplied = (%v, %v), want (false, nil)", ok, err)
 		}
-		if _, err := mailsub.Match(ctx, tx, inbox.Delivery{
+		if _, err := deliveries.Match(ctx, tx, inbox.Delivery{
 			LogicalConsumer: "mail.invitation_created", Stream: contract.Stream, Generation: s.generation, Sequence: 99,
 			Message: event.Message{Subject: contract.Created.Subject, Data: []byte{0xff}},
 		}); !errors.Is(err, event.ErrInvalid) {
-			t.Fatalf("mailsub.Match invalid = %v, want event.ErrInvalid", err)
+			t.Fatalf("deliveries.Match invalid = %v, want event.ErrInvalid", err)
 		}
 		mismatchHdr := nats.Header(http.Header(rawHappy.Header).Clone())
 		mismatchHdr["ce-subject"] = []string{unappliedInv}
-		if _, err := mailsub.Match(ctx, tx, inbox.Delivery{
+		if _, err := deliveries.Match(ctx, tx, inbox.Delivery{
 			LogicalConsumer: "mail.invitation_created", Stream: contract.Stream, Generation: s.generation, Sequence: happySeq,
 			Message: event.Message{Subject: rawHappy.Subject, Header: mismatchHdr, Data: unappliedMsg.Data},
 		}); !errors.Is(err, inbox.ErrConflict) {
-			t.Fatalf("mailsub.Match inbox conflict = %v, want inbox.ErrConflict", err)
+			t.Fatalf("deliveries.Match inbox conflict = %v, want inbox.ErrConflict", err)
 		}
 		return nil
 	}))
@@ -475,17 +485,22 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 		want error
 	}{
 		{"missing_delivery", "DELETE FROM app.mail_deliveries WHERE source_id=$1", inbox.ErrConflict},
-		{"spec_mismatch", "UPDATE app.mail_deliveries SET source_kind='other' WHERE source_id=$1", inbox.ErrConflict},
+		{"wrong_source_kind", "UPDATE app.mail_deliveries SET source_kind='other' WHERE source_id=$1", inbox.ErrConflict},
+		{"wrong_source_id", "UPDATE app.mail_deliveries SET source_id=gen_random_uuid() WHERE source_id=$1", inbox.ErrConflict},
+		{"wrong_template", "UPDATE app.mail_deliveries SET template_name='other' WHERE source_id=$1", inbox.ErrConflict},
+		{"wrong_template_version", "UPDATE app.mail_deliveries SET template_version=2 WHERE source_id=$1", inbox.ErrConflict},
+		{"pending_wrong_job", "UPDATE app.river_job SET kind='other' WHERE args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)", inbox.ErrUncertain},
+		{"pending_wrong_queue", "UPDATE app.river_job SET queue='other' WHERE args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)", inbox.ErrUncertain},
 		{"pending_missing_job", "DELETE FROM app.river_job WHERE queue='mail' AND args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)", inbox.ErrUncertain},
 	} {
 		tx, err := s.mailAdmin.Begin(ctx)
 		check(t, err)
 		_, err = tx.Exec(ctx, tc.sql, happyID)
 		check(t, err)
-		ok, matchErr := mailsub.Match(ctx, tx, happyDelivery)
+		ok, matchErr := deliveries.Match(ctx, tx, happyDelivery)
 		check(t, tx.Rollback(ctx))
 		if ok || !errors.Is(matchErr, tc.want) {
-			t.Fatalf("mailsub.Match %s = (%v, %v), want (false, %v)", tc.name, ok, matchErr, tc.want)
+			t.Fatalf("deliveries.Match %s = (%v, %v), want (false, %v)", tc.name, ok, matchErr, tc.want)
 		}
 	}
 
@@ -596,9 +611,9 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 		t.Fatal("replay contacted the provider again")
 	}
 	check(t, pgx.BeginFunc(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
-		ok, err := mailsub.Match(ctx, tx, happyDelivery)
+		ok, err := deliveries.Match(ctx, tx, happyDelivery)
 		if err != nil || !ok {
-			t.Fatalf("mailsub.Match sent = (%v, %v), want (true, nil)", ok, err)
+			t.Fatalf("deliveries.Match sent = (%v, %v), want (true, nil)", ok, err)
 		}
 		return nil
 	}))
@@ -633,9 +648,9 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 
 	dir := t.TempDir()
 	outageAddr := freeAddress(t)
-	outageCfgPath := writeJSONFile(t, dir, "outage-mail-source.yaml", mailserver.Config{
-		Postgres: s.cluster.Config("invitations_app"),
-		RPC: mailserver.ServerConfig{
+	outageCfgPath := writeJSONFile(t, dir, "outage-mail-source.yaml", pgpeer.Config{
+		Postgres: s.cluster.Config("invitations_reader"),
+		RPC: peerapi.Config{
 			Server: service.Server{ListenOn: outageAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{
 				CAFile:   filepath.Join(s.certDir, "ca.pem"),
@@ -645,17 +660,16 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 			AllowedPeers: []string{"mail-worker.test"},
 		},
 	})
-	outageConn, err := rpcclient.ConnectWorkerTLS("invitations", 64<<10,
-		rpcclient.Target{Target: outageAddr, TimeoutMillis: 1500},
-		peer.TLS{
+	cmd := resendremote.Command("mail", "worker.yaml", "invitations", invmailv1.NewInvitationsMailServiceClient, mailsource.Prepare)
+	cfg := resendremote.Config{
+		Mail:   s.mailSrv.config("Invitations <no-reply@example.test>"),
+		Source: resendremote.SourceConfig{Target: outageAddr, ServerName: "invitations-mail.test", TimeoutMillis: 1500},
+		WorkloadTLS: peer.TLS{
 			CAFile:   filepath.Join(s.certDir, "ca.pem"),
 			CertFile: filepath.Join(s.certDir, "mail-worker.test.pem"),
 			KeyFile:  filepath.Join(s.certDir, "mail-worker.test.key"),
 		},
-		"invitations-mail.test",
-	)
-	check(t, err)
-	t.Cleanup(func() { _ = outageConn.Close() })
+	}
 
 	s.runSubscriberUntil(t, `SELECT EXISTS(SELECT FROM app.inbox WHERE event_id=$1)
 		AND EXISTS(SELECT FROM app.mail_deliveries WHERE source_id=$2 AND status='pending')`, rpcDownEventID, rpcDownID)
@@ -663,11 +677,17 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 	callsBeforeRPCDown := s.mailSrv.callsTotal()
 	signals := make(chan func(context.Context) bool, 1)
 	done, errFn, stopRun := startBackground(t, ctx, func(runCtx context.Context) error {
-		return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, outageConn, 2, 1500*time.Millisecond, 2*time.Second,
-			func(_ context.Context, ready func(context.Context) bool) error {
-				signals <- ready
-				return nil
-			})
+		runner := jobs.Runner{BeforeIntake: func(_ context.Context, ready func(context.Context) bool) error {
+			signals <- ready
+			return nil
+		}}
+		return runner.RunWithPool(runCtx, s.mailWorkerPool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+			assemble, err := cmd.Prepare(startup, cfg, life)
+			if err != nil {
+				return nil, err
+			}
+			return assemble(startup, pool, life)
+		})
 	})
 	awaitSQLOrDone(t, ctx, s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, `SELECT d.status='pending'
 		AND d.last_error_code='mail_source_unavailable' AND d.attempt_count>=1

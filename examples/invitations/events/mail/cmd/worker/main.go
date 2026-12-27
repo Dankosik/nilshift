@@ -1,18 +1,12 @@
 package main
 
 import (
-	"example.com/backend/examples/invitations/events/mail/worker"
-	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/telemetry"
+	"example.com/backend/examples/invitations/events/mail/source"
+	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
+	"example.com/backend/internal/platform/resendremote"
 )
 
 func main() {
-	jobs.Command[worker.Config]{
-		Owner:      "mail",
-		ConfigFile: "examples/invitations/events/mail/cmd/worker/worker.yaml",
-		Postgres:   func(c *worker.Config) postgres.Config { return c.Postgres },
-		Telemetry:  func(c *worker.Config) *telemetry.Config { return c.Telemetry },
-		Run:        worker.RunWithConfig,
-	}.Main()
+	resendremote.Command("mail", "examples/invitations/events/mail/cmd/worker/worker.yaml",
+		"invitations", invmailv1.NewInvitationsMailServiceClient, source.Prepare).Main()
 }

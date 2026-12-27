@@ -1,38 +1,43 @@
-package payworker
+package testgateway
 
 import (
 	"context"
 	"errors"
 	"os"
 	"strings"
+
+	payworker "example.org/acme/internal/platform/paymentworker"
+	"example.org/acme/internal/platform/proc"
 )
 
-type DemoGateway struct{}
+type Gateway struct{}
 
-func (DemoGateway) Charge(_ context.Context, req ChargeRequest) (ChargeResult, error) {
+func (Gateway) Charge(_ context.Context, req payworker.ChargeRequest) (payworker.ChargeResult, error) {
 	return recordCall("charge", req.PaymentID)
 }
 
-func (DemoGateway) Status(_ context.Context, id string) (ChargeResult, bool, error) {
+func (Gateway) Status(_ context.Context, id string) (payworker.ChargeResult, bool, error) {
 	result, err := recordCall("status", id)
 	if err != nil {
-		return ChargeResult{}, false, err
+		return payworker.ChargeResult{}, false, err
 	}
 	calls, err := os.ReadFile("provider.log")
 	if err != nil || !strings.HasPrefix(string(calls), "charge "+id+"\n") {
-		return ChargeResult{}, false, err
+		return payworker.ChargeResult{}, false, err
 	}
 	return result, true, nil
 }
 
-func recordCall(operation, id string) (ChargeResult, error) {
+func recordCall(operation, id string) (payworker.ChargeResult, error) {
 	log, err := os.OpenFile("provider.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return ChargeResult{}, err
+		return payworker.ChargeResult{}, err
 	}
 	_, err = log.WriteString(operation + " " + id + "\n")
 	if err := errors.Join(err, log.Close()); err != nil {
-		return ChargeResult{}, err
+		return payworker.ChargeResult{}, err
 	}
-	return ChargeResult{Status: StatusSucceeded, ProviderName: "testpay", ProviderChargeID: "chg_" + id}, nil
+	return payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "testpay", ProviderChargeID: "chg_" + id}, nil
 }
+
+func Open(context.Context, *proc.Scope) (payworker.Gateway, error) { return Gateway{}, nil }

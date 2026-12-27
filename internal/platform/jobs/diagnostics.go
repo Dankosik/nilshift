@@ -1,0 +1,55 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/worker"
+)
+
+type StartupDiagnostic struct {
+	Text           string
+	LifecycleError error
+}
+
+func StartupReason(err error) string {
+	if diagnostic, ok := KnownStartupReason(err); ok {
+		return diagnostic.Text
+	}
+	return ErrStartup.Error()
+}
+
+func KnownStartupReason(err error) (StartupDiagnostic, bool) {
+	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
+		return KnownStartupReason(failure.Primary)
+	}
+	if shutdown := proc.ShutdownCause(err, ErrDrainTimeout); shutdown != nil {
+		return StartupDiagnostic{Text: shutdown.Error(), LifecycleError: shutdown}, true
+	}
+	for _, lifecycleErr := range []error{proc.ErrAssembly, proc.ErrRegistration} {
+		if errors.Is(err, lifecycleErr) {
+			return StartupDiagnostic{Text: lifecycleErr.Error(), LifecycleError: lifecycleErr}, true
+		}
+	}
+	if diagnostic, ok := configerr.Diagnostic(err); ok {
+		return StartupDiagnostic{Text: diagnostic}, true
+	}
+	switch {
+	case errors.Is(err, ErrRegistry):
+		return StartupDiagnostic{Text: ErrRegistry.Error()}, true
+	case errors.Is(err, ErrUnknownKind):
+		return StartupDiagnostic{Text: "job_kind_unregistered, restore a worker with compatible job decoders and queue bindings before retrying"}, true
+	case errors.Is(err, ErrAccess):
+		return StartupDiagnostic{Text: ErrAccess.Error()}, true
+	case errors.Is(err, context.Canceled):
+		return StartupDiagnostic{Text: "startup_canceled"}, true
+	case errors.Is(err, context.DeadlineExceeded):
+		return StartupDiagnostic{Text: "startup_timeout"}, true
+	case errors.Is(err, ErrStartup), errors.Is(err, worker.ErrStartup):
+		return StartupDiagnostic{Text: ErrStartup.Error()}, true
+	default:
+		return StartupDiagnostic{}, false
+	}
+}

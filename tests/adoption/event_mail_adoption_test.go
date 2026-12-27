@@ -31,11 +31,12 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 	dir := t.TempDir()
 	binDir := t.TempDir()
 	platform := append(invitationPlatform(),
-		"event", "outbox/record", "outbox/relay",
-		"httpclient", "inbox/consume", "inbox/runner", "jetstream", "jobs", "mail", "peer", "worker",
+		"event", "outbox/record", "outbox/outboxjob", "outbox/relay",
+		"httpclient", "inbox/consume", "inbox/runner", "inboxmail", "jetstream", "jobs", "mail",
+		"peerapi", "pgpeer", "resendremote", "worker",
 	)
 	product := []string{
-		"api", "cmd", "internal", "migrations",
+		"api", "cmd", "internal", "notice", "migrations",
 		"events/cmd", "events/api", "events/contract", "events/producer",
 		"events/worker", "events/migrations", "events/mail", "jobs/intent", "jobs/prepare",
 		"rpc/api", "rpc/mailserver",
@@ -57,7 +58,7 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/inbox/runner", Test: "TestExecuteReleasesStopAndClassifiesReasons"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/worker", Test: "TestRunLifecycleAndDrainTimeoutLeakGuard"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/" + productService + "/events/contract", Test: "TestCreatedContract"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/" + productService + "/events/mail/worker", Test: "TestPrepareRemoteOutcomes"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/" + productService + "/events/mail/source", Test: "TestPrepareRemoteOutcomes"},
 	)
 
 	verifyAdoptedCommands(t, dir, binDir, []adoptedCommandSpec{
@@ -143,7 +144,11 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 	cluster.Prepare(t, "mail", "worker")
 	for _, owner := range []string{"invitations", "mail"} {
 		migrate := filepath.Join(binDir, owner+"-migrate")
-		runAdoptedMigrate(t, migrate, dir, cluster.Config(owner+"_migrator"), "applied=3")
+		applied := "applied=3"
+		if owner == "invitations" {
+			applied = "applied=4"
+		}
+		runAdoptedMigrate(t, migrate, dir, cluster.Config(owner+"_migrator"), applied)
 		runAdoptedMigrate(t, migrate, dir, cluster.Config(owner+"_migrator"), "applied=0")
 	}
 	invitations := adoptionAdmin(t, cluster, "invitations")

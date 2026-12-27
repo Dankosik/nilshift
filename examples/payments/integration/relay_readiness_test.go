@@ -13,10 +13,10 @@ import (
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
-	"example.com/backend/examples/payments"
 	payrelay "example.com/backend/examples/payments/events/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/relay"
+	payments "example.com/backend/internal/platform/paymentschema"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -92,6 +92,14 @@ func TestPaymentsRelayReadiness(t *testing.T) {
 	exec("UPDATE app.settlement_mode SET mode='events'")
 	if !ready(ctx) {
 		t.Fatal("relay did not recover in events mode")
+	}
+	exec("REVOKE SELECT ON app.payment_facts FROM payments_worker")
+	if ready(ctx) {
+		t.Fatal("relay ready without access to the verified settlement fact")
+	}
+	exec("GRANT SELECT ON app.payment_facts TO payments_worker")
+	if !ready(ctx) {
+		t.Fatal("relay did not recover access to settlement facts")
 	}
 	exec(revoke)
 	if ready(ctx) {

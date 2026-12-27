@@ -34,7 +34,11 @@ func TestNewProtectedRejectsFIFOWithoutBlocking(t *testing.T) {
 	}
 	authMW := func(next http.Handler) http.Handler { return next }
 	authReady := func(context.Context) bool { return true }
-	if _, err := web.NewWithAuth(t.Context(), httpsCfg, http.NewServeMux(), authMW, authReady, web.WithTLS(validFiles)); err != nil {
+	prepared, err := web.PrepareTLS(validFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := web.NewWithAuth(t.Context(), httpsCfg, http.NewServeMux(), authMW, authReady, prepared); err != nil {
 		t.Fatalf("NewWithAuth(valid TLS) = %v", err)
 	}
 	for _, tc := range []struct {
@@ -47,16 +51,16 @@ func TestNewProtectedRejectsFIFOWithoutBlocking(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
-				_, err := web.NewWithAuth(t.Context(), httpsCfg, http.NewServeMux(), authMW, authReady, web.WithTLS(tc.files))
+				_, err := web.PrepareTLS(tc.files)
 				done <- err
 			}()
 			select {
 			case err := <-done:
 				if !errors.Is(err, web.ErrConfig) || errors.Is(err, web.ErrTrust) {
-					t.Fatalf("New(%s) = %v, want ErrConfig", tc.name, err)
+					t.Fatalf("PrepareTLS(%s) = %v, want ErrConfig", tc.name, err)
 				}
 			case <-time.After(time.Second):
-				t.Fatalf("New(%s) blocked instead of refusing non-regular file", tc.name)
+				t.Fatalf("PrepareTLS(%s) blocked instead of refusing non-regular file", tc.name)
 			}
 		})
 	}

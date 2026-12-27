@@ -8,6 +8,7 @@ import (
 
 	"example.com/backend/examples/booking/internal/api"
 	"example.com/backend/examples/booking/internal/handler"
+	"example.com/backend/examples/booking/internal/ownerapi"
 	"example.com/backend/examples/booking/internal/svc"
 	"example.com/backend/internal/platform/cursor"
 )
@@ -23,7 +24,7 @@ type Binding struct {
 
 func For(member svc.Staff) Binding {
 	return Binding{
-		Operation: api.OperationListReservations,
+		Operation: ownerapi.OperationListReservations,
 		Order:     "reservation_id:asc:v1",
 		Account:   member.ID,
 		Office:    member.Office,
@@ -35,32 +36,32 @@ type Reservations struct {
 	Cursors *cursor.Codec[uuid.UUID, Binding]
 }
 
-func (p Reservations) List(ctx context.Context, member svc.Staff, size int, token string) (api.ReservationPage, error) {
+func (p Reservations) List(ctx context.Context, member svc.Staff, size int, token string) (ownerapi.ReservationPage, error) {
 	binding := For(member)
 	var after *uuid.UUID
 	if token != "" {
 		if len(token) > maxTokenLength {
-			return api.ReservationPage{}, handler.ErrInvalidCursor
+			return ownerapi.ReservationPage{}, handler.ErrInvalidCursor
 		}
 		id, err := p.Cursors.Open(token, binding)
 		if errors.Is(err, cursor.ErrInvalid) {
-			return api.ReservationPage{}, handler.ErrInvalidCursor
+			return ownerapi.ReservationPage{}, handler.ErrInvalidCursor
 		}
 		if err != nil {
-			return api.ReservationPage{}, err
+			return ownerapi.ReservationPage{}, err
 		}
 		after = &id
 	}
 	rows, err := p.Store.ListReservations(ctx, member, after, size+1)
 	if err != nil {
-		return api.ReservationPage{}, err
+		return ownerapi.ReservationPage{}, err
 	}
-	var page api.ReservationPage
+	var page ownerapi.ReservationPage
 	if len(rows) > size {
 		rows = rows[:size]
 		next, err := p.Cursors.Issue(rows[size-1].ID, binding, time.Now().Add(15*time.Minute))
 		if err != nil || len(next) > maxTokenLength {
-			return api.ReservationPage{}, cursor.ErrIssue
+			return ownerapi.ReservationPage{}, cursor.ErrIssue
 		}
 		page.NextPageToken = &next
 	}

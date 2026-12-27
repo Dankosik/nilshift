@@ -48,25 +48,35 @@ type Config struct {
 }
 
 func (c Config) Validate() error {
-	if !c.Enabled {
-		return nil
-	}
 	_, err := c.validateAndLoadRoots()
 	return err
 }
 
-func (c Config) validateAndLoadRoots() (*x509.CertPool, error) {
+func (c Config) ValidateSettings() error {
+	if !c.Enabled {
+		return nil
+	}
 	if _, _, err := endpoint.Target(c.Endpoint); err != nil {
-		return nil, ErrConfig.Field("Endpoint", configerr.Invalid)
+		return ErrConfig.Field("Endpoint", configerr.Invalid)
 	}
 	if c.CAFile == tlsroots.System {
-		return nil, fmt.Errorf("explicit trust roots required: %w", ErrConfig.Field("CAFile", configerr.Unsupported))
+		return fmt.Errorf("explicit trust roots required: %w", ErrConfig.Field("CAFile", configerr.Unsupported))
 	}
 	if math.IsNaN(c.SampleRatio) || c.SampleRatio <= 0 || c.SampleRatio > 1 {
-		return nil, fmt.Errorf("must be in (0, 1]: %w", ErrConfig.Field("SampleRatio", configerr.OutOfRange))
+		return fmt.Errorf("must be in (0, 1]: %w", ErrConfig.Field("SampleRatio", configerr.OutOfRange))
 	}
 	if c.ExportIntervalMillis != 0 && (c.ExportIntervalMillis < 100 || c.ExportIntervalMillis > 60000) {
-		return nil, fmt.Errorf("must be 0 or 100..60000: %w", ErrConfig.Field("ExportIntervalMillis", configerr.OutOfRange))
+		return fmt.Errorf("must be 0 or 100..60000: %w", ErrConfig.Field("ExportIntervalMillis", configerr.OutOfRange))
+	}
+	if c.CAFile == "" {
+		return ErrConfig.Field("CAFile", configerr.Invalid)
+	}
+	return nil
+}
+
+func (c Config) validateAndLoadRoots() (*x509.CertPool, error) {
+	if err := c.ValidateSettings(); err != nil || !c.Enabled {
+		return nil, err
 	}
 	roots, err := tlsroots.LoadFile(c.CAFile)
 	if err != nil {
@@ -89,18 +99,35 @@ func Start(ctx context.Context, serviceName string, cfg Config) (*Handle, error)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	start, err := Prepare(serviceName, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return start(ctx)
+}
+
+func Prepare(serviceName string, cfg Config) (func(context.Context) (*Handle, error), error) {
 	if !ValidServiceName(serviceName) {
 		return nil, ErrConfig.Field("ServiceName", configerr.Invalid)
+	}
+	roots, err := cfg.validateAndLoadRoots()
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) (*Handle, error) {
+		return startPrepared(ctx, serviceName, cfg, roots)
+	}, nil
+}
+
+func startPrepared(ctx context.Context, serviceName string, cfg Config, roots *x509.CertPool) (*Handle, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if !cfg.Enabled {
 		tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
 		otel.SetTracerProvider(tp)
 		oteltrace.Configure()
 		return &Handle{tracerProvider: tp}, nil
-	}
-	roots, err := cfg.validateAndLoadRoots()
-	if err != nil {
-		return nil, err
 	}
 	tel := &Handle{client: newCollectorClient(roots)}
 	if err := tel.startExport(ctx, serviceName, cfg); err != nil {
@@ -197,11 +224,11 @@ func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config
 	return nil
 }
 
-func (h *Handle) Shutdown(timeout time.Duration) error {
+func (h *Handle) Shutdown(ctx context.Context, timeout time.Duration) error {
 	if h == nil {
 		return nil
 	}
-	h.shutdownOnce.Do(func() { h.shutdownErr = h.shutdown(context.Background(), timeout) })
+	h.shutdownOnce.Do(func() { h.shutdownErr = h.shutdown(ctx, timeout) })
 	return h.shutdownErr
 }
 

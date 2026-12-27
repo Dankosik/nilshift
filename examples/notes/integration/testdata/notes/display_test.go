@@ -25,9 +25,11 @@ import (
 	"example.com/backend/examples/notes/internal/display"
 	"example.com/backend/examples/notes/internal/notes"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/valkeyview"
 )
 
 type displayNote struct {
@@ -39,8 +41,8 @@ type displayNote struct {
 func displayCounts(t *testing.T, metrics map[string]metricdata.Metrics) map[string]int64 {
 	t.Helper()
 	events := map[string]int64{}
-	for _, point := range oteltest.IntSumPoints(t, metrics, "notes_display_events_total") {
-		event, _ := point.Attributes.Value("display.event")
+	for _, point := range oteltest.IntSumPoints(t, metrics, "shared_read_events_total") {
+		event, _ := point.Attributes.Value("view.event")
 		events[event.AsString()] = point.Value
 	}
 	return events
@@ -136,9 +138,9 @@ func (p *previewTrace) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook
 	}
 }
 
-func (p *previewTrace) show(t *testing.T, ctx context.Context, v *display.Preview, id int64, want display.Note, wantErr error, events string) {
+func (p *previewTrace) show(t *testing.T, ctx context.Context, v *display.View, id int64, want display.Note, wantErr error, events string) {
 	t.Helper()
-	got, err := v.Show(ctx, id, func() bool { return true })
+	got, err := v.Get(ctx, id)
 	observed := p.takeEvents()
 	if got != want || !errors.Is(err, wantErr) || strings.Join(observed, " ") != events {
 		t.Fatalf("unexpected display outcome %T, matching note=%t, observed steps=%v", err, got == want, observed)
@@ -150,7 +152,7 @@ type previewEnv struct {
 	reader   *pgxpool.Pool
 	observer *pgx.Conn
 	notes    store
-	cache    *goredis.Client
+	cache    *observedCache
 	witness  *goredis.Client
 	admin    *goredis.Client
 	trace    *previewTrace
@@ -158,17 +160,72 @@ type previewEnv struct {
 	after    display.Note
 }
 
-func newDisplayCache(t *testing.T) *goredis.Client {
+type observedCache struct {
+	*goredis.Client
+	managed *valkeyview.Client
+}
+
+func assemble(t *testing.T, build func(*proc.Scope) error) {
 	t.Helper()
-	c, err := redis.NewClient(redis.Config{
+	r, err := proc.Assemble(build)
+	t.Cleanup(func() {
+		ctx, cancel := cleanupContext(t)
+		defer cancel()
+		if err := r.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testStore(t *testing.T, pool *pgxpool.Pool) store {
+	t.Helper()
+	var s store
+	assemble(t, func(life *proc.Scope) error {
+		var err error
+		s, err = postgresNotes(life, pool)
+		return err
+	})
+	return s
+}
+
+func testView(t *testing.T, s store, c *observedCache) *display.View {
+	t.Helper()
+	var cache *valkeyview.Client
+	if c != nil {
+		cache = c.managed
+	}
+	v, err := display.New(s.source, cache, display.DatabaseKey, s.readDisplay, func(ctx context.Context, _ int64) error {
+		if reader, ok := ctx.(*subscriptionContext); ok && reader.revoked.Load() {
+			return display.ErrPermission
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func attachCache(t *testing.T, cfg *redis.Config) *observedCache {
+	t.Helper()
+	var cache *valkeyview.Client
+	assemble(t, func(life *proc.Scope) error {
+		var err error
+		cache, err = display.Attach(life, cfg)
+		return err
+	})
+	return &observedCache{cache.Raw(), cache}
+}
+
+func newDisplayCache(t *testing.T) *observedCache {
+	t.Helper()
+	return attachCache(t, &redis.Config{
 		Address: "127.0.0.1:6380", User: "notes_display", MaxConns: 1,
 		PasswordFile: "/run/probe/notes_display", CAFile: "/run/probe/ca.crt",
 	})
-	if err != nil {
-		t.Fatal("cache configuration failed")
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	return c
 }
 
 func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
@@ -220,7 +277,7 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 		defer conn.Release()
 	}
 	trace.reset()
-	notes := postgresNotes(reader)
+	notes := testStore(t, reader)
 	cache, witness := newDisplayCache(t), newDisplayCache(t)
 	adminOpts := *witness.Options()
 	adminPassword, err := os.ReadFile("/run/probe/valkey_admin")
@@ -237,12 +294,12 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 	trace.setReader(reader)
 	cache.AddHook(trace)
 	return &previewEnv{
-		writer:   postgresNotes(writer),
+		writer:   testStore(t, writer),
 		reader:   reader,
 		observer: observer,
 		notes:    notes,
 		cache:    cache,
-		witness:  witness,
+		witness:  witness.Client,
 		admin:    admin,
 		trace:    trace,
 		before:   display.Note{Title: "before", Revision: 1},
@@ -281,7 +338,7 @@ func TestPreview(t *testing.T) {
 func checkCommands(t *testing.T, metrics map[string]metricdata.Metrics, want map[string]uint64) {
 	t.Helper()
 	got := map[string]uint64{}
-	for _, point := range oteltest.HistogramPoints(t, metrics, "notes_cache_command_duration_seconds") {
+	for _, point := range oteltest.HistogramPoints(t, metrics, "valkey_command_duration_seconds") {
 		cmd, _ := point.Attributes.Value("cache.command")
 		outcome, _ := point.Attributes.Value("cache.outcome")
 		if point.Attributes.Len() != 2 || point.Sum <= 0 {
@@ -295,7 +352,7 @@ func checkCommands(t *testing.T, metrics map[string]metricdata.Metrics, want map
 }
 
 func (e *previewEnv) canceledRename(t *testing.T, ctx context.Context) {
-	view := e.notes.Preview(e.cache, nil)
+	view := testView(t, e.notes, e.cache)
 	editor := e.writer
 	editor.Invalidate = view.Invalidate
 	edit := notes.Edit{ID: 142, Expected: 1, Op: [16]byte{142}, Title: "after"}
@@ -343,7 +400,7 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 	prior := display.Note{Title: "before", Revision: 7}
 	current := display.Note{Title: "after", Revision: 8}
 	edit := notes.Edit{ID: 140, Expected: 7, Op: [16]byte{140}, Title: "after"}
-	view := e.notes.Preview(e.cache, nil)
+	view := testView(t, e.notes, e.cache)
 	editor := e.writer
 	editor.Invalidate = view.Invalidate
 	e.trace.reset()
@@ -395,7 +452,7 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := serveNotes(t, &ServiceContext{Config: cfg, Notes: editor, Preview: view, allowed: func() bool { return true }})
+	server := serveNotes(t, &ServiceContext{Config: cfg, Notes: editor, Display: view, allowed: func() bool { return true }})
 	defer server.Close()
 	expectHTTP(t, server, "/v1/notes/rename", `{"id":140,"expected":7,"title":"from-stale","op":"0c836250-c340-4b2a-9e48-ffde4cac1191"}`, http.StatusConflict, "version_conflict")
 	var intact bool
@@ -425,7 +482,7 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 	e.trace.show(t, ctx, view, 140, current, nil, "get source set")
 }
 
-func unavailableCache(t *testing.T) *goredis.Client {
+func unavailableCache(t *testing.T) *observedCache {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -433,15 +490,10 @@ func unavailableCache(t *testing.T) *goredis.Client {
 	}
 	deadAddr := ln.Addr().String()
 	_ = ln.Close()
-	deadCache, err := redis.NewClient(redis.Config{
+	return attachCache(t, &redis.Config{
 		Address: deadAddr, User: "notes_display", MaxConns: 1,
 		PasswordFile: "/run/probe/notes_display", CAFile: "/run/probe/ca.crt",
 	})
-	if err != nil {
-		t.Fatal("unavailable cache client setup failed")
-	}
-	t.Cleanup(func() { _ = deadCache.Close() })
-	return deadCache
 }
 
 func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
@@ -455,7 +507,7 @@ func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
 		metrics := oteltest.CollectMetrics(t, reader)
 		checkCommands(t, metrics, map[string]uint64{"get/timeout": 3, "get/invalid": 2, "get/miss": 1, "get/hit": 2, "set/ok": 1})
 		counts := displayCounts(t, metrics)
-		if !maps.Equal(counts, map[string]int64{"reader": 8, "load": 6, "source": 3, "postgres_rejected": 3}) || e.reads(t, ctx)-before != 3 {
+		if !maps.Equal(counts, map[string]int64{"reader": 8, "load": 6, "source": 3, "source_rejected": 3}) || e.reads(t, ctx)-before != 3 {
 			t.Fatalf("expected three SELECT statements during recovery, got %v", counts)
 		}
 	})
@@ -480,8 +532,8 @@ func (e *previewEnv) pools(t *testing.T, ctx context.Context) {
 		t.Fatal("cache seed failed")
 	}
 	e.trace.reset()
-	source := postgresNotes(single)
-	view := source.Preview(e.cache, nil)
+	source := testStore(t, single)
+	view := testView(t, source, e.cache)
 	busy, err := single.Acquire(ctx)
 	if err != nil {
 		t.Fatal("could not borrow the database connection")

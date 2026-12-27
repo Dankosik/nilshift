@@ -12,10 +12,9 @@ import (
 	"example.com/backend/internal/platform/service/budget"
 )
 
-const (
-	acquireTimeout = 50 * time.Millisecond
-	readBudget     = 450 * time.Millisecond
-)
+const readBudget = 450 * time.Millisecond
+
+var writes = postgres.DefaultWriteBudget()
 
 var (
 	ErrPermission  = errors.New("note permission denied")
@@ -29,14 +28,12 @@ type Notes struct {
 }
 
 func (n Notes) db() postgres.Operation {
-	return postgres.Operation{
-		Pool:           n.DB,
-		Message:        "notes postgres",
-		MapError:       mapNoteError,
-		MapCommit:      mapNoteCommit,
-		AcquireTimeout: acquireTimeout,
-		CommitReserve:  renameCommitReserve,
-	}
+	return writes.Operation(postgres.Observer{
+		Pool:      n.DB,
+		Message:   "notes postgres",
+		MapError:  mapNoteError,
+		MapCommit: mapNoteCommit,
+	})
 }
 
 func (n Notes) Check(ctx context.Context) error {

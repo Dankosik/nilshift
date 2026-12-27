@@ -4,13 +4,8 @@ AND has_column_privilege('attachments_app', 'app.account', 'lock_anchor', 'UPDAT
 AND has_column_privilege('attachments_app', 'app.ticket_member', 'lock_anchor', 'UPDATE')
 AND has_table_privilege('attachments_app', 'app.attachment_upload', 'SELECT')
 AND NOT has_table_privilege('attachments_app', 'app.attachment_upload', 'DELETE,TRUNCATE')
-AND NOT has_table_privilege('attachments_worker', 'app.attachment_upload', 'DELETE,TRUNCATE')
-AND has_table_privilege('attachments_worker', 'app.attachment_scan', 'SELECT')
-AND NOT has_table_privilege('attachments_worker', 'app.attachment_scan', 'INSERT,DELETE,TRUNCATE')
-AND NOT has_table_privilege('attachments_app', 'app.attachment_scan', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
-AND (SELECT bool_and(has_column_privilege('attachments_worker', attrelid, attnum, 'UPDATE') = (attname <> 'singleton'))
-    FROM pg_catalog.pg_attribute
-    WHERE attrelid = 'app.attachment_scan'::regclass AND attnum > 0 AND NOT attisdropped)
+AND NOT has_table_privilege('attachments_worker', 'app.attachment_upload', 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
+AND NOT has_any_column_privilege('attachments_worker', 'app.attachment_upload', 'REFERENCES')
 AND EXISTS (
     SELECT FROM pg_catalog.pg_trigger
     WHERE tgrelid = 'app.attachment_upload'::regclass AND tgname = 'upload_transition' AND tgenabled = 'O'

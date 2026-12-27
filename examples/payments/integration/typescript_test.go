@@ -11,9 +11,9 @@ import (
 	"testing"
 	"uuid"
 
-	"example.com/backend/examples/payments"
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
+	payments "example.com/backend/internal/platform/paymentschema"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/pgtest"

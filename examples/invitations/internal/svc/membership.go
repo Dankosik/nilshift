@@ -2,14 +2,9 @@ package svc
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
-	"io"
-	"log/slog"
-	"net"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
@@ -20,69 +15,6 @@ const membershipSQL = `SELECT active, can_invite, can_read_invitations
 	FROM app.team_members WHERE team_id=$1 AND account_id=$2`
 
 const lockMembershipSQL = membershipSQL + " FOR SHARE"
-
-type sourceTimeoutError struct{}
-
-func (sourceTimeoutError) Error() string { return "timeout" }
-func (sourceTimeoutError) Timeout() bool { return true }
-
-type sourceFailureError struct {
-	sentinel error
-	cause    error
-}
-
-func (e sourceFailureError) Error() string {
-	return e.sentinel.Error()
-}
-
-func (e sourceFailureError) GoString() string {
-	return e.sentinel.Error()
-}
-
-func (e sourceFailureError) LogValue() slog.Value {
-	return slog.StringValue(e.sentinel.Error())
-}
-
-func (e sourceFailureError) Unwrap() []error {
-	if e.cause == nil {
-		return []error{e.sentinel}
-	}
-	return []error{e.sentinel, e.cause}
-}
-
-func scrubSourceCause(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, postgres.ErrAcquireTimeout):
-		return postgres.ErrAcquireTimeout
-	case errors.Is(err, context.DeadlineExceeded):
-		return context.DeadlineExceeded
-	case pgconn.Timeout(err):
-		return sourceTimeoutError{}
-	case errors.Is(err, postgres.ErrTarget):
-		return postgres.ErrTarget
-	case errors.Is(err, pgconn.ErrConnClosed):
-		return pgconn.ErrConnClosed
-	case errors.Is(err, io.EOF):
-		return io.EOF
-	case errors.Is(err, io.ErrUnexpectedEOF):
-		return io.ErrUnexpectedEOF
-	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil && pg.Code != "" {
-		return &pgconn.PgError{Code: pg.Code}
-	}
-	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return &tls.CertificateVerificationError{}
-	}
-	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
-		return pgconn.ErrConnClosed
-	}
-	if _, ok := errors.AsType[net.Error](err); ok {
-		return pgconn.ErrConnClosed
-	}
-	return nil
-}
 
 func CheckMembership(ctx context.Context, db *pgxpool.Pool) error {
 	_, err := db.Exec(ctx, lockMembershipSQL+" LIMIT 0", nil, nil)
@@ -132,20 +64,8 @@ func membershipReadError(ctx context.Context, err error) error {
 }
 
 func sourceError(ctx context.Context, err error) error {
-	if err == nil {
-		return nil
+	if errors.Is(err, ErrDependencyTimeout) && ctx.Err() == nil {
+		return ErrSourceTimeout
 	}
-	kind, _ := postgres.Classify(ctx, err)
-	switch {
-	case kind == postgres.Canceled:
-		return context.Canceled
-	case kind == postgres.Timeout, errors.Is(err, ErrDependencyTimeout):
-		cause := scrubSourceCause(err)
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			cause = context.DeadlineExceeded
-		}
-		return sourceFailureError{sentinel: ErrSourceTimeout, cause: cause}
-	default:
-		return sourceFailureError{sentinel: ErrSourceUnavailable, cause: scrubSourceCause(err)}
-	}
+	return postgres.SourceFailure(ctx, err, ErrSourceTimeout, ErrSourceUnavailable)
 }

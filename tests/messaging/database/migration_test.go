@@ -138,7 +138,7 @@ func TestRiverMigration(t *testing.T) {
 	assert(t, admin, "SELECT count(*)=8 AND bool_and(line='main') FROM app.river_migration")
 	assert(t, admin, "SELECT array_agg(version ORDER BY version)=ARRAY[1,2,3]::bigint[] FROM migrations.applied_checksums")
 	sql(t, admin, "REVOKE SELECT ON app.request_receipt FROM orders_app")
-	migration(t, run(t), "migration_postconditions")
+	migration(t, run(t), `migration_postconditions check=Base.VerifySQL cause="expected true"`)
 	sql(t, admin, "GRANT SELECT ON app.request_receipt TO orders_app")
 	migration(t, run(t), "applied=0")
 
@@ -405,6 +405,26 @@ func TestPlatformSnapshots(t *testing.T) {
 		}
 		sql(t, admin, "REVOKE "+drift+" FROM service_app")
 	}
+	for _, drift := range []struct{ breakSQL, repairSQL string }{
+		{"ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT", "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at SET DEFAULT clock_timestamp()"},
+		{"ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey, ADD PRIMARY KEY (tenant_id, operation, idempotency_key)", "ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey, ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)"},
+		{"ALTER TABLE app.inbox DROP CONSTRAINT inbox_pkey, ADD PRIMARY KEY (event_id)", "ALTER TABLE app.inbox DROP CONSTRAINT inbox_pkey, ADD PRIMARY KEY (logical_consumer, event_id)"},
+		{"ALTER TABLE app.inbox ALTER COLUMN applied_at DROP DEFAULT", "ALTER TABLE app.inbox ALTER COLUMN applied_at SET DEFAULT clock_timestamp()"},
+		{"ALTER TABLE app.inbox_quarantine ALTER COLUMN quarantine_id DROP DEFAULT", "ALTER TABLE app.inbox_quarantine ALTER COLUMN quarantine_id SET DEFAULT gen_random_uuid()"},
+		{"ALTER TABLE app.inbox_quarantine ALTER COLUMN first_seen_at DROP DEFAULT", "ALTER TABLE app.inbox_quarantine ALTER COLUMN first_seen_at SET DEFAULT clock_timestamp()"},
+		{"ALTER TABLE app.inbox_quarantine ALTER COLUMN last_seen_at SET DEFAULT now()", "ALTER TABLE app.inbox_quarantine ALTER COLUMN last_seen_at SET DEFAULT clock_timestamp()"},
+		{"ALTER TABLE app.inbox_quarantine ALTER COLUMN attempt_count SET DEFAULT 0", "ALTER TABLE app.inbox_quarantine ALTER COLUMN attempt_count SET DEFAULT 1"},
+		{"ALTER TABLE app.inbox_quarantine ALTER COLUMN resolution_state SET DEFAULT 'resolved_discarded'", "ALTER TABLE app.inbox_quarantine ALTER COLUMN resolution_state SET DEFAULT 'investigating'"},
+		{"ALTER TABLE app.inbox_quarantine RENAME COLUMN stream_sequence TO seq", "ALTER TABLE app.inbox_quarantine RENAME COLUMN seq TO stream_sequence"},
+		{"ALTER TABLE app.inbox_quarantine RENAME COLUMN original_payload TO body", "ALTER TABLE app.inbox_quarantine RENAME COLUMN body TO original_payload"},
+		{"DROP INDEX app.identity_sessions_logout", "CREATE INDEX identity_sessions_logout ON app.identity_sessions (issuer, client_id, sid)"},
+	} {
+		sql(t, admin, drift.breakSQL)
+		if n, err := migrate.Run(t.Context(), o); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+			t.Errorf("accepted schema drift %s: applied=%d err=%v", drift.breakSQL, n, err)
+		}
+		sql(t, admin, drift.repairSQL)
+	}
 	if n, err := migrate.Run(t.Context(), o); n != 0 || err != nil {
 		t.Fatalf("repeat: applied=%d err=%v", n, err)
 	}
@@ -450,13 +470,13 @@ func TestLocalMailPrivilegesUpgrade(t *testing.T) {
 			assert(t, worker, "SELECT count(*)=1 AND bool_and(status='pending') FROM app.mail_deliveries")
 			migration(t, run(), "applied=0")
 			admin := connect(t, c.AdminDSN(owner))
-			for _, change := range []struct{ breakGrant, restore string }{
-				{"REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM " + owner + "_app", "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO " + owner + "_app"},
-				{"REVOKE UPDATE(provider_message_id) ON app.mail_deliveries FROM " + owner + "_worker", "GRANT UPDATE(provider_message_id) ON app.mail_deliveries TO " + owner + "_worker"},
-				{"GRANT INSERT(send_by) ON app.mail_deliveries TO " + owner + "_worker", "REVOKE INSERT(send_by) ON app.mail_deliveries FROM " + owner + "_worker"},
+			for _, change := range []struct{ breakGrant, restore, want string }{
+				{"REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM " + owner + "_app", "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO " + owner + "_app", `migration_postconditions check=SchemaVerifySQL[0] cause="expected true"`},
+				{"REVOKE UPDATE(provider_message_id) ON app.mail_deliveries FROM " + owner + "_worker", "GRANT UPDATE(provider_message_id) ON app.mail_deliveries TO " + owner + "_worker", `migration_postconditions check=SchemaVerifySQL[1] cause="expected true"`},
+				{"GRANT INSERT(send_by) ON app.mail_deliveries TO " + owner + "_worker", "REVOKE INSERT(send_by) ON app.mail_deliveries FROM " + owner + "_worker", `migration_postconditions check=SchemaVerifySQL[1] cause="expected true"`},
 			} {
 				sql(t, admin, change.breakGrant)
-				migration(t, run(), "migration_postconditions")
+				migration(t, run(), change.want)
 				sql(t, admin, change.restore)
 				migration(t, run(), "applied=0")
 			}

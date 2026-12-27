@@ -3,7 +3,7 @@ package intent
 import (
 	"time"
 
-	"example.com/backend/examples/invitations/internal/notice"
+	"example.com/backend/examples/invitations/notice"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
 )
 

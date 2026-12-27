@@ -22,14 +22,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/examples/payments"
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/internal/app"
+	"example.com/backend/examples/payments/internal/demo"
 	"example.com/backend/examples/payments/internal/svc"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
@@ -149,7 +150,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					old.Extra = nil
 					apply(old, 2)
 				} else {
-					apply(opts, 7)
+					apply(opts, 7+tc.wantPublications)
 				}
 
 				db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
@@ -198,7 +199,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				}
 				if installation == "upgrade" {
 					refuse(tc.worker, "job_startup_failed")
-					apply(opts, 5)
+					apply(opts, 5+tc.wantPublications)
 				}
 				apply(opts, 0)
 				if installation == "upgrade" {
@@ -313,18 +314,18 @@ func verifyMismatchedWorker(t *testing.T, pool *pgxpool.Pool, mode, id string) {
 	t.Helper()
 	gw := newStubGateway()
 	gw.chargeFn = func(req payworker.ChargeRequest) (payworker.ChargeResult, error) {
-		return payworker.DemoGateway{}.Charge(t.Context(), req)
+		return demo.Gateway{}.Charge(t.Context(), req)
 	}
-	gw.statusFn = payworker.DemoGateway{}.Status
+	gw.statusFn = demo.Gateway{}.Status
 	wrong := jobregistry.PaymentWorker
 	if mode == "events" {
 		wrong = payworker.LocalWorker
 	}
-	mismatch, err := wrong(pool, 1, gw)
+	mismatch, err := wrong(t.Context(), pool, 1, gw)
 	check(t, err)
 	startup, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if err := mismatch.Run(startup, nil); !errors.Is(err, jobs.ErrAccess) {
+	if err := jobs.Run(startup, pool, mismatch); !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("mismatched worker returned %v, want access refusal", err)
 	}
 	if charges, statuses := gw.counts(id); charges != 0 || statuses != 0 {
@@ -357,7 +358,7 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 		if req.PaymentID == id {
 			return payworker.ChargeResult{}, errors.New("charge accepted but reply lost")
 		}
-		return payworker.DemoGateway{}.Charge(ctx, req)
+		return demo.Gateway{}.Charge(ctx, req)
 	}
 	gw.statusFn = func(_ context.Context, key string) (payworker.ChargeResult, bool, error) {
 		return payworker.ChargeResult{
@@ -368,14 +369,14 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 	if mode == "events" {
 		matching = jobregistry.PaymentWorker
 	}
-	r, err := matching(pool, 1, gw)
+	r, err := matching(ctx, pool, 1, gw)
 	check(t, err)
 	probe := make(chan func(context.Context) bool, 1)
 	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error {
-		return r.Run(ctx, func(_ context.Context, ready func(context.Context) bool) error {
+		return jobs.Runner{BeforeIntake: func(_ context.Context, ready func(context.Context) bool) error {
 			probe <- ready
 			return nil
-		})
+		}}.Run(ctx, pool, r)
 	})
 	await := func(query string, args ...any) {
 		t.Helper()
@@ -486,8 +487,12 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 	}
 	access("GRANT USAGE ON SEQUENCE app.river_job_id_seq TO payments_worker", true)
 	unsettled()
-	access("REVOKE SELECT ON app.payment_facts FROM payments_worker", true)
+	access("REVOKE SELECT ON app.payment_facts FROM payments_worker", false)
 	_, err = pool.Exec(ctx, "SELECT event_id FROM app.payment_facts LIMIT 0")
+	denied(err)
+	access("GRANT SELECT(event_id) ON app.payment_facts TO payments_worker", false)
+	access("GRANT SELECT(payment_id) ON app.payment_facts TO payments_worker", true)
+	_, err = pool.Exec(ctx, "SELECT provider_charge_id FROM app.payment_facts LIMIT 0")
 	denied(err)
 	reconcile(pool, "completed")
 	access("GRANT SELECT ON app.payment_facts TO payments_worker", true)

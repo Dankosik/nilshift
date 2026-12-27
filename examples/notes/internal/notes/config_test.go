@@ -16,6 +16,25 @@ func TestCheckWithoutPool(t *testing.T) {
 	}
 }
 
+func TestRenameDeadlineBeforePostgres(t *testing.T) {
+	c, err := service.Load[bearerapi.Config]("../../etc/notes.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Postgres = postgres.Config{}
+	for _, ms := range []int64{550, 575, 600, 601} {
+		c.TimeoutMillis = ms
+		err := bearerapi.Run(t.Context(), notes.Options(), c, notes.Mount)
+		if ms == 601 {
+			if !errors.Is(err, postgres.ErrConfig) {
+				t.Fatalf("positive work window failed before PostgreSQL validation: %v", err)
+			}
+		} else if !errors.Is(err, bearerapi.ErrConfig) {
+			t.Errorf("%dms reached PostgreSQL validation: %v", ms, err)
+		}
+	}
+}
+
 func TestLoadsCheckedInConfig(t *testing.T) {
 	c, err := service.Load[bearerapi.Config]("../../etc/notes.yaml")
 	if err != nil {

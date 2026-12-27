@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,8 +76,8 @@ func TestCache(t *testing.T) {
 		logs := expectExit(t, app, 1)
 		assertLogsRedacted(t, logs, "/run/notes/cache")
 		if !strings.Contains(logs, "notes configuration_invalid component=redis field=PasswordFile reason=unreadable") ||
-			!slices.Equal(notesShutdownPhases(t, logs), []string{"users_done", "postgres_closed"}) {
-			t.Fatal("missing cache credentials did not fail startup and release PostgreSQL")
+			len(notesShutdownPhases(t, logs)) != 0 {
+			t.Fatal("missing cache credentials did not fail before PostgreSQL startup")
 		}
 	})
 	t.Run("offlineStartup", func(t *testing.T) {
@@ -109,13 +108,12 @@ Telemetry:
 		l.probe(t, "TestNotesCollectorOutage")
 		logs := stop(t, app)
 		assertLogsRedacted(t, logs, probe.Marker, "collector-offline-title", "127.0.0.1:4318")
-		if !slices.Equal(notesShutdownPhases(t, logs), []string{"users_done", "cache_closed", "telemetry_stopped", "postgres_closed", "logger_closing"}) {
-			t.Fatal("collector outage changed Notes shutdown order")
-		}
+		verifyOrder(t, logs, false)
 	})
 	t.Run("close", func(t *testing.T) {
 		l.probe(t, "TestCloseClients",
 			withRepoBinary(),
+			withSubtests("release", "timeout"),
 			withoutProbeMount(),
 			withTimeout(15*time.Second),
 			withExtraMounts(
@@ -237,7 +235,7 @@ func requireCacheFailure(t *testing.T, app, command, outcome, cause string) {
 			Outcome string `json:"outcome"`
 			Cause   string `json:"cause"`
 		}
-		if json.Unmarshal([]byte(line), &event) == nil && event.Msg == "notes cache" &&
+		if json.Unmarshal([]byte(line), &event) == nil && event.Msg == "valkey" &&
 			event.Command == command && event.Outcome == outcome && event.Cause == cause {
 			return
 		}
@@ -282,7 +280,7 @@ func TestCacheAdoption(t *testing.T) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/valkey.conf"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
-	for _, pkg := range []string{"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "redis", "telemetry"} {
+	for _, pkg := range []string{"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "redis", "telemetry", "sharedread", "valkeyview", "proc", "managedhttp", "internal/httpassembly"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	for _, sub := range [][]string{{"cmd", "display"}, {"internal", "display"}, {"internal", "title"}} {
@@ -302,16 +300,16 @@ func TestCacheAdoption(t *testing.T) {
 			forbidMods: []string{"github.com/jackc/pgx/v5", "github.com/coreos/go-oidc/v3"},
 		},
 	})
-	result := adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/redis/...", "./services/notes/..."},
+	result := adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/redis/...", "./internal/platform/sharedread", "./internal/platform/valkeyview", "./services/notes/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientRejectsInvalidConfig"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientAppliesCustomTimeouts"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestPreviewCacheAside"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestPreviewCacheFailureSignals"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestCacheWarningCauses"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestPreviewCanceledSubscribers"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestDisplayAdmissionAfterCancellation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestCloseDetachedPreview"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestPreviewSingleflightCoalescingAndCancellation"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestDisplayCacheFailureSignals"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/sharedread", Test: "TestAdmissionAfterCancellation"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/sharedread", Test: "TestCanceledSubscribers"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/sharedread", Test: "TestTwoViewsOneSource"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/valkeyview", Test: "TestCacheAside"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/valkeyview", Test: "TestCacheWarningCauses"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/valkeyview", Test: "TestCloseDetached"},
 	)
 	t.Logf("rewritten Notes and cache client executed %d packages (%d tests/subtests)", len(result.Packages), len(result.Tests))
 	path := dir + "/services/notes/cmd/display/display.yaml"

@@ -44,7 +44,7 @@ func TestUploadIntent(t *testing.T) {
 	}
 	check(t, r.Stop())
 	s.config.AcceptUploads = false
-	s.config.MaxBytes = 512
+	s.config.NewUploadBytes = 512
 	r = s.start(t)
 	status := r.send(t, r.request(t, "author", http.MethodGet, path, ""), 200, "")
 	var upload api.UploadStatus
@@ -66,6 +66,10 @@ func TestUploadIntent(t *testing.T) {
 	r.send(t, r.post(t, "author", s.ticket, key, large), 404, "not_found")
 	r.send(t, r.post(t, "author", s.second, key, file), 404, "not_found")
 	check(t, r.Stop())
+	logs := r.Output()
+	if strings.Count(logs, `"cause":"admission_closed"`) != 1 || !strings.Contains(logs, `"op_outcome":"denied"`) || strings.Contains(logs, `"op_outcome":"aborted"`) {
+		t.Fatal("paused upload should produce one database admission refusal and no aborted command")
+	}
 	s.config.AcceptUploads = true
 	r = s.start(t)
 	r.send(t, r.post(t, "author", s.second, next, large), 413, "too_large")
@@ -90,6 +94,12 @@ func (r *replica) receiptFormat(t *testing.T) {
 	r.exec(t, "UPDATE app.request_receipt SET comparison_version=1,response_version=2 WHERE idempotency_key=$1", key)
 	create(500, "outcome_unknown")
 	r.exec(t, "UPDATE app.request_receipt SET response_version=1 WHERE idempotency_key=$1", key)
+	create(201, "")
+	r.exec(t, `UPDATE app.request_receipt SET intent=jsonb_set(intent,'{file,size}','42')
+ WHERE idempotency_key=$1`, key)
+	create(500, "outcome_unknown")
+	r.exec(t, `UPDATE app.request_receipt SET intent=jsonb_set(intent,'{file,size}','3')
+ WHERE idempotency_key=$1`, key)
 	create(201, "")
 	r.exec(t, `UPDATE app.request_receipt SET response=jsonb_set(response,'{uploadPath}','"/unexpected"')
  WHERE idempotency_key=$1`, key)

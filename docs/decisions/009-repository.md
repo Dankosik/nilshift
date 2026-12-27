@@ -13,5 +13,7 @@ Organize the repository as one ordinary Go module with strict automated architec
 
 ## Consequences
 
+Check the compiled dependency graph in both development and deployment builds. In particular, keep the minimal HTTP process independent of storage and telemetry export, shared reads independent of cache and database drivers, and ordinary subscribers independent of job execution. Pair these checks with an independent product run using only its selected configuration and grants.
+
 * Repository-wide checks catch cross-package regressions reliably without brittle custom test-selection heuristics, while Markdown-only changes can take a fast documentation-lint path.
 * Green local and CI runs prove only the exercised synthetic boundaries; production artifacts, providers, and deployment rollouts remain the adopting product's responsibility ([ADR 007](007-release.md)).

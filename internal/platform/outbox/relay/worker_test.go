@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
@@ -25,6 +27,7 @@ import (
 )
 
 func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
+	pool := postgrestest.ClosedPool(t)
 	binding := event.Binding{Subject: "meters.reading.v1", Source: "urn:meters", Type: "reading.v1", Schema: "urn:reading:v1"}
 	m, err := binding.Encode("019b9523-d718-7871-9e50-8abedb47bcb7", "meter", 1, time.Now(), []byte{8, 1})
 	if err != nil {
@@ -41,7 +44,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		traced := pub
 		traced.ApprovedTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 		var propagated string
-		w := relay.Worker{Publish: func(_ context.Context, _ string, msg *nats.Msg) (*js.PubAck, error) {
+		w := relay.Worker{Policy: relay.BoundEnvelope(binding, "METERS"), Publish: func(_ context.Context, _ string, msg *nats.Msg) (*js.PubAck, error) {
 			propagated = msg.Header["traceparent"][0]
 			return nil, jetstream.ErrUnavailable
 		}}
@@ -66,10 +69,11 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		defer cancel()
 		job := &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{ID: 2, Queue: outbox.Queue}, Args: pub}
 		w := relay.Worker{
-			Authorize: func(ctx context.Context, _ int64, _ outbox.PublishEventV1) error {
+			Pool: pool,
+			Policy: relay.VerifyRecordedPublication(func(ctx context.Context, _ *pgxpool.Pool, _ int64, _ outbox.PublishEventV1) error {
 				cancel()
 				return ctx.Err()
-			},
+			}),
 			Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 				t.Fatal("publisher entered during interrupted authorization")
 				return nil, nil
@@ -84,10 +88,11 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		defer cancel()
 		job := &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{ID: 2, Queue: outbox.Queue}, Args: pub}
 		w := relay.Worker{
-			Authorize: func(context.Context, int64, outbox.PublishEventV1) error {
+			Pool: pool,
+			Policy: relay.VerifyRecordedPublication(func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error {
 				cancel()
 				return nil
-			},
+			}),
 			Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 				t.Fatal("publisher entered after cancellation")
 				return nil, nil
@@ -98,16 +103,19 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		}
 	})
 	for _, tc := range []struct {
-		name   string
-		revoke bool
-		cancel bool
-		ack    *js.PubAck
-		err    error
-		want   error
-		reason string
+		name     string
+		refusal  error
+		terminal bool
+		cancel   bool
+		ack      *js.PubAck
+		err      error
+		want     error
+		reason   string
 	}{
-		{name: "revoked", revoke: true, want: relay.ErrNotAuthorized, reason: "publication_not_authorized"},
-		{name: "revoked during cancellation", revoke: true, cancel: true, want: relay.ErrNotAuthorized, reason: "publication_not_authorized"},
+		{name: "transient", refusal: errors.New("private marker"), want: relay.ErrRead, reason: "publication_read"},
+		{name: "no evidence", refusal: fmt.Errorf("private marker: %w", pgx.ErrNoRows), terminal: true, want: relay.ErrMissing, reason: "publication_missing"},
+		{name: "mismatch", refusal: outbox.ErrInvalid, terminal: true, want: relay.ErrMismatch, reason: "publication_mismatch"},
+		{name: "mismatch during cancellation", refusal: outbox.ErrInvalid, terminal: true, cancel: true, want: relay.ErrMismatch, reason: "publication_mismatch"},
 		{name: "missing", want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
 		{name: "wrong stream", ack: &js.PubAck{Stream: "NEXT", Sequence: 1}, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
 		{name: "zero sequence", ack: &js.PubAck{Stream: "METERS", Duplicate: true}, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
@@ -125,15 +133,16 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 			job := &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{ID: 2, Queue: outbox.Queue}, Args: pub}
 			var sends int
 			w := relay.Worker{
-				Authorize: func(_ context.Context, id int64, stored outbox.PublishEventV1) error {
+				Pool: pool,
+				Policy: relay.VerifyRecordedPublication(func(_ context.Context, db *pgxpool.Pool, id int64, stored outbox.PublishEventV1) error {
 					if tc.cancel {
 						cancel()
 					}
-					if tc.revoke || id != 2 || stored.BindingDigest() != pub.BindingDigest() {
-						return errors.New("private marker")
+					if db != pool || id != 2 || stored.BindingDigest() != pub.BindingDigest() {
+						t.Fatal("verifier received another job or pool")
 					}
-					return nil
-				},
+					return tc.refusal
+				}),
 				Publish: func(ctx context.Context, destination string, msg *nats.Msg) (*js.PubAck, error) {
 					sends++
 					if _, ok := ctx.Deadline(); !ok || destination != "METERS" || msg.Subject != m.Subject ||
@@ -144,10 +153,18 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 				},
 			}
 			count := 1
-			if tc.revoke {
+			if tc.refusal != nil {
 				count = 0
 			}
-			if err := w.Work(ctx, job); !errors.Is(err, tc.want) || err.Error() != tc.reason || sends != count {
+			err := w.Work(ctx, job)
+			stop, terminal := errors.AsType[*river.JobCancelError](err)
+			if terminal != tc.terminal {
+				t.Fatalf("unexpected retry decision for %v", err)
+			}
+			if terminal {
+				err = stop.Unwrap()
+			}
+			if !errors.Is(err, tc.want) || err.Error() != tc.reason || sends != count {
 				t.Fatalf("got %v after %d sends, want %v (%q) after %d", err, sends, tc.want, tc.reason, count)
 			}
 		})
@@ -155,7 +172,9 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 }
 
 var (
-	_ jobs.ReasonError = relay.ErrNotAuthorized
+	_ jobs.ReasonError = relay.ErrMissing
+	_ jobs.ReasonError = relay.ErrMismatch
+	_ jobs.ReasonError = relay.ErrRead
 	_ jobs.ReasonError = relay.ErrUnavailable
 	_ jobs.ReasonError = relay.ErrRejected
 	_ jobs.ReasonError = relay.ErrUnconfirmed
@@ -165,14 +184,15 @@ func TestIncompleteRelayRefusedBeforeStartup(t *testing.T) {
 	pool := postgrestest.ClosedPool(t)
 	registry := jobs.NewRegistry()
 	jobs.Register(registry, outbox.Queue, 1, &relay.Worker{
-		Authorize: func(context.Context, int64, outbox.PublishEventV1) error { return nil },
+		Pool:   pool,
+		Policy: relay.VerifyRecordedPublication(func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error { return nil }),
 	})
 	if err := jobs.Run(t.Context(), pool, registry); !errors.Is(err, jobs.ErrRegistry) || jobs.StartupReason(err) != "job_registry_invalid" {
 		t.Errorf("incomplete relay accepted at startup: %v", err)
 	}
 }
 
-func TestRelayWorksWithoutOptionalAuthorize(t *testing.T) {
+func TestEnvelopeRequiresFixedRoute(t *testing.T) {
 	binding := event.Binding{Subject: "meters.reading.v1", Source: "urn:meters", Type: "reading.v1", Schema: "urn:reading:v1"}
 	m, err := binding.Encode("019b9523-d718-7871-9e50-8abedb47bcb7", "meter", 1, time.Now(), []byte{8, 1})
 	if err != nil {
@@ -190,16 +210,29 @@ func TestRelayWorksWithoutOptionalAuthorize(t *testing.T) {
 			return &js.PubAck{Stream: dst, Sequence: 1}, nil
 		},
 	}
-	if err := w.ValidateWorker(); err != nil {
-		t.Fatalf("ValidateWorker without Authorize = %v, want nil", err)
+	if err := w.ValidateWorker(); err == nil {
+		t.Fatal("worker without a publication policy accepted")
+	}
+	w.Policy = relay.BoundEnvelope(binding, "bad.stream")
+	if err := w.ValidateWorker(); err == nil {
+		t.Fatal("worker accepted invalid destination")
+	}
+	w.Policy = relay.BoundEnvelope(binding, "METERS")
+	for _, field := range []*string{&job.Args.Subject, &job.Args.Destination} {
+		before := *field
+		*field = "OTHER"
+		if err := w.Work(t.Context(), job); !errors.Is(err, relay.ErrMismatch) || called != 0 {
+			t.Fatalf("changed route returned %v after %d publishes", err, called)
+		}
+		*field = before
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := w.Work(ctx, job); !errors.Is(err, context.Canceled) || called != 0 {
-		t.Fatalf("Work with cancellation and no Authorize returned %v after %d publishes", err, called)
+		t.Fatalf("Work with cancellation returned %v after %d publishes", err, called)
 	}
 	_ = w.Work(t.Context(), job)
 	if called != 1 {
-		t.Fatalf("Publish called %d times without Authorize, want 1", called)
+		t.Fatalf("Publish called %d times for the configured route, want 1", called)
 	}
 }

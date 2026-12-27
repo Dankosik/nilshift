@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/examples/tickets/worker"
@@ -29,7 +30,7 @@ import (
 
 func run(ctx context.Context, pool, work *pgxpool.Pool) error {
 	r := jobs.NewRegistry()
-	jobs.Register(r, export.Queue, 1, &worker.Generate{Pool: work})
+	jobs.Register(r, export.Queue, 1, river.WorkFunc(worker.Exports(work).Generate))
 	return jobs.Run(ctx, pool, r)
 }
 

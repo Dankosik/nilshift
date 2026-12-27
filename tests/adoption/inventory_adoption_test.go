@@ -95,7 +95,7 @@ func TestInventoryAdoption(t *testing.T) {
 	})
 	_, err = admin.Exec(t.Context(), "REVOKE SELECT (sku) ON app.stock_item FROM inventory_app")
 	check(t, err)
-	runAdoptedMigrate(t, migrateBin, serviceDir, migCfg, "migration_postconditions")
+	runAdoptedMigrate(t, migrateBin, serviceDir, migCfg, `migration_postconditions check=Base.VerifySQL cause="expected true"`)
 	_, err = admin.Exec(t.Context(), "GRANT SELECT (sku) ON app.stock_item TO inventory_app")
 	check(t, err)
 	runAdoptedMigrate(t, migrateBin, serviceDir, migCfg, "applied=0")

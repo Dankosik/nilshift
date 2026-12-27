@@ -22,7 +22,7 @@ const invitationSQL = `SELECT i.id, i.email, i.team_id, i.created_by, i.access_r
 	JOIN app.team_members m ON m.team_id=i.team_id AND m.account_id=$2
 	WHERE i.team_id=$1 AND i.id=$3`
 
-const mailSourceProjection = `SELECT id::text, email, access_revoked FROM app.invitations`
+const mailSourceProjection = `SELECT id::text, email, access_revoked FROM app.invitation_mail_source`
 
 const mailSourceSQL = mailSourceProjection + " WHERE id=$1"
 
@@ -35,6 +35,13 @@ const mailSourceSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 	)
 	SELECT ` + postgres.PrimarySQL + `
 		AND NOT EXISTS (` + mailSourceProjection + ` WHERE false)
+		AND NOT EXISTS (
+			SELECT FROM required r WHERE NOT EXISTS (
+				SELECT FROM pg_catalog.pg_attribute
+				WHERE attrelid = 'app.invitation_mail_source'::regclass
+					AND NOT attisdropped AND attname = r.col AND atttypid = r.kind
+			)
+		)
 		AND count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
 		WHERE NOT attisdropped AND ` + requiredColumnSQL + ` AND EXISTS (
 			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
@@ -79,7 +86,7 @@ func (inv Invitations) Get(parent context.Context, actor Actor, id string) (api.
 }
 
 func (inv Invitations) CheckMailSource(ctx context.Context) error {
-	return inv.observer().CheckPredicate(ctx, "ready", mailSourceSchemaSQL)
+	return postgres.RequiredAccessError(ctx, inv.observer().CheckPredicate(ctx, "ready", mailSourceSchemaSQL))
 }
 
 func (inv Invitations) MailSource(parent context.Context, id string) (MailSource, error) {

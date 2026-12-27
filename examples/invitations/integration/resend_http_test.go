@@ -54,7 +54,7 @@ func (site *invitationSite) profileHandler(t *testing.T, pool *pgxpool.Pool, mou
 	t.Cleanup(trust.Close)
 	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, app.Options().Scope)
 	check(t, err)
-	cfg := service.Server{ShutdownWaitMillis: 4000, ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, MaxBytes: 4096, TimeoutMillis: 2000}
+	cfg := service.Server{ShutdownWaitMillis: 4050, ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, MaxBytes: 4096, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
 	var checks bearerapi.Checks
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
@@ -62,7 +62,7 @@ func (site *invitationSite) profileHandler(t *testing.T, pool *pgxpool.Pool, mou
 		checks, err = mount(mux, pool, app.Config{Server: cfg, TeamID: site.team}, extra)
 		return err
 	})
-	t.Cleanup(resources.Close)
+	cleanupResources(t, resources.Close)
 	check(t, err)
 	check(t, checks.Schema(t.Context()))
 	check(t, checks.Access(t.Context()))
@@ -343,7 +343,7 @@ func TestResendHTTP(t *testing.T) {
 	}
 	requireReplay(key, lost.Body, first)
 	next := `"` + uuid.New().String() + `"`
-	send(t, api, requestWithKey(next), 429, "rate_limited")
+	checkResendRefusal(t, "rate_limit", func() { send(t, api, requestWithKey(next), 429, "rate_limited") })
 	first.requireSame(t, site.observeResend(t, id, key, lost.Body))
 	requireReplay(key, lost.Body, first)
 
@@ -576,6 +576,30 @@ func TestResendWinner(t *testing.T) {
 	}
 }
 
+func checkResendRefusal(t *testing.T, wantCause string, send func()) {
+	t.Helper()
+	reader := oteltest.RecordMetrics(t)
+	send()
+	metrics := oteltest.CollectMetrics(t, reader)
+	causes := map[string]int64{}
+	for _, point := range oteltest.IntSumPoints(t, metrics, "db_operations_total") {
+		if outcome, _ := point.Attributes.Value("db.outcome"); outcome.AsString() == "denied" {
+			cause, _ := point.Attributes.Value("db.cause")
+			causes[cause.AsString()] += point.Value
+		}
+	}
+	if !maps.Equal(causes, map[string]int64{wantCause: 1}) {
+		t.Fatalf("resend denial causes = %v, want %s once", causes, wantCause)
+	}
+	points := oteltest.IntSumPoints(t, metrics, "idempotency_outcomes_total")
+	if len(points) != 1 || points[0].Value != 1 {
+		t.Fatalf("expected one outcome per refusal, got %v", points)
+	}
+	if outcome, _ := points[0].Attributes.Value("op_outcome"); outcome.AsString() != "denied" {
+		t.Fatalf("resend outcome = %v", outcome)
+	}
+}
+
 func TestResendDisabled(t *testing.T) {
 	site := newMailSite(t)
 	api := site.serveMail(t, true)
@@ -586,32 +610,13 @@ func TestResendDisabled(t *testing.T) {
 	logs := captureLogs(t)
 	deny := func(wantCause string) {
 		t.Helper()
-		reader := oteltest.RecordMetrics(t)
 		r := request(t, api, http.MethodPost, collection+"/"+id+"/resends", "")
-		send(t, api, site.signed(t, r, "admin"), 403, "forbidden").hides(t, id)
+		checkResendRefusal(t, wantCause, func() { send(t, api, site.signed(t, r, "admin"), 403, "forbidden").hides(t, id) })
 		site.count(t, 1)
 		var got time.Time
 		check(t, site.Admin.QueryRow(t.Context(), "SELECT requested_at FROM app.invitation_resends WHERE invitation_id=$1", id).Scan(&got))
 		if !got.Equal(requestedAt) {
 			t.Fatalf("refusal moved the resend slot from %v to %v", requestedAt, got)
-		}
-		metrics := oteltest.CollectMetrics(t, reader)
-		causes := map[string]int64{}
-		for _, point := range oteltest.IntSumPoints(t, metrics, "db_operations_total") {
-			if outcome, _ := point.Attributes.Value("db.outcome"); outcome.AsString() == "denied" {
-				cause, _ := point.Attributes.Value("db.cause")
-				causes[cause.AsString()] += point.Value
-			}
-		}
-		if !maps.Equal(causes, map[string]int64{wantCause: 1}) {
-			t.Fatalf("resend denial causes = %v, want %s once", causes, wantCause)
-		}
-		points := oteltest.IntSumPoints(t, metrics, "idempotency_outcomes_total")
-		if len(points) != 1 || points[0].Value != 1 {
-			t.Fatalf("expected one outcome per refusal, got %v", points)
-		}
-		if outcome, _ := points[0].Attributes.Value("op_outcome"); outcome.AsString() != "denied" {
-			t.Fatalf("resend outcome = %v", outcome)
 		}
 	}
 	deny("resend_disabled")

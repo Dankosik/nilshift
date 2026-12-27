@@ -10,11 +10,75 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/pgapi"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 )
+
+func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
+	oteltest.IsolateGlobals(t)
+	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
+	opts := pgapi.Options{
+		Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second,
+		Postgres: fix.Config("orders", "orders_app"),
+	}
+	bad := opts
+	bad.Postgres.PasswordFile = ""
+	err := pgapi.RunPrepared(t.Context(), bad, func(*proc.Scope) (pgapi.BuildServer, error) {
+		t.Fatal("prepared server before validating pool configuration")
+		return nil, nil
+	})
+	if !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("startup = %v, want invalid pool configuration", err)
+	}
+	refused := errors.New("preparation refused")
+	for _, test := range []struct {
+		name       string
+		prepareErr error
+		build      bool
+		want       error
+	}{
+		{name: "preparation refused", prepareErr: refused, want: refused},
+		{name: "missing builder", want: configerr.ErrAssembly},
+		{name: "build refused", build: true, want: web.ErrTrust},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var pool *pgxpool.Pool
+			released := 0
+			err := pgapi.RunPrepared(t.Context(), opts, func(life *proc.Scope) (pgapi.BuildServer, error) {
+				if err := life.OnClose(func(context.Context) error {
+					released++
+					if pool != nil && postgrestest.IsClosedPool(t.Context(), pool) {
+						t.Error("pool closed before releasing prepared dependencies")
+					}
+					return nil
+				}); err != nil {
+					return nil, err
+				}
+				if !test.build {
+					return nil, test.prepareErr
+				}
+				return func(_ context.Context, p *pgxpool.Pool, buildScope *proc.Scope) (*web.Server, error) {
+					pool = p
+					if buildScope != life {
+						t.Error("preparation and build did not share a scope")
+					}
+					return nil, web.ErrTrust
+				}, nil
+			})
+			if !errors.Is(err, test.want) || released != 1 {
+				t.Fatalf("startup = %v, want %v, released %d times", err, test.want, released)
+			}
+			if test.build && (pool == nil || !postgrestest.IsClosedPool(t.Context(), pool)) {
+				t.Fatal("build failure left pool open")
+			}
+		})
+	}
+}
 
 func TestRunUnwindsPartialStartup(t *testing.T) {
 	oteltest.IsolateGlobals(t)
@@ -25,17 +89,21 @@ func TestRunUnwindsPartialStartup(t *testing.T) {
 	}
 	var pool *pgxpool.Pool
 	released := 0
-	mount := func(ctx context.Context, p *pgxpool.Pool) (*web.Server, func(), error) {
+	mount := func(ctx context.Context, p *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
 		if _, ok := ctx.Deadline(); !ok {
 			t.Error("startup checks did not receive a deadline")
 		}
 		pool = p
-		return nil, func() {
+		if err := life.OnClose(func(context.Context) error {
 			if postgrestest.IsClosedPool(t.Context(), p) {
 				t.Error("pool closed before trust cleanup")
 			}
 			released++
-		}, web.ErrTrust
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return nil, web.ErrTrust
 	}
 	bad := opts
 	bad.Telemetry = &telemetry.Config{Enabled: true}
@@ -69,17 +137,23 @@ func TestCleanupSharesOneDeadline(t *testing.T) {
 	defer close(release)
 	done := make(chan error, 1)
 	go func() {
-		done <- pgapi.Run(t.Context(), opts, func(_ context.Context, pool *pgxpool.Pool) (*web.Server, func(), error) {
+		done <- pgapi.Run(t.Context(), opts, func(_ context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
 			t.Cleanup(pool.Close)
-			return nil, func() { <-release }, web.ErrTrust
+			if err := life.OnClose(func(context.Context) error { <-release; return nil }); err != nil {
+				return nil, err
+			}
+			return nil, web.ErrTrust
 		})
 	}()
 	select {
 	case err := <-done:
-		if !errors.Is(err, pgapi.ErrCleanupTimeout) || !errors.Is(err, web.ErrTrust) {
+		if !errors.Is(err, proc.ErrCleanupTimeout) || !errors.Is(err, web.ErrTrust) {
 			t.Fatalf("expected cleanup timeout with original startup error, got %v", err)
 		}
-		if got, err := os.ReadFile(log.Name()); err != nil || string(got) != "orders phase=release_timeout\n" {
+		if phase, cause := pgapi.Failure(err); phase != "startup" || cause != "trust_unavailable" {
+			t.Errorf("phase=%s cause=%s", phase, cause)
+		}
+		if got, err := os.ReadFile(log.Name()); err != nil || string(got) != "orders phase=release_timeout acquired=0\n" {
 			t.Fatalf("release timeout diagnostic = %q, %v", got, err)
 		}
 	case <-time.After(2 * web.CleanupTimeout):

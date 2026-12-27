@@ -4,7 +4,9 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,16 +16,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"google.golang.org/grpc"
 
 	"example.com/backend/examples/invitations/events/contract"
 	mailsub "example.com/backend/examples/invitations/events/mail/subscriber"
-	mailwkr "example.com/backend/examples/invitations/events/mail/worker"
 	"example.com/backend/examples/invitations/events/producer"
 	relayworker "example.com/backend/examples/invitations/events/worker"
-	"example.com/backend/examples/invitations/rpc/mailserver"
+	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
+	"example.com/backend/internal/platform/inboxmail"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
@@ -32,6 +33,8 @@ import (
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/peerapi"
+	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/mtls"
@@ -84,9 +87,9 @@ func TestMailRestoreAfterProviderAcceptance(t *testing.T) {
 		LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: s.generation, Sequence: seq,
 		Message: event.Message{Subject: raw.Subject, Header: raw.Header, Data: raw.Data},
 	}
-	apply, err := mailsub.NewApply()
+	deliveries, err := mailsub.New()
 	check(t, err)
-	if err := inbox.Process(ctx, s.mailWorkerPool, original, apply); err == nil {
+	if err := inbox.Process(ctx, s.mailWorkerPool, original, deliveries.Handler()); err == nil {
 		t.Fatal("operator fence admitted replay before provider reconciliation")
 	}
 	expect(t, s.mailAdmin, "SELECT NOT EXISTS(TABLE app.mail_deliveries) AND NOT EXISTS(TABLE app.river_job)")
@@ -116,7 +119,7 @@ func TestMailRestoreAfterProviderAcceptance(t *testing.T) {
 		AND NOT EXISTS(TABLE app.inbox_quarantine)`
 	expect(t, s.mailAdmin, reconciled, eventID, delivery, deadline, accepted.ID)
 	check(t, pgx.BeginFunc(ctx, s.mailAdmin, func(tx pgx.Tx) error {
-		found, err := mailsub.Match(ctx, tx, original)
+		found, err := deliveries.Match(ctx, tx, original)
 		if err == nil && !found {
 			return errors.New("restored Mail evidence does not match the retained event")
 		}
@@ -164,8 +167,28 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 	admin := connectConn(t, cluster.AdminDSN("mail"))
 	pool := openWorkerPool(t, "mail", cluster.Config("mail_worker"))
 
-	apply, err := mailsub.NewApply()
+	deliveries, err := mailsub.New()
 	check(t, err)
+
+	t.Run("unfinished_delivery_with_terminal_job", func(t *testing.T) {
+		id := uuid.NewV7().String()
+		msg, err := contract.EncodeCreated(uuid.NewV7().String(), id, time.Now())
+		check(t, err)
+		d := inbox.Delivery{
+			LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: "g1", Sequence: 4, Message: msg,
+		}
+		check(t, inbox.Process(ctx, pool, d, deliveries.Handler()))
+		_, err = admin.Exec(ctx, `UPDATE app.river_job SET state='discarded', finalized_at=now()
+			WHERE args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)`, id)
+		check(t, err)
+		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
+			matched, err := deliveries.Match(ctx, tx, d)
+			if matched || !errors.Is(err, inbox.ErrUncertain) || !errors.Is(err, inboxmail.ErrTerminalJob) {
+				t.Fatalf("discarded job for pending delivery matched %t, %v", matched, err)
+			}
+			return nil
+		}))
+	})
 
 	t.Run("pending_to_accepted_and_job_cleanup_race", func(t *testing.T) {
 		eventID := uuid.NewV7()
@@ -175,7 +198,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 		d := inbox.Delivery{
 			LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: "g1", Sequence: 1, Message: msg,
 		}
-		check(t, inbox.Process(ctx, pool, d, apply))
+		check(t, inbox.Process(ctx, pool, d, deliveries.Handler()))
 
 		mailSrv := startResendStub(t)
 		resendClient := newResendClient(t, mailSrv.config("Invitations <no-reply@example.test>"))
@@ -223,7 +246,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 					}
 				},
 			}
-			matched, matchErr := mailsub.Match(ctx, hooked, d)
+			matched, matchErr := deliveries.Match(ctx, hooked, d)
 			if matchErr != nil || !matched {
 				t.Fatalf("Match during pending->accepted+cleanup race = (%v, %v), want (true, nil)", matched, matchErr)
 			}
@@ -255,11 +278,11 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 				onQuery: func(sql string, _ []any) {
 					if !delivered && strings.Contains(sql, "FROM app.mail_deliveries") {
 						delivered = true
-						check(t, inbox.Process(ctx, pool, d, apply))
+						check(t, inbox.Process(ctx, pool, d, deliveries.Handler()))
 					}
 				},
 			}
-			matched, matchErr := mailsub.Match(ctx, hooked, d)
+			matched, matchErr := deliveries.Match(ctx, hooked, d)
 			if matchErr != nil || !matched {
 				t.Fatalf("Match during concurrent ordinary delivery = (%v, %v), want (true, nil)", matched, matchErr)
 			}
@@ -285,7 +308,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 			LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: "g1", Sequence: 3, Message: msg, Final: true,
 		}
 		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
-			if matched, err := mailsub.Match(ctx, tx, d); matched || !errors.Is(err, inbox.ErrConflict) {
+			if matched, err := deliveries.Match(ctx, tx, d); matched || !errors.Is(err, inbox.ErrConflict) {
 				t.Fatalf("mail match = %t, %v, want conflict", matched, err)
 			}
 			return inbox.CaptureTx(ctx, tx, d, inbox.Missing)
@@ -293,11 +316,53 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 		var caseID uuid.UUID
 		check(t, admin.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine WHERE stream_sequence=3").Scan(&caseID))
 
-		err = inbox.Redrive(ctx, pool, caseID, apply)
+		err = deliveries.Redrive(ctx, pool, caseID)
 		if !errors.Is(err, inbox.ErrConflict) {
 			t.Fatalf("Redrive with conflicting delivery = %v, want inbox.ErrConflict", err)
 		}
 		expect(t, admin, `SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1`, caseID)
+	})
+
+	t.Run("parked_mail_cannot_resolve_quarantine", func(t *testing.T) {
+		id := uuid.NewV7().String()
+		msg, err := contract.EncodeCreated(uuid.NewV7().String(), id, time.Now())
+		check(t, err)
+		d := inbox.Delivery{
+			LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: "g1", Sequence: 5, Message: msg,
+		}
+		check(t, inbox.Process(ctx, pool, d, deliveries.Handler()))
+		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
+			return inbox.CaptureTx(ctx, tx, d, inbox.Missing)
+		}))
+		var caseID uuid.UUID
+		check(t, admin.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine WHERE stream_sequence=5").Scan(&caseID))
+		var jobID int64
+		check(t, admin.QueryRow(ctx, `UPDATE app.river_job SET state='pending'
+			WHERE args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)
+			RETURNING id`, id).Scan(&jobID))
+		assertHeld := func() {
+			t.Helper()
+			check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
+				matched, err := deliveries.Match(ctx, tx, d)
+				if matched || !errors.Is(err, inbox.ErrUncertain) || errors.Is(err, inboxmail.ErrTerminalJob) {
+					t.Errorf("parked job matched %t, %v", matched, err)
+				}
+				return nil
+			}))
+			if err := deliveries.Redrive(ctx, pool, caseID); !errors.Is(err, inbox.ErrUncertain) || errors.Is(err, inboxmail.ErrTerminalJob) {
+				t.Errorf("redrive with parked job returned %v", err)
+			}
+			expect(t, admin, "SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1", caseID)
+		}
+		assertHeld()
+		_, err = admin.Exec(ctx, `INSERT INTO app.river_job (kind, queue, args, max_attempts, state, finalized_at)
+			SELECT kind, queue, args, max_attempts, 'discarded', now() FROM app.river_job WHERE id=$1`, jobID)
+		check(t, err)
+		assertHeld()
+		_, err = admin.Exec(ctx, "UPDATE app.river_job SET state='scheduled' WHERE id=$1", jobID)
+		check(t, err)
+		check(t, deliveries.Redrive(ctx, pool, caseID))
+		expect(t, admin, "SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$1", caseID)
 	})
 }
 
@@ -312,7 +377,7 @@ type eventMailRecoverySuite struct {
 	mailWorkerPool *pgxpool.Pool
 	publisher      *jetstream.Client
 	certDir        string
-	workerConn     *grpc.ClientConn
+	sourceClient   invmailv1.InvitationsMailServiceClient
 	resendClient   *resend.Client
 	enqueueEvent   func(context.Context, pgx.Tx, string) error
 	teamID         string
@@ -323,6 +388,7 @@ func newEventMailRecoverySuite(t *testing.T) *eventMailRecoverySuite {
 	t.Helper()
 	cluster := pgtest.Start(t)
 	provisionDelivery(t, cluster, "../events")
+	cluster.ProvisionReader(t, "invitations", "invitation_mail_source")
 	provisionMailDB(t, cluster)
 
 	invAdmin := connectConn(t, cluster.AdminDSN("invitations"))
@@ -337,9 +403,9 @@ func newEventMailRecoverySuite(t *testing.T) *eventMailRecoverySuite {
 	rpcAddr := freeAddress(t)
 	sourceBin := buildBinary(t, certDir, "mail-source", "../events/cmd/mail-source")
 
-	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", mailserver.Config{
-		Postgres: cluster.Config("invitations_app"),
-		RPC: mailserver.ServerConfig{
+	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", pgpeer.Config{
+		Postgres: cluster.Config("invitations_reader"),
+		RPC: peerapi.Config{
 			Server: service.Server{ListenOn: rpcAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{
 				CAFile:   filepath.Join(certDir, "ca.pem"),
@@ -383,7 +449,7 @@ func newEventMailRecoverySuite(t *testing.T) *eventMailRecoverySuite {
 		mailWorkerPool: mailWorkerPool,
 		publisher:      connect(t, brokerSrv, broker.Publisher),
 		certDir:        certDir,
-		workerConn:     workerConn,
+		sourceClient:   invmailv1.NewInvitationsMailServiceClient(workerConn),
 		resendClient:   resendClient,
 		enqueueEvent:   enqueueEvent,
 		teamID:         uuid.NewV7().String(),
@@ -420,7 +486,7 @@ func (s *eventMailRecoverySuite) createAndPublish(t *testing.T, recipient string
 func (s *eventMailRecoverySuite) runMailWorkerUntil(t *testing.T, cond string, args ...any) {
 	t.Helper()
 	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, s.workerConn, 1, 1500*time.Millisecond, 2*time.Second, nil)
+		return runRemoteMail(runCtx, s.mailWorkerPool, s.resendClient, s.sourceClient, 1)
 	})
 	awaitSQLOrDone(t, t.Context(), s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
 	check(t, stopRun())
@@ -429,7 +495,7 @@ func (s *eventMailRecoverySuite) runMailWorkerUntil(t *testing.T, cond string, a
 func TestEventMailQuarantineRedrive(t *testing.T) {
 	s := newEventMailRecoverySuite(t)
 	ctx := t.Context()
-	applyFn, err := mailsub.NewApply()
+	deliveries, err := mailsub.New()
 	check(t, err)
 
 	recClient := connect(t, s.brokerSrv, broker.Recovery)
@@ -454,7 +520,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 			mailsub.LogicalConsumer, seq1).Scan(&case1))
 
 		callsBefore := s.mailSrv.callsTotal()
-		check(t, inbox.Redrive(ctx, s.mailWorkerPool, case1, applyFn))
+		check(t, deliveries.Redrive(ctx, s.mailWorkerPool, case1))
 		expect(t, s.mailAdmin, `SELECT (SELECT count(*)=1 FROM app.inbox WHERE event_id=$1)
 			AND (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$2)
 			AND (SELECT count(*)=1 FROM app.mail_deliveries WHERE source_id=$3 AND status='pending' AND attempt_count=0)
@@ -467,7 +533,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 			t.Fatalf("unexpected delivered email after redrive: ok=%v msg=%+v calls=%d", ok, sent, s.mailSrv.callsTotal())
 		}
 
-		err = inbox.Redrive(ctx, s.mailWorkerPool, case1, applyFn)
+		err = deliveries.Redrive(ctx, s.mailWorkerPool, case1)
 		if !errors.Is(err, inbox.ErrQuarantineClosed) {
 			t.Fatalf("second Redrive = %v, want ErrQuarantineClosed", err)
 		}
@@ -498,11 +564,11 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 		var ordinaryErr, redriveErr error
 		wg.Go(func() {
 			<-startRace
-			ordinaryErr = inbox.Process(ctx, s.mailWorkerPool, deliv2, applyFn)
+			ordinaryErr = inbox.Process(ctx, s.mailWorkerPool, deliv2, deliveries.Handler())
 		})
 		wg.Go(func() {
 			<-startRace
-			redriveErr = inbox.Redrive(ctx, s.mailWorkerPool, case2, applyFn)
+			redriveErr = deliveries.Redrive(ctx, s.mailWorkerPool, case2)
 		})
 		close(startRace)
 		wg.Wait()
@@ -534,7 +600,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 		var origSendBy time.Time
 		check(t, s.mailAdmin.QueryRow(ctx, "SELECT send_by FROM app.mail_deliveries WHERE delivery_id=$1", del2).Scan(&origSendBy))
 
-		check(t, inbox.Process(ctx, s.mailWorkerPool, deliv2, applyFn))
+		check(t, inbox.Process(ctx, s.mailWorkerPool, deliv2, deliveries.Handler()))
 		dupEvt2 := uuid.NewV7()
 		dupMsg2, err := contract.EncodeCreated(dupEvt2.String(), inv2, time.Now().UTC().Add(time.Minute))
 		check(t, err)
@@ -546,8 +612,25 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 		var dupCase uuid.UUID
 		check(t, s.mailAdmin.QueryRow(ctx, `SELECT quarantine_id FROM app.inbox_quarantine
 			WHERE logical_consumer=$1 AND stream_generation='g1' AND stream_sequence=99`, mailsub.LogicalConsumer).Scan(&dupCase))
-		check(t, inbox.Redrive(ctx, s.mailWorkerPool, dupCase, applyFn))
-		expect(t, s.mailAdmin, `SELECT count(*)=1 FROM app.inbox WHERE event_id=$1`, dupEvt2.String())
+		var logs probe.SyncBuffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		defer slog.SetDefault(previous)
+		if err := deliveries.Redrive(ctx, s.mailWorkerPool, dupCase); !errors.Is(err, inboxmail.ErrTerminalJob) {
+			t.Fatalf("redrive with discarded mail returned %v", err)
+		}
+		var duplicate struct {
+			Message string `json:"msg"`
+			Level   string `json:"level"`
+			EventID string `json:"event_id"`
+		}
+		check(t, json.Unmarshal([]byte(logs.String()), &duplicate))
+		if duplicate.Message != "mail_delivery_duplicate" || duplicate.Level != "INFO" || duplicate.EventID != dupEvt2.String() {
+			t.Fatalf("mail delivery duplicate diagnostic = %+v", duplicate)
+		}
+		expect(t, s.mailAdmin, `SELECT resolution_state='investigating'
+			AND NOT EXISTS (SELECT FROM app.inbox WHERE event_id=$1)
+			FROM app.inbox_quarantine WHERE quarantine_id=$2`, dupEvt2.String(), dupCase)
 		expect(t, s.mailAdmin, `SELECT count(*)=1 AND bool_and(delivery_id=$1 AND send_by=$2 AND status='pending'
 			AND attempt_count=1 AND last_error_code='mail_retryable') FROM app.mail_deliveries WHERE source_id=$3`,
 			del2, origSendBy, inv2)

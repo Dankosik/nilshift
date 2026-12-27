@@ -5,4 +5,23 @@ generate:
   models: true
   embedded-spec: false
 output-options:
+  user-templates:
+    server-handler.tmpl: |
+      func (w ServerInterfaceWrapper) RegisterSessions(mux *http.ServeMux) error {
+        {{- range .}}
+        {{- $rule := .Spec.Security }}
+        {{- $session := false }}
+        {{- if and $rule (eq (len $rule) 1) (eq (len (index $rule 0)) 1) (eq (len .SecurityDefinitions) 1)}}
+          {{- range $name, $scopes := index $rule 0 }}
+            {{- $session = and (eq $name "browserSession") (eq (len $scopes) 0) }}
+          {{- end }}
+        {{- end }}
+        {{- if $session }}
+        mux.HandleFunc({{printf "%s %s" .Method (.Path | swaggerUriToStdHttpUri) | toGoString}}, w.{{.HandlerName}})
+        {{- else }}
+        return fmt.Errorf("invalid browser session requirement for %s", {{.SpecOperationId | toGoString}})
+        {{- end }}
+        {{- end}}
+        return nil
+      }
   name-normalizer: ToCamelCaseWithInitialisms

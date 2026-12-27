@@ -76,6 +76,29 @@ func TestProblem(t *testing.T) {
 	checkProblem(t, w, http.StatusNotFound, "not_found")
 }
 
+func TestProductProblem(t *testing.T) {
+	for _, tc := range []struct {
+		status      int
+		code, title string
+	}{
+		{399, "invalid", "private-marker"},
+		{600, "invalid", "private-marker"},
+		{422, "", "private-marker"},
+		{422, "invalid", ""},
+	} {
+		w := httptest.NewRecorder()
+		web.WriteProblem(w, tc.status, tc.code, tc.title)
+		checkProblem(t, w, 500, "internal")
+	}
+	w := httptest.NewRecorder()
+	w.Header().Set("Location", "/stale")
+	web.WriteProblem(w, 422, "invalid_seat", "Choose another seat")
+	checkProblem(t, w, 422, "invalid_seat")
+	if w.Result().Header.Get("Location") != "" || !strings.Contains(w.Body.String(), "Choose another seat") {
+		t.Fatalf("unexpected product problem %v %s", w.Header(), w.Body)
+	}
+}
+
 type input struct {
 	Count *int    `json:"count"`
 	Label *string `json:"label"`

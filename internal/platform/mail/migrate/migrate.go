@@ -6,12 +6,18 @@ import (
 )
 
 func AppProducer(owner string, base, extra migrate.Input) migrate.Options {
+	opts := jobsmigrate.AppProducer(owner, base)
+	opts.Extra = []migrate.Input{extra}
+	opts.SchemaVerifySQL = append(opts.SchemaVerifySQL, VerifyMailWithAppEnqueueSQL)
+	return opts
+}
+
+func WorkerProducer(owner string, base migrate.Input) migrate.Options {
 	return migrate.Options{
 		Owner:           owner,
-		Roles:           []string{"app", "worker"},
+		Roles:           []string{"worker"},
 		Base:            base,
-		Extra:           []migrate.Input{extra},
 		River:           jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL, VerifyMailWithAppEnqueueSQL},
+		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL, VerifyMailWithWorkerEnqueueSQL},
 	}
 }

@@ -223,6 +223,42 @@ func TestWriteBarrierDiagnostics(t *testing.T) {
 	assert(t, control, "SELECT true")
 }
 
+func TestWorkerWriteTimeouts(t *testing.T) {
+	c := pgtest.Start(t)
+	c.Prepare(t, "orders", "worker")
+	cfg := c.Config("orders_worker")
+	cfg.MaxConns = 1
+	cfg.WriteLockTimeoutMillis, cfg.WriteStatementTimeoutMillis = 810, 920
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool, err := postgres.NewWorkerPool(ctx, "orders", cfg)
+	check(t, err)
+	defer pool.Close()
+	conn, err := pool.Acquire(ctx)
+	check(t, err)
+	pid := conn.Conn().PgConn().PID()
+	wait, stop := context.WithTimeout(ctx, 25*time.Millisecond)
+	err = postgres.TransactWithWriteTimeouts(wait, pool, func(pgx.Tx) error { return errors.New("acquired occupied pool") })
+	stop()
+	conn.Release()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting for sole connection: %v", err)
+	}
+	settings := func(lock, statement string) func(pgx.Tx) error {
+		return func(tx pgx.Tx) error {
+			var gotLock, gotStatement, isolation string
+			check(t, tx.QueryRow(ctx, `SELECT current_setting('lock_timeout'), current_setting('statement_timeout'),
+				current_setting('transaction_isolation')`).Scan(&gotLock, &gotStatement, &isolation))
+			if tx.Conn().PgConn().PID() != pid || gotLock != lock || gotStatement != statement || isolation != "read committed" {
+				t.Fatalf("pid=%d lock=%s statement=%s isolation=%s", tx.Conn().PgConn().PID(), gotLock, gotStatement, isolation)
+			}
+			return nil
+		}
+	}
+	check(t, postgres.TransactWithWriteTimeouts(ctx, pool, settings("810ms", "920ms")))
+	check(t, postgres.Transact(ctx, pool, settings("75ms", "250ms")))
+}
+
 func TestOperationSingleConnection(t *testing.T) {
 	c := pgtest.Start(t)
 	c.Prepare(t, "orders", "app")

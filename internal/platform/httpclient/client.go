@@ -20,13 +20,10 @@ type Limits struct {
 }
 
 func New(baseURL url.URL, roots *x509.CertPool, limits Limits) (*http.Client, error) {
-	if !validURL(&baseURL) || baseURL.RawQuery != "" || baseURL.ForceQuery {
-		return nil, errors.New("invalid HTTPS base URL")
-	}
 	if roots == nil || roots.Equal(x509.NewCertPool()) {
 		return nil, errors.New("missing TLS roots")
 	}
-	if limits.Timeout <= 0 || limits.MaxResponseHeaderBytes <= 0 || limits.MaxResponseBytes <= 0 {
+	if limits.MaxResponseHeaderBytes <= 0 {
 		return nil, errors.New("HTTP limits must be positive")
 	}
 	base := &http.Transport{
@@ -38,9 +35,19 @@ func New(baseURL url.URL, roots *x509.CertPool, limits Limits) (*http.Client, er
 		IdleConnTimeout:        time.Minute,
 		MaxResponseHeaderBytes: limits.MaxResponseHeaderBytes,
 	}
+	return Restrict(baseURL, base, limits.Timeout, limits.MaxResponseBytes)
+}
+
+func Restrict(baseURL url.URL, base http.RoundTripper, timeout time.Duration, maxResponseBytes int64) (*http.Client, error) {
+	if !validURL(&baseURL) || baseURL.RawQuery != "" || baseURL.ForceQuery {
+		return nil, errors.New("invalid HTTPS base URL")
+	}
+	if base == nil || timeout <= 0 || maxResponseBytes <= 0 {
+		return nil, errors.New("missing transport or invalid HTTP limits")
+	}
 	return &http.Client{
-		Transport: &transport{base: base, target: address(&baseURL), maxBytes: limits.MaxResponseBytes},
-		Timeout:   limits.Timeout,
+		Transport: &transport{base: base, target: address(&baseURL), maxBytes: maxResponseBytes},
+		Timeout:   timeout,
 		CheckRedirect: func(next *http.Request, _ []*http.Request) error {
 			if next.Body != nil {
 				_ = next.Body.Close()
@@ -60,7 +67,7 @@ func address(u *url.URL) string {
 }
 
 type transport struct {
-	base     *http.Transport
+	base     http.RoundTripper
 	target   string
 	maxBytes int64
 }
@@ -96,5 +103,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (t *transport) CloseIdleConnections() {
-	t.base.CloseIdleConnections()
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }

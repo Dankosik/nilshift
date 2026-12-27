@@ -20,14 +20,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/payments"
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/internal/api"
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
-	payworker "example.com/backend/examples/payments/worker"
+	"example.com/backend/internal/platform/jobs"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
@@ -230,7 +231,10 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 			return payworker.ChargeResult{}, errors.New("connection reset after charge committed")
 		case "tok_lost_before_provider":
 			if charges, _ := gw.counts(req.PaymentID); charges == 1 {
-				settledAtGW[req.PaymentID] = payworker.ChargeResult{Status: payworker.StatusNotAccepted}
+				settledAtGW[req.PaymentID] = payworker.ChargeResult{
+					Status:     payworker.StatusNotAccepted,
+					Redispatch: payworker.RedispatchProof{PaymentID: req.PaymentID, PriorSendersExcluded: true, DeduplicatedUntil: time.Now().Add(time.Hour)},
+				}
 				return payworker.ChargeResult{}, errors.New("dial reset before reaching provider")
 			}
 			return payworker.ChargeResult{
@@ -255,10 +259,10 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		return payworker.ChargeResult{}, false, nil
 	}
 
-	r, err := jobregistry.PaymentWorker(workerPool, 2, gw)
+	r, err := jobregistry.PaymentWorker(ctx, workerPool, 2, gw)
 	check(t, err)
 	done, runErr, stopWorker := startBackground(t, ctx, func(runCtx context.Context) error {
-		return r.Run(runCtx, nil)
+		return jobs.Run(runCtx, workerPool, r)
 	})
 
 	awaitSQLOrDone(t, ctx, reader, done, runErr, 20*time.Second, 25*time.Millisecond,

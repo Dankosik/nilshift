@@ -2,16 +2,14 @@ package handler
 
 import (
 	"errors"
-	"log/slog"
 	"net/http"
 	"uuid"
 
 	"example.com/backend/examples/messaging/orders/internal/logic"
 	"example.com/backend/examples/messaging/orders/internal/repository"
-	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/service/strict"
-	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -43,7 +41,7 @@ func authorizeBuyer(w http.ResponseWriter, r *http.Request, authorize func(*http
 		web.Problem(w, http.StatusForbidden)
 		return Buyer{}, "", false
 	}
-	key, err := idempotency.Key(r.Header)
+	key, err := httpcommand.Key(r.Header)
 	if err != nil {
 		web.Problem(w, http.StatusBadRequest)
 		return Buyer{}, "", false
@@ -66,14 +64,9 @@ func createDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 		if !web.Decode(w, r, limit, &body) {
 			return
 		}
-		id, ok := strict.ParseUUID(body.ProductID)
-		if !ok || body.Quantity < 1 || body.AmountMinor == nil ||
+		if !strict.ValidUUID(body.ProductID) || body.Quantity < 1 || body.AmountMinor == nil ||
 			*body.AmountMinor < 0 || body.Currency != "USD" || body.OfferRevision < 1 {
 			web.Problem(w, http.StatusBadRequest)
-			return
-		}
-		if !buyer.CanOrder(id) {
-			web.Problem(w, http.StatusForbidden)
 			return
 		}
 		req := repository.Request{
@@ -85,19 +78,13 @@ func createDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 				Currency: body.Currency, OfferRevision: body.OfferRevision,
 			},
 		}
-		result, err := drafts.Create(r.Context(), req)
+		result, err := drafts.Create(r.Context(), req, buyer.CanOrder)
 		if err == nil {
 			web.JSON(w, http.StatusCreated, result)
 			return
 		}
-		if mismatch, ok := errors.AsType[*repository.MismatchError](err); ok {
-			if !buyer.CanOrder(mismatch.SavedProduct) {
-				idempotency.RecordOutcome(r.Context(), repository.CreateOperation, idempotency.OutcomeDenied)
-				web.Problem(w, http.StatusForbidden)
-				return
-			}
-			idempotency.RecordOutcome(r.Context(), repository.CreateOperation, idempotency.OutcomeMismatch)
-			web.IdempotencyPayloadMismatch(w)
+		if errors.Is(err, repository.ErrForbidden) {
+			web.Problem(w, http.StatusForbidden)
 			return
 		}
 		if errors.Is(err, repository.ErrUnknown) {
@@ -136,8 +123,6 @@ func cancelDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 			Key:         key,
 			CanOrder:    buyer.CanOrder,
 		}
-		opRef := req.Scope().Ref()
-		ctx := correlation.WithOperationRef(r.Context(), opRef)
 		var body cancelBody
 		if !web.Decode(w, r, limit, &body) {
 			return
@@ -154,18 +139,16 @@ func cancelDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 			web.Problem(w, http.StatusBadRequest)
 			return
 		}
-		result, outcome, err := drafts.Store.Cancel(ctx, req)
+		result, _, err := drafts.Store.Cancel(r.Context(), req)
 		if err == nil {
-			slog.InfoContext(ctx, "cancel draft", slog.String("op_outcome", string(outcome)))
 			web.JSON(w, http.StatusOK, result)
 			return
 		}
-		slog.InfoContext(ctx, "cancel draft", slog.String("op_outcome", repository.CancelOperationOutcome(err)))
 		if errors.Is(err, repository.ErrUnknown) {
 			web.OutcomeUnknown(w)
 			return
 		}
-		if pgproblem.Handle(ctx, w, err) {
+		if pgproblem.Handle(r.Context(), w, err) {
 			return
 		}
 		switch {

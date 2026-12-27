@@ -92,11 +92,11 @@ func unaryServer(slots chan struct{}, timeout time.Duration, isDraining func() b
 			return nil, err
 		}
 		reply, err = handle(ctx, req)
-		if ctx.Err() != nil {
-			return nil, status.FromContextError(ctx.Err()).Err()
-		}
 		if err != nil {
 			return nil, rpcstatus.Public(err)
+		}
+		if ctx.Err() != nil {
+			return nil, status.FromContextError(ctx.Err()).Err()
 		}
 		return reply, nil
 	}

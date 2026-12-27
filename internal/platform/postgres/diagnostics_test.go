@@ -29,6 +29,26 @@ type syncLogBuffer struct {
 	buf bytes.Buffer
 }
 
+func TestRequiredAccessError(t *testing.T) {
+	ctx := t.Context()
+	for _, code := range []string{"42501", "42P01", "42703", "42704", "42883", "3F000", "42P10", "42804", "25006"} {
+		err := &pgconn.PgError{Code: code, Message: "private schema"}
+		if got := postgres.RequiredAccessError(ctx, err); !errors.Is(got, postgres.ErrTarget) || got.Error() != "postgres_target" {
+			t.Errorf("startup SQLSTATE %s returned %v", code, got)
+		}
+	}
+	for _, err := range []error{nil, pgconn.ErrConnClosed, context.DeadlineExceeded, &pgconn.PgError{Code: "55P03"}} {
+		if got := postgres.RequiredAccessError(ctx, err); !errors.Is(got, err) {
+			t.Errorf("unexpected classification %v for %v", got, err)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if got := postgres.RequiredAccessError(canceled, &pgconn.PgError{Code: "42501"}); !errors.Is(got, context.Canceled) {
+		t.Fatal("cancellation lost to driver error")
+	}
+}
+
 func (b *syncLogBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -55,6 +75,14 @@ func discardLogs(t testing.TB) {
 	prev := slog.Default()
 	slog.SetDefault(correlation.NewLogger(io.Discard))
 	t.Cleanup(func() { slog.SetDefault(prev) })
+}
+
+func TestSourceFailureRequiresClassification(t *testing.T) {
+	for _, cause := range []error{context.DeadlineExceeded, errors.New("private failure")} {
+		if got := postgres.SourceFailure(t.Context(), cause, nil, nil); !errors.Is(got, postgres.ErrTarget) {
+			t.Errorf("missing source classification returned %v", got)
+		}
+	}
 }
 
 func TestClassify(t *testing.T) {
@@ -227,6 +255,29 @@ func TestObserverCannotTurnFailureIntoSuccess(t *testing.T) {
 	}
 	if err := obs.CheckPredicate(t.Context(), "schema", "SELECT true"); !errors.Is(err, postgres.ErrTarget) {
 		t.Errorf("schema check without pool = %v, want ErrTarget", err)
+	}
+}
+
+func TestObservedAccessPreservesCancellation(t *testing.T) {
+	ctx, cfg, _ := testConfig(t)
+	pool, err := postgres.NewPool(ctx, "ledger2", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	logs := captureLogs(t)
+	probe, cancel := context.WithCancel(ctx)
+	cancel()
+	obs := postgres.Observer{Pool: pool, Message: "database"}
+	if err := obs.CheckAccess(probe, "startup_access", "SELECT $1::bool", true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("access error = %v", err)
+	}
+	var event struct {
+		Phase   string `json:"phase"`
+		Outcome string `json:"outcome"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event.Phase != "startup_access" || event.Outcome != "canceled" {
+		t.Fatalf("access log = %s, error = %v", logs.Bytes(), err)
 	}
 }
 

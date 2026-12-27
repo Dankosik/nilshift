@@ -18,17 +18,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/examples/payments"
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/events/jobregistry"
-	"example.com/backend/examples/payments/internal/paymentstate"
-	"example.com/backend/examples/payments/internal/stripepay"
+	"example.com/backend/examples/payments/events/outcome"
+	"example.com/backend/examples/payments/internal/demo"
 	"example.com/backend/examples/payments/internal/svc"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
+	"example.com/backend/internal/platform/paymentstate"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/stripepay"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -42,7 +44,11 @@ func TestStripeProfile(t *testing.T) {
 			c := pgtest.Start(t)
 			c.Prepare(t, "paystripe", "app,worker")
 			plan.Config = c.Config("paystripe_migrator")
-			for _, want := range []int{10, 0} {
+			steps := 10
+			if mode == "events" {
+				steps++
+			}
+			for _, want := range []int{steps, 0} {
 				if got, err := migrate.Run(ctx, plan); err != nil || got != want {
 					t.Fatalf("applied %d, want %d, err=%v", got, want, err)
 				}
@@ -149,7 +155,7 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 	})
 	keyFile := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(keyFile, []byte("rk_test_write"), 0o600))
-	registry, err := stripepay.Worker(ctx, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}, transport, nil)
+	registry, err := stripepay.Worker(ctx, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}, transport, payworker.LocalSettlement())
 	check(t, err)
 	exec := func(query string) {
 		t.Helper()
@@ -157,7 +163,12 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 		check(t, err)
 	}
 	exec("UPDATE app.river_job SET max_attempts=1")
-	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, worker, registry) })
+	probes := make(chan func(context.Context) bool, 1)
+	runner := jobs.Runner{BeforeIntake: func(_ context.Context, ready func(context.Context) bool) error {
+		probes <- ready
+		return nil
+	}}
+	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return runner.Run(ctx, worker, registry) })
 	retry := func(tries int, change string) {
 		t.Helper()
 		awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=$2 AND bool_and(state='discarded')
@@ -179,6 +190,23 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 	awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT j.state='completed' AND p.dispatch_count=1 AND p.status='succeeded' AND
                     (SELECT count(*)=1 FROM app.payment_facts WHERE payment_id=p.payment_id AND provider_charge_id='ch_created' AND evidence_source='provider_inquiry')
                     FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, spec.PaymentID)
+	var ready func(context.Context) bool
+	select {
+	case ready = <-probes:
+	default:
+		t.Fatal("Stripe execution did not expose readiness")
+	}
+	if !ready(ctx) {
+		t.Fatal("Stripe worker not ready after settlement")
+	}
+	exec("REVOKE UPDATE (confirm_authorized_at) ON app.stripe_dispatch FROM paystripe_worker")
+	if ready(ctx) {
+		t.Fatal("Stripe worker ready without confirmation access")
+	}
+	exec("GRANT UPDATE (confirm_authorized_at) ON app.stripe_dispatch TO paystripe_worker")
+	if !ready(ctx) {
+		t.Fatal("Stripe worker did not recover confirmation access")
+	}
 	check(t, stop())
 	mu.Lock()
 	defer mu.Unlock()
@@ -194,16 +222,16 @@ func verifySeparateDatabase(t *testing.T, c *pgtest.Cluster, spec payenqueue.Spe
 	plan.Config = c.Config("payments_migrator")
 	_, err := migrate.Run(ctx, plan)
 	check(t, err)
-	demo := openPool(t, "payments", c.Config("payments_app"))
+	demoPool := openPool(t, "payments", c.Config("payments_app"))
 	worker := openWorkerPool(t, "payments", c.Config("payments_worker"))
-	check(t, postgres.Transact(ctx, demo, func(tx pgx.Tx) error {
+	check(t, postgres.Transact(ctx, demoPool, func(tx pgx.Tx) error {
 		_, err := payenqueue.StartTx(ctx, tx, client, spec)
 		return err
 	}))
 	transport := stripeTransport(t, func(http.ResponseWriter, *http.Request) { t.Error("wrong database reached Stripe") })
 	key := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(key, []byte("rk_test_write"), 0o600))
-	if _, err := stripepay.Worker(ctx, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: key}, transport, nil); err == nil {
+	if _, err := stripepay.Worker(ctx, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: key}, transport, payworker.LocalSettlement()); err == nil {
 		t.Fatal("Stripe worker admitted to demo")
 	}
 	for _, pair := range [][2]string{{"payments", "paystripe_worker"}, {"paystripe", "payments_worker"}} {
@@ -233,10 +261,11 @@ func checkDemoAdmission(t *testing.T, pool *pgxpool.Pool, mode string, allowed b
 	if mode == "events" {
 		assemble = jobregistry.PaymentWorker
 	}
-	runner, err := assemble(pool, 1, payworker.DemoGateway{})
+	registry, err := assemble(t.Context(), pool, 1, demo.Gateway{})
 	check(t, err)
 	prepared := errors.New("stop before claiming work")
-	err = runner.Run(t.Context(), func(context.Context, func(context.Context) bool) error { return prepared })
+	runner := jobs.Runner{BeforeIntake: func(context.Context, func(context.Context) bool) error { return prepared }}
+	err = runner.Run(t.Context(), pool, registry)
 	if allowed && !errors.Is(err, prepared) || !allowed && !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("demo worker admission in %s mode: allowed=%v, got %v", mode, allowed, err)
 	}
@@ -346,10 +375,10 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	keyFile := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(keyFile, []byte("rk_test_write"), 0o600))
 	cfg := stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}
-	if _, err := stripepay.Worker(ctx, worker, cfg, transport, nil); err == nil {
+	if _, err := stripepay.Worker(ctx, worker, cfg, transport, payworker.LocalSettlement()); err == nil {
 		t.Fatal("events without publication allowed")
 	}
-	registry, err := stripepay.Worker(ctx, worker, cfg, transport, jobregistry.StripePublication)
+	registry, err := stripepay.Worker(ctx, worker, cfg, transport, outcome.Settlement())
 	check(t, err)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, worker, registry) })
 	select {

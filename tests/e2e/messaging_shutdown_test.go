@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
@@ -232,11 +233,12 @@ func (l *lab) overlap(t *testing.T, addr string, sub jetstream.Consumer) {
 	exit := first.wait(t)
 	log := first.output(t)
 	gate.Drop()
-	drained := exit == nil && strings.Contains(log, "audit_drained")
-	if strings.Count(log, "inbox_received") != 1 || !strings.Contains(log, "inbox_uncertain") || !drained {
+	exitErr, ok := errors.AsType[*exec.ExitError](exit)
+	if !ok || exitErr.ExitCode() != 1 || strings.Contains(log, "audit_drained") ||
+		!strings.Contains(log, "audit failed cleanup_timeout") || !strings.Contains(log, `"acquired":1`) ||
+		strings.Count(log, "inbox_received") != 1 || !strings.Contains(log, "inbox_uncertain") {
 		t.Fatalf("subscriber failed to bound shutdown with one admitted delivery: %v\n%s", exit, log)
 	}
-	t.Logf("Audit with COMMIT reply withheld: drained=%t", drained)
 	replacement.await(t, "inbox_redelivery")
 	acknowledged(t, sub, 2)
 	replacement.stop(t)
@@ -492,9 +494,9 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 			_, err := pool.Exec(ctx, "SELECT 1")
 			return err
 		},
-		Authorize: func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error {
+		Policy: relay.VerifyRecordedPublication(func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error {
 			return nil
-		},
+		}),
 		Register: func(w *relay.Worker) *jobs.Registry {
 			w.Publish = func(context.Context, string, *nats.Msg) (*jetstream.PubAck, error) {
 				if err := os.WriteFile(enteredFile, []byte("entered\n"), 0o600); err != nil {
@@ -505,7 +507,7 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 			reg := jobs.NewRegistry()
 			reg.SetStopBudget(150*time.Millisecond, 350*time.Millisecond)
 			jobs.Register(reg, outbox.Queue, 1, w)
-			jobs.RegisterMaintenance[draftExpiryArgs](reg)
+			jobs.DeclareKind[draftExpiryArgs](reg, river.QueueDefault)
 			return reg
 		},
 	}

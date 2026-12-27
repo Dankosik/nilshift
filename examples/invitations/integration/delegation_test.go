@@ -38,8 +38,10 @@ import (
 	"example.com/backend/examples/invitations/internal/svc"
 	invitationsrpc "example.com/backend/examples/invitations/rpc"
 	"example.com/backend/examples/invitations/rpc/gen/invitationsv1"
+	invitationportal "example.com/backend/examples/invitations/rpc/portal"
+	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/delegation/unary"
+	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
@@ -173,43 +175,32 @@ func servePortalChild(t *testing.T) {
 	t.Helper()
 	slog.SetDefault(service.NewLogger(os.Stdout))
 	dir := os.Getenv("TEST_DELEG_DIR")
-	trust := loadTrustFromFile(t, os.Getenv("TEST_DELEG_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
-	defer trust.Close()
-
 	srvCfg := service.Server{
 		ListenOn: os.Getenv("TEST_DELEG_LISTEN"), TimeoutMillis: 3000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 	}
-	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
-		ClientID: "portal-api", ClientSecret: portalExchangeSecret, Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
+	exchange := delegatedportal.ExchangeConfig{
+		ClientID: "portal-api", ClientSecretFile: filepath.Join(dir, "exchange.secret"), Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
-	})
-	check(t, err)
-	target, conn, err := invitationsrpc.OpenTarget(ex, unary.Destination{
+	}
+	endpoint := delegatedportal.Endpoint{
 		Name: "invitations", ServerName: "server.test",
-		Caller: rpcclient.Caller{ListenOn: srvCfg.ListenOn, TimeoutMillis: srvCfg.TimeoutMillis, MaxBytes: srvCfg.MaxBytes},
-		Peer:   rpcclient.Target{Target: os.Getenv("TEST_DELEG_TARGET"), TimeoutMillis: 2000},
+		Peer: rpcclient.Target{Target: os.Getenv("TEST_DELEG_TARGET"), TimeoutMillis: 2000},
 		TLS: peer.TLS{
 			CAFile:   filepath.Join(dir, "ca.pem"),
 			CertFile: filepath.Join(dir, "portal.test.pem"),
 			KeyFile:  filepath.Join(dir, "portal.test.key"),
 		},
-	})
-	check(t, err)
-	defer conn.Close()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	server, err := invitationsrpc.MountPortal(ctx, invitationsrpc.PortalConfig{
+	}
+	cfg := bearerhttp.Config{
+		Trust:   identity.TrustSource{Issuer: os.Getenv("TEST_DELEG_ISSUER"), CAFile: filepath.Join(dir, "oidc-ca.pem")},
 		Server:  srvCfg,
 		TLS:     web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
 		Profile: identity.Profile{ClientID: "frontend-web", Audience: "portal-api"},
-		Ready:   func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) },
-	}, trust, target)
-	check(t, err)
+	}
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	check(t, server.Serve(runCtx))
+	check(t, invitationportal.Profile().Run(runCtx, cfg, exchange, endpoint))
 }
 
 func newDelegationSuite(t *testing.T) *delegationSuite {
@@ -222,6 +213,7 @@ func newDelegationSuite(t *testing.T) *delegationSuite {
 
 	dir := t.TempDir()
 	check(t, mtls.Write(dir, "portal.test", "probe.test", "other.test", "stranger.test"))
+	check(t, os.WriteFile(filepath.Join(dir, "exchange.secret"), []byte(portalExchangeSecret), 0o600))
 	check(t, os.WriteFile(filepath.Join(dir, "oidc-ca.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: site.issuer.Certificate().Raw}), 0o600))
 
 	roots, err := tlsroots.LoadFile(filepath.Join(dir, "ca.pem"))
@@ -278,6 +270,7 @@ func (s *delegationSuite) startPair(t *testing.T, dbPath, armURL string, maxConc
 	}
 	invProc = s.startChild(t, invEnv...)
 
+	probe.WaitForRPC(t, s.dialRPC(t, rpcAddr, "probe.test"))
 	portalAddr = freeAddress(t)
 	portalProc = s.startChild(t,
 		"TEST_DELEG_ROLE=portal",

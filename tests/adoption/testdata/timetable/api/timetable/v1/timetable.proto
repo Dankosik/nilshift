@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package timetable.v1;
+
+option go_package = "example.com/backend/timetable/gen/timetablev1";
+
+service SeatsService {
+  rpc GetSeats(GetSeatsRequest) returns (GetSeatsResponse);
+}
+
+message GetSeatsRequest {}
+
+message GetSeatsResponse {
+  int32 available = 1;
+}
+
+service ForecastService {
+  rpc GetDelay(GetDelayRequest) returns (GetDelayResponse);
+}
+
+message GetDelayRequest {}
+
+message GetDelayResponse {
+  int32 minutes = 1;
+}

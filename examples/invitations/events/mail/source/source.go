@@ -2,46 +2,15 @@ package source
 
 import (
 	"context"
-	"time"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/examples/invitations/jobs/prepare"
 	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
-	"example.com/backend/internal/platform/jobs"
 	mailworker "example.com/backend/internal/platform/mail/worker"
-	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/peer/rpctls"
-	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 )
-
-const (
-	maxResponseBytes = 64 << 10
-	minTimeoutMillis = 100
-)
-
-type Config struct {
-	Target        string `json:"Target" yaml:"Target"`
-	ServerName    string `json:"ServerName" yaml:"ServerName"`
-	TimeoutMillis int64  `json:"TimeoutMillis" yaml:"TimeoutMillis"`
-}
-
-func (c Config) Timeout() time.Duration {
-	return time.Duration(c.TimeoutMillis) * time.Millisecond
-}
-
-func Connect(cfg Config, tlsCfg rpctls.TLS) (*grpc.ClientConn, error) {
-	if cfg.TimeoutMillis < minTimeoutMillis || cfg.TimeoutMillis > mailworker.MaxPrepareTimeout.Milliseconds() {
-		return nil, jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.OutOfRange)
-	}
-	return rpcclient.ConnectWorkerTLS("invitations", maxResponseBytes,
-		rpcclient.Target{Target: cfg.Target, TimeoutMillis: cfg.TimeoutMillis},
-		tlsCfg, cfg.ServerName,
-	)
-}
 
 func Prepare(ctx context.Context, source invmailv1.InvitationsMailServiceClient, d mailworker.Delivery) (mailworker.Prepared, error) {
 	reply, err := source.GetInvitationMailData(ctx, &invmailv1.GetInvitationMailDataRequest{

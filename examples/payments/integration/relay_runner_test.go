@@ -20,20 +20,23 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/examples/inventory"
 	inventoryevents "example.com/backend/examples/inventory/events"
 	"example.com/backend/examples/inventory/events/subscriber"
-	"example.com/backend/examples/payments"
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/events/outcome"
+	striperelay "example.com/backend/examples/payments/events/stripe/relay"
 	payrelay "example.com/backend/examples/payments/events/worker"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -88,7 +91,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 
 	inserter, err := jobenqueue.NewInserter()
 	check(t, err)
-	onSettled, err := outcome.NewOnSettledTx()
+	onSettled, err := outcome.NewSettlementRecorder()
 	check(t, err)
 
 	tenant := uuid.NewV7()
@@ -492,4 +495,106 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
+	for owner, runner := range map[string]relay.Runner{"payments": payrelay.Relay(), "paystripe": striperelay.Runner()} {
+		t.Run(owner, func(t *testing.T) {
+			ctx := t.Context()
+			cluster := pgtest.Start(t)
+			cluster.Prepare(t, owner, "app,worker")
+			opts := payments.EventsMigrations()
+			if owner == "paystripe" {
+				opts = payments.StripeEventsMigrations()
+			}
+			opts.Config = cluster.Config(owner + "_migrator")
+			_, err := migrate.Run(ctx, opts)
+			check(t, err)
+			admin := connectAdmin(t, ctx, cluster.AdminDSN(owner))
+			pool := openWorkerPool(t, owner, cluster.Config(owner+"_worker"))
+			id := uuid.NewV7().String()
+			if owner == "paystripe" {
+				_, err = admin.Exec(ctx, "INSERT INTO app.stripe_profile(account_id) VALUES ('acct_test')")
+				check(t, err)
+				_, err = admin.Exec(ctx, `INSERT INTO app.payments(payment_id,tenant_id,principal_id,reservation_id,order_id,amount_minor,currency,pay_by,stripe_account)
+ VALUES ($1,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),1500,'USD',now(),'acct_test')`, id)
+				check(t, err)
+			} else {
+				id, _ = seedDispatched(t, admin)
+			}
+			publish, err := outcome.NewSettlementRecorder()
+			check(t, err)
+			apply := func(sink payworker.SettlementRecorder) error {
+				return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					_, err := payworker.ApplyInquiryTx(ctx, tx, id, payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "shop", ProviderChargeID: "paid"}, sink)
+					return err
+				})
+			}
+			if apply(payworker.RecordFactTx) == nil {
+				t.Fatal("fact committed without an obligation")
+			}
+			_, err = admin.Exec(ctx, "REVOKE INSERT ON app.payment_publications FROM "+owner+"_worker")
+			check(t, err)
+			if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+				t.Fatalf("unwritable binding accepted on migration rerun: applied=%d err=%v", n, err)
+			}
+			if apply(publish) == nil {
+				t.Fatal("missing publication grant did not abort settlement")
+			}
+			var clean bool
+			check(t, admin.QueryRow(ctx, `SELECT outcome_event_id IS NULL AND NOT EXISTS(TABLE app.payment_facts) AND NOT EXISTS (SELECT FROM app.river_job WHERE queue='publish') FROM app.payments WHERE payment_id=$1`, id).Scan(&clean))
+			if !clean {
+				t.Fatal("partial settlement survived a failed binding")
+			}
+			_, err = admin.Exec(ctx, "GRANT INSERT ON app.payment_publications TO "+owner+"_worker")
+			check(t, err)
+			if n, err := migrate.Run(ctx, opts); n != 0 || err != nil {
+				t.Fatalf("repaired grant not recognized: applied=%d err=%v", n, err)
+			}
+			check(t, apply(publish))
+			var raw []byte
+			var jobID int64
+			check(t, admin.QueryRow(ctx, `SELECT id,args FROM app.river_job WHERE queue='publish'`).Scan(&jobID, &raw))
+			var pub outbox.PublishEventV1
+			check(t, json.Unmarshal(raw, &pub))
+			check(t, runner.CheckAccess(ctx, pool))
+			calls := 0
+			worker := relay.Worker{Pool: pool, Policy: runner.Policy, Publish: func(_ context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
+				calls++
+				original, err := pub.Message()
+				check(t, err)
+				if stream != "PAYMENTS" || m.Subject != original.Subject || !bytes.Equal(m.Data, original.Data) {
+					t.Fatal("relay changed the publication")
+				}
+				return nil, jetstream.ErrUnavailable
+			}}
+			attempt := func(job int64, args outbox.PublishEventV1, want error) {
+				t.Helper()
+				err := worker.Work(ctx, &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{ID: job, Queue: outbox.Queue}, Args: args})
+				if !errors.Is(err, want) {
+					t.Fatalf("relay returned %v, want %v", err, want)
+				}
+			}
+			attempt(jobID, pub, relay.ErrUnavailable)
+			attempt(jobID+1, pub, relay.ErrMismatch)
+			changed := pub
+			changed.Destination = "ELSEWHERE"
+			attempt(jobID, changed, relay.ErrMismatch)
+			_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=decode(repeat('00',32),'hex')`)
+			check(t, err)
+			attempt(jobID, pub, relay.ErrMismatch)
+			digest := pub.BindingDigest()
+			_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=$1`, digest[:])
+			check(t, err)
+			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET provider_charge_id='another'`)
+			check(t, err)
+			attempt(jobID, pub, relay.ErrMismatch)
+			_, err = admin.Exec(ctx, `DELETE FROM app.payment_publications`)
+			check(t, err)
+			attempt(jobID, pub, relay.ErrMissing)
+			if calls != 1 || runner.CheckAccess(ctx, pool) == nil {
+				t.Fatal("unbound publication admitted")
+			}
+		})
+	}
 }

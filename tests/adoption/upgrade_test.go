@@ -137,7 +137,7 @@ func (l *lab) upgrade(t *testing.T) {
 		out := expectExit(t, next.another(t, "5432", false), 1)
 		if !strings.Contains(out, `"phase":"ready"`) || !strings.Contains(out, `"outcome":"unavailable"`) ||
 			!strings.Contains(out, `"cause":"`+pgerrcode.UndefinedColumn+`"`) ||
-			!strings.Contains(out, `"phase":"postgres_closed"`) || strings.Contains(out, "listen_failed") {
+			!strings.Contains(out, "notes phase=postgres_closed") || strings.Contains(out, "listen_failed") {
 			t.Fatal("candidate did not reject its projection before serving")
 		}
 	}) {
@@ -265,7 +265,7 @@ func (l *lab) upgrade(t *testing.T) {
 				l.psql(t, "notes", change.apply+";")
 				defer l.psql(t, "notes", change.restore+";")
 				got := expectExit(t, l.releaseJob(t, d), 1)
-				if got != "migration_postconditions" {
+				if got != `migration_postconditions check=Base.VerifySQL cause="expected true"` {
 					t.Fatal("empty Up hid a grant or primary-key change")
 				}
 			}()

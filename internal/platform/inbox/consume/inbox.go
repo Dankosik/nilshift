@@ -2,10 +2,8 @@ package inbox
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"log/slog"
-	"math"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,8 +26,19 @@ type Delivery struct {
 	Final           bool          `json:"Final"`
 }
 
+type subscriptionKey struct {
+	logicalConsumer string
+	stream          string
+	generation      string
+}
+
+func (d Delivery) subscriptionKey() subscriptionKey {
+	return subscriptionKey{logicalConsumer: d.LogicalConsumer, stream: d.Stream, generation: d.Generation}
+}
+
 type Handler struct {
-	apply func(context.Context, pgx.Tx, Delivery) error
+	apply   func(context.Context, pgx.Tx, Delivery) error
+	ordered *orderedProfile
 }
 
 func (h Handler) Valid() bool { return h.apply != nil }
@@ -53,94 +62,16 @@ func Handle[T any](decode func(event.Message) (event.Identity, T, error), effect
 		if err != nil {
 			return err
 		}
-		return applyEffect(ctx, tx, d, id, fact, effect)
-	}}
-}
-
-func HandleOrdered[T any](
-	decode func(Delivery) (event.Identity, T, error),
-	effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
-) Handler {
-	if decode == nil || effect == nil {
-		return Handler{}
-	}
-	return Handler{apply: func(ctx context.Context, tx pgx.Tx, d Delivery) error {
-		id, fact, err := decode(d)
+		inserted, err := recordReceiptTx(ctx, tx, d, id)
 		if err != nil {
 			return err
 		}
-		original, ready, err := retainRevision(ctx, tx, d, id)
-		if err != nil || !ready {
-			return err
+		if inserted {
+			return effect(ctx, tx, d, id, fact)
 		}
-		return applyEffect(ctx, tx, original, id, fact, effect)
+		deliveryLogger(d).InfoContext(ctx, "inbox_duplicate", slog.String("event_id", id.ID))
+		return nil
 	}}
-}
-
-func retainRevision(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) (Delivery, bool, error) {
-	if id.Revision < 1 || id.Entity == "" {
-		return Delivery{}, false, ErrInvalid
-	}
-	_, err := tx.Exec(ctx, `INSERT INTO app.inbox_revisions
-		(logical_consumer, event_id, entity, revision, delivery)
-		VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, d.LogicalConsumer, id.ID, id.Entity, id.Revision, d)
-	if err != nil {
-		return Delivery{}, false, err
-	}
-	var raw []byte
-	var status string
-	var ready bool
-	err = tx.QueryRow(ctx, `SELECT delivery, status, ready FROM app.inbox_revisions
-		WHERE logical_consumer=$1 AND event_id=$2 AND entity=$3 AND revision=$4 FOR UPDATE`,
-		d.LogicalConsumer, id.ID, id.Entity, id.Revision).Scan(&raw, &status, &ready)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Delivery{}, false, ErrConflict
-	}
-	if err != nil {
-		return Delivery{}, false, err
-	}
-	original, ok := RestoreDelivery(raw, d.LogicalConsumer, d.Stream)
-	if !ok {
-		return Delivery{}, false, ErrConflict
-	}
-	saved, err := event.Parse(original.Message)
-	if err != nil || saved != id {
-		return Delivery{}, false, ErrConflict
-	}
-	switch status {
-	case "pending":
-		return original, ready, nil
-	case "applied":
-		found, err := d.Match(ctx, tx, id)
-		if err == nil && !found {
-			return Delivery{}, false, ErrConflict
-		}
-		return Delivery{}, false, err
-	default:
-		return Delivery{}, false, ErrConflict
-	}
-}
-
-func RestoreDelivery(raw []byte, logical, stream string) (Delivery, bool) {
-	var d Delivery
-	if json.Unmarshal(raw, &d) != nil || logical == "" || d.LogicalConsumer != logical ||
-		stream == "" || d.Stream != stream || d.Generation == "" || d.Sequence == 0 ||
-		d.Sequence > math.MaxInt64 || d.Message.Data == nil {
-		return Delivery{}, false
-	}
-	return d, true
-}
-
-func applyEffect[T any](ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, fact T, effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error) error {
-	inserted, err := recordReceiptTx(ctx, tx, d, id)
-	if err != nil {
-		return err
-	}
-	if inserted {
-		return effect(ctx, tx, d, id, fact)
-	}
-	deliveryLogger(d).InfoContext(ctx, "inbox_duplicate", slog.String("event_id", id.ID))
-	return nil
 }
 
 func deliveryLogger(d Delivery) *slog.Logger {

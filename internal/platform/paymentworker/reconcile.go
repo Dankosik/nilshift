@@ -1,0 +1,78 @@
+package payworker
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+
+	"example.com/backend/internal/platform/jobs"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	"example.com/backend/internal/platform/paymentstate"
+	"example.com/backend/internal/platform/service/strict"
+)
+
+type Observation[T any] struct {
+	Result ChargeResult
+	Proof  T
+}
+
+func Reconcile[T any](ctx context.Context, pool *pgxpool.Pool, job *river.Job[payenqueue.ReconcileArgs], record SettlementRecorder, status func(context.Context, string) (Observation[T], bool, error), verifyTx func(context.Context, pgx.Tx, T) error) error {
+	if pool == nil || job == nil || record == nil || status == nil || verifyTx == nil {
+		return jobs.ErrRegistry
+	}
+	s := settlement{pool: pool, record: record, callTimeout: defaultCallTimeout}
+	return reconcilePayment(ctx, s, job, status, verifyTx)
+}
+
+func (s settlement) reconcile(ctx context.Context, job *river.Job[payenqueue.ReconcileArgs]) error {
+	status := func(ctx context.Context, id string) (Observation[struct{}], bool, error) {
+		res, found, err := s.status(ctx, id)
+		return Observation[struct{}]{Result: res}, found, err
+	}
+	return reconcilePayment(ctx, s, job, status, nil)
+}
+
+func reconcilePayment[T any](ctx context.Context, s settlement, job *river.Job[payenqueue.ReconcileArgs], status func(context.Context, string) (Observation[T], bool, error), verifyTx func(context.Context, pgx.Tx, T) error) error {
+	id := job.Args.PaymentID
+	if id != "" && !strict.ValidUUID(id) {
+		return river.JobCancel(ErrRejected)
+	}
+	id, err := s.beginReviewInquiry(ctx, job.Args)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	obs, found, err := inquire(ctx, s.callTimeout, id, status)
+	if err != nil || !found {
+		return river.JobCancel(ErrUnconfirmed)
+	}
+	write := alreadyCountedInquiryWrite()
+	if verifyTx != nil {
+		write.verifyTx = func(ctx context.Context, tx pgx.Tx) error {
+			return verifyTx(ctx, tx, obs.Proof)
+		}
+	}
+	return s.persist(ctx, id, obs.Result, write, nil)
+}
+
+func (s settlement) beginReviewInquiry(ctx context.Context, args payenqueue.ReconcileArgs) (string, error) {
+	var payment string
+	err := s.pool.QueryRow(ctx, `UPDATE app.payments p
+		SET last_error_code = '`+paymentstate.ReviewCode+`', inquiry_count = inquiry_count + 1
+		WHERE `+paymentstate.ReconcilableStatusSQL+`
+		AND `+paymentstate.NoDisputeSQL+`
+		AND (NOT $2::boolean OR (`+paymentstate.OverdueWithoutActiveJobSQL+`))
+		AND payment_id = COALESCE($1::uuid, (
+			SELECT p.payment_id FROM app.payments p
+			WHERE `+paymentstate.ReconcilableStatusSQL+` AND `+paymentstate.OverdueWithoutActiveJobSQL+`
+				AND p.last_error_code IS DISTINCT FROM '`+paymentstate.ReviewCode+`'
+			ORDER BY p.created_at, p.payment_id LIMIT 1 FOR UPDATE SKIP LOCKED
+		))
+		RETURNING payment_id::text`, nullableText(args.PaymentID), args.OverdueOnly).Scan(&payment)
+	return payment, err
+}

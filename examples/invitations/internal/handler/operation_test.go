@@ -21,6 +21,7 @@ import (
 	"example.com/backend/examples/invitations/internal/handler"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
@@ -146,7 +147,7 @@ func startServerWithLimit(t *testing.T, maxBytes int64) (*httptest.Server, *stub
 	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 2, MaxBytes: svcCtx.MaxBytes, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
 	handler.Mount(mux, svcCtx)
-	server, err := web.New(cfg.Server(), mux, web.WithNoStore())
+	server, err := web.New(web.LocalServer(cfg), mux, web.WithNoStore())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +210,7 @@ func send(t *testing.T, s *httptest.Server, r *http.Request, status int, code st
 		t.Fatalf("unsafe problem: %v %s", h, body)
 	}
 	wire := fmt.Sprint(h) + string(body)
-	if id, err := idempotency.Key(r.Header); err == nil && strings.Contains(wire, id) {
+	if id, err := httpcommand.Key(r.Header); err == nil && strings.Contains(wire, id) {
 		t.Fatal("echoed the operation key")
 	}
 	for _, private := range []string{email, "alex@outside.test", strings.Trim(key, `"`), "app.invitations", "app.team_members", "action_denied", "resource_denied", "replay_denied", "source_unavailable", "source_timeout", "missing_caller"} {

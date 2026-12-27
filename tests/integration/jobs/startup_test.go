@@ -41,11 +41,13 @@ import (
 	"go.yaml.in/yaml/v3"
 	"google.golang.org/protobuf/proto"
 
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -170,6 +172,20 @@ func assertNoLeader(t *testing.T, db *pgx.Conn) {
 	}
 }
 
+func awaitLeaderWithBlockedQueue(t *testing.T, db *pgx.Conn) {
+	t.Helper()
+	pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT EXISTS (
+		SELECT FROM pg_stat_activity
+		WHERE datname='orders' AND usename='orders_worker'
+		  AND state='active' AND wait_event_type='Lock'
+		  AND query LIKE '%river_queue%'
+	) AND EXISTS (
+		SELECT FROM app.river_leader WHERE expires_at > now()
+	) AND (
+		SELECT count(*) >= 2 FROM pg_stat_activity WHERE datname='orders' AND usename='orders_worker'
+	)`)
+}
+
 func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 	env := newTelemetryEnv(t)
 	c, db := env.c, env.db
@@ -248,7 +264,12 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		runner := relay.Runner{Register: relay.SingleQueue(1)}
+		runner := relay.Runner{
+			Policy: relay.BoundEnvelope(event.Binding{
+				Subject: "orders.drafted.v1", Source: "urn:orders", Type: "drafted", Schema: "urn:orders:drafted",
+			}, "ORDERS"),
+			Register: relay.SingleQueue(1),
+		}
 		err := runner.RunWithPublisher(ctx, pool, (&jetstream.Client{}).Publish)
 		if !errors.Is(err, jobs.ErrStartup) || err.Error() != "job_startup_failed" {
 			t.Fatalf("relay startup under lock = %v, want job_startup_failed", err)
@@ -277,16 +298,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 			wg.Wait()
 		}()
 
-		pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT EXISTS (
-			SELECT FROM pg_stat_activity
-			WHERE datname='orders' AND usename='orders_worker'
-			  AND state='active' AND wait_event_type='Lock'
-			  AND query LIKE '%river_queue%'
-		) AND EXISTS (
-			SELECT FROM app.river_leader WHERE expires_at > now()
-		) AND (
-			SELECT count(*) >= 2 FROM pg_stat_activity WHERE datname='orders' AND usename='orders_worker'
-		)`)
+		awaitLeaderWithBlockedQueue(t, db)
 		probe, stopProbe := context.WithTimeout(t.Context(), time.Second)
 		defer stopProbe()
 		check(t, jobs.CheckBaseWorkerAccess(probe, pool))
@@ -344,7 +356,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 	})
 
 	t.Run("client_start_access_denied_after_successful_preflight", func(t *testing.T) {
-		pool := warmedRuntimeWorkerPool(t, c.Config("orders_worker"))
+		pool := warmedUnlockedWorkerPool(t, c)
 		_, err := db.Exec(t.Context(), "ALTER TABLE app.river_queue ENABLE ROW LEVEL SECURITY")
 		check(t, err)
 		t.Cleanup(func() {
@@ -360,11 +372,16 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		runner := jobs.Runner{BeforeIntake: func(startup context.Context, signal func(context.Context) bool) error {
 			ready = signal
 			if signal(startup) {
-				t.Fatal("ready before client.Start")
+				return errors.New("ready before client.Start")
 			}
 			return nil
 		}}
-		err = runner.Run(ctx, pool, newStartupRegistry())
+		release := lockTableExclusive(t, c, "app.river_queue")
+		done := make(chan error, 1)
+		go func() { done <- runner.Run(ctx, pool, newStartupRegistry()) }()
+		awaitLeaderWithBlockedQueue(t, db)
+		release()
+		err = <-done
 		if ready == nil || ready(ctx) {
 			t.Fatal("missing or positive signal after failed client.Start")
 		}
@@ -843,7 +860,7 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 	t.Cleanup(func() { os.Args = origArgs })
 	os.Args = []string{"jobs-telemetry-subprocess", "-f", cfgPath}
 
-	runRegistry := func(ctx context.Context, pool *pgxpool.Pool) error {
+	assemble := func(life *proc.Scope) (*jobs.Registry, error) {
 		r := jobs.NewRegistry()
 		jobs.Register(r, testQueue, 1, river.WorkFunc(func(jobCtx context.Context, job *river.Job[telemetryJobArgs]) error {
 			switch job.Args.Case {
@@ -855,13 +872,13 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 				return fmt.Errorf("provider failure %s %s %s", job.Args.Email, job.Args.Token, probe.Marker)
 			case "hold":
 				_, _ = fmt.Fprintln(os.Stdout, "IN_FLIGHT")
-				<-ctx.Done()
+				<-life.Stopping()
 				return nil
 			default:
 				return nil
 			}
 		}))
-		return jobs.Run(ctx, pool, r)
+		return r, nil
 	}
 
 	switch mode {
@@ -871,8 +888,8 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 			ConfigFile: cfgPath,
 			Postgres:   func(c *workerTelemetryConfig) postgres.Config { return c.Postgres },
 			Telemetry:  func(c *workerTelemetryConfig) *telemetry.Config { return c.Telemetry },
-			Run: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig) error {
-				return runRegistry(ctx, pool)
+			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
+				return assemble(life)
 			},
 		}.Main()
 	case "main_with_block_startup":
@@ -881,7 +898,7 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 			ConfigFile: cfgPath,
 			Postgres:   func(c *workerTelemetryConfig) postgres.Config { return c.Postgres },
 			Telemetry:  func(c *workerTelemetryConfig) *telemetry.Config { return c.Telemetry },
-			Run: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig) error {
+			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
 				conns := make([]*pgxpool.Conn, 0, 4)
 				for range 4 {
 					conn, err := pool.Acquire(ctx)
@@ -889,14 +906,14 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 						for _, held := range conns {
 							held.Release()
 						}
-						return err
+						return nil, err
 					}
 					if _, err := conn.Exec(ctx, "SET lock_timeout = '10s'; SET statement_timeout = '10s'"); err != nil {
 						conn.Release()
 						for _, held := range conns {
 							held.Release()
 						}
-						return err
+						return nil, err
 					}
 					conns = append(conns, conn)
 				}
@@ -905,7 +922,7 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 				}
 				_, _ = fmt.Fprintln(os.Stdout, "WARMED")
 				_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-				return runRegistry(ctx, pool)
+				return assemble(life)
 			},
 		}.Main()
 	case "main_with_drain_timeout":
@@ -914,7 +931,7 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 			ConfigFile: cfgPath,
 			Postgres:   func(c *workerTelemetryConfig) postgres.Config { return c.Postgres },
 			Telemetry:  func(c *workerTelemetryConfig) *telemetry.Config { return c.Telemetry },
-			Run: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig) error {
+			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
 				r := jobs.NewRegistry()
 				r.SetStopBudget(150*time.Millisecond, 400*time.Millisecond)
 				jobs.Register(r, testQueue, 1, river.WorkFunc(func(jobCtx context.Context, _ *river.Job[telemetryJobArgs]) error {
@@ -928,7 +945,7 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 					_, _ = fmt.Fprintln(os.Stdout, "JOB_CTX_DONE")
 					select {}
 				}))
-				return jobs.Run(ctx, pool, r)
+				return r, nil
 			},
 		}.Main()
 	}
@@ -1566,6 +1583,19 @@ func (e *telemetryEnv) testDrainTimeoutWithStopBudget(t *testing.T) {
 	}
 	if proc.Stderr() != "orders jobs failed job_drain_timeout\n" {
 		t.Fatalf("drain timeout stderr = %q, want %q", proc.Stderr(), "orders jobs failed job_drain_timeout\n")
+	}
+	var held bool
+	for line := range strings.Lines(watcher.String()) {
+		var event struct {
+			Reason   string `json:"reason"`
+			Acquired int    `json:"acquired"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Reason == "job_drain_timeout" && event.Acquired >= 1 {
+			held = true
+		}
+	}
+	if !held {
+		t.Fatal("drain timeout lost the active pool count")
 	}
 	select {
 	case <-watcher.Ready("JOB_CTX_DONE"):

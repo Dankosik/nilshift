@@ -27,6 +27,7 @@ import (
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
@@ -43,7 +44,7 @@ func validRunner() Runner {
 		Owner:       "orders",
 		ServiceName: "orders-worker",
 		CheckAccess: noopCheckAccess,
-		Authorize:   noopAuthorize,
+		Policy:      VerifyRecordedPublication(noopAuthorize),
 		Register:    SingleQueue(1),
 	}
 }
@@ -86,6 +87,7 @@ func TestRunnerValidation(t *testing.T) {
 		Owner:       "orders",
 		ServiceName: "orders-worker",
 		CheckAccess: countingCheck,
+		Policy:      VerifyRecordedPublication(noopAuthorize),
 		Register:    countingRegister,
 	}
 	for name, mutate := range map[string]func(*Runner){
@@ -93,6 +95,8 @@ func TestRunnerValidation(t *testing.T) {
 		"padded_owner":         func(r *Runner) { r.Owner = " orders " },
 		"invalid_service_name": func(r *Runner) { r.ServiceName = "Bad Name" },
 		"missing_register":     func(r *Runner) { r.Register = nil },
+		"missing_policy":       func(r *Runner) { r.Policy = Policy{} },
+		"missing_verifier":     func(r *Runner) { r.Policy = VerifyRecordedPublication(nil) },
 		"single_queue_zero":    func(r *Runner) { r.Register = SingleQueue(0) },
 	} {
 		t.Run("process/"+name, func(t *testing.T) {
@@ -115,11 +119,16 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 		checkCalls := 0
 		r := Runner{
 			CheckAccess: func(context.Context, *pgxpool.Pool) error { checkCalls++; return nil },
-			Authorize:   noopAuthorize,
+			Policy:      VerifyRecordedPublication(noopAuthorize),
 			Register:    SingleQueue(1),
 		}
 		if err := (Runner{}).RunWithPublisher(t.Context(), pool, noopPublish); !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("zero runner = %v, want jobs.ErrRegistry", err)
+		}
+		missingPolicy := r
+		missingPolicy.Policy = Policy{}
+		if err := missingPolicy.RunWithPublisher(t.Context(), pool, noopPublish); !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("missing policy = %v, want jobs.ErrRegistry", err)
 		}
 		if err := r.RunWithPublisher(t.Context(), nil, noopPublish); !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("nil pool = %v, want jobs.ErrRegistry", err)
@@ -156,8 +165,8 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 				sawDeadline, remaining = ok, time.Until(d)
 				return denied
 			},
-			Authorize: noopAuthorize,
-			Register:  failRegister,
+			Policy:   VerifyRecordedPublication(noopAuthorize),
+			Register: failRegister,
 		}
 		if err := r.RunWithPublisher(t.Context(), pool, noopPublish); !errors.Is(err, jobs.ErrAccess) || !errors.Is(err, denied) ||
 			err.Error() != jobs.ErrAccess.Error() {
@@ -184,7 +193,7 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				r := Runner{
 					CheckAccess: func(context.Context, *pgxpool.Pool) error { return tc.accessErr },
-					Authorize:   noopAuthorize,
+					Policy:      VerifyRecordedPublication(noopAuthorize),
 					Register:    failRegister,
 				}
 				err := r.RunWithPublisher(t.Context(), pool, noopPublish)
@@ -209,7 +218,7 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 			parent, cancel := context.WithCancel(t.Context())
 			r := Runner{
 				CheckAccess: func(context.Context, *pgxpool.Pool) error { cancel(); return returnErr },
-				Authorize:   noopAuthorize,
+				Policy:      VerifyRecordedPublication(noopAuthorize),
 				Register: func(*Worker) *jobs.Registry {
 					t.Fatal("Register entered after parent cancellation")
 					return nil
@@ -222,7 +231,7 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 	})
 
 	t.Run("river_access_query_failure_wrapped_as_err_startup_over_drain", func(t *testing.T) {
-		r := Runner{CheckAccess: noopCheckAccess, Authorize: noopAuthorize, Register: SingleQueue(1)}
+		r := Runner{CheckAccess: noopCheckAccess, Policy: VerifyRecordedPublication(noopAuthorize), Register: SingleQueue(1)}
 		err := r.RunWithPublisher(t.Context(), pool, noopPublish)
 		if !errors.Is(err, jobs.ErrStartup) {
 			t.Fatalf("RunWithPublisher against unreachable PG = %v, want jobs.ErrStartup", err)
@@ -396,13 +405,17 @@ func TestExecuteFlagsRedactionAndReasonPrecedence(t *testing.T) {
 			wantStderr string
 		}{
 			{"clean_exit", nil, 0, ""},
+			{"startup_and_drain", &proc.StartupError{Primary: worker.ErrStartup, Cleanup: errors.Join(proc.ErrCleanup, jetstream.ErrDrain)}, 1, "orders worker failed job_startup_failed cleanup=jetstream_drain\n"},
+			{"broker_close", errors.Join(proc.ErrCleanup, jetstream.ErrDrain), 1, "orders worker failed jetstream_drain\n"},
+			{"broker_and_pool_timeout", errors.Join(proc.ErrCleanup, jetstream.ErrDrain, proc.ErrCleanupTimeout), 1, "orders worker failed cleanup_timeout\n"},
+			{"release_timeout", errors.Join(proc.ErrCleanupTimeout, worker.ErrStartup), 1, "orders worker failed cleanup_timeout\n"},
 			{"drain_timeout", jobs.ErrDrainTimeout, 1, "orders worker failed job_drain_timeout\n"},
 			{"registry_over_drain", errors.Join(jobs.ErrRegistry, jetstream.ErrDrain), 1, "orders worker failed job_registry_invalid\n"},
 			{"jobs_config", jobs.ErrConfig, 1, "orders worker failed configuration_invalid component=worker\n"},
 			{"worker_config", worker.ErrConfig, 1, "orders worker failed configuration_invalid component=worker\n"},
 			{"jetstream_config", jetstream.ErrConfig, 1, "orders worker failed configuration_invalid component=jetstream\n"},
 			{"access_over_drain", errors.Join(jobs.ErrAccess, jetstream.ErrDrain), 1, "orders worker failed job_access_check_failed\n"},
-			{"unknown_kind_over_drain", errors.Join(jobs.ErrUnknownKind, jetstream.ErrDrain), 1, "orders worker failed job_kind_unregistered, restore a worker with compatible job decoders before retrying\n"},
+			{"unknown_kind_over_drain", errors.Join(jobs.ErrUnknownKind, jetstream.ErrDrain), 1, "orders worker failed job_kind_unregistered, restore a worker with compatible job decoders and queue bindings before retrying\n"},
 			{"unavailable_over_drain", errors.Join(jetstream.ErrUnavailable, jetstream.ErrDrain), 1, "orders worker failed jetstream_unavailable\n"},
 			{"canceled_over_drain", errors.Join(context.Canceled, jetstream.ErrDrain), 1, "orders worker failed startup_canceled\n"},
 			{"startup_timeout", context.DeadlineExceeded, 1, "orders worker failed startup_timeout\n"},

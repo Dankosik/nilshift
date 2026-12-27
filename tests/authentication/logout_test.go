@@ -17,9 +17,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	browserconfirm "example.com/backend/examples/browser-confirm"
-	"example.com/backend/internal/platform/service"
 )
 
 func (s authSuite) testSSOReturnAndGracefulDegradationWithoutEndSession(t *testing.T) {
@@ -205,16 +202,8 @@ func (s authSuite) testBackchannelRevokesConcurrentSameSIDRelogin(t *testing.T) 
 func (s authSuite) testBackchannelBodyTimeoutReturns408(t *testing.T) {
 	f := s.setup(t)
 	logs := captureLogs(t)
-	c := service.LocalConfig{
-		Profile: "local", ListenOn: "127.0.0.1:8080",
-		TimeoutMillis: 150, MaxBytes: 65536, MaxConcurrent: 8,
-	}
-	server, err := browserconfirm.New(c, f.cfg, f.trust(t), f.pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewTestServer(t, server)
-	srv.Config.ReadTimeout = time.Duration(c.TimeoutMillis) * time.Millisecond
+	srv := httptest.NewTestServer(t, f.api)
+	srv.Config.ReadTimeout = 150 * time.Millisecond
 	srv.Start()
 
 	conn, err := net.DialTimeout("tcp", srv.Listener.Addr().String(), time.Second)
@@ -234,6 +223,9 @@ func (s authSuite) testBackchannelBodyTimeoutReturns408(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusRequestTimeout {
 		t.Fatalf("slow backchannel body returned %d, want 408 (%s)", resp.StatusCode, string(body))
+	}
+	if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("slow backchannel body lost privacy headers: %v", resp.Header)
 	}
 	var problem struct {
 		Status int    `json:"status"`

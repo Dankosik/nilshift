@@ -3,7 +3,7 @@ package invitationsrpc_test
 import (
 	"context"
 	"encoding/json/v2"
-	"fmt"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,7 +19,10 @@ import (
 	"example.com/backend/examples/invitations/internal/svc"
 	invitationsrpc "example.com/backend/examples/invitations/rpc"
 	"example.com/backend/examples/invitations/rpc/gen/invitationsv1"
+	invitationportal "example.com/backend/examples/invitations/rpc/portal"
+	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
+	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/delegation/unary"
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
@@ -27,7 +30,7 @@ import (
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -45,6 +48,8 @@ func (s invitationOwner) CreateInvitation(ctx context.Context, req *invitationsv
 		return &invitationsv1.CreateInvitationResponse{Id: new(s.createdID)}, nil
 	case "invalid-id@example.test":
 		return &invitationsv1.CreateInvitationResponse{Id: new("not-a-uuid")}, nil
+	case "mismatch@example.test":
+		return nil, status.Error(codes.FailedPrecondition, "mismatch")
 	case "busy@example.test":
 		peer.MarkUncommitted(ctx)
 		return nil, status.Error(codes.ResourceExhausted, "busy")
@@ -67,8 +72,7 @@ func (s invitationOwner) GetInvitation(_ context.Context, req *invitationsv1.Get
 }
 
 func TestHandlerAndPortalValidation(t *testing.T) {
-	rpcCutoff := svc.WriteReserve.Milliseconds()
-	rpcTimeoutError := fmt.Sprintf("invitations RPC TimeoutMillis must exceed %d ms", rpcCutoff)
+	rpcCutoff := int64(600)
 	t.Run("handler_and_server_guards", func(t *testing.T) {
 		if _, err := invitationsrpc.NewHandler("", svc.Invitations{}); err == nil {
 			t.Fatal("accepted empty team ID")
@@ -82,8 +86,8 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 		}
 		for _, timeout := range []int64{rpcCutoff - 1, rpcCutoff} {
 			cfg.Server.TimeoutMillis = timeout
-			if srv, err := invitationsrpc.NewServer(t.Context(), cfg, nil, nil); err == nil || err.Error() != rpcTimeoutError || srv != nil {
-				t.Errorf("server timeout %d ms = %v, want %q and nil server", timeout, err, rpcTimeoutError)
+			if srv, err := invitationsrpc.NewServer(t.Context(), cfg, nil, nil); !errors.Is(err, configerr.ErrInvalid) || srv != nil {
+				t.Errorf("server timeout %d ms = %v, want invalid config and nil server", timeout, err)
 			}
 		}
 		cfg.Server.TimeoutMillis = rpcCutoff + 1
@@ -156,52 +160,51 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 		invitationsv1.RegisterInvitationsServiceServer(s, owner)
 	}, grpc.Creds(creds))
 
-	portal := invitationsrpc.PortalConfig{
+	profile := invitationportal.Profile()
+	cfg := bearerhttp.Config{
 		Server:  service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
 		TLS:     web.TLS{CertFile: tlsFiles.CertFile, KeyFile: tlsFiles.KeyFile},
 		Profile: identity.Profile{ClientID: "frontend-web", Audience: "portal-api"},
 	}
-	dest := unary.Destination{
+	endpoint := delegatedportal.Endpoint{
 		Name: "invitations", ServerName: "server.test", TLS: peertest.TLSFiles(dir, "portal.test"),
-		Caller: rpcclient.Caller{ListenOn: portal.Server.ListenOn, TimeoutMillis: portal.Server.TimeoutMillis, MaxBytes: portal.Server.MaxBytes},
-		Peer:   rpcclient.Target{Target: addr, TimeoutMillis: rpcCutoff + 1},
+		Peer: rpcclient.Target{Target: addr, TimeoutMillis: rpcCutoff + 1},
 	}
-	t.Run("portal_rpc_timeout", func(t *testing.T) {
-		for _, timeout := range []int64{rpcCutoff - 1, rpcCutoff} {
-			short := dest
-			short.Peer.TimeoutMillis = timeout
-			target, conn, err := invitationsrpc.OpenTarget(ex, short)
-			if conn != nil {
-				_ = conn.Close()
-			}
-			if err == nil || err.Error() != rpcTimeoutError || conn != nil || target != nil {
-				t.Errorf("portal RPC timeout %d ms = %v, want %q and nil handles", timeout, err, rpcTimeoutError)
-			}
-		}
-	})
-	target, conn, err := invitationsrpc.OpenTarget(ex, dest)
+	dest := unary.Destination{
+		Name: endpoint.Name, ServerName: endpoint.ServerName, TLS: endpoint.TLS, Peer: endpoint.Peer,
+		Caller: rpcclient.Caller{ListenOn: cfg.Server.ListenOn, TimeoutMillis: cfg.Server.TimeoutMillis, MaxBytes: cfg.Server.MaxBytes},
+	}
+	target, conn, err := unary.Open(ex, dest, profile.NewClient)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
 
-	t.Run("portal_startup", func(t *testing.T) {
-		cfg := portal
-		httpCutoff := (svc.WriteReserve + budget.CallerReserve).Milliseconds()
-		cfg.Server.TimeoutMillis = httpCutoff
-		if _, err := invitationsrpc.MountPortal(t.Context(), cfg, trust, new(unary.Target[invitationsv1.InvitationsServiceClient])); err == nil || err.Error() != "invitations portal requires a delegated RPC target" {
-			t.Fatalf("mount with unbound target and short timeout = %v, want target rejection", err)
+	for _, tc := range []struct{ incoming, rpc int64 }{{650, 601}, {2000, 600}, {1000, 951}} {
+		invalid, peer := cfg, endpoint
+		invalid.Server.TimeoutMillis = tc.incoming
+		peer.Peer.TimeoutMillis = tc.rpc
+		err := profile.Run(t.Context(), invalid, delegatedportal.ExchangeConfig{}, peer)
+		if detail, ok := configerr.Details(err); !ok || detail.Field != "TimeoutMillis" {
+			t.Fatalf("invalid timeout %+v gave %v", tc, err)
 		}
-		want := fmt.Sprintf("invitations portal TimeoutMillis must exceed %d ms", httpCutoff)
-		if srv, err := invitationsrpc.MountPortal(t.Context(), cfg, trust, target); err == nil || err.Error() != want || srv != nil {
-			t.Fatalf("portal timeout %d ms = %v, want %q and nil server", cfg.Server.TimeoutMillis, err, want)
-		}
-		cfg.Server.TimeoutMillis++
-		if _, err := invitationsrpc.MountPortal(t.Context(), cfg, trust, target); err != nil {
-			t.Fatal(err)
-		}
-	})
-	srv, err := invitationsrpc.MountPortal(t.Context(), portal, trust, target)
+	}
+	boundary := cfg
+	boundary.Server.TimeoutMillis = 651
+	if err := profile.Run(t.Context(), boundary, delegatedportal.ExchangeConfig{}, endpoint); !errors.Is(err, identity.ErrConfig) {
+		t.Fatalf("valid timeouts rejected before checking credentials: %v", err)
+	}
+	auth, err := identity.Bearer(trust, cfg.Profile, profile.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	profile.Mount(mux, target, cfg.Server.MaxBytes)
+	prepared, err := web.PrepareTLS(cfg.TLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := web.NewWithAuth(t.Context(), cfg.Server, mux, auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, prepared)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +244,29 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 		}
 	}
 
-	key := `"` + owner.key + `"`
+	key := `"` + strings.ToUpper(owner.key) + `"`
+	for _, suffix := range []string{"?", "?invalid=1"} {
+		body := strings.NewReader("{")
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/invitations"+suffix, body)
+		req.Header.Set("Authorization", "Bearer "+fullTok)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		result := httptest.NewRecorder()
+		srv.ServeHTTP(result, req)
+		if result.Code != 400 || body.Len() != 1 {
+			t.Fatalf("unexpected query %q: HTTP %d unread %d", suffix, result.Code, body.Len())
+		}
+	}
+	for path, want := range map[string]int{"/v1/invitations": 405, "/v1/invitations/30000000-0000-4000-8000-000000000001/resends": 404, "/v1/invitations/30000000-0000-4000-8000-000000000001?": 400} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+fullTok)
+		result := httptest.NewRecorder()
+		srv.ServeHTTP(result, req)
+		if result.Code != want {
+			t.Fatalf("unexpected GET %s: HTTP %d", path, result.Code)
+		}
+	}
+
 	createdID := owner.createdID
 
 	t.Run("portal_request_validation", func(t *testing.T) {
@@ -330,7 +355,8 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 		assertProblem(t, get(owner.invalidEmailID), http.StatusBadGateway, "invalid_reply")
 		assertProblem(t, get(owner.timeoutID), http.StatusGatewayTimeout, "timeout")
 		assertProblem(t, get(owner.missingID), http.StatusNotFound, "not_found")
-		assertProblem(t, call(t, fullTok, key, `{"email":"invalid-id@example.test"}`), http.StatusBadGateway, "invalid_reply")
+		assertProblem(t, call(t, fullTok, key, `{"email":"mismatch@example.test"}`), http.StatusUnprocessableEntity, "idempotency_payload_mismatch")
+		assertProblem(t, call(t, fullTok, key, `{"email":"invalid-id@example.test"}`), http.StatusInternalServerError, "outcome_unknown")
 		assertProblem(t, call(t, fullTok, key, `{"email":"busy@example.test"}`), http.StatusServiceUnavailable, "dependency_unavailable")
 		assertProblem(t, call(t, fullTok, key, `{"email":"unknown@example.test"}`), http.StatusInternalServerError, "outcome_unknown")
 	})

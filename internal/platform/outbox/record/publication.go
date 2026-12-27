@@ -1,7 +1,6 @@
 package outbox
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json/jsontext"
@@ -12,12 +11,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/service/strict"
-	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 const (
@@ -26,12 +23,6 @@ const (
 )
 
 var ErrInvalid = errors.New("publication_invalid")
-
-type Recording struct {
-	EventID       string
-	JobID         int64
-	BindingDigest [32]byte
-}
 
 type PublishEventV1 struct {
 	EnvelopeVersion     int                 `json:"envelope_version"`
@@ -51,11 +42,15 @@ func (PublishEventV1) InsertOpts() river.InsertOpts {
 }
 
 func New(destination string, msg event.Message) (PublishEventV1, error) {
-	id, err := event.Parse(msg)
+	return newPublication(destination, msg, event.Parse)
+}
+
+func newPublication(destination string, msg event.Message, parse func(event.Message) (event.Identity, error)) (PublishEventV1, error) {
+	id, err := parse(msg)
 	if err != nil {
 		return PublishEventV1{}, ErrInvalid
 	}
-	if !validDestination(destination) || !producerHeaders(msg.Header, id.ID) {
+	if !ValidDestination(destination) || !producerHeaders(msg.Header, id.ID) {
 		return PublishEventV1{}, ErrInvalid
 	}
 	headers := make(map[string][]string, len(msg.Header))
@@ -79,7 +74,7 @@ func New(destination string, msg event.Message) (PublishEventV1, error) {
 	}, nil
 }
 
-func validDestination(name string) bool {
+func ValidDestination(name string) bool {
 	return name != "" && utf8.ValidString(name) && !strings.ContainsAny(name, ".*>/\\") &&
 		!strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
@@ -121,7 +116,7 @@ func (pub PublishEventV1) BoundMessage(binding event.Binding) (event.Message, ev
 }
 
 func (pub PublishEventV1) message(parse func(event.Message) (event.Identity, error)) (event.Message, event.Identity, error) {
-	if pub.EnvelopeVersion != 1 || !validDestination(pub.Destination) {
+	if pub.EnvelopeVersion != 1 || !ValidDestination(pub.Destination) {
 		return event.Message{}, event.Identity{}, ErrInvalid
 	}
 	data, err := base64.StdEncoding.Strict().DecodeString(pub.PayloadBase64)
@@ -144,22 +139,4 @@ func (pub PublishEventV1) message(parse func(event.Message) (event.Identity, err
 		return event.Message{}, event.Identity{}, ErrInvalid
 	}
 	return msg, id, nil
-}
-
-func Record(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], destination string, msg event.Message) (Recording, error) {
-	if tx == nil || client == nil {
-		return Recording{}, ErrInvalid
-	}
-	pub, err := New(destination, msg)
-	if err != nil {
-		return Recording{}, err
-	}
-	if pub.ApprovedTraceparent == "" {
-		pub.ApprovedTraceparent = correlation.Traceparent(ctx)
-	}
-	result, err := client.InsertTx(ctx, tx, pub, nil)
-	if err != nil {
-		return Recording{}, err
-	}
-	return Recording{EventID: pub.EventID, JobID: result.Job.ID, BindingDigest: pub.BindingDigest()}, nil
 }

@@ -108,12 +108,25 @@ func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 	if needsTrust && (trust == nil || trust.Issuer() == "") {
 		return nil, fmt.Errorf("delegation server with RequiresUser methods requires an initialized trust source: %w", configerr.ErrAssembly)
 	}
+	if !needsTrust {
+		trust = nil
+	}
 	allowedPeers := slices.Sorted(maps.Keys(peers))
 	return &Server{
 		trust:        trust,
 		allowedPeers: allowedPeers,
 		peers:        peers,
 	}, nil
+}
+
+func (s *Server) Ready(ctx context.Context) error {
+	if s == nil || len(s.peers) == 0 {
+		return configerr.ErrAssembly
+	}
+	if s.trust == nil {
+		return ctx.Err()
+	}
+	return s.trust.Ready(ctx)
 }
 
 func (s *Server) AllowedPeers() []string {

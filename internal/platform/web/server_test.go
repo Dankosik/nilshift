@@ -106,7 +106,7 @@ func mountConfig(t *testing.T, c service.LocalConfig, ready func(context.Context
 		allOpts = append(allOpts, web.WithReady(ready))
 	}
 	allOpts = append(allOpts, opts...)
-	server, err := web.New(c.Server(), mux, allOpts...)
+	server, err := web.New(web.LocalServer(c), mux, allOpts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,12 +155,12 @@ func TestLocalServer(t *testing.T) {
 	if get(serveReady, "/readyz").Code != 200 || !checked {
 		t.Fatal("readiness exceeded its separate 250 ms budget")
 	}
-	if _, err := web.New(c.Server(), nil); err == nil {
+	if _, err := web.New(web.LocalServer(c), nil); err == nil {
 		t.Fatal("accepted nil handler")
 	}
 	bad := c
 	bad.ListenOn = "not-an-addr"
-	if _, err := web.New(bad.Server(), http.NewServeMux()); err == nil {
+	if _, err := web.New(web.LocalServer(bad), http.NewServeMux()); err == nil {
 		t.Fatal("accepted invalid listen address")
 	}
 	withoutChecks := mounted(t, nil, nil)
@@ -613,7 +613,7 @@ func TestTransparentWritersPreserveUploadAndProblemCode(t *testing.T) {
 			web.OutcomeUnknown(w)
 		}
 	}))))
-	serve, err := web.New(config().Server(), mux)
+	serve, err := web.New(web.LocalServer(config()), mux)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1547,6 +1547,8 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 	c.TimeoutMillis = 200
 	serve := mountConfig(t, c, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /panic", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
 			w.Header().Set("X-Private", "secret")
 			w.Header().Set("Location", "/secret")
 			w.Header().Set("Allow", "GET")
@@ -1558,6 +1560,9 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 			w.Header().Set("Allow", "GET")
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			web.Problem(w, http.StatusForbidden)
+		})
+		mux.HandleFunc("POST /unknown-problem", func(w http.ResponseWriter, _ *http.Request) {
+			web.Problem(w, http.StatusTeapot)
 		})
 		mux.HandleFunc("POST /bad-request", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", "GET")
@@ -1585,6 +1590,7 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 	}{
 		{"/panic", http.StatusInternalServerError, "internal"},
 		{"/problem", http.StatusForbidden, "forbidden"},
+		{"/unknown-problem", http.StatusInternalServerError, "internal"},
 		{"/bad-request", http.StatusBadRequest, "invalid_request"},
 		{"/marshal", http.StatusInternalServerError, "internal"},
 	} {
@@ -1595,6 +1601,9 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 		h := w.Result().Header
 		if h.Get("Traceparent") == "" {
 			t.Errorf("%s dropped Traceparent on %d", tc.path, tc.status)
+		}
+		if tc.path == "/panic" && (h.Get("Cache-Control") != "no-store" || h.Get("Referrer-Policy") != "no-referrer") {
+			t.Errorf("panic lost privacy headers: %v", h)
 		}
 		for _, forbidden := range []string{"X-Private", "Location", "Allow", "WWW-Authenticate"} {
 			if h.Get(forbidden) != "" {
@@ -1621,6 +1630,32 @@ func writeProtectedCertPair(t *testing.T, dir, name string, notBefore, notAfter 
 	t.Helper()
 	files, _ := web.WriteTestCertPairForTest(t, dir, name, notBefore, notAfter, eku)
 	return files
+}
+
+func TestTLSOptionsSetNoStore(t *testing.T) {
+	discardLogs(t)
+	now := time.Now()
+	files := writeProtectedCertPair(t, t.TempDir(), "server", now.Add(-time.Hour), now.Add(time.Hour), nil)
+	prepared, err := web.PrepareTLS(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := service.Server{
+		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000,
+		MaxBytes: 4096, MaxConcurrent: 1,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /items", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	srv, err := web.New(cfg, mux, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := get(srv, "https://example.test/items")
+	if got := w.Result().Header.Values("Cache-Control"); w.Code != http.StatusNoContent || !slices.Equal(got, []string{"no-store"}) {
+		t.Fatalf("GET /items returned %d and Cache-Control %q, want 204 and no-store", w.Code, got)
+	}
 }
 
 func TestNewProtectedTrustAndHealthProbeBoundaries(t *testing.T) {
@@ -1669,14 +1704,14 @@ func TestNewProtectedTrustAndHealthProbeBoundaries(t *testing.T) {
 		{"dir_as_key", web.TLS{CertFile: validFiles.CertFile, KeyFile: dir}},
 	} {
 		t.Run("trust/"+tc.name, func(t *testing.T) {
-			_, err := web.NewWithAuth(t.Context(), httpsCfg, http.NewServeMux(), authMW, authReady, web.WithTLS(tc.files))
+			_, err := web.PrepareTLS(tc.files)
 			if tc.name == "wrong_key" {
 				if d, ok := configerr.Details(err); !ok || d.Field != "CertFile/KeyFile" {
 					t.Errorf("key pair failure blamed a single file: %v", err)
 				}
 			}
 			if !errors.Is(err, web.ErrConfig) || errors.Is(err, web.ErrTrust) {
-				t.Fatalf("NewWithAuth(%s) = %v, want ErrConfig", tc.name, err)
+				t.Fatalf("PrepareTLS(%s) = %v, want ErrConfig", tc.name, err)
 			}
 		})
 	}
@@ -1686,7 +1721,11 @@ func TestNewProtectedTrustAndHealthProbeBoundaries(t *testing.T) {
 		web.JSON(w, http.StatusOK, map[string]string{"id": r.PathValue("id")})
 	})
 	logs := captureLogs(t)
-	srv, err := web.NewWithAuth(t.Context(), httpsCfg, mux, authMW, authReady, web.WithTLS(validFiles))
+	prepared, err := web.PrepareTLS(validFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := web.NewWithAuth(t.Context(), httpsCfg, mux, authMW, authReady, prepared)
 	if err != nil {
 		t.Fatalf("New(valid) = %v", err)
 	}

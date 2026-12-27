@@ -15,10 +15,13 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"example.com/backend/examples/messaging/projection"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
+	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
@@ -83,15 +86,118 @@ func eventually(t *testing.T, condition func() bool) {
 	}
 }
 
+func startOrdered(t *testing.T, ctx context.Context, s runner.Ordered, cfg runner.Config) (func(context.Context) bool, <-chan error) {
+	t.Helper()
+	prepared := make(chan func(context.Context) bool, 1)
+	s.BeforeIntake = func(_ context.Context, ready func(context.Context) bool) error {
+		prepared <- ready
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx, cfg) }()
+	var ready func(context.Context) bool
+	select {
+	case ready = <-prepared:
+	case err := <-done:
+		t.Fatalf("subscriber exited before preparation: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	return ready, done
+}
+
+func TestOrderedReadinessRequiresContinuationAccess(t *testing.T) {
+	cluster := db(t)
+	server := broker.StartProjection(t)
+	admin := connectAdmin(t, cluster)
+	cfg := runner.Config{
+		Postgres: cluster.Config("projection_worker"), JetStream: server.Config(broker.ProjectionSubscriber),
+		LogicalConsumer: logical, Durable: "PROJECTION_ORDERS", Generation: "test",
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	ready, done := startOrdered(t, ctx, projection.Subscriber(), cfg)
+	defer func() {
+		stop()
+		check(t, <-done)
+	}()
+	eventually(t, func() bool { return ready(ctx) })
+	_, err := admin.Exec(ctx, "REVOKE UPDATE(publication_binding) ON app.inbox_revisions FROM projection_worker")
+	check(t, err)
+	if ready(ctx) {
+		t.Fatal("ordered subscriber ready without continuation access")
+	}
+	_, err = admin.Exec(ctx, "GRANT UPDATE(publication_binding) ON app.inbox_revisions TO projection_worker")
+	check(t, err)
+	if !ready(ctx) {
+		t.Fatal("ordered subscriber did not recover after restoring continuation access")
+	}
+}
+
+func TestOrderedReadinessEndsBeforeLastDeliveryOnRepairFailure(t *testing.T) {
+	cluster := db(t)
+	server := broker.StartProjection(t)
+	producer := connect(t, server.Config(broker.Publisher))
+	cfg := runner.Config{
+		Postgres: cluster.Config("projection_worker"), JetStream: server.Config(broker.ProjectionSubscriber),
+		LogicalConsumer: logical, Durable: "PROJECTION_ORDERS", Generation: "test",
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pool, handler := worker(t, cfg.Postgres)
+	for i, m := range []event.Message{message(t, entity, 2, 2), message(t, entity, 1, 1)} {
+		check(t, inbox.Process(ctx, pool, inbox.Delivery{
+			LogicalConsumer: logical, Stream: "ORDERS", Generation: cfg.Generation, Sequence: uint64(i + 2), Message: m,
+		}, handler))
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	failed := errors.New("repair failed")
+	apply := func(ctx context.Context, _ pgx.Tx, _ inbox.Delivery, id event.Identity, _ struct{}) error {
+		if id.Entity == entity {
+			select {
+			case <-entered:
+				return failed
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		close(entered)
+		<-release
+		return context.Canceled
+	}
+	s := projection.Subscriber()
+	s.BuildHandler = func() (inbox.Handler, error) {
+		return inbox.HandleOrderedContinuation(func(d inbox.Delivery) (event.Identity, struct{}, error) {
+			id, err := event.Parse(d.Message)
+			return id, struct{}{}, err
+		}, apply, "SELECT true", func(context.Context, pgx.Tx, inbox.Delivery, event.Identity) error { return failed }), nil
+	}
+	ready, done := startOrdered(t, ctx, s, cfg)
+	defer func() {
+		close(release)
+		if err := <-done; !errors.Is(err, failed) {
+			t.Errorf("repair failure lost: %v", err)
+		}
+	}()
+	eventually(t, func() bool { return ready(ctx) })
+	m := message(t, other, 1, 3)
+	_, err := producer.Publish(ctx, "ORDERS", &nats.Msg{Subject: m.Subject, Header: m.Header, Data: m.Data})
+	check(t, err)
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	eventually(t, func() bool { return !ready(ctx) })
+	check(t, ctx.Err())
+}
+
 func TestProjectionRepairAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	if config := os.Getenv("PROJECTION_SUBSCRIBER"); config != "" {
 		var s subscriber
 		check(t, json.Unmarshal([]byte(config), &s))
-		_, store := worker(t, s.Database)
-		c, err := connect(t, s.Broker).Bind(ctx, jetstream.ConsumerSpec{Stream: "ORDERS", Durable: "PROJECTION_ORDERS", Subject: "orders.*.v1", HandlerBudget: inbox.HandlerBudget})
-		check(t, err)
-		check(t, store.Run(ctx, c, logical, s.Generation))
+		check(t, projection.Subscriber().Run(ctx, runner.Config{Postgres: s.Database, JetStream: s.Broker, Generation: s.Generation, LogicalConsumer: logical, Durable: "PROJECTION_ORDERS"}))
 		return
 	}
 	cluster := db(t)
@@ -164,10 +270,10 @@ func TestProjectionRepairAfterRestart(t *testing.T) {
 func verifyPublications(t *testing.T, cluster *pgtest.Cluster, server *broker.Server, source ...event.Message) {
 	t.Helper()
 	ctx := t.Context()
-	pool, store := worker(t, cluster.Config("projection_worker"))
+	pool, _ := worker(t, cluster.Config("projection_worker"))
 	publisher := connect(t, server.Config(broker.ProjectionPublisher))
 	registry := jobs.NewRegistry()
-	jobs.Register(registry, outbox.Queue, 2, &relay.Worker{Authorize: store.Authorize, Publish: publisher.Publish})
+	jobs.Register(registry, outbox.Queue, 2, &relay.Worker{Pool: pool, Policy: relay.VerifyRecordedPublication(projection.Authorize), Publish: publisher.Publish})
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- jobs.Run(run, pool, registry) }()

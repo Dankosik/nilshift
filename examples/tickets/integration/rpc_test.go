@@ -123,6 +123,30 @@ func rpcRequest(key, assignee string, revision int64) *ticketsv1.ReassignRequest
 	return &ticketsv1.ReassignRequest{IdempotencyKey: strings.Trim(key, `"`), TicketId: 42, AssigneeId: assignee, ExpectedRevision: revision}
 }
 
+func TestReassignmentWithoutExportOrHistoryAccess(t *testing.T) {
+	site := newAPI(t, tickettest.Start(t))
+	tickettest.SeedAssignments(t, site.Admin)
+	_, err := site.Admin.Exec(t.Context(), `
+		REVOKE SELECT ON app.ticket_exports FROM tickets_app;
+		REVOKE SELECT (can_export, can_view, can_view_history) ON app.ticket_members FROM tickets_app;
+		REVOKE SELECT ON app.ticket_assignment_change FROM tickets_app;
+		GRANT SELECT (tenant_id, ticket_id, actor_id, revision, new_assignee_id)
+		ON app.ticket_assignment_change TO tickets_app`)
+	tickettest.Check(t, err)
+	rpc := newTicketRPC(t, site)
+	user := rpc.exchange(t, tickettest.U7Subject)
+	for _, replayed := range []bool{false, true} {
+		got, err := rpc.client.Reassign(t.Context(), rpcRequest(apiKey, tickettest.B, 17), user)
+		tickettest.Check(t, err)
+		checkRPCChange(t, got, tickettest.B, 18, replayed)
+	}
+	_, err = site.Admin.Exec(t.Context(), "REVOKE SELECT (new_assignee_id) ON app.ticket_assignment_change FROM tickets_app")
+	tickettest.Check(t, err)
+	if rpcclient.Ready(t.Context(), rpc.dial(t, portalPeer)) {
+		t.Fatal("RPC still ready without permission to verify a replay")
+	}
+}
+
 func TestTicketDelegation(t *testing.T) {
 	site := newAPI(t, tickettest.Start(t))
 	tickettest.SeedAssignments(t, site.Admin)

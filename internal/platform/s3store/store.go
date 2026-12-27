@@ -110,6 +110,8 @@ func readCredentialToken(path string) (string, error) {
 
 func (s *Store) Client() *s3.Client { return s.sdk }
 
+func (s *Store) RequestTimeout() time.Duration { return s.timeout }
+
 func (s *Store) CloseIdleConnections() {
 	if s != nil && s.transport != nil {
 		s.transport.CloseIdleConnections()

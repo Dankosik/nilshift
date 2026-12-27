@@ -40,3 +40,19 @@ notes.POST(rename, { params: edit, body: { title: change.title } });
 notes.POST(rename, { params: edit, body: { expected: change.expected } });
 // @ts-expect-error Revisions are decimal strings.
 notes.POST(rename, { params: edit, body: { ...change, expected: 7 } });
+
+import type { paths as bookingPaths } from "./booking.js";
+import type { paths as officePaths } from "./booking-internal-ownerapi.js";
+import type { paths as uploadPaths } from "./attachments.js";
+
+const portal = createClient<bookingPaths>();
+portal.POST("/v1/reservations", { params, body: { room: "A" } });
+portal.GET("/v1/reservations/{id}", { params: { path: resend.path } });
+// @ts-expect-error
+portal.GET("/v1/reservations");
+// @ts-expect-error
+portal.GET("/v1/reservations/count");
+const office = createClient<officePaths>();
+office.GET("/v1/reservations");
+office.GET("/v1/reservations/count");
+createClient<uploadPaths>().GET("/v1/uploads/{uploadID}", { params: { path: { uploadID: crypto.randomUUID() } } });

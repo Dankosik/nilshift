@@ -26,8 +26,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations"
-	"example.com/backend/examples/invitations/internal/notice"
 	"example.com/backend/examples/invitations/internal/svc"
+	"example.com/backend/examples/invitations/notice"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/postgres"
@@ -36,6 +36,15 @@ import (
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
+
+func cleanupResources(t testing.TB, release func(context.Context) error) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := cleanupCtx(t)
+		defer cancel()
+		check(t, release(ctx))
+	})
+}
 
 func check(t testing.TB, err error) {
 	t.Helper()
@@ -216,14 +225,14 @@ type testDB struct {
 	App, Admin *pgxpool.Pool
 }
 
-func migrateInvitations(t *testing.T, cluster *pgtest.Cluster, input migrate.Input, want int) {
+func migrateInvitations(t *testing.T, cluster *pgtest.Cluster, want int) {
 	t.Helper()
-	applied, err := migrate.Run(t.Context(), migrate.Options{
+	applied, err := migrate.Run(t.Context(), migrate.WithReceiptVerification(migrate.Options{
 		Owner:  "invitations",
 		Roles:  []string{"app"},
-		Base:   input,
+		Base:   invitations.Migrations(),
 		Config: cluster.Config("invitations_migrator"),
-	})
+	}))
 	check(t, err)
 	if applied != want {
 		t.Fatalf("applied %d migrations, want %d", applied, want)
@@ -234,7 +243,7 @@ func startDB(t *testing.T) *testDB {
 	t.Helper()
 	cluster := pgtest.Start(t)
 	cluster.Prepare(t, "invitations", "app")
-	migrateInvitations(t, cluster, invitations.Migrations(), 2)
+	migrateInvitations(t, cluster, 2)
 	return openDB(t, cluster)
 }
 
@@ -267,7 +276,7 @@ func openProducer[T any](t *testing.T, pool *pgxpool.Pool, attach func(*proc.Sco
 		enqueue, err = attach(extra, pool)
 		return err
 	})
-	t.Cleanup(resources.Close)
+	cleanupResources(t, resources.Close)
 	check(t, err)
 	check(t, resources.CheckAccess(t.Context()))
 	return enqueue

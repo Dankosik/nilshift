@@ -12,14 +12,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/examples/payments"
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/examples/payments/events/jobregistry"
-	payworker "example.com/backend/examples/payments/worker"
+	payrelay "example.com/backend/examples/payments/events/worker"
+	"example.com/backend/examples/payments/internal/demo"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	outboxrelay "example.com/backend/internal/platform/outbox/relay"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -46,9 +47,11 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 	schedule := func(r *jobs.Registry) {
 		jobs.RegisterPeriodic[closePeriods](r, payenqueue.Queue, time.Second)
 	}
-	start := func(run func(context.Context) error, ready string) func() error {
+	start := func(r *jobs.Registry, ready string) func() error {
 		t.Helper()
-		done, runErr, stop := startBackground(t, ctx, run)
+		done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error {
+			return jobs.Run(ctx, pool, r)
+		})
 		awaitSQLOrDone(t, ctx, db, done, runErr, 15*time.Second, 25*time.Millisecond, ready)
 		return stop
 	}
@@ -67,14 +70,12 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 	publisher, err := jetstream.Open(ctx, broker.StartPayments(t).Config(broker.Publisher))
 	check(t, err)
 	t.Cleanup(publisher.Conn.Close)
-	relay := jobregistry.Relay(&outboxrelay.Worker{Publish: publisher.Publish})
-	worker, err := jobregistry.PaymentWorker(pool, 1, payworker.DemoGateway{})
+	relay := jobregistry.Relay(&outboxrelay.Worker{Pool: pool, Policy: payrelay.Relay().Policy, Publish: publisher.Publish})
+	worker, err := jobregistry.PaymentWorker(ctx, pool, 1, demo.Gateway{})
 	check(t, err)
-	runWorker := func(ctx context.Context) error { return worker.Run(ctx, nil) }
-	runRelay := func(ctx context.Context) error { return jobs.Run(ctx, pool, relay) }
-	stopPayment := start(runWorker, `SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')
+	stopPayment := start(worker, `SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')
 		AND EXISTS (SELECT FROM app.river_job WHERE kind='publish_event_v1')`)
-	stopPublisher := start(runRelay, `SELECT EXISTS (SELECT FROM app.river_job j JOIN app.payment_facts f
+	stopPublisher := start(relay, `SELECT EXISTS (SELECT FROM app.river_job j JOIN app.payment_facts f
 		ON j.args->>'event_id'=f.event_id::text WHERE j.kind='publish_event_v1' AND j.state='completed'
 		AND j.metadata->'publication'->>'stream'='PAYMENTS' AND (j.metadata->'publication'->>'sequence')::bigint > 0)`)
 	check(t, stopPublisher())
@@ -84,7 +85,7 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 		FROM app.river_job WHERE state='completed'`)
 	check(t, err)
 
-	jobs.RegisterMaintenance[closePeriods](relay)
+	jobs.DeclareKind[closePeriods](relay, payenqueue.Queue)
 	schedule(relay)
 	_, err = db.Exec(ctx, "REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM payments_worker")
 	check(t, err)
@@ -95,19 +96,19 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 	}
 	_, err = db.Exec(ctx, "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO payments_worker")
 	check(t, err)
-	stopRelay := start(runRelay, `SELECT EXISTS (SELECT FROM app.river_leader WHERE expires_at > now())
+	stopRelay := start(relay, `SELECT EXISTS (SELECT FROM app.river_leader WHERE expires_at > now())
 		AND EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND queue='payments' AND attempt=0)
 		AND EXISTS (SELECT FROM app.river_job WHERE kind='test_close_periods_v1' AND queue='payments' AND attempt=0)`)
 	var first int64
 	check(t, db.QueryRow(ctx, `SELECT min(id) FROM app.river_job WHERE kind='test_close_periods_v1'`).Scan(&first))
 
-	jobs.Register(worker.Registry, payenqueue.Queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[closePeriods]) error {
+	jobs.Register(worker, payenqueue.Queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[closePeriods]) error {
 		_, err := pool.Exec(ctx, `INSERT INTO app.period_close
 			SELECT date '2025-01-04' - n, $1 FROM generate_series(1, 3) n ON CONFLICT DO NOTHING`, job.ID)
 		return err
 	}))
-	schedule(worker.Registry)
-	stopWorker := start(runWorker, `SELECT EXISTS (SELECT FROM app.river_job j CROSS JOIN app.river_leader l
+	schedule(worker)
+	stopWorker := start(worker, `SELECT EXISTS (SELECT FROM app.river_job j CROSS JOIN app.river_leader l
 		WHERE j.kind='test_close_periods_v1' AND j.state='completed' AND j.attempt=1 AND j.attempted_by[1] <> l.leader_id)`)
 	check(t, stopRelay())
 	pgtest.AwaitSQL(t, db, 20*time.Second, 25*time.Millisecond, `SELECT count(*) >= 2
@@ -118,7 +119,7 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 		WHERE j.kind='test_close_periods_v1' AND j.state='completed' AND j.created_at >= l.elected_at
 			AND j.attempted_by[1]=l.leader_id`)
 	check(t, stopWorker())
-	stopRestart := start(runWorker, `SELECT EXISTS (SELECT FROM app.river_job j CROSS JOIN app.river_leader l
+	stopRestart := start(worker, `SELECT EXISTS (SELECT FROM app.river_job j CROSS JOIN app.river_leader l
 		WHERE j.kind='test_close_periods_v1' AND j.state='completed' AND j.created_at >= l.elected_at
 			AND j.attempted_by[1]=l.leader_id)`)
 	check(t, stopRestart())

@@ -10,7 +10,7 @@ import (
 )
 
 func TestNoGrant(t *testing.T) {
-	if s, err := Open(t.Context(), Config{}, nil); s != nil || !errors.Is(err, notes.ErrPermission) {
+	if err := new(ServiceContext).run(t.Context()); !errors.Is(err, notes.ErrPermission) {
 		t.Fatal("missing permission check was accepted")
 	}
 }

@@ -39,7 +39,7 @@ func TestQuotaWakeHonorsProviderAndDeliveryWindow(t *testing.T) {
 
 func TestDeliveryAttemptExpiry(t *testing.T) {
 	deadline := time.Unix(1_000, 0)
-	attempt := deliveryAttempt{sendDeadline: deadline}
+	attempt := deliveryAttempt{localSendBy: deadline}
 	if attempt.expiredAt(deadline.Add(-time.Nanosecond)) {
 		t.Fatal("delivery expired before its deadline")
 	}
@@ -48,5 +48,34 @@ func TestDeliveryAttemptExpiry(t *testing.T) {
 	}
 	if !attempt.expiredAt(deadline.Add(time.Nanosecond)) {
 		t.Fatal("delivery remained eligible after its deadline")
+	}
+}
+
+func TestReadyDeliverySendDeadline(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	for _, tc := range []struct {
+		name        string
+		delivery    time.Duration
+		prepared    time.Time
+		sendTimeout time.Duration
+		want        time.Time
+	}{
+		{"default_without_prepared_deadline", time.Second, time.Time{}, 0, now.Add(mail.DefaultSendTimeout)},
+		{"prepared_deadline_limits_send", 4 * time.Second, now.Add(2 * time.Second), 3 * time.Second, now.Add(2 * time.Second)},
+		{"delivery_deadline_limits_send", time.Second, now.Add(2 * time.Second), 3 * time.Second, now.Add(time.Second)},
+		{"send_timeout_limits_send", 3 * time.Second, now.Add(2 * time.Second), time.Second, now.Add(time.Second)},
+		{"delivery_deadline_reached", 0, time.Time{}, time.Second, time.Time{}},
+		{"prepared_deadline_reached", time.Second, now, time.Second, time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ready := readyDelivery{
+				attempt:  deliveryAttempt{localSendBy: now.Add(tc.delivery)},
+				prepared: Prepared{}.LimitSendDeadline(tc.prepared),
+			}
+			deadline, ok := ready.deadlineForSend(now, tc.sendTimeout)
+			if ok != !tc.want.IsZero() || !deadline.Equal(tc.want) {
+				t.Fatalf("deadline=%v eligible=%t, want %v", deadline, ok, tc.want)
+			}
+		})
 	}
 }

@@ -32,19 +32,19 @@ import (
 	inventoryevents "example.com/backend/examples/inventory/events"
 	"example.com/backend/examples/inventory/events/subscriber"
 	"example.com/backend/examples/inventory/internal/stock"
-	"example.com/backend/examples/payments"
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	v1 "example.com/backend/examples/payments/events/gen/events/payments/v1"
 	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/maintenance"
-	payworker "example.com/backend/examples/payments/worker"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/broker"
@@ -331,14 +331,14 @@ func newSagaEnv(t *testing.T) *sagaEnv {
 func (e *sagaEnv) startPaymentsWorker(t *testing.T, parent context.Context) func() {
 	t.Helper()
 	runCtx, cancel := context.WithCancel(parent)
-	r, err := jobregistry.PaymentWorker(e.payWorkerPool, 2, e.gw)
+	r, err := jobregistry.PaymentWorker(runCtx, e.payWorkerPool, 2, e.gw)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- r.Run(runCtx, nil)
+		done <- jobs.Run(runCtx, e.payWorkerPool, r)
 	}()
 	var once sync.Once
 	stop := func() {
@@ -885,7 +885,7 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 	e.assertStock(t, ctx, e.tenant, sku, 1, 0)
 	seq := e.assertInboxRow(t, ctx, eventID, r1.ID)
 
-	publish, err := outcome.NewOnSettledTx()
+	publish, err := outcome.NewSettlementRecorder()
 	if err != nil {
 		t.Fatal(err)
 	}

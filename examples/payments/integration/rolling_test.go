@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,8 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	payenqueue "example.com/backend/examples/payments/enqueue"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -40,6 +41,10 @@ func TestPollingWorkerRollout(t *testing.T) {
 				t.Helper()
 				dir := t.TempDir()
 				bin := filepath.Join(dir, target)
+				if source == root {
+					runInDir(t, source, "go", "build", "-mod=readonly", "-o", bin, "./integration/testdata/rolling.go")
+					return bin
+				}
 				original := filepath.Join(source, "worker", "demo_gateway.go")
 				overlay := filepath.Join(dir, "overlay.json")
 				data, err := json.Marshal(map[string]map[string]string{"Replace": {original: provider}})
@@ -76,7 +81,11 @@ func TestPollingWorkerRollout(t *testing.T) {
 				r, w, err := os.Pipe()
 				check(t, err)
 				t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
-				return probe.StartProcess(t, probe.ProcessConfig{Dir: work, Env: cleanPGEnv(os.Environ()), Stdin: r, WaitDelay: 10 * time.Second}, bin, "-f", cfg), w
+				args := []string{"-f", cfg}
+				if bin != legacy {
+					args = append([]string{tc.name + "/" + filepath.Base(bin)}, args...)
+				}
+				return probe.StartProcess(t, probe.ProcessConfig{Dir: work, Env: cleanPGEnv(os.Environ()), Stdin: r, WaitDelay: 10 * time.Second}, bin, args...), w
 			}
 			submit := func(token string) string {
 				t.Helper()
@@ -110,7 +119,7 @@ func TestPollingWorkerRollout(t *testing.T) {
 				predecessor, unblock = start(legacy)
 				pending = submit("hold")
 				await(predecessor, pending, "p.status='uncertain' AND j.state='running'")
-				if out, err := migrator.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "applied=3" {
+				if out, err := migrator.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != fmt.Sprintf("applied=%d", 3+tc.publications) {
 					t.Fatalf("polling expansion: %v: %s", err, out)
 				}
 			}
@@ -129,10 +138,10 @@ func TestPollingWorkerRollout(t *testing.T) {
 			await(intermediate, held, "p.status='uncertain' AND j.state='running'")
 			next, resume := start(current)
 			fresh := submit("new")
-			await(next, fresh, `p.status='processing' AND p.poll_until < p.pay_by AND j.state='scheduled'`)
+			await(next, fresh, `p.status='processing' AND p.payment_token IS NULL AND p.poll_until < p.pay_by AND j.state='scheduled'`)
 			_, err = release.Write([]byte{1})
 			check(t, err)
-			await(intermediate, held, `p.status='processing' AND p.poll_until=p.pay_by AND j.state='scheduled'`)
+			await(intermediate, held, `p.status='processing' AND p.payment_token IS NULL AND p.poll_until=p.pay_by AND j.state='scheduled'`)
 			check(t, intermediate.Stop())
 			wake(held)
 			await(next, held, `p.poll_until=p.pay_by AND p.inquiry_count=1 AND j.state='scheduled'`)

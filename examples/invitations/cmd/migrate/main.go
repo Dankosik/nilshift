@@ -6,9 +6,9 @@ import (
 )
 
 func main() {
-	migrate.Options{
+	migrate.WithReceiptVerification(migrate.Options{
 		Owner: "invitations",
 		Roles: []string{"app"},
 		Base:  invitations.Migrations(),
-	}.Main()
+	}).Main()
 }

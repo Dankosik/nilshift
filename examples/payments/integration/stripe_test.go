@@ -17,11 +17,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/examples/payments"
-	"example.com/backend/examples/payments/internal/stripepay"
-	payworker "example.com/backend/examples/payments/worker"
+	payments "example.com/backend/internal/platform/paymentschema"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/stripeclient"
+	"example.com/backend/internal/platform/stripepay"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -64,7 +65,16 @@ func TestStripeInquiry(t *testing.T) {
 			select {
 			case result := <-replies:
 				if result.code == 0 {
+					_, _ = w.Write([]byte(result.body))
+					if err := http.NewResponseController(w).Flush(); err != nil {
+						t.Error(err)
+					}
 					<-r.Context().Done()
+					return
+				}
+				if result.code == -1 {
+					w.Header().Set("Content-Length", "65536")
+					_, _ = w.Write([]byte(result.body))
 					return
 				}
 				if result.code == http.StatusFound {
@@ -117,12 +127,15 @@ func TestStripeInquiry(t *testing.T) {
 		{"failed_attempt", reply{200, replace("succeeded", "requires_payment_method")}, insufficient, nil},
 		{"confirmation", reply{200, replace("succeeded", "requires_confirmation")}, insufficient, nil},
 		{"action", reply{200, replace("succeeded", "requires_action")}, insufficient, nil},
-		{"redirect", reply{302, success}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
-		{"missing", reply{404, `{"error":{"message":"private_provider_details"}}`}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
-		{"unavailable", reply{503, `{"error":{"message":"private_provider_details"}}`}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
-		{"empty", reply{200, ""}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
-		{"malformed", reply{200, "{"}, payworker.ChargeResult{}, stripepay.ErrUnavailable},
-		{"timeout", reply{}, payworker.ChargeResult{}, context.DeadlineExceeded},
+		{"redirect", reply{302, success}, payworker.ChargeResult{}, stripeclient.ErrUnavailable},
+		{"missing", reply{404, `{"error":{"message":"private_provider_details"}}`}, payworker.ChargeResult{}, stripeclient.ErrUnavailable},
+		{"unavailable", reply{503, `{"error":{"message":"private_provider_details"}}`}, payworker.ChargeResult{}, stripeclient.ErrUnavailable},
+		{"empty", reply{200, ""}, payworker.ChargeResult{}, stripeclient.ErrUnavailable},
+		{"malformed", reply{200, "{"}, payworker.ChargeResult{}, stripeclient.ErrUnavailable},
+		{"timeout", reply{0, success}, payworker.ChargeResult{}, context.DeadlineExceeded},
+		{"interrupted", reply{-1, success}, payworker.ChargeResult{}, stripeclient.ErrUnavailable},
+		{"limit", reply{200, success + strings.Repeat(" ", (1<<20)-len(success))}, paid, nil},
+		{"overflow", reply{200, success + strings.Repeat(" ", (1<<20)+1-len(success))}, payworker.ChargeResult{}, stripeclient.ErrUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -151,7 +164,7 @@ func TestStripeInquiry(t *testing.T) {
 		}
 	}
 	source.AccountID = "acct_other"
-	if _, err := stripepay.NewReader(ctx, source, keyFile, transport); !errors.Is(err, stripepay.ErrAccount) {
+	if _, err := stripepay.NewReader(ctx, source, keyFile, transport); !errors.Is(err, stripeclient.ErrAccount) {
 		t.Fatalf("mismatched Stripe account returned %v", err)
 	}
 	for _, key := range []string{"rk_live_fixture", "sk_test_fixture", "rk_test_"} {

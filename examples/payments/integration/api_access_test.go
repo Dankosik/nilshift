@@ -15,9 +15,9 @@ import (
 	"time"
 	"uuid"
 
-	"example.com/backend/examples/payments"
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
+	payments "example.com/backend/internal/platform/paymentschema"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
@@ -41,7 +41,7 @@ func TestPaymentsAPIAccess(t *testing.T) {
 	paymentSvc, err := svc.New(openPool(t, "payments", cfg.Postgres))
 	check(t, err)
 	check(t, paymentSvc.CheckStartup(ctx))
-	srv, err := app.Mount(cfg.LocalConfig, paymentSvc, svc.Actor{TenantID: cfg.TenantID, PrincipalID: cfg.PrincipalID})
+	srv, err := app.Mount(cfg.LocalConfig.LocalConfig, paymentSvc, svc.Actor{TenantID: cfg.TenantID, PrincipalID: cfg.PrincipalID})
 	check(t, err)
 	api := httptest.NewServer(srv)
 	defer api.Close()

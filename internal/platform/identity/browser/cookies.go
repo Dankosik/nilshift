@@ -31,14 +31,14 @@ type authState struct {
 }
 
 func (s *Server) sealState(w http.ResponseWriter, st authState) error {
-	st.Origin = s.origin
-	st.ExpiresAtUnixNano = s.trust.Now().Add(s.attemptTTL).UnixNano()
+	st.Origin = s.settings.Origin
+	st.ExpiresAtUnixNano = s.trust.Now().Add(s.settings.AttemptTTL).UnixNano()
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
 	ct := s.aeads[0].Seal(nil, nil, raw, s.aad) //nolint:gosec // G407: NewGCMWithRandomNonce requires nil nonce and generates a random nonce per Seal
-	maxAge := max(1, int(math.Ceil(s.attemptTTL.Seconds())))
+	maxAge := max(1, int(math.Ceil(s.settings.AttemptTTL.Seconds())))
 	http.SetCookie(w, hostCookie(authCookie, base64.RawURLEncoding.EncodeToString(ct), maxAge))
 	return nil
 }
@@ -62,7 +62,7 @@ func (s *Server) openState(r *http.Request, state string, flow authFlow) (authSt
 	if plain == nil || json.Unmarshal(plain, &st) != nil {
 		return authState{}, false
 	}
-	if st.Flow != flow || st.Origin != s.origin ||
+	if st.Flow != flow || st.Origin != s.settings.Origin ||
 		!s.trust.Now().Before(time.Unix(0, st.ExpiresAtUnixNano)) ||
 		subtle.ConstantTimeCompare([]byte(state), []byte(st.State)) != 1 {
 		return authState{}, false

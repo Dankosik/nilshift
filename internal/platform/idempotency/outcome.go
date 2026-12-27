@@ -27,6 +27,14 @@ const (
 	OutcomeAborted      Outcome = "aborted"
 )
 
+func (outcome Outcome) IsReplay() bool {
+	return outcome == OutcomeReplayed || outcome == OutcomeReplayedRace
+}
+
+func (outcome Outcome) IsSuccess() bool {
+	return outcome == OutcomeCreated || outcome.IsReplay()
+}
+
 var outcomeCounter = otelmetric.Bind(scopeName, func(meter metric.Meter) (metric.Int64Counter, error) {
 	return meter.Int64Counter("idempotency_outcomes_total")
 })
@@ -46,9 +54,11 @@ func RecordOutcome(ctx context.Context, operation string, outcome Outcome) {
 }
 
 func validOutcome(outcome Outcome) bool {
+	if outcome.IsSuccess() {
+		return true
+	}
 	switch outcome {
-	case OutcomeCreated, OutcomeReplayed, OutcomeReplayedRace, OutcomeMismatch,
-		OutcomeDenied, OutcomeUnknown, OutcomeInProgress, OutcomeAborted:
+	case OutcomeMismatch, OutcomeDenied, OutcomeUnknown, OutcomeInProgress, OutcomeAborted:
 		return true
 	default:
 		return false

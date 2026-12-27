@@ -12,7 +12,6 @@ import (
 
 	"example.com/backend/examples/invitations/events/contract"
 	mailsub "example.com/backend/examples/invitations/events/mail/subscriber"
-	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -29,15 +28,10 @@ func TestEventMailSubscriberReadiness(t *testing.T) {
 	observer, err := connect(t, server, broker.MailSubscriber).JS.Consumer(ctx, contract.Stream, mailsub.DefaultDurable)
 	check(t, err)
 	probes := make(chan func(context.Context) bool, 1)
-	spec := runner.Subscriber{
-		Owner: "mail", ServiceName: "mail-subscriber",
-		Stream: contract.Stream, Subject: contract.Created.Subject,
-		CheckAccess: mailsub.CheckAccess,
-		Apply:       func(string) (inbox.Handler, error) { return mailsub.NewApply() },
-		BeforeIntake: func(_ context.Context, ready func(context.Context) bool) error {
-			probes <- ready
-			return nil
-		},
+	spec := mailsub.Runner()
+	spec.BeforeIntake = func(_ context.Context, ready func(context.Context) bool) error {
+		probes <- ready
+		return nil
 	}
 	done, exit, stop := startBackground(t, ctx, func(run context.Context) error {
 		return spec.Run(run, runner.Config{
@@ -75,18 +69,21 @@ func TestEventMailSubscriberReadiness(t *testing.T) {
 			t.Fatalf("not ready after restoring %s", privilege)
 		}
 	}
-	eventID, invID := uuid.NewV7().String(), uuid.NewV7().String()
-	msg, err := contract.EncodeCreated(eventID, invID, time.Now())
-	check(t, err)
-	ack, err := pub.Publish(ctx, contract.Stream, &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
-	check(t, err)
-	awaitCondOrDone(t, ctx, "mail event acknowledged", done, exit, func() bool {
-		info, err := observer.Info(ctx)
-		return err == nil && info.AckFloor.Stream == ack.Sequence && info.NumAckPending == 0
-	})
-	expect(t, admin, `SELECT (SELECT count(*)=1 FROM app.inbox WHERE event_id=$1 AND stream_sequence=$3)
-		AND (SELECT count(*)=1 FROM app.mail_deliveries d JOIN app.river_job j
-			ON j.args->>'delivery_id'=d.delivery_id::text WHERE d.source_id=$2
-			AND d.status='pending' AND j.queue='mail' AND j.state='available')`, eventID, invID, ack.Sequence)
+	invID := uuid.NewV7().String()
+	for range 2 {
+		eventID := uuid.NewV7().String()
+		msg, err := contract.EncodeCreated(eventID, invID, time.Now())
+		check(t, err)
+		ack, err := pub.Publish(ctx, contract.Stream, &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
+		check(t, err)
+		awaitCondOrDone(t, ctx, "mail event acknowledged", done, exit, func() bool {
+			info, err := observer.Info(ctx)
+			return err == nil && info.AckFloor.Stream == ack.Sequence && info.NumAckPending == 0
+		})
+		expect(t, admin, `SELECT (SELECT count(*)=1 FROM app.inbox WHERE event_id=$1 AND stream_sequence=$3)
+			AND (SELECT count(*)=1 FROM app.mail_deliveries d JOIN app.river_job j
+				ON j.args->>'delivery_id'=d.delivery_id::text WHERE d.source_id=$2
+				AND d.status='pending' AND j.queue='mail' AND j.state='available')`, eventID, invID, ack.Sequence)
+	}
 	check(t, stop())
 }

@@ -6,5 +6,5 @@ import (
 )
 
 func main() {
-	bearerapi.Main(app.Options(), app.Mount)
+	bearerapi.MainPrepared(app.Options(), app.Prepare)
 }

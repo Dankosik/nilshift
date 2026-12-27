@@ -130,7 +130,15 @@ const (
 )
 
 func NewPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	return runtimePool(ctx, owner, owner+"_app", writePrimary, cfg)
+	open, err := PreparePool(ctx, owner, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return open()
+}
+
+func PreparePool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
+	return prepareRuntimePool(ctx, owner, owner+"_app", writePrimary, cfg)
 }
 
 func NewPrimaryReadPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
@@ -206,6 +214,14 @@ func acquireError(ctx, wait context.Context) error {
 }
 
 func runtimePool(ctx context.Context, owner, login string, profile sessionProfile, cfg Config) (*pgxpool.Pool, error) {
+	open, err := prepareRuntimePool(ctx, owner, login, profile, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return open()
+}
+
+func prepareRuntimePool(ctx context.Context, owner, login string, profile sessionProfile, cfg Config) (func() (*pgxpool.Pool, error), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -226,7 +242,12 @@ func runtimePool(ctx context.Context, owner, login string, profile sessionProfil
 		conn.PgConn().CustomData()[writeOptionsKey] = timeouts.write
 		return check(ctx, conn)
 	}
-	return pgxpool.NewWithConfig(ctx, poolCfg)
+	return func() (*pgxpool.Pool, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return pgxpool.NewWithConfig(ctx, poolCfg)
+	}, nil
 }
 
 func IsInsufficientPrivilege(err error) bool {

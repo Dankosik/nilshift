@@ -8,27 +8,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"google.golang.org/grpc/connectivity"
-
 	"example.com/backend/examples/rpc/calculations/internal/logic"
-	"example.com/backend/internal/platform/service"
 )
-
-func TestCloseRatesOnCatalogFailure(t *testing.T) {
-	c, err := service.Load[config]("../../etc/calculations.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.Peers.Catalog.TimeoutMillis = 0
-
-	var clients serviceContext
-	if err := clients.connect(c); err == nil {
-		t.Fatal("connected with invalid Catalog timeout")
-	}
-	if clients.rates == nil || clients.rates.GetState() != connectivity.Shutdown {
-		t.Fatal("Rates connection was not closed on Catalog setup failure")
-	}
-}
 
 func TestPreviewCompletionReserve(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

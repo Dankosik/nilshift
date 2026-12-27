@@ -10,7 +10,6 @@ import (
 	"example.com/backend/examples/tickets/internal/api"
 	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
 )
@@ -54,26 +53,36 @@ func (s Service) CheckSchema(ctx context.Context) error {
 	return err
 }
 
-func (s Service) CheckAccess(ctx context.Context) error {
-	err := postgres.CheckAccess(ctx, s.Pool, `SELECT `+postgres.WritableSQL+`
+const reassignmentAccess = `SELECT ` + postgres.WritableSQL + `
 		AND has_table_privilege('app.ticket_users', 'SELECT')
-		AND has_table_privilege('app.ticket_exports', 'SELECT')
 		AND has_column_privilege('app.ticket_members', 'lock_anchor','UPDATE')
 		AND (SELECT bool_and(has_column_privilege('app.ticket_members',col,'SELECT'))
-		     FROM unnest(ARRAY['tenant_id','user_id','active','can_export','can_reassign','can_view','can_view_history']) col)
+		     FROM unnest(ARRAY['tenant_id','user_id','active','can_reassign']) col)
 		AND (SELECT bool_and(has_column_privilege('app.tickets',col,'SELECT'))
 		     FROM unnest(ARRAY['tenant_id','ticket_id','assignee_id','revision']) col)
 		AND has_column_privilege('app.tickets','assignee_id','UPDATE')
 		AND has_column_privilege('app.tickets','revision','UPDATE')
-		AND has_table_privilege('app.ticket_assignment_change','SELECT')
+		AND (SELECT bool_and(has_column_privilege('app.ticket_assignment_change',col,'SELECT'))
+		     FROM unnest(ARRAY['tenant_id','ticket_id','revision','actor_id','new_assignee_id']) col)
 		AND (SELECT bool_and(has_column_privilege('app.ticket_assignment_change',col,'INSERT'))
 		     FROM unnest(ARRAY['tenant_id','ticket_id','revision','actor_id','previous_assignee_id',
 		                       'new_assignee_id','intermediary_peer','intermediary_client_id']) col)
-		AND (SELECT bool_and(has_column_privilege('app.ticket_exports',col,'INSERT'))
-		     FROM unnest(ARRAY['export_id','tenant_id','user_id','intent_version','format','filter_status','river_job_id']) col)
-		AND has_table_privilege('app.request_receipt','INSERT')
-		AND `+enqueue.InsertAccess)
-	if err != nil {
+		AND has_table_privilege('app.request_receipt','INSERT')`
+
+func (s Service) CheckAccess(ctx context.Context) error {
+	return s.checkAccess(ctx, reassignmentAccess+`
+		AND has_table_privilege('app.ticket_exports', 'SELECT')
+		AND has_table_privilege('app.ticket_assignment_change','SELECT')
+		AND (SELECT bool_and(has_column_privilege('app.ticket_members',col,'SELECT'))
+		     FROM unnest(ARRAY['can_export','can_view','can_view_history']) col)`)
+}
+
+func (s Service) CheckReassignmentAccess(ctx context.Context) error {
+	return s.checkAccess(ctx, reassignmentAccess)
+}
+
+func (s Service) checkAccess(ctx context.Context, query string) error {
+	if err := postgres.CheckAccess(ctx, s.Pool, query); err != nil {
 		return err
 	}
 	return idempotency.CheckLookupAccess(ctx, s.Pool)
@@ -98,17 +107,29 @@ func (s Service) Authorize(parent context.Context, tenantID, issuer, subject str
 	if err != nil {
 		return Actor{}, err
 	}
-	var canExport, canReassign, canView, canViewHistory bool
-	err = s.Pool.QueryRow(ctx, `SELECT can_export, can_reassign, can_view, can_view_history FROM app.ticket_members
-		WHERE tenant_id=$1 AND user_id=$2 AND active`, tenantID, userID).Scan(&canExport, &canReassign, &canView, &canViewHistory)
+	const membership = " FROM app.ticket_members WHERE tenant_id=$1 AND user_id=$2 AND active"
+	var query string
+	switch permission {
+	case CanReassign:
+		query = "SELECT can_reassign" + membership
+	case CanExport:
+		query = "SELECT can_export" + membership
+	case CanView:
+		query = "SELECT can_view" + membership
+	case CanViewHistory:
+		query = "SELECT can_view_history" + membership
+	default:
+		return Actor{}, ErrForbidden
+	}
+	var allowed bool
+	err = s.Pool.QueryRow(ctx, query, tenantID, userID).Scan(&allowed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Actor{}, ErrForbidden
 	}
 	if err != nil {
 		return Actor{}, err
 	}
-	if permission == CanExport && canExport || permission == CanReassign && canReassign ||
-		permission == CanView && canView || permission == CanViewHistory && canViewHistory {
+	if allowed {
 		return Actor{TenantID: tenantID, UserID: userID}, nil
 	}
 	return Actor{}, ErrForbidden

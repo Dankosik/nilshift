@@ -12,7 +12,7 @@ import (
 func JSON(w http.ResponseWriter, status int, value any) {
 	body, err := json.Marshal(value)
 	if err != nil {
-		clear(w.Header())
+		resetHeaders(w.Header())
 		Problem(w, http.StatusInternalServerError)
 		return
 	}

@@ -163,7 +163,7 @@ func TestProtectedPeer(t *testing.T) {
 	}
 	files := peerFiles(dir, "quotes.test")
 	conn := dial(t, files, "server.test")
-	probes, err := web.New(c.Server(), http.NotFoundHandler(), web.WithReady(func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) }))
+	probes, err := web.New(web.LocalServer(c), http.NotFoundHandler(), web.WithReady(func(ctx context.Context) bool { return rpcclient.Ready(ctx, conn) }))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -371,3 +371,28 @@ func TestRedriveTx(t *testing.T) {
 		}
 	})
 }
+
+func TestRedriveGrant(t *testing.T) {
+	cluster, pool := provisionAudit(t)
+	ctx := t.Context()
+	check(t, inbox.CheckRedriveAccess(ctx, pool))
+	admin, err := pgx.Connect(ctx, cluster.AdminDSN("audit"))
+	check(t, err)
+	defer func() { check(t, admin.Close(ctx)) }()
+	_, err = admin.Exec(ctx, "REVOKE UPDATE(resolution_state) ON app.inbox_quarantine FROM audit_worker")
+	check(t, err)
+	check(t, inbox.CheckInboxAccess(ctx, pool))
+	d := newDelivery(t, 1, uuid.New().String())
+	id := captureQuarantine(t, pool, d, inbox.Exhausted)
+	if !errors.Is(inbox.CheckRedriveAccess(ctx, pool), inbox.ErrAccess) {
+		t.Fatal("recovery startup missed resolution permission")
+	}
+	out, err := cluster.Migration(t, "../../../audit", "audit").CombinedOutput()
+	if err == nil || string(out) != "migration_postconditions check=SchemaVerifySQL[0] cause=\"expected true\"\n" {
+		t.Fatalf("release check missed resolution permission: %v %s", err, out)
+	}
+	_, err = admin.Exec(ctx, "GRANT UPDATE(resolution_state) ON app.inbox_quarantine TO audit_worker")
+	check(t, err)
+	check(t, inbox.CheckRedriveAccess(ctx, pool))
+	check(t, inbox.Redrive(ctx, pool, id, consumer.Handler()))
+}

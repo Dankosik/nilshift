@@ -1,0 +1,171 @@
+package managedhttp
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"example.com/backend/internal/platform/internal/httpassembly"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry"
+	"example.com/backend/internal/platform/web"
+)
+
+type Config struct {
+	service.LocalConfig `yaml:",inline"`
+	Telemetry           *telemetry.Config `yaml:"Telemetry"`
+}
+
+func (c Config) local() Config { return c }
+
+type Settings interface {
+	local() Config
+	Validate() error
+}
+
+type Mount[C Settings] func(*http.ServeMux, C, *proc.Scope) error
+
+func MainLocal[C Settings](name, file string, mount Mount[C]) {
+	httpassembly.Local(name, file, reason, func(ctx context.Context, c C) error {
+		return local(ctx, name, c, mount)
+	})
+}
+
+func RunLocal[C Settings](ctx context.Context, name string, c C, mount Mount[C]) error {
+	if err := c.Validate(); err != nil {
+		return configerr.Validation(err)
+	}
+	return local(ctx, name, c, mount)
+}
+
+func local[C Settings](ctx context.Context, name string, c C, mount Mount[C]) error {
+	if mount == nil {
+		return configerr.ErrAssembly
+	}
+	base := c.local()
+	if err := base.Validate(); err != nil {
+		return err
+	}
+	return run(ctx, name, 5*time.Second, base.Telemetry, false, func(_ context.Context, life *proc.Scope) (*web.Server, error) {
+		mux := http.NewServeMux()
+		if err := mount(mux, c, life); err != nil {
+			return nil, err
+		}
+		return web.New(web.LocalServer(base.LocalConfig), mux, web.WithNoStore())
+	})
+}
+
+type Options struct {
+	ServiceName    string
+	StartupTimeout time.Duration
+	Telemetry      *telemetry.Config
+	Server         service.Server
+	TLS            web.TLS
+}
+
+type ProtectedMount func(
+	startup context.Context,
+	mux *http.ServeMux,
+	life *proc.Scope,
+) (middleware func(http.Handler) http.Handler, trustReady func(context.Context) bool, err error)
+
+func RunHTTPS(ctx context.Context, opts Options, mount ProtectedMount) error {
+	if mount == nil {
+		return configerr.ErrAssembly
+	}
+	if opts.StartupTimeout <= 0 {
+		return web.ErrConfig.Field("StartupTimeout", configerr.OutOfRange)
+	}
+	if err := web.ValidateHTTPS(opts.Server); err != nil {
+		return err
+	}
+	secure, err := web.PrepareTLS(opts.TLS)
+	if err != nil {
+		return err
+	}
+	return run(ctx, opts.ServiceName, opts.StartupTimeout, opts.Telemetry, true, func(startup context.Context, life *proc.Scope) (*web.Server, error) {
+		mux := http.NewServeMux()
+		middleware, trustReady, err := mount(startup, mux, life)
+		if err != nil {
+			return nil, err
+		}
+		return web.NewWithAuth(startup, opts.Server, mux, middleware, trustReady, secure)
+	})
+}
+
+func run(ctx context.Context, name string, timeout time.Duration, telCfg *telemetry.Config, checkStartup bool, build func(context.Context, *proc.Scope) (*web.Server, error)) error {
+	var cfg telemetry.Config
+	if telCfg != nil {
+		cfg = *telCfg
+	}
+	start, err := telemetry.Prepare(name, cfg)
+	if err != nil {
+		return err
+	}
+	startup, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var (
+		server           *web.Server
+		tel              *telemetry.Handle
+		shutdownDeadline time.Time
+	)
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		if err := startup.Err(); err != nil {
+			return err
+		}
+		var err error
+		if cfg.Enabled {
+			tel, err = start(startup)
+			if err != nil {
+				return err
+			}
+		}
+		server, err = build(startup, life)
+		return err
+	})
+	if err == nil && checkStartup {
+		err = resources.CheckAccess(startup)
+	}
+	if err == nil {
+		err = startup.Err()
+	}
+	cancel()
+	if err == nil {
+		shutdownDeadline, err = httpassembly.ServeManaged(ctx, server, resources, nil)
+		if errors.Is(err, web.ErrDrainTimeout) {
+			return err
+		}
+	}
+	cleanup, done := proc.CleanupContext(ctx, shutdownDeadline, web.CleanupTimeout)
+	defer done()
+	release := resources.Close(cleanup)
+	if tel != nil && proc.CanReleaseDependencies(release) {
+		deadline, _ := cleanup.Deadline()
+		remaining := time.Until(deadline) / 2
+		if remaining <= 0 {
+			release = errors.Join(release, proc.ErrCleanupTimeout)
+		} else if tel.Shutdown(cleanup, remaining) != nil {
+			slog.WarnContext(ctx, "HTTP shutdown", "phase", "telemetry_stopped", "outcome", "failed")
+		}
+	}
+	return proc.ServerResult(err, release, web.ErrServe)
+}
+
+func reason(err error) string {
+	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
+		return reason(failure.Primary) + " cleanup=" + reason(failure.Cleanup)
+	}
+	if shutdown := proc.ShutdownCause(err, web.ErrDrainTimeout); shutdown != nil {
+		return shutdown.Error()
+	}
+	for _, cause := range []error{proc.ErrAssembly, proc.ErrRegistration} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	return httpassembly.Failure(err)
+}

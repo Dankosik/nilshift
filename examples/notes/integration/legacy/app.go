@@ -4,7 +4,6 @@ package legacy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -33,25 +32,8 @@ func run(file string, allowed func() bool) (err error) {
 		return err
 	}
 
-	svcCtx, err := Open(ctx, c, allowed)
-	if err != nil {
-		return err
-	}
-	server, err := svcCtx.server()
-	if err != nil {
-		return errors.Join(err, svcCtx.Close(ctx))
-	}
-	defer func() {
-		if errors.Is(err, web.ErrDrainTimeout) {
-			return
-		}
-		err = errors.Join(err, svcCtx.Close(ctx))
-		slog.Info("notes shutdown", slog.String("phase", "logger_closing"))
-	}()
-	if err := server.Serve(ctx); err != nil {
-		return err
-	}
-	return nil
+	s := ServiceContext{Config: c, allowed: allowed}
+	return s.run(ctx)
 }
 
 func (s *ServiceContext) server() (*web.Server, error) {
@@ -59,5 +41,5 @@ func (s *ServiceContext) server() (*web.Server, error) {
 	mux.HandleFunc("POST /v1/notes/get", s.get)
 	mux.HandleFunc("POST /v1/notes/display", s.display)
 	mux.HandleFunc("POST /v1/notes/rename", s.rename)
-	return web.New(s.Config.Server(), mux, web.WithNoStore(), web.WithReady(s.Ready))
+	return web.New(web.LocalServer(s.Config.LocalConfig), mux, web.WithNoStore(), web.WithReady(s.Ready))
 }

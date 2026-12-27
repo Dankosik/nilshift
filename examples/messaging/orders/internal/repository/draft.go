@@ -22,11 +22,8 @@ import (
 )
 
 const (
-	CreateOperation           = "create_draft"
-	draftAcquireTimeout       = 50 * time.Millisecond
-	draftSlowAcquireThreshold = 10 * time.Millisecond
-	draftReadTimeout          = 450 * time.Millisecond
-	draftCommitReserve        = 550 * time.Millisecond
+	CreateOperation  = "create_draft"
+	draftReadTimeout = 450 * time.Millisecond
 )
 
 var (
@@ -66,7 +63,10 @@ type Store struct {
 	Inserter *river.Client[pgx.Tx]
 }
 
-const lookupSQL = `SELECT comparison_version, intent, response_version, http_status, response
+var draftReceipt = idempotency.JSON[Intent, Response]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusCreated}
+
+const lookupSQL = `SELECT comparison_version, intent, response_version, http_status, response, draft_id,
+        intent->>'amountMinor' IS NOT NULL AND response->>'amountMinor' IS NOT NULL
         FROM app.draft_request WHERE tenant_id=$1 AND principal_id=$2
         AND operation='create_draft' AND idempotency_key=$3`
 
@@ -84,15 +84,16 @@ func (s Store) CheckReplay(ctx context.Context) error {
 	return err
 }
 
+func DraftBudget() postgres.WriteBudget {
+	b := postgres.DefaultWriteBudget()
+	b.MinimumRequest = 900 * time.Millisecond
+	return b
+}
+
 func (s Store) draftDB() postgres.Operation {
-	return postgres.Operation{
-		Pool:                 s.Pool,
-		Message:              "orders draft postgres",
-		MapCommit:            mapDraftCommit,
-		AcquireTimeout:       draftAcquireTimeout,
-		SlowAcquireThreshold: draftSlowAcquireThreshold,
-		CommitReserve:        draftCommitReserve,
-	}
+	return DraftBudget().Operation(postgres.Observer{
+		Pool: s.Pool, Message: "orders draft postgres", MapCommit: mapDraftCommit,
+	})
 }
 
 func mapDraftCommit(err error) postgres.Result {
@@ -121,32 +122,31 @@ func (s Store) Lookup(ctx context.Context, req Request) (Response, bool, error) 
 		return lookupResult{response: saved, found: true}, nil
 	})
 	if err != nil {
-		recordCreateDraftOutcome(ctx, err)
 		return Response{}, false, err
-	}
-	if result.found {
-		idempotency.RecordOutcome(ctx, CreateOperation, idempotency.OutcomeReplayed)
 	}
 	return result.response, result.found, nil
 }
 
 func lookup(ctx context.Context, db idempotency.RowQuerier, req Request) (Response, error) {
-	var comparison, representation, status int
-	var intent Intent
-	var result Response
-	err := db.QueryRow(ctx, lookupSQL,
-		req.TenantID, req.PrincipalID, req.Key).Scan(&comparison, &intent, &representation, &status, &result)
+	var receipt idempotency.Receipt
+	var draftID string
+	var hasAmount bool
+	err := db.QueryRow(ctx, lookupSQL, req.TenantID, req.PrincipalID, req.Key).
+		Scan(&receipt.ComparisonVersion, (*[]byte)(&receipt.Intent), &receipt.ResponseVersion,
+			&receipt.HTTPStatus, (*[]byte)(&receipt.Response), &draftID, &hasAmount)
 	if err != nil {
 		return Response{}, err
 	}
-	if comparison != 1 || representation != 1 || status != http.StatusCreated {
+	intent, err := draftReceipt.DecodeIntent(receipt)
+	product, ok := strict.ParseUUID(intent.ProductID)
+	if err != nil || !ok || intent.Quantity <= 0 || intent.OfferRevision <= 0 || intent.Currency != "USD" || !hasAmount || intent.AmountMinor < 0 {
+		return Response{}, ErrUnknown
+	}
+	result, err := draftReceipt.DecodeResponse(receipt)
+	if err != nil || result.Intent != intent || result.DraftID != draftID || result.Revision != 1 || result.Status != "draft" || result.ExpiresAt.IsZero() {
 		return Response{}, ErrUnknown
 	}
 	if intent != req.Intent {
-		product, ok := strict.ParseUUID(intent.ProductID)
-		if !ok {
-			return Response{}, ErrUnknown
-		}
 		return Response{}, &MismatchError{SavedProduct: product}
 	}
 	return result, nil
@@ -157,28 +157,17 @@ type draftWriteOutcome struct {
 	outcome idempotency.Outcome
 }
 
-func (s Store) Save(ctx context.Context, req Request) (Response, error) {
+func (s Store) Save(ctx context.Context, req Request) (Response, idempotency.Outcome, error) {
 	if s.Pool == nil || s.Inserter == nil {
-		return Response{}, ErrUnavailable
+		return Response{}, "", ErrUnavailable
 	}
-	got, err := s.draftDB().Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (draftWriteOutcome, bool, error) {
+	db := s.draftDB()
+	op, cancel := db.OperationContext(ctx)
+	defer cancel()
+	got, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (draftWriteOutcome, bool, error) {
 		return saveDraftTx(ctx, tx, s.Inserter, req)
 	})
-	if err != nil {
-		recordCreateDraftOutcome(ctx, err)
-		return Response{}, err
-	}
-	idempotency.RecordOutcome(ctx, CreateOperation, got.outcome)
-	return got.resp, nil
-}
-
-func recordCreateDraftOutcome(ctx context.Context, err error) {
-	switch {
-	case errors.Is(err, ErrUnknown), errors.Is(err, postgres.ErrCommitUnknown):
-		idempotency.RecordOutcome(ctx, CreateOperation, idempotency.OutcomeUnknown)
-	case errors.Is(err, postgres.ErrCommitAborted):
-		idempotency.RecordOutcome(ctx, CreateOperation, idempotency.OutcomeAborted)
-	}
+	return got.resp, got.outcome, err
 }
 
 func saveDraftTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], req Request) (draftWriteOutcome, bool, error) {
@@ -230,12 +219,16 @@ func record(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], req Re
 	if err := expiry.Schedule(ctx, tx, client, check, result.ExpiresAt); err != nil {
 		return err
 	}
+	receipt, err := draftReceipt.Encode(req.Intent, result)
+	if err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `INSERT INTO app.draft_request
         (tenant_id, principal_id, operation, idempotency_key, comparison_version,
          intent, response_version, http_status, response, draft_id, event_id,
          publication_job_id, publication_binding)
-        VALUES ($1,$2,'create_draft',$3,1,$4,1,$5,$6,$7,$8,$9,$10)`,
-		req.TenantID, req.PrincipalID, req.Key, req.Intent, http.StatusCreated, result,
+        VALUES ($1,$2,'create_draft',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+		req.TenantID, req.PrincipalID, req.Key, receipt.ComparisonVersion, receipt.Intent, receipt.ResponseVersion, receipt.HTTPStatus, receipt.Response,
 		result.DraftID, pub.EventID, pub.JobID, pub.BindingDigest[:])
 	if err != nil {
 		return err

@@ -262,11 +262,18 @@ func (c *Client) Drain(ctx context.Context) error {
 	}
 }
 
-func (c *Client) DrainAfterRun(ctx context.Context, runErr error) error {
-	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+func (c *Client) DrainBounded(ctx context.Context) error {
+	drain, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	if c.Drain(drain) != nil {
-		return errors.Join(runErr, ErrDrain)
+		return ErrDrain
+	}
+	return nil
+}
+
+func (c *Client) DrainAfterRun(ctx context.Context, runErr error) error {
+	if err := c.DrainBounded(context.WithoutCancel(ctx)); err != nil {
+		return errors.Join(runErr, err)
 	}
 	return runErr
 }

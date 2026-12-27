@@ -2,26 +2,17 @@ package svc
 
 import (
 	"context"
-	"errors"
 	"time"
 
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/examples/invitations/internal/access"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/schema"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 )
 
-const (
-	acquireTimeout       = 50 * time.Millisecond
-	slowAcquireThreshold = 10 * time.Millisecond
-	readTimeout          = 450 * time.Millisecond
-	writeTimeout         = 1350 * time.Millisecond
-	commitReserve        = 550 * time.Millisecond
-	WriteReserve         = commitReserve + budget.CallerReserve
-)
+const readTimeout = 450 * time.Millisecond
 
 type Invitations struct {
 	DB                 *pgxpool.Pool
@@ -34,15 +25,14 @@ func (inv Invitations) observer() postgres.Observer {
 	return postgres.Observer{Pool: inv.DB, Message: "invitations postgres"}
 }
 
+func Writes() postgres.WriteBudget {
+	return postgres.WriteBudget{Write: access.Writes()}
+}
+
 func (inv Invitations) db() postgres.Operation {
 	observer := inv.observer()
 	observer.MapError = mapError
-	return postgres.Operation{
-		Observer:             observer,
-		AcquireTimeout:       acquireTimeout,
-		SlowAcquireThreshold: slowAcquireThreshold,
-		CommitReserve:        commitReserve,
-	}
+	return Writes().Operation(observer)
 }
 
 const requiredColumnSQL = `attnotnull AND EXISTS (
@@ -63,9 +53,9 @@ const invitationSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 		('app.team_members'::regclass, 'active', 'boolean'::regtype),
 		('app.team_members'::regclass, 'can_invite', 'boolean'::regtype),
 		('app.team_members'::regclass, 'can_read_invitations', 'boolean'::regtype),
-		` + idempotency.SaveRequiredColumnsSQL + `
+		` + schema.SaveRequiredColumnsSQL + `
 	)
-	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+	SELECT ` + schema.ReceiptShapeSQL + ` AND count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
 		WHERE NOT attisdropped AND ` + requiredColumnSQL + ` AND EXISTS (
 			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
 		)`
@@ -80,20 +70,7 @@ func (inv Invitations) CheckSchema(ctx context.Context) error {
 }
 
 func (inv Invitations) observeSchema(ctx context.Context, phase string, start time.Time, err error) error {
-	err = inv.observer().Observe(ctx, phase, start, err)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
-	}
-	if _, connecting := errors.AsType[*pgconn.ConnectError](err); connecting {
-		return err
-	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok {
-		switch pg.Code {
-		case pgerrcode.InsufficientPrivilege, pgerrcode.InvalidColumnReference, pgerrcode.UndefinedTable:
-			return postgres.ErrTarget
-		}
-	}
-	return err
+	return postgres.RequiredAccessError(ctx, inv.observer().Observe(ctx, phase, start, err))
 }
 
 func (inv Invitations) CheckStoreAccess(ctx context.Context) error {

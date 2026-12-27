@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/tickets/internal/export"
+	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/tickettest"
 )
@@ -32,6 +33,14 @@ func TestTicketMigrations(t *testing.T) {
 		t.Fatalf("repeat migration: %s (%v)", out, err)
 	}
 	for _, drift := range []struct{ change, restore string }{
+		{
+			"ALTER VIEW app.export_runs RESET (security_invoker)",
+			"ALTER VIEW app.export_runs SET (security_invoker=true)",
+		},
+		{
+			"GRANT UPDATE (user_id) ON app.export_runs TO tickets_worker",
+			"REVOKE UPDATE (user_id) ON app.export_runs FROM tickets_worker",
+		},
 		{
 			"GRANT SELECT ON app.tickets TO tickets_worker",
 			"REVOKE SELECT ON app.tickets FROM tickets_worker; GRANT SELECT(tenant_id,ticket_id,status,title) ON app.tickets TO tickets_worker",
@@ -86,7 +95,7 @@ func TestTicketAccess(t *testing.T) {
 	assertAccess := func(tenant, user string, want bool) {
 		t.Helper()
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			got, err := export.LockAccess(ctx, tx, tenant, user)
+			got, err := export.LockAccess(ctx, tx, exportjob.Actor{TenantID: tenant, UserID: user})
 			if got != want {
 				t.Errorf("access for %s/%s = %v, want %v", tenant, user, got, want)
 			}
@@ -135,12 +144,27 @@ func TestTicketStorage(t *testing.T) {
 	}
 	expectStorageError(t, worker, "42501", "SELECT response FROM app.request_receipt")
 	expectStorageError(t, worker, "42501", "UPDATE app.ticket_exports SET user_id=gen_random_uuid()")
+	expectStorageError(t, worker, "42501", "UPDATE app.export_runs SET user_id=gen_random_uuid()")
+	expectStorageError(t, app, "42501", "SELECT input FROM app.export_runs")
+	other := tickettest.Connect(t, db.DSN("tickets_worker"))
+	for _, pair := range [][2]string{{"ticket_exports", "export_runs"}, {"export_runs", "ticket_exports"}} {
+		tickettest.Check(t, pgx.BeginFunc(ctx, worker, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, "SELECT FROM app."+pair[0]+" FOR UPDATE")
+			tickettest.Check(t, err)
+			expectStorageError(t, other, "55P03", "SELECT FROM app."+pair[1]+" FOR UPDATE NOWAIT")
+			tag, err := other.Exec(ctx, "UPDATE app."+pair[1]+" SET status='failed', failure_code='execution_lost', finalized_at=now() WHERE export_id IN (SELECT export_id FROM app."+pair[1]+" FOR UPDATE SKIP LOCKED)")
+			if err != nil || tag.RowsAffected() != 0 {
+				t.Fatalf("concurrent finalization via %s: %v, %v", pair[1], tag, err)
+			}
+			return nil
+		}))
+	}
 	expectStorageError(t, app, "42501", "SELECT title FROM app.tickets")
 	expectStorageError(t, app, "42501", "UPDATE app.ticket_exports SET status='failed', finalized_at=now(), failure_code='execution_lost'")
 	tickettest.Check(t, pgx.BeginFunc(ctx, worker, func(tx pgx.Tx) error {
-		var userID, tenantID string
+		var actor exportjob.Actor
 		err := tx.QueryRow(ctx, `
-			SELECT user_id,tenant_id FROM app.ticket_exports WHERE export_id=$1 FOR UPDATE`, id).Scan(&userID, &tenantID)
+			SELECT user_id,tenant_id FROM app.ticket_exports WHERE export_id=$1 FOR UPDATE`, id).Scan(&actor.UserID, &actor.TenantID)
 		if err != nil {
 			return err
 		}
@@ -151,13 +175,13 @@ func TestTicketStorage(t *testing.T) {
 		if err != nil || !bound {
 			t.Fatalf("unexpected generation job (%v)", err)
 		}
-		ok, err := export.LockAccess(ctx, tx, tenantID, userID)
+		ok, err := export.LockAccess(ctx, tx, actor)
 		if err != nil || !ok {
 			t.Fatalf("worker access to eligible export (%v)", err)
 		}
 		expectStorageError(t, admin, "55P03", `
 			SELECT active FROM app.ticket_members WHERE tenant_id=$1 AND user_id=$2 FOR UPDATE NOWAIT`,
-			tenantID, userID)
+			actor.TenantID, actor.UserID)
 		_, err = tx.Exec(ctx, `
 			UPDATE app.ticket_exports SET generation=1,lease_until=clock_timestamp()+interval '1 minute'
 			WHERE export_id=$1`, id)

@@ -22,6 +22,7 @@ import (
 	"example.com/backend/examples/tickets/internal/svc"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/fixtures/tickettest"
 )
@@ -210,7 +211,10 @@ func testInterruptedDownload(t *testing.T, site *apiFixture, token, id string) {
 	auth, err := identity.Bearer(trust, cfg.Identity.Profile, app.ReadScope)
 	tickettest.Check(t, err)
 	mux := http.NewServeMux()
-	_, err = app.Mount(mux, pool, cfg, nil)
+	_, err = proc.Assemble(func(life *proc.Scope) error {
+		_, err := app.Mount(mux, pool, cfg, life)
+		return err
+	})
 	tickettest.Check(t, err)
 	handler := auth(mux)
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

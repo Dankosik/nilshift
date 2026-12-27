@@ -1,6 +1,7 @@
 package mailjob_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -36,7 +37,13 @@ func TestAttachRequiresScopePoolAndSpec(t *testing.T) {
 		}
 		return nil
 	})
-	t.Cleanup(resources.Close)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Second)
+		defer cancel()
+		if err := resources.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

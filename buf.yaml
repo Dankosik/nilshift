@@ -7,6 +7,7 @@ modules:
   - path: examples/booking/rpc/api/proto
   - path: examples/tickets/rpc/api/proto
   - path: examples/payments/events/api/events
+  - path: tests/integration/shipments/api/proto
 lint:
   use:
     - STANDARD

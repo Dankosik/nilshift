@@ -40,9 +40,20 @@ SELECT
         THEN now() - coalesce(p.poll_until, p.pay_by) END AS overdue_for,
     p.last_error_code IS NOT DISTINCT FROM 'payment_review' AS needs_review,
     p.poll_until,
-    d.opened_at AS dispute_opened_at
+    d.opened_at AS dispute_opened_at,
+    pending.missing AS pending_without_job,
+    CASE WHEN pending.missing THEN now() - p.created_at END AS pending_without_job_for
 FROM app.payments AS p
 LEFT JOIN app.payment_disputes AS d ON d.payment_id = p.payment_id
+CROSS JOIN LATERAL (
+    SELECT p.status = 'pending' AND NOT EXISTS (
+        SELECT FROM app.river_job AS j
+        WHERE j.state IN ('available', 'running', 'scheduled', 'retryable')
+          AND ((current_database() = 'payments' AND j.kind = 'payment_settle_v1' AND j.queue = 'payments')
+            OR (current_database() = 'paystripe' AND j.kind = 'stripe_settle_v1' AND j.queue = 'stripe_payments'))
+          AND j.args @> jsonb_build_object('payment_id', p.payment_id::text)
+    ) AS missing
+) AS pending
 -- Before the first attempt use the newest matching job. Once the worker
 -- records an ID, a later enqueue must never stand in for a pruned job.
 LEFT JOIN LATERAL (

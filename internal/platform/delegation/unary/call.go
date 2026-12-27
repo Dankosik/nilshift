@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -30,6 +31,13 @@ const (
 	RPC            Stage = "rpc"
 )
 
+type ownerBudgetCheck string
+
+const (
+	beforeExchange ownerBudgetCheck = "before_exchange"
+	afterExchange  ownerBudgetCheck = "after_exchange"
+)
+
 type CallError struct {
 	Stage                     Stage
 	Kind                      delegation.RPCOperation
@@ -37,12 +45,21 @@ type CallError struct {
 	Expired                   bool
 	cause                     error
 	syntheticStatus           bool
+	insufficientOwnerBudget   ownerBudgetCheck
 }
 
 func (f *CallError) Error() string {
 	return fmt.Sprintf("delegated %s failed at %s: %v", f.Kind, f.Stage, f.cause)
 }
 func (f *CallError) Unwrap() error { return f.cause }
+
+func RPCStageCode(ctx context.Context, err error) codes.Code {
+	failure, ok := errors.AsType[*CallError](err)
+	if !ok || failure.Stage != RPC || errors.Is(ctx.Err(), context.Canceled) {
+		return codes.Unknown
+	}
+	return status.Code(err)
+}
 
 func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
 	evidence := "none"
@@ -66,6 +83,10 @@ func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
 	if st, ok := status.FromError(f.cause); ok && !f.syntheticStatus {
 		add("grpc_code", st.Code().String())
 	}
+	if f.insufficientOwnerBudget != "" {
+		add("reason", "insufficient_owner_budget")
+		add("budget_check", string(f.insufficientOwnerBudget))
+	}
 	slog.LogAttrs(ctx, slog.LevelWarn, "delegated RPC failure", fields...)
 	trace.SpanFromContext(ctx).AddEvent("delegated RPC failure", trace.WithAttributes(attrs...))
 	return f
@@ -87,6 +108,26 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 	}
 	stage, cancel := rpcclient.WithReserve(ctx, budget.CallerReserve)
 	defer cancel()
+	checkWriteBudget := func(check ownerBudgetCheck) error {
+		end, ok := stage.Deadline()
+		if !ok || kind != delegation.WriteOperation || target.minWriteBudget <= 0 {
+			return nil
+		}
+		remaining := time.Until(end)
+		if remaining <= target.minWriteBudget {
+			failure := &CallError{
+				Kind: kind, Stage: BeforeDispatch, cause: status.Error(codes.DeadlineExceeded, "deadline exceeded"),
+			}
+			if remaining > 0 {
+				failure.insufficientOwnerBudget = check
+			}
+			return target.reportFailure(ctx, failure)
+		}
+		return nil
+	}
+	if err := checkWriteBudget(beforeExchange); err != nil {
+		return nil, err
+	}
 	ex := target.exchanger
 	creds, err := ex.Exchange(stage, target.name, scopes...)
 	if err != nil {
@@ -102,6 +143,9 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 	}
 	if err := stage.Err(); err != nil {
 		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: BeforeDispatch, cause: status.FromContextError(err).Err()})
+	}
+	if err := checkWriteBudget(afterExchange); err != nil {
+		return nil, err
 	}
 	var trailer metadata.MD
 	reply, err := invoke(target.client, outgoing, req, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))

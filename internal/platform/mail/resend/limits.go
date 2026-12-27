@@ -45,9 +45,9 @@ func providerLimit(ctx context.Context, response *resendapi.RateLimitError) erro
 	}
 	seconds := limit.RetryAfter.Seconds()
 	slog.LogAttrs(ctx, level, "mail provider limit",
-		slog.String("provider", providerName), slog.String("limit_kind", label), slog.Float64("retry_after_seconds", seconds))
+		slog.String("provider", ProviderName), slog.String("limit_kind", label), slog.Float64("retry_after_seconds", seconds))
 	if instruments, err := limits(); err == nil {
-		attrs := metric.WithAttributeSet(attribute.NewSet(attribute.String("provider", providerName), attribute.String("limit_kind", label)))
+		attrs := metric.WithAttributeSet(attribute.NewSet(attribute.String("provider", ProviderName), attribute.String("limit_kind", label)))
 		instruments.responses.Add(ctx, 1, attrs)
 		if seconds > 0 {
 			instruments.delays.Record(ctx, seconds, attrs)

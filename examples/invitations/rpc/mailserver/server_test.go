@@ -41,9 +41,6 @@ func TestMapErrorPreservesNonNotFoundDBFailures(t *testing.T) {
 }
 
 func TestHandlerValidation(t *testing.T) {
-	if _, err := NewHandler(svc.Invitations{}); err == nil {
-		t.Fatal("accepted nil database pool in NewHandler")
-	}
 	var nilHandler *Handler
 	if _, err := nilHandler.GetInvitationMailData(t.Context(), &invitationsmailv1.GetInvitationMailDataRequest{}); status.Code(err) != codes.Unavailable {
 		t.Fatalf("nil handler = %v, want Unavailable", err)
@@ -57,10 +54,7 @@ func TestHandlerValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	h, err := NewHandler(svc.Invitations{DB: pool})
-	if err != nil {
-		t.Fatal(err)
-	}
+	h := &Handler{inv: svc.Invitations{DB: pool}}
 	if _, err := h.GetInvitationMailData(t.Context(), &invitationsmailv1.GetInvitationMailDataRequest{
 		InvitationId: new("019ff8c0-7248-795e-8260-53bec31e66a1"),
 	}); status.Code(err) != codes.PermissionDenied {

@@ -15,7 +15,7 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/pgrpc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -35,22 +35,27 @@ type handler struct {
 }
 
 func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, tickets svc.Service) (*peer.Server, error) {
-	if !strict.ValidUUID(cfg.TenantID) || tickets.Pool == nil || cfg.Server.TimeoutMillis <= svc.WriteReserve.Milliseconds() {
+	if !strict.ValidUUID(cfg.TenantID) || tickets.Pool == nil || svc.Writes().ValidateTimeout(cfg.Server.TimeoutMillis) != nil {
 		return nil, errors.New("tickets RPC requires a tenant, database and sufficient write budget")
 	}
 	guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: cfg.Audience, Peers: cfg.Peers})
 	if err != nil {
 		return nil, err
 	}
-	ready := func(ctx context.Context) bool {
-		return trust.Ready(ctx) == nil && tickets.CheckAccess(ctx) == nil
+	check := func(ctx context.Context) error {
+		if err := guard.Ready(ctx); err != nil {
+			return err
+		}
+		return tickets.CheckReassignmentAccess(ctx)
 	}
-	if !ready(ctx) {
-		return nil, errors.New("tickets RPC dependencies not ready")
+	if err := check(ctx); err != nil {
+		return nil, err
 	}
 	return peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), func(g *grpc.Server) {
 		ticketsv1.RegisterTicketsServiceServer(g, &handler{tenantID: cfg.TenantID, tickets: tickets})
-	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(ready))
+	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
+		return check(ctx) == nil
+	}))
 }
 
 func (h *handler) Reassign(ctx context.Context, req *ticketsv1.ReassignRequest) (*ticketsv1.ReassignResponse, error) {
@@ -81,7 +86,7 @@ func (h *handler) Reassign(ctx context.Context, req *ticketsv1.ReassignRequest) 
 	}
 	return &ticketsv1.ReassignResponse{Outcome: &ticketsv1.ReassignResponse_Change{Change: &ticketsv1.AssignmentChange{
 		TicketId: change.TicketID, AssigneeId: change.AssigneeID, Revision: change.Revision,
-		Replayed: outcome == idempotency.OutcomeReplayed || outcome == idempotency.OutcomeReplayedRace,
+		Replayed: outcome.IsReplay(),
 	}}}, nil
 }
 
@@ -90,7 +95,6 @@ func failure(reason ticketsv1.ReassignFailure) *ticketsv1.ReassignResponse {
 }
 
 func rpcError(ctx context.Context, err error) error {
-	kind, _ := postgres.Classify(ctx, err)
 	switch {
 	case errors.Is(err, svc.ErrForbidden):
 		return status.Error(codes.PermissionDenied, "forbidden")
@@ -98,18 +102,6 @@ func rpcError(ctx context.Context, err error) error {
 		return status.Error(codes.InvalidArgument, "invalid_request")
 	case errors.Is(err, svc.ErrNotFound):
 		return status.Error(codes.NotFound, "not_found")
-	case ctx.Err() != nil:
-		return status.FromContextError(ctx.Err()).Err()
 	}
-	peer.MarkUncommitted(ctx)
-	switch {
-	case kind == postgres.Timeout || errors.Is(err, svc.ErrDependencyTimeout):
-		return status.Error(codes.DeadlineExceeded, "timeout")
-	case kind == postgres.Unavailable || kind == postgres.Target || errors.Is(err, svc.ErrDependencyUnavailable) || errors.Is(err, postgres.ErrCommitAborted):
-		return status.Error(codes.Unavailable, "unavailable")
-	case kind == postgres.Canceled:
-		return status.Error(codes.Canceled, "canceled")
-	default:
-		return status.Error(codes.Internal, "internal")
-	}
+	return pgrpc.Errors{TimedOut: svc.ErrDependencyTimeout, Unavailable: svc.ErrDependencyUnavailable}.CommandError(ctx, err)
 }

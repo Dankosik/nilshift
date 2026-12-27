@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/messaging/orders/internal/expiry"
@@ -102,17 +103,17 @@ func TestExpireEarlyWakeupWithoutRiverClientFailsWithoutPanic(t *testing.T) {
 	}
 }
 
-func TestStartupChecksAndContextLifecycle(t *testing.T) {
+func TestExpiryAssembly(t *testing.T) {
 	t.Run("nil_register_rejected", func(t *testing.T) {
-		if err := Run(t.Context(), nil, nil, nil); !errors.Is(err, jobs.ErrRegistry) {
-			t.Fatalf("run(nil register) = %v, want ErrRegistry", err)
+		if _, err := Assemble(new(pgxpool.Pool), nil, nil); !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("Assemble(nil register) = %v, want ErrRegistry", err)
 		}
 	})
 
 	t.Run("nil_pool_rejected", func(t *testing.T) {
 		reg := func(river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry { return jobs.NewRegistry() }
-		if err := Run(t.Context(), nil, reg, nil); !errors.Is(err, jobs.ErrRegistry) {
-			t.Fatalf("run(nil pool) = %v, want ErrRegistry", err)
+		if _, err := Assemble(nil, reg, nil); !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("Assemble(nil pool) = %v, want ErrRegistry", err)
 		}
 	})
 }

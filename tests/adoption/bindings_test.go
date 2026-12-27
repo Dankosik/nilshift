@@ -12,6 +12,9 @@ import (
 func regenerateOpenAPI(t *testing.T, root, serviceDir string) {
 	t.Helper()
 	output := filepath.Join(serviceDir, "internal", "api", "api.gen.go")
+	if filepath.Base(filepath.Dir(serviceDir)) == "internal" {
+		output = filepath.Join(serviceDir, "api.gen.go")
+	}
 	generate := func() []byte {
 		t.Helper()
 		check(t, os.RemoveAll(output))

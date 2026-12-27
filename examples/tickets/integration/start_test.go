@@ -16,8 +16,9 @@ import (
 	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/examples/tickets/internal/svc"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/tickettest"
 )
@@ -83,9 +84,15 @@ func startService(t *testing.T, cfg postgres.Config) svc.Service {
 	tickettest.Check(t, err)
 	t.Cleanup(pool.Close)
 	tickettest.Check(t, pool.Ping(ctx))
-	inserter, err := enqueue.NewInserter()
+	s := svc.Service{Pool: pool, Accepting: true}
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		submit, err := export.Attach(life, pool)
+		s.Submit = submit
+		return err
+	})
 	tickettest.Check(t, err)
-	return svc.Service{Pool: pool, Inserter: inserter, Accepting: true}
+	tickettest.Check(t, resources.CheckAccess(ctx))
+	return s
 }
 
 func TestStartExport(t *testing.T) {
@@ -110,6 +117,37 @@ func TestStartExport(t *testing.T) {
 		tickettest.Check(t, err)
 	}
 
+	t.Run("producer_access", func(t *testing.T) {
+		ctx := t.Context()
+		reader := oteltest.RecordMetrics(t)
+		resources, err := proc.Assemble(func(life *proc.Scope) error {
+			_, err := export.Attach(life, open.Pool)
+			return err
+		})
+		tickettest.Check(t, err)
+		tickettest.Check(t, resources.CheckAccess(ctx))
+
+		_, err = admin.Exec(ctx, "REVOKE INSERT(intent_version) ON app.ticket_exports FROM tickets_app")
+		tickettest.Check(t, err)
+		if err := resources.CheckAccess(ctx); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("producer access = %v, want %v", err, postgres.ErrTarget)
+		}
+		_, err = admin.Exec(ctx, "GRANT INSERT(intent_version) ON app.ticket_exports TO tickets_app")
+		tickettest.Check(t, err)
+
+		got := make(map[string]int64)
+		for _, point := range oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "db_operations_total") {
+			phase, _ := point.Attributes.Value("db.phase")
+			if phase.AsString() == "export_producer_access" {
+				outcome, _ := point.Attributes.Value("db.outcome")
+				got[outcome.AsString()] += point.Value
+			}
+		}
+		if len(got) != 2 || got["ok"] != 1 || got["unavailable"] != 1 {
+			t.Fatalf("producer access metrics = %v, want one success and one refusal", got)
+		}
+	})
+
 	t.Run("admission", func(t *testing.T) {
 		ctx := t.Context()
 		id := first.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
@@ -119,7 +157,27 @@ func TestStartExport(t *testing.T) {
 			t.Fatal("session change or closed admission replaced the export")
 		}
 		retry.key = uuid.NewV7().String()
+		reader := oteltest.RecordMetrics(t)
 		retry.run(ctx, closed).refused(t, svc.ErrAdmissionClosed)
+		metrics := oteltest.CollectMetrics(t, reader)
+		points := oteltest.IntSumPoints(t, metrics, "idempotency_outcomes_total")
+		if len(points) != 1 || points[0].Value != 1 {
+			t.Fatalf("export refusal counted %v", points)
+		}
+		if outcome, _ := points[0].Attributes.Value("op_outcome"); outcome.AsString() != "denied" {
+			t.Fatalf("export refusal outcome = %v", outcome)
+		}
+		var paused int64
+		for _, point := range oteltest.IntSumPoints(t, metrics, "db_operations_total") {
+			outcome, _ := point.Attributes.Value("db.outcome")
+			cause, _ := point.Attributes.Value("db.cause")
+			if outcome.AsString() == "denied" && cause.AsString() == "admission_closed" {
+				paused += point.Value
+			}
+		}
+		if paused != 1 {
+			t.Fatalf("export admission recorded %d database denials", paused)
+		}
 		checkStarts(t, admin, 1)
 		if retry.run(ctx, open).accepted(t, idempotency.OutcomeCreated) == id {
 			t.Fatal("a fresh key reused an export")

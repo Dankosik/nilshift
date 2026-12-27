@@ -3,7 +3,6 @@ package invitationsrpc
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -16,7 +15,7 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/pgrpc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -43,7 +42,7 @@ func NewHandler(teamID string, inv svc.Invitations) (*Handler, error) {
 }
 
 func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, opened *svc.OpenedInvitations) (*peer.Server, error) {
-	if err := validateRPCWriteTimeout(cfg.Server.TimeoutMillis); err != nil {
+	if err := svc.Writes().ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
 		return nil, err
 	}
 	handler, err := NewHandler(cfg.TeamID, opened.Service())
@@ -57,22 +56,17 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, ope
 	if err != nil {
 		return nil, err
 	}
+	if err := guard.Ready(ctx); err != nil {
+		return nil, err
+	}
 	if err := opened.CheckStartup(ctx); err != nil {
 		return nil, err
 	}
 	return peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), func(g *grpc.Server) {
 		invitationsv1.RegisterInvitationsServiceServer(g, handler)
 	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
-		return (trust == nil || trust.Ready(ctx) == nil) && opened.Ready(ctx)
+		return guard.Ready(ctx) == nil && opened.Ready(ctx)
 	}))
-}
-
-func validateRPCWriteTimeout(ms int64) error {
-	cutoff := svc.WriteReserve.Milliseconds()
-	if ms <= cutoff {
-		return fmt.Errorf("invitations RPC TimeoutMillis must exceed %d ms", cutoff)
-	}
-	return nil
 }
 
 func (h *Handler) authorize(ctx context.Context, action svc.Action) (svc.Actor, error) {
@@ -136,31 +130,16 @@ func (h *Handler) GetInvitation(ctx context.Context, req *invitationsv1.GetInvit
 }
 
 func rpcError(ctx context.Context, err error) error {
-	aborted := errors.Is(err, postgres.ErrCommitAborted)
 	switch {
 	case command.IsOutcomeUnknown(err):
-		return status.Error(codes.Internal, "outcome_unknown")
+		return pgrpc.OutcomeUnknown()
 	case errors.Is(err, idempotency.ErrMismatch):
 		return status.Error(codes.FailedPrecondition, "idempotency_payload_mismatch")
 	case errors.Is(err, svc.ErrForbidden):
 		return status.Error(codes.PermissionDenied, "forbidden")
 	case errors.Is(err, svc.ErrNotFound):
 		return status.Error(codes.NotFound, "not_found")
-	case errors.Is(err, context.Canceled) && (ctx.Err() != nil || !aborted):
-		if ctx.Err() == nil {
-			peer.MarkUncommitted(ctx)
-		}
-		return status.Error(codes.Canceled, "canceled")
-	case errors.Is(err, svc.ErrDependencyTimeout), errors.Is(err, context.DeadlineExceeded):
-		svc.RecordSourceError(ctx, err)
-		peer.MarkUncommitted(ctx)
-		return status.Error(codes.DeadlineExceeded, "timeout")
-	case errors.Is(err, svc.ErrDependencyUnavailable), errors.Is(err, postgres.ErrTarget), aborted:
-		svc.RecordSourceError(ctx, err)
-		peer.MarkUncommitted(ctx)
-		return status.Error(codes.Unavailable, "dependency_unavailable")
-	default:
-		peer.MarkUncommitted(ctx)
-		return status.Error(codes.Internal, "internal")
 	}
+	svc.RecordSourceError(ctx, err)
+	return pgrpc.Errors{TimedOut: svc.ErrDependencyTimeout, Unavailable: svc.ErrDependencyUnavailable}.CommandError(ctx, err)
 }

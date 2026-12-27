@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/examples/booking/internal/api"
+	"example.com/backend/examples/booking/internal/ownerapi"
 	"example.com/backend/examples/booking/internal/pages"
 	"example.com/backend/examples/booking/internal/svc"
 	"example.com/backend/internal/platform/cursor"
@@ -97,7 +98,7 @@ func TestReservationReplicas(t *testing.T) {
 	page := func(server *httptest.Server, bearer, size, token, want string, more bool) string {
 		t.Helper()
 		body := read(server, "GET", reservations, bearer, size, token, 200, "")
-		var got api.ReservationPage
+		var got ownerapi.ReservationPage
 		check(t, json.Unmarshal(body, &got, json.RejectUnknownMembers(true)))
 		if got.Items == nil || len(got.Items) != len(want) || (got.NextPageToken != nil) != more {
 			t.Fatalf("expected %q (more=%t), got %d rows (more=%t)", want, more, len(got.Items), got.NextPageToken != nil)

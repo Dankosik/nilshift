@@ -13,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
@@ -49,13 +50,14 @@ func (c Config) Validate() error {
 }
 
 type Subscriber struct {
-	Owner        string
-	ServiceName  string
-	Stream       string
-	Subject      string
-	CheckAccess  func(context.Context, *pgxpool.Pool) error
-	Apply        func(logicalConsumer string) (inbox.Handler, error)
-	BeforeIntake worker.BeforeIntake
+	Owner               string
+	ServiceName         string
+	Stream              string
+	Subject             string
+	CheckAccess         func(context.Context, *pgxpool.Pool) error
+	Apply               func(logicalConsumer string) (inbox.Handler, error)
+	BeforeIntake        worker.BeforeIntake
+	buildOrderedHandler func() (inbox.Handler, error)
 }
 
 func (s Subscriber) Main(defaultConfig string) {
@@ -92,29 +94,29 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	apply, err := s.Apply(cfg.LogicalConsumer)
-	if err != nil {
-		return err
+	var handler inbox.Handler
+	var err error
+	if s.buildOrderedHandler == nil {
+		handler, err = s.Apply(cfg.LogicalConsumer)
+		if err != nil {
+			return err
+		}
+		if !handler.Valid() || handler.Ordered() {
+			return configerr.ErrAssembly
+		}
 	}
-	if !apply.Valid() {
-		return configerr.ErrAssembly
-	}
-	err = worker.Run(ctx, worker.Options{
+	return worker.Run(ctx, worker.Options{
 		Owner:          s.Owner,
 		ServiceName:    s.ServiceName,
 		Postgres:       cfg.Postgres,
 		Telemetry:      cfg.Telemetry,
 		StartupTimeout: startupTimeout,
 	}, func(runCtx context.Context, pool *pgxpool.Pool) error {
-		return s.serve(runCtx, pool, cfg, apply)
+		return s.serve(runCtx, pool, cfg, handler)
 	})
-	if errors.Is(err, worker.ErrStartup) {
-		return errStartup
-	}
-	return err
 }
 
-func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config, apply inbox.Handler) (runErr error) {
+func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config, handler inbox.Handler) (runErr error) {
 	startup, cancel := worker.StartupContext(runCtx)
 	defer cancel()
 	subscriber, err := inbox.NewSubscriber(startup, pool)
@@ -123,6 +125,15 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 	}
 	if err := s.CheckAccess(startup, pool); err != nil {
 		return classifyStartupError(runCtx, startup, err)
+	}
+	if s.buildOrderedHandler != nil {
+		handler, err = s.buildOrderedHandler()
+		if err != nil {
+			return classifyStartupError(runCtx, startup, err)
+		}
+		if err := handler.CheckOrderedAccess(startup, pool); err != nil {
+			return classifyStartupError(runCtx, startup, err)
+		}
 	}
 	client, err := jetstream.Open(startup, cfg.JetStream)
 	if err != nil {
@@ -168,12 +179,20 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 		}
 		signal.Start(func(probe context.Context) bool {
 			return client.Conn.IsConnected() && inbox.CheckInboxAccess(probe, pool) == nil &&
-				s.CheckAccess(probe, pool) == nil && client.Conn.IsConnected()
+				s.CheckAccess(probe, pool) == nil && (!handler.Ordered() || handler.CheckOrderedAccess(probe, pool) == nil) &&
+				client.Conn.IsConnected()
 		})
 		slog.InfoContext(runCtx, s.readyEvent())
 		return func() { signal.Close() }, nil
 	}
-	return subscriber.Run(runCtx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
+	receive := func(ctx context.Context) error {
+		return subscriber.Run(ctx, consumer, cfg.LogicalConsumer, cfg.Generation, handler)
+	}
+	if !handler.Ordered() {
+		return receive(runCtx)
+	}
+	reconciler := inbox.Reconciler{Pool: pool, Handler: handler, LogicalConsumer: cfg.LogicalConsumer, Stream: s.Stream, Generation: cfg.Generation}
+	return runOrdered(runCtx, reconciler, signal, receive)
 }
 
 func classifyStartupError(ctx, startup context.Context, err error) error {
@@ -212,6 +231,8 @@ func (s Subscriber) reason(err error) string {
 		return "subscriber_drain_timeout"
 	case errors.Is(err, jetstream.ErrDrain):
 		return jetstream.ErrDrain.Error()
+	case errors.Is(err, proc.ErrCleanupTimeout):
+		return proc.ErrCleanupTimeout.Error()
 	case errors.Is(err, inbox.ErrPull):
 		return "inbox_pull_failed"
 	case errors.Is(err, inbox.ErrFetch):
@@ -260,7 +281,7 @@ func (s Subscriber) validate() error {
 	if !worker.ValidIdentity(s.Owner, s.ServiceName) ||
 		s.Stream == "" || strings.TrimSpace(s.Stream) != s.Stream ||
 		s.Subject == "" || strings.TrimSpace(s.Subject) != s.Subject ||
-		s.CheckAccess == nil || s.Apply == nil {
+		s.CheckAccess == nil || (s.Apply == nil && s.buildOrderedHandler == nil) {
 		return configerr.ErrAssembly
 	}
 	return nil

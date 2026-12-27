@@ -3,7 +3,6 @@ package svc
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 	"uuid"
@@ -11,27 +10,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/examples/booking/internal/access"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
 )
 
 const (
-	OperationReserve     = "booking.reserve"
-	acquireTimeout       = 50 * time.Millisecond
-	slowAcquireThreshold = 10 * time.Millisecond
-	readTimeout          = 450 * time.Millisecond
-	writeTimeout         = 1350 * time.Millisecond
-	commitReserve        = 550 * time.Millisecond
-	WriteReserve         = commitReserve + budget.CallerReserve
+	OperationReserve = "booking.reserve"
+	readTimeout      = 450 * time.Millisecond
 )
-
-func ValidateWriteTimeout(timeoutMillis int64) error {
-	if timeoutMillis <= WriteReserve.Milliseconds() {
-		return fmt.Errorf("TimeoutMillis must exceed %d for reservation writes", WriteReserve.Milliseconds())
-	}
-	return nil
-}
 
 var (
 	ErrRoomDenied = errors.New("room access denied")
@@ -49,15 +38,12 @@ const visibleReservationSQL = `FROM reservations r JOIN office_staff m USING (of
 
 const ownReservationsSQL = visibleReservationSQL + " AND r.customer_id = $1"
 
+func Writes() postgres.WriteBudget {
+	return postgres.WriteBudget{Write: access.Writes()}
+}
+
 func bookingDB(pool *pgxpool.Pool) postgres.Operation {
-	return postgres.Operation{
-		Pool:                 pool,
-		Message:              "booking postgres",
-		MapError:             mapBookingError,
-		AcquireTimeout:       acquireTimeout,
-		SlowAcquireThreshold: slowAcquireThreshold,
-		CommitReserve:        commitReserve,
-	}
+	return Writes().Operation(postgres.Observer{Pool: pool, Message: "booking postgres", MapError: mapBookingError})
 }
 
 func mapBookingError(ctx context.Context, err error) postgres.Result {
@@ -136,69 +122,65 @@ type reserveResult struct {
 const insertReservationSQL = `INSERT INTO reservations (customer_id, office, request_key, room)
 	VALUES ($1, $2, $3, $4) ON CONFLICT (office, room) DO NOTHING RETURNING reservation_id`
 
-func (s Reservations) Reserve(parent context.Context, member Staff, key, room string) (string, error) {
-	op, cancel := budget.OperationContext(parent, writeTimeout)
-	defer cancel()
-	res, err := bookingDB(s.Pool).Write(op, nil, func(ctx context.Context, tx pgx.Tx) (reserveResult, bool, error) {
-		var rooms []string
-		err := tx.QueryRow(ctx, `SELECT rooms FROM office_staff
-			WHERE customer_id = $1 AND office = $2 FOR UPDATE`, member.ID, member.Office).Scan(&rooms)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return reserveResult{}, false, ErrRoomDenied
-		}
-		if err != nil {
-			return reserveResult{}, false, err
-		}
-		if !slices.Contains(rooms, room) {
-			return reserveResult{}, false, ErrRoomDenied
-		}
-		var id, original string
-		err = tx.QueryRow(ctx, `SELECT reservation_id, room FROM reservations
-			WHERE customer_id = $1 AND office = $2 AND request_key = $3`, member.ID, member.Office, key).Scan(&id, &original)
-		if err == nil {
-			if !slices.Contains(rooms, original) {
-				return reserveResult{}, false, ErrRoomDenied
-			}
-			if original != room {
-				return reserveResult{}, false, idempotency.ErrMismatch
-			}
-			return reserveResult{id: id, outcome: idempotency.OutcomeReplayed}, false, nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return reserveResult{}, false, err
-		}
-		err = tx.QueryRow(ctx, insertReservationSQL,
-			member.ID, member.Office, key, room).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return reserveResult{}, false, ErrOccupied
-		}
-		if err != nil {
-			return reserveResult{}, false, err
-		}
-		if s.enqueue != nil {
-			if err := s.enqueue(ctx, tx, id); err != nil {
-				return reserveResult{}, false, err
-			}
-		}
-		return reserveResult{id: id, outcome: idempotency.OutcomeCreated}, true, nil
-	})
-	if err != nil {
-		recordReserveOutcome(parent, err)
-		return "", err
+func lockRoomAccess(ctx context.Context, tx pgx.Tx, member Staff, room string) ([]string, error) {
+	var rooms []string
+	err := tx.QueryRow(ctx, `SELECT rooms FROM office_staff
+		WHERE customer_id = $1 AND office = $2 FOR UPDATE`, member.ID, member.Office).Scan(&rooms)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrRoomDenied
 	}
-	idempotency.RecordOutcome(parent, OperationReserve, res.outcome)
-	return res.id, nil
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(rooms, room) {
+		return nil, ErrRoomDenied
+	}
+	return rooms, nil
 }
 
-func recordReserveOutcome(ctx context.Context, err error) {
-	switch {
-	case errors.Is(err, postgres.ErrCommitUnknown):
-		idempotency.RecordOutcome(ctx, OperationReserve, idempotency.OutcomeUnknown)
-	case errors.Is(err, idempotency.ErrMismatch):
-		idempotency.RecordOutcome(ctx, OperationReserve, idempotency.OutcomeMismatch)
-	case errors.Is(err, ErrRoomDenied):
-		idempotency.RecordOutcome(ctx, OperationReserve, idempotency.OutcomeDenied)
-	case errors.Is(err, postgres.ErrCommitAborted):
-		idempotency.RecordOutcome(ctx, OperationReserve, idempotency.OutcomeAborted)
-	}
+func (s Reservations) Reserve(parent context.Context, member Staff, key, room string) (string, error) {
+	db := bookingDB(s.Pool)
+	op, cancel := db.OperationContext(parent)
+	defer cancel()
+	scope := idempotency.Scope{TenantID: member.Office, PrincipalID: member.ID.String(), Operation: OperationReserve, Key: key}
+	obs := command.Observation{LogMessage: "reserve room", Denied: []error{ErrRoomDenied}}
+	id, _, err := command.Observe(op, scope, obs, func(op context.Context) (string, idempotency.Outcome, error) {
+		res, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (reserveResult, bool, error) {
+			rooms, err := lockRoomAccess(ctx, tx, member, room)
+			if err != nil {
+				return reserveResult{}, false, err
+			}
+			var id, original string
+			err = tx.QueryRow(ctx, `SELECT reservation_id, room FROM reservations
+			WHERE customer_id = $1 AND office = $2 AND request_key = $3`, member.ID, member.Office, key).Scan(&id, &original)
+			if err == nil {
+				if !slices.Contains(rooms, original) {
+					return reserveResult{}, false, ErrRoomDenied
+				}
+				if original != room {
+					return reserveResult{}, false, idempotency.ErrMismatch
+				}
+				return reserveResult{id: id, outcome: idempotency.OutcomeReplayed}, false, nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return reserveResult{}, false, err
+			}
+			err = tx.QueryRow(ctx, insertReservationSQL,
+				member.ID, member.Office, key, room).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return reserveResult{}, false, ErrOccupied
+			}
+			if err != nil {
+				return reserveResult{}, false, err
+			}
+			if s.enqueue != nil {
+				if err := s.enqueue(ctx, tx, id); err != nil {
+					return reserveResult{}, false, err
+				}
+			}
+			return reserveResult{id: id, outcome: idempotency.OutcomeCreated}, true, nil
+		})
+		return res.id, res.outcome, err
+	})
+	return id, err
 }

@@ -2,26 +2,31 @@ package unary
 
 import (
 	"errors"
+	"time"
 
 	"google.golang.org/grpc"
 
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/peer/rpctls"
+	"example.com/backend/internal/platform/peerclient"
+	"example.com/backend/internal/platform/proc"
 )
 
 type Destination struct {
-	Name       string
-	Caller     rpcclient.Caller
-	Peer       rpcclient.Target
-	TLS        rpctls.TLS
-	ServerName string
+	Name           string
+	Caller         rpcclient.Caller
+	Peer           rpcclient.Target
+	TLS            rpctls.TLS
+	ServerName     string
+	MinWriteBudget time.Duration
 }
 
 type Target[C any] struct {
-	exchanger *delegation.Exchanger
-	name      string
-	client    C
+	exchanger      *delegation.Exchanger
+	name           string
+	client         C
+	minWriteBudget time.Duration
 }
 
 func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.ClientConnInterface) C) (*Target[C], *grpc.ClientConn, error) {
@@ -30,6 +35,9 @@ func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.Cl
 	}
 	if newClient == nil {
 		return nil, nil, errors.New("delegation requires a client constructor")
+	}
+	if d.MinWriteBudget < 0 || d.Peer.TimeoutMillis <= d.MinWriteBudget.Milliseconds() {
+		return nil, nil, errors.New("delegation requires time for the owner operation")
 	}
 	conn, err := rpcclient.ConnectTLS(d.Name, d.Caller, d.Peer, d.TLS, d.ServerName)
 	if err != nil {
@@ -40,7 +48,21 @@ func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.Cl
 		_ = conn.Close()
 		return nil, nil, errors.New("missing delegated RPC client")
 	}
-	return &Target[C]{exchanger: ex, name: d.Name, client: client}, conn, nil
+	return &Target[C]{exchanger: ex, name: d.Name, client: client, minWriteBudget: d.MinWriteBudget}, conn, nil
+}
+
+func Attach[C any](life *proc.Scope, ex *delegation.Exchanger, d Destination, newClient func(grpc.ClientConnInterface) C) (*Target[C], error) {
+	target, conn, err := Open(ex, d, newClient)
+	if err != nil {
+		return nil, err
+	}
+	if err := life.OwnCloser(conn); err != nil {
+		return nil, err
+	}
+	if err := life.Require(peerclient.Health(conn)); err != nil {
+		return nil, err
+	}
+	return target, nil
 }
 
 func (t *Target[C]) Valid() bool {
