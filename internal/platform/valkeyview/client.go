@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
@@ -22,9 +23,10 @@ type Timeouts struct {
 }
 
 type Client struct {
-	raw      *goredis.Client
-	timeouts Timeouts
-	stopping <-chan struct{}
+	raw          *goredis.Client
+	timeouts     Timeouts
+	stopping     <-chan struct{}
+	lookupFailed atomic.Bool
 }
 
 func Attach(life *proc.Scope, cfg *redis.Config, timeouts Timeouts) (*Client, error) {
@@ -77,28 +79,28 @@ func (c copies[V]) Get(parent context.Context, raw string, validate func(V) erro
 	elapsed := time.Since(start)
 	switch {
 	case errors.Is(err, goredis.Nil):
-		recordCommand(parent, "get", elapsed, cacheSignal{outcome: "miss"})
+		c.recordCommand(parent, "get", elapsed, cacheSignal{outcome: "miss"})
 		return value, sharedread.Refill
 	case err != nil:
-		recordCommand(parent, "get", elapsed, commandOutcome(err))
+		c.recordCommand(parent, "get", elapsed, commandOutcome(err))
 		return value, sharedread.Bypass
 	}
 	defer func() {
 		if recover() != nil {
-			recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheError, cause: "codec"})
+			c.recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheError, cause: "codec"})
 			lookup = sharedread.Bypass
 		}
 	}()
 	var decoded V
 	if json.Unmarshal(data, &decoded, json.RejectUnknownMembers(true)) != nil {
-		recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheInvalid, cause: "decode"})
+		c.recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheInvalid, cause: "decode"})
 		return value, sharedread.Refill
 	}
 	if validate(decoded) != nil {
-		recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheInvalid, cause: "validation"})
+		c.recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheInvalid, cause: "validation"})
 		return value, sharedread.Refill
 	}
-	recordCommand(parent, "get", elapsed, cacheSignal{outcome: "hit"})
+	c.recordCommand(parent, "get", elapsed, cacheSignal{outcome: "hit"})
 	return decoded, sharedread.Hit
 }
 
@@ -117,12 +119,12 @@ func (c copies[V]) Set(parent context.Context, raw string, value V) {
 	start := time.Now()
 	defer func() {
 		if recover() != nil {
-			recordCommand(parent, "set", time.Since(start), cacheSignal{outcome: cacheError, cause: "codec"})
+			c.recordCommand(parent, "set", time.Since(start), cacheSignal{outcome: cacheError, cause: "codec"})
 		}
 	}()
 	data, err := json.Marshal(value)
 	if err != nil {
-		recordCommand(parent, "set", time.Since(start), cacheSignal{outcome: cacheError, cause: "codec"})
+		c.recordCommand(parent, "set", time.Since(start), cacheSignal{outcome: cacheError, cause: "codec"})
 		return
 	}
 	if !c.writable(ctx) {
@@ -130,16 +132,5 @@ func (c copies[V]) Set(parent context.Context, raw string, value V) {
 	}
 	start = time.Now()
 	err = c.raw.Set(ctx, raw, data, c.ttl).Err()
-	recordCommand(parent, "set", time.Since(start), commandOutcome(err))
-}
-
-func (c *Client) Delete(parent context.Context, raw string) {
-	if c == nil || c.raw == nil || raw == "" || !c.writable(parent) {
-		return
-	}
-	ctx, cancel := context.WithTimeout(parent, c.timeouts.Write)
-	defer cancel()
-	start := time.Now()
-	err := c.raw.Del(ctx, raw).Err()
-	recordCommand(parent, "del", time.Since(start), commandOutcome(err))
+	c.recordCommand(parent, "set", time.Since(start), commandOutcome(err))
 }

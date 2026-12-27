@@ -23,8 +23,7 @@ var (
 )
 
 type Notes struct {
-	DB         *pgxpool.Pool
-	Invalidate func(context.Context, int64)
+	DB *pgxpool.Pool
 }
 
 func (n Notes) db() postgres.Operation {

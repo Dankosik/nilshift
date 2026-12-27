@@ -54,9 +54,6 @@ func (n Notes) Rename(parent context.Context, who Identity, edit Edit) (EditResu
 		}
 		return result, outcome, err
 	})
-	if err == nil && result.Changed && n.Invalidate != nil {
-		n.Invalidate(op, edit.ID)
-	}
 	return result, err
 }
 
