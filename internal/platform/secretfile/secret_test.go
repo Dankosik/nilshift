@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/secretfile"
 )
 
@@ -24,10 +25,6 @@ func TestReadAcceptsSingleLineSecretsAndPreservesSpaces(t *testing.T) {
 	const spaced = " \tliteral+%?&secret=value\t "
 	long := strings.Repeat("a", 64<<10) + "z"
 	regular := write("regular", spaced+"\r\n", 0o600)
-	link := filepath.Join(dir, "symlink")
-	if err := os.Symlink(regular, link); err != nil {
-		t.Fatal(err)
-	}
 	groupReadable := write("readable", "api-key-value\n", 0o644)
 	if err := os.Chmod(groupReadable, 0o644); err != nil {
 		t.Fatal(err)
@@ -44,7 +41,6 @@ func TestReadAcceptsSingleLineSecretsAndPreservesSpaces(t *testing.T) {
 		{"no_newline", write("plain", spaced, 0o600), spaced},
 		{"single_lf", write("lf", spaced+"\n", 0o600), spaced},
 		{"single_crlf", regular, spaced},
-		{"symlink_to_regular", link, spaced},
 		{"non_approval_file_mode", groupReadable, "api-key-value"},
 		{"long_line", write("long", long+"\r\n", 0o600), long},
 	} {
@@ -66,7 +62,7 @@ func TestReadReportsSecretSizeLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := secretfile.Read(path)
-	if got != "" || !errors.Is(err, secretfile.ErrRead) || !strings.Contains(err.Error(), "exceeds 1048576 bytes") || strings.Contains(err.Error(), path) {
+	if got != "" || !errors.Is(err, regfile.ErrTooLarge) || strings.Contains(err.Error(), path) {
 		t.Fatalf("expected a redacted size limit and no secret, got %d bytes and %v", len(got), err)
 	}
 }
@@ -83,25 +79,12 @@ func TestReadRejectsInvalidFilesAndContentsWithoutDisclosure(t *testing.T) {
 		return p
 	}
 
-	dirLink := filepath.Join(dir, "dir_link_"+canary)
-	if err := os.Symlink(dir, dirLink); err != nil {
-		t.Fatal(err)
-	}
-	dangling := filepath.Join(dir, "dangling_"+canary)
-	if err := os.Symlink(filepath.Join(dir, "absent_"+canary), dangling); err != nil {
-		t.Fatal(err)
-	}
-
 	cases := []struct {
 		name string
 		path string
 		want error
 	}{
-		{"empty_path", "", secretfile.ErrRead},
-		{"missing", filepath.Join(dir, "missing_"+canary), secretfile.ErrRead},
-		{"dangling_symlink", dangling, secretfile.ErrRead},
-		{"directory", dir, secretfile.ErrNotRegular},
-		{"symlink_to_dir", dirLink, secretfile.ErrNotRegular},
+		{"missing", filepath.Join(dir, "missing_"+canary), regfile.ErrRead},
 		{"empty_file", write("empty_"+canary, ""), secretfile.ErrInvalid},
 		{"only_lf", write("only_lf_"+canary, "\n"), secretfile.ErrInvalid},
 		{"only_crlf", write("only_crlf_"+canary, "\r\n"), secretfile.ErrInvalid},

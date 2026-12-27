@@ -117,7 +117,7 @@ func SeedAssignments(t *testing.T, admin *pgx.Conn) {
 func Expire(t *testing.T, admin *pgx.Conn, exportID string) {
 	t.Helper()
 	tag, err := admin.Exec(t.Context(), `
-		UPDATE app.ticket_exports
+		UPDATE app.export_runs
 		SET created_at=created_at-interval '24 hours', snapshot_at=snapshot_at-interval '24 hours',
 		    finalized_at=finalized_at-interval '24 hours', expires_at=expires_at-interval '24 hours'
 		WHERE export_id=$1 AND status='succeeded' AND expires_at>clock_timestamp()`, exportID)

@@ -406,7 +406,7 @@ func (e *runnerEnv) testReadiness(t *testing.T) {
 	if !ready(ctx) {
 		t.Fatal("subscriber requires manual redrive privileges")
 	}
-	for _, privilege := range []string{"UPDATE (attempt_count) ON app.inbox_quarantine", "INSERT ON app.audit_entry"} {
+	for _, privilege := range []string{"SELECT ON app.inbox_quarantine", "INSERT ON app.audit_entry"} {
 		exec("REVOKE " + privilege + " FROM audit_worker")
 		if ready(ctx) {
 			t.Fatalf("ready without %s", privilege)
@@ -511,7 +511,7 @@ func (e *runnerEnv) testRevokedDBGrants(t *testing.T) {
 		grant  string
 	}{
 		{"service_table", "REVOKE INSERT ON app.audit_entry FROM audit_worker", "GRANT INSERT ON app.audit_entry TO audit_worker"},
-		{"inbox_quarantine", "REVOKE UPDATE (attempt_count) ON app.inbox_quarantine FROM audit_worker", "GRANT UPDATE (attempt_count) ON app.inbox_quarantine TO audit_worker"},
+		{"inbox_quarantine", "REVOKE SELECT ON app.inbox_quarantine FROM audit_worker", "GRANT SELECT ON app.inbox_quarantine TO audit_worker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -764,6 +764,8 @@ func (e *runnerEnv) testLostAckAfterCommit(t *testing.T) {
 
 	dropProxy := probe.StartCountingProxy(t, e.brokerHost)
 	proxyCfg := e.baseCfg
+	proxyCfg.Postgres.LockTimeoutMillis = 1000
+	proxyCfg.Postgres.StatementTimeoutMillis = 1250
 	proxyCfg.JetStream.URL = "tls://" + dropProxy.Addr()
 
 	var logs bytes.Buffer

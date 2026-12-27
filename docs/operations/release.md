@@ -87,3 +87,11 @@ Before promoting to production, the deployment owner independently verifies:
 * Provisioned database, cache, and broker capacity, replication, retention margins, backup/restore rehearsals (RPO/RTO), and alert routing.
 * Container CPU/memory budgets, derived `GOMEMLIMIT` headroom, termination grace periods above process drain budgets, and cluster DNS/THP settings ([Go runtime and container resources](README.md#go-runtime-and-container-resources)).
 * Compatibility with the actual running predecessor binary and real external providers.
+
+## Retiring a subscriber that buffered revisions
+
+Before switching to independent events or latest snapshots, identify readers that require every intermediate publication. Agree on the new contract with them and stop old writers, pulls and dispatch. An acknowledged delivery may still be waiting locally. Account for each waiting or disputed revision and its required publication. Complete it under the old rules or record an explicit owner decision. Keep unresolved paths fenced.
+
+Use a separate database identity for a fresh snapshot consumer and establish its baseline from verified history or an authoritative snapshot. Check its state and permissions before switching traffic. Keep original receipts, publication bindings, jobs, decoders and credentials needed for controlled recovery through the last supported retry and restore. Retire obsolete streams, roles and storage only after that window closes.
+
+Template snapshots are for fresh installs. Existing products preserve applied migration checksums and append changes. Before removing quarantine metadata, archive required evidence, retire dependent diagnostic views and old writers, and verify grants for capture and resolution separately. Restore the restricted views and check the migration again with no work pending. Once new decisions can skip revisions, an older sequential reader may no longer be able to resume. Stop affected work and repair forward if rollback would lose an obligation.

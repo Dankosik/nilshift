@@ -14,23 +14,6 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-func TestRetryDelayFollowsDurable(t *testing.T) {
-	cfg := js.ConsumerConfig{AckWait: 3 * time.Second, BackOff: []time.Duration{3 * time.Second, 8 * time.Second}}
-	check := func(attempt uint64, minDelay, maxDelay time.Duration) {
-		t.Helper()
-		if got := retryDelay(&cfg, attempt); got < minDelay || got > maxDelay {
-			t.Fatalf("delivery %d delay %v outside [%v, %v]", attempt, got, minDelay, maxDelay)
-		}
-	}
-	check(1, 2700*time.Millisecond, 3*time.Second)
-	check(2, 7200*time.Millisecond, 8*time.Second)
-	check(3, 7200*time.Millisecond, 8*time.Second)
-	cfg.BackOff = nil
-	check(4, 2700*time.Millisecond, 3*time.Second)
-	cfg.AckWait = HandlerBudget
-	check(1, HandlerBudget, HandlerBudget)
-}
-
 func TestSubscriberFailClosedOnNilAndCanceledStartup(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -87,7 +70,7 @@ func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 	}}
 	unlimited := &js.ConsumerInfo{Config: valid.Config}
 	unlimited.Config.MaxDeliver = -1
-	apply := Handler{apply: func(context.Context, pgx.Tx, Delivery) error { return nil }}
+	apply := Handler{apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
 	subscriber := &Subscriber{pool: &pgxpool.Pool{}}
 
 	for _, tc := range []struct {
@@ -184,7 +167,7 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			consumer := &stagedConsumer{info: info, iter: tc.iter, err: tc.err}
-			apply := Handler{apply: func(context.Context, pgx.Tx, Delivery) error {
+			apply := Handler{apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error {
 				t.Fatal("pull failure reached the delivery handler")
 				return nil
 			}}
@@ -228,11 +211,10 @@ func TestIncompleteHandlerCannotConsume(t *testing.T) {
 		t.Fatal("incomplete handler reached effect")
 		return nil
 	}
-	decodeDelivery := func(d Delivery) (event.Identity, int, error) { return decode(d.Message) }
 	for _, h := range []Handler{
 		{},
 		Handle(nil, effect), Handle(decode, nil),
-		HandleOrdered(nil, effect), HandleOrdered(decodeDelivery, nil),
+		Handle(decode, effect).WithRedriveCheck(nil),
 	} {
 		if err := Process(t.Context(), &pgxpool.Pool{}, Delivery{Final: true}, h); !errors.Is(err, configerr.ErrAssembly) {
 			t.Fatalf("incomplete handler = %v, want assembly failure before database access", err)
@@ -247,7 +229,7 @@ func TestIncompleteHandlerCannotConsume(t *testing.T) {
 }
 
 func TestProcessAndTransactFailClosedOnNilDependencies(t *testing.T) {
-	noopApply := Handler{apply: func(context.Context, pgx.Tx, Delivery) error { return nil }}
+	noopApply := Handler{apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
 	noopWork := func(pgx.Tx) error { return nil }
 	finalDelivery := Delivery{Final: true}
 

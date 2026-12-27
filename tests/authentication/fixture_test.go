@@ -75,6 +75,7 @@ func TestAuthentication(t *testing.T) {
 	t.Run("InvalidBackchannelLogoutCannotChangeASession", s.testInvalidBackchannelLogoutCannotChangeASession)
 	t.Run("BackchannelRevokesOnlyMatchingSessionsEvenOnRetry", s.testBackchannelRevokesOnlyMatchingSessionsEvenOnRetry)
 	t.Run("BackchannelRevokesConcurrentSameSIDRelogin", s.testBackchannelRevokesConcurrentSameSIDRelogin)
+	t.Run("BackchannelBeforeSessionInsert", s.testBackchannelBeforeSessionInsert)
 	t.Run("LogoutRejectsAmbiguousCredentials", s.testLogoutRejectsAmbiguousCredentials)
 	t.Run("BackchannelLogoutReturns503WhenJWKSUnavailable", s.testBackchannelLogoutReturns503WhenJWKSUnavailable)
 	t.Run("BackchannelBodyTimeoutReturns408", s.testBackchannelBodyTimeoutReturns408)

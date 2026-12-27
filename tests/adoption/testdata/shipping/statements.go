@@ -107,7 +107,7 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 			respond(w, err)
 			return
 		}
-		_, _ = fmt.Fprintf(w, "%s %t", state.State, state.Available)
+		_, _ = fmt.Fprintf(w, "%s %t", state.State, state.CanDownload)
 	})
 	mux.HandleFunc("GET /statements/{id}/file", func(w http.ResponseWriter, r *http.Request) {
 		data, err := runs.File(r.Context(), a, r.PathValue("id"))

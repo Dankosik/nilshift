@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -111,25 +110,14 @@ func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsu
 			Message: event.Message{Subject: msg.Subject(), Header: msg.Headers(), Data: msg.Data()},
 			Final:   md.NumDelivered >= maxDeliver,
 		}
-		if err := s.consume(ctx, msg, d, &info.Config, md.NumDelivered, apply); err != nil {
+		if err := s.consume(ctx, msg, d, md.NumDelivered, apply); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func retryDelay(cfg *js.ConsumerConfig, attempt uint64) time.Duration {
-	delay := cfg.AckWait
-	if n := len(cfg.BackOff); n != 0 {
-		delay = cfg.BackOff[min(attempt, uint64(n))-1]
-	}
-	if delay <= HandlerBudget {
-		return HandlerBudget
-	}
-	return delay - rand.N(min(delay/10, delay-HandlerBudget)) //nolint:gosec // G404: non-security retry jitter
-}
-
-func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, cfg *js.ConsumerConfig, attempt uint64, apply Handler) (failure error) {
+func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, attempt uint64, apply Handler) (failure error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), HandlerBudget)
 	defer cancel()
 	retry := attempt > 1
@@ -171,15 +159,9 @@ func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, cfg
 			log.ErrorContext(ctx, "inbox_term_uncertain", brokerCause(termErr))
 			return nil
 		}
-		log.InfoContext(ctx, "inbox_terminated")
+		log.InfoContext(ctx, "inbox_term_sent")
 	default:
-		delay := retryDelay(cfg, attempt)
-		if nakErr := msg.NakWithDelay(delay); nakErr != nil {
-			log.ErrorContext(ctx, "inbox_retry_uncertain", slog.Duration("retry_delay", delay),
-				processingCause(ctx, err), brokerCause(nakErr))
-			return nil
-		}
-		log.InfoContext(ctx, "inbox_retry", slog.Duration("retry_delay", delay), processingCause(ctx, err))
+		log.InfoContext(ctx, "inbox_retry", processingCause(ctx, err))
 	}
 	return nil
 }

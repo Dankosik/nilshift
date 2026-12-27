@@ -34,9 +34,7 @@ const (
 	Secondary            = "second_sub"
 	Recovery             = "audit_recovery"
 	Provisioner          = "js_provisioner"
-	ProjectionPublisher  = "projection_pub"
 	ProjectionSubscriber = "projection_sub"
-	ProjectionRecovery   = "projection_recovery"
 )
 
 var repoRoot = sync.OnceValues(func() (string, error) {
@@ -84,9 +82,9 @@ func prepare(t testing.TB, projection bool) *Server {
 	if err := os.CopyFS(s.dir, os.DirFS(source)); err != nil {
 		t.Fatal(err)
 	}
-	roles := []string{Publisher, Subscriber, MailSubscriber, Secondary, Recovery, Provisioner}
+	roles := []string{Publisher, Subscriber, MailSubscriber, Secondary, Recovery, Provisioner, AuditObserver}
 	if projection {
-		roles = append(roles, ProjectionPublisher, ProjectionSubscriber, ProjectionRecovery, AuditObserver)
+		roles = append(roles, ProjectionSubscriber)
 		if err := os.Rename(filepath.Join(s.dir, "publication-projection.conf"), filepath.Join(s.dir, "publication.conf")); err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +172,6 @@ func start(t testing.TB, projection bool) *Server {
 		if _, err := c.JS.UpdateStream(t.Context(), cfg); err != nil {
 			t.Fatal(err)
 		}
-		s.createStream(t, c, "projections.json")
 		s.createConsumer(t, c, "ORDERS", "projection.json")
 	}
 	return s

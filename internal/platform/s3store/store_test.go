@@ -64,19 +64,24 @@ func TestLocalConfig(t *testing.T) {
 	cfg := config(t, func(http.ResponseWriter, *http.Request) { calls.Add(1) })
 	openStore(t, cfg)
 	for name, change := range map[string]func(*s3store.Config){
-		"http":     func(c *s3store.Config) { c.Endpoint = "http://localhost" },
-		"userinfo": func(c *s3store.Config) { c.Endpoint = "https://user@localhost" },
-		"host":     func(c *s3store.Config) { c.Endpoint = "https://localhost:0" },
-		"path":     func(c *s3store.Config) { c.Endpoint += "/bucket" },
-		"query":    func(c *s3store.Config) { c.Endpoint += "?key" },
-		"fragment": func(c *s3store.Config) { c.Endpoint += "#fragment" },
-		"region":   func(c *s3store.Config) { c.Region = "" },
-		"bucket":   func(c *s3store.Config) { c.Bucket = "bad/path" },
-		"CA":       func(c *s3store.Config) { c.CAFile = c.AccessKeyIDFile },
-		"access":   func(c *s3store.Config) { c.AccessKeyIDFile = c.CAFile },
-		"secret":   func(c *s3store.Config) { c.SecretAccessKeyFile = "" },
-		"timeout":  func(c *s3store.Config) { c.RequestTimeoutMillis = 0 },
-		"overflow": func(c *s3store.Config) { c.RequestTimeoutMillis = math.MaxInt64 },
+		"http":             func(c *s3store.Config) { c.Endpoint = "http://localhost" },
+		"userinfo":         func(c *s3store.Config) { c.Endpoint = "https://user@localhost" },
+		"host":             func(c *s3store.Config) { c.Endpoint = "https://localhost:0" },
+		"path":             func(c *s3store.Config) { c.Endpoint += "/bucket" },
+		"query":            func(c *s3store.Config) { c.Endpoint += "?key" },
+		"fragment":         func(c *s3store.Config) { c.Endpoint += "#fragment" },
+		"region":           func(c *s3store.Config) { c.Region = "" },
+		"region path":      func(c *s3store.Config) { c.Region = "us/east" },
+		"region delimiter": func(c *s3store.Config) { c.Region = "-east" },
+		"region scope":     func(c *s3store.Config) { c.Region = "us east" },
+		"bucket":           func(c *s3store.Config) { c.Bucket = "bad/path" },
+		"bucket escape":    func(c *s3store.Config) { c.Bucket = "bad%2Fpath" },
+		"bucket ARN":       func(c *s3store.Config) { c.Bucket = "arn:aws:s3:us-east-1:123456789012:accesspoint/demo" },
+		"CA":               func(c *s3store.Config) { c.CAFile = c.AccessKeyIDFile },
+		"access":           func(c *s3store.Config) { c.AccessKeyIDFile = c.CAFile },
+		"secret":           func(c *s3store.Config) { c.SecretAccessKeyFile = "" },
+		"timeout":          func(c *s3store.Config) { c.RequestTimeoutMillis = 0 },
+		"overflow":         func(c *s3store.Config) { c.RequestTimeoutMillis = math.MaxInt64 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := cfg
@@ -115,12 +120,16 @@ func TestVersioningAndShutdown(t *testing.T) {
 	var enabled atomic.Bool
 	cfg := config(t, func(w http.ResponseWriter, r *http.Request) {
 		conns <- r.RemoteAddr
+		if r.URL.Path != "/archive.2026" {
+			t.Errorf("unexpected bucket path %q", r.URL.Path)
+		}
 		status := "Suspended"
 		if enabled.Load() {
 			status = "Enabled"
 		}
 		_, _ = fmt.Fprintf(w, "<VersioningConfiguration><Status>%s</Status></VersioningConfiguration>", status)
 	})
+	cfg.Bucket = "archive.2026"
 	store := openStore(t, cfg)
 	if !errors.Is(store.CheckVersioning(t.Context()), s3store.ErrUnavailable) {
 		t.Fatal("suspended versioning accepted")

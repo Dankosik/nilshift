@@ -126,7 +126,7 @@ func TestReassignmentWithoutExportOrHistoryAccess(t *testing.T) {
 	site := newAPI(t, tickettest.Start(t))
 	tickettest.SeedAssignments(t, site.Admin)
 	_, err := site.Admin.Exec(t.Context(), `
-		REVOKE SELECT ON app.ticket_exports FROM tickets_app;
+		REVOKE SELECT ON app.export_runs FROM tickets_app;
 		REVOKE SELECT (can_export, can_view, can_view_history) ON app.ticket_members FROM tickets_app;
 		REVOKE SELECT ON app.ticket_assignment_change FROM tickets_app;
 		GRANT SELECT (tenant_id, ticket_id, actor_id, revision, new_assignee_id)

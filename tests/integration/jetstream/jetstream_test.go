@@ -187,7 +187,9 @@ func TestScopedIdentities(t *testing.T) {
 		{broker.Subscriber, "$JS.ACK.ORDERS.SECOND_ORDER_DRAFTED.1.1.1.1.1"},
 		{broker.AuditObserver, "$JS.ACK.ORDERS.AUDIT_ORDER_DRAFTED.1.1.1.1.1"},
 		{broker.Recovery, "$JS.API.CONSUMER.CREATE.ORDERS.COPY"},
-		{broker.Recovery, "$JS.API.STREAM.MSG.GET.PROJECTIONS"},
+		{broker.Recovery, "$JS.API.STREAM.MSG.GET.OTHER"},
+		{broker.ProjectionSubscriber, subject},
+		{broker.ProjectionSubscriber, "$JS.API.STREAM.MSG.GET.ORDERS"},
 		{broker.Recovery, "$JS.API.DIRECT.GET.ORDERS"},
 		{broker.Recovery, subject},
 	} {
@@ -202,18 +204,16 @@ func TestScopedIdentities(t *testing.T) {
 			t.Fatalf("%s could send to %s: %v", tt.role, tt.target, err)
 		}
 	}
-	pub := open(t, s, broker.ProjectionPublisher)
-	msg := message("projection")
-	msg.Subject = "projection.applied.v1"
-	if _, err := pub.Publish(ctx, "PROJECTIONS", msg); err != nil {
+	pub := open(t, s, broker.Publisher)
+	if _, err := pub.Publish(ctx, "ORDERS", message("snapshot")); err != nil {
 		t.Fatal(err)
 	}
-	approved := open(t, s, broker.ProjectionRecovery)
-	projections, err := approved.JS.Stream(ctx, "PROJECTIONS")
+	approved := open(t, s, broker.Recovery)
+	orders, err := approved.JS.Stream(ctx, "ORDERS")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := projections.GetMsg(ctx, 1); err != nil {
+	if _, err := orders.GetMsg(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 }

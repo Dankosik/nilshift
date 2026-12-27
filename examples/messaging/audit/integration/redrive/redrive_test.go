@@ -253,22 +253,26 @@ func TestRedriveTx(t *testing.T) {
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence=2)`, qID)
 	})
 
+	t.Run("repeat_capture_preserves_original_and_closed_decision", func(t *testing.T) {
+		d := newDelivery(t, 18, uuid.New().String())
+		id := captureQuarantine(t, pool, d, inbox.Missing)
+		check(t, inbox.Redrive(ctx, pool, id, handler))
+		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error { return inbox.CaptureTx(ctx, tx, d, inbox.Exhausted) }))
+		verify(t, pool, `SELECT failure_code='missing' AND resolution_state='resolved_redriven' AND original_payload=$2
+ FROM app.inbox_quarantine WHERE quarantine_id=$1`, id, d.Message.Data)
+		verify(t, pool, `SELECT NOT has_column_privilege('app.inbox_quarantine','original_payload','UPDATE')
+ AND NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='app' AND table_name='inbox_quarantine'
+ AND column_name IN ('last_seen_at','recovery_deadline','attempt_count','failure_class'))`)
+	})
 	t.Run("already_applied_event_converges_without_reapplying", func(t *testing.T) {
 		draftID := uuid.New().String()
 		d := newDelivery(t, 4, draftID)
 		check(t, inbox.Process(ctx, pool, d, handler))
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 
-		called := false
-		check(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, qID, inbox.Handle(func(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
-				called = true
-				return drafted.Decode(m)
-			}, consumer.Record))
-		}))
-		if called {
-			t.Fatal("apply was invoked for an already-applied event")
-		}
+		check(t, inbox.Redrive(ctx, pool, qID, inbox.Handle(drafted.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
+			return errors.New("duplicate repeated the effect")
+		})))
 		verify(t, pool, `SELECT (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$1)
 			AND (SELECT count(*)=1 FROM app.audit_entry WHERE draft_id=$2)`, qID, draftID)
 	})

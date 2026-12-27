@@ -152,9 +152,9 @@ func TestTypeScriptClient(t *testing.T) {
 	}
 	var once bool
 	tickettest.Check(t, site.Admin.QueryRow(t.Context(), `SELECT
-        (SELECT count(*)=1 FROM app.ticket_exports)
+        (SELECT count(*)=1 FROM app.export_runs)
         AND (SELECT count(*)=1 FROM app.request_receipt)
-        AND (SELECT count(*)=1 FROM app.river_job WHERE kind='tickets_generate_export')`).Scan(&once))
+        AND (SELECT count(*)=1 FROM app.river_job WHERE kind='generate_export')`).Scan(&once))
 	if !once {
 		t.Fatal("expected one export, one receipt and one generation job")
 	}

@@ -20,6 +20,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/resenddelivery"
 	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
@@ -53,7 +54,7 @@ func TestRecipientKeyStartupDiagnostics(t *testing.T) {
 		workField  string
 		workReason string
 	}{
-		{"unreadable", "", secretfile.ErrRead, field, "unreadable", field, "unreadable"},
+		{"unreadable", "", regfile.ErrRead, field, "unreadable", field, "unreadable"},
 		{"invalid_file", keyContent + "\nextra", secretfile.ErrInvalid, field, "invalid", field, "invalid"},
 		{"invalid_source", "short-secret", resendhook.ErrRecipients, "Source", "invalid", "Source", "invalid"},
 		{"valid", keyContent, nil, "", "", "From", "invalid"},

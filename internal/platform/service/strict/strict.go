@@ -71,12 +71,3 @@ func EqualFoldASCII(a, b string) bool {
 	}
 	return true
 }
-
-func LowerASCII(s string) (string, bool) {
-	for _, c := range s {
-		if c >= utf8.RuneSelf {
-			return "", false
-		}
-	}
-	return strings.ToLower(s), true
-}
