@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/examples/tickets/internal/export"
+	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/fixtures/tickettest"
@@ -85,7 +86,7 @@ func TestTicketExportRollout(t *testing.T) {
 	}
 	tickettest.Expire(t, admin, ready)
 	pgtest.AwaitSQLWhileRunning(t, admin, worker, 30*time.Second, 50*time.Millisecond,
-		"SELECT result_bytes IS NULL AND status = 'succeeded' FROM app.ticket_exports WHERE export_id = $1", ready)
+		"SELECT result_bytes IS NULL AND status = 'succeeded' FROM app.export_runs WHERE export_id = $1", ready)
 	if post(closed, readyKey) != ready {
 		t.Fatal("replay after cleanup changed export")
 	}
@@ -104,7 +105,7 @@ func waitPublished(t *testing.T, conn *pgx.Conn, worker *probe.Process, id strin
 	t.Helper()
 	pgtest.AwaitSQLWhileRunning(t, conn, worker, 15*time.Second, 20*time.Millisecond, `
 		SELECT e.status='succeeded' AND j.state='completed'
-		FROM app.ticket_exports e JOIN app.river_job j ON j.id=e.river_job_id
+		FROM app.export_runs e JOIN app.river_job j ON j.id=e.river_job_id
 		WHERE e.export_id=$1`, id)
 }
 
@@ -113,12 +114,12 @@ func checkObligations(t *testing.T, conn *pgx.Conn, n int) {
 	var ok bool
 	err := conn.QueryRow(t.Context(), `
 		SELECT (SELECT count(*) FROM app.request_receipt)=$1
-			AND (SELECT count(*) FROM app.ticket_exports)=$1
+			AND (SELECT count(*) FROM app.export_runs)=$1
 			AND (SELECT count(*) FROM app.river_job WHERE kind=$2)=$1
 			AND count(*)=$1
-		FROM app.ticket_exports e JOIN app.river_job j ON j.id=e.river_job_id
+		FROM app.export_runs e JOIN app.river_job j ON j.id=e.river_job_id
 			JOIN app.request_receipt r ON r.response->>'export_id'=e.export_id::text
-		WHERE j.kind=$2 AND j.args->>'export_id'=e.export_id::text`, n, export.GenerateArgs{}.Kind()).Scan(&ok)
+		WHERE j.kind=$2 AND j.args->>'export_id'=e.export_id::text`, n, exportjob.GenerateArgs{}.Kind()).Scan(&ok)
 	if err != nil || !ok {
 		t.Fatalf("want exactly %d linked obligations: %v", n, err)
 	}
@@ -144,16 +145,16 @@ func drainWithReplay(t *testing.T, site *apiFixture, process *probe.Process, old
 	tx, err := site.Admin.Begin(ctx)
 	tickettest.Check(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, "LOCK TABLE app.ticket_exports IN SHARE MODE")
+	_, err = tx.Exec(ctx, "LOCK TABLE app.export_runs IN SHARE MODE")
 	tickettest.Check(t, err)
 	first := post(old)
 	pgtest.AwaitSQL(t, site.Admin, time.Second, 5*time.Millisecond, `
-		SELECT EXISTS(SELECT FROM pg_locks WHERE relation='app.ticket_exports'::regclass
+		SELECT EXISTS(SELECT FROM pg_locks WHERE relation='app.export_runs'::regclass
 			AND mode='RowExclusiveLock' AND NOT granted)`)
 	replay := post(closed)
 	pgtest.AwaitSQL(t, site.Admin, time.Second, 5*time.Millisecond, `
 		SELECT EXISTS(SELECT FROM pg_locks winner JOIN pg_locks waiter ON winner.pid=ANY(pg_blocking_pids(waiter.pid))
-			WHERE winner.relation='app.ticket_exports'::regclass AND NOT winner.granted
+			WHERE winner.relation='app.export_runs'::regclass AND NOT winner.granted
 				AND waiter.locktype='transactionid' AND NOT waiter.granted)`)
 	tickettest.Check(t, process.Signal(syscall.SIGTERM))
 	for {

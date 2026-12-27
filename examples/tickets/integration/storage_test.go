@@ -25,7 +25,7 @@ func TestTicketMigrations(t *testing.T) {
 	if err := admin.QueryRow(t.Context(), `
 		SELECT NOT EXISTS (TABLE app.ticket_users)
 		    AND NOT EXISTS (TABLE app.tickets)
-		    AND NOT EXISTS (TABLE app.ticket_exports)`).Scan(&empty); err != nil || !empty {
+		    AND NOT EXISTS (TABLE app.export_runs)`).Scan(&empty); err != nil || !empty {
 		t.Fatalf("unexpected bootstrap data: %v", err)
 	}
 	out, err := db.Migration(t, "..", "tickets").CombinedOutput()
@@ -34,8 +34,8 @@ func TestTicketMigrations(t *testing.T) {
 	}
 	for _, drift := range []struct{ change, restore string }{
 		{
-			"ALTER VIEW app.export_runs RESET (security_invoker)",
-			"ALTER VIEW app.export_runs SET (security_invoker=true)",
+			"ALTER TABLE app.export_runs ALTER COLUMN input DROP NOT NULL",
+			"ALTER TABLE app.export_runs ALTER COLUMN input SET NOT NULL",
 		},
 		{
 			"GRANT UPDATE (user_id) ON app.export_runs TO tickets_worker",
@@ -123,15 +123,15 @@ func TestTicketStorage(t *testing.T) {
 	worker := tickettest.Connect(t, db.DSN("tickets_worker"))
 	admin := tickettest.Connect(t, db.AdminDSN("tickets"))
 	const id = "019a0000-0000-7000-8000-000000000301"
-	args := export.GenerateArgs{ExportID: id}
+	args := exportjob.GenerateArgs{ExportID: id}
 	var jobID int64
 	tickettest.Check(t, app.QueryRow(ctx, `
 		INSERT INTO app.river_job (kind,queue,args,max_attempts)
 		VALUES ($1,$2,$3,3) RETURNING id`, args.Kind(), export.Queue, args).Scan(&jobID))
 	const insert = `
-		INSERT INTO app.ticket_exports
-		    (export_id,tenant_id,user_id,intent_version,format,filter_status,river_job_id)
-		VALUES ($1,$2,$3,1,'csv','closed',$4)`
+		INSERT INTO app.export_runs
+		    (export_id,tenant_id,user_id,intent_version,input,river_job_id)
+		VALUES ($1,$2,$3,1,'{"filter":{"format":"csv","status":"closed"},"lifetime_us":86400000000}',$4)`
 	expectStorageError(t, worker, "42501", insert, id, tickettest.TenantID, tickettest.UserID, jobID)
 	expectStorageError(t, app, "23503", insert, id, tickettest.OtherTenantID, tickettest.OtherUserID, jobID)
 	_, err := app.Exec(ctx, insert, id, tickettest.TenantID, tickettest.UserID, jobID)
@@ -140,37 +140,24 @@ func TestTicketStorage(t *testing.T) {
 		expectStorageError(t, login, "42501", "CREATE TABLE app.extra (n bigint)")
 		expectStorageError(t, login, "42501", "CREATE TEMP TABLE extra (n bigint)")
 		expectStorageError(t, login, "42501", "UPDATE app.ticket_members SET can_export=true")
-		expectStorageError(t, login, "42501", "DELETE FROM app.ticket_exports")
+		expectStorageError(t, login, "42501", "DELETE FROM app.export_runs")
 	}
 	expectStorageError(t, worker, "42501", "SELECT response FROM app.request_receipt")
-	expectStorageError(t, worker, "42501", "UPDATE app.ticket_exports SET user_id=gen_random_uuid()")
 	expectStorageError(t, worker, "42501", "UPDATE app.export_runs SET user_id=gen_random_uuid()")
-	expectStorageError(t, app, "42501", "SELECT input FROM app.export_runs")
-	other := tickettest.Connect(t, db.DSN("tickets_worker"))
-	for _, pair := range [][2]string{{"ticket_exports", "export_runs"}, {"export_runs", "ticket_exports"}} {
-		tickettest.Check(t, pgx.BeginFunc(ctx, worker, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, "SELECT FROM app."+pair[0]+" FOR UPDATE")
-			tickettest.Check(t, err)
-			expectStorageError(t, other, "55P03", "SELECT FROM app."+pair[1]+" FOR UPDATE NOWAIT")
-			tag, err := other.Exec(ctx, "UPDATE app."+pair[1]+" SET status='failed', failure_code='execution_lost', finalized_at=now() WHERE export_id IN (SELECT export_id FROM app."+pair[1]+" FOR UPDATE SKIP LOCKED)")
-			if err != nil || tag.RowsAffected() != 0 {
-				t.Fatalf("concurrent finalization via %s: %v, %v", pair[1], tag, err)
-			}
-			return nil
-		}))
-	}
+	expectStorageError(t, worker, "42501", "UPDATE app.export_runs SET input='{}'")
+	expectStorageError(t, app, "42501", "UPDATE app.export_runs SET input='{}'")
 	expectStorageError(t, app, "42501", "SELECT title FROM app.tickets")
-	expectStorageError(t, app, "42501", "UPDATE app.ticket_exports SET status='failed', finalized_at=now(), failure_code='execution_lost'")
+	expectStorageError(t, app, "42501", "UPDATE app.export_runs SET status='failed', finalized_at=now(), failure_code='execution_lost'")
 	tickettest.Check(t, pgx.BeginFunc(ctx, worker, func(tx pgx.Tx) error {
 		var actor exportjob.Actor
 		err := tx.QueryRow(ctx, `
-			SELECT user_id,tenant_id FROM app.ticket_exports WHERE export_id=$1 FOR UPDATE`, id).Scan(&actor.UserID, &actor.TenantID)
+			SELECT user_id,tenant_id FROM app.export_runs WHERE export_id=$1 FOR UPDATE`, id).Scan(&actor.UserID, &actor.TenantID)
 		if err != nil {
 			return err
 		}
 		var bound bool
 		err = tx.QueryRow(ctx, `
-			SELECT kind='tickets_generate_export' AND queue='ticket_exports' AND args=jsonb_build_object('export_id',$2::text)
+			SELECT kind='generate_export' AND queue='ticket_exports' AND args=jsonb_build_object('export_id',$2::text)
 			FROM app.river_job WHERE id=$1 FOR UPDATE`, jobID, id).Scan(&bound)
 		if err != nil || !bound {
 			t.Fatalf("unexpected generation job (%v)", err)
@@ -182,12 +169,9 @@ func TestTicketStorage(t *testing.T) {
 		expectStorageError(t, admin, "55P03", `
 			SELECT active FROM app.ticket_members WHERE tenant_id=$1 AND user_id=$2 FOR UPDATE NOWAIT`,
 			actor.TenantID, actor.UserID)
-		_, err = tx.Exec(ctx, `
-			UPDATE app.ticket_exports SET generation=1,lease_until=clock_timestamp()+interval '1 minute'
-			WHERE export_id=$1`, id)
-		return err
+		return nil
 	}))
-	const failed = `UPDATE app.ticket_exports SET status='failed', finalized_at=now(), lease_until=NULL`
+	const failed = `UPDATE app.export_runs SET status='failed', finalized_at=now()`
 	expectStorageError(t, worker, "23514", failed)
 	expectStorageError(t, worker, "23514", failed+", failure_code='unknown'")
 	expectStorageError(t, worker, "23514", failed+", failure_code='execution_lost', result_bytes='x'")
@@ -201,17 +185,17 @@ func TestTicketStorage(t *testing.T) {
 		t.Fatal("revocation must record failure without a result")
 	}
 	const publish = `
-		UPDATE app.ticket_exports SET status='succeeded', finalized_at=now(), snapshot_at=now(),
-		expires_at=now()+interval '24 hours', lease_until=NULL, size_bytes=$1, result_bytes=$2`
+		UPDATE app.export_runs SET status='succeeded', finalized_at=now(), snapshot_at=now(),
+		expires_at=now()+interval '24 hours', size_bytes=$1, result_bytes=$2`
 	expectStorageError(t, worker, "23514", publish, 1, nil)
 	expectStorageError(t, worker, "23514", publish, 1, []byte("ab"))
 	expectStorageError(t, worker, "23514", publish, 1048577, make([]byte, 1048577))
 	_, err = worker.Exec(ctx, publish, len(tickettest.ClosedCSV), []byte(tickettest.ClosedCSV))
 	tickettest.Check(t, err)
-	const cleanup = "UPDATE app.ticket_exports SET result_bytes=NULL, cleaned_at=clock_timestamp()"
+	const cleanup = "UPDATE app.export_runs SET result_bytes=NULL, cleaned_at=clock_timestamp()"
 	expectStorageError(t, worker, "23514", cleanup)
 	var result []byte
-	tickettest.Check(t, app.QueryRow(ctx, "SELECT result_bytes FROM app.ticket_exports WHERE export_id=$1", id).Scan(&result))
+	tickettest.Check(t, app.QueryRow(ctx, "SELECT result_bytes FROM app.export_runs WHERE export_id=$1", id).Scan(&result))
 	if string(result) != tickettest.ClosedCSV {
 		t.Fatal("published CSV changed before expiry")
 	}
@@ -227,15 +211,15 @@ func TestTicketStorage(t *testing.T) {
 	tickettest.Check(t, app.QueryRow(ctx, `
 		SELECT status='succeeded' AND river_job_id=$2 AND size_bytes=$3 AND result_bytes IS NULL
 		    AND cleaned_at >= expires_at AND expires_at <= clock_timestamp()
-		FROM app.ticket_exports WHERE export_id=$1`, id, jobID, len(tickettest.ClosedCSV)).Scan(&retained))
+		FROM app.export_runs WHERE export_id=$1`, id, jobID, len(tickettest.ClosedCSV)).Scan(&retained))
 	if !retained {
 		t.Fatal("cleanup changed the outcome or retained bytes")
 	}
-	periodic := export.ReconcileArgs{}
+	periodic := exportjob.ReconcileArgs{}
 	var queued bool
 	tickettest.Check(t, worker.QueryRow(ctx, `
 		INSERT INTO app.river_job (kind,queue,args,max_attempts)
-		VALUES ($1,$2,$3,3) RETURNING kind='tickets_reconcile_exports' AND args='{}'`,
+		VALUES ($1,$2,$3,3) RETURNING kind='reconcile_exports' AND args='{}'`,
 		periodic.Kind(), export.Queue, periodic).Scan(&queued))
 	if !queued {
 		t.Fatal("worker did not enqueue periodic reconciliation")

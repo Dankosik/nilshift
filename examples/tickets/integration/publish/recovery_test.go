@@ -6,11 +6,9 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"log/slog"
 	"os"
 	"os/exec"
 	"os/signal"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -78,8 +76,8 @@ func (l *lab) crash(t *testing.T) {
 	tickettest.Check(t, err)
 	fresh := tickettest.Connect(t, l.cluster.AdminDSN("tickets"))
 	var pending bool
-	tickettest.Check(t, fresh.QueryRow(t.Context(), `SELECT generation=1 AND status='pending'
-		AND result_bytes IS NULL AND finalized_at IS NULL FROM app.ticket_exports
+	tickettest.Check(t, fresh.QueryRow(t.Context(), `SELECT status='pending'
+		AND result_bytes IS NULL AND finalized_at IS NULL FROM app.export_runs
 		WHERE river_job_id=$1 FOR UPDATE`, job.ID).Scan(&pending))
 	if !pending {
 		t.Fatal("crash exposed partial publication")
@@ -114,72 +112,15 @@ func (l *lab) traced(t *testing.T, hook queryHook) *pgxpool.Pool {
 	return pool
 }
 
-func (l *lab) publicationBarrier(t *testing.T) (*pgxpool.Pool, <-chan struct{}, func()) {
-	t.Helper()
-	ready, release := make(chan struct{}), make(chan struct{})
-	begins := 0
-	pool := l.traced(t, func(_ *pgx.Conn, sql string) {
-		if sql == "begin" {
-			begins++
-			if begins == 2 {
-				close(ready)
-				select {
-				case <-release:
-				case <-t.Context().Done():
-				}
-			}
-		}
-	})
-	return pool, ready, func() { close(release) }
-}
-
-func (l *lab) pausedRiver(t *testing.T) func() {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	pool, ready, release := l.publicationBarrier(t)
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, l.pool, pool) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			t.Error(err)
-		}
-	})
-	select {
-	case <-ready:
-		return release
-	case <-ctx.Done():
-		t.Fatal("no publication after snapshot")
-	}
-	return nil
-}
-
-func diagnostics(t *testing.T) *probe.SyncBuffer {
-	t.Helper()
-	var logs probe.SyncBuffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
-	return &logs
-}
-
 func (l *lab) lateReturn(t *testing.T) {
-	logs := diagnostics(t)
-	job := l.enqueue(t, "open")
-	releaseA := l.pausedRiver(t)
-	l.exec(t, `UPDATE app.tickets SET title='second' WHERE tenant_id=$1 AND ticket_id=2`, tickettest.TenantID)
-	l.exec(t, `UPDATE app.river_job SET state='available' WHERE id=$1`, job.ID)
-	releaseB := l.pausedRiver(t)
-	releaseA()
-	pgtest.AwaitSQL(t, l.admin, 5*time.Second, 10*time.Millisecond,
-		`SELECT j.state='completed' AND e.status='pending' AND e.generation=2
-			AND e.lease_until>clock_timestamp() AND e.result_bytes IS NULL
-			FROM app.ticket_exports e JOIN app.river_job j ON j.id=e.river_job_id WHERE j.id=$1`, job.ID)
-	if !strings.Contains(logs.String(), "reason=superseded") || strings.Contains(logs.String(), "Delivery") {
-		t.Fatal("expected a safe rejection diagnostic")
+	job := l.deliver(t, l.enqueue(t, "open"))
+	release := l.hold(t, job)
+	l.exec(t, `UPDATE app.river_job SET state='completed', finalized_at=now() WHERE id=$1`, job.ID)
+	if err := <-release(); !errors.Is(err, jobs.ErrAttempt) {
+		t.Fatalf("late publication: %v", err)
 	}
-	releaseB()
-	pgtest.AwaitSQL(t, l.admin, 5*time.Second, 10*time.Millisecond, `SELECT status='succeeded' FROM app.ticket_exports WHERE river_job_id=$1`, job.ID)
-	l.success(t, job, "ticket_id,status,title\n2,open,second\n", 2)
-	l.exec(t, `UPDATE app.tickets SET title='Delivery' WHERE tenant_id=$1 AND ticket_id=2`, tickettest.TenantID)
+	l.assert(t, `SELECT status='pending' AND result_bytes IS NULL FROM app.export_runs WHERE river_job_id=$1`, job.ID)
+	tickettest.Check(t, worker.Exports(l.pool).Reconcile(t.Context(), nil))
+	l.assert(t, `SELECT status='failed' AND failure_code='execution_lost' AND result_bytes IS NULL
+		FROM app.export_runs WHERE river_job_id=$1`, job.ID)
 }

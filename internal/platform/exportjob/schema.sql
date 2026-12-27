@@ -12,8 +12,6 @@ CREATE TABLE app.export_runs (
     ),
     river_job_id bigint NOT NULL UNIQUE CHECK (river_job_id > 0),
     status text NOT NULL DEFAULT 'pending',
-    generation bigint NOT NULL DEFAULT 0 CHECK (generation >= 0),
-    lease_until timestamptz,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     snapshot_at timestamptz,
     finalized_at timestamptz,
@@ -29,12 +27,9 @@ CREATE TABLE app.export_runs (
     CHECK (cleaned_at >= expires_at),
     CHECK (octet_length(result_bytes) = size_bytes),
     CHECK (
-        (status = 'pending' AND finalized_at IS NULL AND failure_code IS NULL
-            AND (generation > 0) = (lease_until IS NOT NULL))
-        OR (status = 'failed' AND finalized_at IS NOT NULL AND failure_code IS NOT NULL
-            AND lease_until IS NULL)
-        OR (status = 'succeeded' AND finalized_at IS NOT NULL AND failure_code IS NULL
-            AND lease_until IS NULL AND generation > 0)
+        (status = 'pending' AND finalized_at IS NULL AND failure_code IS NULL)
+        OR (status = 'failed' AND finalized_at IS NOT NULL AND failure_code IS NOT NULL)
+        OR (status = 'succeeded' AND finalized_at IS NOT NULL AND failure_code IS NULL)
     ),
     CHECK (
         (status = 'succeeded' AND snapshot_at IS NOT NULL AND expires_at IS NOT NULL
@@ -60,7 +55,7 @@ BEGIN
     END IF;
     EXECUTE format('GRANT SELECT, INSERT (export_id, tenant_id, user_id, intent_version, input, river_job_id)
         ON app.export_runs TO %I', app_role);
-    EXECUTE format('GRANT SELECT, UPDATE (status, generation, lease_until, snapshot_at, finalized_at,
+    EXECUTE format('GRANT SELECT, UPDATE (status, snapshot_at, finalized_at,
         expires_at, result_bytes, size_bytes, cleaned_at, failure_code) ON app.export_runs TO %I', worker_role);
 END $$;
 -- +goose StatementEnd

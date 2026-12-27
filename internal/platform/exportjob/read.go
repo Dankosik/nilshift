@@ -30,7 +30,7 @@ type Status struct {
 	CreatedAt                          time.Time
 	SnapshotAt, FinalizedAt, ExpiresAt *time.Time
 	SizeBytes                          *int64
-	Available                          bool
+	Available, CanDownload             bool
 }
 
 var (
@@ -103,7 +103,8 @@ func (r *Runs[T]) Status(ctx context.Context, actor Actor, id string) (Status, e
 		if live && missing {
 			return ErrUnavailable
 		}
-		s.Available = live && a.Download
+		s.Available = live
+		s.CanDownload = live && a.Download
 		return nil
 	})
 	if err != nil {

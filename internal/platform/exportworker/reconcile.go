@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
+	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 )
@@ -19,7 +20,7 @@ const (
 const failStopped = `WITH candidates AS (
 	SELECT e.export_id,e.river_job_id,j.id IS NULL AS missing
 	FROM app.export_runs e LEFT JOIN app.river_job j ON j.id=e.river_job_id
-	WHERE e.status='pending' AND (e.lease_until IS NULL OR e.lease_until<=statement_timestamp())
+	WHERE e.status='pending'
 		AND ` + stopped + `
 	ORDER BY e.created_at,e.export_id FOR UPDATE OF e SKIP LOCKED
 ), failures AS (
@@ -33,11 +34,11 @@ const failStopped = `WITH candidates AS (
 	LIMIT $3
 )
 UPDATE app.export_runs e
-SET status='failed', finalized_at=clock_timestamp(), lease_until=NULL, failure_code=f.reason
+SET status='failed', finalized_at=clock_timestamp(), failure_code=f.reason
 FROM failures f WHERE e.export_id=f.export_id`
 
-func (w Workers[A, R, T]) Reconcile(ctx context.Context, _ *river.Job[R]) error {
-	var args A
+func (w Workers[T]) Reconcile(ctx context.Context, _ *river.Job[exportjob.ReconcileArgs]) error {
+	var args exportjob.GenerateArgs
 	reconcile := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, failStopped, args.Kind(), w.Profile.Queue, w.BatchSize)
 		return err
@@ -55,11 +56,5 @@ func (w Workers[A, R, T]) Reconcile(ctx context.Context, _ *river.Job[R]) error 
 		return err
 	})
 
-	if reconcile == nil {
-		return cleanup
-	}
-	if cleanup == nil {
-		return reconcile
-	}
 	return errors.Join(reconcile, cleanup)
 }

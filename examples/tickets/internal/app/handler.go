@@ -12,6 +12,7 @@ import (
 	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/examples/tickets/internal/svc"
 	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/identity/bearer"
@@ -41,7 +42,7 @@ type server struct {
 }
 
 func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, life *proc.Scope) (bearerapi.Checks, error) {
-	submit, err := export.Attach(life, pool)
+	submit, err := exportjob.Attach(life, pool, export.Profile())
 	if err != nil {
 		return bearerapi.Checks{}, err
 	}

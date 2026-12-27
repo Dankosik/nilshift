@@ -108,7 +108,7 @@ func replay(ctx context.Context, db idempotency.RowQuerier, actor Actor, saved i
 	}
 	var stored exportIntent
 	var version int
-	err = db.QueryRow(ctx, `SELECT e.intent_version, e.format, e.filter_status FROM app.ticket_exports e
+	err = db.QueryRow(ctx, `SELECT e.intent_version, e.input->'filter'->>'format', e.input->'filter'->>'status' FROM app.export_runs e
 		JOIN app.ticket_members m USING (tenant_id, user_id)
 		WHERE e.export_id=$1 AND e.tenant_id=$2 AND e.user_id=$3 AND m.active AND m.can_export`,
 		accepted.ExportID, actor.TenantID, actor.UserID).Scan(&version, &stored.Format, &stored.Filters.Status)

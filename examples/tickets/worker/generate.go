@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/tickets/internal/export"
@@ -16,6 +17,9 @@ import (
 
 func snapshot(pool *pgxpool.Pool) exportworker.Snapshot[export.Filter] {
 	return func(ctx context.Context, actor exportjob.Actor, filter export.Filter, dst io.Writer) (time.Time, error) {
+		if _, err := io.WriteString(dst, export.CSVHeader); err != nil {
+			return time.Time{}, err
+		}
 		rows, err := pool.Query(ctx, `SELECT statement_timestamp(),t.ticket_id,t.title
 		FROM app.ticket_members m LEFT JOIN app.tickets t ON t.tenant_id=m.tenant_id AND t.status=$3
 		WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.active AND m.can_export
@@ -23,26 +27,17 @@ func snapshot(pool *pgxpool.Pool) exportworker.Snapshot[export.Filter] {
 		if err != nil {
 			return time.Time{}, err
 		}
-		defer rows.Close()
-		if _, err := io.WriteString(dst, export.CSVHeader); err != nil {
-			return time.Time{}, err
-		}
 		writer := csv.NewWriter(dst)
 		var at time.Time
-		for rows.Next() {
-			var id *int64
-			var title *string
-			if err := rows.Scan(&at, &id, &title); err != nil {
-				return time.Time{}, err
-			}
+		var id *int64
+		var title *string
+		_, err = pgx.ForEachRow(rows, []any{&at, &id, &title}, func() error {
 			if id == nil {
-				continue
+				return nil
 			}
-			if err := writer.Write([]string{strconv.FormatInt(*id, 10), filter.Status, *title}); err != nil {
-				return time.Time{}, err
-			}
-		}
-		if err := rows.Err(); err != nil {
+			return writer.Write([]string{strconv.FormatInt(*id, 10), filter.Status, *title})
+		})
+		if err != nil {
 			return time.Time{}, err
 		}
 		if at.IsZero() {
