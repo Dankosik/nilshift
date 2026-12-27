@@ -3,7 +3,6 @@ package peer
 import (
 	"context"
 	"regexp"
-	"slices"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -60,10 +59,14 @@ func AllowedMetadata(md metadata.MD, allowAuthorization bool) bool {
 }
 
 func ServiceOnlyInterceptor(allowedPeers, allowedMethods []string) (grpc.UnaryServerInterceptor, error) {
-	peers, err := rpctls.NormalizePeers(allowedPeers)
+	peers, err := rpctls.NewPeerSet(allowedPeers)
 	if err != nil {
 		return nil, err
 	}
+	return serviceOnlyInterceptor(peers, allowedMethods)
+}
+
+func serviceOnlyInterceptor(peers *rpctls.PeerSet, allowedMethods []string) (grpc.UnaryServerInterceptor, error) {
 	if len(allowedMethods) == 0 {
 		return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Required)
 	}
@@ -79,7 +82,7 @@ func ServiceOnlyInterceptor(allowedPeers, allowedMethods []string) (grpc.UnarySe
 	}
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 		peerDNS, ok := Identity(ctx)
-		if !ok || !slices.Contains(peers, peerDNS) {
+		if !ok || !peers.Contains(peerDNS) {
 			return nil, status.Error(codes.PermissionDenied, "forbidden")
 		}
 		if _, ok := methods[info.FullMethod]; !ok {
@@ -93,8 +96,8 @@ func ServiceOnlyInterceptor(allowedPeers, allowedMethods []string) (grpc.UnarySe
 	}, nil
 }
 
-func authenticatePeer(ctx context.Context, allowedPeers []string) (context.Context, error) {
-	if len(allowedPeers) == 0 {
+func authenticatePeer(ctx context.Context, allowedPeers *rpctls.PeerSet) (context.Context, error) {
+	if allowedPeers == nil {
 		return ctx, nil
 	}
 	id, ok := peerIdentity(ctx, allowedPeers)
@@ -104,7 +107,7 @@ func authenticatePeer(ctx context.Context, allowedPeers []string) (context.Conte
 	return context.WithValue(ctx, identityKey{}, id), nil
 }
 
-func peerIdentity(ctx context.Context, allowedPeers []string) (string, bool) {
+func peerIdentity(ctx context.Context, allowedPeers *rpctls.PeerSet) (string, bool) {
 	p, ok := grpcpeer.FromContext(ctx)
 	if !ok {
 		return "", false
@@ -113,5 +116,5 @@ func peerIdentity(ctx context.Context, allowedPeers []string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return rpctls.MatchPeer(tlsInfo.State, allowedPeers)
+	return allowedPeers.Match(tlsInfo.State)
 }

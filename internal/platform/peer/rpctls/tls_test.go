@@ -72,6 +72,11 @@ func TestCredentialsValidationAndTrustBundle(t *testing.T) {
 	dir := standardPKI(t, now)
 	files := func(name string) rpctls.TLS { return peertest.TLSFiles(dir, name) }
 
+	var empty rpctls.PeerSet
+	if creds, err := empty.ServerCredentials(files("server")); creds != nil || !errors.Is(err, rpctls.ErrConfig) {
+		t.Fatalf("zero peer set returned credentials %v, error %v", creds, err)
+	}
+
 	for _, offset := range []time.Duration{-2 * time.Hour, 2 * time.Hour} {
 		shifted := standardPKI(t, now.Add(offset))
 		for name, f := range map[string]rpctls.TLS{
