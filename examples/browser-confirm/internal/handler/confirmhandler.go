@@ -17,11 +17,11 @@ type server struct {
 	service *svc.ServiceContext
 }
 
-func Mount(mux *http.ServeMux, service *svc.ServiceContext) {
-	api.HandlerWithOptions(&server{service: service}, api.StdHTTPServerOptions{
-		BaseRouter:       mux,
+func Mount(mux *http.ServeMux, service *svc.ServiceContext) error {
+	return api.ServerInterfaceWrapper{
+		Handler:          &server{service: service},
 		ErrorHandlerFunc: web.BindingError,
-	})
+	}.RegisterSessions(mux)
 }
 
 func (s *server) Confirm(w http.ResponseWriter, r *http.Request) {

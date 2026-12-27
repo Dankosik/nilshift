@@ -23,7 +23,9 @@ func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool 
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	handler.Mount(mux, &svc.ServiceContext{Pool: pool, MaxBytes: c.MaxBytes})
+	if err := handler.Mount(mux, &svc.ServiceContext{Pool: pool, MaxBytes: c.MaxBytes}); err != nil {
+		return nil, err
+	}
 	return web.New(c.Server(), auth.Handler(mux),
 		web.WithNoStore(),
 		web.WithReady(func(ctx context.Context) bool {
