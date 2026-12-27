@@ -74,7 +74,7 @@ func (s Store) CheckReplay(ctx context.Context) error {
 	if s.Pool == nil {
 		return ErrUnavailable
 	}
-	if _, err := s.Pool.Exec(ctx, lookupSQL+" LIMIT 0", nil, nil, nil); err != nil {
+	if err := postgres.CheckPrimaryAccess(ctx, s.Pool, "NOT EXISTS ("+lookupSQL+" LIMIT 0)", nil, nil, nil); err != nil {
 		return err
 	}
 	if err := idempotency.CheckLookupAccess(ctx, s.Pool); err != nil {

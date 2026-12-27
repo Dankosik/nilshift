@@ -51,6 +51,9 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, tic
 	if err := check(ctx); err != nil {
 		return nil, err
 	}
+	if err := command.CheckWriterSchema(ctx, tickets.Pool); err != nil {
+		return nil, err
+	}
 	return peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), func(g *grpc.Server) {
 		ticketsv1.RegisterTicketsServiceServer(g, &handler{tenantID: cfg.TenantID, tickets: tickets})
 	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {

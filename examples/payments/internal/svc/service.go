@@ -16,7 +16,6 @@ import (
 	"example.com/backend/examples/payments/internal/api"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
-	"example.com/backend/internal/platform/idempotency/schema"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
@@ -151,8 +150,7 @@ const paymentSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 		('app.payments'::regclass, 'amount_minor', 'bigint'::regtype),
 		('app.payments'::regclass, 'pay_by', 'timestamptz'::regtype),
 		('app.payments'::regclass, 'created_at', 'timestamptz'::regtype),
-		('app.payments'::regclass, 'finalized_at', 'timestamptz'::regtype),
-		` + schema.SaveRequiredColumnsSQL + `
+		('app.payments'::regclass, 'finalized_at', 'timestamptz'::regtype)
 	)
 	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
 		WHERE NOT attisdropped AND (
@@ -173,7 +171,7 @@ func (s *Service) CheckStartup(ctx context.Context) error {
 	start := time.Now()
 	err := postgres.CheckAccess(ctx, s.Pool, paymentSchemaSQL)
 	if err == nil {
-		err = idempotency.CheckSaveSchema(ctx, s.Pool)
+		err = command.CheckWriterSchema(ctx, s.Pool)
 	}
 	return s.db().Observe(ctx, "schema", start, err)
 }
@@ -200,15 +198,13 @@ func (s *Service) probeAccess(ctx context.Context) error {
 		}
 		profile = "has_column_privilege('app.payments','stripe_account','INSERT')"
 	}
-	if err := postgres.CheckAccess(ctx, s.Pool, `SELECT `+profile+` AND `+postgres.WritableSQL+`
-		AND has_table_privilege('app.request_receipt', 'INSERT')
-		AND `+payenqueue.InsertAccessSQL); err != nil {
+	if err := postgres.CheckAccess(ctx, s.Pool, "SELECT "+profile+" AND "+payenqueue.InsertAccessSQL); err != nil {
 		return err
 	}
 	if err := paymentstate.CheckCurrentAccess(ctx, s.Pool); err != nil {
 		return err
 	}
-	return idempotency.CheckLookupAccess(ctx, s.Pool)
+	return command.CheckWriterAccess(ctx, s.Pool)
 }
 
 func (s *Service) Ready(ctx context.Context) bool {

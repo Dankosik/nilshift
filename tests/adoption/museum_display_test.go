@@ -42,6 +42,14 @@ func (m *museumLab) display(t *testing.T) {
 		t.Fatalf("missing source history: %s", bad.Output())
 	}
 	base := m.serve(t, "display", m.readerConfig(t))
+	m.exec(t, "ALTER VIEW app.cards RENAME COLUMN title TO headline")
+	if got := m.send(ctx, base+"/readyz", "", "", ""); got.Status != http.StatusServiceUnavailable {
+		t.Fatalf("readiness with incompatible card projection = %d", got.Status)
+	}
+	m.exec(t, "ALTER VIEW app.cards RENAME COLUMN headline TO title")
+	if got := m.send(ctx, base+"/readyz", "", "", ""); got.Status != http.StatusOK {
+		t.Fatalf("readiness after restoring card projection = %d", got.Status)
+	}
 	url := base + cardPath
 	m.expect(t, m.send(ctx, base+reviewPath, "", "", ""), http.StatusNotFound, "not_found")
 	m.expect(t, m.send(ctx, m.first+cardPath, "", "", ""), 401, "unauthorized")

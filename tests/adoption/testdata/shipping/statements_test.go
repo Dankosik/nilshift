@@ -18,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/exportjob/migrate"
 	"example.com/backend/internal/platform/exportworker"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -86,6 +87,7 @@ func TestStatements(t *testing.T) {
 	check(err)
 	t.Cleanup(work.Close)
 	var handler http.Handler
+	check(command.CheckWriterSchema(ctx, app))
 	life, err := proc.Assemble(func(s *proc.Scope) error { var err error; handler, err = routes(s, app, actor); return err })
 	check(err)
 	defer life.Close(ctx)

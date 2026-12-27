@@ -39,14 +39,19 @@ func TestLoadConfigRejectsWrongTypeAsAssembly(t *testing.T) {
 	}
 }
 
-func TestRunLifecycleAndDrainTimeoutLeakGuard(t *testing.T) {
-	isolateTelemetry(t)
-	fix := postgrestest.WriteFixture(t, "worker-pass-canary\n")
-	opts := worker.Options{
+func offlineWorker(fix postgrestest.Fixture) worker.Options {
+	return worker.Options{
 		Owner:       "orders",
 		ServiceName: "orders-worker",
 		Postgres:    fix.Config("orders", "orders_worker"),
+		CheckAccess: func(ctx context.Context, _ *pgxpool.Pool) error { return ctx.Err() },
 	}
+}
+
+func TestRunLifecycleAndDrainTimeoutLeakGuard(t *testing.T) {
+	isolateTelemetry(t)
+	fix := postgrestest.WriteFixture(t, "worker-pass-canary\n")
+	opts := offlineWorker(fix)
 
 	t.Run("normal_return_closes_pool", func(t *testing.T) {
 		var poolRef *pgxpool.Pool
@@ -144,9 +149,6 @@ func TestRunLifecycleAndDrainTimeoutLeakGuard(t *testing.T) {
 			ServiceName:    "orders-worker",
 			Postgres:       stalled.Config("orders", "orders_worker"),
 			StartupTimeout: 50 * time.Millisecond,
-			CheckAccess: func(ctx context.Context, pool *pgxpool.Pool) error {
-				return pool.Ping(ctx)
-			},
 		}
 		err = worker.Run(t.Context(), stalledOpts, func(context.Context, *pgxpool.Pool) error {
 			t.Fatal("run entered despite stalled postgres")
@@ -201,11 +203,7 @@ func TestRunLogsProcessRuntimeOnlyAfterStartup(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	fix := postgrestest.WriteFixture(t, "worker-runtime-log-canary\n")
-	opts := worker.Options{
-		Owner:       "orders",
-		ServiceName: "orders-worker",
-		Postgres:    fix.Config("orders", "orders_worker"),
-	}
+	opts := offlineWorker(fix)
 
 	denied := opts
 	denied.CheckAccess = func(context.Context, *pgxpool.Pool) error {
@@ -326,7 +324,7 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 func TestManagedCleanupFailurePreservesLaunchPhase(t *testing.T) {
 	isolateTelemetry(t)
 	fix := postgrestest.WriteFixture(t, "valid-test-password\n")
-	opts := worker.Options{Owner: "orders", ServiceName: "orders-jobs", Postgres: fix.Config("orders", "orders_worker")}
+	opts := offlineWorker(fix)
 	launchErr := errors.New("launch failed")
 	closeErr := errors.New("close failed")
 	for _, tc := range []struct {

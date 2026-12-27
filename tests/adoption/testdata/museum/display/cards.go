@@ -41,6 +41,8 @@ type Card struct {
 	Title string
 }
 
+const cardSQL = `SELECT title FROM app.cards WHERE museum=$1 AND exhibition=$2 AND locale=$3`
+
 func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, copies sharedread.Copies[Card]) (func(context.Context) error, error) {
 	source, err := pgview.Attach(life, pool, 3)
 	if err != nil {
@@ -64,7 +66,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, c
 		},
 		Load: func(ctx context.Context, k Key) (Card, error) {
 			v := Card{Key: k}
-			err := pool.QueryRow(ctx, `SELECT title FROM app.cards WHERE museum=$1 AND exhibition=$2 AND locale=$3`, k.Museum, k.Exhibition, k.Locale).Scan(&v.Title)
+			err := pool.QueryRow(ctx, cardSQL, k.Museum, k.Exhibition, k.Locale).Scan(&v.Title)
 			return v, err
 		},
 		Validate: func(k Key, v Card) error {
@@ -78,7 +80,13 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, c
 		return nil, err
 	}
 	api.HandlerWithOptions(handler{view}, api.StdHTTPServerOptions{BaseRouter: mux, ErrorHandlerFunc: web.BindingError})
-	return func(ctx context.Context) error { return postgres.CheckReaderAccess(ctx, pool, "cards") }, nil
+	return func(ctx context.Context) error {
+		if err := postgres.CheckReaderAccess(ctx, pool, "cards"); err != nil {
+			return err
+		}
+		_, err := pool.Exec(ctx, cardSQL+" LIMIT 0", nil, nil, nil)
+		return err
+	}, nil
 }
 
 type handler struct{ view *sharedread.View[Key, Card] }

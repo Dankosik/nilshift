@@ -12,7 +12,6 @@ import (
 	"example.org/museum/editor/internal/api"
 	"example.org/museum/internal/catalog"
 	"example.org/museum/internal/platform/bearerapi"
-	"example.org/museum/internal/platform/idempotency"
 	"example.org/museum/internal/platform/idempotency/command"
 	"example.org/museum/internal/platform/idempotency/httpcommand"
 	"example.org/museum/internal/platform/idempotency/pgproblem"
@@ -57,13 +56,15 @@ func mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, life *pro
 	routes := api.ServerInterfaceWrapper{Handler: h, ErrorHandlerFunc: web.BindingError}
 	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()})
 	return bearerapi.Checks{
-		Schema: func(ctx context.Context) error { return idempotency.CheckLookupAccess(ctx, pool) },
+		Schema: func(ctx context.Context) error { return command.CheckWriterSchema(ctx, pool) },
 		Access: func(ctx context.Context) error {
+			if err := command.CheckWriterAccess(ctx, pool); err != nil {
+				return err
+			}
 			return postgres.CheckAccess(ctx, pool, `SELECT
   has_table_privilege('app.titles','SELECT') AND has_table_privilege('app.editors','SELECT') AND
   has_column_privilege('app.titles','title','UPDATE') AND has_column_privilege('app.titles','revision','UPDATE') AND
-  has_function_privilege('app.lock_editor(uuid,uuid,text,text)','EXECUTE') AND
-  has_table_privilege('app.request_receipt','INSERT') AND has_table_privilege('app.request_receipt','SELECT')`)
+  has_function_privilege('app.lock_editor(uuid,uuid,text,text)','EXECUTE')`)
 		},
 	}, nil
 }

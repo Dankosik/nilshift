@@ -12,11 +12,13 @@ const ReceiptShapeSQL = `(
     WHERE attrelid = 'app.request_receipt'::regclass AND attnum > 0 AND NOT attisdropped
 ) IS TRUE`
 
-const ReceiptConstraintsSQL = `EXISTS (
+const ReceiptKeySQL = `EXISTS (
     SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.request_receipt'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
         AND pg_get_constraintdef(oid) = 'PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)')
-AND (SELECT count(*) FROM pg_catalog.pg_index WHERE indrelid = 'app.request_receipt'::regclass AND indisunique) = 1
+AND (SELECT count(*) FROM pg_catalog.pg_index WHERE indrelid = 'app.request_receipt'::regclass AND indisunique) = 1`
+
+const ReceiptConstraintsSQL = ReceiptKeySQL + `
 AND ARRAY(
     SELECT pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.request_receipt'::regclass AND contype = 'c' AND convalidated AND conenforced

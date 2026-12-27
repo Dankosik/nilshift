@@ -192,3 +192,12 @@ func TestObservePreservesDeadlineAndOuterReference(t *testing.T) {
 		t.Fatalf("outcome = %v", out)
 	}
 }
+
+func TestWriterChecksRejectNilPool(t *testing.T) {
+	if err := command.CheckWriterSchema(t.Context(), nil); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("CheckWriterSchema(nil) = %v, want ErrTarget", err)
+	}
+	if err := command.CheckWriterAccess(t.Context(), nil); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("CheckWriterAccess(nil) = %v, want ErrTarget", err)
+	}
+}

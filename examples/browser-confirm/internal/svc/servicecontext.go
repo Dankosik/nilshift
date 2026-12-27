@@ -17,11 +17,12 @@ type ServiceContext struct {
 	MaxBytes int64
 }
 
-func New(pool *pgxpool.Pool, maxBytes int64) *ServiceContext {
-	return &ServiceContext{
-		DB:       postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool, Message: "browser confirmation postgres"}),
-		MaxBytes: maxBytes,
+func New(pool *pgxpool.Pool, maxBytes, timeoutMillis int64) (*ServiceContext, error) {
+	db, err := postgres.DefaultWriteBudget().Bind(timeoutMillis, postgres.Observer{Pool: pool, Message: "browser confirmation postgres"})
+	if err != nil {
+		return nil, err
 	}
+	return &ServiceContext{DB: db, MaxBytes: maxBytes}, nil
 }
 
 const readyQuery = `SELECT has_table_privilege('employees', 'SELECT')

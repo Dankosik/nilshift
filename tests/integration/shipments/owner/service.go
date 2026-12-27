@@ -25,6 +25,7 @@ import (
 func Options() delegatedrpc.Options {
 	return delegatedrpc.Options{
 		Name: "shipments", Writes: postgres.DefaultWriteBudget(),
+		Preflight: command.CheckWriterSchema,
 		Peers: map[string]delegation.PeerPolicy{
 			"portal.test": {
 				ClientID: "shipments-portal", CheckHealth: true,
@@ -40,11 +41,10 @@ func Options() delegatedrpc.Options {
 func Check(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := postgres.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.dispatchers','SELECT')
 		AND has_table_privilege('app.shipments','SELECT')
-		AND has_table_privilege('app.shipments','INSERT')
-		AND has_table_privilege('app.request_receipt','INSERT')`); err != nil {
+		AND has_table_privilege('app.shipments','INSERT')`); err != nil {
 		return err
 	}
-	return idempotency.CheckLookupAccess(ctx, pool)
+	return command.CheckWriterAccess(ctx, pool)
 }
 
 type Server struct {
