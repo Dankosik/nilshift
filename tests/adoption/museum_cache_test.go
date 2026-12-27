@@ -38,7 +38,16 @@ func (m *museumLab) cachedDisplay(t *testing.T) {
 	check(t, err)
 	defer func() { check(t, client.Close()) }()
 	key := "local:museum:display:primary:" + museumHistory + ":public:v1:" + museumID + ":" + exhibitID + ":en"
-	_, err = backoff.Retry(ctx, func() (int64, error) { return client.Del(ctx, key).Result() }, backoff.WithBackOff(backoff.NewConstantBackOff(50*time.Millisecond)), backoff.WithMaxElapsedTime(8*time.Second))
+	_, err = backoff.Retry(ctx, func() (string, error) {
+		val, err := client.Get(ctx, key).Result()
+		if errors.Is(err, goredis.Nil) {
+			return "", nil
+		}
+		if err == nil {
+			t.Fatal("expected a cold display before the first fill")
+		}
+		return val, err
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(50*time.Millisecond)), backoff.WithMaxElapsedTime(8*time.Second))
 	check(t, err)
 
 	cache.User = "blocked_display"
@@ -71,12 +80,11 @@ func (m *museumLab) cachedDisplay(t *testing.T) {
 	m.exec(t, "UPDATE app.exhibitions SET published=false")
 	m.expect(t, m.send(ctx, url, "", "", ""), 404, "not_found")
 	m.exec(t, "UPDATE app.exhibitions SET published=true")
-	if n, err := client.Del(ctx, key).Result(); err != nil || n != 1 {
-		t.Fatalf("delete: %d %v", n, err)
-	}
-	fresh := m.send(ctx, url, "", "", "")
+	cfg["ListenOn"] = freeLoopbackAddr(t)
+	cfg["History"] = uuid.NewV7().String()
+	fresh := m.send(ctx, m.serve(t, "cached", cfg)+cardPath, "", "", "")
 	m.expect(t, fresh, 200, "")
 	if string(fresh.Body) != `{"title":"Silver"}` {
-		t.Fatalf("after eviction: %s", fresh.Body)
+		t.Fatalf("new source history: %s", fresh.Body)
 	}
 }

@@ -16,10 +16,7 @@ func (b WriteBudget) Operation(observer Observer) Operation {
 	if b.Validate() != nil {
 		return Operation{}
 	}
-	return Operation{
-		Observer: observer, Timeout: b.Timeout, CommitReserve: b.CommitReserve,
-		AcquireTimeout: b.AcquireTimeout, SlowAcquireThreshold: b.SlowAcquireThreshold,
-	}
+	return Operation{Observer: observer, WriteBudget: b}
 }
 
 func (db Operation) OperationContext(parent context.Context) (context.Context, context.CancelFunc) {

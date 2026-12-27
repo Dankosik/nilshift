@@ -54,7 +54,17 @@ func commandOutcome(err error) cacheSignal {
 	return cacheSignal{outcome: cacheError}
 }
 
-func recordCommand(ctx context.Context, command string, elapsed time.Duration, signal cacheSignal) {
+func (c *Client) recordCommand(ctx context.Context, command string, elapsed time.Duration, signal cacheSignal) {
+	if m, err := commands(); err == nil {
+		m.Record(ctx, elapsed.Seconds(), metric.WithAttributes(
+			attribute.String("cache.command", command), attribute.String("cache.outcome", string(signal.outcome))))
+	}
+	if command == "get" {
+		failed := signal.outcome == cacheTimeout || signal.outcome == cacheError && signal.cause == ""
+		if c.lookupFailed.Swap(failed) && failed {
+			return
+		}
+	}
 	switch signal.outcome {
 	case cacheInvalid, cacheError, cacheTimeout, cacheDenied:
 		attrs := []slog.Attr{slog.String("command", command), slog.String("outcome", string(signal.outcome))}
@@ -62,9 +72,5 @@ func recordCommand(ctx context.Context, command string, elapsed time.Duration, s
 			attrs = append(attrs, slog.String("cause", signal.cause))
 		}
 		slog.LogAttrs(ctx, slog.LevelWarn, "valkey", attrs...)
-	}
-	if m, err := commands(); err == nil {
-		m.Record(ctx, elapsed.Seconds(), metric.WithAttributes(
-			attribute.String("cache.command", command), attribute.String("cache.outcome", string(signal.outcome))))
 	}
 }

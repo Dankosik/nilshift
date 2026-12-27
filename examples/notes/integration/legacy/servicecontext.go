@@ -94,7 +94,6 @@ func (s *ServiceContext) mount(ctx context.Context, pool *pgxpool.Pool, life *pr
 	if err != nil {
 		return nil, err
 	}
-	s.Notes.Invalidate = s.Display.Invalidate
 	return s.server()
 }
 

@@ -40,10 +40,7 @@ type writeConn interface {
 
 type Operation struct {
 	Observer
-	Timeout              time.Duration
-	AcquireTimeout       time.Duration
-	SlowAcquireThreshold time.Duration
-	CommitReserve        time.Duration
+	WriteBudget
 }
 
 func (db Operation) Read[T any](ctx context.Context, phase string, query func(*pgx.Conn) (T, error)) (T, error) {
@@ -106,18 +103,6 @@ func connectionWriteOptions(conn *pgxpool.Conn) pgx.TxOptions {
 	return defaultWriteOptions
 }
 
-func WriteAndRelease[T any](op context.Context, conn *pgxpool.Conn, commitReserve time.Duration,
-	obs Observer,
-	save func(ctx context.Context, tx pgx.Tx) (value T, shouldCommit bool, err error),
-) (result T, err error) {
-	if conn == nil {
-		return result, ErrTarget
-	}
-	work, stop := WorkContext(op, commitReserve)
-	defer stop()
-	return write(op, work, conn, connectionWriteOptions(conn), obs, save)
-}
-
 const commitPhase = "commit"
 
 func write[T any](op, work context.Context, conn writeConn,
@@ -144,7 +129,8 @@ func write[T any](op, work context.Context, conn writeConn,
 		}
 		conn.Release()
 		if committed || (err != nil && phase == commitPhase) {
-			err = obs.observeCommit(ctx, phaseElapsed, err)
+			_, outcome, cause := TechnicalOutcome(ctx, err)
+			obs.emit(ctx, commitPhase, phaseElapsed, outcome, cause)
 		} else if err != nil {
 			err = obs.observe(ctx, phase, phaseElapsed, err)
 		}
@@ -212,6 +198,12 @@ func transact(ctx context.Context, tx pgx.Tx, work func(pgx.Tx) error) error {
 }
 
 func Commit(ctx context.Context, tx pgx.Tx) error {
+	err := commit(ctx, tx)
+	recordCommit(context.WithoutCancel(ctx), err)
+	return err
+}
+
+func commit(ctx context.Context, tx pgx.Tx) error {
 	if err := ctx.Err(); err != nil {
 		return commitError{outcome: ErrCommitAborted, cause: err}
 	}
