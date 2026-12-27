@@ -68,7 +68,7 @@ func Mount(ctx context.Context, pool *pgxpool.Pool, c Config) (*web.Server, erro
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	v, err := stripe.New(c.Stripe)
+	v, err := receiver.Prepare(c.Stripe)
 	if err != nil {
 		return nil, err
 	}

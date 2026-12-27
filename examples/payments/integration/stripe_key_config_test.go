@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/backend/examples/payments/internal/stripepay"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/stripepay"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
 

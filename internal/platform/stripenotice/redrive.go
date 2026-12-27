@@ -7,10 +7,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/payments/internal/stripepay"
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/stripeclient"
+	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/stripe"
 )
@@ -40,7 +41,7 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, source stripe.Source, read
 		if err == nil {
 			result, err = reader.Retrieve(ctx, binding)
 		}
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) && !errors.Is(err, stripepay.ErrUnavailable) {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) && !errors.Is(err, stripeclient.ErrUnavailable) {
 			return nil, err
 		}
 		return func(ctx context.Context, tx pgx.Tx) (ingest.Assessment, error) {

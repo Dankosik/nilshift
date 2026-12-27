@@ -52,6 +52,14 @@ func ByPayment(ctx context.Context, db queryer, source stripehook.Source, paymen
 	return readBinding(db.QueryRow(ctx, bindingSQL+`payment_id=$1`, paymentID), source)
 }
 
+func (b Binding) checkTx(ctx context.Context, tx pgx.Tx) error {
+	current, err := readBinding(tx.QueryRow(ctx, bindingSQL+`payment_id=$1 FOR UPDATE OF payments`, b.PaymentID), stripehook.Source{AccountID: b.AccountID})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && current != b) {
+		return ErrBindingConflict
+	}
+	return err
+}
+
 func readBinding(row pgx.Row, source stripehook.Source) (Binding, error) {
 	var b Binding
 	if err := row.Scan(&b.PaymentID, &b.AccountID, &b.LiveMode, &b.IntentID, &b.AmountMinor, &b.Currency); err != nil {

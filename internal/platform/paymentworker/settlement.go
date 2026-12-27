@@ -23,6 +23,7 @@ type settlement struct {
 	pool        *pgxpool.Pool
 	onSettledTx OnSettledTx
 	status      func(context.Context, string) (ChargeResult, bool, error)
+	verifyTx    func(context.Context, pgx.Tx) error
 	callTimeout time.Duration
 	bridge      bool
 }
@@ -65,6 +66,11 @@ func (s settlement) persist(ctx context.Context, id string, res ChargeResult, wr
 	}
 	var decision Decision
 	err := postgres.Transact(persistCtx, s.pool, func(tx pgx.Tx) error {
+		if s.verifyTx != nil {
+			if err := s.verifyTx(persistCtx, tx); err != nil {
+				return err
+			}
+		}
 		var err error
 		decision, err = applyTx(persistCtx, tx, id, res, write, s.onSettledTx)
 		if err != nil {

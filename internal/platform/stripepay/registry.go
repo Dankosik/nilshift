@@ -2,9 +2,11 @@ package stripepay
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
@@ -13,7 +15,7 @@ import (
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/stripeclient"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/webhook/ingest"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
@@ -98,9 +100,11 @@ func Worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport
 		return nil, err
 	}
 	source := stripehook.Source{AccountID: cfg.AccountID}
-	client, err := newTestClient(startup, source, cfg.WriteKeyFile, transport, func(reason configerr.Reason) error {
-		return stripehook.ErrConfig.Field("WriteKeyFile", reason)
-	})
+	key, err := stripeclient.WriteKey(source, cfg.WriteKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	client, err := key.Open(startup, source.AccountID, transport)
 	if err != nil {
 		return nil, err
 	}
@@ -126,17 +130,25 @@ func ReconcileWorker(ctx context.Context, pool *pgxpool.Pool, cfg ReconcileConfi
 	if err != nil {
 		return nil, err
 	}
-	status := func(ctx context.Context, id string) (payworker.ChargeResult, bool, error) {
-		b, err := ByPayment(ctx, pool, source, id)
-		if err != nil {
-			return payworker.ChargeResult{}, false, err
-		}
-		res, err := reader.Retrieve(ctx, b)
-		return res, err == nil, err
-	}
 	jobs.RegisterMaintenance[payenqueue.StripeArgs](r)
 	jobs.Register(r, payenqueue.Queue, count, river.WorkFunc(func(ctx context.Context, job *river.Job[payenqueue.ReconcileArgs]) error {
-		return payworker.Reconcile(ctx, pool, job, settle, status)
+		var binding Binding
+		status := func(ctx context.Context, id string) (payworker.ChargeResult, bool, error) {
+			b, err := ByPayment(ctx, pool, source, id)
+			if err != nil {
+				return payworker.ChargeResult{}, false, err
+			}
+			binding = b
+			res, err := reader.Retrieve(ctx, b)
+			return res, err == nil, err
+		}
+		return payworker.Reconcile(ctx, pool, job, settle, status, func(ctx context.Context, tx pgx.Tx) error {
+			err := binding.checkTx(ctx, tx)
+			if errors.Is(err, ErrBindingConflict) {
+				return river.JobCancel(err)
+			}
+			return err
+		})
 	}))
 	return r, nil
 }

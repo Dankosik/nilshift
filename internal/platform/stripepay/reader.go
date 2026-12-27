@@ -10,37 +10,38 @@ import (
 	"github.com/stripe/stripe-go/v87"
 
 	payworker "example.com/backend/internal/platform/paymentworker"
-	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/stripeclient"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
 
 type Reader struct {
-	client    *stripe.Client
+	client    *stripeclient.Client
 	accountID string
 }
 
 func NewReader(ctx context.Context, source stripehook.Source, readKeyFile string, transport http.RoundTripper) (*Reader, error) {
-	client, err := newTestClient(ctx, source, readKeyFile, transport, func(reason configerr.Reason) error {
-		return stripehook.ErrConfig.Field("ReadKeyFile", reason)
-	})
+	key, err := stripeclient.ReadKey(source, readKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	client, err := key.Open(ctx, source.AccountID, transport)
 	if err != nil {
 		return nil, err
 	}
 	return &Reader{client: client, accountID: source.AccountID}, nil
 }
 
+func (r *Reader) CloseIdleConnections() { r.client.CloseIdleConnections() }
+
 func (r *Reader) Retrieve(ctx context.Context, b Binding) (payworker.ChargeResult, error) {
 	if r == nil || r.client == nil || b.AccountID != r.accountID || b.LiveMode ||
 		!stripehook.ValidPaymentIntentID(b.IntentID) || !strict.ValidUUID(b.PaymentID) || b.AmountMinor <= 0 || b.Currency == "" {
 		return payworker.ChargeResult{}, ErrBindingConflict
 	}
-	intent, err := r.client.V1PaymentIntents.Retrieve(ctx, b.IntentID, nil)
-	if err != nil || intent.LastResponse.StatusCode != http.StatusOK {
-		if ctx.Err() != nil {
-			return payworker.ChargeResult{}, ctx.Err()
-		}
-		return payworker.ChargeResult{}, ErrUnavailable
+	intent, err := r.client.Retrieve(ctx, b.IntentID)
+	if err != nil {
+		return payworker.ChargeResult{}, err
 	}
 	return observe(b, intent), nil
 }

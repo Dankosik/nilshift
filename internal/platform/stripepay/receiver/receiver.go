@@ -13,12 +13,23 @@ import (
 	"example.com/backend/internal/platform/webhook/stripe"
 )
 
+func paymentSource(source stripe.Source) bool {
+	return !source.LiveMode && source.Scope == paymentstate.StripeWebhookScope
+}
+
+func Prepare(config stripe.Config) (*stripe.Verifier, error) {
+	if !paymentSource(config.Source) {
+		return nil, ingest.ErrConfig
+	}
+	return stripe.New(config)
+}
+
 func New(ctx context.Context, pool *pgxpool.Pool, verifier *stripe.Verifier, maxBytes int64, commitReserve time.Duration) (http.Handler, error) {
 	if verifier == nil || pool == nil {
 		return nil, ingest.ErrConfig
 	}
 	source := verifier.Source()
-	if source.LiveMode || source.Scope != paymentstate.StripeWebhookScope || !stripe.ValidAccountID(source.AccountID) {
+	if !paymentSource(source) {
 		return nil, ingest.ErrConfig
 	}
 	if err := paymentstate.CheckStripe(ctx, pool, source.AccountID); err != nil {

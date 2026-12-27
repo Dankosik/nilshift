@@ -15,11 +15,11 @@ import (
 
 	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/events/outcome"
-	"example.com/backend/examples/payments/internal/stripepay"
-	"example.com/backend/examples/payments/stripe/recovery"
 	"example.com/backend/internal/platform/jobs"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/stripepay"
+	"example.com/backend/internal/platform/stripepay/recovery"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/tests/fixtures/pgtest"
 )

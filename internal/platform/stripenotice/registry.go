@@ -8,11 +8,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/examples/payments/internal/stripepay"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/ingest/schema"

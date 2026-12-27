@@ -15,9 +15,7 @@ import (
 	inventoryevents "example.com/backend/examples/inventory/events"
 	"example.com/backend/examples/inventory/events/subscriber"
 	"example.com/backend/examples/payments/events/outcome"
-	"example.com/backend/examples/payments/internal/stripepay"
 	"example.com/backend/examples/payments/internal/svc"
-	"example.com/backend/examples/payments/stripe/recovery"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/outbox/record"
@@ -25,6 +23,8 @@ import (
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/stripepay"
+	"example.com/backend/internal/platform/stripepay/recovery"
 	"example.com/backend/internal/platform/webhook/ingest"
 )
 

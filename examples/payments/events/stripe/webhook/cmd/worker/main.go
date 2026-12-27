@@ -2,7 +2,7 @@ package main
 
 import (
 	"example.com/backend/examples/payments/events/jobregistry"
-	"example.com/backend/examples/payments/internal/stripenotice"
+	"example.com/backend/internal/platform/stripenotice"
 )
 
 func main() {

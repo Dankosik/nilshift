@@ -19,7 +19,6 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/payments/events/jobregistry"
-	"example.com/backend/examples/payments/internal/stripepay"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
@@ -29,6 +28,7 @@ import (
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/stripepay"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 	"example.com/backend/tests/fixtures/pgtest"
 )

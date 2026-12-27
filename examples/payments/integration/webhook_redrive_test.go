@@ -10,9 +10,9 @@ import (
 	"time"
 	"uuid"
 
-	"example.com/backend/examples/payments/internal/stripenotice"
-	"example.com/backend/examples/payments/internal/stripepay"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/stripenotice"
+	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/webhook/ingest"
 )
 

@@ -14,11 +14,11 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-func Reconcile(ctx context.Context, pool *pgxpool.Pool, job *river.Job[payenqueue.ReconcileArgs], onSettled OnSettledTx, status func(context.Context, string) (ChargeResult, bool, error)) error {
-	if pool == nil || job == nil || onSettled == nil || status == nil {
+func Reconcile(ctx context.Context, pool *pgxpool.Pool, job *river.Job[payenqueue.ReconcileArgs], onSettled OnSettledTx, status func(context.Context, string) (ChargeResult, bool, error), verifyTx func(context.Context, pgx.Tx) error) error {
+	if pool == nil || job == nil || onSettled == nil || status == nil || verifyTx == nil {
 		return jobs.ErrRegistry
 	}
-	s := settlement{pool: pool, onSettledTx: onSettled, status: status, callTimeout: defaultCallTimeout}
+	s := settlement{pool: pool, onSettledTx: onSettled, status: status, callTimeout: defaultCallTimeout, verifyTx: verifyTx}
 	return s.reconcile(ctx, job)
 }
 

@@ -10,8 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/examples/payments/internal/stripepay"
 	payworker "example.com/backend/internal/platform/paymentworker"
+	"example.com/backend/internal/platform/stripeclient"
+	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/stripe"
 )
@@ -55,7 +56,7 @@ func (w worker) work(ctx context.Context, job *river.Job[ingest.Args]) error {
 		return err
 	}
 	result, err := w.reader.Retrieve(ctx, binding)
-	if errors.Is(err, stripepay.ErrUnavailable) {
+	if errors.Is(err, stripeclient.ErrUnavailable) {
 		return w.retryOrBlock(ctx, job, "status_unavailable", binding.PaymentID)
 	}
 	if result.Status == payworker.StatusInsufficient {

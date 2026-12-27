@@ -14,11 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/examples/payments/events/jobregistry"
-	"example.com/backend/examples/payments/internal/stripepay"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -87,6 +87,36 @@ func (f *webhookFlow) reset(t *testing.T) {
 	t.Helper()
 	_, err := f.db.Exec(t.Context(), "TRUNCATE app.webhook_events,app.payments,app.river_job CASCADE")
 	check(t, err)
+}
+
+func TestStripeReconciliationRechecksBinding(t *testing.T) {
+	f := stripeWebhook(t, false)
+	ctx := t.Context()
+	transport, started, resume := heldInquiry(t)
+	f.reconcile(t, nil, transport)
+	id := f.payment(t, "pi_order")
+	client, err := enqueue.NewInserter()
+	check(t, err)
+	var jobID int64
+	check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
+		res, err := client.InsertTx(ctx, tx, payenqueue.ReconcileArgs{PaymentID: id}, nil)
+		if err == nil {
+			jobID = res.Job.ID
+		}
+		return err
+	}))
+	started()
+	_, err = f.db.Exec(ctx, "UPDATE app.stripe_intents SET intent_id='pi_repaired' WHERE payment_id=$1", id)
+	check(t, err)
+	resume()
+	pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, "SELECT finalized_at IS NOT NULL FROM app.river_job WHERE id=$1", jobID)
+	var held bool
+	check(t, f.db.QueryRow(ctx, `SELECT p.status='uncertain' AND p.last_error_code='payment_review'
+	AND NOT EXISTS(TABLE app.payment_facts) AND j.state='cancelled'
+	FROM app.payments p CROSS JOIN app.river_job j WHERE p.payment_id=$1 AND j.id=$2`, id, jobID).Scan(&held))
+	if !held {
+		t.Fatal("applied proof read before binding repair")
+	}
 }
 
 func TestStripeNoticeSettlement(t *testing.T) {
