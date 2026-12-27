@@ -23,7 +23,9 @@ func NoTelemetry[C any](*C) *telemetry.Config { return nil }
 
 type Command[C any] struct {
 	Owner              string
+	ServiceName        string
 	ConfigFile         string
+	FailureReason      func(error) string
 	Postgres           func(*C) postgres.Config
 	Telemetry          func(*C) *telemetry.Config
 	StartupTimeout     time.Duration
@@ -34,21 +36,32 @@ type Command[C any] struct {
 	Assemble           func(context.Context, *pgxpool.Pool, C, *proc.Scope) (*Registry, error)
 }
 
+func (c Command[C]) valid() bool {
+	return c.Postgres != nil && c.Telemetry != nil && (c.Prepare == nil) != (c.Assemble == nil) && worker.ValidIdentity(c.Owner, c.serviceName())
+}
+
 func (c Command[C]) Main() {
 	service.Main(c.execute)
 }
 
 func (c Command[C]) execute(ctx context.Context, args []string, stderr io.Writer) int {
 	err := c.serve(ctx, args)
-	return worker.ReportFailure(stderr, c.Owner+" jobs", err, StartupReason)
+	reason := c.FailureReason
+	if reason == nil {
+		reason = StartupReason
+	}
+	return worker.ReportFailure(stderr, worker.CommandLabel(c.ServiceName, c.Owner+" jobs"), err, reason)
 }
 
 func (c Command[C]) serviceName() string {
+	if c.ServiceName != "" {
+		return c.ServiceName
+	}
 	return c.Owner + "-jobs"
 }
 
 func (c Command[C]) serve(ctx context.Context, args []string) error {
-	if c.Postgres == nil || c.Telemetry == nil || (c.Prepare == nil) == (c.Assemble == nil) || !worker.ValidIdentity(c.Owner, c.serviceName()) {
+	if !c.valid() {
 		return ErrRegistry
 	}
 	ctx = worker.WithStartupBudget(ctx, c.StartupTimeout)
@@ -62,6 +75,13 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 		return err
 	}
 	cancel()
+	return c.Run(ctx, cfg)
+}
+
+func (c Command[C]) Run(ctx context.Context, cfg C) error {
+	if !c.valid() {
+		return ErrRegistry
+	}
 	if c.RunWithDiagnostics != nil {
 		if c.BeforeIntake != nil {
 			return ErrRegistry

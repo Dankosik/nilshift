@@ -70,13 +70,13 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 	publisher, err := jetstream.Open(ctx, broker.StartPayments(t).Config(broker.Publisher))
 	check(t, err)
 	t.Cleanup(publisher.Conn.Close)
-	relay := jobregistry.Relay(&outboxrelay.Worker{Pool: pool, Policy: payrelay.Relay().Policy, Publish: publisher.Publish})
+	relay := jobregistry.Relay(&outboxrelay.Worker{Pool: pool, Verify: payrelay.Relay().Verify, Publish: broker.Publish(publisher)})
 	worker, err := jobregistry.PaymentWorker(ctx, pool, 1, demo.Gateway{})
 	check(t, err)
 	stopPayment := start(worker, `SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')
-		AND EXISTS (SELECT FROM app.river_job WHERE kind='publish_event_v1')`)
+		AND EXISTS (SELECT FROM app.river_job WHERE kind='publish_event')`)
 	stopPublisher := start(relay, `SELECT EXISTS (SELECT FROM app.river_job j JOIN app.payment_facts f
-		ON j.args->>'event_id'=f.event_id::text WHERE j.kind='publish_event_v1' AND j.state='completed'
+		ON j.args->>'event_id'=f.event_id::text WHERE j.kind='publish_event' AND j.state='completed'
 		AND j.metadata->'publication'->>'stream'='PAYMENTS' AND (j.metadata->'publication'->>'sequence')::bigint > 0)`)
 	check(t, stopPublisher())
 	check(t, stopPayment())
@@ -128,7 +128,7 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 		SELECT id, kind, queue, args, metadata, state, finalized_at FROM history
 		EXCEPT SELECT id, kind, queue, args, metadata, state, finalized_at FROM app.river_job
 	) AND EXISTS (SELECT FROM app.river_job j JOIN app.payment_facts f ON j.args->>'event_id'=f.event_id::text
-		WHERE j.kind='publish_event_v1' AND j.state='completed')`).Scan(&retained))
+		WHERE j.kind='publish_event' AND j.state='completed')`).Scan(&retained))
 	if !retained {
 		t.Fatal("payment history or confirmed publication changed across maintenance leaders")
 	}

@@ -1,0 +1,15 @@
+syntax = "proto3";
+
+package nilshift.event.v1;
+
+import "google/protobuf/timestamp.proto";
+
+message Envelope {
+  string id = 1;
+  string subject = 2;
+  string entity_id = 3;
+  int64 revision = 4;
+  string causation_id = 5;
+  google.protobuf.Timestamp occurred_at = 6;
+  bytes payload = 7;
+}

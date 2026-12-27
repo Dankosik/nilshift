@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nats-io/nats.go"
 
 	"example.com/backend/examples/messaging/audit/internal/consumer"
 	"example.com/backend/examples/messaging/internal/drafted"
@@ -107,8 +105,6 @@ func TestAuditInbox(t *testing.T) {
 	duplicate := winner
 	duplicate.Generation = "g2"
 	duplicate.Sequence = 2
-	duplicate.Message.Header = maps.Clone(winner.Message.Header)
-	duplicate.Message.Header["traceparent"] = []string{"00-fcc31d49bcc1eb725ad9875816378ef5-6d3dbac50ca480ed-01"}
 	result := make(chan error, 1)
 	dupWG.Go(func() { result <- inbox.Process(ctx, pool, duplicate, consumer.Handler()) })
 	awaitWaiter(t, admin, "transactionid", 3*time.Second)
@@ -135,8 +131,7 @@ func TestAuditInbox(t *testing.T) {
 		t.Fatalf("expected one duplicate event at generation g2 sequence 2, got %q", duplicates)
 	}
 
-	occurredAt, err := id.OccurredAt()
-	check(t, err)
+	occurredAt := id.OccurredAt
 	changed := winner
 	changed.Sequence = 3
 	payload.AmountMinor = new(int64(501))
@@ -145,29 +140,29 @@ func TestAuditInbox(t *testing.T) {
 	quarantine(t, pool, changed)
 	changed = winner
 	changed.Sequence = 4
-	changed.Message.Header = maps.Clone(winner.Message.Header)
-	changed.Message.Header["ce-time"] = []string{id.TimeRaw[:len(id.TimeRaw)-1] + "000Z"}
+	payload.AmountMinor = new(int64(500))
+	changed.Message, err = drafted.Encode(id.ID, occurredAt.Add(time.Second), payload)
+	check(t, err)
 	quarantine(t, pool, changed)
 	changed.Sequence = 5
-	changed.Message.Header["ce-type"] = []string{"example.orders.drafted.v2"}
+	changed.Message, err = event.Subject("orders.drafted.v2").EncodeProto(id.ID, id.Entity, 1, occurredAt, payload)
+	check(t, err)
 	quarantine(t, pool, changed)
-	expectSQL(t, admin, `SELECT count(*)=2 AND bool_and(stream_sequence=1 AND payload_sha256=$1 AND ce_time_raw=$2)
+	expectSQL(t, admin, `SELECT count(*)=2 AND bool_and(stream_sequence=1 AND payload_sha256=$1 AND entity_id=$2)
         AND (SELECT count(*)=2 AND bool_and(amount_minor=500) FROM app.audit_entry)
         AND (SELECT count(*)=2 FROM app.inbox_quarantine WHERE failure_code='conflict')
         AND (SELECT count(*)=1 FROM app.inbox_quarantine WHERE failure_code='incompatible')
-        FROM app.inbox`, id.SHA256, id.TimeRaw)
+        FROM app.inbox`, id.DigestHex(), id.Entity)
 
 	invalid := delivery(t, 6)
 	invalid.Message.Data = []byte{0, 255, 1, 2}
-	invalid.Message.Header = map[string][]string{"ce-id": {"a", "b"}, "Ce-Id": {"c"}, "X-Bad": {"\xff", ""}}
+
 	quarantine(t, pool, invalid)
 	quarantine(t, pool, invalid)
-	var headers, data []byte
-	check(t, admin.QueryRow(ctx, `SELECT original_headers, original_payload FROM app.inbox_quarantine
-        WHERE stream_sequence=6 AND failure_code='invalid' AND event_id IS NULL`).Scan(&headers, &data))
-	got, err := event.UnmarshalHeader(headers)
-	check(t, err)
-	if !maps.EqualFunc(got, invalid.Message.Header, slices.Equal) || !bytes.Equal(data, invalid.Message.Data) {
+	var data []byte
+	check(t, admin.QueryRow(ctx, `SELECT original_payload FROM app.inbox_quarantine
+        WHERE stream_sequence=6 AND failure_code='invalid' AND event_id IS NULL`).Scan(&data))
+	if !bytes.Equal(data, invalid.Message.Data) {
 		t.Fatal("incomplete malformed evidence")
 	}
 	invalid.Message.Data = nil
@@ -246,7 +241,7 @@ func TestHandlerCannotForgeQuarantine(t *testing.T) {
 	check(t, err)
 
 	msg := delivery(t, 0).Message
-	ack, err := pub.Publish(ctx, drafted.Destination, &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
+	ack, err := broker.Send(ctx, pub, drafted.Destination, msg)
 	check(t, err)
 
 	firstCtx, stopFirst := context.WithTimeout(ctx, 5*time.Second)

@@ -31,6 +31,7 @@ type SettlementRecorder struct {
 }
 
 func (r *SettlementRecorder) RecordTx(ctx context.Context, tx pgx.Tx, o Outcome) error {
+	o.DecidedAt = o.DecidedAt.UTC().Truncate(time.Microsecond)
 	mode := paymentstate.SettlementLocal
 	if r.publish != nil {
 		mode = paymentstate.SettlementEvents
@@ -51,7 +52,7 @@ func (r *SettlementRecorder) RecordTx(ctx context.Context, tx pgx.Tx, o Outcome)
 		"provider_charge_id": nullableText(o.ProviderChargeID),
 		"decline_code":       nullableText(o.DeclineCode),
 		"evidence_source":    o.EvidenceSource,
-		"decided_at":         o.DecidedAt.UTC(),
+		"decided_at":         o.DecidedAt,
 	})
 	if err != nil {
 		return err

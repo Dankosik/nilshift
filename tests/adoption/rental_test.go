@@ -83,7 +83,7 @@ func exerciseRental(t *testing.T, events bool) {
 	rejected.PaymentID, rejected.ReservationID, rejected.OrderID = uuid.NewV7().String(), uuid.NewV7().String(), uuid.NewV7().String()
 	gateway := rentalGateway{ready: make(chan struct{}, 1), resume: make(chan struct{})}
 	publication := payworker.Publication{Stream: "RENTALS", Encode: func(o payworker.Outcome) (event.Message, error) {
-		binding := event.Binding{Subject: "rentals.paid.v1", Source: "urn:rental:charges", Type: "rental.paid.v1", Schema: "urn:rental:paid:v1"}
+		binding := event.Subject("rentals.paid.v1")
 		return binding.Encode(o.EventID, o.ReservationID, 1, o.DecidedAt, []byte(o.PaymentID))
 	}}
 	_, err = db.Exec(ctx, `CREATE TABLE app.rental_ready(reservation_id uuid PRIMARY KEY,event_id uuid NOT NULL REFERENCES app.payment_facts(event_id));
@@ -172,7 +172,7 @@ func exerciseRental(t *testing.T, events bool) {
 		AND p.outcome_event_id IS NULL AND cardinality(j.errors)>0
 		AND NOT EXISTS (SELECT FROM app.rental_ready WHERE reservation_id=p.reservation_id)
 		AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=p.payment_id)
-		AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event_v1')=$2)`, rejected.PaymentID, publications)
+		AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event')=$2)`, rejected.PaymentID, publications)
 	if !events {
 		return
 	}
@@ -182,6 +182,6 @@ func exerciseRental(t *testing.T, events bool) {
 	stopNext := start(next)
 	defer stopNext()
 	pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT count(*)>=2 AND
-	 (SELECT count(*)=1 AND bool_and(state='available' AND attempt=0 AND args->>'destination'='RENTALS')
-	 FROM app.river_job WHERE kind='publish_event_v1') FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed'`)
+	 (SELECT count(*)=1 AND bool_and(state='available' AND attempt=0 AND args->>'stream'='RENTALS')
+	 FROM app.river_job WHERE kind='publish_event') FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed'`)
 }

@@ -13,15 +13,9 @@ import (
 const (
 	Destination = "ORDERS"
 	Subject     = "orders.drafted.v1"
-	Schema      = "urn:example:orders:drafted:v1"
 )
 
-var binding = event.Binding{
-	Subject: Subject,
-	Source:  "urn:example:orders",
-	Type:    "example.orders.drafted.v1",
-	Schema:  Schema,
-}
+var binding = event.Subject(Subject)
 
 func Encode(id string, at time.Time, payload *v1.OrderDrafted) (event.Message, error) {
 	if err := Validate(payload); err != nil {
@@ -31,33 +25,18 @@ func Encode(id string, at time.Time, payload *v1.OrderDrafted) (event.Message, e
 }
 
 func Decode(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
-	id, err := binding.Parse(m)
+	id, data, err := binding.Decode(m)
 	if err != nil {
 		return event.Identity{}, nil, err
 	}
-	payload, err := decodePayload(id, m.Data)
+	p, err := DecodePayload(id, data)
 	if err != nil {
 		return event.Identity{}, nil, err
 	}
-	return id, payload, nil
+	return id, p, nil
 }
 
-type BoundPublication interface {
-	BoundMessage(event.Binding) (event.Message, event.Identity, error)
-}
-
-func DecodePublication(pub BoundPublication) (*v1.OrderDrafted, error) {
-	if pub == nil {
-		return nil, event.ErrInvalid
-	}
-	m, id, err := pub.BoundMessage(binding)
-	if err != nil {
-		return nil, err
-	}
-	return decodePayload(id, m.Data)
-}
-
-func decodePayload(id event.Identity, data []byte) (*v1.OrderDrafted, error) {
+func DecodePayload(id event.Identity, data []byte) (*v1.OrderDrafted, error) {
 	payload := new(v1.OrderDrafted)
 	if id.Revision != 1 || id.CausationID != "" || proto.Unmarshal(data, payload) != nil ||
 		ValidateSnapshot(id.Entity, payload) != nil {

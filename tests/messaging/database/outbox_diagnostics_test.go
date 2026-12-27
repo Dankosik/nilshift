@@ -64,9 +64,9 @@ func TestOutboxCoverage(t *testing.T) {
 			AND expected_count=1 AND missing_count=1 FROM diagnostics.outbox_payments_coverage`
 		assert(t, reader, missing)
 		sql(t, db, `INSERT INTO app.river_job(queue,kind,max_attempts,args)
-			SELECT 'publish','publish_event_v1',1,jsonb_build_object('event_id',event_id,'destination','OTHER') FROM app.payment_facts`)
+			SELECT 'publish','publish_event',1,jsonb_build_object('event_id',event_id,'stream','OTHER') FROM app.payment_facts`)
 		assert(t, reader, missing)
-		sql(t, db, `UPDATE app.river_job SET args=args || '{"destination":"PAYMENTS"}'`)
+		sql(t, db, `UPDATE app.river_job SET args=args || '{"stream":"PAYMENTS"}'`)
 		assert(t, reader, "SELECT expected_count=1 AND missing_count=0 FROM diagnostics.outbox_payments_coverage")
 		assert(t, reader, "SELECT event_id IS NOT NULL FROM diagnostics.outbox_payments")
 		sql(t, db, `UPDATE app.river_job SET args=args || jsonb_build_object('event_id',repeat('-',36))`)
@@ -82,7 +82,7 @@ func TestOutboxCoverage(t *testing.T) {
 		db := connect(t, c.AdminDSN("invitations"))
 		reader := pgtest.DiagnosticReader(t, db, "outbox_invitations.sql")
 		sql(t, db, `INSERT INTO app.river_job(queue,kind,max_attempts,args,metadata)
-			VALUES ('publish','publish_event_v1',1,'{"destination":"INVITATIONS","payload_base64":"private_canary"}',
+			VALUES ('publish','publish_event',1,'{"stream":"INVITATIONS","data":"private_canary"}',
 				'{"publication":{"stream":"private_canary","sequence":"private_canary","duplicate":"private_canary"}}')`)
 		assert(t, reader, `SELECT to_jsonb(d)::text NOT LIKE '%private_canary%' FROM diagnostics.outbox_invitations d`)
 		sql(t, db, `UPDATE app.river_job SET args=args || jsonb_build_object('event_id', repeat('-',36))`)

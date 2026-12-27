@@ -64,7 +64,7 @@ func TestRedriveTxValidationAndClosedStates(t *testing.T) {
 			tx := &stubTx{
 				queryRow: func(context.Context, string, ...any) pgx.Row {
 					return stubRow{scan: func(dest ...any) error {
-						vals := []any{"audit", "ORDERS", "g1", uint64(1), "orders.drafted.v1", []byte(nil), []byte(nil), "", "", closedState}
+						vals := []any{"audit", "ORDERS", "g1", uint64(1), "orders.drafted.v1", []byte(nil), "", "", closedState, ""}
 						for i, v := range vals {
 							switch dst := dest[i].(type) {
 							case *string:

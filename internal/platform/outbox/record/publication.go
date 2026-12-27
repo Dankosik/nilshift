@@ -1,16 +1,13 @@
 package outbox
 
 import (
+	"context"
 	"crypto/sha256"
-	"encoding/base64"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
-	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/event"
@@ -18,125 +15,70 @@ import (
 )
 
 const (
-	Kind  = "publish_event_v1"
+	Kind  = "publish_event"
 	Queue = "publish"
 )
 
 var ErrInvalid = errors.New("publication_invalid")
 
-type PublishEventV1 struct {
-	EnvelopeVersion     int                 `json:"envelope_version"`
-	Destination         string              `json:"destination"`
-	EventID             string              `json:"event_id"`
-	Subject             string              `json:"subject"`
-	ImmutableAttributes map[string][]string `json:"immutable_attributes"`
-	PayloadBase64       string              `json:"payload_base64"`
-	PayloadSHA256       string              `json:"payload_sha256"`
-	ApprovedTraceparent string              `json:"approved_traceparent,omitempty"`
+type PublishEvent struct {
+	Stream  string `json:"stream"`
+	EventID string `json:"event_id"`
+	Data    []byte `json:"data"`
 }
 
-func (PublishEventV1) Kind() string { return Kind }
+func (PublishEvent) Kind() string                 { return Kind }
+func (PublishEvent) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: Queue} }
 
-func (PublishEventV1) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: Queue}
+type PublicationRef struct {
+	EventID string
+	JobID   int64
+	Digest  [sha256.Size]byte
 }
 
-func New(destination string, msg event.Message) (PublishEventV1, error) {
-	return newPublication(destination, msg, event.Parse)
+type Publication struct {
+	event.Identity
+	Stream  string
+	Ref     PublicationRef
+	Payload []byte
 }
 
-func newPublication(destination string, msg event.Message, parse func(event.Message) (event.Identity, error)) (PublishEventV1, error) {
-	id, err := parse(msg)
+func ValidStream(name string) bool {
+	return name != "" && strict.CleanText(name) && !strings.ContainsAny(name, ".*>/\\") && !strings.ContainsFunc(name, unicode.IsSpace)
+}
+
+func (j PublishEvent) Open(jobID int64) (Publication, error) {
+	id, data, err := event.Decode(j.Data)
+	if err != nil || jobID <= 0 || id.ID != j.EventID || !ValidStream(j.Stream) {
+		return Publication{}, ErrInvalid
+	}
+	return Publication{Identity: id, Stream: j.Stream, Ref: PublicationRef{EventID: id.ID, JobID: jobID, Digest: id.Digest}, Payload: data}, nil
+}
+
+func RecordTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], stream string, msg event.Message) (PublicationRef, error) {
+	if tx == nil || client == nil || !ValidStream(stream) {
+		return PublicationRef{}, ErrInvalid
+	}
+	id, err := event.Parse(msg)
 	if err != nil {
-		return PublishEventV1{}, ErrInvalid
+		return PublicationRef{}, ErrInvalid
 	}
-	if !ValidDestination(destination) || !producerHeaders(msg.Header, id.ID) {
-		return PublishEventV1{}, ErrInvalid
+	res, err := client.InsertTx(ctx, tx, PublishEvent{Stream: stream, EventID: id.ID, Data: msg.Data}, nil)
+	if err != nil {
+		return PublicationRef{}, err
 	}
-	headers := make(map[string][]string, len(msg.Header))
-	var traceparent string
-	for key, values := range msg.Header {
-		if key == "traceparent" {
-			traceparent = values[0]
-			continue
-		}
-		headers[key] = slices.Clone(values)
-	}
-	return PublishEventV1{
-		EnvelopeVersion:     1,
-		Destination:         destination,
-		EventID:             id.ID,
-		Subject:             msg.Subject,
-		ImmutableAttributes: headers,
-		PayloadBase64:       base64.StdEncoding.EncodeToString(msg.Data),
-		PayloadSHA256:       id.SHA256,
-		ApprovedTraceparent: traceparent,
-	}, nil
+	return PublicationRef{EventID: id.ID, JobID: res.Job.ID, Digest: id.Digest}, nil
 }
 
-func ValidDestination(name string) bool {
-	return name != "" && utf8.ValidString(name) && !strings.ContainsAny(name, ".*>/\\") &&
-		!strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
-}
-
-func producerHeaders(h map[string][]string, id string) bool {
-	for key := range h {
-		if !strings.HasPrefix(key, "ce-") && key != "Nats-Msg-Id" && key != "traceparent" {
-			return false
-		}
+func ReadRef(row pgx.Row) (PublicationRef, error) {
+	var ref PublicationRef
+	var digest []byte
+	if err := row.Scan(&ref.EventID, &ref.JobID, &digest); err != nil {
+		return PublicationRef{}, err
 	}
-	return len(h["ce-id"]) == 1 && h["ce-id"][0] == id
-}
-
-func (pub PublishEventV1) BindingDigest() [32]byte {
-	canonical := pub
-	canonical.ApprovedTraceparent = ""
-	h := sha256.New()
-	_ = json.MarshalWrite(h, &canonical, //nolint:errchkjson // PublishEventV1 contains only JSON-serializable fields
-		json.Deterministic(true),
-		json.FormatNilMapAsNull(true),
-		json.FormatNilSliceAsNull(true),
-		jsontext.EscapeForHTML(true),
-		jsontext.EscapeForJS(true),
-		jsontext.AllowInvalidUTF8(true),
-		jsontext.AllowDuplicateNames(true),
-	)
-	var sum [sha256.Size]byte
-	h.Sum(sum[:0])
-	return sum
-}
-
-func (pub PublishEventV1) Message() (event.Message, error) {
-	msg, _, err := pub.message(event.Parse)
-	return msg, err
-}
-
-func (pub PublishEventV1) BoundMessage(binding event.Binding) (event.Message, event.Identity, error) {
-	return pub.message(binding.Parse)
-}
-
-func (pub PublishEventV1) message(parse func(event.Message) (event.Identity, error)) (event.Message, event.Identity, error) {
-	if pub.EnvelopeVersion != 1 || !ValidDestination(pub.Destination) {
-		return event.Message{}, event.Identity{}, ErrInvalid
+	if len(digest) != sha256.Size || ref.JobID <= 0 || !event.ValidID(ref.EventID) {
+		return PublicationRef{}, ErrInvalid
 	}
-	data, err := base64.StdEncoding.Strict().DecodeString(pub.PayloadBase64)
-	if err != nil || strings.ContainsAny(pub.PayloadBase64, "\r\n") {
-		return event.Message{}, event.Identity{}, ErrInvalid
-	}
-	headers := make(map[string][]string, len(pub.ImmutableAttributes)+1)
-	for key, values := range pub.ImmutableAttributes {
-		if strict.EqualFoldASCII(key, "traceparent") {
-			return event.Message{}, event.Identity{}, ErrInvalid
-		}
-		headers[key] = slices.Clone(values)
-	}
-	if pub.ApprovedTraceparent != "" {
-		headers["traceparent"] = []string{pub.ApprovedTraceparent}
-	}
-	msg := event.Message{Subject: pub.Subject, Header: headers, Data: data}
-	id, err := parse(msg)
-	if err != nil || id.ID != pub.EventID || id.SHA256 != pub.PayloadSHA256 || !producerHeaders(headers, id.ID) {
-		return event.Message{}, event.Identity{}, ErrInvalid
-	}
-	return msg, id, nil
+	ref.Digest = [sha256.Size]byte(digest)
+	return ref, nil
 }

@@ -109,7 +109,7 @@ func TestStripeGap(t *testing.T) {
 		t.Fatal("final payment reopened")
 	}
 	check(t, f.db.QueryRow(ctx, `SELECT NOT EXISTS(TABLE app.webhook_events) AND (SELECT count(*) FROM app.payment_facts)=1
-		AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event_v1')=1`).Scan(&ok))
+		AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event')=1`).Scan(&ok))
 	if !ok {
 		t.Fatal("recovery invented a receipt or duplicated the effect")
 	}

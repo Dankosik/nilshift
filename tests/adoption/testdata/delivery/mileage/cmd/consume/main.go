@@ -20,7 +20,7 @@ func accumulate(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Ident
 
 func main() {
 	runner.Subscriber{
-		Owner: "mileage", ServiceName: "mileage", Stream: "SHIPMENTS", Subject: delivery.Move.Subject,
+		Owner: "mileage", ServiceName: "mileage", Stream: "SHIPMENTS", Subject: string(delivery.Move),
 		CheckAccess: func(ctx context.Context, p *pgxpool.Pool) error {
 			return inbox.CheckAccess(ctx, p, `SELECT has_table_privilege('app.trips','INSERT')
 			AND has_table_privilege('app.trips','SELECT') AND has_column_privilege('app.trips','metres','UPDATE')`)

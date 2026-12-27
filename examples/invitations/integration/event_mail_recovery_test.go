@@ -85,7 +85,7 @@ func TestMailRestoreAfterProviderAcceptance(t *testing.T) {
 	check(t, err)
 	original := inbox.Delivery{
 		LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: s.generation, Sequence: seq,
-		Message: event.Message{Subject: raw.Subject, Header: raw.Header, Data: raw.Data},
+		Message: event.Message{Subject: raw.Subject, Data: raw.Data},
 	}
 	deliveries, err := mailsub.New()
 	check(t, err)
@@ -95,7 +95,7 @@ func TestMailRestoreAfterProviderAcceptance(t *testing.T) {
 	expect(t, s.mailAdmin, "SELECT NOT EXISTS(TABLE app.mail_deliveries) AND NOT EXISTS(TABLE app.river_job)")
 	expect(t, s.mailAdmin, `SELECT i.stream_generation=$1 AND i.stream_sequence=$2 AND i.event_id=$3
 		AND i.logical_consumer=$4 AND d.delivery_id=$5 AND d.status='pending' AND d.provider_message_id IS NULL
-		FROM saved_inbox i JOIN saved_delivery d ON d.source_id::text=i.ce_subject
+		FROM saved_inbox i JOIN saved_delivery d ON d.source_id::text=i.entity_id
 		JOIN saved_job j ON j.id=d.river_job_id AND j.args->>'delivery_id'=d.delivery_id::text`,
 		s.generation, seq, eventID, mailsub.LogicalConsumer, delivery)
 	accepted, ok := s.mailSrv.byKey(delivery)
@@ -468,11 +468,9 @@ func (s *eventMailRecoverySuite) createAndPublish(t *testing.T, recipient string
 		}
 		return s.enqueueEvent(ctx, tx, invID)
 	}))
-	var eventID string
-	check(t, s.invAdmin.QueryRow(ctx, `SELECT args->>'event_id' FROM app.river_job
-		WHERE queue='publish' AND args#>>'{immutable_attributes,ce-subject,0}'=$1`, invID).Scan(&eventID))
+	_, eventID := invitationJob(t, s.invAdmin, invID)
 	done, errFn, stopRun := startBackground(t, ctx, func(runCtx context.Context) error {
-		return relayworker.Relay().RunWithPublisher(runCtx, s.invWorkerPool, s.publisher.Publish)
+		return broker.RunRelay(runCtx, s.invWorkerPool, relayworker.Relay(), nil, broker.Publish(s.publisher))
 	})
 	awaitSQLOrDone(t, ctx, s.invAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, `SELECT state='completed'
 		AND (metadata->'publication'->>'sequence')::bigint > 0 FROM app.river_job WHERE args->>'event_id'=$1`, eventID)
@@ -549,7 +547,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 		check(t, err)
 		deliv2 := inbox.Delivery{
 			LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: "g1", Sequence: seq2,
-			Message: event.Message{Subject: raw2.Subject, Header: raw2.Header, Data: raw2.Data}, Final: true,
+			Message: event.Message{Subject: raw2.Subject, Data: raw2.Data}, Final: true,
 		}
 		check(t, inbox.Transact(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
 			return inbox.CaptureTx(ctx, tx, deliv2, inbox.Exhausted)

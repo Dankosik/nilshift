@@ -67,13 +67,13 @@ func TestPublicationDecisions(t *testing.T) {
 			pool := openPool(t, pg, tc.owner+"_worker")
 			inserter, err := jobenqueue.NewInserter()
 			check(t, err)
-			bindings := make([]event.Binding, 0, len(tc.subjects))
+			bindings := make([]event.Subject, 0, len(tc.subjects))
 			for _, subject := range tc.subjects {
-				bindings = append(bindings, event.Binding{Subject: subject, Source: "urn:" + tc.owner, Type: subject, Schema: "urn:test:v1"})
+				bindings = append(bindings, event.Subject(subject))
 			}
 			type recordedPublication struct {
-				recording outbox.Recording
-				binding   event.Binding
+				recording outbox.PublicationRef
+				binding   event.Subject
 			}
 			recordings := make(map[string]recordedPublication)
 			save := func(ctx context.Context, tx pgx.Tx) error {
@@ -86,7 +86,7 @@ func TestPublicationDecisions(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					recorded, err := outbox.Record(ctx, tx, inserter, tc.stream, msg)
+					recorded, err := outbox.RecordTx(ctx, tx, inserter, tc.stream, msg)
 					if err != nil {
 						return err
 					}
@@ -99,9 +99,9 @@ func TestPublicationDecisions(t *testing.T) {
 			}
 			if tc.owner == "forwarder" {
 				assert(t, writer, "SELECT to_regrole('forwarder_app') IS NULL AND has_column_privilege('app.river_job','kind','UPDATE')")
-				var samples map[string]event.Message
-				check(t, json.Unmarshal(read(t, "../../compatibility/events/drafted.json"), &samples))
-				d := inbox.Delivery{Message: samples["current"], LogicalConsumer: "forward", Stream: "ORDERS", Generation: "g1", Sequence: 1}
+				input, err := event.Subject("orders.drafted.v1").Encode(uuid.NewV7().String(), "order", 1, time.Now(), []byte("order"))
+				check(t, err)
+				d := inbox.Delivery{Message: input, LogicalConsumer: "forward", Stream: "ORDERS", Generation: "g1", Sequence: 1}
 				handler := inbox.Handle(func(m event.Message) (event.Identity, followUp, error) {
 					id, err := event.Parse(m)
 					return id, followUp{EventID: id.ID}, err
@@ -131,9 +131,6 @@ func TestPublicationDecisions(t *testing.T) {
 			}
 			assertSQL(t, ctx, admin, `SELECT (SELECT count(*)=1 FROM app.accepted) AND
 				(SELECT count(*)=$1 FROM app.river_job WHERE queue='publish')`, len(bindings))
-			for _, recorded := range recordings {
-				checkStoredPublication(t, ctx, admin, pool, recorded.recording, recorded.binding)
-			}
 
 			type published struct {
 				stream, subject string
@@ -149,14 +146,18 @@ func TestPublicationDecisions(t *testing.T) {
 			}
 			jobs.Register(registry, outbox.Queue, 1, &relay.Worker{
 				Pool: pool,
-				Policy: relay.VerifyRecordedPublication(func(_ context.Context, _ *pgxpool.Pool, id int64, pub outbox.PublishEventV1) error {
-					return recordings[pub.EventID].recording.Match(id, pub)
-				}),
+				Verify: func(_ context.Context, _ *pgxpool.Pool, pub outbox.Publication) error {
+					recorded := recordings[pub.ID]
+					if recorded.recording != pub.Ref || pub.Stream != tc.stream || pub.Subject != string(recorded.binding) || pub.Entity != "1" || pub.Revision != 1 {
+						return outbox.ErrInvalid
+					}
+					return nil
+				},
 				Publish: func(_ context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
 					mu.Lock()
 					defer mu.Unlock()
 					nextSeq++
-					sent[msg.Header.Get("ce-id")] = published{stream, msg.Subject, bytes.Clone(msg.Data), nextSeq}
+					sent[msg.Header.Get("Nats-Msg-Id")] = published{stream, msg.Subject, bytes.Clone(msg.Data), nextSeq}
 					return &js.PubAck{Stream: stream, Sequence: nextSeq}, nil
 				},
 			})
@@ -175,7 +176,7 @@ func TestPublicationDecisions(t *testing.T) {
 			rows, err := admin.Query(ctx, `SELECT args,(metadata->'publication'->>'sequence')::bigint FROM app.river_job WHERE queue='publish'`)
 			check(t, err)
 			type confirmation struct {
-				Publication outbox.PublishEventV1
+				Publication outbox.PublishEvent
 				Sequence    uint64
 			}
 			confirmations, err := pgx.CollectRows(rows, pgx.RowToStructByPos[confirmation])
@@ -184,62 +185,15 @@ func TestPublicationDecisions(t *testing.T) {
 				t.Fatalf("got %d publication confirmations for %d bindings", len(confirmations), len(bindings))
 			}
 			for _, c := range confirmations {
-				msg, err := c.Publication.Message()
+				id, _, err := event.Decode(c.Publication.Data)
 				check(t, err)
 				got, ok := sent[c.Publication.EventID]
 				if !ok || c.Sequence == 0 || c.Sequence != got.seq || got.stream != tc.stream ||
-					got.subject != msg.Subject || !bytes.Equal(got.data, msg.Data) {
+					got.subject != id.Subject || !bytes.Equal(got.data, c.Publication.Data) {
 					t.Fatalf("job confirmation %+v differs from published record %+v", c, got)
 				}
 			}
 		})
-	}
-}
-
-func checkStoredPublication(t *testing.T, ctx context.Context, admin *pgx.Conn, worker *pgxpool.Pool, recorded outbox.Recording, binding event.Binding) {
-	t.Helper()
-	check(t, pgx.BeginFunc(ctx, worker, func(tx pgx.Tx) error {
-		pub, err := recorded.Load(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if pub.EventID != recorded.EventID {
-			t.Fatal("loaded another publication")
-		}
-		bound, id, err := recorded.LoadBound(ctx, tx, binding)
-		if err != nil {
-			return err
-		}
-		if bound.EventID != recorded.EventID || id.ID != recorded.EventID || id.Entity != "1" || id.Revision != 1 {
-			t.Fatalf("loaded unexpected publication %q and identity %+v", bound.EventID, id)
-		}
-		wrong := binding
-		wrong.Type += ".other"
-		if _, _, err := recorded.LoadBound(ctx, tx, wrong); !errors.Is(err, outbox.ErrInvalid) {
-			t.Fatalf("load with wrong binding returned %v", err)
-		}
-		return nil
-	}))
-	for query, want := range map[string]error{
-		"UPDATE app.river_job SET queue='other' WHERE id=$1":                                      outbox.ErrInvalid,
-		"UPDATE app.river_job SET kind='other' WHERE id=$1":                                       outbox.ErrInvalid,
-		`UPDATE app.river_job SET args=args||'{"destination":"OTHER"}'::jsonb WHERE id=$1`:        outbox.ErrInvalid,
-		`UPDATE app.river_job SET args=args||'{"approved_traceparent":"bad"}'::jsonb WHERE id=$1`: outbox.ErrInvalid,
-		"DELETE FROM app.river_job WHERE id=$1":                                                   pgx.ErrNoRows,
-	} {
-		tx, err := admin.Begin(ctx)
-		check(t, err)
-		_, err = tx.Exec(ctx, query, recorded.JobID)
-		check(t, err)
-		_, err = recorded.Load(ctx, tx)
-		_, _, boundErr := recorded.LoadBound(ctx, tx, binding)
-		check(t, postgres.Rollback(ctx, tx))
-		if !errors.Is(err, want) {
-			t.Fatalf("load after %s returned %v, want %v", query, err, want)
-		}
-		if !errors.Is(boundErr, want) {
-			t.Fatalf("bound load after %s returned %v, want %v", query, boundErr, want)
-		}
 	}
 }
 

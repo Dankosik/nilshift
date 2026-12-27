@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
@@ -18,6 +19,7 @@ import (
 	"example.com/backend/internal/platform/outbox/relay"
 	payments "example.com/backend/internal/platform/paymentschema"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -43,7 +45,7 @@ func TestPaymentsRelayReadiness(t *testing.T) {
 	)
 	r := payrelay.Relay()
 	exec(revoke)
-	if err := r.Run(ctx, relay.Config{Postgres: c.Config("payments_worker")}); !errors.Is(err, jobs.ErrAccess) {
+	if err := r.Command("").Run(ctx, relay.Config{Postgres: c.Config("payments_worker")}); !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("periodic scheduling denied before broker configuration = %v, want access failure", err)
 	}
 	exec(grant)
@@ -62,7 +64,7 @@ func TestPaymentsRelayReadiness(t *testing.T) {
 		}
 		return checkMode(ctx, pool)
 	}
-	r.BeforeIntake = func(startup context.Context, ready func(context.Context) bool) error {
+	before := func(startup context.Context, ready func(context.Context) bool) error {
 		if deadline, ok := startup.Deadline(); !ok || !deadline.Equal(accessDeadline) {
 			return errors.New("River startup did not share the mode check deadline")
 		}
@@ -70,7 +72,7 @@ func TestPaymentsRelayReadiness(t *testing.T) {
 		return nil
 	}
 	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error {
-		return r.RunWithPublisher(ctx, pool, publish)
+		return broker.RunRelay(ctx, pool, r, before, publish)
 	})
 	awaitSQLOrDone(t, ctx, db, done, runErr, 15*time.Second, 25*time.Millisecond,
 		`SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND attempt=0)`)
@@ -82,9 +84,18 @@ func TestPaymentsRelayReadiness(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if !ready(ctx) {
-		t.Fatal("relay not ready with events mode and periodic scheduling")
-	}
+	_, err = backoff.Retry(ctx, func() (struct{}, error) {
+		select {
+		case <-done:
+			return struct{}{}, backoff.Permanent(errors.New("relay stopped before readiness"))
+		default:
+		}
+		if !ready(ctx) {
+			return struct{}{}, errors.New("relay not ready with events mode and periodic scheduling")
+		}
+		return struct{}{}, nil
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(25*time.Millisecond)))
+	check(t, err)
 	exec("UPDATE app.settlement_mode SET mode='local'")
 	if ready(ctx) {
 		t.Fatal("events relay ready in local mode")

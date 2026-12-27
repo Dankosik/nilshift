@@ -81,15 +81,14 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 		check(t, pgx.BeginFunc(ctx, writer, func(tx pgx.Tx) error {
 			return recordInv(ctx, tx, invID)
 		}))
-		check(t, invAdmin.QueryRow(ctx, `SELECT id, args->>'event_id' FROM app.river_job
-			WHERE queue='publish' AND args#>>'{immutable_attributes,ce-subject,0}'=$1`, invID).Scan(&jobID, &eventID))
+		jobID, eventID = invitationJob(t, invAdmin, invID)
 		return invID, eventID, jobID
 	}
 
 	deliverAndStop := func(t *testing.T, cfg relay.Config, jobID int64) {
 		t.Helper()
 		done, errFn, stopRun := startBackground(t, ctx, func(runCtx context.Context) error {
-			return relayworker.Relay().Run(runCtx, cfg)
+			return relayworker.Relay().Command("").Run(runCtx, cfg)
 		})
 		awaitSQLOrDone(t, ctx, invAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, `SELECT state='completed' AND metadata->'publication'->>'stream'='INVITATIONS'
 			AND (metadata->'publication'->>'sequence')::bigint > 0 FROM app.river_job WHERE id=$1`, jobID)
@@ -126,7 +125,7 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 		}()
 		deniedCfg := baseCfg
 		deniedCfg.JetStream.URL = "tls://" + ln.Addr().String()
-		if runErr := relayworker.Relay().Run(ctx, deniedCfg); !errors.Is(runErr, jobs.ErrAccess) {
+		if runErr := relayworker.Relay().Command("").Run(ctx, deniedCfg); !errors.Is(runErr, jobs.ErrAccess) {
 			t.Fatalf("Run with revoked river_queue grant = %v, want jobs.ErrAccess", runErr)
 		}
 		if dialed.Load() {
@@ -154,7 +153,7 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 			Owner:       "audit",
 			ServiceName: "audit",
 			Stream:      contract.Stream,
-			Subject:     contract.Created.Subject,
+			Subject:     string(contract.Created),
 			CheckAccess: func(checkCtx context.Context, pool *pgxpool.Pool) error {
 				_, err := pool.Exec(checkCtx, "SELECT event_id, invitation_id FROM app.invitation_created LIMIT 0")
 				return err

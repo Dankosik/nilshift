@@ -761,7 +761,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Completed River attempt outcomes across mail (mail_send_v1), payments (payment_settle_v1), publish Outbox (publish_event_v1), and local queues. Inspect river attempt logs for exact bounded reason and overdue_ms.",
+      "description": "Completed River attempt outcomes across mail (mail_send_v1), payments (payment_settle_v1), publish Outbox (publish_event), and local queues. Inspect river attempt logs for exact bounded reason and overdue_ms.",
       "fieldConfig": {
         "defaults": {
           "unit": "ops"

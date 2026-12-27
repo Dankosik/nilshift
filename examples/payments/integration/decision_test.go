@@ -68,7 +68,7 @@ func TestPaymentDecisions(t *testing.T) {
 				var settled bool
 				check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.dispatch_count=1 AND p.inquiry_count=1
 					AND j.state='scheduled' AND p.outcome_event_id=f.event_id
-					AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event_v1' AND args->>'event_id'=f.event_id::text)=$2
+					AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event' AND args->>'event_id'=f.event_id::text)=$2
 					FROM app.payments p JOIN app.payment_facts f USING(payment_id)
 					JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id, wantPublications).Scan(&settled))
 				if charges, inquiries := gw.counts(id); !settled || charges != 0 || inquiries != 1 {
@@ -179,7 +179,7 @@ func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jo
 	var once bool
 	check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.outcome_event_id=$2 AND p.river_job_id=$3 AND p.inquiry_count=$6
 		AND (SELECT count(*)=1 AND bool_and(event_id=$2 AND evidence_source=$4) FROM app.payment_facts WHERE payment_id=$1)
-		AND (SELECT count(*)=$5 FROM app.river_job WHERE kind='publish_event_v1' AND args->>'event_id'=$2::uuid::text)
+		AND (SELECT count(*)=$5 FROM app.river_job WHERE kind='publish_event' AND args->>'event_id'=$2::uuid::text)
 		AND NOT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$1)
 		FROM app.payments p WHERE payment_id=$1`, id, decision.EventID, jobID, winner, wantPublications, wantInquiryCount).Scan(&once))
 	if !once {

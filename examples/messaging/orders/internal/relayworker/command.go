@@ -6,16 +6,16 @@ import (
 	"example.com/backend/internal/platform/outbox/relay"
 )
 
-func Relay(register func(*relay.Worker) *jobs.Registry) relay.Runner {
-	return relay.Runner{
+func Relay(register func(*relay.Worker) *jobs.Registry) relay.Setup {
+	return relay.Setup{
 		Owner:       "orders",
 		ServiceName: "orders-worker",
 		CheckAccess: obligation.CheckAccess,
-		Policy:      relay.VerifyRecordedPublication(obligation.Check),
+		Verify:      obligation.Check,
 		Register:    register,
 	}
 }
 
 func Main(register func(*relay.Worker) *jobs.Registry) {
-	Relay(register).Main("examples/messaging/orders/etc/orders-worker.yaml")
+	Relay(register).Command("examples/messaging/orders/etc/orders-worker.yaml").Main()
 }

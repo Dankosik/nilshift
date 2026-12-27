@@ -11,8 +11,8 @@ SELECT
     count(*) FILTER (WHERE j.id IS NULL) AS missing_count
 FROM app.draft_request AS p
 LEFT JOIN app.river_job AS j
-    ON j.id = p.publication_job_id AND j.queue = 'publish' AND j.kind = 'publish_event_v1'
-    AND j.args ->> 'destination' = 'ORDERS' AND j.args ->> 'event_id' = p.event_id::text;
+    ON j.id = p.publication_job_id AND j.queue = 'publish' AND j.kind = 'publish_event'
+    AND j.args ->> 'stream' = 'ORDERS' AND j.args ->> 'event_id' = p.event_id::text;
 
 CREATE OR REPLACE VIEW diagnostics.outbox_orders WITH (security_barrier = true) AS
 SELECT
@@ -35,7 +35,7 @@ FROM app.river_job AS j
 JOIN app.draft_request AS p ON p.publication_job_id = j.id
 WHERE
     j.queue = 'publish'
-    AND j.kind = 'publish_event_v1'
+    AND j.kind = 'publish_event'
     AND (
         j.state <> 'completed'
         OR j.metadata -> 'publication' ->> 'stream' IS DISTINCT FROM 'ORDERS'

@@ -104,7 +104,7 @@ func TestInvitationsRestoreAfterMailApplied(t *testing.T) {
 	expect(t, s.invAdmin, `SELECT NOT EXISTS(TABLE app.request_receipt)
 		AND NOT EXISTS(TABLE app.invitations) AND NOT EXISTS(TABLE app.river_job)`)
 	expect(t, s.mailAdmin, `SELECT event_id=$1 AND stream_generation=$2 AND stream_sequence=$3
-		AND ce_subject=$4 FROM app.inbox`, eventID, s.generation, seq, id)
+		AND entity_id=$4 FROM app.inbox`, eventID, s.generation, seq, id)
 	blocked := post(t, s.apiServer, payload)
 	blocked.Header.Set("Authorization", "Bearer "+s.adminToken)
 	blocked.Header.Set("Idempotency-Key", `"`+key+`"`)
@@ -114,7 +114,7 @@ func TestInvitationsRestoreAfterMailApplied(t *testing.T) {
 		AND r.http_status=201 AND j.args->>'event_id'=$2 AND j.state='completed'
 		AND (j.metadata->'publication'->>'sequence')::bigint=$3
 		FROM saved_receipt r JOIN saved_invitation i ON i.id=$4 AND i.team_id=r.tenant_id AND i.created_by=r.principal_id
-		JOIN saved_publication j ON j.args#>>'{immutable_attributes,ce-subject,0}'=i.id::text`, key, eventID, seq, id)
+		JOIN saved_publication j ON j.args->>'event_id'=$2`, key, eventID, seq, id)
 	_, err = s.invAdmin.Exec(ctx, `INSERT INTO app.invitations TABLE saved_invitation;
 		INSERT INTO app.request_receipt TABLE saved_receipt;
 		INSERT INTO app.river_job TABLE saved_publication`)

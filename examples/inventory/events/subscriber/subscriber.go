@@ -51,12 +51,7 @@ const (
 )
 
 var (
-	PaymentOutcome = event.Binding{
-		Subject: "payments.outcome.v1",
-		Source:  "urn:example:payments",
-		Type:    "example.payments.outcome.v1",
-		Schema:  "urn:example:payments:outcome:v1",
-	}
+	PaymentOutcome = event.Subject("payments.outcome.v1")
 
 	ErrConfig = inbox.ErrConfig
 	ErrAccess = inbox.ErrAccess

@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,7 +22,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 	"github.com/riverqueue/river"
 	"google.golang.org/protobuf/proto"
@@ -511,13 +509,13 @@ func (e *sagaEnv) assertInboxRow(t *testing.T, ctx context.Context, eventID, res
 		ceSubject string
 		seq       uint64
 	)
-	if err := e.invAdmin.QueryRow(ctx, `SELECT ce_subject, stream_sequence
+	if err := e.invAdmin.QueryRow(ctx, `SELECT entity_id, stream_sequence
 		FROM app.inbox WHERE logical_consumer = $1 AND event_id = $2`,
 		subscriber.LogicalConsumer, eventID).Scan(&ceSubject, &seq); err != nil {
 		t.Fatalf("missing app.inbox row for %s: %v", eventID, err)
 	}
 	if ceSubject != resID.String() || seq == 0 {
-		t.Fatalf("unexpected app.inbox row for %s: ce_subject=%q seq=%d", eventID, ceSubject, seq)
+		t.Fatalf("unexpected app.inbox row for %s: entity_id=%q seq=%d", eventID, ceSubject, seq)
 	}
 	return seq
 }
@@ -543,7 +541,7 @@ func (e *sagaEnv) assertPaymentRows(t *testing.T, ctx context.Context, paymentID
 		(SELECT count(*) FROM app.payment_facts WHERE payment_id = $1),
 		(SELECT count(*) FROM app.river_job j
 		 JOIN app.payments p ON p.outcome_event_id::text = j.args->>'event_id'
-		 WHERE j.queue = 'publish' AND j.kind = 'publish_event_v1' AND p.payment_id = $1)`, paymentID).Scan(&gotStatus, &facts, &outboxCnt); err != nil {
+		 WHERE j.queue = 'publish' AND j.kind = 'publish_event' AND p.payment_id = $1)`, paymentID).Scan(&gotStatus, &facts, &outboxCnt); err != nil {
 		t.Fatal(err)
 	}
 	if gotStatus != wantStatus || facts != wantFacts || outboxCnt != wantOutbox {
@@ -621,9 +619,7 @@ func (e *sagaEnv) publishMissedRelease(t *testing.T, ctx context.Context, sku st
 		t.Fatal(err)
 	}
 	defer pubClient.Conn.Close()
-	ack, err := pubClient.Publish(ctx, subscriber.Stream, &nats.Msg{
-		Subject: msg.Subject, Header: msg.Header, Data: msg.Data,
-	})
+	ack, err := broker.Send(ctx, pubClient, subscriber.Stream, msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,23 +680,30 @@ func (e *sagaEnv) testPaymentContract(t *testing.T) {
 		{"decline_on_success", "invalid"},
 	} {
 		d.Sequence = uint64(i + 1)
-		d.Message = msg
-		d.Message.Header = maps.Clone(msg.Header)
+
+		meta, body, err := event.Decode(msg.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
 		switch tc.change {
 		case "entity":
-			d.Message.Header["ce-subject"] = []string{uuid.NewV7().String()}
+			meta.Entity = uuid.NewV7().String()
 		case "schema":
-			d.Message.Header["ce-dataschema"] = []string{"urn:example:payments:outcome:v2"}
+			meta.Subject = "payments.outcome.v2"
 		case "decline_on_success":
 			var pb v1.PaymentOutcome
-			if err := proto.Unmarshal(msg.Data, &pb); err != nil {
+			if err := proto.Unmarshal(body, &pb); err != nil {
 				t.Fatal(err)
 			}
 			pb.DeclineCode = "insufficient_funds"
-			d.Message.Data, err = proto.Marshal(&pb)
+			body, err = proto.Marshal(&pb)
 			if err != nil {
 				t.Fatal(err)
 			}
+		}
+		d.Message, err = event.Subject(meta.Subject).Encode(meta.ID, meta.Entity, meta.Revision, meta.OccurredAt, body)
+		if err != nil {
+			t.Fatal(err)
 		}
 		if err := inbox.Process(ctx, e.invWorkerPool, d, apply); !errors.Is(err, inbox.ErrQuarantined) {
 			t.Fatalf("%s: expected quarantine, got %v", tc.change, err)
@@ -849,7 +852,7 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 		e.assertPaymentRows(t, ctx, p1, "processing", 0, 0)
 		assertSignal(t, e.payAdmin, `SELECT last_error_code='payment_review' AND poll_until IS NULL AND inquiry_count=$2
 			AND provider_name=$3 AND provider_charge_id=$4 AND river_job_id=$5 AND outcome_event_id IS NULL
-			AND NOT EXISTS (SELECT FROM app.river_job WHERE kind='publish_event_v1')
+			AND NOT EXISTS (SELECT FROM app.river_job WHERE kind='publish_event')
 			FROM app.payments WHERE payment_id=$1`, p1, i+1, provName, chargeID, originalJob)
 		e.assertNoDecision(t, ctx, e.tenant, r1.ID)
 		e.assertStock(t, ctx, e.tenant, sku, 1, 0)
@@ -928,7 +931,7 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 		e.tenant, r1.ID, orderID, eventID, seq)
 
 	if _, err := e.payAdmin.Exec(ctx, `DELETE FROM app.river_job
-		WHERE state = 'completed' AND queue = 'publish' AND kind = 'publish_event_v1'
+		WHERE state = 'completed' AND queue = 'publish' AND kind = 'publish_event'
 		AND args->>'event_id' = $1`, eventID.String()); err != nil {
 		t.Fatal(err)
 	}
@@ -1054,7 +1057,7 @@ func (e *sagaEnv) testStopAfterReleaseCommitBeforeAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cons, err := jsClient.Bind(ctx, jetstream.ConsumerSpec{Stream: subscriber.Stream, Durable: subscriber.DefaultDurable, Subject: subscriber.PaymentOutcome.Subject, HandlerBudget: inbox.HandlerBudget})
+	cons, err := jsClient.Bind(ctx, jetstream.ConsumerSpec{Stream: subscriber.Stream, Durable: subscriber.DefaultDurable, Subject: string(subscriber.PaymentOutcome), HandlerBudget: inbox.HandlerBudget})
 	if err != nil {
 		jsClient.Conn.Close()
 		t.Fatal(err)
@@ -1079,7 +1082,7 @@ func (e *sagaEnv) testStopAfterReleaseCommitBeforeAck(t *testing.T) {
 		Stream:          md.Stream,
 		Generation:      "g1",
 		Sequence:        md.Sequence.Stream,
-		Message:         event.Message{Subject: rawMsg.Subject(), Header: rawMsg.Headers(), Data: rawMsg.Data()},
+		Message:         event.Message{Subject: rawMsg.Subject(), Data: rawMsg.Data()},
 	}
 	apply, err := subscriber.NewApply(e.sagaPrincipal, subscriber.AuthorizePrincipal(e.sagaPrincipal))
 	if err != nil {
@@ -1204,7 +1207,7 @@ func (e *sagaEnv) testStaleR1OutcomeAfterR2TakesUnit(t *testing.T) {
 	origDelivery := inbox.Delivery{
 		LogicalConsumer: subscriber.LogicalConsumer, Stream: subscriber.Stream,
 		Generation: "g1", Sequence: origSeq,
-		Message: event.Message{Subject: origRaw.Subject, Header: origRaw.Header, Data: origRaw.Data},
+		Message: event.Message{Subject: origRaw.Subject, Data: origRaw.Data},
 	}
 	if err := inbox.Process(ctx, e.invWorkerPool, origDelivery, apply); err != nil {
 		t.Fatalf("stale exact redelivery of R1 failed: %v", err)
@@ -1245,9 +1248,7 @@ func (e *sagaEnv) testStaleR1OutcomeAfterR2TakesUnit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pubClient.Publish(ctx, subscriber.Stream, &nats.Msg{
-			Subject: msg.Subject, Header: msg.Header, Data: msg.Data,
-		}); err != nil {
+		if _, err := broker.Send(ctx, pubClient, subscriber.Stream, msg); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1446,7 +1447,7 @@ func (e *sagaEnv) testInboxQuarantineRedriveMissedRelease(t *testing.T) {
 	}
 	original := inbox.Delivery{
 		LogicalConsumer: subscriber.LogicalConsumer, Stream: subscriber.Stream, Generation: "g1", Sequence: seq,
-		Message: event.Message{Subject: raw.Subject, Header: raw.Header, Data: raw.Data},
+		Message: event.Message{Subject: raw.Subject, Data: raw.Data},
 	}
 	if err := inbox.Transact(ctx, e.invWorkerPool, func(tx pgx.Tx) error {
 		return inbox.CaptureTx(ctx, tx, original, inbox.Missing)
@@ -1464,7 +1465,7 @@ func (e *sagaEnv) testInboxQuarantineRedriveMissedRelease(t *testing.T) {
 	e.assertNoDecision(t, ctx, e.tenant, r1.ID)
 	e.assertStock(t, ctx, e.tenant, sku, 1, 0)
 	assertSignal(t, e.invRO, `SELECT q.quarantine_id = $4 AND q.failure_code = 'missing' AND q.resolution_state = 'investigating'
-		AND NOT (to_jsonb(q) ?| ARRAY['original_headers', 'original_payload'])
+		AND NOT (to_jsonb(q) ?| ARRAY['original_payload'])
 		FROM diagnostics.inbox_quarantine q
 		WHERE q.logical_consumer = $1 AND q.stream = 'PAYMENTS' AND q.stream_generation = 'g1'
 		  AND q.event_id = $2 AND q.stream_sequence = $3`,
@@ -1522,7 +1523,7 @@ func (e *sagaEnv) testSubscriberStartupConnectionCleanup(t *testing.T) {
 		Owner:       "inventory",
 		ServiceName: "inventory-subscriber",
 		Stream:      subscriber.Stream,
-		Subject:     subscriber.PaymentOutcome.Subject,
+		Subject:     string(subscriber.PaymentOutcome),
 		CheckAccess: subscriber.CheckStockAccess,
 		Apply:       subscriber.NewConsumerApply,
 	}

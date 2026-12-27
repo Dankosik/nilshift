@@ -70,5 +70,5 @@ The provider controls the format of an incoming notification. Retain the verifie
 
 Products control the events they publish to other services.
 
-* **Immutable occurrences:** Events carry a stable occurrence identity, original occurrence timestamp, versioned schema metadata, and immutable binary Protobuf payload bytes preserved verbatim across retries and redrives.
-* **Reader-first evolution:** Deploy compatible decoders before enabling writers of new schemas, and keep older readers alive while retries, quarantines, or backup restores can still deliver older payloads. Introduce a new versioned subject or event type for breaking semantic changes.
+* **Immutable occurrences.** A versioned subject selects one Protobuf payload contract. A shared Protobuf envelope carries that subject, occurrence and entity identities, a timestamp, optional revision and causation, and the encoded payload. Consumers compare the delivered subject with the envelope and validate the domain fields. Replay preserves the complete original bytes.
+* **Reader-first evolution:** Deploy compatible decoders before enabling writers of new schemas, and keep older readers alive while retries, quarantines, or backup restores can still deliver older payloads. Introduce a new versioned subject for breaking semantic changes.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
 
 	"example.com/backend/examples/messaging/audit/internal/consumer"
 	"example.com/backend/examples/messaging/internal/drafted"
@@ -20,6 +21,8 @@ import (
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -76,6 +79,28 @@ func verify(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	if !ok {
 		t.Fatalf("assertion failed: %s", sql)
 	}
+}
+
+func TestRedriveTraceLink(t *testing.T) {
+	_, pool := provisionAudit(t)
+	spans := oteltest.RecordSpans(t)
+	ctx, first := otel.Tracer("audit").Start(t.Context(), "receive")
+	d := newDelivery(t, 1, uuid.New().String())
+	check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error { return inbox.CaptureTx(ctx, tx, d, inbox.Exhausted) }))
+	first.End()
+	var id uuid.UUID
+	check(t, pool.QueryRow(t.Context(), "SELECT quarantine_id FROM app.inbox_quarantine").Scan(&id))
+	check(t, inbox.Redrive(t.Context(), pool, id, consumer.Handler()))
+	for _, span := range spans.Ended() {
+		if span.Name() != "inbox.redrive" {
+			continue
+		}
+		if span.Parent().IsValid() || len(span.Links()) != 1 || span.Links()[0].SpanContext.SpanID() != first.SpanContext().SpanID() {
+			t.Fatal("redrive lost original delivery link")
+		}
+		return
+	}
+	t.Fatal("missing redrive span")
 }
 
 func TestRedriveTx(t *testing.T) {
@@ -193,7 +218,7 @@ func TestRedriveTx(t *testing.T) {
 		verify(t, pool, `SELECT (SELECT count(*)=2 FROM app.inbox_quarantine
 			WHERE quarantine_id IN ($1,$2) AND resolution_state='resolved_redriven')
 			AND (SELECT count(*)=2 FROM app.audit_entry WHERE event_id IN ($3,$4))`,
-			firstCase, secondCase, first.Message.Header["ce-id"][0], second.Message.Header["ce-id"][0])
+			firstCase, secondCase, broker.ID(t, first.Message), broker.ID(t, second.Message))
 	})
 
 	t.Run("panic_in_effect_rolls_back_receipt_and_keeps_case_open", func(t *testing.T) {
@@ -317,7 +342,7 @@ func TestRedriveTx(t *testing.T) {
 		d1 := newDelivery(t, 5, uuid.New().String())
 		check(t, inbox.Process(ctx, pool, d1, handler))
 
-		eventID := d1.Message.Header["ce-id"][0]
+		eventID := broker.ID(t, d1.Message)
 		conflictMsg, err := drafted.Encode(eventID, time.Now(), &v1.OrderDrafted{
 			DraftId: uuid.New().String(), ProductId: uuid.New().String(), Quantity: new(int32(9)),
 			AmountMinor: new(int64(900)), Currency: "USD", OfferRevision: new(int64(2)),
@@ -345,7 +370,14 @@ func TestRedriveTx(t *testing.T) {
 		d := newDelivery(t, 9, uuid.New().String())
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 		err := inbox.Redrive(ctx, pool, qID, inbox.Handle(func(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
-			m.Header["ce-time"] = []string{"2024-01-02T03:04:05.123456Z"}
+			id, p, err := drafted.Decode(m)
+			if err != nil {
+				return id, nil, err
+			}
+			m, err = drafted.Encode(id.ID, id.OccurredAt.Add(time.Second), p)
+			if err != nil {
+				return id, nil, err
+			}
 			return drafted.Decode(m)
 		}, consumer.Record))
 		if !errors.Is(err, inbox.ErrConflict) {

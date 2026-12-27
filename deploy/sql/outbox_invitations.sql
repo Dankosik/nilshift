@@ -26,8 +26,8 @@ SELECT
 FROM app.river_job AS j
 WHERE
     j.queue = 'publish'
-    AND j.kind = 'publish_event_v1'
-    AND j.args ->> 'destination' = 'INVITATIONS'
+    AND j.kind = 'publish_event'
+    AND j.args ->> 'stream' = 'INVITATIONS'
     AND (
         j.state <> 'completed'
         OR j.metadata -> 'publication' ->> 'stream' IS DISTINCT FROM 'INVITATIONS'

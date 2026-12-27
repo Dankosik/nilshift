@@ -5,14 +5,13 @@ package resilience_test
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgerrcode"
@@ -81,7 +80,7 @@ func TestInboxCommitSignals(t *testing.T) {
 
 	send := func(m event.Message, seq uint64) {
 		t.Helper()
-		ack, err := publisher.JS.PublishMsg(ctx, &nats.Msg{Subject: m.Subject, Header: m.Header, Data: m.Data})
+		ack, err := publisher.JS.PublishMsg(ctx, &nats.Msg{Subject: m.Subject, Data: m.Data})
 		requireSubscriber(t, err)
 		if ack.Duplicate || ack.Sequence != seq {
 			t.Fatalf("publication at %d: %+v", seq, ack)
@@ -110,10 +109,12 @@ func TestInboxCommitSignals(t *testing.T) {
 	signals, err := observer.Conn.SubscribeSync("$JS.ACK." + streamName + "." + durable + ".>")
 	requireSubscriber(t, err)
 	requireSubscriber(t, observer.Conn.FlushWithContext(ctx))
-	var samples map[string]event.Message
-	raw, err := os.ReadFile("../compatibility/events/drafted.json")
+	first, err := rehearsal.Draft(uuid.NewV7().String(), 2)
 	requireSubscriber(t, err)
-	requireSubscriber(t, json.Unmarshal(raw, &samples))
+	conflict, err := rehearsal.Draft(broker.ID(t, first), 4)
+	requireSubscriber(t, err)
+	fresh, err := rehearsal.Draft(uuid.NewV7().String(), 1)
+	requireSubscriber(t, err)
 	receive := func(code, want string, attempts uint64, pending int) {
 		t.Helper()
 		run, stop := context.WithTimeout(ctx, 7*time.Second)
@@ -167,7 +168,7 @@ func TestInboxCommitSignals(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	send(samples["legacy"], 1)
+	send(first, 1)
 	receive(pgerrcode.SerializationFailure, "", 1, 1)
 	receive(pgerrcode.StatementCompletionUnknown, "", 2, 1)
 	var aborted, uncertain bool
@@ -192,7 +193,7 @@ func TestInboxCommitSignals(t *testing.T) {
 		t.Fatal("failed commit left a local effect")
 	}
 	receive("", "+ACK", 3, 0)
-	send(samples["conflict"], 2)
+	send(conflict, 2)
 	receive("uncommitted quarantine", "", 4, 1)
 	receive("", "+TERM", 5, 0)
 	if !strings.Contains(logs.String(), "msg=inbox_term_sent ") || strings.Contains(logs.String(), "msg=inbox_term_uncertain ") {
@@ -205,7 +206,7 @@ func TestInboxCommitSignals(t *testing.T) {
 		t.Fatal("expected one effect and one quarantined conflict")
 	}
 
-	send(samples["current"], 3)
+	send(fresh, 3)
 	logs.Reset()
 	run, stop := context.WithTimeout(ctx, 7*time.Second)
 	defer stop()

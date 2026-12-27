@@ -94,7 +94,7 @@ func TestMessagingProcesses(t *testing.T) {
 	audit.stop(t)
 	db := l.admin(t, "audit")
 	for id, draft := range drafts {
-		var job outbox.PublishEventV1
+		var job outbox.PublishEvent
 		var seq uint64
 		check(t, orders.QueryRow(ctx, `SELECT j.args,(j.metadata->'publication'->>'sequence')::bigint
 			FROM app.draft_request r JOIN app.river_job j ON j.id=r.publication_job_id
