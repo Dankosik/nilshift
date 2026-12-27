@@ -41,13 +41,10 @@ type Card struct {
 	Title string
 }
 
-func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, copies sharedread.Copies[Card]) error {
-	if err := life.Require(func(ctx context.Context) error { return postgres.CheckReaderAccess(ctx, pool, "cards") }); err != nil {
-		return err
-	}
+func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, copies sharedread.Copies[Card]) (func(context.Context) error, error) {
 	source, err := pgview.Attach(life, pool, 3)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	view, err := sharedread.New(source, sharedread.Projection[Key, Card]{
 		Name: "cards", Participants: 3, LoadTimeout: 1500 * time.Millisecond,
@@ -78,10 +75,10 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, c
 		},
 	}, copies)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	api.HandlerWithOptions(handler{view}, api.StdHTTPServerOptions{BaseRouter: mux, ErrorHandlerFunc: web.BindingError})
-	return nil
+	return func(ctx context.Context) error { return postgres.CheckReaderAccess(ctx, pool, "cards") }, nil
 }
 
 type handler struct{ view *sharedread.View[Key, Card] }

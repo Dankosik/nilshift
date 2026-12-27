@@ -2,7 +2,6 @@ package managedhttp
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -30,7 +29,7 @@ type Settings interface {
 type Mount[C Settings] func(*http.ServeMux, C, *proc.Scope) error
 
 func MainLocal[C Settings](name, file string, mount Mount[C]) {
-	httpassembly.Local(name, file, reason, func(ctx context.Context, c C) error {
+	httpassembly.Local(name, file, func(ctx context.Context, c C) error {
 		return local(ctx, name, c, mount)
 	})
 }
@@ -50,7 +49,7 @@ func local[C Settings](ctx context.Context, name string, c C, mount Mount[C]) er
 	if err := base.Validate(); err != nil {
 		return err
 	}
-	return run(ctx, name, 5*time.Second, base.Telemetry, false, func(_ context.Context, life *proc.Scope) (*web.Server, error) {
+	return run(ctx, name, 0, base.Telemetry, func(_ context.Context, life *proc.Scope) (*web.Server, error) {
 		mux := http.NewServeMux()
 		if err := mount(mux, c, life); err != nil {
 			return nil, err
@@ -87,7 +86,7 @@ func RunHTTPS(ctx context.Context, opts Options, mount ProtectedMount) error {
 	if err != nil {
 		return err
 	}
-	return run(ctx, opts.ServiceName, opts.StartupTimeout, opts.Telemetry, true, func(startup context.Context, life *proc.Scope) (*web.Server, error) {
+	return run(ctx, opts.ServiceName, opts.StartupTimeout, opts.Telemetry, func(startup context.Context, life *proc.Scope) (*web.Server, error) {
 		mux := http.NewServeMux()
 		middleware, trustReady, err := mount(startup, mux, life)
 		if err != nil {
@@ -97,7 +96,7 @@ func RunHTTPS(ctx context.Context, opts Options, mount ProtectedMount) error {
 	})
 }
 
-func run(ctx context.Context, name string, timeout time.Duration, telCfg *telemetry.Config, checkStartup bool, build func(context.Context, *proc.Scope) (*web.Server, error)) error {
+func run(ctx context.Context, name string, timeout time.Duration, telCfg *telemetry.Config, build func(context.Context, *proc.Scope) (*web.Server, error)) error {
 	var cfg telemetry.Config
 	if telCfg != nil {
 		cfg = *telCfg
@@ -106,50 +105,33 @@ func run(ctx context.Context, name string, timeout time.Duration, telCfg *teleme
 	if err != nil {
 		return err
 	}
-	startup, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	var tel *telemetry.Handle
-	app := httpassembly.Managed{CheckStartup: checkStartup}
-	app.Cleanup = func(cleanup context.Context, release error, _ bool) error {
-		if tel == nil || !proc.CanReleaseDependencies(release) {
-			return release
-		}
-		deadline, _ := cleanup.Deadline()
-		remaining := time.Until(deadline) / 2
-		if remaining <= 0 {
-			return errors.Join(release, proc.ErrCleanupTimeout)
-		}
-		if tel.Shutdown(cleanup, remaining) != nil {
-			slog.WarnContext(ctx, "HTTP shutdown", "phase", "telemetry_stopped", "outcome", "failed")
-		}
-		return release
+	var startup context.Context
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		startup, cancel = context.WithTimeout(ctx, timeout)
+	} else {
+		startup, cancel = context.WithCancel(ctx)
 	}
+	defer cancel()
+	app := httpassembly.Managed{CheckStartup: timeout > 0}
 	return app.Run(ctx, startup, cancel, func(life *proc.Scope) (*web.Server, error) {
 		if err := startup.Err(); err != nil {
 			return nil, err
 		}
 		if cfg.Enabled {
-			var err error
-			tel, err = start(startup)
+			tel, err := start(startup)
 			if err != nil {
+				return nil, err
+			}
+			if err := life.OnClose(func(cleanup context.Context) error {
+				if tel.Shutdown(cleanup, 0) != nil {
+					slog.WarnContext(cleanup, "HTTP shutdown", "phase", "telemetry_stopped", "outcome", "failed")
+				}
+				return nil
+			}); err != nil {
 				return nil, err
 			}
 		}
 		return build(startup, life)
 	})
-}
-
-func reason(err error) string {
-	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
-		return reason(failure.Primary) + " cleanup=" + reason(failure.Cleanup)
-	}
-	if shutdown := proc.ShutdownCause(err, web.ErrDrainTimeout); shutdown != nil {
-		return shutdown.Error()
-	}
-	for _, cause := range []error{proc.ErrAssembly, proc.ErrRegistration} {
-		if errors.Is(err, cause) {
-			return cause.Error()
-		}
-	}
-	return httpassembly.Failure(err)
 }
