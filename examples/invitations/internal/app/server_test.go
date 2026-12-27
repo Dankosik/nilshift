@@ -11,6 +11,7 @@ import (
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
@@ -44,7 +45,7 @@ func TestRunValidatesBeforeOpeningPostgres(t *testing.T) {
 			if !errors.Is(err, configerr.ErrInvalid) {
 				t.Fatalf("invalid configuration reached PostgreSQL: %v", err)
 			}
-			_, cause := bearerapi.Failure(err)
+			_, cause := pgapi.Failure(err)
 			switch name {
 			case "http_issuer", "empty_client_id":
 				field := "Issuer"

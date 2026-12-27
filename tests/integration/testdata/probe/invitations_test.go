@@ -119,7 +119,11 @@ func (c *invitationsClient) send(ctx context.Context, path, key, body string) re
 	if c.token != "" && strings.Contains(string(res.Body), c.token) {
 		return reply{err: errors.New("response disclosed the bearer token")}
 	}
-	if res.Status == 401 && res.Header.Get("WWW-Authenticate") != "Bearer" {
+	challenge := "Bearer"
+	if req.Header.Get("Authorization") != "" {
+		challenge = `Bearer error="invalid_token"`
+	}
+	if res.Status == 401 && res.Header.Get("WWW-Authenticate") != challenge {
 		return reply{err: errors.New("missing Bearer challenge")}
 	}
 	switch res.Status {

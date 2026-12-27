@@ -162,8 +162,7 @@ func apiCheck(t *testing.T, result probe.HTTPResult, status int, code string) {
 	tickettest.Check(t, json.Unmarshal(result.Body, &p, json.RejectUnknownMembers(true)))
 	if result.Media != "application/problem+json" || int(p.Status) != status || p.Code != code || p.Title == "" ||
 		(status == http.StatusForbidden || status == http.StatusNotFound || status == http.StatusGone) && p.Title != http.StatusText(status) ||
-		len(result.Header.Values("Location")) != 0 || len(result.Header.Values("Content-Disposition")) != 0 ||
-		status == http.StatusUnauthorized && result.Header.Get("WWW-Authenticate") != "Bearer" {
+		len(result.Header.Values("Location")) != 0 || len(result.Header.Values("Content-Disposition")) != 0 {
 		t.Fatalf("want %d %s, got %v %s", status, code, result.Header, result.Body)
 	}
 }
@@ -172,6 +171,15 @@ func apiSend(t *testing.T, site *apiFixture, req *http.Request, status int, code
 	t.Helper()
 	got := probe.SendWith(site.Client, req, export.MaxCSVBytes)
 	apiCheck(t, got, status, code)
+	if status == http.StatusUnauthorized {
+		challenge := "Bearer"
+		if req.Header.Get("Authorization") != "" {
+			challenge = `Bearer error="invalid_token"`
+		}
+		if got.Header.Get("WWW-Authenticate") != challenge {
+			t.Fatalf("want %q challenge, got %q", challenge, got.Header.Get("WWW-Authenticate"))
+		}
+	}
 	return got
 }
 

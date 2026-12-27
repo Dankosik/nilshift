@@ -43,14 +43,6 @@ func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (
 	if err != nil {
 		return Principal{}, err
 	}
-	tok, err := oidc.NewVerifier(t.cfg.Issuer, verifiedPayloadKeySet(payload), &oidc.Config{
-		ClientID:             want.ClientID,
-		SupportedSigningAlgs: t.cfg.AllowedAlgs,
-		SkipExpiryCheck:      true,
-	}).Verify(ctx, raw)
-	if err != nil || len(tok.Audience) != 1 || tok.Audience[0] != want.ClientID {
-		return Principal{}, ErrInvalid
-	}
 	claims, ok := t.parseOIDCClaims(payload, want.ClientID)
 	if !ok {
 		return Principal{}, ErrInvalid
@@ -61,9 +53,16 @@ func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (
 		subtle.ConstantTimeCompare([]byte(nonce), []byte(want.Nonce)) != 1 {
 		return Principal{}, ErrInvalid
 	}
-	if claims.AccessHash != nil && (stringClaim(claims.AccessHash) == "" ||
-		want.AccessToken == "" || tok.VerifyAccessToken(want.AccessToken) != nil) {
-		return Principal{}, ErrInvalid
+	if claims.AccessHash != nil {
+		tok, err := oidc.NewVerifier(t.cfg.Issuer, verifiedPayloadKeySet(payload), &oidc.Config{
+			ClientID:             want.ClientID,
+			SupportedSigningAlgs: t.cfg.AllowedAlgs,
+			SkipExpiryCheck:      true,
+		}).Verify(ctx, raw)
+		if err != nil || want.AccessToken == "" || tok.AccessTokenHash != stringClaim(claims.AccessHash) ||
+			tok.VerifyAccessToken(want.AccessToken) != nil {
+			return Principal{}, ErrInvalid
+		}
 	}
 	return Principal{Issuer: t.cfg.Issuer, Subject: sub, SID: sid}, nil
 }

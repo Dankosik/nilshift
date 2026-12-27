@@ -80,7 +80,7 @@ func (s Spec) Validate() error {
 	if s.AmountMinor <= 0 || !ValidCurrency(s.Currency) {
 		return ErrInvalid
 	}
-	if s.PaymentToken != "" && !ValidPaymentToken(s.PaymentToken) {
+	if !ValidPaymentToken(s.PaymentToken) {
 		return ErrInvalid
 	}
 	if s.PayBy.IsZero() {
@@ -121,13 +121,9 @@ func startTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec 
 	if paymentID == "" {
 		paymentID = uuid.NewV7().String()
 	}
-	var tokenArg *string
-	if spec.PaymentToken != "" {
-		tokenArg = new(spec.PaymentToken)
-	}
 	const insert = `INSERT INTO app.payments
 		(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency, payment_token, pay_by`
-	args := []any{paymentID, spec.TenantID, spec.PrincipalID, spec.ReservationID, spec.OrderID, spec.AmountMinor, spec.Currency, tokenArg, spec.PayBy.UTC()}
+	args := []any{paymentID, spec.TenantID, spec.PrincipalID, spec.ReservationID, spec.OrderID, spec.AmountMinor, spec.Currency, spec.PaymentToken, spec.PayBy.UTC()}
 	var job river.JobArgs = Args{PaymentID: paymentID}
 	query := insert + `) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE current_database()='` + paymentstate.Owner + `'`
 	if accountID != "" {

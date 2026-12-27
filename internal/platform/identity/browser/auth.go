@@ -164,7 +164,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ep, err := s.trust.Endpoints(r.Context())
-	if err != nil || ep.AuthURL == "" {
+	if err != nil {
 		rejectUnavailable(w, r, "login", err)
 		return
 	}
@@ -204,7 +204,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ep, err := s.trust.Endpoints(ctx)
-	if err != nil || ep.TokenURL == "" {
+	if err != nil {
 		rejectUnavailable(w, r, "exchange", err)
 		return
 	}

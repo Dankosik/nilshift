@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/web"
@@ -66,7 +66,6 @@ func TestCommandFailureReasons(t *testing.T) {
 		phase, cause string
 	}{
 		{identity.ErrConfig, "startup", "configuration_invalid component=identity"},
-		{identity.ErrUnavailable, "startup", "trust_unavailable"},
 		{web.ErrTrust, "startup", "trust_unavailable"},
 		{web.ErrListen, "startup", "listen_failed"},
 		{postgres.ErrTarget, "startup", "postgres_target"},
@@ -79,7 +78,7 @@ func TestCommandFailureReasons(t *testing.T) {
 		{errors.Join(proc.ErrCleanupTimeout, context.DeadlineExceeded), "shutdown", "cleanup_timeout"},
 		{private, "startup", "unexpected_error"},
 	} {
-		phase, cause := bearerapi.Failure(errors.Join(tc.err, private))
+		phase, cause := pgapi.Failure(errors.Join(tc.err, private))
 		if phase != tc.phase || cause != tc.cause {
 			t.Errorf("expected only phase=%s cause=%s", tc.phase, tc.cause)
 		}

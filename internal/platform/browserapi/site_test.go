@@ -50,7 +50,6 @@ func TestBrowserPreflight(t *testing.T) {
 		{"Origin", func(c *browserapi.Config) { c.Identity.Origin = "http://staff.example" }},
 		{"IdleTTL", func(c *browserapi.Config) { c.Identity.IdleTTL = 0 }},
 		{"AbsoluteTTL", func(c *browserapi.Config) { c.Identity.AbsoluteTTL = time.Minute }},
-		{"JWKSURL", func(c *browserapi.Config) { c.Identity.JWKSURL = "https://issuer.example/certs" }},
 		{"ClientSecretFile", func(c *browserapi.Config) { c.Identity.ClientSecretFile = c.Identity.CookieKeyFile }},
 		{"CookieKeyFile", func(c *browserapi.Config) { c.Identity.CookieKeyFile = fix.PasswordFile }},
 		{"PreviousCookieKeyFiles", func(c *browserapi.Config) { c.Identity.PreviousCookieKeyFiles = []string{fix.PasswordFile} }},

@@ -301,7 +301,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 			defer cancel()
 			err := bearerapi.Run(startup, app.Options(), cfg, app.Mount(svc.NoDelivery))
 			gate.Wait(t)
-			phase, cause := bearerapi.Failure(err)
+			phase, cause := pgapi.Failure(err)
 			if phase != "startup" || cause != tc.cause || (startup.Err() != nil) != (tc.cause == "startup_timeout") {
 				t.Fatalf("got %s/%s with startup=%v, want %s", phase, cause, startup.Err(), tc.cause)
 			}
