@@ -70,45 +70,6 @@ func hasDisputeTx(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 	return disputed, err
 }
 
-func AssessInquiryAndRecordDisputeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult) (Decision, error) {
-	if tx == nil {
-		return Decision{}, jobs.ErrRegistry
-	}
-	p, err := lockPayment(ctx, tx, id)
-	if err != nil {
-		return Decision{}, err
-	}
-	disputed, err := hasDisputeTx(ctx, tx, id)
-	if err != nil {
-		return Decision{}, err
-	}
-	if disputed {
-		return Decision{Kind: DecisionBlocked}, nil
-	}
-	write := providerWrite(InquiryAttempt)
-	kind := p.decide(res, write)
-	switch kind {
-	case DecisionConflict:
-		if err := disputeTx(ctx, tx, id, res, write, p.eventID); err != nil {
-			return Decision{}, err
-		}
-	case DecisionAlreadyApplied:
-		var confirmed bool
-		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.payment_facts WHERE payment_id=$1 AND event_id=$2
- AND outcome=$3 AND provider_name=$4 AND provider_charge_id=$5)`, id, p.eventID, p.status, p.provider, p.chargeID).Scan(&confirmed)
-		if err != nil {
-			return Decision{}, err
-		}
-		if !confirmed {
-			return Decision{Kind: DecisionInsufficient, insufficientReason: ErrInvalidReply}, nil
-		}
-	case DecisionInsufficient:
-		return Decision{Kind: kind, EventID: p.eventID, insufficientReason: insufficientReason(res)}, nil
-	default:
-	}
-	return Decision{Kind: kind, EventID: p.eventID}, nil
-}
-
 func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, record SettlementRecorder) (Decision, error) {
 	if tx == nil || record == nil {
 		return Decision{}, jobs.ErrRegistry
