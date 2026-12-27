@@ -74,7 +74,14 @@ func (accessError) Error() string     { return ErrAccess.Error() }
 func (e accessError) Unwrap() []error { return []error{ErrAccess, e.cause} }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
+	return CheckAccessFor(ctx, pool, "jobs_access", query, args...)
+}
+
+func CheckAccessFor(ctx context.Context, pool *pgxpool.Pool, phase, query string, args ...any) error {
+	start := time.Now()
 	err := postgres.CheckAccess(ctx, pool, query, args...)
+	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
+	err = obs.Observe(ctx, phase, start, err)
 	if postgres.IsInsufficientPrivilege(err) {
 		return accessError{err}
 	}
@@ -100,15 +107,35 @@ const workerAccessSQL = `has_table_privilege('app.river_job', 'SELECT')
 		AND has_table_privilege('app.river_leader', 'DELETE')
 		AND has_function_privilege('app.river_job_state_in_bitmask(bit, app.river_job_state)', 'EXECUTE')`
 
-func CheckWorkerAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return CheckAccess(ctx, pool, "SELECT "+workerAccessSQL)
+func CheckBaseWorkerAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	return checkWorkerAccess(ctx, pool, false)
+}
+
+func checkWorkerAccess(ctx context.Context, pool *pgxpool.Pool, periodic bool) error {
+	if err := CheckAccessFor(ctx, pool, "river_writable", "SELECT "+postgres.WritableSQL); err != nil {
+		return err
+	}
+	return CheckAccessFor(ctx, pool, "river_access", "SELECT "+workerAccessSQL+
+		" AND (NOT $1::boolean OR ("+enqueue.InsertAccess+"))", periodic)
+}
+
+type Runner struct {
+	CheckAccess  func(context.Context) error
+	Ready        func(context.Context) bool
+	BeforeIntake worker.BeforeIntake
 }
 
 func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
+	return (Runner{}).Run(ctx, pool, r)
+}
+
+func (runner Runner) Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if r == nil || r.invalid || len(r.queues) == 0 {
+	startup, cancelStartup := worker.StartupContext(ctx)
+	defer cancelStartup()
+	if pool == nil || r == nil || r.invalid || len(r.queues) == 0 {
 		return ErrRegistry
 	}
 	softStop, totalDrain := softStopTimeout, drainTimeout
@@ -123,34 +150,97 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 	if err != nil {
 		return err
 	}
-	if err := r.checkDatabase(ctx, pool); err != nil {
+	if err := r.checkKinds(startup, pool); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	periodic := len(r.periodic) != 0
+	access := func(check context.Context) error { return runner.access(check, pool, periodic) }
+	signal := worker.NewReadiness(ctx)
+	if err := runner.preflight(startup, access, signal.Ready); err != nil {
+		signal.Close()
 		return err
 	}
 	cleaner.reportRetention(ctx, pool.Config().ConnConfig.Database, client, r.effectiveCompletedRetention())
-	if err := client.Start(ctx); err != nil {
+	life, stop := context.WithCancel(ctx)
+	defer stop()
+	interrupt := context.AfterFunc(startup, stop)
+	start := time.Now()
+	err = client.Start(life)
+	interrupt()
+	startErr := startup.Err()
+	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
+	err = obs.Observe(startup, "river_start", start, err)
+	cancelStartup()
+	if err != nil {
+		signal.Close()
+		if startErr != nil {
+			return startErr
+		}
 		return startupError(ctx, err)
 	}
-	var stopErr error
-	if startErr := ctx.Err(); startErr != nil {
-		stopErr = startErr
-	} else {
+	stopped := client.Stopped()
+	if startErr == nil {
+		signal.Start(func(probe context.Context) bool {
+			return running(stopped) && access(probe) == nil &&
+				(runner.Ready == nil || runner.Ready(probe)) && running(stopped)
+		})
 		select {
-		case <-client.Stopped():
-			return nil
+		case <-stopped:
 		case <-ctx.Done():
 		}
 	}
+	drained := signal.Close()
+	stop()
+	return cmp.Or(drain(stopped, drained, totalDrain), startErr)
+}
+
+func drain(stopped, drained <-chan struct{}, totalDrain time.Duration) error {
 	timer := time.NewTimer(totalDrain)
 	defer timer.Stop()
 	select {
-	case <-client.Stopped():
-		return stopErr
+	case <-stopped:
 	case <-timer.C:
 		return ErrDrainTimeout
 	}
+	select {
+	case <-drained:
+		return nil
+	case <-timer.C:
+		return ErrDrainTimeout
+	}
+}
+
+func (runner Runner) access(ctx context.Context, pool *pgxpool.Pool, periodic bool) error {
+	if err := checkWorkerAccess(ctx, pool, periodic); err != nil {
+		if errors.Is(err, ErrAccess) {
+			return err
+		}
+		return startupError(ctx, err)
+	}
+	if runner.CheckAccess != nil {
+		return runner.CheckAccess(ctx)
+	}
+	return nil
+}
+
+func running(stopped <-chan struct{}) bool {
+	select {
+	case <-stopped:
+		return false
+	default:
+		return true
+	}
+}
+
+func (runner Runner) preflight(ctx context.Context, access func(context.Context) error, ready func(context.Context) bool) error {
+	err := access(ctx)
+	if err == nil && ctx.Err() == nil && runner.BeforeIntake != nil {
+		err = runner.BeforeIntake(ctx, ready)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func startupError(ctx context.Context, err error) error {
@@ -163,19 +253,18 @@ func startupError(ctx context.Context, err error) error {
 	return ErrStartup
 }
 
-func (r *Registry) checkDatabase(ctx context.Context, pool *pgxpool.Pool) error {
-	var unknown, allowed bool
-	if err := pool.QueryRow(ctx, `SELECT EXISTS (
+func (r *Registry) checkKinds(ctx context.Context, pool *pgxpool.Pool) error {
+	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
+	start := time.Now()
+	var unknown bool
+	err := pool.QueryRow(ctx, `SELECT EXISTS (
 		SELECT FROM app.river_job WHERE kind <> ALL($1::text[])
-	), (`+workerAccessSQL+`) AND (NOT $2::boolean OR (`+enqueue.InsertAccess+`))`,
-		slices.Collect(maps.Keys(r.queueByKind)), len(r.periodic) > 0).Scan(&unknown, &allowed); err != nil {
+	)`, slices.Collect(maps.Keys(r.queueByKind))).Scan(&unknown)
+	if err = obs.Observe(ctx, "river_kinds", start, err); err != nil {
 		return startupError(ctx, err)
 	}
 	if unknown {
 		return ErrUnknownKind
-	}
-	if !allowed {
-		return ErrAccess
 	}
 	return nil
 }

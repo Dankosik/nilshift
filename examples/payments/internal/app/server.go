@@ -113,7 +113,7 @@ func run(ctx context.Context, c Config, accountID string) error {
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := paymentSvc.CheckAccess(startup); err != nil {
+		if err := paymentSvc.CheckStartup(startup); err != nil {
 			return nil, nil, err
 		}
 		server, err := Mount(c.LocalConfig, paymentSvc, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})

@@ -141,24 +141,73 @@ func (s *Service) db() postgres.Operation {
 	}
 }
 
+const paymentSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
+		('app.payments'::regclass, 'payment_id', 'uuid'::regtype),
+		('app.payments'::regclass, 'tenant_id', 'uuid'::regtype),
+		('app.payments'::regclass, 'principal_id', 'uuid'::regtype),
+		('app.payments'::regclass, 'reservation_id', 'uuid'::regtype),
+		('app.payments'::regclass, 'order_id', 'uuid'::regtype),
+		('app.payments'::regclass, 'currency', 'text'::regtype),
+		('app.payments'::regclass, 'payment_token', 'text'::regtype),
+		('app.payments'::regclass, 'status', 'text'::regtype),
+		('app.payments'::regclass, 'last_error_code', 'text'::regtype),
+		('app.payments'::regclass, 'amount_minor', 'bigint'::regtype),
+		('app.payments'::regclass, 'pay_by', 'timestamptz'::regtype),
+		('app.payments'::regclass, 'created_at', 'timestamptz'::regtype),
+		('app.payments'::regclass, 'finalized_at', 'timestamptz'::regtype),
+		` + idempotency.SaveRequiredColumnsSQL + `
+	)
+	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+		WHERE NOT attisdropped AND (
+			(attrelid = 'app.payments'::regclass AND attname IN ('payment_token','last_error_code','finalized_at'))
+			OR EXISTS (
+				SELECT FROM pg_catalog.pg_constraint
+				WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+					AND contype = 'n' AND conenforced AND convalidated
+			)
+		) AND EXISTS (
+			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
+		)`
+
+func (s *Service) CheckStartup(ctx context.Context) error {
+	if err := s.CheckAccess(ctx); err != nil {
+		return err
+	}
+	start := time.Now()
+	err := postgres.CheckAccess(ctx, s.Pool, paymentSchemaSQL)
+	if err == nil {
+		err = idempotency.CheckSaveSchema(ctx, s.Pool)
+	}
+	return s.db().Observe(ctx, "schema", start, err)
+}
+
 func (s *Service) CheckAccess(ctx context.Context) error {
 	if s == nil || s.Pool == nil || s.Inserter == nil {
 		return ErrDependencyUnavailable
 	}
+	start := time.Now()
+	err := s.probeAccess(ctx)
+	err = cmp.Or(ctx.Err(), err)
+	_ = s.db().Observe(ctx, "ready", start, err)
+	if err != nil {
+		return cmp.Or(ctx.Err(), postgres.ErrTarget)
+	}
+	return nil
+}
+
+func (s *Service) probeAccess(ctx context.Context) error {
 	profile := "current_database()='payments'"
 	if s.stripeAccount != "" {
 		if err := paymentstate.CheckStripe(ctx, s.Pool, s.stripeAccount); err != nil {
-			return cmp.Or(ctx.Err(), postgres.ErrTarget)
+			return err
 		}
 		profile = "has_column_privilege('app.payments','stripe_account','INSERT')"
 	}
-	var ready bool
-	err := s.Pool.QueryRow(ctx, `SELECT `+profile+` AND NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
+	if err := postgres.CheckAccess(ctx, s.Pool, `SELECT `+profile+` AND `+postgres.WritableSQL+`
 		AND has_table_privilege('app.request_receipt', 'INSERT')
-		AND `+payenqueue.InsertAccessSQL+readPaymentAccessSQL).Scan(&ready)
-	if err != nil || !ready {
-		return cmp.Or(ctx.Err(), postgres.ErrTarget)
+		AND `+payenqueue.InsertAccessSQL+`
+		AND NOT EXISTS (`+getPaymentSQL+` LIMIT 0)`, nil, nil, nil); err != nil {
+		return err
 	}
 	return idempotency.CheckLookupAccess(ctx, s.Pool)
 }
@@ -250,10 +299,11 @@ func (s *Service) startPaymentTx(ctx context.Context, tx pgx.Tx, actor Actor, pa
 	}
 }
 
-const readPaymentAccessSQL = `
-	AND (SELECT bool_and(has_column_privilege('app.payments', col, 'SELECT'))
-		FROM unnest(ARRAY['payment_id','tenant_id','principal_id','reservation_id','order_id',
-			'amount_minor','currency','pay_by','status','last_error_code','created_at','finalized_at']) AS col)`
+const ownedPaymentSQL = ` FROM app.payments
+	WHERE payment_id = $1 AND tenant_id = $2 AND principal_id = $3`
+
+const getPaymentSQL = `SELECT reservation_id::text, COALESCE(order_id::text, ''), amount_minor, currency, status,
+	last_error_code IS NOT DISTINCT FROM '` + paymentstate.ReviewCode + `', created_at, finalized_at` + ownedPaymentSQL
 
 func (s *Service) GetPayment(parent context.Context, actor Actor, paymentID string) (PaymentView, error) {
 	if !actor.valid() {
@@ -271,11 +321,7 @@ func (s *Service) GetPayment(parent context.Context, actor Actor, paymentID stri
 		v := PaymentView{PaymentID: paymentID}
 		var dbStatus string
 		var markedForReview bool
-		err := conn.QueryRow(ctx, `SELECT reservation_id::text, COALESCE(order_id::text, ''), amount_minor, currency, status,
-			last_error_code IS NOT DISTINCT FROM '`+paymentstate.ReviewCode+`', created_at, finalized_at
-		FROM app.payments
-		WHERE payment_id = $1 AND tenant_id = $2 AND principal_id = $3`,
-			paymentID, actor.TenantID, actor.PrincipalID).Scan(
+		err := conn.QueryRow(ctx, getPaymentSQL, paymentID, actor.TenantID, actor.PrincipalID).Scan(
 			&v.ReservationID, &v.OrderID, &v.AmountMinor, &v.Currency, &dbStatus,
 			&markedForReview, &v.CreatedAt, &v.FinalizedAt,
 		)
@@ -290,10 +336,8 @@ func (*Service) replay(ctx context.Context, db idempotency.RowQuerier, actor Act
 		return AcceptedPayment{}, err
 	}
 	var ownerExists bool
-	err = db.QueryRow(ctx, `SELECT EXISTS (
-		SELECT FROM app.payments
-		WHERE payment_id = $1 AND tenant_id = $2 AND principal_id = $3
-	)`, accepted.PaymentID, actor.TenantID, actor.PrincipalID).Scan(&ownerExists)
+	err = db.QueryRow(ctx, `SELECT EXISTS (SELECT`+ownedPaymentSQL+`)`,
+		accepted.PaymentID, actor.TenantID, actor.PrincipalID).Scan(&ownerExists)
 	if err != nil {
 		return AcceptedPayment{}, err
 	}

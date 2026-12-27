@@ -124,6 +124,9 @@ Telemetry:
 			),
 		)
 	})
+	t.Run("access", func(t *testing.T) {
+		t.Log(l.probe(t, "TestNotesAccess", withRepoBinary()))
+	})
 	a, b := l.serve(t), l.another(t, "8083", false)
 	l.probe(t, "TestCacheReplicasReady")
 	beforeA, beforeB := instance(t, a), instance(t, b)

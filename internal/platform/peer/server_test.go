@@ -1138,6 +1138,89 @@ func TestServerBoundsIncompleteRequestRead(t *testing.T) {
 	}
 }
 
+func TestHealthSharesRPCDeadline(t *testing.T) {
+	const serverBudget = 750 * time.Millisecond
+	for _, tc := range []struct {
+		name         string
+		clientBudget time.Duration
+		cancel       bool
+		want         codes.Code
+	}{
+		{"serverDeadline", 3 * time.Second, false, codes.DeadlineExceeded},
+		{"clientDeadline", 350 * time.Millisecond, false, codes.DeadlineExceeded},
+		{"clientCancellation", 3 * time.Second, true, codes.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lis := listenLocal(t)
+			addr := lis.Addr().String()
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(t.Context(), tc.clientBudget)
+			defer cancel()
+			wantBudget := min(tc.clientBudget, serverBudget)
+			var first, second time.Time
+			stopped := make(chan error, 1)
+			workDeadline := make(chan time.Time, 1)
+			srv, err := NewServer(service.LocalConfig{
+				Profile: "local", ListenOn: addr, TimeoutMillis: serverBudget.Milliseconds(), MaxBytes: 4096, MaxConcurrent: 2,
+			}, func(g *grpc.Server) {
+				g.RegisterService(&workServiceDesc, unaryHandler[healthpb.HealthCheckRequest, healthpb.HealthCheckResponse](func(ctx context.Context, _ *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
+					d, _ := ctx.Deadline()
+					workDeadline <- d
+					return &healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING}, nil
+				}))
+			}, WithReadiness(func(ctx context.Context) bool {
+				first, _ = ctx.Deadline()
+				return time.Until(first) <= wantBudget
+			}), WithReadiness(func(ctx context.Context) bool {
+				second, _ = ctx.Deadline()
+				if tc.cancel {
+					cancel()
+				}
+				<-ctx.Done()
+				stopped <- ctx.Err()
+				return true
+			}))
+			if err != nil {
+				_ = lis.Close()
+				t.Fatal(err)
+			}
+			startPeerServer(t, srv, lis)
+			conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			sent := time.Now()
+			resp, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{}, grpc.WaitForReady(true))
+			t.Logf("Health/Check elapsed %s, status %s", time.Since(sent), status.Code(err))
+			if status.Code(err) != tc.want || resp != nil {
+				t.Fatalf("Check = (%v, %v), want %s", resp, err, tc.want)
+			}
+			select {
+			case err := <-stopped:
+				clientStopped := tc.clientBudget < serverBudget && errors.Is(err, context.Canceled)
+				if status.FromContextError(err).Code() != tc.want && !clientStopped {
+					t.Fatalf("probe ended with %v, want %s", err, tc.want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("cancellation did not reach the second probe")
+			}
+			if !first.Equal(second) || first.Before(start.Add(wantBudget)) {
+				t.Fatalf("probe deadlines relative to call: %s, %s", first.Sub(start), second.Sub(start))
+			}
+			workCtx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+			defer stop()
+			start = time.Now()
+			if err := conn.Invoke(workCtx, workRunFullMethod, &healthpb.HealthCheckRequest{}, new(healthpb.HealthCheckResponse)); err != nil {
+				t.Fatal(err)
+			}
+			if d := <-workDeadline; d.Before(start.Add(serverBudget)) || d.After(time.Now().Add(serverBudget)) {
+				t.Fatalf("business RPC deadline relative to call: %s", d.Sub(start))
+			}
+		})
+	}
+}
+
 func TestServerReadinessAndMethodContracts(t *testing.T) {
 	discardLogs(t)
 	dir := peertest.WriteStandardPKI(t, time.Now(), "quotes.test")
@@ -1222,6 +1305,12 @@ func TestServerReadinessAndMethodContracts(t *testing.T) {
 
 	t.Run("authAndMethodAllowlist", func(t *testing.T) {
 		aBefore := callsA.Load()
+		if _, err := hc.Check(t.Context(), &healthpb.HealthCheckRequest{Service: "unknown"}); status.Code(err) != codes.NotFound {
+			t.Fatalf("unknown service = %v, want NotFound", err)
+		}
+		if callsA.Load() != aBefore {
+			t.Fatal("readiness probe ran for unknown service")
+		}
 		authCtx := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", "Bearer secret"))
 		if _, err := hc.Check(authCtx, &healthpb.HealthCheckRequest{}); status.Code(err) != codes.Unauthenticated {
 			t.Fatalf("Check with forbidden authorization header = %v, want Unauthenticated", err)
@@ -1362,6 +1451,10 @@ func TestServerMaxConcurrentStreamsAndOverload(t *testing.T) {
 	var trailer metadata.MD
 	if err := conn.Invoke(t.Context(), workRunFullMethod, &healthpb.HealthCheckRequest{}, new(healthpb.HealthCheckResponse), grpc.Trailer(&trailer)); status.Code(err) != codes.ResourceExhausted || !Uncommitted(trailer) {
 		t.Fatalf("second concurrent RPC = (%v, %v), want ResourceExhausted + uncommitted", err, trailer)
+	}
+	var healthTrailer metadata.MD
+	if _, err := healthpb.NewHealthClient(conn).Check(t.Context(), &healthpb.HealthCheckRequest{}, grpc.Trailer(&healthTrailer)); status.Code(err) != codes.ResourceExhausted || !Uncommitted(healthTrailer) {
+		t.Fatalf("saturated Health/Check = (%v, %v), want ResourceExhausted + uncommitted", err, healthTrailer)
 	}
 	unblock()
 	if err := <-firstDone; err != nil {

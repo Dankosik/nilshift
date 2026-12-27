@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -74,22 +75,62 @@ func (inv Invitations) resend(parent context.Context, actor Actor, key, invitati
 	})
 }
 
+const resendSourceSQL = `SELECT i.team_id, i.created_by, i.access_revoked,
+		m.active, m.can_invite, m.can_read_invitations
+	FROM app.invitation_resend_source i
+	JOIN app.team_members m ON m.team_id=i.team_id AND m.account_id=$2
+	WHERE i.team_id=$1 AND i.id=$3 FOR SHARE OF m`
+
+const claimResendSQL = `INSERT INTO app.invitation_resends (invitation_id) VALUES ($1)
+	ON CONFLICT (invitation_id) DO UPDATE SET requested_at = clock_timestamp()
+	WHERE app.invitation_resends.requested_at <= clock_timestamp() - interval '1 minute'`
+
+const resendSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
+		('app.invitation_resend_source'::regclass, 'id', 'uuid'::regtype),
+		('app.invitation_resend_source'::regclass, 'team_id', 'uuid'::regtype),
+		('app.invitation_resend_source'::regclass, 'created_by', 'uuid'::regtype),
+		('app.invitation_resend_source'::regclass, 'access_revoked', 'boolean'::regtype),
+		('app.invitation_resends'::regclass, 'invitation_id', 'uuid'::regtype),
+		('app.invitation_resends'::regclass, 'requested_at', 'timestamptz'::regtype)
+	)
+	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+		WHERE NOT attisdropped AND (
+			attrelid = 'app.invitation_resend_source'::regclass
+			OR (` + requiredColumnSQL + ` AND (attname <> 'requested_at' OR atthasdef))
+		) AND EXISTS (
+			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
+		)`
+
+func (inv Invitations) CheckSchemaWithResend(ctx context.Context) error {
+	if err := inv.CheckSchema(ctx); err != nil {
+		return err
+	}
+	start := time.Now()
+	err := postgres.CheckPredicate(ctx, inv.DB, resendSchemaSQL)
+	if err == nil {
+		_, err = inv.DB.Exec(ctx, "EXPLAIN "+claimResendSQL, nil)
+	}
+	return inv.observeSchema(ctx, "resend_schema", start, err)
+}
+
 func (inv Invitations) CheckResendAccess(ctx context.Context) error {
+	start := time.Now()
+	err := postgres.CheckAccess(ctx, inv.DB, `SELECT
+		has_column_privilege('app.invitation_resends', 'invitation_id', 'SELECT')
+		AND has_column_privilege('app.invitation_resends', 'requested_at', 'SELECT')
+		AND has_column_privilege('app.invitation_resends', 'invitation_id', 'INSERT')
+		AND has_column_privilege('app.invitation_resends', 'requested_at', 'UPDATE')`)
+	if err == nil {
+		_, err = inv.DB.Exec(ctx, resendSourceSQL+" LIMIT 0", nil, nil, nil)
+	}
 	observer := postgres.Observer{Pool: inv.DB, Message: "invitation resend"}
-	return observer.CheckPredicate(ctx, "delivery", `SELECT has_table_privilege('app.invitation_resend_source', 'SELECT')
-			AND has_table_privilege('app.invitation_resends', 'SELECT')
-			AND has_table_privilege('app.invitation_resends', 'INSERT')
-			AND has_column_privilege('app.invitation_resends', 'requested_at', 'UPDATE')`)
+	return observer.Observe(ctx, "delivery", start, err)
 }
 
 func authorizeResend(ctx context.Context, tx pgx.Tx, actor Actor, id string) error {
 	var target InvitationAccess
 	var member Membership
-	err := tx.QueryRow(ctx, `SELECT i.team_id, i.created_by, i.access_revoked,
-			m.active, m.can_invite, m.can_read_invitations
-		FROM app.invitation_resend_source i
-		JOIN app.team_members m ON m.team_id=i.team_id AND m.account_id=$2
-		WHERE i.team_id=$1 AND i.id=$3 FOR SHARE OF m`, actor.TenantID, actor.PrincipalID, id).
+	err := tx.QueryRow(ctx, resendSourceSQL, actor.TenantID, actor.PrincipalID, id).
 		Scan(&target.TeamID, &target.CreatedBy, &target.AccessRevoked, &member.Active, &member.CanInvite, &member.CanRead)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrForbidden
@@ -104,9 +145,7 @@ func authorizeResend(ctx context.Context, tx pgx.Tx, actor Actor, id string) err
 }
 
 func claimResendSlot(ctx context.Context, tx pgx.Tx, id string) error {
-	tag, err := tx.Exec(ctx, `INSERT INTO app.invitation_resends (invitation_id) VALUES ($1)
-		ON CONFLICT (invitation_id) DO UPDATE SET requested_at = clock_timestamp()
-		WHERE app.invitation_resends.requested_at <= clock_timestamp() - interval '1 minute'`, id)
+	tag, err := tx.Exec(ctx, claimResendSQL, id)
 	if err != nil {
 		return err
 	}

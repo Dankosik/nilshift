@@ -21,11 +21,15 @@ const AccessSQL = "SELECT " + enqueue.InsertAccess
 
 var ErrInvalid = errors.New("payment_outcome_invalid")
 
+func Publication() payworker.EventPublication {
+	return payworker.EventPublication{CheckAccess: CheckAccess, NewOnSettledTx: NewOnSettledTx}
+}
+
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := payworker.CheckFactAccess(ctx, pool); err != nil {
 		return err
 	}
-	return jobs.CheckAccess(ctx, pool, AccessSQL)
+	return jobs.CheckAccessFor(ctx, pool, "payments_publication", AccessSQL)
 }
 
 func Encode(o payworker.Outcome) (event.Message, error) {

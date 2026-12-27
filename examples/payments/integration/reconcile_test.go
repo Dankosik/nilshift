@@ -83,14 +83,20 @@ func processingUntilReview(t *testing.T, mode string) {
 		status.PollAfter = 45 * time.Second
 		return status, true, nil
 	}
-	registry, err := newWorker(ctx, pool, 1, gw)
+	registry, err := newWorker(pool, 1, gw)
 	check(t, err)
 	reader := oteltest.RecordMetrics(t)
 	var logs probe.SyncBuffer
 	previous := slog.Default()
 	slog.SetDefault(service.NewLogger(&logs))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, pool, registry) })
+	probes := make(chan func(context.Context) bool, 1)
+	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error {
+		return registry.Run(ctx, func(_ context.Context, ready func(context.Context) bool) error {
+			probes <- ready
+			return nil
+		})
+	})
 	await := func(query string, args ...any) {
 		t.Helper()
 		awaitSQLOrDone(t, ctx, db, done, runErr, 15*time.Second, 25*time.Millisecond, query, args...)
@@ -98,7 +104,7 @@ func processingUntilReview(t *testing.T, mode string) {
 	await(`SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')`)
 	var firstLeader string
 	check(t, db.QueryRow(ctx, "SELECT leader_id FROM app.river_leader").Scan(&firstLeader))
-	assertSnoozed := func(inquiry, pollSeconds int, expectedDeadline time.Time) {
+	assertSnoozed := func(inquiry, pollSeconds int, expectedDeadline time.Time) time.Time {
 		t.Helper()
 		await(`SELECT state='scheduled' OR finalized_at IS NOT NULL FROM app.river_job WHERE id=$1`, jobID)
 		var snoozed bool
@@ -116,6 +122,7 @@ func processingUntilReview(t *testing.T, mode string) {
 		if !snoozed {
 			t.Fatalf("processing after %d inquiries did not preserve the last attempt and schedule a bounded poll", inquiry)
 		}
+		return deadline
 	}
 	wake := func(secondsLeft int) time.Time {
 		t.Helper()
@@ -127,12 +134,23 @@ func processingUntilReview(t *testing.T, mode string) {
 			WHERE id=updated.river_job_id RETURNING updated.poll_until`, id, secondsLeft).Scan(&deadline))
 		return deadline
 	}
-	assertSnoozed(0, 30, time.Time{})
+	initial := assertSnoozed(0, 30, time.Time{})
 	var fullWindow bool
 	check(t, db.QueryRow(ctx, `SELECT p.poll_until BETWEEN j.attempted_at + interval '15 minutes' AND clock_timestamp() + interval '15 minutes'
 		FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id).Scan(&fullWindow))
 	if !fullWindow {
 		t.Fatal("the first confirmed charge did not open a 15-minute polling window")
+	}
+	var ready func(context.Context) bool
+	select {
+	case ready = <-probes:
+	default:
+		t.Fatal("missing worker readiness signal")
+	}
+	for range 3 {
+		if !ready(ctx) {
+			t.Fatal("worker lost readiness while awaiting provider status")
+		}
 	}
 	check(t, stop())
 	var originalWindow, scheduled time.Time
@@ -153,10 +171,14 @@ func processingUntilReview(t *testing.T, mode string) {
 	if !preserved || observed.Kind != payworker.DecisionApplied || observed.EventID != "" || observed.JobResult() != nil {
 		t.Fatalf("independent observation changed the polling job or window: preserved=%t decision=%+v", preserved, observed)
 	}
-	restarted, err := newWorker(ctx, pool, 1, gw)
+	restarted, err := newWorker(pool, 1, gw)
 	check(t, err)
-	done, runErr, stop = startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, pool, restarted) })
+	done, runErr, stop = startBackground(t, ctx, func(ctx context.Context) error { return restarted.Run(ctx, nil) })
 	await(`SELECT count(*)=2 FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed'`)
+	assertSnoozed(1, 30, initial)
+	if charges, calls := gw.counts(id); charges != 1 || calls != 0 {
+		t.Fatalf("probes or restart called Charge=%d Status=%d, want 1/0", charges, calls)
+	}
 	assertSnoozed(2, 45, wake(120))
 	assertSnoozed(3, 45, wake(15))
 	expired := wake(0)
@@ -200,7 +222,7 @@ func processingUntilReview(t *testing.T, mode string) {
 		confirmed.Status = payworker.StatusSucceeded
 		return confirmed, true, nil
 	}
-	done, runErr, stop = startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, pool, registry) })
+	done, runErr, stop = startBackground(t, ctx, func(ctx context.Context) error { return registry.Run(ctx, nil) })
 	await(`SELECT EXISTS (SELECT FROM app.river_job j JOIN app.river_leader l ON j.attempted_by[1]=l.leader_id
 		WHERE j.kind='payment_reconcile_v1' AND j.state='completed' AND l.leader_id <> $1)`, firstLeader)
 	if charges, calls := gw.counts(id); charges != 1 || calls != 3 {
@@ -533,10 +555,10 @@ func TestPaymentsReconciliation(t *testing.T) {
 		}
 		return res, true, nil
 	}
-	registry, err := jobregistry.PaymentWorker(ctx, pool, 3, gw)
+	registry, err := jobregistry.PaymentWorker(pool, 3, gw)
 	check(t, err)
 	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error {
-		return jobs.Run(ctx, pool, registry)
+		return registry.Run(ctx, nil)
 	})
 	await := func(query string, args ...any) {
 		t.Helper()

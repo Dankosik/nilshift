@@ -9,8 +9,10 @@ import (
 	"github.com/riverqueue/river"
 
 	payenqueue "example.com/backend/examples/payments/enqueue"
+	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/worker"
 )
 
 func ResolveMaxWorkers(configured int) (int, error) {
@@ -24,75 +26,83 @@ func ResolveMaxWorkers(configured int) (int, error) {
 	return cmp.Or(configured, defaultMaxWorkers), nil
 }
 
-func LocalWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*jobs.Registry, error) {
-	return localWorker(ctx, pool, maxWorkers, gateway, false)
+type Runner struct {
+	Registry              *jobs.Registry
+	pool                  *pgxpool.Pool
+	mode                  string
+	checkSettlementAccess func(context.Context, *pgxpool.Pool) error
 }
 
-func LocalBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*jobs.Registry, error) {
-	return localWorker(ctx, pool, maxWorkers, gateway, true)
+func (r *Runner) Run(ctx context.Context, beforeIntake worker.BeforeIntake) error {
+	return jobs.Runner{CheckAccess: r.checkAccess, BeforeIntake: beforeIntake}.Run(ctx, r.pool, r.Registry)
 }
 
-func localWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway, bridge bool) (*jobs.Registry, error) {
-	if maxWorkers < 1 || gateway == nil {
+func (r *Runner) checkAccess(ctx context.Context) error {
+	if err := jobs.CheckAccessFor(ctx, r.pool, "payments_database", "SELECT current_database()='payments'"); err != nil {
+		return err
+	}
+	if err := checkMode(ctx, r.pool, r.mode); err != nil {
+		return err
+	}
+	if err := CheckAccess(ctx, r.pool); err != nil {
+		return err
+	}
+	return r.checkSettlementAccess(ctx, r.pool)
+}
+
+func LocalWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*Runner, error) {
+	return localWorker(pool, maxWorkers, gateway, false)
+}
+
+func LocalBridgeWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*Runner, error) {
+	return localWorker(pool, maxWorkers, gateway, true)
+}
+
+func localWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, bridge bool) (*Runner, error) {
+	return registerWorker(pool, maxWorkers, gateway, paymentstate.SettlementLocal, bridge, CheckFactAccess,
+		func() (OnSettledTx, error) { return RecordFactTx, nil })
+}
+
+type EventPublication struct {
+	CheckAccess    func(context.Context, *pgxpool.Pool) error
+	NewOnSettledTx func() (OnSettledTx, error)
+}
+
+func EventsWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, publication EventPublication) (*Runner, error) {
+	return eventsWorker(pool, maxWorkers, gateway, publication, false)
+}
+
+func EventsBridgeWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, publication EventPublication) (*Runner, error) {
+	return eventsWorker(pool, maxWorkers, gateway, publication, true)
+}
+
+func eventsWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, publication EventPublication, bridge bool) (*Runner, error) {
+	return registerWorker(pool, maxWorkers, gateway, paymentstate.SettlementEvents, bridge, publication.CheckAccess, publication.NewOnSettledTx)
+}
+
+func registerWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, mode string, bridge bool,
+	checkSettlementAccess func(context.Context, *pgxpool.Pool) error, settlement func() (OnSettledTx, error),
+) (*Runner, error) {
+	if maxWorkers < 1 || gateway == nil || settlement == nil || checkSettlementAccess == nil {
 		return nil, jobs.ErrRegistry
 	}
-	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := CheckLocalMode(startup, pool); err != nil {
-		return nil, err
+	if pool == nil {
+		return nil, jobs.ErrAccess
 	}
-	if err := CheckFactAccess(startup, pool); err != nil {
-		return nil, err
-	}
-	return registerWorker(startup, maxWorkers, &Worker{Pool: pool, Gateway: gateway, OnSettledTx: RecordFactTx, bridge: bridge})
-}
-
-func EventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
-	publication func(context.Context, *pgxpool.Pool) (OnSettledTx, error),
-) (*jobs.Registry, error) {
-	return eventsWorker(ctx, pool, maxWorkers, gateway, publication, false)
-}
-
-func EventsBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
-	publication func(context.Context, *pgxpool.Pool) (OnSettledTx, error),
-) (*jobs.Registry, error) {
-	return eventsWorker(ctx, pool, maxWorkers, gateway, publication, true)
-}
-
-func eventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
-	publication func(context.Context, *pgxpool.Pool) (OnSettledTx, error), bridge bool,
-) (*jobs.Registry, error) {
-	if publication == nil || maxWorkers < 1 || gateway == nil {
-		return nil, jobs.ErrRegistry
-	}
-	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := CheckEventsMode(startup, pool); err != nil {
-		return nil, err
-	}
-	onSettled, err := publication(startup, pool)
+	onSettled, err := settlement()
 	if err != nil {
 		return nil, err
 	}
-	return registerWorker(startup, maxWorkers, &Worker{Pool: pool, Gateway: gateway, OnSettledTx: onSettled, bridge: bridge})
-}
-
-func registerWorker(ctx context.Context, maxWorkers int, worker *Worker) (*jobs.Registry, error) {
-	if err := worker.ValidateWorker(); err != nil {
-		return nil, err
-	}
-	if err := jobs.CheckAccess(ctx, worker.Pool, "SELECT current_database()='payments'"); err != nil {
-		return nil, err
-	}
-	if err := CheckAccess(ctx, worker.Pool); err != nil {
+	w := &Worker{Pool: pool, Gateway: gateway, OnSettledTx: onSettled, bridge: bridge}
+	if err := w.ValidateWorker(); err != nil {
 		return nil, err
 	}
 	r := jobs.NewRegistry()
 	r.SetStopBudget(6*time.Second, 8*time.Second)
-	jobs.Register(r, payenqueue.Queue, maxWorkers, worker)
-	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
+	jobs.Register(r, payenqueue.Queue, maxWorkers, w)
+	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(w.settlement().reconcile))
 	RegisterReconciliationSchedule(r)
-	return r, nil
+	return &Runner{Registry: r, pool: pool, mode: mode, checkSettlementAccess: checkSettlementAccess}, nil
 }
 
 func RegisterMaintenance(r *jobs.Registry) {

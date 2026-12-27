@@ -3,17 +3,14 @@ package mailworker
 import (
 	"cmp"
 	"context"
-	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/worker"
 )
-
-const startupAccessTimeout = 5 * time.Second
 
 func ResolveWorkerCount(configured int) (int, error) {
 	if configured < 0 || configured > river.QueueNumWorkersMax {
@@ -22,7 +19,7 @@ func ResolveWorkerCount(configured int) (int, error) {
 	return cmp.Or(configured, 2), nil
 }
 
-func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error,
+func Run(ctx context.Context, w *Worker, maxWorkers int, runner jobs.Runner,
 	register func(context.Context, *jobs.Registry, int) error,
 ) error {
 	count, err := ResolveWorkerCount(maxWorkers)
@@ -35,13 +32,17 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	startup, cancel := context.WithTimeout(ctx, startupAccessTimeout)
-	if checkSource != nil {
-		err = checkSource(startup, w.Pool)
+	runCtx := worker.WithStartupBudget(ctx, worker.StartupTimeout)
+	startup, cancel := worker.StartupContext(runCtx)
+	checkDelivery := func(check context.Context) error {
+		if runner.CheckAccess != nil {
+			if err := runner.CheckAccess(check); err != nil {
+				return err
+			}
+		}
+		return CheckAccess(check, w.Pool)
 	}
-	if err == nil {
-		err = CheckAccess(startup, w.Pool)
-	}
+	err = checkDelivery(startup)
 	r := jobs.NewRegistry()
 	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
 	jobs.Register(r, mailenqueue.Queue, count, w)
@@ -58,5 +59,10 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 		return err
 	}
 	defer stop()
-	return jobs.Run(ctx, w.Pool, r)
+	return jobs.Runner{
+		BeforeIntake: runner.BeforeIntake,
+		Ready: func(probe context.Context) bool {
+			return checkDelivery(probe) == nil && (runner.Ready == nil || runner.Ready(probe))
+		},
+	}.Run(runCtx, w.Pool, r)
 }

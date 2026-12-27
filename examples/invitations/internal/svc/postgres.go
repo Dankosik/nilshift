@@ -2,8 +2,11 @@ package svc
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/idempotency"
@@ -42,31 +45,60 @@ func (inv Invitations) db() postgres.Operation {
 	}
 }
 
+const requiredColumnSQL = `attnotnull AND EXISTS (
+	SELECT FROM pg_catalog.pg_constraint
+	WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+		AND contype = 'n' AND conenforced AND convalidated
+)`
+
+const invitationSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
+		` + mailSourceRequiredColumnsSQL + `,
+		('app.invitations'::regclass, 'team_id', 'uuid'::regtype),
+		('app.invitations'::regclass, 'created_by', 'uuid'::regtype),
+		('app.invitation_accounts'::regclass, 'issuer', 'text'::regtype),
+		('app.invitation_accounts'::regclass, 'subject', 'text'::regtype),
+		('app.invitation_accounts'::regclass, 'account_id', 'uuid'::regtype),
+		('app.team_members'::regclass, 'team_id', 'uuid'::regtype),
+		('app.team_members'::regclass, 'account_id', 'uuid'::regtype),
+		('app.team_members'::regclass, 'active', 'boolean'::regtype),
+		('app.team_members'::regclass, 'can_invite', 'boolean'::regtype),
+		('app.team_members'::regclass, 'can_read_invitations', 'boolean'::regtype),
+		` + idempotency.SaveRequiredColumnsSQL + `
+	)
+	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+		WHERE NOT attisdropped AND ` + requiredColumnSQL + ` AND EXISTS (
+			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
+		)`
+
 func (inv Invitations) CheckSchema(ctx context.Context) error {
-	return inv.observer().CheckPredicate(ctx, "schema", `SELECT count(*) = 22 FROM pg_catalog.pg_attribute
-		WHERE attnotnull AND NOT attisdropped AND CASE attrelid
-		WHEN 'app.invitations'::regclass THEN
-			(attname IN ('id', 'team_id', 'created_by') AND atttypid = 'uuid'::regtype)
-			OR (attname = 'email' AND atttypid = 'text'::regtype)
-			OR (attname = 'access_revoked' AND atttypid = 'boolean'::regtype)
-		WHEN 'app.request_receipt'::regclass THEN
-			(attname IN ('tenant_id', 'principal_id', 'idempotency_key') AND atttypid = 'uuid'::regtype)
-			OR (attname = 'operation' AND atttypid = 'text'::regtype)
-			OR (attname IN ('http_status', 'response_version', 'comparison_version') AND atttypid = 'bigint'::regtype)
-			OR (attname IN ('intent', 'response') AND atttypid = 'jsonb'::regtype)
-		WHEN 'app.invitation_accounts'::regclass THEN
-			(attname IN ('issuer', 'subject') AND atttypid = 'text'::regtype)
-			OR (attname = 'account_id' AND atttypid = 'uuid'::regtype)
-		WHEN 'app.team_members'::regclass THEN
-			(attname IN ('team_id', 'account_id') AND atttypid = 'uuid'::regtype)
-			OR (attname IN ('active', 'can_invite', 'can_read_invitations') AND atttypid = 'boolean'::regtype)
-		END`)
+	start := time.Now()
+	err := postgres.CheckAccess(ctx, inv.DB, invitationSchemaSQL)
+	if err == nil {
+		err = idempotency.CheckSaveSchema(ctx, inv.DB)
+	}
+	return inv.observeSchema(ctx, "schema", start, err)
+}
+
+func (inv Invitations) observeSchema(ctx context.Context, phase string, start time.Time, err error) error {
+	err = inv.observer().Observe(ctx, phase, start, err)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if _, connecting := errors.AsType[*pgconn.ConnectError](err); connecting {
+		return err
+	}
+	if pg, ok := errors.AsType[*pgconn.PgError](err); ok {
+		switch pg.Code {
+		case pgerrcode.InsufficientPrivilege, pgerrcode.InvalidColumnReference, pgerrcode.UndefinedTable:
+			return postgres.ErrTarget
+		}
+	}
+	return err
 }
 
 func (inv Invitations) CheckStoreAccess(ctx context.Context) error {
 	start := time.Now()
-	err := postgres.CheckPredicate(ctx, inv.DB, `SELECT NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
+	err := postgres.CheckAccess(ctx, inv.DB, `SELECT `+postgres.WritableSQL+`
 		AND has_column_privilege('app.invitations', 'id', 'INSERT')
 		AND has_column_privilege('app.invitations', 'team_id', 'INSERT')
 		AND has_column_privilege('app.invitations', 'created_by', 'INSERT')

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -28,7 +29,17 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string) error {
 	if strings.TrimSpace(query) == "" {
 		return configerr.ErrAssembly
 	}
+	return checkAccess(ctx, pool, "handler_access", query)
+}
+
+func checkAccess(ctx context.Context, pool *pgxpool.Pool, phase, query string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	start := time.Now()
 	err := postgres.CheckAccess(ctx, pool, query)
+	obs := postgres.Observer{Pool: pool, Message: "inbox_database"}
+	err = obs.Observe(ctx, phase, start, err)
 	if errors.Is(err, postgres.ErrTarget) || postgres.IsInsufficientPrivilege(err) {
 		return ErrAccess
 	}
@@ -36,5 +47,8 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string) error {
 }
 
 func CheckInboxAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return CheckAccess(ctx, pool, accessSQL)
+	if err := checkAccess(ctx, pool, "inbox_writable", "SELECT "+postgres.WritableSQL); err != nil {
+		return err
+	}
+	return checkAccess(ctx, pool, "inbox_access", accessSQL)
 }

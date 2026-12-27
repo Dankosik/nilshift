@@ -1,8 +1,6 @@
 package jobregistry
 
 import (
-	"context"
-
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
@@ -12,26 +10,19 @@ import (
 	"example.com/backend/internal/platform/outbox/record"
 )
 
-func PaymentWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*jobs.Registry, error) {
-	return withMaintenance(payworker.EventsWorker(ctx, pool, maxWorkers, gateway, publication))
+func PaymentWorker(pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*payworker.Runner, error) {
+	return withMaintenance(payworker.EventsWorker(pool, maxWorkers, gateway, outcome.Publication()))
 }
 
-func PaymentBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*jobs.Registry, error) {
-	return withMaintenance(payworker.EventsBridgeWorker(ctx, pool, maxWorkers, gateway, publication))
+func PaymentBridgeWorker(pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*payworker.Runner, error) {
+	return withMaintenance(payworker.EventsBridgeWorker(pool, maxWorkers, gateway, outcome.Publication()))
 }
 
-func publication(ctx context.Context, pool *pgxpool.Pool) (payworker.OnSettledTx, error) {
-	if err := outcome.CheckAccess(ctx, pool); err != nil {
-		return nil, err
-	}
-	return outcome.NewOnSettledTx()
-}
-
-func withMaintenance(r *jobs.Registry, err error) (*jobs.Registry, error) {
+func withMaintenance(r *payworker.Runner, err error) (*payworker.Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	jobs.RegisterMaintenance[outbox.PublishEventV1](r)
+	jobs.RegisterMaintenance[outbox.PublishEventV1](r.Registry)
 	return r, nil
 }
 

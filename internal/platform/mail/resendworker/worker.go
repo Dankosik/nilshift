@@ -2,6 +2,7 @@ package resendworker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/telemetry"
+	"example.com/backend/internal/platform/worker"
 )
 
 type Config struct {
@@ -28,6 +30,7 @@ type Local struct {
 	PrepareTx        func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
 	BeforeMarkSentTx func(ctx context.Context, tx pgx.Tx, deliveryID string, receipt mail.Receipt) error
 	Register         func(context.Context, *jobs.Registry, int) error
+	BeforeIntake     worker.BeforeIntake
 }
 
 func (l Local) valid() bool {
@@ -60,8 +63,11 @@ func (l Local) RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config
 	if err != nil {
 		return fmt.Errorf("%w: %w", jobs.ErrConfig, err)
 	}
-	defer sender.CloseIdleConnections()
-	return l.Run(ctx, pool, sender, maxWorkers, sender.Timeout())
+	err = l.Run(ctx, pool, sender, maxWorkers, sender.Timeout())
+	if !errors.Is(err, worker.ErrDrainTimeout) {
+		sender.CloseIdleConnections()
+	}
+	return err
 }
 
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) error {
@@ -75,5 +81,8 @@ func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Se
 		BeforeMarkSentTx: l.BeforeMarkSentTx,
 		SendTimeout:      sendTimeout,
 	}
-	return mailworker.Run(ctx, w, maxWorkers, l.CheckAccess, l.Register)
+	return mailworker.Run(ctx, w, maxWorkers, jobs.Runner{
+		CheckAccess:  func(check context.Context) error { return l.CheckAccess(check, pool) },
+		BeforeIntake: l.BeforeIntake,
+	}, l.Register)
 }

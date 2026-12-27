@@ -39,6 +39,7 @@ type publication struct {
 }
 
 type runnerEnv struct {
+	broker     *broker.Server
 	cluster    *pgtest.Cluster
 	admin      *pgx.Conn
 	pub        *jetstream.Client
@@ -88,6 +89,7 @@ func newRunnerEnv(t *testing.T) *runnerEnv {
 		Apply:       func(string) (inbox.Handler, error) { return consumer.Handler(), nil },
 	}
 	return &runnerEnv{
+		broker:     b,
 		cluster:    cluster,
 		admin:      admin,
 		pub:        pub,
@@ -220,6 +222,9 @@ func (e *runnerEnv) recoverDelivery(t *testing.T, p publication, deliveries uint
 
 func TestSubscriberRunnerLifecycle(t *testing.T) {
 	env := newRunnerEnv(t)
+	t.Run("iterator_startup", env.testIteratorStartup)
+	t.Run("readiness", env.testReadiness)
+	t.Run("closed_client", env.testClosedClient)
 	t.Run("revoked_db_grants_no_pull_releases_pool_and_recovers", env.testRevokedDBGrants)
 	t.Run("consumer_bind_error_no_pull_releases_pg_and_nats_and_recovers", env.testConsumerBindError)
 	t.Run("cancel_during_partial_startup_distinct_from_stop_and_releases_resources", env.testCancelDuringPartialStartup)
@@ -227,6 +232,273 @@ func TestSubscriberRunnerLifecycle(t *testing.T) {
 	t.Run("lost_ack_after_commit_distinct_and_single_effect_on_redelivery", env.testLostAckAfterCommit)
 	t.Run("handler_panic_redacts_rolls_back_and_recovers", env.testHandlerPanic)
 	t.Run("inbox_check_access_branches", env.testInboxCheckAccessBranches)
+	t.Run("stop_after_final_pull", env.testStopAfterFinalPull)
+}
+
+type cancelAfterPull struct {
+	js.Consumer
+	cancel context.CancelFunc
+	pulls  int
+}
+
+func (c *cancelAfterPull) Messages(opts ...js.PullMessagesOpt) (js.MessagesContext, error) {
+	iter, err := c.Consumer.Messages(opts...)
+	if err != nil {
+		return nil, err
+	}
+	return finalPull{iter, c}, nil
+}
+
+type finalPull struct {
+	js.MessagesContext
+	consumer *cancelAfterPull
+}
+
+func (it finalPull) Next(opts ...js.NextOpt) (js.Msg, error) {
+	it.consumer.pulls++
+	msg, err := it.MessagesContext.Next(opts...)
+	if err == nil {
+		it.consumer.cancel()
+	}
+	return msg, err
+}
+
+func (e *runnerEnv) testStopAfterFinalPull(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	prov, err := jetstream.Open(ctx, e.broker.Config(broker.Provisioner))
+	check(t, err)
+	defer prov.Conn.Close()
+	cfg := e.obsCons.CachedInfo().Config
+	cfg.MaxDeliver, cfg.BackOff = 1, nil
+	_, err = prov.JS.UpdateConsumer(ctx, drafted.Destination, cfg)
+	check(t, err)
+	p := e.publish(t)
+	pool, err := pgxpool.New(ctx, e.cluster.DSN("audit_worker"))
+	check(t, err)
+	defer pool.Close()
+	s, err := inbox.NewSubscriber(ctx, pool)
+	check(t, err)
+	_, sub := subscriber(t, e.broker)
+	if sub.CachedInfo().Config.MaxDeliver != 1 {
+		t.Fatal("expected a single delivery attempt")
+	}
+	c := &cancelAfterPull{Consumer: sub, cancel: cancel}
+	check(t, s.Run(ctx, c, logical, "g1", consumer.Handler()))
+	if c.pulls != 1 {
+		t.Fatalf("drain should finish exactly one pull, got %d", c.pulls)
+	}
+	e.expectApplied(t, p)
+	e.awaitAck(t, p, 1)
+}
+
+func (e *runnerEnv) testIteratorStartup(t *testing.T) {
+	ctx := t.Context()
+	prov, err := jetstream.Open(ctx, e.broker.Config(broker.Provisioner))
+	check(t, err)
+	defer prov.Conn.Close()
+	cfg := e.obsCons.CachedInfo().Config
+	priority := cfg
+	priority.PriorityGroups = []string{"required"}
+	priority.PriorityPolicy = js.PriorityPolicyOverflow
+	_, err = prov.JS.UpdateConsumer(ctx, drafted.Destination, priority)
+	check(t, err)
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	spec := e.baseSpec
+	var ready func(context.Context) bool
+	spec.BeforeIntake = func(startup context.Context, probe func(context.Context) bool) error {
+		ready = probe
+		if ready(startup) {
+			t.Fatal("ready after bind, before opening iterator")
+		}
+		return nil
+	}
+	if err := spec.Run(ctx, e.baseCfg); !errors.Is(err, inbox.ErrPull) || strings.Contains(logs.String(), "msg=audit_ready") ||
+		ready == nil || ready(ctx) {
+		t.Fatalf("iterator startup = %v, want pull error without readiness: %s", err, logs.String())
+	}
+	e.awaitReleased(t, 0, func(int64) bool { return true })
+	_, err = prov.JS.UpdateConsumer(ctx, drafted.Destination, cfg)
+	check(t, err)
+}
+
+func (e *runnerEnv) testReadiness(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	spec, cfg := e.baseSpec, e.baseCfg
+	cfg.Postgres.MaxConns = 1
+	var pool *pgxpool.Pool
+	var deadline time.Time
+	block, entered := make(chan struct{}), make(chan struct{})
+	spec.CheckAccess = func(checkCtx context.Context, p *pgxpool.Pool) error {
+		if pool == nil {
+			pool = p
+			deadline, _ = checkCtx.Deadline()
+		}
+		select {
+		case <-block:
+			close(entered)
+			<-checkCtx.Done()
+			return nil
+		default:
+			return consumer.CheckAccess(checkCtx, p)
+		}
+	}
+	probes := make(chan func(context.Context) bool, 1)
+	spec.BeforeIntake = func(startup context.Context, probe func(context.Context) bool) error {
+		if d, ok := startup.Deadline(); !ok || !d.Equal(deadline) || probe(startup) {
+			return errors.New("reset startup deadline or ready before iterator")
+		}
+		probes <- probe
+		return nil
+	}
+	run, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = spec.Run(run, cfg)
+	}()
+	defer func() {
+		stop()
+		<-done
+		check(t, runErr)
+	}()
+	var ready func(context.Context) bool
+	select {
+	case ready = <-probes:
+	case <-done:
+		t.Fatalf("subscriber exited before preparation: %v", runErr)
+	}
+	await := func(condition func() bool) {
+		t.Helper()
+		pending := errors.New("waiting for subscriber")
+		_, err := backoff.Retry(ctx, func() (bool, error) {
+			select {
+			case <-done:
+				return false, backoff.Permanent(errors.New("subscriber exited early"))
+			default:
+			}
+			if condition() {
+				return true, nil
+			}
+			return false, pending
+		}, backoff.WithBackOff(backoff.NewConstantBackOff(25*time.Millisecond)))
+		check(t, err)
+	}
+	await(func() bool { return ready(ctx) })
+	exec := func(query string) {
+		t.Helper()
+		_, err := e.admin.Exec(ctx, query)
+		check(t, err)
+	}
+	_, err := pool.Exec(ctx, "SET default_transaction_read_only = on")
+	check(t, err)
+	if ready(ctx) {
+		t.Fatal("read-only subscriber ready")
+	}
+	_, err = pool.Exec(ctx, "RESET default_transaction_read_only")
+	check(t, err)
+	exec("REVOKE UPDATE (resolution_state) ON app.inbox_quarantine FROM audit_worker")
+	if !ready(ctx) {
+		t.Fatal("subscriber requires manual redrive privileges")
+	}
+	for _, privilege := range []string{"UPDATE (attempt_count) ON app.inbox_quarantine", "INSERT ON app.audit_entry"} {
+		exec("REVOKE " + privilege + " FROM audit_worker")
+		if ready(ctx) {
+			t.Fatalf("ready without %s", privilege)
+		}
+		exec("GRANT " + privilege + " TO audit_worker")
+		if !ready(ctx) {
+			t.Fatalf("not ready after restoring %s", privilege)
+		}
+	}
+	exec(`REVOKE INSERT ON app.audit_entry FROM audit_worker;
+		GRANT INSERT (logical_consumer,event_id,draft_id,product_id,quantity,amount_minor,currency,offer_revision)
+		ON app.audit_entry TO audit_worker`)
+	if !ready(ctx) {
+		t.Fatal("effective INSERT on every audit field rejected")
+	}
+	before, err := e.obsCons.Info(ctx)
+	check(t, err)
+	_, connections := e.natsProxy.Stats()
+	results := make(chan bool, 8)
+	for range cap(results) {
+		go func() { results <- ready(ctx) }()
+	}
+	for range cap(results) {
+		if !<-results {
+			t.Error("parallel readiness failed")
+		}
+	}
+	after, err := e.obsCons.Info(ctx)
+	check(t, err)
+	if active, total := e.natsProxy.Stats(); active != 1 || total != connections || after.NumWaiting > 1 ||
+		after.Delivered.Consumer != before.Delivered.Consumer || after.AckFloor.Consumer != before.AckFloor.Consumer ||
+		after.NumPending != 0 || after.NumAckPending != 0 {
+		t.Fatalf("probes changed consumer: %+v -> %+v, connections %d/%d", before, after, active, total)
+	}
+	expectSQL(t, e.admin, "SELECT NOT EXISTS(TABLE app.inbox) AND NOT EXISTS(TABLE app.inbox_quarantine) AND NOT EXISTS(TABLE app.audit_entry)")
+	e.broker.Stop(t)
+	await(func() bool { return !ready(ctx) })
+	check(t, pool.Ping(ctx))
+	e.broker.Restart(t)
+	await(func() bool {
+		active, total := e.natsProxy.Stats()
+		return active == 1 && total > connections && ready(ctx) && e.pub.Conn.IsConnected()
+	})
+	await(func() bool {
+		info, err := e.obsCons.Info(ctx)
+		return err == nil && info.NumWaiting == 1
+	})
+	msg := delivery(t, 0).Message
+	ack, err := e.pub.Publish(ctx, drafted.Destination, &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
+	check(t, err)
+	p := publication{id: msg.Header["ce-id"][0], sequence: ack.Sequence}
+	e.awaitAck(t, p, 1)
+	e.expectApplied(t, p)
+	exec(`GRANT UPDATE (resolution_state) ON app.inbox_quarantine TO audit_worker;
+		REVOKE INSERT (logical_consumer,event_id,draft_id,product_id,quantity,amount_minor,currency,offer_revision)
+		ON app.audit_entry FROM audit_worker;
+		GRANT INSERT ON app.audit_entry TO audit_worker`)
+	close(block)
+	go func() { results <- ready(ctx) }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("probe never entered product access check")
+	}
+	stop()
+	if <-results || ready(ctx) {
+		t.Fatal("ready during drain")
+	}
+	<-done
+	if ready(ctx) {
+		t.Fatal("ready after drain")
+	}
+	e.awaitReleased(t, 0, func(int64) bool { return true })
+}
+
+func (e *runnerEnv) testClosedClient(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, e.cluster.DSN("audit_worker"))
+	check(t, err)
+	defer pool.Close()
+	s, err := inbox.NewSubscriber(ctx, pool)
+	check(t, err)
+	client, sub := subscriber(t, e.broker)
+	stopped := false
+	s.OnIteratorOpen = func() (func(), error) {
+		client.Conn.Close()
+		return func() { stopped = true }, nil
+	}
+	if err := s.Run(ctx, sub, logical, "g1", consumer.Handler()); !errors.Is(err, inbox.ErrFetch) || !stopped {
+		t.Fatalf("closed client: stopped=%t err=%v", stopped, err)
+	}
 }
 
 func (e *runnerEnv) testRevokedDBGrants(t *testing.T) {
@@ -608,8 +880,22 @@ func (e *runnerEnv) testInboxCheckAccessBranches(t *testing.T) {
 				t.Errorf("restore test database: %v", err)
 			}
 		})
-		if err := inbox.CheckAccess(ctx, pool, "SELECT EXISTS(SELECT FROM app.audit_entry)"); !errors.Is(err, inbox.ErrAccess) {
-			t.Fatalf("42501 CheckAccess = %v, want inbox.ErrAccess", err)
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(previous) })
+		for query, cause := range map[string]string{
+			"SELECT EXISTS(SELECT FROM app.audit_entry)":              "42501",
+			"SELECT has_table_privilege('app.audit_entry', 'SELECT')": "target",
+		} {
+			logs.Reset()
+			err := inbox.CheckAccess(ctx, pool, query)
+			if !errors.Is(err, inbox.ErrAccess) || err.Error() != inbox.ErrAccess.Error() {
+				t.Fatalf("CheckAccess = %v, want safe ErrAccess", err)
+			}
+			if !strings.Contains(logs.String(), "cause="+cause+" ") || strings.Contains(logs.String(), "audit_entry") {
+				t.Fatalf("want safe cause %s, got %s", cause, logs.String())
+			}
 		}
 	})
 

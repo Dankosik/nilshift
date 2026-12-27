@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/messaging/internal/drafted"
 	"example.com/backend/internal/platform/outbox/record"
+	"example.com/backend/internal/platform/postgres"
 )
 
 var ErrInvalid = errors.New("publication binding invalid")
@@ -18,8 +20,10 @@ const bindingSQL = `SELECT publication_binding FROM app.draft_request
         WHERE publication_job_id=$1 AND event_id=$2 AND draft_id=$3`
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	start := time.Now()
 	_, err := pool.Exec(ctx, bindingSQL+" LIMIT 0", nil, nil, nil)
-	return err
+	obs := postgres.Observer{Pool: pool, Message: "orders_database"}
+	return obs.Observe(ctx, "publication_binding", start, err)
 }
 
 type RowQuerier interface {

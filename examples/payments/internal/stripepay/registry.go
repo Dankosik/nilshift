@@ -49,6 +49,10 @@ func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, r *jo
 	if err := paymentstate.CheckStripe(ctx, pool, accountID); err != nil {
 		return nil, err
 	}
+	if err := jobs.CheckAccessFor(ctx, pool, "stripe_settlement_read", `SELECT has_table_privilege('app.payments', 'SELECT')
+		AND has_table_privilege('app.payment_facts', 'SELECT')`); err != nil {
+		return nil, err
+	}
 	if err := payworker.CheckAccess(ctx, pool); err != nil {
 		return nil, err
 	}
@@ -85,7 +89,7 @@ func Worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport
 	if err != nil {
 		return nil, err
 	}
-	if err := jobs.CheckAccess(startup, pool, `SELECT has_table_privilege('app.stripe_intents','SELECT')
+	if err := jobs.CheckAccessFor(startup, pool, "stripe_execution", `SELECT has_table_privilege('app.stripe_intents','SELECT')
         AND has_table_privilege('app.stripe_intents','INSERT')
         AND has_table_privilege('app.stripe_dispatch','SELECT')
         AND has_column_privilege('app.stripe_dispatch','payment_id','INSERT')

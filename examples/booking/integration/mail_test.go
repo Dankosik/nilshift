@@ -601,7 +601,8 @@ func TestBookingHTTPAndRPCMailDelivery(t *testing.T) {
 
 	t.Run("ReservationGrant", func(t *testing.T) {
 		ctx := t.Context()
-		_, err := env.admin.Exec(ctx, "REVOKE INSERT ON app.reservations FROM booking_app")
+		_, err := env.admin.Exec(ctx, `REVOKE INSERT ON app.reservations FROM booking_app;
+			GRANT INSERT (customer_id, office, room) ON app.reservations TO booking_app`)
 		check(t, err)
 		t.Cleanup(func() {
 			cleanCtx, cancel := cleanupContext(t)
@@ -611,10 +612,19 @@ func TestBookingHTTPAndRPCMailDelivery(t *testing.T) {
 			}
 		})
 		expect(t, env.httpServe, get(t, "/readyz", nil), http.StatusServiceUnavailable)
-		if rpcclient.Ready(ctx, conn) {
-			t.Fatal("RPC reported ready without reservation INSERT")
+		hc, err := healthClient.Check(ctx, &health.HealthCheckRequest{})
+		check(t, err)
+		if hc.GetStatus() != health.HealthCheckResponse_NOT_SERVING {
+			t.Fatalf("RPC health without request_key INSERT = %v, want NOT_SERVING", hc.GetStatus())
 		}
-		_, err = env.admin.Exec(ctx, "GRANT INSERT ON app.reservations TO booking_app")
+		env.postRoom(t, "R3", uuid.New().String(), http.StatusServiceUnavailable)
+		var empty bool
+		check(t, env.admin.QueryRow(ctx, `SELECT NOT EXISTS(TABLE app.reservations)
+			AND NOT EXISTS(TABLE app.mail_deliveries) AND NOT EXISTS(TABLE app.river_job)`).Scan(&empty))
+		if !empty {
+			t.Fatal("readiness or rejected command created a reservation, delivery or job")
+		}
+		_, err = env.admin.Exec(ctx, "GRANT INSERT (request_key) ON app.reservations TO booking_app")
 		check(t, err)
 		expect(t, env.httpServe, get(t, "/readyz", nil), http.StatusOK)
 		if !rpcclient.Ready(ctx, conn) {
@@ -635,6 +645,9 @@ func TestBookingHTTPAndRPCMailDelivery(t *testing.T) {
 			}
 		})
 		expect(t, env.httpServe, get(t, "/readyz", nil), http.StatusServiceUnavailable)
+		plain, err := newProtectedAPI(t, env.appPool, env.trust, nil)
+		check(t, err)
+		expect(t, plain.ServeHTTP, get(t, "/readyz", nil), http.StatusOK)
 		if _, _, err := bookingrpc.NewServer(ctx, rpcCfg, env.trust, env.appPool); !errors.Is(err, postgres.ErrTarget) {
 			t.Fatalf("RPC startup without mail grant = %v, want postgres.ErrTarget", err)
 		}

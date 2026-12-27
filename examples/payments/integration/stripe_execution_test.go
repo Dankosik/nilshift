@@ -63,6 +63,7 @@ func TestStripeProfile(t *testing.T) {
 			if _, err := worker.Exec(ctx, "UPDATE app.stripe_profile SET account_id='acct_other'"); err == nil {
 				t.Fatal("worker switched profile")
 			}
+			checkDemoAdmission(t, worker, mode, false)
 			client, err := enqueue.NewInserter()
 			check(t, err)
 			spec := payenqueue.Spec{
@@ -81,9 +82,6 @@ func TestStripeProfile(t *testing.T) {
 				t.Fatal("accepted a different token or account")
 			}
 			check(t, start(stripeAccount, spec.PaymentToken))
-			if _, err := payworker.LocalWorker(ctx, worker, 1, payworker.DemoGateway{}); err == nil {
-				t.Fatal("demo worker admitted to Stripe")
-			}
 			var intact bool
 			check(t, admin.QueryRow(ctx, `SELECT p.status='pending' AND p.dispatch_count=0 AND p.stripe_account=$2 AND j.queue='stripe_payments'
                 AND j.kind='stripe_settle_v1' AND j.attempt=0 FROM app.payments p JOIN app.river_job j ON j.args->>'payment_id'=p.payment_id::text
@@ -226,8 +224,21 @@ func verifySeparateDatabase(t *testing.T, c *pgtest.Cluster, spec payenqueue.Spe
 	if !untouched {
 		t.Fatal("Stripe worker consumed demo work")
 	}
-	if _, err := payworker.LocalWorker(ctx, worker, 1, payworker.DemoGateway{}); err != nil {
-		t.Fatal(err)
+	checkDemoAdmission(t, worker, "local", true)
+}
+
+func checkDemoAdmission(t *testing.T, pool *pgxpool.Pool, mode string, allowed bool) {
+	t.Helper()
+	assemble := payworker.LocalWorker
+	if mode == "events" {
+		assemble = jobregistry.PaymentWorker
+	}
+	runner, err := assemble(pool, 1, payworker.DemoGateway{})
+	check(t, err)
+	prepared := errors.New("stop before claiming work")
+	err = runner.Run(t.Context(), func(context.Context, func(context.Context) bool) error { return prepared })
+	if allowed && !errors.Is(err, prepared) || !allowed && !errors.Is(err, jobs.ErrAccess) {
+		t.Fatalf("demo worker admission in %s mode: allowed=%v, got %v", mode, allowed, err)
 	}
 }
 

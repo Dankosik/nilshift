@@ -56,6 +56,16 @@ For mixed queues, reuse the bounded operation for one exact queue and kind. The 
 
 Size admission limits, worker concurrency and connection pools against the service's bottleneck resource. Keep telemetry and shutdown hooks at the process boundary. Keep secrets and personal data out of diagnostics.
 
+### Choose what readiness promises
+
+List the operations that must remain available on each executable. An invitation API that mounts resend needs permission to update the sending limit. A creation-only interface can omit that check. Orders keeps serving saved responses when a new draft cannot be recorded, so its probe requires receipt lookup. Authorization still applies to every replay.
+
+Use the release migrator to verify the whole schema and grant policy. At startup, check the subset the executable uses, including result types, validated constraints for required values and any conflict targets needed by commands. Plan complex writes without executing them. Keep historical queue scans out of recurring probes.
+
+Workers can bind optional diagnostics before accepting work. Use the startup context for binding and the context of each later probe for readiness checks. The runner can report ready once the job client starts or the subscriber opens its message iterator. When composing startup stages, carry the shared budget on the process context and derive a bounded context for each stage.
+
+Supply product SQL for the actual projections, locks and effective column privileges. Include current writability where the profile requires writes. Reuse the checks supplied by the selected queue, delivery and messaging components. Share the request deadline and working pool across checks, releasing each connection before acquiring another. A successful check cannot guarantee a later commit.
+
 ### Choose the display read path
 
 Start with direct reads. Measure how often identical reads overlap on one replica before sharing in-flight work, and how often finished results are reused before adding Valkey. Compare successful latency, refusals, actual SQL and the effect on writes and readiness. Keep direct access for read-after-write and any decision that requires current values.

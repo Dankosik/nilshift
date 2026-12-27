@@ -235,9 +235,7 @@ func TestRunValidatesBeforeDBAndPropagatesStartupCancel(t *testing.T) {
 	}
 	defer sender.CloseIdleConnections()
 
-	src := stubSource(func(context.Context, *invmailv1.GetInvitationMailDataRequest, ...grpc.CallOption) (*invmailv1.GetInvitationMailDataResponse, error) {
-		return nil, errors.New("unexpected source call")
-	})
+	src := &grpc.ClientConn{}
 	var connects atomic.Int32
 	noTouchCfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/mail?sslmode=disable")
 	if err != nil {
@@ -257,7 +255,7 @@ func TestRunValidatesBeforeDBAndPropagatesStartupCancel(t *testing.T) {
 		name           string
 		pool           *pgxpool.Pool
 		sender         mailworker.Sender
-		source         invmailv1.InvitationsMailServiceClient
+		source         *grpc.ClientConn
 		maxWorkers     int
 		prepareTimeout time.Duration
 		sendTimeout    time.Duration
@@ -270,7 +268,7 @@ func TestRunValidatesBeforeDBAndPropagatesStartupCancel(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := connects.Load()
-			if err := Run(t.Context(), tc.pool, tc.sender, tc.source, tc.maxWorkers, tc.prepareTimeout, tc.sendTimeout); !errors.Is(err, jobs.ErrRegistry) {
+			if err := Run(t.Context(), tc.pool, tc.sender, tc.source, tc.maxWorkers, tc.prepareTimeout, tc.sendTimeout, nil); !errors.Is(err, jobs.ErrRegistry) {
 				t.Fatalf("%s: got %v, want jobs.ErrRegistry", tc.name, err)
 			}
 			if connects.Load() != before {
@@ -281,7 +279,7 @@ func TestRunValidatesBeforeDBAndPropagatesStartupCancel(t *testing.T) {
 
 	t.Run("negative_workers", func(t *testing.T) {
 		before := connects.Load()
-		if err := Run(t.Context(), noTouchPool, sender, src, -1, time.Second, 2*time.Second); !errors.Is(err, jobs.ErrConfig) {
+		if err := Run(t.Context(), noTouchPool, sender, src, -1, time.Second, 2*time.Second, nil); !errors.Is(err, jobs.ErrConfig) {
 			t.Fatalf("negative worker count returned %v", err)
 		}
 		if connects.Load() != before {
@@ -293,7 +291,7 @@ func TestRunValidatesBeforeDBAndPropagatesStartupCancel(t *testing.T) {
 		before := connects.Load()
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		if err := Run(ctx, noTouchPool, sender, src, 1, time.Second, 2*time.Second); !errors.Is(err, context.Canceled) {
+		if err := Run(ctx, noTouchPool, sender, src, 1, time.Second, 2*time.Second, nil); !errors.Is(err, context.Canceled) {
 			t.Fatalf("precanceled Run = %v, want context.Canceled", err)
 		}
 		if connects.Load() != before {
@@ -317,7 +315,7 @@ func TestRunValidatesBeforeDBAndPropagatesStartupCancel(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer cancelPool.Close()
-		if err := Run(ctx, cancelPool, sender, src, 1, time.Second, 2*time.Second); !errors.Is(err, context.Canceled) {
+		if err := Run(ctx, cancelPool, sender, src, 1, time.Second, 2*time.Second, nil); !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled startup access Run = %v, want context.Canceled", err)
 		}
 	})

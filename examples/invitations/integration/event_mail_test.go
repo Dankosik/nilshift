@@ -273,7 +273,7 @@ func (s *eventMailSuite) runSubscriberUntil(t *testing.T, cond string, args ...a
 func (s *eventMailSuite) runMailWorkerUntil(t *testing.T, cond string, args ...any) {
 	t.Helper()
 	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, s.sourceClient, 2, 1500*time.Millisecond, 2*time.Second)
+		return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, s.workerConn, 2, 1500*time.Millisecond, 2*time.Second, nil)
 	})
 	awaitSQLOrDone(t, t.Context(), s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
 	check(t, stopRun())
@@ -385,7 +385,7 @@ func (s *eventMailSuite) testSchemaAndBoundaryAccess(t *testing.T) {
 	if err := s.mailRunner.Run(ctx, s.mailRunnerConfig()); !errors.Is(err, mailsub.ErrAccess) {
 		t.Fatalf("subscriber without SELECT on mail_deliveries returned %v, want ErrAccess", err)
 	}
-	if err := mailwkr.Run(ctx, s.mailWorkerPool, s.resendClient, s.sourceClient, 1, 1500*time.Millisecond, 2*time.Second); !errors.Is(err, jobs.ErrAccess) {
+	if err := mailwkr.Run(ctx, s.mailWorkerPool, s.resendClient, s.workerConn, 1, 1500*time.Millisecond, 2*time.Second, nil); !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("mail worker without SELECT on mail_deliveries returned %v, want jobs.ErrAccess", err)
 	}
 	_, err = s.mailAdmin.Exec(ctx, "GRANT SELECT ON app.mail_deliveries TO mail_worker")
@@ -655,39 +655,51 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 		"invitations-mail.test",
 	)
 	check(t, err)
-	defer outageConn.Close()
-	outageClient := invmailv1.NewInvitationsMailServiceClient(outageConn)
-
-	runOutageWorkerUntil := func(cond string, args ...any) {
-		t.Helper()
-		done, errFn, stopRun := startBackground(t, ctx, func(runCtx context.Context) error {
-			return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, outageClient, 2, 1500*time.Millisecond, 2*time.Second)
-		})
-		awaitSQLOrDone(t, ctx, s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
-		check(t, stopRun())
-	}
+	t.Cleanup(func() { _ = outageConn.Close() })
 
 	s.runSubscriberUntil(t, `SELECT EXISTS(SELECT FROM app.inbox WHERE event_id=$1)
 		AND EXISTS(SELECT FROM app.mail_deliveries WHERE source_id=$2 AND status='pending')`, rpcDownEventID, rpcDownID)
 	rpcDownDelID := s.deliveryIDFor(t, rpcDownID)
 	callsBeforeRPCDown := s.mailSrv.callsTotal()
-	runOutageWorkerUntil(`SELECT d.status='pending'
+	signals := make(chan func(context.Context) bool, 1)
+	done, errFn, stopRun := startBackground(t, ctx, func(runCtx context.Context) error {
+		return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, outageConn, 2, 1500*time.Millisecond, 2*time.Second,
+			func(_ context.Context, ready func(context.Context) bool) error {
+				signals <- ready
+				return nil
+			})
+	})
+	awaitSQLOrDone(t, ctx, s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, `SELECT d.status='pending'
 		AND d.last_error_code='mail_source_unavailable' AND d.attempt_count>=1
 		AND j.state IN ('retryable', 'available')
 		FROM app.mail_deliveries d JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
 		WHERE d.delivery_id=$1`, rpcDownDelID)
+	var ready func(context.Context) bool
+	select {
+	case ready = <-signals:
+	default:
+		t.Fatal("worker received a job before publishing readiness")
+	}
+	if ready(ctx) {
+		t.Fatal("event worker became ready without Mail Data RPC")
+	}
 	if s.mailSrv.callsTotal() != callsBeforeRPCDown {
 		t.Fatalf("unavailable owner RPC still contacted mail provider (%d calls)", s.mailSrv.callsTotal()-callsBeforeRPCDown)
 	}
 
 	outageProc := probe.StartProcess(t, probe.ProcessConfig{WaitDelay: 6 * time.Second}, s.sourceBin, "-f", outageCfgPath)
 	awaitCondOrDone(t, ctx, "mail RPC recovered", outageProc.Done(), outageProc.Wait, func() bool {
-		return rpcclient.Ready(ctx, outageConn)
+		return ready(ctx)
 	})
-	_, err = s.mailAdmin.Exec(ctx, `UPDATE app.river_job SET state='available', scheduled_at=now() WHERE args->>'delivery_id'=$1 AND state IN ('retryable', 'available')`, rpcDownDelID)
-	check(t, err)
-	runOutageWorkerUntil(`SELECT status='sent' AND last_error_code IS NULL FROM app.mail_deliveries WHERE delivery_id=$1`, rpcDownDelID)
-	if sent, ok := s.mailSrv.byKey(rpcDownDelID); !ok || !slices.Equal(sent.To, []string{rpcDownEmail}) {
+	awaitSQLOrDone(t, ctx, s.mailAdmin, done, errFn, 30*time.Second, 25*time.Millisecond,
+		`SELECT d.status='sent' AND d.last_error_code IS NULL AND j.attempt>=2 AND j.state='completed'
+		FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
+		WHERE d.delivery_id=$1`, rpcDownDelID)
+	check(t, stopRun())
+	if ready(ctx) {
+		t.Fatal("stopped event worker remained ready")
+	}
+	if sent, ok := s.mailSrv.byKey(rpcDownDelID); !ok || !slices.Equal(sent.To, []string{rpcDownEmail}) || s.mailSrv.callsFor(rpcDownDelID) != 1 {
 		t.Fatalf("rpc-down recovery email missing: ok=%v msg=%+v", ok, sent)
 	}
 }

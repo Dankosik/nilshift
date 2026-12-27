@@ -21,7 +21,7 @@ func (c WorkerConfig) Validate() error {
 	return err
 }
 
-func WorkerCommand(configFile string, assemble func(context.Context, *pgxpool.Pool, int, Gateway) (*jobs.Registry, error)) jobs.Command[WorkerConfig] {
+func WorkerCommand(configFile string, assemble func(*pgxpool.Pool, int, Gateway) (*Runner, error)) jobs.Command[WorkerConfig] {
 	if assemble == nil {
 		return jobs.Command[WorkerConfig]{}
 	}
@@ -35,11 +35,11 @@ func WorkerCommand(configFile string, assemble func(context.Context, *pgxpool.Po
 			if err != nil {
 				return err
 			}
-			r, err := assemble(ctx, pool, maxWorkers, DemoGateway{})
+			r, err := assemble(pool, maxWorkers, DemoGateway{})
 			if err != nil {
 				return err
 			}
-			return jobs.Run(ctx, pool, r)
+			return r.Run(ctx, nil)
 		},
 	}
 }

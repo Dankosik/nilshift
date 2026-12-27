@@ -402,16 +402,17 @@ func TestBookingReadiness(t *testing.T) {
 		probe(http.StatusOK)
 	}
 	location := o.reserve(t)
+	refusal(t, o.book(t, "employee", "R1", uuid.New().String(), http.StatusConflict), location)
 	_, err := o.owner.Exec(t.Context(), "REVOKE INSERT ON reservations FROM "+o.role)
 	check(t, err)
 	probe(http.StatusServiceUnavailable)
 	if o.reserve(t) != location {
 		t.Fatal("failed to replay with INSERT unavailable")
 	}
-	_, err = o.owner.Exec(t.Context(), "GRANT INSERT ON reservations TO "+o.role)
+	_, err = o.owner.Exec(t.Context(), "GRANT INSERT (customer_id, office, request_key, room) ON reservations TO "+o.role)
 	check(t, err)
-	probe(http.StatusOK)
 	o.book(t, "employee", "R2", uuid.New().String(), http.StatusCreated)
+	probe(http.StatusOK)
 }
 
 func issuer(t *testing.T) (*identitytest.Provider, *identity.Trust) {

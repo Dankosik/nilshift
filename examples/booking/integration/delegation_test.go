@@ -812,20 +812,53 @@ func (e *bookingDelegationEnv) testReadinessAndShutdownLogs(t *testing.T) {
 			t.Errorf("restore test database: %v", err)
 		}
 	})
-	if rpcclient.Ready(ctx, e.dialRPC(t, "probe.test")) {
-		t.Fatal("booking RPC reported ready without lock_anchor UPDATE grant")
+	healthClient := health.NewHealthClient(e.dialRPC(t, "probe.test"))
+	hc, err := healthClient.Check(ctx, &health.HealthCheckRequest{})
+	check(t, err)
+	if hc.GetStatus() != health.HealthCheckResponse_NOT_SERVING {
+		t.Fatalf("RPC health without lock_anchor UPDATE = %v, want NOT_SERVING", hc.GetStatus())
+	}
+	client := bookingv1.NewBookingServiceClient(e.dialRPC(t, "portal.test"))
+	req := &bookingv1.CreateReservationRequest{RequestKey: new(requestKey), Room: new("R1")}
+	var trailer metadata.MD
+	_, err = client.CreateReservation(e.delegatedWriteCtx(t), req, grpc.Trailer(&trailer))
+	if status.Code(err) != codes.Unavailable || status.Convert(err).Message() != "Unavailable" || !peer.Uncommitted(trailer) {
+		t.Fatalf("reservation without lock grant = %v, want uncommitted Unavailable", err)
 	}
 	_, err = e.owner.Exec(ctx, "GRANT UPDATE (lock_anchor) ON office_staff TO "+e.role)
 	check(t, err)
-	if !rpcclient.Ready(ctx, e.dialRPC(t, "probe.test")) {
-		t.Fatal("booking RPC did not recover readiness")
+	hc, err = healthClient.Check(ctx, &health.HealthCheckRequest{})
+	check(t, err)
+	if hc.GetStatus() != health.HealthCheckResponse_SERVING {
+		t.Fatalf("RPC health after lock grant = %v, want SERVING", hc.GetStatus())
+	}
+	replayed, err := client.CreateReservation(e.delegatedWriteCtx(t), req)
+	check(t, err)
+	if replayed.GetId() != e.resID {
+		t.Fatal("reservation replay changed identity after lock grant")
 	}
 
 	rpcLogs := stopChildCleanly(t, e.rpcProc, "booking rpc")
 	portalLogs := stopChildCleanly(t, e.portalProc, "booking portal")
-	for _, secret := range []string{bookingPortalSecret, e.empToken, e.visitorToken, e.inactiveToken, e.resID, requestKey} {
+	for _, secret := range []string{bookingPortalSecret, e.empToken, e.visitorToken, e.inactiveToken, e.resID, requestKey, "permission denied for table", "office_staff"} {
 		if secret != "" && (strings.Contains(rpcLogs, secret) || strings.Contains(portalLogs, secret)) {
 			t.Fatal("booking logs exposed a private value")
+		}
+	}
+	for _, want := range []struct{ phase, outcome, cause string }{
+		{"ready", "unavailable", "42501"},
+		{"write", "unavailable", "42501"},
+		{"write", "conflict", "occupied"},
+	} {
+		found := false
+		for line := range strings.Lines(rpcLogs) {
+			if strings.Contains(line, `"phase":"`+want.phase+`"`) && strings.Contains(line, `"outcome":"`+want.outcome+`"`) && strings.Contains(line, `"cause":"`+want.cause+`"`) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing booking diagnostic %+v", want)
 		}
 	}
 	if !strings.Contains(rpcLogs, `"msg":"rpc"`) || !strings.Contains(rpcLogs, `"code":"PermissionDenied"`) {

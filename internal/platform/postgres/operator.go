@@ -7,5 +7,5 @@ import (
 )
 
 func NewOperatorPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	return runtimePool(ctx, owner, owner+"_operator", cfg)
+	return runtimePool(ctx, owner, owner+"_operator", writePrimary, cfg)
 }

@@ -81,7 +81,7 @@ func runWithContext(ctx context.Context, file string) error {
 	}
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	pool, err := postgres.NewPool(startup, "invitations", c.Postgres)
+	pool, err := postgres.NewPrimaryReadPool(startup, "invitations", c.Postgres)
 	if err != nil {
 		return errors.Join(errPostgres, cmp.Or(startup.Err(), err))
 	}

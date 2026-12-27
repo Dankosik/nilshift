@@ -2,20 +2,24 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
 
 	mailsource "example.com/backend/examples/invitations/events/mail/source"
 	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/resend"
 	mailworker "example.com/backend/internal/platform/mail/worker"
+	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
+	process "example.com/backend/internal/platform/worker"
 )
 
 type SourceConfig = mailsource.Config
@@ -50,17 +54,20 @@ func RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = conn.Close() }()
-	source := invmailv1.NewInvitationsMailServiceClient(conn)
-	return Run(ctx, pool, sender, source, maxWorkers, prepareTimeout, sender.Timeout())
+	err = Run(ctx, pool, sender, conn, maxWorkers, prepareTimeout, sender.Timeout(), nil)
+	if !errors.Is(err, jobs.ErrDrainTimeout) {
+		_ = conn.Close()
+	}
+	return err
 }
 
 func Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender,
-	source invmailv1.InvitationsMailServiceClient, maxWorkers int, prepareTimeout, sendTimeout time.Duration,
+	conn *grpc.ClientConn, maxWorkers int, prepareTimeout, sendTimeout time.Duration, beforeIntake process.BeforeIntake,
 ) error {
-	if source == nil {
+	if conn == nil {
 		return jobs.ErrRegistry
 	}
+	source := invmailv1.NewInvitationsMailServiceClient(conn)
 	w := &mailworker.Worker{
 		Pool:   pool,
 		Sender: sender,
@@ -70,5 +77,8 @@ func Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender,
 		PrepareTimeout: prepareTimeout,
 		SendTimeout:    sendTimeout,
 	}
-	return mailworker.Run(ctx, w, maxWorkers, nil, nil)
+	return mailworker.Run(ctx, w, maxWorkers, jobs.Runner{
+		Ready:        func(probe context.Context) bool { return rpcclient.Ready(probe, conn) },
+		BeforeIntake: beforeIntake,
+	}, nil)
 }

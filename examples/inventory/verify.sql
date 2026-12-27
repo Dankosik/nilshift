@@ -38,7 +38,11 @@ SELECT count(*) = 3 AND bool_and(
     ))
     AND (
         SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attnum) = e.columns AND bool_and(
-            attnotnull
+            EXISTS (
+                SELECT FROM pg_catalog.pg_constraint
+                WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+                    AND contype = 'n' AND conenforced AND convalidated
+            )
             AND has_column_privilege('inventory_app', attrelid, attnum, 'SELECT')
             AND has_column_privilege('inventory_app', attrelid, attnum, 'INSERT') =
                 (attrelid IN ('app.stock_reservation'::regclass, 'app.stock_reservation_decision'::regclass)

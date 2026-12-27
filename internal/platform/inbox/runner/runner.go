@@ -49,12 +49,13 @@ func (c Config) Validate() error {
 }
 
 type Subscriber struct {
-	Owner       string
-	ServiceName string
-	Stream      string
-	Subject     string
-	CheckAccess func(context.Context, *pgxpool.Pool) error
-	Apply       func(logicalConsumer string) (inbox.Handler, error)
+	Owner        string
+	ServiceName  string
+	Stream       string
+	Subject      string
+	CheckAccess  func(context.Context, *pgxpool.Pool) error
+	Apply        func(logicalConsumer string) (inbox.Handler, error)
+	BeforeIntake worker.BeforeIntake
 }
 
 func (s Subscriber) Main(defaultConfig string) {
@@ -98,54 +99,81 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 	if !apply.Valid() {
 		return configerr.ErrAssembly
 	}
-	var subscriber *inbox.Subscriber
 	err = worker.Run(ctx, worker.Options{
 		Owner:          s.Owner,
 		ServiceName:    s.ServiceName,
 		Postgres:       cfg.Postgres,
 		Telemetry:      cfg.Telemetry,
 		StartupTimeout: startupTimeout,
-		CheckAccess: func(startup context.Context, pool *pgxpool.Pool) error {
-			ready, err := inbox.NewSubscriber(startup, pool)
-			if err != nil {
-				return err
-			}
-			if err := s.CheckAccess(startup, pool); err != nil {
-				return err
-			}
-			subscriber = ready
-			return nil
-		},
-	}, func(runCtx context.Context, _ *pgxpool.Pool) (runErr error) {
-		startup, cancel := context.WithTimeout(runCtx, startupTimeout)
-		defer cancel()
-		client, err := jetstream.Open(startup, cfg.JetStream)
-		if err != nil {
-			return classifyStartupError(runCtx, startup, err)
-		}
-		defer func() {
-			runErr = client.DrainAfterRun(runCtx, runErr)
-		}()
-		consumer, err := client.Bind(startup, jetstream.ConsumerSpec{
-			Stream:        s.Stream,
-			Durable:       cfg.Durable,
-			Subject:       s.Subject,
-			HandlerBudget: inbox.HandlerBudget,
-		})
-		if err != nil {
-			return classifyStartupError(runCtx, startup, err)
-		}
-		cancel()
-		if err := runCtx.Err(); err != nil {
-			return err
-		}
-		slog.InfoContext(runCtx, s.readyEvent())
-		return subscriber.Run(runCtx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
+	}, func(runCtx context.Context, pool *pgxpool.Pool) error {
+		return s.serve(runCtx, pool, cfg, apply)
 	})
 	if errors.Is(err, worker.ErrStartup) {
 		return errStartup
 	}
 	return err
+}
+
+func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config, apply inbox.Handler) (runErr error) {
+	startup, cancel := worker.StartupContext(runCtx)
+	defer cancel()
+	subscriber, err := inbox.NewSubscriber(startup, pool)
+	if err != nil {
+		return classifyStartupError(runCtx, startup, err)
+	}
+	if err := s.CheckAccess(startup, pool); err != nil {
+		return classifyStartupError(runCtx, startup, err)
+	}
+	client, err := jetstream.Open(startup, cfg.JetStream)
+	if err != nil {
+		return classifyStartupError(runCtx, startup, err)
+	}
+	defer func() {
+		if !errors.Is(runErr, worker.ErrDrainTimeout) {
+			runErr = client.DrainAfterRun(runCtx, runErr)
+		}
+	}()
+	consumer, err := client.Bind(startup, jetstream.ConsumerSpec{
+		Stream:        s.Stream,
+		Durable:       cfg.Durable,
+		Subject:       s.Subject,
+		HandlerBudget: inbox.HandlerBudget,
+	})
+	if err != nil {
+		return classifyStartupError(runCtx, startup, err)
+	}
+	signal := worker.NewReadiness(runCtx)
+	defer func() {
+		select {
+		case <-signal.Close():
+		case <-time.After(time.Second):
+			runErr = errors.Join(runErr, worker.ErrDrainTimeout)
+		}
+	}()
+	if s.BeforeIntake != nil && startup.Err() == nil {
+		if err := s.BeforeIntake(startup, signal.Ready); err != nil {
+			return classifyStartupError(runCtx, startup, err)
+		}
+	}
+	if err := startup.Err(); err != nil {
+		return classifyStartupError(runCtx, startup, err)
+	}
+	subscriber.OnIteratorOpen = func() (func(), error) {
+		if err := startup.Err(); err != nil {
+			return nil, classifyStartupError(runCtx, startup, err)
+		}
+		cancel()
+		if !client.Conn.IsConnected() {
+			return nil, jetstream.ErrUnavailable
+		}
+		signal.Start(func(probe context.Context) bool {
+			return client.Conn.IsConnected() && inbox.CheckInboxAccess(probe, pool) == nil &&
+				s.CheckAccess(probe, pool) == nil && client.Conn.IsConnected()
+		})
+		slog.InfoContext(runCtx, s.readyEvent())
+		return func() { signal.Close() }, nil
+	}
+	return subscriber.Run(runCtx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
 }
 
 func classifyStartupError(ctx, startup context.Context, err error) error {
@@ -180,6 +208,8 @@ func (s Subscriber) reason(err error) string {
 		return "startup_timeout"
 	case errors.Is(err, errStartup), errors.Is(err, worker.ErrStartup):
 		return s.logPrefix() + "_failed"
+	case errors.Is(err, worker.ErrDrainTimeout):
+		return "subscriber_drain_timeout"
 	case errors.Is(err, jetstream.ErrDrain):
 		return jetstream.ErrDrain.Error()
 	case errors.Is(err, inbox.ErrPull):

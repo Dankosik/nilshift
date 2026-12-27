@@ -53,19 +53,23 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 	if c.Postgres == nil || c.Telemetry == nil || c.Run == nil {
 		return ErrRegistry
 	}
-	cfg, err := worker.LoadConfig[C](ctx, c.Owner+"-jobs", c.ConfigFile, args)
+	runCtx := worker.WithStartupBudget(ctx, worker.StartupTimeout)
+	startup, cancel := worker.StartupContext(runCtx)
+	defer cancel()
+	cfg, err := worker.LoadConfig[C](startup, c.Owner+"-jobs", c.ConfigFile, args)
 	if err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := startup.Err(); err != nil {
 		return err
 	}
-	return worker.Run(ctx, worker.Options{
+	cancel()
+	return worker.Run(runCtx, worker.Options{
 		Owner:       c.Owner,
 		ServiceName: c.Owner + "-jobs",
 		Postgres:    c.Postgres(&cfg),
 		Telemetry:   c.Telemetry(&cfg),
-	}, func(runCtx context.Context, pool *pgxpool.Pool) error {
-		return c.Run(runCtx, pool, cfg)
+	}, func(lifetime context.Context, pool *pgxpool.Pool) error {
+		return c.Run(lifetime, pool, cfg)
 	})
 }
