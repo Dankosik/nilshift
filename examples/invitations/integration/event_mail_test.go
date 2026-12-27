@@ -662,6 +662,7 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 	})
 	cmd := resendremote.Command("mail", "worker.yaml", "invitations", invmailv1.NewInvitationsMailServiceClient, mailsource.Prepare)
 	cfg := resendremote.Config{
+		Mail:   s.mailSrv.config("Invitations <no-reply@example.test>"),
 		Source: resendremote.SourceConfig{Target: outageAddr, ServerName: "invitations-mail.test", TimeoutMillis: 1500},
 		WorkloadTLS: peer.TLS{
 			CAFile:   filepath.Join(s.certDir, "ca.pem"),
@@ -669,7 +670,6 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 			KeyFile:  filepath.Join(s.certDir, "mail-worker.test.key"),
 		},
 	}
-	cfg.Mail = s.mailSrv.config("Invitations <no-reply@example.test>")
 
 	s.runSubscriberUntil(t, `SELECT EXISTS(SELECT FROM app.inbox WHERE event_id=$1)
 		AND EXISTS(SELECT FROM app.mail_deliveries WHERE source_id=$2 AND status='pending')`, rpcDownEventID, rpcDownID)
