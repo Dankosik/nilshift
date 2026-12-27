@@ -72,7 +72,7 @@ func TestObserveErrorOutcome(t *testing.T) {
 			_, _, err := command.Observe(t.Context(), scope, observation, func(context.Context) (int, idempotency.Outcome, error) {
 				return 0, "", tc.err
 			})
-			if err != tc.err {
+			if !errors.Is(err, tc.err) {
 				t.Fatalf("observed error = %v, want %v", err, tc.err)
 			}
 			const counter = "idempotency_outcomes_total"

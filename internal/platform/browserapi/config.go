@@ -28,7 +28,7 @@ func (c Config) Validate() error {
 	if c.Identity.JWKSURL != "" {
 		return identity.ErrConfig.Field("JWKSURL", configerr.Conflict)
 	}
-	return c.Identity.TrustSource.Validate()
+	return c.Identity.Validate()
 }
 
 func (c Config) loadSessionConfig() (browser.Config, error) {

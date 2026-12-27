@@ -13,5 +13,5 @@ func ReportFailure(w io.Writer, name string, err error, classify func(error) (ph
 		_, secondary := classify(failure.Cleanup)
 		cleanup = " cleanup=" + secondary
 	}
-	fmt.Fprintf(w, "%s phase=%s outcome=failed cause=%s%s\n", name, phase, cause, cleanup)
+	_, _ = fmt.Fprintf(w, "%s phase=%s outcome=failed cause=%s%s\n", name, phase, cause, cleanup)
 }
