@@ -193,6 +193,7 @@ func TestBrokerlessExpiryRecovery(t *testing.T) {
 		{"cancellation", func(t *testing.T) { l.obsolete(t, true) }},
 		{"early_wakeup", l.early},
 		{"lookup_failures", l.lookupFailures},
+		{"stale_attempt", l.staleAttempt},
 		{"missing_successor", l.uncovered},
 		{"completion_rejected", l.rejected},
 		{"lost_completion_reply", func(t *testing.T) { l.lostCompletion(t, false) }},
@@ -326,7 +327,7 @@ func (l *lab) obsolete(t *testing.T, cancelled bool) {
 	if !cancelled {
 		t.Cleanup(func() {
 			if !slices.ContainsFunc(record.Ended(), func(span sdktrace.ReadOnlySpan) bool {
-				return span.Name() == "order.expiry" && !span.Parent().IsValid() && len(span.Links()) == 1 &&
+				return span.Name() == "river.attempt" && !span.Parent().IsValid() && len(span.Links()) == 1 &&
 					span.Links()[0].SpanContext.SpanID() == extension
 			}) {
 				t.Error("delayed expiry did not link back to the extension")
@@ -408,10 +409,57 @@ func (l *lab) early(t *testing.T) {
 		WHERE d.status='draft' AND d.revision=4 AND j.state='scheduled' AND j.args->>'revision'='4'`)
 }
 
+func (l *lab) staleAttempt(t *testing.T) {
+	l.save(t, time.Now().Add(-time.Minute), true)
+	claimed := make(chan struct{})
+	continueWork := make(chan struct{})
+	observed := make(chan error, 1)
+	resume := sync.OnceFunc(func() { close(continueWork) })
+	defer resume()
+	w := expiryworker.Worker{Pool: workerPool(t, l.c.Config("orders_worker"))}
+	l.start(t, river.WorkFunc(func(ctx context.Context, job *river.Job[expiry.DraftExpiryCheck]) error {
+		close(claimed)
+		<-continueWork
+		err := w.Work(ctx, job)
+		observed <- err
+		<-ctx.Done()
+		return ctx.Err()
+	}))
+	select {
+	case <-claimed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("attempt not claimed")
+	}
+	l.exec(t, "UPDATE app.river_job SET attempted_at=attempted_at+interval '1 second'")
+	resume()
+	select {
+	case err := <-observed:
+		if err == nil {
+			t.Fatal("superseded attempt committed expiry")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not return")
+	}
+	l.assert(t, "SELECT status='draft' AND revision=4 FROM app.order_draft")
+}
+
 func (l *lab) lookupFailures(t *testing.T) {
 	ctx := t.Context()
 	w := expiryworker.Worker{Pool: workerPool(t, l.c.Config("orders_worker"))}
-	job := &river.Job[expiry.DraftExpiryCheck]{JobRow: &rivertype.JobRow{}, Args: l.args}
+	l.save(t, time.Now().Add(time.Hour), true)
+	l.exec(t, "DELETE FROM app.order_draft; UPDATE app.river_job SET scheduled_at=now()")
+	claimed := make(chan *river.Job[expiry.DraftExpiryCheck], 1)
+	l.start(t, river.WorkFunc(func(ctx context.Context, job *river.Job[expiry.DraftExpiryCheck]) error {
+		claimed <- job
+		<-ctx.Done()
+		return ctx.Err()
+	}))
+	var job *river.Job[expiry.DraftExpiryCheck]
+	select {
+	case job = <-claimed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("attempt not claimed")
+	}
 	if err := w.Work(ctx, job); err == nil || err.Error() != "expiry_reconciliation_required" {
 		t.Fatalf("missing draft = %v, want reconciliation", err)
 	}
@@ -507,7 +555,9 @@ const waitingCommit = `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE usename
 func (l *lab) lostCompletion(t *testing.T, stopWorker bool) {
 	l.save(t, time.Now().Add(-time.Minute), true)
 	gate := l.c.Gate(t, "orders_worker")
-	pool := workerPool(t, gate.Config)
+	cfg := gate.Config
+	cfg.MaxConns = 1
+	pool := workerPool(t, cfg)
 	unblock := l.blockCommit(t)
 	worker := &expiryworker.Worker{Pool: pool}
 	returned := make(chan error, 1)

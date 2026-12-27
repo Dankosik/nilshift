@@ -2,55 +2,31 @@ package expiryworker
 
 import (
 	"context"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/messaging/orders/internal/expiry"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/telemetry"
 )
 
 func Main(register func(river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry) {
-	jobs.Main("orders", "examples/messaging/orders/etc/orders-jobs.yaml", func(ctx context.Context, pool *pgxpool.Pool) error {
-		return run(ctx, pool, register)
-	})
-}
-
-func run(ctx context.Context, pool *pgxpool.Pool, register func(river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry) error {
-	if register == nil || pool == nil {
-		return jobs.ErrRegistry
+	cmd := jobs.Command[jobs.Config]{
+		Owner:      "orders",
+		ConfigFile: "examples/messaging/orders/etc/orders-jobs.yaml",
+		Postgres:   func(c *jobs.Config) postgres.Config { return c.Postgres },
+		Telemetry:  func(c *jobs.Config) *telemetry.Config { return c.Telemetry },
+		CheckAccess: func(ctx context.Context, pool *pgxpool.Pool) error {
+			return (&Worker{Pool: pool}).CheckPermissions(ctx)
+		},
 	}
-	worker := &Worker{Pool: pool}
-	return runWith(
-		ctx,
-		worker.CheckPermissions,
-		func(sctx context.Context) error { return jobs.CheckWorkerAccess(sctx, pool) },
-		func(rctx context.Context) error { return jobs.Run(rctx, pool, register(worker)) },
-	)
-}
-
-func runWith(
-	ctx context.Context,
-	checkPermissions func(context.Context) error,
-	checkWorkerAccess func(context.Context) error,
-	runJobs func(context.Context) error,
-) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if register != nil {
+		cmd.Assemble = func(_ context.Context, pool *pgxpool.Pool, _ jobs.Config, _ *proc.Scope) (*jobs.Registry, error) {
+			return register(&Worker{Pool: pool}), nil
+		}
 	}
-	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err := checkPermissions(startup)
-	if err == nil {
-		err = checkWorkerAccess(startup)
-	}
-	startupErr := startup.Err()
-	cancel()
-	if startupErr != nil {
-		return startupErr
-	}
-	if err != nil {
-		return err
-	}
-	return runJobs(ctx)
+	cmd.Main()
 }
