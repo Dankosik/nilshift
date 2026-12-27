@@ -290,7 +290,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				check(t, db.QueryRow(ctx, `SELECT p.dispatch_count=1 AND f.event_id=p.outcome_event_id AND f.outcome=p.status
 					AND j.state='completed' AND j.attempt=1
 					AND (SELECT count(*)=$2 AND count(*) FILTER (WHERE args->>'event_id'=p.outcome_event_id::text
-						AND queue='publish')=$2 FROM app.river_job WHERE kind='publish_event_v1')
+						AND queue='publish')=$2 FROM app.river_job WHERE kind='publish_event')
 					FROM app.payments p JOIN app.payment_facts f USING (payment_id)
 					JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id, tc.wantPublications).Scan(&settled))
 				if !settled {
@@ -461,7 +461,7 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 		var held bool
 		check(t, db.QueryRow(ctx, `SELECT status='uncertain' AND dispatch_count=1 AND river_job_id=$2
 			AND outcome_event_id IS NULL AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=$1)
-			AND (SELECT count(*)=$3 FROM app.river_job WHERE kind='publish_event_v1')
+			AND (SELECT count(*)=$3 FROM app.river_job WHERE kind='publish_event')
 			FROM app.payments WHERE payment_id=$1`, id, jobID, wantPublications).Scan(&held))
 		if !held {
 			t.Fatal("recovered access or failed reconciliation changed the original payment or committed a partial outcome")
@@ -494,7 +494,7 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 		AND p.evidence_source='provider_inquiry' AND f.provider_charge_id='ref_' || p.payment_id::text
 		AND f.event_id=p.outcome_event_id AND f.tenant_id=p.tenant_id AND f.reservation_id=p.reservation_id
 		AND f.order_id=p.order_id AND f.outcome=p.status
-		AND (SELECT count(*)=$4 FROM app.river_job WHERE kind='publish_event_v1' AND queue='publish'
+		AND (SELECT count(*)=$4 FROM app.river_job WHERE kind='publish_event' AND queue='publish'
 			AND args->>'event_id'=p.outcome_event_id::text)
 		FROM app.payments p JOIN app.payment_facts f USING (payment_id) WHERE p.payment_id=$1`,
 		id, jobID, inquiries, wantPublications).Scan(&recovered))

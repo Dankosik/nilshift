@@ -17,10 +17,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"testing/synctest"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/service/configerr"
@@ -125,7 +123,7 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 func TestEffectivePullBudget(t *testing.T) {
 	cfg := js.ConsumerConfig{
 		MaxDeliver: 3, AckWait: time.Second, BackOff: []time.Duration{time.Second, 2 * time.Second},
-		MaxRequestBatch: 1, MaxRequestMaxBytes: DefaultMaxRequestBytes, MaxRequestExpires: 5 * time.Second, MaxAckPending: DefaultMaxAckPending,
+		MaxRequestBatch: 1, MaxRequestMaxBytes: 128 << 10, MaxRequestExpires: 5 * time.Second, MaxAckPending: 2,
 	}
 	spec := func(budget time.Duration) ConsumerSpec {
 		return ConsumerSpec{HandlerBudget: budget}
@@ -133,13 +131,7 @@ func TestEffectivePullBudget(t *testing.T) {
 	if !validLimits(cfg, spec(time.Second)) || validLimits(cfg, spec(time.Second+1)) || validLimits(cfg, spec(0)) {
 		t.Fatal("attempt does not fit the acknowledgement window")
 	}
-	for _, batch := range []int{-1, 0, 1, 2} {
-		cfg.MaxRequestBatch = batch
-		if validLimits(cfg, spec(time.Second)) != (batch > 0) {
-			t.Fatalf("unexpected admission for max_batch=%d", batch)
-		}
-	}
-	cfg.MaxRequestBatch = 1
+
 	cfg.MaxDeliver = 1
 	if validLimits(cfg, spec(time.Second)) {
 		t.Fatal("backoff exceeds delivery attempts")
@@ -155,52 +147,9 @@ func TestEffectivePullBudget(t *testing.T) {
 	}
 }
 
-func TestPublishRequiresStableIdentity(t *testing.T) {
+func TestMissingClient(t *testing.T) {
 	var c Client
-	validMsg := nats.NewMsg("sample.created.v1")
-	validMsg.Header.Set("ce-id", "a")
-	validMsg.Header.Set(js.MsgIDHeader, "a")
-	if _, err := c.Publish(t.Context(), "", validMsg); !errors.Is(err, ErrInvalidMessage) {
-		t.Fatal("accepted an empty stream")
-	}
-	if _, err := c.Publish(t.Context(), "SAMPLE", nil); !errors.Is(err, ErrInvalidMessage) {
-		t.Fatal("accepted a nil message")
-	}
-	msg := nats.NewMsg("sample.created.v1")
-	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrInvalidMessage) {
-		t.Fatal("accepted missing IDs")
-	}
-	msg.Header.Set("ce-id", "a")
-	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrInvalidMessage) {
-		t.Fatal("accepted missing Nats-Msg-Id")
-	}
-	msg.Header.Del("ce-id")
-	msg.Header.Set(js.MsgIDHeader, "a")
-	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrInvalidMessage) {
-		t.Fatal("accepted missing ce-id")
-	}
-	msg.Header.Set("ce-id", "a")
-	msg.Header.Set(js.MsgIDHeader, "b")
-	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrInvalidMessage) {
-		t.Fatal("accepted conflicting IDs")
-	}
-	msg.Header.Set(js.MsgIDHeader, "a")
-	if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("zero client Publish got %v, want ErrUnavailable", err)
-	}
-	for _, key := range []string{"ce-id", js.MsgIDHeader} {
-		for _, ids := range [][]string{{"a", "b"}, {}} {
-			msg.Header[key] = ids
-			if _, err := c.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrInvalidMessage) {
-				t.Errorf("Publish with %s=%q got %v, want ErrInvalidMessage", key, ids, err)
-			}
-		}
-		msg.Header.Set(key, "a")
-	}
 	var nilClient *Client
-	if _, err := nilClient.Publish(t.Context(), "SAMPLE", msg); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("nil client Publish got %v, want ErrUnavailable", err)
-	}
 	spec := ConsumerSpec{
 		Stream:        "SAMPLE",
 		Durable:       "DURABLE",
@@ -223,12 +172,7 @@ func TestPublishRequiresStableIdentity(t *testing.T) {
 
 type stubJS struct {
 	js.JetStream
-	publishFn  func(context.Context, *nats.Msg, ...js.PublishOpt) (*js.PubAck, error)
 	consumerFn func(context.Context, string, string) (js.Consumer, error)
-}
-
-func (s *stubJS) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...js.PublishOpt) (*js.PubAck, error) {
-	return s.publishFn(ctx, msg, opts...)
 }
 
 func (s *stubJS) Consumer(ctx context.Context, stream, consumer string) (js.Consumer, error) {
@@ -246,75 +190,6 @@ func (s *stubConsumer) CachedInfo() *js.ConsumerInfo {
 		return nil
 	}
 	return &js.ConsumerInfo{Config: s.cfg}
-}
-
-func TestPublishOutcomes(t *testing.T) {
-	validMsg := func() *nats.Msg {
-		msg := nats.NewMsg("sample.created.v1")
-		msg.Header.Set("ce-id", "evt-1")
-		msg.Header.Set(js.MsgIDHeader, "evt-1")
-		return msg
-	}
-
-	t.Run("unconfirmed_after_publish_timeout", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			start := time.Now()
-			c := &Client{JS: &stubJS{publishFn: func(ctx context.Context, _ *nats.Msg, _ ...js.PublishOpt) (*js.PubAck, error) {
-				<-ctx.Done()
-				return nil, ctx.Err()
-			}}}
-			if _, err := c.Publish(t.Context(), "SAMPLE", validMsg()); !errors.Is(err, ErrUnconfirmed) {
-				t.Fatalf("Publish returned %v, want ErrUnconfirmed", err)
-			}
-			if elapsed := time.Since(start); elapsed != 3*time.Second {
-				t.Fatalf("publish budget = %v, want 3s", elapsed)
-			}
-		})
-	})
-	t.Run("valid_ack", func(t *testing.T) {
-		want := &js.PubAck{Stream: "SAMPLE", Sequence: 7}
-		c := &Client{JS: &stubJS{publishFn: func(context.Context, *nats.Msg, ...js.PublishOpt) (*js.PubAck, error) {
-			return want, nil
-		}}}
-		got, err := c.Publish(t.Context(), "SAMPLE", validMsg())
-		if err != nil || got != want {
-			t.Fatalf("Publish = (%v, %v), want (%v, nil)", got, err, want)
-		}
-	})
-
-	for _, tc := range []struct {
-		name      string
-		cancelCtx bool
-		ack       *js.PubAck
-		pubErr    error
-		wantErr   error
-	}{
-		{"no_stream_response", false, nil, js.ErrNoStreamResponse, ErrUnavailable},
-		{"reconnect_buf_exceeded", false, nil, nats.ErrReconnectBufExceeded, ErrUnavailable},
-		{"api_4xx_with_error_code", false, nil, &js.APIError{Code: 400, ErrorCode: 10060}, ErrRejected},
-		{"api_4xx_zero_error_code", false, nil, &js.APIError{Code: 400, ErrorCode: 0}, ErrUnconfirmed},
-		{"api_5xx_error", false, nil, &js.APIError{Code: 500, ErrorCode: 10077}, ErrUnconfirmed},
-		{"api_3xx_error", false, nil, &js.APIError{Code: 399, ErrorCode: 10060}, ErrUnconfirmed},
-		{"canceled_context", true, nil, errors.New("aborted"), context.Canceled},
-		{"unknown_publish_error", false, nil, errors.New("transport reset"), ErrUnconfirmed},
-		{"nil_ack", false, nil, nil, ErrUnconfirmed},
-		{"wrong_ack_stream", false, &js.PubAck{Stream: "OTHER", Sequence: 1}, nil, ErrUnconfirmed},
-		{"zero_ack_sequence", false, &js.PubAck{Stream: "SAMPLE", Sequence: 0}, nil, ErrUnconfirmed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			if tc.cancelCtx {
-				cancel()
-			}
-			c := &Client{JS: &stubJS{publishFn: func(context.Context, *nats.Msg, ...js.PublishOpt) (*js.PubAck, error) {
-				return tc.ack, tc.pubErr
-			}}}
-			if _, err := c.Publish(ctx, "SAMPLE", validMsg()); !errors.Is(err, tc.wantErr) {
-				t.Fatalf("Publish(%s) = %v, want %v", tc.name, err, tc.wantErr)
-			}
-		})
-	}
 }
 
 func TestBindValidation(t *testing.T) {
@@ -336,9 +211,9 @@ func TestBindValidation(t *testing.T) {
 			BackOff:            []time.Duration{time.Second, 2 * time.Second},
 			MaxDeliver:         3,
 			MaxRequestBatch:    1,
-			MaxRequestMaxBytes: DefaultMaxRequestBytes,
+			MaxRequestMaxBytes: 128 << 10,
 			MaxRequestExpires:  5 * time.Second,
-			MaxAckPending:      DefaultMaxAckPending,
+			MaxAckPending:      2,
 		}
 	}
 
@@ -369,8 +244,7 @@ func TestBindValidation(t *testing.T) {
 		{"valid_backoff_len_equals_max_deliver", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxDeliver = 2 }},
 		{"valid_smaller_max_request_bytes", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestMaxBytes = 64 << 10 }},
 		{"valid_custom_limits", func(spec *ConsumerSpec, cfg *js.ConsumerConfig) {
-			spec.MaxAckPending = 16
-			spec.MaxRequestBytes = 1 << 20
+			cfg.MaxRequestBatch = 0
 			cfg.MaxAckPending = 16
 			cfg.MaxRequestMaxBytes = 1 << 20
 		}},
@@ -406,24 +280,10 @@ func TestBindValidation(t *testing.T) {
 		{"inactive_threshold_set", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.InactiveThreshold = time.Minute }},
 		{"zero_handler_budget", func(spec *ConsumerSpec, _ *js.ConsumerConfig) { spec.HandlerBudget = 0 }},
 		{"negative_handler_budget", func(spec *ConsumerSpec, _ *js.ConsumerConfig) { spec.HandlerBudget = -time.Second }},
-		{"negative_max_ack_pending_spec", func(spec *ConsumerSpec, _ *js.ConsumerConfig) { spec.MaxAckPending = -1 }},
-		{"negative_max_request_bytes_spec", func(spec *ConsumerSpec, _ *js.ConsumerConfig) { spec.MaxRequestBytes = -1 }},
 		{"max_deliver_zero", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxDeliver = 0; cfg.BackOff = nil }},
 		{"backoff_exceeds_max_deliver", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxDeliver = 1 }},
-		{"max_request_batch_zero", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestBatch = 0 }},
-		{"max_request_bytes_zero", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestMaxBytes = 0 }},
-		{"max_request_bytes_over_default", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestMaxBytes = DefaultMaxRequestBytes + 1 }},
-		{"max_request_bytes_over_custom", func(spec *ConsumerSpec, cfg *js.ConsumerConfig) {
-			spec.MaxRequestBytes = 64 << 10
-			cfg.MaxRequestMaxBytes = (64 << 10) + 1
-		}},
+		{"max_request_bytes_negative", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestMaxBytes = -1 }},
 		{"max_request_expires_below_1s", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestExpires = 500 * time.Millisecond }},
-		{"max_ack_pending_zero", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxAckPending = 0 }},
-		{"max_ack_pending_over_default", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxAckPending = DefaultMaxAckPending + 1 }},
-		{"max_ack_pending_over_custom", func(spec *ConsumerSpec, cfg *js.ConsumerConfig) {
-			spec.MaxAckPending = 8
-			cfg.MaxAckPending = 9
-		}},
 		{"ack_wait_differs_from_first_backoff", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.AckWait = 2 * time.Second }},
 		{"backoff_entry_below_budget", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) {
 			cfg.BackOff = []time.Duration{time.Second, time.Second - time.Millisecond}

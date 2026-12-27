@@ -5,62 +5,20 @@ import (
 	"errors"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 )
 
 const (
-	DefaultMaxRequestBytes = 128 << 10
-	DefaultMaxAckPending   = 2
-	PullExpiry             = time.Second
+	PullExpiry = time.Second
 )
 
-var (
-	ErrInvalidMessage = errors.New("jetstream_invalid_message")
-	ErrUnconfirmed    = errors.New("jetstream_unconfirmed")
-	ErrRejected       = errors.New("jetstream_rejected")
-	ErrConsumer       = errors.New("jetstream_consumer")
-)
-
-func (c *Client) Publish(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
-	if stream == "" || msg == nil {
-		return nil, ErrInvalidMessage
-	}
-	ids, eventIDs := msg.Header[js.MsgIDHeader], msg.Header["ce-id"]
-	if len(ids) != 1 || len(eventIDs) != 1 || ids[0] == "" || ids[0] != eventIDs[0] {
-		return nil, ErrInvalidMessage
-	}
-	if c == nil || c.JS == nil {
-		return nil, ErrUnavailable
-	}
-	publishCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	ack, err := c.JS.PublishMsg(publishCtx, msg, js.WithExpectStream(stream), js.WithRetryAttempts(0))
-	if err != nil {
-		if errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, js.ErrNoStreamResponse) {
-			return nil, ErrUnavailable
-		}
-		if api, ok := errors.AsType[*js.APIError](err); ok && api.Code >= 400 && api.Code < 500 && api.ErrorCode != 0 {
-			return nil, ErrRejected
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, ErrUnconfirmed
-	}
-	if ack == nil || ack.Stream != stream || ack.Sequence == 0 {
-		return nil, ErrUnconfirmed
-	}
-	return ack, nil
-}
+var ErrConsumer = errors.New("jetstream_consumer")
 
 type ConsumerSpec struct {
-	Stream          string
-	Durable         string
-	Subject         string
-	HandlerBudget   time.Duration
-	MaxAckPending   int
-	MaxRequestBytes int
+	Stream        string
+	Durable       string
+	Subject       string
+	HandlerBudget time.Duration
 }
 
 func (c *Client) Bind(ctx context.Context, spec ConsumerSpec) (js.Consumer, error) {
@@ -86,7 +44,7 @@ func (c *Client) Bind(ctx context.Context, spec ConsumerSpec) (js.Consumer, erro
 
 func CheckPullLimits(cfg js.ConsumerConfig) (maxDeliver uint64, ok bool) {
 	limit := cfg.MaxDeliver
-	if limit < 1 || cfg.MaxRequestMaxBytes < 1 || cfg.MaxRequestExpires < PullExpiry {
+	if limit < 1 || cfg.MaxRequestMaxBytes < 0 || cfg.MaxRequestExpires < PullExpiry {
 		return 0, false
 	}
 	return uint64(limit), true
@@ -108,20 +66,10 @@ func CheckedPullInfo(consumer js.Consumer) (info *js.ConsumerInfo, maxDeliver ui
 }
 
 func validLimits(cfg js.ConsumerConfig, spec ConsumerSpec) bool {
-	if spec.HandlerBudget <= 0 || spec.MaxAckPending < 0 || spec.MaxRequestBytes < 0 {
+	if spec.HandlerBudget <= 0 || len(cfg.BackOff) > cfg.MaxDeliver {
 		return false
 	}
-	maxAckPending := spec.MaxAckPending
-	if maxAckPending == 0 {
-		maxAckPending = DefaultMaxAckPending
-	}
-	maxRequestBytes := spec.MaxRequestBytes
-	if maxRequestBytes == 0 {
-		maxRequestBytes = DefaultMaxRequestBytes
-	}
-	if _, ok := CheckPullLimits(cfg); !ok || len(cfg.BackOff) > cfg.MaxDeliver ||
-		cfg.MaxRequestBatch < 1 || cfg.MaxRequestMaxBytes > maxRequestBytes ||
-		cfg.MaxAckPending < 1 || cfg.MaxAckPending > maxAckPending {
+	if _, ok := CheckPullLimits(cfg); !ok {
 		return false
 	}
 	if len(cfg.BackOff) != 0 && cfg.AckWait != cfg.BackOff[0] {

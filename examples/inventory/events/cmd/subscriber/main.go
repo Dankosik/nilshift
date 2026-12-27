@@ -10,7 +10,7 @@ func inventorySubscriber() runner.Subscriber {
 		Owner:       "inventory",
 		ServiceName: "inventory-subscriber",
 		Stream:      subscriber.Stream,
-		Subject:     subscriber.PaymentOutcome.Subject,
+		Subject:     string(subscriber.PaymentOutcome),
 		CheckAccess: subscriber.CheckStockAccess,
 		Apply:       subscriber.NewConsumerApply,
 	}

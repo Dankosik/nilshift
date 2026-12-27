@@ -17,9 +17,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/internal/platform/event"
+	outbox "example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/broker"
-	"example.com/backend/tests/fixtures/oidc"
+	identitytest "example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -32,7 +34,7 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 	binDir := t.TempDir()
 	platform := append(invitationPlatform(),
 		"event", "outbox/record", "outbox/outboxjob", "outbox/relay",
-		"httpclient", "inbox/consume", "inbox/runner", "inboxmail", "jetstream", "jobs", "mail",
+		"inbox/consume", "inbox/runner", "inboxmail", "jetstream", "jobs", "mail",
 		"peerapi", "pgpeer", "resendremote", "worker",
 	)
 	product := []string{
@@ -154,9 +156,16 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 	invitations := adoptionAdmin(t, cluster, "invitations")
 	mail := adoptionAdmin(t, cluster, "mail")
 	id := createEventInvitation(t, dir, binDir, cluster, invitations)
-	var eventID string
-	check(t, invitations.QueryRow(t.Context(), `SELECT args->>'event_id' FROM app.river_job
-		WHERE queue='publish' AND state='available' AND args#>>'{immutable_attributes,ce-subject,0}'=$1`, id).Scan(&eventID))
+	var j outbox.PublishEvent
+	check(t, invitations.QueryRow(t.Context(), "SELECT args FROM app.river_job WHERE queue='publish' AND state='available'").Scan(&j))
+	m, err := broker.Message(j)
+	check(t, err)
+	meta, err := event.Parse(m)
+	check(t, err)
+	if meta.Entity != id || meta.Subject != "invitations.created.v1" {
+		t.Fatal("wrong invitation publication")
+	}
+	eventID := meta.ID
 	brk := broker.StartInvitations(t)
 	relay := startAdopted(t, dir, binDir, "invitations-relay", hostProcConfig{}, map[string]any{
 		"Postgres": cluster.Config("invitations_worker"), "JetStream": brk.Config(broker.Publisher),

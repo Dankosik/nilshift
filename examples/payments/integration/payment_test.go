@@ -277,7 +277,7 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		`SELECT status='succeeded' AND evidence_source='provider_inquiry' AND inquiry_count=1 AND dispatch_count=1
 			AND payment_token IS NULL
 			AND EXISTS (SELECT 1 FROM app.payment_facts f WHERE f.payment_id=app.payments.payment_id AND f.outcome='succeeded')
-			AND EXISTS (SELECT 1 FROM app.river_job j WHERE j.queue='publish' AND j.kind='publish_event_v1' AND j.args->>'event_id'=app.payments.outcome_event_id::text)
+			AND EXISTS (SELECT 1 FROM app.river_job j WHERE j.queue='publish' AND j.kind='publish_event' AND j.args->>'event_id'=app.payments.outcome_event_id::text)
 		 FROM app.payments WHERE payment_id=$1`, accepted.PaymentID)
 	awaitSQLOrDone(t, ctx, reader, done, runErr, 20*time.Second, 25*time.Millisecond,
 		`SELECT status='succeeded' AND payment_job_id=$2 AND payment_job_attempt=2 AND payment_job_state='completed'
@@ -362,7 +362,7 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 	t.Run("publication_failure_rolls_back_settlement", func(t *testing.T) {
 		ctx := t.Context()
 		_, err := admin.Exec(ctx, `ALTER TABLE app.river_job ADD CONSTRAINT refuse_publication
-			CHECK (kind <> 'publish_event_v1') NOT VALID`)
+			CHECK (kind <> 'publish_event') NOT VALID`)
 		check(t, err)
 		status, body, _ := postPayment(t, baseURL, uuid.NewV7().String(), map[string]any{
 			"reservation_id": uuid.NewV7().String(), "order_id": uuid.NewV7().String(),

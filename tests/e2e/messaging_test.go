@@ -5,11 +5,9 @@ package e2e_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -99,7 +97,7 @@ func blocked(t *testing.T, db *pgx.Conn, login string, commit bool) {
 	})
 }
 
-func (l *lab) offlineDraft(t *testing.T) outbox.PublishEventV1 {
+func (l *lab) offlineDraft(t *testing.T) (outbox.PublishEvent, string) {
 	t.Helper()
 	ctx := t.Context()
 	db := l.admin(t, "orders")
@@ -112,7 +110,7 @@ func (l *lab) offlineDraft(t *testing.T) outbox.PublishEventV1 {
 	if missing.Err != nil || missing.Status != 404 {
 		t.Fatal("expected sanitized 404 response")
 	}
-	execSQL(t, db, `ALTER TABLE app.river_job ADD CONSTRAINT block_publication CHECK (kind <> 'publish_event_v1') NOT VALID`)
+	execSQL(t, db, `ALTER TABLE app.river_job ADD CONSTRAINT block_publication CHECK (kind <> 'publish_event') NOT VALID`)
 	var dropConstraintOnce sync.Once
 	t.Cleanup(func() {
 		dropConstraintOnce.Do(func() {
@@ -141,7 +139,7 @@ func (l *lab) offlineDraft(t *testing.T) outbox.PublishEventV1 {
 	observer := l.admin(t, "orders")
 	const singleDecision = `SELECT (SELECT count(*)=1 FROM app.order_draft) AND (SELECT count(*)=1 FROM app.draft_request)
     AND (SELECT count(*)=2 FROM app.river_job)
-    AND (SELECT count(*)=1 FROM app.river_job WHERE kind='publish_event_v1' AND queue='publish' AND state='available')
+    AND (SELECT count(*)=1 FROM app.river_job WHERE kind='publish_event' AND queue='publish' AND state='available')
     AND (SELECT count(*)=1 FROM app.river_job r JOIN app.order_draft d ON r.args->>'draft_id'=d.draft_id::text
       WHERE kind='order_draft_expiry_v1' AND state='scheduled' AND scheduled_at=d.expires_at)`
 	assertSQL(t, observer, singleDecision)
@@ -150,10 +148,11 @@ func (l *lab) offlineDraft(t *testing.T) outbox.PublishEventV1 {
 	unknown.expect(t, 500, "outcome_unknown")
 	accepted := <-repeat
 	accepted.expect(t, 201, "draftId")
-	var job outbox.PublishEventV1
-	check(t, observer.QueryRow(ctx, `SELECT j.args FROM app.river_job j JOIN app.draft_request r ON j.id=r.publication_job_id
-    AND r.event_id::text=j.args->>'event_id' WHERE r.idempotency_key=$1 AND r.response=$2::jsonb`, key, accepted.body).Scan(&job))
-	if len(unknown.traceparent) != 55 || strings.Contains(unknown.traceparent, untrustedTrace) || job.ApprovedTraceparent != unknown.traceparent {
+	var job outbox.PublishEvent
+	var parent string
+	check(t, observer.QueryRow(ctx, `SELECT j.args,j.metadata->>'traceparent' FROM app.river_job j JOIN app.draft_request r ON j.id=r.publication_job_id
+    AND r.event_id::text=j.args->>'event_id' WHERE r.idempotency_key=$1 AND r.response=$2::jsonb`, key, accepted.body).Scan(&job, &parent))
+	if len(unknown.traceparent) != 55 || strings.Contains(unknown.traceparent, untrustedTrace) || parent != unknown.traceparent {
 		t.Fatal("publication lost the initiating HTTP trace or trusted a caller trace")
 	}
 	assertSQL(t, observer, `SELECT position($1 in args::text)=0 AND position($2 in args::text)=0 FROM app.river_job WHERE queue='publish'`, probe.Marker, buyer)
@@ -202,7 +201,7 @@ func (l *lab) offlineDraft(t *testing.T) outbox.PublishEventV1 {
 		t.Fatal("Catalog outage escaped request budget")
 	}
 	assertSQL(t, observer, singleDecision)
-	return job
+	return job, parent
 }
 
 func (l *lab) connect(t *testing.T, role string) *jetstream.Client {
@@ -213,18 +212,13 @@ func (l *lab) connect(t *testing.T, role string) *jetstream.Client {
 	return c
 }
 
-func original(t *testing.T, stream js.Stream, seq uint64, job outbox.PublishEventV1) *js.RawStreamMsg {
+func original(t *testing.T, stream js.Stream, seq uint64, job outbox.PublishEvent) *js.RawStreamMsg {
 	t.Helper()
 	entry, err := stream.GetMsg(t.Context(), seq)
 	check(t, err)
-	if job.Destination != "ORDERS" || entry.Subject != "orders.drafted.v1" || entry.Header.Get("ce-id") != job.EventID ||
-		base64.StdEncoding.EncodeToString(entry.Data) != job.PayloadBase64 {
+	if job.Stream != "ORDERS" || entry.Subject != "orders.drafted.v1" || entry.Header.Get("Nats-Msg-Id") != job.EventID ||
+		!bytes.Equal(entry.Data, job.Data) {
 		t.Fatal("stream record differs from accepted publication")
-	}
-	for k, v := range job.ImmutableAttributes {
-		if !slices.Equal(entry.Header[k], v) {
-			t.Fatalf("changed immutable attribute %s", k)
-		}
 	}
 	return entry
 }
@@ -249,7 +243,7 @@ func firstDeliveryTrace(t *testing.T, audit *process, request, published string)
 	t.Fatal("first Audit delivery lost the publication trace or reused a span")
 }
 
-func (l *lab) confirmedRetry(t *testing.T, job outbox.PublishEventV1) (js.Stream, uint64) {
+func (l *lab) confirmedRetry(t *testing.T, job outbox.PublishEvent) (js.Stream, uint64) {
 	t.Helper()
 	marker := t.TempDir() + "/puback"
 	l.broker.Restart(t)
@@ -297,7 +291,7 @@ func TestMessagingDraftDelivery(t *testing.T) {
 	t.Parallel()
 	l := newLab(t)
 	l.broker.Stop(t)
-	job := l.offlineDraft(t)
+	job, parent := l.offlineDraft(t)
 	stream, seq := l.confirmedRetry(t, job)
 	db := l.admin(t, "audit")
 	execSQL(t, db, `CREATE SEQUENCE app.mutations;
@@ -325,7 +319,7 @@ func TestMessagingDraftDelivery(t *testing.T) {
    WHERE i.event_id=$1 AND i.logical_consumer=$2 AND i.stream_sequence=1 AND e.quantity=1 AND e.amount_minor=100 AND e.currency='USD')`
 	assertSQL(t, observer, singleEffect, job.EventID, auditName)
 	audit.kill(t)
-	firstDeliveryTrace(t, audit, job.ApprovedTraceparent, original(t, stream, 1, job).Header.Get("traceparent"))
+	firstDeliveryTrace(t, audit, parent, original(t, stream, 1, job).Header.Get("traceparent"))
 	info, err := sub.Info(t.Context())
 	check(t, err)
 	if info.NumAckPending != 1 || info.AckFloor.Consumer != 0 {
@@ -337,7 +331,7 @@ func TestMessagingDraftDelivery(t *testing.T) {
 	acknowledged(t, sub, seq)
 	entry := original(t, stream, seq, job)
 	await(t, "deduplication window to expire", func() bool { return time.Since(entry.Time) > stream.CachedInfo().Config.Duplicates })
-	ack, err := l.connect(t, broker.Publisher).Publish(t.Context(), "ORDERS", &nats.Msg{Subject: entry.Subject, Header: entry.Header, Data: entry.Data})
+	ack, err := broker.Publish(l.connect(t, broker.Publisher))(t.Context(), "ORDERS", &nats.Msg{Subject: entry.Subject, Header: entry.Header, Data: entry.Data})
 	check(t, err)
 	if ack.Duplicate || ack.Sequence <= seq {
 		t.Fatal("repeat publication did not create an independent sequence")

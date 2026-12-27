@@ -140,7 +140,7 @@ tests:
     input_series:
       - series: 'jobs_attempts_total{job="invitations-jobs", instance="w1", job_queue="mail", job_kind="mail_send_v1", job_outcome="failed", job_exhausted="true"}'
         values: '0 0 1 1 1 1 1 1 1 1 1 1'
-      - series: 'jobs_attempts_total{job="payments-relay", instance="r1", job_queue="publish", job_kind="publish_event_v1", job_outcome="panic", job_exhausted="false"}'
+      - series: 'jobs_attempts_total{job="payments-relay", instance="r1", job_queue="publish", job_kind="publish_event", job_outcome="panic", job_exhausted="false"}'
         values: '0 0 1 1 1 1 1 1 1 1 1 1'
     alert_rule_test:
       - eval_time: 1m
@@ -165,12 +165,12 @@ tests:
           - exp_labels:
               job: payments-relay
               job_queue: publish
-              job_kind: publish_event_v1
+              job_kind: publish_event
               signal_class: defect
               tuning_required: "no"
             exp_annotations:
-              summary: "River worker panic in payments-relay (publish/publish_event_v1)"
-              description: "A River attempt panicked in payments-relay (publish/publish_event_v1). Check sanitized river attempt logs and database state before resuming or retrying affected work."
+              summary: "River worker panic in payments-relay (publish/publish_event)"
+              description: "A River attempt panicked in payments-relay (publish/publish_event). Check sanitized river attempt logs and database state before resuming or retrying affected work."
               runbook_section: "docs/operations/README.md#jobs-and-delivery-recovery"
       - eval_time: 9m
         alertname: BackendRiverJobExhausted
@@ -368,7 +368,7 @@ tests:
         values: '_ _ 1 1 1 1 1 1 1 1 _ _ _ _ _ _ 1 1 1'
       - series: 'jobs_attempts_total{job="invitations-jobs", instance="w1", job_queue="mail", job_kind="mail_send_v1", job_outcome="failed", job_exhausted="true"}'
         values: '_ _ 1 1 1 1 1 1 1 1 _ _ _ _ _ _ 1 1 1'
-      - series: 'jobs_attempts_total{job="payments-relay", instance="r1", job_queue="publish", job_kind="publish_event_v1", job_outcome="panic", job_exhausted="false"}'
+      - series: 'jobs_attempts_total{job="payments-relay", instance="r1", job_queue="publish", job_kind="publish_event", job_outcome="panic", job_exhausted="false"}'
         values: '_ _ 1 1 1 1 1 1 1 1 _ _ _ _ _ _ 1 1 1'
     promql_expr_test:
       - expr: ALERTS

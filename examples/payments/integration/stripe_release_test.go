@@ -234,7 +234,7 @@ func (f *webhookFlow) verifyInventory(t *testing.T, spec payenqueue.Spec, eventI
 	check(t, err)
 	brk := broker.StartPayments(t)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error {
-		return striperelay.Runner().Run(ctx, relay.Config{
+		return striperelay.Runner().Command("").Run(ctx, relay.Config{
 			Postgres: f.cluster.Config("paystripe_worker"), JetStream: brk.Config(broker.Publisher),
 		})
 	})
@@ -244,7 +244,7 @@ func (f *webhookFlow) verifyInventory(t *testing.T, spec payenqueue.Spec, eventI
 	check(t, stop())
 	sub := runner.Subscriber{
 		Owner: "inventory", ServiceName: "inventory-subscriber",
-		Stream: subscriber.Stream, Subject: subscriber.PaymentOutcome.Subject,
+		Stream: subscriber.Stream, Subject: string(subscriber.PaymentOutcome),
 		CheckAccess: subscriber.CheckStockAccess, Apply: subscriber.NewConsumerApply,
 	}
 	admin, err := jetstream.Open(ctx, brk.Config(broker.Provisioner))

@@ -8,8 +8,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/nats-io/nats.go"
-
 	"example.com/backend/examples/invitations/events/contract"
 	mailsub "example.com/backend/examples/invitations/events/mail/subscriber"
 	"example.com/backend/internal/platform/inbox/runner"
@@ -74,7 +72,7 @@ func TestEventMailSubscriberReadiness(t *testing.T) {
 		eventID := uuid.NewV7().String()
 		msg, err := contract.EncodeCreated(eventID, invID, time.Now())
 		check(t, err)
-		ack, err := pub.Publish(ctx, contract.Stream, &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
+		ack, err := broker.Send(ctx, pub, contract.Stream, msg)
 		check(t, err)
 		awaitCondOrDone(t, ctx, "mail event acknowledged", done, exit, func() bool {
 			info, err := observer.Info(ctx)

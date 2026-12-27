@@ -4,6 +4,7 @@ package adoption_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 
+	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -150,9 +153,22 @@ func (i *invitations) obligation(t *testing.T, profile string) string {
 				AND template_version=1 AND status='pending' AND j.args->>'delivery_id'=delivery_id::text)
 				FROM app.mail_deliveries)`
 	} else {
-		query += ` AND j.kind='publish_event_v1' AND j.args->>'destination'='INVITATIONS'
-			AND j.args->>'subject'='invitations.created.v1'
-			AND j.args#>>'{immutable_attributes,ce-subject,0}'=i.id::text`
+		query += ` AND j.kind='publish_event' AND j.args->>'stream'='INVITATIONS'
+			AND j.args->>'event_id' IS NOT NULL AND length(j.args->>'data')>0`
+	}
+	if profile != "jobs" {
+		raw := i.psql(t, "invitations", "SELECT json_build_object('id',i.id,'args',j.args) FROM app.invitations i CROSS JOIN app.river_job j")
+		var pair struct {
+			ID   string              `json:"id"`
+			Args outbox.PublishEvent `json:"args"`
+		}
+		if err := json.Unmarshal([]byte(raw), &pair); err != nil {
+			t.Fatal(err)
+		}
+		id, _, err := event.Decode(pair.Args.Data)
+		if err != nil || id.Subject != "invitations.created.v1" || id.Entity != pair.ID || id.ID != pair.Args.EventID {
+			t.Fatal("wrong invitation event", err)
+		}
 	}
 	snapshot := i.psql(t, "invitations", query)
 	if snapshot == "" {

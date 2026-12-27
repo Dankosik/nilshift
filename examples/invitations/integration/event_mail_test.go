@@ -45,6 +45,7 @@ import (
 	"example.com/backend/internal/platform/mail/resend"
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
+	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/peerapi"
@@ -236,10 +237,36 @@ func (s *eventMailSuite) postInvitation(t *testing.T, idemKey, recipient string)
 
 func (s *eventMailSuite) eventIDFor(t *testing.T, invID string) string {
 	t.Helper()
-	var eventID string
-	check(t, s.invAdmin.QueryRow(t.Context(), `SELECT args->>'event_id' FROM app.river_job
-		WHERE queue='publish' AND args#>>'{immutable_attributes,ce-subject,0}'=$1`, invID).Scan(&eventID))
-	return eventID
+	_, id := invitationJob(t, s.invAdmin, invID)
+	return id
+}
+
+func invitationJob(t *testing.T, db *pgx.Conn, invID string) (int64, string) {
+	t.Helper()
+	rows, err := db.Query(t.Context(), "SELECT id,args FROM app.river_job WHERE queue='publish'")
+	check(t, err)
+	defer rows.Close()
+	var found int64
+	var id string
+	for rows.Next() {
+		var jobID int64
+		var j outbox.PublishEvent
+		check(t, rows.Scan(&jobID, &j))
+		p, err := j.Open(jobID)
+		check(t, err)
+		if p.Entity != invID {
+			continue
+		}
+		if found != 0 || p.Subject != string(contract.Created) || p.Stream != contract.Stream {
+			t.Fatal("duplicate or misrouted invitation", invID)
+		}
+		found, id = jobID, p.ID
+	}
+	check(t, rows.Err())
+	if found == 0 {
+		t.Fatal("missing invitation", invID)
+	}
+	return found, id
 }
 
 func (s *eventMailSuite) deliveryIDFor(t *testing.T, invID string) string {
@@ -252,7 +279,7 @@ func (s *eventMailSuite) deliveryIDFor(t *testing.T, invID string) string {
 func (s *eventMailSuite) runRelayUntil(t *testing.T, cond string, args ...any) {
 	t.Helper()
 	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return relayworker.Relay().RunWithPublisher(runCtx, s.invWorkerPool, s.publisher.Publish)
+		return broker.RunRelay(runCtx, s.invWorkerPool, relayworker.Relay(), nil, broker.Publish(s.publisher))
 	})
 	awaitSQLOrDone(t, t.Context(), s.invAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
 	check(t, stopRun())
@@ -377,7 +404,7 @@ func (s *eventMailSuite) testSchemaAndBoundaryAccess(t *testing.T) {
 
 	mailSubClient := connect(t, s.brokerSrv, broker.MailSubscriber)
 	denyCtx, cancelDeny := context.WithTimeout(ctx, time.Second)
-	_, err = mailSubClient.Bind(denyCtx, jetstream.ConsumerSpec{Stream: contract.Stream, Durable: "AUDIT_INVITATION_CREATED", Subject: contract.Created.Subject, HandlerBudget: inbox.HandlerBudget})
+	_, err = mailSubClient.Bind(denyCtx, jetstream.ConsumerSpec{Stream: contract.Stream, Durable: "AUDIT_INVITATION_CREATED", Subject: string(contract.Created), HandlerBudget: inbox.HandlerBudget})
 	cancelDeny()
 	if err == nil {
 		t.Fatal("mail_sub bound AUDIT_INVITATION_CREATED")
@@ -408,9 +435,9 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 	if replayed := s.postInvitation(t, happyKey, happyEmail); replayed != happyID {
 		t.Fatalf("replay returned %q, want %q", replayed, happyID)
 	}
-	expect(t, s.invAdmin, `SELECT count(*)=1 AND bool_and(args::text NOT LIKE '%'||$1||'%')
-		FROM app.river_job WHERE queue='publish' AND args#>>'{immutable_attributes,ce-subject,0}'=$2`, happyEmail, happyID)
 	happyEventID := s.eventIDFor(t, happyID)
+	expect(t, s.invAdmin, `SELECT count(*)=1 AND bool_and(args::text NOT LIKE '%'||$1||'%')
+		FROM app.river_job WHERE queue='publish' AND args->>'event_id'=$2`, happyEmail, happyEventID)
 
 	s.runRelayUntil(t, `SELECT state='completed' AND metadata->'publication'->>'stream'='INVITATIONS'
 		AND (metadata->'publication'->>'sequence')::bigint > 0 FROM app.river_job WHERE args->>'event_id'=$1`, happyEventID)
@@ -422,14 +449,13 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 	rawHappy, err := stream.GetMsg(ctx, happySeq)
 	check(t, err)
 	wantHappyData := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), happyID)
-	if bytes.Contains(rawHappy.Data, []byte(happyEmail)) || !bytes.Equal(rawHappy.Data, wantHappyData) {
+	happyMeta, body, err := event.Decode(rawHappy.Data)
+	check(t, err)
+	if happyMeta.ID != happyEventID || happyMeta.Subject != rawHappy.Subject || bytes.Contains(rawHappy.Data, []byte(happyEmail)) || !bytes.Equal(body, wantHappyData) {
 		t.Fatal("stream payload leaked PII or differed from invitation ID")
 	}
 
-	happyMeta, err := contract.Created.Parse(event.Message{Subject: rawHappy.Subject, Header: rawHappy.Header, Data: rawHappy.Data})
-	check(t, err)
-	happyOccurredAt, err := happyMeta.OccurredAt()
-	check(t, err)
+	happyOccurredAt := happyMeta.OccurredAt
 	s.runSubscriberUntil(t, `SELECT (SELECT count(*)=1 FROM app.inbox WHERE event_id=$1)
 		AND (SELECT count(*)=1 FROM app.mail_deliveries WHERE source_id=$2 AND status='pending'
 			AND delivery_key='invitation:'||$2::text AND send_by = $3::timestamptz + interval '24 hours')
@@ -439,7 +465,7 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 
 	happyDelivery := inbox.Delivery{
 		LogicalConsumer: "mail.invitation_created", Stream: contract.Stream, Generation: s.generation, Sequence: happySeq,
-		Message: event.Message{Subject: rawHappy.Subject, Header: rawHappy.Header, Data: rawHappy.Data},
+		Message: event.Message{Subject: rawHappy.Subject, Data: rawHappy.Data},
 	}
 	deliveries, err := mailsub.New()
 	check(t, err)
@@ -465,15 +491,15 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 		}
 		if _, err := deliveries.Match(ctx, tx, inbox.Delivery{
 			LogicalConsumer: "mail.invitation_created", Stream: contract.Stream, Generation: s.generation, Sequence: 99,
-			Message: event.Message{Subject: contract.Created.Subject, Data: []byte{0xff}},
+			Message: event.Message{Subject: string(contract.Created), Data: []byte{0xff}},
 		}); !errors.Is(err, event.ErrInvalid) {
 			t.Fatalf("deliveries.Match invalid = %v, want event.ErrInvalid", err)
 		}
-		mismatchHdr := nats.Header(http.Header(rawHappy.Header).Clone())
-		mismatchHdr["ce-subject"] = []string{unappliedInv}
+		mismatch, err := contract.EncodeCreated(happyEventID, unappliedInv, happyOccurredAt)
+		check(t, err)
 		if _, err := deliveries.Match(ctx, tx, inbox.Delivery{
 			LogicalConsumer: "mail.invitation_created", Stream: contract.Stream, Generation: s.generation, Sequence: happySeq,
-			Message: event.Message{Subject: rawHappy.Subject, Header: mismatchHdr, Data: unappliedMsg.Data},
+			Message: mismatch,
 		}); !errors.Is(err, inbox.ErrConflict) {
 			t.Fatalf("deliveries.Match inbox conflict = %v, want inbox.ErrConflict", err)
 		}
@@ -561,8 +587,8 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 	expect(t, s.invAdmin, `SELECT (SELECT count(*) FROM app.request_receipt WHERE idempotency_key=$1)=1
 		AND count(*)=1 AND bool_and(state='completed' AND args->>'event_id'=$2
 			AND (metadata->'publication'->>'sequence')::bigint=$3)
-		FROM app.river_job WHERE queue='publish' AND args#>>'{immutable_attributes,ce-subject,0}'=$4`,
-		happyKey, happyEventID, happySeq, happyID)
+		FROM app.river_job WHERE queue='publish' AND args->>'event_id'=$2`,
+		happyKey, s.eventIDFor(t, happyID), happySeq)
 
 	observer := connect(t, s.brokerSrv, broker.MailSubscriber)
 	consumer, err := observer.JS.Consumer(ctx, contract.Stream, mailsub.DefaultDurable)
@@ -579,7 +605,7 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 			if time.Since(prev.Time) < stream.CachedInfo().Config.Duplicates {
 				return false
 			}
-			ack, err := s.publisher.Publish(ctx, contract.Stream, &nats.Msg{
+			ack, err := broker.Publish(s.publisher)(ctx, contract.Stream, &nats.Msg{
 				Subject: rawHappy.Subject, Header: rawHappy.Header, Data: data,
 			})
 			check(t, err)
@@ -630,9 +656,7 @@ func (s *eventMailSuite) testSpecConflictQuarantine(t *testing.T) {
 	specConflictEvt := uuid.NewV7()
 	specConflictMsg, err := contract.EncodeCreated(specConflictEvt.String(), specConflictInvID, time.Now())
 	check(t, err)
-	specAck, err := s.publisher.Publish(ctx, contract.Stream, &nats.Msg{
-		Subject: specConflictMsg.Subject, Header: specConflictMsg.Header, Data: specConflictMsg.Data,
-	})
+	specAck, err := broker.Send(ctx, s.publisher, contract.Stream, specConflictMsg)
 	check(t, err)
 	s.runSubscriberUntil(t, `SELECT count(*)=1 FROM app.inbox_quarantine
 		WHERE event_id=$1 AND failure_code='conflict' AND stream_sequence=$2`, specConflictEvt.String(), specAck.Sequence)
@@ -755,9 +779,7 @@ func (s *eventMailSuite) testRevokedAndMissingInvitations(t *testing.T) {
 	missingInvID := uuid.New().String()
 	missingMsg, err := contract.EncodeCreated(missingEvtID.String(), missingInvID, time.Now())
 	check(t, err)
-	_, err = s.publisher.Publish(ctx, contract.Stream, &nats.Msg{
-		Subject: missingMsg.Subject, Header: missingMsg.Header, Data: missingMsg.Data,
-	})
+	_, err = broker.Send(ctx, s.publisher, contract.Stream, missingMsg)
 	check(t, err)
 	s.runSubscriberUntil(t, `SELECT EXISTS(SELECT FROM app.mail_deliveries WHERE source_id=$1 AND status='pending')`, missingInvID)
 	missingDelID := s.deliveryIDFor(t, missingInvID)

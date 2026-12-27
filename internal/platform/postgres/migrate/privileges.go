@@ -89,8 +89,7 @@ AND EXISTS (
     WHERE conrelid = 'app.inbox_quarantine'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
         AND pg_get_constraintdef(oid) = 'PRIMARY KEY (quarantine_id)')
 AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLATE "C") = ARRAY[
-        'applied_at timestamp with time zone','ce_causationid text','ce_dataschema text','ce_entityrevision bigint',
-        'ce_source text','ce_subject text','ce_time_raw text','ce_type text','event_id uuid','logical_consumer text',
+        'applied_at timestamp with time zone','entity_id text','event_id uuid','logical_consumer text',
         'payload_sha256 text','stream text','stream_generation text','stream_sequence bigint','subject text']
         AND bool_and(pg_get_expr(adbin, adrelid) = 'clock_timestamp()') FILTER (WHERE attname = 'applied_at')
     FROM pg_catalog.pg_attribute
@@ -98,10 +97,10 @@ AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLA
     WHERE attrelid = 'app.inbox'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
 AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attnum) = ARRAY[
         'quarantine_id uuid','logical_consumer text','stream text','stream_generation text','stream_sequence bigint',
-        'subject text','original_headers bytea','original_payload bytea','payload_sha256 text','event_id uuid',
+        'subject text','original_payload bytea','payload_sha256 text','event_id uuid','traceparent text',
         'failure_code text','first_seen_at timestamp with time zone',
         'resolution_state text']
-        AND bool_and(attnotnull = (attname <> 'event_id')
+        AND bool_and(attnotnull = (attname NOT IN ('event_id','traceparent'))
             AND pg_get_expr(adbin, adrelid) IS NOT DISTINCT FROM CASE attname
                 WHEN 'quarantine_id' THEN 'gen_random_uuid()'
                 WHEN 'first_seen_at' THEN 'clock_timestamp()'

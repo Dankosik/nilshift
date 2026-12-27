@@ -182,7 +182,7 @@ func TestPollingWorkerRollout(t *testing.T) {
 			var settled bool
 			check(t, db.QueryRow(ctx, `SELECT p.poll_until=$2 AND p.inquiry_count=2 AND p.dispatch_count=1
 				AND f.provider_charge_id='chg_'||p.payment_id::text
-				AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event_v1')=$3
+				AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event')=$3
 				FROM app.payments p JOIN app.payment_facts f ON f.event_id=p.outcome_event_id WHERE p.payment_id=$1`,
 				fresh, until, tc.publications).Scan(&settled))
 			if !settled {

@@ -214,7 +214,7 @@ func record(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], req Re
 	if err != nil {
 		return err
 	}
-	pub, err := outbox.Record(ctx, tx, client, drafted.Destination, msg)
+	pub, err := outbox.RecordTx(ctx, tx, client, drafted.Destination, msg)
 	if err != nil {
 		return err
 	}
@@ -232,7 +232,7 @@ func record(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], req Re
          publication_job_id, publication_binding)
         VALUES ($1,$2,'create_draft',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
 		req.TenantID, req.PrincipalID, req.Key, receipt.ComparisonVersion, receipt.Intent, receipt.ResponseVersion, receipt.HTTPStatus, receipt.Response,
-		result.DraftID, pub.EventID, pub.JobID, pub.BindingDigest[:])
+		result.DraftID, pub.EventID, pub.JobID, pub.Digest[:])
 	if err != nil {
 		return err
 	}

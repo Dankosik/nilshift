@@ -7,8 +7,6 @@ import (
 	"time"
 	"uuid"
 
-	"google.golang.org/protobuf/proto"
-
 	"example.com/backend/examples/payments/events/contract"
 	v1 "example.com/backend/examples/payments/events/gen/events/payments/v1"
 	"example.com/backend/examples/payments/events/outcome"
@@ -54,18 +52,15 @@ func TestEncodeRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Encode succeeded failed: %v", err)
 		}
-		id, err := contract.Outcome.Parse(msg)
+		id, pb, err := contract.Outcome.DecodeProto[v1.PaymentOutcome](msg)
 		if err != nil {
 			t.Fatalf("Parse failed: %v", err)
 		}
 		if id.ID != in.EventID || id.Entity != in.ReservationID || id.Revision != 1 ||
-			id.TimeRaw != in.DecidedAt.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z") {
+			!id.OccurredAt.Equal(in.DecidedAt) {
 			t.Fatalf("unexpected identity: %+v", id)
 		}
-		var pb v1.PaymentOutcome
-		if err := proto.Unmarshal(msg.Data, &pb); err != nil {
-			t.Fatalf("proto.Unmarshal failed: %v", err)
-		}
+
 		if pb.GetTenantId() != in.TenantID || pb.GetPaymentId() != in.PaymentID ||
 			pb.GetReservationId() != in.ReservationID || pb.GetOrderId() != in.OrderID ||
 			pb.GetStatus() != v1.PaymentOutcomeStatus_PAYMENT_OUTCOME_STATUS_SUCCEEDED ||
@@ -73,7 +68,7 @@ func TestEncodeRoundTrip(t *testing.T) {
 			pb.GetProviderName() != in.ProviderName ||
 			pb.GetProviderChargeId() != in.ProviderChargeID ||
 			pb.GetDeclineCode() != "" {
-			t.Fatalf("unexpected payload: %+v", &pb)
+			t.Fatalf("unexpected payload: %+v", pb)
 		}
 	})
 
@@ -117,23 +112,20 @@ func TestEncodeRoundTrip(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Encode(%s) failed: %v", tc.name, err)
 				}
-				id, err := contract.Outcome.Parse(msg)
+				id, pb, err := contract.Outcome.DecodeProto[v1.PaymentOutcome](msg)
 				if err != nil {
 					t.Fatalf("Parse(%s) failed: %v", tc.name, err)
 				}
 				if id.ID != tc.in.EventID || id.Entity != tc.in.ReservationID || id.Revision != 1 ||
-					id.TimeRaw != tc.in.DecidedAt.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z") {
+					!id.OccurredAt.Equal(tc.in.DecidedAt) {
 					t.Fatalf("unexpected identity: %+v", id)
 				}
-				var pb v1.PaymentOutcome
-				if err := proto.Unmarshal(msg.Data, &pb); err != nil {
-					t.Fatalf("proto.Unmarshal failed: %v", err)
-				}
+
 				if pb.GetStatus() != v1.PaymentOutcomeStatus_PAYMENT_OUTCOME_STATUS_DECLINED ||
 					pb.GetDeclineCode() != tc.in.DeclineCode ||
 					pb.GetEvidenceSource() != tc.in.EvidenceSource ||
 					pb.GetProviderChargeId() != tc.in.ProviderChargeID {
-					t.Fatalf("unexpected payload: %+v", &pb)
+					t.Fatalf("unexpected payload: %+v", pb)
 				}
 			})
 		}

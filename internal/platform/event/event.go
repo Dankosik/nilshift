@@ -4,15 +4,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"example.com/backend/internal/platform/event/gen/eventv1"
 	"example.com/backend/internal/platform/service/strict"
-	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 var (
@@ -20,176 +20,27 @@ var (
 	ErrInvalid     = errors.New("invalid event")
 )
 
-const (
-	microseconds = "2006-01-02T15:04:05.000000Z"
-	nanoseconds  = "2006-01-02T15:04:05.000000000Z"
-	contentType  = "application/protobuf"
-)
-
 type Message struct {
-	Subject string              `json:"Subject"`
-	Header  map[string][]string `json:"Header"`
-	Data    []byte              `json:"Data"`
+	Subject string
+	Data    []byte
 }
 
-type Binding struct {
-	Subject string
-	Source  string
-	Type    string
-	Schema  string
-}
+type Subject string
 
 type Identity struct {
 	Subject     string
 	ID          string
 	CausationID string
-	Source      string
-	Type        string
 	Entity      string
-	TimeRaw     string
-	Schema      string
+	OccurredAt  time.Time
 	Revision    int64
-	SHA256      string
+	Digest      [sha256.Size]byte
 }
 
-func (b Binding) Valid() bool {
-	return validSubject(b.Subject) && validAttribute(b.Source) && validAttribute(b.Type) &&
-		validAttribute(b.Schema) && validReferences(b.Source, b.Schema)
-}
-
-func (b Binding) Encode(id, entity string, revision int64, at time.Time, data []byte) (Message, error) {
-	at = at.UTC().Truncate(time.Microsecond)
-	if year := at.Year(); at.IsZero() || year < 0 || year > 9999 {
-		return Message{}, ErrInvalid
-	}
-	if !b.Valid() || !ValidID(id) || revision < 0 || !validAttribute(entity) {
-		return Message{}, ErrInvalid
-	}
-	m := Message{
-		Subject: b.Subject,
-		Header: map[string][]string{
-			"Nats-Msg-Id":        {id},
-			"ce-id":              {id},
-			"ce-specversion":     {"1.0"},
-			"ce-source":          {encodeAttribute(b.Source)},
-			"ce-type":            {encodeAttribute(b.Type)},
-			"ce-subject":         {encodeAttribute(entity)},
-			"ce-time":            {at.Format(microseconds)},
-			"ce-dataschema":      {encodeAttribute(b.Schema)},
-			"ce-datacontenttype": {contentType},
-		},
-		Data: data,
-	}
-	if revision != 0 {
-		m.Header["ce-entityrevision"] = []string{strconv.FormatInt(revision, 10)}
-	}
-	return m, nil
-}
-
-func (b Binding) Parse(m Message) (Identity, error) {
-	id, err := Parse(m)
-	if err != nil {
-		return Identity{}, err
-	}
-	if b.Subject != id.Subject || b.Source != id.Source {
-		return Identity{}, ErrInvalid
-	}
-	if b.Type != id.Type || b.Schema != id.Schema {
-		return Identity{}, ErrUnsupported
-	}
-	return id, nil
-}
-
-func Parse(m Message) (Identity, error) {
-	if !validSubject(m.Subject) {
-		return Identity{}, ErrInvalid
-	}
-	h, err := attributes(m.Header)
-	if err != nil {
-		return Identity{}, err
-	}
-	if h.specVersion.text != "1.0" || h.dataContentType.text != contentType {
-		return Identity{}, ErrUnsupported
-	}
-	if !ValidID(h.id.text) || h.id.text != h.messageID.text {
-		return Identity{}, ErrInvalid
-	}
-	if h.cause.present && (!ValidID(h.cause.text) || h.cause.text == h.id.text) {
-		return Identity{}, ErrInvalid
-	}
-	if !validReferences(h.source.text, h.schema.text) {
-		return Identity{}, ErrInvalid
-	}
-	if _, err := parseTime(h.time.text); err != nil {
-		return Identity{}, ErrInvalid
-	}
-	var revision int64
-	if v := h.revision.text; h.revision.present {
-		revision, err = strconv.ParseInt(v, 10, 64)
-		if err != nil || revision <= 0 || strconv.FormatInt(revision, 10) != v {
-			return Identity{}, ErrInvalid
-		}
-	}
-	if h.parent.present && !correlation.ParseTraceparent(h.parent.text).IsValid() {
-		return Identity{}, ErrInvalid
-	}
-	return Identity{
-		Subject:     m.Subject,
-		ID:          h.id.text,
-		CausationID: h.cause.text,
-		Source:      h.source.text,
-		Type:        h.eventType.text,
-		Entity:      h.subject.text,
-		TimeRaw:     h.timeRaw,
-		Schema:      h.schema.text,
-		Revision:    revision,
-		SHA256:      m.PayloadSHA256(),
-	}, nil
-}
-
-func (id Identity) OccurredAt() (time.Time, error) {
-	if !printable(id.TimeRaw) {
-		return time.Time{}, ErrInvalid
-	}
-	decoded, err := decodeAttribute(id.TimeRaw)
-	if err != nil {
-		return time.Time{}, ErrInvalid
-	}
-	return parseTime(decoded)
-}
-
-func parseTime(raw string) (time.Time, error) {
-	layout := microseconds
-	if len(raw) == len(nanoseconds) {
-		layout = nanoseconds
-	}
-	var formatted [len(nanoseconds)]byte
-	at, err := time.Parse(layout, raw)
-	if err != nil || at.IsZero() || string(at.AppendFormat(formatted[:0], layout)) != raw {
-		return time.Time{}, ErrInvalid
-	}
-	return at.UTC(), nil
-}
-
-func (m Message) PayloadSHA256() string {
-	sum := sha256.Sum256(m.Data)
-	var digest [sha256.Size * 2]byte
-	hex.Encode(digest[:], sum[:])
-	return string(digest[:])
-}
-
-func validReferences(source, schema string) bool {
-	if _, err := url.Parse(source); err != nil {
-		return false
-	}
-	u, err := url.Parse(schema)
-	return err == nil && u.IsAbs()
-}
-
-func validSubject(subject string) bool {
-	return subject != "" && utf8.ValidString(subject) && !strings.ContainsAny(subject, "*>") &&
-		!strings.Contains(subject, "..") && !strings.HasPrefix(subject, ".") && !strings.HasSuffix(subject, ".") &&
-		!strings.ContainsFunc(subject, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
+func (s Subject) Valid() bool {
+	v := string(s)
+	return v != "" && strict.CleanText(v) && !strings.ContainsAny(v, "*>") && !strings.Contains(v, "..") &&
+		!strings.HasPrefix(v, ".") && !strings.HasSuffix(v, ".") && !strings.ContainsFunc(v, unicode.IsSpace)
 }
 
 func ValidID(s string) bool {
@@ -197,35 +48,77 @@ func ValidID(s string) bool {
 	return ok && id[6]>>4 == 7 && id[8]>>6 == 2
 }
 
-func ExtractID(m Message) string {
-	s := single(m.Header, "ce-id")
-	if !printable(s) {
-		return ""
-	}
-	id, err := decodeAttribute(s)
-	if err != nil || !ValidID(id) || single(m.Header, "Nats-Msg-Id") != id {
-		return ""
-	}
-	return id
+func valid(e *eventv1.Event) bool {
+	return Subject(e.GetSubject()).Valid() && ValidID(e.GetId()) && e.GetRevision() >= 0 &&
+		e.GetEntityId() != "" && strict.CleanText(e.GetEntityId()) &&
+		(e.GetCausationId() == "" || ValidID(e.GetCausationId()) && e.GetCausationId() != e.GetId()) &&
+		e.GetOccurredAt().CheckValid() == nil && !e.GetOccurredAt().AsTime().IsZero()
 }
 
-func (m Message) Traceparent() string {
-	s := single(m.Header, "traceparent")
-	if !correlation.ParseTraceparent(s).IsValid() {
-		return ""
+func (s Subject) EncodeProto(id, entity string, revision int64, at time.Time, payload proto.Message) (Message, error) {
+	data, err := proto.Marshal(payload)
+	if err != nil || data == nil {
+		return Message{}, ErrInvalid
 	}
-	return s
+	return s.Encode(id, entity, revision, at, data)
 }
 
-func single(h map[string][]string, key string) string {
-	var value string
-	for name, values := range h {
-		if strict.EqualFoldASCII(name, key) {
-			if len(values) != 1 || values[0] == "" || value != "" {
-				return ""
-			}
-			value = values[0]
-		}
+func (s Subject) Encode(id, entity string, revision int64, at time.Time, data []byte) (Message, error) {
+	return s.EncodeCaused(id, entity, revision, at, data, "")
+}
+
+func (s Subject) EncodeCaused(id, entity string, revision int64, at time.Time, data []byte, cause string) (Message, error) {
+	e := &eventv1.Event{Id: id, Subject: string(s), EntityId: entity, Revision: revision, CausationId: cause, OccurredAt: timestamppb.New(at), Payload: data}
+	if !valid(e) {
+		return Message{}, ErrInvalid
 	}
-	return value
+	raw, err := proto.Marshal(e)
+	if err != nil {
+		return Message{}, ErrInvalid
+	}
+	return Message{Subject: string(s), Data: raw}, nil
+}
+
+func (id Identity) DigestHex() string { return hex.EncodeToString(id.Digest[:]) }
+
+func Decode(data []byte) (Identity, []byte, error) {
+	var e eventv1.Event
+	if proto.Unmarshal(data, &e) != nil || !valid(&e) {
+		return Identity{}, nil, ErrInvalid
+	}
+	return Identity{
+		Subject: e.GetSubject(), ID: e.GetId(), Entity: e.GetEntityId(), Revision: e.GetRevision(),
+		CausationID: e.GetCausationId(), OccurredAt: e.GetOccurredAt().AsTime(), Digest: sha256.Sum256(data),
+	}, e.GetPayload(), nil
+}
+
+func Parse(m Message) (Identity, error) {
+	id, _, err := Subject(m.Subject).Decode(m)
+	return id, err
+}
+
+func (s Subject) Decode(m Message) (Identity, []byte, error) {
+	id, data, err := Decode(m.Data)
+	if err != nil || id.Subject != m.Subject {
+		return Identity{}, nil, ErrInvalid
+	}
+	if string(s) != m.Subject {
+		return Identity{}, nil, ErrUnsupported
+	}
+	return id, data, nil
+}
+
+func (s Subject) DecodeProto[T any, P interface {
+	*T
+	proto.Message
+}](m Message) (Identity, P, error) {
+	id, data, err := s.Decode(m)
+	if err != nil {
+		return Identity{}, nil, err
+	}
+	p := P(new(T))
+	if proto.Unmarshal(data, p) != nil {
+		return Identity{}, nil, ErrInvalid
+	}
+	return id, p, nil
 }

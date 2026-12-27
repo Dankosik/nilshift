@@ -348,7 +348,7 @@ func generateProtoRoot(ctx context.Context, rootDir, stage, tmplRel string, out 
 }
 
 func walkSources(rootDir string, visit fs.WalkDirFunc) error {
-	for _, dir := range []string{examplesDir, "tests/integration"} {
+	for _, dir := range []string{examplesDir, "tests/integration", "internal/platform"} {
 		base := filepath.Join(rootDir, dir)
 		if _, err := os.Stat(base); errors.Is(err, fs.ErrNotExist) {
 			continue

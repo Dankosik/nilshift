@@ -2,10 +2,13 @@ package projection
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/proto"
 
 	"example.com/backend/examples/messaging/internal/drafted"
 	v1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
@@ -14,10 +17,7 @@ import (
 	"example.com/backend/internal/platform/inbox/runner"
 )
 
-var amended = event.Binding{
-	Subject: "orders.amended.v1", Source: "urn:example:orders",
-	Type: "example.orders.amended.v1", Schema: drafted.Schema,
-}
+const amended event.Subject = "orders.amended.v1"
 
 func Amended(id string, at time.Time, revision int64, payload *v1.OrderDrafted) (event.Message, error) {
 	if revision < 2 || drafted.Validate(payload) != nil {
@@ -26,18 +26,28 @@ func Amended(id string, at time.Time, revision int64, payload *v1.OrderDrafted) 
 	return amended.EncodeProto(id, payload.GetDraftId(), revision, at, payload)
 }
 
-func decode(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
+type snapshot struct {
+	product  string
+	quantity int32
+	digest   string
+}
+
+func decode(m event.Message) (event.Identity, snapshot, error) {
+	subject := amended
 	if m.Subject == drafted.Subject {
-		return drafted.Decode(m)
+		subject = drafted.Subject
 	}
-	id, p, err := amended.DecodeProto[v1.OrderDrafted](m)
+	id, body, err := subject.Decode(m)
 	if err != nil {
-		return event.Identity{}, nil, err
+		return event.Identity{}, snapshot{}, err
 	}
-	if id.Revision < 2 || id.CausationID != "" || drafted.ValidateSnapshot(id.Entity, p) != nil {
-		return event.Identity{}, nil, inbox.ErrInvalid
+	var p v1.OrderDrafted
+	if id.CausationID != "" || (subject == amended && id.Revision < 2) || (subject == drafted.Subject && id.Revision != 1) ||
+		proto.Unmarshal(body, &p) != nil || drafted.ValidateSnapshot(id.Entity, &p) != nil {
+		return event.Identity{}, snapshot{}, inbox.ErrInvalid
 	}
-	return id, p, nil
+	digest := sha256.Sum256(body)
+	return id, snapshot{product: p.GetProductId(), quantity: p.GetQuantity(), digest: hex.EncodeToString(digest[:])}, nil
 }
 
 func Subscriber() runner.Subscriber {
@@ -59,7 +69,7 @@ func Handler(string) (inbox.Handler, error) {
 	return inbox.Handle(decode, apply), nil
 }
 
-func apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload *v1.OrderDrafted) error {
+func apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload snapshot) error {
 	if d.Stream != drafted.Destination {
 		return inbox.ErrInvalid
 	}
@@ -68,13 +78,13 @@ func apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, 
  ON CONFLICT (logical_consumer,entity) DO UPDATE
  SET quantity=excluded.quantity,revision=excluded.revision,payload_sha256=excluded.payload_sha256
  WHERE p.revision<excluded.revision AND p.product_id=excluded.product_id`,
-		d.LogicalConsumer, id.Entity, payload.GetProductId(), payload.GetQuantity(), id.Revision, id.SHA256)
+		d.LogicalConsumer, id.Entity, payload.product, payload.quantity, id.Revision, payload.digest)
 	if err != nil || tag.RowsAffected() == 1 {
 		return err
 	}
 	var consistent bool
 	err = tx.QueryRow(ctx, `SELECT revision>$3 OR (revision=$3 AND payload_sha256=$4)
- FROM app.projection WHERE logical_consumer=$1 AND entity=$2`, d.LogicalConsumer, id.Entity, id.Revision, id.SHA256).Scan(&consistent)
+ FROM app.projection WHERE logical_consumer=$1 AND entity=$2`, d.LogicalConsumer, id.Entity, id.Revision, payload.digest).Scan(&consistent)
 	if err != nil {
 		return err
 	}

@@ -13,11 +13,11 @@ import (
 	"example.com/backend/internal/platform/proc"
 )
 
-func Attach(life *proc.Scope, pool *pgxpool.Pool, binding event.Binding, stream string) (func(context.Context, pgx.Tx, event.Message) (outbox.Recording, error), error) {
+func Attach(life *proc.Scope, pool *pgxpool.Pool, binding event.Subject, stream string) (func(context.Context, pgx.Tx, event.Message) (outbox.PublicationRef, error), error) {
 	if pool == nil {
 		return nil, proc.ErrRegistration
 	}
-	if !binding.Valid() || !outbox.ValidDestination(stream) {
+	if !binding.Valid() || !outbox.ValidStream(stream) {
 		return nil, outbox.ErrInvalid
 	}
 	client, err := enqueue.NewInserter()
@@ -30,7 +30,10 @@ func Attach(life *proc.Scope, pool *pgxpool.Pool, binding event.Binding, stream 
 	}); err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, tx pgx.Tx, msg event.Message) (outbox.Recording, error) {
-		return outbox.RecordBound(ctx, tx, client, stream, msg, binding)
+	return func(ctx context.Context, tx pgx.Tx, msg event.Message) (outbox.PublicationRef, error) {
+		if msg.Subject != string(binding) {
+			return outbox.PublicationRef{}, outbox.ErrInvalid
+		}
+		return outbox.RecordTx(ctx, tx, client, stream, msg)
 	}, nil
 }

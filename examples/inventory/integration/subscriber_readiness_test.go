@@ -23,7 +23,7 @@ func TestInventorySubscriberReadiness(t *testing.T) {
 	probes := make(chan func(context.Context) bool, 1)
 	spec := runner.Subscriber{
 		Owner: "inventory", ServiceName: "inventory-subscriber",
-		Stream: subscriber.Stream, Subject: subscriber.PaymentOutcome.Subject,
+		Stream: subscriber.Stream, Subject: string(subscriber.PaymentOutcome),
 		CheckAccess: subscriber.CheckStockAccess, Apply: subscriber.NewConsumerApply,
 		BeforeIntake: func(_ context.Context, ready func(context.Context) bool) error {
 			probes <- ready

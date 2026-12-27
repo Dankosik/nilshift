@@ -5,7 +5,7 @@
 --   stock_item(tenant_id, sku, available)
 --   stock_reservation(tenant_id, reservation_id, order_id, sku, quantity, created_at)
 --   stock_reservation_decision(tenant_id, reservation_id, request_key, outcome, reason, decided_at)
---   inbox(logical_consumer, event_id, ce_subject)
+--   inbox(logical_consumer, event_id, entity_id)
 CREATE OR REPLACE VIEW diagnostics.inventory_saga WITH (security_barrier = true) AS
 SELECT
     r.tenant_id,
@@ -29,4 +29,4 @@ LEFT JOIN app.stock_reservation_decision AS d
     ON d.tenant_id = r.tenant_id AND d.reservation_id = r.reservation_id
 LEFT JOIN app.inbox AS b
     ON b.logical_consumer = 'inventory.payment_outcome'
-    AND b.event_id = d.request_key AND b.ce_subject = r.reservation_id::text;
+    AND b.event_id = d.request_key AND b.entity_id = r.reservation_id::text;

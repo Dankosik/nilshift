@@ -273,7 +273,7 @@ func verifyAdoptedSaga(t *testing.T, cluster *pgtest.Cluster, dir, binDir, mode 
 		return
 	}
 	refuse("payments-local-worker")
-	_, err = payments.Exec(ctx, `ALTER TABLE app.river_job ADD CONSTRAINT block_outbox CHECK (kind <> 'publish_event_v1');
+	_, err = payments.Exec(ctx, `ALTER TABLE app.river_job ADD CONSTRAINT block_outbox CHECK (kind <> 'publish_event');
 		UPDATE app.river_job SET max_attempts=1 WHERE kind='payment_settle_v1'`)
 	check(t, err)
 	worker := start("payments-worker", "", workerCfg)

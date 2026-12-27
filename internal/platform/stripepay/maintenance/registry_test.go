@@ -21,12 +21,12 @@ func TestStripeRelayRequiresApprovalForEveryRetainedKind(t *testing.T) {
 		kinds []string
 		want  error
 	}{
-		{"complete", []string{"publish_event_v1", "stripe_settle_v1", "payment_reconcile_v1", "webhook_v1"}, jobs.ErrStartup},
-		{"missing_webhook", []string{"publish_event_v1", "stripe_settle_v1", "payment_reconcile_v1"}, jobs.ErrRegistry},
+		{"complete", []string{"publish_event", "stripe_settle_v1", "payment_reconcile_v1", "webhook_v1"}, jobs.ErrStartup},
+		{"missing_webhook", []string{"publish_event", "stripe_settle_v1", "payment_reconcile_v1"}, jobs.ErrRegistry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry := jobs.NewRegistry()
-			jobs.Register(registry, outbox.Queue, 1, river.WorkFunc(func(context.Context, *river.Job[outbox.PublishEventV1]) error {
+			jobs.Register(registry, outbox.Queue, 1, river.WorkFunc(func(context.Context, *river.Job[outbox.PublishEvent]) error {
 				return errors.New("unexpected publication")
 			}))
 			registry.EnableSchemaWideCompletedCleanup(time.Hour, tc.kinds...)

@@ -1,11 +1,12 @@
 package delivery
 
 import (
-	"example.com/backend/internal/platform/event"
 	"google.golang.org/protobuf/types/known/wrapperspb"
+
+	"example.com/backend/internal/platform/event"
 )
 
-var Move = event.Binding{Subject: "shipments.moved.v1", Source: "urn:shipping", Type: "shipping.move", Schema: "urn:shipping:distance"}
+var Move = event.Subject("shipments.moved.v1")
 
 func Decode(msg event.Message) (event.Identity, int64, error) {
 	id, metres, err := Move.DecodeProto[wrapperspb.Int64Value](msg)

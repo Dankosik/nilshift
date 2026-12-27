@@ -1,7 +1,9 @@
 package payworker
 
 import (
+	"bytes"
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -42,7 +44,7 @@ func (plan SettlementPlan) CheckAccess(ctx context.Context, pool *pgxpool.Pool) 
 
 func (plan SettlementPlan) DeclareJobs(r *jobs.Registry) {
 	if plan.publication != nil {
-		jobs.DeclareKind[outbox.PublishEventV1](r, outbox.Queue)
+		jobs.DeclareKind[outbox.PublishEvent](r, outbox.Queue)
 	}
 }
 
@@ -56,7 +58,7 @@ func (plan SettlementPlan) Recorder() (SettlementRecorder, error) {
 		return RecordFactTx, nil
 	}
 	p := *plan.publication
-	if !outbox.ValidDestination(p.Stream) || p.Encode == nil {
+	if !outbox.ValidStream(p.Stream) || p.Encode == nil {
 		return nil, jobs.ErrRegistry
 	}
 	client, err := enqueue.NewInserter()
@@ -64,6 +66,7 @@ func (plan SettlementPlan) Recorder() (SettlementRecorder, error) {
 		return nil, err
 	}
 	return func(ctx context.Context, tx pgx.Tx, o Outcome) error {
+		o.DecidedAt = o.DecidedAt.UTC().Truncate(time.Microsecond)
 		msg, err := p.Encode(o)
 		if err != nil {
 			return err
@@ -71,14 +74,14 @@ func (plan SettlementPlan) Recorder() (SettlementRecorder, error) {
 		if err := RecordFactTx(ctx, tx, o); err != nil {
 			return err
 		}
-		recording, err := outbox.Record(ctx, tx, client, p.Stream, msg)
+		recording, err := outbox.RecordTx(ctx, tx, client, p.Stream, msg)
 		if err != nil {
 			return err
 		}
 		if recording.EventID != o.EventID {
 			return outbox.ErrInvalid
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO app.payment_publications(event_id,job_id,binding_digest) VALUES ($1,$2,$3)`, o.EventID, recording.JobID, recording.BindingDigest[:])
+		_, err = tx.Exec(ctx, `INSERT INTO app.payment_publications(event_id,job_id,binding_digest) VALUES ($1,$2,$3)`, o.EventID, recording.JobID, recording.Digest[:])
 		return err
 	}, nil
 }
@@ -124,8 +127,8 @@ func verifyPublicationTx(ctx context.Context, tx pgx.Tx, eventID string) error {
 	return nil
 }
 
-func PublicationFact(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) (Outcome, error) {
-	if !strict.ValidUUID(pub.EventID) {
+func PublicationFact(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) (Outcome, error) {
+	if !strict.ValidUUID(pub.ID) {
 		return Outcome{}, outbox.ErrInvalid
 	}
 	var o Outcome
@@ -136,7 +139,7 @@ func PublicationFact(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub o
  f.payment_id::text,f.tenant_id::text,f.reservation_id::text,f.order_id::text,f.outcome,
  COALESCE(f.provider_name,''),COALESCE(f.provider_charge_id,''),COALESCE(f.decline_code,''),
  f.evidence_source,f.decided_at,(SELECT mode=$2 FROM app.settlement_mode) IS TRUE
- FROM app.payment_publications b JOIN app.payment_facts f USING(event_id) WHERE f.event_id=$1`, pub.EventID, paymentstate.SettlementEvents).Scan(
+ FROM app.payment_publications b JOIN app.payment_facts f USING(event_id) WHERE f.event_id=$1`, pub.ID, paymentstate.SettlementEvents).Scan(
 		&o.EventID, &recordedJobID, &digest, &o.PaymentID, &o.TenantID, &o.ReservationID, &o.OrderID, &o.Status, &o.ProviderName, &o.ProviderChargeID, &o.DeclineCode, &o.EvidenceSource, &o.DecidedAt, &events)
 	if err != nil {
 		return Outcome{}, err
@@ -144,12 +147,8 @@ func PublicationFact(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub o
 	if !events {
 		return Outcome{}, outbox.ErrInvalid
 	}
-	r, err := outbox.RestoreRecording(o.EventID, recordedJobID, digest)
-	if err != nil {
-		return Outcome{}, err
-	}
-	if err := r.Match(jobID, pub); err != nil {
-		return Outcome{}, err
+	if recordedJobID != pub.Ref.JobID || !bytes.Equal(digest, pub.Ref.Digest[:]) {
+		return Outcome{}, outbox.ErrInvalid
 	}
 	return o, nil
 }

@@ -8,12 +8,12 @@ import (
 	payworker "example.com/backend/internal/platform/paymentworker"
 )
 
-func Relay() relay.Runner {
-	return relay.Runner{
+func Relay() relay.Setup {
+	return relay.Setup{
 		Owner:       paymentstate.Owner,
 		ServiceName: "payments-relay",
 		CheckAccess: payworker.CheckRelayAccess,
-		Policy:      relay.VerifyRecordedPublication(outcome.Authorize),
+		Verify:      outcome.Authorize,
 		Register:    jobregistry.Relay[*relay.Worker],
 	}
 }

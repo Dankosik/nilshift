@@ -112,7 +112,7 @@ func openWithDialer(parent context.Context, cfg Config, tcp *net.Dialer, timeout
 }
 
 func verifyInboxPermission(ctx context.Context, nc *nats.Conn) bool {
-	sub, err := nc.SubscribeSync(nc.NewInbox())
+	sub, err := nc.SubscribeSync(nc.NewInbox() + ".*")
 	if err != nil {
 		return false
 	}
