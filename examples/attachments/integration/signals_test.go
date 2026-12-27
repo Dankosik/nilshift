@@ -85,11 +85,11 @@ func (s *journeySignals) verify(t *testing.T, site *site, bucket *seaweed.Server
 	}{
 		{"client", s.replies.String(), []string{"201 Created", "dependency_unavailable", "outcome_unknown"}},
 		{"API", s.api.String(), []string{"http request", "dependency_unavailable", "outcome_unknown"}},
-		{"worker", s.worker.String(), []string{"version reconciliation", "version_list_failure"}},
-		{"River", records, []string{"version_list_failure"}},
+		{"worker", s.worker.String(), []string{"attachment cleanup", "attachment_delete_unknown"}},
+		{"River", records, []string{"attachment_delete_unknown"}},
 		{"proxy", proxy.Logs.String(), []string{"PUT ", "DELETE ", "GET offline"}},
 		{"SeaweedFS", bucket.Logs(t), []string{"TLS handshake error"}},
-		{"traces", s.traces.String(), []string{"http.route", "outcome_unknown", "river.attempt", "version_list_failure"}},
+		{"traces", s.traces.String(), []string{"http.route", "outcome_unknown", "river.attempt", "attachment_delete_unknown"}},
 		{"metrics", s.metrics.String(), []string{"http.server.request.duration", "jobs_attempts_total"}},
 	} {
 		for _, control := range ch.want {

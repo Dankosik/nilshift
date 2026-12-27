@@ -46,7 +46,7 @@ func TestAttachmentRestore(t *testing.T) {
 	}
 	check(t, r.Stop())
 	check(t, s.admin.QueryRow(t.Context(), `SELECT confirmed_at,clock_timestamp()
- FROM app.attachment_upload WHERE upload_id=$1 AND state='confirmed' AND version_id=$2`, id, accepted.id).Scan(&confirmedAt, &through))
+ FROM app.attachment_upload WHERE upload_id=$1 AND state='confirmed' AND object_key=$2`, id, accepted.key).Scan(&confirmedAt, &through))
 	check(t, s.admin.Close(t.Context()))
 	operator.exec(t, "ALTER ROLE attachments_worker NOLOGIN")
 	operator.exec(t, "ALTER DATABASE attachments ALLOW_CONNECTIONS false")
@@ -97,17 +97,15 @@ func TestAttachmentRestore(t *testing.T) {
 	cfg.S3.Endpoint, cfg.S3.CAFile = proxy.Endpoint, proxy.CAFile
 	report, err := openCleanup(t, cfg).Run(t.Context(), 16)
 	check(t, err)
-	if !report.Complete || report.Expired != 1 || report.Discrepancies != 0 || report.Deleted != 0 ||
-		len(report.Candidates) != 1 || report.Candidates[0].Key != abandoned.key || report.Candidates[0].VersionID != abandoned.id ||
-		strings.Contains(proxy.Logs.String(), "DELETE") {
-		t.Fatal("expected only the abandoned version in the report and no deletion")
+	if report.Expired != 0 || report.Deleted != 0 || report.Candidates != 1 || strings.Contains(proxy.Logs.String(), "DELETE") {
+		t.Fatal("expected only the abandoned object in the report and no deletion")
 	}
 	abandoned.expect(t, bucket, true)
-	cfg.DeleteVersions = true
+	cfg.DeleteObjects = true
 	worker := openCleanup(t, cfg)
 	report, err = worker.Run(t.Context(), 16)
 	check(t, err)
-	if !report.Complete || report.Deleted != 1 || !strings.Contains(proxy.Logs.String(), "DELETE") {
+	if report.Deleted != 1 || !strings.Contains(proxy.Logs.String(), "DELETE") {
 		t.Fatal("missing positive control for deletion")
 	}
 	abandoned.expect(t, bucket, false)
@@ -115,10 +113,10 @@ func TestAttachmentRestore(t *testing.T) {
 	r.expectRestoredDownload(t, result.AttachmentPath)
 
 	_, err = bucket.Client(bucket.Worker).DeleteObject(t.Context(), &s3.DeleteObjectInput{
-		Bucket: aws.String(seaweed.Bucket), Key: &accepted.key, VersionId: &accepted.id,
+		Bucket: aws.String(seaweed.Bucket), Key: &accepted.key,
 	})
 	if err != nil {
-		t.Fatalf("remove sole version: %T", err)
+		t.Fatalf("remove object: %T", err)
 	}
 	accepted.expect(t, bucket, false)
 	r.send(t, r.request(t, "staff", http.MethodGet, result.AttachmentPath, ""), 503, "dependency_unavailable")
@@ -126,13 +124,13 @@ func TestAttachmentRestore(t *testing.T) {
 	unknown := uploadObject(t, bucket, "attachments/"+s.tenant+"/"+uuid.New().String())
 	r.send(t, r.request(t, "staff", http.MethodGet, result.AttachmentPath, ""), 503, "dependency_unavailable")
 	check(t, r.Stop())
-	if strings.Count(r.Output(), "missing_version") < 2 {
-		t.Fatal("reader failed to report both missing versions")
+	if !strings.Contains(r.Output(), "missing_object") || !strings.Contains(r.Output(), "integrity_failure") {
+		t.Fatal("reader failed to report missing or corrupt object")
 	}
 	report, err = worker.Run(t.Context(), 16)
 	check(t, err)
-	if !report.Complete || report.Discrepancies != 2 || report.Deleted != 0 || len(report.Candidates) != 0 {
-		t.Fatal("missing row and missing confirmed version must both be retained for review")
+	if report.Deleted != 0 || report.Candidates != 0 {
+		t.Fatal("unknown and confirmed keys must both be retained for review")
 	}
 	replacement.expect(t, bucket, true)
 	unknown.expect(t, bucket, true)
@@ -152,8 +150,8 @@ func (s *site) openRestoredDatabase(t *testing.T, operator database) {
 func (s *site) restoreBinding(t *testing.T, id, state string) object {
 	t.Helper()
 	v := object{body: "abc"}
-	check(t, s.admin.QueryRow(t.Context(), `SELECT object_key,version_id FROM app.attachment_upload
- WHERE upload_id=$1 AND state=$2 AND size=3 AND sha256=sha256('abc'::bytea)`, id, state).Scan(&v.key, &v.id))
+	check(t, s.admin.QueryRow(t.Context(), `SELECT object_key FROM app.attachment_upload
+ WHERE upload_id=$1 AND state=$2 AND expected_size=3 AND expected_sha256=sha256('abc'::bytea)`, id, state).Scan(&v.key))
 	return v
 }
 

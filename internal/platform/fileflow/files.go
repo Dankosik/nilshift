@@ -43,7 +43,7 @@ func Attach(scope *proc.Scope, cfg s3store.Config, limits Limits) (*Files, error
 	return &Files{store: store, limits: limits}, nil
 }
 
-func (f *Files) ReadAuthorized(ctx context.Context, visible func(context.Context) (s3store.ObjectVersion, error)) ([]byte, error) {
+func (f *Files) ReadAuthorized(ctx context.Context, visible func(context.Context) (s3store.Object, error)) ([]byte, error) {
 	if f == nil || f.store == nil || visible == nil {
 		return nil, configerr.ErrAssembly
 	}
@@ -77,12 +77,12 @@ type Target struct {
 
 type Observation struct {
 	matches bool
-	object  s3store.ObjectVersion
+	object  s3store.Object
 }
 
 func (o Observation) ContentMatches() bool { return o.matches }
-func (o Observation) UploadedVersion() (s3store.ObjectVersion, bool) {
-	return o.object, o.object.VersionID != ""
+func (o Observation) UploadedObject() (s3store.Object, bool) {
+	return o.object, o.object.Key != ""
 }
 
 type Handler[A any] func(http.ResponseWriter, *http.Request, A, string)
@@ -127,11 +127,8 @@ func Upload[A any](files *Files,
 	}
 }
 
-func (f *Files) put(ctx context.Context, key string, body []byte) (s3store.ObjectVersion, error) {
+func (f *Files) put(ctx context.Context, key string, body []byte) (s3store.Object, error) {
 	ctx, cancel := budget.OperationContextWithReserve(ctx, f.store.RequestTimeout(), f.limits.BindReserve)
 	defer cancel()
-	if err := f.store.CheckVersioning(ctx); err != nil {
-		return s3store.ObjectVersion{}, err
-	}
 	return f.store.PutVerified(ctx, key, body)
 }

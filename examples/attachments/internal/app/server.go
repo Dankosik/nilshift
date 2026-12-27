@@ -101,7 +101,7 @@ func (s *server) schema(ctx context.Context) error {
 	return s.db.CheckAccess(ctx, "schema", `SELECT EXISTS (
  SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='app.attachment_upload'::regclass
  AND tgname='upload_transition' AND tgenabled='O'
- ) AND to_regclass('app.upload_due') IS NOT NULL`)
+ ) AND to_regclass('app.upload_due') IS NOT NULL AND to_regclass('app.cleanup_due') IS NOT NULL`)
 }
 
 func (s *server) access(ctx context.Context) error {
@@ -112,7 +112,7 @@ func (s *server) access(ctx context.Context) error {
  AND has_table_privilege('app.request_receipt','INSERT')
  AND has_table_privilege('app.attachment_upload','SELECT')
  AND (SELECT bool_and(has_column_privilege('app.attachment_upload',col,'UPDATE'))
- FROM unnest(ARRAY['state','confirmed_at','version_id','size','sha256']) AS col)
+ FROM unnest(ARRAY['state','confirmed_at']) AS col)
  AND has_column_privilege('app.account','lock_anchor','UPDATE')
  AND has_column_privilege('app.ticket_member','lock_anchor','UPDATE')
  AND NOT EXISTS (

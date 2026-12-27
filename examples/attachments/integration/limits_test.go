@@ -40,7 +40,7 @@ func TestSmallerAdmissionKeepsPriorFiles(t *testing.T) {
 	}
 	start := time.Now()
 	r.send(t, r.put(t, created.UploadID, body), 204, "")
-	t.Logf("maximum PUT and readback elapsed %s", time.Since(start))
+	t.Logf("maximum PUT elapsed %s", time.Since(start))
 	r.send(t, r.put(t, created.UploadID, body), 204, "")
 	path := r.publish(t, created.UploadID)
 	check(t, r.Stop())

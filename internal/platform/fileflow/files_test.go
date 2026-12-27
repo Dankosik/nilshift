@@ -49,25 +49,21 @@ func attach(t *testing.T, handler http.HandlerFunc) *fileflow.Files {
 
 func TestReadAfterAccessChange(t *testing.T) {
 	files := attach(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("versionId") != "v1" {
-			t.Error("wrong version")
-		}
-		w.Header().Set("X-Amz-Version-Id", "v1")
 		_, _ = w.Write([]byte("signed"))
 	})
 	denied := errors.New("access revoked")
-	original := s3store.ObjectVersion{Key: "acts/1", VersionID: "v1", Size: 6, SHA256: sha256.Sum256([]byte("signed"))}
+	original := s3store.Object{Key: "acts/1", Size: 6, SHA256: sha256.Sum256([]byte("signed"))}
 	for _, tc := range []struct {
 		name string
 		want error
 	}{
-		{"ok", nil}, {"denied", denied}, {"key", fileflow.ErrBindingChanged}, {"version", fileflow.ErrBindingChanged}, {"size", fileflow.ErrBindingChanged}, {"checksum", fileflow.ErrBindingChanged}, {"cancelled", context.Canceled},
+		{"ok", nil}, {"denied", denied}, {"key", fileflow.ErrBindingChanged}, {"size", fileflow.ErrBindingChanged}, {"checksum", fileflow.ErrBindingChanged}, {"cancelled", context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			calls := 0
-			body, err := files.ReadAuthorized(ctx, func(context.Context) (s3store.ObjectVersion, error) {
+			body, err := files.ReadAuthorized(ctx, func(context.Context) (s3store.Object, error) {
 				calls++
 				v := original
 				if calls == 2 {
@@ -76,8 +72,6 @@ func TestReadAfterAccessChange(t *testing.T) {
 						return v, denied
 					case "key":
 						v.Key = "acts/2"
-					case "version":
-						v.VersionID = "v2"
 					case "size":
 						v.Size++
 					case "checksum":
@@ -103,7 +97,7 @@ func TestUploadRechecksBeforeDisclosingMismatch(t *testing.T) {
 		upload := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
 			return fileflow.Target{Key: "acts/a", Size: 3, SHA256: sha256.Sum256([]byte("abc")), AlreadyAccepted: true}, nil
 		}, func(_ context.Context, actor, id string, seen fileflow.Observation) error {
-			_, uploaded := seen.UploadedVersion()
+			_, uploaded := seen.UploadedObject()
 			checked = actor == "owner" && id == "a" && !uploaded && seen.ContentMatches() == (body == "abc")
 			return errors.New("hidden")
 		}, func(_ context.Context, w http.ResponseWriter, _ error) { w.WriteHeader(http.StatusNotFound) })

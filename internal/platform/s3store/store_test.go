@@ -115,31 +115,24 @@ func TestCredentialFileDiagnostics(t *testing.T) {
 	}
 }
 
-func TestVersioningAndShutdown(t *testing.T) {
+func TestShutdown(t *testing.T) {
 	conns := make(chan string, 3)
-	var enabled atomic.Bool
 	cfg := config(t, func(w http.ResponseWriter, r *http.Request) {
 		conns <- r.RemoteAddr
-		if r.URL.Path != "/archive.2026" {
+		if r.URL.Path != "/archive.2026/key" {
 			t.Errorf("unexpected bucket path %q", r.URL.Path)
 		}
-		status := "Suspended"
-		if enabled.Load() {
-			status = "Enabled"
-		}
-		_, _ = fmt.Fprintf(w, "<VersioningConfiguration><Status>%s</Status></VersioningConfiguration>", status)
+		w.WriteHeader(http.StatusNoContent)
 	})
 	cfg.Bucket = "archive.2026"
 	store := openStore(t, cfg)
-	if !errors.Is(store.CheckVersioning(t.Context()), s3store.ErrUnavailable) {
-		t.Fatal("suspended versioning accepted")
-	}
-	enabled.Store(true)
-	for range 2 {
-		if err := store.CheckVersioning(t.Context()); err != nil {
+	for i := range 3 {
+		if err := store.Delete(t.Context(), "key"); err != nil {
 			t.Fatal(err)
 		}
-		store.CloseIdleConnections()
+		if i == 1 {
+			store.CloseIdleConnections()
+		}
 	}
 	first, second, third := <-conns, <-conns, <-conns
 	if first != second || second == third {
@@ -158,10 +151,10 @@ func TestUntrustedTLSAndRedirect(t *testing.T) {
 	})
 	untrusted := cfg
 	untrusted.CAFile = "system"
-	if !errors.Is(openStore(t, untrusted).CheckVersioning(t.Context()), s3store.ErrUnavailable) || calls.Load() != 0 {
+	if !errors.Is(openStore(t, untrusted).Delete(t.Context(), "key"), s3store.ErrUnavailable) || calls.Load() != 0 {
 		t.Fatal("untrusted TLS accepted")
 	}
-	if !errors.Is(openStore(t, cfg).CheckVersioning(t.Context()), s3store.ErrUnavailable) || calls.Load() != 1 {
+	if !errors.Is(openStore(t, cfg).Delete(t.Context(), "key"), s3store.ErrUnavailable) || calls.Load() != 1 {
 		t.Fatal("redirect accepted or retried")
 	}
 }
@@ -218,16 +211,16 @@ func TestSafeFailures(t *testing.T) {
 	cfg := config(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = fmt.Fprintf(w, "<Error><Code>SlowDown</Code><Message>%s %s %s %s %s bodyCanary secretCanary</Message></Error>", r.Host, r.URL, r.Header.Get("Authorization"), r.Header.Get("X-Amz-Checksum-Sha256"), obj.VersionID)
+		_, _ = fmt.Fprintf(w, "<Error><Code>SlowDown</Code><Message>%s %s %s %s %s bodyCanary secretCanary</Message></Error>", r.Host, r.URL, r.Header.Get("Authorization"), r.Header.Get("X-Amz-Checksum-Sha256"), obj.Key)
 	})
 	store := openStore(t, cfg)
 	_, putErr := store.PutVerified(ctx, obj.Key, payload)
 	_, readErr := store.ReadVerified(ctx, obj, obj.Size)
-	profileErr := store.CheckVersioning(ctx)
+	deleteErr := store.Delete(ctx, obj.Key)
 	if calls.Load() != 3 {
 		t.Fatalf("want one attempt per operation, got %d calls", calls.Load())
 	}
-	for op, err := range map[string]error{"put": putErr, "read": readErr, "versioning": profileErr} {
+	for op, err := range map[string]error{"put": putErr, "read": readErr, "delete": deleteErr} {
 		if !errors.Is(err, s3store.ErrUnavailable) || !strings.Contains(err.Error(), op) {
 			t.Fatalf("wrong outcome for %s", op)
 		}
@@ -239,10 +232,10 @@ func TestSafeFailures(t *testing.T) {
 	if !strings.Contains(logs.String(), "s3 put") || len(spans) != 1 || len(spans[0].Events) != 3 {
 		t.Fatal("missing caller logs or trace events")
 	}
-	for _, v := range []any{putErr, readErr, profileErr, cfg, store, obj, spans} {
+	for _, v := range []any{putErr, readErr, deleteErr, cfg, store, obj, spans} {
 		_, _ = fmt.Fprintf(&logs, "%v %+v %#v", v, v, v)
 	}
-	for _, marker := range []string{cfg.Endpoint, strings.TrimPrefix(cfg.Endpoint, "https://"), cfg.Bucket, "accessCanary", "secretCanary", "bodyCanary", "keyCanary", "versionCanary", hex.EncodeToString(obj.SHA256[:]), base64.StdEncoding.EncodeToString(obj.SHA256[:])} {
+	for _, marker := range []string{cfg.Endpoint, strings.TrimPrefix(cfg.Endpoint, "https://"), cfg.Bucket, "accessCanary", "secretCanary", "bodyCanary", "keyCanary", hex.EncodeToString(obj.SHA256[:]), base64.StdEncoding.EncodeToString(obj.SHA256[:])} {
 		if strings.Contains(logs.String(), marker) {
 			t.Fatal("sensitive marker in diagnostics")
 		}

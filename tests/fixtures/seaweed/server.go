@@ -22,7 +22,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/cenkalti/backoff/v7"
 
 	"example.com/backend/tests/fixtures/mtls"
@@ -100,22 +99,13 @@ func (s *Server) prepare(t testing.TB) {
 	if _, err := operator.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(Bucket)}); err != nil {
 		t.Fatalf("create bucket: %T", err)
 	}
-	if _, err := operator.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{
-		Bucket: aws.String(Bucket), VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},
-	}); err != nil {
-		t.Fatalf("enable versioning: %T", err)
-	}
 	probe := aws.String("readiness")
-	res, err := operator.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: aws.String(Bucket), Key: probe, Body: strings.NewReader("ready"),
-	})
-	if err != nil || aws.ToString(res.VersionId) == "" || aws.ToString(res.VersionId) == "null" {
-		t.Fatalf("SeaweedFS not ready for versioned writes: %T", err)
+	_, err = operator.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(Bucket), Key: probe, IfNoneMatch: aws.String("*"), Body: strings.NewReader("ready")})
+	if err != nil {
+		t.Fatalf("storage not ready: %T", err)
 	}
-	if _, err := operator.DeleteObject(ctx, &s3.DeleteObjectInput{
-		Bucket: aws.String(Bucket), Key: probe, VersionId: res.VersionId,
-	}); err != nil {
-		t.Fatalf("remove SeaweedFS probe: %T", err)
+	if _, err := operator.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(Bucket), Key: probe}); err != nil {
+		t.Fatalf("remove probe: %T", err)
 	}
 	d := tls.Dialer{Config: &tls.Config{RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12}}
 	conn, err := d.DialContext(ctx, "tcp", strings.TrimPrefix(s.Endpoint, "https://"))
@@ -177,11 +167,10 @@ func (s *Server) writeConfig(t testing.TB, dir string) {
 		return entry
 	}
 	policy := func(name string, actions ...string) map[string]string {
-		doc, err := json.Marshal(map[string]any{
-			"Version": "2012-10-17", "Statement": []map[string]any{{
-				"Effect": "Allow", "Action": actions, "Resource": []string{"arn:aws:s3:::" + Bucket, "arn:aws:s3:::" + Bucket + "/attachments/*"},
-			}},
-		})
+		statements := []map[string]any{{
+			"Effect": "Allow", "Action": actions, "Resource": []string{"arn:aws:s3:::" + Bucket + "/attachments/*"},
+		}}
+		doc, err := json.Marshal(map[string]any{"Version": "2012-10-17", "Statement": statements})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -190,8 +179,8 @@ func (s *Server) writeConfig(t testing.TB, dir string) {
 	data, err := json.Marshal(map[string]any{
 		"identities": []map[string]any{identity("operator", &s.Operator), identity("api", &s.API), identity("worker", &s.Worker)},
 		"policies": []map[string]string{
-			policy("api", "s3:GetBucketVersioning", "s3:PutObject", "s3:GetObjectVersion"),
-			policy("worker", "s3:ListBucketVersions", "s3:DeleteObjectVersion", "s3:GetObjectVersion"),
+			policy("api", "s3:PutObject", "s3:GetObject"),
+			policy("worker", "s3:DeleteObject"),
 		},
 	})
 	if err != nil {

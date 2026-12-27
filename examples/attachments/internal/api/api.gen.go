@@ -210,7 +210,7 @@ type ServerInterface interface {
 	// ConfirmUpload Confirm a verified upload as its current author
 	// (POST /v1/uploads/{uploadID}/confirm)
 	ConfirmUpload(w http.ResponseWriter, r *http.Request, uploadID Identifier)
-	// PutUploadContent Verify and bind one private version before confirmation
+	// PutUploadContent Verify and bind one private object before confirmation
 	// (PUT /v1/uploads/{uploadID}/content)
 	PutUploadContent(w http.ResponseWriter, r *http.Request, uploadID Identifier)
 }
