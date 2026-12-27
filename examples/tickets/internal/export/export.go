@@ -7,6 +7,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/exportjob"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 )
 
 const (
@@ -15,6 +19,34 @@ const (
 	MaxCSVBytes = 1 << 20
 	ResultTTL   = 24 * time.Hour
 )
+
+type Filter struct {
+	Format string `json:"format"`
+	Status string `json:"status"`
+}
+
+func Profile() exportjob.Profile[Filter] {
+	return exportjob.Profile[Filter]{
+		Queue: Queue, Version: 1, MaxBytes: MaxCSVBytes, Lifetime: ResultTTL,
+		Validate: func(f Filter) bool { return f.Format == "csv" && (f.Status == "closed" || f.Status == "open") },
+	}
+}
+
+func Attach(life *proc.Scope, pool *pgxpool.Pool) (exportjob.Submit[Filter], error) {
+	const access = `(SELECT bool_and(has_column_privilege('app.ticket_exports',col,'INSERT'))
+ FROM unnest(ARRAY['export_id','tenant_id','user_id','intent_version','format','filter_status','river_job_id']) col)`
+	return exportjob.AttachNormalized[GenerateArgs](life, pool, Profile(), access, insert)
+}
+
+func insert(ctx context.Context, tx pgx.Tx, id string, jobID int64, tenant, user string, f Filter) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO app.ticket_exports
+ (export_id,tenant_id,user_id,intent_version,format,filter_status,river_job_id)
+ VALUES ($1,$2,$3,1,$4,$5,$6)`, id, tenant, user, f.Format, f.Status, jobID)
+	if err == nil && tag.RowsAffected() != 1 {
+		return postgres.ErrTarget
+	}
+	return err
+}
 
 type GenerateArgs struct {
 	ExportID string `json:"export_id"`

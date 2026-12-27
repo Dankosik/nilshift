@@ -9,12 +9,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/tickets/internal/api"
+	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/examples/tickets/internal/svc"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
@@ -40,12 +40,12 @@ type server struct {
 	current, history      *web.ActorPolicy[caller]
 }
 
-func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, _ *proc.Scope) (bearerapi.Checks, error) {
-	inserter, err := enqueue.NewInserter()
+func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, life *proc.Scope) (bearerapi.Checks, error) {
+	submit, err := export.Attach(life, pool)
 	if err != nil {
 		return bearerapi.Checks{}, err
 	}
-	service := svc.Service{Pool: pool, Inserter: inserter, Accepting: cfg.Accepting}
+	service := svc.Service{Pool: pool, Submit: submit, Accepting: cfg.Accepting}
 	policy := func(permission svc.Permission, scopes ...string) *web.ActorPolicy[caller] {
 		return &web.ActorPolicy[caller]{
 			Scopes: scopes,

@@ -58,8 +58,9 @@ func TestExportPublication(t *testing.T) {
 	t.Run("revoked_after_read", l.revoke)
 	t.Run("expired_while_waiting", l.expire)
 	t.Run("snapshot_changes", l.snapshot)
-	t.Run("lost_commit", func(t *testing.T) { l.lostReply(t, false) })
-	t.Run("lost_rollback", func(t *testing.T) { l.lostReply(t, true) })
+	t.Run("lost_claim", func(t *testing.T) { l.lostReply(t, 1, false) })
+	t.Run("lost_commit", func(t *testing.T) { l.lostReply(t, 2, false) })
+	t.Run("lost_rollback", func(t *testing.T) { l.lostReply(t, 2, true) })
 	t.Run("csv_limits", l.limits)
 }
 
@@ -127,16 +128,16 @@ func (l *lab) filtered(t *testing.T) {
 		{"closed", tickettest.ClosedCSV}, {"open", tickettest.OpenCSV},
 	} {
 		job := l.deliver(t, l.enqueue(t, tc.status))
-		tickettest.Check(t, (&worker.Generate{Pool: l.pool}).Work(t.Context(), job))
+		tickettest.Check(t, worker.Exports(l.pool).Generate(t.Context(), job))
 		l.success(t, job, tc.want, 1)
 	}
 }
 
 func (l *lab) limits(t *testing.T) {
 	l.exec(t, `DELETE FROM app.tickets WHERE tenant_id=$1`, tickettest.TenantID)
-	w := &worker.Generate{Pool: l.pool}
+	w := worker.Exports(l.pool)
 	job := l.deliver(t, l.enqueue(t, "closed"))
-	tickettest.Check(t, w.Work(t.Context(), job))
+	tickettest.Check(t, w.Generate(t.Context(), job))
 	l.success(t, job, "ticket_id,status,title\n", 1)
 	var want strings.Builder
 	want.WriteString("ticket_id,status,title\n")
@@ -152,12 +153,12 @@ func (l *lab) limits(t *testing.T) {
 		FROM generate_series(1,256) i`, tickettest.TenantID, last)
 	job = l.deliver(t, l.enqueue(t, "closed"))
 	start := time.Now()
-	tickettest.Check(t, w.Work(t.Context(), job))
+	tickettest.Check(t, w.Generate(t.Context(), job))
 	t.Logf("1 MiB publication in %s", time.Since(start))
 	l.success(t, job, want.String(), 1)
 	l.exec(t, `UPDATE app.tickets SET title=title||'x' WHERE tenant_id=$1 AND ticket_id=256`, tickettest.TenantID)
 	job = l.deliver(t, l.enqueue(t, "closed"))
-	tickettest.Check(t, w.Work(t.Context(), job))
+	tickettest.Check(t, w.Generate(t.Context(), job))
 	l.assert(t, `SELECT status='failed' AND failure_code='result_too_large' AND result_bytes IS NULL
 		FROM app.ticket_exports WHERE river_job_id=$1`, job.ID)
 }

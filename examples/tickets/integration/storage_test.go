@@ -33,6 +33,14 @@ func TestTicketMigrations(t *testing.T) {
 	}
 	for _, drift := range []struct{ change, restore string }{
 		{
+			"ALTER VIEW app.export_runs RESET (security_invoker)",
+			"ALTER VIEW app.export_runs SET (security_invoker=true)",
+		},
+		{
+			"GRANT UPDATE (user_id) ON app.export_runs TO tickets_worker",
+			"REVOKE UPDATE (user_id) ON app.export_runs FROM tickets_worker",
+		},
+		{
 			"GRANT SELECT ON app.tickets TO tickets_worker",
 			"REVOKE SELECT ON app.tickets FROM tickets_worker; GRANT SELECT(tenant_id,ticket_id,status,title) ON app.tickets TO tickets_worker",
 		},
@@ -135,6 +143,21 @@ func TestTicketStorage(t *testing.T) {
 	}
 	expectStorageError(t, worker, "42501", "SELECT response FROM app.request_receipt")
 	expectStorageError(t, worker, "42501", "UPDATE app.ticket_exports SET user_id=gen_random_uuid()")
+	expectStorageError(t, worker, "42501", "UPDATE app.export_runs SET user_id=gen_random_uuid()")
+	expectStorageError(t, app, "42501", "SELECT input FROM app.export_runs")
+	other := tickettest.Connect(t, db.DSN("tickets_worker"))
+	for _, pair := range [][2]string{{"ticket_exports", "export_runs"}, {"export_runs", "ticket_exports"}} {
+		tickettest.Check(t, pgx.BeginFunc(ctx, worker, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, "SELECT FROM app."+pair[0]+" FOR UPDATE")
+			tickettest.Check(t, err)
+			expectStorageError(t, other, "55P03", "SELECT FROM app."+pair[1]+" FOR UPDATE NOWAIT")
+			tag, err := other.Exec(ctx, "UPDATE app."+pair[1]+" SET status='failed', failure_code='execution_lost', finalized_at=now() WHERE export_id IN (SELECT export_id FROM app."+pair[1]+" FOR UPDATE SKIP LOCKED)")
+			if err != nil || tag.RowsAffected() != 0 {
+				t.Fatalf("concurrent finalization via %s: %v, %v", pair[1], tag, err)
+			}
+			return nil
+		}))
+	}
 	expectStorageError(t, app, "42501", "SELECT title FROM app.tickets")
 	expectStorageError(t, app, "42501", "UPDATE app.ticket_exports SET status='failed', finalized_at=now(), failure_code='execution_lost'")
 	tickettest.Check(t, pgx.BeginFunc(ctx, worker, func(tx pgx.Tx) error {

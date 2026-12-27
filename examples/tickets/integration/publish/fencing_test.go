@@ -27,7 +27,7 @@ func async(t *testing.T, pool *pgxpool.Pool, job *river.Job[export.GenerateArgs]
 	done := make(chan error, 1)
 	var wg sync.WaitGroup
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	wg.Go(func() { done <- (&worker.Generate{Pool: pool}).Work(ctx, job) })
+	wg.Go(func() { done <- worker.Exports(pool).Generate(ctx, job) })
 	t.Cleanup(func() { cancel(); wg.Wait() })
 	return done
 }
@@ -52,7 +52,7 @@ func (l *lab) access(t *testing.T, allowed bool) {
 }
 
 func (l *lab) wrongJob(t *testing.T) {
-	w := &worker.Generate{Pool: l.pool}
+	w := worker.Exports(l.pool)
 	for _, query := range []string{
 		`UPDATE app.river_job SET kind='other' WHERE id=$1`,
 		`UPDATE app.river_job SET queue='other' WHERE id=$1`,
@@ -63,7 +63,7 @@ func (l *lab) wrongJob(t *testing.T) {
 	} {
 		job := l.deliver(t, l.enqueue(t, "open"))
 		l.exec(t, query, job.ID)
-		tickettest.Check(t, w.Work(t.Context(), job))
+		tickettest.Check(t, w.Generate(t.Context(), job))
 		l.assert(t, `SELECT generation=0 AND status='pending' FROM app.ticket_exports WHERE river_job_id=$1`, job.ID)
 	}
 }
@@ -82,7 +82,7 @@ func (l *lab) afterWinner(t *testing.T) {
 	a := l.deliver(t, l.enqueue(t, "open"))
 	release := l.hold(t, a)
 	b := l.deliver(t, a)
-	tickettest.Check(t, (&worker.Generate{Pool: l.pool}).Work(t.Context(), b))
+	tickettest.Check(t, worker.Exports(l.pool).Generate(t.Context(), b))
 	l.access(t, false)
 	tickettest.Check(t, <-release())
 	l.success(t, b, tickettest.OpenCSV, 2)
@@ -107,8 +107,8 @@ func (l *lab) staleClaim(t *testing.T) {
 	l.exec(t, `UPDATE app.river_job SET attempt=0,attempted_by=NULL WHERE id=$1`, a.ID)
 	b := l.deliver(t, a)
 	releaseB := l.hold(t, b)
-	w := &worker.Generate{Pool: l.pool}
-	tickettest.Check(t, w.Work(t.Context(), a))
+	w := worker.Exports(l.pool)
+	tickettest.Check(t, w.Generate(t.Context(), a))
 	l.assert(t, `SELECT status='pending' AND generation=1 AND result_bytes IS NULL FROM app.ticket_exports WHERE river_job_id=$1`, a.ID)
 	tickettest.Check(t, <-releaseB())
 	l.success(t, b, tickettest.OpenCSV, 1)
@@ -170,7 +170,7 @@ func (l *lab) snapshot(t *testing.T) {
 	l.exec(t, `UPDATE app.tickets SET title=$2 WHERE tenant_id=$1 AND ticket_id=3`, tickettest.TenantID, "A \"quoted\"\nline")
 }
 
-func (l *lab) lostReply(t *testing.T, rollback bool) {
+func (l *lab) lostReply(t *testing.T, loseCommit int, rollback bool) {
 	logs := diagnostics(t)
 	job := l.deliver(t, l.enqueue(t, "open"))
 	if rollback {
@@ -190,10 +190,14 @@ func (l *lab) lostReply(t *testing.T, rollback bool) {
 	base.Close()
 	socket := make(chan net.Conn, 1)
 	commits := 0
+	var read bool
 	cfg.ConnConfig.Tracer = queryHook(func(conn *pgx.Conn, sql string) {
+		if strings.Contains(sql, "app.tickets") {
+			read = true
+		}
 		if sql == "commit" {
 			commits++
-			if commits == 2 {
+			if commits == loseCommit {
 				gate.Hold()
 				socket <- conn.PgConn().Conn()
 			}
@@ -225,6 +229,15 @@ func (l *lab) lostReply(t *testing.T, rollback bool) {
 	var status string
 	var expires *time.Time
 	tickettest.Check(t, fresh.QueryRow(t.Context(), `SELECT status,expires_at FROM app.ticket_exports WHERE river_job_id=$1`, job.ID).Scan(&status, &expires))
+	if loseCommit == 1 {
+		if read || !errors.Is(err, postgres.ErrCommitUnknown) {
+			t.Fatalf("snapshot after uncertain claim: read=%t err=%v", read, err)
+		}
+		l.assert(t, `SELECT generation=1 AND status='pending' AND result_bytes IS NULL FROM app.ticket_exports WHERE river_job_id=$1`, job.ID)
+		tickettest.Check(t, worker.Exports(l.pool).Generate(t.Context(), l.deliver(t, job)))
+		l.success(t, job, tickettest.OpenCSV, 2)
+		return
+	}
 	if rollback {
 		if !errors.Is(err, postgres.ErrCommitUnknown) || status != "pending" || expires != nil {
 			t.Fatalf("rollback: %s, %v", status, err)
@@ -234,7 +247,7 @@ func (l *lab) lostReply(t *testing.T, rollback bool) {
 		t.Fatalf("committed: %s, %v", status, err)
 	}
 	l.exec(t, `UPDATE app.tickets SET title='after' WHERE tenant_id=$1 AND ticket_id=2`, tickettest.TenantID)
-	tickettest.Check(t, (&worker.Generate{Pool: l.pool}).Work(t.Context(), l.deliver(t, job)))
+	tickettest.Check(t, worker.Exports(l.pool).Generate(t.Context(), l.deliver(t, job)))
 	if rollback {
 		l.success(t, job, "ticket_id,status,title\n2,open,after\n", 2)
 	} else {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/examples/tickets/worker"
@@ -59,6 +60,7 @@ func TestTicketReconciliation(t *testing.T) {
 	t.Run("progress_past_locks_and_retries", l.progress)
 	t.Run("cancel_with_lost_commit_reply", l.unknownCommit)
 	t.Run("cleanup", l.cleanup)
+	t.Run("cleanup_during_scan_failure", l.cleanupDuringScanFailure)
 	t.Run("drain_during_publication", l.drain)
 	t.Run("last_attempt_crash", l.crash)
 }
@@ -92,7 +94,7 @@ func (l *lab) unknownCommit(t *testing.T) {
 	tickettest.Check(t, err)
 	t.Cleanup(pool.Close)
 	registry := jobs.NewRegistry()
-	jobs.Register(registry, export.Queue, 1, &worker.Reconcile{Pool: pool})
+	jobs.Register(registry, export.Queue, 1, river.WorkFunc(worker.Exports(pool).Reconcile))
 	run, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	var runErr error
@@ -192,17 +194,23 @@ func (l *lab) access(t *testing.T) {
 	l.exec(t, `REVOKE UPDATE(cleaned_at) ON app.ticket_exports FROM tickets_worker`)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	err := worker.Run(ctx, l.pool)
+	err := worker.CheckAccess(ctx, l.pool)
 	l.exec(t, `GRANT UPDATE(cleaned_at) ON app.ticket_exports TO tickets_worker`)
 	if !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("missing cleanup grant: %v", err)
 	}
 	l.exec(t, `REVOKE SELECT ON app.tickets FROM tickets_worker;
 		GRANT SELECT(tenant_id,ticket_id,status) ON app.tickets TO tickets_worker`)
-	err = worker.Run(ctx, l.pool)
+	err = worker.CheckAccess(ctx, l.pool)
 	l.exec(t, `GRANT SELECT(title) ON app.tickets TO tickets_worker`)
 	if !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("missing title grant: %v", err)
+	}
+	l.exec(t, "REVOKE UPDATE(cleaned_at) ON app.export_runs FROM tickets_worker")
+	_, err = worker.Assemble(ctx, l.pool, jobs.Config{}, nil)
+	l.exec(t, "GRANT UPDATE(cleaned_at) ON app.export_runs TO tickets_worker")
+	if !errors.Is(err, jobs.ErrAccess) {
+		t.Fatalf("missing view grant: %v", err)
 	}
 	assert(t, l.db, `SELECT state='available' AND attempt=0 FROM app.river_job`)
 	assert(t, l.diag, `SELECT oldest_due IS NOT NULL AND job_count=1 FROM diagnostics.river_backlog`)
@@ -253,6 +261,22 @@ func (l *lab) cleanup(t *testing.T) {
 		FROM app.ticket_exports e JOIN expired x USING(export_id)`)
 }
 
+func (l *lab) cleanupDuringScanFailure(t *testing.T) {
+	l.seed(t, 2)
+	l.exec(t, `UPDATE app.ticket_exports SET generation=1, status='succeeded', created_at=now()-interval '2 days',
+		snapshot_at=now()-interval '2 days', finalized_at=now()-interval '2 days',
+		expires_at=now()-interval '1 day', result_bytes='x',size_bytes=1 WHERE river_job_id=1;
+		DELETE FROM app.river_job WHERE id=2;
+		REVOKE UPDATE(failure_code) ON app.export_runs FROM tickets_worker`)
+	err := worker.Exports(l.pool).Reconcile(t.Context(), nil)
+	l.exec(t, "GRANT UPDATE(failure_code) ON app.export_runs TO tickets_worker")
+	if !postgres.IsInsufficientPrivilege(err) {
+		t.Fatalf("expected scan failure: %v", err)
+	}
+	assert(t, l.db, `SELECT status='succeeded' AND result_bytes IS NULL AND cleaned_at>=expires_at FROM app.ticket_exports WHERE river_job_id=1`)
+	assert(t, l.db, `SELECT status='pending' FROM app.ticket_exports WHERE river_job_id=2`)
+}
+
 func (l *lab) progress(t *testing.T) {
 	const n = worker.BatchSize
 	l.seed(t, 3*n+1)
@@ -300,7 +324,7 @@ func (l *lab) seed(t *testing.T, count int) {
 
 func (l *lab) scan(t *testing.T) {
 	t.Helper()
-	tickettest.Check(t, (&worker.Reconcile{Pool: l.pool}).Work(t.Context(), nil))
+	tickettest.Check(t, worker.Exports(l.pool).Reconcile(t.Context(), nil))
 }
 
 func (l *lab) continuation(t *testing.T) {

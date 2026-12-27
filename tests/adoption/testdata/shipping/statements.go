@@ -1,0 +1,133 @@
+package shipping
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/exportjob"
+	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/strict"
+)
+
+type filter struct {
+	Warehouse string `json:"warehouse"`
+	Day       string `json:"day"`
+}
+
+var statements = exportjob.Profile[filter]{
+	Queue: "statements", Version: 1, MaxBytes: 512 << 10, Lifetime: 12 * time.Hour,
+	Validate: func(f filter) bool {
+		_, err := time.Parse(time.DateOnly, f.Day)
+		return err == nil && f.Warehouse != ""
+	},
+}
+
+func access(ctx context.Context, tx pgx.Tx, a exportjob.Actor, f filter) (exportjob.Access, error) {
+	var download bool
+	err := tx.QueryRow(ctx, `SELECT download FROM app.warehouse_access
+ WHERE tenant_id=$1 AND user_id=$2 AND warehouse=$3 FOR SHARE`, a.TenantID, a.UserID, f.Warehouse).Scan(&download)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return exportjob.Access{}, nil
+	}
+	return exportjob.Access{Status: true, Download: download}, err
+}
+
+func allowed(ctx context.Context, tx pgx.Tx, tenant, user string, f filter) (bool, error) {
+	rights, err := access(ctx, tx, exportjob.Actor{TenantID: tenant, UserID: user}, f)
+	return rights.Download, err
+}
+
+func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handler, error) {
+	submit, err := exportjob.Attach(life, pool, statements)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := exportjob.Open(pool, statements, access)
+	if err != nil {
+		return nil, err
+	}
+	db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool, Message: "statement"})
+	start := command.JSON[filter, string]{
+		Operation: "shipping.statement", Equal: command.EqualValues[filter],
+		Format: idempotency.JSON[filter, string]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 202},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /statements/{warehouse}/{day}", func(w http.ResponseWriter, r *http.Request) {
+		f := filter{Warehouse: r.PathValue("warehouse"), Day: r.PathValue("day")}
+		if !statements.Validate(f) {
+			w.WriteHeader(400)
+			return
+		}
+		key, err := idempotency.Key(r.Header)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		scope := idempotency.Scope{TenantID: a.TenantID, PrincipalID: a.UserID, Key: key}
+		id, _, err := start.Run(r.Context(), db, scope, f, func(ctx context.Context, tx pgx.Tx) (string, error) {
+			ok, err := allowed(ctx, tx, a.TenantID, a.UserID, f)
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				return "", pgx.ErrNoRows
+			}
+			return uuid.NewV7().String(), nil
+		}, func(ctx context.Context, tx pgx.Tx, id string) error {
+			return submit(ctx, tx, id, a.TenantID, a.UserID, f)
+		}, func(ctx context.Context, q idempotency.RowQuerier, original filter, id string) error {
+			if !strict.ValidUUID(id) || !statements.Validate(original) {
+				return idempotency.ErrUnresolved
+			}
+			var ok bool
+			return q.QueryRow(ctx, `SELECT download FROM app.warehouse_access WHERE tenant_id=$1 AND user_id=$2 AND warehouse=$3 AND download`, a.TenantID, a.UserID, original.Warehouse).Scan(&ok)
+		})
+		if err != nil {
+			respond(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, id)
+	})
+	mux.HandleFunc("GET /statements/{id}", func(w http.ResponseWriter, r *http.Request) {
+		state, err := runs.Status(r.Context(), a, r.PathValue("id"))
+		if err != nil {
+			respond(w, err)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "%s %t", state.State, state.Available)
+	})
+	mux.HandleFunc("GET /statements/{id}/file", func(w http.ResponseWriter, r *http.Request) {
+		data, err := runs.File(r.Context(), a, r.PathValue("id"))
+		if err != nil {
+			respond(w, err)
+			return
+		}
+		_, _ = w.Write(data)
+	})
+	return mux, nil
+}
+
+func respond(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		w.WriteHeader(http.StatusNotFound)
+	case errors.Is(err, exportjob.ErrExpired):
+		w.WriteHeader(http.StatusGone)
+	case errors.Is(err, exportjob.ErrNotReady):
+		w.WriteHeader(http.StatusConflict)
+	default:
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+}

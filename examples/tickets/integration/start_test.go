@@ -16,8 +16,8 @@ import (
 	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/examples/tickets/internal/svc"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/tickettest"
 )
@@ -83,9 +83,15 @@ func startService(t *testing.T, cfg postgres.Config) svc.Service {
 	tickettest.Check(t, err)
 	t.Cleanup(pool.Close)
 	tickettest.Check(t, pool.Ping(ctx))
-	inserter, err := enqueue.NewInserter()
+	s := svc.Service{Pool: pool, Accepting: true}
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		submit, err := export.Attach(life, pool)
+		s.Submit = submit
+		return err
+	})
 	tickettest.Check(t, err)
-	return svc.Service{Pool: pool, Inserter: inserter, Accepting: true}
+	tickettest.Check(t, resources.CheckAccess(ctx))
+	return s
 }
 
 func TestStartExport(t *testing.T) {

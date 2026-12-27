@@ -9,10 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/tickets/internal/api"
 	"example.com/backend/examples/tickets/internal/export"
+	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
@@ -28,7 +28,7 @@ type Actor struct {
 
 type Service struct {
 	Pool      *pgxpool.Pool
-	Inserter  *river.Client[pgx.Tx]
+	Submit    exportjob.Submit[export.Filter]
 	Accepting bool
 }
 
@@ -71,24 +71,12 @@ func (s Service) StartExport(ctx context.Context, actor Actor, key string, req a
 			if !s.Accepting {
 				return ErrAdmissionClosed
 			}
-			if s.Inserter == nil {
+			if s.Submit == nil {
 				return postgres.ErrTarget
 			}
-			inserted, err := s.Inserter.InsertTx(ctx, tx, export.GenerateArgs{ExportID: accepted.ExportID}, &river.InsertOpts{Queue: export.Queue})
-			if err != nil {
-				return err
-			}
-			tag, err := tx.Exec(ctx, `INSERT INTO app.ticket_exports
-				(export_id, tenant_id, user_id, intent_version, format, filter_status, river_job_id)
-				VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-				accepted.ExportID, actor.TenantID, actor.UserID, comparisonV1, req.Format, req.Filters.Status, inserted.Job.ID)
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() != 1 {
-				return postgres.ErrTarget
-			}
-			return nil
+			return s.Submit(ctx, tx, accepted.ExportID, actor.TenantID, actor.UserID, export.Filter{
+				Format: string(req.Format), Status: string(req.Filters.Status),
+			})
 		},
 		Replay: func(ctx context.Context, db idempotency.RowQuerier, saved idempotency.Receipt) (api.AcceptedTicketExport, error) {
 			return replay(ctx, db, actor, saved, req)
