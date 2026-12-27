@@ -32,10 +32,9 @@ func TestOrderedAdoption(t *testing.T) {
 		write(t, dir+"/delivery/"+name+"/cmd/migrate/migrations/00001_inbox.sql", read(t, dir+"/internal/platform/inbox/consume/schema.sql"))
 	}
 	for name, source := range map[string]string{
-		"00003_ordered.sql":     "inbox/consume/ordered.sql",
-		"00004_publication.sql": "inbox/orderedoutbox/continuation.sql",
-		"00005_river.sql":       "jobs/migrate/schema.sql",
-		"00006_repair.sql":      "inbox/consume/conflict_repair.sql",
+		"00003_publication.sql": "inbox/orderedoutbox/continuation.sql",
+		"00004_river.sql":       "jobs/migrate/schema.sql",
+		"00005_repair.sql":      "inbox/consume/conflict_repair.sql",
 	} {
 		write(t, dir+"/delivery/mileage/cmd/migrate/migrations/"+name, read(t, dir+"/internal/platform/"+source))
 	}
