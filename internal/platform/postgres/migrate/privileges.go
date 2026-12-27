@@ -92,14 +92,27 @@ AND EXISTS (
     SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.inbox_quarantine'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
         AND pg_get_constraintdef(oid) = 'PRIMARY KEY (quarantine_id)')
+AND EXISTS (
+    SELECT FROM pg_catalog.pg_attribute
+    JOIN pg_catalog.pg_attrdef ON adrelid = attrelid AND adnum = attnum
+    WHERE attrelid = 'app.inbox'::regclass AND attname = 'applied_at' AND NOT attisdropped
+        AND attnotnull AND atttypid = 'timestamptz'::regtype AND pg_get_expr(adbin, adrelid) = 'clock_timestamp()')
 AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attnum) = ARRAY[
         'quarantine_id uuid','logical_consumer text','stream text','stream_generation text','stream_sequence bigint',
         'subject text','original_headers bytea','original_payload bytea','payload_sha256 text','event_id uuid',
         'failure_class text','failure_code text','first_seen_at timestamp with time zone',
         'last_seen_at timestamp with time zone','attempt_count bigint','recovery_deadline timestamp with time zone',
         'resolution_state text']
-        AND bool_and(attnotnull = (attname NOT IN ('event_id','recovery_deadline')))
+        AND bool_and(attnotnull = (attname NOT IN ('event_id','recovery_deadline'))
+            AND pg_get_expr(adbin, adrelid) IS NOT DISTINCT FROM CASE attname
+                WHEN 'quarantine_id' THEN 'gen_random_uuid()'
+                WHEN 'first_seen_at' THEN 'clock_timestamp()'
+                WHEN 'last_seen_at' THEN 'clock_timestamp()'
+                WHEN 'attempt_count' THEN '1'
+                WHEN 'resolution_state' THEN $$'investigating'::text$$
+            END)
     FROM pg_catalog.pg_attribute
+    LEFT JOIN pg_catalog.pg_attrdef ON adrelid = attrelid AND adnum = attnum
     WHERE attrelid = 'app.inbox_quarantine'::regclass AND attnum > 0 AND NOT attisdropped)
 AND bool_or(worker) AND bool_and(scoped
     AND has_table_privilege(login, attrelid, 'SELECT') = worker
