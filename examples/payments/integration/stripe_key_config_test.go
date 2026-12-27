@@ -28,14 +28,14 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 		{
 			field: "WriteKeyFile",
 			start: func(path string, transport http.RoundTripper) error {
-				_, err := stripepay.Worker(ctx, f.worker, stripepay.WorkerConfig{AccountID: f.source.AccountID, WriteKeyFile: path}, transport, payworker.LocalSettlement())
+				_, err := assembleStripe(t, f.worker, stripepay.WorkerConfig{AccountID: f.source.AccountID, WriteKeyFile: path}, stripepay.WorkerCommand(payworker.LocalSettlement(), transport))
 				return err
 			},
 		},
 		{
 			field: "ReadKeyFile",
 			start: func(path string, transport http.RoundTripper) error {
-				_, err := stripepay.ReconcileWorker(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: path}, transport, payworker.LocalSettlement())
+				_, err := assembleStripe(t, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: path}, stripepay.ReconcileCommand(payworker.LocalSettlement(), transport))
 				return err
 			},
 		},
@@ -96,12 +96,12 @@ func TestStripeInquiryRequiresImmutableBinding(t *testing.T) {
 	} {
 		_, err := f.db.Exec(ctx, invalid)
 		check(t, err)
-		if _, err := stripepay.ReconcileWorker(ctx, f.worker, cfg, transport, payworker.LocalSettlement()); err == nil {
+		if _, err := assembleStripe(t, f.worker, cfg, stripepay.ReconcileCommand(payworker.LocalSettlement(), transport)); err == nil {
 			t.Errorf("inquiry admitted after %s", invalid)
 		}
 		_, err = f.db.Exec(ctx, "GRANT SELECT ON app.stripe_intents TO paystripe_worker; REVOKE UPDATE(intent_id) ON app.stripe_intents FROM paystripe_worker")
 		check(t, err)
 	}
-	_, err := stripepay.ReconcileWorker(ctx, f.worker, cfg, transport, payworker.LocalSettlement())
+	_, err := assembleStripe(t, f.worker, cfg, stripepay.ReconcileCommand(payworker.LocalSettlement(), transport))
 	check(t, err)
 }

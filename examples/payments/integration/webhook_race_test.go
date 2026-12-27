@@ -77,7 +77,7 @@ func (f *webhookFlow) reconcile(t *testing.T, publish payworker.SettlementPlan, 
 	t.Helper()
 	ctx := t.Context()
 	pool := openWorkerPool(t, "paystripe", f.cluster.Config("paystripe_worker"))
-	registry, err := stripepay.ReconcileWorker(ctx, pool, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, transport, publish)
+	registry, err := assembleStripe(t, pool, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, stripepay.ReconcileCommand(publish, transport))
 	check(t, err)
 	done, wait, _ := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, pool, registry) })
 	awaitSQLOrDone(t, ctx, f.db, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(

@@ -5,4 +5,4 @@ import (
 	"example.com/backend/internal/platform/stripepay"
 )
 
-func main() { stripepay.WorkerCommand(payworker.LocalSettlement()).Main() }
+func main() { stripepay.WorkerCommand(payworker.LocalSettlement(), nil).Main() }

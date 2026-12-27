@@ -72,7 +72,7 @@ func stripeReply(w http.ResponseWriter, status, charge string) {
 func (f *webhookFlow) serve(t *testing.T, publish payworker.SettlementPlan, transport http.RoundTripper) {
 	t.Helper()
 	ctx := t.Context()
-	registry, err := stripenotice.Register(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, transport, publish)
+	registry, err := assembleStripe(t, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, stripenotice.Command(publish, transport))
 	check(t, err)
 	done, wait, _ := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, registry) })
 	awaitSQLOrDone(t, ctx, f.db, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.river_leader)`)
@@ -148,7 +148,7 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 		}
 	})
 	cfg := stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}
-	if _, err := stripenotice.Register(ctx, f.worker, cfg, transport, payworker.LocalSettlement()); err == nil {
+	if _, err := assembleStripe(t, f.worker, cfg, stripenotice.Command(payworker.LocalSettlement(), transport)); err == nil {
 		t.Fatal("local worker admitted to events")
 	}
 	f.serve(t, outcome.Settlement(), transport)
