@@ -20,6 +20,7 @@ import (
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
+	"example.com/backend/internal/platform/inbox/migrate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -48,7 +49,7 @@ func TestOrderedEffectOnlyAfterPredecessor(t *testing.T) {
 	_, err := migrate.Run(ctx, migrate.WithInbox(migrate.Options{
 		Owner: "projection", Roles: []string{"worker"},
 		Config: cluster.Config("projection_migrator"), Base: migrate.Input{FS: files},
-		SchemaVerifySQL: []string{migrate.VerifyOrderedSQL},
+		SchemaVerifySQL: []string{inboxmigrate.VerifyOrderedSQL},
 	}))
 	check(t, err)
 	start, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -259,14 +260,17 @@ func TestProjectionRepairEvidence(t *testing.T) {
 				}
 			}
 			var conflict struct {
-				Message  string `json:"msg"`
-				Level    string `json:"level"`
-				Consumer string `json:"logical_consumer"`
-				EventID  string `json:"event_id"`
+				Message    string `json:"msg"`
+				Level      string `json:"level"`
+				Consumer   string `json:"logical_consumer"`
+				EventID    string `json:"event_id"`
+				Stream     string `json:"stream"`
+				Generation string `json:"stream_generation"`
 			}
 			check(t, json.Unmarshal([]byte(logs.String()), &conflict))
 			if conflict.Message != "inbox_revision_conflict" || conflict.Level != "ERROR" ||
-				conflict.Consumer != consumer || conflict.EventID != event.ExtractID(bad) {
+				conflict.Consumer != consumer || conflict.EventID != event.ExtractID(bad) ||
+				conflict.Stream != d.Stream || conflict.Generation != d.Generation {
 				t.Fatalf("repair conflict diagnostic = %+v", conflict)
 			}
 			d.Message, d.Sequence = good, 7

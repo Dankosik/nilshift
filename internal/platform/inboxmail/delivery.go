@@ -132,14 +132,23 @@ func (d Delivery) Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID 
 }
 
 const (
-	deliveryIdentitySQL = `d.source_kind=$2 AND d.source_id::text=$3 AND d.template_name=$4 AND d.template_version=$5`
-	deliveryKeySQL      = ` FROM app.mail_deliveries d WHERE d.delivery_key=$1`
+	deliveryIdentitySQL = `d.source_kind=@source_kind AND d.source_id::text=@source_id AND d.template_name=@template_name AND d.template_version=@template_version`
+	deliveryKeySQL      = ` FROM app.mail_deliveries d WHERE d.delivery_key=@delivery_key`
 )
+
+func deliveryArgs(spec mailenqueue.Spec) pgx.StrictNamedArgs {
+	return pgx.StrictNamedArgs{
+		"delivery_key":     spec.DeliveryKey,
+		"source_kind":      spec.SourceKind,
+		"source_id":        spec.SourceID,
+		"template_name":    spec.TemplateName,
+		"template_version": spec.TemplateVersion,
+	}
+}
 
 func checkDuplicateDelivery(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) error {
 	var same bool
-	err := tx.QueryRow(ctx, "SELECT "+deliveryIdentitySQL+deliveryKeySQL,
-		spec.DeliveryKey, spec.SourceKind, spec.SourceID, spec.TemplateName, spec.TemplateVersion).Scan(&same)
+	err := tx.QueryRow(ctx, "SELECT "+deliveryIdentitySQL+deliveryKeySQL, deliveryArgs(spec)).Scan(&same)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !same) {
 		return inbox.ErrConflict
 	}
@@ -153,12 +162,14 @@ func verifyDeliveryJob(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) er
 				WHEN bool_and(j.state IN ('completed','cancelled','discarded')) THEN false
 			END
 			FROM app.river_job j
-			WHERE j.kind=$6 AND j.queue=$7 AND j.args @> jsonb_build_object('delivery_id', d.delivery_id::text)
+			WHERE j.kind=@kind AND j.queue=@queue AND j.args @> jsonb_build_object('delivery_id', d.delivery_id::text)
 		)` + deliveryKeySQL
+	args := deliveryArgs(spec)
+	args["kind"] = mailenqueue.Kind
+	args["queue"] = mailenqueue.Queue
 	var same bool
 	var accounted *bool
-	err := tx.QueryRow(ctx, query, spec.DeliveryKey, spec.SourceKind, spec.SourceID,
-		spec.TemplateName, spec.TemplateVersion, mailenqueue.Kind, mailenqueue.Queue).Scan(&same, &accounted)
+	err := tx.QueryRow(ctx, query, args).Scan(&same, &accounted)
 	switch {
 	case err != nil:
 		return err

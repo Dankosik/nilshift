@@ -35,6 +35,13 @@ func (r Reconciler) valid() bool {
 	return r.Pool != nil && r.Handler.Ordered() && ValidSubscriptionName(r.LogicalConsumer) && ValidSubscriptionName(r.Stream) && ValidSubscriptionName(r.Generation)
 }
 
+func (r Reconciler) logger() *slog.Logger {
+	return slog.Default().With(
+		slog.String("logical_consumer", r.LogicalConsumer),
+		slog.String("stream", r.Stream),
+		slog.String("stream_generation", r.Generation))
+}
+
 func (r Reconciler) candidates(ctx context.Context, cursor *sweep, limit int) ([]position, error) {
 	ctx, cancel := context.WithTimeout(ctx, HandlerBudget)
 	defer cancel()
@@ -93,8 +100,7 @@ func (r Reconciler) Run(ctx context.Context) error {
 				return err
 			}
 			if ctx.Err() == nil {
-				slog.ErrorContext(ctx, "inbox_repair_retry",
-					slog.String("logical_consumer", r.LogicalConsumer), slog.String("reason", cause))
+				r.logger().ErrorContext(ctx, "inbox_repair_retry", slog.String("reason", cause))
 			}
 		}
 		if !progress || err != nil {
@@ -147,8 +153,8 @@ func (r Reconciler) batch(ctx context.Context, cursor *sweep) (bool, error) {
 				return false, err
 			}
 			if ctx.Err() == nil {
-				slog.WarnContext(ctx, "inbox_repair_blocked",
-					slog.String("logical_consumer", r.LogicalConsumer), slog.String("event_id", item.ID), slog.String("reason", cause))
+				r.logger().WarnContext(ctx, "inbox_repair_blocked",
+					slog.String("event_id", item.ID), slog.String("reason", cause))
 			}
 		}
 		cursor.after = &item
@@ -182,9 +188,8 @@ func (r Reconciler) repair(ctx context.Context, eventID string) (bool, error) {
 			return err
 		}
 		changed = true
-		original, ok := restoreDelivery(raw, r.LogicalConsumer, r.Stream)
-		id, parseErr := event.Parse(original.Message)
-		if !ok || original.Generation != r.Generation || parseErr != nil || id.ID != eventID || id.Entity != entity || id.Revision != revision {
+		original, id, ok := restoreDelivery(raw, r.LogicalConsumer, r.Stream, r.Generation)
+		if !ok || id.ID != eventID || id.Entity != entity || id.Revision != revision {
 			blocked = Conflict
 		} else {
 			blocked, err = r.applyPending(ctx, tx, original, id)
@@ -200,8 +205,8 @@ func (r Reconciler) repair(ctx context.Context, eventID string) (bool, error) {
 		return err
 	})
 	if err == nil && blocked != "" {
-		slog.ErrorContext(ctx, "inbox_revision_conflict",
-			slog.String("logical_consumer", r.LogicalConsumer), slog.String("event_id", eventID), slog.String("reason", string(blocked)))
+		r.logger().ErrorContext(ctx, "inbox_revision_conflict",
+			slog.String("event_id", eventID), slog.String("reason", string(blocked)))
 		observeDelivery(ctx, "repair", "conflict")
 	}
 	return changed && err == nil, err

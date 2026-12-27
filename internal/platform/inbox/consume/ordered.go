@@ -16,13 +16,29 @@ func HandleOrdered[T any](
 	decode func(Delivery) (event.Identity, T, error),
 	effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
 ) Handler {
-	return orderedHandler(decode, effect, &orderedProfile{})
+	if effect == nil {
+		return Handler{}
+	}
+	complete := func(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, fact T) error {
+		if err := effect(ctx, tx, d, id, fact); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE app.inbox_revisions SET status='applied'
+			WHERE logical_consumer=$1 AND event_id=$2 AND status='pending'`, d.LogicalConsumer, id.ID)
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrConflict
+		}
+		return err
+	}
+	return orderedHandler(decode, complete, &orderedProfile{})
 }
 
 type orderedProfile struct {
 	access string
 	verify Verification
 }
+
+func (p orderedProfile) hasContinuation() bool { return p.verify != nil }
 
 func (h Handler) Ordered() bool { return h.ordered != nil }
 
@@ -37,8 +53,8 @@ func HandleOrderedContinuation[T any](
 	return orderedHandler(decode, complete, &orderedProfile{access: access, verify: verify})
 }
 
-func orderedHandler[T any](decode func(Delivery) (event.Identity, T, error), effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error, profile *orderedProfile) Handler {
-	if decode == nil || effect == nil {
+func orderedHandler[T any](decode func(Delivery) (event.Identity, T, error), complete func(context.Context, pgx.Tx, Delivery, event.Identity, T) error, profile *orderedProfile) Handler {
+	if decode == nil || complete == nil {
 		return Handler{}
 	}
 	return Handler{ordered: profile, apply: func(ctx context.Context, tx pgx.Tx, d Delivery) error {
@@ -60,18 +76,8 @@ func orderedHandler[T any](decode func(Delivery) (event.Identity, T, error), eff
 		if !inserted {
 			return ErrConflict
 		}
-		if err := effect(ctx, tx, original, id, fact); err != nil {
+		if err := complete(ctx, tx, original, id, fact); err != nil {
 			return err
-		}
-		if profile.verify == nil {
-			tag, err := tx.Exec(ctx, `UPDATE app.inbox_revisions SET status='applied'
-				WHERE logical_consumer=$1 AND event_id=$2 AND status='pending'`, d.LogicalConsumer, id.ID)
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() != 1 {
-				return ErrConflict
-			}
 		}
 		return checkApplied(ctx, tx, original, id)
 	}}
@@ -96,12 +102,8 @@ func checkApplied(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity)
 }
 
 func originalDelivery(raw []byte, d Delivery, id event.Identity) (Delivery, error) {
-	original, ok := restoreDelivery(raw, d.LogicalConsumer, d.Stream)
-	if !ok || original.Generation != d.Generation {
-		return Delivery{}, ErrConflict
-	}
-	saved, err := event.Parse(original.Message)
-	if err != nil || saved != id {
+	original, saved, ok := restoreDelivery(raw, d.LogicalConsumer, d.Stream, d.Generation)
+	if !ok || saved != id {
 		return Delivery{}, ErrConflict
 	}
 	return original, nil
@@ -130,7 +132,7 @@ func (h Handler) verifyRevision(ctx context.Context, tx pgx.Tx, d Delivery, id e
 	if err := checkApplied(ctx, tx, d, id); err != nil {
 		return err
 	}
-	if h.ordered.verify != nil {
+	if h.ordered.hasContinuation() {
 		return h.ordered.verify(ctx, tx, d, id)
 	}
 	return nil
@@ -185,12 +187,16 @@ func retainRevision(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identit
 	}
 }
 
-func restoreDelivery(raw []byte, logical, stream string) (Delivery, bool) {
+func restoreDelivery(raw []byte, logical, stream, generation string) (Delivery, event.Identity, bool) {
 	var d Delivery
 	if json.Unmarshal(raw, &d) != nil || logical == "" || d.LogicalConsumer != logical ||
-		stream == "" || d.Stream != stream || d.Generation == "" || d.Sequence == 0 ||
+		stream == "" || d.Stream != stream || generation == "" || d.Generation != generation || d.Sequence == 0 ||
 		d.Sequence > math.MaxInt64 || d.Message.Data == nil {
-		return Delivery{}, false
+		return Delivery{}, event.Identity{}, false
 	}
-	return d, true
+	id, err := event.Parse(d.Message)
+	if err != nil {
+		return Delivery{}, event.Identity{}, false
+	}
+	return d, id, true
 }

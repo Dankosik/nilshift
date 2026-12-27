@@ -2,6 +2,8 @@ package main
 
 import (
 	"embed"
+
+	"example.com/backend/internal/platform/inbox/migrate"
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
@@ -10,8 +12,9 @@ import (
 var history embed.FS
 
 func main() {
-	migrate.WithInbox(migrate.Options{Owner: "mileage", Roles: []string{"worker"},
+	migrate.WithInbox(migrate.Options{
+		Owner: "mileage", Roles: []string{"worker"},
 		Base:  migrate.Input{FS: history, VerifySQL: "SELECT has_table_privilege('mileage_worker','app.trips','INSERT')"},
-		River: jobsmigrate.Apply, SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL, migrate.VerifyOrderedPublicationSQL},
+		River: jobsmigrate.Apply, SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL, inboxmigrate.VerifyOrderedPublicationSQL},
 	}).Main()
 }

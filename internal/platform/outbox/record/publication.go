@@ -51,7 +51,14 @@ func RestoreRecording(eventID string, jobID int64, digest []byte) (Recording, er
 }
 
 func (r Recording) Match(jobID int64, pub PublishEventV1) error {
-	if jobID <= 0 || jobID != r.JobID || pub.EventID != r.EventID || pub.BindingDigest() != r.BindingDigest {
+	if jobID != r.JobID {
+		return ErrInvalid
+	}
+	return r.matchPublication(pub)
+}
+
+func (r Recording) matchPublication(pub PublishEventV1) error {
+	if r.JobID <= 0 || pub.EventID != r.EventID || pub.BindingDigest() != r.BindingDigest {
 		return ErrInvalid
 	}
 	return nil
@@ -88,7 +95,7 @@ func (r Recording) load(ctx context.Context, tx pgx.Tx) (PublishEventV1, error) 
 		return PublishEventV1{}, err
 	}
 	var pub PublishEventV1
-	if kind != Kind || queue != Queue || json.Unmarshal(raw, &pub) != nil || r.Match(r.JobID, pub) != nil {
+	if kind != Kind || queue != Queue || json.Unmarshal(raw, &pub) != nil || r.matchPublication(pub) != nil {
 		return PublishEventV1{}, ErrInvalid
 	}
 	return pub, nil

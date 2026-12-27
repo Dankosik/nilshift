@@ -57,6 +57,8 @@ func (h Handler) CheckOrderedAccess(ctx context.Context, pool *pgxpool.Pool) err
 	if !h.Ordered() {
 		return configerr.ErrAssembly
 	}
+	continuation := h.ordered.hasContinuation()
+	start := time.Now()
 	err := postgres.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.inbox_revisions','SELECT')
 		AND has_column_privilege('app.inbox_revisions','status','UPDATE')
 		AND (SELECT bool_and(has_column_privilege('app.inbox_revisions',col,'INSERT'))
@@ -66,14 +68,17 @@ func (h Handler) CheckOrderedAccess(ctx context.Context, pool *pgxpool.Pool) err
 		AND (SELECT count(*)=2 FROM information_schema.columns WHERE table_schema='app' AND table_name='inbox_revisions'
 			AND ((column_name='ready' AND data_type='boolean') OR (column_name='received_at' AND data_type='timestamp with time zone')))
 		AND EXISTS (SELECT FROM information_schema.columns WHERE table_schema='app' AND table_name='inbox_revisions'
-			AND column_name='continuation_id')=$1`, h.ordered.verify != nil)
-	if errors.Is(postgres.RequiredAccessError(ctx, err), postgres.ErrTarget) {
+			AND column_name='continuation_id')=$1`, continuation)
+	accessDenied := errors.Is(postgres.RequiredAccessError(ctx, err), postgres.ErrTarget)
+	obs := postgres.Observer{Pool: pool, Message: "inbox_database"}
+	err = obs.Observe(ctx, "ordered_access", start, err)
+	if accessDenied {
 		return ErrAccess
 	}
 	if err != nil {
 		return err
 	}
-	if h.ordered.access != "" {
+	if continuation {
 		return CheckAccess(ctx, pool, h.ordered.access)
 	}
 	return nil

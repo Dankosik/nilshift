@@ -1,8 +1,10 @@
-package migrate
+package inboxmigrate
+
+import "example.com/backend/internal/platform/postgres/migrate"
 
 const (
-	VerifyOrderedSQL            = RuntimeRolesSQL + ", profile AS (SELECT false AS publishes)" + orderedView
-	VerifyOrderedPublicationSQL = RuntimeRolesSQL + ", profile AS (SELECT true AS publishes)" + orderedView
+	VerifyOrderedSQL            = migrate.RuntimeRolesSQL + ", profile AS (SELECT false AS publishes)" + orderedView
+	VerifyOrderedPublicationSQL = migrate.RuntimeRolesSQL + ", profile AS (SELECT true AS publishes)" + orderedView
 )
 
 const orderedView = `
