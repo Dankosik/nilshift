@@ -347,6 +347,32 @@ func TestOrdersCatalogDeadline(t *testing.T) {
 	checkDrafts(t, cluster, 1)
 }
 
+func TestOrdersReplayReadOnlyPrimary(t *testing.T) {
+	ctx := t.Context()
+	cluster := pgtest.Start(t)
+	cluster.Provision(t, "../..", "orders", "app,worker")
+	_, target := serveCatalog(t)
+	_, writer := mount(t, cluster, target, "")
+	original := post(ctx, writer, body, key)
+	if original.Code != http.StatusCreated {
+		t.Fatalf("create draft returned %d", original.Code)
+	}
+	admin, err := pgx.Connect(ctx, cluster.AdminDSN("orders"))
+	check(t, err)
+	defer func() { _ = admin.Close(ctx) }()
+	_, err = admin.Exec(ctx, "ALTER DATABASE orders SET default_transaction_read_only = on")
+	check(t, err)
+	replica, serve := mount(t, cluster, target, "")
+	if !replica.Ready(ctx) {
+		t.Fatal("receipt lookup unavailable on read-only primary")
+	}
+	if replay := post(ctx, serve, body, key); replay.Code != 201 || !bytes.Equal(original.Body.Bytes(), replay.Body.Bytes()) {
+		t.Fatal("read-only primary did not serve the original receipt")
+	}
+	problem(t, post(ctx, serve, body, `"`+uuid.New().String()+`"`), 503, "dependency_unavailable")
+	checkDrafts(t, cluster, 1)
+}
+
 func TestOrdersReplay(t *testing.T) {
 	ctx := t.Context()
 	cluster := pgtest.Start(t)
@@ -379,7 +405,7 @@ func TestOrdersReplay(t *testing.T) {
 	access := dir + "/grant"
 	check(t, os.WriteFile(access, []byte("allow"), 0o600))
 	service, a := mount(t, cluster, target, access)
-	_, b := mount(t, cluster, target, access)
+	second, b := mount(t, cluster, target, access)
 	for _, keys := range [][]string{nil, {key, key}, {key + ", " + key}, {strings.Trim(key, `"`)}} {
 		problem(t, post(ctx, a, body, keys...), 400, "invalid_request")
 	}
@@ -426,6 +452,14 @@ func TestOrdersReplay(t *testing.T) {
 	restoreDraftReq()
 	checkDrafts(t, cluster, 0)
 
+	for _, replica := range []*svc.ServiceContext{service, second} {
+		pool := replica.Drafts.Store.Pool
+		held, err := pool.Acquire(ctx)
+		check(t, err)
+		err = pool.Ping(ctx)
+		held.Release()
+		check(t, err)
+	}
 	lock, err := db.Begin(ctx)
 	check(t, err)
 	reqCtx, cancelReqs := context.WithCancel(ctx)

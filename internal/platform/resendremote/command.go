@@ -71,14 +71,14 @@ func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnI
 		if any(remote) == nil {
 			return nil, configerr.ErrAssembly
 		}
-		return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+		return func(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
 			w := &mailworker.Worker{
 				Pool: pool, Sender: prepared.Sender, PrepareTimeout: timeout, SendTimeout: sendTimeout,
 				Source: mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
 					return prepare(ctx, remote, d)
 				}),
 			}
-			r, err := mailworker.Assemble(ctx, w, prepared.WorkerCount, life, nil, nil)
+			r, err := mailworker.Assemble(ctx, w, prepared.WorkerCount, nil, nil)
 			if err != nil {
 				return nil, err
 			}

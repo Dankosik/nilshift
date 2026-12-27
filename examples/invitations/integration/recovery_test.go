@@ -297,6 +297,12 @@ func (s *dispatchSuite) testDefaultMailConcurrency(t *testing.T) {
 	check(t, stop())
 }
 
+type resettingSender struct{}
+
+func (resettingSender) Send(context.Context, mail.Message) (mail.Receipt, error) {
+	return mail.Receipt{}, &mail.RateLimitError{Kind: mail.MonthlyQuota, QuotaResetAt: time.Now().Add(time.Second)}
+}
+
 func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 	ctx := t.Context()
 	id := s.createInvitation(t, uuid.New().String(), "limited@example.test")
@@ -346,7 +352,36 @@ func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 			t.Fatalf("repeated short throttle returned %v, want %ds snooze", err, seconds)
 		}
 	}
+	t.Run("resetBeforeExpiry", func(t *testing.T) {
+		s.exec(t, "UPDATE app.mail_deliveries SET send_by=now()+interval '12 seconds' WHERE delivery_id=$1", id)
+		w := worker
+		w.Sender = resettingSender{}
+		err := w.Work(t.Context(), job)
+		if wait, ok := errors.AsType[*river.JobSnoozeError](err); !ok || wait.Duration <= 0 || wait.Duration > 7*time.Second {
+			t.Fatalf("short quota window after repeated throttling returned %v", err)
+		}
+	})
 	s.exec(t, "UPDATE app.mail_deliveries SET send_by=now()+interval '10 minutes' WHERE delivery_id=$1", id)
+	t.Run("lostDeferralCommit", func(t *testing.T) {
+		gate := s.cluster.Gate(t, "invitations_worker")
+		cfg := openWorkerPool(t, "invitations", gate.Config).Config()
+		cfg.ConnConfig.Tracer = &ownershipTracer{commitHook: gate.Hold}
+		pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+		check(t, err)
+		defer pool.Close()
+		defer gate.Drop()
+		w := worker
+		w.Pool = pool
+		s.mailSrv.queue(id, stubMailAction{status: 429, errorName: "daily_quota_exceeded", retryAfter: "7200"})
+		done := make(chan error, 1)
+		go func() { done <- w.Work(t.Context(), job) }()
+		gate.Wait(t)
+		gate.Drop()
+		if err := <-done; !errors.Is(err, postgres.ErrCommitUnknown) {
+			t.Fatalf("lost deferral commit returned %v", err)
+		}
+		s.assertSQL(t, "SELECT status='pending' AND last_error_code='mail_daily_quota_exceeded' FROM app.mail_deliveries WHERE delivery_id=$1", id)
+	})
 	s.mailSrv.queue(id, stubMailAction{status: 429, errorName: "rate_limit_exceeded", retryAfter: "7200"})
 	err = worker.Work(ctx, job)
 	if wait, ok := errors.AsType[*river.JobSnoozeError](err); !ok || wait.Duration < 9*time.Minute || wait.Duration > 10*time.Minute {

@@ -57,7 +57,6 @@ func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
 	cache.AddHook(e.trace)
 	s := &ServiceContext{Config: cfg, Notes: e.notes, allowed: func() bool { return true }, Cache: cache.managed}
 	s.Display = testView(t, s.Notes, cache)
-	s.Notes.Invalidate = s.Display.Invalidate
 	server := serveNotes(t, s)
 	defer server.Close()
 	t.Run("route", func(t *testing.T) {

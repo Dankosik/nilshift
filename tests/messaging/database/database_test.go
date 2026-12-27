@@ -20,6 +20,7 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -171,6 +172,7 @@ func TestWorkerRoles(t *testing.T) {
 }
 
 func TestWorkerTransactionRetryAfterRollback(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
 	c := pgtest.Start(t)
 	c.Prepare(t, "orders", "worker")
 	admin := connect(t, c.AdminDSN("orders"))
@@ -207,6 +209,15 @@ func TestWorkerTransactionRetryAfterRollback(t *testing.T) {
 	}
 	check(t, postgres.Transact(ctx, pool, insert))
 	assert(t, admin, "SELECT count(*) = 1 FROM app.effects WHERE id = 1")
+	points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "db_commit_outcomes_total")
+	counts := map[string]int64{}
+	for _, point := range points {
+		outcome, _ := point.Attributes.Value("db.outcome")
+		counts[outcome.AsString()] += point.Value
+	}
+	if len(counts) != 2 || counts["aborted"] != 1 || counts["ok"] != 1 {
+		t.Fatalf("worker commit outcomes = %v, want one aborted and one successful commit", counts)
+	}
 }
 
 func TestWriteBarrierDiagnostics(t *testing.T) {
@@ -383,10 +394,14 @@ func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
 		t.Fatalf("expected second distinct backend connection while conn1 held, got same pid %d", pid1)
 	}
 
-	assertWriteTimeouts := func(t *testing.T, conn *pgxpool.Conn, obs postgres.Observer, wantLock, wantStmt string) {
+	conn2.Release()
+	assertWriteTimeouts := func(t *testing.T, p *pgxpool.Pool, wantLock, wantStmt string) {
 		t.Helper()
 		var lock, stmt, isolation string
-		_, err := postgres.WriteAndRelease(ctx, conn, 250*time.Millisecond, obs,
+		budget := postgres.DefaultWriteBudget()
+		budget.AcquireTimeout = time.Second
+		db := budget.Operation(postgres.Observer{Pool: p})
+		_, err := db.Write(ctx, nil,
 			func(wctx context.Context, tx pgx.Tx) (struct{}, bool, error) {
 				err := tx.QueryRow(wctx, `SELECT current_setting('lock_timeout'), current_setting('statement_timeout'),
 					current_setting('transaction_isolation')`).Scan(&lock, &stmt, &isolation)
@@ -401,16 +416,12 @@ func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
 		}
 	}
 
-	t.Run("second_connection_without_observer_pool", func(t *testing.T) {
-		assertWriteTimeouts(t, conn2, postgres.Observer{}, "820ms", "930ms")
+	t.Run("independent_pools", func(t *testing.T) {
+		assertWriteTimeouts(t, pool, "820ms", "930ms")
+		assertWriteTimeouts(t, freshPool, "410ms", "510ms")
 		if got := pool.Stat().AcquiredConns(); got != 1 {
-			t.Fatalf("WriteAndRelease left %d connections acquired, want only conn1", got)
+			t.Fatalf("write left %d connections acquired, want only conn1", got)
 		}
-	})
-	t.Run("observer_uses_another_pool", func(t *testing.T) {
-		conn, err := pool.Acquire(ctx)
-		check(t, err)
-		assertWriteTimeouts(t, conn, postgres.Observer{Pool: freshPool}, "820ms", "930ms")
 	})
 	t.Run("outside_platform_pool_uses_defaults", func(t *testing.T) {
 		config, err := pgxpool.ParseConfig(c.DSN("orders_app"))
@@ -422,9 +433,7 @@ func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
 		rawPool, err := pgxpool.NewWithConfig(ctx, config)
 		check(t, err)
 		defer rawPool.Close()
-		conn, err := rawPool.Acquire(ctx)
-		check(t, err)
-		assertWriteTimeouts(t, conn, postgres.Observer{Pool: freshPool}, "650ms", "750ms")
+		assertWriteTimeouts(t, rawPool, "650ms", "750ms")
 		var restored bool
 		check(t, rawPool.QueryRow(ctx, `SELECT current_setting('transaction_isolation') = 'repeatable read'
 			AND current_setting('lock_timeout') = '200ms' AND current_setting('statement_timeout') = '2s'`).Scan(&restored))
@@ -432,13 +441,17 @@ func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {
 			t.Fatal("write settings leaked into the next operation")
 		}
 	})
-	t.Run("closing_pool_keeps_timeout_on_borrowed_connection", func(t *testing.T) {
+	t.Run("closing_pool_preserves_borrowed_session", func(t *testing.T) {
 		closeCtx, cancel := context.WithCancel(ctx)
 		cancel()
 		if err := postgres.ClosePool(closeCtx, pool); !errors.Is(err, context.Canceled) {
 			t.Fatalf("ClosePool with a borrowed connection = %v, want context.Canceled", err)
 		}
-		assertWriteTimeouts(t, conn1, postgres.Observer{Pool: pool, Message: "timeout_check"}, "820ms", "930ms")
+		var pid int32
+		check(t, conn1.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+		if pid != pid1 {
+			t.Fatal("borrowed session changed during shutdown")
+		}
 	})
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/redis/go-redis/v9/maintnotifications"
 
 	"example.com/backend/internal/platform/redis"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -204,55 +205,20 @@ func TestNewClientUsesOneBoundedAttempt(t *testing.T) {
 	}
 }
 
-func TestNewClientAppliesCustomTimeouts(t *testing.T) {
-	base, _ := testConfig(t)
-
-	t.Run("all_overridden", func(t *testing.T) {
-		cfg := base
-		cfg.PoolTimeoutMillis = 25
-		cfg.DialTimeoutMillis = 250
-		cfg.ReadTimeoutMillis = 300
-		cfg.WriteTimeoutMillis = 180
-		opts := newClient(t, cfg).Options()
-		if opts.PoolTimeout != 25*time.Millisecond || opts.DialTimeout != 250*time.Millisecond ||
-			opts.ReadTimeout != 300*time.Millisecond || opts.WriteTimeout != 180*time.Millisecond {
-			t.Fatalf("unexpected custom timeouts: pool=%v dial=%v read=%v write=%v",
-				opts.PoolTimeout, opts.DialTimeout, opts.ReadTimeout, opts.WriteTimeout)
+func TestTransportOverridesRejected(t *testing.T) {
+	for _, field := range []string{"PoolTimeoutMillis", "DialTimeoutMillis", "ReadTimeoutMillis", "WriteTimeoutMillis"} {
+		path := testFile(t, "cache.yaml", field+": 100\n")
+		if _, err := service.Load[redis.Config](path); !errors.Is(err, configerr.ErrInvalid) {
+			t.Errorf("%s: expected unknown configuration field, got %v", field, err)
 		}
-	})
-
-	t.Run("partial_override_preserves_defaults", func(t *testing.T) {
-		cfg := base
-		cfg.ReadTimeoutMillis = 500
-		opts := newClient(t, cfg).Options()
-		if opts.PoolTimeout != 15*time.Millisecond || opts.DialTimeout != 100*time.Millisecond ||
-			opts.ReadTimeout != 500*time.Millisecond || opts.WriteTimeout != 90*time.Millisecond {
-			t.Fatalf("unexpected mixed timeouts: pool=%v dial=%v read=%v write=%v",
-				opts.PoolTimeout, opts.DialTimeout, opts.ReadTimeout, opts.WriteTimeout)
-		}
-	})
-
-	t.Run("max_duration_boundary_accepted", func(t *testing.T) {
-		const maxMillis = math.MaxInt64 / int64(time.Millisecond)
-		cfg := base
-		cfg.PoolTimeoutMillis = maxMillis
-		cfg.DialTimeoutMillis = maxMillis
-		cfg.ReadTimeoutMillis = maxMillis
-		cfg.WriteTimeoutMillis = maxMillis
-		want := time.Duration(maxMillis) * time.Millisecond
-		opts := newClient(t, cfg).Options()
-		if opts.PoolTimeout != want || opts.DialTimeout != want || opts.ReadTimeout != want || opts.WriteTimeout != want {
-			t.Fatalf("max boundary timeouts = (%v, %v, %v, %v), want all %v",
-				opts.PoolTimeout, opts.DialTimeout, opts.ReadTimeout, opts.WriteTimeout, want)
-		}
-	})
+	}
 }
 
 func TestNewClientRejectsInvalidConfig(t *testing.T) {
 	base, _ := testConfig(t)
 	dir := t.TempDir()
 	const canary = "redisConfigSecretCanary91"
-	requireRefusal := func(t *testing.T, cfg redis.Config, field, reason string) string {
+	requireRefusal := func(t *testing.T, cfg redis.Config, field, reason string) {
 		t.Helper()
 		client, err := redis.NewClient(cfg)
 		if client != nil {
@@ -267,7 +233,6 @@ func TestNewClientRejectsInvalidConfig(t *testing.T) {
 		if !strings.Contains(err.Error(), field) || !strings.Contains(err.Error(), reason) {
 			t.Errorf("error %q must identify %s and include %q", err, field, reason)
 		}
-		return err.Error()
 	}
 	for _, user := range []string{"", "2service", "-role", "_role", "Upper", "bad role", "role\n", "a" + strings.Repeat("x", 63), canary} {
 		cfg := base
@@ -288,30 +253,6 @@ func TestNewClientRejectsInvalidConfig(t *testing.T) {
 		cfg := base
 		cfg.MaxConns = math.MaxInt
 		requireRefusal(t, cfg, "MaxConns", "2147483647")
-	}
-	const overflowMillis = math.MaxInt64/int64(time.Millisecond) + 1
-	for _, bad := range []int64{-1, overflowMillis} {
-		for _, tc := range []struct {
-			field  string
-			mutate func(*redis.Config)
-		}{
-			{"PoolTimeoutMillis", func(c *redis.Config) { c.PoolTimeoutMillis = bad }},
-			{"DialTimeoutMillis", func(c *redis.Config) { c.DialTimeoutMillis = bad }},
-			{"ReadTimeoutMillis", func(c *redis.Config) { c.ReadTimeoutMillis = bad }},
-			{"WriteTimeoutMillis", func(c *redis.Config) { c.WriteTimeoutMillis = bad }},
-			{"PoolTimeoutMillis", func(c *redis.Config) {
-				c.PoolTimeoutMillis = bad
-				c.DialTimeoutMillis = bad
-			}},
-		} {
-			cfg := base
-			tc.mutate(&cfg)
-			got := requireRefusal(t, cfg, tc.field, "out_of_range")
-			want := "configuration_invalid component=redis field=" + tc.field + " reason=out_of_range"
-			if got != want {
-				t.Errorf("NewClient error = %q, want %q", got, want)
-			}
-		}
 	}
 	missing := filepath.Join(dir, "missing-"+canary)
 	for _, tc := range []struct{ path, reason string }{

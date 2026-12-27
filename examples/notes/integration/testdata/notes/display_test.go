@@ -54,7 +54,6 @@ type previewTrace struct {
 	events      []string
 	afterSelect func()
 	afterUpdate func()
-	beforeDel   func(context.Context)
 }
 
 func (p *previewTrace) setReader(reader *pgxpool.Pool) {
@@ -127,9 +126,6 @@ func (*previewTrace) ProcessPipelineHook(next goredis.ProcessPipelineHook) gored
 func (p *previewTrace) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 	return func(ctx context.Context, cmd goredis.Cmder) error {
 		name := cmd.Name()
-		if name == "del" && p.beforeDel != nil {
-			p.beforeDel(ctx)
-		}
 		if reader := p.readerPool(); name == "set" && reader != nil && reader.Stat().AcquiredConns() != 0 {
 			p.appendEvent("lease")
 		}
@@ -288,8 +284,8 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 	adminOpts.Password = string(adminPassword)
 	admin := goredis.NewClient(&adminOpts)
 	t.Cleanup(func() { _ = admin.Close() })
-	if cache.Del(ctx, "local:notes:display:v2:1:public:ru:140", "local:notes:display:v2:1:public:ru:141").Err() != nil {
-		t.Fatal("cache setup failed")
+	if err := cache.Get(ctx, display.DatabaseKey(140)).Err(); !errors.Is(err, goredis.Nil) {
+		t.Fatal("expected an authenticated miss before tracing the first load")
 	}
 	trace.setReader(reader)
 	cache.AddHook(trace)
@@ -315,7 +311,7 @@ func TestPreview(t *testing.T) {
 	t.Run("late_set", func(t *testing.T) {
 		reader := oteltest.RecordMetrics(t)
 		env.lateSet(t, ctx)
-		checkCommands(t, oteltest.CollectMetrics(t, reader), map[string]uint64{"get/miss": 2, "get/hit": 1, "set/ok": 2, "del/ok": 1})
+		checkCommands(t, oteltest.CollectMetrics(t, reader), map[string]uint64{"get/miss": 2, "get/hit": 1, "set/ok": 2})
 	})
 	t.Run("readers", func(t *testing.T) { env.readers(t, ctx) })
 	t.Run("contention", func(t *testing.T) { env.contention(t, ctx) })
@@ -343,7 +339,6 @@ func checkCommands(t *testing.T, metrics map[string]metricdata.Metrics, want map
 func (e *previewEnv) canceledRename(t *testing.T, ctx context.Context) {
 	view := testView(t, e.notes, e.cache)
 	editor := e.writer
-	editor.Invalidate = view.Invalidate
 	edit := notes.Edit{ID: 142, Expected: 1, Op: [16]byte{142}, Title: "after"}
 	e.trace.reset()
 	e.trace.show(t, ctx, view, edit.ID, e.before, nil, "get source set")
@@ -383,43 +378,19 @@ func (e *previewEnv) lateSet(t *testing.T, ctx context.Context) {
 	if _, err := e.observer.Exec(ctx, "UPDATE app.note SET revision=7 WHERE space_id=1 AND id=140"); err != nil {
 		t.Fatal("could not prepare prior revision")
 	}
-	if e.witness.Del(ctx, key).Err() != nil {
-		t.Fatal("could not clear the display")
-	}
 	prior := display.Note{Title: "before", Revision: 7}
 	current := display.Note{Title: "after", Revision: 8}
 	edit := notes.Edit{ID: 140, Expected: 7, Op: [16]byte{140}, Title: "after"}
 	view := testView(t, e.notes, e.cache)
 	editor := e.writer
-	editor.Invalidate = view.Invalidate
 	e.trace.reset()
-	e.trace.beforeDel = func(delCtx context.Context) {
-		deadline, ok := delCtx.Deadline()
-		if !ok || time.Until(deadline) > 90*time.Millisecond || e.writer.DB.Stat().AcquiredConns() != 0 {
-			t.Error("DEL lacked a short deadline or held the writer connection")
-		}
-		var committed bool
-		err := e.observer.QueryRow(ctx, `SELECT revision=8 AND title='after'
-			AND EXISTS(SELECT FROM app.edit WHERE space_id=1 AND actor=7 AND op=$1 AND note_id=140 AND expected=7 AND title='after')
-			FROM app.note WHERE space_id=1 AND id=140`, edit.Op).Scan(&committed)
-		if err != nil || !committed {
-			t.Error("change and receipt were not visible before DEL")
-		}
-	}
-	defer func() { e.trace.beforeDel = nil }()
 	follower := e.twoReaders(t, ctx, view, 140, false, func() {
-		if e.witness.Set(ctx, key, `{"id":140,"title":"before","revision":7}`, 2*time.Second).Err() != nil {
-			t.Fatal("could not warm the display before rename")
-		}
 		result, err := editor.Rename(ctx, alice, edit)
 		if err != nil || result != (notes.EditResult{Revision: 8, Changed: true}) {
 			t.Fatal("concurrent edit failed")
 		}
-		if !errors.Is(e.witness.Get(ctx, key).Err(), goredis.Nil) {
-			t.Fatal("invalidation did not remove the old value")
-		}
 	})
-	if got := strings.Join(e.trace.takeEvents(), " "); got != "get source del set" || follower.note != prior || follower.err != nil {
+	if got := strings.Join(e.trace.takeEvents(), " "); got != "get source set" || follower.note != prior || follower.err != nil {
 		t.Fatalf("subscriber lost the original snapshot or command order: %s", got)
 	}
 	raw, err := e.witness.Get(ctx, key).Bytes()
@@ -496,7 +467,7 @@ func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
 		metrics := oteltest.CollectMetrics(t, reader)
 		checkCommands(t, metrics, map[string]uint64{"get/timeout": 3, "get/invalid": 2, "get/miss": 1, "get/hit": 2, "set/ok": 1})
 		counts := displayCounts(t, metrics)
-		if !maps.Equal(counts, map[string]int64{"reader": 8, "load": 6, "source": 3, "source_rejected": 3}) || e.reads(t, ctx)-before != 3 {
+		if !maps.Equal(counts, map[string]int64{"reader": 8, "source": 3, "source_rejected": 3}) || e.reads(t, ctx)-before != 3 {
 			t.Fatalf("expected three SELECT statements during recovery, got %v", counts)
 		}
 	})

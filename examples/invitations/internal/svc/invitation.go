@@ -86,7 +86,7 @@ func (inv Invitations) Get(parent context.Context, actor Actor, id string) (api.
 }
 
 func (inv Invitations) CheckMailSource(ctx context.Context) error {
-	return postgres.RequiredAccessError(ctx, inv.observer().CheckPredicate(ctx, "ready", mailSourceSchemaSQL))
+	return postgres.RequiredAccessError(ctx, inv.observer().CheckAccess(ctx, "ready", mailSourceSchemaSQL))
 }
 
 func (inv Invitations) MailSource(parent context.Context, id string) (MailSource, error) {

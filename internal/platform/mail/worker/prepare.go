@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/mail"
-	"example.com/backend/internal/platform/mail/internal/reason"
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -24,6 +23,7 @@ const (
 	preparedCancel preparedKind = iota + 1
 	preparedReady
 	preparedRetry
+	preparedRenderFailed
 )
 
 type Prepared struct {
@@ -98,36 +98,15 @@ func (p Prepared) RetryErr() error {
 	return p.retryErr
 }
 
-type prepAction uint8
-
-const (
-	prepProceed prepAction = iota
-	prepCancel
-	prepFailRender
-	prepRecordRetry
-)
-
-type prepDecision struct {
-	action       prepAction
-	cancelReason string
-	reason       reason.Error
-}
-
-func classifyPrepared(prep Prepared, prepErr error) (prepDecision, error) {
-	if prepErr != nil {
-		if errors.Is(prepErr, mailtemplate.ErrUnknown) || errors.Is(prepErr, mailtemplate.ErrInvalid) {
-			return prepDecision{action: prepFailRender}, nil
-		}
-		return prepDecision{}, prepErr
+func resolvePrepared(p Prepared, err error) (Prepared, error) {
+	if errors.Is(err, mailtemplate.ErrUnknown) || errors.Is(err, mailtemplate.ErrInvalid) {
+		return Prepared{kind: preparedRenderFailed}, nil
 	}
-	switch prep.kind {
-	case preparedRetry:
-		return prepDecision{action: prepRecordRetry, reason: safeReason(prep.retryErr, mail.ErrRetryable)}, nil
-	case preparedReady:
-		return prepDecision{action: prepProceed}, nil
-	case preparedCancel:
-		return prepDecision{action: prepCancel, cancelReason: prep.cancelReason}, nil
-	default:
-		return prepDecision{}, mail.ErrRetryable
+	if err != nil {
+		return Prepared{}, err
 	}
+	if p.kind == 0 {
+		return Prepared{}, mail.ErrRetryable
+	}
+	return p, nil
 }

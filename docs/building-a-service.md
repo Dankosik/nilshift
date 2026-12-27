@@ -79,7 +79,7 @@ For example, an exhibition editor needs permission to change a reviewed title, r
 
 ### Choose what readiness promises
 
-List the operations that must remain available on each executable. An invitation API that mounts resend needs permission to update the sending limit. A creation-only interface can omit that check. Orders keeps serving saved responses when a new draft cannot be recorded, so its probe requires receipt lookup. Authorization still applies to every replay.
+List the operations that must remain available on each executable. An invitation API that mounts resend needs permission to update the sending limit. A creation-only interface can omit that check. Orders keeps serving saved responses even when the primary defaults to read-only transactions, so it accepts that primary and checks receipt lookup. A standby remains ineligible. Authorization still applies to every replay.
 
 Use the release migrator to verify the whole schema and grant policy. At startup, check the subset the executable uses, including result types, validated constraints for required values and any conflict targets needed by commands. Plan complex writes without executing them. Keep historical queue scans out of recurring probes.
 
@@ -95,7 +95,9 @@ For a delay-tolerant display, define the public fields, validation, lifetime and
 
 Size for a cold cache across all replicas, including a rolling update. Keep the display limit below total HTTP concurrency and the pool-wide load limit below the display limit where capacity permits. The load limit covers projection queries only. Budget separately for each reader's access checks before admission and before disclosure, as well as writes, direct reads and readiness. A single connection can support one optional load with no reserve. A single HTTP slot offers no reserve either. These limits bound occupancy and cannot guarantee admission or eliminate database locks.
 
-Use one load limit per shared source, even when two views use different keys. Allow time for the cache lookup, source read and fill within one shared deadline. Keep the lookup timeout short enough for a source read during an outage. Readers may leave independently. The process owns outstanding work and the shutdown wait. Start with expiration alone. Optional deletion after a confirmed change can shorten the stale period, but an earlier load may refill the old revision. Bypass both sharing and caching when a fresh revision is required.
+Use one load limit per shared source, even when two views use different keys. Allow time for the cache lookup, source read and fill within one shared deadline. Keep the lookup timeout short enough for a source read during an outage. Readers may leave independently. The process owns outstanding work and the shutdown wait.
+
+Grant the display client only read and write access to its own key namespace with `GET` and `SET`. Let copies expire. A write leaves warm copies untouched, and an older read can still populate the cache after commit. Bypass both sharing and caching when a fresh revision is required. If a reader can lose access, check the current grant at delivery even when the source query also checks it.
 
 Use immutable keys and projection values. A struct or array can contain other value types, but a nested pointer, slice or map would let one reader change another's result. Choose a positive cache lifetime in whole milliseconds. Each replica admits and coalesces its own loads.
 
