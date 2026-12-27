@@ -51,9 +51,9 @@ type Publication struct {
 	Encode func(Outcome) (event.Message, error)
 }
 
-func (plan SettlementPlan) Recorder() (SettlementRecorder, error) {
+func (plan SettlementPlan) Recorder() (*SettlementRecorder, error) {
 	if plan.publication == nil {
-		return RecordFactTx, nil
+		return &SettlementRecorder{}, nil
 	}
 	p := *plan.publication
 	if !outbox.ValidDestination(p.Stream) || p.Encode == nil {
@@ -63,12 +63,9 @@ func (plan SettlementPlan) Recorder() (SettlementRecorder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, tx pgx.Tx, o Outcome) error {
+	return &SettlementRecorder{publish: func(ctx context.Context, tx pgx.Tx, o Outcome) error {
 		msg, err := p.Encode(o)
 		if err != nil {
-			return err
-		}
-		if err := RecordFactTx(ctx, tx, o); err != nil {
 			return err
 		}
 		recording, err := outbox.Record(ctx, tx, client, p.Stream, msg)
@@ -80,7 +77,7 @@ func (plan SettlementPlan) Recorder() (SettlementRecorder, error) {
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO app.payment_publications(event_id,job_id,binding_digest) VALUES ($1,$2,$3)`, o.EventID, recording.JobID, recording.BindingDigest[:])
 		return err
-	}, nil
+	}}, nil
 }
 
 const publicationReadSQL = `has_table_privilege('app.payment_publications','SELECT')

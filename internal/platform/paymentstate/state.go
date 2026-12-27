@@ -16,8 +16,6 @@ func (s Status) IsFinal() bool {
 	return s == StatusSucceeded || s == StatusDeclined
 }
 
-const NonFinalStatusSQL = "status NOT IN ('" + string(StatusSucceeded) + "', '" + string(StatusDeclined) + "')"
-
 const ReviewCode = "payment_review"
 
 const (

@@ -10,8 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
-	"github.com/riverqueue/river/rivertype"
 	"github.com/stripe/stripe-go/v87"
 
 	payenqueue "example.com/backend/internal/platform/paymentjob"
@@ -27,7 +25,7 @@ type executor struct {
 	pool   *pgxpool.Pool
 	source stripehook.Source
 	client *stripeclient.Client
-	record payworker.SettlementRecorder
+	record *payworker.SettlementRecorder
 }
 
 type step uint8
@@ -277,15 +275,6 @@ func (e executor) persist(parent context.Context, job *river.Job[payenqueue.Stri
 		}
 		if observation.requiresAction && decision.Kind == payworker.DecisionInsufficient {
 			return stopTx(ctx, tx, job.Args.PaymentID, "requires_action")
-		}
-		if decision.NewlyFinalized() {
-			completed, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)
-			if err != nil {
-				return err
-			}
-			if completed.State != rivertype.JobStateCompleted || completed.Attempt != job.Attempt {
-				return payworker.ErrUnconfirmed
-			}
 		}
 		return nil
 	})

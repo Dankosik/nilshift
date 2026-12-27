@@ -178,22 +178,33 @@ func TestStripeInquiry(t *testing.T) {
 func TestStripeBinding(t *testing.T) {
 	ctx := t.Context()
 	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "payments", "app,worker")
-	opts := payments.LocalMigrations()
-	opts.Config = cluster.Config("payments_migrator")
+	cluster.Prepare(t, "paystripe", "app,worker")
+	opts := payments.StripeLocalMigrations()
+	opts.Config = cluster.Config("paystripe_migrator")
 	_, err := migrate.Run(ctx, opts)
 	check(t, err)
-	db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
-	cfg := cluster.Config("payments_worker")
+	db := connectAdmin(t, ctx, cluster.AdminDSN("paystripe"))
+	cfg := cluster.Config("paystripe_worker")
 	cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis, cfg.IdleInTxTimeoutMillis = 3000, 5000, 5000
-	pool := openWorkerPool(t, "payments", cfg)
+	pool := openWorkerPool(t, "paystripe", cfg)
 	source := stripehook.Source{AccountID: "acct_shop", Scope: "payments"}
+	_, err = db.Exec(ctx, "INSERT INTO app.stripe_profile(account_id) VALUES ($1)", source.AccountID)
+	check(t, err)
+	_, err = db.Exec(ctx, "GRANT UPDATE(intent_id) ON app.stripe_intents TO paystripe_worker")
+	check(t, err)
+	if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+		t.Fatalf("mutable Stripe binding: applied=%d err=%v", n, err)
+	}
+	_, err = db.Exec(ctx, "REVOKE UPDATE(intent_id) ON app.stripe_intents FROM paystripe_worker")
+	check(t, err)
+	_, err = migrate.Run(ctx, opts)
+	check(t, err)
 	newPayment := func() string {
 		t.Helper()
 		id := uuid.NewV7().String()
 		_, err := db.Exec(ctx, `INSERT INTO app.payments
-			(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency, pay_by)
-			VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1200, 'USD', now())`, id)
+			(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency, pay_by, stripe_account)
+			VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1200, 'USD', now(), $2)`, id, source.AccountID)
 		check(t, err)
 		return id
 	}
@@ -240,25 +251,24 @@ func TestStripeBinding(t *testing.T) {
 
 	t.Run("scoped_identity", func(t *testing.T) {
 		ctx := t.Context()
+		id := newPayment()
+		check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+			return stripepay.BindTx(ctx, tx, source, id, "pi_shared")
+		}))
 		for _, owner := range []stripehook.Source{
-			source, {AccountID: "acct_other", Scope: "payments"}, {AccountID: source.AccountID, Scope: "payments", LiveMode: true},
+			{AccountID: "acct_other", Scope: "payments"}, {AccountID: source.AccountID, Scope: "payments", LiveMode: true},
 		} {
 			if _, err := stripepay.Lookup(ctx, pool, owner, "pi_shared"); !errors.Is(err, pgx.ErrNoRows) {
-				t.Fatalf("early lookup in %s returned %v", owner.ID(), err)
+				t.Fatalf("foreign intent in %s returned %v", owner.ID(), err)
 			}
-			id := newPayment()
-			check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
-				return stripepay.BindTx(ctx, tx, owner, id, "pi_shared")
-			}))
-			found, err := stripepay.Lookup(ctx, pool, owner, "pi_shared")
-			check(t, err)
-			if found.PaymentID != id || found.AccountID != owner.AccountID || found.LiveMode != owner.LiveMode {
-				t.Fatalf("lookup in %s returned %+v", owner.ID(), found)
+			if _, err := stripepay.ByPayment(ctx, pool, owner, id); !errors.Is(err, stripepay.ErrBindingConflict) {
+				t.Fatalf("foreign payment in %s returned %v", owner.ID(), err)
 			}
-			if owner != source {
-				if _, err := stripepay.ByPayment(ctx, pool, source, id); !errors.Is(err, stripepay.ErrBindingConflict) {
-					t.Fatalf("foreign payment in %s returned %v", owner.ID(), err)
-				}
+			other := newPayment()
+			if err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+				return stripepay.BindTx(ctx, tx, owner, other, "pi_foreign")
+			}); err == nil {
+				t.Fatalf("foreign binding accepted for %s", owner.ID())
 			}
 		}
 	})

@@ -162,11 +162,9 @@ For an uncertain result, keep addresses, message bodies, raw job data and provid
 
 ### Payments settlement mode
 
-The release owner chooses `local` for standalone settlement or `events` when settlement must also enqueue publication. Older databases have no declaration. Tables, grants and past jobs cannot establish the intended obligation. Confirm it with the owner before running the selected migrator, even for an empty database.
+The release owner chooses `local` for standalone settlement or `events` when settlement must also enqueue publication. Run the matching migrator before starting workers. Check the declaration and read-only worker access on every release. Trace a payment through its fact and any required publication and reservation decision.
 
-1. Pause intake. Reconcile open payments against provider evidence, outstanding publications against broker acknowledgements and dependent reservations against their decisions. Drain workers and relays and disable restarts of old binaries. Earlier builds can claim work without checking the mode. Verify the backlog again after shutdown.
-2. For a first installation or upgrade, run the chosen profile. Its initial declaration becomes part of the migration history. Reusing the opposite profile fails the history check. To switch later, retain the original migration files and checksums in every subsequent release. Append a migration that checks the previous mode and changes it under release authority. Update the expected mode in the postconditions. Postpone the switch while any outstanding obligation or retained job needs a reader the new profile lacks.
-3. Rerun the release migrator, verify one matching declaration and read-only worker access, then start compatible workers and the relay for `events`. Check reconciliation and trace a payment through its fact and any required publication and reservation decision before reopening intake.
+The ordinary and Stripe profiles share a baseline. Only the isolated Stripe database receives provider bindings and execution permissions. The selected mode is part of migration history. To change it, drain outstanding work, preserve the original history and append a product migration under release authority. Keep readers for retained obligations.
 
 In both the ordinary and test-provider databases, event settlement commits one fact, its original publication job and a permanent binding to that job and envelope. The application cannot access the binding. Workers can read and insert facts and bindings but cannot update or delete either. The relay uses the same worker role. Its checks detect a missing or inconsistent history, including a different job with identical bytes. They cannot establish independence from a writer able to create both histories.
 
@@ -176,24 +174,13 @@ Check active jobs for missing bindings before restarting. The relay refuses star
 
 Rollback requires a build that enforces the declared mode and understands every retained obligation. After the first bound publication, keep writers that omit bindings fenced. If no compatible release is available, keep processing stopped and repair forward. Never reconnect an unchecked binary or edit the migration ledger to force a profile change.
 
-### Upgrading payment polling
-
-Use the ordinary worker for new installations. To roll from a dispatch-only polling deadline, keep the declared settlement mode and use its intermediate worker release. The bridge reads independent deadlines but gives newly confirmed processing payments the dispatch deadline. It shares the queue, configuration, privileges and publication obligations of the ordinary worker.
-
-1. Follow the [schema release procedure](release.md#schema-and-database-releases) before replacing any worker. For databases that still need the polling column, the original migration holds an exclusive table lock while it fills existing processing deadlines. Both Payments migrators limit lock waits, but reads and writes can still time out during that update. Measure the impact with representative data and concurrent traffic. If it exceeds the service budget, schedule a maintenance window. Otherwise run the matching migrator with the old workers in place. Refresh diagnostic grants and the view after successful verification.
-2. Roll from the old release to the bridge. Start replacement capacity before draining each outgoing instance. Verify actual queue progress, preserved deadlines, reservation holds and any required publications. Old workers can still write processing rows without a polling deadline during this step. Compatible readers use the dispatch deadline for those rows.
-3. Before starting any independent-deadline writer, verify that all dispatch-only settlement and reconciliation workers have exited, including in-flight calls. Prevent old revisions from restarting through autoscaling, rollback or scheduled runs. A healthy bridge replica alone cannot prove this.
-4. Roll from the bridge to the ordinary worker with the same overlap and drain procedure. During this step the first worker to persist processing determines the polling window. Both releases preserve it across retries and recovery.
-
-Once an independent deadline has been written, roll back only as far as the bridge. If old and independent writers already overlap, fence the dispatch-only versions first and inspect affected payments against provider evidence. Never extend a saved deadline or repeat a charge to repair an interrupted rollout.
-
 ### Overdue payments
 
 Investigate pending payments without an active settlement job separately. The saga view reports their age from acceptance. Missing or terminal work alone cannot prove that a sender ran or that a replacement is safe. Inspect the original command, job history and provider evidence before recovery.
 
 A dispute about a payment blocks dispatch, polling decisions and targeted reconciliation on that payment. An ordinary review marker alone still permits targeted reconciliation. Inspect the dispute alongside the original fact. A dispute about the contents of a webhook stops that receipt only. Independent inquiry may still establish the payment outcome.
 
-Confirmed processing keeps the reservation held. The transition clears the payment token because only status inquiries are allowed from this point. For older processing rows, verify that all remaining readers and rollback targets support token-free polling, then clear historical tokens in bounded batches. Revisit locked rows and verify completion independently. This cleanup leaves earlier backups and database logs subject to their own retention rules.
+Confirmed processing keeps the reservation held. The transition clears the payment token because only status inquiries are allowed from this point.
 
 The settlement worker defers its next status inquiry without spending a retry attempt. A provider adapter can specify a positive delay with each processing response. Otherwise the worker uses the service default. Choose a delay that fits provider limits and the number of payments in flight.
 
@@ -205,6 +192,8 @@ The worker marks the payment for review before contacting the provider. If the i
 
 A status inquiry can complete while the provider is still processing the payment. The payment stays under review and the reservation stays held. Use the payment record to track unresolved cases even after completed inquiry jobs have been pruned.
 
-Only the execution worker may resume an uncertain dispatch. The provider must confirm that the previous attempt was never accepted and cannot take effect later, including a paused sender that has yet to reach the network. Its adapter must distinguish this guarantee from an empty lookup and explicitly bind permission to the original payment and a valid deduplication window. Reuse the original terms and recheck both deadlines after locking the payment. Once processing is confirmed, use inquiries only and require the same provider and charge reference. A late processing response for another charge opens a dispute even after a terminal decision. Only a payment with no prior authorization can be declined locally for expiry or a missing token. To redeliver a notification, recover the original publication with its event identity.
+The generic executor authorizes one charge. A crash after authorization can leave a payment uncertain even when no request reached the provider. Keep the reservation held and investigate against the original provider reference. Missing evidence, an expired deadline and a stopped job give no permission to charge again. The [Stripe test profile](stripe-test.md) has its own recovery protocol for creating an unconfirmed intent.
+
+A verified result commits with its fact and any required publication. The execution job can finish later. If interrupted, its next attempt reads the terminal payment and exits. A late observation for another charge opens a dispute and preserves any previous decision. To redeliver a notification, recover the original publication with its event identity.
 
 The schedule starts on leader acquisition. Keep compatible readers for every leader role once new jobs or review markers exist.
