@@ -104,11 +104,11 @@ func (runner Runner) prepareRegistry(startup context.Context, pool *pgxpool.Pool
 	if err != nil {
 		return nil, err
 	}
-	ready := runner.Ready
-	runner.Ready = func(ctx context.Context) bool {
-		return (check == nil || check(ctx, pool) == nil) && life.CheckAccess(ctx) == nil && (ready == nil || ready(ctx))
+	managed := runner
+	managed.Ready = func(ctx context.Context) bool {
+		return (check == nil || check(ctx, pool) == nil) && life.CheckAccess(ctx) == nil && (runner.Ready == nil || runner.Ready(ctx))
 	}
-	return runner.prepare(startup, pool, r)
+	return managed.prepare(startup, pool, r)
 }
 
 func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Registry) (worker.Launch, error) {

@@ -17,7 +17,7 @@ func TestServerResultPreservesStartupAndServePhases(t *testing.T) {
 	cleanup := errors.New("cleanup")
 	err := proc.ServerResult(startup, cleanup, serve)
 	failure, ok := errors.AsType[*proc.StartupError](err)
-	if !ok || failure.Primary != startup || failure.Cleanup != cleanup || !errors.Is(err, startup) || !errors.Is(err, cleanup) {
+	if !ok || !errors.Is(failure.Primary, startup) || !errors.Is(failure.Cleanup, cleanup) || !errors.Is(err, startup) || !errors.Is(err, cleanup) {
 		t.Fatalf("startup and cleanup: %v", err)
 	}
 	err = proc.ServerResult(errors.Join(serve, startup), cleanup, serve)

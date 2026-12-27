@@ -494,7 +494,7 @@ func TestDrain(t *testing.T) {
 			}
 			select {
 			case err := <-done:
-				if err != tc.want {
+				if !errors.Is(err, tc.want) {
 					t.Fatalf("drain error = %v, want %v", err, tc.want)
 				}
 			case <-ctx.Done():
