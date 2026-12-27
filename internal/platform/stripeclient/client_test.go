@@ -111,6 +111,17 @@ func TestScopedTestKeys(t *testing.T) {
 			if stripeclient.MatchesCreateTerms(intent, 1201, "USD") {
 				t.Fatal("mismatched capture method accepted")
 			}
+			intent.CaptureMethod = "automatic"
+			if !stripeclient.MatchesCreateTerms(intent, 1201, "USD") {
+				t.Fatal("matching creation terms rejected")
+			}
+			if stripeclient.MatchesCreateTerms(intent, 1200, "USD") || stripeclient.MatchesCreateTerms(intent, 1201, "EUR") {
+				t.Fatal("mismatched payment amount or currency accepted")
+			}
+			intent.ConfirmationMethod = "automatic"
+			if stripeclient.MatchesCreateTerms(intent, 1201, "USD") {
+				t.Fatal("automatic confirmation accepted")
+			}
 		}
 		if _, err := client.Confirm(ctx, id, "pi_order"); !errors.Is(err, want) {
 			t.Fatalf("confirm: %v", err)

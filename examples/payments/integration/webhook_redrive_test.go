@@ -31,7 +31,7 @@ func TestStripeRedrive(t *testing.T) {
  RAISE EXCEPTION 'fact unavailable'; END $$;
  CREATE TRIGGER refuse_fact BEFORE INSERT ON app.payment_facts FOR EACH ROW EXECUTE FUNCTION app.refuse_fact()`)
 	transport := inquiryTransport(t, func(w http.ResponseWriter, _ *http.Request) { stripeReply(w, "succeeded", "ch_full") })
-	registry, err := stripenotice.Register(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, transport, payworker.LocalSettlement())
+	registry, err := assembleStripe(t, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}, stripenotice.Command(payworker.LocalSettlement(), transport))
 	check(t, err)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, registry) })
 	awaitSQLOrDone(t, ctx, f.db, done, wait, 20*time.Second, 25*time.Millisecond, `SELECT count(*)=3 AND bool_and(e.state='pending' AND j.attempt=j.max_attempts AND j.state='discarded')
