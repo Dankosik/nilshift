@@ -112,22 +112,20 @@ func Run(ctx context.Context, opts Options, mount func(context.Context, *pgxpool
 		fmt.Fprintf(os.Stderr, "%s phase=drain_timeout acquired=%d\n", p.owner, p.pool.Stat().AcquiredConns())
 		return err
 	}
-	if err == nil {
-		fmt.Fprintf(os.Stderr, "%s phase=users_done acquired=%d\n", p.owner, p.pool.Stat().AcquiredConns())
+	end := time.Now().Add(web.CleanupTimeout)
+	if !deadline.IsZero() && deadline.Before(end) {
+		end = deadline
 	}
-	if deadline.IsZero() || time.Until(deadline) > web.CleanupTimeout {
-		deadline = time.Now().Add(web.CleanupTimeout)
-	}
-	clean, done := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	clean, done := context.WithDeadline(context.WithoutCancel(ctx), end)
 	defer done()
-	cleanupErr := p.cleanup(clean, resources)
+	cleanupErr := p.cleanup(clean, resources, err == nil)
 	if cleanupErr != nil && err != nil && !errors.Is(err, web.ErrServe) {
 		return &proc.StartupError{Primary: err, Cleanup: cleanupErr}
 	}
 	return errors.Join(err, cleanupErr)
 }
 
-func (p *process) cleanup(ctx context.Context, resources *proc.Resources) error {
+func (p *process) cleanup(ctx context.Context, resources *proc.Resources, served bool) error {
 	err := resources.Close(ctx)
 	if errors.Is(err, proc.ErrDrain) || errors.Is(err, proc.ErrCleanupTimeout) {
 		phase := "release_timeout"
@@ -144,6 +142,9 @@ func (p *process) cleanup(ctx context.Context, resources *proc.Resources) error 
 	if p.pool == nil {
 		return err
 	}
+	if served {
+		fmt.Fprintf(os.Stderr, "%s phase=users_done acquired=%d\n", p.owner, p.pool.Stat().AcquiredConns())
+	}
 	if err == nil {
 		fmt.Fprintln(os.Stderr, p.owner, "phase=resources_closed")
 	} else {
@@ -153,6 +154,7 @@ func (p *process) cleanup(ctx context.Context, resources *proc.Resources) error 
 	if p.tel != nil {
 		wait := min(web.CleanupTimeout, time.Until(deadline)) / 2
 		if wait <= 0 {
+			fmt.Fprintf(os.Stderr, "%s phase=telemetry_skipped cause=cleanup_timeout acquired=%d\n", p.owner, p.pool.Stat().AcquiredConns())
 			return errors.Join(err, proc.ErrCleanupTimeout)
 		}
 		shutdownErr := p.tel.Shutdown(ctx, wait)

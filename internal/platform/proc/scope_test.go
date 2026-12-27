@@ -55,6 +55,29 @@ func TestResourcesFrozenAfterAssembly(t *testing.T) {
 	}
 }
 
+func TestUnconfirmedDrainKeepsClientsOpen(t *testing.T) {
+	refused := errors.New("reader still running")
+	closed := false
+	r, err := proc.Assemble(func(s *proc.Scope) error {
+		if !errors.Is(s.Require(nil), proc.ErrRegistration) || !errors.Is(s.OnClose(nil), proc.ErrRegistration) || !errors.Is(s.OnDrain(nil), proc.ErrRegistration) {
+			t.Fatal("nil callback accepted")
+		}
+		if err := s.OnDrain(func(context.Context) error { return refused }); err != nil {
+			return err
+		}
+		return s.OnClose(func(context.Context) error { closed = true; return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		err = r.Close(t.Context())
+		if !errors.Is(err, proc.ErrDrain) || !errors.Is(err, refused) || errors.Is(err, proc.ErrCleanupTimeout) || closed {
+			t.Fatalf("close=%v, closed=%t", err, closed)
+		}
+	}
+}
+
 func TestBlockedStepCannotResumeShutdown(t *testing.T) {
 	for _, step := range []string{"drain", "close"} {
 		t.Run(step, func(t *testing.T) {

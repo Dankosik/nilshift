@@ -30,7 +30,7 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 	cfg.Identity.ClientID, cfg.Identity.Audience = "orders-web", "orders-api"
 	issuer := bearertest.NewIssuer(t)
 	cfg.Identity.CAFile, cfg.Identity.Issuer = dir+"/issuer.pem", issuer.URL
-	if err := os.WriteFile(cfg.Identity.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Certificate().Raw}), 0600); err != nil {
+	if err := os.WriteFile(cfg.Identity.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*bearerapi.Options){

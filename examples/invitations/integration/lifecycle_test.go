@@ -110,7 +110,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 			t.Fatal("PostgreSQL or issuer connection survived startup failure")
 		}
 	}
-	drain := func(t *testing.T, complete bool) {
+	drain := func(t *testing.T, complete, detached bool) {
 		t.Helper()
 		oteltest.IsolateGlobals(t)
 		trust, err := identity.OpenTrust(c.Identity.TrustSource)
@@ -134,6 +134,8 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		entered := make(chan struct{})
+		barrier := make(chan struct{})
+		readDone := make(chan struct{})
 		done := make(chan error, 1)
 		var pool *pgxpool.Pool
 		wg.Go(func() {
@@ -142,6 +144,19 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 			}, func(_ context.Context, p *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
 				pool = p
 				t.Cleanup(pool.Close)
+				if detached {
+					if err := life.OnDrain(func(ctx context.Context) error {
+						close(barrier)
+						select {
+						case <-readDone:
+							return nil
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}); err != nil {
+						return nil, err
+					}
+				}
 				if err := life.OnClose(func(context.Context) error {
 					closed.Add(1)
 					if p.Stat().AcquiredConns() != 0 {
@@ -156,6 +171,26 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 					conn, err := p.Acquire(r.Context())
 					if err != nil {
 						t.Errorf("acquire: %T", err)
+						return
+					}
+					if detached {
+						wg.Go(func() {
+							defer close(readDone)
+							defer conn.Release()
+							<-release
+							select {
+							case <-life.Stopping():
+							default:
+								t.Error("background read missed stop signal")
+							}
+							readCtx, done := context.WithTimeout(t.Context(), time.Second)
+							defer done()
+							var value int
+							if err := conn.QueryRow(readCtx, "select 42").Scan(&value); err != nil || value != 42 || trust.Ready(readCtx) != nil {
+								t.Errorf("background read lost dependencies, result %d, err=%v", value, err)
+							}
+						})
+						close(entered)
 						return
 					}
 					defer conn.Release()
@@ -177,6 +212,18 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		if got := probe.Get(t.Context(), base+"/readyz", 4096); got.Status != 503 || closed.Load() != 0 {
 			t.Fatalf("drain readiness %d, resource closes %d", got.Status, closed.Load())
 		}
+		if detached {
+			select {
+			case <-barrier:
+				if closed.Load() != 0 || pool.Stat().AcquiredConns() != 1 {
+					t.Fatal("released before the read finished")
+				}
+			case err := <-done:
+				t.Fatalf("returned before drain: %v", err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("did not wait for background read")
+			}
+		}
 		if complete {
 			unblock()
 		}
@@ -188,7 +235,14 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, web.ErrDrainTimeout) || pool.Stat().AcquiredConns() != 1 {
+			if detached && (!errors.Is(err, proc.ErrCleanupTimeout) || closed.Load() != 0) {
+				t.Fatalf("autonomous read exceeded budget: %v, released=%d", err, closed.Load())
+			}
+			want := web.ErrDrainTimeout
+			if detached {
+				want = proc.ErrDrain
+			}
+			if !errors.Is(err, want) || pool.Stat().AcquiredConns() != 1 {
 				t.Fatalf("expected drain timeout with active lease, got %v", err)
 			}
 		case <-time.After(time.Duration(cfg.ShutdownWaitMillis) * time.Millisecond):
@@ -197,8 +251,10 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		check(t, trust.Ready(t.Context()))
 		check(t, pool.Ping(t.Context()))
 	}
-	t.Run("drainTimeout", func(t *testing.T) { drain(t, false) })
-	t.Run("drainComplete", func(t *testing.T) { drain(t, true) })
+	t.Run("drainTimeout", func(t *testing.T) { drain(t, false, false) })
+	t.Run("drainComplete", func(t *testing.T) { drain(t, true, false) })
+	t.Run("detachedReadTimeout", func(t *testing.T) { drain(t, false, true) })
+	t.Run("detachedReadComplete", func(t *testing.T) { drain(t, true, true) })
 	for _, tc := range []struct {
 		name, key string
 		failure   error
