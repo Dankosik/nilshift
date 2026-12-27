@@ -15,6 +15,8 @@ The backend repository delivers runnable application source, buildable artifacts
 
 ## Safe application evolution
 
+Grant new roles and deploy compatible readers while the previous processes can still finish their work. Before switching writers, check outstanding obligations against the new evidence requirements. Pause the affected effects if history is incomplete. Keep older handlers until no retry, quarantine or supported restore can bring their arguments back. A rollback cannot reverse a provider call, publication or deletion.
+
 * **Expand first:** Deploy compatible readers—including maintenance leaders and subscribers that may see older pending work—before enabling writers of new schemas or payload formats.
 * **Test coexistence:** Keep decoders alive while retries, quarantines, rollback windows, or backup restores can reintroduce older data.
 * **Rollback versus forward repair:** Roll back only to a binary that can still read and handle every written field, receipt, and pending job; once incompatible writes occur, pause affected writes and repair forward. Reconcile uncertain external effects before repeating them.

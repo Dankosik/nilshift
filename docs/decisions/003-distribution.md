@@ -13,6 +13,8 @@ Copy only the deployment templates, schemas, and tests needed for actual operati
 
 ## Independence
 
+Validate a new capability with a different product built outside the original workspace. Give the author the platform, service guide and a product brief. Keep example implementations out of the copy. Exercise the resulting operation and its recovery, then identify which decisions the author still had to make. A product should supply business rules and storage contracts. Recurring infrastructure work belongs in the platform.
+
 * Products own their module path, service boundaries, deployment topology, and any product-specific shared packages.
 * Each executable opens only the dependencies, credentials, and lifecycles it wires; keeping unused platform packages in the repository creates no obligation to run their infrastructure or apply their migrations.
 * Products must build, test, and run independently of the nilshift checkout, a central SDK, or coordinated upstream releases.

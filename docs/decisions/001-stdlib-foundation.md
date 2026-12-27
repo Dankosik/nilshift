@@ -10,6 +10,10 @@ nilshift combines Go standard library primitives, mature specialist libraries, a
 * **Standard Go seams and escape hatches:** Keep every Layer 1 and Layer 2 business boundary on ordinary Go types—HTTP handlers and multiplexers, standard middleware signatures, structured loggers, contexts, native database pools and transactions, standard HTTP clients, and native gRPC servers. Any service or route with divergent semantics may bypass Layer 2 and call Layer 1 directly.
 * **Standard contract generation:** Use OpenAPI-first generation for external HTTP contracts and Protobuf generation for unary RPCs and versioned events, owning all application assembly and business logic directly ([ADR 003](003-distribution.md), [ADR 004](004-contracts.md)).
 
+## Package boundaries
+
+Adapters that register resources with a process belong to Layer 2. A transport, database driver or transactional queue producer must remain usable without the runner. Split packages when importing a feature would otherwise pull an optional driver or a different lifecycle into the binary. A workflow with its own process can depend on the producer it serves. The producer must work inside the caller's transaction without starting that process.
+
 ## Rejected alternatives
 
 Three extremes were explicitly evaluated and rejected:

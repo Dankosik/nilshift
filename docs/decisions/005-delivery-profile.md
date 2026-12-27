@@ -15,6 +15,12 @@ Combine durable local jobs, transactional publication, and independent event con
 * **Finite retries and explicit recovery:** Retain exhausted or cancelled jobs (disable silent auto-deletion on every maintenance leader) and ensure every eligible maintenance leader recognizes all retained job kinds before introducing new writers. Pair finite broker delivery limits with durable quarantine (committed before terminal acknowledgement), transactional inbox redrive, and operator inspection over retained stream history and diagnostic views instead of bespoke approval or reconciliation CLI frameworks.
 * **Schema-wide retention.** Keep completed jobs by default. A publication job can hold the producer's only original and acknowledgement. Accept the storage cost while recovery depends on it. Permit automatic expiry only when every kind shares a proven lifetime and operators can exclude concurrent retries and individual holds. In mixed schemas, give each eligible kind one explicit cleanup owner.
 
+## Evidence and progress
+
+Validate the destination and immutable envelope before publishing. When publication asserts an authoritative business fact, bind the original bytes and job to that fact in the deciding transaction. Verify the binding before sending or reviving the job. Hold missing or conflicting evidence for reconciliation. A temporary failure to read evidence permits a later check.
+
+After acknowledging an out-of-order revision, the subscriber owns progress. Retain the original and resume pending work after restart through the same receipt and transition rules. When a follow-up is mandatory, verify it even on a duplicate receipt before closing a dispute. A missing predecessor must remain visible without indefinitely blocking unrelated entities.
+
 ## Alternatives and reversal triggers
 
 * **Non-promises:** This profile does not promise global ordering, cross-store exactly-once transactions, infinite retention, or automatic convergence after independent store restores.

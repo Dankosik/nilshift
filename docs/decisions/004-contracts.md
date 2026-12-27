@@ -17,7 +17,8 @@ Keep wire contracts next to the service that owns them—**OpenAPI** specificati
 * **Lean in-process browser BFF:** Carry short-lived PKCE and logout return state in authenticated, encrypted host-only cookies so unauthenticated flows never write to PostgreSQL. Store only opaque server-side session handles and subject/session bindings in PostgreSQL—never OAuth access or refresh tokens—so active browser sessions stay available during identity-provider outages while Back-Channel Logout revokes matching sessions immediately. Enforce cross-origin protection on unsafe browser requests using Fetch Metadata and Origin validation, failing closed when both headers are absent.
 * **Explicit user delegation:** When a service invokes a downstream owner RPC on behalf of an end user, exchange the token explicitly at the discovered token endpoint for the target audience (RFC 8693) over verified mTLS binding each allowed peer identity to its authorized client identity. Never forward raw user `Authorization` headers, browser cookies, or caller idempotency keys blindly. Background workers remain independent of user sessions.
 * **Bearer-protected APIs** take each method and path from OpenAPI. Registration fails at startup if a generated operation lacks an explicit Bearer requirement or its scopes differ from the service policy. Authenticate and check scopes before binding request parameters or reading the body. The data owner verifies current resource permissions before reading, writing, or disclosing saved idempotent outcomes or payload-mismatch conflicts.
-* **Write uncertainty:** Map confirmed pre-commit timeouts and pre-execution unavailability distinctly from unconfirmed writes; any write whose commit outcome cannot be verified must surface as an unknown outcome so callers reconcile under the original idempotency key rather than inventing a new one.
+* **API subsets.** A portal publishes only the operations it serves. Generate bindings for that subset and match its policy exactly. Check that an owner-only route stays unreachable even to an authorized portal caller.
+* **Write uncertainty.** Distinguish a local failure before dispatch from a failure after dispatch. Only a documented rejection from the authenticated owner can establish that a dispatched command had no effect. A broken connection, malformed reply or unrecognized status leaves the outcome unknown.
 
 ### Browser key rotation and delegation failures
 
@@ -26,6 +27,8 @@ Each browser replica needs one active key to issue login and logout cookies. Dur
 An invalid subject token at exchange requires fresh authentication (401). A policy denial returns 403. Keycloak can report a revoked subject token as an invalid request after logout. Recognize that specific response without treating every invalid request as an authentication failure. Verify this distinction when changing providers.
 
 ## Client recovery
+
+For a command without a replay key, stop after a lost response or an unknown outcome. Reconcile with the owner before deciding whether to submit a new command. Two intentional submissions with identical content can be distinct operations.
 
 Give each protected operation a stable identifier and one explicit security requirement. Use OAuth or OpenID Connect to express required access-token scopes. Describe the request, response headers, success body and machine-readable failures in the service specification. Generate the bindings, register the handler with its matching policy, then exercise the mounted route with an authorized caller and a denied caller. Verify the response against the contract and regenerate again to catch drift.
 
@@ -44,7 +47,7 @@ Use HTTP status and problem code together. Titles are display text. A 5xx alone 
 
 ## Asynchronous results
 
-Return an acceptance receipt with a stable resource link once the request and its required work are durable. Reuse an existing business resource when it identifies a single request, records its outcome and supports authorization. Otherwise the product owns a separate resource per run. Queue retries and cleanup must leave that record intact. Pausing new work must preserve authorized replay of earlier receipts, reads and completion of accepted work.
+Acceptance alone promises durable responsibility for the request and its required work. If the caller needs to observe completion, return a stable resource link. Reuse an existing business resource when it identifies a single request, records its outcome and supports authorization. Otherwise the product owns a separate resource per run. Queue retries and cleanup must leave that record intact. Pausing new work must preserve authorized replay of earlier receipts, reads and completion of accepted work.
 
 Check current permissions on replay, read and download. A successful export stays successful when its file expires. Show availability and expiry to authorized readers and include a download path only while the file is available and the caller can download it. Losing access to the source data also removes access to the metadata. Replaying acceptance never regenerates the file.
 
