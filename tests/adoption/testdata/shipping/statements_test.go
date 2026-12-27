@@ -60,7 +60,6 @@ func TestStatements(t *testing.T) {
 	exec("ALTER TABLE app.export_runs ALTER COLUMN input SET NOT NULL")
 	for _, drift := range []struct{ change, restore string }{
 		{"status SET DEFAULT 'failed'", "status SET DEFAULT 'pending'"},
-		{"generation DROP DEFAULT", "generation SET DEFAULT 0"},
 		{"created_at SET DEFAULT statement_timestamp()", "created_at SET DEFAULT clock_timestamp()"},
 	} {
 		exec("ALTER TABLE app.export_runs ALTER COLUMN " + drift.change)
@@ -121,9 +120,10 @@ func TestStatements(t *testing.T) {
 	run := func(s exportworker.Snapshot[filter]) (func(), <-chan struct{}) {
 		t.Helper()
 		registry := jobs.NewRegistry()
-		check(exportworker.Register(ctx, work, registry, exportworker.Config[filter]{
-			Profile: statements, Concurrency: 1, Every: time.Second, BatchSize: 8, Snapshot: s, LockPermission: allowed,
-		}))
+		workers := exportworker.Workers[filter]{
+			Pool: work, Profile: statements, Concurrency: 1, Every: time.Second, BatchSize: 8, Snapshot: s, LockPermission: allowed,
+		}
+		check(workers.Register(ctx, registry))
 		run, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		var runErr error
@@ -185,6 +185,11 @@ func TestStatements(t *testing.T) {
 		}
 	}
 	exec("UPDATE app.warehouse_access SET download=false")
+	state, err := runs.Status(ctx, actor, id)
+	check(err)
+	if !state.Available || state.CanDownload {
+		t.Fatal("live file and download permission must be independent")
+	}
 	if request("GET", status, 200) != "succeeded false" {
 		t.Fatal("download advertised without permission")
 	}

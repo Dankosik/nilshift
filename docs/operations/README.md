@@ -105,9 +105,13 @@ Restore state, receipts and facts from one consistent database snapshot. Reapply
 
 ### Ticket export recovery
 
+Moving Tickets from its legacy export table to shared storage requires a maintenance window. Drain and stop the old API and workers, retire the dependent export diagnostics view and take a recoverable backup. Rehearse the transfer against retained data within the migration time and space budgets. The transfer copies files and decisions and converts queue kinds. Keep the service stopped across all migration steps. After interruption, verify the migration ledger and retry the migrator. Once the first schema change commits, use forward recovery or restore the complete pre-cutover database before running old binaries.
+
+Reinstall the updated read-only diagnostics and grants. Verify retained receipts, file availability and pending job links before starting the new workers and reopening admission.
+
 Use the read-only ticket export diagnostics alongside the River leader and backlog views. If the leader is absent or due work is accumulating, restore compatible workers before interpreting pending age. All Tickets workers can lead and run both generation and periodic maintenance. Leader acquisition starts a fresh scan. A missed scan leaves obligations in the database.
 
-An export owns its outcome. A missing or mismatched job, a parked job without a release path, or a terminal job without publication warrants investigation. Check the publication lease before acting. A late queue completion can coexist with a live generation. Let River recover interrupted attempts and let reconciliation close stranded exports after the lease ends. Never infer failure from age alone. For an unknown commit, verify the product row on the primary. A final failure requires a new user request.
+An export owns its outcome. A missing or mismatched job, a parked job without a release path, or a terminal job without publication warrants investigation. Let River recover interrupted attempts and let reconciliation close stranded exports. A stopped attempt cannot publish late. Never infer failure from age alone. For an unknown commit, verify the run and its matching job on the primary. A final failure requires a new user request.
 
 Track cleanup delay separately. Expiry ends download access immediately. Maintenance releases expired bytes in batches and preserves the decision and receipt. Treat premature loss as a storage incident. Do not regenerate a file under the old identity.
 

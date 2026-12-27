@@ -93,8 +93,8 @@ func TestTicketExportAPI(t *testing.T) {
 	apiSend(t, site, apiRequest(t, collection+"/00000000-0000-0000-0000-000000000000", token, ""), 400, "invalid_request")
 	apiSend(t, site, apiRequest(t, collection+"/bad/file", token, ""), 400, "invalid_request")
 	testFailedExport(t, site, collection, token)
-	_, err = site.Admin.Exec(t.Context(), `UPDATE app.ticket_exports SET
-		status='succeeded', generation=1, snapshot_at=created_at, finalized_at=statement_timestamp(),
+	_, err = site.Admin.Exec(t.Context(), `UPDATE app.export_runs SET
+		status='succeeded', snapshot_at=created_at, finalized_at=statement_timestamp(),
 		expires_at=statement_timestamp()+interval '24 hours', result_bytes=$2, size_bytes=octet_length($2::bytea)
 		WHERE export_id=$1`, id, []byte(tickettest.ClosedCSV))
 	tickettest.Check(t, err)
@@ -109,7 +109,7 @@ func TestTicketExportAPI(t *testing.T) {
 	var unchanged bool
 	tickettest.Check(t, site.Admin.QueryRow(t.Context(), `SELECT
 		(SELECT count(*) FROM app.request_receipt)=2 AND (SELECT count(*) FROM app.river_job)=2
-		AND (SELECT count(*) FROM app.ticket_exports)=2`).Scan(&unchanged))
+		AND (SELECT count(*) FROM app.export_runs)=2`).Scan(&unchanged))
 	if !unchanged {
 		t.Fatal("replay or refused key saved additional work")
 	}
@@ -130,7 +130,7 @@ func TestTicketExportAPI(t *testing.T) {
 	apiSend(t, site, apiRequest(t, file, token, ""), 410, "gone")
 	apiSend(t, site, apiRequest(t, file, reader, ""), 403, "forbidden")
 	testRevocation(t, site, base, token, location)
-	tag, err := site.Admin.Exec(t.Context(), `UPDATE app.ticket_exports SET cleaned_at=clock_timestamp(), result_bytes=NULL
+	tag, err := site.Admin.Exec(t.Context(), `UPDATE app.export_runs SET cleaned_at=clock_timestamp(), result_bytes=NULL
 		WHERE export_id=$1 AND result_bytes IS NOT NULL`, id)
 	tickettest.Check(t, err)
 	if tag.RowsAffected() != 1 {
@@ -144,7 +144,7 @@ func testFailedExport(t *testing.T, site *apiFixture, collection, token string) 
 	t.Helper()
 	receipt := apiSend(t, site, apiRequest(t, collection, token, apiOpen, `"019a0000-0000-7000-8000-000000000002"`), 202, "")
 	id := apiReceipt(t, receipt)
-	_, err := site.Admin.Exec(t.Context(), `UPDATE app.ticket_exports SET status='failed',
+	_, err := site.Admin.Exec(t.Context(), `UPDATE app.export_runs SET status='failed',
 		finalized_at=clock_timestamp(), failure_code='attempts_exhausted' WHERE export_id=$1`, id)
 	tickettest.Check(t, err)
 	got := apiSend(t, site, apiRequest(t, collection+"/"+id, token, ""), 200, "")
@@ -211,11 +211,13 @@ func testInterruptedDownload(t *testing.T, site *apiFixture, token, id string) {
 	auth, err := identity.Bearer(trust, cfg.Identity.Profile, app.ReadScope)
 	tickettest.Check(t, err)
 	mux := http.NewServeMux()
-	_, err = proc.Assemble(func(life *proc.Scope) error {
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		_, err := app.Mount(mux, pool, cfg, life)
 		return err
 	})
 	tickettest.Check(t, err)
+	defer func() { tickettest.Check(t, resources.Close(ctx)) }()
+	tickettest.Check(t, resources.CheckAccess(ctx))
 	handler := auth(mux)
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		broken := &interruptedCSV{ResponseWriter: w, pool: pool}
@@ -259,7 +261,7 @@ func checkExport(t *testing.T, site *apiFixture, base, token, id, availability, 
 	tickettest.Check(t, json.Unmarshal(got.Body, &status, json.RejectUnknownMembers(true)))
 	var snapshot, finalized, expires time.Time
 	tickettest.Check(t, site.Admin.QueryRow(t.Context(), `SELECT snapshot_at, finalized_at, expires_at
-		FROM app.ticket_exports WHERE export_id=$1`, id).Scan(&snapshot, &finalized, &expires))
+		FROM app.export_runs WHERE export_id=$1`, id).Scan(&snapshot, &finalized, &expires))
 	if status.Status != api.Succeeded || got.Header.Get("Retry-After") != "" ||
 		!status.SnapshotAt.Equal(snapshot) || !status.FinalizedAt.Equal(finalized) || !status.Result.ExpiresAt.Equal(expires) ||
 		string(status.Result.Availability) != availability || got.Media != "application/json" {
@@ -284,9 +286,9 @@ func checkCSV(t *testing.T, got probe.HTTPResult) {
 
 func testReadFailure(t *testing.T, site *apiFixture, base, token, id string, full probe.HTTPResult) {
 	t.Helper()
-	_, err := site.Admin.Exec(t.Context(), `REVOKE SELECT ON app.ticket_exports FROM tickets_app;
+	_, err := site.Admin.Exec(t.Context(), `REVOKE SELECT ON app.export_runs FROM tickets_app;
 		GRANT SELECT (tenant_id,user_id,export_id,status,failure_code,snapshot_at,finalized_at,expires_at,cleaned_at)
-		ON app.ticket_exports TO tickets_app`)
+		ON app.export_runs TO tickets_app`)
 	tickettest.Check(t, err)
 	path := apiExports + "/" + id
 	if !bytes.Equal(full.Body, checkExport(t, site, base, token, id, "available", path+"/file").Body) {
@@ -297,7 +299,7 @@ func testReadFailure(t *testing.T, site *apiFixture, base, token, id string, ful
 	if ready.Err != nil || ready.Status != 503 {
 		t.Fatal("readiness hid missing database privileges")
 	}
-	_, err = site.Admin.Exec(t.Context(), "GRANT SELECT ON app.ticket_exports TO tickets_app")
+	_, err = site.Admin.Exec(t.Context(), "GRANT SELECT ON app.export_runs TO tickets_app")
 	tickettest.Check(t, err)
 	checkCSV(t, apiSend(t, site, apiRequest(t, base+path+"/file", token, ""), 200, ""))
 }

@@ -5,6 +5,8 @@ import (
 	"math"
 	"time"
 
+	"github.com/riverqueue/river"
+
 	"example.com/backend/internal/platform/postgres"
 )
 
@@ -51,11 +53,9 @@ func (p Profile[T]) Restore(intentVersion int64, raw []byte) (T, time.Duration, 
 	return in.Filter, time.Duration(in.ResultTTLMicros) * time.Microsecond, nil
 }
 
-type generationPayload = struct {
+type GenerateArgs struct {
 	ExportID string `json:"export_id"`
 }
-
-type GenerateArgs generationPayload
 
 func (GenerateArgs) Kind() string { return "generate_export" }
 
@@ -63,7 +63,6 @@ type ReconcileArgs struct{}
 
 func (ReconcileArgs) Kind() string { return "reconcile_exports" }
 
-type GenerateJobArgs interface {
-	~generationPayload
-	Kind() string
+func (ReconcileArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{MaxAttempts: 1}
 }

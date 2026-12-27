@@ -9,8 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/exportjob"
-	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/proc"
 )
 
 const (
@@ -31,30 +29,6 @@ func Profile() exportjob.Profile[Filter] {
 		Validate: func(f Filter) bool { return f.Format == "csv" && (f.Status == "closed" || f.Status == "open") },
 	}
 }
-
-func Attach(life *proc.Scope, pool *pgxpool.Pool) (exportjob.Submit[Filter], error) {
-	const access = `(SELECT bool_and(has_column_privilege('app.ticket_exports',col,'INSERT'))
- FROM unnest(ARRAY['export_id','tenant_id','user_id','intent_version','format','filter_status','river_job_id']) col)`
-	return exportjob.AttachWithInsert[GenerateArgs](life, pool, Profile(), access, insert)
-}
-
-func insert(ctx context.Context, tx pgx.Tx, id string, jobID int64, actor exportjob.Actor, version int64, f Filter) error {
-	tag, err := tx.Exec(ctx, `INSERT INTO app.ticket_exports
- (export_id,tenant_id,user_id,intent_version,format,filter_status,river_job_id)
- VALUES ($1,$2,$3,$4,$5,$6,$7)`, id, actor.TenantID, actor.UserID, version, f.Format, f.Status, jobID)
-	if err == nil && tag.RowsAffected() != 1 {
-		return postgres.ErrTarget
-	}
-	return err
-}
-
-type GenerateArgs exportjob.GenerateArgs
-
-func (GenerateArgs) Kind() string { return "tickets_generate_export" }
-
-type ReconcileArgs struct{}
-
-func (ReconcileArgs) Kind() string { return "tickets_reconcile_exports" }
 
 func Resolve(ctx context.Context, db *pgxpool.Pool, issuer, subject string) (string, error) {
 	var userID string
