@@ -9,11 +9,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/postgres"
 )
 
 type ServiceContext struct {
-	Pool     *pgxpool.Pool
+	DB       postgres.Operation
 	MaxBytes int64
+}
+
+func New(pool *pgxpool.Pool, maxBytes int64) *ServiceContext {
+	return &ServiceContext{
+		DB:       postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool, Message: "browser confirmation postgres"}),
+		MaxBytes: maxBytes,
+	}
 }
 
 const readyQuery = `SELECT has_table_privilege('employees', 'SELECT')

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/browser-confirm"
+	"example.com/backend/examples/browser-confirm/internal/api"
 	"example.com/backend/examples/browser-confirm/internal/handler"
 	"example.com/backend/examples/browser-confirm/internal/svc"
 	"example.com/backend/examples/browser-confirm/schema"
@@ -144,12 +146,13 @@ func TestEmployeeMatchRequiresExactPair(t *testing.T) {
 }
 
 func TestInvitationsReadyAndConfirmBoundaries(t *testing.T) {
-	dsn := pgtest.Start(t).AdminDSN("postgres")
+	cluster := pgtest.Start(t)
+	dsn := cluster.AdminDSN("postgres")
 	const (
 		origin = "https://app.example.com"
 		scope  = "invitations.write"
 	)
-	setupServer := func(t *testing.T, accounts browser.Accounts, handlerTracer pgx.QueryTracer) (http.Handler, *identitytest.Provider, *pgxpool.Pool) {
+	setupServer := func(t *testing.T, accounts browser.Accounts, configure func(*pgxpool.Config)) (http.Handler, *identitytest.Provider, *pgxpool.Pool) {
 		t.Helper()
 		pool := identitytest.Pool(t, dsn)
 		identitytest.Apply(t, pool, auth+"schema.sql", schemaSQL)
@@ -171,7 +174,7 @@ func TestInvitationsReadyAndConfirmBoundaries(t *testing.T) {
 		}
 		c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}
 		var server *web.Server
-		if accounts == nil && handlerTracer == nil {
+		if accounts == nil && configure == nil {
 			server, err = browserconfirm.New(c, cfg, trust, pool)
 			if err != nil {
 				t.Fatal(err)
@@ -185,9 +188,9 @@ func TestInvitationsReadyAndConfirmBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			handlerPool := pool
-			if handlerTracer != nil {
+			if configure != nil {
 				hCfg := pool.Config()
-				hCfg.ConnConfig.Tracer = handlerTracer
+				configure(hCfg)
 				handlerPool, err = pgxpool.NewWithConfig(t.Context(), hCfg)
 				if err != nil {
 					t.Fatal(err)
@@ -195,7 +198,7 @@ func TestInvitationsReadyAndConfirmBoundaries(t *testing.T) {
 				t.Cleanup(handlerPool.Close)
 			}
 			mux := http.NewServeMux()
-			if err := handler.Mount(mux, &svc.ServiceContext{Pool: handlerPool, MaxBytes: c.MaxBytes}); err != nil {
+			if err := handler.Mount(mux, svc.New(handlerPool, c.MaxBytes)); err != nil {
 				t.Fatal(err)
 			}
 			server, err = web.New(c.Server(), authSrv.Handler(mux),
@@ -284,6 +287,104 @@ func TestInvitationsReadyAndConfirmBoundaries(t *testing.T) {
 		}
 	})
 
+	t.Run("repeated-confirmations-and-lost-commit-reply", func(t *testing.T) {
+		ctx := t.Context()
+		gate := cluster.Gate(t, "postgres")
+		server, idp, pool := setupServer(t, nil, func(cfg *pgxpool.Config) {
+			cfg.ConnConfig.Port = netip.MustParseAddrPort(gate.Config.Address).Port()
+			cfg.MaxConns = 1
+		})
+		id := uuid.New()
+		if _, err := pool.Exec(ctx, "INSERT INTO employees VALUES ($1, $2, 'employee')", id, idp.Issuer); err != nil {
+			t.Fatal(err)
+		}
+		sess := login(t, server, idp)
+		confirm := func(ctx context.Context) *httptest.ResponseRecorder {
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, origin+"/v1/confirm", strings.NewReader(`{"value":5}`))
+			r.Header.Set("Origin", origin)
+			r.Header.Set("Content-Type", "application/json")
+			r.AddCookie(sess)
+			w := httptest.NewRecorder()
+			server.ServeHTTP(w, r)
+			return w
+		}
+		count := func(want int) {
+			t.Helper()
+			var n int
+			if err := pool.QueryRow(ctx, "SELECT count(*) FROM confirmations WHERE account_id=$1 AND value=5", id).Scan(&n); err != nil || n != want {
+				t.Fatalf("got %d confirmations, want %d (%v)", n, want, err)
+			}
+		}
+		for range 2 {
+			w := confirm(ctx)
+			var got api.ConfirmResponse
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.AccountID != id.String() || got.Value != 5 {
+				t.Fatalf("ordinary confirmation returned %d %s", w.Code, w.Body)
+			}
+		}
+		count(2)
+		expectProblem := func(w *httptest.ResponseRecorder, want api.Problem) {
+			t.Helper()
+			var got api.Problem
+			h := w.Result().Header
+			if w.Code != int(want.Status) || h.Get("Content-Type") != "application/problem+json" || h.Get("Location") != "" ||
+				h.Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &got, json.RejectUnknownMembers(true)) != nil || got != want {
+				t.Fatalf("got %d %v %s, want %+v", w.Code, h, w.Body, want)
+			}
+		}
+		short, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+		defer cancel()
+		expectProblem(confirm(short), api.Problem{Status: 504, Code: "timeout", Title: "Gateway Timeout"})
+		count(2)
+
+		operator, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer operator.Release()
+		if _, err := operator.Exec(ctx, `CREATE FUNCTION hold_confirmation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	PERFORM pg_advisory_xact_lock(9132);
+	RETURN NEW;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER hold_confirmation AFTER INSERT ON confirmations
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold_confirmation();`); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := operator.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(9132)"); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		var reply *httptest.ResponseRecorder
+		go func() {
+			defer close(done)
+			reply = confirm(ctx)
+		}()
+		defer func() {
+			gate.Drop()
+			<-done
+		}()
+		pgtest.AwaitSQL(t, operator.Conn(), time.Second, 5*time.Millisecond, `SELECT EXISTS (
+			SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
+		gate.Hold()
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		gate.Wait(t)
+		count(3)
+		gate.Drop()
+		<-done
+		expectProblem(reply, api.Problem{Status: 500, Code: "outcome_unknown", Title: "Check the outcome before another confirmation"})
+		expectProblem(confirm(ctx), api.Problem{Status: 503, Code: "dependency_unavailable", Title: "A dependency is unavailable"})
+		count(3)
+	})
+
 	t.Run("db-error-unavailable", func(t *testing.T) {
 		api, idp, pool := setupServer(t, nil, nil)
 		if _, err := pool.Exec(t.Context(), "INSERT INTO employees(account_id, issuer, subject) VALUES ($1, $2, 'employee')", uuid.New(), idp.Issuer); err != nil {
@@ -338,7 +439,7 @@ func TestInvitationsReadyAndConfirmBoundaries(t *testing.T) {
 
 	t.Run("canceled-context", func(t *testing.T) {
 		tracer := &cancelOnInsert{}
-		api, idp, pool := setupServer(t, nil, tracer)
+		api, idp, pool := setupServer(t, nil, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = tracer })
 		if _, err := pool.Exec(t.Context(), "INSERT INTO employees(account_id, issuer, subject) VALUES ($1, $2, 'employee')", uuid.New(), idp.Issuer); err != nil {
 			t.Fatal(err)
 		}
