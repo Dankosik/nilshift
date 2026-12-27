@@ -105,12 +105,13 @@ func (w worker) apply(ctx context.Context, tx pgx.Tx, job *river.Job[ingest.Args
 	if err != nil {
 		return ingest.Decision{}, err
 	}
+	receiptOutcome := d.Kind
 	switch d.Kind {
 	case payworker.DecisionConflict, payworker.DecisionBlocked:
 		return terminal(ingest.Blocked("payment_dispute", b.PaymentID))
 	case payworker.DecisionAlreadyApplied:
 		if n.Type == stripe.EventProcessing {
-			d.Kind = payworker.DecisionStale
+			receiptOutcome = payworker.DecisionStale
 		}
 	case payworker.DecisionApplied:
 		if waiting {
@@ -123,5 +124,5 @@ func (w worker) apply(ctx context.Context, tx pgx.Tx, job *river.Job[ingest.Args
 	default:
 		return ingest.Decision{}, payworker.ErrUnconfirmed
 	}
-	return terminal(ingest.Completed(string(d.Kind), cmp.Or(d.EventID, b.PaymentID)))
+	return terminal(ingest.Completed(string(receiptOutcome), cmp.Or(d.EventID, b.PaymentID)))
 }
