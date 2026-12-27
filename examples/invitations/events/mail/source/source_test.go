@@ -1,27 +1,20 @@
-package worker
+package source_test
 
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	mailsource "example.com/backend/examples/invitations/events/mail/source"
 	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
-	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/mail/resend"
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
+	"example.com/backend/internal/platform/resendremote"
 	"example.com/backend/internal/platform/service"
 )
 
@@ -171,7 +164,7 @@ func TestPrepareRemoteOutcomes(t *testing.T) {
 }
 
 func TestWorkerConfigLoadsExampleYAML(t *testing.T) {
-	cfg, err := service.Load[Config]("../cmd/worker/worker.yaml")
+	cfg, err := service.Load[resendremote.Config]("../cmd/worker/worker.yaml")
 	if err != nil {
 		t.Fatalf("worker.yaml failed to load: %v", err)
 	}
@@ -179,146 +172,4 @@ func TestWorkerConfigLoadsExampleYAML(t *testing.T) {
 		cfg.Source.ServerName != "invitations-mail.backend.internal" || cfg.Source.TimeoutMillis != 1500 {
 		t.Fatalf("unexpected worker.yaml config: %+v", cfg)
 	}
-}
-
-func TestRunWithConfigRejectsInvalidTimeoutBudgetAsErrConfig(t *testing.T) {
-	keyFile := filepath.Join(t.TempDir(), "api_key")
-	if err := os.WriteFile(keyFile, []byte("re_test_key"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	baseMail := resend.Config{
-		BaseURL:              "https://api.resend.com",
-		APIKeyFile:           keyFile,
-		From:                 "Invitations <no-reply@example.test>",
-		RequestTimeoutMillis: 5000,
-	}
-	for _, tc := range []struct {
-		name          string
-		sourceMillis  int64
-		requestMillis int64
-	}{
-		{"below_min", 99, 5000},
-		{"above_prepare_max", 4000, 2000},
-		{"combined_over_budget", 3000, 6000},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			mailCfg := baseMail
-			mailCfg.RequestTimeoutMillis = tc.requestMillis
-			cfg := Config{
-				Mail: mailCfg,
-				Source: SourceConfig{
-					Target:        "127.0.0.1:9091",
-					ServerName:    "invitations-mail.test",
-					TimeoutMillis: tc.sourceMillis,
-				},
-			}
-			if err := RunWithConfig(t.Context(), &pgxpool.Pool{}, cfg); !errors.Is(err, jobs.ErrConfig) {
-				t.Fatalf("%s: got %v, want jobs.ErrConfig", tc.name, err)
-			}
-		})
-	}
-}
-
-func TestRunValidatesBeforeDBAndPropagatesStartupCancel(t *testing.T) {
-	keyFile := filepath.Join(t.TempDir(), "api_key")
-	if err := os.WriteFile(keyFile, []byte("re_test_key"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sender, err := resend.New(resend.Config{
-		BaseURL:              "https://api.resend.com",
-		APIKeyFile:           keyFile,
-		From:                 "Invitations <no-reply@example.test>",
-		RequestTimeoutMillis: 2000,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sender.CloseIdleConnections()
-
-	src := stubSource(func(context.Context, *invmailv1.GetInvitationMailDataRequest, ...grpc.CallOption) (*invmailv1.GetInvitationMailDataResponse, error) {
-		return nil, errors.New("unexpected source call")
-	})
-	var connects atomic.Int32
-	noTouchCfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/mail?sslmode=disable")
-	if err != nil {
-		t.Fatal(err)
-	}
-	noTouchCfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
-		connects.Add(1)
-		return errors.New("unexpected connect")
-	}
-	noTouchPool, err := pgxpool.NewWithConfig(t.Context(), noTouchCfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer noTouchPool.Close()
-
-	for _, tc := range []struct {
-		name           string
-		pool           *pgxpool.Pool
-		sender         mailworker.Sender
-		source         invmailv1.InvitationsMailServiceClient
-		maxWorkers     int
-		prepareTimeout time.Duration
-		sendTimeout    time.Duration
-	}{
-		{"nil_pool", nil, sender, src, 1, time.Second, 2 * time.Second},
-		{"nil_source", noTouchPool, sender, nil, 1, time.Second, 2 * time.Second},
-		{"nil_sender", noTouchPool, nil, src, 1, time.Second, 2 * time.Second},
-		{"negative_prepare_timeout", noTouchPool, sender, src, 1, -time.Second, 2 * time.Second},
-		{"over_budget_timeouts", noTouchPool, sender, src, 1, 3 * time.Second, 6 * time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			before := connects.Load()
-			if err := Run(t.Context(), tc.pool, tc.sender, tc.source, tc.maxWorkers, tc.prepareTimeout, tc.sendTimeout); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("%s: got %v, want jobs.ErrRegistry", tc.name, err)
-			}
-			if connects.Load() != before {
-				t.Fatalf("%s: touched database %d times before validating", tc.name, connects.Load()-before)
-			}
-		})
-	}
-
-	t.Run("negative_workers", func(t *testing.T) {
-		before := connects.Load()
-		if err := Run(t.Context(), noTouchPool, sender, src, -1, time.Second, 2*time.Second); !errors.Is(err, jobs.ErrConfig) {
-			t.Fatalf("negative worker count returned %v", err)
-		}
-		if connects.Load() != before {
-			t.Fatal("negative worker count touched database")
-		}
-	})
-
-	t.Run("precanceled_before_db", func(t *testing.T) {
-		before := connects.Load()
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		if err := Run(ctx, noTouchPool, sender, src, 1, time.Second, 2*time.Second); !errors.Is(err, context.Canceled) {
-			t.Fatalf("precanceled Run = %v, want context.Canceled", err)
-		}
-		if connects.Load() != before {
-			t.Fatalf("precanceled Run touched database %d times", connects.Load()-before)
-		}
-	})
-
-	t.Run("canceled_during_access_check", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		cancelCfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/mail?sslmode=disable")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cancelCfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
-			cancel()
-			return context.Canceled
-		}
-		cancelPool, err := pgxpool.NewWithConfig(t.Context(), cancelCfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer cancelPool.Close()
-		if err := Run(ctx, cancelPool, sender, src, 1, time.Second, 2*time.Second); !errors.Is(err, context.Canceled) {
-			t.Fatalf("canceled startup access Run = %v, want context.Canceled", err)
-		}
-	})
 }

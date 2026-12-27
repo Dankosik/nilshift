@@ -17,7 +17,6 @@ import (
 
 	"example.com/backend/examples/invitations/events/contract"
 	mailsub "example.com/backend/examples/invitations/events/mail/subscriber"
-	mailwkr "example.com/backend/examples/invitations/events/mail/worker"
 	"example.com/backend/examples/invitations/events/producer"
 	relayworker "example.com/backend/examples/invitations/events/worker"
 	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
@@ -443,7 +442,7 @@ func (s *eventMailRecoverySuite) createAndPublish(t *testing.T, recipient string
 func (s *eventMailRecoverySuite) runMailWorkerUntil(t *testing.T, cond string, args ...any) {
 	t.Helper()
 	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, s.sourceClient, 1, 1500*time.Millisecond, 2*time.Second)
+		return runRemoteMail(runCtx, s.mailWorkerPool, s.resendClient, s.sourceClient, 1)
 	})
 	awaitSQLOrDone(t, t.Context(), s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
 	check(t, stopRun())

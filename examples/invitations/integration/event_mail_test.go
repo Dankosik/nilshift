@@ -28,8 +28,8 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"example.com/backend/examples/invitations/events/contract"
+	mailsource "example.com/backend/examples/invitations/events/mail/source"
 	mailsub "example.com/backend/examples/invitations/events/mail/subscriber"
-	mailwkr "example.com/backend/examples/invitations/events/mail/worker"
 	"example.com/backend/examples/invitations/events/producer"
 	relayworker "example.com/backend/examples/invitations/events/worker"
 	"example.com/backend/examples/invitations/internal/api"
@@ -265,10 +265,19 @@ func (s *eventMailSuite) runSubscriberUntil(t *testing.T, cond string, args ...a
 	check(t, stopRun())
 }
 
+func runRemoteMail(ctx context.Context, pool *pgxpool.Pool, sender *resend.Client, source invmailv1.InvitationsMailServiceClient, count int) error {
+	return mailworker.Run(ctx, &mailworker.Worker{
+		Pool: pool, Sender: sender, PrepareTimeout: 1500 * time.Millisecond, SendTimeout: sender.Timeout(),
+		Source: mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
+			return mailsource.Prepare(ctx, source, d)
+		}),
+	}, count, nil, nil)
+}
+
 func (s *eventMailSuite) runMailWorkerUntil(t *testing.T, cond string, args ...any) {
 	t.Helper()
 	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, s.sourceClient, 2, 1500*time.Millisecond, 2*time.Second)
+		return runRemoteMail(runCtx, s.mailWorkerPool, s.resendClient, s.sourceClient, 2)
 	})
 	awaitSQLOrDone(t, t.Context(), s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
 	check(t, stopRun())
@@ -382,7 +391,7 @@ func (s *eventMailSuite) testSchemaAndBoundaryAccess(t *testing.T) {
 	if err := s.mailRunner.Run(ctx, s.mailRunnerConfig()); !errors.Is(err, inbox.ErrAccess) {
 		t.Fatalf("subscriber without SELECT on mail_deliveries returned %v, want ErrAccess", err)
 	}
-	if err := mailwkr.Run(ctx, s.mailWorkerPool, s.resendClient, s.sourceClient, 1, 1500*time.Millisecond, 2*time.Second); !errors.Is(err, jobs.ErrAccess) {
+	if err := runRemoteMail(ctx, s.mailWorkerPool, s.resendClient, s.sourceClient, 1); !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("mail worker without SELECT on mail_deliveries returned %v, want jobs.ErrAccess", err)
 	}
 	_, err = s.mailAdmin.Exec(ctx, "GRANT SELECT ON app.mail_deliveries TO mail_worker")
@@ -660,7 +669,7 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 	runOutageWorkerUntil := func(cond string, args ...any) {
 		t.Helper()
 		done, errFn, stopRun := startBackground(t, ctx, func(runCtx context.Context) error {
-			return mailwkr.Run(runCtx, s.mailWorkerPool, s.resendClient, outageClient, 2, 1500*time.Millisecond, 2*time.Second)
+			return runRemoteMail(runCtx, s.mailWorkerPool, s.resendClient, outageClient, 2)
 		})
 		awaitSQLOrDone(t, ctx, s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
 		check(t, stopRun())
