@@ -14,6 +14,7 @@ import (
 	"uuid"
 
 	"example.com/backend/examples/booking/internal/access"
+	"example.com/backend/examples/booking/internal/api"
 	"example.com/backend/examples/booking/internal/handler"
 	"example.com/backend/examples/booking/internal/ownerapi"
 	"example.com/backend/examples/booking/internal/pages"
