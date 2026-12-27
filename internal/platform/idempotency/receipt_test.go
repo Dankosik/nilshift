@@ -108,11 +108,13 @@ func TestRecordOutcomeValidationAndMeterProviderIsolation(t *testing.T) {
 		{"aborted", "booking.reserve", OutcomeAborted},
 		{"max_length", "az09" + strings.Repeat("x", 60), OutcomeCreated},
 		{"last_initial", "zone.create", OutcomeCreated},
+		{"single_letter", "a", OutcomeCreated},
+		{"mixed_separators", "orders.v2_cancel-3", OutcomeCreated},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
 
-			for _, badOp := range []string{"", "/v1/invitations", "BadOp", "op with space", "1leading", "trailing.", "a..b", "a@b.test", strings.Repeat("a", 65)} {
+			for _, badOp := range []string{"", "/v1/invitations", "BadOp", "op with space", "1leading", "trailing.", "a..b", "a-_b", "a@b.test", "orders\n", strings.Repeat("a", 65)} {
 				RecordOutcome(t.Context(), badOp, tc.outcome)
 			}
 			for _, badOutcome := range []Outcome{"", "invalid", "secret-canary", "timeout", "unavailable"} {

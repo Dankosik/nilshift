@@ -257,18 +257,10 @@ func TestReceiptReplay(t *testing.T) {
 	check(t, idempotency.CheckLookupAccess(ctx, peer))
 
 	scope := idempotency.Scope{TenantID: uuid.New().String(), PrincipalID: uuid.New().String(), Operation: "reserve", Key: uuid.New().String()}
-	match := func(quantity int) idempotency.Match {
-		return func(version int, raw jsontext.Value) (bool, error) {
-			if version != 2 {
-				return false, errors.New("unknown comparison version")
-			}
-			var intent struct {
-				Quantity int `json:"quantity"`
-			}
-			err := json.Unmarshal(raw, &intent)
-			return intent.Quantity == quantity, err
-		}
+	type intent struct {
+		Quantity int `json:"quantity"`
 	}
+	format := idempotency.JSON[intent, jsontext.Value]{ComparisonVersion: 2, ResponseVersion: 3, HTTPStatus: 201}
 	candidate := idempotency.Receipt{
 		ComparisonVersion: 2, Intent: jsontext.Value(`{"quantity":1}`),
 		ResponseVersion: 3, HTTPStatus: 201, Response: jsontext.Value(`"accepted"`),
@@ -311,6 +303,8 @@ func TestReceiptReplay(t *testing.T) {
 		competeWG.Wait()
 	}()
 	compete := func(runCtx context.Context, quantity int) <-chan result {
+		attempt, err := format.Encode(intent{Quantity: quantity}, jsontext.Value(`"other"`))
+		check(t, err)
 		done := make(chan result, 1)
 		competeWG.Go(func() {
 			tx, err := peer.BeginTx(runCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -319,15 +313,7 @@ func TestReceiptReplay(t *testing.T) {
 				return
 			}
 			defer func() { _ = postgres.Rollback(runCtx, tx) }()
-			attempt := candidate
-			if quantity == 2 {
-				attempt.Intent = jsontext.Value(`{"quantity":2}`)
-			}
-			attempt.Response = jsontext.Value(`"other"`)
 			saved, inserted, err := idempotency.SaveTx(runCtx, tx, scope, attempt)
-			if err == nil && !inserted {
-				saved, err = saved.Match(match(quantity))
-			}
 			done <- result{saved, inserted, err}
 		})
 		return done
@@ -361,18 +347,17 @@ func TestReceiptReplay(t *testing.T) {
 	}
 	commitWG.Wait()
 	accepted := func(got idempotency.Receipt) bool {
-		return got.HTTPStatus == 201 && got.ResponseVersion == 3 && string(got.Response) == `"accepted"`
+		original, err := format.DecodeIntent(got)
+		return err == nil && original.Quantity == 1 && got.HTTPStatus == 201 && got.ResponseVersion == 3 && string(got.Response) == `"accepted"`
 	}
 	if got := <-equal; got.err != nil || got.inserted || !accepted(got.saved) {
 		t.Fatalf("replay got %+v", got)
 	}
-	if got := <-changed; !errors.Is(got.err, idempotency.ErrMismatch) || got.inserted || got.saved.Response != nil {
+	if got := <-changed; got.err != nil || got.inserted || !accepted(got.saved) {
 		t.Fatalf("conflicting retry got %+v", got)
 	}
 	restarted := openPool(t, pg, "calc_app")
 	got, err := idempotency.Lookup(ctx, restarted, scope)
-	check(t, err)
-	got, err = got.Match(match(1))
 	check(t, err)
 	if !accepted(got) {
 		t.Fatal("independent replica did not recover the stored result")
@@ -427,14 +412,14 @@ func TestReceiptReplay(t *testing.T) {
 			}
 			expectAccepted := func(r idempotency.Receipt) {
 				t.Helper()
-				matched, err := r.Match(match(7))
+				original, err := format.DecodeIntent(r)
 				check(t, err)
 				var resp struct {
 					Status string `json:"status"`
 				}
-				check(t, json.Unmarshal(matched.Response, &resp))
-				if matched.ResponseVersion != 3 || matched.HTTPStatus != 201 || resp.Status != "accepted" {
-					t.Fatalf("receipt returned %+v (status=%q)", matched, resp.Status)
+				check(t, json.Unmarshal(r.Response, &resp))
+				if original.Quantity != 7 || r.ResponseVersion != 3 || r.HTTPStatus != 201 || resp.Status != "accepted" {
+					t.Fatalf("receipt returned %+v (status=%q)", r, resp.Status)
 				}
 			}
 			found, err := idempotency.Lookup(subCtx, conn, modeScope)

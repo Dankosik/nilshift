@@ -40,8 +40,6 @@ type Receipt struct {
 	Response          jsontext.Value
 }
 
-type Match func(version int, intent jsontext.Value) (bool, error)
-
 type RowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
@@ -61,17 +59,6 @@ func Lookup(ctx context.Context, db RowQuerier, scope Scope) (Receipt, error) {
 		Scan(&saved.ComparisonVersion, (*[]byte)(&saved.Intent), &saved.ResponseVersion, &saved.HTTPStatus, (*[]byte)(&saved.Response))
 	if err != nil {
 		return Receipt{}, err
-	}
-	return saved, nil
-}
-
-func (saved Receipt) Match(match Match) (Receipt, error) {
-	equal, err := match(saved.ComparisonVersion, saved.Intent)
-	if err != nil {
-		return Receipt{}, err
-	}
-	if !equal {
-		return Receipt{}, ErrMismatch
 	}
 	return saved, nil
 }
