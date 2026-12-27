@@ -1,0 +1,88 @@
+openapi: 3.0.3
+info:
+  title: Shipments portal
+  version: 1.0.0
+  description: Requests accept no query. Reconcile uncertain writes using the original caller, owner, description and key.
+paths:
+  /v1/shipments:
+    post:
+      operationId: createShipment
+      security:
+        - bearerAuth: [shipments.read, shipments.write]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: A nonzero UUID in double quotes.
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [description]
+              properties:
+                description: {type: string, minLength: 1}
+      responses:
+        '201':
+          description: Created or replayed
+          headers:
+            Location:
+              required: true
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Created'
+        default:
+          $ref: '#/components/responses/Problem'
+  /v1/shipments/{id}:
+    get:
+      operationId: getShipment
+      security:
+        - bearerAuth: [shipments.read]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: Shipment details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shipment'
+        default:
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: openIdConnect
+      openIdConnectUrl: https://issuer.example.invalid/.well-known/openid-configuration
+  schemas:
+    Created:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}
+    Shipment:
+      type: object
+      required: [id, description]
+      properties:
+        id: {type: string}
+        description: {type: string}
+  responses:
+    Problem:
+      description: Check status and code together. Stop on forbidden or payload mismatch.
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [status, code, title]
+            properties:
+              status: {type: integer}
+              code: {type: string}
+              title: {type: string}
