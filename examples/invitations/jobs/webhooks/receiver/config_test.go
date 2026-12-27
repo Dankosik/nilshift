@@ -1,6 +1,7 @@
-package source_test
+package receiver_test
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -9,13 +10,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/invitations/jobs/resendhook"
+	"example.com/backend/examples/invitations/jobs/prepare"
 	"example.com/backend/examples/invitations/jobs/webhooks/receiver"
-	"example.com/backend/examples/invitations/jobs/webhooks/source"
-	"example.com/backend/examples/invitations/jobs/webhooks/worker"
+	"example.com/backend/internal/platform/mail/resenddelivery"
+	"example.com/backend/internal/platform/webhook/resendhook"
+
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/resend"
@@ -63,7 +66,7 @@ func TestRecipientKeyStartupDiagnostics(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cfg := source.Config{
+			cfg := resendhook.Source{
 				SourceID:          "resend:test:account:invitations",
 				RecipientKeyFiles: map[string]string{keyVersion: path},
 			}
@@ -77,11 +80,20 @@ func TestRecipientKeyStartupDiagnostics(t *testing.T) {
 			}
 			var checks bearerapi.Checks
 			resources, apiErr := proc.Assemble(func(scope *proc.Scope) error {
-				var err error
-				checks, err = receiver.Mount(http.NewServeMux(), pool, api, scope)
+				mount, err := receiver.Prepare(api, scope)
+				if err != nil {
+					return err
+				}
+				checks, err = mount(http.NewServeMux(), pool, api, scope)
 				return err
 			})
-			t.Cleanup(resources.Close)
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Second)
+				defer cancel()
+				if err := resources.Close(ctx); err != nil {
+					t.Error(err)
+				}
+			})
 			if tc.cause == nil {
 				if apiErr != nil || checks.SignedPOST == nil {
 					t.Fatalf("valid source did not mount: %v", apiErr)
@@ -92,7 +104,8 @@ func TestRecipientKeyStartupDiagnostics(t *testing.T) {
 				}, path, keyVersion, keyContent, tc.content)
 			}
 
-			workerErr := worker.Run(t.Context(), pool, worker.Config{Source: cfg})
+			local := resenddelivery.Local{CheckAccess: prepare.CheckSourceAccess, PrepareTx: prepare.Prepare}
+			workerErr := local.Run(t.Context(), pool, resenddelivery.Config{Source: cfg})
 			want := configerr.Detail{Component: "worker", Field: tc.workField, Reason: tc.workReason}
 			if tc.cause == nil {
 				want.Component = "resend"

@@ -9,9 +9,9 @@ import (
 	"uuid"
 
 	"example.com/backend/examples/invitations/internal/svc"
-	"example.com/backend/examples/invitations/jobs/delivery"
 	"example.com/backend/examples/invitations/jobs/webhooks"
-	"example.com/backend/examples/invitations/jobs/webhooks/recovery"
+	delivery "example.com/backend/internal/platform/mail/resenddelivery"
+
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/webhook/ingest"
@@ -63,7 +63,7 @@ func TestMailIndependentRestore(t *testing.T) {
 	before()
 	fenced := openWorkerPool(t, "invitations", s.cluster.Config("invitations_worker"))
 	for _, id := range ids {
-		_, err := recovery.Reconcile(ctx, fenced, tracker, gap, id)
+		_, err := delivery.Reconcile(ctx, fenced, tracker, gap, id)
 		if !errors.Is(err, ingest.ErrRestore) {
 			t.Fatalf("reconciled a missing delivery: %v", err)
 		}
@@ -96,7 +96,7 @@ func TestMailIndependentRestore(t *testing.T) {
 	gap.HistoryVerified = true
 	worker := openWorkerPool(t, "invitations", s.cluster.Config("invitations_worker"))
 	for i, want := range []delivery.Outcome{delivery.AlreadyApplied, delivery.Applied} {
-		got, err := recovery.Reconcile(ctx, worker, tracker, gap, ids[i])
+		got, err := delivery.Reconcile(ctx, worker, tracker, gap, ids[i])
 		check(t, err)
 		if got.Outcome != want || got.DeliveryID != ids[i] || s.mailSrv.callsFor(ids[i]) != 1 {
 			t.Fatalf("restored delivery %d: %+v", i, got)

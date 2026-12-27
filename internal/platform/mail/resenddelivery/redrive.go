@@ -1,4 +1,4 @@
-package worker
+package resenddelivery
 
 import (
 	"context"
@@ -7,16 +7,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/invitations/jobs/delivery"
 	"example.com/backend/internal/platform/webhook/ingest"
 )
 
-func Redrive(ctx context.Context, pool *pgxpool.Pool, tracker delivery.Tracker, review ingest.Review) (string, error) {
-	if tracker.Recipients == nil || tracker.Client == nil {
+func Redrive(ctx context.Context, pool *pgxpool.Pool, tracker Tracker, review ingest.Review) (string, error) {
+	if tracker.Recipients == nil || tracker.Retrieve == nil {
 		return "", ingest.ErrReview
 	}
 	return ingest.Redrive(ctx, pool, tracker.Recipients.SourceID(), review, func(r ingest.Receipt) (ingest.AssessTx, error) {
-		o, err := Prepare(ctx, pool, tracker, r, delivery.VerifyMissingBinding)
+		o, err := prepareEvent(ctx, pool, tracker, r, VerifyMissingBinding)
 		if err != nil && !errors.Is(err, ErrProjection) {
 			return nil, err
 		}
@@ -27,17 +26,17 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, tracker delivery.Tracker, 
 			}
 			a := ingest.Assessment{Reference: d.DeliveryID}
 			switch d.Outcome {
-			case delivery.Ready:
+			case Ready:
 				a.Effect = ingest.Absent
-			case delivery.AlreadyApplied:
+			case AlreadyApplied:
 				a.Effect = ingest.Matched
-			case delivery.Waiting:
+			case Waiting:
 				a.Effect = ingest.Insufficient
-			case delivery.Blocked:
+			case Blocked:
 				switch d.Reason {
-				case delivery.ReasonNoAuthorizedAttempt:
+				case ReasonNoAuthorizedAttempt:
 					a.Effect = ingest.Unbound
-				case delivery.ReasonMissingProof, delivery.ReasonInvalidSourceOrProjection:
+				case ReasonMissingProof, ReasonInvalidSourceOrProjection:
 					a.Effect = ingest.Insufficient
 				default:
 					a.Effect = ingest.Disputed

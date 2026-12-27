@@ -17,9 +17,11 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"example.com/backend/examples/invitations/jobs/prepare"
 	"example.com/backend/examples/invitations/jobs/webhooks/receiver"
-	"example.com/backend/examples/invitations/jobs/webhooks/source"
-	"example.com/backend/examples/invitations/jobs/webhooks/worker"
+	"example.com/backend/internal/platform/mail/resenddelivery"
+	"example.com/backend/internal/platform/webhook/resendhook"
+
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/webhook/svix/svixtest"
 	"example.com/backend/tests/fixtures/mtls"
@@ -29,7 +31,10 @@ import (
 const (
 	webhookPath = "/webhooks/resend"
 	signingKey  = "fixture endpoint secret"
+	lookupKey   = "fixture lookup secret"
 )
+
+var trackedMail = resenddelivery.Local{CheckAccess: prepare.CheckSourceAccess, PrepareTx: prepare.Prepare}
 
 type webhookFlow struct {
 	*dispatchSuite
@@ -37,7 +42,7 @@ type webhookFlow struct {
 	url    string
 	http   *http.Client
 	api    *probe.Process
-	source source.Config
+	source resendhook.Source
 }
 
 func newWebhookFlow(t *testing.T) *webhookFlow {
@@ -56,7 +61,7 @@ func newWebhookFlow(t *testing.T) *webhookFlow {
 	cfg := receiver.Config{
 		ListenOn: freeAddress(t), TimeoutMillis: 2500, MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 5000,
 		Postgres: s.cluster.Config("invitations_app"), TeamID: site.team,
-		Source:             source.Config{SourceID: "resend:test:account:invitations", RecipientKeyFiles: map[string]string{"v1": dir + "/recipient"}},
+		Source:             resendhook.Source{SourceID: "resend:test:account:invitations", RecipientKeyFiles: map[string]string{"v1": dir + "/recipient"}},
 		SigningSecretFiles: []string{dir + "/signing"},
 	}
 	cfg.TLS.CertFile, cfg.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
@@ -107,6 +112,15 @@ func (f *webhookFlow) delivered(t *testing.T, event, id, emailID, to string) {
 	f.send(t, f.signedEvent(t, event, body), 200, "")
 }
 
+func (f *webhookFlow) trackedConfig(t *testing.T) resenddelivery.Config {
+	t.Helper()
+	cfg := resenddelivery.Config{Source: f.source, LookupAPIKeyFile: t.TempDir() + "/lookup"}
+	check(t, os.WriteFile(cfg.LookupAPIKeyFile, []byte(lookupKey), 0o600))
+	cfg.Postgres = f.cluster.Config("invitations_worker")
+	cfg.Mail = f.mailSrv.config("Invitations <no-reply@example.test>")
+	return cfg
+}
+
 func TestResendWebhook(t *testing.T) {
 	f := newWebhookFlow(t)
 	t.Run("HTTP", f.testHTTP)
@@ -114,6 +128,11 @@ func TestResendWebhook(t *testing.T) {
 	retrieving, releaseRead := make(chan struct{}, 1), make(chan struct{})
 	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
+			if r.Header.Get("Authorization") != "Bearer "+lookupKey {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			r.Header.Set("Authorization", "Bearer "+f.mailSrv.apiKey)
 			select {
 			case retrieving <- struct{}{}:
 				select {
@@ -128,10 +147,7 @@ func TestResendWebhook(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 	check(t, os.WriteFile(dir+"/stub.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw}), 0o600))
-	cfg := worker.Config{
-		Postgres: f.cluster.Config("invitations_worker"), Mail: f.mailSrv.config("Invitations <no-reply@example.test>"),
-		Source: f.source,
-	}
+	cfg := f.trackedConfig(t)
 	cfg.Mail.RequestTimeoutMillis = 6500
 	cfg.Mail.BaseURL, cfg.Mail.CAFile = provider.URL+f.mailSrv.basePath, dir+"/stub.pem"
 	bin := buildBinary(t, dir, "worker", "../jobs/webhooks/cmd/worker")
@@ -256,7 +272,7 @@ func (f *webhookFlow) testLostReply(t *testing.T, start func(*testing.T) *probe.
 	check(t, f.admin.QueryRow(t.Context(), `SELECT (SELECT jsonb_agg(e)::text FROM app.webhook_events e)
 		|| (SELECT jsonb_agg(c)::text FROM app.webhook_conflicts c)
 		|| (SELECT jsonb_agg(j)::text FROM app.river_job j WHERE kind='webhook_v1')`).Scan(&records))
-	for _, canary := range []string{trackedRecipient, second.To[0], "delivery subject canary", signingKey, f.mailSrv.apiKey} {
+	for _, canary := range []string{trackedRecipient, second.To[0], "delivery subject canary", signingKey, f.mailSrv.apiKey, lookupKey} {
 		if strings.Contains(records+f.api.Output()+f.logs.String(), canary) {
 			t.Fatal("webhook disclosed private data")
 		}

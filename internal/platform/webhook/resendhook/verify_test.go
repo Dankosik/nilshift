@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/examples/invitations/jobs/resendhook"
+	"example.com/backend/internal/platform/webhook/resendhook"
 	"example.com/backend/internal/platform/webhook/svix"
 	"example.com/backend/internal/platform/webhook/svix/svixtest"
 )

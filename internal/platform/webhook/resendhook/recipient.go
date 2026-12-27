@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/json/v2"
 	"errors"
 	"log/slog"
 	"strings"
 
+	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -52,13 +54,25 @@ func (r *Recipients) Witness(address string) (Witness, error) {
 	if r == nil || len(r.keys) == 0 || !strict.ValidBareEmail(address) {
 		return nil, ErrRecipients
 	}
+	return r.witness(address), nil
+}
+
+func (r *Recipients) RequestWitness(msg mail.Message) (Witness, error) {
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return nil, ErrRecipients
+	}
+	return r.witness("request-v1\x00" + string(data)), nil
+}
+
+func (r *Recipients) witness(value string) Witness {
 	w := make(Witness, len(r.keys))
 	for version, key := range r.keys {
 		mac := hmac.New(sha256.New, key)
-		mac.Write([]byte(r.sourceID + "\x00" + version + "\x00" + address))
+		mac.Write([]byte(r.sourceID + "\x00" + version + "\x00" + value))
 		w[version] = mac.Sum(nil)
 	}
-	return w, nil
+	return w
 }
 
 func (r *Recipients) Match(a, b Witness) bool {

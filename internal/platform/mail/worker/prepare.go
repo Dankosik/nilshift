@@ -3,6 +3,7 @@ package mailworker
 import (
 	"cmp"
 	"errors"
+	"time"
 
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/internal/reason"
@@ -31,6 +32,7 @@ type Prepared struct {
 	rendered     mailtemplate.Rendered
 	cancelReason string
 	retryErr     error
+	sendDeadline time.Time
 }
 
 func Ready(to string, rendered mailtemplate.Rendered) Prepared {
@@ -43,6 +45,13 @@ func Ready(to string, rendered mailtemplate.Rendered) Prepared {
 
 func (p Prepared) WithReplyTo(replyTo string) Prepared {
 	p.replyTo = replyTo
+	return p
+}
+
+func (p Prepared) WithSendDeadline(deadline time.Time) Prepared {
+	if p.sendDeadline.IsZero() || deadline.Before(p.sendDeadline) {
+		p.sendDeadline = deadline
+	}
 	return p
 }
 

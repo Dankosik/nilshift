@@ -95,14 +95,19 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) err
 		return err
 	}
 	delivery := ready.attempt.delivery
-	msg, err := buildMessage(delivery, ready.prepared)
+	msg, err := ready.prepared.Message(delivery)
 	if err != nil {
 		return w.finishPreparation(ctx, job, delivery.ID, prepDecision{action: prepFailRender})
 	}
-	if ready.attempt.expiredAt(time.Now()) {
+	deadline := ready.attempt.sendDeadline
+	if limit := ready.prepared.sendDeadline; !limit.IsZero() && limit.Before(deadline) {
+		deadline = limit
+	}
+	now := time.Now()
+	if !now.Before(deadline) {
 		return w.finishPreparation(ctx, job, delivery.ID, prepDecision{action: prepCancel, cancelReason: expiredReason})
 	}
-	sendCtx, cancel := context.WithTimeout(ctx, cmp.Or(w.SendTimeout, mail.DefaultSendTimeout))
+	sendCtx, cancel := context.WithDeadline(ctx, now.Add(min(deadline.Sub(now), cmp.Or(w.SendTimeout, mail.DefaultSendTimeout))))
 	receipt, sendErr := w.Sender.Send(sendCtx, msg)
 	cancel()
 	if sendErr == nil {
@@ -420,7 +425,7 @@ func recordAttemptTx(ctx context.Context, tx pgx.Tx, deliveryID string, jobID in
 	return err
 }
 
-func buildMessage(d Delivery, p Prepared) (mail.Message, error) {
+func (p Prepared) Message(d Delivery) (mail.Message, error) {
 	if !strict.ValidBareEmail(p.to) || (p.replyTo != "" && !strict.ValidBareEmail(p.replyTo)) {
 		return mail.Message{}, ErrRenderFailed
 	}

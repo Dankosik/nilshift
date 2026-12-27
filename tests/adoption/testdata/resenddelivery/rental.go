@@ -1,0 +1,33 @@
+package rentals
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/mail/resenddelivery"
+	"example.com/backend/internal/platform/mail/template"
+	"example.com/backend/internal/platform/mail/worker"
+)
+
+const recipient = "desk@example.test"
+
+func ready(rentalID string, now time.Time) mailenqueue.Spec {
+	return mailenqueue.Spec{
+		DeliveryKey: "ready/" + rentalID, SourceKind: "rental", SourceID: rentalID,
+		TemplateName: "ready", TemplateVersion: 1, SendBy: now.Add(time.Hour),
+	}
+}
+
+var letters = resenddelivery.Local{
+	CheckAccess: func(ctx context.Context, _ *pgxpool.Pool) error { return ctx.Err() },
+	PrepareTx: func(_ context.Context, _ pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
+		return mailworker.Ready(recipient, mailtemplate.Rendered{
+			Subject: "Ready for collection", Text: "Your tool is ready. Reference " + d.SourceID,
+			HTML: "<p>Your tool is ready for collection.</p>",
+		}), nil
+	},
+}

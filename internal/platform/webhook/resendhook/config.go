@@ -1,19 +1,18 @@
-package source
+package resendhook
 
 import (
 	"errors"
 
-	"example.com/backend/examples/invitations/jobs/resendhook"
 	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-type Config struct {
+type Source struct {
 	SourceID          string            `yaml:"SourceID"`
 	RecipientKeyFiles map[string]string `yaml:"RecipientKeyFiles"`
 }
 
-func (c Config) Open() (*resendhook.Recipients, error) {
+func (c Source) Open() (*Recipients, error) {
 	keys := make(map[string][]byte, len(c.RecipientKeyFiles))
 	for version, path := range c.RecipientKeyFiles {
 		key, err := secretfile.Read(path)
@@ -22,7 +21,7 @@ func (c Config) Open() (*resendhook.Recipients, error) {
 		}
 		keys[version] = []byte(key)
 	}
-	return resendhook.NewRecipients(c.SourceID, keys)
+	return NewRecipients(c.SourceID, keys)
 }
 
 type recipientKeyFileError struct {

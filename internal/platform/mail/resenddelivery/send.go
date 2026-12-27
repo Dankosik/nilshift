@@ -1,76 +1,96 @@
-package delivery
+package resenddelivery
 
 import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/invitations/jobs/prepare"
-	"example.com/backend/examples/invitations/jobs/resendhook"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resendworker"
 	mailworker "example.com/backend/internal/platform/mail/worker"
+	"example.com/backend/internal/platform/webhook/resendhook"
 )
 
 type Tracker struct {
 	Recipients *resendhook.Recipients
-	Client     *resend.Client
+	Retrieve   func(context.Context, string) (resend.Email, error)
 }
 
-func (t Tracker) Outgoing() resendworker.Local {
-	if t.Recipients == nil || t.Recipients.SourceID() == "" {
+type Local struct {
+	CheckAccess func(context.Context, *pgxpool.Pool) error
+	PrepareTx   func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
+}
+
+func (t Tracker) Outgoing(source Local, sender *resend.Client) resendworker.Local {
+	if t.Recipients == nil || t.Recipients.SourceID() == "" || sender == nil || source.CheckAccess == nil || source.PrepareTx == nil {
 		return resendworker.Local{}
 	}
-	return resendworker.Local{CheckAccess: checkAccess, PrepareTx: t.prepareTx, BeforeMarkSentTx: t.recordSendReceiptTx}
+	return resendworker.Local{
+		CheckAccess: source.checkAccess,
+		PrepareTx: func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
+			prepared, err := source.PrepareTx(ctx, tx, d)
+			if _, _, ready := prepared.IsReady(); err != nil || !ready {
+				return prepared, err
+			}
+			msg, err := prepared.Message(d)
+			if err != nil {
+				return prepared, nil
+			}
+			return t.authorize(ctx, tx, prepared, sender.Resolve(msg))
+		},
+		BeforeMarkSentTx: t.recordSendReceiptTx,
+	}
 }
 
-func checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	if err := prepare.CheckSourceAccess(ctx, pool); err != nil {
+func (source Local) checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := source.CheckAccess(ctx, pool); err != nil {
 		return err
 	}
 	return jobs.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.resend_attempts','SELECT')
 		AND has_column_privilege('app.resend_attempts','hold_reason','UPDATE')
 		AND (SELECT bool_and(has_column_privilege('app.resend_attempts',col,'INSERT'))
-			FROM unnest(ARRAY['delivery_id','source_id','recipient']) AS col)
+			FROM unnest(ARRAY['delivery_id','source_id','recipient','request_witness']) AS col)
 		AND has_table_privilege('app.resend_bindings','SELECT')
 		AND has_table_privilege('app.resend_bindings','INSERT')
 		AND has_table_privilege('app.mail_delivered','SELECT')
 		AND has_table_privilege('app.mail_delivered','INSERT')`)
 }
 
-func (t Tracker) prepareTx(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
-	prepared, err := prepare.Prepare(ctx, tx, d)
-	to, _, ready := prepared.IsReady()
-	if err != nil || !ready {
-		return prepared, err
-	}
-	w, err := t.Recipients.Witness(to)
+func (t Tracker) authorize(ctx context.Context, tx pgx.Tx, prepared mailworker.Prepared, msg mail.Message) (mailworker.Prepared, error) {
+	w, err := t.Recipients.Witness(msg.To)
 	if err != nil {
 		return mailworker.Prepared{}, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO app.resend_attempts (delivery_id,source_id,recipient)
-		SELECT delivery_id,$2,$3 FROM app.mail_deliveries
+	request, err := t.Recipients.RequestWitness(msg)
+	if err != nil {
+		return mailworker.Prepared{}, err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO app.resend_attempts (delivery_id,source_id,recipient,request_witness)
+		SELECT delivery_id,$2,$3,$4 FROM app.mail_deliveries
 		WHERE delivery_id=$1 AND status='pending' AND send_by>clock_timestamp()
-		ON CONFLICT DO NOTHING`, d.ID, t.Recipients.SourceID(), w)
+		ON CONFLICT DO NOTHING`, msg.DeliveryID, t.Recipients.SourceID(), w, request)
 	if err != nil {
 		return mailworker.Prepared{}, err
 	}
-	var recipient resendhook.Witness
-	var allowed, held bool
-	err = tx.QueryRow(ctx, `SELECT recipient, authorized_at+interval '24 hours'>clock_timestamp(), hold_reason IS NOT NULL
-		FROM app.resend_attempts WHERE delivery_id=$1 AND source_id=$2`, d.ID, t.Recipients.SourceID()).Scan(&recipient, &allowed, &held)
+	var recipient, original resendhook.Witness
+	var held bool
+	var expiry, dbNow time.Time
+	start := time.Now()
+	err = tx.QueryRow(ctx, `SELECT recipient, request_witness, authorized_at+interval '24 hours', statement_timestamp(), hold_reason IS NOT NULL
+		FROM app.resend_attempts WHERE delivery_id=$1 AND source_id=$2`, msg.DeliveryID, t.Recipients.SourceID()).Scan(&recipient, &original, &expiry, &dbNow, &held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mailworker.Cancel("resend_not_authorized"), nil
 	}
 	if err != nil {
 		return mailworker.Prepared{}, err
 	}
-	if !allowed {
+	if !expiry.After(dbNow) {
 		return mailworker.Cancel("expired"), nil
 	}
 	if held {
@@ -79,7 +99,14 @@ func (t Tracker) prepareTx(ctx context.Context, tx pgx.Tx, d mailworker.Delivery
 	if !t.Recipients.Match(recipient, w) {
 		return mailworker.Cancel("recipient_changed"), nil
 	}
-	return prepared, nil
+	if !t.Recipients.Match(original, request) {
+		reason := "request_changed"
+		if len(original) == 0 {
+			reason = "missing_request"
+		}
+		return mailworker.Cancel(reason), hold(ctx, tx, msg.DeliveryID, reason)
+	}
+	return prepared.WithSendDeadline(start.Add(expiry.Sub(dbNow))), nil
 }
 
 func (t Tracker) recordSendReceiptTx(ctx context.Context, tx pgx.Tx, deliveryID string, r mail.Receipt) error {

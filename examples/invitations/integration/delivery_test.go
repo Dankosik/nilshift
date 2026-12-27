@@ -15,29 +15,25 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/examples/invitations"
-	"example.com/backend/examples/invitations/jobs"
-	"example.com/backend/examples/invitations/jobs/delivery"
-	"example.com/backend/examples/invitations/jobs/deliveryschema"
-	"example.com/backend/examples/invitations/jobs/resendhook"
+	"example.com/backend/examples/invitations/jobs/webhooks"
 	"example.com/backend/examples/invitations/notice"
-	"example.com/backend/internal/platform/mail/migrate"
+	delivery "example.com/backend/internal/platform/mail/resenddelivery"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/webhook/resendhook"
 	"example.com/backend/internal/platform/webhook/svix/svixtest"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
 func trackDeliveries(t *testing.T, s *dispatchSuite) migrate.Options {
 	t.Helper()
-	opts := mailmigrate.AppProducer("invitations", invitations.Migrations(), jobs.Migrations())
+	opts := webhooks.Migrations()
 	opts.Config = s.cluster.Config("invitations_migrator")
-	opts.Extra = append(opts.Extra, deliveryschema.Migrations())
 	n, err := migrate.Run(t.Context(), opts)
 	check(t, err)
-	if n != 1 {
-		t.Fatal("expected a single additive migration")
+	if n != 4 {
+		t.Fatal("expected additive tracking and webhook migrations")
 	}
 	return opts
 }
@@ -56,6 +52,11 @@ func TestResendDeliveryAccess(t *testing.T) {
 		t.Fatalf("unexpected app read access accepted: %v", err)
 	}
 	s.exec(t, "REVOKE SELECT ON app.resend_attempts FROM invitations_app")
+	s.exec(t, "GRANT UPDATE(request_witness) ON app.resend_attempts TO invitations_worker")
+	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Fatalf("mutable request evidence accepted: %v", err)
+	}
+	s.exec(t, "REVOKE UPDATE(request_witness) ON app.resend_attempts FROM invitations_worker")
 	_, err := migrate.Run(t.Context(), opts)
 	check(t, err)
 }
@@ -68,8 +69,8 @@ func trackedDispatch(t *testing.T) (*dispatchSuite, delivery.Tracker) {
 	trackDeliveries(t, s)
 	r, err := resendhook.NewRecipients("resend:test:invitations", map[string][]byte{"v1": bytes.Repeat([]byte{1}, 32)})
 	check(t, err)
-	tracker := delivery.Tracker{Recipients: r, Client: s.client}
-	s.mailWorker = tracker.Outgoing()
+	tracker := delivery.Tracker{Recipients: r, Retrieve: s.client.Retrieve}
+	s.mailWorker = tracker.Outgoing(trackedMail, s.client)
 	return s, tracker
 }
 
@@ -182,6 +183,7 @@ func TestResendDeliveryFacts(t *testing.T) {
 		}
 		b, _ := lostReply(t, s, uuid.New().String())
 		applyNotice(t, s, tracker, signedDelivery(t, tracker, b, msg.ID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
+		applyNotice(t, s, tracker, signedDelivery(t, tracker, a, msg.ID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
 		resumeDispatch(t, s, b)
 		s.assertSQL(t, `SELECT count(*)=2 AND bool_and(hold_reason='tag_conflict') AND count(f.delivery_id)=0
 			FROM app.resend_attempts a LEFT JOIN app.mail_delivered f USING(delivery_id)
@@ -206,12 +208,25 @@ func TestResendDeliveryFacts(t *testing.T) {
 		unavailable := tracker
 		cfg := s.mailSrv.config("Invitations <no-reply@example.test>")
 		cfg.BaseURL = "https://" + freeAddress(t)
-		unavailable.Client = newResendClient(t, cfg)
+		unavailable.Retrieve = newResendClient(t, cfg).Retrieve
 		applyNotice(t, s, unavailable, n, delivery.VerifyMissingBinding, delivery.Waiting)
 		resumeDispatch(t, s, id)
 		applyNotice(t, s, tracker, n, delivery.VerifyMissingBinding, delivery.Applied)
 		s.assertSQL(t, `SELECT status='sent' AND provider_message_id=$2 AND hold_reason IS NULL
 			FROM app.mail_deliveries JOIN app.resend_attempts USING(delivery_id) WHERE delivery_id=$1`, id, emailID)
+	})
+	t.Run("recipient changed after lost reply", func(t *testing.T) {
+		invite := uuid.New().String()
+		id, _ := lostReply(t, s, invite)
+		s.exec(t, `UPDATE app.invitations SET email='updated@example.test' WHERE id=$1`, invite)
+		resumeDispatch(t, s, id)
+		s.assertSQL(t, `SELECT status='cancelled' AND last_error_code='recipient_changed' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+	})
+	t.Run("legacy attempt lacks request evidence", func(t *testing.T) {
+		id, _ := lostReply(t, s, uuid.New().String())
+		s.exec(t, `UPDATE app.resend_attempts SET request_witness=NULL WHERE delivery_id=$1`, id)
+		resumeDispatch(t, s, id)
+		s.assertSQL(t, `SELECT hold_reason='missing_request' FROM app.resend_attempts WHERE delivery_id=$1`, id)
 	})
 	t.Run("cancelled after acceptance", func(t *testing.T) {
 		invite := uuid.New().String()
@@ -271,17 +286,19 @@ func TestResendDeliveryFacts(t *testing.T) {
 		id := s.createInvitation(t, uuid.New().String(), trackedRecipient)
 		s.mailSrv.queue(id, stubMailAction{dropAfterAccept: true})
 		drift := *s
-		drift.mailWorker.PrepareTx = func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
-			p, err := s.mailWorker.PrepareTx(ctx, tx, d)
+		changed := trackedMail
+		changed.PrepareTx = func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
+			p, err := trackedMail.PrepareTx(ctx, tx, d)
 			if _, accepted := s.mailSrv.byKey(d.ID); accepted {
 				p = p.WithReplyTo("changed@example.test")
 			}
 			return p, err
 		}
-		drift.runUntil(t, s.client, `SELECT status='failed' AND provider_message_id IS NULL FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+		drift.mailWorker = tracker.Outgoing(changed, s.client)
+		drift.runUntil(t, s.client, `SELECT status='cancelled' AND provider_message_id IS NULL FROM app.mail_deliveries WHERE delivery_id=$1`, id)
 		m, ok := s.mailSrv.byKey(id)
-		if !ok || s.mailSrv.callsFor(id) != 2 {
-			t.Fatal("expected one technical retry with original key")
+		if !ok || s.mailSrv.callsFor(id) != 1 {
+			t.Fatal("sent a different request under the original key")
 		}
 		n := signedDelivery(t, tracker, id, m.ID, trackedRecipient)
 		ctx := t.Context()
@@ -325,7 +342,7 @@ func TestResendDeliveryFacts(t *testing.T) {
 			}
 			return err
 		}))
-		s.assertSQL(t, `SELECT status='failed' AND last_error_code='mail_permanent' AND provider_message_id=$2 AND attempt_count=2
+		s.assertSQL(t, `SELECT status='cancelled' AND last_error_code='request_changed' AND provider_message_id=$2 AND attempt_count=1
 			FROM app.mail_deliveries JOIN app.mail_delivered USING(delivery_id) WHERE delivery_id=$1`, id, m.ID)
 	})
 	t.Run("status only", func(t *testing.T) {

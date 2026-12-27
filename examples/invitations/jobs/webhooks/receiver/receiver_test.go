@@ -21,11 +21,11 @@ func TestSharedIntakeBudget(t *testing.T) {
 	if err := c.ResendDisabled.Encode(false); err != nil {
 		t.Fatal(err)
 	}
-	if err := bearerapi.Run(t.Context(), app.Options(), c, receiver.Mount); !errors.Is(err, bearerapi.ErrConfig) {
+	if err := bearerapi.RunPrepared(t.Context(), app.Options(), c, receiver.Prepare); !errors.Is(err, bearerapi.ErrConfig) {
 		t.Fatalf("no time for ingestion: %v", err)
 	}
 	c.TimeoutMillis++
-	if err := bearerapi.Run(t.Context(), app.Options(), c, receiver.Mount); !errors.Is(err, postgres.ErrConfig) {
+	if err := bearerapi.RunPrepared(t.Context(), app.Options(), c, receiver.Prepare); !errors.Is(err, postgres.ErrConfig) {
 		t.Fatalf("positive ingestion window: %v", err)
 	}
 }

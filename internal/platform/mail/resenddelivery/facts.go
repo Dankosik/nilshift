@@ -1,4 +1,4 @@
-package delivery
+package resenddelivery
 
 import (
 	"context"
@@ -8,9 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/invitations/jobs/resendhook"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/webhook/resendhook"
 )
 
 type Outcome string
@@ -51,10 +51,10 @@ type Observation struct {
 var ErrUnconfirmed = errors.New("resend_delivery_unconfirmed")
 
 func (t Tracker) PrepareStatus(ctx context.Context, deliveryID, emailID string) (Observation, error) {
-	if t.Recipients == nil || !strict.ValidUUID(deliveryID) || emailID == "" {
+	if t.Recipients == nil || t.Retrieve == nil || !strict.ValidUUID(deliveryID) || emailID == "" {
 		return Observation{}, ErrUnconfirmed
 	}
-	email, err := t.Client.Retrieve(ctx, emailID)
+	email, err := t.Retrieve(ctx, emailID)
 	if err != nil {
 		return Observation{}, err
 	}
@@ -98,7 +98,10 @@ func (t Tracker) Prepare(ctx context.Context, pool *pgxpool.Pool, sourceID strin
 	if !t.Recipients.Match(recipient, n.Recipient) {
 		return o, nil
 	}
-	email, err := t.Client.Retrieve(ctx, n.EmailID)
+	if t.Retrieve == nil {
+		return o, nil
+	}
+	email, err := t.Retrieve(ctx, n.EmailID)
 	if err != nil {
 		if !errors.Is(err, mail.ErrPermanent) {
 			o.bindingRecovery = Decision{Outcome: Waiting, Reason: "resend_unavailable"}
@@ -164,7 +167,7 @@ func (o Observation) assessAndHoldLocked(ctx context.Context, tx pgx.Tx, id stri
 	decision := Decision{Outcome: Ready}
 	var writeHold bool
 	switch {
-	case holdReason == "send_conflict":
+	case holdReason == "send_conflict" || holdReason == "tag_conflict" || holdReason == "email_conflict" || holdReason == "recipient_conflict":
 		decision = Decision{Outcome: Blocked, Reason: holdReason}
 	case n.DeliveryID != "" && n.DeliveryID != id:
 		decision, writeHold = Decision{Outcome: Blocked, Reason: "tag_conflict"}, true

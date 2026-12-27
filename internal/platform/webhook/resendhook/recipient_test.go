@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"example.com/backend/examples/invitations/jobs/resendhook"
+	"example.com/backend/internal/platform/webhook/resendhook"
 )
 
 const (

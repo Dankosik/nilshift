@@ -1,0 +1,36 @@
+package schema
+
+import (
+	"io/fs"
+
+	"example.com/backend/internal/platform/mail/migrate"
+	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/webhook/ingest/schema"
+)
+
+func AppProducer(owner string, base, mail migrate.Input, snapshots fs.FS) migrate.Options {
+	plan := mailmigrate.AppProducer(owner, base, mail)
+	plan.Extra = append(plan.Extra, migrate.Input{FS: snapshots, VerifySQL: schema.VerifyRecoverySQL})
+	plan.SchemaVerifySQL = append(plan.SchemaVerifySQL, verifySQL)
+	return plan
+}
+
+const verifySQL = migrate.RuntimeRolesSQL + `
+SELECT bool_or(worker) AND bool_or(NOT worker)
+    AND bool_or(attrelid = 'app.resend_attempts'::regclass AND attname = 'request_witness')
+    AND bool_and(scoped
+        AND has_column_privilege(login, attrelid, attnum, 'SELECT') = worker
+        AND has_column_privilege(login, attrelid, attnum, 'INSERT') =
+            (worker AND CASE attrelid
+                WHEN 'app.resend_attempts'::regclass THEN attname IN ('delivery_id','source_id','recipient','request_witness')
+                WHEN 'app.resend_bindings'::regclass THEN attname IN ('delivery_id','source_id','email_id')
+                ELSE attname IN ('delivery_id','delivered_at') END)
+        AND has_column_privilege(login, attrelid, attnum, 'UPDATE') =
+            (worker AND attrelid = 'app.resend_attempts'::regclass AND attname = 'hold_reason')
+        AND NOT has_column_privilege(login, attrelid, attnum, 'REFERENCES')
+        AND NOT has_table_privilege(login, attrelid, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN'))
+FROM rights CROSS JOIN pg_catalog.pg_attribute
+WHERE attrelid IN (
+    'app.resend_attempts'::regclass, 'app.resend_bindings'::regclass, 'app.mail_delivered'::regclass
+)
+AND attnum > 0 AND NOT attisdropped`
