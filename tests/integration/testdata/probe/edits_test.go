@@ -302,7 +302,7 @@ func TestDeferred(t *testing.T) {
 		status int
 		code   string
 	}{
-		{pgerrcode.CheckViolation, 500, "internal"},
+		{pgerrcode.CheckViolation, 500, "outcome_unknown"},
 		{pgerrcode.SerializationFailure, 503, "unavailable"},
 		{pgerrcode.DeadlockDetected, 503, "unavailable"},
 		{pgerrcode.StatementCompletionUnknown, 500, "outcome_unknown"},

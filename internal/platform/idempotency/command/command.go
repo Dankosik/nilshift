@@ -3,24 +3,19 @@ package command
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
-	"example.com/backend/internal/platform/telemetry/correlation"
 )
+
+var ErrInvalid = errors.New("invalid idempotent command")
 
 type Op[T any] struct {
 	Scope              idempotency.Scope
-	Timeout            time.Duration
-	LogMessage         string
-	Denied             error
-	TimedOut           error
-	Unavailable        error
+	Observation        Observation
 	CheckBeforeLookup  func() error
 	PrepareCandidateTx func(context.Context, pgx.Tx) (T, idempotency.Receipt, error)
 	ApplyWinnerTx      func(context.Context, pgx.Tx, T) error
@@ -28,27 +23,24 @@ type Op[T any] struct {
 }
 
 func Run[T any](parent context.Context, db postgres.Operation, op Op[T]) (T, idempotency.Outcome, error) {
-	ctx, cancel := budget.OperationContext(correlation.WithOperationRef(parent, op.Scope.Ref()), op.Timeout)
+	ctx, cancel := db.OperationContext(parent)
 	defer cancel()
-	value, outcome, err := op.execute(ctx, db)
-	idempotency.RecordOutcome(ctx, op.Scope.Operation, outcome)
-	attrs := []slog.Attr{slog.String("op_outcome", op.logOutcome(outcome, err))}
-	if idempotency.ValidOperation(op.Scope.Operation) {
-		attrs = append(attrs, slog.String("operation", op.Scope.Operation))
-	}
-	slog.LogAttrs(ctx, slog.LevelInfo, op.LogMessage, attrs...)
-	if err != nil {
+	return Observe(ctx, op.Scope, op.Observation, func(ctx context.Context) (T, idempotency.Outcome, error) {
 		var zero T
-		return zero, "", err
-	}
-	return value, outcome, nil
+		if op.CheckBeforeLookup == nil {
+			return zero, "", ErrInvalid
+		}
+		if err := op.CheckBeforeLookup(); err != nil {
+			return zero, "", err
+		}
+		if op.PrepareCandidateTx == nil || op.ApplyWinnerTx == nil || op.Replay == nil || !idempotency.ValidOperation(op.Scope.Operation) {
+			return zero, "", ErrInvalid
+		}
+		return op.execute(ctx, db)
+	})
 }
 
 func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempotency.Outcome, error) {
-	if err := op.CheckBeforeLookup(); err != nil {
-		var zero T
-		return zero, ErrorOutcome(err, op.Denied), err
-	}
 	type result struct {
 		value   T
 		outcome idempotency.Outcome
@@ -64,7 +56,7 @@ func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempote
 		value, err := op.Replay(ctx, conn, saved)
 		return result{value: value, outcome: idempotency.OutcomeReplayed}, true, err
 	}
-	var applyAttempted bool
+	var effectFailed bool
 	got, err := db.Write(ctx, lookup, func(ctx context.Context, tx pgx.Tx) (result, bool, error) {
 		value, candidateReceipt, err := op.PrepareCandidateTx(ctx, tx)
 		if err != nil {
@@ -83,53 +75,18 @@ func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempote
 			_ = db.Observe(ctx, "replay", start, nil)
 			return result{value: winner, outcome: idempotency.OutcomeReplayedRace}, false, nil
 		}
-		applyAttempted = true
 		if err := op.ApplyWinnerTx(ctx, tx, value); err != nil {
+			effectFailed = errors.Is(err, ErrEffectFailed)
 			return result{}, false, err
 		}
 		return result{value: value, outcome: idempotency.OutcomeCreated}, true, nil
 	})
-	if err != nil {
-		got.outcome = ErrorOutcome(err, op.Denied)
-		if got.outcome == "" && applyAttempted {
-			got.outcome = idempotency.OutcomeAborted
-		}
+	if effectFailed {
+		got.outcome = idempotency.OutcomeAborted
 	}
 	return got.value, got.outcome, err
 }
 
-func (op Op[T]) logOutcome(outcome idempotency.Outcome, err error) string {
-	switch {
-	case outcome != "":
-		return string(outcome)
-	case errors.Is(err, op.TimedOut), errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
-	case errors.Is(err, op.Unavailable):
-		return "unavailable"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	default:
-		return "failed"
-	}
-}
-
 func IsOutcomeUnknown(err error) bool {
 	return errors.Is(err, postgres.ErrCommitUnknown) || errors.Is(err, idempotency.ErrUnresolved)
-}
-
-func ErrorOutcome(err, denied error) idempotency.Outcome {
-	switch {
-	case IsOutcomeUnknown(err):
-		return idempotency.OutcomeUnknown
-	case errors.Is(err, idempotency.ErrMismatch):
-		return idempotency.OutcomeMismatch
-	case errors.Is(err, idempotency.ErrInProgress):
-		return idempotency.OutcomeInProgress
-	case denied != nil && errors.Is(err, denied):
-		return idempotency.OutcomeDenied
-	case errors.Is(err, postgres.ErrCommitAborted):
-		return idempotency.OutcomeAborted
-	default:
-		return ""
-	}
 }

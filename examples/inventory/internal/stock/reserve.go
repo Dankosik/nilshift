@@ -13,7 +13,6 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 )
 
 type reserveResult struct {
@@ -31,34 +30,31 @@ func (s Store) Reserve(parent context.Context, actor Actor, req ReserveRequest) 
 	if s.DB == nil {
 		return Reservation{}, "", postgres.ErrTarget
 	}
-	parent = withOperationRef(parent, actor, ActionReserve, req.Key)
-	op, cancel := budget.OperationContext(parent, writeTimeout)
+	db := s.db()
+	op, cancel := db.OperationContext(parent)
 	defer cancel()
-	lookup := func(ctx context.Context, conn *pgx.Conn) (value reserveResult, found bool, lookupErr error) {
-		saved, matched, err := s.lookupReservation(ctx, conn, actor, req)
-		return reserveResult{reservation: saved, outcome: idempotency.OutcomeReplayed}, matched, err
-	}
-	result, err := s.db().Write(op, lookup, func(ctx context.Context, tx pgx.Tx) (value reserveResult, shouldCommit bool, saveErr error) {
-		res, changed, err := ReserveTx(ctx, tx, actor, req, s.Authorize)
-		if err != nil {
-			return reserveResult{}, false, err
+	return command.Observe(op, actor.scope(ActionReserve, req.Key), stockObservation, func(op context.Context) (Reservation, idempotency.Outcome, error) {
+		lookup := func(ctx context.Context, conn *pgx.Conn) (value reserveResult, found bool, lookupErr error) {
+			saved, matched, err := s.lookupReservation(ctx, conn, actor, req)
+			return reserveResult{reservation: saved, outcome: idempotency.OutcomeReplayed}, matched, err
 		}
-		if !changed {
-			return reserveResult{reservation: res, outcome: idempotency.OutcomeReplayedRace}, false, nil
-		}
-		if s.AfterReserve != nil {
-			if err := s.AfterReserve(ctx, tx, res); err != nil {
+		result, err := db.Write(op, lookup, func(ctx context.Context, tx pgx.Tx) (value reserveResult, shouldCommit bool, saveErr error) {
+			res, changed, err := ReserveTx(ctx, tx, actor, req, s.Authorize)
+			if err != nil {
 				return reserveResult{}, false, err
 			}
-		}
-		return reserveResult{reservation: res, outcome: idempotency.OutcomeCreated}, true, nil
+			if !changed {
+				return reserveResult{reservation: res, outcome: idempotency.OutcomeReplayedRace}, false, nil
+			}
+			if s.AfterReserve != nil {
+				if err := s.AfterReserve(ctx, tx, res); err != nil {
+					return reserveResult{}, false, err
+				}
+			}
+			return reserveResult{reservation: res, outcome: idempotency.OutcomeCreated}, true, nil
+		})
+		return result.reservation, result.outcome, err
 	})
-	if err != nil {
-		idempotency.RecordOutcome(parent, string(ActionReserve), command.ErrorOutcome(err, ErrForbidden))
-		return Reservation{}, "", err
-	}
-	idempotency.RecordOutcome(parent, string(ActionReserve), result.outcome)
-	return result.reservation, result.outcome, nil
 }
 
 func ReserveTx(ctx context.Context, tx pgx.Tx, actor Actor, req ReserveRequest, authorize Authorizer) (res Reservation, created bool, err error) {

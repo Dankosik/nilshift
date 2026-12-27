@@ -154,6 +154,9 @@ func TestPaymentReceipt(t *testing.T) {
 		}
 	}
 	refuse(idempotency.ErrMismatch)
+	_, err = admin.Exec(ctx, `UPDATE app.request_receipt SET intent=jsonb_set(intent,'{amount_minor}','9999')`)
+	check(t, err)
+	refuse(idempotency.ErrUnresolved)
 	_, err = admin.Exec(ctx, `UPDATE app.payments SET principal_id=gen_random_uuid()`)
 	check(t, err)
 	refuse(svc.ErrForbidden)
@@ -176,7 +179,7 @@ func TestPaymentReceipt(t *testing.T) {
 		strings.Count(signals, `"op_outcome":"created"`) != 1 ||
 		strings.Count(signals, `"op_outcome":"replayed_race"`) != 1 ||
 		strings.Count(signals, `"op_outcome":"replayed"`) != 2 ||
-		strings.Count(signals, `"op_outcome":"unknown"`) != 2 {
+		strings.Count(signals, `"op_outcome":"unknown"`) != 3 {
 		t.Fatal("expected correlated payment outcomes exactly once per creation, replay and corrupt receipt")
 	}
 }

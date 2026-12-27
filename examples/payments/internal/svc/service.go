@@ -3,8 +3,6 @@ package svc
 import (
 	"cmp"
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"time"
@@ -168,11 +166,7 @@ func (s *Service) StartPayment(parent context.Context, actor Actor, key string, 
 	}
 	return command.Run(parent, s.db(), command.Op[AcceptedPayment]{
 		Scope:       actor.StartPaymentScope(key),
-		Timeout:     writeTimeout,
-		LogMessage:  "payment start",
-		Denied:      ErrForbidden,
-		TimedOut:    ErrDependencyTimeout,
-		Unavailable: ErrDependencyUnavailable,
+		Observation: command.Observation{LogMessage: "payment start", Denied: []error{ErrForbidden}, TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable},
 		CheckBeforeLookup: func() error {
 			if !actor.valid() {
 				return ErrForbidden
@@ -201,7 +195,7 @@ func (s *Service) StartPayment(parent context.Context, actor Actor, key string, 
 				OrderID:       req.OrderID,
 				Status:        api.AcceptedPaymentStatusPending,
 			}
-			candidateReceipt, err := marshalReceipt(req, accepted)
+			candidateReceipt, err := paymentReceipt.Encode(req.storedIntent(), accepted)
 			if err != nil {
 				return AcceptedPayment{}, idempotency.Receipt{}, ErrInvalid
 			}
@@ -280,50 +274,35 @@ func (s *Service) GetPayment(parent context.Context, actor Actor, paymentID stri
 }
 
 func (*Service) replay(ctx context.Context, db idempotency.RowQuerier, actor Actor, saved idempotency.Receipt, req StartRequest) (AcceptedPayment, error) {
-	accepted, err := decodeAcceptedPayment(saved)
-	if err != nil {
-		return AcceptedPayment{}, err
-	}
-	var ownerExists bool
-	err = db.QueryRow(ctx, `SELECT EXISTS (
-		SELECT FROM app.payments
-		WHERE payment_id = $1 AND tenant_id = $2 AND principal_id = $3
-	)`, accepted.PaymentID, actor.TenantID, actor.PrincipalID).Scan(&ownerExists)
-	if err != nil {
-		return AcceptedPayment{}, err
-	}
-	if !ownerExists {
-		return AcceptedPayment{}, ErrForbidden
-	}
-	_, err = saved.Match(func(version int, raw jsontext.Value) (bool, error) {
-		return matchStoredIntent(version, raw, accepted, req)
-	})
-	if err != nil {
-		return AcceptedPayment{}, err
-	}
-	return accepted, nil
-}
-
-func decodeAcceptedPayment(saved idempotency.Receipt) (AcceptedPayment, error) {
-	var accepted AcceptedPayment
-	if saved.ResponseVersion != responseV1 || saved.HTTPStatus != http.StatusAccepted ||
-		json.Unmarshal(saved.Response, &accepted, json.RejectUnknownMembers(true)) != nil ||
-		!strict.ValidUUID(accepted.PaymentID) || !strict.ValidUUID(accepted.ReservationID) ||
+	accepted, err := paymentReceipt.DecodeResponse(saved)
+	if err != nil || !strict.ValidUUID(accepted.PaymentID) || !strict.ValidUUID(accepted.ReservationID) ||
 		accepted.Status != api.AcceptedPaymentStatusPending || (accepted.OrderID != "" && !strict.ValidUUID(accepted.OrderID)) {
 		return AcceptedPayment{}, idempotency.ErrUnresolved
 	}
+	var stored storedIntent
+	err = db.QueryRow(ctx, `SELECT reservation_id, COALESCE(order_id::text,''), amount_minor, currency
+		FROM app.payments WHERE payment_id = $1 AND tenant_id = $2 AND principal_id = $3`,
+		accepted.PaymentID, actor.TenantID, actor.PrincipalID).
+		Scan(&stored.ReservationID, &stored.OrderID, &stored.AmountMinor, &stored.Currency)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AcceptedPayment{}, ErrForbidden
+	}
+	if err != nil {
+		return AcceptedPayment{}, err
+	}
+	orig, err := paymentReceipt.DecodeIntent(saved)
+	if err != nil || orig.ReservationID != accepted.ReservationID || orig.OrderID != accepted.OrderID ||
+		orig.ReservationID != stored.ReservationID || orig.OrderID != "" && orig.OrderID != stored.OrderID ||
+		orig.AmountMinor <= 0 || !payenqueue.ValidCurrency(orig.Currency) || orig.AmountMinor != stored.AmountMinor || orig.Currency != stored.Currency {
+		return AcceptedPayment{}, idempotency.ErrUnresolved
+	}
+	if orig != req.storedIntent() {
+		return AcceptedPayment{}, idempotency.ErrMismatch
+	}
 	return accepted, nil
 }
 
-func matchStoredIntent(version int, raw jsontext.Value, accepted AcceptedPayment, req StartRequest) (bool, error) {
-	var orig storedIntent
-	if version != comparisonV1 || json.Unmarshal(raw, &orig, json.RejectUnknownMembers(true)) != nil ||
-		orig.ReservationID != accepted.ReservationID || orig.OrderID != accepted.OrderID ||
-		orig.AmountMinor <= 0 || !payenqueue.ValidCurrency(orig.Currency) {
-		return false, idempotency.ErrUnresolved
-	}
-	return orig == req.storedIntent(), nil
-}
+var paymentReceipt = idempotency.JSON[storedIntent, AcceptedPayment]{ComparisonVersion: comparisonV1, ResponseVersion: responseV1, HTTPStatus: http.StatusAccepted}
 
 func (req StartRequest) storedIntent() storedIntent {
 	return storedIntent{
@@ -332,24 +311,6 @@ func (req StartRequest) storedIntent() storedIntent {
 		AmountMinor:   req.AmountMinor,
 		Currency:      req.Currency,
 	}
-}
-
-func marshalReceipt(req StartRequest, accepted AcceptedPayment) (idempotency.Receipt, error) {
-	intent, err := json.Marshal(req.storedIntent())
-	if err != nil {
-		return idempotency.Receipt{}, err
-	}
-	resp, err := json.Marshal(accepted)
-	if err != nil {
-		return idempotency.Receipt{}, err
-	}
-	return idempotency.Receipt{
-		ComparisonVersion: comparisonV1,
-		Intent:            intent,
-		ResponseVersion:   responseV1,
-		HTTPStatus:        http.StatusAccepted,
-		Response:          resp,
-	}, nil
 }
 
 func publicStatus(dbStatus paymentstate.Status, markedForReview bool) api.PaymentStatus {

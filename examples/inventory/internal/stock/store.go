@@ -12,9 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
-	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 const (
@@ -235,19 +235,8 @@ func mapStockError(ctx context.Context, err error) postgres.Result {
 	}
 }
 
-func withOperationRef(parent context.Context, actor Actor, action Action, key uuid.UUID) context.Context {
-	if correlation.OperationRef(parent) != "" {
-		return parent
-	}
-	scope := idempotency.Scope{
-		TenantID:    actor.TenantID.String(),
-		PrincipalID: actor.PrincipalID.String(),
-		Operation:   string(action),
-		Key:         key.String(),
-	}
-	ref := scope.Ref()
-	if !correlation.ValidOperationRef(ref) {
-		return parent
-	}
-	return correlation.WithOperationRef(parent, ref)
+var stockObservation = command.Observation{LogMessage: "stock decision", Denied: []error{ErrForbidden}, TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable}
+
+func (actor Actor) scope(action Action, key uuid.UUID) idempotency.Scope {
+	return idempotency.Scope{TenantID: actor.TenantID.String(), PrincipalID: actor.PrincipalID.String(), Operation: string(action), Key: key.String()}
 }

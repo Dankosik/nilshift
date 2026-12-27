@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"uuid"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -11,7 +12,9 @@ import (
 	"example.com/backend/examples/messaging/orders/internal/repository"
 	"example.com/backend/examples/rpc/gen/catalogv1"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 var (
@@ -25,23 +28,42 @@ type Drafts struct {
 	active  sync.Map
 }
 
-func (d *Drafts) Create(ctx context.Context, req repository.Request) (repository.Response, error) {
+func (d *Drafts) Create(ctx context.Context, req repository.Request, canOrder func(uuid.UUID) bool) (repository.Response, error) {
+	scope := idempotency.Scope{TenantID: req.TenantID, PrincipalID: req.PrincipalID, Operation: repository.CreateOperation, Key: req.Key}
+	obs := command.Observation{LogMessage: "create draft", Denied: []error{repository.ErrForbidden}, Unknown: repository.ErrUnknown, Unavailable: repository.ErrUnavailable}
+	result, _, err := command.Observe(ctx, scope, obs, func(ctx context.Context) (repository.Response, idempotency.Outcome, error) {
+		product, ok := strict.ParseUUID(req.Intent.ProductID)
+		if !ok || canOrder == nil || !canOrder(product) {
+			return repository.Response{}, "", repository.ErrForbidden
+		}
+		result, outcome, err := d.create(ctx, req)
+		if mismatch, ok := errors.AsType[*repository.MismatchError](err); ok {
+			if !canOrder(mismatch.SavedProduct) {
+				return repository.Response{}, "", repository.ErrForbidden
+			}
+			return repository.Response{}, "", idempotency.ErrMismatch
+		}
+		return result, outcome, err
+	})
+	return result, err
+}
+
+func (d *Drafts) create(ctx context.Context, req repository.Request) (repository.Response, idempotency.Outcome, error) {
 	if saved, found, err := d.Store.Lookup(ctx, req); err != nil || found {
-		return saved, err
+		return saved, idempotency.OutcomeReplayed, err
 	}
 	if _, present := d.active.LoadOrStore(req, struct{}{}); present {
-		idempotency.RecordOutcome(ctx, repository.CreateOperation, idempotency.OutcomeInProgress)
-		return repository.Response{}, idempotency.ErrInProgress
+		return repository.Response{}, "", idempotency.ErrInProgress
 	}
 	defer d.active.Delete(req)
 	if err := d.offer(ctx, req.Intent); err != nil {
 		if ctx.Err() != nil {
-			return repository.Response{}, ctx.Err()
+			return repository.Response{}, "", ctx.Err()
 		}
 		if saved, found, lookupErr := d.Store.Lookup(ctx, req); lookupErr != nil || found {
-			return saved, lookupErr
+			return saved, idempotency.OutcomeReplayed, lookupErr
 		}
-		return repository.Response{}, err
+		return repository.Response{}, "", err
 	}
 	return d.Store.Save(ctx, req)
 }

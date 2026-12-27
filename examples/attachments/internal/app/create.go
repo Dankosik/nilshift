@@ -4,8 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -20,18 +19,20 @@ import (
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 )
 
-const (
-	comparisonV1 = 1
-	responseV1   = 1
-)
+var uploadReceipt = idempotency.JSON[intent, api.Created]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusCreated}
 
 type intent struct {
-	Ticket string            `json:"ticketId"`
-	File   api.UploadRequest `json:"file"`
+	Ticket string `json:"ticketId"`
+	File   struct {
+		Filename string `json:"filename"`
+		Sha256   string `json:"sha256"`
+		Size     int64  `json:"size"`
+	} `json:"file"`
 }
 
 func (s *server) CreateUpload(w http.ResponseWriter, r *http.Request, ticket api.Identifier, p api.CreateUploadParams) {
@@ -85,8 +86,8 @@ func (s *server) create(parent context.Context, caller identity.Access, a author
 		return api.Created{}, err
 	}
 	created, _, err := command.Run(parent, s.db, command.Op[api.Created]{
-		Scope:   idempotency.Scope{TenantID: a.tenant, PrincipalID: a.account, Operation: "uploads.create", Key: key},
-		Timeout: writeTimeout, LogMessage: "create upload", Denied: hidden,
+		Scope:       idempotency.Scope{TenantID: a.tenant, PrincipalID: a.account, Operation: "uploads.create", Key: key},
+		Observation: command.Observation{LogMessage: "create upload", Denied: []error{hidden, web.StatusError(http.StatusServiceUnavailable), web.StatusError(http.StatusRequestEntityTooLarge)}},
 		CheckBeforeLookup: func() error {
 			if !strict.ValidUUID(a.tenant) || !strict.ValidUUID(a.account) {
 				return hidden
@@ -103,7 +104,7 @@ func (s *server) create(parent context.Context, caller identity.Access, a author
 			}
 			id := uuid.New().String()
 			result := api.Created{UploadID: id, ExpiresAt: now.UTC().Add(s.lifetime), UploadPath: uploadContentPathV1(id)}
-			receipt, err := req.receipt(result)
+			receipt, err := uploadReceipt.Encode(req, result)
 			return result, receipt, err
 		},
 		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, created api.Created) error {
@@ -127,40 +128,52 @@ func (s *server) create(parent context.Context, caller identity.Access, a author
 	return created, err
 }
 
-func (req intent) receipt(result api.Created) (idempotency.Receipt, error) {
-	input, err := json.Marshal(req)
-	if err != nil {
-		return idempotency.Receipt{}, err
-	}
-	response, err := json.Marshal(result)
-	if err != nil {
-		return idempotency.Receipt{}, err
-	}
-	return idempotency.Receipt{
-		ComparisonVersion: comparisonV1, Intent: input,
-		ResponseVersion: responseV1, HTTPStatus: http.StatusCreated, Response: response,
-	}, nil
-}
-
 func (req intent) replay(ctx context.Context, db idempotency.RowQuerier, caller identity.Access, saved idempotency.Receipt) (api.Created, error) {
-	var result api.Created
-	if saved.ResponseVersion != responseV1 || saved.HTTPStatus != http.StatusCreated ||
-		json.Unmarshal(saved.Response, &result, json.RejectUnknownMembers(true)) != nil || !strict.ValidUUID(result.UploadID) ||
+	result, err := uploadReceipt.DecodeResponse(saved)
+	if err != nil || !strict.ValidUUID(result.UploadID) ||
 		result.ExpiresAt.IsZero() || result.UploadPath != uploadContentPathV1(result.UploadID) {
 		return api.Created{}, idempotency.ErrUnresolved
 	}
-	if _, err := status(ctx, db, caller, result.UploadID); err != nil {
-		return api.Created{}, err
+	var stored intent
+	var expected []byte
+	err = db.QueryRow(ctx, "SELECT u.ticket_id,u.display_name,u.expected_size,u.expected_sha256"+uploadJoin,
+		caller.Issuer, caller.Subject, result.UploadID).
+		Scan(&stored.Ticket, &stored.File.Filename, &stored.File.Size, &expected)
+	if err != nil {
+		return api.Created{}, conceal(err)
 	}
-	_, err := saved.Match(func(version int, data jsontext.Value) (bool, error) {
-		var original intent
-		if version != comparisonV1 || json.Unmarshal(data, &original, json.RejectUnknownMembers(true)) != nil || !strict.ValidUUID(original.Ticket) {
-			return false, idempotency.ErrUnresolved
-		}
-		if _, err := validateUploadMetadata(original.File); err != nil {
-			return false, idempotency.ErrUnresolved
-		}
-		return req == original, nil
-	})
-	return result, err
+	stored.File.Sha256 = base64.StdEncoding.EncodeToString(expected)
+	original, err := uploadReceipt.DecodeIntent(saved)
+	if err != nil || !strict.ValidUUID(original.Ticket) || original != stored {
+		return api.Created{}, idempotency.ErrUnresolved
+	}
+	if _, err := validateUploadMetadata(original.File); err != nil {
+		return api.Created{}, idempotency.ErrUnresolved
+	}
+	if req != original {
+		return api.Created{}, idempotency.ErrMismatch
+	}
+	return result, nil
+}
+
+func mapError(ctx context.Context, err error) postgres.Result {
+	switch {
+	case errors.Is(err, idempotency.ErrUnresolved):
+		return postgres.Result{Outcome: "outcome_unknown", Cause: "unresolved", Err: err}
+	case errors.Is(err, idempotency.ErrMismatch):
+		return postgres.Result{Outcome: "mismatch", Cause: "mismatch", Err: err}
+	case errors.Is(err, hidden):
+		return postgres.Result{Outcome: "denied", Cause: "hidden", Err: err}
+	case errors.Is(err, web.StatusError(http.StatusServiceUnavailable)):
+		return postgres.Result{Outcome: "denied", Cause: "admission_closed", Err: err}
+	case errors.Is(err, web.StatusError(http.StatusRequestEntityTooLarge)):
+		return postgres.Result{Outcome: "denied", Cause: "size_limit", Err: err}
+	case errors.Is(err, errUploadExpired):
+		return postgres.Result{Outcome: "conflict", Cause: "expired", Err: err}
+	case errors.Is(err, web.StatusError(http.StatusConflict)):
+		return postgres.Result{Outcome: "conflict", Cause: "state", Err: err}
+	default:
+		_, outcome, cause := postgres.TechnicalOutcome(ctx, err)
+		return postgres.Result{Outcome: outcome, Cause: cause, Err: err}
+	}
 }

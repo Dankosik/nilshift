@@ -6,12 +6,12 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 )
 
 const (
@@ -21,7 +21,7 @@ const (
 
 var (
 	ErrVersionConflict = errors.New("note revision conflict")
-	ErrPayloadMismatch = errors.New("note edit key already used for a different request")
+	ErrPayloadMismatch = idempotency.ErrMismatch
 	ErrInvariant       = errors.New("unexpected note revision")
 	ErrAborted         = errors.New("note edit aborted")
 	ErrTimeout         = errors.New("note edit timed out")
@@ -40,15 +40,25 @@ type EditResult struct {
 }
 
 func (n Notes) Rename(parent context.Context, who Identity, edit Edit) (EditResult, error) {
-	op, cancel := budget.OperationContext(parent, renameBudget)
+	db := n.db()
+	op, cancel := db.OperationContext(parent)
 	defer cancel()
-	result, err := n.db().Write(op, nil, func(ctx context.Context, tx pgx.Tx) (EditResult, bool, error) {
-		member, err := who.LockEditor(ctx, tx)
-		if err != nil {
-			return EditResult{}, false, err
+	scope := idempotency.Scope{TenantID: who.Issuer, PrincipalID: who.Subject, Operation: "notes.rename", Key: edit.Op.String()}
+	obs := command.Observation{LogMessage: "rename note", Denied: []error{ErrPermission}, Unknown: ErrOutcomeUnknown, TimedOut: ErrTimeout, Unavailable: ErrUnavailable}
+	result, _, err := command.Observe(op, scope, obs, func(op context.Context) (EditResult, idempotency.Outcome, error) {
+		result, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (EditResult, bool, error) {
+			member, err := who.LockEditor(ctx, tx)
+			if err != nil {
+				return EditResult{}, false, err
+			}
+			result, err := save(ctx, tx, member, edit)
+			return result, result.Changed, err
+		})
+		outcome := idempotency.OutcomeReplayed
+		if result.Changed {
+			outcome = idempotency.OutcomeCreated
 		}
-		result, err := save(ctx, tx, member, edit)
-		return result, result.Changed, err
+		return result, outcome, err
 	})
 	if err == nil && result.Changed && n.Invalidate != nil {
 		n.Invalidate(op, edit.ID)
@@ -130,7 +140,7 @@ func commitFailure(err error) error {
 	if err == nil {
 		return nil
 	}
-	p, serverError := errors.AsType[*pgconn.PgError](err)
+	_, serverError := errors.AsType[*pgconn.PgError](err)
 	if errors.Is(err, postgres.ErrCommitAborted) {
 		if serverError {
 			return errors.Join(ErrUnavailable, err)
@@ -139,10 +149,6 @@ func commitFailure(err error) error {
 			return err
 		}
 		return errors.Join(ErrAborted, err)
-	}
-	if serverError && p.Code == pgerrcode.CheckViolation && p.SeverityUnlocalized == "ERROR" &&
-		p.SchemaName == "app" && p.TableName == "note" && p.ConstraintName == "note_confirmed" {
-		return ErrAborted
 	}
 	return errors.Join(ErrOutcomeUnknown, err)
 }

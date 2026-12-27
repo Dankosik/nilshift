@@ -2,6 +2,7 @@ package svc
 
 import (
 	"context"
+	"errors"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -15,11 +16,7 @@ import (
 func (inv Invitations) Create(parent context.Context, actor Actor, key, email string) (api.Created, idempotency.Outcome, error) {
 	return command.Run(parent, inv.db(), command.Op[api.Created]{
 		Scope:       actor.InvitationScope(CreateInvitation, key),
-		Timeout:     writeTimeout,
-		LogMessage:  "create invitation",
-		Denied:      ErrForbidden,
-		TimedOut:    ErrDependencyTimeout,
-		Unavailable: ErrDependencyUnavailable,
+		Observation: command.Observation{LogMessage: "create invitation", Denied: []error{ErrForbidden}, TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable},
 		CheckBeforeLookup: func() error {
 			if !actor.valid() || !CanInviteEmail(email) {
 				return ErrForbidden
@@ -31,7 +28,7 @@ func (inv Invitations) Create(parent context.Context, actor Actor, key, email st
 				return api.Created{}, idempotency.Receipt{}, err
 			}
 			created := api.Created{ID: uuid.New().String()}
-			candidateReceipt, err := createReceipt.encode(email, created)
+			candidateReceipt, err := createReceipt.Encode(email, created)
 			return created, candidateReceipt, err
 		},
 		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, created api.Created) error {
@@ -53,7 +50,9 @@ func (inv Invitations) insert(ctx context.Context, tx pgx.Tx, actor Actor, id, e
 		return postgres.ErrTarget
 	}
 	if inv.enqueueDeliveryTx != nil {
-		return inv.enqueueDeliveryTx(ctx, tx, id)
+		if err := inv.enqueueDeliveryTx(ctx, tx, id); err != nil {
+			return errors.Join(command.ErrEffectFailed, err)
+		}
 	}
 	return nil
 }

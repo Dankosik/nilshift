@@ -72,7 +72,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, scope *proc.Scope) 
 	}
 	s := &server{
 		files:  files,
-		db:     uploadBudget().Operation(postgres.Observer{Pool: pool, Message: "attachments postgres"}),
+		db:     uploadBudget().Operation(postgres.Observer{Pool: pool, Message: "attachments postgres", MapError: mapError}),
 		writes: policy(accessScope, "uploads.write"), reads: policy(accessScope),
 		acceptUploads: c.AcceptUploads, lifetime: time.Duration(c.UploadLifetimeSeconds) * time.Second,
 		maxBytes: min(c.MaxBytes, 1<<20),

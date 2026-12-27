@@ -102,7 +102,7 @@ func TestReassignmentAcrossReplicas(t *testing.T) {
 				checkChange(t, got, tickettest.B, "18")
 				apiCheck(t, <-waiter, 409, "version_conflict")
 				checkReassignmentLogs(t, processA, token, "created")
-				checkReassignmentLogs(t, processB, token, "aborted")
+				checkReassignmentLogs(t, processB, token, "failed")
 			}
 			checkAssignments(t, site, tickettest.B, 18, 1)
 			checkAssignmentReceipts(t, site, 1)

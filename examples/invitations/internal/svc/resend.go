@@ -2,7 +2,6 @@ package svc
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"errors"
 	"uuid"
 
@@ -25,11 +24,7 @@ var errResendDisabled = errors.New("invitation resend disabled")
 func (inv Invitations) resend(parent context.Context, actor Actor, key, invitationID string) (ResendAccepted, idempotency.Outcome, error) {
 	return command.Run(parent, inv.db(), command.Op[ResendAccepted]{
 		Scope:       actor.InvitationScope(ResendInvitation, key),
-		Timeout:     writeTimeout,
-		LogMessage:  "resend invitation",
-		Denied:      ErrForbidden,
-		TimedOut:    ErrDependencyTimeout,
-		Unavailable: ErrDependencyUnavailable,
+		Observation: command.Observation{LogMessage: "resend invitation", Denied: []error{ErrForbidden, ErrResendLimited}, TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable},
 		CheckBeforeLookup: func() error {
 			if !actor.valid() || !strict.ValidUUID(invitationID) {
 				return ErrForbidden
@@ -38,7 +33,7 @@ func (inv Invitations) resend(parent context.Context, actor Actor, key, invitati
 		},
 		PrepareCandidateTx: func(context.Context, pgx.Tx) (ResendAccepted, idempotency.Receipt, error) {
 			accepted := ResendAccepted{InvitationID: invitationID, RequestID: uuid.New().String()}
-			candidate, err := resendReceipt.encode(invitationID, accepted)
+			candidate, err := resendReceipt.Encode(invitationID, accepted)
 			return accepted, candidate, err
 		},
 		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, accepted ResendAccepted) error {
@@ -55,21 +50,21 @@ func (inv Invitations) resend(parent context.Context, actor Actor, key, invitati
 			return inv.enqueueMailTx(ctx, tx, notice.Resend(id, accepted.RequestID))
 		},
 		Replay: func(ctx context.Context, db idempotency.RowQuerier, saved idempotency.Receipt) (ResendAccepted, error) {
-			accepted, err := resendReceipt.decodeResponse(saved)
+			accepted, err := resendReceipt.DecodeResponse(saved)
 			if err != nil || !strict.ValidUUID(accepted.InvitationID) || !strict.ValidUUID(accepted.RequestID) {
 				return ResendAccepted{}, idempotency.ErrUnresolved
 			}
-			if err := authorizeReplay(ctx, db, actor, ResendInvitation, accepted.InvitationID); err != nil {
+			if _, err := authorizeReplay(ctx, db, actor, ResendInvitation, accepted.InvitationID); err != nil {
 				return ResendAccepted{}, err
 			}
-			_, err = saved.Match(func(version int, intent jsontext.Value) (bool, error) {
-				original, err := decodeIntentV1(version, intent)
-				if err != nil || original != accepted.InvitationID {
-					return false, idempotency.ErrUnresolved
-				}
-				return original == invitationID, nil
-			})
-			return accepted, err
+			original, err := resendReceipt.DecodeIntent(saved)
+			if err != nil || original != accepted.InvitationID {
+				return ResendAccepted{}, idempotency.ErrUnresolved
+			}
+			if original != invitationID {
+				return ResendAccepted{}, idempotency.ErrMismatch
+			}
+			return accepted, nil
 		},
 	})
 }

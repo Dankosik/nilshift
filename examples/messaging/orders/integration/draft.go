@@ -29,7 +29,7 @@ func Save(ctx context.Context, pool *pgxpool.Pool, key string) error {
 		return err
 	}
 	store := Store{Pool: pool, Inserter: client}
-	_, err = store.Save(ctx, Request{
+	_, _, err = store.Save(ctx, Request{
 		TenantID:    "10000000-0000-4000-8000-000000000001",
 		PrincipalID: "20000000-0000-4000-8000-000000000001",
 		Key:         key,

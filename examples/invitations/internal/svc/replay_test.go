@@ -65,7 +65,7 @@ func TestReplayRejectsCorruptReceipts(t *testing.T) {
 	authorizedRow := scanInvitationRow(invID, email, teamID, actorID, false)
 	revokedRow := scanInvitationRow(invID, email, teamID, actorID, true)
 
-	valid, err := createReceipt.encode(email, api.Created{ID: invID})
+	valid, err := createReceipt.Encode(email, api.Created{ID: invID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +107,7 @@ func TestReplayRejectsCorruptReceipts(t *testing.T) {
 		{"non_string_intent_number", func(r *idempotency.Receipt) { r.Intent = jsontext.Value(`123`) }},
 		{"non_string_intent_object", func(r *idempotency.Receipt) { r.Intent = jsontext.Value(`{"email":"alex@example.test"}`) }},
 		{"empty_string_intent", func(r *idempotency.Receipt) { r.Intent = jsontext.Value(`""`) }},
+		{"wrong_email", func(r *idempotency.Receipt) { r.Intent = jsontext.Value(`"different@example.test"`) }},
 	} {
 		t.Run("corrupt_intent/"+tc.name, func(t *testing.T) {
 			r := valid
