@@ -24,7 +24,7 @@ func Attach[T any](life *proc.Scope, pool *pgxpool.Pool, p Profile[T]) (Submit[T
  AND (SELECT bool_and(has_column_privilege('app.export_runs',col,'INSERT'))
  FROM unnest(ARRAY[` + schema.ProducerInsertColumns + `]) col)`
 	return AttachWithInsert[GenerateArgs](life, pool, p, access, func(ctx context.Context, tx pgx.Tx, id string, jobID int64, actor Actor, version int64, filter T) error {
-		raw, err := p.encodeInput(filter)
+		raw, err := p.EncodeInput(filter)
 		if err != nil {
 			return err
 		}

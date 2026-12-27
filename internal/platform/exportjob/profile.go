@@ -28,7 +28,7 @@ type input[T any] struct {
 	ResultTTLMicros int64 `json:"lifetime_us"`
 }
 
-func (p Profile[T]) encodeInput(filter T) ([]byte, error) {
+func (p Profile[T]) EncodeInput(filter T) ([]byte, error) {
 	raw, err := json.Marshal(input[T]{Filter: filter, ResultTTLMicros: p.ResultTTL.Microseconds()})
 	if err != nil || len(raw) > maxInputBytes {
 		return nil, postgres.ErrTarget

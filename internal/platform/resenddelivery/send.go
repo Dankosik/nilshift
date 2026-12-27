@@ -3,7 +3,6 @@ package resenddelivery
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -114,7 +113,7 @@ func (t Tracker) bindReceiptOrCancelTx(ctx context.Context, tx pgx.Tx, deliveryI
 		WHERE delivery_id=$1 FOR UPDATE`, deliveryID).Scan(&existing); err != nil {
 		return err
 	}
-	if r.Provider == resend.ProviderName && !strings.ContainsAny(r.MessageID, " @") && (existing == "" || existing == r.MessageID) {
+	if r.Provider == resend.ProviderName && resendhook.ValidEmailID(r.MessageID) && (existing == "" || existing == r.MessageID) {
 		ok, err := bind(ctx, tx, deliveryID, t.Recipients.SourceID(), r.MessageID)
 		if err != nil || ok {
 			return err

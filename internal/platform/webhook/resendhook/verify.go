@@ -79,6 +79,10 @@ func (e *Endpoint) Verify(headers http.Header, body []byte) (Notice, error) {
 	return n, err
 }
 
+func ValidEmailID(id string) bool {
+	return strict.CleanBounded(id, 256) && !strings.ContainsAny(id, " @")
+}
+
 func (r *Recipients) delivery(body []byte) (Delivery, error) {
 	var event struct {
 		CreatedAt time.Time `json:"created_at"`
@@ -94,8 +98,7 @@ func (r *Recipients) delivery(body []byte) (Delivery, error) {
 		return Delivery{}, ErrIncompatible
 	}
 	data := event.Data
-	if !strict.CleanBounded(data.EmailID, 256) || strings.ContainsAny(data.EmailID, " @") ||
-		len(data.To) != 1 || len(data.CC) != 0 || len(data.BCC) != 0 {
+	if !ValidEmailID(data.EmailID) || len(data.To) != 1 || len(data.CC) != 0 || len(data.BCC) != 0 {
 		return Delivery{}, ErrIncompatible
 	}
 	tag, present := data.Tags[mail.DeliveryIDTag]
