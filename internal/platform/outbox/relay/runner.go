@@ -24,12 +24,12 @@ type Config struct {
 }
 
 type Runner struct {
-	Owner       string
-	ServiceName string
-	CheckAccess func(context.Context, *pgxpool.Pool) error
-	Prepare     worker.Prepare
-	Authorize   func(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) error
-	Register    func(*Worker) *jobs.Registry
+	Owner        string
+	ServiceName  string
+	CheckAccess  func(context.Context, *pgxpool.Pool) error
+	BeforeIntake worker.BeforeIntake
+	Authorize    func(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) error
+	Register     func(*Worker) *jobs.Registry
 }
 
 func SingleQueue(maxWorkers int) func(*Worker) *jobs.Registry {
@@ -72,20 +72,20 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 				runErr = client.DrainAfterRun(runCtx, runErr)
 			}
 		}()
-		prepare := func(startup context.Context, ready func(context.Context) bool) error {
+		beforeIntake := func(startup context.Context, ready func(context.Context) bool) error {
 			var err error
 			client, err = jetstream.Open(startup, cfg.JetStream)
-			if err != nil || r.Prepare == nil {
+			if err != nil || r.BeforeIntake == nil {
 				return err
 			}
-			return r.Prepare(startup, ready)
+			return r.BeforeIntake(startup, ready)
 		}
 		publish := func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
 			return client.Publish(ctx, stream, msg)
 		}
 		return r.runJobs(runCtx, pool, publish, jobs.Runner{
-			Prepare: prepare,
-			Ready:   func(context.Context) bool { return client.Conn.IsConnected() },
+			BeforeIntake: beforeIntake,
+			Ready:        func(context.Context) bool { return client.Conn.IsConnected() },
 		})
 	})
 	if errors.Is(err, worker.ErrStartup) {
@@ -105,14 +105,14 @@ func (r Runner) RunWithPublisher(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ctx = worker.WithStartupTimeout(ctx, worker.StartupTimeout)
-	startup, cancel := worker.StartupContext(ctx)
-	err := r.checkStartupAccess(ctx, startup, pool)
+	runCtx := worker.WithStartupBudget(ctx, worker.StartupTimeout)
+	startup, cancel := worker.StartupContext(runCtx)
+	err := r.checkStartupAccess(runCtx, startup, pool)
 	cancel()
 	if err != nil {
 		return err
 	}
-	return r.runJobs(ctx, pool, publish, jobs.Runner{Prepare: r.Prepare})
+	return r.runJobs(runCtx, pool, publish, jobs.Runner{BeforeIntake: r.BeforeIntake})
 }
 
 func (r Runner) runJobs(

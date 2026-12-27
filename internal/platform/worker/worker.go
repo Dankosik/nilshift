@@ -43,7 +43,7 @@ type Options struct {
 
 type startupDeadline struct{}
 
-func WithStartupTimeout(ctx context.Context, timeout time.Duration) context.Context {
+func WithStartupBudget(ctx context.Context, timeout time.Duration) context.Context {
 	if timeout <= 0 {
 		timeout = StartupTimeout
 	}
@@ -69,8 +69,8 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		return configerr.ErrAssembly
 	}
 
-	ctx = WithStartupTimeout(ctx, opts.StartupTimeout)
-	startup, cancelStartup := StartupContext(ctx)
+	runCtx := WithStartupBudget(ctx, opts.StartupTimeout)
+	startup, cancelStartup := StartupContext(runCtx)
 	defer cancelStartup()
 	var telCfg telemetry.Config
 	if opts.Telemetry != nil {
@@ -78,7 +78,7 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 	}
 	tel, err := telemetry.Start(startup, opts.ServiceName, telCfg)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := runCtx.Err(); ctxErr != nil {
 			return ctxErr
 		}
 		if errors.Is(err, telemetry.ErrConfig) {
@@ -105,14 +105,14 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		if errors.Is(err, postgres.ErrConfig) {
 			return fmt.Errorf("%w: %w", ErrConfig, err)
 		}
-		return classifyStartupError(ctx, startup, err)
+		return classifyStartupError(runCtx, startup, err)
 	}
 	var stopPoolMetrics func()
 	closePool = func() {
 		if stopPoolMetrics != nil {
 			stopPoolMetrics()
 		}
-		closeCtx, done := context.WithTimeout(context.WithoutCancel(ctx), poolCloseTimeout)
+		closeCtx, done := context.WithTimeout(context.WithoutCancel(runCtx), poolCloseTimeout)
 		defer done()
 		_ = postgres.ClosePool(closeCtx, pool)
 	}
@@ -120,19 +120,19 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 
 	if opts.CheckAccess != nil {
 		if err := opts.CheckAccess(startup, pool); err != nil {
-			return classifyStartupError(ctx, startup, err)
+			return classifyStartupError(runCtx, startup, err)
 		}
 	}
 	if err := startup.Err(); err != nil {
-		return classifyStartupError(ctx, startup, err)
+		return classifyStartupError(runCtx, startup, err)
 	}
 	cancelStartup()
-	if err := ctx.Err(); err != nil {
+	if err := runCtx.Err(); err != nil {
 		return err
 	}
 	started = true
-	service.LogRuntime(ctx, "worker")
-	return run(ctx, pool)
+	service.LogRuntime(runCtx, "worker")
+	return run(runCtx, pool)
 }
 
 func classifyStartupError(parent, startup context.Context, err error) error {

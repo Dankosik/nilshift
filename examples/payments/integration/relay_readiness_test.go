@@ -62,7 +62,7 @@ func TestPaymentsRelayReadiness(t *testing.T) {
 		}
 		return checkMode(ctx, pool)
 	}
-	r.Prepare = func(startup context.Context, ready func(context.Context) bool) error {
+	r.BeforeIntake = func(startup context.Context, ready func(context.Context) bool) error {
 		if deadline, ok := startup.Deadline(); !ok || !deadline.Equal(accessDeadline) {
 			return errors.New("River startup did not share the mode check deadline")
 		}

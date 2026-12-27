@@ -33,8 +33,8 @@ type Runner struct {
 	checkSettlementAccess func(context.Context, *pgxpool.Pool) error
 }
 
-func (r *Runner) Run(ctx context.Context, prepare worker.Prepare) error {
-	return jobs.Runner{CheckAccess: r.checkAccess, Prepare: prepare}.Run(ctx, r.pool, r.Registry)
+func (r *Runner) Run(ctx context.Context, beforeIntake worker.BeforeIntake) error {
+	return jobs.Runner{CheckAccess: r.checkAccess, BeforeIntake: beforeIntake}.Run(ctx, r.pool, r.Registry)
 }
 
 func (r *Runner) checkAccess(ctx context.Context) error {

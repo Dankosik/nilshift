@@ -120,9 +120,9 @@ func checkWorkerAccess(ctx context.Context, pool *pgxpool.Pool, periodic bool) e
 }
 
 type Runner struct {
-	CheckAccess func(context.Context) error
-	Ready       func(context.Context) bool
-	Prepare     worker.Prepare
+	CheckAccess  func(context.Context) error
+	Ready        func(context.Context) bool
+	BeforeIntake worker.BeforeIntake
 }
 
 func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
@@ -234,8 +234,8 @@ func running(stopped <-chan struct{}) bool {
 
 func (runner Runner) preflight(ctx context.Context, access func(context.Context) error, ready func(context.Context) bool) error {
 	err := access(ctx)
-	if err == nil && ctx.Err() == nil && runner.Prepare != nil {
-		err = runner.Prepare(ctx, ready)
+	if err == nil && ctx.Err() == nil && runner.BeforeIntake != nil {
+		err = runner.BeforeIntake(ctx, ready)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

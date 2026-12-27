@@ -264,7 +264,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		prepared := make(chan func(context.Context) bool, 1)
-		runner := jobs.Runner{Prepare: func(_ context.Context, signal func(context.Context) bool) error {
+		runner := jobs.Runner{BeforeIntake: func(_ context.Context, signal func(context.Context) bool) error {
 			prepared <- signal
 			return nil
 		}}
@@ -357,7 +357,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		defer cancel()
 		check(t, jobs.CheckBaseWorkerAccess(ctx, pool))
 		var ready func(context.Context) bool
-		runner := jobs.Runner{Prepare: func(startup context.Context, signal func(context.Context) bool) error {
+		runner := jobs.Runner{BeforeIntake: func(startup context.Context, signal func(context.Context) bool) error {
 			ready = signal
 			if signal(startup) {
 				t.Fatal("ready before client.Start")

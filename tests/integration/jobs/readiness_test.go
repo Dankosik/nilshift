@@ -26,7 +26,7 @@ func (e *telemetryEnv) testReadiness(t *testing.T) {
 	jobID := e.insertJob(t, startupJobArgs{}, testQueue, 1, "", "")
 	refused := errors.New("transport unavailable")
 	var ready func(context.Context) bool
-	runner := jobs.Runner{Prepare: func(ctx context.Context, signal func(context.Context) bool) error {
+	runner := jobs.Runner{BeforeIntake: func(ctx context.Context, signal func(context.Context) bool) error {
 		ready = signal
 		if signal(ctx) {
 			t.Fatal("ready during preparation")
@@ -51,9 +51,9 @@ func (e *telemetryEnv) testReadiness(t *testing.T) {
 	t.Run("start_deadline", func(t *testing.T) {
 		release := lockTableExclusive(t, e.c, "app.river_queue")
 		defer release()
-		ctx := worker.WithStartupTimeout(t.Context(), time.Second)
+		ctx := worker.WithStartupBudget(t.Context(), time.Second)
 		var before func(context.Context) bool
-		runner := jobs.Runner{Prepare: func(_ context.Context, signal func(context.Context) bool) error {
+		runner := jobs.Runner{BeforeIntake: func(_ context.Context, signal func(context.Context) bool) error {
 			before = signal
 			return nil
 		}}
@@ -76,11 +76,11 @@ func (e *telemetryEnv) testReadiness(t *testing.T) {
 
 func startRunner(t *testing.T, pool *pgxpool.Pool, runner jobs.Runner, registry *jobs.Registry) func(context.Context) bool {
 	t.Helper()
-	run, stop := context.WithCancel(worker.WithStartupTimeout(t.Context(), 2*time.Second))
+	run, stop := context.WithCancel(worker.WithStartupBudget(t.Context(), 2*time.Second))
 	startup, cancelStartup := worker.StartupContext(run)
 	defer cancelStartup()
 	prepared := make(chan func(context.Context) bool, 1)
-	runner.Prepare = func(startup context.Context, ready func(context.Context) bool) error {
+	runner.BeforeIntake = func(startup context.Context, ready func(context.Context) bool) error {
 		if ready(startup) {
 			return errors.New("ready before Start")
 		}

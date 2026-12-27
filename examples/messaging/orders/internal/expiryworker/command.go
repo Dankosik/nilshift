@@ -17,11 +17,11 @@ func Main(register func(river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry) {
 	})
 }
 
-func Run(ctx context.Context, pool *pgxpool.Pool, register func(river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry, prepare worker.Prepare) error {
+func Run(ctx context.Context, pool *pgxpool.Pool, register func(river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry, beforeIntake worker.BeforeIntake) error {
 	if register == nil || pool == nil {
 		return jobs.ErrRegistry
 	}
 	w := &Worker{Pool: pool}
-	runner := jobs.Runner{CheckAccess: w.CheckPermissions, Prepare: prepare}
+	runner := jobs.Runner{CheckAccess: w.CheckPermissions, BeforeIntake: beforeIntake}
 	return runner.Run(ctx, pool, register(w))
 }

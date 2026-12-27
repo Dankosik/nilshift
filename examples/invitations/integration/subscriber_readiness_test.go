@@ -34,7 +34,7 @@ func TestEventMailSubscriberReadiness(t *testing.T) {
 		Stream: contract.Stream, Subject: contract.Created.Subject,
 		CheckAccess: mailsub.CheckAccess,
 		Apply:       func(string) (inbox.Handler, error) { return mailsub.NewApply() },
-		Prepare: func(_ context.Context, ready func(context.Context) bool) error {
+		BeforeIntake: func(_ context.Context, ready func(context.Context) bool) error {
 			probes <- ready
 			return nil
 		},

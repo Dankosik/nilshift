@@ -11,7 +11,7 @@ import (
 	"example.com/backend/internal/platform/worker"
 )
 
-func RunLocal(ctx context.Context, cfg *service.LocalConfig, run func(context.Context, worker.Prepare) error) error {
+func RunLocal(ctx context.Context, cfg *service.LocalConfig, run func(context.Context, worker.BeforeIntake) error) error {
 	if run == nil {
 		return worker.ErrConfig
 	}

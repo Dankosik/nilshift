@@ -62,7 +62,7 @@ func RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
 }
 
 func Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender,
-	conn *grpc.ClientConn, maxWorkers int, prepareTimeout, sendTimeout time.Duration, prepare process.Prepare,
+	conn *grpc.ClientConn, maxWorkers int, prepareTimeout, sendTimeout time.Duration, beforeIntake process.BeforeIntake,
 ) error {
 	if conn == nil {
 		return jobs.ErrRegistry
@@ -78,7 +78,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender,
 		SendTimeout:    sendTimeout,
 	}
 	return mailworker.Run(ctx, w, maxWorkers, jobs.Runner{
-		Ready:   func(probe context.Context) bool { return rpcclient.Ready(probe, conn) },
-		Prepare: prepare,
+		Ready:        func(probe context.Context) bool { return rpcclient.Ready(probe, conn) },
+		BeforeIntake: beforeIntake,
 	}, nil)
 }

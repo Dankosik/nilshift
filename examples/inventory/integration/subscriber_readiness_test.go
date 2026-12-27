@@ -25,7 +25,7 @@ func TestInventorySubscriberReadiness(t *testing.T) {
 		Owner: "inventory", ServiceName: "inventory-subscriber",
 		Stream: subscriber.Stream, Subject: subscriber.PaymentOutcome.Subject,
 		CheckAccess: subscriber.CheckStockAccess, Apply: subscriber.NewConsumerApply,
-		Prepare: func(_ context.Context, ready func(context.Context) bool) error {
+		BeforeIntake: func(_ context.Context, ready func(context.Context) bool) error {
 			probes <- ready
 			return nil
 		},

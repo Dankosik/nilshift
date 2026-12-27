@@ -34,7 +34,7 @@ func TestInvitationRelayReadiness(t *testing.T) {
 	defer cancel()
 	r := relayworker.Relay()
 	prepared := make(chan func(context.Context) bool, 1)
-	r.Prepare = func(startup context.Context, ready func(context.Context) bool) error {
+	r.BeforeIntake = func(startup context.Context, ready func(context.Context) bool) error {
 		if ready(startup) {
 			return errors.New("relay ready before River start")
 		}

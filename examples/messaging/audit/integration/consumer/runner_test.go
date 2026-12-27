@@ -309,7 +309,7 @@ func (e *runnerEnv) testIteratorStartup(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	spec := e.baseSpec
 	var ready func(context.Context) bool
-	spec.Prepare = func(startup context.Context, probe func(context.Context) bool) error {
+	spec.BeforeIntake = func(startup context.Context, probe func(context.Context) bool) error {
 		ready = probe
 		if ready(startup) {
 			t.Fatal("ready after bind, before opening iterator")
@@ -348,7 +348,7 @@ func (e *runnerEnv) testReadiness(t *testing.T) {
 		}
 	}
 	probes := make(chan func(context.Context) bool, 1)
-	spec.Prepare = func(startup context.Context, probe func(context.Context) bool) error {
+	spec.BeforeIntake = func(startup context.Context, probe func(context.Context) bool) error {
 		if d, ok := startup.Deadline(); !ok || !d.Equal(deadline) || probe(startup) {
 			return errors.New("reset startup deadline or ready before iterator")
 		}
@@ -492,7 +492,7 @@ func (e *runnerEnv) testClosedClient(t *testing.T) {
 	check(t, err)
 	client, sub := subscriber(t, e.broker)
 	stopped := false
-	s.OnStart = func() (func(), error) {
+	s.OnIteratorOpen = func() (func(), error) {
 		client.Conn.Close()
 		return func() { stopped = true }, nil
 	}

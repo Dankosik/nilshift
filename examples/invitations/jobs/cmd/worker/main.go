@@ -34,11 +34,11 @@ func main() {
 		Postgres:   func(c *config) postgres.Config { return c.Postgres },
 		Telemetry:  func(c *config) *telemetry.Config { return c.Telemetry },
 		Run: func(ctx context.Context, pool *pgxpool.Pool, c config) error {
-			return workerhttp.RunLocal(ctx, c.Diagnostics, func(life context.Context, bind worker.Prepare) error {
+			return workerhttp.RunLocal(ctx, c.Diagnostics, func(life context.Context, bindDiagnostics worker.BeforeIntake) error {
 				return (resendworker.Local{
-					CheckAccess: prepare.CheckSourceAccess,
-					PrepareTx:   prepare.Prepare,
-					Prepare:     bind,
+					CheckAccess:  prepare.CheckSourceAccess,
+					PrepareTx:    prepare.Prepare,
+					BeforeIntake: bindDiagnostics,
 				}).RunWithConfig(life, pool, c.Config)
 			})
 		},

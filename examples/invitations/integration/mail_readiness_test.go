@@ -60,7 +60,7 @@ func TestMailDiagnosticsLostDuringDispatch(t *testing.T) {
 	var stopping atomic.Bool
 	waiting := make(chan struct{}, 2)
 	local := s.mailWorker
-	local.Prepare = func(startup context.Context, checkReady func(context.Context) bool) error {
+	local.BeforeIntake = func(startup context.Context, checkReady func(context.Context) bool) error {
 		ready = checkReady
 		server, err := web.New(cfg.Server(), http.NotFoundHandler(), web.WithReady(ready))
 		if err != nil {

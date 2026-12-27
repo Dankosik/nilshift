@@ -189,7 +189,7 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 				return nil
 			}}
 			started, stopped := false, false
-			subscriber.OnStart = func() (func(), error) {
+			subscriber.OnIteratorOpen = func() (func(), error) {
 				started = true
 				return func() {
 					if tc.iter.stopped {

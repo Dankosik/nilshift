@@ -49,13 +49,13 @@ func (c Config) Validate() error {
 }
 
 type Subscriber struct {
-	Owner       string
-	ServiceName string
-	Stream      string
-	Subject     string
-	CheckAccess func(context.Context, *pgxpool.Pool) error
-	Apply       func(logicalConsumer string) (inbox.Handler, error)
-	Prepare     worker.Prepare
+	Owner        string
+	ServiceName  string
+	Stream       string
+	Subject      string
+	CheckAccess  func(context.Context, *pgxpool.Pool) error
+	Apply        func(logicalConsumer string) (inbox.Handler, error)
+	BeforeIntake worker.BeforeIntake
 }
 
 func (s Subscriber) Main(defaultConfig string) {
@@ -150,15 +150,15 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 			runErr = errors.Join(runErr, worker.ErrDrainTimeout)
 		}
 	}()
-	if s.Prepare != nil && startup.Err() == nil {
-		if err := s.Prepare(startup, signal.Ready); err != nil {
+	if s.BeforeIntake != nil && startup.Err() == nil {
+		if err := s.BeforeIntake(startup, signal.Ready); err != nil {
 			return classifyStartupError(runCtx, startup, err)
 		}
 	}
 	if err := startup.Err(); err != nil {
 		return classifyStartupError(runCtx, startup, err)
 	}
-	subscriber.OnStart = func() (func(), error) {
+	subscriber.OnIteratorOpen = func() (func(), error) {
 		if err := startup.Err(); err != nil {
 			return nil, classifyStartupError(runCtx, startup, err)
 		}

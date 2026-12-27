@@ -36,8 +36,8 @@ func ValidSubscriptionName(name string) bool {
 }
 
 type Subscriber struct {
-	pool    *pgxpool.Pool
-	OnStart func() (stop func(), err error)
+	pool           *pgxpool.Pool
+	OnIteratorOpen func() (stop func(), err error)
 }
 
 func NewSubscriber(ctx context.Context, pool *pgxpool.Pool) (*Subscriber, error) {
@@ -89,8 +89,8 @@ func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsu
 		return ErrPull
 	}
 	defer iter.Stop()
-	if s.OnStart != nil {
-		stop, err := s.OnStart()
+	if s.OnIteratorOpen != nil {
+		stop, err := s.OnIteratorOpen()
 		if err != nil {
 			return err
 		}

@@ -5,7 +5,7 @@ import (
 	"sync"
 )
 
-type Prepare func(startup context.Context, ready func(context.Context) bool) error
+type BeforeIntake func(startup context.Context, ready func(context.Context) bool) error
 
 type Readiness struct {
 	mu      sync.Mutex

@@ -30,7 +30,7 @@ type Local struct {
 	PrepareTx        func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
 	BeforeMarkSentTx func(ctx context.Context, tx pgx.Tx, deliveryID string, receipt mail.Receipt) error
 	Register         func(context.Context, *jobs.Registry, int) error
-	Prepare          worker.Prepare
+	BeforeIntake     worker.BeforeIntake
 }
 
 func (l Local) valid() bool {
@@ -82,7 +82,7 @@ func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Se
 		SendTimeout:      sendTimeout,
 	}
 	return mailworker.Run(ctx, w, maxWorkers, jobs.Runner{
-		CheckAccess: func(check context.Context) error { return l.CheckAccess(check, pool) },
-		Prepare:     l.Prepare,
+		CheckAccess:  func(check context.Context) error { return l.CheckAccess(check, pool) },
+		BeforeIntake: l.BeforeIntake,
 	}, l.Register)
 }

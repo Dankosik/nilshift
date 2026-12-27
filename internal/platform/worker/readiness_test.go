@@ -85,13 +85,13 @@ func TestWorkerSharesStartupBudget(t *testing.T) {
 	}
 }
 
-func TestStartupTimeoutDoesNotLimitProcessOrRenew(t *testing.T) {
+func TestStartupBudgetDoesNotLimitProcessOrRenew(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		run := worker.WithStartupTimeout(t.Context(), time.Second)
+		run := worker.WithStartupBudget(t.Context(), time.Second)
 		first, cancel := worker.StartupContext(run)
 		defer cancel()
 		<-first.Done()
-		next, stop := worker.StartupContext(worker.WithStartupTimeout(run, time.Minute))
+		next, stop := worker.StartupContext(worker.WithStartupBudget(run, time.Minute))
 		defer stop()
 		if !errors.Is(next.Err(), context.DeadlineExceeded) || run.Err() != nil {
 			t.Fatalf("startup = %v, process = %v", next.Err(), run.Err())

@@ -32,8 +32,8 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, runner jobs.Runner,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ctx = worker.WithStartupTimeout(ctx, worker.StartupTimeout)
-	startup, cancel := worker.StartupContext(ctx)
+	runCtx := worker.WithStartupBudget(ctx, worker.StartupTimeout)
+	startup, cancel := worker.StartupContext(runCtx)
 	checkDelivery := func(check context.Context) error {
 		if runner.CheckAccess != nil {
 			if err := runner.CheckAccess(check); err != nil {
@@ -60,9 +60,9 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, runner jobs.Runner,
 	}
 	defer stop()
 	return jobs.Runner{
-		Prepare: runner.Prepare,
+		BeforeIntake: runner.BeforeIntake,
 		Ready: func(probe context.Context) bool {
 			return checkDelivery(probe) == nil && (runner.Ready == nil || runner.Ready(probe))
 		},
-	}.Run(ctx, w.Pool, r)
+	}.Run(runCtx, w.Pool, r)
 }
