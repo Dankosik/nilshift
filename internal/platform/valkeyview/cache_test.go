@@ -451,3 +451,39 @@ func TestCacheWarningCauses(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidCopyWarningCauses(t *testing.T) {
+	var logs bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(service.NewLogger(&logs))
+	for _, tc := range []struct {
+		cause    string
+		payload  string
+		validate bool
+	}{
+		{"decode", `{"id":"private-value","title":"invalid"}`, false},
+		{"validation", `{"id":1,"title":"private-value"}`, true},
+	} {
+		t.Run(tc.cause, func(t *testing.T) {
+			logs.Reset()
+			f := setup(t)
+			f.hook.values["private-key"] = tc.payload
+			validated := false
+			value, lookup := valkeyview.JSON[card](f.client, time.Second).Get(t.Context(), "private-key", func(card) error {
+				validated = true
+				return errors.New("private-error")
+			})
+			if value != (card{}) || lookup != sharedread.Refill || validated != tc.validate {
+				t.Fatalf("value=%+v lookup=%v validated=%v", value, lookup, validated)
+			}
+			var event map[string]any
+			if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+				t.Fatalf("expected one warning: %v", err)
+			}
+			if event["level"] != "WARN" || event["msg"] != "valkey" || event["command"] != "get" ||
+				event["outcome"] != "invalid" || event["cause"] != tc.cause || strings.Contains(logs.String(), "private-") {
+				t.Fatalf("unexpected cache warning: %s", logs.String())
+			}
+		})
+	}
+}

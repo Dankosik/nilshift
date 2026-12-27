@@ -12,6 +12,7 @@ import (
 
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/redis"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/sharedread"
 	"example.com/backend/internal/platform/valkeyview"
 )
@@ -36,9 +37,17 @@ func TestAttach(t *testing.T) {
 		if _, err := valkeyview.Attach(life, &redis.Config{}, timeouts); !errors.Is(err, redis.ErrConfig) {
 			t.Fatalf("invalid client %v", err)
 		}
-		for _, invalid := range []valkeyview.Timeouts{{Get: 0, Write: time.Second}, {Get: time.Second, Write: -1}} {
-			if _, err := valkeyview.Attach(life, c, invalid); !errors.Is(err, sharedread.ErrConfig) {
-				t.Error("bad command timeout accepted")
+		for _, tc := range []struct {
+			timeouts valkeyview.Timeouts
+			field    string
+		}{
+			{valkeyview.Timeouts{}, "Get"},
+			{valkeyview.Timeouts{Get: time.Second, Write: -1}, "Write"},
+		} {
+			_, err := valkeyview.Attach(life, c, tc.timeouts)
+			want := configerr.Detail{Component: "valkeyview", Field: tc.field, Reason: "out_of_range"}
+			if detail, ok := configerr.Details(err); !ok || detail != want || !errors.Is(err, sharedread.ErrConfig) {
+				t.Errorf("invalid %s timeout: %v", tc.field, err)
 			}
 		}
 		var err error
@@ -48,8 +57,19 @@ func TestAttach(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := valkeyview.JSON[int](client, 0).Check(); !errors.Is(err, sharedread.ErrConfig) {
-		t.Fatalf("ttl: %v", err)
+	missing := valkeyview.JSON[int](new(valkeyview.Client), 0).Check()
+	if _, diagnosed := configerr.Details(missing); diagnosed || !errors.Is(missing, sharedread.ErrConfig) {
+		t.Errorf("missing client: %v", missing)
+	}
+	want := configerr.Detail{Component: "valkeyview", Field: "TTL", Reason: "invalid"}
+	for _, ttl := range []time.Duration{0, time.Millisecond + time.Nanosecond} {
+		err := valkeyview.JSON[int](client, ttl).Check()
+		if detail, ok := configerr.Details(err); !ok || detail != want || !errors.Is(err, sharedread.ErrConfig) {
+			t.Errorf("invalid TTL %s: %v", ttl, err)
+		}
+	}
+	if err := valkeyview.JSON[int](client, time.Millisecond).Check(); err != nil {
+		t.Errorf("minimum TTL: %v", err)
 	}
 	if err := r.CheckAccess(t.Context()); err != nil {
 		t.Fatalf("offline cache affected readiness: %v", err)

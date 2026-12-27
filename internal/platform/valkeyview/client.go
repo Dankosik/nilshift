@@ -10,8 +10,11 @@ import (
 
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/redis"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/sharedread"
 )
+
+var configuration = configerr.New("valkeyview")
 
 type Timeouts struct {
 	Get   time.Duration
@@ -28,8 +31,11 @@ func Attach(life *proc.Scope, cfg *redis.Config, timeouts Timeouts) (*Client, er
 	if cfg == nil {
 		return nil, nil //nolint:nilnil // An omitted cache disables remote copies.
 	}
-	if timeouts.Get <= 0 || timeouts.Write <= 0 {
-		return nil, sharedread.ErrConfig
+	if timeouts.Get <= 0 {
+		return nil, errors.Join(sharedread.ErrConfig, configuration.Field("Get", configerr.OutOfRange))
+	}
+	if timeouts.Write <= 0 {
+		return nil, errors.Join(sharedread.ErrConfig, configuration.Field("Write", configerr.OutOfRange))
 	}
 	raw, err := redis.NewClient(*cfg)
 	if err != nil {
@@ -54,8 +60,11 @@ func JSON[V any](c *Client, ttl time.Duration) sharedread.Copies[V] {
 }
 
 func (c copies[V]) Check() error {
-	if c.raw == nil || c.ttl < time.Millisecond || c.ttl%time.Millisecond != 0 {
+	if c.raw == nil {
 		return sharedread.ErrConfig
+	}
+	if c.ttl < time.Millisecond || c.ttl%time.Millisecond != 0 {
+		return errors.Join(sharedread.ErrConfig, configuration.Field("TTL", configerr.Invalid))
 	}
 	return nil
 }
@@ -81,8 +90,12 @@ func (c copies[V]) Get(parent context.Context, raw string, validate func(V) erro
 		}
 	}()
 	var decoded V
-	if json.Unmarshal(data, &decoded, json.RejectUnknownMembers(true)) != nil || validate(decoded) != nil {
-		recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheInvalid})
+	if json.Unmarshal(data, &decoded, json.RejectUnknownMembers(true)) != nil {
+		recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheInvalid, cause: "decode"})
+		return value, sharedread.Refill
+	}
+	if validate(decoded) != nil {
+		recordCommand(parent, "get", elapsed, cacheSignal{outcome: cacheInvalid, cause: "validation"})
 		return value, sharedread.Refill
 	}
 	recordCommand(parent, "get", elapsed, cacheSignal{outcome: "hit"})
