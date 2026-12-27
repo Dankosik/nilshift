@@ -21,8 +21,8 @@ import (
 	browserconfirm "example.com/backend/examples/browser-confirm"
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
-	identitytest "example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -74,6 +74,7 @@ func TestAuthentication(t *testing.T) {
 	t.Run("SSOReturnAndGracefulDegradationWithoutEndSession", s.testSSOReturnAndGracefulDegradationWithoutEndSession)
 	t.Run("InvalidBackchannelLogoutCannotChangeASession", s.testInvalidBackchannelLogoutCannotChangeASession)
 	t.Run("BackchannelRevokesOnlyMatchingSessionsEvenOnRetry", s.testBackchannelRevokesOnlyMatchingSessionsEvenOnRetry)
+	t.Run("SiteBodyLimits", s.testSiteBodyLimits)
 	t.Run("BackchannelRevokesConcurrentSameSIDRelogin", s.testBackchannelRevokesConcurrentSameSIDRelogin)
 	t.Run("BackchannelBeforeSessionInsert", s.testBackchannelBeforeSessionInsert)
 	t.Run("LogoutRejectsAmbiguousCredentials", s.testLogoutRejectsAmbiguousCredentials)
@@ -88,9 +89,8 @@ func (s authSuite) setup(t *testing.T) *fixture {
 
 func (s authSuite) setupProvider(t *testing.T, idp *identitytest.Provider) *fixture {
 	t.Helper()
-	pool := identitytest.Pool(t, s.dsn)
-	identitytest.Apply(t, pool,
-		"internal/platform/identity/browser/schema.sql",
+	pool := pgtest.Pool(t, s.dsn)
+	pgtest.Apply(t, pool, "internal/platform/identity/browser/schema.sql",
 		"examples/browser-confirm/schema/migrations/00001_browser_confirm.sql")
 	f := &fixture{pool: pool, idp: idp, cfg: browser.Config{
 		Origin: origin, ClientID: "invitations-web", Audience: "invitations-api",

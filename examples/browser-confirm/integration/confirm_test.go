@@ -28,10 +28,10 @@ import (
 	"example.com/backend/internal/platform/browserapi"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
-	"example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -65,6 +65,9 @@ func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(rolePool.Close)
+	if err := rolePool.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
 	server, _ := testSite(t, rolePool, nil, nil)
 	ready := func() bool {
 		w := httptest.NewRecorder()
@@ -122,24 +125,22 @@ func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 }
 
 func TestEmployeeMatchRequiresExactPair(t *testing.T) {
-	pool := identitytest.Pool(t, pgtest.Start(t).AdminDSN("postgres"))
-	identitytest.Apply(t, pool, schemaSQL)
+	pool := pgtest.Pool(t, pgtest.Start(t).AdminDSN("postgres"))
+	pgtest.Apply(t, pool, schemaSQL)
 	ctx := t.Context()
 	const issuer = "https://id.example/realms/invitations"
 	id := uuid.New()
 	if _, err := pool.Exec(ctx, "INSERT INTO employees(account_id, issuer, subject) VALUES ($1, $2, 'Employee')", id, issuer); err != nil {
 		t.Fatal(err)
 	}
-	resolve := svc.Employees(pool)
-	for _, login := range []bool{true, false} {
-		for _, pair := range [][2]string{{issuer + "/other", "Employee"}, {issuer, "employee"}, {issuer, "new-customer"}} {
-			if got, err := resolve(ctx, browser.AccountQuery{Issuer: pair[0], Subject: pair[1], Provision: login}); !errors.Is(err, browser.ErrForbidden) || got != uuid.Nil() {
-				t.Fatalf("unlinked pair %q on login=%v returned %s, %v", pair, login, got, err)
-			}
+	resolve := svc.Employees(pool).Lookup
+	for _, pair := range [][2]string{{issuer + "/other", "Employee"}, {issuer, "employee"}, {issuer, "new-customer"}} {
+		if got, err := resolve(ctx, browser.Identity{Issuer: pair[0], Subject: pair[1]}); !errors.Is(err, pgx.ErrNoRows) || got != uuid.Nil() {
+			t.Fatalf("unlinked pair %q returned %s, %v", pair, got, err)
 		}
-		if got, err := resolve(ctx, browser.AccountQuery{Issuer: issuer, Subject: "Employee", Provision: login}); err != nil || got != id {
-			t.Fatalf("linked pair on login=%v returned %s, %v", login, got, err)
-		}
+	}
+	if got, err := resolve(ctx, browser.Identity{Issuer: issuer, Subject: "Employee"}); err != nil || got != id {
+		t.Fatalf("linked pair returned %s, %v", got, err)
 	}
 	var count int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM employees").Scan(&count); err != nil || count != 1 {
@@ -148,14 +149,14 @@ func TestEmployeeMatchRequiresExactPair(t *testing.T) {
 	if _, err := pool.Exec(ctx, "ALTER TABLE employees RENAME TO unavailable"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := resolve(ctx, browser.AccountQuery{Issuer: issuer, Subject: "Employee", Provision: true}); err == nil || errors.Is(err, browser.ErrForbidden) || got != uuid.Nil() {
+	if got, err := resolve(ctx, browser.Identity{Issuer: issuer, Subject: "Employee"}); err == nil || errors.Is(err, pgx.ErrNoRows) || got != uuid.Nil() {
 		t.Fatalf("missing table was not reported as a storage error, got %s, %v", got, err)
 	}
 }
 
 const origin = "https://app.example.com"
 
-func testSite(t *testing.T, pool *pgxpool.Pool, accounts browser.Accounts, configure func(*pgxpool.Config)) (*web.Server, *identitytest.Provider) {
+func testSite(t *testing.T, pool *pgxpool.Pool, accounts *browser.Accounts, configure func(*pgxpool.Config)) (*web.Server, *identitytest.Provider) {
 	t.Helper()
 	const scope = "invitations.write"
 	idp := identitytest.New(t, "invitations-web", "invitations-api", scope)
@@ -182,9 +183,6 @@ func testSite(t *testing.T, pool *pgxpool.Pool, accounts browser.Accounts, confi
 		}
 		return server, idp
 	}
-	if accounts == nil {
-		accounts = svc.Employees(pool)
-	}
 	handlerPool := pool
 	if configure != nil {
 		hCfg := pool.Config()
@@ -200,11 +198,14 @@ func testSite(t *testing.T, pool *pgxpool.Pool, accounts browser.Accounts, confi
 	}
 
 	site := browserapi.Site{
-		Accounts:    func(*pgxpool.Pool) browser.Accounts { return accounts },
+		Accounts:    svc.Employees,
 		CheckAccess: svc.CheckAccess,
 		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, c service.Server) error {
 			return handler.Mount(mux, svc.New(handlerPool, c.MaxBytes))
 		},
+	}
+	if accounts != nil {
+		site.Accounts = func(*pgxpool.Pool) browser.Accounts { return *accounts }
 	}
 	server, err := site.Local(c, cfg, trust, pool)
 	if err != nil {
@@ -216,55 +217,13 @@ func testSite(t *testing.T, pool *pgxpool.Pool, accounts browser.Accounts, confi
 func TestInvitationsReadyAndConfirmBoundaries(t *testing.T) {
 	cluster := pgtest.Start(t)
 	dsn := cluster.AdminDSN("postgres")
-	setupServer := func(t *testing.T, accounts browser.Accounts, configure func(*pgxpool.Config)) (http.Handler, *identitytest.Provider, *pgxpool.Pool) {
+	setupServer := func(t *testing.T, accounts *browser.Accounts, configure func(*pgxpool.Config)) (http.Handler, *identitytest.Provider, *pgxpool.Pool) {
 		t.Helper()
-		pool := identitytest.Pool(t, dsn)
-		identitytest.Apply(t, pool, auth+"schema.sql", schemaSQL)
+		pool := pgtest.Pool(t, dsn)
+		pgtest.Apply(t, pool, auth+"schema.sql", schemaSQL)
 		server, idp := testSite(t, pool, accounts, configure)
 		return server, idp, pool
 	}
-	login := func(t *testing.T, api http.Handler, idp *identitytest.Provider) *http.Cookie {
-		t.Helper()
-		w := httptest.NewRecorder()
-		api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, origin+"/auth/login", http.NoBody))
-		if w.Code != http.StatusFound {
-			t.Fatalf("login returned %d", w.Code)
-		}
-		cb := idp.Authorize(t, w.Header().Get("Location"), "employee", "sid-1")
-		cbReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, cb, http.NoBody)
-		for _, c := range w.Result().Cookies() {
-			cbReq.AddCookie(c)
-		}
-		w = httptest.NewRecorder()
-		api.ServeHTTP(w, cbReq)
-		if w.Code != http.StatusSeeOther {
-			t.Fatalf("callback returned %d", w.Code)
-		}
-		var sess *http.Cookie
-		for _, c := range w.Result().Cookies() {
-			if c.Name == identity.SessionCookie && c.Value != "" {
-				sess = c
-			}
-		}
-		if sess == nil {
-			t.Fatal("missing session cookie")
-		}
-		sReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, origin+"/auth/session", http.NoBody)
-		sReq.AddCookie(sess)
-		w = httptest.NewRecorder()
-		api.ServeHTTP(w, sReq)
-		if w.Code != http.StatusOK {
-			t.Fatalf("session returned %d", w.Code)
-		}
-		var view struct {
-			AccountID uuid.UUID `json:"accountId"`
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.AccountID == uuid.Nil() {
-			t.Fatalf("invalid session body %q (%v)", w.Body.String(), err)
-		}
-		return sess
-	}
-
 	t.Run("readiness", func(t *testing.T) {
 		api, _, pool := setupServer(t, nil, nil)
 		w := httptest.NewRecorder()
@@ -308,7 +267,7 @@ func TestInvitationsReadyAndConfirmBoundaries(t *testing.T) {
 		if _, err := pool.Exec(ctx, "INSERT INTO employees VALUES ($1, $2, 'employee')", id, idp.Issuer); err != nil {
 			t.Fatal(err)
 		}
-		sess := login(t, server, idp)
+		sess := idp.Login(t, server, origin, "employee", "sid-1")
 		confirm := func(ctx context.Context) *httptest.ResponseRecorder {
 			r := httptest.NewRequestWithContext(ctx, http.MethodPost, origin+"/v1/confirm", strings.NewReader(`{"value":5}`))
 			r.Header.Set("Origin", origin)
@@ -400,7 +359,7 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold_confirmation();
 		if _, err := pool.Exec(t.Context(), "INSERT INTO employees(account_id, issuer, subject) VALUES ($1, $2, 'employee')", uuid.New(), idp.Issuer); err != nil {
 			t.Fatal(err)
 		}
-		sess := login(t, api, idp)
+		sess := idp.Login(t, api, origin, "employee", "sid-1")
 		if _, err := pool.Exec(t.Context(), "ALTER TABLE confirmations RENAME TO confirmations_offline"); err != nil {
 			t.Fatal(err)
 		}
@@ -425,10 +384,10 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold_confirmation();
 
 	t.Run("deleted-employee-fk", func(t *testing.T) {
 		ghostID := uuid.New()
-		api, idp, _ := setupServer(t, func(context.Context, browser.AccountQuery) (uuid.UUID, error) {
+		api, idp, _ := setupServer(t, &browser.Accounts{Lookup: func(context.Context, browser.Identity) (uuid.UUID, error) {
 			return ghostID, nil
-		}, nil)
-		sess := login(t, api, idp)
+		}}, nil)
+		sess := idp.Login(t, api, origin, "employee", "sid-1")
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, origin+"/v1/confirm", strings.NewReader(`{"value":5}`))
 		r.Header.Set("Origin", origin)
 		r.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -453,7 +412,7 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hold_confirmation();
 		if _, err := pool.Exec(t.Context(), "INSERT INTO employees(account_id, issuer, subject) VALUES ($1, $2, 'employee')", uuid.New(), idp.Issuer); err != nil {
 			t.Fatal(err)
 		}
-		sess := login(t, api, idp)
+		sess := idp.Login(t, api, origin, "employee", "sid-1")
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		tracer.cancel = stop

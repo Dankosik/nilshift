@@ -25,6 +25,7 @@ type Options struct {
 }
 
 type Site struct {
+	Home        http.Handler
 	Accounts    func(*pgxpool.Pool) browser.Accounts
 	CheckAccess func(context.Context, *pgxpool.Pool) error
 	Mount       func(*http.ServeMux, *pgxpool.Pool, service.Server) error
@@ -103,5 +104,32 @@ func (s Site) server(c service.Server, cfg browser.Config, trust *identity.Trust
 	if err := s.Mount(mux, pool, c); err != nil {
 		return nil, err
 	}
-	return web.New(c, auth.Handler(mux), options...)
+	productLimit := c.MaxBytes
+	c.MaxBytes = max(productLimit, browser.BackchannelMaxBytes)
+	protected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = http.MaxBytesReader(w, r.Body, productLimit)
+		}
+		mux.ServeHTTP(w, r)
+	})
+	handler := auth.Handler(protected)
+	if s.Home != nil {
+		handler = withHome(s.Home, handler)
+	}
+	return web.New(c, handler, options...)
+}
+
+func withHome(home, protected http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.EscapedPath() == "/" {
+			r.Pattern = "GET /{$}"
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			if web.NoBody(w, r) {
+				home.ServeHTTP(w, r)
+			}
+			return
+		}
+		protected.ServeHTTP(w, r)
+	})
 }

@@ -21,9 +21,10 @@ import (
 
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
-	identitytest "example.com/backend/tests/fixtures/oidc"
+	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
 
@@ -45,8 +46,8 @@ type sessionTest struct {
 
 func (s authSuite) newSessionTest(t *testing.T) sessionTest {
 	t.Helper()
-	pool := identitytest.Pool(t, s.dsn)
-	identitytest.Apply(t, pool, "internal/platform/identity/browser/schema.sql")
+	pool := pgtest.Pool(t, s.dsn)
+	pgtest.Apply(t, pool, "internal/platform/identity/browser/schema.sql")
 	p := identitytest.New(t, "portal", "api", "write")
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
@@ -82,13 +83,13 @@ func (f sessionTest) withPool(t *testing.T, cfg *pgxpool.Config) *sessionReplica
 		t.Fatal(err)
 	}
 	t.Cleanup(trust.Close)
-	srv, err := browser.New(f.cfg, trust, pool, func(_ context.Context, q browser.AccountQuery) (uuid.UUID, error) {
+	srv, err := browser.New(f.cfg, trust, pool, browser.Accounts{Lookup: func(_ context.Context, q browser.Identity) (uuid.UUID, error) {
 		if q.Issuer != f.provider.Issuer || q.Subject != "employee" {
 			t.Error("session identity changed")
 			return uuid.Nil(), browser.ErrForbidden
 		}
 		return f.account, nil
-	})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}

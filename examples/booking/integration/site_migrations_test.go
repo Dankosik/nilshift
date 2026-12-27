@@ -50,9 +50,10 @@ func TestSiteMigrations(t *testing.T) {
 	client, err := pgxpool.New(ctx, cluster.DSN("booking_app"))
 	check(t, err)
 	defer client.Close()
+	check(t, client.Ping(ctx))
 	e := openSite(t, client)
 	expect(t, e.site, get(t, "/readyz", nil), http.StatusOK)
-	session := sessionCookie(t, expect(t, e.site, callback(t, e.site, e.provider, "device-a"), http.StatusSeeOther))
+	session := e.provider.Login(t, e.site, origin, subject, "device-a")
 	account(t, e.site, session)
 	for _, grant := range []string{"INSERT (subject) ON app.customers", "SELECT ON app.office_staff", "DELETE ON app.identity_sessions", "INSERT ON app.identity_session_revocations"} {
 		_, err = admin.Exec(ctx, "REVOKE "+grant+" FROM booking_app")
