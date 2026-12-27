@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/demo"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/jobs"
@@ -343,7 +343,7 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	if _, err := stripepay.Worker(ctx, worker, cfg, transport, nil); err == nil {
 		t.Fatal("events without publication allowed")
 	}
-	registry, err := stripepay.Worker(ctx, worker, cfg, transport, jobregistry.StripePublication)
+	registry, err := stripepay.Worker(ctx, worker, cfg, transport, outcome.Publication)
 	check(t, err)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, worker, registry) })
 	select {

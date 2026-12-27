@@ -152,7 +152,7 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 	if _, err := stripenotice.Register(ctx, f.worker, cfg, transport, nil); err == nil {
 		t.Fatal("local worker admitted to events")
 	}
-	f.serve(t, jobregistry.StripePublication, transport)
+	f.serve(t, outcome.Publication, transport)
 	awaitRetry := func(attempt int, reason string) {
 		t.Helper()
 		pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.webhook_events e

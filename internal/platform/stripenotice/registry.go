@@ -12,6 +12,7 @@ import (
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/webhook/ingest"
@@ -21,15 +22,13 @@ import (
 
 func Command(publish stripepay.Publication) jobs.Command[stripepay.ReconcileConfig] {
 	return jobs.Command[stripepay.ReconcileConfig]{
-		Owner:     paymentstate.StripeOwner,
-		Postgres:  func(c *stripepay.ReconcileConfig) postgres.Config { return c.Postgres },
-		Telemetry: func(c *stripepay.ReconcileConfig) *telemetry.Config { return c.Telemetry },
-		Run: func(ctx context.Context, pool *pgxpool.Pool, c stripepay.ReconcileConfig) error {
-			r, err := Register(ctx, pool, c, nil, publish)
-			if err != nil {
-				return err
-			}
-			return jobs.Run(ctx, pool, r)
+		Owner:          paymentstate.StripeOwner,
+		Postgres:       func(c *stripepay.ReconcileConfig) postgres.Config { return c.Postgres },
+		Telemetry:      func(c *stripepay.ReconcileConfig) *telemetry.Config { return c.Telemetry },
+		StartupTimeout: 10 * time.Second,
+		Prepare:        func(_ context.Context, c *stripepay.ReconcileConfig, life *proc.Scope) error { return c.Prepare(life) },
+		Assemble: func(ctx context.Context, pool *pgxpool.Pool, c stripepay.ReconcileConfig, _ *proc.Scope) (*jobs.Registry, error) {
+			return Register(ctx, pool, c, nil, publish)
 		},
 	}
 }
@@ -51,12 +50,11 @@ func Register(parent context.Context, pool *pgxpool.Pool, c stripepay.ReconcileC
 		return nil, err
 	}
 	source := stripe.Source{AccountID: c.AccountID, Scope: paymentstate.StripeWebhookScope}
-	reader, err := stripepay.NewReader(ctx, source, c.ReadKeyFile, transport)
+	reader, err := c.Reader(ctx, transport)
 	if err != nil {
 		return nil, err
 	}
 	w := worker{pool: pool, source: source, reader: reader, settle: settle}
-	payworker.RegisterStripeMaintenance(r)
 	jobs.Register(r, ingest.Queue, maxWorkers, river.WorkFunc(w.work))
-	return r, nil
+	return payworker.CompleteStripe(r), nil
 }

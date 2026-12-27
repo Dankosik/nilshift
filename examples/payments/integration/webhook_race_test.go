@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
@@ -120,7 +120,7 @@ func TestStripeReconciliationRechecksBinding(t *testing.T) {
 }
 
 func TestStripeNoticeSettlement(t *testing.T) {
-	for mode, publish := range map[string]stripepay.Publication{"local": nil, "events": jobregistry.StripePublication} {
+	for mode, publish := range map[string]stripepay.Publication{"local": nil, "events": outcome.Publication} {
 		t.Run(mode, func(t *testing.T) {
 			f := stripeWebhook(t, publish != nil)
 			if publish == nil {

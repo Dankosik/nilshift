@@ -23,7 +23,7 @@ import (
 	"example.com/backend/examples/inventory"
 	inventoryevents "example.com/backend/examples/inventory/events"
 	"example.com/backend/examples/inventory/events/subscriber"
-	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/events/outcome"
 	striperelay "example.com/backend/examples/payments/events/stripe/relay"
 	"example.com/backend/examples/payments/stripe/webhook"
 	"example.com/backend/internal/platform/inbox/runner"
@@ -54,7 +54,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	var publish stripepay.Publication
 	plan := payments.StripeLocalMigrations()
 	if events {
-		publish = jobregistry.StripePublication
+		publish = outcome.Publication
 		plan = payments.StripeEventsMigrations()
 	}
 	f := stripeBeforeRecovery(t, plan)
