@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-const MaxTokenLength = 1024
-
 const formatVersion = 1
 
 var (
@@ -21,12 +19,16 @@ var (
 )
 
 type Codec[P, C any] struct {
-	keys []cipher.AEAD
+	keys           []cipher.AEAD
+	maxTokenLength int
 }
 
-func New[P, C any](issueKey []byte, readKeys ...[]byte) (*Codec[P, C], error) {
-	c := &Codec[P, C]{}
-	for _, key := range append([][]byte{issueKey}, readKeys...) {
+func New[P, C any](maxTokenLength int, keys ...[]byte) (*Codec[P, C], error) {
+	if maxTokenLength <= 0 || len(keys) == 0 {
+		return nil, ErrConfig
+	}
+	c := &Codec[P, C]{maxTokenLength: maxTokenLength}
+	for _, key := range keys {
 		if len(key) != 32 || [32]byte(key) == [32]byte{} {
 			return nil, ErrConfig
 		}
@@ -67,7 +69,7 @@ func (c *Codec[P, C]) Issue(position P, binding C, expiresAt time.Time) (string,
 		return "", ErrConfig
 	}
 	raw, ok := encode(payload[P]{Version: formatVersion, ExpiresAt: expiresAt.UTC(), Position: position})
-	if !ok || expiresAt.IsZero() || len(raw) > base64.RawURLEncoding.DecodedLen(MaxTokenLength)-c.keys[0].Overhead() {
+	if !ok || expiresAt.IsZero() || base64.RawURLEncoding.EncodedLen(len(raw)+c.keys[0].Overhead()) > c.maxTokenLength {
 		return "", ErrIssue
 	}
 	sealed := c.keys[0].Seal(nil, nil, raw, aad) //nolint:gosec // G407: NewGCMWithRandomNonce generates the nonce and requires nil here.
@@ -79,7 +81,7 @@ func (c *Codec[P, C]) Open(token string, binding C) (P, error) {
 	if c == nil || len(c.keys) == 0 {
 		return zero, ErrConfig
 	}
-	if len(token) > MaxTokenLength {
+	if len(token) > c.maxTokenLength {
 		return zero, ErrInvalid
 	}
 	sealed, err := base64.RawURLEncoding.DecodeString(token)

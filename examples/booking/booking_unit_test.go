@@ -127,7 +127,6 @@ func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 		server, err := web.New(
 			service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096},
 			mux,
-			web.WithNoStore(),
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -273,7 +272,6 @@ func TestCreateReservationHandlerFailsClosedWithoutCaller(t *testing.T) {
 	server, err := web.New(
 		service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096},
 		mux,
-		web.WithNoStore(),
 	)
 	if err != nil {
 		t.Fatal(err)

@@ -38,7 +38,7 @@ func TestUploadProblemsReachClientAndTelemetry(t *testing.T) {
 				problem(r.Context(), w, tc.err)
 			})
 			cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 256, MaxConcurrent: 1}
-			server, err := web.New(cfg.Server(), mux, web.WithNoStore())
+			server, err := web.New(cfg.Server(), mux)
 			if err != nil {
 				t.Fatal(err)
 			}

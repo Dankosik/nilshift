@@ -565,6 +565,31 @@ func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
 	}
 }
 
+func TestListenerFailureStopsWorker(t *testing.T) {
+	cfg := service.LocalConfig{Profile: "local", ListenOn: freeLocalAddr(t), TimeoutMillis: 1000, MaxBytes: 256, MaxConcurrent: 1}
+	srv, err := New(LocalServer(cfg), http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	life, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	listener, done, err := srv.Start(life, t.Context(), stop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrServe) || !errors.Is(context.Cause(life), ErrServe) {
+			t.Fatalf("listener failure: server=%v worker=%v", err, context.Cause(life))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server waited for cancellation after listener failure")
+	}
+}
+
 func TestServeBoundReturnsErrServeOnStuckHandler(t *testing.T) {
 	prevLogger := slog.Default()
 	slog.SetDefault(service.NewLogger(&syncServeLogBuffer{}))
