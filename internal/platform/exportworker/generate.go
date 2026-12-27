@@ -26,8 +26,11 @@ func (w Workers[A, R, T]) Generate(ctx context.Context, job *river.Job[A]) error
 	work, stop := postgres.WorkContext(ctx, 2*time.Second)
 	defer stop()
 	a, err := w.claim(work, job)
-	if err != nil || a.generation == 0 {
+	if err != nil {
 		return w.resolve(ctx, a, "claim", err)
+	}
+	if a.generation == 0 {
+		return nil
 	}
 	result, err := capture(work, w.Profile.MaxResultBytes, w.Snapshot, a.actor, a.filter)
 	if err != nil {

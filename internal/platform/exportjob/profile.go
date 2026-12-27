@@ -28,6 +28,14 @@ type input[T any] struct {
 	ResultTTLMicros int64 `json:"lifetime_us"`
 }
 
+func (p Profile[T]) encodeInput(filter T) ([]byte, error) {
+	raw, err := json.Marshal(input[T]{Filter: filter, ResultTTLMicros: p.ResultTTL.Microseconds()})
+	if err != nil || len(raw) > maxInputBytes {
+		return nil, postgres.ErrTarget
+	}
+	return raw, nil
+}
+
 func (p Profile[T]) Restore(intentVersion int64, raw []byte) (T, time.Duration, error) {
 	var zero T
 	if !p.Valid() || intentVersion != p.IntentVersion || len(raw) > maxInputBytes {
