@@ -51,7 +51,8 @@ For mixed queues, reuse the bounded operation for one exact queue and kind. The 
 3. **Choose a process runner.** The runner owns strict configuration loading, redacted diagnostics and signal handling ([ADR 012](decisions/012-runtime.md)).
    * For loopback HTTP, supply the service name, default configuration path and route registration. Handlers receive the configured limits. No database or identity provider is required.
    * For a Bearer API backed by PostgreSQL, supply the service settings and base scope, validate product settings and mount routes using the application pool. Supply a startup schema check and a storage access check that runs at startup and on every readiness probe. The runner owns identity trust. As you acquire each extra resource, register its cleanup immediately, then its access check. This lets the runner unwind even a partially built service.
-   * For a portal, publish a contract containing only the selected operations. Use a protected HTTP process with managed peer connections. An owner that serves only RPC checks the permissions of those methods. A dedicated source can run with read access to a single projection.
+   * For a [portal](architecture/delegated-portals.md), publish a contract containing only the selected operations. Use a protected HTTP process with managed peer connections. An owner that serves only RPC checks the permissions of those methods. A dedicated source can run with [read access to a single projection](operations/reader.md).
+   * For local gateways, attach each peer when it opens. The process may start while a required peer is down, but readiness must reflect that outage. For service-only RPC, allow specific workload identities and methods, including the health check. Verify the TLS material before opening a pool.
    * For a browser application, supply the public HTTPS origin, identity provider, client secret, session lifetimes, cookie keys and account policy. Decide explicitly whether a new identity may create an account. Test established sessions and account revocation during a login outage.
    * Prepare local material before connecting. Give each resource one owner. Register checks for required dependencies only. The runner stops admission, drains handlers and waits for autonomous work before it releases clients or closes the pool. A failed drain requires process exit. Never close those clients in an outer deferred call.
 4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. Supply the product operation, the error mapping and the success writer. Only one path writes a response.
@@ -62,7 +63,7 @@ Size admission limits, worker concurrency and connection pools against the servi
 
 Provision logins separately from the service release. Keep a single ordered sequence of embedded migration snapshots. Create the tables before granting access and install the queue schema before the first queue grant. Pair each selected profile with its schema and role checks. Add the product's own checks for business columns, constraints and access. Run the migrator again with no pending changes and verify that a missing grant still fails. Use a forward migration to correct a released database.
 
-For example, an exhibition editor needs permission to change a reviewed title, record a receipt and enqueue a notice in one transaction. A visitor process needs only the public projection. The mail worker rechecks the recipient's eligibility and needs its own sending credentials. Keep those credentials out of both web processes.
+For example, an exhibition editor needs permission to change a reviewed title, record a receipt and enqueue a notice in one transaction. A visitor process needs only the public projection. The mail worker rechecks the recipient's eligibility and needs its own sending credentials. Keep those credentials out of both web processes. Supply both plain text and HTML when rendering the notice.
 
 ### Choose the display read path
 
@@ -95,7 +96,7 @@ Each replica has an independent budget. New and restarted replicas can start wit
 
 ### Delegate one unary RPC on behalf of a user
 
-At startup, bind the exchange target to the owner's endpoint, expected TLS name and generated client. Keep the audience in the exchange configuration. Verify that only the intended owner can present that TLS identity. The process owns readiness, draining and connection cleanup.
+At startup, bind the exchange target to the owner's endpoint, expected TLS name and generated client. Keep the audience in the exchange configuration. Verify that only the intended owner can present that TLS identity. The process owns readiness, draining and connection cleanup. Choose the [evidence required for a delegated command](architecture/delegated-commands.md) before mapping failures.
 
 For writes, require the HTTP timeout to exceed the sum of the portal's response reserve and the owner's write reserve. The configured RPC timeout must also exceed the owner's reserve. Measure both stages under load. Token exchange and the RPC share the remaining HTTP budget, so a slow exchange can still leave too little time.
 
@@ -116,6 +117,8 @@ Define the operation, saved response status, intent and response format versions
 Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, prepare the response and receipt in the transaction without writing business data. The runner elects a single writer. That writer rechecks mutable permissions and object access in the transaction, then checks whether the feature is enabled before consuming quota. Commit the receipt, quota change, business data and required work together or roll them all back.
 
 Choose the obligation when assembling the executable. A local mail producer registers its delivery and queue access checks for startup and readiness. Supply the product's delivery identity, template and deadline. A new command must create a new delivery and job or roll back. For an independent subscriber, the producer records a publication job instead. The subscriber verifies duplicate events against its inbox before acknowledging them. Keep provider and broker calls outside the transaction and their credentials with the processes that use them.
+
+An independent mail subscriber may reuse an obligation only when the original key, source kind, source identity and versioned template match. Preserve the first deadline. A pending delivery needs evidence of runnable work. If the job is missing, parked or terminal, keep the case open for reconciliation. A finalized delivery can outlive its job. A newly authorized resend needs a new key.
 
 Replay the same way whether lookup finds the receipt or a concurrent writer wins the insert. Validate the saved response and check current access to the original object before comparing intent. Skip feature and quota checks on replay. The product defines which request fields determine intent. Keep rollout settings out of that comparison. If a choice changes deferred work, save its version and inputs at acceptance. Workers honor that choice and check the deadline and current eligibility before each attempt.
 
@@ -174,7 +177,7 @@ Register every durable job kind with every eligible maintenance leader before a 
 
 For an event that requires a follow-up, persist the evidence linking the decision to that follow-up. Check it when recovering a duplicate receipt. A subscriber that acknowledges a future revision must resume from the stored original after restart. A producer that promises an authoritative fact must verify its binding to the recorded publication before sending or redriving the original bytes.
 
-Use the business resource as the status page when it identifies a single request. Tickets creates a separate export because each run can capture a different snapshot. The receipt always identifies the original run. The export records the decision, and the queue tracks attempts. A successful export stays successful when its file expires.
+Use the business resource as the status page when it identifies a single request. Tickets creates a [separate export](architecture/exports.md) because each run can capture a different snapshot. The receipt always identifies the original run. The export records the decision, and the queue tracks attempts. A successful export stays successful when its file expires.
 
 Start with the protected API, receipt workflow and PostgreSQL worker. Commit the receipt, export and job together. The product chooses the snapshot, size bound and access policy. Tickets reads the winning attempt's snapshot and commits the bounded file with the decision. Recheck access before publication and download. A reader who cannot download gets no file link.
 
@@ -194,9 +197,9 @@ Give the business fact its own unique key because different notifications can pr
 
 ### Call a provider
 
-For one payment per reservation, the product supplies the authoritative amount, currency, reservation and consequence of settlement. Keep one decision across worker replies, inquiries and signed notifications. An empty lookup cannot rule out a delayed sender. Hold conflicting evidence for review and keep the reservation until the outcome is established. Use the Stripe profile only in test mode.
+For one payment per reservation, the product supplies the authoritative amount, currency, reservation and consequence of settlement. Keep one decision across worker replies, inquiries and signed notifications. An empty lookup cannot rule out a delayed sender. Hold conflicting evidence for review and keep the reservation until the outcome is established. Use the [Stripe profile](operations/stripe-test.md) only in test mode.
 
-For mail, decide whether acceptance by the provider is sufficient. Tracking delivery to an individual recipient requires a binding between the authorized send, provider message and verified notification. Keep permission to accept notifications separate from the ability to send. Reconcile outstanding evidence before retrying or declaring delivery.
+For mail, decide whether acceptance by the provider is sufficient. [Tracking delivery to an individual recipient](operations/resend-delivery.md) requires a binding between the authorized send, provider message and verified notification. Keep permission to accept notifications separate from the ability to send. Reconcile outstanding evidence before retrying or declaring delivery.
 
 Build one standard HTTP client per HTTPS origin and trust profile during process assembly. Validate the configured address before parsing it, including empty query and fragment delimiters. Load the trust roots, set a timeout and separate header and body limits, and register idle connection cleanup immediately. If registration fails, release the client yourself. A standalone process can own the client directly and close idle connections after its work finishes.
 
