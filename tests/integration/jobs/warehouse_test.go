@@ -51,8 +51,8 @@ func warehouseRegistry(pool *pgxpool.Pool, queue string) *jobs.Registry {
 	case "pickups":
 		jobs.Register(r, queue, 1, river.WorkFunc(func(context.Context, *river.Job[reconcilePickup]) error { return nil }))
 	}
-	jobs.Know[checkDue](r, "parcels")
-	jobs.Know[reconcilePickup](r, "pickups")
+	jobs.DeclareKind[checkDue](r, "parcels")
+	jobs.DeclareKind[reconcilePickup](r, "pickups")
 	jobs.RegisterPeriodic[checkDue](r, "parcels", time.Second)
 	return r
 }

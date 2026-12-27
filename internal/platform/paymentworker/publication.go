@@ -39,7 +39,7 @@ func (plan SettlementPlan) Recorder() (OnSettledTx, error) {
 
 func (plan SettlementPlan) DeclareJobs(r *jobs.Registry) {
 	if plan != nil {
-		jobs.Know[outbox.PublishEventV1](r, outbox.Queue)
+		jobs.DeclareKind[outbox.PublishEventV1](r, outbox.Queue)
 	}
 }
 

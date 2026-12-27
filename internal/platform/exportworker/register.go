@@ -51,7 +51,7 @@ func (w Workers[A, R, T]) Register(ctx context.Context, r *jobs.Registry) error 
 }
 
 func Maintain(r *jobs.Registry, queue string, every time.Duration) {
-	jobs.Know[exportjob.GenerateArgs](r, queue)
-	jobs.Know[exportjob.ReconcileArgs](r, queue)
+	jobs.DeclareKind[exportjob.GenerateArgs](r, queue)
+	jobs.DeclareKind[exportjob.ReconcileArgs](r, queue)
 	jobs.RegisterPeriodic[exportjob.ReconcileArgs](r, queue, every)
 }

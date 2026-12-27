@@ -374,17 +374,17 @@ func TestKnownKindsMatchQueueAndDecoderBeforeDatabaseAccess(t *testing.T) {
 		valid    bool
 	}{
 		{"leader", func(r *jobs.Registry) {
-			jobs.Know[args](r, "work")
-			jobs.Know[otherArgs](r, "remote")
+			jobs.DeclareKind[args](r, "work")
+			jobs.DeclareKind[otherArgs](r, "remote")
 			jobs.RegisterPeriodic[otherArgs](r, "remote", time.Minute)
 		}, true},
-		{"wrong_queue", func(r *jobs.Registry) { jobs.Know[args](r, "remote") }, false},
-		{"wrong_decoder", func(r *jobs.Registry) { jobs.Know[alternateArgs](r, "work") }, false},
-		{"alias_collision", func(r *jobs.Registry) { jobs.Know[argsWithAlias](r, "remote") }, false},
-		{"missing_handler", func(r *jobs.Registry) { jobs.Know[otherArgs](r, "work") }, false},
+		{"wrong_queue", func(r *jobs.Registry) { jobs.DeclareKind[args](r, "remote") }, false},
+		{"wrong_decoder", func(r *jobs.Registry) { jobs.DeclareKind[alternateArgs](r, "work") }, false},
+		{"alias_collision", func(r *jobs.Registry) { jobs.DeclareKind[argsWithAlias](r, "remote") }, false},
+		{"missing_handler", func(r *jobs.Registry) { jobs.DeclareKind[otherArgs](r, "work") }, false},
 		{"periodic_decoder", func(r *jobs.Registry) { jobs.RegisterPeriodic[alternateArgs](r, "work", time.Minute) }, false},
 		{"periodic_queue", func(r *jobs.Registry) {
-			jobs.Know[otherArgs](r, "remote")
+			jobs.DeclareKind[otherArgs](r, "remote")
 			jobs.RegisterPeriodic[otherArgs](r, "different", time.Minute)
 		}, false},
 	} {

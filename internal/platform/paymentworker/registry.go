@@ -102,12 +102,12 @@ func (p Profile) settlement(plan SettlementPlan) (OnSettledTx, error) {
 }
 
 func Complete(r *jobs.Registry) *jobs.Registry {
-	jobs.Know[payenqueue.Args](r, payenqueue.Queue)
+	jobs.DeclareKind[payenqueue.Args](r, payenqueue.Queue)
 	return ScheduleReconciliation(r)
 }
 
 func ScheduleReconciliation(r *jobs.Registry) *jobs.Registry {
-	jobs.Know[payenqueue.ReconcileArgs](r, payenqueue.Queue)
+	jobs.DeclareKind[payenqueue.ReconcileArgs](r, payenqueue.Queue)
 	jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
 	return r
 }

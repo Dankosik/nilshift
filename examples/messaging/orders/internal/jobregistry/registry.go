@@ -21,7 +21,7 @@ func Relay[W river.Worker[outbox.PublishEventV1]](worker W) *jobs.Registry {
 }
 
 func complete(r *jobs.Registry) *jobs.Registry {
-	jobs.Know[expiry.DraftExpiryCheck](r, expiry.Queue)
-	jobs.Know[outbox.PublishEventV1](r, outbox.Queue)
+	jobs.DeclareKind[expiry.DraftExpiryCheck](r, expiry.Queue)
+	jobs.DeclareKind[outbox.PublishEventV1](r, outbox.Queue)
 	return r
 }

@@ -122,7 +122,7 @@ func RegisterMaintenance[T river.JobArgs](r *Registry) {
 	}))
 }
 
-func Know[T river.JobArgs](r *Registry, queue string) {
+func DeclareKind[T river.JobArgs](r *Registry, queue string) {
 	if r == nil {
 		return
 	}
