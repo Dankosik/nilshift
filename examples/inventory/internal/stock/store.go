@@ -40,8 +40,8 @@ type Actor struct {
 	PrincipalID uuid.UUID
 }
 
-func (a Actor) Valid() bool {
-	return a.TenantID != uuid.Nil() && a.PrincipalID != uuid.Nil()
+func (actor Actor) Valid() bool {
+	return actor.TenantID != uuid.Nil() && actor.PrincipalID != uuid.Nil()
 }
 
 type Action string

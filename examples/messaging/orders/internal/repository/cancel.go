@@ -45,12 +45,12 @@ type CancelRequest struct {
 	CanOrder    func(uuid.UUID) bool
 }
 
-func (r CancelRequest) Scope() idempotency.Scope {
+func (req CancelRequest) Scope() idempotency.Scope {
 	return idempotency.Scope{
-		TenantID:    r.TenantID,
-		PrincipalID: r.PrincipalID,
+		TenantID:    req.TenantID,
+		PrincipalID: req.PrincipalID,
 		Operation:   CancelOperation,
-		Key:         r.Key,
+		Key:         req.Key,
 	}
 }
 

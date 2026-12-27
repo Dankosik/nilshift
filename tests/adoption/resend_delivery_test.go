@@ -19,8 +19,8 @@ func TestResendDeliveryAdoption(t *testing.T) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
-	platform := filepath.Join(root, "internal/platform")
-	adoptiontest.CopyTreeSkipTests(t, platform, filepath.Join(dir, "internal/platform"), map[string]bool{"testdata": true})
+	platform := filepath.Join(root, "internal", "platform")
+	adoptiontest.CopyTreeSkipTests(t, platform, filepath.Join(dir, "internal", "platform"), map[string]bool{"testdata": true})
 	adoptiontest.CopyTreeSkip(t, "testdata/resenddelivery", filepath.Join(dir, "rentals"), nil)
 	for snapshot, source := range map[string]string{
 		"queue/00001_river.sql":      "jobs/migrate/schema.sql",

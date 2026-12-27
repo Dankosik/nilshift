@@ -122,6 +122,22 @@ type reserveResult struct {
 const insertReservationSQL = `INSERT INTO reservations (customer_id, office, request_key, room)
 	VALUES ($1, $2, $3, $4) ON CONFLICT (office, room) DO NOTHING RETURNING reservation_id`
 
+func lockRoomAccess(ctx context.Context, tx pgx.Tx, member Staff, room string) ([]string, error) {
+	var rooms []string
+	err := tx.QueryRow(ctx, `SELECT rooms FROM office_staff
+		WHERE customer_id = $1 AND office = $2 FOR UPDATE`, member.ID, member.Office).Scan(&rooms)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrRoomDenied
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(rooms, room) {
+		return nil, ErrRoomDenied
+	}
+	return rooms, nil
+}
+
 func (s Reservations) Reserve(parent context.Context, member Staff, key, room string) (string, error) {
 	db := bookingDB(s.Pool)
 	op, cancel := db.OperationContext(parent)
@@ -130,17 +146,9 @@ func (s Reservations) Reserve(parent context.Context, member Staff, key, room st
 	obs := command.Observation{LogMessage: "reserve room", Denied: []error{ErrRoomDenied}}
 	id, _, err := command.Observe(op, scope, obs, func(op context.Context) (string, idempotency.Outcome, error) {
 		res, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (reserveResult, bool, error) {
-			var rooms []string
-			err := tx.QueryRow(ctx, `SELECT rooms FROM office_staff
-			WHERE customer_id = $1 AND office = $2 FOR UPDATE`, member.ID, member.Office).Scan(&rooms)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return reserveResult{}, false, ErrRoomDenied
-			}
+			rooms, err := lockRoomAccess(ctx, tx, member, room)
 			if err != nil {
 				return reserveResult{}, false, err
-			}
-			if !slices.Contains(rooms, room) {
-				return reserveResult{}, false, ErrRoomDenied
 			}
 			var id, original string
 			err = tx.QueryRow(ctx, `SELECT reservation_id, room FROM reservations
