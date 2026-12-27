@@ -35,7 +35,8 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 
 func Current(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, deliveryKey string) (Result, error) {
+}, deliveryKey string,
+) (Result, error) {
 	var r Result
 	err := db.QueryRow(ctx, currentSQL, deliveryKey).Scan(
 		&r.Status, &r.Accepted, &r.Delivered, &r.DeliveredAt, &r.UnderReview)
