@@ -194,14 +194,7 @@ func (r Reconciler) repair(ctx context.Context, eventID string) (bool, error) {
 }
 
 func (r Reconciler) applyPending(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) (Reason, error) {
-	found, err := matchQuarantine(ctx, tx, d)
-	if errors.Is(err, ErrConflict) {
-		return Conflict, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	err = pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
 		if err := r.Handler.ApplyTx(ctx, sub, d); err != nil {
 			return err
 		}
@@ -216,6 +209,13 @@ func (r Reconciler) applyPending(ctx context.Context, tx pgx.Tx, d Delivery, id 
 	case errors.Is(err, ErrConflict):
 		reason = Conflict
 	default:
+		return "", err
+	}
+	found, err := matchQuarantine(ctx, tx, d)
+	if errors.Is(err, ErrConflict) {
+		return Conflict, nil
+	}
+	if err != nil {
 		return "", err
 	}
 	if !found {

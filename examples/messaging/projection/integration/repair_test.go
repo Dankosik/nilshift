@@ -464,6 +464,13 @@ func TestRepairDefersToQuarantineOwner(t *testing.T) {
 		t.Fatalf("locked quarantine: changed=%t err=%v", changed, err)
 	}
 	check(t, tx.Commit(ctx))
+	for _, seq := range []uint64{3, 1} {
+		replay := d
+		replay.Sequence = seq
+		if err := inbox.Process(ctx, pool, replay, h); !errors.Is(err, inbox.ErrQuarantined) {
+			t.Fatalf("replayed discarded original at sequence %d = %v", seq, err)
+		}
+	}
 	changed, err := r.Repair(ctx)
 	check(t, err)
 	if !changed {

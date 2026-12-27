@@ -96,6 +96,9 @@ func orderedHandler[T any](decode func(Delivery) (event.Identity, T, error), eff
 		if err != nil || !ready {
 			return err
 		}
+		if _, err := matchQuarantine(ctx, tx, original); err != nil {
+			return err
+		}
 		inserted, err := recordReceiptTx(ctx, tx, original, id)
 		if err != nil {
 			return err
