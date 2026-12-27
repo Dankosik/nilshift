@@ -110,7 +110,11 @@ func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble func(context.
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer stop()
 		if closeErr := resources.Close(cleanup); closeErr != nil {
-			err = errors.Join(err, closeErr)
+			if err != nil {
+				err = &proc.StartupError{Primary: err, Cleanup: closeErr}
+			} else {
+				err = closeErr
+			}
 		}
 	}()
 	if err != nil {

@@ -903,3 +903,38 @@ func TestCommandReleasesPreparedClientsAfterFailure(t *testing.T) {
 		t.Fatalf("startup %v, order %v", err, order)
 	}
 }
+
+func TestStartupAndCleanupReportBothCauses(t *testing.T) {
+	isolateWorkerTelemetry(t)
+	addr, ca, password := writeTestPGFixture(t)
+	cfg := writeWorkerYAML(t, "orders", addr, ca, password, "")
+	cmd := Command[Config]{
+		Owner: "orders", ConfigFile: cfg,
+		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
+		Telemetry: NoTelemetry[Config],
+		Assemble: func(_ context.Context, _ *pgxpool.Pool, _ Config, life *proc.Scope) (*Registry, error) {
+			if err := life.OnClose(func(context.Context) error { return errors.New("private cleanup payload") }); err != nil {
+				return nil, err
+			}
+			return nil, ErrAccess
+		},
+	}
+	var out bytes.Buffer
+	if code := cmd.execute(t.Context(), nil, &out); code != 1 || out.String() != "orders jobs failed job_access_check_failed cleanup=cleanup_failed\n" {
+		t.Fatalf("exit %d message %q", code, out.String())
+	}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{proc.ErrCleanupTimeout, "cleanup_timeout"},
+		{errors.Join(proc.ErrCleanup, ErrAccess), "cleanup_failed"},
+		{errors.Join(proc.ErrDrain, proc.ErrCleanupTimeout, ErrStartup), "resource_drain_failed"},
+		{errors.Join(ErrDrainTimeout, proc.ErrCleanup, ErrRegistry), "job_drain_timeout"},
+		{proc.ErrAssembly, "assembly_failed"},
+	} {
+		if got := StartupReason(tc.err); got != tc.want {
+			t.Errorf("%v reported as %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}

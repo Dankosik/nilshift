@@ -79,6 +79,22 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 	opts := worker.Options{Owner: "warehouse", ServiceName: "warehouse-jobs", Postgres: c.Config("warehouse_worker"), StartupTimeout: time.Second}
 	opts.Postgres.LockTimeoutMillis = 3000
 	opts.Postgres.StatementTimeoutMillis = 5000
+	t.Run("misrouted_retained_kind", func(t *testing.T) {
+		_, err := db.Exec(t.Context(), `INSERT INTO app.river_job(queue,kind,args,max_attempts)
+			VALUES('pickups','check_due_v1','{}',1)`)
+		check(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		err = jobs.RunManaged(ctx, opts, func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+			return warehouseRegistry(pool, "pickups"), nil
+		})
+		if !errors.Is(err, jobs.ErrUnknownKind) {
+			t.Fatalf("misrouted retained job returned %v", err)
+		}
+		assertDiagnostic(t, db, "SELECT attempt=0 AND state='available' FROM app.river_job")
+		_, err = db.Exec(t.Context(), "TRUNCATE app.river_job")
+		check(t, err)
+	})
 	t.Run("startup_timeout_cancels_river", func(t *testing.T) {
 		tx, err := db.Begin(t.Context())
 		check(t, err)

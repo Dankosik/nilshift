@@ -52,6 +52,67 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 	})
 }
 
+type process struct {
+	pool        *pgxpool.Pool
+	tel         *telemetry.Handle
+	stopMetrics func()
+}
+
+func (p *process) open(ctx context.Context, opts Options, life *proc.Scope) error {
+	if opts.Prepare != nil {
+		if err := opts.Prepare(ctx, life); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var telCfg telemetry.Config
+	if opts.Telemetry != nil {
+		telCfg = *opts.Telemetry
+	}
+	var err error
+	p.tel, err = telemetry.Start(ctx, opts.ServiceName, telCfg)
+	if err != nil {
+		if errors.Is(err, telemetry.ErrConfig) {
+			return fmt.Errorf("%w: %w", ErrConfig, err)
+		}
+		return err
+	}
+	p.pool, err = postgres.NewWorkerPool(ctx, opts.Owner, opts.Postgres)
+	if err != nil {
+		if errors.Is(err, postgres.ErrConfig) {
+			return fmt.Errorf("%w: %w", ErrConfig, err)
+		}
+		return err
+	}
+	p.stopMetrics = postgres.ObservePool(p.pool, "worker")
+	if opts.CheckAccess != nil {
+		if err := opts.CheckAccess(ctx, p.pool); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func (p *process) cleanup(ctx context.Context, resources *proc.Resources) error {
+	err := resources.Close(ctx)
+	if errors.Is(err, proc.ErrDrain) || errors.Is(err, proc.ErrCleanupTimeout) {
+		return err
+	}
+	deadline, _ := ctx.Deadline()
+	if budget := min(telemetryShutdownTimeout, time.Until(deadline)/2); budget > 0 && p.tel != nil {
+		_ = p.tel.Shutdown(ctx, budget)
+	}
+	if p.stopMetrics != nil {
+		p.stopMetrics()
+	}
+	if p.pool != nil && (ctx.Err() != nil || postgres.ClosePool(ctx, p.pool) != nil) {
+		return errors.Join(err, proc.ErrCleanupTimeout)
+	}
+	return err
+}
+
 func RunManaged(ctx context.Context, opts Options, assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (func(context.Context) error, error)) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -65,50 +126,20 @@ func RunManaged(ctx context.Context, opts Options, assemble func(context.Context
 	}
 	startup, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var tel *telemetry.Handle
-	var pool *pgxpool.Pool
-	var stopMetrics func()
+	var p process
 	var run func(context.Context) error
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		if opts.Prepare != nil {
-			if err := opts.Prepare(startup, life); err != nil {
-				return err
-			}
-		}
-		if err := startup.Err(); err != nil {
+		if err := p.open(startup, opts, life); err != nil {
 			return err
-		}
-		var telCfg telemetry.Config
-		if opts.Telemetry != nil {
-			telCfg = *opts.Telemetry
 		}
 		var err error
-		tel, err = telemetry.Start(startup, opts.ServiceName, telCfg)
-		if err != nil {
-			if errors.Is(err, telemetry.ErrConfig) {
-				return fmt.Errorf("%w: %w", ErrConfig, err)
-			}
-			return err
+		run, err = assemble(startup, p.pool, life)
+		if err == nil && run == nil {
+			return configerr.ErrAssembly
 		}
-		pool, err = postgres.NewWorkerPool(startup, opts.Owner, opts.Postgres)
-		if err != nil {
-			if errors.Is(err, postgres.ErrConfig) {
-				return fmt.Errorf("%w: %w", ErrConfig, err)
-			}
-			return err
-		}
-		stopMetrics = postgres.ObservePool(pool, "worker")
-		if opts.CheckAccess != nil {
-			if err := opts.CheckAccess(startup, pool); err != nil {
-				return err
-			}
-		}
-		if err := startup.Err(); err != nil {
-			return err
-		}
-		run, err = assemble(startup, pool, life)
 		return err
 	})
+	starting := true
 	defer func() {
 		resources.Stop()
 		if errors.Is(err, ErrDrainTimeout) {
@@ -116,34 +147,21 @@ func RunManaged(ctx context.Context, opts Options, assemble func(context.Context
 		}
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), poolCloseTimeout+telemetryShutdownTimeout)
 		defer stop()
-		if closeErr := resources.Close(cleanup); closeErr != nil {
-			err = errors.Join(err, closeErr)
-			if errors.Is(closeErr, proc.ErrDrain) || errors.Is(closeErr, proc.ErrCleanupTimeout) {
-				return
-			}
-		}
-		deadline, _ := cleanup.Deadline()
-		if budget := min(telemetryShutdownTimeout, time.Until(deadline)/2); budget > 0 && tel != nil {
-			_ = tel.Shutdown(budget)
-		}
-		if stopMetrics != nil {
-			stopMetrics()
-		}
-		if pool != nil {
-			if cleanup.Err() != nil || postgres.ClosePool(cleanup, pool) != nil {
-				err = errors.Join(err, proc.ErrCleanupTimeout)
+		if closeErr := p.cleanup(cleanup, resources); closeErr != nil {
+			if starting {
+				err = &proc.StartupError{Primary: err, Cleanup: closeErr}
+			} else {
+				err = errors.Join(err, closeErr)
 			}
 		}
 	}()
+	if err == nil {
+		err = resources.CheckAccess(startup)
+	}
 	if err != nil {
 		return classifyStartupError(ctx, startup, err)
 	}
-	if run == nil {
-		return configerr.ErrAssembly
-	}
-	if err := resources.CheckAccess(startup); err != nil {
-		return classifyStartupError(ctx, startup, err)
-	}
+	starting = false
 	stop := context.AfterFunc(ctx, resources.Stop)
 	defer stop()
 	service.LogRuntime(ctx, "worker")
@@ -208,6 +226,10 @@ func ReportFailure(stderr io.Writer, label string, err error, reason func(error)
 	if stderr == nil {
 		stderr = os.Stderr
 	}
-	_, _ = fmt.Fprintln(stderr, label, "failed", reason(err))
+	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
+		_, _ = fmt.Fprintf(stderr, "%s failed %s cleanup=%s\n", label, reason(failure.Primary), reason(failure.Cleanup))
+	} else {
+		_, _ = fmt.Fprintln(stderr, label, "failed", reason(err))
+	}
 	return 1
 }

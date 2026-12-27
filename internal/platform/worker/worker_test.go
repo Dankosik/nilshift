@@ -241,7 +241,8 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 			var pool *pgxpool.Pool
 			var closed, checked, ran bool
 			failed := errors.New("fail")
-			opts := worker.Options{Owner: "orders", ServiceName: "orders-jobs", Postgres: fix.Config("orders", "orders_worker"),
+			opts := worker.Options{
+				Owner: "orders", ServiceName: "orders-jobs", Postgres: fix.Config("orders", "orders_worker"),
 				Prepare: func(ctx context.Context, life *proc.Scope) error {
 					deadline, _ = ctx.Deadline()
 					if err := life.OnClose(func(ctx context.Context) error {
@@ -270,7 +271,8 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 						return failed
 					}
 					return nil
-				}}
+				},
+			}
 			err := worker.RunManaged(t.Context(), opts, func(ctx context.Context, p *pgxpool.Pool, life *proc.Scope) (func(context.Context) error, error) {
 				if d, ok := ctx.Deadline(); !ok || !d.Equal(deadline) || p != pool {
 					t.Error("assembly outside startup")

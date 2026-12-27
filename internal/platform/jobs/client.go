@@ -17,6 +17,7 @@ import (
 
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/worker"
 )
@@ -38,6 +39,14 @@ func StartupReason(err error) string {
 }
 
 func KnownStartupReason(err error) (string, bool) {
+	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
+		return KnownStartupReason(failure.Primary)
+	}
+	for _, phase := range []error{ErrDrainTimeout, proc.ErrDrain, proc.ErrCleanupTimeout, proc.ErrCleanup, proc.ErrAssembly, proc.ErrRegistration} {
+		if errors.Is(err, phase) {
+			return phase.Error(), true
+		}
+	}
 	if diagnostic, ok := configerr.Diagnostic(err); ok {
 		return diagnostic, true
 	}
@@ -48,8 +57,6 @@ func KnownStartupReason(err error) (string, bool) {
 		return "job_kind_unregistered, restore a worker with compatible job decoders before retrying", true
 	case errors.Is(err, ErrAccess):
 		return ErrAccess.Error(), true
-	case errors.Is(err, ErrDrainTimeout):
-		return ErrDrainTimeout.Error(), true
 	case errors.Is(err, context.Canceled):
 		return "startup_canceled", true
 	case errors.Is(err, context.DeadlineExceeded):
@@ -200,11 +207,17 @@ func startupError(ctx context.Context, err error) error {
 }
 
 func (r *Registry) checkDatabase(ctx context.Context, pool *pgxpool.Pool) error {
+	queues := make(map[string]string, len(r.kinds))
+	for kind, b := range r.kinds {
+		queues[kind] = b.queue
+	}
 	var unknown, allowed bool
 	if err := pool.QueryRow(ctx, `SELECT EXISTS (
-		SELECT FROM app.river_job WHERE kind <> ALL($1::text[])
+		SELECT FROM app.river_job WHERE CASE
+			WHEN $1::jsonb->>kind='' THEN queue=ANY($3::text[])
+			ELSE $1::jsonb->>kind IS DISTINCT FROM queue END
 	), (`+workerAccessSQL+`) AND (NOT $2::boolean OR (`+enqueue.InsertAccess+`))`,
-		slices.Collect(maps.Keys(r.kinds)), len(r.periodic) > 0).Scan(&unknown, &allowed); err != nil {
+		queues, len(r.periodic) > 0, slices.Collect(maps.Keys(r.queues))).Scan(&unknown, &allowed); err != nil {
 		return startupError(ctx, err)
 	}
 	if unknown {

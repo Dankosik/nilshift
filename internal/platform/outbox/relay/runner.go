@@ -59,7 +59,7 @@ func (r Runner) Run(ctx context.Context, cfg Config) error {
 }
 
 func (r Runner) runProcess(ctx context.Context, cfg Config) error {
-	err := jobs.RunManaged(ctx, worker.Options{
+	return jobs.RunManaged(ctx, worker.Options{
 		Owner:       r.Owner,
 		ServiceName: r.ServiceName,
 		Postgres:    cfg.Postgres,
@@ -85,10 +85,6 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 		}
 		return r.Register(&Worker{Pool: pool, Policy: r.Policy, Publish: client.Publish}), nil
 	})
-	if errors.Is(err, worker.ErrStartup) {
-		return jobs.ErrStartup
-	}
-	return err
 }
 
 func (r Runner) RunWithPublisher(
