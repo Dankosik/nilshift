@@ -19,7 +19,7 @@ SELECT bool_and(CASE WHEN login IS NULL THEN NOT enqueue ELSE
     AND has_function_privilege(login, 'app.river_job_state_in_bitmask(bit, app.river_job_state)', 'EXECUTE') = enqueue
     AND NOT has_table_privilege(login, attrelid, 'TRIGGER,TRUNCATE,MAINTAIN')
     AND NOT has_column_privilege(login, attrelid, attnum, 'REFERENCES')
-    AND has_table_privilege(login, attrelid, 'DELETE') = (worker AND attrelid <> 'app.river_migration'::regclass)
+    AND has_table_privilege(login, attrelid, 'DELETE') = (worker AND attrelid IN ('app.river_queue'::regclass, 'app.river_leader'::regclass))
     AND has_column_privilege(login, attrelid, attnum, 'SELECT') = CASE attrelid
         WHEN 'app.river_job'::regclass THEN enqueue
         WHEN 'app.river_migration'::regclass THEN false

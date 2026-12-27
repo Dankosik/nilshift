@@ -48,19 +48,25 @@ func (p *Prepared) Open(ctx context.Context, pool *pgxpool.Pool, policy Policy) 
 	if p == nil || p.store == nil || pool == nil || !s3store.ValidPrefix(policy.Prefix) || policy.CheckAccess == nil || policy.ExpireTx == nil || policy.State == nil {
 		return nil, jobs.ErrConfig
 	}
-	if err := policy.CheckAccess(ctx, pool); err != nil {
+	w := &Reconciler{pool: pool, prepared: p, policy: policy}
+	if err := w.checkAccess(ctx); err != nil {
 		return nil, err
 	}
-	if err := policy.CursorTable.CheckAccess(ctx, pool); err != nil {
-		return nil, err
+	return w, nil
+}
+
+func (w *Reconciler) checkAccess(ctx context.Context) error {
+	if err := w.policy.CheckAccess(ctx, w.pool); err != nil {
+		return err
 	}
-	return &Reconciler{pool: pool, prepared: p, policy: policy}, nil
+	return w.policy.CursorTable.CheckAccess(ctx, w.pool)
 }
 
 func Register[T river.JobArgs](registry *jobs.Registry, queue string, w *Reconciler) error {
 	if registry == nil || w == nil || w.prepared == nil || queue == "" {
 		return jobs.ErrConfig
 	}
+	registry.Require(w.checkAccess)
 	registry.SetStopBudget(jobs.DefaultJobTimeout, jobs.DefaultJobTimeout+2*time.Second)
 	jobs.Register(registry, queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
 		report, err := w.Run(ctx, 64)

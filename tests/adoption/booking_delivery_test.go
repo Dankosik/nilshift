@@ -309,7 +309,7 @@ func TestBookingAdoption(t *testing.T) {
 	check(t, err)
 
 	assertMigrationPlan(t, serviceDir, jobsMigrate, []string{"app", "worker"}, true)
-	runAdoptedMigrate(t, jobsMigrate, serviceDir, migCfg, "applied=2")
+	runAdoptedMigrate(t, jobsMigrate, serviceDir, migCfg, "applied=3")
 	runAdoptedMigrate(t, jobsMigrate, serviceDir, migCfg, "applied=0")
 
 	_, err = admin.Exec(jobsCtx, `INSERT INTO app.booking_contacts (customer_id, email)

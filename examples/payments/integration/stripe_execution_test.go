@@ -67,7 +67,7 @@ func TestStripeProfile(t *testing.T) {
 			c := pgtest.Start(t)
 			c.Prepare(t, "paystripe", "app,worker")
 			plan.Config = c.Config("paystripe_migrator")
-			steps := 10
+			steps := 11
 			if mode == "events" {
 				steps++
 			}

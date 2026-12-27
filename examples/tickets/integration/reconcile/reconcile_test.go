@@ -19,6 +19,7 @@ import (
 	"example.com/backend/examples/tickets/worker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/fixtures/tickettest"
@@ -56,6 +57,7 @@ func TestTicketReconciliation(t *testing.T) {
 	t.Cleanup(pool.Close)
 	l := &lab{cluster: c, db: db, pool: pool, diag: pgtest.DiagnosticReader(t, db, "river_backlog.sql", "ticket_exports.sql")}
 	t.Run("access", l.access)
+	t.Run("live_export_access", l.liveExportAccess)
 	t.Run("job_identity_and_continuation", l.continuation)
 	t.Run("progress_past_locks_and_retries", l.progress)
 	t.Run("cancel_with_lost_commit_reply", func(t *testing.T) { l.interrupt(t, false) })
@@ -204,6 +206,45 @@ func (l *lab) crash(t *testing.T) {
 		AND pending_for IS NULL FROM diagnostics.ticket_exports`)
 }
 
+func (l *lab) liveExportAccess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	signals := make(chan func(context.Context) bool, 1)
+	runner := jobs.Runner{BeforeIntake: func(_ context.Context, signal func(context.Context) bool) error {
+		signals <- signal
+		return nil
+	}}
+	done := make(chan error, 1)
+	go func() {
+		done <- runner.RunWithPool(ctx, l.pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+			return worker.Assemble(startup, pool, jobs.Config{}, life)
+		})
+	}()
+	var ready func(context.Context) bool
+	select {
+	case err := <-done:
+		t.Fatalf("worker stopped before readiness: %v", err)
+	case ready = <-signals:
+	}
+	defer func() {
+		cancel()
+		tickettest.Check(t, <-done)
+	}()
+	for !ready(ctx) {
+		select {
+		case <-ctx.Done():
+			t.Fatal("worker never became ready")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	l.exec(t, "REVOKE UPDATE(cleaned_at) ON app.export_runs FROM tickets_worker")
+	allowed := ready(ctx)
+	l.exec(t, "GRANT UPDATE(cleaned_at) ON app.export_runs TO tickets_worker")
+	if allowed || !ready(ctx) {
+		t.Fatal("readiness did not follow export storage privileges")
+	}
+}
+
 func (l *lab) access(t *testing.T) {
 	l.seed(t, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -216,7 +257,9 @@ func (l *lab) access(t *testing.T) {
 		t.Fatalf("missing title grant: %v", err)
 	}
 	l.exec(t, "REVOKE UPDATE(cleaned_at) ON app.export_runs FROM tickets_worker")
-	_, err = worker.Assemble(ctx, l.pool, jobs.Config{}, nil)
+	registry, err := worker.Assemble(ctx, l.pool, jobs.Config{}, nil)
+	tickettest.Check(t, err)
+	err = jobs.Run(ctx, l.pool, registry)
 	l.exec(t, "GRANT UPDATE(cleaned_at) ON app.export_runs TO tickets_worker")
 	if !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("missing cleanup grant: %v", err)

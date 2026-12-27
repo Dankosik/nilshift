@@ -1,7 +1,6 @@
 package jobs
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -55,7 +54,6 @@ func CheckAccessFor(ctx context.Context, pool *pgxpool.Pool, phase, query string
 }
 
 const workerAccessSQL = `has_table_privilege('app.river_job', 'SELECT')
-		AND has_table_privilege('app.river_job', 'DELETE')
 		AND (SELECT bool_and(has_column_privilege('app.river_job', col, 'UPDATE'))
 			FROM unnest(ARRAY['state','attempt','attempted_at','attempted_by',
 				'errors','finalized_at','metadata','scheduled_at']) AS col)
@@ -83,8 +81,8 @@ func checkWorkerAccess(ctx context.Context, pool *pgxpool.Pool, periodic bool) e
 }
 
 func (r *Registry) access(ctx context.Context, pool *pgxpool.Pool) error {
-	if r.CheckAccess != nil {
-		if err := r.CheckAccess(ctx); err != nil {
+	for _, check := range r.required {
+		if err := check(ctx); err != nil {
 			return err
 		}
 	}
@@ -127,70 +125,7 @@ func (r *Registry) checkJobBindings(ctx context.Context, pool *pgxpool.Pool) err
 	return nil
 }
 
-func (r *Registry) effectiveCompletedRetention() time.Duration {
-	return cmp.Or(r.completedRetention, retainIndefinitely)
-}
-
-type riverCleanerLogHandler struct {
-	identity [3]slog.Attr
-}
-
-func (h *riverCleanerLogHandler) reportRetention(ctx context.Context, database string, client *river.Client[pgx.Tx], retention time.Duration) {
-	h.identity = [3]slog.Attr{
-		slog.String("database", database),
-		slog.String("schema", client.Schema()),
-		slog.String("client_id", client.ID()),
-	}
-	mode := "cleanup"
-	if retention == retainIndefinitely {
-		mode = "hold"
-	}
-	h.log(ctx, slog.LevelInfo, "river retention",
-		slog.String("mode", mode),
-		slog.Int64("completed_retention_ns", retention.Nanoseconds()),
-	)
-}
-
-func (h *riverCleanerLogHandler) log(ctx context.Context, level slog.Level, message string, attrs ...slog.Attr) {
-	slog.LogAttrs(ctx, level, message, append(h.identity[:], attrs...)...)
-}
-
-func (h *riverCleanerLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h *riverCleanerLogHandler) WithGroup(string) slog.Handler      { return h }
-func (*riverCleanerLogHandler) Enabled(_ context.Context, level slog.Level) bool {
-	return level >= slog.LevelInfo
-}
-
-func (h *riverCleanerLogHandler) Handle(ctx context.Context, record slog.Record) error {
-	switch record.Message {
-	case "maintenance.JobCleaner: Error cleaning jobs":
-		h.log(ctx, slog.LevelError, "river cleanup",
-			slog.String("reason", "job_cleaner_failed"),
-			slog.String("outcome", "unknown"),
-		)
-	case "maintenance.JobCleaner: Ran successfully":
-		record.Attrs(func(a slog.Attr) bool {
-			if a.Key == "num_jobs_deleted" && a.Value.Kind() == slog.KindInt64 && a.Value.Int64() > 0 {
-				h.log(ctx, slog.LevelInfo, "river cleanup",
-					slog.String("outcome", "ok"),
-					slog.Int64("deleted_count", a.Value.Int64()),
-					slog.Time("last_success_at", record.Time.UTC()),
-				)
-				return false
-			}
-			return true
-		})
-	}
-	return nil
-}
-
-func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration, cleaner *riverCleanerLogHandler) (*river.Client[pgx.Tx], error) {
-	workers := river.NewWorkers()
-	for _, add := range r.add {
-		if err := add(workers); err != nil {
-			return nil, ErrRegistry
-		}
-	}
+func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration) (*river.Client[pgx.Tx], error) {
 	for _, check := range r.checks {
 		if check() != nil {
 			return nil, ErrRegistry
@@ -198,17 +133,17 @@ func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration, cleaner
 	}
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Schema:                      "app",
-		Logger:                      slog.New(cleaner),
+		Logger:                      slog.New(slog.DiscardHandler),
 		MaxAttempts:                 enqueue.MaxAttempts,
 		JobTimeout:                  DefaultJobTimeout,
 		RescueStuckJobsAfter:        time.Minute,
 		SoftStopTimeout:             softStop,
 		CancelledJobRetentionPeriod: retainIndefinitely,
 		DiscardedJobRetentionPeriod: retainIndefinitely,
-		CompletedJobRetentionPeriod: r.effectiveCompletedRetention(),
+		CompletedJobRetentionPeriod: retainIndefinitely,
 		ReindexerIndexNames:         []string{},
 		FetchOnlyKnownKinds:         true,
-		Workers:                     workers,
+		Workers:                     r.workers,
 		Queues:                      maps.Clone(r.queues),
 		Plugins:                     []rivertype.Plugin{enqueue.TracePlugin(), attemptMiddleware()},
 	})

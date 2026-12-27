@@ -33,7 +33,7 @@ func (l Local) Main(owner, configFile string) {
 }
 
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, c Config) error {
-	return jobs.RunWithPool(ctx, pool, jobs.Prepared(func(startup context.Context, life *proc.Scope) (jobs.Assemble, error) {
+	return (jobs.Runner{}).RunWithPool(ctx, pool, jobs.Prepared(func(startup context.Context, life *proc.Scope) (jobs.Assemble, error) {
 		return l.prepare(startup, c, life)
 	}))
 }

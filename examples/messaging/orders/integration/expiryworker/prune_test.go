@@ -15,74 +15,53 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
-func approvedChecks() jobs.PruneOptions {
-	return jobs.PruneOptions{
-		Mode:                       jobs.PruneExecute,
-		ApprovedFinalizationCutoff: time.Now().UTC().Truncate(time.Microsecond).Add(-24 * time.Hour),
-		BatchSize:                  10_000,
-	}
+func cutoffTime() time.Time {
+	return time.Now().UTC().Truncate(time.Microsecond).Add(-24 * time.Hour)
 }
 
-func prune(t *testing.T, pool *pgxpool.Pool, options jobs.PruneOptions) jobs.PruneResult {
+func prune(t *testing.T, pool *pgxpool.Pool, cutoff time.Time, batch, want int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	result, err := maintenance.PruneDraftChecks(ctx, pool, options)
-	check(t, err)
-	return result
-}
-
-func requireDeleted(t *testing.T, result jobs.PruneResult, expected int) {
-	t.Helper()
-	if result.Mode != jobs.PruneExecute || result.Outcome != "ok" || result.DeletedCount == nil || *result.DeletedCount != expected ||
-		result.LastSuccessAt == nil || result.LastSuccessAt.Location() != time.UTC || result.DurationSeconds <= 0 {
-		t.Fatalf("want %d confirmed deletions, got %+v", expected, result)
+	if n, err := maintenance.PruneDraftChecks(ctx, pool, cutoff, batch); err != nil || n != want {
+		t.Fatalf("want %d confirmed deletions, got %d, %v", want, n, err)
 	}
 }
 
 func (l *lab) pruneChecks(t *testing.T) {
-	pool := workerPool(t, l.c.Config("orders_worker"))
-	opts := approvedChecks()
-	opts.BatchSize = 1
+	pool := l.operator
+	cutoff := cutoffTime()
 	l.exec(t, `INSERT INTO app.river_job (kind, queue, args, max_attempts, state, finalized_at)
 		SELECT 'order_draft_expiry_v1','default','{}',1,s::app.river_job_state,
 			CASE WHEN s IN ('completed','cancelled','discarded') THEN $1::timestamptz - age END
 		FROM (VALUES ('completed', interval '2 hours'), ('completed', interval '1 microsecond'), ('completed', interval '0'),
 			('completed', interval '-1 second'), ('cancelled', interval '2 hours'), ('discarded', interval '2 hours'),
-			('scheduled',null),('available',null),('running',null),('retryable',null),('pending',null)) j(s,age)`, opts.ApprovedFinalizationCutoff)
+			('scheduled',null),('available',null),('running',null),('retryable',null),('pending',null)) j(s,age)`, cutoff)
 	l.exec(t, `INSERT INTO app.river_job (kind, queue, args, max_attempts, state, finalized_at) VALUES
 		('order_draft_expiry_v1','other','{}',1,'completed',$1),
 		('other','default','{}',1,'completed',$1),
-		('publish_event_v1','publish','{}',1,'completed',$1)`, opts.ApprovedFinalizationCutoff.Add(-time.Hour))
-	if result := prune(t, pool, jobs.PruneOptions{}); result.Outcome != "skipped" {
-		t.Fatalf("off = %+v", result)
-	}
+		('publish_event_v1','publish','{}',1,'completed',$1)`, cutoff.Add(-time.Hour))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	for _, invalid := range []jobs.PruneOptions{
-		{Mode: jobs.PruneExecute, BatchSize: 1},
-		{Mode: jobs.PruneExecute, ApprovedFinalizationCutoff: opts.ApprovedFinalizationCutoff, BatchSize: 10001},
-	} {
-		if _, err := maintenance.PruneDraftChecks(ctx, pool, invalid); !errors.Is(err, jobs.ErrPruneConfig) {
-			t.Fatalf("invalid request error = %v", err)
-		}
+	worker := workerPool(t, l.c.Config("orders_worker"))
+	if n, err := maintenance.PruneDraftChecks(ctx, worker, cutoff, 1); !errors.Is(err, jobs.ErrAccess) || n != 0 {
+		t.Fatalf("worker could prune jobs: %d, %v", n, err)
 	}
-	opts.Mode = jobs.PrunePreview
-	result := prune(t, pool, opts)
-	if result.Mode != jobs.PrunePreview || result.Outcome != "ok" || result.DeletedCount != nil || result.LastSuccessAt != nil ||
-		*result.EligibleCount != 2 || *result.NonCompletedCount != 7 || *result.NotDueCount != 2 || *result.OldestEligibleSeconds != 7200 {
+	result, err := maintenance.PreviewDraftChecks(ctx, pool, cutoff)
+	check(t, err)
+	if result.EligibleCount != 2 || result.NonCompletedCount != 7 || result.NotDueCount != 2 || result.OldestEligibleSeconds == nil || *result.OldestEligibleSeconds != 7200 {
 		t.Fatalf("preview = %+v", result)
 	}
 	l.assert(t, "SELECT count(*)=14 FROM app.river_job")
-	opts.Mode = jobs.PruneExecute
-	requireDeleted(t, prune(t, pool, opts), 1)
+	prune(t, pool, cutoff, 1, 1)
 	l.assert(t, "SELECT count(*)=13 FROM app.river_job")
-	requireDeleted(t, prune(t, pool, opts), 1)
-	requireDeleted(t, prune(t, pool, opts), 0)
+	prune(t, pool, cutoff, 1, 1)
+	prune(t, pool, cutoff, 1, 0)
 	l.assert(t, `SELECT count(*)=12 AND count(*) FILTER (WHERE kind='order_draft_expiry_v1' AND queue='default'
-		AND state='completed' AND finalized_at < $1)=0 FROM app.river_job`, opts.ApprovedFinalizationCutoff)
-	opts.Mode = jobs.PrunePreview
-	if result := prune(t, pool, opts); *result.EligibleCount != 0 || result.OldestEligibleSeconds != nil {
+		AND state='completed' AND finalized_at < $1)=0 FROM app.river_job`, cutoff)
+	result, err = maintenance.PreviewDraftChecks(ctx, pool, cutoff)
+	check(t, err)
+	if result.EligibleCount != 0 || result.OldestEligibleSeconds != nil {
 		t.Fatalf("empty preview = %+v", result)
 	}
 }
@@ -95,9 +74,10 @@ func (l *lab) completedChecks(t *testing.T, n int) {
 
 func (l *lab) pruneWithRetry(t *testing.T) {
 	l.completedChecks(t, 3)
-	pool := workerPool(t, l.c.Config("orders_worker"))
-	ctx := t.Context()
-	tx, err := pool.Begin(ctx)
+	pool := l.operator
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := l.db.Begin(ctx)
 	check(t, err)
 	defer rollback(t, tx)
 	var held, retry int64
@@ -105,29 +85,28 @@ func (l *lab) pruneWithRetry(t *testing.T) {
 	check(t, tx.QueryRow(ctx, "SELECT max(id) FROM app.river_job").Scan(&retry))
 	_, err = l.client.JobRetryTx(ctx, tx, retry)
 	check(t, err)
-	opts := approvedChecks()
-	opts.Mode = jobs.PrunePreview
-	if result := prune(t, pool, opts); *result.EligibleCount != 3 {
+	cutoff := cutoffTime()
+	preview, err := maintenance.PreviewDraftChecks(ctx, pool, cutoff)
+	check(t, err)
+	if preview.EligibleCount != 3 {
 		t.Fatal("preview hid locked candidates")
 	}
-	opts.Mode = jobs.PruneExecute
-	requireDeleted(t, prune(t, pool, opts), 1)
+	prune(t, pool, cutoff, 10_000, 1)
 	check(t, tx.Commit(ctx))
-	l.assert(t, `SELECT count(*)=2 AND bool_or(id=$1 AND state='completed') AND bool_or(id=$2 AND state='available')
-		FROM app.river_job`, held, retry)
-	requireDeleted(t, prune(t, pool, opts), 1)
+	l.assert(t, "SELECT count(*)=2 AND bool_or(id=$1 AND state='completed') AND bool_or(id=$2 AND state='available') FROM app.river_job", held, retry)
+	prune(t, pool, cutoff, 10_000, 1)
 	l.assert(t, "SELECT count(*)=1 AND bool_and(id=$1 AND state='available') FROM app.river_job", retry)
 }
 
 type pruneReply struct {
-	result jobs.PruneResult
+	result int
 	err    error
 }
 
 func startPrune(ctx context.Context, pool *pgxpool.Pool) <-chan pruneReply {
 	reply := make(chan pruneReply, 1)
 	go func() {
-		result, err := maintenance.PruneDraftChecks(ctx, pool, approvedChecks())
+		result, err := maintenance.PruneDraftChecks(ctx, pool, cutoffTime(), 10_000)
 		reply <- pruneReply{result, err}
 	}()
 	return reply
@@ -135,12 +114,14 @@ func startPrune(ctx context.Context, pool *pgxpool.Pool) <-chan pruneReply {
 
 func (l *lab) pruneCanceled(t *testing.T) {
 	l.completedChecks(t, 1)
-	cfg := l.c.Config("orders_worker")
+	cfg := l.c.Config("orders_cleanup")
 	cfg.LockTimeoutMillis = 2000
 	cfg.StatementTimeoutMillis = 3000
-	pool := workerPool(t, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	pool, err := postgres.NewJobCleanupPool(ctx, "orders", cfg)
+	check(t, err)
+	t.Cleanup(pool.Close)
 	tx, err := l.db.Begin(ctx)
 	check(t, err)
 	defer rollback(t, tx)
@@ -151,25 +132,28 @@ func (l *lab) pruneCanceled(t *testing.T) {
 		AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
 	cancel()
 	got := <-reply
-	if !errors.Is(got.err, context.Canceled) || got.result.Outcome != "canceled" || got.result.DeletedCount != nil || got.result.LastSuccessAt != nil {
+	if !errors.Is(got.err, context.Canceled) || got.result != 0 {
 		t.Fatalf("canceled prune = %+v, %v", got.result, got.err)
 	}
 	check(t, tx.Rollback(t.Context()))
 	l.assert(t, "SELECT count(*)=1 FROM app.river_job")
-	requireDeleted(t, prune(t, pool, approvedChecks()), 1)
+	prune(t, pool, cutoffTime(), 10_000, 1)
 }
 
 func (l *lab) pruneLostCommit(t *testing.T) {
 	l.completedChecks(t, 1)
-	gate := l.c.Gate(t, "orders_worker")
-	pool := workerPool(t, gate.Config)
-	other := workerPool(t, l.c.Config("orders_worker"))
-	unblock := l.blockCommit(t)
+	gate := l.c.Gate(t, "orders_cleanup")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	pool, err := postgres.NewJobCleanupPool(ctx, "orders", gate.Config)
+	check(t, err)
+	t.Cleanup(pool.Close)
+	other := l.operator
+	unblock := l.blockCommit(t)
 	reply := startPrune(ctx, pool)
-	l.await(t, waitingCommit)
-	requireDeleted(t, prune(t, other, approvedChecks()), 0)
+	l.await(t, `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE usename='orders_cleanup'
+		AND lower(query)='commit' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
+	prune(t, other, cutoffTime(), 10_000, 0)
 	l.assert(t, "SELECT count(*)=1 FROM app.river_job")
 	gate.Hold()
 	unblock()
@@ -177,8 +161,8 @@ func (l *lab) pruneLostCommit(t *testing.T) {
 	l.assert(t, "SELECT count(*)=0 FROM app.river_job")
 	gate.Drop()
 	got := <-reply
-	if !errors.Is(got.err, postgres.ErrCommitUnknown) || got.result.Outcome != "unknown" || got.result.DeletedCount != nil || got.result.LastSuccessAt != nil {
+	if !errors.Is(got.err, postgres.ErrCommitUnknown) || got.result != 0 {
 		t.Fatalf("lost commit = %+v, %v", got.result, got.err)
 	}
-	requireDeleted(t, prune(t, other, approvedChecks()), 0)
+	prune(t, other, cutoffTime(), 10_000, 0)
 }

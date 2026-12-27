@@ -447,11 +447,6 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 				restore: "GRANT INSERT (leader_id) ON app.river_leader TO orders_worker",
 			},
 			{
-				name:    "river_job_delete",
-				revoke:  "REVOKE DELETE ON app.river_job FROM orders_worker",
-				restore: "GRANT DELETE ON app.river_job TO orders_worker",
-			},
-			{
 				name:    "river_queue_delete",
 				revoke:  "REVOKE DELETE ON app.river_queue FROM orders_worker",
 				restore: "GRANT DELETE ON app.river_queue TO orders_worker",

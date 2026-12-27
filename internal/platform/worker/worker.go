@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -143,7 +144,11 @@ func (p *process) finish(ctx context.Context, resources *proc.Resources, startin
 		p.reportTimeout(ctx, ErrDrainTimeout)
 		return err
 	}
-	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), poolCloseTimeout+telemetryShutdownTimeout)
+	budget := poolCloseTimeout
+	if p.tel != nil {
+		budget += telemetryShutdownTimeout
+	}
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), budget)
 	defer stop()
 	closeErr := p.cleanup(cleanup, resources)
 	if closeErr == nil {
@@ -168,14 +173,29 @@ func (p *process) reportTimeout(ctx context.Context, reason error) {
 	slog.ErrorContext(ctx, "worker shutdown", "reason", reason.Error(), "acquired", acquired)
 }
 
-func RunManaged(ctx context.Context, opts Options, prepare PrepareBeforePool) (err error) {
+func RunManaged(ctx context.Context, opts Options, prepare PrepareBeforePool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if prepare == nil || opts.StartupTimeout < 0 {
 		return configerr.ErrAssembly
 	}
-	ctx = WithStartupBudget(ctx, opts.StartupTimeout)
+	return runProcess(WithStartupBudget(ctx, opts.StartupTimeout), opts, nil, prepare)
+}
+
+func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if pool == nil || assemble == nil {
+		return configerr.ErrAssembly
+	}
+	return runProcess(ctx, Options{}, pool, func(context.Context, *proc.Scope) (Assemble, error) {
+		return assemble, nil
+	})
+}
+
+func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepare PrepareBeforePool) (err error) {
 	startup, cancel := StartupContext(ctx)
 	defer cancel()
 	var p process
@@ -188,10 +208,14 @@ func RunManaged(ctx context.Context, opts Options, prepare PrepareBeforePool) (e
 		if assemble == nil {
 			return configerr.ErrAssembly
 		}
-		if err := p.open(startup, opts); err != nil {
-			return err
+		pool := borrowed
+		if pool == nil {
+			if err := p.open(startup, opts); err != nil {
+				return err
+			}
+			pool = p.pool
 		}
-		run, err = assemble(startup, p.pool, life)
+		run, err = assemble(startup, pool, life)
 		if err == nil && run == nil {
 			return configerr.ErrAssembly
 		}
@@ -203,19 +227,20 @@ func RunManaged(ctx context.Context, opts Options, prepare PrepareBeforePool) (e
 		err = resources.CheckAccess(startup)
 	}
 	if err != nil {
+		if borrowed != nil {
+			return cmp.Or(startup.Err(), err)
+		}
 		return classifyStartupError(ctx, startup, err)
 	}
-	return run.Serve(ctx, resources, func() {
-		starting = false
-		cancel()
-		service.LogRuntime(ctx, "worker")
-	})
-}
-
-func (run Launch) Serve(ctx context.Context, resources *proc.Resources, started func()) error {
 	stop := context.AfterFunc(ctx, resources.Stop)
 	defer stop()
-	return run(ctx, started)
+	return run(ctx, func() {
+		starting = false
+		cancel()
+		if borrowed == nil {
+			service.LogRuntime(ctx, "worker")
+		}
+	})
 }
 
 func classifyStartupError(parent, startup context.Context, err error) error {

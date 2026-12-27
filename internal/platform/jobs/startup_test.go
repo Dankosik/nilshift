@@ -55,7 +55,7 @@ func TestBlockedRiverStartupRetainsBothCauses(t *testing.T) {
 		defer close(release)
 		r := NewRegistry()
 		Register(r, "default", 1, river.WorkFunc(func(context.Context, *river.Job[startupProbe]) error { return nil }))
-		client, err := r.newClient(pool, softStopTimeout, new(riverCleanerLogHandler))
+		client, err := r.newClient(pool, softStopTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -32,6 +32,7 @@ func TestAssignmentUpgrade(t *testing.T) {
 	}
 	legacy := migrate.WithReceiptVerification(jobsmigrate.AppProducer("tickets", migrate.Input{FS: files}))
 	legacy.Config = opts.Config
+	legacy.SchemaVerifySQL = append([]string{"SELECT has_table_privilege('tickets_worker','app.river_job','DELETE')"}, legacy.SchemaVerifySQL[1:]...)
 	_, err := migrate.Run(ctx, legacy)
 	tickettest.Check(t, err)
 	admin := tickettest.Connect(t, db.AdminDSN("tickets"))

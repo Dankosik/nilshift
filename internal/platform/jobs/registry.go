@@ -2,7 +2,6 @@ package jobs
 
 import (
 	"context"
-	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -22,35 +21,24 @@ type WorkerValidator interface {
 }
 
 type Registry struct {
-	CheckAccess        func(context.Context) error
-	Ready              func(context.Context) bool
-	add                []func(*river.Workers) error
-	periodic           []*river.PeriodicJob
-	queues             map[string]river.QueueConfig
-	kinds              map[string]binding
-	checks             []func() error
-	invalid            bool
-	softStop           time.Duration
-	totalDrain         time.Duration
-	completedRetention time.Duration
+	required   []func(context.Context) error
+	Ready      func(context.Context) bool
+	workers    *river.Workers
+	periodic   []*river.PeriodicJob
+	queues     map[string]river.QueueConfig
+	kinds      map[string]binding
+	checks     []func() error
+	invalid    bool
+	softStop   time.Duration
+	totalDrain time.Duration
 }
 
-func (r *Registry) EnableSchemaWideCompletedCleanup(retention time.Duration, approvedKinds ...string) {
-	if r == nil {
-		return
-	}
-	if retention <= 0 || r.completedRetention != 0 {
+func (r *Registry) Require(check func(context.Context) error) {
+	if check == nil {
 		r.invalid = true
 		return
 	}
-	r.completedRetention = retention
-	approved := slices.Sorted(slices.Values(approvedKinds))
-	r.checks = append(r.checks, func() error {
-		if !slices.Equal(approved, slices.Sorted(maps.Keys(r.kinds))) {
-			return ErrRegistry
-		}
-		return nil
-	})
+	r.required = append(r.required, check)
 }
 
 func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Duration) {
@@ -156,9 +144,12 @@ func registerKind[T river.JobArgs](r *Registry, queue string, w river.Worker[T])
 	if _, ok := any(args).(river.JobArgsWithPlugins); ok {
 		r.invalid = true
 	}
-	r.add = append(r.add, func(workers *river.Workers) error {
-		return river.AddWorkerSafely(workers, w)
-	})
+	if r.workers == nil {
+		r.workers = river.NewWorkers()
+	}
+	if err := river.AddWorkerSafely(r.workers, w); err != nil {
+		r.invalid = true
+	}
 }
 
 func isNilValue(val any) bool {

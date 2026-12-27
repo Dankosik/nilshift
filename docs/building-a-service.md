@@ -44,9 +44,9 @@ Exercise the selected binaries on a fresh database before release. For event del
 
 ### Choose what can expire
 
-Start with [the last use of each record](architecture/messaging.md#when-can-evidence-expire). River keeps completed history by default. Reserve automatic expiry for schemas where every kind shares a safe lifetime and operators can exclude individual holds and concurrent revival. Approval covers the entire schema. At startup, the worker checks the approved list against the final registry, including aliases and kinds registered only for maintenance. List each exactly once.
+Start with [the last use of each record](architecture/messaging.md#when-can-evidence-expire). Workers retain all finalized jobs. Keep publication originals and acknowledgements available for recovery. For each kind that can expire, choose a cleanup owner and approve a finalization cutoff after accounting for investigations and restores.
 
-For mixed queues, reuse the bounded operation for one exact queue and kind. The product supplies a safe cutoff, deadline, batch size and external schedule. Orders can retire completed draft checks after commit reconciliation. Payments can retire completed inquiries when the payment and provider evidence cover review. Both retain publications. Browser can prune expired sessions directly with its application pool. None of these calls needs a running worker or broker. Start with [a read-only preview](operations/README.md#retention-and-cleanup).
+Use a separate operator pool for deletion. [Preview](operations/README.md#retention-and-cleanup) one queue and kind under a deadline. An explicit execution removes at most one batch. The product supplies the schedule and records progress. Orders can retire completed draft checks after commit reconciliation. Payments can retire completed inquiries when the payment and provider evidence cover review. Browser prunes expired sessions with its application pool. These operations need no running worker or broker.
 
 ## 3. Assemble each executable in four steps
 
@@ -87,7 +87,7 @@ List the operations that must remain available on each executable. An invitation
 
 Use the release migrator to verify the whole schema and grant policy. At startup, check the subset the executable uses, including result types, validated constraints for required values and any conflict targets needed by commands. Plan complex writes without executing them. Keep historical queue scans out of recurring probes.
 
-Workers can bind optional diagnostics before accepting work. Use the startup context for binding and the context of each later probe for readiness checks. The runner can report ready once the job client starts or the subscriber opens its message iterator. When composing startup stages, carry the shared budget on the process context and derive a bounded context for each stage.
+Register each required job dependency when assembling its handlers. Startup and readiness run those checks together with the process resource checks. Keep optional remote availability checks on readiness when a temporary outage permits startup. Workers can bind optional diagnostics before accepting work. Use the startup context for binding and the context of each later probe for readiness checks. The runner can report ready once the job client starts or the subscriber opens its message iterator. When composing startup stages, carry the shared budget on the process context and derive a bounded context for each stage.
 
 Supply product SQL for the actual projections, locks and effective column privileges. Include current writability where the profile requires writes. Reuse the checks supplied by the selected queue, delivery and messaging components. Share the request deadline and working pool across checks, releasing each connection before acquiring another. A successful check cannot guarantee a later commit.
 

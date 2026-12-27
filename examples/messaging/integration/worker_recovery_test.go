@@ -21,7 +21,6 @@ import (
 	orders "example.com/backend/examples/messaging/orders/integration"
 	"example.com/backend/examples/messaging/orders/maintenance"
 	"example.com/backend/internal/platform/jetstream"
-	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/postgres"
@@ -318,13 +317,12 @@ func TestWorkerRecovery(t *testing.T) {
 	if aged.RowsAffected() != 2 {
 		t.Fatal("expected a completed draft check and its neighboring publication")
 	}
+	operator := c.JobOperator(t, db)
 	pruneCtx, stopPrune := context.WithTimeout(ctx, 5*time.Second)
-	pruned, err := maintenance.PruneDraftChecks(pruneCtx, workerPool, jobs.PruneOptions{
-		Mode: jobs.PruneExecute, ApprovedFinalizationCutoff: time.Now().Add(-24 * time.Hour), BatchSize: 10,
-	})
+	pruned, err := maintenance.PruneDraftChecks(pruneCtx, operator, time.Now().Add(-24*time.Hour), 10)
 	stopPrune()
 	checkWorker(t, err)
-	if pruned.DeletedCount == nil || *pruned.DeletedCount != 1 {
+	if pruned != 1 {
 		t.Fatalf("unexpected prune result: %+v", pruned)
 	}
 	finisher := start(workerLaunch{name: local, binary: productionBinary})

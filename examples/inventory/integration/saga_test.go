@@ -836,12 +836,11 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 		RETURNING id`, originalJob).Scan(&inquiryID); err != nil {
 		t.Fatal(err)
 	}
+	operator := e.cluster.JobOperator(t, e.payAdmin)
 	pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	result, err := maintenance.PruneReconciliationChecks(pruneCtx, e.payWorkerPool, jobs.PruneOptions{
-		Mode: jobs.PruneExecute, ApprovedFinalizationCutoff: time.Now().Add(-24 * time.Hour), BatchSize: 1,
-	})
+	result, err := maintenance.PruneReconciliationChecks(pruneCtx, operator, time.Now().Add(-24*time.Hour), 1)
 	cancel()
-	if err != nil || result.DeletedCount == nil || *result.DeletedCount != 1 {
+	if err != nil || result != 1 {
 		t.Fatalf("prune completed inquiry: %+v, %v", result, err)
 	}
 	assertSignal(t, e.payAdmin, "SELECT NOT EXISTS (SELECT FROM app.river_job WHERE id=$1)", inquiryID)

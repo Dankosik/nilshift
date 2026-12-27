@@ -11,11 +11,52 @@ import (
 
 	"example.com/backend/examples/invitations"
 	"example.com/backend/examples/invitations/internal/svc"
+	"example.com/backend/examples/invitations/jobs/webhooks"
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 )
+
+func TestRetainExistingTrackingHistory(t *testing.T) {
+	c := pgtest.Start(t)
+	c.Prepare(t, "invitations", "app,worker")
+	opts := webhooks.ExistingTrackingMigrations()
+	opts.Config = c.Config("invitations_migrator")
+	history := fstest.MapFS{}
+	for _, file := range []string{"00003_river.sql", "00004_delivery_only.sql", "00005_resends.sql"} {
+		data, err := os.ReadFile("../jobs/migrations/" + file)
+		check(t, err)
+		history[file] = &fstest.MapFile{Data: data}
+	}
+	previous := opts
+	previous.Extra = append([]migrate.Input(nil), opts.Extra...)
+	previous.Extra[0].FS = history
+	previous.SchemaVerifySQL = append([]string{"SELECT has_table_privilege('invitations_worker','app.river_job','DELETE')"}, opts.SchemaVerifySQL[1:]...)
+	if n, err := migrate.Run(t.Context(), previous); err != nil || n != 9 {
+		t.Fatalf("previous tracking release: applied=%d err=%v", n, err)
+	}
+	for _, want := range []string{"applied=1\n", "applied=0\n"} {
+		out, err := c.Migration(t, "../jobs/webhooks/existing", "invitations").CombinedOutput()
+		if err != nil || string(out) != want {
+			t.Fatalf("tracking upgrade: %v %s", err, out)
+		}
+	}
+	admin := connectConn(t, c.AdminDSN("invitations"))
+	operator := c.WebhookOperator(t, admin, "invitations")
+	cleanup := c.JobOperator(t, admin)
+	if _, err := operator.Exec(t.Context(), "DELETE FROM app.river_job WHERE false"); !postgres.IsInsufficientPrivilege(err) {
+		t.Fatalf("webhook operator deletion: %v", err)
+	}
+	if _, err := cleanup.Exec(t.Context(), "SELECT * FROM app.webhook_actions"); !postgres.IsInsufficientPrivilege(err) {
+		t.Fatalf("cleanup role accessed webhook evidence: %v", err)
+	}
+	fresh := webhooks.Migrations()
+	fresh.Config = opts.Config
+	if n, err := migrate.Run(t.Context(), fresh); n != 0 || !errors.Is(err, migrate.ErrHistory) {
+		t.Fatalf("accepted incompatible history: applied=%d err=%v", n, err)
+	}
+}
 
 func TestPreviousMailSource(t *testing.T) {
 	c := pgtest.Start(t)
@@ -36,7 +77,7 @@ func TestPreviousMailSource(t *testing.T) {
 	check(t, app.QueryRow(t.Context(), `INSERT INTO app.invitations (team_id,id,created_by,email)
 		VALUES(gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'old@example.test') RETURNING id::text`).Scan(&id))
 	out, err := c.Migration(t, "../events", "invitations").CombinedOutput()
-	if err != nil || string(out) != "applied=1\n" {
+	if err != nil || string(out) != "applied=2\n" {
 		t.Fatalf("upgrade: %v %s", err, out)
 	}
 	c.ProvisionReader(t, "invitations", "invitation_mail_source")

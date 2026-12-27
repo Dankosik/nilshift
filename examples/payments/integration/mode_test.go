@@ -51,6 +51,7 @@ func TestPollingDeadlineUpgrade(t *testing.T) {
 		history[file] = &fstest.MapFile{Data: data}
 	}
 	legacy.Base = migrate.Input{FS: history}
+	legacy.SchemaVerifySQL = append([]string{"SELECT has_table_privilege('payments_worker','app.river_job','DELETE')"}, legacy.SchemaVerifySQL[1:]...)
 	_, err := migrate.Run(ctx, legacy)
 	check(t, err)
 	db := connectAdmin(t, ctx, c.AdminDSN("payments"))
@@ -88,7 +89,7 @@ func TestPollingDeadlineUpgrade(t *testing.T) {
 		t.Fatalf("upgrade under a competing write: %q", proc.Output())
 	}
 	check(t, writer.Commit(ctx))
-	for _, want := range []string{"applied=3", "applied=0"} {
+	for _, want := range []string{"applied=4", "applied=0"} {
 		out, err := c.Migration(t, "..", "payments").CombinedOutput()
 		if err != nil || strings.TrimSpace(string(out)) != want {
 			t.Fatalf("upgrade returned %q, want %q: %v", out, want, err)
@@ -148,9 +149,10 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					old := opts
 					old.Base = migrate.Input{FS: history}
 					old.Extra = nil
+					old.SchemaVerifySQL = append([]string{"SELECT has_table_privilege('payments_worker','app.river_job','DELETE')"}, old.SchemaVerifySQL[1:]...)
 					apply(old, 2)
 				} else {
-					apply(opts, 7+tc.wantPublications)
+					apply(opts, 8+tc.wantPublications)
 				}
 
 				db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
@@ -199,7 +201,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				}
 				if installation == "upgrade" {
 					refuse(tc.worker, "job_startup_failed")
-					apply(opts, 5+tc.wantPublications)
+					apply(opts, 6+tc.wantPublications)
 				}
 				apply(opts, 0)
 				other := tc.opposite
