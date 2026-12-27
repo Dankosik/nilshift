@@ -14,7 +14,7 @@ import (
 )
 
 func Handler() inbox.Handler {
-	return inbox.Handle(drafted.Decode, Record)
+	return inbox.Handle(drafted.Contract.Decode, Record)
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {

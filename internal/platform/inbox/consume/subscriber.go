@@ -74,12 +74,8 @@ func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsu
 	if ctx.Err() != nil {
 		return nil
 	}
-	limit := 128 << 10
-	if n := info.Config.MaxRequestMaxBytes; n > 0 {
-		limit = min(limit, n)
-	}
 	iter, err := consumer.Messages(
-		js.PullMaxMessagesWithBytesLimit(1, limit),
+		js.PullMaxMessagesWithBytesLimit(1, jetstream.PullBytes(info.Config)),
 		js.PullExpiry(jetstream.PullExpiry),
 		js.WithMessagesErrOnMissingHeartbeat(false),
 	)

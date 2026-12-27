@@ -69,7 +69,7 @@ func TestAuditCommitRejection(t *testing.T) {
 	} {
 		t.Run(code, func(t *testing.T) {
 			calls := 0
-			err := inbox.Process(ctx, pool, d, inbox.Handle(drafted.Decode, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+			err := inbox.Process(ctx, pool, d, inbox.Handle(drafted.Contract.Decode, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 				calls++
 				if _, err := tx.Exec(ctx, "SELECT set_config('test.sqlstate', $1, true)", code); err != nil {
 					return err

@@ -114,7 +114,7 @@ func TestRedriveTx(t *testing.T) {
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 
 		check(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			id, _, err := drafted.Decode(d.Message)
+			id, _, err := drafted.Contract.Decode(d.Message)
 			check(t, err)
 			if found, err := d.Match(ctx, tx, id); err != nil || found {
 				t.Fatalf("receipt before apply = %t, %v", found, err)
@@ -144,7 +144,7 @@ func TestRedriveTx(t *testing.T) {
 		d := newDelivery(t, 10, draftID)
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 
-		check(t, inbox.Redrive(ctx, pool, qID, inbox.Handle(drafted.Decode, func(_ context.Context, workTx pgx.Tx, got inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+		check(t, inbox.Redrive(ctx, pool, qID, inbox.Handle(drafted.Contract.Decode, func(_ context.Context, workTx pgx.Tx, got inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 			if err := consumer.Record(ctx, workTx, got, id, fact); err != nil {
 				return err
 			}
@@ -160,7 +160,7 @@ func TestRedriveTx(t *testing.T) {
 		d := newDelivery(t, 11, draftID)
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 		check(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			id, _, err := drafted.Decode(d.Message)
+			id, _, err := drafted.Contract.Decode(d.Message)
 			if err != nil {
 				return err
 			}
@@ -209,7 +209,7 @@ func TestRedriveTx(t *testing.T) {
 		second := newDelivery(t, 13, uuid.New().String())
 		firstCase := captureQuarantine(t, pool, first, inbox.Exhausted)
 		secondCase := captureQuarantine(t, pool, second, inbox.Missing)
-		check(t, inbox.Redrive(ctx, pool, firstCase, inbox.Handle(drafted.Decode, func(ctx context.Context, tx pgx.Tx, outer inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+		check(t, inbox.Redrive(ctx, pool, firstCase, inbox.Handle(drafted.Contract.Decode, func(ctx context.Context, tx pgx.Tx, outer inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 			if err := inbox.RedriveTx(ctx, tx, secondCase, handler); err != nil {
 				return err
 			}
@@ -224,7 +224,7 @@ func TestRedriveTx(t *testing.T) {
 	t.Run("panic_in_effect_rolls_back_receipt_and_keeps_case_open", func(t *testing.T) {
 		d := newDelivery(t, 14, uuid.New().String())
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
-		id, _, err := drafted.Decode(d.Message)
+		id, _, err := drafted.Contract.Decode(d.Message)
 		check(t, err)
 		const sentinel = "handler panic"
 		func() {
@@ -233,7 +233,7 @@ func TestRedriveTx(t *testing.T) {
 					t.Fatalf("unexpected panic: %v", got)
 				}
 			}()
-			_ = inbox.Redrive(ctx, pool, qID, inbox.Handle(drafted.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
+			_ = inbox.Redrive(ctx, pool, qID, inbox.Handle(drafted.Contract.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
 				panic(sentinel)
 			}))
 		}()
@@ -267,7 +267,7 @@ func TestRedriveTx(t *testing.T) {
 		sentinel := errors.New("apply failed")
 
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return inbox.RedriveTx(ctx, tx, qID, inbox.Handle(drafted.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
+			return inbox.RedriveTx(ctx, tx, qID, inbox.Handle(drafted.Contract.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
 				return sentinel
 			}))
 		})
@@ -295,7 +295,7 @@ func TestRedriveTx(t *testing.T) {
 		check(t, inbox.Process(ctx, pool, d, handler))
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 
-		check(t, inbox.Redrive(ctx, pool, qID, inbox.Handle(drafted.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
+		check(t, inbox.Redrive(ctx, pool, qID, inbox.Handle(drafted.Contract.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
 			return errors.New("duplicate repeated the effect")
 		})))
 		verify(t, pool, `SELECT (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$1)
@@ -370,7 +370,7 @@ func TestRedriveTx(t *testing.T) {
 		d := newDelivery(t, 9, uuid.New().String())
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
 		err := inbox.Redrive(ctx, pool, qID, inbox.Handle(func(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
-			id, p, err := drafted.Decode(m)
+			id, p, err := drafted.Contract.Decode(m)
 			if err != nil {
 				return id, nil, err
 			}
@@ -378,7 +378,7 @@ func TestRedriveTx(t *testing.T) {
 			if err != nil {
 				return id, nil, err
 			}
-			return drafted.Decode(m)
+			return drafted.Contract.Decode(m)
 		}, consumer.Record))
 		if !errors.Is(err, inbox.ErrConflict) {
 			t.Fatalf("changed event = %v, want ErrConflict", err)

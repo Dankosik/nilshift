@@ -12,7 +12,10 @@ const (
 	PullExpiry = time.Second
 )
 
-var ErrConsumer = errors.New("jetstream_consumer")
+var (
+	ErrConsumer = errors.New("jetstream_consumer")
+	ErrStream   = errors.New("jetstream_stream")
+)
 
 type ConsumerSpec struct {
 	Stream        string
@@ -30,16 +33,37 @@ func (c *Client) Bind(ctx context.Context, spec ConsumerSpec) (js.Consumer, erro
 		return nil, ErrUnavailable
 	}
 	info := consumer.CachedInfo()
-	if info == nil {
-		return nil, ErrConsumer
-	}
-	cfg := info.Config
-	if cfg.Durable != spec.Durable || cfg.MemoryStorage || spec.Subject == "" || cfg.FilterSubject != spec.Subject || len(cfg.FilterSubjects) > 0 ||
-		cfg.AckPolicy != js.AckExplicitPolicy || cfg.DeliverPolicy != js.DeliverAllPolicy ||
-		cfg.HeadersOnly || cfg.InactiveThreshold != 0 || !validLimits(cfg, spec) {
+	if info == nil || !spec.accepts(info.Config) {
 		return nil, ErrConsumer
 	}
 	return consumer, nil
+}
+
+func (spec ConsumerSpec) accepts(cfg js.ConsumerConfig) bool {
+	return spec.Durable != "" && cfg.Durable == spec.Durable && !cfg.MemoryStorage &&
+		spec.Subject != "" && cfg.FilterSubject == spec.Subject && len(cfg.FilterSubjects) == 0 &&
+		cfg.AckPolicy == js.AckExplicitPolicy && cfg.DeliverPolicy == js.DeliverAllPolicy &&
+		!cfg.HeadersOnly && cfg.InactiveThreshold == 0 && validLimits(cfg, spec)
+}
+
+func PullBytes(cfg js.ConsumerConfig) int {
+	const limit = 128 << 10
+	if cfg.MaxRequestMaxBytes > 0 {
+		return min(limit, cfg.MaxRequestMaxBytes)
+	}
+	return limit
+}
+
+func (spec ConsumerSpec) CheckDelivery(stream js.StreamConfig, consumer *js.ConsumerInfo) error {
+	if spec.Stream == "" || stream.Name != spec.Stream || stream.Storage != js.FileStorage ||
+		stream.Retention != js.LimitsPolicy || stream.NoAck || stream.Sealed || stream.MaxMsgSize <= 0 {
+		return ErrStream
+	}
+	if consumer == nil || consumer.Stream != spec.Stream || !spec.accepts(consumer.Config) ||
+		int(stream.MaxMsgSize) >= PullBytes(consumer.Config) {
+		return ErrConsumer
+	}
+	return nil
 }
 
 func CheckPullLimits(cfg js.ConsumerConfig) (maxDeliver uint64, ok bool) {

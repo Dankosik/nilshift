@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"google.golang.org/protobuf/proto"
 
 	"example.com/backend/examples/messaging/internal/drafted"
 	v1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
@@ -19,11 +18,12 @@ import (
 
 const amended event.Subject = "orders.amended.v1"
 
+var amendment = event.Proto(amended, func(o event.Occurrence, p *v1.OrderDrafted) bool {
+	return o.Revision >= 2 && o.CausationID == "" && drafted.ValidateSnapshot(o.Entity, p) == nil
+})
+
 func Amended(id string, at time.Time, revision int64, payload *v1.OrderDrafted) (event.Message, error) {
-	if revision < 2 || drafted.Validate(payload) != nil {
-		return event.Message{}, event.ErrInvalid
-	}
-	return amended.EncodeProto(id, payload.GetDraftId(), revision, at, payload)
+	return amendment.Encode(id, event.Occurrence{Entity: payload.GetDraftId(), Revision: revision, OccurredAt: at}, payload)
 }
 
 type snapshot struct {
@@ -34,17 +34,18 @@ type snapshot struct {
 
 func decode(m event.Message) (event.Identity, snapshot, error) {
 	subject := amended
+	contract := amendment
 	if m.Subject == drafted.Subject {
 		subject = drafted.Subject
+		contract = drafted.Contract
 	}
 	id, body, err := subject.Decode(m)
 	if err != nil {
 		return event.Identity{}, snapshot{}, err
 	}
-	var p v1.OrderDrafted
-	if id.CausationID != "" || (subject == amended && id.Revision < 2) || (subject == drafted.Subject && id.Revision != 1) ||
-		proto.Unmarshal(body, &p) != nil || drafted.ValidateSnapshot(id.Entity, &p) != nil {
-		return event.Identity{}, snapshot{}, inbox.ErrInvalid
+	p, err := contract.DecodePayload(id, body)
+	if err != nil {
+		return event.Identity{}, snapshot{}, err
 	}
 	digest := sha256.Sum256(body)
 	return id, snapshot{product: p.GetProductId(), quantity: p.GetQuantity(), digest: hex.EncodeToString(digest[:])}, nil

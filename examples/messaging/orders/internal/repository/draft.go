@@ -11,11 +11,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/examples/messaging/internal/drafted"
 	ordersv1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
 	"example.com/backend/examples/messaging/orders/internal/expiry"
+	"example.com/backend/examples/messaging/orders/internal/obligation"
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
@@ -206,15 +206,11 @@ func saveDraftTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], r
 }
 
 func record(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], req Request, result Response, at time.Time) error {
-	id := uuid.NewV7()
-	msg, err := drafted.Encode(id.String(), at.UTC(), &ordersv1.OrderDrafted{
+	occurrence := event.Occurrence{Entity: result.DraftID, Revision: result.Revision, OccurredAt: at.UTC()}
+	pub, err := obligation.Drafted.RecordTx(ctx, tx, client, occurrence, &ordersv1.OrderDrafted{
 		DraftId: result.DraftID, ProductId: result.ProductID, Quantity: &result.Quantity,
 		AmountMinor: &result.AmountMinor, Currency: result.Currency, OfferRevision: &result.OfferRevision,
 	})
-	if err != nil {
-		return err
-	}
-	pub, err := outbox.RecordTx(ctx, tx, client, drafted.Destination, msg)
 	if err != nil {
 		return err
 	}

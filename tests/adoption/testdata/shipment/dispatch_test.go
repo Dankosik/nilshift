@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
@@ -45,7 +44,7 @@ func TestVerifiedDispatch(t *testing.T) {
 	writer, err := postgres.NewPool(ctx, "dispatch", config("app"))
 	check(err)
 	defer writer.Close()
-	var dispatch func(context.Context, pgx.Tx, event.Message) error
+	var dispatch func(context.Context, pgx.Tx, string, int64) error
 	life, err := proc.Assemble(func(scope *proc.Scope) error {
 		var err error
 		dispatch, err = Attach(scope, writer)
@@ -53,20 +52,22 @@ func TestVerifiedDispatch(t *testing.T) {
 	})
 	check(err)
 	check(life.CheckAccess(ctx))
-	id := uuid.NewV7().String()
-	msg, err := dispatched.Encode(id, "van-7", 1, time.Now(), []byte{8, 7})
-	check(err)
-	wrong := msg
-	wrong.Subject = "dispatch.cancelled.v1"
-	record := func(m event.Message) error {
-		return pgx.BeginFunc(ctx, writer, func(tx pgx.Tx) error { return dispatch(ctx, tx, m) })
+	record := func(parcels int64) error {
+		return pgx.BeginFunc(ctx, writer, func(tx pgx.Tx) error { return dispatch(ctx, tx, "van-7", parcels) })
 	}
-	if err := record(wrong); !errors.Is(err, outbox.ErrInvalid) {
-		t.Fatalf("wrong contract returned %v", err)
+	if err := record(0); !errors.Is(err, event.ErrInvalid) {
+		t.Fatalf("empty shipment returned %v", err)
 	}
-	check(record(msg))
-	if record(msg) == nil {
+	check(record(7))
+	if record(7) == nil {
 		t.Fatal("duplicate shipment accepted")
+	}
+	var original outbox.PublishEvent
+	check(writer.QueryRow(ctx, "SELECT args FROM app.river_job").Scan(&original))
+	id, body, err := event.Decode(original.Data)
+	check(err)
+	if id.Entity != "van-7" || id.ID != original.EventID || !bytes.Equal(body, []byte{8, 7}) {
+		t.Fatal("wrong shipment")
 	}
 	_, err = writer.Exec(ctx, `INSERT INTO app.river_job(args,kind,queue,max_attempts)
 		SELECT args,kind,queue,max_attempts FROM app.river_job`)
@@ -77,20 +78,20 @@ func TestVerifiedDispatch(t *testing.T) {
 	monitor, err := worker.Acquire(ctx)
 	check(err)
 	defer monitor.Release()
-	reg := jobs.NewRegistry()
+	setup := relay.Setup{MaxWorkers: 1, Verify: relay.Bound(dispatched, lookup)}
 	var sent atomic.Int32
 	run, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		jobs.Register(reg, outbox.Queue, 1, &relay.Worker{Pool: worker, Verify: Verify, Publish: func(_ context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
-			if stream != "SHIPMENTS" || m.Subject != msg.Subject || m.Header.Get(js.MsgIDHeader) != id || !bytes.Equal(m.Data, msg.Data) {
+		reg := setup.Registry(worker, func(_ context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
+			if stream != "SHIPMENTS" || m.Subject != "dispatch.shipped.v1" || m.Header.Get(js.MsgIDHeader) != id.ID || !bytes.Equal(m.Data, original.Data) {
 				t.Error("publication changed")
 			}
 			if sent.Add(1) == 1 {
 				return nil, context.DeadlineExceeded
 			}
 			return &js.PubAck{Stream: stream, Sequence: 71, Duplicate: true}, nil
-		}})
+		})
 		done <- jobs.Run(run, worker, reg)
 	}()
 	defer func() {

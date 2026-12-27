@@ -3,9 +3,12 @@ package obligation
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/messaging/internal/drafted"
+	v1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 )
@@ -17,20 +20,8 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return jobs.CheckAccessFor(ctx, pool, "publication_binding", "SELECT NOT EXISTS ("+bindingSQL+" LIMIT 0)", nil, nil)
 }
 
-func Check(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) error {
-	if pub.Stream != drafted.Destination || pub.Subject != drafted.Subject {
-		return outbox.ErrInvalid
-	}
-	payload, err := drafted.DecodePayload(pub.Identity, pub.Payload)
-	if err != nil {
-		return outbox.ErrInvalid
-	}
-	stored, err := outbox.ReadRef(pool.QueryRow(ctx, bindingSQL, pub.ID, payload.GetDraftId()))
-	if err != nil {
-		return err
-	}
-	if stored != pub.Ref {
-		return outbox.ErrInvalid
-	}
-	return nil
+var Drafted = outbox.Route[*v1.OrderDrafted]{Stream: drafted.Destination, Contract: drafted.Contract}
+
+func Lookup(ctx context.Context, pool *pgxpool.Pool, id event.Identity) pgx.Row {
+	return pool.QueryRow(ctx, bindingSQL, id.ID, id.Entity)
 }

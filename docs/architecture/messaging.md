@@ -71,6 +71,16 @@ Run the relay as a River worker with its own broker credentials. Every relay mus
 
 Missing evidence and a proven mismatch each stop that publication and retain the job for investigation. A failed read allows a bounded retry. Cancellation before publication prevents sending. Once a send has started, a lost reply leaves acceptance uncertain. Retry the original job with unchanged bytes and identity. Record success only for an acknowledgement from the intended stream with a positive sequence.
 
+The standard route pairs a typed contract with one fixed destination. New occurrences receive their identity when recorded. A product that has already assigned the identity uses the explicit encoder and transactional recorder. Both paths preserve the same envelope format. The verifier decodes the retained payload for comparison and always sends the original bytes. Invalid or unsupported event contracts stop the job. A custom verifier must distinguish missing evidence and proven contradictions from a temporarily unavailable store.
+
+## Verify delivery before enabling writers
+
+Use the provisioning identity to inspect the effective stream and durable consumer after creation or a configuration change. Pass both to the shared delivery check with the expected stream, filter, durable name and subscriber time budget. Runtime subscribers check their own consumer settings at bind time. Publishers and subscribers need no stream administration rights.
+
+Use a file-backed limits stream with publish acknowledgements enabled and a finite maximum message size. The deployment check rejects a maximum that reaches or exceeds the smaller of the local pull budget and any broker request cap. Leave room for delivery metadata. Verify the largest supported message through the actual route, including headers and subject lengths. A configuration comparison alone cannot establish that the message fits, that routing and permissions work, or that retained older messages still fit a reduced limit.
+
+Set the storage and retention limits, discard policy, replication and retry horizons from the product's recovery promise. Test a publication under the relay identity and a committed effect under each required subscriber identity before enabling traffic. Connection readiness alone does not establish that delivery works.
+
 ## Core delivery invariants
 
 * **Keep external calls outside database transactions.** Perform initial authorization, receipt lookup and external reads before opening the write transaction. Recheck mutable permissions in the owning database inside the transaction. Commit business state, idempotency receipt and durable job or outbox record atomically. Publish to the broker and call external providers outside SQL transactions.

@@ -2,9 +2,11 @@ package shipment
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/outbox/outboxjob"
@@ -12,39 +14,30 @@ import (
 	"example.com/backend/internal/platform/proc"
 )
 
-var dispatched = event.Subject("dispatch.shipped.v1")
+var dispatched = outbox.Route[*wrapperspb.Int64Value]{
+	Stream: "SHIPMENTS",
+	Contract: event.Proto("dispatch.shipped.v1", func(o event.Occurrence, p *wrapperspb.Int64Value) bool {
+		return o.Revision == 1 && p.GetValue() > 0
+	}),
+}
 
-func Attach(life *proc.Scope, pool *pgxpool.Pool) (func(context.Context, pgx.Tx, event.Message) error, error) {
-	publish, err := outboxjob.Attach(life, pool, dispatched, "SHIPMENTS")
+func Attach(life *proc.Scope, pool *pgxpool.Pool) (func(context.Context, pgx.Tx, string, int64) error, error) {
+	record, err := outboxjob.Attach(life, pool, dispatched)
 	if err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, tx pgx.Tx, msg event.Message) error {
-		recorded, err := publish(ctx, tx, msg)
-		if err != nil {
-			return err
-		}
-		id, err := event.Parse(msg)
+	return func(ctx context.Context, tx pgx.Tx, shipment string, parcels int64) error {
+		o := event.Occurrence{Entity: shipment, Revision: 1, OccurredAt: time.Now()}
+		recorded, err := record(ctx, tx, o, &wrapperspb.Int64Value{Value: parcels})
 		if err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, "INSERT INTO app.dispatched VALUES ($1,$2,$3,$4)",
-			id.Entity, recorded.EventID, recorded.JobID, recorded.Digest[:])
+			shipment, recorded.EventID, recorded.JobID, recorded.Digest[:])
 		return err
 	}, nil
 }
 
-func Verify(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) error {
-	if pub.Subject != string(dispatched) || pub.Stream != "SHIPMENTS" {
-		return outbox.ErrInvalid
-	}
-	stored, err := outbox.ReadRef(pool.QueryRow(ctx,
-		"SELECT event_id::text, job_id, binding FROM app.dispatched WHERE shipment=$1", pub.Entity))
-	if err != nil {
-		return err
-	}
-	if stored != pub.Ref {
-		return outbox.ErrInvalid
-	}
-	return nil
+func lookup(ctx context.Context, pool *pgxpool.Pool, id event.Identity) pgx.Row {
+	return pool.QueryRow(ctx, "SELECT event_id::text, job_id, binding FROM app.dispatched WHERE shipment=$1", id.Entity)
 }
