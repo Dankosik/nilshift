@@ -13,13 +13,13 @@ import (
 )
 
 type Projection[K, V any] struct {
-	Name         string
-	Participants int
-	LoadTimeout  time.Duration
-	SharedKey    func(K) string
-	Authorize    func(context.Context, K) error
-	Load         func(context.Context, K) (V, error)
-	Validate     func(K, V) error
+	Name              string
+	Participants      int
+	LoadTimeout       time.Duration
+	SharedKey         func(K) string
+	AuthorizeDelivery func(context.Context, K) error
+	Load              func(context.Context, K) (V, error)
+	Validate          func(K, V) error
 }
 
 type Lookup uint8
@@ -57,8 +57,8 @@ func New[K, V any](source *Source, p Projection[K, V], copies Copies[V]) (*View[
 		return nil, errors.Join(ErrConfig, configuration.Field("LoadTimeout", configerr.OutOfRange))
 	case p.SharedKey == nil:
 		return nil, errors.Join(ErrConfig, configuration.Field("SharedKey", configerr.Required))
-	case p.Authorize == nil:
-		return nil, errors.Join(ErrConfig, configuration.Field("Authorize", configerr.Required))
+	case p.AuthorizeDelivery == nil:
+		return nil, errors.Join(ErrConfig, configuration.Field("AuthorizeDelivery", configerr.Required))
 	case p.Load == nil:
 		return nil, errors.Join(ErrConfig, configuration.Field("Load", configerr.Required))
 	case p.Validate == nil:
@@ -102,63 +102,46 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	if v == nil || v.source == nil || !v.source.begin() {
 		return zero, ErrUnavailable
 	}
-	release := v.source.end
-	defer func() {
-		if release != nil {
-			release()
-		}
-	}()
 	p := v.projection
-	if err := p.Authorize(ctx, key); err != nil {
-		return zero, err
-	}
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
 	select {
 	case v.participants <- struct{}{}:
-		release = func() { v.finish(ctx) }
 	default:
+		v.source.users.Done()
 		reject(ctx, p.Name, "view_rejected")
 		return zero, ErrUnavailable
 	}
+	detached := false
+	defer func() {
+		if !detached {
+			v.finish(ctx)
+		}
+	}()
 	active(ctx, p.Name, "participant", 1)
 	count(ctx, p.Name, "reader")
+	if v.copies == nil {
+		count(ctx, p.Name, "disabled")
+	}
 	raw := p.SharedKey(key)
 	if raw == "" {
 		return zero, ErrConfig
 	}
-	var value V
-	var err error
-	disposition := Bypass
-	if v.copies != nil {
-		value, disposition = v.copies.Get(ctx, raw, func(value V) error {
-			return p.Validate(key, value)
-		})
-	} else {
-		count(ctx, p.Name, "disabled")
-	}
-	if ctx.Err() == nil && disposition != Hit {
-		ch := v.load(raw, key, disposition) //nolint:contextcheck // Shared work has its own deadline and never inherits reader values.
-		select {
-		case <-ctx.Done():
-			release = nil
-			go v.receive(ch) //nolint:contextcheck // A canceled reader must release its context before shared work ends.
-		case res := <-ch:
-			err = res.Err
-			if err == nil {
-				var ok bool
-				if value, ok = res.Val.(V); !ok {
-					err = ErrUnavailable
-				}
-			}
-		}
+	ch := v.load(raw, key) //nolint:contextcheck // Shared work has its own deadline and never inherits reader values.
+	var res singleflight.Result
+	select {
+	case <-ctx.Done():
+		detached = true
+		go v.receive(ch) //nolint:contextcheck // A canceled reader must release its context before shared work ends.
+	case res = <-ch:
 	}
 	if access := v.authorizeDelivery(ctx, key); access != nil {
 		return zero, access
 	}
-	if err != nil {
-		return zero, err
+	if res.Err != nil {
+		return zero, res.Err
+	}
+	value, ok := res.Val.(V)
+	if !ok {
+		return zero, ErrUnavailable
 	}
 	return value, nil
 }
@@ -167,7 +150,7 @@ func (v *View[K, V]) authorizeDelivery(ctx context.Context, key K) error {
 	canceled := ctx.Err()
 	var access error
 	if canceled == nil {
-		access = v.projection.Authorize(ctx, key)
+		access = v.projection.AuthorizeDelivery(ctx, key)
 		canceled = ctx.Err()
 	}
 	if canceled != nil {
@@ -185,10 +168,10 @@ func (v *View[K, V]) receive(ch <-chan singleflight.Result) {
 func (v *View[K, V]) finish(ctx context.Context) {
 	active(ctx, v.projection.Name, "participant", -1)
 	<-v.participants
-	v.source.end()
+	v.source.users.Done()
 }
 
-func (v *View[K, V]) load(raw string, key K, disposition Lookup) <-chan singleflight.Result {
+func (v *View[K, V]) load(raw string, key K) <-chan singleflight.Result {
 	return v.group.DoChan(raw, func() (result any, err error) {
 		p := v.projection
 		defer func() {
@@ -199,6 +182,19 @@ func (v *View[K, V]) load(raw string, key K, disposition Lookup) <-chan singlefl
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), p.LoadTimeout)
 		defer cancel()
+		disposition := Bypass
+		if v.copies != nil {
+			var cached V
+			cached, disposition = v.copies.Get(ctx, raw, func(value V) error {
+				return p.Validate(key, value)
+			})
+			if disposition == Hit {
+				return cached, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		count(ctx, p.Name, "load")
 		active(ctx, p.Name, "load", 1)
 		defer active(ctx, p.Name, "load", -1)
@@ -233,7 +229,7 @@ func (v *View[K, V]) Invalidate(ctx context.Context, key K) {
 	if v == nil || v.copies == nil || ctx.Err() != nil || !v.source.begin() {
 		return
 	}
-	defer v.source.end()
+	defer v.source.users.Done()
 	if raw := v.projection.SharedKey(key); raw != "" && v.source.allowsCacheWrites() {
 		v.copies.Delete(ctx, raw)
 	}

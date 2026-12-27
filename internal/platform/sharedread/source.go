@@ -19,8 +19,8 @@ type Source struct {
 	slots    chan struct{}
 	stopping <-chan struct{}
 	mu       sync.Mutex
-	users    int
-	drained  chan struct{}
+	users    sync.WaitGroup
+	draining bool
 }
 
 func Attach(life *proc.Scope, limit int) (*Source, error) {
@@ -41,36 +41,19 @@ func Attach(life *proc.Scope, limit int) (*Source, error) {
 func (s *Source) begin() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.drained != nil {
+	if s.draining {
 		return false
 	}
-	s.users++
+	s.users.Add(1)
 	return true
 }
 
-func (s *Source) end() {
+func (s *Source) drain(context.Context) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.users--
-	if s.users == 0 && s.drained != nil {
-		close(s.drained)
-	}
-}
-
-func (s *Source) drain(ctx context.Context) error {
-	s.mu.Lock()
-	s.drained = make(chan struct{})
-	empty := s.users == 0
+	s.draining = true
 	s.mu.Unlock()
-	if empty {
-		return nil
-	}
-	select {
-	case <-s.drained:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	s.users.Wait()
+	return nil
 }
 
 func (s *Source) allowsCacheWrites() bool {

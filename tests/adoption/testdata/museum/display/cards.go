@@ -54,7 +54,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, c
 		SharedKey: func(k Key) string {
 			return "local:museum:display:primary:" + c.History + ":public:v1:" + k.Museum + ":" + k.Exhibition + ":" + k.Locale
 		},
-		Authorize: func(ctx context.Context, k Key) error {
+		AuthorizeDelivery: func(ctx context.Context, k Key) error {
 			var published bool
 			err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.cards WHERE museum=$1 AND exhibition=$2 AND locale=$3)`, k.Museum, k.Exhibition, k.Locale).Scan(&published)
 			if err != nil {

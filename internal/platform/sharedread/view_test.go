@@ -36,8 +36,8 @@ func source(t *testing.T, limit int) (*sharedread.Source, *proc.Resources) {
 func projection() sharedread.Projection[int, int] {
 	return sharedread.Projection[int, int]{
 		Name: "postcard", Participants: 8, LoadTimeout: 450 * time.Millisecond,
-		SharedKey: strconv.Itoa,
-		Authorize: func(context.Context, int) error { return nil },
+		SharedKey:         strconv.Itoa,
+		AuthorizeDelivery: func(context.Context, int) error { return nil },
 		Validate: func(key, value int) error {
 			if value != key {
 				return errors.New("wrong postcard")
@@ -80,7 +80,7 @@ func TestConfiguration(t *testing.T) {
 		func(p *sharedread.Projection[int, int]) { p.Participants = 0 },
 		func(p *sharedread.Projection[int, int]) { p.LoadTimeout = -1 },
 		func(p *sharedread.Projection[int, int]) { p.SharedKey = nil },
-		func(p *sharedread.Projection[int, int]) { p.Authorize = nil },
+		func(p *sharedread.Projection[int, int]) { p.AuthorizeDelivery = nil },
 		func(p *sharedread.Projection[int, int]) { p.Load = nil },
 		func(p *sharedread.Projection[int, int]) { p.Validate = nil },
 	} {
@@ -92,7 +92,7 @@ func TestConfiguration(t *testing.T) {
 	}
 	type mutable struct{ Buffer [1][]byte }
 	if _, err := sharedread.New(s, sharedread.Projection[int, mutable]{
-		Name: "mutable", Participants: 1, LoadTimeout: time.Second, SharedKey: strconv.Itoa, Authorize: projection().Authorize,
+		Name: "mutable", Participants: 1, LoadTimeout: time.Second, SharedKey: strconv.Itoa, AuthorizeDelivery: projection().AuthorizeDelivery,
 		Load:     func(context.Context, int) (mutable, error) { return mutable{}, nil },
 		Validate: func(int, mutable) error { return nil },
 	}, nil); !errors.Is(err, sharedread.ErrConfig) {
@@ -233,7 +233,7 @@ func TestDelivery(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.WithValue(t.Context(), identity{}, true))
 				defer cancel()
 				var revoked atomic.Bool
-				p.Authorize = func(ctx context.Context, _ int) error {
+				p.AuthorizeDelivery = func(ctx context.Context, _ int) error {
 					if ctx.Value(identity{}) != nil && revoked.Load() {
 						if test == "cancel" {
 							cancel()
