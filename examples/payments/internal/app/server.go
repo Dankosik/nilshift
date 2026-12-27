@@ -40,9 +40,7 @@ func (c Config) Validate() error {
 		return ErrConfig.Field("PrincipalID", configerr.Invalid)
 	}
 	if c.Telemetry != nil {
-		if err := c.Telemetry.Validate(); err != nil {
-			return err
-		}
+		return c.Telemetry.ValidateSettings()
 	}
 	return nil
 }

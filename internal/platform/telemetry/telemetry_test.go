@@ -210,13 +210,20 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 
 	srv, caFile, captured := newTLSCollector(t, http.StatusOK)
 	endpoint := strings.TrimPrefix(srv.URL, "https://")
-	tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
+	start, err := telemetry.Prepare("invitations", telemetry.Config{
 		Enabled:              true,
 		Endpoint:             endpoint,
 		CAFile:               caFile,
 		SampleRatio:          1,
 		ExportIntervalMillis: 100,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(caFile); err != nil {
+		t.Fatal(err)
+	}
+	tel, err := start(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

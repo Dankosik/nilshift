@@ -47,7 +47,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%w: %w", errConfig.Field("Stripe.Source.LiveMode", configerr.Unsupported), ingest.ErrConfig)
 	}
 	if c.Telemetry != nil {
-		return c.Telemetry.Validate()
+		return c.Telemetry.ValidateSettings()
 	}
 	return nil
 }

@@ -48,25 +48,35 @@ type Config struct {
 }
 
 func (c Config) Validate() error {
-	if !c.Enabled {
-		return nil
-	}
 	_, err := c.validateAndLoadRoots()
 	return err
 }
 
-func (c Config) validateAndLoadRoots() (*x509.CertPool, error) {
+func (c Config) ValidateSettings() error {
+	if !c.Enabled {
+		return nil
+	}
 	if _, _, err := endpoint.Target(c.Endpoint); err != nil {
-		return nil, ErrConfig.Field("Endpoint", configerr.Invalid)
+		return ErrConfig.Field("Endpoint", configerr.Invalid)
 	}
 	if c.CAFile == tlsroots.System {
-		return nil, fmt.Errorf("explicit trust roots required: %w", ErrConfig.Field("CAFile", configerr.Unsupported))
+		return fmt.Errorf("explicit trust roots required: %w", ErrConfig.Field("CAFile", configerr.Unsupported))
 	}
 	if math.IsNaN(c.SampleRatio) || c.SampleRatio <= 0 || c.SampleRatio > 1 {
-		return nil, fmt.Errorf("must be in (0, 1]: %w", ErrConfig.Field("SampleRatio", configerr.OutOfRange))
+		return fmt.Errorf("must be in (0, 1]: %w", ErrConfig.Field("SampleRatio", configerr.OutOfRange))
 	}
 	if c.ExportIntervalMillis != 0 && (c.ExportIntervalMillis < 100 || c.ExportIntervalMillis > 60000) {
-		return nil, fmt.Errorf("must be 0 or 100..60000: %w", ErrConfig.Field("ExportIntervalMillis", configerr.OutOfRange))
+		return fmt.Errorf("must be 0 or 100..60000: %w", ErrConfig.Field("ExportIntervalMillis", configerr.OutOfRange))
+	}
+	if c.CAFile == "" {
+		return ErrConfig.Field("CAFile", configerr.Invalid)
+	}
+	return nil
+}
+
+func (c Config) validateAndLoadRoots() (*x509.CertPool, error) {
+	if err := c.ValidateSettings(); err != nil || !c.Enabled {
+		return nil, err
 	}
 	roots, err := tlsroots.LoadFile(c.CAFile)
 	if err != nil {
@@ -100,13 +110,9 @@ func Prepare(serviceName string, cfg Config) (func(context.Context) (*Handle, er
 	if !ValidServiceName(serviceName) {
 		return nil, ErrConfig.Field("ServiceName", configerr.Invalid)
 	}
-	var roots *x509.CertPool
-	if cfg.Enabled {
-		var err error
-		roots, err = cfg.validateAndLoadRoots()
-		if err != nil {
-			return nil, err
-		}
+	roots, err := cfg.validateAndLoadRoots()
+	if err != nil {
+		return nil, err
 	}
 	return func(ctx context.Context) (*Handle, error) {
 		return startPrepared(ctx, serviceName, cfg, roots)

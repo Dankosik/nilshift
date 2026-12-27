@@ -219,6 +219,21 @@ func TestLoadConfigClassifiesInvalidTelemetry(t *testing.T) {
 	}
 }
 
+func TestTelemetryFileOwnedByStartup(t *testing.T) {
+	c, err := service.Load[app.Config]("../../cmd/api/api.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "127.0.0.1:4318", SampleRatio: 1, CAFile: filepath.Join(t.TempDir(), "private.pem")}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("validation opened the CA file: %v", err)
+	}
+	err = app.Run(t.Context(), c)
+	if _, cause := pgapi.Failure(err); cause != "configuration_invalid component=telemetry field=CAFile reason=unreadable" {
+		t.Fatalf("startup classification: %v", err)
+	}
+}
+
 func TestFailureRedactsRawErrors(t *testing.T) {
 	cases := []struct {
 		err  error
