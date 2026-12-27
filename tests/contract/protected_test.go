@@ -255,8 +255,8 @@ func TestProtectedRoutingFailures(t *testing.T) {
 	}
 	startupReady := readyCalls
 	check("GET", "/items/7", false, 401, "")
-	if spans := recorder.Ended(); len(spans) != 1 || spans[0].Name() != "GET unmatched" {
-		t.Errorf("unauthenticated denial span = %v, want single GET unmatched span", spans)
+	if spans := recorder.Ended(); len(spans) != 1 || spans[0].Name() != "GET" {
+		t.Errorf("unauthenticated denial span = %v, want single GET span", spans)
 	}
 	check("POST", "/livez", false, 401, "")
 	beforeMatchSpan := len(recorder.Ended())

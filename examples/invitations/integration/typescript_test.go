@@ -73,7 +73,7 @@ func testResendClient(t *testing.T, site *invitationSite, api http.Handler, scen
 		if attempt == 2 {
 			switch scenario {
 			case "lost-then-429":
-				web.RateLimited(w)
+				web.Problem(w, http.StatusTooManyRequests)
 				return
 			case "lost-then-503":
 				web.Problem(w, http.StatusServiceUnavailable)

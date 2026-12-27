@@ -764,8 +764,13 @@ func TestRecordedSpansExcludeUntrustedRequestData(t *testing.T) {
 		}
 		if tc.status == 405 {
 			spans := recorder.Ended()[spanStart:]
-			if len(spans) != 1 || spans[0].Name() != "HTTP unmatched" {
+			if len(spans) != 1 || spans[0].Name() != "HTTP" {
 				t.Fatalf("expected one unmatched span, got %v", spans)
+			}
+			for _, attr := range spans[0].Attributes() {
+				if attr.Key == "http.route" {
+					t.Errorf("unmatched span has route %v", attr.Value)
+				}
 			}
 			if !slices.Contains(spans[0].Attributes(), attribute.String("error.type", "method_not_allowed")) {
 				t.Errorf("missing 405 problem code on span: %v", spans[0].Attributes())
@@ -881,7 +886,7 @@ func TestOtelHTTPMetricsCardinalityAndErrorType(t *testing.T) {
 		"POST|/items/{id}|500|outcome_unknown",
 		"POST|/items/{id}|503|dependency_unavailable",
 		"POST|/items/{id}|422|idempotency_payload_mismatch",
-		"GET|unmatched|404|not_found",
+		"GET||404|not_found",
 		"GET|/livez|200|",
 		"GET|/readyz|200|",
 	} {
@@ -1074,7 +1079,7 @@ func TestParentReadDeadline(t *testing.T) {
 				t.Error("accepted incomplete upload")
 			}
 		})
-	}, web.WithNoStore())
+	})
 	server := httptest.NewTestServer(t, api)
 	web.ConfigureServerForTest(server.Config, c.Server())
 	serve := server.Config.Handler
@@ -1087,6 +1092,27 @@ func TestParentReadDeadline(t *testing.T) {
 	h := checkResponses(t, server, "POST / HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{", wantReply{408, "request_timeout"})
 	if got := h.Values("Cache-Control"); !slices.Equal(got, []string{"no-store"}) {
 		t.Fatalf("upload timeout: Cache-Control = %q, want no-store", got)
+	}
+}
+
+func TestServerBoundsBodyBeforeRouteDecoding(t *testing.T) {
+	s := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := web.ReadJSONBody(w, r, 1024); ok {
+				w.WriteHeader(http.StatusNoContent)
+			}
+		})
+	})
+	for _, size := range []int{256, 257} {
+		r := request("{}" + strings.Repeat(" ", size-2))
+		r.ContentLength = -1
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if size == 257 {
+			checkProblem(t, w, 413, "too_large")
+		} else if w.Code != http.StatusNoContent {
+			t.Errorf("at limit: got %d", w.Code)
+		}
 	}
 }
 
@@ -1110,7 +1136,7 @@ func TestSlowUploadStopsBeforeWriteDeadline(t *testing.T) {
 	})
 	server.Start()
 	request := "POST / HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{"
-	if got := checkResponses(t, server, request, wantReply{408, "request_timeout"}).Values("Cache-Control"); len(got) != 0 {
+	if got := checkResponses(t, server, request, wantReply{408, "request_timeout"}).Values("Cache-Control"); !slices.Equal(got, []string{"no-store"}) {
 		t.Errorf("unexpected Cache-Control on upload timeout: %q", got)
 	}
 	checkResponses(t, server, request+"}", wantReply{500, "internal"})
@@ -1203,7 +1229,7 @@ func TestAllowAndMethodNotAllowedContracts(t *testing.T) {
 			t.Errorf("unexpected problem content type %q", res.Header.Get("Content-Type"))
 		}
 		checkAllow(t, res.Header, tc.allow...)
-		if got := res.Header.Values("Cache-Control"); len(got) != 0 {
+		if got := res.Header.Values("Cache-Control"); !slices.Equal(got, []string{"no-store"}) {
 			t.Errorf("unexpected Cache-Control on 405: %q", got)
 		}
 	}
@@ -1672,6 +1698,18 @@ func writeProtectedCertPair(t *testing.T, dir, name string, notBefore, notAfter 
 	return files
 }
 
+func TestNonLoopbackRequiresTLS(t *testing.T) {
+	c := config().Server()
+	c.ListenOn = "0.0.0.0:8080"
+	if _, err := web.New(c, http.NewServeMux()); !errors.Is(err, web.ErrConfig) {
+		t.Errorf("plaintext listener: %v", err)
+	}
+	if _, err := web.NewWithAuth(t.Context(), c, http.NewServeMux(),
+		func(h http.Handler) http.Handler { return h }, func(context.Context) bool { return true }); !errors.Is(err, web.ErrConfig) {
+		t.Errorf("authenticated plaintext listener: %v", err)
+	}
+}
+
 func TestTLSOptionsSetNoStore(t *testing.T) {
 	discardLogs(t)
 	now := time.Now()
@@ -1681,7 +1719,7 @@ func TestTLSOptionsSetNoStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := service.Server{
-		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000,
+		ListenOn: "0.0.0.0:8443", TimeoutMillis: 1000, ShutdownWaitMillis: 5000,
 		MaxBytes: 4096, MaxConcurrent: 1,
 	}
 	mux := http.NewServeMux()
@@ -1853,7 +1891,7 @@ func TestResponseControllerFlush(t *testing.T) {
 			storeErr(err)
 			w.WriteHeader(http.StatusCreated)
 		})
-	}, web.WithNoStore())
+	})
 
 	t.Run("implicit_ok_sets_final_headers", func(t *testing.T) {
 		flushErr.Store(nil)
@@ -1938,7 +1976,7 @@ func TestResponseControllerFlush(t *testing.T) {
 				case <-r.Context().Done():
 				}
 			})
-		}, web.WithNoStore())
+		})
 		server := httptest.NewTestServer(t, streamServe)
 		web.ConfigureServerForTest(server.Config, c.Server())
 		server.Start()

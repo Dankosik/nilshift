@@ -25,19 +25,21 @@ Restore provider access before retrying unavailable status reads. For an unsuppo
 
 After the additive recovery migration, the database administrator provisions a dedicated login named after the product database with suffix `_operator`. Apply the deployment webhook operator grants in that database. Enroll this login in `app.webhook_operators` for exactly the trusted source, including account, environment and product scope. This grants authority across objects in that source. Omit enrollment when the owner cannot authorize the entire scope.
 
-Keep this credential exclusively in the trusted, access-controlled maintenance runner. Its SQL grants include queue mutation and product review holds. Do not distribute it to humans, API servers or workers. Use a bounded connection pool with verified TLS, SCRAM and finite operation deadlines. Require an authenticated owner and an approved evidence record identifying the reviewer, object, source and authorized disposition. Use a restricted Stripe test reader for payments. For Resend, use the original signed projection and the source’s recipient comparison keys. Never give the runner charge or send authority.
+Keep this credential exclusively in the trusted maintenance runner. Its SQL grants allow queue mutation. The runner enforces source and action restrictions, so do not distribute its login to humans, API servers or workers. Use a bounded connection pool with verified TLS, SCRAM and finite operation deadlines. Require an authenticated owner and a protected evidence record identifying the reviewer, object, source and authorized disposition. The runner needs no provider credentials or access to product facts.
+
+When upgrading, stop old maintenance runners, deploy compatible workers and reapply the operator grants to remove legacy product permissions. Check effective privileges including inherited roles. Keep maintenance paused during rollback until runner and grants agree.
 
 ## Decide and verify
 
-Invoke the product's internal recovery operation. Supply the receipt UUID, a fresh operation UUID and the UUID of the protected evidence record. Include the specific conflict UUID when resolving a case. Never put provider payloads, recipient data, secrets or free-form notes in the request or telemetry.
+Use the shared recovery operation with the trusted source, receipt UUID, a fresh operation UUID and the UUID of the protected evidence record. Include the specific conflict UUID when resolving a case. Never put provider payloads, recipient data, secrets or free-form notes in the request or telemetry.
 
 * **Retry** checks a pending receipt after exhaustion, cancellation or loss of the job. A running, scheduled or otherwise active job must settle first. Repair the underlying failure before authorizing more work.
 * **Resume** permits return from a reviewed block. The original signed projection remains authoritative. Each conflicting variant needs its own decision. Outstanding conflicts prevent resumption.
 * **Close** retires a reviewed obligation without further processing, or resolves a late conflict on a completed receipt. Record the justification in the evidence record. A final business fact remains immutable. Any compensation is a separate product operation.
 
-When external evidence is required, the operation checks it before taking locks. Under lock it checks the current obligation, conflicts, job, binding and product evidence. A matching fact completes the receipt as `already_applied`. Contradictory or insufficient evidence blocks automatic recovery. When a retry is safe the operation revives the stopped job or atomically links a single replacement for missing work. Verify the decision by operation UUID and follow the current job through completion. Inspect the product fact and, where required, the original publication. After a lost response or unknown commit, repeat exactly the same request with the original operation UUID. A new review requires a new UUID.
+The operation locks the receipt, checks authority, conflicts and job state, then records the audit decision together with any queue change. A retry revives the stopped job or links a single replacement for missing work. A conflict decision leaves other outstanding cases open. After a lost response or unknown commit, repeat exactly the same request with the original operation UUID. A new review requires a new UUID.
 
-The assessment can record a payment dispute or place a delivery on hold in the same transaction as the operator decision, even when it records no settlement or delivery fact. Check those records before resuming automatic processing.
+The audit confirms the operator action only. The ordinary worker checks the binding, provider evidence and existing facts. Until it runs, a new dispute or delivery hold may remain undetected. Keep any incident restrictions in place. Closing a receipt skips this check and never clears a product dispute or hold. Verify the current receipt, job, product fact and any required publication separately before resuming dependent work. Repeating the original POST cannot restart a stopped job.
 
 ## Retention and rollback
 

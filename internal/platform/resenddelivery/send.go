@@ -114,7 +114,7 @@ func (t Tracker) recordResponseTx(ctx context.Context, tx pgx.Tx, deliveryID str
 	if err != nil {
 		return err
 	}
-	if d.Outcome == Ready && d.DeliveryID == deliveryID && (attempt.receiptEmailID == "" || attempt.receiptEmailID == r.MessageID) {
+	if d.Outcome == ready && d.DeliveryID == deliveryID && (attempt.receiptEmailID == "" || attempt.receiptEmailID == r.MessageID) {
 		ok, err := t.record(ctx, tx, acceptance{deliveryID: deliveryID, emailID: r.MessageID, jobID: &jobID})
 		if err != nil || ok {
 			return err

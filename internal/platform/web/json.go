@@ -22,10 +22,6 @@ func JSON(w http.ResponseWriter, status int, value any) {
 	_, _ = w.Write(body)
 }
 
-type validator interface {
-	Validate() error
-}
-
 func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64, dst *T) bool {
 	if dst == nil || reflect.TypeFor[T]().Kind() != reflect.Struct {
 		Problem(w, http.StatusInternalServerError)
@@ -37,10 +33,6 @@ func Decode[T any](w http.ResponseWriter, r *http.Request, limit int64, dst *T) 
 	}
 	var fresh T
 	if jsontext.Value(body).Kind() != jsontext.KindBeginObject || json.Unmarshal(body, &fresh, json.RejectUnknownMembers(true)) != nil {
-		Problem(w, http.StatusBadRequest)
-		return false
-	}
-	if v, ok := any(&fresh).(validator); ok && v.Validate() != nil {
 		Problem(w, http.StatusBadRequest)
 		return false
 	}

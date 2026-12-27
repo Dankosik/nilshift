@@ -33,7 +33,7 @@ func New(cfg service.Server, store stock.Store, authenticate Authenticate) (*web
 	mux.HandleFunc("POST /v1/reservations/{id}/confirm", decisionHandler(store, cfg.MaxBytes, authenticate, stock.OutcomeConfirmed))
 	mux.HandleFunc("POST /v1/reservations/{id}/release", decisionHandler(store, cfg.MaxBytes, authenticate, stock.OutcomeReleased))
 	mux.HandleFunc("GET /v1/reservations/{id}", getHandler(store, authenticate))
-	return web.New(cfg, mux, web.WithNoStore(), web.WithoutProbes())
+	return web.New(cfg, mux, web.WithoutProbes())
 }
 
 func reserveHandler(store stock.Store, limit int64, authenticate Authenticate) http.HandlerFunc {

@@ -128,7 +128,7 @@ func TestReservationReplicas(t *testing.T) {
 	page(first, renewed, "2", afterD, "EF", false)
 	read(second, "HEAD", reservations, renewed, "2", afterB, 200, "")
 
-	issuer, err := cursor.New[uuid.UUID, pages.Binding](raw1)
+	issuer, err := cursor.New[uuid.UUID, pages.Binding](pages.MaxTokenLength, raw1)
 	check(t, err)
 	binding := pages.For(svc.Staff{ID: set.account, Office: "private-west"})
 	now := time.Now()

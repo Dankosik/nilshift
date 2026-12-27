@@ -46,11 +46,7 @@ func mountInvitations(t *testing.T, svcCtx *svc.ServiceContext, ready func(conte
 	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 2, MaxBytes: svcCtx.MaxBytes, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
 	handler.Mount(mux, svcCtx)
-	opts := []web.Option{web.WithNoStore()}
-	if ready != nil {
-		opts = append(opts, web.WithReady(ready))
-	}
-	server, err := web.New(web.LocalServer(cfg), mux, opts...)
+	server, err := web.New(web.LocalServer(cfg), mux, web.WithReady(ready))
 	check(t, err)
 	s := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = observedBody{r.Body, reads}

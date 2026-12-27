@@ -191,7 +191,7 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	case errors.Is(err, svc.ErrVersionConflict):
 		web.VersionConflict(w)
 	case errors.Is(err, svc.ErrAssigneeUnchanged):
-		web.Conflict(w, "assignee_unchanged", "Ticket already assigned to this employee")
+		web.WriteProblem(w, http.StatusConflict, "assignee_unchanged", "Ticket already assigned to this employee")
 	case errors.Is(err, svc.ErrNotReady), errors.Is(err, svc.ErrUnassigned):
 		web.Problem(w, http.StatusConflict)
 	case errors.Is(err, svc.ErrExpired):

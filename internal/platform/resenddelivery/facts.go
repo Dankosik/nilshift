@@ -14,7 +14,7 @@ import (
 type Outcome string
 
 const (
-	Ready          Outcome = "ready"
+	ready          Outcome = "ready"
 	Applied        Outcome = "applied"
 	AlreadyApplied Outcome = "already_applied"
 	Blocked        Outcome = "blocked"
@@ -63,7 +63,7 @@ func (t Tracker) assess(ctx context.Context, tx pgx.Tx, event resendhook.Notice)
 		return Decision{Outcome: Blocked, Reason: ReasonInvalidSourceOrProjection}, nil
 	}
 	d, attempt, err := t.lockAttempt(ctx, tx, n.DeliveryID, n.EmailID)
-	if err != nil || d.Outcome != Ready {
+	if err != nil || d.Outcome != ready {
 		return d, err
 	}
 	decision, writeHold := t.assessAttempt(d.DeliveryID, event, attempt)
@@ -107,12 +107,12 @@ func (t Tracker) lockAttempt(ctx context.Context, tx pgx.Tx, deliveryID, emailID
 	if err != nil {
 		return Decision{}, attempt, err
 	}
-	return Decision{Outcome: Ready, DeliveryID: id}, attempt, nil
+	return Decision{Outcome: ready, DeliveryID: id}, attempt, nil
 }
 
 func (t Tracker) assessAttempt(id string, event resendhook.Notice, attempt lockedAttempt) (Decision, bool) {
 	n := event.Delivery
-	decision := Decision{Outcome: Ready}
+	decision := Decision{Outcome: ready}
 	var writeHold bool
 	switch {
 	case attempt.holdReason == reasonSendConflict || attempt.holdReason == reasonTagConflict ||
@@ -134,7 +134,7 @@ func (t Tracker) assessAttempt(id string, event resendhook.Notice, attempt locke
 
 func (t Tracker) ApplyTx(ctx context.Context, tx pgx.Tx, event resendhook.Notice) (Decision, error) {
 	d, err := t.assess(ctx, tx, event)
-	if err != nil || d.Outcome != Ready {
+	if err != nil || d.Outcome != ready {
 		return d, err
 	}
 	a := acceptance{deliveryID: d.DeliveryID, emailID: event.Delivery.EmailID}

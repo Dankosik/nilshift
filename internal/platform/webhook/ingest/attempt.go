@@ -94,7 +94,7 @@ func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args
 	return r, nil
 }
 
-func CheckAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args]) error {
+func checkAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args]) error {
 	if tx == nil || job == nil || job.JobRow == nil || job.AttemptedAt == nil {
 		return ErrAttempt
 	}
@@ -126,7 +126,7 @@ func RunAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args], a
 	}
 	var retryErr error
 	if err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
-		if err := CheckAttemptTx(ctx, tx, job); err != nil {
+		if err := checkAttemptTx(ctx, tx, job); err != nil {
 			return err
 		}
 		d, err := apply(tx)
@@ -145,21 +145,6 @@ func RunAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args], a
 		return err
 	}
 	return retryErr
-}
-
-func CompleteTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], apply func() (Decision, error)) error {
-	if apply == nil {
-		return ErrAttempt
-	}
-	if err := CheckAttemptTx(ctx, tx, job); err != nil {
-		return err
-	}
-
-	d, err := apply()
-	if err != nil {
-		return err
-	}
-	return completeAttemptTx(ctx, tx, job, d)
 }
 
 func completeAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], d Decision) error {
