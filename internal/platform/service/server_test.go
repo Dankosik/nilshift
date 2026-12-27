@@ -34,26 +34,26 @@ func TestServerValidate(t *testing.T) {
 	}
 }
 
-func TestPeerValidateServer(t *testing.T) {
-	c := Server{ListenOn: "0.0.0.0:443", TimeoutMillis: 5000, ShutdownWaitMillis: 7000, MaxBytes: 512, MaxConcurrent: 8}
+func TestPeerValidateCaller(t *testing.T) {
+	c := Caller{ListenOn: "0.0.0.0:443", TimeoutMillis: 5000, MaxBytes: 512}
 	p := Peer{Target: "peer.internal:443", TimeoutMillis: 4950}
-	if err := p.ValidateServer(c); err != nil {
+	if err := p.ValidateCaller(c); err != nil {
 		t.Fatal(err)
 	}
 	loopback := c
 	loopback.ListenOn = "127.0.0.1:443"
-	if err := (Peer{Target: "localhost:443", TimeoutMillis: 100}).ValidateServer(loopback); err == nil {
+	if err := (Peer{Target: "localhost:443", TimeoutMillis: 100}).ValidateCaller(loopback); err == nil {
 		t.Error("accepted localhost as a loopback self-target")
 	}
 	for _, target := range []string{"127.0.0.1:443", "localhost:443", "[::1]:443", "0.0.0.0:8443"} {
 		peer := p
 		peer.Target = target
-		if peer.ValidateServer(c) == nil {
+		if peer.ValidateCaller(c) == nil {
 			t.Errorf("accepted %s", target)
 		}
 	}
 	p.TimeoutMillis++
-	if p.ValidateServer(c) == nil {
+	if p.ValidateCaller(c) == nil {
 		t.Error("accepted insufficient caller reserve")
 	}
 }

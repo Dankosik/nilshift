@@ -61,7 +61,14 @@ func register(mux *http.ServeMux, c service.LocalConfig, paymentSvc *svc.Service
 	})
 }
 
+func Main() {
+	pgapi.Command(paymentstate.Owner, func(ctx context.Context, c Config) error { return run(ctx, c, "") })
+}
+
 func Run(ctx context.Context, c Config) error {
+	if err := c.Validate(); err != nil {
+		return configerr.Validation(err)
+	}
 	return run(ctx, c, "")
 }
 
@@ -70,11 +77,13 @@ type StripeConfig struct {
 	AccountID string `yaml:"AccountID"`
 }
 
-func RunStripe(ctx context.Context, c StripeConfig) error {
-	if c.AccountID == "" {
-		return ErrConfig.Field("AccountID", configerr.Required)
-	}
-	return run(ctx, c.Config, c.AccountID)
+func MainStripe() {
+	pgapi.Command(paymentstate.StripeOwner, func(ctx context.Context, c StripeConfig) error {
+		if c.AccountID == "" {
+			return ErrConfig.Field("AccountID", configerr.Required)
+		}
+		return run(ctx, c.Config, c.AccountID)
+	})
 }
 
 func run(ctx context.Context, c Config, accountID string) error {
@@ -87,7 +96,7 @@ func run(ctx context.Context, c Config, accountID string) error {
 	}
 	return pgapi.RunLocal(ctx, pgapi.Profile{
 		Owner: owner, ServiceName: owner + "-api", StartupTimeout: 10 * time.Second, Role: pgapi.App,
-	}, c, func(startup context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (func(context.Context) error, error) {
+	}, c.LocalConfig, func(startup context.Context, mux *http.ServeMux, pool *pgxpool.Pool, local pgapi.LocalConfig, _ *proc.Scope) (func(context.Context) error, error) {
 		paymentSvc, err := newService(pool)
 		if err != nil {
 			return nil, err
@@ -95,7 +104,7 @@ func run(ctx context.Context, c Config, accountID string) error {
 		if err := paymentSvc.CheckStartup(startup); err != nil {
 			return nil, err
 		}
-		register(mux, c.LocalConfig.LocalConfig, paymentSvc, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
+		register(mux, local.LocalConfig, paymentSvc, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
 		return paymentSvc.CheckAccess, nil
 	})
 }

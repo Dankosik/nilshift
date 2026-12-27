@@ -14,9 +14,8 @@ import (
 func TestWriteBudget(t *testing.T) {
 	b := postgres.DefaultWriteBudget()
 	if b.ValidateTimeout(600) == nil || b.ValidateTimeout(601) != nil ||
-		b.ValidatePortalTimeout(650) == nil || b.ValidatePortalTimeout(651) != nil ||
 		b.ValidateTimeout(math.MaxInt64) == nil || b.Reserve() != 600*time.Millisecond {
-		t.Fatal("incorrect owner or portal deadline")
+		t.Fatal("incorrect write deadline")
 	}
 	b.CommitReserve = 551*time.Millisecond - time.Nanosecond
 	if b.ValidateTimeout(601) != nil {

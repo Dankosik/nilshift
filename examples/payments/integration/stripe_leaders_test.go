@@ -27,9 +27,9 @@ func TestStripeMaintenanceLeaders(t *testing.T) {
 	writeKey := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(writeKey, []byte("rk_test_exec"), 0o600))
 	reader := stripepay.ReconcileConfig{ReadKeyFile: f.readKey, AccountID: f.source.AccountID}
-	exec, err := stripepay.Worker(ctx, f.worker, stripepay.WorkerConfig{WriteKeyFile: writeKey, AccountID: f.source.AccountID}, transport, outcome.Settlement())
+	exec, err := assembleStripe(t, f.worker, stripepay.WorkerConfig{WriteKeyFile: writeKey, AccountID: f.source.AccountID}, stripepay.WorkerCommand(outcome.Settlement(), transport))
 	check(t, err)
-	notices, err := stripenotice.Register(ctx, f.worker, reader, transport, outcome.Settlement())
+	notices, err := assembleStripe(t, f.worker, reader, stripenotice.Command(outcome.Settlement(), transport))
 	check(t, err)
 	publisher, err := jetstream.Open(ctx, broker.StartPayments(t).Config(broker.Publisher))
 	check(t, err)
@@ -42,7 +42,7 @@ func TestStripeMaintenanceLeaders(t *testing.T) {
 			SELECT FROM app.river_job j CROSS JOIN app.river_leader l WHERE j.kind='payment_reconcile_v1'
 			AND j.queue='payments' AND j.attempt=0 AND j.created_at>=l.elected_at)`)
 		check(t, stop())
-		reconcile, err := stripepay.ReconcileWorker(ctx, f.worker, reader, transport, outcome.Settlement())
+		reconcile, err := assembleStripe(t, f.worker, reader, stripepay.ReconcileCommand(outcome.Settlement(), transport))
 		check(t, err)
 		done, wait, stop = startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, reconcile) })
 		awaitSQLOrDone(t, ctx, f.db, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(

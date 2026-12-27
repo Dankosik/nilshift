@@ -29,19 +29,27 @@ func TestPortalEnforcesOwnerBudgetBeforeReadingCredentials(t *testing.T) {
 		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000,
 	}}
 	for _, tc := range []struct {
-		timeout int64
-		field   string
-		reason  configerr.Reason
+		http, rpc int64
+		field     string
+		reason    configerr.Reason
 	}{
-		{900, "TimeoutMillis", configerr.Conflict},
-		{901, "ClientSecretFile", configerr.Required},
-		{950, "ClientSecretFile", configerr.Required},
-		{951, "TimeoutMillis", configerr.OutOfRange},
+		{1000, 900, "TimeoutMillis", configerr.Conflict},
+		{950, 901, "TimeoutMillis", configerr.OutOfRange},
+		{951, 901, "ClientSecretFile", configerr.Required},
+		{1000, 950, "ClientSecretFile", configerr.Required},
+		{1000, 951, "TimeoutMillis", configerr.OutOfRange},
 	} {
-		endpoint := portal.Endpoint{Peer: service.Peer{Target: "127.0.0.1:8444", TimeoutMillis: tc.timeout}}
-		err := p.Run(t.Context(), cfg, portal.ExchangeConfig{}, endpoint)
+		c := cfg
+		c.Server.TimeoutMillis = tc.http
+		endpoint := portal.Endpoint{Peer: service.Peer{Target: "127.0.0.1:8444", TimeoutMillis: tc.rpc}}
+		err := p.Run(t.Context(), c, portal.ExchangeConfig{}, endpoint)
 		if detail, ok := configerr.Details(err); !ok || detail.Field != tc.field || detail.Reason != string(tc.reason) {
-			t.Fatalf("peer timeout %dms: %v, want %s %s", tc.timeout, err, tc.field, tc.reason)
+			t.Fatalf("HTTP %dms, RPC %dms: %v, want %s %s", tc.http, tc.rpc, err, tc.field, tc.reason)
 		}
+	}
+	cfg.Server.MaxConcurrent = 0
+	endpoint := portal.Endpoint{Peer: service.Peer{Target: "127.0.0.1:8444", TimeoutMillis: 901}}
+	if detail, ok := configerr.Details(p.Run(t.Context(), cfg, portal.ExchangeConfig{}, endpoint)); !ok || detail.Field != "MaxConcurrent" {
+		t.Fatalf("invalid server reached credentials: %+v", detail)
 	}
 }
