@@ -87,8 +87,10 @@ func List(ctx context.Context, pool *pgxpool.Pool, access identity.Access) ([]Sh
 }
 
 var create = command.JSON[string, string]{
-	Operation: "shipments.create", Equal: command.EqualValues[string], Denied: errDenied,
-	Format: idempotency.JSON[string, string]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 201},
+	Operation:   "shipments.create",
+	Equal:       command.EqualValues[string],
+	Format:      idempotency.JSON[string, string]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 201},
+	Observation: command.Observation{Denied: []error{errDenied}},
 }
 
 func Create(ctx context.Context, pool *pgxpool.Pool, access identity.Access, key, description string) (string, error) {

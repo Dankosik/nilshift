@@ -48,9 +48,15 @@ func (r Reassignment) decision() Change {
 }
 
 var reassign = command.JSON[Reassignment, Change]{
-	Operation: ReassignScope, Equal: command.EqualValues[Reassignment], Denied: ErrForbidden,
-	Format:     idempotency.JSON[Reassignment, Change]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusOK},
-	LogMessage: "ticket reassignment", TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable,
+	Operation: ReassignScope,
+	Equal:     command.EqualValues[Reassignment],
+	Format:    idempotency.JSON[Reassignment, Change]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusOK},
+	Observation: command.Observation{
+		LogMessage:  "ticket reassignment",
+		Denied:      []error{ErrForbidden},
+		TimedOut:    ErrDependencyTimeout,
+		Unavailable: ErrDependencyUnavailable,
+	},
 }
 
 func (s Service) Reassign(ctx context.Context, actor Actor, key string, req Reassignment, via *Intermediary) (Change, idempotency.Outcome, error) {

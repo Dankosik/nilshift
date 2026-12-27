@@ -11,8 +11,6 @@ import (
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
-var ErrEffectFailed = errors.New("mandatory command effect failed")
-
 type Observation struct {
 	LogMessage                     string
 	Denied                         []error

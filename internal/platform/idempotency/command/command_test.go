@@ -118,6 +118,33 @@ func TestJSONRequiresExplicitComparisonAndCompleteCallbacks(t *testing.T) {
 	}
 }
 
+func TestJSONClassifiesErrorsUsingObservation(t *testing.T) {
+	denied := []error{errors.New("access denied"), command.ErrInvalid}
+	for _, tc := range []struct {
+		want        string
+		observation command.Observation
+	}{
+		{"denied", command.Observation{Denied: denied}},
+		{"unknown", command.Observation{Denied: denied, Unknown: command.ErrInvalid}},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			reader := oteltest.RecordMetrics(t)
+			op := command.JSON[int, int]{Operation: "museum.rename", Observation: tc.observation}
+			got, outcome, err := op.Run(t.Context(), postgres.Operation{}, idempotency.Scope{}, 3, nil, nil, nil)
+			if !errors.Is(err, command.ErrInvalid) || got != 0 || outcome != "" {
+				t.Fatalf("invalid command returned %d %q %v", got, outcome, err)
+			}
+			points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "idempotency_outcomes_total")
+			if len(points) != 1 || points[0].Value != 1 {
+				t.Fatalf("operation outcomes = %v", points)
+			}
+			if out, _ := points[0].Attributes.Value("op_outcome"); out.AsString() != tc.want {
+				t.Fatalf("outcome = %v, want %s", out, tc.want)
+			}
+		})
+	}
+}
+
 func TestObservePreservesDeadlineAndOuterReference(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
 	parent, cancel := context.WithTimeout(t.Context(), time.Minute)

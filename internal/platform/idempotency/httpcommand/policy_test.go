@@ -106,7 +106,7 @@ func TestBodylessCommand(t *testing.T) {
 	mux := http.NewServeMux()
 	web.MustProtect(mux, func(handle web.RegisterRoute) {
 		handle("POST /action", "action", policy.Scopes, func(w http.ResponseWriter, r *http.Request) {
-			httpcommand.NoBody(&policy, w, r, r.Header.Get("Idempotency-Key"), func(_ context.Context, actor int, id string) (string, error) {
+			httpcommand.RunNoBody(&policy, w, r, r.Header.Get("Idempotency-Key"), func(_ context.Context, actor int, id string) (string, error) {
 				calls++
 				if actor != 9 || id != key {
 					t.Fatalf("actor=%d key=%q", actor, id)

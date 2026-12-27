@@ -11,11 +11,10 @@ import (
 )
 
 type JSON[I, T any] struct {
-	Operation                     string
-	Format                        idempotency.JSON[I, T]
-	Equal                         func(I, I) bool
-	Denied, TimedOut, Unavailable error
-	LogMessage                    string
+	Operation   string
+	Format      idempotency.JSON[I, T]
+	Equal       func(I, I) bool
+	Observation Observation
 }
 
 func EqualValues[I comparable](a, b I) bool { return a == b }
@@ -39,7 +38,7 @@ func (j JSON[I, T]) Run(ctx context.Context, db postgres.Operation, scope idempo
 	scope.Operation = j.Operation
 	return Run(ctx, db, Op[T]{
 		Scope:       scope,
-		Observation: Observation{Denied: []error{j.Denied}, LogMessage: j.LogMessage, TimedOut: j.TimedOut, Unavailable: j.Unavailable},
+		Observation: j.Observation,
 		CheckBeforeLookup: func() error {
 			if plan == nil || verifyReplay == nil || !strict.ValidUUID(scope.Key) || !strict.ValidUUID(scope.PrincipalID) || !strict.ValidUUID(scope.TenantID) {
 				return ErrInvalid

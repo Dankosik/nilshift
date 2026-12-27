@@ -38,8 +38,10 @@ var (
 	denied = errors.New("edit denied")
 	stale  = errors.New("title changed")
 	rename = command.JSON[intent, saved]{
-		Operation: "exhibitions.rename", Equal: command.EqualValues[intent], Denied: denied,
-		Format: idempotency.JSON[intent, saved]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusOK},
+		Operation:   "exhibitions.rename",
+		Equal:       command.EqualValues[intent],
+		Format:      idempotency.JSON[intent, saved]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusOK},
+		Observation: command.Observation{Denied: []error{denied}},
 	}
 )
 

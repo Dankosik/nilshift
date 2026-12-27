@@ -11,7 +11,10 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
-var ErrInvalid = errors.New("invalid idempotent command")
+var (
+	ErrInvalid      = errors.New("invalid idempotent command")
+	ErrEffectFailed = errors.New("mandatory command effect failed")
+)
 
 type Op[T any] struct {
 	Scope              idempotency.Scope

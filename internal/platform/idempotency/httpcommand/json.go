@@ -37,7 +37,7 @@ func RunJSON[A, Body, Result any](p *web.ActorPolicy[A], w http.ResponseWriter, 
 	respond(p, w, r, result, err, success)
 }
 
-func NoBody[A, Result any](p *web.ActorPolicy[A], w http.ResponseWriter, r *http.Request, rawKey string,
+func RunNoBody[A, Result any](p *web.ActorPolicy[A], w http.ResponseWriter, r *http.Request, rawKey string,
 	run func(context.Context, A, string) (Result, error),
 	success func(http.ResponseWriter, Result),
 ) {
