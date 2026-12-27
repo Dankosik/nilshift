@@ -72,9 +72,17 @@ type Reconciler struct {
 	policy   Policy
 }
 
+type pageAction uint8
+
+const (
+	advance pageAction = iota + 1
+	relist
+	complete
+)
+
 type pageStep struct {
-	after    s3store.Version
-	complete bool
+	action  pageAction
+	version s3store.Version
 }
 
 type disposition uint8
@@ -160,8 +168,8 @@ func (w *Reconciler) Run(ctx context.Context, pages int) (Report, error) {
 			return result, errDB
 		}
 		result.Pages++
-		result.Complete = step.complete
-		if step.complete {
+		result.Complete = step.action == complete
+		if result.Complete {
 			break
 		}
 	}
@@ -184,12 +192,12 @@ func (w *Reconciler) page(ctx context.Context, pos s3store.Version, result *Repo
 		return pageStep{}, failure(ctx, err, errList)
 	}
 	if !found {
-		return pageStep{complete: true}, nil
+		return pageStep{action: complete}, nil
 	}
-	next := pageStep{complete: true}
+	next := pageStep{action: complete}
 	v := page.Version
 	if page.More {
-		next = pageStep{after: v}
+		next = pageStep{action: advance, version: v}
 	}
 	if page.DeleteMarker || !v.Valid() {
 		result.Discrepancies++
@@ -219,7 +227,7 @@ func (w *Reconciler) page(ctx context.Context, pos s3store.Version, result *Repo
 		return pageStep{}, ErrDeleteUnknown
 	}
 	result.Deleted++
-	return pageStep{after: pos}, nil
+	return pageStep{action: relist}, nil
 }
 
 func (w *Reconciler) classifyVersion(ctx context.Context, v s3store.Version) (disposition, error) {

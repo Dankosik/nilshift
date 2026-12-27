@@ -48,9 +48,17 @@ func (w *Reconciler) loadCursor(ctx context.Context) (checkpoint, error) {
 
 func (w *Reconciler) saveCursor(ctx context.Context, position checkpoint, step pageStep) (checkpoint, error) {
 	var after s3store.Version
+	var completed bool
+	switch step.action {
+	case advance:
+		after = step.version
+	case relist:
+		after = position.after
+	case complete:
+		completed = true
+	}
 	var key, id *string
-	if !step.complete && step.after.Key != "" {
-		after = step.after
+	if after.Key != "" {
 		key, id = &after.Key, &after.VersionID
 	}
 	write, stop := context.WithTimeout(ctx, dbTime)
@@ -58,7 +66,7 @@ func (w *Reconciler) saveCursor(ctx context.Context, position checkpoint, step p
 	err := w.pool.QueryRow(write, `UPDATE `+w.policy.CursorTable.table()+` SET revision=revision+1,
  key_marker=$2,version_marker=$3,deleting=$4,
  completed_at=CASE WHEN $5 THEN clock_timestamp() WHEN deleting=$4 THEN completed_at END
- WHERE singleton AND revision=$1 RETURNING completed_at`, position.revision, key, id, w.prepared.deleting, step.complete).
+ WHERE singleton AND revision=$1 RETURNING completed_at`, position.revision, key, id, w.prepared.deleting, completed).
 		Scan(&position.completedAt)
 	if err == nil {
 		position.revision++
