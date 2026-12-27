@@ -5,11 +5,13 @@ import (
 	"encoding/json/v2"
 	"math"
 	"time"
+
+	"github.com/go-jose/go-jose/v4/jwt"
 )
 
 type tokenClaims struct {
 	Issuer          string         `json:"iss"`
-	Audience        jsontext.Value `json:"aud"`
+	Audience        jwt.Audience   `json:"aud"`
 	Expires         jsontext.Value `json:"exp"`
 	Issued          jsontext.Value `json:"iat"`
 	NotBefore       jsontext.Value `json:"nbf"`
@@ -26,7 +28,8 @@ type tokenClaims struct {
 
 func decodeBoundClaims(payload []byte, issuer, audience string) (*tokenClaims, bool) {
 	var claims tokenClaims
-	if err := json.Unmarshal(payload, &claims); err != nil || claims.Issuer != issuer || !exactAudience(claims.Audience, audience) {
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Issuer != issuer ||
+		len(claims.Audience) != 1 || claims.Audience[0] != audience {
 		return nil, false
 	}
 	return &claims, true
@@ -41,19 +44,6 @@ func stringClaim(raw jsontext.Value) (string, bool) {
 		return "", false
 	}
 	return s, true
-}
-
-func exactAudience(raw jsontext.Value, want string) bool {
-	switch raw.Kind() {
-	case '"':
-		s, ok := stringClaim(raw)
-		return ok && s == want
-	case '[':
-		var list []string
-		return json.Unmarshal(raw, &list) == nil && len(list) == 1 && list[0] == want
-	default:
-		return false
-	}
 }
 
 func timeClaim(raw jsontext.Value) (time.Time, bool) {
