@@ -201,9 +201,9 @@ func verifySeparateDatabase(t *testing.T, c *pgtest.Cluster, spec payenqueue.Spe
 	plan.Config = c.Config("payments_migrator")
 	_, err := migrate.Run(ctx, plan)
 	check(t, err)
-	demo := openPool(t, "payments", c.Config("payments_app"))
+	demoPool := openPool(t, "payments", c.Config("payments_app"))
 	worker := openWorkerPool(t, "payments", c.Config("payments_worker"))
-	check(t, postgres.Transact(ctx, demo, func(tx pgx.Tx) error {
+	check(t, postgres.Transact(ctx, demoPool, func(tx pgx.Tx) error {
 		_, err := payenqueue.StartTx(ctx, tx, client, spec)
 		return err
 	}))

@@ -4,6 +4,7 @@ package adoption_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 	"uuid"
@@ -11,11 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
-	payments "example.com/backend/internal/platform/paymentschema"
-	payenqueue "example.com/backend/internal/platform/paymentjob"
-	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payments "example.com/backend/internal/platform/paymentschema"
+	"example.com/backend/internal/platform/paymentstate"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -62,8 +64,10 @@ func TestRentalLateDispatch(t *testing.T) {
 	defer worker.Close()
 	client, err := enqueue.NewInserter()
 	check(t, err)
-	order := payenqueue.Spec{PaymentID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(),
-		TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(), AmountMinor: 1800, Currency: "EUR", PaymentToken: "rental", PayBy: time.Now().Add(time.Hour)}
+	order := payenqueue.Spec{
+		PaymentID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(),
+		TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(), AmountMinor: 1800, Currency: "EUR", PaymentToken: "rental", PayBy: time.Now().Add(time.Hour),
+	}
 	check(t, postgres.Transact(ctx, api, func(tx pgx.Tx) error {
 		_, err := payenqueue.StartTx(ctx, tx, client, order)
 		return err
@@ -94,6 +98,14 @@ func TestRentalLateDispatch(t *testing.T) {
 	var held bool
 	check(t, db.QueryRow(ctx, `SELECT status='uncertain' AND dispatch_count=1 AND inquiry_count=1
  AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=$1) FROM app.payments WHERE payment_id=$1`, order.PaymentID).Scan(&held))
+	current, err := paymentstate.Current(ctx, api, order.PaymentID, order.TenantID, order.PrincipalID)
+	check(t, err)
+	if current.OwnerStatus() != "processing" || current.AmountMinor != 1800 || current.Currency != "EUR" || current.ReservationID != order.ReservationID {
+		t.Fatal("owner lost the pending rental")
+	}
+	if _, err := paymentstate.Current(ctx, api, order.PaymentID, order.TenantID, uuid.NewV7().String()); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("another principal read a payment: %v", err)
+	}
 	close(gateway.resume)
 	if !held {
 		t.Fatal("reservation released while the first sender could still charge")

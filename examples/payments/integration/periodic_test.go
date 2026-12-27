@@ -21,7 +21,6 @@ import (
 	outboxrelay "example.com/backend/internal/platform/outbox/relay"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payments "example.com/backend/internal/platform/paymentschema"
-	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"

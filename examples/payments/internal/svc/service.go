@@ -149,7 +149,7 @@ func (s *Service) CheckAccess(ctx context.Context) error {
 	err := s.Pool.QueryRow(ctx, `SELECT `+profile+` AND NOT pg_is_in_recovery()
 		AND NOT current_setting('transaction_read_only')::boolean
 		AND has_table_privilege('app.request_receipt', 'INSERT')
-		AND `+payenqueue.InsertAccessSQL+readPaymentAccessSQL).Scan(&ready)
+		AND `+payenqueue.InsertAccessSQL+" AND "+paymentstate.ReadAccessSQL).Scan(&ready)
 	if err != nil || !ready {
 		return cmp.Or(ctx.Err(), postgres.ErrTarget)
 	}
@@ -239,11 +239,6 @@ func (s *Service) startPaymentTx(ctx context.Context, tx pgx.Tx, actor Actor, pa
 	}
 }
 
-const readPaymentAccessSQL = `
-	AND (SELECT bool_and(has_column_privilege('app.payments', col, 'SELECT'))
-		FROM unnest(ARRAY['payment_id','tenant_id','principal_id','reservation_id','order_id',
-			'amount_minor','currency','pay_by','status','last_error_code','created_at','finalized_at']) AS col)`
-
 func (s *Service) GetPayment(parent context.Context, actor Actor, paymentID string) (PaymentView, error) {
 	if !actor.valid() {
 		return PaymentView{}, ErrForbidden
@@ -257,19 +252,14 @@ func (s *Service) GetPayment(parent context.Context, actor Actor, paymentID stri
 	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	return s.db().Read(ctx, "read", func(conn *pgx.Conn) (PaymentView, error) {
-		v := PaymentView{PaymentID: paymentID}
-		var dbStatus string
-		var markedForReview bool
-		err := conn.QueryRow(ctx, `SELECT reservation_id::text, COALESCE(order_id::text, ''), amount_minor, currency, status,
-			last_error_code IS NOT DISTINCT FROM '`+paymentstate.ReviewCode+`', created_at, finalized_at
-		FROM app.payments
-		WHERE payment_id = $1 AND tenant_id = $2 AND principal_id = $3`,
-			paymentID, actor.TenantID, actor.PrincipalID).Scan(
-			&v.ReservationID, &v.OrderID, &v.AmountMinor, &v.Currency, &dbStatus,
-			&markedForReview, &v.CreatedAt, &v.FinalizedAt,
-		)
-		v.Status = publicStatus(paymentstate.Status(dbStatus), markedForReview)
-		return v, err
+		p, err := paymentstate.Current(ctx, conn, paymentID, actor.TenantID, actor.PrincipalID)
+		if err != nil {
+			return PaymentView{}, err
+		}
+		return PaymentView{
+			PaymentID: paymentID, ReservationID: p.ReservationID, OrderID: p.OrderID, AmountMinor: p.AmountMinor, Currency: p.Currency,
+			Status: api.PaymentStatus(p.OwnerStatus()), CreatedAt: p.CreatedAt, FinalizedAt: p.FinalizedAt,
+		}, nil
 	})
 }
 
@@ -311,22 +301,6 @@ func (req StartRequest) storedIntent() storedIntent {
 		AmountMinor:   req.AmountMinor,
 		Currency:      req.Currency,
 	}
-}
-
-func publicStatus(dbStatus paymentstate.Status, markedForReview bool) api.PaymentStatus {
-	switch dbStatus {
-	case paymentstate.StatusPending:
-		return api.PaymentStatusPending
-	case paymentstate.StatusSucceeded:
-		return api.PaymentStatusSucceeded
-	case paymentstate.StatusDeclined:
-		return api.PaymentStatusDeclined
-	case paymentstate.StatusUncertain, paymentstate.StatusProcessing:
-		if !markedForReview {
-			return api.PaymentStatusProcessing
-		}
-	}
-	return api.PaymentStatusUnderReview
 }
 
 func validateStartRequest(req StartRequest) error {
