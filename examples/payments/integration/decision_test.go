@@ -46,6 +46,9 @@ func TestPaymentDecisions(t *testing.T) {
 			cfg := cluster.Config("payments_worker")
 			cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis = 3000, 4000
 			pool := openWorkerPool(t, "payments", cfg)
+			if mode == "local" {
+				t.Run("redispatch_requires_live_proof", func(t *testing.T) { checkRedispatchProof(t, db, pool) })
+			}
 			for _, winner := range []string{payworker.EvidenceProviderDirect, payworker.EvidenceProviderInquiry} {
 				t.Run(winner, func(t *testing.T) {
 					id, jobID := seedDispatched(t, db)
@@ -60,6 +63,52 @@ func TestPaymentDecisions(t *testing.T) {
 					id, jobID := seedDispatched(t, db)
 					holdInFlightInquiry(t, db, pool, id, jobID, onSettled, late)
 				})
+			}
+		})
+	}
+}
+
+func checkRedispatchProof(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
+	t.Helper()
+	for _, reason := range []string{"wrong_payment", "sender_live", "dedup_expired", "payment_expired", "token_missing"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx := t.Context()
+			id, jobID := seedDispatched(t, db)
+			proof := payworker.RedispatchProof{PaymentID: id, PriorSendersExcluded: true, DeduplicatedUntil: time.Now().Add(time.Hour)}
+			switch reason {
+			case "wrong_payment":
+				proof.PaymentID = uuid.NewV7().String()
+			case "sender_live":
+				proof.PriorSendersExcluded = false
+			case "dedup_expired":
+				proof.DeduplicatedUntil = time.Now().Add(-time.Hour)
+			case "payment_expired":
+				_, err := db.Exec(ctx, "UPDATE app.payments SET pay_by=now() WHERE payment_id=$1", id)
+				check(t, err)
+			case "token_missing":
+				_, err := db.Exec(ctx, "UPDATE app.payments SET payment_token=NULL WHERE payment_id=$1", id)
+				check(t, err)
+			}
+			gw := newStubGateway()
+			gw.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
+				return payworker.ChargeResult{Status: payworker.StatusNotAccepted, Redispatch: proof}, true, nil
+			}
+			gw.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) {
+				t.Fatal("redispatched a payment without sufficient proof")
+				return payworker.ChargeResult{}, nil
+			}
+			worker := payworker.Worker{Pool: pool, Gateway: gw, OnSettledTx: payworker.RecordFactTx}
+			job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: payenqueue.Args{PaymentID: id}}
+			err := worker.Work(ctx, job)
+			if !errors.Is(err, payworker.ErrUnconfirmed) && !errors.Is(err, payworker.ErrInvalidReply) {
+				t.Fatalf("unconfirmed payment returned %v", err)
+			}
+			var held bool
+			check(t, db.QueryRow(ctx, `SELECT status='uncertain' AND dispatch_count=1 AND inquiry_count=1
+				AND outcome_event_id IS NULL AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=$1)
+				FROM app.payments WHERE payment_id=$1`, id).Scan(&held))
+			if !held {
+				t.Fatal("unconfirmed dispatch no longer holds the reservation")
 			}
 		})
 	}

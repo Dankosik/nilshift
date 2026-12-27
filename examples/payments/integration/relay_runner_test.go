@@ -535,6 +535,9 @@ func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
 			}
 			_, err = admin.Exec(ctx, "REVOKE INSERT ON app.payment_publications FROM "+owner+"_worker")
 			check(t, err)
+			if n, err := migrate.Run(ctx, opts); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+				t.Fatalf("unwritable binding accepted on migration rerun: applied=%d err=%v", n, err)
+			}
 			if apply(publish) == nil {
 				t.Fatal("missing publication grant did not abort settlement")
 			}
@@ -545,6 +548,9 @@ func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
 			}
 			_, err = admin.Exec(ctx, "GRANT INSERT ON app.payment_publications TO "+owner+"_worker")
 			check(t, err)
+			if n, err := migrate.Run(ctx, opts); n != 0 || err != nil {
+				t.Fatalf("repaired grant not recognized: applied=%d err=%v", n, err)
+			}
 			check(t, apply(publish))
 			var raw []byte
 			var jobID int64
@@ -574,6 +580,12 @@ func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
 			changed := pub
 			changed.Destination = "ELSEWHERE"
 			attempt(jobID, changed, relay.ErrMismatch)
+			_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=decode(repeat('00',32),'hex')`)
+			check(t, err)
+			attempt(jobID, pub, relay.ErrMismatch)
+			digest := pub.BindingDigest()
+			_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=$1`, digest[:])
+			check(t, err)
 			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET provider_charge_id='another'`)
 			check(t, err)
 			attempt(jobID, pub, relay.ErrMismatch)
