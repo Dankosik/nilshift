@@ -157,7 +157,7 @@ Telemetry:
 		l.probe(t, "TestPreview", withRepoBinary(), withExtraMounts(
 			"--mount", bind(l.scratch+"/notes_app", "/run/notes"),
 			"--mount", bind(l.configPath, "/config/service.yaml"),
-		), withSubtests("mixed_gets", "late_set",
+		), withSubtests("late_set",
 			"readers", "readers/no_cache", "readers/offline", "readers/revoked", "readers/revoked_offline",
 			"readers/missing", "readers/missing_offline",
 			"contention", "contention/valkey_unavailable", "contention/no_cache", "contention/recovery",

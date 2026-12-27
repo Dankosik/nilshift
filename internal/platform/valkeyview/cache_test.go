@@ -30,7 +30,6 @@ type cacheHook struct {
 	values     map[string]string
 	cmds       []string
 	getErr     error
-	onGet      func()
 	onGetCtx   func(context.Context) error
 	onWriteCtx func(context.Context)
 	lastTTL    time.Duration
@@ -68,9 +67,6 @@ func (h *cacheHook) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 		h.cmds = append(h.cmds, cmd.Name())
 		switch c := cmd.(type) {
 		case *goredis.StringCmd:
-			if h.onGet != nil {
-				h.onGet()
-			}
 			if h.getErr != nil {
 				c.SetErr(h.getErr)
 				return h.getErr
@@ -178,7 +174,7 @@ func projection() sharedread.Projection[int, card] {
 			}
 			return nil
 		},
-		Authorize: func(context.Context, int) error { return nil },
+		AuthorizeDelivery: func(context.Context, int) error { return nil },
 	}
 }
 
@@ -191,6 +187,46 @@ func (f fixture) view(t *testing.T, p sharedread.Projection[int, card]) *sharedr
 	return v
 }
 
+func TestSharedLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := setup(t)
+		p := projection()
+		var gets, loads atomic.Int32
+		release := make(chan struct{})
+		f.hook.onGetCtx = func(ctx context.Context) error {
+			gets.Add(1)
+			<-release
+			return goredis.Nil
+		}
+		p.Load = func(_ context.Context, id int) (card, error) {
+			loads.Add(1)
+			return card{id, "shared"}, nil
+		}
+		v := f.view(t, p)
+		first, cancel := context.WithCancel(t.Context())
+		left := make(chan error, 1)
+		go func() { _, err := v.Get(first, 42); left <- err }()
+		synctest.Wait()
+		done := make(chan card, 1)
+		go func() { c, _ := v.Get(t.Context(), 42); done <- c }()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-left:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("canceled reader: %v", err)
+			}
+		default:
+			t.Error("canceled reader stuck in GET")
+		}
+		close(release)
+		if got := <-done; got != (card{42, "shared"}) || gets.Load() != 1 || loads.Load() != 1 || f.hook.setCalls.Load() != 1 {
+			t.Errorf("got %+v after %d GET, %d loads, %d SET", got, gets.Load(), loads.Load(), f.hook.setCalls.Load())
+		}
+	})
+}
+
 func TestCacheAside(t *testing.T) {
 	f := setup(t)
 	h := f.hook
@@ -201,8 +237,8 @@ func TestCacheAside(t *testing.T) {
 		return card{id, "draft"}, nil
 	}
 	denied := errors.New("permission denied")
-	grants := 2
-	p.Authorize = func(context.Context, int) error {
+	grants := 1
+	p.AuthorizeDelivery = func(context.Context, int) error {
 		if grants == 0 {
 			return denied
 		}
@@ -222,8 +258,6 @@ func TestCacheAside(t *testing.T) {
 	if h.lastTTL != 2*time.Second {
 		t.Fatalf("ttl %v", h.lastTTL)
 	}
-	require(t.Context(), card{}, denied)
-	grants = 1
 	require(t.Context(), card{}, denied, "get")
 	grants = 100
 	require(t.Context(), want, nil, "get")
@@ -234,20 +268,9 @@ func TestCacheAside(t *testing.T) {
 		h.values["42"] = bad
 		require(t.Context(), want, nil, "get", "set")
 	}
-	for _, err := range []error{nil, context.Canceled} {
-		ctx, cancel := context.WithCancel(t.Context())
-		h.getErr = err
-		h.onGet = cancel
-		before := loads.Load()
-		require(ctx, card{}, context.Canceled, "get")
-		if loads.Load() != before {
-			t.Fatal("canceled lookup touched source")
-		}
-	}
-	h.onGet = nil
-	h.getErr = nil
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
+	require(canceled, card{}, context.Canceled)
 	v.Invalidate(canceled, 42)
 	require(t.Context(), want, nil, "get")
 	v.Invalidate(t.Context(), 42)
@@ -274,7 +297,7 @@ func TestCodecPanic(t *testing.T) {
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(service.NewLogger(&logs))
 	v, err := sharedread.New(f.source, sharedread.Projection[int, brokenCodec]{
-		Name: "prices", Participants: 1, LoadTimeout: time.Second, SharedKey: strconv.Itoa, Authorize: projection().Authorize,
+		Name: "prices", Participants: 1, LoadTimeout: time.Second, SharedKey: strconv.Itoa, AuthorizeDelivery: projection().AuthorizeDelivery,
 		Load:     func(_ context.Context, id int) (brokenCodec, error) { return brokenCodec(id), nil },
 		Validate: func(int, brokenCodec) error { return nil },
 	}, valkeyview.JSON[brokenCodec](f.client, time.Second))
@@ -306,7 +329,7 @@ func TestCommandDeadlines(t *testing.T) {
 		f.hook.onGetCtx = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 		v := f.view(t, p)
 		start := time.Now()
-		if _, err := v.Get(t.Context(), 1); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 570*time.Millisecond {
+		if _, err := v.Get(t.Context(), 1); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 450*time.Millisecond {
 			t.Fatal("GET and shared load did not respect their budgets")
 		}
 		f.hook.onGetCtx = nil

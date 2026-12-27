@@ -57,7 +57,7 @@ func New(source *sharedread.Source, cache *valkeyview.Client, key func(int64) st
 	}
 	v, err := sharedread.New(source, sharedread.Projection[int64, snapshot]{
 		Name: "notes_display", Participants: readers, LoadTimeout: 450 * time.Millisecond,
-		SharedKey: key, Authorize: authorize,
+		SharedKey: key, AuthorizeDelivery: authorize,
 		Load: func(ctx context.Context, id int64) (snapshot, error) {
 			note, err := load(ctx, id)
 			return snapshot{ID: id, Note: note}, err
