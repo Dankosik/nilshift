@@ -42,7 +42,11 @@ func TestScopedTestKeys(t *testing.T) {
 		}
 	}))
 	server.StartTLS()
-	base := server.Client().Transport.(*http.Transport).Clone()
+	raw, ok := server.Client().Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("missing TLS test transport")
+	}
+	base := raw.Clone()
 	base.TLSClientConfig.ServerName = "example.com"
 	base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())

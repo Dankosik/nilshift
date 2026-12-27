@@ -1,0 +1,218 @@
+//go:build integration
+
+package rental_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	sdk "github.com/stripe/stripe-go/v87"
+	"google.golang.org/protobuf/types/known/wrapperspb"
+
+	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/jobs/enqueue"
+	payment "example.com/backend/internal/platform/paymentjob"
+	schema "example.com/backend/internal/platform/paymentschema"
+	worker "example.com/backend/internal/platform/paymentworker"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/stripenotice"
+	"example.com/backend/internal/platform/stripepay"
+	"example.com/backend/internal/platform/stripepay/receiver"
+	"example.com/backend/internal/platform/webhook/stripe"
+	"example.com/backend/tests/fixtures/pgtest"
+)
+
+func settlement() worker.Publication {
+	b := event.Binding{Subject: "rental.settled.v1", Source: "urn:rental", Type: "settled.v1", Schema: "urn:rental:status:v1"}
+	return worker.Publication{Stream: "RENTALS", Encode: func(o worker.Outcome) (event.Message, error) {
+		return b.EncodeProto(o.EventID, o.ReservationID, 1, o.DecidedAt, &wrapperspb.StringValue{Value: string(o.Status)})
+	}}
+}
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+type beforeNetwork struct {
+	base     http.RoundTripper
+	attempts atomic.Int32
+}
+
+func (b *beforeNetwork) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/confirm") {
+		b.attempts.Add(1)
+		_ = req.Body.Close()
+		return nil, errors.New("stopped before confirm left process")
+	}
+	return b.base.RoundTrip(req)
+}
+
+func TestRental(t *testing.T) {
+	t.Run("before_network", func(t *testing.T) { exercise(t, false) })
+	t.Run("lost_reply", func(t *testing.T) { exercise(t, true) })
+}
+
+func exercise(t *testing.T, events bool) {
+	ctx, finish := context.WithTimeout(t.Context(), 60*time.Second)
+	defer finish()
+	cluster := pgtest.Start(t)
+	cluster.Prepare(t, "paystripe", "app,worker")
+	plan := schema.StripeLocalMigrations()
+	var publish stripepay.Publication
+	if events {
+		plan = schema.StripeEventsMigrations()
+		publish = settlement
+	}
+	plan.Config = cluster.Config("paystripe_migrator")
+	_, err := migrate.Run(ctx, plan)
+	check(t, err)
+	db, err := pgx.Connect(ctx, cluster.AdminDSN("paystripe"))
+	check(t, err)
+	defer func() { check(t, db.Close(ctx)) }()
+	const account = "acct_rental"
+	_, err = db.Exec(ctx, "INSERT INTO app.stripe_profile(account_id) VALUES($1)", account)
+	check(t, err)
+	app, err := postgres.NewPool(ctx, "paystripe", cluster.Config("paystripe_app"))
+	check(t, err)
+	defer app.Close()
+	pool, err := postgres.NewWorkerPool(ctx, "paystripe", cluster.Config("paystripe_worker"))
+	check(t, err)
+	defer pool.Close()
+	client, err := enqueue.NewInserter()
+	check(t, err)
+	order := payment.Spec{
+		PaymentID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(),
+		TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(), AmountMinor: 1400, Currency: "EUR", PaymentToken: payment.StripeTestToken, PayBy: time.Now().Add(time.Hour),
+	}
+	check(t, postgres.Transact(ctx, app, func(tx pgx.Tx) error {
+		_, err := payment.StartStripeTx(ctx, tx, client, order, account)
+		return err
+	}))
+	_, err = db.Exec(ctx, "UPDATE app.river_job SET max_attempts=1")
+	check(t, err)
+	var creates, confirms, reads atomic.Int32
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "api.stripe.com" {
+			t.Error("wrong SDK origin")
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/account":
+			_, _ = fmt.Fprint(w, `{"object":"account","id":"acct_rental"}`)
+		case "POST /v1/payment_intents":
+			creates.Add(1)
+			_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_rent","livemode":false,"currency":"eur","amount":1400,"amount_received":0,"status":"requires_payment_method","capture_method":"automatic","confirmation_method":"manual"}`)
+		case "POST /v1/payment_intents/pi_rent/confirm":
+			confirms.Add(1)
+			panic(http.ErrAbortHandler)
+		case "GET /v1/payment_intents/pi_rent":
+			reads.Add(1)
+			if events {
+				if r.Header.Get("Authorization") != "Bearer rk_test_reader" {
+					t.Error("notice used a writer")
+				}
+				_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_rent","livemode":false,"currency":"eur","amount":1400,"amount_received":1400,"latest_charge":"ch_rent","status":"succeeded"}`)
+			} else {
+				_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_rent","livemode":false,"currency":"eur","amount":1400,"status":"requires_confirmation"}`)
+			}
+		default:
+			t.Error("unexpected provider request")
+		}
+	}))
+	server.StartTLS()
+	raw, ok := server.Client().Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("missing TLS test transport")
+	}
+	base := raw.Clone()
+	base.TLSClientConfig.ServerName = "example.com"
+	base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	defer base.CloseIdleConnections()
+	key := func(value string) string {
+		path := filepath.Join(t.TempDir(), "key")
+		check(t, os.WriteFile(path, []byte(value), 0o600))
+		return path
+	}
+	var transport http.RoundTripper = base
+	barrier := &beforeNetwork{base: base}
+	if !events {
+		transport = barrier
+	}
+	reg, err := stripepay.Worker(ctx, pool, stripepay.WorkerConfig{AccountID: account, WriteKeyFile: key("rk_test_writer")}, transport, publish)
+	check(t, err)
+	start := func(r *jobs.Registry) func() {
+		run, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- jobs.Run(run, pool, r) }()
+		return func() { cancel(); check(t, <-done) }
+	}
+	defer start(reg)()
+	wait := func(sql string) { t.Helper(); pgtest.AwaitSQL(t, db, 15*time.Second, 20*time.Millisecond, sql) }
+	wait(`SELECT EXISTS(SELECT FROM app.stripe_dispatch d JOIN app.payments p USING(payment_id)
+		JOIN app.river_job j ON j.id=p.river_job_id WHERE d.confirm_authorized_at IS NOT NULL AND p.dispatch_count=1 AND p.status='uncertain' AND j.state='discarded')`)
+	if !events {
+		check(t, postgres.Transact(ctx, app, func(tx pgx.Tx) error {
+			_, err := client.InsertTx(ctx, tx, payment.StripeArgs{PaymentID: order.PaymentID}, &river.InsertOpts{Queue: payment.StripeQueue, MaxAttempts: 1})
+			return err
+		}))
+		wait(`SELECT count(*)=2 AND bool_and(state='discarded') AND NOT EXISTS(TABLE app.payment_facts)
+			AND EXISTS(SELECT FROM app.payments WHERE status='uncertain' AND dispatch_count=1) FROM app.river_job WHERE queue='stripe_payments'`)
+		if barrier.attempts.Load() != 1 || confirms.Load() != 0 || reads.Load() != 1 || creates.Load() != 1 {
+			t.Fatal("retried a possible charge")
+		}
+		return
+	}
+	const secret = "whsec_rental"
+	v, err := receiver.Prepare(stripe.Config{Source: stripe.Source{AccountID: account, Scope: "payments"}, SecretFiles: []string{key(secret)}})
+	check(t, err)
+	h, err := receiver.New(ctx, app, v, 4096, 550*time.Millisecond)
+	check(t, err)
+	mux := http.NewServeMux()
+	mux.Handle("POST /webhooks/stripe", http.TimeoutHandler(h, 3*time.Second, ""))
+	endpoint := httptest.NewTLSServer(mux)
+	defer endpoint.Close()
+	const body = `{"id":"evt_rent","type":"v1.payment_intent.succeeded","object":"v2.core.event","livemode":false,"created":"2026-03-09T13:00:28Z","related_object":{"type":"payment_intent","id":"pi_rent"}}`
+	for range 2 {
+		requestCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint.URL+"/webhooks/stripe", strings.NewReader(body))
+		check(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Stripe-Signature", sdk.GenerateTestSignedPayload(&sdk.UnsignedPayload{Payload: []byte(body), Secret: secret, Timestamp: time.Now()}).Header)
+		res, err := endpoint.Client().Do(req)
+		check(t, err)
+		check(t, res.Body.Close())
+		cancel()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("intake: %d", res.StatusCode)
+		}
+	}
+	notices, err := stripenotice.Register(ctx, pool, stripepay.ReconcileConfig{AccountID: account, ReadKeyFile: key("rk_test_reader")}, base, publish)
+	check(t, err)
+	defer start(notices)()
+	wait(`SELECT count(*)=1 AND bool_and(f.outcome='succeeded' AND f.provider_charge_id='ch_rent' AND j.queue='publish')
+		AND (SELECT count(*)=1 AND bool_and(state='completed') FROM app.webhook_events)
+		AND (SELECT count(*)=1 FROM app.river_job WHERE queue='publish')
+		FROM app.payment_facts f JOIN app.payment_publications b USING(event_id) JOIN app.river_job j ON j.id=b.job_id`)
+	if creates.Load() != 1 || confirms.Load() != 1 || reads.Load() != 1 {
+		t.Fatal("lost reply duplicated payment or inquiry")
+	}
+}

@@ -73,7 +73,7 @@ func (c *ReconcileConfig) Prepare(life *proc.Scope) error {
 	return nil
 }
 
-func (c ReconcileConfig) Reader(ctx context.Context, transport http.RoundTripper) (*Reader, error) {
+func (c *ReconcileConfig) Reader(ctx context.Context, transport http.RoundTripper) (*Reader, error) {
 	if c.prepared == nil {
 		if err := c.Prepare(nil); err != nil {
 			return nil, err
@@ -134,13 +134,19 @@ func Worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport
 	if err != nil {
 		return nil, err
 	}
-	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	r, settle, err := setup(startup, pool, cfg.AccountID, publish)
+	if cfg.prepared == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := cfg.prepare(nil); err != nil {
+			return nil, err
+		}
+	}
+	r, settle, err := setup(ctx, pool, cfg.AccountID, publish)
 	if err != nil {
 		return nil, err
 	}
-	if err := jobs.CheckAccess(startup, pool, `SELECT has_table_privilege('app.stripe_intents','INSERT')
+	if err := jobs.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.stripe_intents','INSERT')
         AND has_table_privilege('app.stripe_dispatch','SELECT')
         AND has_column_privilege('app.stripe_dispatch','payment_id','INSERT')
         AND has_column_privilege('app.stripe_dispatch','confirm_authorized_at','UPDATE')
@@ -148,12 +154,7 @@ func Worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport
 		return nil, err
 	}
 	source := stripehook.Source{AccountID: cfg.AccountID}
-	if cfg.prepared == nil {
-		if err := cfg.prepare(nil); err != nil {
-			return nil, err
-		}
-	}
-	client, err := cfg.prepared.open(startup, source.AccountID, transport)
+	client, err := cfg.prepared.open(ctx, source.AccountID, transport)
 	if err != nil {
 		return nil, err
 	}
@@ -167,14 +168,20 @@ func ReconcileWorker(ctx context.Context, pool *pgxpool.Pool, cfg ReconcileConfi
 	if err != nil {
 		return nil, err
 	}
-	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	r, settle, err := setup(startup, pool, cfg.AccountID, publish)
+	if cfg.prepared == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := cfg.Prepare(nil); err != nil {
+			return nil, err
+		}
+	}
+	r, settle, err := setup(ctx, pool, cfg.AccountID, publish)
 	if err != nil {
 		return nil, err
 	}
 	source := stripehook.Source{AccountID: cfg.AccountID}
-	reader, err := cfg.Reader(startup, transport)
+	reader, err := cfg.Reader(ctx, transport)
 	if err != nil {
 		return nil, err
 	}

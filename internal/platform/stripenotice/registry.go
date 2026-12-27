@@ -38,8 +38,12 @@ func Register(parent context.Context, pool *pgxpool.Pool, c stripepay.ReconcileC
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-	defer cancel()
+	ctx := parent
+	if _, bounded := parent.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, 10*time.Second)
+		defer cancel()
+	}
 	r := jobs.NewRegistry()
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	settle, err := stripepay.Settlement(ctx, pool, c.AccountID, r, publish)
