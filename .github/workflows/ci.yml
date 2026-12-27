@@ -333,6 +333,15 @@ jobs:
             go-build-static-v3-${{ runner.os }}-${{ runner.arch }}-
       - if: steps.scope.outputs.docs_only != 'true'
         run: just audit
+      - name: Check Go logs for credential exposure
+        if: steps.scope.outputs.docs_only != 'true'
+        run: |-
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/codeql-bundle.tar.zst"
+          curl -fsSL --retry 3 -o "$bundle" "https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.7/codeql-bundle-linux64.tar.zst"
+          echo "929faa2683c903257ba137f4433611ba7780993fa323286173211949cf6cf29e  $bundle" | sha256sum --check
+          tar --zstd -xf "$bundle" -C "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP/codeql:$PATH" bash dev/codeql/check.sh
 
   test:
     name: test (${{ matrix.shard }})

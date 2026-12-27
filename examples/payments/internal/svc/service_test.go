@@ -3,6 +3,7 @@ package svc_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -12,6 +13,13 @@ import (
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/postgres"
 )
+
+func TestStartRequestOmitsPaymentTokenFromLogs(t *testing.T) {
+	req := svc.StartRequest{PaymentToken: "tok_private"}
+	if got := slog.AnyValue(req).Resolve(); !got.Equal(slog.StringValue("[redacted]")) {
+		t.Fatal("payment request exposed its token to slog")
+	}
+}
 
 func TestCheckAccessPreservesContextErrors(t *testing.T) {
 	t.Parallel()

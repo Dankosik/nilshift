@@ -65,6 +65,12 @@ The standard runners coordinate startup and shutdown. When supplying your own li
 * **Worker startup.** Signal a successful start synchronously, exactly once, before waiting for the worker to stop. This ends the startup budget and determines how the runner reports cleanup failures. If startup fails, return the error without signalling success.
 * **RPC shutdown.** The server delivers the drain notification synchronously, even when startup aborts. Record the absolute shutdown deadline, signal dependent work to stop and return immediately. Wait for that work outside the callback. Calling back into server shutdown or waiting in the callback prevents the server from finishing the transition.
 
+### Keep credentials out of diagnostics
+
+Log a stable event name, an operation reference and a bounded outcome. The logger preserves application keys and group names verbatim. It does not mask a string named `access_token`. Give credential-bearing types a safe structured log representation and keep the typed value intact. Formatting, extracting a field or serializing an enclosing map can bypass that protection. Never pass an entire request, provider response or arbitrary error to the logger.
+
+Test the actual output with a synthetic credential and a useful field that must survive. If adopting the CodeQL checks, copy the log check and its model pack together. Local models resolve against the product module path at scan time. Adapt them when moving packages and add sources for product credentials. Verify the check with a deliberate leak in a disposable copy. The service runs independently of CodeQL. See [ADR 006](decisions/006-observability.md).
+
 ### Prepare a database for a new service
 
 Provision logins separately from the service release. Keep a single ordered sequence of embedded migration snapshots. Create the tables before granting access and install the queue schema before the first queue grant. Pair each selected profile with its schema and role checks. Add the product's own checks for business columns, constraints and access. Run the migrator again with no pending changes and verify that a missing grant still fails. Use a forward migration to correct a released database.
