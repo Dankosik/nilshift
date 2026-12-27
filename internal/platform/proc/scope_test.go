@@ -61,6 +61,106 @@ func TestResourcesFrozenAfterAssembly(t *testing.T) {
 	}
 }
 
+func TestOwnCloseTransfersRelease(t *testing.T) {
+	var saved *proc.Scope
+	var closed []int
+	failed := errors.New("assembly failed")
+	r, err := proc.Assemble(func(s *proc.Scope) error {
+		saved = s
+		if !errors.Is(s.OwnClose(nil), proc.ErrRegistration) {
+			t.Fatal("nil release accepted")
+		}
+		if err := s.OwnClose(func() { closed = append(closed, 1) }); err != nil {
+			return err
+		}
+		if err := s.OwnClose(func() { closed = append(closed, 2) }); err != nil {
+			return err
+		}
+		return failed
+	})
+	if !errors.Is(err, failed) || len(closed) != 0 {
+		t.Fatalf("assemble: %v, releases: %v", err, closed)
+	}
+	if err := saved.OwnClose(func() { closed = append(closed, 3) }); !errors.Is(err, proc.ErrRegistration) {
+		t.Fatalf("sealed scope: %v", err)
+	}
+	var missing *proc.Scope
+	if err := missing.OwnClose(func() { closed = append(closed, 4) }); !errors.Is(err, proc.ErrRegistration) {
+		t.Fatalf("nil scope: %v", err)
+	}
+	if !slices.Equal(closed, []int{3, 4}) {
+		t.Fatalf("immediate releases: %v", closed)
+	}
+	for range 2 {
+		if err := r.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(closed, []int{3, 4, 2, 1}) {
+		t.Fatalf("final releases: %v", closed)
+	}
+}
+
+func TestCleanupContextKeepsValuesAndUsesEarliestDeadline(t *testing.T) {
+	type key struct{}
+	for _, tc := range []struct {
+		name       string
+		drainAfter time.Duration
+		wait       time.Duration
+	}{
+		{name: "no drain deadline", wait: 3 * time.Second},
+		{name: "earlier drain deadline", drainAfter: 2 * time.Second, wait: 2 * time.Second},
+		{name: "later drain deadline", drainAfter: 4 * time.Second, wait: 3 * time.Second},
+		{name: "expired drain deadline", drainAfter: -time.Second, wait: -time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now()
+				parent, cancel := context.WithDeadline(context.WithValue(t.Context(), key{}, "owner"), now.Add(time.Second))
+				cancel()
+				var drain time.Time
+				if tc.drainAfter != 0 {
+					drain = now.Add(tc.drainAfter)
+				}
+				ctx, cancel := proc.CleanupContext(parent, drain, 3*time.Second)
+				defer cancel()
+				if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(now.Add(tc.wait)) {
+					t.Fatalf("deadline: %v, want %v", deadline, now.Add(tc.wait))
+				}
+				if got := ctx.Value(key{}); got != "owner" {
+					t.Fatalf("context value: %v", got)
+				}
+				if tc.wait < 0 {
+					if err := ctx.Err(); err != context.DeadlineExceeded {
+						t.Fatalf("expired deadline: %v", err)
+					}
+				} else if err := ctx.Err(); err != nil {
+					t.Fatalf("parent cancellation reached cleanup: %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestCanReleaseDependencies(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "successful cleanup", want: true},
+		{name: "completed cleanup with error", err: errors.Join(proc.ErrCleanup, errors.New("release failed")), want: true},
+		{name: "failed drain", err: errors.Join(proc.ErrDrain, errors.New("reader still running"))},
+		{name: "cleanup timed out", err: errors.Join(proc.ErrCleanup, proc.ErrCleanupTimeout)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := proc.CanReleaseDependencies(tc.err); got != tc.want {
+				t.Fatalf("release allowed: %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestUnconfirmedDrainKeepsClientsOpen(t *testing.T) {
 	refused := errors.New("reader still running")
 	closed := false

@@ -74,6 +74,20 @@ func (s *Scope) OnClose(release func(context.Context) error) error {
 	return s.register(release, func(r *Resources) *[]func(context.Context) error { return &r.cleanup })
 }
 
+func (s *Scope) OwnClose(release func()) error {
+	if release == nil {
+		return ErrRegistration
+	}
+	err := s.OnClose(func(context.Context) error {
+		release()
+		return nil
+	})
+	if err != nil {
+		release()
+	}
+	return err
+}
+
 func (s *Scope) OnDrain(wait func(context.Context) error) error {
 	return s.register(wait, func(r *Resources) *[]func(context.Context) error { return &r.drains })
 }
@@ -117,6 +131,18 @@ func (r *Resources) Close(ctx context.Context) error {
 		r.err = r.shutdown(ctx)
 	})
 	return r.err
+}
+
+func CleanupContext(parent context.Context, drainDeadline time.Time, maxWait time.Duration) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(maxWait)
+	if !drainDeadline.IsZero() && drainDeadline.Before(deadline) {
+		deadline = drainDeadline
+	}
+	return context.WithDeadline(context.WithoutCancel(parent), deadline)
+}
+
+func CanReleaseDependencies(err error) bool {
+	return !errors.Is(err, ErrDrain) && !errors.Is(err, ErrCleanupTimeout)
 }
 
 func (r *Resources) shutdown(ctx context.Context) error {
