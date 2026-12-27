@@ -890,13 +890,34 @@ func TestCommandReleasesPreparedClientsAfterFailure(t *testing.T) {
 	var order []string
 	var deadline time.Time
 	err := (Command[Config]{
-		Owner:     "orders",
-		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry: NoTelemetry[Config],
-		Prepare: func(ctx context.Context, _ *Config, life *proc.Scope) error {
+		Owner: "orders",
+		Postgres: func(c *Config) postgres.Config {
+			order = append(order, "postgres")
+			return c.Postgres
+		},
+		Telemetry: func(*Config) *telemetry.Config {
+			order = append(order, "telemetry")
+			return nil
+		},
+		Prepare: func(ctx context.Context, _ Config, life *proc.Scope) (Assemble, error) {
 			deadline, _ = ctx.Deadline()
 			order = append(order, "prepare")
-			return life.OnClose(func(context.Context) error { order = append(order, "client"); return nil })
+			if err := life.OnClose(func(context.Context) error { order = append(order, "client"); return nil }); err != nil {
+				return nil, err
+			}
+			return func(ctx context.Context, _ *pgxpool.Pool, assemblyScope *proc.Scope) (*Registry, error) {
+				if d, ok := ctx.Deadline(); !ok || !d.Equal(deadline) {
+					t.Fatal("assembly restarted deadline")
+				}
+				if assemblyScope != life {
+					t.Fatal("assembly used a different scope")
+				}
+				order = append(order, "assemble")
+				if err := assemblyScope.OnClose(func(context.Context) error { order = append(order, "second"); return nil }); err != nil {
+					return nil, err
+				}
+				return nil, ErrRegistry
+			}, nil
 		},
 		CheckAccess: func(ctx context.Context, _ *pgxpool.Pool) error {
 			if d, ok := ctx.Deadline(); !ok || !d.Equal(deadline) {
@@ -905,19 +926,28 @@ func TestCommandReleasesPreparedClientsAfterFailure(t *testing.T) {
 			order = append(order, "access")
 			return nil
 		},
-		Assemble: func(ctx context.Context, _ *pgxpool.Pool, _ Config, life *proc.Scope) (*Registry, error) {
-			if d, ok := ctx.Deadline(); !ok || !d.Equal(deadline) {
-				t.Fatal("assembly restarted deadline")
-			}
-			order = append(order, "assemble")
-			if err := life.OnClose(func(context.Context) error { order = append(order, "second"); return nil }); err != nil {
-				return nil, err
-			}
-			return nil, ErrRegistry
-		},
 	}).serve(t.Context(), []string{"-f", config})
-	if !errors.Is(err, ErrRegistry) || strings.Join(order, " ") != "prepare access assemble second client" {
+	if !errors.Is(err, ErrRegistry) || strings.Join(order, " ") != "postgres telemetry prepare access assemble second client" {
 		t.Fatalf("startup %v, order %v", err, order)
+	}
+}
+
+func TestCommandRejectsConflictingAssemblyCallbacks(t *testing.T) {
+	cmd := Command[Config]{
+		Owner:     "orders",
+		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
+		Telemetry: NoTelemetry[Config],
+		Prepare: func(context.Context, Config, *proc.Scope) (Assemble, error) {
+			t.Fatal("invalid command reached preparation")
+			return nil, nil
+		},
+		Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
+			t.Fatal("invalid command reached assembly")
+			return nil, nil
+		},
+	}
+	if err := cmd.serve(t.Context(), []string{"--unknown"}); !errors.Is(err, ErrRegistry) {
+		t.Fatalf("startup %v, want invalid registry", err)
 	}
 }
 

@@ -31,40 +31,45 @@ var (
 	ErrStartup      = errors.New("job_startup_failed")
 )
 
+type StartupDiagnostic struct {
+	Text  string
+	Phase error
+}
+
 func StartupReason(err error) string {
-	if reason, ok := KnownStartupReason(err); ok {
-		return reason
+	if diagnostic, ok := KnownStartupReason(err); ok {
+		return diagnostic.Text
 	}
 	return ErrStartup.Error()
 }
 
-func KnownStartupReason(err error) (string, bool) {
+func KnownStartupReason(err error) (StartupDiagnostic, bool) {
 	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
 		return KnownStartupReason(failure.Primary)
 	}
 	for _, phase := range []error{ErrDrainTimeout, proc.ErrDrain, proc.ErrCleanupTimeout, proc.ErrCleanup, proc.ErrAssembly, proc.ErrRegistration} {
 		if errors.Is(err, phase) {
-			return phase.Error(), true
+			return StartupDiagnostic{Text: phase.Error(), Phase: phase}, true
 		}
 	}
 	if diagnostic, ok := configerr.Diagnostic(err); ok {
-		return diagnostic, true
+		return StartupDiagnostic{Text: diagnostic}, true
 	}
 	switch {
 	case errors.Is(err, ErrRegistry):
-		return ErrRegistry.Error(), true
+		return StartupDiagnostic{Text: ErrRegistry.Error()}, true
 	case errors.Is(err, ErrUnknownKind):
-		return "job_kind_unregistered, restore a worker with compatible job decoders before retrying", true
+		return StartupDiagnostic{Text: "job_kind_unregistered, restore a worker with compatible job decoders before retrying"}, true
 	case errors.Is(err, ErrAccess):
-		return ErrAccess.Error(), true
+		return StartupDiagnostic{Text: ErrAccess.Error()}, true
 	case errors.Is(err, context.Canceled):
-		return "startup_canceled", true
+		return StartupDiagnostic{Text: "startup_canceled"}, true
 	case errors.Is(err, context.DeadlineExceeded):
-		return "startup_timeout", true
+		return StartupDiagnostic{Text: "startup_timeout"}, true
 	case errors.Is(err, ErrStartup), errors.Is(err, worker.ErrStartup):
-		return ErrStartup.Error(), true
+		return StartupDiagnostic{Text: ErrStartup.Error()}, true
 	default:
-		return "", false
+		return StartupDiagnostic{}, false
 	}
 }
 
@@ -127,7 +132,6 @@ func checkWorkerAccess(ctx context.Context, pool *pgxpool.Pool, periodic bool) e
 }
 
 type Runner struct {
-	CheckAccess  func(context.Context) error
 	Ready        func(context.Context) bool
 	BeforeIntake worker.BeforeIntake
 }
@@ -165,7 +169,7 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 	if err != nil {
 		return nil, err
 	}
-	if err := runner.access(startup, pool, r); err != nil {
+	if err := r.access(startup, pool); err != nil {
 		return nil, err
 	}
 	if err := r.checkKinds(startup, pool); err != nil {
@@ -186,7 +190,7 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 		process := riverProcess{
 			client: client, pool: pool, totalDrain: totalDrain, signal: signal,
 			ready: func(probe context.Context) bool {
-				return runner.access(probe, pool, r) == nil && (r.Ready == nil || r.Ready(probe)) &&
+				return r.access(probe, pool) == nil && (r.Ready == nil || r.Ready(probe)) &&
 					(runner.Ready == nil || runner.Ready(probe))
 			},
 		}
@@ -194,7 +198,7 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 	}, nil
 }
 
-func (runner Runner) access(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
+func (r *Registry) access(ctx context.Context, pool *pgxpool.Pool) error {
 	if r.CheckAccess != nil {
 		if err := r.CheckAccess(ctx); err != nil {
 			return err
@@ -205,9 +209,6 @@ func (runner Runner) access(ctx context.Context, pool *pgxpool.Pool, r *Registry
 			return err
 		}
 		return startupError(ctx, err)
-	}
-	if runner.CheckAccess != nil {
-		return runner.CheckAccess(ctx)
 	}
 	return nil
 }
@@ -230,19 +231,20 @@ func (p riverProcess) serve(ctx, startup context.Context, notify func()) error {
 		obs := postgres.Observer{Pool: p.pool, Message: "jobs_database"}
 		started <- obs.Observe(startup, "river_start", start, err)
 	}()
-	var stopErr error
+	var startupErr error
+	var pendingStart <-chan error
 	select {
 	case err := <-started:
 		if err != nil {
 			p.signal.Close()
 			return startupError(startup, err)
 		}
-		started = nil
-		stopErr = startup.Err()
+		startupErr = startup.Err()
 	case <-startup.Done():
-		stopErr = startup.Err()
+		startupErr = startup.Err()
+		pendingStart = started
 	}
-	if stopErr == nil {
+	if startupErr == nil {
 		notify()
 		stopped := p.client.Stopped()
 		p.signal.Start(func(probe context.Context) bool {
@@ -253,19 +255,23 @@ func (p riverProcess) serve(ctx, startup context.Context, notify func()) error {
 		case <-ctx.Done():
 		}
 	}
-	drained := p.signal.Close()
+	readinessDrained := p.signal.Close()
 	cancel()
+	return p.drain(pendingStart, readinessDrained, startupErr)
+}
+
+func (p riverProcess) drain(pendingStart <-chan error, readinessDrained <-chan struct{}, startupErr error) error {
 	drainFailure := ErrDrainTimeout
-	if stopErr != nil {
-		drainFailure = &proc.StartupError{Primary: stopErr, Cleanup: ErrDrainTimeout}
+	if startupErr != nil {
+		drainFailure = &proc.StartupError{Primary: startupErr, Cleanup: ErrDrainTimeout}
 	}
 	timer := time.NewTimer(p.totalDrain)
 	defer timer.Stop()
-	if started != nil {
+	if pendingStart != nil {
 		select {
-		case err := <-started:
+		case err := <-pendingStart:
 			if err != nil {
-				return stopErr
+				return startupErr
 			}
 		case <-timer.C:
 			return drainFailure
@@ -277,8 +283,8 @@ func (p riverProcess) serve(ctx, startup context.Context, notify func()) error {
 		return drainFailure
 	}
 	select {
-	case <-drained:
-		return stopErr
+	case <-readinessDrained:
+		return startupErr
 	case <-timer.C:
 		return drainFailure
 	}

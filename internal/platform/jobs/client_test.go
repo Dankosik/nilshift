@@ -6,11 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/worker"
 )
 
@@ -319,6 +321,44 @@ func TestStartupReasonDistinguishesInterruptionsFromDependencyFailures(t *testin
 				t.Fatalf("StartupReason(%v) = %q, want %q", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestKnownStartupReasonSelectsPhaseFromPrimaryError(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		phase error
+		text  string
+	}{
+		{"timeout_before_cleanup", errors.Join(proc.ErrCleanup, proc.ErrCleanupTimeout), proc.ErrCleanupTimeout, "cleanup_timeout"},
+		{"drain_before_timeout", errors.Join(proc.ErrCleanupTimeout, proc.ErrDrain), proc.ErrDrain, "resource_drain_failed"},
+		{"primary_before_cleanup", &proc.StartupError{Primary: context.Canceled, Cleanup: proc.ErrCleanupTimeout}, nil, "startup_canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := jobs.KnownStartupReason(tc.err)
+			if !ok || got.Phase != tc.phase || got.Text != tc.text {
+				t.Fatalf("diagnostic %+v, known=%t, want phase=%v text=%q", got, ok, tc.phase, tc.text)
+			}
+		})
+	}
+}
+
+func TestRunWithPoolPassesBorrowedPoolAndCleansUpAssemblyFailure(t *testing.T) {
+	pool := postgrestest.UnreachablePool(t)
+	assemblyErr := errors.New("assembly stopped")
+	closed := false
+	err := jobs.RunWithPool(t.Context(), pool, func(_ context.Context, borrowed *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+		if borrowed != pool {
+			t.Fatal("assembly got a different pool")
+		}
+		if err := life.OnClose(func(context.Context) error { closed = true; return nil }); err != nil {
+			return nil, err
+		}
+		return nil, assemblyErr
+	})
+	if !errors.Is(err, assemblyErr) || !closed || postgrestest.IsClosedPool(t.Context(), pool) {
+		t.Fatalf("startup %v, released assembly resource=%t, expected caller pool to remain open", err, closed)
 	}
 }
 

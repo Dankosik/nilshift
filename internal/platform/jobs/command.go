@@ -22,13 +22,15 @@ type Config struct {
 
 func NoTelemetry[C any](*C) *telemetry.Config { return nil }
 
+type Assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error)
+
 type Command[C any] struct {
 	Owner          string
 	ConfigFile     string
 	Postgres       func(*C) postgres.Config
 	Telemetry      func(*C) *telemetry.Config
 	StartupTimeout time.Duration
-	Prepare        func(context.Context, *C, *proc.Scope) error
+	Prepare        func(context.Context, C, *proc.Scope) (Assemble, error)
 	CheckAccess    func(context.Context, *pgxpool.Pool) error
 	BeforeIntake   worker.BeforeIntake
 	Diagnostics    func(context.Context, C, func(context.Context, worker.BeforeIntake) error) error
@@ -45,7 +47,7 @@ func (c Command[C]) execute(ctx context.Context, args []string, stderr io.Writer
 }
 
 func (c Command[C]) serve(ctx context.Context, args []string) error {
-	if c.Postgres == nil || c.Telemetry == nil || c.Assemble == nil || !worker.ValidIdentity(c.Owner, c.Owner+"-jobs") {
+	if c.Postgres == nil || c.Telemetry == nil || (c.Prepare == nil) == (c.Assemble == nil) || !worker.ValidIdentity(c.Owner, c.Owner+"-jobs") {
 		return ErrRegistry
 	}
 	ctx = worker.WithStartupBudget(ctx, c.StartupTimeout)
@@ -71,29 +73,38 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 }
 
 func (c Command[C]) run(ctx context.Context, cfg C, before worker.BeforeIntake) error {
-	return (Runner{BeforeIntake: before}).RunManaged(ctx, worker.Options{
+	opts := worker.Options{
 		Owner:          c.Owner,
 		ServiceName:    c.Owner + "-jobs",
 		Postgres:       c.Postgres(&cfg),
 		Telemetry:      c.Telemetry(&cfg),
 		StartupTimeout: c.StartupTimeout,
 		CheckAccess:    c.CheckAccess,
-		Prepare: func(startup context.Context, life *proc.Scope) error {
-			if c.Prepare == nil {
-				return nil
+	}
+	var prepared Assemble
+	if c.Prepare != nil {
+		opts.Prepare = func(startup context.Context, life *proc.Scope) error {
+			var err error
+			prepared, err = c.Prepare(startup, cfg, life)
+			if err == nil && prepared == nil {
+				return ErrRegistry
 			}
-			return c.Prepare(startup, &cfg, life)
-		},
-	}, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*Registry, error) {
-		return c.Assemble(startup, pool, cfg, life)
+			return err
+		}
+	}
+	return (Runner{BeforeIntake: before}).RunManaged(ctx, opts, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*Registry, error) {
+		if c.Assemble != nil {
+			return c.Assemble(startup, pool, cfg, life)
+		}
+		return prepared(startup, pool, life)
 	})
 }
 
-func RunManaged(ctx context.Context, opts worker.Options, assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error)) error {
+func RunManaged(ctx context.Context, opts worker.Options, assemble Assemble) error {
 	return (Runner{}).RunManaged(ctx, opts, assemble)
 }
 
-func (runner Runner) RunManaged(ctx context.Context, opts worker.Options, assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error)) error {
+func (runner Runner) RunManaged(ctx context.Context, opts worker.Options, assemble Assemble) error {
 	if assemble == nil {
 		return ErrRegistry
 	}
@@ -114,11 +125,11 @@ func (runner Runner) managed(life *proc.Scope, pool *pgxpool.Pool, check func(co
 	return runner
 }
 
-func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble func(context.Context, *proc.Scope) (*Registry, error)) error {
+func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) error {
 	return (Runner{}).RunWithPool(ctx, pool, assemble)
 }
 
-func (runner Runner) RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble func(context.Context, *proc.Scope) (*Registry, error)) (err error) {
+func (runner Runner) RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -129,7 +140,7 @@ func (runner Runner) RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemb
 	defer cancel()
 	var run worker.Launch
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		r, err := assemble(startup, life)
+		r, err := assemble(startup, pool, life)
 		if err != nil {
 			return err
 		}
