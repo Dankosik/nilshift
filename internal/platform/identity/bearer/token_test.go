@@ -38,6 +38,7 @@ func TestAccessRejectsAmbiguousSignedFields(t *testing.T) {
 	}{
 		{`{"typ":"at+jwt","alg":"RS256"}`, string(c)},
 		{`{"typ":"JWT",` + header[1:], string(c)},
+		{`{"extra":"` + "\xff" + `",` + header[1:], string(c)},
 		{header, `{"sub":"other",` + string(c[1:])},
 		{`{"jwk":{},` + header[1:], string(c)},
 		{`{"jku":"https://attacker.example/jwks",` + header[1:], string(c)},
