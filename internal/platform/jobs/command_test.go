@@ -607,8 +607,6 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 		"Telemetry:\n  Enabled: true\n  Endpoint: collector.test:4318\n  CAFile: /"+secretMarker+"/ca.pem\n  SampleRatio: 1.5\n")
 	validFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, "")
 
-	pgFn := func(c *Config) postgres.Config { return c.Postgres }
-	telFn := func(c *Config) *telemetry.Config { return c.Telemetry }
 	okRun := func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) { return nil, nil }
 
 	for _, tc := range []struct {
@@ -631,13 +629,7 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			cmd := Command[Config]{
-				Owner:      "orders",
-				ConfigFile: tc.configFile,
-				Postgres:   pgFn,
-				Telemetry:  telFn,
-				Assemble:   tc.run,
-			}
+			cmd := StandardCommand("orders", tc.configFile, tc.run)
 			code := cmd.execute(t.Context(), tc.args, &stderr)
 			gotStderr := stderr.String()
 			if code != 1 {

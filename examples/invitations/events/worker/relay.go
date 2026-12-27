@@ -23,7 +23,7 @@ func Relay() relay.Setup {
 		},
 		Register: func(w *relay.Worker) *jobs.Registry {
 			r := jobs.NewRegistry()
-			jobs.Register(r, outbox.Queue, 1, w)
+			jobs.RegisterWorker(r, 1, w)
 			return r
 		},
 	}

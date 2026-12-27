@@ -9,19 +9,20 @@ import (
 )
 
 func Local(worker river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry {
-	r := jobs.NewRegistry()
-	jobs.Register(r, expiry.Queue, 2, worker)
-	return complete(r)
+	r := plan()
+	jobs.RegisterWorker(r, 2, worker)
+	return r
 }
 
 func Relay[W river.Worker[outbox.PublishEvent]](worker W) *jobs.Registry {
-	r := jobs.NewRegistry()
-	jobs.Register(r, outbox.Queue, 2, worker)
-	return complete(r)
+	r := plan()
+	jobs.RegisterWorker(r, 2, worker)
+	return r
 }
 
-func complete(r *jobs.Registry) *jobs.Registry {
-	jobs.DeclareKind[expiry.DraftExpiryCheck](r, expiry.Queue)
-	jobs.DeclareKind[outbox.PublishEvent](r, outbox.Queue)
+func plan() *jobs.Registry {
+	r := jobs.NewRegistry()
+	jobs.Declare[expiry.DraftExpiryCheck](r)
+	jobs.Declare[outbox.PublishEvent](r)
 	return r
 }

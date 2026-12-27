@@ -3,12 +3,18 @@
 package expiryworker_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.yaml.in/yaml/v4"
 
 	"example.com/backend/examples/messaging/orders/maintenance"
 	"example.com/backend/internal/platform/jobs"
@@ -53,12 +59,51 @@ func (l *lab) pruneChecks(t *testing.T) {
 		t.Fatalf("preview = %+v", result)
 	}
 	l.assert(t, "SELECT count(*)=14 FROM app.river_job")
-	prune(t, pool, cutoff, 1, 1)
+	cfg := filepath.Join(t.TempDir(), "prune.yaml")
+	raw, err := yaml.Marshal(map[string]any{
+		"Postgres":                   l.c.Config("orders_cleanup"),
+		"ApprovedFinalizationCutoff": cutoff.Format(time.RFC3339Nano),
+		"TimeoutMillis":              5000,
+		"BatchSize":                  1,
+	})
+	check(t, err)
+	check(t, os.WriteFile(cfg, raw, 0o600))
+	cmd := jobs.PruneCommand{Owner: "orders", Scope: maintenance.DraftChecks()}
+	for _, args := range [][]string{{"-f", cfg}, {"delete", "-f", cfg}, {"execute", "-f", cfg, "all"}} {
+		if err := cmd.Run(t.Context(), args); !errors.Is(err, jobs.ErrPruneConfig) {
+			t.Fatalf("unsafe invocation returned %v", err)
+		}
+	}
+	var logs bytes.Buffer
+	prevLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prevLog)
+
+	check(t, cmd.Run(t.Context(), []string{"preview", "-f", cfg}))
+	previewLog := logs.String()
+	if !strings.Contains(previewLog, "eligible_count=2") ||
+		!strings.Contains(previewLog, "oldest_eligible_seconds=7200") ||
+		strings.Contains(previewLog, "oldest_eligible_seconds=0x") {
+		t.Fatalf("unexpected preview log: %q", previewLog)
+	}
+	l.assert(t, "SELECT count(*)=14 FROM app.river_job")
+	logs.Reset()
+	check(t, cmd.Run(t.Context(), []string{"execute", "-f", cfg}))
+	executeLog := logs.String()
+	if !strings.Contains(executeLog, "deleted_count=1") || !strings.Contains(executeLog, "last_success_at=") {
+		t.Fatalf("unexpected execute log: %q", executeLog)
+	}
 	l.assert(t, "SELECT count(*)=13 FROM app.river_job")
 	prune(t, pool, cutoff, 1, 1)
 	prune(t, pool, cutoff, 1, 0)
 	l.assert(t, `SELECT count(*)=12 AND count(*) FILTER (WHERE kind='order_draft_expiry_v1' AND queue='default'
 		AND state='completed' AND finalized_at < $1)=0 FROM app.river_job`, cutoff)
+	logs.Reset()
+	check(t, cmd.Run(t.Context(), []string{"preview", "-f", cfg}))
+	emptyLog := logs.String()
+	if !strings.Contains(emptyLog, "eligible_count=0") || strings.Contains(emptyLog, "oldest_eligible_seconds=") {
+		t.Fatalf("unexpected empty preview log: %q", emptyLog)
+	}
 	result, err = maintenance.PreviewDraftChecks(ctx, pool, cutoff)
 	check(t, err)
 	if result.EligibleCount != 0 || result.OldestEligibleSeconds != nil {

@@ -30,6 +30,8 @@ type args struct{}
 
 func (args) Kind() string { return "attachment_reconcile_v1" }
 
+func (args) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: "attachments"} }
+
 type Worker struct {
 	pool     *pgxpool.Pool
 	store    *s3store.Store
@@ -66,7 +68,7 @@ func Prepare(_ context.Context, c Config, scope *proc.Scope) (jobs.Assemble, err
 		registry := jobs.NewRegistry()
 		registry.Require(func(ctx context.Context) error { return CheckAccess(ctx, pool) })
 		registry.SetStopBudget(jobs.DefaultJobTimeout, jobs.DefaultJobTimeout+2*time.Second)
-		jobs.Register(registry, "attachments", 1, river.WorkFunc(func(ctx context.Context, job *river.Job[args]) error {
+		jobs.RegisterWorker(registry, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[args]) error {
 			report, err := w.Run(ctx, 64)
 			outcome := "ok"
 			if err != nil {
@@ -78,7 +80,7 @@ func Prepare(_ context.Context, c Config, scope *proc.Scope) (jobs.Assemble, err
 				"oldest_due_seconds", report.OldestDueSeconds)
 			return err
 		}))
-		jobs.RegisterPeriodic[args](registry, "attachments", time.Minute)
+		jobs.Periodic[args](registry, time.Minute)
 		return registry, nil
 	}, nil
 }

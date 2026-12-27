@@ -30,6 +30,8 @@ type closePeriods struct{}
 
 func (closePeriods) Kind() string { return "test_close_periods_v1" }
 
+func (closePeriods) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: payenqueue.Queue} }
+
 func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 	ctx := t.Context()
 	c := pgtest.Start(t)
@@ -45,7 +47,7 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 	check(t, err)
 
 	schedule := func(r *jobs.Registry) {
-		jobs.RegisterPeriodic[closePeriods](r, payenqueue.Queue, time.Second)
+		jobs.Periodic[closePeriods](r, time.Second)
 	}
 	start := func(r *jobs.Registry, ready string) func() error {
 		t.Helper()
@@ -85,7 +87,6 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 		FROM app.river_job WHERE state='completed'`)
 	check(t, err)
 
-	jobs.DeclareKind[closePeriods](relay, payenqueue.Queue)
 	schedule(relay)
 	_, err = db.Exec(ctx, "REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM payments_worker")
 	check(t, err)
@@ -102,7 +103,7 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 	var first int64
 	check(t, db.QueryRow(ctx, `SELECT min(id) FROM app.river_job WHERE kind='test_close_periods_v1'`).Scan(&first))
 
-	jobs.Register(worker, payenqueue.Queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[closePeriods]) error {
+	jobs.RegisterWorker(worker, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[closePeriods]) error {
 		_, err := pool.Exec(ctx, `INSERT INTO app.period_close
 			SELECT date '2025-01-04' - n, $1 FROM generate_series(1, 3) n ON CONFLICT DO NOTHING`, job.ID)
 		return err

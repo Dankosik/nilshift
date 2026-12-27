@@ -158,7 +158,7 @@ func TestPublicationDecisions(t *testing.T) {
 			var nextSeq uint64
 			sent := map[string]published{}
 			registry := jobs.NewRegistry()
-			jobs.Register(registry, outbox.Queue, 1, &relay.Worker{
+			jobs.RegisterWorker(registry, 1, &relay.Worker{
 				Pool: pool,
 				Verify: func(_ context.Context, _ *pgxpool.Pool, pub outbox.Publication) error {
 					recorded := recordings[pub.ID]

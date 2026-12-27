@@ -25,35 +25,34 @@ import (
 
 type checkDue struct{}
 
-func (checkDue) Kind() string { return "check_due_v1" }
+func (checkDue) Kind() string                 { return "check_due_v1" }
+func (checkDue) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: "parcels"} }
 
 type reconcilePickup struct{}
 
-func (reconcilePickup) Kind() string          { return "pickup_v1" }
-func (reconcilePickup) KindAliases() []string { return []string{"pickup"} }
+func (reconcilePickup) Kind() string                 { return "pickup_v1" }
+func (reconcilePickup) KindAliases() []string        { return []string{"pickup"} }
+func (reconcilePickup) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: "pickups"} }
 
 func warehouseRegistry(pool *pgxpool.Pool, queue string) *jobs.Registry {
 	r := jobs.NewRegistry()
+	jobs.Periodic[checkDue](r, time.Second)
+	jobs.Declare[reconcilePickup](r)
 	switch queue {
 	case "parcels":
-		jobs.Register(r, queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[checkDue]) error {
-			return jobs.CompleteLocal(ctx, pool, job,
-				func(ctx context.Context, tx pgx.Tx, _ checkDue) error {
-					_, err := tx.Exec(ctx, "UPDATE app.parcel SET expired=true WHERE due<=now() AND NOT expired")
-					return err
-				},
-				func(ctx context.Context, tx pgx.Tx, _ checkDue) (bool, error) {
-					var done bool
-					err := tx.QueryRow(ctx, "SELECT bool_and(expired) FROM app.parcel WHERE due<=now()").Scan(&done)
-					return done, err
-				})
-		}))
+		jobs.RegisterLocal(r, pool, 1,
+			func(ctx context.Context, tx pgx.Tx, _ checkDue) error {
+				_, err := tx.Exec(ctx, "UPDATE app.parcel SET expired=true WHERE due<=now() AND NOT expired")
+				return err
+			},
+			func(ctx context.Context, tx pgx.Tx, _ checkDue) (bool, error) {
+				var done bool
+				err := tx.QueryRow(ctx, "SELECT bool_and(expired) FROM app.parcel WHERE due<=now()").Scan(&done)
+				return done, err
+			})
 	case "pickups":
-		jobs.Register(r, queue, 1, river.WorkFunc(func(context.Context, *river.Job[reconcilePickup]) error { return nil }))
+		jobs.RegisterWorker(r, 1, river.WorkFunc(func(context.Context, *river.Job[reconcilePickup]) error { return nil }))
 	}
-	jobs.DeclareKind[checkDue](r, "parcels")
-	jobs.DeclareKind[reconcilePickup](r, "pickups")
-	jobs.RegisterPeriodic[checkDue](r, "parcels", time.Second)
 	return r
 }
 

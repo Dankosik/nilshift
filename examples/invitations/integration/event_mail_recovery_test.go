@@ -206,7 +206,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 		completeAndClean := func() {
 			reg := jobs.NewRegistry()
 			reg.SetStopBudget(mailworker.DefaultSoftStop, mailworker.DefaultDrain)
-			jobs.Register(reg, mailenqueue.Queue, 1, &mailworker.Worker{
+			jobs.RegisterWorker(reg, 1, &mailworker.Worker{
 				Pool: pool, Sender: resendClient, SendTimeout: 2 * time.Second,
 				Source: mailworker.TxSource(func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
 					return mailworker.Ready("race@example.test", mailtemplate.Rendered{

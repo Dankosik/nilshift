@@ -8,24 +8,17 @@ import (
 
 	"example.com/backend/examples/messaging/orders/internal/expiry"
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/telemetry"
 )
 
 func Main(register func(river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry) {
-	cmd := jobs.Command[jobs.Config]{
-		Owner:      "orders",
-		ConfigFile: "examples/messaging/orders/etc/orders-jobs.yaml",
-		Postgres:   func(c *jobs.Config) postgres.Config { return c.Postgres },
-		Telemetry:  func(c *jobs.Config) *telemetry.Config { return c.Telemetry },
-	}
+	var assemble func(context.Context, *pgxpool.Pool, jobs.Config, *proc.Scope) (*jobs.Registry, error)
 	if register != nil {
-		cmd.Assemble = func(_ context.Context, pool *pgxpool.Pool, _ jobs.Config, life *proc.Scope) (*jobs.Registry, error) {
+		assemble = func(_ context.Context, pool *pgxpool.Pool, _ jobs.Config, life *proc.Scope) (*jobs.Registry, error) {
 			return Assemble(pool, register, life)
 		}
 	}
-	cmd.Main()
+	jobs.StandardCommand("orders", "examples/messaging/orders/etc/orders-jobs.yaml", assemble).Main()
 }
 
 func Assemble(pool *pgxpool.Pool, register func(river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry, life *proc.Scope) (*jobs.Registry, error) {

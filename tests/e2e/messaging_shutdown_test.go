@@ -506,7 +506,7 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 			}
 			reg := jobs.NewRegistry()
 			reg.SetStopBudget(150*time.Millisecond, 350*time.Millisecond)
-			jobs.Register(reg, outbox.Queue, 1, w)
+			jobs.RegisterWorker(reg, 1, w)
 			jobs.DeclareKind[draftExpiryArgs](reg, river.QueueDefault)
 			return reg
 		},

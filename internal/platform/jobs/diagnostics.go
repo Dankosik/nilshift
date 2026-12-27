@@ -36,6 +36,9 @@ func KnownStartupReason(err error) (StartupDiagnostic, bool) {
 	if diagnostic, ok := configerr.Diagnostic(err); ok {
 		return StartupDiagnostic{Text: diagnostic}, true
 	}
+	if problem, ok := errors.AsType[registryError](err); ok {
+		return StartupDiagnostic{Text: problem.Error()}, true
+	}
 	switch {
 	case errors.Is(err, ErrRegistry):
 		return StartupDiagnostic{Text: ErrRegistry.Error()}, true

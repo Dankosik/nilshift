@@ -21,6 +21,15 @@ type Config struct {
 
 func NoTelemetry[C any](*C) *telemetry.Config { return nil }
 
+func StandardCommand(owner, file string, assemble func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error)) Command[Config] {
+	return Command[Config]{
+		Owner: owner, ConfigFile: file,
+		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
+		Telemetry: func(c *Config) *telemetry.Config { return c.Telemetry },
+		Assemble:  assemble,
+	}
+}
+
 type Command[C any] struct {
 	Owner              string
 	ServiceName        string

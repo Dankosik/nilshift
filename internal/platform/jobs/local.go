@@ -17,6 +17,22 @@ import (
 
 var ErrAttempt = errors.New("job_attempt_inactive")
 
+func RegisterLocal[T RoutedArgs](r *Registry, pool *pgxpool.Pool, maxWorkers int,
+	apply func(context.Context, pgx.Tx, T) error,
+	confirm func(context.Context, pgx.Tx, T) (bool, error),
+) {
+	if r == nil {
+		return
+	}
+	if pool == nil || apply == nil || confirm == nil {
+		r.fail("invalid_local_worker")
+		return
+	}
+	RegisterWorker(r, maxWorkers, river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
+		return CompleteLocal(ctx, pool, job, apply, confirm)
+	}))
+}
+
 func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job *river.Job[T],
 	apply func(context.Context, pgx.Tx, T) error,
 	confirm func(context.Context, pgx.Tx, T) (bool, error),

@@ -3,7 +3,6 @@ package relay
 import (
 	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
@@ -19,7 +18,7 @@ func Runner() relay.Setup {
 		Register: func(w *relay.Worker) *jobs.Registry {
 			r := jobs.NewRegistry()
 
-			jobs.Register(r, outbox.Queue, 1, w)
+			jobs.RegisterWorker(r, 1, w)
 			return maintenance.DeclareJobsAndScheduleReconciliation(r)
 		},
 	}

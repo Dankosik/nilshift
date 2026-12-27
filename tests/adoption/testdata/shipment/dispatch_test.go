@@ -82,7 +82,7 @@ func TestVerifiedDispatch(t *testing.T) {
 	run, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		jobs.Register(reg, outbox.Queue, 1, &relay.Worker{Pool: worker, Verify: Verify, Publish: func(_ context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
+		jobs.RegisterWorker(reg, 1, &relay.Worker{Pool: worker, Verify: Verify, Publish: func(_ context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
 			if stream != "SHIPMENTS" || m.Subject != msg.Subject || m.Header.Get(js.MsgIDHeader) != id || !bytes.Equal(m.Data, msg.Data) {
 				t.Error("publication changed")
 			}

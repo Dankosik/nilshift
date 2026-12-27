@@ -15,8 +15,16 @@ import (
 )
 
 func TestLocalDiagnostics(t *testing.T) {
+	type config struct{ Diagnostics *service.LocalConfig }
+	local := workerhttp.Local(func(c config) *service.LocalConfig { return c.Diagnostics })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	if err := workerhttp.Local[config](nil)(ctx, config{}, func(context.Context, worker.BeforeIntake) error {
+		t.Fatal("nil config selector admitted work")
+		return nil
+	}); !errors.Is(err, worker.ErrConfig) {
+		t.Fatalf("nil config selector: %v", err)
+	}
 	if err := workerhttp.RunLocal(ctx, nil, func(_ context.Context, bindDiagnostics worker.BeforeIntake) error {
 		if bindDiagnostics != nil {
 			t.Fatal("omitted diagnostics installed a listener")
@@ -26,7 +34,7 @@ func TestLocalDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := service.LocalConfig{Profile: "local", ListenOn: "0.0.0.0:9000", MaxBytes: 4096, TimeoutMillis: 500, MaxConcurrent: 4}
-	if err := workerhttp.RunLocal(ctx, &cfg, func(context.Context, worker.BeforeIntake) error {
+	if err := local(ctx, config{&cfg}, func(context.Context, worker.BeforeIntake) error {
 		t.Fatal("invalid diagnostics admitted work")
 		return nil
 	}); !errors.Is(err, worker.ErrConfig) {
@@ -57,7 +65,7 @@ func TestLocalDiagnostics(t *testing.T) {
 			t.Fatalf("%s returned %d, %v", path, res.StatusCode, err)
 		}
 	}
-	err = workerhttp.RunLocal(ctx, &cfg, func(life context.Context, bindDiagnostics worker.BeforeIntake) error {
+	err = local(ctx, config{&cfg}, func(life context.Context, bindDiagnostics worker.BeforeIntake) error {
 		r := worker.NewReadiness(life)
 		defer r.Close()
 		startup, stop := context.WithCancel(life)

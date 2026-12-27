@@ -263,7 +263,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		defer cancel()
 		cmd := relay.Setup{Owner: "orders", ServiceName: "orders-relay", Verify: func(context.Context, *pgxpool.Pool, outbox.Publication) error { return nil }, Register: func(w *relay.Worker) *jobs.Registry {
 			r := jobs.NewRegistry()
-			jobs.Register(r, outbox.Queue, 1, w)
+			jobs.RegisterWorker(r, 1, w)
 			return r
 		}}.Command("")
 		err := cmd.Run(ctx, relay.Config{Postgres: c.Config("orders_worker")})

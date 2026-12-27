@@ -148,11 +148,11 @@ var (
 func TestIncompleteRelayRefusedBeforeStartup(t *testing.T) {
 	pool := postgrestest.ClosedPool(t)
 	registry := jobs.NewRegistry()
-	jobs.Register(registry, outbox.Queue, 1, &relay.Worker{
+	jobs.RegisterWorker(registry, 1, &relay.Worker{
 		Pool:   pool,
 		Verify: func(context.Context, *pgxpool.Pool, outbox.Publication) error { return nil },
 	})
-	if err := jobs.Run(t.Context(), pool, registry); !errors.Is(err, jobs.ErrRegistry) || jobs.StartupReason(err) != "job_registry_invalid" {
+	if err := registry.Validate(); !errors.Is(err, jobs.ErrRegistry) || jobs.StartupReason(err) != "job_registry_invalid reason=invalid_worker" {
 		t.Errorf("incomplete relay accepted at startup: %v", err)
 	}
 }
