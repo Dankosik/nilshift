@@ -69,15 +69,15 @@ func Attach(life *proc.Scope, cfg Config, component configerr.ComponentError) (*
 	return &Endpoint{BaseURL: *base, client: client}, nil
 }
 
-func (e *Endpoint) Client() *http.Client { return e.client }
+func (e Endpoint) Client() *http.Client { return e.client }
 
 var ErrUnavailable = errors.New("provider response unavailable")
 
-func (e *Endpoint) Read(req *http.Request) (int, []byte, error) {
-	if e == nil || e.client == nil || req == nil {
+func (e Endpoint) Read(req *http.Request) (int, []byte, error) {
+	if e.client == nil || req == nil {
 		return 0, nil, configerr.ErrAssembly
 	}
-	resp, err := e.client.Do(req)
+	resp, err := e.client.Do(req) //nolint:gosec // G704: the restricted transport checks the configured origin and request authority before dialing.
 	if err != nil {
 		return 0, nil, cmp.Or(req.Context().Err(), ErrUnavailable)
 	}

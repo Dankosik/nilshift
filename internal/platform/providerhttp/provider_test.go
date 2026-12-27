@@ -135,6 +135,19 @@ func TestReadCompleteResponse(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	t.Run("foreign authority", func(t *testing.T) {
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+			GetConn: func(string) { t.Error("attempted connection for a different authority") },
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/v1/refused", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "other.test"
+		if status, body, err := e.Read(req); status != 0 || body != nil || !errors.Is(err, providerhttp.ErrUnavailable) {
+			t.Fatalf("foreign authority: %d, %q, %v", status, body, err)
+		}
+	})
 	for _, path := range []string{"refused", "partial", "overflow", "lost"} {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.BaseURL.JoinPath(path).String()+"?q=canary", http.NoBody)
 		if err != nil {
