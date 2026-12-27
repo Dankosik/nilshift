@@ -71,28 +71,3 @@ func EqualFoldASCII(a, b string) bool {
 	}
 	return true
 }
-
-func LowerASCII(s string) (string, bool) {
-	hasUpper := false
-	for i := range len(s) {
-		c := s[i]
-		if c >= utf8.RuneSelf {
-			return "", false
-		}
-		if c >= 'A' && c <= 'Z' {
-			hasUpper = true
-		}
-	}
-	if !hasUpper {
-		return s, true
-	}
-	buf := make([]byte, len(s))
-	for i := range len(s) {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		buf[i] = c
-	}
-	return string(buf), true
-}
