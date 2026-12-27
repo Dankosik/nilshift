@@ -167,17 +167,15 @@ func bookingRPCConfig(dir, listen string) bookingrpc.ServerConfig {
 		Audience: "booking-rpc",
 		Peers: map[string]delegation.PeerPolicy{
 			"portal.test": {
-				ClientID: "booking-portal",
-				Methods: map[string]delegation.Grant{
-					health.Health_Check_FullMethodName:                        delegation.ServiceOnly,
-					bookingv1.BookingService_CreateReservation_FullMethodName: delegation.RequiresUser,
-					bookingv1.BookingService_GetReservation_FullMethodName:    delegation.RequiresUser,
+				ClientID:    "booking-portal",
+				CheckHealth: true,
+				Methods: []string{
+					bookingv1.BookingService_CreateReservation_FullMethodName,
+					bookingv1.BookingService_GetReservation_FullMethodName,
 				},
 			},
 			"probe.test": {
-				Methods: map[string]delegation.Grant{
-					health.Health_Check_FullMethodName: delegation.ServiceOnly,
-				},
+				CheckHealth: true,
 			},
 		},
 	}
@@ -201,7 +199,6 @@ func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed
 	}
 	exchange := delegatedportal.ExchangeConfig{
 		ClientID: "booking-portal", ClientSecretFile: filepath.Join(dir, "exchange.secret"), Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
-		Targets: map[string]delegation.Target{"booking": {Audience: "booking-rpc"}},
 	}
 	newClient := bookingv1.NewBookingServiceClient
 	if observed != nil {
@@ -211,7 +208,7 @@ func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed
 		}
 	}
 	endpoint := delegatedportal.Endpoint{
-		Name: "booking", ServerName: "server.test",
+		Name: "booking", Audience: "booking-rpc", ServerName: "server.test",
 		Peer: rpcclient.Target{Target: target, TimeoutMillis: bookingRPCTimeout.Milliseconds()},
 		TLS: peer.TLS{
 			CAFile:   filepath.Join(dir, "ca.pem"),

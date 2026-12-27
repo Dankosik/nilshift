@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -66,33 +65,28 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 	return buf
 }
 
-func TestServerReadinessRequiresTrustOnlyForUserMethods(t *testing.T) {
-	broken := bearertest.NewTrustServer(t, http.NotFound)
-	for _, tc := range []struct {
-		methods delegation.PeerPolicy
-		ready   bool
-	}{
-		{delegation.PeerPolicy{Methods: map[string]delegation.Grant{health.Health_Check_FullMethodName: delegation.ServiceOnly}}, true},
-		{delegation.PeerPolicy{ClientID: "portal-api", Methods: map[string]delegation.Grant{"/svc/Write": delegation.RequiresUser}}, false},
-	} {
-		guard, err := delegation.NewServer(broken, delegation.ServerConfig{
-			Audience: "target-rpc", Peers: map[string]delegation.PeerPolicy{"portal.test": tc.methods},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := guard.Ready(t.Context()); (err == nil) != tc.ready {
-			t.Fatalf("want ready=%t, got %v", tc.ready, err)
-		}
+func TestServerReadinessRequiresTrust(t *testing.T) {
+	guard, err := delegation.NewServer(bearertest.NewTrustServer(t, http.NotFound), delegation.ServerConfig{
+		Audience: "target-rpc", Peers: map[string]delegation.PeerPolicy{
+			"portal.test": {ClientID: "portal-api", Methods: []string{"/svc/Write"}},
+			"probe.test":  {CheckHealth: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
+		t.Fatalf("readiness %v", err)
+	}
+	peers := guard.AllowedPeers()
+	peers[0] = "mutated.test"
+	if got := guard.AllowedPeers(); !slices.Equal(got, []string{"portal.test", "probe.test"}) {
+		t.Fatalf("allowed peers = %v", got)
 	}
 }
 
 func TestNewServerAndExchangerValidation(t *testing.T) {
-	trust := bearertest.NewTrustServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}, func(c *identity.Config) {
-		c.MaxBytes = 4096
-	})
+	trust := bearertest.NewIssuer(t).Trust(t)
 
 	if _, ok := delegation.Caller(t.Context()); ok {
 		t.Fatal("empty context reported verified caller")
@@ -108,27 +102,27 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 	}
 
 	var zeroEx delegation.Exchanger
-	if zeroEx.HasTarget("inv") {
-		t.Fatal("zero exchanger reported configured target")
-	}
-	if _, err := zeroEx.Exchange(t.Context(), "invitations", "invitations.get"); !errors.Is(err, identity.ErrUnavailable) {
+	if _, err := zeroEx.Exchange(t.Context(), "invitations.get"); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("zero exchanger = %v, want ErrUnavailable", err)
 	}
 
+	user := delegation.PeerPolicy{ClientID: "portal-api", Methods: []string{"/svc/Write"}}
 	for name, cfg := range map[string]delegation.ServerConfig{
-		"empty_peers":   {},
-		"wildcard_peer": {Peers: map[string]delegation.PeerPolicy{"*.test": {Methods: map[string]delegation.Grant{health.Health_Check_FullMethodName: delegation.ServiceOnly}}}},
-		"empty_methods": {Peers: map[string]delegation.PeerPolicy{"portal.test": {}}},
-		"bad_method":    {Peers: map[string]delegation.PeerPolicy{"portal.test": {Methods: map[string]delegation.Grant{"relative": delegation.ServiceOnly}}}},
-		"bad_grant":     {Peers: map[string]delegation.PeerPolicy{"portal.test": {Methods: map[string]delegation.Grant{health.Health_Check_FullMethodName: delegation.Grant(99)}}}},
-		"missing_aud":   {Peers: map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal-api", Methods: map[string]delegation.Grant{"/svc/Write": delegation.RequiresUser}}}},
-		"missing_cid":   {Audience: "invitations-rpc", Peers: map[string]delegation.PeerPolicy{"portal.test": {Methods: map[string]delegation.Grant{"/svc/Write": delegation.RequiresUser}}}},
+		"empty_peers":       {},
+		"wildcard_peer":     {Audience: "rpc", Peers: map[string]delegation.PeerPolicy{"*.test": user}},
+		"empty_methods":     {Audience: "rpc", Peers: map[string]delegation.PeerPolicy{"portal.test": user, "empty.test": {}}},
+		"bad_method":        {Audience: "rpc", Peers: map[string]delegation.PeerPolicy{"portal.test": {ClientID: "app", Methods: []string{"relative"}}}},
+		"conflicting_probe": {Audience: "rpc", Peers: map[string]delegation.PeerPolicy{"portal.test": {ClientID: "app", CheckHealth: true, Methods: []string{health.Health_Check_FullMethodName}}}},
+		"no_user":           {Peers: map[string]delegation.PeerPolicy{"probe.test": {CheckHealth: true}}},
+		"missing_aud":       {Peers: map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal-api", Methods: []string{"/svc/Write"}}}},
+		"missing_cid":       {Audience: "invitations-rpc", Peers: map[string]delegation.PeerPolicy{"portal.test": {Methods: []string{"/svc/Write"}}}},
 		"dup_client_id": {Audience: "invitations-rpc", Peers: map[string]delegation.PeerPolicy{
-			"a.test": {ClientID: "shared", Methods: map[string]delegation.Grant{"/svc/Write": delegation.RequiresUser}},
-			"b.test": {ClientID: "shared", Methods: map[string]delegation.Grant{"/svc/Write": delegation.RequiresUser}},
+			"a.test": {ClientID: "shared", Methods: []string{"/svc/Write"}},
+			"b.test": {ClientID: "shared", Methods: []string{"/svc/Write"}},
 		}},
-		"svc_only_cid": {Peers: map[string]delegation.PeerPolicy{
-			"probe.test": {ClientID: "stray", Methods: map[string]delegation.Grant{health.Health_Check_FullMethodName: delegation.ServiceOnly}},
+		"svc_only_cid": {Audience: "rpc", Peers: map[string]delegation.PeerPolicy{
+			"portal.test": user,
+			"probe.test":  {ClientID: "stray", CheckHealth: true},
 		}},
 	} {
 		t.Run("server/"+name, func(t *testing.T) {
@@ -139,35 +133,17 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 	}
 	if _, err := delegation.NewServer(nil, delegation.ServerConfig{
 		Audience: "invitations-rpc",
-		Peers:    map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal-api", Methods: map[string]delegation.Grant{"/svc/Write": delegation.RequiresUser}}},
+		Peers:    map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal-api", Methods: []string{"/svc/Write"}}},
 	}); err == nil {
 		t.Fatal("accepted RequiresUser without trust source")
 	}
 
-	serviceOnly, err := delegation.NewServer(nil, delegation.ServerConfig{
-		Peers: map[string]delegation.PeerPolicy{
-			"probe.test": {Methods: map[string]delegation.Grant{health.Health_Check_FullMethodName: delegation.ServiceOnly}},
-		},
-	})
-	if err != nil {
-		t.Fatalf("ServiceOnly without trust failed: %v", err)
-	}
-	peers := serviceOnly.AllowedPeers()
-	peers[0] = "mutated.test"
-	if got := serviceOnly.AllowedPeers(); len(got) != 1 || got[0] != "probe.test" {
-		t.Fatalf("AllowedPeers aliased internal slice: %v", got)
-	}
-
 	for name, cfg := range map[string]delegation.ExchangerConfig{
-		"empty_targets":     {ClientID: "portal-api", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096},
-		"blank_name":        {ClientID: "portal-api", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Targets: map[string]delegation.Target{" ": {Audience: "inv"}}},
-		"empty_aud":         {ClientID: "portal-api", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Targets: map[string]delegation.Target{"inv": {}}},
-		"bad_aud_scope":     {ClientID: "portal-api", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Targets: map[string]delegation.Target{"inv": {Audience: "inv", AudienceScope: "a b"}}},
-		"openid_aud_scope":  {ClientID: "portal-api", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Targets: map[string]delegation.Target{"inv": {Audience: "inv", AudienceScope: "openid"}}},
-		"offline_aud_scope": {ClientID: "portal-api", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Targets: map[string]delegation.Target{"inv": {Audience: "inv", AudienceScope: "offline_access"}}},
+		"blank_name": {ClientID: "portal-api", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Name: " ", Audience: "inv"},
+		"empty_aud":  {ClientID: "portal-api", ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Name: "inv"},
 	} {
 		t.Run("exchanger/"+name, func(t *testing.T) {
-			if _, err := delegation.NewExchanger(trust, cfg); err == nil {
+			if _, err := delegation.NewExchanger(t.Context(), trust, cfg); err == nil {
 				t.Fatalf("accepted invalid ExchangerConfig %s", name)
 			}
 		})
@@ -175,12 +151,12 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 	const exchangerSecret = "portal-secret"
 	exCfg := delegation.ExchangerConfig{
 		ClientID: "portal-api", ClientSecret: exchangerSecret, Timeout: time.Second, MaxBytes: 4096,
-		Targets: map[string]delegation.Target{"inv": {Audience: "invitations-rpc"}},
+		Name: "inv", Audience: "invitations-rpc",
 	}
 	if strings.Contains(fmt.Sprintf("%v %+v %#v", exCfg, exCfg, exCfg), exchangerSecret) {
 		t.Fatal("ExchangerConfig leaked secret in formatting")
 	}
-	ex, err := delegation.NewExchanger(trust, exCfg)
+	ex, err := delegation.NewExchanger(t.Context(), trust, exCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,12 +175,6 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 		!strings.Contains(logBuf.String(), `"cfg":"[redacted]"`) ||
 		strings.Contains(logBuf.String(), exchangerSecret) {
 		t.Fatalf("delegation slog redaction failed: %s", logBuf.String())
-	}
-	if !ex.HasTarget("inv") || ex.HasTarget("missing") {
-		t.Fatal("HasTarget did not match configured targets")
-	}
-	if _, err := ex.Exchange(t.Context(), "unknown", "invitations.get"); !errors.Is(err, delegation.ErrExchangeDenied) {
-		t.Fatalf("unknown target = %v, want ErrExchangeDenied", err)
 	}
 }
 
@@ -226,15 +196,15 @@ func TestDelegationClientIDValidation(t *testing.T) {
 			_, err := delegation.NewServer(trust, delegation.ServerConfig{
 				Audience: "invitations rpc",
 				Peers: map[string]delegation.PeerPolicy{
-					"portal.test": {ClientID: tc.clientID, Methods: map[string]delegation.Grant{"/svc/Write": delegation.RequiresUser}},
+					"portal.test": {ClientID: tc.clientID, Methods: []string{"/svc/Write"}},
 				},
 			})
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("NewServer = %v, want %v", err, tc.wantErr)
 			}
-			_, err = delegation.NewExchanger(trust, delegation.ExchangerConfig{
+			_, err = delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
 				ClientID: tc.clientID, ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
-				Targets: map[string]delegation.Target{"inv": {Audience: "invitations rpc"}},
+				Name: "inv", Audience: "invitations rpc",
 			})
 			if !errors.Is(err, tc.wantErr) {
 				t.Errorf("NewExchanger = %v, want %v", err, tc.wantErr)
@@ -256,18 +226,12 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		}
 		rawScope := r.PostForm.Get("scope")
 		gotExchangeScope.Store(rawScope)
-		grantedScopes := make([]string, 0, 2)
-		for s := range strings.SplitSeq(rawScope, " ") {
-			if s != "" && s != "aud-target-rpc" {
-				grantedScopes = append(grantedScopes, s)
-			}
-		}
 		nowSec := iss.Clock.Load()
 		tok, err := iss.SignToken(map[string]any{
 			"iss": iss.URL, "aud": r.PostForm.Get("audience"),
 			"client_id": "portal-api", "azp": "portal-api",
 			"sub": "user-1", "sid": "sess-1", "jti": "jti-2",
-			"scope": strings.Join(grantedScopes, " "), "iat": nowSec, "exp": nowSec + 30,
+			"scope": rawScope, "iat": nowSec, "exp": nowSec + 30,
 		})
 		if err != nil {
 			t.Errorf("sign token: %v", err)
@@ -286,19 +250,20 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		c.MaxAge = time.Hour
 	})
 
+	methods := []string{health.Health_Check_FullMethodName}
 	guard, err := delegation.NewServer(serverTrust, delegation.ServerConfig{
 		Audience: "target-rpc",
 		Peers: map[string]delegation.PeerPolicy{
 			"portal.test": {
 				ClientID: "portal-api",
-				Methods:  map[string]delegation.Grant{health.Health_Check_FullMethodName: delegation.RequiresUser},
+				Methods:  methods,
 			},
 			"other.test": {
 				ClientID: "other-api",
-				Methods:  map[string]delegation.Grant{health.Health_Check_FullMethodName: delegation.RequiresUser},
+				Methods:  methods,
 			},
 			"probe.test": {
-				Methods: map[string]delegation.Grant{health.Health_Check_FullMethodName: delegation.ServiceOnly},
+				CheckHealth: true,
 			},
 		},
 	})
@@ -306,6 +271,7 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	methods[0] = "/svc/Other"
 	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test", "other.test", "probe.test")
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -347,9 +313,9 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		c.Timeout = time.Second
 	})
 
-	ex, err := delegation.NewExchanger(portalTrust, delegation.ExchangerConfig{
+	ex, err := delegation.NewExchanger(t.Context(), portalTrust, delegation.ExchangerConfig{
 		ClientID: "portal-api", ClientSecret: "portal-secret", Timeout: time.Second, MaxBytes: 8192,
-		Targets: map[string]delegation.Target{"target": {Audience: "target-rpc", AudienceScope: "aud-target-rpc"}},
+		Name: "target", Audience: "target-rpc",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -362,12 +328,12 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		"scope": "items.read items.write", "iat": nowSec - 5, "exp": nowSec + 120,
 	})
 	authedCtx := bearertest.AuthenticatedContext(t, portalTrust, identity.Profile{ClientID: "web", Audience: "portal-api"}, "items.read", subjectTok)
-	creds, err := ex.Exchange(authedCtx, "target", "items.write")
+	creds, err := ex.Exchange(authedCtx, "items.write")
 	if err != nil {
 		t.Fatalf("exchange failed: %v", err)
 	}
-	if got, _ := gotExchangeScope.Load().(string); got != "items.write aud-target-rpc" {
-		t.Fatalf("exchange scope = %q, want %q", got, "items.write aud-target-rpc")
+	if got, _ := gotExchangeScope.Load().(string); got != "items.write" {
+		t.Fatalf("exchange scope = %q, want %q", got, "items.write")
 	}
 
 	dial := func(role string) *grpc.ClientConn {
@@ -506,128 +472,4 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		}
 		checkSourceFailure(t, "source_timeout")
 	})
-}
-
-func TestWriteRPCProblems(t *testing.T) {
-	checkProblem := func(t *testing.T, w *httptest.ResponseRecorder, wantHTTP int, wantCode string) {
-		t.Helper()
-		var p struct {
-			Status int    `json:"status"`
-			Code   string `json:"code"`
-		}
-		if w.Code != wantHTTP || json.Unmarshal(w.Body.Bytes(), &p) != nil || p.Status != wantHTTP || p.Code != wantCode {
-			t.Fatalf("got HTTP %d status %d %s, want %d %s", w.Code, p.Status, p.Code, wantHTTP, wantCode)
-		}
-		wantChallenge := ""
-		if wantHTTP == http.StatusUnauthorized {
-			wantChallenge = "Bearer"
-		}
-		if got := w.Header().Get("WWW-Authenticate"); got != wantChallenge {
-			t.Fatalf("got WWW-Authenticate %q, want %q", got, wantChallenge)
-		}
-	}
-
-	for _, tc := range []struct {
-		name     string
-		err      error
-		wantHTTP int
-		wantCode string
-	}{
-		{"missing_subject", delegation.ErrMissingSubject, 500, "internal"},
-		{"expired", identity.ErrExpired, 401, "unauthorized"},
-		{"invalid", identity.ErrInvalid, 401, "unauthorized"},
-		{"scope_denied", delegation.ErrScopeDenied, 403, "forbidden"},
-		{"exchange_denied", delegation.ErrExchangeDenied, 403, "forbidden"},
-		{"invalid_reply", delegation.ErrInvalidReply, 502, "invalid_reply"},
-		{"timeout", context.DeadlineExceeded, 504, "timeout"},
-		{"canceled_live_parent", context.Canceled, 503, "dependency_unavailable"},
-		{"unavailable", identity.ErrUnavailable, 503, "dependency_unavailable"},
-	} {
-		t.Run("exchange/"+tc.name, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/op", nil)
-			delegation.WriteExchangeProblem(w, r, tc.err)
-			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
-		})
-	}
-	t.Run("exchange/parent_canceled", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		w := httptest.NewRecorder()
-		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/op", nil)
-		delegation.WriteExchangeProblem(w, r, context.Canceled)
-		if w.Body.Len() != 0 {
-			t.Fatalf("canceled parent wrote response: %s", w.Body.String())
-		}
-	})
-
-	var none delegation.RPCEvidence
-	expired := delegation.RPCEvidence{Expired: true}
-	uncommitted := delegation.RPCEvidence{OwnerConfirmedUncommitted: true}
-	local := delegation.RPCEvidence{BeforeDispatch: true}
-	for _, tc := range []struct {
-		name     string
-		op       delegation.RPCOperation
-		code     codes.Code
-		facts    delegation.RPCEvidence
-		wantHTTP int
-		wantCode string
-	}{
-		{"write/invalid_arg", delegation.WriteOperation, codes.InvalidArgument, none, 400, "invalid_request"},
-		{"write/denied", delegation.WriteOperation, codes.PermissionDenied, none, 403, "forbidden"},
-		{"write/unspecified_precondition", delegation.WriteOperation, codes.FailedPrecondition, none, 500, "outcome_unknown"},
-		{"write/unauth_live", delegation.WriteOperation, codes.Unauthenticated, none, 503, "dependency_unavailable"},
-		{"write/unauth_expired", delegation.WriteOperation, codes.Unauthenticated, expired, 401, "unauthorized"},
-		{"write/unavail_uncommitted", delegation.WriteOperation, codes.Unavailable, uncommitted, 503, "dependency_unavailable"},
-		{"write/unavail_unknown", delegation.WriteOperation, codes.Unavailable, none, 500, "outcome_unknown"},
-		{"write/exhausted_uncommitted", delegation.WriteOperation, codes.ResourceExhausted, uncommitted, 503, "dependency_unavailable"},
-		{"write/exhausted_unknown", delegation.WriteOperation, codes.ResourceExhausted, none, 500, "outcome_unknown"},
-		{"write/deadline_uncommitted", delegation.WriteOperation, codes.DeadlineExceeded, uncommitted, 504, "timeout"},
-		{"write/deadline_unknown", delegation.WriteOperation, codes.DeadlineExceeded, none, 500, "outcome_unknown"},
-		{"write/canceled_live", delegation.WriteOperation, codes.Canceled, none, 500, "outcome_unknown"},
-		{"write/canceled_uncommitted", delegation.WriteOperation, codes.Canceled, uncommitted, 500, "internal"},
-		{"write/internal_uncommitted", delegation.WriteOperation, codes.Internal, uncommitted, 500, "internal"},
-		{"write/internal", delegation.WriteOperation, codes.Internal, none, 500, "outcome_unknown"},
-		{"write/unknown_status", delegation.WriteOperation, codes.Unknown, uncommitted, 500, "outcome_unknown"},
-		{"write/local_refusal", delegation.WriteOperation, codes.DeadlineExceeded, local, 504, "timeout"},
-		{"read/invalid_arg", delegation.ReadOperation, codes.InvalidArgument, none, 400, "invalid_request"},
-		{"read/denied", delegation.ReadOperation, codes.PermissionDenied, none, 403, "forbidden"},
-		{"read/not_found", delegation.ReadOperation, codes.NotFound, none, 404, "not_found"},
-		{"read/unauth_live", delegation.ReadOperation, codes.Unauthenticated, none, 503, "dependency_unavailable"},
-		{"read/unauth_expired", delegation.ReadOperation, codes.Unauthenticated, expired, 401, "unauthorized"},
-		{"read/unavailable", delegation.ReadOperation, codes.Unavailable, none, 503, "dependency_unavailable"},
-		{"read/exhausted_uncommitted", delegation.ReadOperation, codes.ResourceExhausted, uncommitted, 503, "dependency_unavailable"},
-		{"read/exhausted_oversize", delegation.ReadOperation, codes.ResourceExhausted, none, 502, "invalid_reply"},
-		{"read/deadline", delegation.ReadOperation, codes.DeadlineExceeded, none, 504, "timeout"},
-		{"read/canceled_live", delegation.ReadOperation, codes.Canceled, none, 500, "internal"},
-		{"read/internal", delegation.ReadOperation, codes.Internal, none, 500, "internal"},
-		{"formatter/zero_operation", "", codes.Unavailable, none, 500, "outcome_unknown"},
-		{"formatter/unknown_operation", "other", codes.FailedPrecondition, none, 500, "outcome_unknown"},
-		{"formatter/read_unknown_status", delegation.ReadOperation, codes.Unknown, none, 500, "internal"},
-		{"formatter/local_exhausted", delegation.WriteOperation, codes.ResourceExhausted, local, 502, "invalid_reply"},
-		{"formatter/local_exhausted_with_confirmation", delegation.WriteOperation, codes.ResourceExhausted, delegation.RPCEvidence{BeforeDispatch: true, OwnerConfirmedUncommitted: true}, 503, "dependency_unavailable"},
-		{"formatter/local_unavailable", delegation.WriteOperation, codes.Unavailable, local, 503, "dependency_unavailable"},
-		{"formatter/local_internal", delegation.WriteOperation, codes.Internal, local, 500, "internal"},
-		{"formatter/local_canceled", delegation.WriteOperation, codes.Canceled, local, 500, "internal"},
-		{"formatter/local_unknown_status", delegation.WriteOperation, codes.Unknown, local, 500, "outcome_unknown"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/op", nil)
-			delegation.WriteRPCProblem(w, r, status.Error(tc.code, tc.code.String()), tc.op, tc.facts)
-			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
-		})
-	}
-	for _, op := range []delegation.RPCOperation{delegation.ReadOperation, delegation.WriteOperation} {
-		t.Run(string(op)+"/canceled_parent", func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-			w := httptest.NewRecorder()
-			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/op", nil)
-			delegation.WriteRPCProblem(w, r, status.Error(codes.Canceled, "Canceled"), op, none)
-			if w.Body.Len() != 0 {
-				t.Fatalf("canceled parent wrote response: %s", w.Body.String())
-			}
-		})
-	}
 }

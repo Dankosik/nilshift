@@ -24,7 +24,6 @@ import (
 
 	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegatedrpc"
-	"example.com/backend/internal/platform/delegation"
 	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer/peertest"
@@ -195,8 +194,8 @@ func TestShipmentOwner(t *testing.T) {
 			TLS:    web.TLS{CertFile: cfg.TLS.CertFile, KeyFile: cfg.TLS.KeyFile},
 			Trust:  cfg.Trust, Profile: identity.Profile{ClientID: "customer", Audience: clientID},
 		}
-		exchange := delegatedportal.ExchangeConfig{ClientID: clientID, ClientSecretFile: secretFile, Timeout: time.Second, MaxBytes: 8192, Targets: map[string]delegation.Target{"shipments": {Audience: audience}}}
-		ownerEndpoint := delegatedportal.Endpoint{Name: "shipments", TLS: peertest.TLSFiles(dir, peerName), ServerName: "server.test", Peer: rpcclient.Target{Target: target, TimeoutMillis: 1800}}
+		exchange := delegatedportal.ExchangeConfig{ClientID: clientID, ClientSecretFile: secretFile, Timeout: time.Second, MaxBytes: 8192}
+		ownerEndpoint := delegatedportal.Endpoint{Name: "shipments", Audience: audience, TLS: peertest.TLSFiles(dir, peerName), ServerName: "server.test", Peer: rpcclient.Target{Target: target, TimeoutMillis: 1800}}
 		start(t, func(ctx context.Context) error { return portal.Run(ctx, server, exchange, ownerEndpoint) })
 		base := "https://" + endpoint
 		_, err := backoff.Retry(ctx, func() (bool, error) {

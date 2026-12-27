@@ -29,7 +29,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
@@ -106,18 +105,18 @@ func serveKCBookingRPC(t *testing.T) {
 		Audience: "booking-rpc",
 		Peers: map[string]delegation.PeerPolicy{
 			"portal.test": {
-				ClientID: "booking-portal",
-				Methods: map[string]delegation.Grant{
-					health.Health_Check_FullMethodName:                        delegation.ServiceOnly,
-					bookingv1.BookingService_CreateReservation_FullMethodName: delegation.RequiresUser,
-					bookingv1.BookingService_GetReservation_FullMethodName:    delegation.RequiresUser,
+				ClientID:    "booking-portal",
+				CheckHealth: true,
+				Methods: []string{
+					bookingv1.BookingService_CreateReservation_FullMethodName,
+					bookingv1.BookingService_GetReservation_FullMethodName,
 				},
 			},
 			"other.test": {
 				ClientID: "other-portal",
-				Methods: map[string]delegation.Grant{
-					bookingv1.BookingService_CreateReservation_FullMethodName: delegation.RequiresUser,
-					bookingv1.BookingService_GetReservation_FullMethodName:    delegation.RequiresUser,
+				Methods: []string{
+					bookingv1.BookingService_CreateReservation_FullMethodName,
+					bookingv1.BookingService_GetReservation_FullMethodName,
 				},
 			},
 		},
@@ -139,12 +138,9 @@ func serveKCPortal(t *testing.T) {
 	exchange := delegatedportal.ExchangeConfig{
 		ClientID: "booking-portal", ClientSecretFile: filepath.Join(dir, "exchange.secret"),
 		Timeout: 2 * time.Second, MaxBytes: 64 << 10,
-		Targets: map[string]delegation.Target{
-			"booking": {Audience: "booking-rpc", AudienceScope: "aud-booking-rpc"},
-		},
 	}
 	endpoint := delegatedportal.Endpoint{
-		Name: "booking", ServerName: "server.test",
+		Name: "booking", Audience: "booking-rpc", ServerName: "server.test",
 		Peer: rpcclient.Target{Target: os.Getenv("TEST_KC_TARGET"), TimeoutMillis: 2500},
 		TLS: peer.TLS{
 			CAFile:   filepath.Join(dir, "ca.pem"),
@@ -186,6 +182,20 @@ func provisionDelegationRealm(t *testing.T, k *realm) delegationRealm {
 		}},
 	}, nil)
 
+	k.api(t, "PUT", "/p16/client-policies/profiles", object{
+		"profiles": []object{{
+			"name":      "downscope",
+			"executors": []object{{"executor": "downscope-assertion-grant-enforcer", "configuration": object{}}},
+		}},
+	}, nil)
+	k.api(t, "PUT", "/p16/client-policies/policies", object{
+		"policies": []object{{
+			"name": "restrict-exchange", "enabled": true,
+			"conditions": []object{{"condition": "any-client", "configuration": object{}}},
+			"profiles":   []string{"downscope"},
+		}},
+	}, nil)
+
 	for _, name := range []string{"booking.read", "booking.write"} {
 		k.api(t, "POST", "/p16/client-scopes", object{
 			"name": name, "protocol": "openid-connect",
@@ -221,6 +231,12 @@ func provisionDelegationRealm(t *testing.T, k *realm) delegationRealm {
 		}
 	}
 
+	k.api(t, "POST", "/p16/client-scopes", object{
+		"name": "portal-identity", "protocol": "openid-connect",
+		"attributes":      object{"include.in.token.scope": "false"},
+		"protocolMappers": []object{clientIDMapper("booking-portal")},
+	}, nil)
+
 	for _, target := range []string{"booking-rpc", "other-rpc"} {
 		k.api(t, "POST", "/p16/clients", object{
 			"clientId": target, "secret": rand.Text(), "enabled": true, "protocol": "openid-connect",
@@ -238,9 +254,8 @@ func provisionDelegationRealm(t *testing.T, k *realm) delegationRealm {
 			"access.token.header.type.rfc9068": "true",
 			"access.token.lifespan":            "30",
 		},
-		"defaultClientScopes":  []string{"basic"},
-		"optionalClientScopes": []string{"booking.read", "booking.write", "aud-booking-rpc", "aud-other-rpc"},
-		"protocolMappers":      []object{clientIDMapper("booking-portal")},
+		"defaultClientScopes":  []string{"basic", "portal-identity", "aud-booking-rpc", "aud-other-rpc"},
+		"optionalClientScopes": []string{"booking.read", "booking.write"},
 	}, nil)
 
 	k.api(t, "POST", "/p16/clients", object{
@@ -329,9 +344,9 @@ func (e *delegationEnv) userLogin(t *testing.T, scope string) string {
 	return tok
 }
 
-func (e *delegationEnv) exchangeToken(t *testing.T, subjectToken, audience, scope string) string {
+func (e *delegationEnv) requestExchange(t *testing.T, subjectToken, audience, scope string) (int, object) {
 	t.Helper()
-	st, body := tokenForm(t, e.k, e.dr.issuer, url.Values{
+	return tokenForm(t, e.k, e.dr.issuer, url.Values{
 		"grant_type":           {"urn:ietf:params:oauth:grant-type:token-exchange"},
 		"client_id":            {"booking-portal"},
 		"client_secret":        {e.dr.portalSecret},
@@ -341,6 +356,11 @@ func (e *delegationEnv) exchangeToken(t *testing.T, subjectToken, audience, scop
 		"audience":             {audience},
 		"scope":                {scope},
 	})
+}
+
+func (e *delegationEnv) exchangeToken(t *testing.T, subjectToken, audience, scope string) string {
+	t.Helper()
+	st, body := e.requestExchange(t, subjectToken, audience, scope)
 	tok, _ := body["access_token"].(string)
 	if st != http.StatusOK || tok == "" {
 		t.Fatalf("Keycloak exchange for %s HTTP %d: %v", audience, st, body["error"])
@@ -423,13 +443,13 @@ func (e *delegationEnv) testTokenExchangeBoundaries(t *testing.T, fullTok string
 	ctx := t.Context()
 	rpcReq := &bookingv1.CreateReservationRequest{RequestKey: new(uuid.New().String()), Room: new("R2")}
 
-	otherAudTok := e.exchangeToken(t, fullTok, "other-rpc", "booking.read booking.write aud-other-rpc")
+	otherAudTok := e.exchangeToken(t, fullTok, "other-rpc", "booking.read booking.write")
 	if _, err := bookingv1.NewBookingServiceClient(e.dialRPC(t, "portal.test")).CreateReservation(
 		metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+otherAudTok)), rpcReq); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("wrong audience token returned %v, want Unauthenticated", err)
 	}
 
-	goodDelegTok := e.exchangeToken(t, fullTok, "booking-rpc", "booking.read booking.write aud-booking-rpc")
+	goodDelegTok := e.exchangeToken(t, fullTok, "booking-rpc", "booking.read booking.write")
 	if _, err := bookingv1.NewBookingServiceClient(e.dialRPC(t, "other.test")).CreateReservation(
 		metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+goodDelegTok)), rpcReq); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("mismatched peer replaying real Keycloak delegated token returned %v, want Unauthenticated", err)
@@ -444,7 +464,7 @@ func (e *delegationEnv) testTokenExchangeBoundaries(t *testing.T, fullTok string
 	if st != http.StatusOK || svcTok == "" {
 		t.Fatalf("client_credentials login HTTP %d: %v", st, svcResp["error"])
 	}
-	svcDelegTok := e.exchangeToken(t, svcTok, "booking-rpc", "booking.read booking.write aud-booking-rpc")
+	svcDelegTok := e.exchangeToken(t, svcTok, "booking-rpc", "booking.read booking.write")
 	if _, err := bookingv1.NewBookingServiceClient(e.dialRPC(t, "portal.test")).CreateReservation(
 		metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+svcDelegTok)), rpcReq); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("service-account exchanged token without sid returned %v, want Unauthenticated", err)
@@ -587,6 +607,11 @@ func TestKeycloakDelegation(t *testing.T) {
 
 	fullTok := env.userLogin(t, "booking.read booking.write")
 	readTok := env.userLogin(t, "booking.read")
+	env.exchangeToken(t, readTok, "booking-rpc", "booking.read")
+	st, body := env.requestExchange(t, readTok, "booking-rpc", "booking.read booking.write")
+	if st != http.StatusBadRequest || body["error"] != "invalid_scope" || body["access_token"] != nil {
+		t.Fatalf("provider scope escalation: HTTP %d, error %v", st, body["error"])
+	}
 	key1 := uuid.New().String()
 
 	resID, location := env.testCreateAndRead(t, fullTok, readTok, key1)

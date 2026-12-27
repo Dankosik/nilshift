@@ -23,9 +23,9 @@ type Config struct {
 	Telemetry *telemetry.Config
 }
 
-type Mount func(*http.ServeMux, *proc.Scope, *identity.Trust) error
+type Mount func(context.Context, *http.ServeMux, *proc.Scope, *identity.Trust) error
 
-func Run(ctx context.Context, name string, startup time.Duration, scope string, c Config, mount Mount) error {
+func Run(ctx context.Context, name string, startup time.Duration, c Config, mount Mount) error {
 	if mount == nil {
 		return configerr.ErrAssembly
 	}
@@ -35,21 +35,18 @@ func Run(ctx context.Context, name string, startup time.Duration, scope string, 
 	if err := c.Profile.Validate(); err != nil {
 		return err
 	}
-	if !identity.ValidScope(scope) {
-		return identity.ErrConfig.Field("Scope", configerr.Invalid)
-	}
 	return managedhttp.RunHTTPS(ctx, managedhttp.Options{
 		ServiceName: name, StartupTimeout: startup, Server: c.Server, TLS: c.TLS, Telemetry: c.Telemetry,
-	}, func(_ context.Context, mux *http.ServeMux, life *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
+	}, func(start context.Context, mux *http.ServeMux, life *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
 		trust, err := trustassembly.AttachTrust(life, c.Trust)
 		if err != nil {
 			return nil, nil, err
 		}
-		auth, err := identity.Bearer(trust, c.Profile, scope)
+		auth, err := identity.BearerForRoutes(trust, c.Profile)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := mount(mux, life, trust); err != nil {
+		if err := mount(start, mux, life, trust); err != nil {
 			return nil, nil, err
 		}
 		return auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, nil

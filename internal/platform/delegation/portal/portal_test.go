@@ -1,7 +1,6 @@
 package portal_test
 
 import (
-	"net/http"
 	"testing"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/web"
 )
 
 func TestPortalEnforcesOwnerBudgetBeforeReadingCredentials(t *testing.T) {
@@ -21,8 +21,9 @@ func TestPortalEnforcesOwnerBudgetBeforeReadingCredentials(t *testing.T) {
 	p := portal.Portal[grpc.ClientConnInterface]{
 		Writes:    writes,
 		NewClient: func(conn grpc.ClientConnInterface) grpc.ClientConnInterface { return conn },
-		Mount: func(*http.ServeMux, *unary.Target[grpc.ClientConnInterface], int64) {
+		Routes: func(*unary.Target[grpc.ClientConnInterface], int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
 			t.Fatal("mounted without exchange credentials")
+			return nil, nil
 		},
 	}
 	cfg := bearerhttp.Config{Server: service.Server{

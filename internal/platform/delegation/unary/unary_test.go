@@ -39,9 +39,9 @@ import (
 
 func exchanger(t *testing.T, trust *identity.Trust) *delegation.Exchanger {
 	t.Helper()
-	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
+	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
 		ClientID: "portal", ClientSecret: "private-secret", Timeout: time.Second, MaxBytes: 8192,
-		Targets: map[string]delegation.Target{"owner": {Audience: "owner-rpc"}},
+		Name: "owner", Audience: "owner-rpc",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +51,7 @@ func exchanger(t *testing.T, trust *identity.Trust) *delegation.Exchanger {
 
 func destination(dir, addr string) unary.Destination {
 	return unary.Destination{
-		Name: "owner", ServerName: "server.test", TLS: peertest.TLSFiles(dir, "portal.test"),
+		ServerName: "server.test", TLS: peertest.TLSFiles(dir, "portal.test"),
 		Caller: rpcclient.Caller{ListenOn: "127.0.0.2:8080", TimeoutMillis: 4000, MaxBytes: 4096},
 		Peer:   rpcclient.Target{Target: addr, TimeoutMillis: 3000},
 	}
@@ -61,20 +61,16 @@ func TestOpen(t *testing.T) {
 	iss := bearertest.NewIssuer(t)
 	ex := exchanger(t, iss.Trust(t))
 	d := destination(peertest.WriteStandardPKI(t, time.Now(), "portal.test"), "127.0.0.1:8081")
-	missing, noTLS, noBudget := d, d, d
-	missing.Name = "other"
+	noTLS, noBudget := d, d
 	noTLS.ServerName = ""
 	noBudget.Peer.TimeoutMillis = 0
-	for _, invalid := range []unary.Destination{missing, noTLS, noBudget} {
+	for _, invalid := range []unary.Destination{noTLS, noBudget} {
 		if target, conn, err := unary.Open(ex, invalid, health.NewHealthClient); err == nil || conn != nil || target != nil {
 			t.Fatal("invalid destination opened")
 		}
 	}
-	t.Run("unknown_target", func(t *testing.T) {
+	t.Run("missing_exchanger", func(t *testing.T) {
 		const want = "delegation requires a configured target"
-		if target, conn, err := unary.Open[health.HealthClient](ex, missing, nil); err == nil || err.Error() != want || target != nil || conn != nil {
-			t.Fatalf("Open with unknown target and missing constructor = %v, want %q and nil handles", err, want)
-		}
 		if target, conn, err := unary.Open(nil, d, health.NewHealthClient); err == nil || err.Error() != want || target != nil || conn != nil {
 			t.Fatalf("Open with nil exchanger = %v, want %q and nil handles", err, want)
 		}
@@ -131,7 +127,7 @@ func setup(t *testing.T, owner func(context.Context, string) error) *fixture {
 	})
 	guard, err := delegation.NewServer(iss.Trust(t), delegation.ServerConfig{
 		Audience: "owner-rpc", Peers: map[string]delegation.PeerPolicy{
-			"portal.test": {ClientID: "portal", Methods: map[string]delegation.Grant{health.Health_Check_FullMethodName: delegation.RequiresUser}},
+			"portal.test": {ClientID: "portal", Methods: []string{health.Health_Check_FullMethodName}},
 		},
 	})
 	if err != nil {
@@ -257,16 +253,16 @@ func TestWriteDelivery(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		name      string
-		stage     unary.Stage
-		kind      delegation.RPCOperation
+		stage     string
+		kind      string
 		confirmed bool
 		want      int
 		code      string
 	}{
-		{"local", unary.BeforeDispatch, delegation.WriteOperation, false, 504, "timeout"},
-		{"possible", unary.RPC, delegation.WriteOperation, false, 500, "outcome_unknown"},
-		{"confirmed", unary.RPC, delegation.WriteOperation, true, 504, "timeout"},
-		{"read", unary.RPC, delegation.ReadOperation, false, 504, "timeout"},
+		{"local", "before_invoke", "write", false, 504, "timeout"},
+		{"possible", "rpc", "write", false, 500, "outcome_unknown"},
+		{"confirmed", "rpc", "write", true, 504, "timeout"},
+		{"read", "rpc", "read", false, 504, "timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent, cancel := context.WithTimeout(f.ctx, 600*time.Millisecond)
@@ -286,7 +282,7 @@ func TestWriteDelivery(t *testing.T) {
 			before := f.calls.Load()
 			reply, err := call(parent, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: tc.name})
 			failure, ok := errors.AsType[*unary.CallError](err)
-			if reply != nil || !ok || status.Code(err) != codes.DeadlineExceeded || failure.Stage != tc.stage || failure.Kind != tc.kind || failure.OwnerConfirmedUncommitted != tc.confirmed {
+			if reply != nil || !ok || status.Code(err) != codes.DeadlineExceeded || string(failure.Stage) != tc.stage || string(failure.Kind) != tc.kind || failure.OwnerConfirmedUncommitted != tc.confirmed {
 				t.Fatalf("unexpected result %+v, %+v", reply, err)
 			}
 			calls := int32(1)
@@ -445,22 +441,22 @@ func TestRefusalsBeforeClient(t *testing.T) {
 	f := setup(t, func(context.Context, string) error { return nil })
 	var calls int
 	target := f.open(t, func(context.Context) { calls++ })
-	invoke := func(ctx context.Context, tgt *unary.Target[health.HealthClient], scope string, stage unary.Stage) error {
+	invoke := func(ctx context.Context, tgt *unary.Target[health.HealthClient], scope string, stage string) error {
 		t.Helper()
 		reply, err := unary.Write(ctx, tgt, []string{scope}, health.HealthClient.Check, &health.HealthCheckRequest{})
 		failure, ok := errors.AsType[*unary.CallError](err)
-		if !ok || failure.Stage != stage || reply != nil || calls != 0 {
+		if !ok || string(failure.Stage) != stage || reply != nil || calls != 0 {
 			t.Fatalf("got %v, %v, calls=%d, want refusal at %s", reply, err, calls, stage)
 		}
 		return err
 	}
-	err := invoke(f.ctx, new(unary.Target[health.HealthClient]), "create", unary.BeforeDispatch)
+	err := invoke(f.ctx, new(unary.Target[health.HealthClient]), "create", "before_invoke")
 	if !errors.Is(err, identity.ErrConfig) {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
 	checkProblem(t, r, err, 500, "internal")
-	checkProblem(t, r, invoke(f.ctx, target, "forbidden", unary.Exchange), 403, "forbidden")
+	checkProblem(t, r, invoke(f.ctx, target, "forbidden", "exchange"), 403, "forbidden")
 	if f.iss.TokenRequests.Load() != 0 {
 		t.Fatal("exchanged a refused request")
 	}
@@ -472,7 +468,7 @@ func TestRefusalsBeforeClient(t *testing.T) {
 		}
 		reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
 		failure, ok := errors.AsType[*unary.CallError](err)
-		if !ok || failure.Stage != unary.Exchange || reply != nil || f.iss.TokenRequests.Load() != 0 || calls != 0 {
+		if !ok || failure.Stage != "exchange" || reply != nil || f.iss.TokenRequests.Load() != 0 || calls != 0 {
 			t.Fatalf("expected refusal at exchange, got %v, token requests=%d client calls=%d", err, f.iss.TokenRequests.Load(), calls)
 		}
 		checkProblem(t, r.WithContext(ctx), err, 504, "timeout")
@@ -485,7 +481,7 @@ func TestRefusalsBeforeClient(t *testing.T) {
 				cancel()
 			}
 		})
-		err := invoke(ctx, target, "create", unary.BeforeDispatch)
+		err := invoke(ctx, target, "create", "before_invoke")
 		if status.Code(err) != codes.Canceled {
 			t.Fatal(err)
 		}
@@ -496,7 +492,7 @@ func TestRefusalsBeforeClient(t *testing.T) {
 				f.iss.Clock.Add(30)
 			}
 		})
-		err := invoke(f.ctx, target, "create", unary.BeforeDispatch)
+		err := invoke(f.ctx, target, "create", "before_invoke")
 		checkProblem(t, r, err, 401, "unauthorized")
 	})
 }
@@ -531,7 +527,7 @@ func TestReceiverAndExpirySnapshot(t *testing.T) {
 	liveErr := call(target, "unauthorized")
 	expiredErr := call(f.open(t, func(context.Context) { f.iss.Clock.Add(61) }), "late")
 	failure, ok := errors.AsType[*unary.CallError](expiredErr)
-	if !ok || failure.Stage != unary.RPC || !failure.Expired || status.Code(expiredErr) != codes.Unauthenticated || f.received.Load() != 4 || f.calls.Load() != 3 {
+	if !ok || failure.Stage != "rpc" || !failure.Expired || status.Code(expiredErr) != codes.Unauthenticated || f.received.Load() != 4 || f.calls.Load() != 3 {
 		t.Fatalf("receiver did not reject stale token, err=%v received=%d calls=%d", expiredErr, f.received.Load(), f.calls.Load())
 	}
 	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
@@ -644,7 +640,7 @@ func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 		reply, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{})
 		span.End()
 		failure, ok := errors.AsType[*unary.CallError](err)
-		if !ok || failure.Stage != unary.BeforeDispatch || status.Code(err) != codes.DeadlineExceeded || reply != nil || f.iss.TokenRequests.Load() != exchanges || f.received.Load() != 0 {
+		if !ok || failure.Stage != "before_invoke" || status.Code(err) != codes.DeadlineExceeded || reply != nil || f.iss.TokenRequests.Load() != exchanges || f.received.Load() != 0 {
 			t.Fatalf("write: %v, exchanges=%d, received=%d", err, f.iss.TokenRequests.Load(), f.received.Load())
 		}
 		checkProblem(t, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), err, 504, "timeout")

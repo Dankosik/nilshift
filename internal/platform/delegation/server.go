@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
@@ -21,16 +22,10 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-type Grant uint8
-
-const (
-	ServiceOnly Grant = iota + 1
-	RequiresUser
-)
-
 type PeerPolicy struct {
-	ClientID string
-	Methods  map[string]Grant
+	ClientID    string
+	Methods     []string
+	CheckHealth bool
 }
 
 type ServerConfig struct {
@@ -51,14 +46,14 @@ func Caller(ctx context.Context) (VerifiedCaller, bool) {
 }
 
 type frozenPeer struct {
-	profile identity.DelegatedProfile
-	methods map[string]Grant
+	profile     identity.DelegatedProfile
+	methods     []string
+	checkHealth bool
 }
 
 type Server struct {
-	trust        *identity.Trust
-	allowedPeers []string
-	peers        map[string]frozenPeer
+	trust *identity.Trust
+	peers map[string]frozenPeer
 }
 
 func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
@@ -67,64 +62,44 @@ func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 	}
 	peers := make(map[string]frozenPeer, len(cfg.Peers))
 	seenClients := make(map[string]struct{})
-	needsTrust := false
 	for peerDNS, policy := range cfg.Peers {
 		if !endpoint.ValidDNSName(peerDNS) {
 			return nil, identity.ErrConfig.Field("Peers", configerr.Invalid)
 		}
 		if len(policy.Methods) == 0 {
-			return nil, identity.ErrConfig.Field("Methods", configerr.Required)
+			if !policy.CheckHealth || policy.ClientID != "" {
+				return nil, identity.ErrConfig.Field("Methods", configerr.Conflict)
+			}
+			peers[peerDNS] = frozenPeer{checkHealth: true}
+			continue
 		}
-		methods := make(map[string]Grant, len(policy.Methods))
-		peerNeedsUser := false
-		for method, grant := range policy.Methods {
-			if !peer.ValidFullMethod(method) {
+		for _, method := range policy.Methods {
+			if !peer.ValidFullMethod(method) || (policy.CheckHealth && method == health.Health_Check_FullMethodName) {
 				return nil, identity.ErrConfig.Field("Methods", configerr.Invalid)
 			}
-			if grant != ServiceOnly && grant != RequiresUser {
-				return nil, identity.ErrConfig.Field("Methods", configerr.Unsupported)
-			}
-			if grant == RequiresUser {
-				peerNeedsUser = true
-				needsTrust = true
-			}
-			methods[method] = grant
 		}
-		var profile identity.DelegatedProfile
-		if peerNeedsUser {
-			profile = identity.DelegatedProfile{DelegatorClientID: policy.ClientID, Audience: cfg.Audience}
-			if err := profile.Validate(); err != nil {
-				return nil, err
-			}
-			if _, exists := seenClients[policy.ClientID]; exists {
-				return nil, identity.ErrConfig.Field("ClientID", configerr.Conflict)
-			}
-			seenClients[policy.ClientID] = struct{}{}
-		} else if policy.ClientID != "" {
+		profile := identity.DelegatedProfile{DelegatorClientID: policy.ClientID, Audience: cfg.Audience}
+		if err := profile.Validate(); err != nil {
+			return nil, err
+		}
+		if _, exists := seenClients[policy.ClientID]; exists {
 			return nil, identity.ErrConfig.Field("ClientID", configerr.Conflict)
 		}
-		peers[peerDNS] = frozenPeer{profile: profile, methods: methods}
+		seenClients[policy.ClientID] = struct{}{}
+		peers[peerDNS] = frozenPeer{profile: profile, methods: slices.Clone(policy.Methods), checkHealth: policy.CheckHealth}
 	}
-	if needsTrust && (trust == nil || trust.Issuer() == "") {
-		return nil, fmt.Errorf("delegation server with RequiresUser methods requires an initialized trust source: %w", configerr.ErrAssembly)
+	if len(seenClients) == 0 {
+		return nil, identity.ErrConfig.Field("Methods", configerr.Required)
 	}
-	if !needsTrust {
-		trust = nil
+	if trust == nil || trust.Issuer() == "" {
+		return nil, fmt.Errorf("delegation requires an initialized trust source: %w", configerr.ErrAssembly)
 	}
-	allowedPeers := slices.Sorted(maps.Keys(peers))
-	return &Server{
-		trust:        trust,
-		allowedPeers: allowedPeers,
-		peers:        peers,
-	}, nil
+	return &Server{trust: trust, peers: peers}, nil
 }
 
 func (s *Server) Ready(ctx context.Context) error {
 	if s == nil || len(s.peers) == 0 {
 		return configerr.ErrAssembly
-	}
-	if s.trust == nil {
-		return ctx.Err()
 	}
 	return s.trust.Ready(ctx)
 }
@@ -133,7 +108,7 @@ func (s *Server) AllowedPeers() []string {
 	if s == nil {
 		return nil
 	}
-	return slices.Clone(s.allowedPeers)
+	return slices.Sorted(maps.Keys(s.peers))
 }
 
 func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
@@ -143,15 +118,15 @@ func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 		if s != nil && ok {
 			policy = s.peers[peerDNS]
 		}
-		grant := policy.methods[info.FullMethod]
-		if grant != ServiceOnly && grant != RequiresUser {
+		probe := policy.checkHealth && info.FullMethod == health.Health_Check_FullMethodName
+		if !probe && !slices.Contains(policy.methods, info.FullMethod) {
 			return nil, status.Error(codes.PermissionDenied, "forbidden")
 		}
 		md, _ := metadata.FromIncomingContext(ctx)
-		if !peer.AllowedMetadata(md, grant == RequiresUser) {
+		if !peer.AllowedMetadata(md, !probe) {
 			return nil, status.Error(codes.Unauthenticated, "unauthorized")
 		}
-		if grant == ServiceOnly {
+		if probe {
 			return handle(ctx, req)
 		}
 		raw, bearerStatus := identity.ParseBearer(md.Get("authorization"))

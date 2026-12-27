@@ -17,6 +17,7 @@ import (
 	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/web"
 )
 
 type ExchangeConfig struct {
@@ -24,10 +25,9 @@ type ExchangeConfig struct {
 	ClientSecretFile string
 	Timeout          time.Duration
 	MaxBytes         int64
-	Targets          map[string]delegation.Target
 }
 
-func (c ExchangeConfig) load() (delegation.ExchangerConfig, error) {
+func (c ExchangeConfig) load(endpoint Endpoint) (delegation.ExchangerConfig, error) {
 	if c.ClientSecretFile == "" {
 		return delegation.ExchangerConfig{}, identity.ErrConfig.Field("ClientSecretFile", configerr.Required)
 	}
@@ -37,12 +37,13 @@ func (c ExchangeConfig) load() (delegation.ExchangerConfig, error) {
 	}
 	return delegation.ExchangerConfig{
 		ClientID: c.ClientID, ClientSecret: secret, Timeout: c.Timeout,
-		MaxBytes: c.MaxBytes, Targets: c.Targets,
+		MaxBytes: c.MaxBytes, Name: endpoint.Name, Audience: endpoint.Audience,
 	}, nil
 }
 
 type Endpoint struct {
 	Name       string
+	Audience   string
 	Peer       rpcclient.Target
 	TLS        rpctls.TLS
 	ServerName string
@@ -51,14 +52,13 @@ type Endpoint struct {
 type Portal[C any] struct {
 	ServiceName    string
 	StartupTimeout time.Duration
-	Scope          string
 	Writes         budget.Write
 	NewClient      func(grpc.ClientConnInterface) C
-	Mount          func(*http.ServeMux, *unary.Target[C], int64)
+	Routes         func(*unary.Target[C], int64) (func(web.RegisterRoute), map[string]web.RoutePolicy)
 }
 
 func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange ExchangeConfig, endpoint Endpoint) error {
-	if p.Mount == nil || p.NewClient == nil {
+	if p.Routes == nil || p.NewClient == nil {
 		return configerr.ErrAssembly
 	}
 	if err := c.Server.Validate(); err != nil {
@@ -71,20 +71,19 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange Exchan
 	if err := endpoint.Peer.ValidateCaller(caller); err != nil {
 		return err
 	}
-	exchangeConfig, err := exchange.load()
+	exchangeConfig, err := exchange.load(endpoint)
 	if err != nil {
 		return err
 	}
 	destination := unary.Destination{
-		Name:           endpoint.Name,
 		Caller:         caller,
 		Peer:           endpoint.Peer,
 		TLS:            endpoint.TLS,
 		ServerName:     endpoint.ServerName,
 		MinWriteBudget: p.Writes.Reserve(),
 	}
-	return bearerhttp.Run(ctx, p.ServiceName, p.StartupTimeout, p.Scope, c, func(mux *http.ServeMux, life *proc.Scope, trust *identity.Trust) error {
-		ex, err := delegation.NewExchanger(trust, exchangeConfig)
+	return bearerhttp.Run(ctx, p.ServiceName, p.StartupTimeout, c, func(start context.Context, mux *http.ServeMux, life *proc.Scope, trust *identity.Trust) error {
+		ex, err := delegation.NewExchanger(start, trust, exchangeConfig)
 		if err != nil {
 			return err
 		}
@@ -92,7 +91,8 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange Exchan
 		if err != nil {
 			return err
 		}
-		p.Mount(mux, owner, c.Server.MaxBytes)
+		register, policies := p.Routes(owner, c.Server.MaxBytes)
+		web.MustProtect(mux, register, policies)
 		return nil
 	})
 }

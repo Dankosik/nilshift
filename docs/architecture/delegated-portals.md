@@ -8,13 +8,25 @@ Put operations shared by both entry points in one OpenAPI document. Give the own
 
 Use an explicit OpenID Connect security requirement for each protected operation and publish the exact access-token scopes. Set the discovery URL to the product issuer before distribution. Verify that existing clients still send access tokens. An ID token or browser cookie cannot authorize the call. A product migrating from a single document should retain the original wire addresses, identifiers and response shapes while clients switch generation inputs.
 
-Register each complete group on the standard HTTP multiplexer with a policy per operation. The portal uses the same scopes for authorization and exchange. Authentication and the operation policy precede parameter binding. A command requires one quoted, nonzero UUID. Pass its normalized lowercase value to the owner without quotes. Reject an unexpected query, including a bare question mark, before consuming the body. An upload that requires object access before decoding should use the command admission step separately. A list with query parameters retains its own binding.
+Give the portal the generated routes and one policy per operation. The portal checks coverage and scope agreement when registering the routes. Each operation determines its own required scopes and requests exactly those scopes at exchange. Authentication and the operation policy precede parameter binding. A command requires one quoted, nonzero UUID. Pass its normalized lowercase value to the owner without quotes. Reject an unexpected query, including a bare question mark, before consuming the body. An upload that requires object access before decoding should use the command admission step separately. A list with query parameters retains its own binding.
 
 ## Configure the ownership boundary
 
 Supply the portal listener, TLS certificate and key, trusted issuer and audience, token exchange client and secret file, approved target audience, and the owner's mTLS identity and address. The owner grants the portal workload access to the health check and requires a delegated user on business methods. The portal verifies the owner's readiness on startup and during service. Bring the owner up first. The process owns the trust source and RPC connection through shutdown.
 
+Bind the destination address, TLS name, RPC client and audience together at startup. The caller cannot select a destination through request data. The portal must discover a token endpoint before serving. A static key set alone only supports verification. Startup does not issue a user token or prove that a particular exchange will succeed.
+
 Choose the owner's write budget for both direct and delegated paths. Leave room in the RPC timeout for the owner's reserves and in the incoming HTTP timeout for the response. Exchange and dispatch share the request deadline. A successful exchange does not guarantee enough time remains for the command.
+
+## Limit the exchange at the issuer
+
+Restrict each confidential portal client to the intended audiences. Require the issuer to prevent scope expansion even when a client calls the token endpoint directly. The portal verifies that the exchanged access token has one intended audience, the portal client identity, the same subject and session, exactly the requested permissions and an expiry no later than the original. The owner checks the signed token against the authenticated workload and enforces current resource permissions.
+
+For Keycloak, enable [standard token exchange](https://www.keycloak.org/securing-apps/token-exchange) and the [downscoping client policy](https://www.keycloak.org/docs/latest/server_admin/index.html#downscoping). Place the audience and portal client identity mappers in default client scopes excluded from the token's scope claim. Keep business permissions optional. Request the audience separately from the permissions. An extra scope for audience selection can cause the issuer to reject an otherwise valid exchange.
+
+Verify a permitted read, a permitted write and a direct attempt to obtain write access from a read-only token. Check both the returned permissions and the resource server's rejection of the wrong audience or peer. When migrating, provision the default mappers before switching the portal. Enable downscoping once every portal replica has stopped requesting technical scopes.
+
+Use short-lived access tokens. A new exchange can fail after logout while an already issued token remains usable until expiry plus clock tolerance. Local verification cannot promise immediate revocation. Products requiring that guarantee need an online authorization decision.
 
 ## Preserve recovery evidence
 

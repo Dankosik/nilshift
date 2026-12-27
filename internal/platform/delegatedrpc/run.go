@@ -3,7 +3,9 @@ package delegatedrpc
 import (
 	"context"
 	"errors"
+	"slices"
 
+	"google.golang.org/grpc"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 
 	"example.com/backend/internal/platform/delegation"
@@ -42,52 +44,37 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 	if err := opts.Writes.ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
 		return err
 	}
-	if err := validateMethods(opts.Peers); err != nil {
-		return err
+	hasProbe := false
+	for _, policy := range opts.Peers {
+		if slices.Contains(policy.Methods, health.Health_Check_FullMethodName) {
+			return identity.ErrConfig.Field("Methods", configerr.Conflict)
+		}
+		hasProbe = hasProbe || policy.CheckHealth
 	}
-	prepare := func(_ context.Context, life *proc.Scope) (pgpeer.PreparedDelegation, error) {
+	if !hasProbe {
+		return identity.ErrConfig.Field("Methods", configerr.Required)
+	}
+	return pgpeer.RunServer(ctx, pgpeer.ServerOptions{
+		Postgres: cfg.Postgres, Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight,
+	}, readinessCheck, register, func(life *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
 		trust, err := trustassembly.AttachTrust(life, cfg.Trust)
 		if err != nil {
-			return pgpeer.PreparedDelegation{}, err
+			return nil, err
 		}
 		guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: cfg.Audience, Peers: opts.Peers})
 		if err != nil {
-			return pgpeer.PreparedDelegation{}, err
+			return nil, err
 		}
-		policy := pgpeer.PreparedDelegation{
-			Interceptor:  guard.UnaryServerInterceptor(),
-			AllowedPeers: guard.AllowedPeers(),
-		}
-		return policy, life.Require(func(ctx context.Context) error {
+		if err := life.Require(func(ctx context.Context) error {
 			err := guard.Ready(ctx)
 			if errors.Is(err, identity.ErrUnavailable) {
 				return errors.Join(pgpeer.ErrTrust, err)
 			}
 			return err
-		})
-	}
-	return pgpeer.RunDelegated(ctx, pgpeer.DelegatedOptions{
-		Server: cfg.Server, TLS: cfg.TLS, Postgres: cfg.Postgres,
-		Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight, Prepare: prepare,
-	}, readinessCheck, register)
-}
-
-func validateMethods(peers map[string]delegation.PeerPolicy) error {
-	hasProbe, hasUser := false, false
-	for _, policy := range peers {
-		for method, grant := range policy.Methods {
-			switch {
-			case method == health.Health_Check_FullMethodName && grant == delegation.ServiceOnly:
-				hasProbe = true
-			case method != health.Health_Check_FullMethodName && grant == delegation.RequiresUser:
-				hasUser = true
-			default:
-				return identity.ErrConfig.Field("Methods", configerr.Conflict)
-			}
+		}); err != nil {
+			return nil, err
 		}
-	}
-	if !hasProbe || !hasUser {
-		return identity.ErrConfig.Field("Methods", configerr.Required)
-	}
-	return nil
+		serverOpts = append(serverOpts, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()))
+		return peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), mount, serverOpts...)
+	})
 }

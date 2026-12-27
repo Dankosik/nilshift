@@ -143,24 +143,22 @@ func serveInvitationsRPCChild(t *testing.T) {
 		Audience: "invitations-rpc",
 		Peers: map[string]delegation.PeerPolicy{
 			"portal.test": {
-				ClientID: "portal-api",
-				Methods: map[string]delegation.Grant{
-					health.Health_Check_FullMethodName:                               delegation.ServiceOnly,
-					invitationsv1.InvitationsService_CreateInvitation_FullMethodName: delegation.RequiresUser,
-					invitationsv1.InvitationsService_GetInvitation_FullMethodName:    delegation.RequiresUser,
+				ClientID:    "portal-api",
+				CheckHealth: true,
+				Methods: []string{
+					invitationsv1.InvitationsService_CreateInvitation_FullMethodName,
+					invitationsv1.InvitationsService_GetInvitation_FullMethodName,
 				},
 			},
 			"other.test": {
 				ClientID: "other-api",
-				Methods: map[string]delegation.Grant{
-					invitationsv1.InvitationsService_CreateInvitation_FullMethodName: delegation.RequiresUser,
-					invitationsv1.InvitationsService_GetInvitation_FullMethodName:    delegation.RequiresUser,
+				Methods: []string{
+					invitationsv1.InvitationsService_CreateInvitation_FullMethodName,
+					invitationsv1.InvitationsService_GetInvitation_FullMethodName,
 				},
 			},
 			"probe.test": {
-				Methods: map[string]delegation.Grant{
-					health.Health_Check_FullMethodName: delegation.ServiceOnly,
-				},
+				CheckHealth: true,
 			},
 		},
 	}, trust, opened)
@@ -181,10 +179,9 @@ func servePortalChild(t *testing.T) {
 	}
 	exchange := delegatedportal.ExchangeConfig{
 		ClientID: "portal-api", ClientSecretFile: filepath.Join(dir, "exchange.secret"), Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
-		Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
 	}
 	endpoint := delegatedportal.Endpoint{
-		Name: "invitations", ServerName: "server.test",
+		Name: "invitations", Audience: "invitations-rpc", ServerName: "server.test",
 		Peer: rpcclient.Target{Target: os.Getenv("TEST_DELEG_TARGET"), TimeoutMillis: 2000},
 		TLS: peer.TLS{
 			CAFile:   filepath.Join(dir, "ca.pem"),

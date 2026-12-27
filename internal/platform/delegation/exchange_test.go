@@ -75,7 +75,7 @@ func (*exchangeProvider) authenticatedContext(t *testing.T, trust *identity.Trus
 
 func TestExchangerConfigurationAndZeroValue(t *testing.T) {
 	var zero delegation.Exchanger
-	if _, err := zero.Exchange(t.Context(), "invitations", "invitations.get"); !errors.Is(err, identity.ErrUnavailable) {
+	if _, err := zero.Exchange(t.Context(), "invitations.get"); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("zero Exchanger = %v, want ErrUnavailable", err)
 	}
 	var zeroTok delegation.Credentials
@@ -87,24 +87,23 @@ func TestExchangerConfigurationAndZeroValue(t *testing.T) {
 	}
 	p := newExchangeProvider(t)
 	trust := p.trust(t)
-	targets := map[string]delegation.Target{"inv": {Audience: "invitations-rpc"}}
-	validCfg := delegation.ExchangerConfig{ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096, Targets: targets}
+	validCfg := delegation.ExchangerConfig{ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096, Name: "inv", Audience: "invitations-rpc"}
 	for _, tc := range []struct {
 		trust *identity.Trust
 		cfg   delegation.ExchangerConfig
 	}{
 		{nil, validCfg},
 		{&identity.Trust{}, validCfg},
-		{trust, delegation.ExchangerConfig{ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Targets: targets}},
-		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: " ", Timeout: time.Second, MaxBytes: 4096, Targets: targets}},
-		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: "s", Timeout: 0, MaxBytes: 4096, Targets: targets}},
-		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: "s", Timeout: time.Second, MaxBytes: 0, Targets: targets}},
+		{trust, delegation.ExchangerConfig{ClientSecret: "s", Timeout: time.Second, MaxBytes: 4096, Name: "inv", Audience: "invitations-rpc"}},
+		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: " ", Timeout: time.Second, MaxBytes: 4096, Name: "inv", Audience: "invitations-rpc"}},
+		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: "s", Timeout: 0, MaxBytes: 4096, Name: "inv", Audience: "invitations-rpc"}},
+		{trust, delegation.ExchangerConfig{ClientID: "portal", ClientSecret: "s", Timeout: time.Second, MaxBytes: 0, Name: "inv", Audience: "invitations-rpc"}},
 	} {
 		want := error(identity.ErrConfig)
 		if tc.trust == nil || tc.trust.Issuer() == "" {
 			want = configerr.ErrAssembly
 		}
-		if ex, err := delegation.NewExchanger(tc.trust, tc.cfg); ex != nil || !errors.Is(err, want) {
+		if ex, err := delegation.NewExchanger(t.Context(), tc.trust, tc.cfg); ex != nil || !errors.Is(err, want) {
 			t.Fatalf("invalid exchanger configuration got (%v, %v), want %v", ex, err, want)
 		}
 	}
@@ -116,11 +115,9 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	const clientID = "portal:api"
 	const secret = "private-secret+1/2=3"
 	const escapedSecret = "private-secret%2B1%2F2%3D3"
-	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
+	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
 		ClientID: clientID, ClientSecret: secret, Timeout: time.Second, MaxBytes: 8192,
-		Targets: map[string]delegation.Target{
-			"invitations": {Audience: "invitations-rpc", AudienceScope: "aud-invitations-rpc"},
-		},
+		Name: "invitations", Audience: "invitations-rpc",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +147,7 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 			r.PostForm.Get("subject_token_type") != "urn:ietf:params:oauth:token-type:access_token" ||
 			r.PostForm.Get("requested_token_type") != "urn:ietf:params:oauth:token-type:access_token" ||
 			r.PostForm.Get("audience") != "invitations-rpc" ||
-			r.PostForm.Get("scope") != "invitations.create invitations.get aud-invitations-rpc" {
+			r.PostForm.Get("scope") != "invitations.create invitations.get" {
 			t.Errorf("unexpected exchange form: %v", r.PostForm)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -164,7 +161,7 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	})
 
 	spanCtx, span := otel.Tracer("test").Start(ctx, "exchange")
-	tok, err := ex.Exchange(spanCtx, "invitations", "invitations.create", "invitations.get", "invitations.create")
+	tok, err := ex.Exchange(spanCtx, "invitations.create", "invitations.get", "invitations.create")
 	span.End()
 	if err != nil {
 		t.Fatalf("Exchange failed: %v", err)
@@ -194,7 +191,7 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 		slog.Any("nil_ex", nilEx),
 		slog.Any("cfg", delegation.ExchangerConfig{
 			ClientID: clientID, ClientSecret: secret, Timeout: time.Second, MaxBytes: 8192,
-			Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
+			Name: "invitations", Audience: "invitations-rpc",
 		}),
 		slog.Any("delegated", tok),
 	)
@@ -225,13 +222,13 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	}
 
 	before := p.TokenRequests.Load()
-	if _, err := ex.Exchange(t.Context(), "invitations", "invitations.get"); !errors.Is(err, delegation.ErrMissingSubject) {
+	if _, err := ex.Exchange(t.Context(), "invitations.get"); !errors.Is(err, delegation.ErrMissingSubject) {
 		t.Fatalf("missing subject = %v, want ErrMissingSubject", err)
 	}
 	otherProvider := newExchangeProvider(t)
 	otherTrust := otherProvider.trust(t)
 	otherSubjCtx := otherProvider.authenticatedContext(t, otherTrust, otherProvider.signSubject(t, "openid invitations.get", 120))
-	if _, err := ex.Exchange(otherSubjCtx, "invitations", "invitations.get"); !errors.Is(err, delegation.ErrMissingSubject) {
+	if _, err := ex.Exchange(otherSubjCtx, "invitations.get"); !errors.Is(err, delegation.ErrMissingSubject) {
 		t.Fatalf("wrong-issuer subject = %v, want ErrMissingSubject", err)
 	}
 	sessionlessRaw := p.Sign(t, map[string]any{
@@ -240,43 +237,21 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 		"iat": p.Clock.Load() - 5, "exp": p.Clock.Load() + 120,
 	})
 	sessionlessCtx := p.authenticatedContext(t, trust, sessionlessRaw)
-	if _, err := ex.Exchange(sessionlessCtx, "invitations", "invitations.get"); !errors.Is(err, identity.ErrInvalid) {
+	if _, err := ex.Exchange(sessionlessCtx, "invitations.get"); !errors.Is(err, identity.ErrInvalid) {
 		t.Fatalf("sessionless subject = %v, want ErrInvalid", err)
 	}
-	logs.Reset()
-	unknownCtx, span := otel.Tracer("test").Start(ctx, "unknown target")
-	_, err = ex.Exchange(unknownCtx, "private-unconfigured-name", "invitations.get")
-	span.End()
-	if !errors.Is(err, delegation.ErrExchangeDenied) {
-		t.Fatalf("unknown target = %v, want ErrExchangeDenied", err)
-	}
-	spans = recorder.Ended()
-	events = spans[len(spans)-1].Events()
-	if !strings.Contains(logs.String(), `"target":"unknown"`) ||
-		len(events) != 1 || !slices.Contains(events[0].Attributes, attribute.String("target", "unknown")) ||
-		strings.Contains(logs.String()+fmt.Sprint(events), "private-unconfigured-name") {
-		t.Fatal("unknown target must be reported without the caller's target name")
-	}
-	for _, bad := range []struct {
-		target string
-		scopes []string
-	}{
-		{"invitations", nil},
-		{"invitations", []string{"openid"}},
-		{"invitations", []string{"offline_access"}},
-		{"invitations", []string{"bad scope"}},
-	} {
-		if _, err := ex.Exchange(ctx, bad.target, bad.scopes...); !errors.Is(err, delegation.ErrExchangeDenied) {
-			t.Fatalf("bad request %+v = %v, want ErrExchangeDenied", bad, err)
+	for _, scopes := range [][]string{nil, {"openid"}, {"offline_access"}, {"bad scope"}} {
+		if _, err := ex.Exchange(ctx, scopes...); !errors.Is(err, delegation.ErrExchangeDenied) {
+			t.Fatalf("bad scopes %v = %v, want ErrExchangeDenied", scopes, err)
 		}
 	}
 	readOnlyRaw := p.signSubject(t, "openid invitations.get", 120)
 	readOnlyCtx := p.authenticatedContext(t, trust, readOnlyRaw)
-	if _, err := ex.Exchange(readOnlyCtx, "invitations", "invitations.get", "invitations.create"); !errors.Is(err, delegation.ErrScopeDenied) {
+	if _, err := ex.Exchange(readOnlyCtx, "invitations.get", "invitations.create"); !errors.Is(err, delegation.ErrScopeDenied) {
 		t.Fatalf("scope widening = %v, want ErrScopeDenied", err)
 	}
 	p.Clock.Add(120)
-	if _, err := ex.Exchange(ctx, "invitations", "invitations.get"); !errors.Is(err, identity.ErrExpired) {
+	if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, identity.ErrExpired) {
 		t.Fatalf("expired subject = %v, want ErrExpired", err)
 	}
 	if p.TokenRequests.Load() != before {
@@ -284,30 +259,34 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	}
 }
 
-func TestExchangerFailsClosedWhenTokenEndpointMissing(t *testing.T) {
-	p := newExchangeProvider(t)
-	trust := p.Trust(t, func(c *identity.Config) {
-		c.JWKSURL = p.JWKSURL
-	})
-	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
-		ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
-		Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := p.authenticatedContext(t, trust, p.signSubject(t, "invitations.get", 120))
-	if _, err := ex.Exchange(ctx, "invitations", "invitations.get"); !errors.Is(err, identity.ErrUnavailable) {
-		t.Fatalf("missing token_endpoint = %v, want ErrUnavailable", err)
+func TestExchangerRequiresTokenEndpointAtStartup(t *testing.T) {
+	for _, static := range []bool{false, true} {
+		p := newExchangeProvider(t)
+		p.TokenURL = ""
+		trust := p.Trust(t, func(c *identity.Config) {
+			if static {
+				c.JWKSURL = p.JWKSURL
+			}
+		})
+		if err := trust.Ready(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
+			ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
+			Name: "invitations", Audience: "invitations-rpc",
+		})
+		if ex != nil || !errors.Is(err, identity.ErrUnavailable) || p.TokenRequests.Load() != 0 {
+			t.Fatalf("static JWKS %t: exchanger %v, error %v, requests %d", static, ex, err, p.TokenRequests.Load())
+		}
 	}
 }
 
 func TestExchangeRejectsOversizeHeadersWithoutWaitingForBody(t *testing.T) {
 	p := newExchangeProvider(t)
 	trust := p.trust(t)
-	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
+	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
 		ClientID: "portal-api", ClientSecret: "secret", Timeout: 2 * time.Second, MaxBytes: 4096,
-		Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
+		Name: "invitations", Audience: "invitations-rpc",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -325,7 +304,7 @@ func TestExchangeRejectsOversizeHeadersWithoutWaitingForBody(t *testing.T) {
 	subject := p.authenticatedContext(t, trust, p.signSubject(t, "invitations.get", 60))
 	ctx, cancel := context.WithTimeout(subject, time.Second)
 	defer cancel()
-	if _, err := ex.Exchange(ctx, "invitations", "invitations.get"); !errors.Is(err, delegation.ErrInvalidReply) || ctx.Err() != nil {
+	if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, delegation.ErrInvalidReply) || ctx.Err() != nil {
 		t.Fatalf("oversized reply = %v, caller = %v", err, ctx.Err())
 	}
 }
@@ -333,9 +312,9 @@ func TestExchangeRejectsOversizeHeadersWithoutWaitingForBody(t *testing.T) {
 func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	p := newExchangeProvider(t)
 	trust := p.trust(t)
-	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
+	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
 		ClientID: "portal-api", ClientSecret: "secret", Timeout: 150 * time.Millisecond, MaxBytes: 4096,
-		Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
+		Name: "invitations", Audience: "invitations-rpc",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -369,7 +348,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
 				_ = json.MarshalWrite(w, payload)
 			})
-			if _, err := ex.Exchange(ctx, "invitations", "invitations.get"); !errors.Is(err, delegation.ErrInvalidReply) {
+			if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, delegation.ErrInvalidReply) {
 				t.Fatalf("%s = %v, want ErrInvalidReply", name, err)
 			}
 		})
@@ -403,7 +382,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			})
 			spanCtx, span := otel.Tracer("test").Start(ctx, tc.name)
-			_, err := ex.Exchange(spanCtx, "invitations", "invitations.get")
+			_, err := ex.Exchange(spanCtx, "invitations.get")
 			span.End()
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("%s = %v, want %v", tc.name, err, tc.want)
@@ -430,7 +409,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 		p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(strings.Repeat(" ", 5000)))
 		})
-		if _, err := ex.Exchange(ctx, "invitations", "invitations.get"); !errors.Is(err, delegation.ErrInvalidReply) {
+		if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, delegation.ErrInvalidReply) {
 			t.Fatalf("oversize = %v, want ErrInvalidReply", err)
 		}
 	})
@@ -444,7 +423,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			case <-release:
 			}
 		})
-		if _, err := ex.Exchange(ctx, "invitations", "invitations.get"); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("timeout = %v, want DeadlineExceeded", err)
 		}
 	})
@@ -453,7 +432,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 		logs := captureLogs(t)
 		canceled, cancel := context.WithCancel(ctx)
 		cancel()
-		if _, err := ex.Exchange(canceled, "invitations", "invitations.get"); !errors.Is(err, context.Canceled) {
+		if _, err := ex.Exchange(canceled, "invitations.get"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled = %v, want Canceled", err)
 		}
 		if strings.Contains(logs.String(), `"unavailable"`) {
@@ -476,7 +455,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			case <-release:
 			}
 		})
-		if _, err := ex.Exchange(ctx, "invitations", "invitations.get"); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("non-200 slow body timeout = %v, want DeadlineExceeded", err)
 		}
 	})
@@ -511,7 +490,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			case <-release:
 			}
 		})
-		if _, err := ex.Exchange(cancelCtx, "invitations", "invitations.get"); !errors.Is(err, context.Canceled) {
+		if _, err := ex.Exchange(cancelCtx, "invitations.get"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("non-200 slow body cancel = %v, want Canceled", err)
 		}
 		if strings.Contains(logs.String(), `"rejected"`) || strings.Contains(logs.String(), `"unavailable"`) {
@@ -545,10 +524,10 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			})
 		})
 
-		if _, err := ex.Exchange(longCtx, "invitations", "invitations.get"); !errors.Is(err, identity.ErrUnavailable) || errors.Is(err, delegation.ErrInvalidReply) {
+		if _, err := ex.Exchange(longCtx, "invitations.get"); !errors.Is(err, identity.ErrUnavailable) || errors.Is(err, delegation.ErrInvalidReply) {
 			t.Fatalf("JWKS outage during exchange = %v, want ErrUnavailable", err)
 		}
-		if _, err := ex.Exchange(longCtx, "invitations", "invitations.get"); !errors.Is(err, identity.ErrUnavailable) || errors.Is(err, delegation.ErrInvalidReply) {
+		if _, err := ex.Exchange(longCtx, "invitations.get"); !errors.Is(err, identity.ErrUnavailable) || errors.Is(err, delegation.ErrInvalidReply) {
 			t.Fatalf("JWKS refresh-limited during exchange = %v, want ErrUnavailable", err)
 		}
 		if !strings.Contains(logs.String(), `"outcome":"unavailable"`) || strings.Contains(logs.String(), `"invalid_reply"`) {

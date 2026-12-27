@@ -14,11 +14,11 @@ import (
 	"example.com/backend/internal/platform/service"
 )
 
-type Grant = delegation.Grant
+type Grant uint8
 
 const (
-	ServiceOnly  = delegation.ServiceOnly
-	RequiresUser = delegation.RequiresUser
+	ServiceOnly Grant = iota + 1
+	RequiresUser
 )
 
 type Profile struct {
@@ -34,28 +34,31 @@ func NewServer(c service.Server, tls peer.TLS, profile Profile, rates ratesv1.Ra
 	if rates == nil {
 		return nil, errors.New("rates service implementation is required")
 	}
-	methods := make(map[string]delegation.Grant)
-	if profile.CheckHealth {
-		methods[health.Health_Check_FullMethodName] = ServiceOnly
-	}
-	if profile.GetRate != 0 {
-		methods[ratesv1.RatesService_GetRate_FullMethodName] = profile.GetRate
+	register := func(g *grpc.Server) { ratesv1.RegisterRatesServiceServer(g, rates) }
+	const method = ratesv1.RatesService_GetRate_FullMethodName
+	if profile.GetRate != RequiresUser {
+		if profile.DelegatorClientID != "" || (profile.GetRate != 0 && profile.GetRate != ServiceOnly) {
+			return nil, errors.New("invalid rates service policy")
+		}
+		var methods []string
+		if profile.CheckHealth {
+			methods = append(methods, health.Health_Check_FullMethodName)
+		}
+		if profile.GetRate == ServiceOnly {
+			methods = append(methods, method)
+		}
+		return peer.NewServiceServer(c, tls, []string{profile.ClientDNS}, methods, register)
 	}
 	guard, err := delegation.NewServer(profile.Trust, delegation.ServerConfig{
 		Audience: profile.Audience,
 		Peers: map[string]delegation.PeerPolicy{
-			profile.ClientDNS: {
-				ClientID: profile.DelegatorClientID,
-				Methods:  methods,
-			},
+			profile.ClientDNS: {ClientID: profile.DelegatorClientID, Methods: []string{method}, CheckHealth: profile.CheckHealth},
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	return peer.NewTLSServer(c, tls, guard.AllowedPeers(), func(g *grpc.Server) {
-		ratesv1.RegisterRatesServiceServer(g, rates)
-	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
-		return profile.GetRate != RequiresUser || profile.Trust.Ready(ctx) == nil
+	return peer.NewTLSServer(c, tls, guard.AllowedPeers(), register, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
+		return guard.Ready(ctx) == nil
 	}))
 }

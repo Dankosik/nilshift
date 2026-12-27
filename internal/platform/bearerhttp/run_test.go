@@ -1,6 +1,7 @@
 package bearerhttp_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestRefuseInvalidIdentityBeforeMount(t *testing.T) {
-	err := bearerhttp.Run(t.Context(), "portal", time.Second, "read", bearerhttp.Config{}, func(*http.ServeMux, *proc.Scope, *identity.Trust) error {
+	err := bearerhttp.Run(t.Context(), "portal", time.Second, bearerhttp.Config{}, func(context.Context, *http.ServeMux, *proc.Scope, *identity.Trust) error {
 		t.Fatal("mount ran with missing trust")
 		return nil
 	})
