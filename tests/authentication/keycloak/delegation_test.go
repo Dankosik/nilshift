@@ -136,8 +136,8 @@ func serveKCPortal(t *testing.T) {
 		ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 4000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 7000,
 	}
-	exchange := delegation.ExchangerConfig{
-		ClientID: "booking-portal", ClientSecret: os.Getenv("TEST_KC_PORTAL_SECRET"),
+	exchange := unary.ExchangeConfig{
+		ClientID: "booking-portal", ClientSecretFile: filepath.Join(dir, "exchange.secret"),
 		Timeout: 2 * time.Second, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{
 			"booking": {Audience: "booking-rpc", AudienceScope: "aud-booking-rpc"},
@@ -524,6 +524,7 @@ func TestKeycloakDelegation(t *testing.T) {
 	)
 
 	probe.WaitForRPC(t, (&delegationEnv{dir: dir, rpcAddr: rpcAddr}).dialRPC(t, "portal.test"))
+	check(t, os.WriteFile(filepath.Join(dir, "exchange.secret"), []byte(dr.portalSecret), 0o600))
 	portalAddr := kcFreeAddr(t)
 	portalProc := startChild(
 		"TEST_KC_ROLE=portal",
@@ -531,7 +532,6 @@ func TestKeycloakDelegation(t *testing.T) {
 		"TEST_KC_TARGET="+rpcAddr,
 		"TEST_KC_DIR="+dir,
 		"TEST_KC_ISSUER="+dr.issuer,
-		"TEST_KC_PORTAL_SECRET="+dr.portalSecret,
 	)
 
 	caPEM, err := os.ReadFile(filepath.Join(dir, "ca.pem"))

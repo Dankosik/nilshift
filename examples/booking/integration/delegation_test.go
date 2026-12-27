@@ -199,8 +199,8 @@ func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed
 		ListenOn: listen, TimeoutMillis: 3000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 	}
-	exchange := delegation.ExchangerConfig{
-		ClientID: "booking-portal", ClientSecret: bookingPortalSecret, Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
+	exchange := unary.ExchangeConfig{
+		ClientID: "booking-portal", ClientSecretFile: filepath.Join(dir, "exchange.secret"), Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{"booking": {Audience: "booking-rpc"}},
 	}
 	newClient := bookingv1.NewBookingServiceClient
@@ -348,6 +348,7 @@ func newBookingDelegationEnv(t *testing.T) *bookingDelegationEnv {
 
 	dir := t.TempDir()
 	check(t, mtls.Write(dir, "portal.test", "probe.test"))
+	check(t, os.WriteFile(filepath.Join(dir, "exchange.secret"), []byte(bookingPortalSecret), 0o600))
 	check(t, os.WriteFile(filepath.Join(dir, "oidc-ca.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw}), 0o600))
 
 	startChild := func(env ...string) *probe.Process {

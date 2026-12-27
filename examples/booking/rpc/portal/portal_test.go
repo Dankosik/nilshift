@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -126,15 +128,23 @@ func TestBookingPortalValidation(t *testing.T) {
 		invalid, peer := cfg, dest
 		invalid.Server.TimeoutMillis = tc.incoming
 		peer.Peer.TimeoutMillis = tc.rpc
-		err := profile.Run(t.Context(), invalid, delegation.ExchangerConfig{}, peer)
+		err := profile.Run(t.Context(), invalid, unary.ExchangeConfig{}, peer)
 		if detail, ok := configerr.Details(err); !ok || detail.Field != "TimeoutMillis" {
 			t.Fatalf("invalid timeout %+v gave %v", tc, err)
 		}
 	}
 	boundary := cfg
 	boundary.Server.TimeoutMillis = 651
-	if err := profile.Run(t.Context(), boundary, delegation.ExchangerConfig{}, dest); !errors.Is(err, identity.ErrConfig) {
-		t.Fatalf("valid timeouts rejected before checking issuer: %v", err)
+	if err := profile.Run(t.Context(), boundary, unary.ExchangeConfig{}, dest); !errors.Is(err, identity.ErrConfig) {
+		t.Fatalf("valid timeouts rejected before checking credentials: %v", err)
+	}
+	secret := filepath.Join(t.TempDir(), "private-path")
+	if err := os.WriteFile(secret, []byte("private-secret\nsecond"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failure := profile.Run(t.Context(), boundary, unary.ExchangeConfig{ClientSecretFile: secret}, dest)
+	if detail, ok := configerr.Details(failure); !ok || detail.Field != "ClientSecretFile" || detail.Reason != string(configerr.Invalid) || strings.Contains(failure.Error(), "private-") {
+		t.Fatalf("invalid secret or unredacted diagnostic: %v", failure)
 	}
 	auth, err := identity.Bearer(trust, cfg.Profile, profile.Scope)
 	if err != nil {

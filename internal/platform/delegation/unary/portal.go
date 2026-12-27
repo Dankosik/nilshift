@@ -15,11 +15,20 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peerclient"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
+
+type ExchangeConfig struct {
+	ClientID         string
+	ClientSecretFile string
+	Timeout          time.Duration
+	MaxBytes         int64
+	Targets          map[string]delegation.Target
+}
 
 type Portal[C any] struct {
 	ServiceName    string
@@ -30,7 +39,7 @@ type Portal[C any] struct {
 	Mount          func(*http.ServeMux, *Target[C], int64)
 }
 
-func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange delegation.ExchangerConfig, d Destination) error {
+func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange ExchangeConfig, d Destination) error {
 	if p.Mount == nil || p.NewClient == nil {
 		return configerr.ErrAssembly
 	}
@@ -43,10 +52,20 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange delega
 	if err := d.Peer.ValidateServer(c.Server); err != nil {
 		return err
 	}
+	if exchange.ClientSecretFile == "" {
+		return identity.ErrConfig.Field("ClientSecretFile", configerr.Required)
+	}
+	secret, err := secretfile.Read(exchange.ClientSecretFile)
+	if err != nil {
+		return identity.ErrConfig.Field("ClientSecretFile", configerr.FileReason(err, secretfile.ErrInvalid))
+	}
 	d.Caller = service.Caller{ListenOn: c.Server.ListenOn, MaxBytes: c.Server.MaxBytes, TimeoutMillis: c.Server.TimeoutMillis}
 	d.MinimumTimeout = p.Writes.Reserve()
 	return bearerhttp.Run(ctx, p.ServiceName, p.StartupTimeout, p.Scope, c, func(mux *http.ServeMux, life *proc.Scope, trust *identity.Trust) error {
-		ex, err := delegation.NewExchanger(trust, exchange)
+		ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
+			ClientID: exchange.ClientID, ClientSecret: secret, Timeout: exchange.Timeout,
+			MaxBytes: exchange.MaxBytes, Targets: exchange.Targets,
+		})
 		if err != nil {
 			return err
 		}

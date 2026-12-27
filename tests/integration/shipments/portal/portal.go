@@ -8,7 +8,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"example.com/backend/internal/platform/bearerhttp"
-	"example.com/backend/internal/platform/delegation"
+
 	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/service/budget"
@@ -18,7 +18,7 @@ import (
 	"example.com/backend/tests/integration/shipments/internal/api"
 )
 
-func Run(ctx context.Context, c bearerhttp.Config, exchange delegation.ExchangerConfig, d unary.Destination) error {
+func Run(ctx context.Context, c bearerhttp.Config, exchange unary.ExchangeConfig, d unary.Destination) error {
 	return unary.Portal[shipmentsv1.ShipmentServiceClient]{
 		ServiceName: "shipments-portal", StartupTimeout: 5 * time.Second, Scope: "shipments.read", Writes: budget.DefaultWrite(),
 		NewClient: shipmentsv1.NewShipmentServiceClient, Mount: mount,

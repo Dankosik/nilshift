@@ -179,8 +179,8 @@ func servePortalChild(t *testing.T) {
 		ListenOn: os.Getenv("TEST_DELEG_LISTEN"), TimeoutMillis: 3000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 	}
-	exchange := delegation.ExchangerConfig{
-		ClientID: "portal-api", ClientSecret: portalExchangeSecret, Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
+	exchange := unary.ExchangeConfig{
+		ClientID: "portal-api", ClientSecretFile: filepath.Join(dir, "exchange.secret"), Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
 	}
 	dest := unary.Destination{
@@ -213,6 +213,7 @@ func newDelegationSuite(t *testing.T) *delegationSuite {
 
 	dir := t.TempDir()
 	check(t, mtls.Write(dir, "portal.test", "probe.test", "other.test", "stranger.test"))
+	check(t, os.WriteFile(filepath.Join(dir, "exchange.secret"), []byte(portalExchangeSecret), 0o600))
 	check(t, os.WriteFile(filepath.Join(dir, "oidc-ca.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: site.issuer.Certificate().Raw}), 0o600))
 
 	roots, err := tlsroots.LoadFile(filepath.Join(dir, "ca.pem"))
