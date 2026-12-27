@@ -30,8 +30,8 @@ func Attach(life *proc.Scope, cfg *redis.Config, getTimeout, writeTimeout time.D
 	if err != nil {
 		return nil, err
 	}
-	if err := life.OnClose(func(context.Context) error { return raw.Close() }); err != nil {
-		return nil, errors.Join(err, raw.Close())
+	if err := life.OwnCloser(raw); err != nil {
+		return nil, err
 	}
 	return &Client{raw: raw, get: getTimeout, write: writeTimeout, stopping: life.Stopping()}, nil
 }

@@ -1,7 +1,6 @@
 package unary
 
 import (
-	"context"
 	"errors"
 	"time"
 
@@ -57,8 +56,8 @@ func Attach[C any](life *proc.Scope, ex *delegation.Exchanger, d Destination, ne
 	if err != nil {
 		return nil, err
 	}
-	if err := life.OnClose(func(context.Context) error { return conn.Close() }); err != nil {
-		return nil, errors.Join(err, conn.Close())
+	if err := life.OwnCloser(conn); err != nil {
+		return nil, err
 	}
 	if err := life.Require(peerclient.Health(conn)); err != nil {
 		return nil, err

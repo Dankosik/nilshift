@@ -20,8 +20,8 @@ func Local(life *proc.Scope, c service.LocalConfig, name string, target service.
 	if err != nil {
 		return nil, err
 	}
-	if err := life.OnClose(func(context.Context) error { return conn.Close() }); err != nil {
-		return nil, errors.Join(err, conn.Close())
+	if err := life.OwnCloser(conn); err != nil {
+		return nil, err
 	}
 	return conn, nil
 }

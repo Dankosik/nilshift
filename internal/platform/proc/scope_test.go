@@ -101,6 +101,44 @@ func TestOwnCloseTransfersRelease(t *testing.T) {
 	}
 }
 
+type closeFunc func() error
+
+func (f closeFunc) Close() error { return f() }
+
+func TestOwnCloserTransfersReleaseAndItsError(t *testing.T) {
+	var scope *proc.Scope
+	var closed []string
+	failed := errors.New("close failed")
+	resources, err := proc.Assemble(func(s *proc.Scope) error {
+		scope = s
+		if !errors.Is(s.OwnCloser(nil), proc.ErrRegistration) {
+			t.Fatal("nil closer accepted")
+		}
+		return s.OwnCloser(closeFunc(func() error {
+			closed = append(closed, "owned")
+			return failed
+		}))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = scope.OwnCloser(closeFunc(func() error {
+		closed = append(closed, "refused")
+		return failed
+	}))
+	if !errors.Is(err, proc.ErrRegistration) || !errors.Is(err, failed) || !slices.Equal(closed, []string{"refused"}) {
+		t.Fatalf("refusal: %v, releases: %v", err, closed)
+	}
+	for range 2 {
+		if err := resources.Close(t.Context()); !errors.Is(err, proc.ErrCleanup) || !errors.Is(err, failed) {
+			t.Fatalf("cleanup: %v", err)
+		}
+	}
+	if !slices.Equal(closed, []string{"refused", "owned"}) {
+		t.Fatalf("releases: %v", closed)
+	}
+}
+
 func TestCleanupContextKeepsValuesAndUsesEarliestDeadline(t *testing.T) {
 	type key struct{}
 	for _, tc := range []struct {

@@ -3,6 +3,7 @@ package proc
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"sync"
 	"time"
@@ -86,6 +87,16 @@ func (s *Scope) OwnClose(release func()) error {
 		release()
 	}
 	return err
+}
+
+func (s *Scope) OwnCloser(c io.Closer) error {
+	if c == nil {
+		return ErrRegistration
+	}
+	if err := s.OnClose(func(context.Context) error { return c.Close() }); err != nil {
+		return errors.Join(err, c.Close())
+	}
+	return nil
 }
 
 func (s *Scope) OnDrain(wait func(context.Context) error) error {

@@ -2,7 +2,6 @@ package resendremote
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -65,8 +64,8 @@ func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnI
 		if err != nil {
 			return nil, err
 		}
-		if err := life.OnClose(func(context.Context) error { return conn.Close() }); err != nil {
-			return nil, errors.Join(err, conn.Close())
+		if err := life.OwnCloser(conn); err != nil {
+			return nil, err
 		}
 		remote := client(conn)
 		if any(remote) == nil {
