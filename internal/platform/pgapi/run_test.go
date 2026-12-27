@@ -116,6 +116,15 @@ func TestRunUnwindsPartialStartup(t *testing.T) {
 	if released != 1 || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
 		t.Fatal("mount failure left application dependencies open")
 	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := pgapi.Run(ctx, opts, func(startup context.Context, p *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+		cancel()
+		return mount(startup, p, life)
+	})
+	if !errors.Is(err, context.Canceled) || errors.Is(err, web.ErrTrust) || released != 2 || !postgrestest.IsClosedPool(t.Context(), pool) {
+		t.Fatalf("canceled startup = %v, released %d times", err, released)
+	}
 }
 
 func TestCleanupSharesOneDeadline(t *testing.T) {

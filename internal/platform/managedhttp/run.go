@@ -108,51 +108,35 @@ func run(ctx context.Context, name string, timeout time.Duration, telCfg *teleme
 	}
 	startup, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var (
-		server           *web.Server
-		tel              *telemetry.Handle
-		shutdownDeadline time.Time
-	)
-	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		if err := startup.Err(); err != nil {
-			return err
+	var tel *telemetry.Handle
+	app := httpassembly.Managed{CheckStartup: checkStartup}
+	app.Cleanup = func(cleanup context.Context, release error, _ bool) error {
+		if tel == nil || !proc.CanReleaseDependencies(release) {
+			return release
 		}
-		var err error
-		if cfg.Enabled {
-			tel, err = start(startup)
-			if err != nil {
-				return err
-			}
-		}
-		server, err = build(startup, life)
-		return err
-	})
-	if err == nil && checkStartup {
-		err = resources.CheckAccess(startup)
-	}
-	if err == nil {
-		err = startup.Err()
-	}
-	cancel()
-	if err == nil {
-		shutdownDeadline, err = httpassembly.ServeManaged(ctx, server, resources, nil)
-		if errors.Is(err, web.ErrDrainTimeout) {
-			return err
-		}
-	}
-	cleanup, done := proc.CleanupContext(ctx, shutdownDeadline, web.CleanupTimeout)
-	defer done()
-	release := resources.Close(cleanup)
-	if tel != nil && proc.CanReleaseDependencies(release) {
 		deadline, _ := cleanup.Deadline()
 		remaining := time.Until(deadline) / 2
 		if remaining <= 0 {
-			release = errors.Join(release, proc.ErrCleanupTimeout)
-		} else if tel.Shutdown(cleanup, remaining) != nil {
+			return errors.Join(release, proc.ErrCleanupTimeout)
+		}
+		if tel.Shutdown(cleanup, remaining) != nil {
 			slog.WarnContext(ctx, "HTTP shutdown", "phase", "telemetry_stopped", "outcome", "failed")
 		}
+		return release
 	}
-	return proc.ServerResult(err, release, web.ErrServe)
+	return app.Run(ctx, startup, cancel, func(life *proc.Scope) (*web.Server, error) {
+		if err := startup.Err(); err != nil {
+			return nil, err
+		}
+		if cfg.Enabled {
+			var err error
+			tel, err = start(startup)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return build(startup, life)
+	})
 }
 
 func reason(err error) string {

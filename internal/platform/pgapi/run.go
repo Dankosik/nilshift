@@ -78,55 +78,38 @@ func RunPrepared(ctx context.Context, opts Options, prepareBeforePool func(life 
 		return err
 	}
 	p := process{owner: opts.Owner}
-	var server *web.Server
-	resources, err := proc.Assemble(func(life *proc.Scope) error {
+	app := httpassembly.Managed{
+		CheckStartup:       true,
+		PreferCancellation: true,
+		Stopping:           func() { fmt.Fprintln(os.Stderr, p.owner, "phase=stopping") },
+		Cleanup:            p.cleanup,
+	}
+	err = app.Run(ctx, startup, cancel, func(life *proc.Scope) (*web.Server, error) {
 		build, err := prepareBeforePool(life)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if build == nil {
-			return configerr.ErrAssembly
+			return nil, configerr.ErrAssembly
 		}
 		p.pool, err = open()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		p.tel, err = start(startup)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		p.stopMetrics = postgres.ObservePool(p.pool, string(opts.Role))
-		server, err = build(startup, p.pool, life)
-		if err == nil && server == nil {
-			return configerr.ErrAssembly
-		}
-		return err
+		return build(startup, p.pool, life)
 	})
-	if err == nil {
-		err = resources.CheckAccess(startup)
-	}
-	if startup.Err() != nil {
-		err = startup.Err()
-	}
-	cancel()
-	var shutdownDeadline time.Time
-	if err == nil {
-		shutdownDeadline, err = httpassembly.ServeManaged(ctx, server, resources, func() {
-			fmt.Fprintln(os.Stderr, p.owner, "phase=stopping")
-		})
-	}
-	if errors.Is(err, web.ErrDrainTimeout) {
+	if errors.Is(err, web.ErrDrainTimeout) && p.pool != nil {
 		fmt.Fprintf(os.Stderr, "%s phase=drain_timeout acquired=%d\n", p.owner, p.pool.Stat().AcquiredConns())
-		return err
 	}
-	clean, done := proc.CleanupContext(ctx, shutdownDeadline, web.CleanupTimeout)
-	defer done()
-	cleanupErr := p.cleanup(clean, resources, err == nil)
-	return proc.ServerResult(err, cleanupErr, web.ErrServe)
+	return err
 }
 
-func (p *process) cleanup(ctx context.Context, resources *proc.Resources, served bool) error {
-	err := resources.Close(ctx)
+func (p *process) cleanup(ctx context.Context, err error, served bool) error {
 	if !proc.CanReleaseDependencies(err) {
 		phase := "release_timeout"
 		if errors.Is(err, proc.ErrDrain) {
