@@ -835,7 +835,7 @@ func (e *cancelEnv) observabilityLogsSpansAndMetrics(t *testing.T) {
 
 	var allow atomic.Bool
 	allow.Store(true)
-	_, replica := mountWithConfig(t, e.cluster.Config("orders_app"), e.target, func(r *http.Request) handler.Buyer {
+	orderSvc, replica := mountWithConfig(t, e.cluster.Config("orders_app"), e.target, func(r *http.Request) handler.Buyer {
 		b := buyer.Access("")(r)
 		b.CanOrder = func(id uuid.UUID) bool { return allow.Load() && id.String() == product }
 		return b
@@ -911,16 +911,20 @@ func (e *cancelEnv) observabilityLogsSpansAndMetrics(t *testing.T) {
 	problem(t, cancelDraft(tightCtx, replica, draftContended.DraftID, 1, record(uuid.New().String(), "timeout")), http.StatusGatewayTimeout, "timeout")
 	tightCancel()
 
+	const waiting = `EXISTS (
+		SELECT FROM pg_stat_activity WHERE usename='orders_app' AND $1=ANY(pg_blocking_pids(pid))
+	)`
+	awaitSQL(t, e.observer, "SELECT NOT "+waiting, blockerPID)
+	check(t, orderSvc.Drafts.Store.Pool.Ping(t.Context()))
 	cancelDone := make(chan *httptest.ResponseRecorder, 1)
 	canceledKey := record(uuid.New().String(), "canceled")
 	wg.Go(func() { cancelDone <- cancelDraft(cancelCtx, replica, draftContended.DraftID, 1, canceledKey) })
-	awaitSQL(t, e.observer, `SELECT EXISTS (
-		SELECT FROM pg_stat_activity WHERE usename='orders_app' AND $1=ANY(pg_blocking_pids(pid))
-	)`, blockerPID)
+	awaitSQL(t, e.observer, "SELECT "+waiting, blockerPID)
 	cancelReq()
 	problem(t, <-cancelDone, http.StatusInternalServerError, "internal")
 	check(t, tx.Rollback(t.Context()))
 
+	check(t, orderSvc.Drafts.Store.Pool.Ping(t.Context()))
 	_, err = e.observer.Exec(t.Context(), `CREATE FUNCTION app.abort_cancel_commit() RETURNS trigger LANGUAGE plpgsql AS $$
 	BEGIN
 		RAISE EXCEPTION 'synthetic commit abort' USING ERRCODE = '40001';

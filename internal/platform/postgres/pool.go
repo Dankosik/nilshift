@@ -130,11 +130,7 @@ const (
 )
 
 func NewPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	open, err := PreparePool(ctx, owner, cfg)
-	if err != nil {
-		return nil, err
-	}
-	return open()
+	return openPrepared(PreparePool(ctx, owner, cfg))
 }
 
 func PreparePool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
@@ -142,11 +138,11 @@ func PreparePool(ctx context.Context, owner string, cfg Config) (func() (*pgxpoo
 }
 
 func NewPrimaryReadPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	return runtimePool(ctx, owner, owner+"_app", readPrimary, cfg)
+	return openPrepared(prepareRuntimePool(ctx, owner, owner+"_app", readPrimary, cfg))
 }
 
 func NewWorkerPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	return runtimePool(ctx, owner, owner+"_worker", writePrimary, cfg)
+	return openPrepared(prepareRuntimePool(ctx, owner, owner+"_worker", writePrimary, cfg))
 }
 
 func ClosePool(ctx context.Context, pool *pgxpool.Pool) error {
@@ -158,10 +154,6 @@ func ClosePool(ctx context.Context, pool *pgxpool.Pool) error {
 		pool.Close()
 		close(done)
 	}()
-	if ctx == nil {
-		<-done
-		return nil
-	}
 	select {
 	case <-done:
 		return nil
@@ -213,8 +205,7 @@ func acquireError(ctx, wait context.Context) error {
 	return wait.Err()
 }
 
-func runtimePool(ctx context.Context, owner, login string, profile sessionProfile, cfg Config) (*pgxpool.Pool, error) {
-	open, err := prepareRuntimePool(ctx, owner, login, profile, cfg)
+func openPrepared(open func() (*pgxpool.Pool, error), err error) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, err
 	}

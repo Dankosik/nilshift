@@ -52,7 +52,7 @@ func (n Notes) Rename(parent context.Context, who Identity, edit Edit) (EditResu
 		if result.Changed {
 			outcome = idempotency.OutcomeCreated
 		}
-		return result, outcome, err
+		return result, outcome, commitFailure(err)
 	})
 	if err == nil && result.Changed && n.Invalidate != nil {
 		n.Invalidate(op, edit.ID)
@@ -131,18 +131,17 @@ func commandFailure(ctx context.Context, err error) error {
 }
 
 func commitFailure(err error) error {
-	if err == nil {
-		return nil
+	if errors.Is(err, postgres.ErrCommitUnknown) {
+		return errors.Join(ErrOutcomeUnknown, err)
 	}
-	_, serverError := errors.AsType[*pgconn.PgError](err)
-	if errors.Is(err, postgres.ErrCommitAborted) {
-		if serverError {
-			return errors.Join(ErrUnavailable, err)
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return err
-		}
-		return errors.Join(ErrAborted, err)
+	if !errors.Is(err, postgres.ErrCommitAborted) {
+		return err
 	}
-	return errors.Join(ErrOutcomeUnknown, err)
+	if _, serverError := errors.AsType[*pgconn.PgError](err); serverError {
+		return errors.Join(ErrUnavailable, err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return errors.Join(ErrAborted, err)
 }

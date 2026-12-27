@@ -7,11 +7,7 @@ import (
 )
 
 func NewReaderPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	open, err := PrepareReaderPool(ctx, owner, cfg)
-	if err != nil {
-		return nil, err
-	}
-	return open()
+	return openPrepared(PrepareReaderPool(ctx, owner, cfg))
 }
 
 func PrepareReaderPool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {

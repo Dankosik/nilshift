@@ -70,13 +70,6 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 	return buf
 }
 
-func discardLogs(t testing.TB) {
-	t.Helper()
-	prev := slog.Default()
-	slog.SetDefault(correlation.NewLogger(io.Discard))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-}
-
 func TestSourceFailureRequiresClassification(t *testing.T) {
 	for _, cause := range []error{context.DeadlineExceeded, errors.New("private failure")} {
 		if got := postgres.SourceFailure(t.Context(), cause, nil, nil); !errors.Is(got, postgres.ErrTarget) {
@@ -253,7 +246,7 @@ func TestObserverCannotTurnFailureIntoSuccess(t *testing.T) {
 	if conn, err := obs.Acquire(t.Context(), time.Second, 0); conn != nil || !errors.Is(err, postgres.ErrTarget) {
 		t.Errorf("acquire without pool = (%v, %v), want nil and ErrTarget", conn, err)
 	}
-	if err := obs.CheckPredicate(t.Context(), "schema", "SELECT true"); !errors.Is(err, postgres.ErrTarget) {
+	if err := obs.CheckAccess(t.Context(), "schema", "SELECT true"); !errors.Is(err, postgres.ErrTarget) {
 		t.Errorf("schema check without pool = %v, want ErrTarget", err)
 	}
 }
@@ -303,6 +296,8 @@ func TestObservePoolAndOperationMetrics(t *testing.T) {
 	}
 	_ = obs.Observe(ctx, "write", time.Now().Add(-5*time.Millisecond), &pgconn.PgError{Code: "57014"})
 	_ = obs.Observe(ctx, "commit", time.Now().Add(-10*time.Millisecond), errors.Join(postgres.ErrCommitUnknown, pgconn.ErrConnClosed))
+	tx := transaction{commit: func(context.Context) error { return io.ErrUnexpectedEOF }}
+	requireCommitResult(t, postgres.Commit(ctx, tx), postgres.ErrCommitUnknown, io.ErrUnexpectedEOF)
 	if len(logs.Bytes()) != 0 {
 		t.Fatal("empty observer message should suppress logs")
 	}
@@ -400,25 +395,17 @@ func TestObservePoolAndOperationMetrics(t *testing.T) {
 }
 
 func TestObserveIsolatesConsecutiveMeterProviders(t *testing.T) {
-	discardLogs(t)
-	ctx, cfg, _ := testConfig(t)
-	pool, err := postgres.NewPool(ctx, "ledger2", cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-
-	obs := postgres.Observer{Pool: pool, Message: "ledger postgres"}
 	for _, tc := range []struct {
 		outcome string
 		err     error
 	}{
 		{"ok", nil},
-		{"outcome_unknown", errors.Join(postgres.ErrCommitUnknown, pgconn.ErrConnClosed)},
+		{"outcome_unknown", pgconn.ErrConnClosed},
 	} {
 		t.Run(tc.outcome, func(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
-			_ = obs.Observe(ctx, "commit", time.Now().Add(-time.Millisecond), tc.err)
+			tx := transaction{commit: func(context.Context) error { return tc.err }}
+			_ = postgres.Commit(t.Context(), tx)
 			points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "db_commit_outcomes_total")
 			if len(points) != 1 || points[0].Value != 1 {
 				t.Fatalf("db_commit_outcomes_total = %+v, want single point", points)

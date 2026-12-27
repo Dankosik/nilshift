@@ -37,7 +37,7 @@ func New(parent context.Context, config service.LocalConfig, remote service.Peer
 	}
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
-	pool, err := postgres.NewPool(ctx, "orders", db)
+	pool, err := postgres.NewPrimaryReadPool(ctx, "orders", db)
 	if err != nil {
 		return nil, err
 	}

@@ -22,6 +22,7 @@ import (
 	"unicode"
 
 	"github.com/VictoriaMetrics/metricsql"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yuin/goldmark"
 	mdast "github.com/yuin/goldmark/ast"
@@ -582,6 +583,10 @@ func emitRPCMetrics(t *testing.T) {
 	}
 }
 
+type lostCommitReply struct{ pgx.Tx }
+
+func (lostCommitReply) Commit(context.Context) error { return io.ErrUnexpectedEOF }
+
 func emitPostgresMetrics(t *testing.T) func() {
 	t.Helper()
 	pool, err := pgxpool.New(t.Context(), "postgres://127.0.0.1:1/contract?sslmode=disable")
@@ -590,10 +595,9 @@ func emitPostgresMetrics(t *testing.T) func() {
 	}
 	t.Cleanup(pool.Close)
 	stopPool := postgres.ObservePool(pool, "app")
-	_ = (postgres.Observer{Pool: pool, Message: "contract postgres"}).Observe(
-		t.Context(), "commit", time.Now().Add(-time.Millisecond),
-		errors.Join(postgres.ErrCommitUnknown, io.ErrUnexpectedEOF),
-	)
+	start := time.Now()
+	err = postgres.Commit(t.Context(), lostCommitReply{})
+	_ = (postgres.Observer{Pool: pool, Message: "contract postgres"}).Observe(t.Context(), "commit", start, err)
 	return stopPool
 }
 
