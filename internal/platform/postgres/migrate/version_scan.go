@@ -1,13 +1,11 @@
-package sweepmigrate
-
-import "example.com/backend/internal/platform/postgres/migrate"
+package migrate
 
 const (
-	VerifySQL            = migrate.RuntimeRolesSQL + ", cursor_table(id) AS (VALUES ('app.version_scan'::regclass))" + rights + " AND EXISTS (SELECT FROM app.version_scan WHERE singleton AND revision>=0)"
-	VerifyAttachmentsSQL = migrate.RuntimeRolesSQL + ", cursor_table(id) AS (VALUES ('app.attachment_scan'::regclass))" + rights + " AND EXISTS (SELECT FROM app.attachment_scan WHERE singleton AND revision>=0)"
+	VerifyVersionScanSQL    = RuntimeRolesSQL + ", cursor_table(id) AS (VALUES ('app.version_scan'::regclass))" + scanRights + " AND EXISTS (SELECT FROM app.version_scan WHERE singleton AND revision>=0)"
+	VerifyAttachmentScanSQL = RuntimeRolesSQL + ", cursor_table(id) AS (VALUES ('app.attachment_scan'::regclass))" + scanRights + " AND EXISTS (SELECT FROM app.attachment_scan WHERE singleton AND revision>=0)"
 )
 
-const rights = `
+const scanRights = `
 SELECT bool_or(worker) AND bool_and(scoped
     AND NOT has_table_privilege(login, attrelid, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
     AND NOT has_column_privilege(login, attrelid, attnum, 'INSERT,REFERENCES')
