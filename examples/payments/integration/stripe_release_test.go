@@ -183,7 +183,7 @@ func stripeBeforeRecovery(t *testing.T, plan migrate.Options) *webhookFlow {
 func (f *webhookFlow) rejectIncompatible(t *testing.T) {
 	t.Helper()
 	r := jobs.NewRegistry()
-	jobs.RegisterMaintenance[payenqueue.StripeArgs](r)
+	jobs.DeclareKind[payenqueue.StripeArgs](r, payenqueue.StripeQueue)
 	jobs.Register(r, payenqueue.Queue, 1, river.WorkFunc(func(context.Context, *river.Job[payenqueue.ReconcileArgs]) error {
 		t.Error("incompatible reader was admitted")
 		return nil

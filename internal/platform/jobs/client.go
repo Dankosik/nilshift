@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,8 +16,6 @@ import (
 
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/worker"
 )
 
@@ -30,51 +27,6 @@ var (
 	ErrAccess       = enqueue.ErrAccess
 	ErrStartup      = errors.New("job_startup_failed")
 )
-
-type StartupDiagnostic struct {
-	Text  string
-	Phase error
-}
-
-func StartupReason(err error) string {
-	if diagnostic, ok := KnownStartupReason(err); ok {
-		return diagnostic.Text
-	}
-	return ErrStartup.Error()
-}
-
-func KnownStartupReason(err error) (StartupDiagnostic, bool) {
-	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
-		return KnownStartupReason(failure.Primary)
-	}
-	if shutdown := proc.ShutdownCause(err, ErrDrainTimeout); shutdown != nil {
-		return StartupDiagnostic{Text: shutdown.Error(), Phase: shutdown}, true
-	}
-	for _, phase := range []error{proc.ErrAssembly, proc.ErrRegistration} {
-		if errors.Is(err, phase) {
-			return StartupDiagnostic{Text: phase.Error(), Phase: phase}, true
-		}
-	}
-	if diagnostic, ok := configerr.Diagnostic(err); ok {
-		return StartupDiagnostic{Text: diagnostic}, true
-	}
-	switch {
-	case errors.Is(err, ErrRegistry):
-		return StartupDiagnostic{Text: ErrRegistry.Error()}, true
-	case errors.Is(err, ErrUnknownKind):
-		return StartupDiagnostic{Text: "job_kind_unregistered, restore a worker with compatible job decoders and queue bindings before retrying"}, true
-	case errors.Is(err, ErrAccess):
-		return StartupDiagnostic{Text: ErrAccess.Error()}, true
-	case errors.Is(err, context.Canceled):
-		return StartupDiagnostic{Text: "startup_canceled"}, true
-	case errors.Is(err, context.DeadlineExceeded):
-		return StartupDiagnostic{Text: "startup_timeout"}, true
-	case errors.Is(err, ErrStartup), errors.Is(err, worker.ErrStartup):
-		return StartupDiagnostic{Text: ErrStartup.Error()}, true
-	default:
-		return StartupDiagnostic{}, false
-	}
-}
 
 const (
 	DefaultJobTimeout                = 10 * time.Second
@@ -155,23 +107,21 @@ func startupError(ctx context.Context, err error) error {
 	return ErrStartup
 }
 
-func (r *Registry) checkKinds(ctx context.Context, pool *pgxpool.Pool) error {
+func (r *Registry) checkJobBindings(ctx context.Context, pool *pgxpool.Pool) error {
 	queues := make(map[string]string, len(r.kinds))
 	for kind, b := range r.kinds {
 		queues[kind] = b.queue
 	}
 	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
 	start := time.Now()
-	var unknown bool
+	var incompatible bool
 	err := pool.QueryRow(ctx, `SELECT EXISTS (
-		SELECT FROM app.river_job WHERE CASE
-			WHEN $1::jsonb->>kind='' THEN queue=ANY($2::text[])
-			ELSE $1::jsonb->>kind IS DISTINCT FROM queue END
-	)`, queues, slices.Collect(maps.Keys(r.queues))).Scan(&unknown)
+		SELECT FROM app.river_job WHERE $1::jsonb->>kind IS DISTINCT FROM queue
+	)`, queues).Scan(&incompatible)
 	if err = obs.Observe(ctx, "river_kinds", start, err); err != nil {
 		return startupError(ctx, err)
 	}
-	if unknown {
+	if incompatible {
 		return ErrUnknownKind
 	}
 	return nil

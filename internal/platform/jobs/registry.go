@@ -60,14 +60,10 @@ func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Dur
 	var args T
 	r.checks = append(r.checks, func() error {
 		local, known := r.kinds[args.Kind()]
-		if !known || queue == "" || every < time.Second || local.decoder != reflect.TypeFor[T]() {
+		if !known || queue == "" || every < time.Second || local.decoder != reflect.TypeFor[T]() || local.queue != queue {
 			return ErrRegistry
 		}
-		_, polled := r.queues[queue]
-		if local.queue == queue || (local.queue == "" && !polled) {
-			return nil
-		}
-		return ErrRegistry
+		return nil
 	})
 	job := river.NewPeriodicJob(river.PeriodicInterval(every), func() (river.JobArgs, *river.InsertOpts) {
 		return args, &river.InsertOpts{
@@ -111,15 +107,6 @@ func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w rive
 		r.checks = append(r.checks, v.ValidateWorker)
 	}
 	r.queues[queue] = river.QueueConfig{MaxWorkers: maxWorkers}
-}
-
-func RegisterMaintenance[T river.JobArgs](r *Registry) {
-	if r == nil {
-		return
-	}
-	registerKind(r, "", river.WorkFunc(func(context.Context, *river.Job[T]) error {
-		return ErrRegistry
-	}))
 }
 
 func DeclareKind[T river.JobArgs](r *Registry, queue string) {

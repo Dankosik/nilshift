@@ -67,7 +67,7 @@ func TestWorkerRefusesEmptyRegistryAndEarlyStop(t *testing.T) {
 		t.Fatalf("empty registry returned %v", err)
 	}
 	maintenance := jobs.NewRegistry()
-	jobs.RegisterMaintenance[args](maintenance)
+	jobs.DeclareKind[args](maintenance, "default")
 	if err := jobs.Run(t.Context(), nil, maintenance); !errors.Is(err, jobs.ErrRegistry) {
 		t.Fatalf("registry without an executable queue returned %v", err)
 	}
@@ -133,7 +133,7 @@ func TestWorkerRejectsUnsupportedExtensionsAndNilWorkers(t *testing.T) {
 	t.Run("maintenance_job_args_with_hooks", func(t *testing.T) {
 		r := jobs.NewRegistry()
 		jobs.Register(r, "default", 1, river.WorkFunc(func(context.Context, *river.Job[args]) error { return nil }))
-		jobs.RegisterMaintenance[argsWithHooks](r)
+		jobs.DeclareKind[argsWithHooks](r, "remote")
 		if err := jobs.Run(t.Context(), pool, r); !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("maintenance JobArgsWithHooks returned %v, want ErrRegistry", err)
 		}
@@ -174,7 +174,7 @@ func TestCompletedCleanupRequiresAllSchemaKinds(t *testing.T) {
 			var r jobs.Registry
 			jobs.Register(&r, "work", 1, river.WorkFunc(func(context.Context, *river.Job[argsWithAlias]) error { return nil }))
 			r.EnableSchemaWideCompletedCleanup(tc.after, tc.kinds...)
-			jobs.RegisterMaintenance[otherArgs](&r)
+			jobs.DeclareKind[otherArgs](&r, "remote")
 			err := jobs.Run(t.Context(), pool, &r)
 			if tc.valid {
 				assertRegistryPassedToStartup(t, err)
@@ -197,7 +197,7 @@ func TestPeriodicRegistration(t *testing.T) {
 		}, true},
 		{"other_leader", func(r *jobs.Registry) {
 			jobs.RegisterPeriodic[otherArgs](r, "remote", time.Minute)
-			jobs.RegisterMaintenance[otherArgs](r)
+			jobs.DeclareKind[otherArgs](r, "remote")
 		}, true},
 		{"duplicate_schedule", func(r *jobs.Registry) {
 			jobs.RegisterPeriodic[args](r, "work", time.Minute)
@@ -213,7 +213,7 @@ func TestPeriodicRegistration(t *testing.T) {
 			jobs.RegisterPeriodic[args](r, "remote", time.Minute)
 		}, false},
 		{"stub_on_polled_queue", func(r *jobs.Registry) {
-			jobs.RegisterMaintenance[otherArgs](r)
+			jobs.DeclareKind[otherArgs](r, "work")
 			jobs.RegisterPeriodic[otherArgs](r, "work", time.Minute)
 		}, false},
 	} {
@@ -246,7 +246,7 @@ func TestRegistryZeroValueValidationAndReuse(t *testing.T) {
 		var r *jobs.Registry
 		r.SetStopBudget(time.Second, 2*time.Second)
 		jobs.Register(r, "default", 1, river.WorkFunc(func(context.Context, *river.Job[args]) error { return nil }))
-		jobs.RegisterMaintenance[args](r)
+		jobs.DeclareKind[args](r, "default")
 		if err := jobs.Run(t.Context(), pool, r); !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("nil registry Run got %v, want ErrRegistry", err)
 		}
@@ -273,7 +273,7 @@ func TestRegistryZeroValueValidationAndReuse(t *testing.T) {
 	t.Run("duplicate_alias_within_kind_rejected", func(t *testing.T) {
 		r := jobs.NewRegistry()
 		jobs.Register(r, "default", 1, river.WorkFunc(func(context.Context, *river.Job[args]) error { return nil }))
-		jobs.RegisterMaintenance[argsWithDupAlias](r)
+		jobs.DeclareKind[argsWithDupAlias](r, "remote")
 		if err := jobs.Run(t.Context(), pool, r); !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("duplicate alias within kind Run got %v, want ErrRegistry", err)
 		}
@@ -337,7 +337,7 @@ func TestKnownStartupReasonSelectsPhaseFromPrimaryError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := jobs.KnownStartupReason(tc.err)
-			if !ok || !errors.Is(got.Phase, tc.phase) || got.Text != tc.text {
+			if !ok || !errors.Is(got.LifecycleError, tc.phase) || got.Text != tc.text {
 				t.Fatalf("diagnostic %+v, known=%t, want phase=%v text=%q", got, ok, tc.phase, tc.text)
 			}
 		})

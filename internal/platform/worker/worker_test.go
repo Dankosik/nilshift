@@ -243,25 +243,6 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 			failed := errors.New("fail")
 			opts := worker.Options{
 				Owner: "orders", ServiceName: "orders-jobs", Postgres: fix.Config("orders", "orders_worker"),
-				Prepare: func(ctx context.Context, life *proc.Scope) error {
-					deadline, _ = ctx.Deadline()
-					if err := life.OnClose(func(ctx context.Context) error {
-						if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {
-							t.Error("missing cleanup budget")
-						}
-						if pool != nil && postgrestest.IsClosedPool(ctx, pool) {
-							t.Error("pool closed before clients")
-						}
-						closed = true
-						return nil
-					}); err != nil {
-						return err
-					}
-					if step == "prepare" {
-						return failed
-					}
-					return nil
-				},
 				CheckAccess: func(ctx context.Context, p *pgxpool.Pool) error {
 					pool = p
 					if d, ok := ctx.Deadline(); !ok || !d.Equal(deadline) {
@@ -273,7 +254,7 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 					return nil
 				},
 			}
-			err := worker.RunManaged(t.Context(), opts, func(ctx context.Context, p *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
+			assemble := func(ctx context.Context, p *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
 				if d, ok := ctx.Deadline(); !ok || !d.Equal(deadline) || p != pool {
 					t.Error("assembly outside startup")
 				}
@@ -297,6 +278,25 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 					}
 					return failed
 				}, nil
+			}
+			err := worker.RunManaged(t.Context(), opts, func(ctx context.Context, life *proc.Scope) (worker.Assemble, error) {
+				deadline, _ = ctx.Deadline()
+				if err := life.OnClose(func(ctx context.Context) error {
+					if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {
+						t.Error("missing cleanup budget")
+					}
+					if pool != nil && postgrestest.IsClosedPool(ctx, pool) {
+						t.Error("pool closed before clients")
+					}
+					closed = true
+					return nil
+				}); err != nil {
+					return nil, err
+				}
+				if step == "prepare" {
+					return nil, failed
+				}
+				return assemble, nil
 			})
 			if step == "drain" {
 				defer pool.Close()
@@ -325,7 +325,7 @@ func TestManagedCleanupFailurePreservesLaunchPhase(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var pool *pgxpool.Pool
-			err := worker.RunManaged(t.Context(), opts, func(_ context.Context, p *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
+			assemble := func(_ context.Context, p *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
 				pool = p
 				t.Cleanup(p.Close)
 				if err := life.OnClose(func(context.Context) error { return closeErr }); err != nil {
@@ -337,6 +337,9 @@ func TestManagedCleanupFailurePreservesLaunchPhase(t *testing.T) {
 					}
 					return launchErr
 				}, nil
+			}
+			err := worker.RunManaged(t.Context(), opts, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+				return assemble, nil
 			})
 			if !errors.Is(err, launchErr) || !errors.Is(err, closeErr) || !errors.Is(err, proc.ErrCleanup) {
 				t.Fatalf("expected launch and cleanup errors, got %v", err)

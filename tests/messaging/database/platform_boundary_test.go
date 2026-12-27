@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
+	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/idempotency"
@@ -128,7 +129,7 @@ func TestPublicationDecisions(t *testing.T) {
 			sent := map[string]published{}
 			registry := jobs.NewRegistry()
 			if tc.owner == "projection" {
-				jobs.RegisterMaintenance[followUp](registry)
+				jobs.DeclareKind[followUp](registry, river.QueueDefault)
 			}
 			jobs.Register(registry, outbox.Queue, 1, &relay.Worker{
 				Pool: pool,

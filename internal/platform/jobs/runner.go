@@ -49,8 +49,23 @@ func (runner Runner) RunManaged(ctx context.Context, opts worker.Options, assemb
 	if assemble == nil {
 		return ErrRegistry
 	}
-	return worker.RunManaged(ctx, opts, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
-		return runner.prepareRegistry(startup, pool, life, opts.CheckAccess, assemble)
+	return runner.runManaged(ctx, opts, func(context.Context, *proc.Scope) (Assemble, error) {
+		return assemble, nil
+	})
+}
+
+func (runner Runner) runManaged(ctx context.Context, opts worker.Options, prepare func(context.Context, *proc.Scope) (Assemble, error)) error {
+	return worker.RunManaged(ctx, opts, func(startup context.Context, life *proc.Scope) (worker.Assemble, error) {
+		assemble, err := prepare(startup, life)
+		if err != nil {
+			return nil, err
+		}
+		if assemble == nil {
+			return nil, ErrRegistry
+		}
+		return func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
+			return runner.prepareRegistry(startup, pool, life, opts.CheckAccess, assemble)
+		}, nil
 	})
 }
 
@@ -133,7 +148,7 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 	if err := r.access(startup, pool); err != nil {
 		return nil, err
 	}
-	if err := r.checkKinds(startup, pool); err != nil {
+	if err := r.checkJobBindings(startup, pool); err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context, started func()) error {

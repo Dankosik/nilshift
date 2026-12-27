@@ -36,7 +36,7 @@ func main() {
 		Prepare: func(ctx context.Context, c config, life *proc.Scope) (jobs.Assemble, error) {
 			return local.Prepare(ctx, c.Config, life)
 		},
-		Diagnostics: func(ctx context.Context, c config, run func(context.Context, worker.BeforeIntake) error) error {
+		RunWithDiagnostics: func(ctx context.Context, c config, run func(context.Context, worker.BeforeIntake) error) error {
 			return workerhttp.RunLocal(ctx, c.Diagnostics, run)
 		},
 	}.Main()

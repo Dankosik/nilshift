@@ -85,7 +85,7 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 		FROM app.river_job WHERE state='completed'`)
 	check(t, err)
 
-	jobs.RegisterMaintenance[closePeriods](relay)
+	jobs.DeclareKind[closePeriods](relay, payenqueue.Queue)
 	schedule(relay)
 	_, err = db.Exec(ctx, "REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM payments_worker")
 	check(t, err)

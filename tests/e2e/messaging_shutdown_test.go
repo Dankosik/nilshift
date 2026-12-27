@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
@@ -506,7 +507,7 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 			reg := jobs.NewRegistry()
 			reg.SetStopBudget(150*time.Millisecond, 350*time.Millisecond)
 			jobs.Register(reg, outbox.Queue, 1, w)
-			jobs.RegisterMaintenance[draftExpiryArgs](reg)
+			jobs.DeclareKind[draftExpiryArgs](reg, river.QueueDefault)
 			return reg
 		},
 	}

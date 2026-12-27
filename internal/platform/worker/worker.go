@@ -39,9 +39,12 @@ type Options struct {
 	Postgres       postgres.Config
 	Telemetry      *telemetry.Config
 	StartupTimeout time.Duration
-	Prepare        func(context.Context, *proc.Scope) error
 	CheckAccess    func(context.Context, *pgxpool.Pool) error
 }
+
+type PrepareBeforePool func(context.Context, *proc.Scope) (Assemble, error)
+
+type Assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (Launch, error)
 
 type Launch func(ctx context.Context, started func()) error
 
@@ -72,8 +75,11 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 	if run == nil {
 		return configerr.ErrAssembly
 	}
-	return RunManaged(ctx, opts, func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (Launch, error) {
+	assemble := func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (Launch, error) {
 		return func(ctx context.Context, started func()) error { started(); return run(ctx, pool) }, nil
+	}
+	return RunManaged(ctx, opts, func(context.Context, *proc.Scope) (Assemble, error) {
+		return assemble, nil
 	})
 }
 
@@ -83,12 +89,7 @@ type process struct {
 	stopMetrics func()
 }
 
-func (p *process) open(ctx context.Context, opts Options, life *proc.Scope) error {
-	if opts.Prepare != nil {
-		if err := opts.Prepare(ctx, life); err != nil {
-			return err
-		}
-	}
+func (p *process) open(ctx context.Context, opts Options) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -169,11 +170,11 @@ func (p *process) reportTimeout(ctx context.Context, reason error) {
 	slog.ErrorContext(ctx, "worker shutdown", "reason", reason.Error(), "acquired", acquired)
 }
 
-func RunManaged(ctx context.Context, opts Options, assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (Launch, error)) (err error) {
+func RunManaged(ctx context.Context, opts Options, prepare PrepareBeforePool) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if assemble == nil || opts.StartupTimeout < 0 {
+	if prepare == nil || opts.StartupTimeout < 0 {
 		return configerr.ErrAssembly
 	}
 	ctx = WithStartupBudget(ctx, opts.StartupTimeout)
@@ -182,10 +183,16 @@ func RunManaged(ctx context.Context, opts Options, assemble func(context.Context
 	var p process
 	var run Launch
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		if err := p.open(startup, opts, life); err != nil {
+		assemble, err := prepare(startup, life)
+		if err != nil {
 			return err
 		}
-		var err error
+		if assemble == nil {
+			return configerr.ErrAssembly
+		}
+		if err := p.open(startup, opts); err != nil {
+			return err
+		}
 		run, err = assemble(startup, p.pool, life)
 		if err == nil && run == nil {
 			return configerr.ErrAssembly
