@@ -132,7 +132,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	return s.ServeManaged(ctx, nil)
 }
 
-func (s *Server) ServeManaged(ctx context.Context, stopping func(time.Time)) error {
+func (s *Server) ServeManaged(ctx context.Context, stopping func(shutdownDeadline time.Time)) error {
 	listener, err := s.listen(ctx)
 	if err != nil {
 		return err
@@ -214,7 +214,7 @@ func shutdownServer(parent context.Context, server *http.Server, budget time.Dur
 	return errors.Join(ErrServe, drainErr, err, server.Close())
 }
 
-func (s *Server) serveBound(ctx context.Context, server *http.Server, listener net.Listener, budget time.Duration, stopping func(time.Time)) error {
+func (s *Server) serveBound(ctx context.Context, server *http.Server, listener net.Listener, budget time.Duration, stopping func(shutdownDeadline time.Time)) error {
 	defer func() { _ = listener.Close() }()
 	if err := ctx.Err(); err != nil {
 		return errors.Join(err, listener.Close())

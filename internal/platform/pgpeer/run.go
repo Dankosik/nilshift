@@ -68,18 +68,18 @@ func run(ctx context.Context, c Config, opts Options, check Check, register Regi
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var (
-		pool      *pgxpool.Pool
-		resources *proc.Resources
-		server    *peer.Server
-		deadline  time.Time
-		err       error
+		pool             *pgxpool.Pool
+		resources        *proc.Resources
+		server           *peer.Server
+		shutdownDeadline time.Time
+		err              error
 	)
 	mount := func(g *grpc.Server) { register(g, pool) }
 	ready := peer.WithReadiness(func(ctx context.Context) bool {
 		return resources.CheckAccess(ctx) == nil && check(ctx, pool) == nil
 	})
 	drain := peer.WithDrain(func(end time.Time) {
-		deadline = end
+		shutdownDeadline = end
 		resources.Stop()
 	})
 	resources, err = proc.Assemble(func(life *proc.Scope) error {
@@ -115,12 +115,12 @@ func run(ctx context.Context, c Config, opts Options, check Check, register Regi
 			return err
 		}
 	}
-	release := cleanup(ctx, deadline, resources, pool)
+	release := cleanup(ctx, shutdownDeadline, resources, pool)
 	return proc.ServerResult(err, release, peer.ErrServe)
 }
 
-func cleanup(ctx context.Context, deadline time.Time, resources *proc.Resources, pool *pgxpool.Pool) error {
-	cleanup, done := proc.CleanupContext(ctx, deadline, time.Second)
+func cleanup(ctx context.Context, shutdownDeadline time.Time, resources *proc.Resources, pool *pgxpool.Pool) error {
+	cleanup, done := proc.CleanupContext(ctx, shutdownDeadline, time.Second)
 	defer done()
 	release := resources.Close(cleanup)
 	if pool != nil && proc.CanReleaseDependencies(release) {

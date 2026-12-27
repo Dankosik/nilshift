@@ -40,7 +40,7 @@ var (
 )
 
 type serverOptions struct {
-	onDrain        func(time.Time)
+	onDrain        func(shutdownDeadline time.Time)
 	ready          []func(context.Context) bool
 	unary          []grpc.UnaryServerInterceptor
 	meterProvider  metric.MeterProvider
@@ -49,7 +49,7 @@ type serverOptions struct {
 
 type ServerOption func(*serverOptions) error
 
-func WithDrain(signal func(time.Time)) ServerOption {
+func WithDrain(signal func(shutdownDeadline time.Time)) ServerOption {
 	return func(o *serverOptions) error {
 		if signal == nil || o.onDrain != nil {
 			return configerr.ErrAssembly

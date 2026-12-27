@@ -151,10 +151,10 @@ func (r *Resources) Close(ctx context.Context) error {
 	return r.err
 }
 
-func CleanupContext(parent context.Context, drainDeadline time.Time, maxWait time.Duration) (context.Context, context.CancelFunc) {
+func CleanupContext(parent context.Context, shutdownDeadline time.Time, maxWait time.Duration) (context.Context, context.CancelFunc) {
 	deadline := time.Now().Add(maxWait)
-	if !drainDeadline.IsZero() && drainDeadline.Before(deadline) {
-		deadline = drainDeadline
+	if !shutdownDeadline.IsZero() && shutdownDeadline.Before(deadline) {
+		deadline = shutdownDeadline
 	}
 	return context.WithDeadline(context.WithoutCancel(parent), deadline)
 }
