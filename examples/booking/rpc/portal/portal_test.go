@@ -72,9 +72,9 @@ func TestBookingPortalValidation(t *testing.T) {
 	iss.SetTokenHandler(defaultTokenHandler)
 	trust := iss.Trust(t)
 
-	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
+	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
 		ClientID: "booking-portal", ClientSecret: "portal-secret", Timeout: time.Second, MaxBytes: 8192,
-		Targets: map[string]delegation.Target{"booking": {Audience: "booking-rpc"}},
+		Name: "booking", Audience: "booking-rpc",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestBookingPortalValidation(t *testing.T) {
 		Peer: rpcclient.Target{Target: "127.0.0.1:8445", TimeoutMillis: 601},
 	}
 	dest := unary.Destination{
-		Name: endpoint.Name, ServerName: endpoint.ServerName, TLS: endpoint.TLS, Peer: endpoint.Peer,
+		ServerName: endpoint.ServerName, TLS: endpoint.TLS, Peer: endpoint.Peer,
 		Caller: rpcclient.Caller{ListenOn: cfg.Server.ListenOn, TimeoutMillis: cfg.Server.TimeoutMillis, MaxBytes: cfg.Server.MaxBytes},
 	}
 	var (
@@ -150,12 +150,13 @@ func TestBookingPortalValidation(t *testing.T) {
 	if detail, ok := configerr.Details(failure); !ok || detail.Field != "ClientSecretFile" || detail.Reason != string(configerr.Invalid) || strings.Contains(failure.Error(), "private-") {
 		t.Fatalf("invalid secret or unredacted diagnostic: %v", failure)
 	}
-	auth, err := identity.Bearer(trust, cfg.Profile, profile.Scope)
+	auth, err := identity.BearerForRoutes(trust, cfg.Profile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	profile.Mount(mux, target, cfg.Server.MaxBytes)
+	register, policies := profile.Routes(target, cfg.Server.MaxBytes)
+	web.MustProtect(mux, register, policies)
 	prepared, err := web.PrepareTLS(cfg.TLS)
 	if err != nil {
 		t.Fatal(err)

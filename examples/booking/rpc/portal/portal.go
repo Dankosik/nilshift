@@ -19,8 +19,8 @@ import (
 
 func Profile() delegatedportal.Portal[bookingv1.BookingServiceClient] {
 	return delegatedportal.Portal[bookingv1.BookingServiceClient]{
-		ServiceName: "booking-portal", StartupTimeout: 5 * time.Second, Scope: access.ScopeRead, Writes: access.Writes(),
-		NewClient: bookingv1.NewBookingServiceClient, Mount: mount,
+		ServiceName: "booking-portal", StartupTimeout: 5 * time.Second, Writes: access.Writes(),
+		NewClient: bookingv1.NewBookingServiceClient, Routes: routes,
 	}
 }
 
@@ -30,13 +30,13 @@ type server struct {
 	maxBytes      int64
 }
 
-func mount(mux *http.ServeMux, target *unary.Target[bookingv1.BookingServiceClient], maxBytes int64) {
+func routes(target *unary.Target[bookingv1.BookingServiceClient], maxBytes int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
 	s := server{target: target, maxBytes: min(maxBytes, 4096), reads: unary.Policy(access.ScopeRead), writes: unary.Policy(access.CreateScopes()...)}
 	routes := api.ServerInterfaceWrapper{Handler: &s, ErrorHandlerFunc: web.BindingError}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+	return routes.Register, map[string]web.RoutePolicy{
 		api.OperationCreateReservation: s.writes.Route(),
 		api.OperationGetReservation:    s.reads.Route(),
-	})
+	}
 }
 
 func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, p api.CreateReservationParams) {

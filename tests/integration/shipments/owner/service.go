@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/delegatedrpc"
@@ -27,11 +26,13 @@ func Options() delegatedrpc.Options {
 	return delegatedrpc.Options{
 		Name: "shipments", Writes: postgres.DefaultWriteBudget(),
 		Peers: map[string]delegation.PeerPolicy{
-			"portal.test": {ClientID: "shipments-portal", Methods: map[string]delegation.Grant{
-				health.Health_Check_FullMethodName:                        delegation.ServiceOnly,
-				shipmentsv1.ShipmentService_CreateShipment_FullMethodName: delegation.RequiresUser,
-				shipmentsv1.ShipmentService_GetShipment_FullMethodName:    delegation.RequiresUser,
-			}},
+			"portal.test": {
+				ClientID: "shipments-portal", CheckHealth: true,
+				Methods: []string{
+					shipmentsv1.ShipmentService_CreateShipment_FullMethodName,
+					shipmentsv1.ShipmentService_GetShipment_FullMethodName,
+				},
+			},
 		},
 	}
 }

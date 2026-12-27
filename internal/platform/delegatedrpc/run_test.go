@@ -27,7 +27,7 @@ func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
 		TLS:    files, Audience: "shipping",
 		Trust: identity.TrustSource{Issuer: "https://issuer.test", CAFile: files.CAFile},
 	}
-	methods := map[string]delegation.Grant{"/shipping.ShipmentService/CreateShipment": delegation.RequiresUser}
+	methods := []string{"/shipping.ShipmentService/CreateShipment"}
 	opts := delegatedrpc.Options{
 		Name: "shipping", Writes: postgres.DefaultWriteBudget(),
 		Peers: map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal", Methods: methods}},
@@ -40,18 +40,16 @@ func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
 	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Methods reason=required" {
 		t.Fatalf("no health policy: %s", got)
 	}
-	opts.Peers["probe.test"] = delegation.PeerPolicy{Methods: map[string]delegation.Grant{
-		health.Health_Check_FullMethodName: delegation.ServiceOnly,
-	}}
-	methods["/shipping.ShipmentService/UpdateShipment"] = delegation.ServiceOnly
+	opts.Peers["probe.test"] = delegation.PeerPolicy{CheckHealth: true}
+	methods[0] = health.Health_Check_FullMethodName
 	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Methods reason=conflict" {
-		t.Fatalf("command without delegation: %s", got)
+		t.Fatalf("user-only health check: %s", got)
 	}
 	cfg.Server.TimeoutMillis = 600
 	if diagnostic, _ := configerr.Diagnostic(run()); diagnostic != "configuration_invalid component=write field=TimeoutMillis reason=conflict" {
 		t.Fatalf("insufficient command budget: %s", diagnostic)
 	}
-	delete(methods, "/shipping.ShipmentService/UpdateShipment")
+	methods[0] = "/shipping.ShipmentService/CreateShipment"
 	cfg.Server.TimeoutMillis = 1000
 	cfg.Audience = ""
 	if err := run(); !errors.Is(err, identity.ErrConfig) {

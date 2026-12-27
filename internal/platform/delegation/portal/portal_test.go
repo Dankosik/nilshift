@@ -12,7 +12,6 @@ import (
 	"google.golang.org/grpc"
 
 	"example.com/backend/internal/platform/bearerhttp"
-	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/identity/bearer"
@@ -37,9 +36,13 @@ func TestPortalRequiresTokenEndpointBeforePeerHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := portal.Portal[grpc.ClientConnInterface]{
-		ServiceName: "portal", Scope: "read", StartupTimeout: 5 * time.Second, Writes: budget.DefaultWrite(),
+		ServiceName: "portal", StartupTimeout: 5 * time.Second, Writes: budget.DefaultWrite(),
 		NewClient: func(conn grpc.ClientConnInterface) grpc.ClientConnInterface { return conn },
-		Mount:     func(*http.ServeMux, *unary.Target[grpc.ClientConnInterface], int64) {},
+		Routes: func(*unary.Target[grpc.ClientConnInterface], int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
+			return func(register web.RegisterRoute) {
+				register("GET /items", "list", []string{"read"}, func(http.ResponseWriter, *http.Request) { t.Error("served before readiness") })
+			}, map[string]web.RoutePolicy{"list": unary.Policy("read").Route()}
+		},
 	}
 	cfg := bearerhttp.Config{
 		Server:  service.Server{ListenOn: "127.0.0.2:8080", TimeoutMillis: 4000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 8000},
@@ -49,9 +52,8 @@ func TestPortalRequiresTokenEndpointBeforePeerHealth(t *testing.T) {
 	}
 	exchange := portal.ExchangeConfig{
 		ClientID: "portal", ClientSecretFile: secret, Timeout: time.Second, MaxBytes: 4096,
-		Targets: map[string]delegation.Target{"owner": {Audience: "owner-rpc"}},
 	}
-	owner := portal.Endpoint{Name: "owner", Peer: service.Peer{Target: "127.0.0.1:1", TimeoutMillis: 3000}, TLS: peertest.TLSFiles(dir, "portal.test"), ServerName: "server.test"}
+	owner := portal.Endpoint{Name: "owner", Audience: "owner-rpc", Peer: service.Peer{Target: "127.0.0.1:1", TimeoutMillis: 3000}, TLS: peertest.TLSFiles(dir, "portal.test"), ServerName: "server.test"}
 	iss.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.MarshalWrite(w, map[string]string{"issuer": iss.URL, "jwks_uri": iss.JWKSURL})
@@ -59,9 +61,12 @@ func TestPortalRequiresTokenEndpointBeforePeerHealth(t *testing.T) {
 	if err := p.Run(t.Context(), cfg, exchange, owner); !errors.Is(err, web.ErrTrust) || iss.JWKSRequests.Load() != 1 {
 		t.Fatalf("missing token endpoint: %v, key fetches %d", err, iss.JWKSRequests.Load())
 	}
-	iss.SetDiscoveryHandler(nil)
+	iss.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.MarshalWrite(w, map[string]string{"issuer": iss.URL, "jwks_uri": iss.JWKSURL, "token_endpoint": iss.TokenURL})
+	})
 	if err := p.Run(t.Context(), cfg, exchange, owner); !errors.Is(err, peerclient.ErrUnavailable) {
-		t.Fatalf("complete discovery did not reach peer health: %v", err)
+		t.Fatalf("discovery without a browser endpoint did not reach peer health: %v", err)
 	}
 }
 
@@ -71,8 +76,9 @@ func TestPortalEnforcesOwnerBudgetBeforeReadingCredentials(t *testing.T) {
 	p := portal.Portal[grpc.ClientConnInterface]{
 		Writes:    writes,
 		NewClient: func(conn grpc.ClientConnInterface) grpc.ClientConnInterface { return conn },
-		Mount: func(*http.ServeMux, *unary.Target[grpc.ClientConnInterface], int64) {
+		Routes: func(*unary.Target[grpc.ClientConnInterface], int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
 			t.Fatal("mounted without exchange credentials")
+			return nil, nil
 		},
 	}
 	cfg := bearerhttp.Config{Server: service.Server{

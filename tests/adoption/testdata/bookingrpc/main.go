@@ -9,8 +9,6 @@ import (
 	"syscall"
 	"time"
 
-	health "google.golang.org/grpc/health/grpc_health_v1"
-
 	"example.com/backend/examples/booking/jobs/producer"
 	bookingrpc "example.com/backend/examples/booking/rpc"
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
@@ -72,11 +70,11 @@ func serve(ctx context.Context, configFile, addr string) (err error) {
 		Audience: "booking-rpc",
 		Peers: map[string]delegation.PeerPolicy{
 			"portal.test": {
-				ClientID: "booking-portal",
-				Methods: map[string]delegation.Grant{
-					health.Health_Check_FullMethodName:                        delegation.ServiceOnly,
-					bookingv1.BookingService_CreateReservation_FullMethodName: delegation.RequiresUser,
-					bookingv1.BookingService_GetReservation_FullMethodName:    delegation.RequiresUser,
+				ClientID:    "booking-portal",
+				CheckHealth: true,
+				Methods: []string{
+					bookingv1.BookingService_CreateReservation_FullMethodName,
+					bookingv1.BookingService_GetReservation_FullMethodName,
 				},
 			},
 		},

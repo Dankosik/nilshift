@@ -14,7 +14,6 @@ import (
 )
 
 type Destination struct {
-	Name           string
 	Caller         rpcclient.Caller
 	Peer           rpcclient.Target
 	TLS            rpctls.TLS
@@ -24,13 +23,12 @@ type Destination struct {
 
 type Target[C any] struct {
 	exchanger      *delegation.Exchanger
-	name           string
 	client         C
 	minWriteBudget time.Duration
 }
 
 func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.ClientConnInterface) C) (*Target[C], *grpc.ClientConn, error) {
-	if !ex.HasTarget(d.Name) {
+	if ex.Name() == "" {
 		return nil, nil, errors.New("delegation requires a configured target")
 	}
 	if newClient == nil {
@@ -39,7 +37,7 @@ func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.Cl
 	if d.MinWriteBudget < 0 || d.Peer.TimeoutMillis <= d.MinWriteBudget.Milliseconds() {
 		return nil, nil, errors.New("delegation requires time for the owner operation")
 	}
-	conn, err := rpcclient.ConnectTLS(d.Name, d.Caller, d.Peer, d.TLS, d.ServerName)
+	conn, err := rpcclient.ConnectTLS(ex.Name(), d.Caller, d.Peer, d.TLS, d.ServerName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -48,7 +46,7 @@ func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.Cl
 		_ = conn.Close()
 		return nil, nil, errors.New("missing delegated RPC client")
 	}
-	return &Target[C]{exchanger: ex, name: d.Name, client: client, minWriteBudget: d.MinWriteBudget}, conn, nil
+	return &Target[C]{exchanger: ex, client: client, minWriteBudget: d.MinWriteBudget}, conn, nil
 }
 
 func Attach[C any](life *proc.Scope, ex *delegation.Exchanger, d Destination, newClient func(grpc.ClientConnInterface) C) (*Target[C], error) {

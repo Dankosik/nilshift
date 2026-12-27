@@ -19,8 +19,8 @@ import (
 
 func Profile() delegatedportal.Portal[invitationsv1.InvitationsServiceClient] {
 	return delegatedportal.Portal[invitationsv1.InvitationsServiceClient]{
-		ServiceName: "invitations-portal", StartupTimeout: 5 * time.Second, Scope: access.GetInvitation, Writes: access.Writes(),
-		NewClient: invitationsv1.NewInvitationsServiceClient, Mount: mount,
+		ServiceName: "invitations-portal", StartupTimeout: 5 * time.Second, Writes: access.Writes(),
+		NewClient: invitationsv1.NewInvitationsServiceClient, Routes: routes,
 	}
 }
 
@@ -30,13 +30,13 @@ type server struct {
 	maxBytes      int64
 }
 
-func mount(mux *http.ServeMux, target *unary.Target[invitationsv1.InvitationsServiceClient], maxBytes int64) {
+func routes(target *unary.Target[invitationsv1.InvitationsServiceClient], maxBytes int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
 	s := server{target: target, maxBytes: min(maxBytes, 4096), reads: unary.Policy(access.GetInvitation), writes: unary.Policy(access.CreateInvitation, access.GetInvitation)}
 	routes := api.ServerInterfaceWrapper{Handler: &s, ErrorHandlerFunc: web.BindingError}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+	return routes.Register, map[string]web.RoutePolicy{
 		api.OperationCreateInvitation: s.writes.Route(),
 		api.OperationGetInvitation:    s.reads.Route(),
-	})
+	}
 }
 
 func (s *server) CreateInvitation(w http.ResponseWriter, r *http.Request, p api.CreateInvitationParams) {

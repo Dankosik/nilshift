@@ -13,7 +13,6 @@ import (
 	"example.com/backend/internal/platform/peerapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -25,15 +24,10 @@ type Config struct {
 }
 
 type (
-	Check    func(context.Context, *pgxpool.Pool) error
-	Register func(*grpc.Server, *pgxpool.Pool)
-	Prepare  func(context.Context, *proc.Scope) (PreparedDelegation, error)
+	Check       func(context.Context, *pgxpool.Pool) error
+	Register    func(*grpc.Server, *pgxpool.Pool)
+	BuildServer func(*proc.Scope, func(*grpc.Server), ...peer.ServerOption) (*peer.Server, error)
 )
-
-type PreparedDelegation struct {
-	Interceptor  grpc.UnaryServerInterceptor
-	AllowedPeers []string
-}
 
 type Options struct {
 	Name      string
@@ -42,32 +36,22 @@ type Options struct {
 	Preflight Check
 }
 
-type DelegatedOptions struct {
-	Server   service.Server
-	TLS      peer.TLS
-	Postgres postgres.Config
-
+type ServerOptions struct {
+	Postgres  postgres.Config
 	Name      string
 	Open      func(context.Context, string, postgres.Config) (*pgxpool.Pool, error)
 	Preflight Check
-	Prepare   Prepare
 }
 
 func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, register Register) error {
-	return run(ctx, c, opts, nil, readinessCheck, register)
+	common := ServerOptions{Postgres: c.Postgres, Name: opts.Name, Open: opts.Open, Preflight: opts.Preflight}
+	return RunServer(ctx, common, readinessCheck, register, func(_ *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
+		return peerapi.Service(c.RPC, opts.Methods, mount, serverOpts...)
+	})
 }
 
-func RunDelegated(ctx context.Context, opts DelegatedOptions, readinessCheck Check, register Register) error {
-	if opts.Prepare == nil {
-		return configerr.ErrAssembly
-	}
-	c := Config{Postgres: opts.Postgres, RPC: peerapi.Config{Server: opts.Server, TLS: opts.TLS}}
-	common := Options{Name: opts.Name, Open: opts.Open, Preflight: opts.Preflight}
-	return run(ctx, c, common, opts.Prepare, readinessCheck, register)
-}
-
-func run(ctx context.Context, c Config, opts Options, prepare Prepare, readinessCheck Check, register Register) error {
-	if opts.Open == nil || readinessCheck == nil || register == nil {
+func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, register Register, build BuildServer) error {
+	if opts.Open == nil || readinessCheck == nil || register == nil || build == nil {
 		return configerr.ErrAssembly
 	}
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -92,20 +76,11 @@ func run(ctx context.Context, c Config, opts Options, prepare Prepare, readiness
 			return err
 		}
 		var err error
-		if prepare == nil {
-			server, err = peerapi.Service(c.RPC, opts.Methods, mount, ready, drain)
-		} else {
-			policy, prepareErr := prepare(startup, life)
-			if prepareErr != nil {
-				return prepareErr
-			}
-			server, err = peer.NewTLSServer(c.RPC.Server, c.RPC.TLS, policy.AllowedPeers, mount,
-				peer.WithUnaryInterceptors(policy.Interceptor), ready, drain)
-		}
+		server, err = build(life, mount, ready, drain)
 		if err != nil {
 			return err
 		}
-		pool, err = opts.Open(startup, opts.Name, c.Postgres)
+		pool, err = opts.Open(startup, opts.Name, opts.Postgres)
 		if err != nil {
 			return err
 		}

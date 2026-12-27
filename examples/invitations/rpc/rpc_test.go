@@ -138,9 +138,9 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 	})
 	trust := iss.Trust(t)
 
-	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
+	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
 		ClientID: "portal-api", ClientSecret: "portal-secret", Timeout: time.Second, MaxBytes: 8192,
-		Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
+		Name: "invitations", Audience: "invitations-rpc",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +171,7 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 		Peer: rpcclient.Target{Target: addr, TimeoutMillis: rpcCutoff + 1},
 	}
 	dest := unary.Destination{
-		Name: endpoint.Name, ServerName: endpoint.ServerName, TLS: endpoint.TLS, Peer: endpoint.Peer,
+		ServerName: endpoint.ServerName, TLS: endpoint.TLS, Peer: endpoint.Peer,
 		Caller: rpcclient.Caller{ListenOn: cfg.Server.ListenOn, TimeoutMillis: cfg.Server.TimeoutMillis, MaxBytes: cfg.Server.MaxBytes},
 	}
 	target, conn, err := unary.Open(ex, dest, profile.NewClient)
@@ -194,12 +194,13 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 	if err := profile.Run(t.Context(), boundary, delegatedportal.ExchangeConfig{}, endpoint); !errors.Is(err, identity.ErrConfig) {
 		t.Fatalf("valid timeouts rejected before checking credentials: %v", err)
 	}
-	auth, err := identity.Bearer(trust, cfg.Profile, profile.Scope)
+	auth, err := identity.BearerForRoutes(trust, cfg.Profile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	profile.Mount(mux, target, cfg.Server.MaxBytes)
+	register, policies := profile.Routes(target, cfg.Server.MaxBytes)
+	web.MustProtect(mux, register, policies)
 	prepared, err := web.PrepareTLS(cfg.TLS)
 	if err != nil {
 		t.Fatal(err)

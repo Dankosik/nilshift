@@ -523,11 +523,11 @@ func TestBookingHTTPAndRPCMailDelivery(t *testing.T) {
 		Audience: "booking-rpc",
 		Peers: map[string]delegation.PeerPolicy{
 			"portal.test": {
-				ClientID: "booking-portal",
-				Methods: map[string]delegation.Grant{
-					health.Health_Check_FullMethodName:                        delegation.ServiceOnly,
-					bookingv1.BookingService_CreateReservation_FullMethodName: delegation.RequiresUser,
-					bookingv1.BookingService_GetReservation_FullMethodName:    delegation.RequiresUser,
+				ClientID:    "booking-portal",
+				CheckHealth: true,
+				Methods: []string{
+					bookingv1.BookingService_CreateReservation_FullMethodName,
+					bookingv1.BookingService_GetReservation_FullMethodName,
 				},
 			},
 		},
