@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
@@ -14,11 +15,10 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
-
-const startupTimeout = worker.StartupTimeout
 
 type Config struct {
 	Postgres  postgres.Config   `yaml:"Postgres"`
@@ -59,7 +59,7 @@ func (r Runner) Run(ctx context.Context, cfg Config) error {
 }
 
 func (r Runner) runProcess(ctx context.Context, cfg Config) error {
-	err := worker.Run(ctx, worker.Options{
+	err := jobs.RunManaged(ctx, worker.Options{
 		Owner:       r.Owner,
 		ServiceName: r.ServiceName,
 		Postgres:    cfg.Postgres,
@@ -67,23 +67,23 @@ func (r Runner) runProcess(ctx context.Context, cfg Config) error {
 		CheckAccess: func(startup context.Context, pool *pgxpool.Pool) error {
 			return r.checkStartupAccess(ctx, startup, pool)
 		},
-	}, func(runCtx context.Context, pool *pgxpool.Pool) (runErr error) {
-		client, err := jetstream.Open(runCtx, cfg.JetStream)
+	}, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+		client, err := jetstream.Open(startup, cfg.JetStream)
 		if err != nil {
-			if ctxErr := runCtx.Err(); ctxErr != nil {
-				return ctxErr
-			}
-			return err
+			return nil, err
 		}
-		defer func() {
-			if !errors.Is(runErr, jobs.ErrDrainTimeout) {
-				runErr = client.DrainAfterRun(runCtx, runErr)
+		if err := life.OnClose(func(ctx context.Context) error {
+			drain, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			if client.Drain(drain) != nil {
+				return jetstream.ErrDrain
 			}
-		}()
-		if err := runCtx.Err(); err != nil {
-			return err
+			return nil
+		}); err != nil {
+			client.Conn.Close()
+			return nil, err
 		}
-		return r.runJobs(runCtx, pool, client.Publish)
+		return r.Register(&Worker{Pool: pool, Policy: r.Policy, Publish: client.Publish}), nil
 	})
 	if errors.Is(err, worker.ErrStartup) {
 		return jobs.ErrStartup
@@ -102,22 +102,12 @@ func (r Runner) RunWithPublisher(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	startup, cancel := context.WithTimeout(ctx, startupTimeout)
-	err := r.checkStartupAccess(ctx, startup, pool)
-	cancel()
-	if err != nil {
-		return err
-	}
-	return r.runJobs(ctx, pool, publish)
-}
-
-func (r Runner) runJobs(
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	publish func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error),
-) error {
-	w := &Worker{Pool: pool, Policy: r.Policy, Publish: publish}
-	return jobs.Run(ctx, pool, r.Register(w))
+	return jobs.RunWithPool(ctx, pool, func(startup context.Context, _ *proc.Scope) (*jobs.Registry, error) {
+		if err := r.checkStartupAccess(ctx, startup, pool); err != nil {
+			return nil, err
+		}
+		return r.Register(&Worker{Pool: pool, Policy: r.Policy, Publish: publish}), nil
+	})
 }
 
 func (r Runner) execute(ctx context.Context, args []string, stderr io.Writer, defaultConfig string) int {

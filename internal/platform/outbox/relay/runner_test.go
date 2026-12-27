@@ -165,7 +165,7 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 		if err := r.RunWithPublisher(t.Context(), pool, noopPublish); !errors.Is(err, jobs.ErrAccess) || !errors.Is(err, denied) {
 			t.Fatalf("42501 error = %v, want jobs.ErrAccess and original SQL error", err)
 		}
-		if !sawDeadline || remaining <= 0 || remaining > startupTimeout {
+		if !sawDeadline || remaining <= 0 || remaining > worker.StartupTimeout {
 			t.Fatalf("unexpected startup deadline: ok=%v remaining=%v", sawDeadline, remaining)
 		}
 
