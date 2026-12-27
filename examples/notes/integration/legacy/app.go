@@ -59,5 +59,5 @@ func (s *ServiceContext) server() (*web.Server, error) {
 	mux.HandleFunc("POST /v1/notes/get", s.get)
 	mux.HandleFunc("POST /v1/notes/display", s.display)
 	mux.HandleFunc("POST /v1/notes/rename", s.rename)
-	return web.New(web.LocalServer(s.Config), mux, web.WithNoStore(), web.WithReady(s.Ready))
+	return web.New(web.LocalServer(s.Config.LocalConfig), mux, web.WithNoStore(), web.WithReady(s.Ready))
 }

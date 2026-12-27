@@ -12,6 +12,7 @@ import (
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/stripepay/receiver"
@@ -52,26 +53,39 @@ func (c Config) Validate() error {
 }
 
 func Run(ctx context.Context, c Config) error {
-	if err := c.Validate(); err != nil {
+	v, tls, err := prepare(c)
+	if err != nil {
 		return err
 	}
 	return pgapi.Run(ctx, pgapi.Options{
 		Owner: paymentstate.StripeOwner, ServiceName: "payments-stripe-webhook", StartupTimeout: 10 * time.Second,
-		Postgres: c.Postgres, Telemetry: c.Telemetry,
-	}, func(startup context.Context, pool *pgxpool.Pool) (*web.Server, func(), error) {
-		server, err := Mount(startup, pool, c)
-		return server, nil, err
+		Postgres: c.Postgres, Telemetry: c.Telemetry, Role: pgapi.App,
+	}, func(startup context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*web.Server, error) {
+		return mount(startup, pool, c, v, tls)
 	})
 }
 
 func Mount(ctx context.Context, pool *pgxpool.Pool, c Config) (*web.Server, error) {
-	if err := c.Validate(); err != nil {
-		return nil, err
-	}
-	v, err := receiver.Prepare(c.Stripe)
+	v, tls, err := prepare(c)
 	if err != nil {
 		return nil, err
 	}
+	return mount(ctx, pool, c, v, tls)
+}
+
+func prepare(c Config) (*stripe.Verifier, web.Option, error) {
+	if err := c.Validate(); err != nil {
+		return nil, nil, err
+	}
+	tls, err := web.PrepareTLS(c.TLS)
+	if err != nil {
+		return nil, nil, err
+	}
+	v, err := receiver.Prepare(c.Stripe)
+	return v, tls, err
+}
+
+func mount(ctx context.Context, pool *pgxpool.Pool, c Config, v *stripe.Verifier, tls web.Option) (*web.Server, error) {
 	receive, err := receiver.New(ctx, pool, v, c.MaxBytes, commitReserve)
 	if err != nil {
 		return nil, err
@@ -83,7 +97,7 @@ func Mount(ctx context.Context, pool *pgxpool.Pool, c Config) (*web.Server, erro
 			return
 		}
 		mux.ServeHTTP(w, r)
-	}), web.WithTLS(c.TLS), web.WithoutProbes())
+	}), tls, web.WithoutProbes())
 }
 
 type subscription struct{ receive http.Handler }
