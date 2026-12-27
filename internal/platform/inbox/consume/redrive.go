@@ -21,6 +21,12 @@ var (
 )
 
 func Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID uuid.UUID, apply Handler) error {
+	if !apply.Valid() {
+		return configerr.ErrAssembly
+	}
+	if err := CheckRedriveAccess(ctx, pool); err != nil {
+		return err
+	}
 	return Transact(ctx, pool, func(tx pgx.Tx) error {
 		return RedriveTx(ctx, tx, quarantineID, apply)
 	})
@@ -70,6 +76,11 @@ func redriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 		}
 		if !found {
 			return ErrNotApplied
+		}
+	}
+	if apply.Ordered() {
+		if err := apply.verifyRevision(ctx, tx, d, id); err != nil {
+			return err
 		}
 	}
 	if verify != nil {

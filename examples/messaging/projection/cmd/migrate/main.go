@@ -7,11 +7,11 @@ import (
 )
 
 func main() {
-	migrate.Options{
+	migrate.WithInbox(migrate.Options{
 		Owner:           "projection",
 		Roles:           []string{"worker"},
 		Base:            migrate.Input{FS: schema.MigrationsFS, VerifySQL: schema.VerifySQL},
 		River:           jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL, migrate.VerifyInboxSQL},
-	}.Main()
+		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL, migrate.VerifyOrderedPublicationSQL},
+	}).Main()
 }

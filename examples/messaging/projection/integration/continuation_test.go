@@ -92,16 +92,20 @@ func db(t *testing.T) *pgtest.Cluster {
 	return cluster
 }
 
-func worker(t *testing.T, cfg postgres.Config) (*pgxpool.Pool, *projection.Store) {
+func worker(t *testing.T, cfg postgres.Config) (*pgxpool.Pool, inbox.Handler) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	pool, err := postgres.NewWorkerPool(ctx, "projection", cfg)
 	check(t, err)
 	t.Cleanup(pool.Close)
-	store, err := projection.New(pool)
+	handler, err := projection.Handler()
 	check(t, err)
-	return pool, store
+	return pool, handler
+}
+
+func reconciler(pool *pgxpool.Pool, h inbox.Handler, name string) inbox.Reconciler {
+	return inbox.Reconciler{Pool: pool, Handler: h, LogicalConsumer: name, Stream: "ORDERS", Generation: "test"}
 }
 
 func inspect(t *testing.T, c *pgtest.Cluster, sql string, args ...any) {
@@ -121,10 +125,10 @@ func inspect(t *testing.T, c *pgtest.Cluster, sql string, args ...any) {
 	}
 }
 
-func newRefusingRelayWorker(t *testing.T, store *projection.Store) *relay.Worker {
+func newRefusingRelayWorker(t *testing.T, pool *pgxpool.Pool) *relay.Worker {
 	t.Helper()
 	return &relay.Worker{
-		Authorize: store.Authorize,
+		Pool: pool, Policy: relay.Verified(projection.Authorize),
 		Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 			t.Fatal("unauthorized publication reached publisher")
 			return nil, nil
@@ -135,7 +139,7 @@ func newRefusingRelayWorker(t *testing.T, store *projection.Store) *relay.Worker
 func TestProjectionRepairTie(t *testing.T) {
 	ctx := t.Context()
 	cluster := db(t)
-	pool, store := worker(t, cluster.Config("projection_worker"))
+	pool, handler := worker(t, cluster.Config("projection_worker"))
 	first := message(t, entity, 2, 2)
 	second := message(t, other, 2, 2)
 	if event.ExtractID(first) > event.ExtractID(second) {
@@ -143,12 +147,12 @@ func TestProjectionRepairTie(t *testing.T) {
 	}
 	for i, m := range []event.Message{second, first, message(t, entity, 1, 1), message(t, other, 1, 1)} {
 		d := inbox.Delivery{Message: m, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: uint64(i + 1)}
-		check(t, inbox.Process(ctx, pool, d, store.Handler()))
+		check(t, inbox.Process(ctx, pool, d, handler))
 	}
 	admin := connectAdmin(t, cluster)
 	_, err := admin.Exec(ctx, "UPDATE app.projection_changes SET received_at=now() WHERE status='pending'")
 	check(t, err)
-	repaired, err := store.Repair(ctx, logical)
+	repaired, err := reconciler(pool, handler, logical).Repair(ctx)
 	check(t, err)
 	if !repaired {
 		t.Fatal("neither ready successor was applied")
@@ -160,11 +164,11 @@ func TestProjectionRepairTie(t *testing.T) {
 func TestProjectionContinuation(t *testing.T) {
 	ctx := t.Context()
 	cluster := db(t)
-	pool, store := worker(t, cluster.Config("projection_worker"))
+	pool, handler := worker(t, cluster.Config("projection_worker"))
 	admin := connectAdmin(t, cluster)
 	apply := func(m event.Message, seq uint64) error {
 		d := inbox.Delivery{Message: m, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: seq}
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.Handler().ApplyTx(ctx, tx, d) })
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return handler.ApplyTx(ctx, tx, d) })
 	}
 	first := message(t, entity, 1, 2)
 	_, err := admin.Exec(ctx, "REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM projection_worker")
@@ -217,7 +221,7 @@ func TestProjectionContinuation(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		matched, err := store.Match(ctx, tx, d)
+		matched, err := handler.Match(ctx, tx, d)
 		check(t, tx.Rollback(ctx))
 		if matched != (proof.want == nil) || !errors.Is(err, proof.want) {
 			t.Fatalf("recovery proof after %q: matched=%v, error=%v, want %v", proof.change, matched, err, proof.want)
@@ -234,14 +238,14 @@ func TestProjectionContinuation(t *testing.T) {
 	if err := apply(changed, 6); !errors.Is(err, inbox.ErrConflict) {
 		t.Fatalf("reused pending event ID: %v", err)
 	}
-	if repaired, err := store.Repair(ctx, logical); err != nil || repaired {
+	if repaired, err := reconciler(pool, handler, logical).Repair(ctx); err != nil || repaired {
 		t.Fatalf("missing predecessor: %v, %v", repaired, err)
 	}
 	check(t, apply(message(t, entity, 2, 5), 7))
-	if repaired, err := store.Repair(ctx, "another.consumer"); err != nil || repaired {
+	if repaired, err := reconciler(pool, handler, "another.consumer").Repair(ctx); err != nil || repaired {
 		t.Fatalf("cross-consumer repair: %v, %v", repaired, err)
 	}
-	if repaired, err := store.Repair(ctx, logical); err != nil || !repaired {
+	if repaired, err := reconciler(pool, handler, logical).Repair(ctx); err != nil || !repaired {
 		t.Fatalf("conflicting successor: %v, %v", repaired, err)
 	}
 	check(t, apply(first, 8))
@@ -260,19 +264,19 @@ func TestProjectionContinuation(t *testing.T) {
 func TestProjectionAuthorizeRejectsUnauthorized(t *testing.T) {
 	ctx := t.Context()
 	cluster := db(t)
-	pool, store := worker(t, cluster.Config("projection_worker"))
+	pool, handler := worker(t, cluster.Config("projection_worker"))
 	admin := connectAdmin(t, cluster)
 
 	first := message(t, entity, 1, 2)
 	d := inbox.Delivery{Message: first, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 1}
-	check(t, inbox.Process(ctx, pool, d, store.Handler()))
+	check(t, inbox.Process(ctx, pool, d, handler))
 
 	var jobID int64
 	var rawArgs []byte
 	check(t, admin.QueryRow(ctx, `SELECT id, args FROM app.river_job WHERE queue=$1`, outbox.Queue).Scan(&jobID, &rawArgs))
 	var validPub outbox.PublishEventV1
 	check(t, json.Unmarshal(rawArgs, &validPub))
-	check(t, store.Authorize(ctx, jobID, validPub))
+	check(t, projection.Authorize(ctx, pool, jobID, validPub))
 
 	appliedBinding := event.Binding{
 		Subject: "projection.applied.v1",
@@ -315,16 +319,20 @@ func TestProjectionAuthorizeRejectsUnauthorized(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			subCtx := t.Context()
-			relayWorker := newRefusingRelayWorker(t, store)
-			if err := store.Authorize(subCtx, tc.jobID, tc.pub); !errors.Is(err, tc.wantErr) {
+			relayWorker := newRefusingRelayWorker(t, pool)
+			if err := projection.Authorize(subCtx, pool, tc.jobID, tc.pub); !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Authorize(%s) = %v, want %v", tc.name, err, tc.wantErr)
 			}
 			job := &river.Job[outbox.PublishEventV1]{
 				JobRow: &rivertype.JobRow{ID: tc.jobID, Queue: outbox.Queue},
 				Args:   tc.pub,
 			}
-			if err := relayWorker.Work(subCtx, job); !errors.Is(err, relay.ErrNotAuthorized) {
-				t.Fatalf("relay.Work(%s) = %v, want ErrNotAuthorized", tc.name, err)
+			want := relay.ErrMismatch
+			if errors.Is(tc.wantErr, pgx.ErrNoRows) {
+				want = relay.ErrMissing
+			}
+			if err := relayWorker.Work(subCtx, job); !errors.Is(err, want) {
+				t.Fatalf("relay.Work(%s) = %v, want %v", tc.name, err, want)
 			}
 		})
 	}
@@ -333,22 +341,22 @@ func TestProjectionAuthorizeRejectsUnauthorized(t *testing.T) {
 		SET status='conflict', continuation_id=NULL, publication_job_id=NULL, publication_binding=NULL
 		WHERE publication_job_id=$1`, jobID)
 	check(t, err)
-	if err := store.Authorize(ctx, jobID, validPub); !errors.Is(err, pgx.ErrNoRows) {
+	if err := projection.Authorize(ctx, pool, jobID, validPub); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("Authorize non-applied change = %v, want pgx.ErrNoRows", err)
 	}
-	relayWorker := newRefusingRelayWorker(t, store)
+	relayWorker := newRefusingRelayWorker(t, pool)
 	job := &river.Job[outbox.PublishEventV1]{
 		JobRow: &rivertype.JobRow{ID: jobID, Queue: outbox.Queue},
 		Args:   validPub,
 	}
-	if err := relayWorker.Work(ctx, job); !errors.Is(err, relay.ErrNotAuthorized) {
-		t.Fatalf("relay.Work non-applied change = %v, want ErrNotAuthorized", err)
+	if err := relayWorker.Work(ctx, job); !errors.Is(err, relay.ErrMissing) {
+		t.Fatalf("relay.Work non-applied change = %v, want ErrMissing", err)
 	}
 }
 
 func TestProjectionProductIDMismatchQuarantined(t *testing.T) {
 	cluster := db(t)
-	pool, store := worker(t, cluster.Config("projection_worker"))
+	pool, handler := worker(t, cluster.Config("projection_worker"))
 	const (
 		product1 = "81254c63-9f7d-46c1-8134-479092e76ebb"
 		product2 = "f67b0859-0f61-4d4a-9498-2065ce0a5874"
@@ -360,10 +368,10 @@ func TestProjectionProductIDMismatchQuarantined(t *testing.T) {
 		rev2 := messageWithProduct(t, entity, product2, 2, 3)
 		check(t, inbox.Process(ctx, pool, inbox.Delivery{
 			Message: rev1, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 1,
-		}, store.Handler()))
+		}, handler))
 		if err := inbox.Process(ctx, pool, inbox.Delivery{
 			Message: rev2, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 2,
-		}, store.Handler()); !errors.Is(err, inbox.ErrQuarantined) {
+		}, handler); !errors.Is(err, inbox.ErrQuarantined) {
 			t.Fatalf("mismatched product_id rev 2 = %v, want ErrQuarantined", err)
 		}
 		inspect(t, cluster, `SELECT (SELECT revision=1 AND product_id=$1 AND quantity=2 FROM app.projection WHERE entity=$2)
@@ -379,11 +387,11 @@ func TestProjectionProductIDMismatchQuarantined(t *testing.T) {
 		rev2 := messageWithProduct(t, other, product2, 2, 3)
 		check(t, inbox.Process(ctx, pool, inbox.Delivery{
 			Message: rev2, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 3,
-		}, store.Handler()))
+		}, handler))
 		check(t, inbox.Process(ctx, pool, inbox.Delivery{
 			Message: rev1, LogicalConsumer: logical, Stream: "ORDERS", Generation: "test", Sequence: 4,
-		}, store.Handler()))
-		if repaired, err := store.Repair(ctx, logical); err != nil || !repaired {
+		}, handler))
+		if repaired, err := reconciler(pool, handler, logical).Repair(ctx); err != nil || !repaired {
 			t.Fatalf("Repair mismatched product_id = (repaired=%v, err=%v), want (true, nil)", repaired, err)
 		}
 		inspect(t, cluster, `SELECT (SELECT revision=1 AND product_id=$1 AND quantity=2 FROM app.projection WHERE entity=$2)

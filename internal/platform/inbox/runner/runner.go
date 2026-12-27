@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
@@ -48,6 +49,8 @@ func (c Config) Validate() error {
 	return nil
 }
 
+type receive func(context.Context, js.Consumer) error
+
 type Subscriber struct {
 	Owner       string
 	ServiceName string
@@ -55,6 +58,7 @@ type Subscriber struct {
 	Subject     string
 	CheckAccess func(context.Context, *pgxpool.Pool) error
 	Apply       func(logicalConsumer string) (inbox.Handler, error)
+	ordered     func(context.Context, *pgxpool.Pool, Config, *inbox.Subscriber) (receive, error)
 }
 
 func (s Subscriber) Main(defaultConfig string) {
@@ -91,14 +95,18 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	apply, err := s.Apply(cfg.LogicalConsumer)
-	if err != nil {
-		return err
+	var apply inbox.Handler
+	var err error
+	if s.ordered == nil {
+		apply, err = s.Apply(cfg.LogicalConsumer)
+		if err != nil {
+			return err
+		}
+		if !apply.Valid() || apply.Ordered() {
+			return configerr.ErrAssembly
+		}
 	}
-	if !apply.Valid() {
-		return configerr.ErrAssembly
-	}
-	var subscriber *inbox.Subscriber
+	var run receive
 	err = worker.Run(ctx, worker.Options{
 		Owner:          s.Owner,
 		ServiceName:    s.ServiceName,
@@ -113,7 +121,13 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 			if err := s.CheckAccess(startup, pool); err != nil {
 				return err
 			}
-			subscriber = ready
+			if s.ordered != nil {
+				run, err = s.ordered(startup, pool, cfg, ready)
+				return err
+			}
+			run = func(ctx context.Context, consumer js.Consumer) error {
+				return ready.Run(ctx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
+			}
 			return nil
 		},
 	}, func(runCtx context.Context, _ *pgxpool.Pool) (runErr error) {
@@ -140,7 +154,7 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 			return err
 		}
 		slog.InfoContext(runCtx, s.readyEvent())
-		return subscriber.Run(runCtx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
+		return run(runCtx, consumer)
 	})
 	if errors.Is(err, worker.ErrStartup) {
 		return errStartup
@@ -230,7 +244,7 @@ func (s Subscriber) validate() error {
 	if !worker.ValidIdentity(s.Owner, s.ServiceName) ||
 		s.Stream == "" || strings.TrimSpace(s.Stream) != s.Stream ||
 		s.Subject == "" || strings.TrimSpace(s.Subject) != s.Subject ||
-		s.CheckAccess == nil || s.Apply == nil {
+		s.CheckAccess == nil || (s.Apply == nil && s.ordered == nil) {
 		return configerr.ErrAssembly
 	}
 	return nil

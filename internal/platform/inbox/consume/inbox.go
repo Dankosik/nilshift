@@ -29,7 +29,8 @@ type Delivery struct {
 }
 
 type Handler struct {
-	apply func(context.Context, pgx.Tx, Delivery) error
+	apply   func(context.Context, pgx.Tx, Delivery) error
+	ordered *orderedProfile
 }
 
 func (h Handler) Valid() bool { return h.apply != nil }
@@ -61,10 +62,32 @@ func HandleOrdered[T any](
 	decode func(Delivery) (event.Identity, T, error),
 	effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
 ) Handler {
+	return orderedHandler(decode, effect, &orderedProfile{})
+}
+
+type orderedProfile struct {
+	access string
+	verify Verification
+}
+
+func (h Handler) Ordered() bool { return h.ordered != nil }
+
+func HandleOrderedContinuation[T any](
+	decode func(Delivery) (event.Identity, T, error),
+	complete func(context.Context, pgx.Tx, Delivery, event.Identity, T) error,
+	access string, verify Verification,
+) Handler {
+	if verify == nil || access == "" {
+		return Handler{}
+	}
+	return orderedHandler(decode, complete, &orderedProfile{access: access, verify: verify})
+}
+
+func orderedHandler[T any](decode func(Delivery) (event.Identity, T, error), effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error, profile *orderedProfile) Handler {
 	if decode == nil || effect == nil {
 		return Handler{}
 	}
-	return Handler{apply: func(ctx context.Context, tx pgx.Tx, d Delivery) error {
+	return Handler{ordered: profile, apply: func(ctx context.Context, tx pgx.Tx, d Delivery) error {
 		id, fact, err := decode(d)
 		if err != nil {
 			return err
@@ -73,8 +96,87 @@ func HandleOrdered[T any](
 		if err != nil || !ready {
 			return err
 		}
-		return applyEffect(ctx, tx, original, id, fact, effect)
+		inserted, err := recordReceiptTx(ctx, tx, original, id)
+		if err != nil {
+			return err
+		}
+		if !inserted {
+			return ErrConflict
+		}
+		if err := effect(ctx, tx, original, id, fact); err != nil {
+			return err
+		}
+		if profile.verify == nil {
+			tag, err := tx.Exec(ctx, `UPDATE app.inbox_revisions SET status='applied'
+				WHERE logical_consumer=$1 AND event_id=$2 AND status='pending'`, d.LogicalConsumer, id.ID)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return ErrConflict
+			}
+		}
+		return checkApplied(ctx, tx, original, id)
 	}}
+}
+
+func checkApplied(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) error {
+	var raw []byte
+	err := tx.QueryRow(ctx, `SELECT r.delivery FROM app.inbox_revisions r
+		JOIN app.inbox i USING (logical_consumer,event_id)
+		WHERE r.logical_consumer=$1 AND r.event_id=$2 AND r.entity=$3 AND r.revision=$4 AND r.status='applied'
+		AND i.stream=r.delivery->>'Stream' AND i.stream_generation=r.delivery->>'Generation'
+		AND i.stream_sequence::text=r.delivery->>'Sequence' FOR UPDATE OF r`,
+		d.LogicalConsumer, id.ID, id.Entity, id.Revision).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	_, err = originalDelivery(raw, d, id)
+	return err
+}
+
+func originalDelivery(raw []byte, d Delivery, id event.Identity) (Delivery, error) {
+	original, ok := RestoreDelivery(raw, d.LogicalConsumer, d.Stream)
+	if !ok || original.Generation != d.Generation {
+		return Delivery{}, ErrConflict
+	}
+	saved, err := event.Parse(original.Message)
+	if err != nil || saved != id {
+		return Delivery{}, ErrConflict
+	}
+	return original, nil
+}
+
+func (h Handler) Match(ctx context.Context, tx pgx.Tx, d Delivery) (bool, error) {
+	if !h.Valid() || !h.Ordered() {
+		return false, configerr.ErrAssembly
+	}
+	if tx == nil {
+		return false, ErrAccess
+	}
+	id, err := event.Parse(d.Message)
+	if err != nil {
+		return false, err
+	}
+	found, err := d.Match(ctx, tx, id)
+	if err != nil || !found {
+		return false, err
+	}
+	err = h.verifyRevision(ctx, tx, d, id)
+	return err == nil, err
+}
+
+func (h Handler) verifyRevision(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) error {
+	if err := checkApplied(ctx, tx, d, id); err != nil {
+		return err
+	}
+	if h.ordered.verify != nil {
+		return h.ordered.verify(ctx, tx, d, id)
+	}
+	return nil
 }
 
 func retainRevision(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) (Delivery, bool, error) {
@@ -99,16 +201,21 @@ func retainRevision(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identit
 	if err != nil {
 		return Delivery{}, false, err
 	}
-	original, ok := RestoreDelivery(raw, d.LogicalConsumer, d.Stream)
-	if !ok {
-		return Delivery{}, false, ErrConflict
-	}
-	saved, err := event.Parse(original.Message)
-	if err != nil || saved != id {
-		return Delivery{}, false, ErrConflict
+	original, err := originalDelivery(raw, d, id)
+	if err != nil {
+		return Delivery{}, false, err
 	}
 	switch status {
 	case "pending":
+		if !ready {
+			found, err := d.Match(ctx, tx, id)
+			if err != nil {
+				return Delivery{}, false, err
+			}
+			if found {
+				return Delivery{}, false, ErrConflict
+			}
+		}
 		return original, ready, nil
 	case "applied":
 		found, err := d.Match(ctx, tx, id)

@@ -17,8 +17,10 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/nats-io/nats.go"
 
+	"example.com/backend/examples/messaging/projection"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
+	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
@@ -88,10 +90,7 @@ func TestProjectionRepairAfterRestart(t *testing.T) {
 	if config := os.Getenv("PROJECTION_SUBSCRIBER"); config != "" {
 		var s subscriber
 		check(t, json.Unmarshal([]byte(config), &s))
-		_, store := worker(t, s.Database)
-		c, err := connect(t, s.Broker).Bind(ctx, jetstream.ConsumerSpec{Stream: "ORDERS", Durable: "PROJECTION_ORDERS", Subject: "orders.*.v1", HandlerBudget: inbox.HandlerBudget})
-		check(t, err)
-		check(t, store.Run(ctx, c, logical, s.Generation))
+		check(t, projection.Subscriber().Run(ctx, runner.Config{Postgres: s.Database, JetStream: s.Broker, Generation: s.Generation, LogicalConsumer: logical, Durable: "PROJECTION_ORDERS"}))
 		return
 	}
 	cluster := db(t)
@@ -164,10 +163,10 @@ func TestProjectionRepairAfterRestart(t *testing.T) {
 func verifyPublications(t *testing.T, cluster *pgtest.Cluster, server *broker.Server, source ...event.Message) {
 	t.Helper()
 	ctx := t.Context()
-	pool, store := worker(t, cluster.Config("projection_worker"))
+	pool, _ := worker(t, cluster.Config("projection_worker"))
 	publisher := connect(t, server.Config(broker.ProjectionPublisher))
 	registry := jobs.NewRegistry()
-	jobs.Register(registry, outbox.Queue, 2, &relay.Worker{Authorize: store.Authorize, Publish: publisher.Publish})
+	jobs.Register(registry, outbox.Queue, 2, &relay.Worker{Pool: pool, Policy: relay.Verified(projection.Authorize), Publish: publisher.Publish})
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- jobs.Run(run, pool, registry) }()
