@@ -220,7 +220,7 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tel.Shutdown(2 * time.Second) })
+	t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
 
 	const (
 		traceID       = "4bf92f3577b34da6a3ce929d0e0e4736"
@@ -269,10 +269,10 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 	otel.Handle(errors.New("raw failure: " + errorMarker))
 	span.End()
 
-	if err := tel.Shutdown(2 * time.Second); err != nil {
+	if err := tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second); err != nil {
 		t.Fatalf("telemetry shutdown failed: %v", err)
 	}
-	if err := tel.Shutdown(2 * time.Second); err != nil {
+	if err := tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second); err != nil {
 		t.Fatalf("repeated telemetry shutdown failed: %v", err)
 	}
 
@@ -354,7 +354,7 @@ func TestOTLPExportAssignsDistinctOpaqueInstanceIDs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = tel.Shutdown(2 * time.Second) })
+		t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
 		spanCtx, span := otel.Tracer("telemetry-test").Start(t.Context(), "replica.ping")
 		counter, err := otel.Meter("telemetry-test").Int64Counter("replica_ticks_total")
 		if err != nil {
@@ -362,7 +362,7 @@ func TestOTLPExportAssignsDistinctOpaqueInstanceIDs(t *testing.T) {
 		}
 		counter.Add(spanCtx, 1)
 		span.End()
-		if err := tel.Shutdown(2 * time.Second); err != nil {
+		if err := tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -557,7 +557,7 @@ func TestCollectorOutageNeverBlocksRequestsOrShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tel.Shutdown(2 * time.Second) })
+	t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
 
 	counter, err := otel.Meter("telemetry-test").Int64Counter("outage_requests_total")
 	if err != nil {
@@ -579,7 +579,7 @@ func TestCollectorOutageNeverBlocksRequestsOrShutdown(t *testing.T) {
 	}, "expected telemetry delivery failed log during collector blackhole")
 
 	startStop := time.Now()
-	_ = tel.Shutdown(300 * time.Millisecond)
+	_ = tel.Shutdown(context.WithoutCancel(t.Context()), 300*time.Millisecond)
 	if elapsed := time.Since(startStop); elapsed > 1200*time.Millisecond {
 		t.Fatalf("telemetry shutdown was not bounded: %v", elapsed)
 	}
@@ -619,7 +619,7 @@ func TestOTLPCollectorRestartRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = tel.Shutdown(2 * time.Second)
+		_ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second)
 	})
 
 	counter, err := otel.Meter("telemetry-test").Int64Counter("recovery_ops_total")
@@ -667,7 +667,7 @@ func TestOTLPCollectorRestartRecovery(t *testing.T) {
 		return spans["recovered.span"] && metrics["recovery_ops_total"]
 	}, "expected collector to receive both traces and metrics after restart")
 
-	if err := tel.Shutdown(2 * time.Second); err != nil {
+	if err := tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second); err != nil {
 		t.Fatalf("shutdown after recovery failed: %v", err)
 	}
 }
@@ -698,7 +698,7 @@ func TestOTLPRejectsTLS12Collector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tel.Shutdown(2 * time.Second) })
+	t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
 
 	ctx, span := otel.Tracer("telemetry-test").Start(t.Context(), "tls12.span")
 	counter, err := otel.Meter("telemetry-test").Int64Counter("tls12_ops_total")
@@ -712,7 +712,7 @@ func TestOTLPRejectsTLS12Collector(t *testing.T) {
 		return strings.Contains(logs.String(), "telemetry delivery failed")
 	}, "expected delivery failure against TLS 1.2 collector")
 
-	_ = tel.Shutdown(2 * time.Second)
+	_ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second)
 	if got := hits.Load(); got != 0 {
 		t.Fatalf("TLS 1.2 collector received %d HTTP requests, want 0", got)
 	}
@@ -751,7 +751,7 @@ func TestOTLPDoesNotFollowRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tel.Shutdown(2 * time.Second) })
+	t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
 
 	ctx, span := otel.Tracer("telemetry-test").Start(t.Context(), "redirect.span")
 	counter, err := otel.Meter("telemetry-test").Int64Counter("redirect_ops_total")
@@ -765,7 +765,7 @@ func TestOTLPDoesNotFollowRedirects(t *testing.T) {
 		return redirectHits.Load() > 0 && strings.Contains(logs.String(), "telemetry delivery failed")
 	}, "expected redirect response to trigger delivery failure")
 
-	_ = tel.Shutdown(2 * time.Second)
+	_ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second)
 	if got := targetHits.Load(); got != 0 {
 		t.Fatalf("exporter followed 302 redirect (%d hits on redirect target)", got)
 	}
@@ -820,7 +820,7 @@ func TestOTLPBoundsCollectorResponseSize(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = tel.Shutdown(2 * time.Second) })
+			t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
 
 			ctx, span := otel.Tracer("telemetry-test").Start(t.Context(), "oversized.span")
 			counter, err := otel.Meter("telemetry-test").Int64Counter("oversized_ops_total")
@@ -830,7 +830,7 @@ func TestOTLPBoundsCollectorResponseSize(t *testing.T) {
 			counter.Add(ctx, 1)
 			span.End()
 
-			shutdownErr := tel.Shutdown(2 * time.Second)
+			shutdownErr := tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second)
 			if traceHits.Load() == 0 || metricHits.Load() == 0 {
 				t.Fatalf("%s: collector did not receive both trace (%d) and metric (%d) exports", tc.name, traceHits.Load(), metricHits.Load())
 			}
@@ -879,7 +879,7 @@ func TestOTLPPostTLSHangRespectsExportTimeoutAndShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tel.Shutdown(2 * time.Second) })
+	t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
 
 	counter, err := otel.Meter("telemetry-test").Int64Counter("hang_ops_total")
 	if err != nil {
@@ -909,7 +909,7 @@ func TestOTLPPostTLSHangRespectsExportTimeoutAndShutdown(t *testing.T) {
 	span2.End()
 
 	startStop := time.Now()
-	_ = tel.Shutdown(500 * time.Millisecond)
+	_ = tel.Shutdown(context.WithoutCancel(t.Context()), 500*time.Millisecond)
 	if elapsed := time.Since(startStop); elapsed > 1200*time.Millisecond {
 		t.Fatalf("Shutdown(500ms) hung on post-TLS collector stall: %v", elapsed)
 	}
@@ -982,7 +982,7 @@ func TestStartFailureLeavesGlobalsUntouched(t *testing.T) {
 				Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1,
 			})
 			if tel != nil {
-				_ = tel.Shutdown(time.Second)
+				_ = tel.Shutdown(context.WithoutCancel(t.Context()), time.Second)
 				t.Fatal("accepted conflicting metric exporter settings")
 			}
 			if !errors.Is(err, telemetry.ErrConfig) || !strings.Contains(err.Error(), "metric exporter") {
@@ -1005,7 +1005,7 @@ func TestStartFailureLeavesGlobalsUntouched(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Start(valid) = %v", err)
 		}
-		t.Cleanup(func() { _ = tel.Shutdown(2 * time.Second) })
+		t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
 		if otel.GetTracerProvider() == sentinelTP || otel.GetMeterProvider() == sentinelMP || otel.GetTextMapPropagator() == sentinelProp {
 			t.Fatal("valid Start did not install global OTel providers")
 		}

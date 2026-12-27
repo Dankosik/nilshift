@@ -122,7 +122,7 @@ func Run(ctx context.Context, opts Options, mount func(context.Context, *pgxpool
 	defer done()
 	cleanupErr := p.cleanup(clean, resources)
 	if cleanupErr != nil && err != nil && !errors.Is(err, web.ErrServe) {
-		return &proc.StartupFailure{Primary: err, Cleanup: cleanupErr}
+		return &proc.StartupError{Primary: err, Cleanup: cleanupErr}
 	}
 	return errors.Join(err, cleanupErr)
 }
@@ -155,7 +155,7 @@ func (p *process) cleanup(ctx context.Context, resources *proc.Resources) error 
 		if wait <= 0 {
 			return errors.Join(err, proc.ErrCleanupTimeout)
 		}
-		shutdownErr := p.tel.Shutdown(wait)
+		shutdownErr := p.tel.Shutdown(ctx, wait)
 		p.stopMetrics()
 		if shutdownErr != nil {
 			fmt.Fprintln(os.Stderr, p.owner, "phase=telemetry_stopped outcome=failed")

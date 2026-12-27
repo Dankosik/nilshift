@@ -252,7 +252,7 @@ func TestStartExportsRuntimeMetricsOverOTLP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start(enabled) = %v", err)
 	}
-	if err := tel.Shutdown(2 * time.Second); err != nil {
+	if err := tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second); err != nil {
 		t.Fatalf("Shutdown() = %v", err)
 	}
 

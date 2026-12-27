@@ -218,11 +218,11 @@ func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config
 	return nil
 }
 
-func (h *Handle) Shutdown(timeout time.Duration) error {
+func (h *Handle) Shutdown(ctx context.Context, timeout time.Duration) error {
 	if h == nil {
 		return nil
 	}
-	h.shutdownOnce.Do(func() { h.shutdownErr = h.shutdown(context.Background(), timeout) })
+	h.shutdownOnce.Do(func() { h.shutdownErr = h.shutdown(ctx, timeout) })
 	return h.shutdownErr
 }
 

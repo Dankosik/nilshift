@@ -65,7 +65,7 @@ func Local[C interface {
 		return configerr.Validation(err)
 	}
 	cfg := c.local()
-	if err := cfg.LocalConfig.Validate(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return err
 	}
 	return serve(ctx, profile, Config{Server: web.LocalServer(cfg.LocalConfig), Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}, c, mount, web.WithNoStore())

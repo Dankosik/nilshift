@@ -58,7 +58,7 @@ func TestShutdownStopsBothExporters(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = tel.Shutdown(2 * time.Second) })
+			t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second) })
 			counter, err := otel.Meter("sample").Int64Counter("probe")
 			if err != nil {
 				t.Fatal(err)
@@ -67,11 +67,11 @@ func TestShutdownStopsBothExporters(t *testing.T) {
 			_, span := otel.Tracer("sample").Start(t.Context(), "pending")
 			span.End()
 			start := time.Now()
-			err = tel.Shutdown(250 * time.Millisecond)
+			err = tel.Shutdown(context.WithoutCancel(t.Context()), 250*time.Millisecond)
 			if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 750*time.Millisecond {
 				t.Errorf("expected bounded shutdown deadline, got %v in %v", err, time.Since(start))
 			}
-			if again := tel.Shutdown(time.Second); !errors.Is(again, context.DeadlineExceeded) {
+			if again := tel.Shutdown(context.WithoutCancel(t.Context()), time.Second); !errors.Is(again, context.DeadlineExceeded) {
 				t.Errorf("second shutdown lost original failure: %v", again)
 			}
 			if metrics.Load() != 1 || traces.Load() != 1 {

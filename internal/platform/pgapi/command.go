@@ -33,7 +33,7 @@ func Command[C any](owner string, run func(context.Context, C) error) {
 	if err != nil {
 		phase, cause := Failure(err)
 		fmt.Fprintf(os.Stderr, "%s phase=%s outcome=failed cause=%s", owner, phase, cause)
-		if failure, ok := errors.AsType[*proc.StartupFailure](err); ok {
+		if failure, ok := errors.AsType[*proc.StartupError](err); ok {
 			_, secondary := Failure(failure.Cleanup)
 			fmt.Fprint(os.Stderr, " cleanup=", secondary)
 		}
@@ -43,7 +43,7 @@ func Command[C any](owner string, run func(context.Context, C) error) {
 }
 
 func Failure(err error) (phase, cause string) {
-	if failure, ok := errors.AsType[*proc.StartupFailure](err); ok {
+	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
 		return "startup", startupCause(failure.Primary)
 	}
 	switch {
