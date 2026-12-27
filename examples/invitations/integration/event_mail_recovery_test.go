@@ -345,6 +345,7 @@ func newEventMailRecoverySuite(t *testing.T) *eventMailRecoverySuite {
 	t.Helper()
 	cluster := pgtest.Start(t)
 	provisionDelivery(t, cluster, "../events")
+	cluster.ProvisionReader(t, "invitations", "invitation_mail_source")
 	provisionMailDB(t, cluster)
 
 	invAdmin := connectConn(t, cluster.AdminDSN("invitations"))
@@ -360,7 +361,7 @@ func newEventMailRecoverySuite(t *testing.T) *eventMailRecoverySuite {
 	sourceBin := buildBinary(t, certDir, "mail-source", "../events/cmd/mail-source")
 
 	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", pgpeer.Config{
-		Postgres: cluster.Config("invitations_app"),
+		Postgres: cluster.Config("invitations_reader"),
 		RPC: peerapi.Config{
 			Server: service.Server{ListenOn: rpcAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{

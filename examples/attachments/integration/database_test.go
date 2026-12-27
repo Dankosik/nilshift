@@ -65,6 +65,11 @@ func reject(t *testing.T, db *pgx.Conn, code, sql string, args ...any) {
 
 func TestUploadSchema(t *testing.T) {
 	db := newDatabase(t)
+	db.exec(t, "GRANT SELECT(response) ON app.request_receipt TO attachments_worker")
+	if out, err := db.cluster.Migration(t, "..", "attachments").CombinedOutput(); err == nil || string(out) != "migration_postconditions\n" {
+		t.Fatalf("receipt exposed to worker: %v %s", err, out)
+	}
+	db.exec(t, "REVOKE SELECT(response) ON app.request_receipt FROM attachments_worker")
 	if out, err := db.cluster.Migration(t, "..", "attachments").CombinedOutput(); err != nil {
 		t.Fatalf("repeat migration: %v %s", err, out)
 	}
@@ -83,6 +88,7 @@ func TestUploadSchema(t *testing.T) {
 		reject(t, conn, pgerrcode.InsufficientPrivilege, "UPDATE app.attachment_upload SET object_key='changed'")
 	}
 	worker := connect(t, db.cluster.DSN("attachments_worker"))
+	reject(t, worker, pgerrcode.InsufficientPrivilege, "SELECT response FROM app.request_receipt")
 	reject(t, worker, pgerrcode.InsufficientPrivilege, "UPDATE app.attachment_upload SET version_id='other'")
 	ctx := t.Context()
 	tx, err := worker.Begin(ctx)

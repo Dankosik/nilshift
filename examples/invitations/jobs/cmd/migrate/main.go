@@ -4,8 +4,10 @@ import (
 	"example.com/backend/examples/invitations"
 	"example.com/backend/examples/invitations/jobs"
 	"example.com/backend/internal/platform/mail/migrate"
+	"example.com/backend/internal/platform/postgres/migrate"
 )
 
 func main() {
-	mailmigrate.AppProducer("invitations", invitations.Migrations(), jobs.Migrations()).Main()
+	producer := mailmigrate.AppProducer("invitations", invitations.Migrations(), jobs.Migrations())
+	migrate.WithReceipts(producer).Main()
 }

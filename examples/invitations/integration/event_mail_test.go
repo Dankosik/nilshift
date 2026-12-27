@@ -87,6 +87,7 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 	t.Helper()
 	cluster := pgtest.Start(t)
 	provisionDelivery(t, cluster, "../events")
+	cluster.ProvisionReader(t, "invitations", "invitation_mail_source")
 	provisionMailDB(t, cluster)
 
 	invAdmin := connectConn(t, cluster.AdminDSN("invitations"))
@@ -125,7 +126,7 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 	rpcAddr := freeAddress(t)
 	sourceBin := buildBinary(t, certDir, "mail-source", "../events/cmd/mail-source")
 	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", pgpeer.Config{
-		Postgres: cluster.Config("invitations_app"),
+		Postgres: cluster.Config("invitations_reader"),
 		RPC: peerapi.Config{
 			Server: service.Server{ListenOn: rpcAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{
@@ -286,17 +287,18 @@ func TestInvitationEventMailDelivery(t *testing.T) {
 func (s *eventMailSuite) testSchemaAndBoundaryAccess(t *testing.T) {
 	ctx := t.Context()
 	for _, permission := range []struct {
-		privilege string
-		ready     bool
+		privilege, login string
+		ready            bool
 	}{
-		{"INSERT (args) ON app.river_job", true},
-		{"INSERT ON app.request_receipt", true},
-		{"SELECT (email) ON app.invitations", false},
+		{"INSERT (args) ON app.river_job", "invitations_app", true},
+		{"INSERT ON app.request_receipt", "invitations_app", true},
+		{"SELECT (email) ON app.invitations", "invitations_app", true},
+		{"SELECT ON app.invitation_mail_source", "invitations_reader", false},
 	} {
-		_, err := s.invAdmin.Exec(ctx, "REVOKE "+permission.privilege+" FROM invitations_app")
+		_, err := s.invAdmin.Exec(ctx, "REVOKE "+permission.privilege+" FROM "+permission.login)
 		check(t, err)
 		ready := rpcclient.Ready(ctx, s.workerConn)
-		_, err = s.invAdmin.Exec(ctx, "GRANT "+permission.privilege+" TO invitations_app")
+		_, err = s.invAdmin.Exec(ctx, "GRANT "+permission.privilege+" TO "+permission.login)
 		check(t, err)
 		if ready != permission.ready || !rpcclient.Ready(ctx, s.workerConn) {
 			t.Fatalf("mail data RPC readiness without %s: %v", permission.privilege, ready)
@@ -320,9 +322,10 @@ func (s *eventMailSuite) testSchemaAndBoundaryAccess(t *testing.T) {
 	if invVerifyWithMail {
 		t.Fatal("events/verify.sql passed while app.mail_deliveries existed")
 	}
-	mailVerify, err := os.ReadFile("../events/mail/verify.sql")
-	check(t, err)
-	expect(t, s.mailAdmin, string(mailVerify))
+	out, err := s.cluster.Migration(t, "../events/mail", "mail").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "applied=0" {
+		t.Fatalf("recheck mail grants: %v %s", err, out)
+	}
 
 	crossCfg := s.cluster.Config("mail_worker")
 	crossCfg.Database = "invitations"
@@ -630,7 +633,7 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 	dir := t.TempDir()
 	outageAddr := freeAddress(t)
 	outageCfgPath := writeJSONFile(t, dir, "outage-mail-source.yaml", pgpeer.Config{
-		Postgres: s.cluster.Config("invitations_app"),
+		Postgres: s.cluster.Config("invitations_reader"),
 		RPC: peerapi.Config{
 			Server: service.Server{ListenOn: outageAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{

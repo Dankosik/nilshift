@@ -38,3 +38,8 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string) error {
 func CheckInboxAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return CheckAccess(ctx, pool, accessSQL)
 }
+
+func CheckRedriveAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	return CheckAccess(ctx, pool, accessSQL+`
+		AND has_column_privilege('app.inbox_quarantine', 'resolution_state', 'UPDATE')`)
+}

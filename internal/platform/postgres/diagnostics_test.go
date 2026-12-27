@@ -29,6 +29,26 @@ type syncLogBuffer struct {
 	buf bytes.Buffer
 }
 
+func TestRequiredAccessError(t *testing.T) {
+	ctx := t.Context()
+	for _, code := range []string{"42501", "42P01", "42703", "42704", "42883", "3F000", "42P10", "42804"} {
+		err := &pgconn.PgError{Code: code, Message: "private schema"}
+		if got := postgres.RequiredAccessError(ctx, err); !errors.Is(got, postgres.ErrTarget) || got.Error() != "postgres_target" {
+			t.Errorf("startup SQLSTATE %s returned %v", code, got)
+		}
+	}
+	for _, err := range []error{nil, pgconn.ErrConnClosed, context.DeadlineExceeded, &pgconn.PgError{Code: "55P03"}} {
+		if got := postgres.RequiredAccessError(ctx, err); !errors.Is(got, err) {
+			t.Errorf("unexpected classification %v for %v", got, err)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if got := postgres.RequiredAccessError(canceled, &pgconn.PgError{Code: "42501"}); !errors.Is(got, context.Canceled) {
+		t.Fatal("cancellation lost to driver error")
+	}
+}
+
 func (b *syncLogBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

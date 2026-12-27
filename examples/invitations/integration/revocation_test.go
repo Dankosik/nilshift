@@ -21,6 +21,9 @@ import (
 func TestMembershipRevocation(t *testing.T) {
 	db := startDB(t)
 	check(t, svc.CheckMembership(t.Context(), db.App))
+	if _, err := db.App.Exec(t.Context(), "UPDATE app.team_members SET can_invite=true"); !postgres.IsInsufficientPrivilege(err) {
+		t.Fatalf("membership lock privilege admitted a permission change: %v", err)
+	}
 	for _, tc := range []struct {
 		name        string
 		revoke      string

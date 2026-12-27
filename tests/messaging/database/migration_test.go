@@ -405,6 +405,20 @@ func TestPlatformSnapshots(t *testing.T) {
 		}
 		sql(t, admin, "REVOKE "+drift+" FROM service_app")
 	}
+	for _, drift := range []struct{ breakSQL, repairSQL string }{
+		{"ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT", "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at SET DEFAULT clock_timestamp()"},
+		{"ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey, ADD PRIMARY KEY (tenant_id, operation, idempotency_key)", "ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey, ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)"},
+		{"ALTER TABLE app.inbox DROP CONSTRAINT inbox_pkey, ADD PRIMARY KEY (event_id)", "ALTER TABLE app.inbox DROP CONSTRAINT inbox_pkey, ADD PRIMARY KEY (logical_consumer, event_id)"},
+		{"ALTER TABLE app.inbox_quarantine RENAME COLUMN stream_sequence TO seq", "ALTER TABLE app.inbox_quarantine RENAME COLUMN seq TO stream_sequence"},
+		{"ALTER TABLE app.inbox_quarantine RENAME COLUMN original_payload TO body", "ALTER TABLE app.inbox_quarantine RENAME COLUMN body TO original_payload"},
+		{"DROP INDEX app.identity_sessions_logout", "CREATE INDEX identity_sessions_logout ON app.identity_sessions (issuer, client_id, sid)"},
+	} {
+		sql(t, admin, drift.breakSQL)
+		if n, err := migrate.Run(t.Context(), o); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
+			t.Errorf("accepted schema drift %s: applied=%d err=%v", drift.breakSQL, n, err)
+		}
+		sql(t, admin, drift.repairSQL)
+	}
 	if n, err := migrate.Run(t.Context(), o); n != 0 || err != nil {
 		t.Fatalf("repeat: applied=%d err=%v", n, err)
 	}

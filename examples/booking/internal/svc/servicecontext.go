@@ -2,12 +2,9 @@ package svc
 
 import (
 	"context"
-	"errors"
 	"uuid"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
@@ -47,26 +44,16 @@ func NewReservations(extra *proc.Scope, pool *pgxpool.Pool, delivery *Delivery) 
 
 func (s Reservations) CheckSchema(ctx context.Context) error {
 	_, err := s.Pool.Exec(ctx, "EXPLAIN "+insertReservationSQL, nil, nil, nil, nil)
-	return targetAccessError(err)
+	return postgres.RequiredAccessError(ctx, err)
 }
 
 func (s Reservations) CheckAccess(ctx context.Context) error {
 	if _, err := s.Pool.Exec(ctx, ReservationProjection+" FOR UPDATE OF m"); err != nil {
-		return targetAccessError(err)
+		return postgres.RequiredAccessError(ctx, err)
 	}
-	return targetAccessError(postgres.CheckPredicate(ctx, s.Pool, `SELECT NOT pg_is_in_recovery()
+	return postgres.RequiredAccessError(ctx, postgres.CheckPredicate(ctx, s.Pool, `SELECT NOT pg_is_in_recovery()
 		AND NOT current_setting('transaction_read_only')::boolean
 		AND has_table_privilege('reservations', 'INSERT')`))
-}
-
-func targetAccessError(err error) error {
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok {
-		switch pg.Code {
-		case pgerrcode.InsufficientPrivilege, pgerrcode.InvalidColumnReference, pgerrcode.UndefinedColumn, pgerrcode.UndefinedObject, pgerrcode.UndefinedFunction, pgerrcode.UndefinedTable:
-			return postgres.ErrTarget
-		}
-	}
-	return err
 }
 
 type ServiceContext struct {

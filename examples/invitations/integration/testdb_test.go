@@ -225,14 +225,14 @@ type testDB struct {
 	App, Admin *pgxpool.Pool
 }
 
-func migrateInvitations(t *testing.T, cluster *pgtest.Cluster, input migrate.Input, want int) {
+func migrateInvitations(t *testing.T, cluster *pgtest.Cluster, want int) {
 	t.Helper()
-	applied, err := migrate.Run(t.Context(), migrate.Options{
+	applied, err := migrate.Run(t.Context(), migrate.WithReceipts(migrate.Options{
 		Owner:  "invitations",
 		Roles:  []string{"app"},
-		Base:   input,
+		Base:   invitations.Migrations(),
 		Config: cluster.Config("invitations_migrator"),
-	})
+	}))
 	check(t, err)
 	if applied != want {
 		t.Fatalf("applied %d migrations, want %d", applied, want)
@@ -243,7 +243,7 @@ func startDB(t *testing.T) *testDB {
 	t.Helper()
 	cluster := pgtest.Start(t)
 	cluster.Prepare(t, "invitations", "app")
-	migrateInvitations(t, cluster, invitations.Migrations(), 2)
+	migrateInvitations(t, cluster, 2)
 	return openDB(t, cluster)
 }
 

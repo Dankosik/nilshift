@@ -35,17 +35,12 @@ func (inv Invitations) db() postgres.Operation {
 }
 
 func (inv Invitations) CheckSchema(ctx context.Context) error {
-	return inv.observer().CheckPredicate(ctx, "schema", `SELECT count(*) = 22 FROM pg_catalog.pg_attribute
+	err := inv.observer().CheckPredicate(ctx, "schema", `SELECT `+postgres.ReceiptShapeSQL+` AND count(*) = 13 FROM pg_catalog.pg_attribute
 		WHERE attnotnull AND NOT attisdropped AND CASE attrelid
 		WHEN 'app.invitations'::regclass THEN
 			(attname IN ('id', 'team_id', 'created_by') AND atttypid = 'uuid'::regtype)
 			OR (attname = 'email' AND atttypid = 'text'::regtype)
 			OR (attname = 'access_revoked' AND atttypid = 'boolean'::regtype)
-		WHEN 'app.request_receipt'::regclass THEN
-			(attname IN ('tenant_id', 'principal_id', 'idempotency_key') AND atttypid = 'uuid'::regtype)
-			OR (attname = 'operation' AND atttypid = 'text'::regtype)
-			OR (attname IN ('http_status', 'response_version', 'comparison_version') AND atttypid = 'bigint'::regtype)
-			OR (attname IN ('intent', 'response') AND atttypid = 'jsonb'::regtype)
 		WHEN 'app.invitation_accounts'::regclass THEN
 			(attname IN ('issuer', 'subject') AND atttypid = 'text'::regtype)
 			OR (attname = 'account_id' AND atttypid = 'uuid'::regtype)
@@ -53,6 +48,7 @@ func (inv Invitations) CheckSchema(ctx context.Context) error {
 			(attname IN ('team_id', 'account_id') AND atttypid = 'uuid'::regtype)
 			OR (attname IN ('active', 'can_invite', 'can_read_invitations') AND atttypid = 'boolean'::regtype)
 		END`)
+	return postgres.RequiredAccessError(ctx, err)
 }
 
 func (inv Invitations) CheckStoreAccess(ctx context.Context) error {

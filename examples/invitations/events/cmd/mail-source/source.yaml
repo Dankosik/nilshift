@@ -3,8 +3,8 @@
 Postgres:
   Address: postgres.test:5432
   Database: invitations
-  User: invitations_app
-  PasswordFile: /config/password
+  User: invitations_reader
+  PasswordFile: /config/reader_password
   CAFile: /config/ca.crt
   MaxConns: 4
 # Internal gRPC server: authenticates callers by mTLS client cert DNS SAN listed in AllowedPeers.

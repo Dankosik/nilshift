@@ -19,7 +19,6 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -309,28 +308,76 @@ func TestInvitationsDatabase(t *testing.T) {
 	t.Run("beforeCommit", s.testBeforeCommit)
 	t.Run("reserves", s.testReserves)
 	t.Run("readOnly", s.testReadOnly)
-	t.Run("mailSourceDiagnostics", s.testMailSourceDiagnostics)
 	t.Run("phaseDurations", s.testPhaseDurations)
 	t.Run("ownership", s.testOwnership)
 }
 
-func (s *invitationsDBSuite) testMailSourceDiagnostics(t *testing.T) {
-	s.site.exec(t, "REVOKE SELECT (email) ON app.invitations FROM invitations_app")
-	s.cleanupAdmin(t, "GRANT SELECT (email) ON app.invitations TO invitations_app")
-	before := s.logs.String()
-	err := s.inv.CheckMailSource(t.Context())
-	_, readErr := s.inv.MailSource(t.Context(), uuid.NewV7().String())
-	s.site.exec(t, "GRANT SELECT (email) ON app.invitations TO invitations_app")
+func TestMailSourceReader(t *testing.T) {
+	cluster := pgtest.Start(t)
+	provisionDelivery(t, cluster, "../events")
+	cluster.ProvisionReader(t, "invitations", "invitation_mail_source")
+	admin := connectConn(t, cluster.AdminDSN("invitations"))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	pool, err := postgres.NewReaderPool(ctx, "invitations", cluster.Config("invitations_reader"))
+	check(t, err)
+	defer pool.Close()
+	inv := svc.Invitations{DB: pool}
+	logs := captureLogs(t)
+	check(t, postgres.CheckReaderAccess(ctx, pool, "invitation_mail_source"))
+	check(t, inv.CheckMailSource(ctx))
+	id := uuid.NewV7().String()
+	app := openPool(t, "invitations", cluster.Config("invitations_app"))
+	_, err = app.Exec(ctx, "INSERT INTO app.invitations (team_id,id,created_by,email) VALUES (gen_random_uuid(),$1,gen_random_uuid(),'mail@example.test')", id)
+	check(t, err)
+	src, err := inv.MailSource(ctx, id)
+	if err != nil || src.ID != id || src.Email != "mail@example.test" || src.AccessRevoked {
+		t.Fatalf("active invitation unavailable: %v", err)
+	}
+	_, err = admin.Exec(ctx, "UPDATE app.invitations SET access_revoked=true WHERE id=$1", id)
+	check(t, err)
+	src, err = inv.MailSource(ctx, id)
+	if err != nil || !src.AccessRevoked || src.Email != "" {
+		t.Fatalf("revoked recipient was not withheld: %v", err)
+	}
+	for _, query := range []string{
+		"SELECT email FROM app.invitations",
+		"SELECT response FROM app.request_receipt",
+		"SELECT args FROM app.river_job",
+		"UPDATE app.invitation_mail_source SET access_revoked=false",
+		"DELETE FROM app.invitation_mail_source",
+		"CREATE TABLE app.unexpected(id int)",
+	} {
+		if _, err := pool.Exec(ctx, query); !postgres.IsInsufficientPrivilege(err) {
+			t.Errorf("expected permission denial for %s: %v", query, err)
+		}
+	}
+	out, err := cluster.Migration(t, "../events", "invitations").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "applied=0" {
+		t.Fatalf("recheck after reader deployment: %v %s", err, out)
+	}
+	_, err = admin.Exec(ctx, "GRANT SELECT(email) ON app.invitations TO invitations_reader")
+	check(t, err)
+	if !errors.Is(postgres.CheckReaderAccess(ctx, pool, "invitation_mail_source"), postgres.ErrTarget) {
+		t.Fatal("reader accepted a direct table grant")
+	}
+	_, err = admin.Exec(ctx, "REVOKE SELECT(email) ON app.invitations FROM invitations_reader; REVOKE SELECT ON app.invitation_mail_source FROM invitations_reader")
+	check(t, err)
+	before := logs.String()
+	err = inv.CheckMailSource(ctx)
+	_, readErr := inv.MailSource(ctx, id)
+	_, grantErr := admin.Exec(ctx, "GRANT SELECT ON app.invitation_mail_source TO invitations_reader")
+	check(t, grantErr)
 	if !errors.Is(readErr, svc.ErrDependencyUnavailable) || errors.Is(readErr, svc.ErrSourceUnavailable) {
 		t.Fatalf("mail data read = %v, want database dependency failure", readErr)
 	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != "42501" {
+	if !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("mail source access error = %v", err)
 	}
-	assertPoolDiagnostic(t, strings.TrimPrefix(s.logs.String(), before), "ready", "unavailable", "42501", 1, 0)
-	before = s.logs.String()
-	check(t, s.inv.CheckMailSource(t.Context()))
-	assertPoolDiagnostic(t, strings.TrimPrefix(s.logs.String(), before), "ready", "ok", "none", 1, 0)
+	assertPoolDiagnostic(t, strings.TrimPrefix(logs.String(), before), "ready", "unavailable", "42501", 8, 0)
+	before = logs.String()
+	check(t, inv.CheckMailSource(ctx))
+	assertPoolDiagnostic(t, strings.TrimPrefix(logs.String(), before), "ready", "ok", "none", 8, 0)
 }
 
 func (s *invitationsDBSuite) testAcquire(t *testing.T) {

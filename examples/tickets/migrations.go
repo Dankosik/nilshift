@@ -14,11 +14,11 @@ var migrationFiles embed.FS
 var verifySQL string
 
 func Migrations() migrate.Options {
-	return migrate.Options{
+	return migrate.WithReceipts(migrate.Options{
 		Owner:           "tickets",
 		Roles:           []string{"app", "worker"},
 		Base:            migrate.Input{FS: migrationFiles, VerifySQL: migrate.RuntimeRolesSQL + verifySQL},
 		River:           jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL, migrate.VerifyReceiptSQL},
-	}
+		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL},
+	})
 }

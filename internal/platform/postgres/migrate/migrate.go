@@ -45,7 +45,7 @@ type Plan struct {
 }
 
 func (o Options) Plan() (Plan, error) {
-	if err := validRoles(o.Roles, o.River != nil); err != nil {
+	if err := o.validateProfile(); err != nil {
 		return Plan{}, err
 	}
 	sources, err := o.collectSources()
@@ -122,7 +122,7 @@ func errorCode(err error) string {
 func Run(ctx context.Context, o Options) (applied int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := validRoles(o.Roles, o.River != nil); err != nil {
+	if err := o.validateProfile(); err != nil {
 		return 0, err
 	}
 	sources, err := o.collectSources()

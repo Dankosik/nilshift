@@ -15,3 +15,13 @@ func AppProducer(owner string, base, extra migrate.Input) migrate.Options {
 		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL, VerifyMailWithAppEnqueueSQL},
 	}
 }
+
+func WorkerProducer(owner string, base migrate.Input) migrate.Options {
+	return migrate.Options{
+		Owner:           owner,
+		Roles:           []string{"worker"},
+		Base:            base,
+		River:           jobsmigrate.Apply,
+		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL, VerifyMailWithWorkerEnqueueSQL},
+	}
+}

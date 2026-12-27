@@ -14,10 +14,10 @@ var migrations embed.FS
 var verifySQL string
 
 func Migrations() migrate.Options {
-	return migrate.Options{
+	return migrate.WithReceipts(migrate.Options{
 		Owner: "attachments", Roles: []string{"app", "worker"},
 		Base:            migrate.Input{FS: migrations, VerifySQL: verifySQL},
 		River:           jobsmigrate.Apply,
 		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL},
-	}
+	})
 }
