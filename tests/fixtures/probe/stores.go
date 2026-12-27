@@ -97,7 +97,7 @@ func DisplayACL(passwords map[string][]byte) string {
 	var acl strings.Builder
 	acl.WriteString("user default off\n")
 	for _, owner := range slices.Sorted(maps.Keys(passwords)) {
-		fmt.Fprintf(&acl, "user %s_display on #%x ~local:%s:display:* -@all +get +set +del\n", owner, sha256.Sum256(passwords[owner]), owner)
+		fmt.Fprintf(&acl, "user %s_display on #%x ~local:%s:display:* -@all +get +set\n", owner, sha256.Sum256(passwords[owner]), owner)
 	}
 	return acl.String()
 }

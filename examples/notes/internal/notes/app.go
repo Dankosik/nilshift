@@ -33,7 +33,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, _ *proc.S
 		api.OperationRenameNote: s.writes.Route(),
 	})
 	return bearerapi.Checks{
-		Schema: func(ctx context.Context) error { return postgres.CheckPredicate(ctx, pool, schema.VerifySQL) },
+		Schema: func(ctx context.Context) error { return postgres.CheckAccess(ctx, pool, schema.VerifySQL) },
 		Access: s.notes.Check,
 	}, nil
 }

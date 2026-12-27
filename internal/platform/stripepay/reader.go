@@ -20,14 +20,6 @@ type Reader struct {
 	accountID string
 }
 
-func (c *ReconcileConfig) loadReadKey() (stripeclient.Key, error) {
-	return stripeclient.LoadReadKey(stripehook.Source{AccountID: c.AccountID}, c.ReadKeyFile)
-}
-
-func (c *ReconcileConfig) Reader(ctx context.Context, transport http.RoundTripper) (*Reader, error) {
-	return NewReader(ctx, stripehook.Source{AccountID: c.AccountID}, c.ReadKeyFile, transport)
-}
-
 func NewReader(ctx context.Context, source stripehook.Source, readKeyFile string, transport http.RoundTripper) (*Reader, error) {
 	key, err := stripeclient.LoadReadKey(source, readKeyFile)
 	if err != nil {
@@ -43,6 +35,8 @@ func openReader(ctx context.Context, key stripeclient.Key, accountID string, tra
 	}
 	return &Reader{client: client, accountID: accountID}, nil
 }
+
+func (r *Reader) AccountID() string { return r.accountID }
 
 func (r *Reader) CloseIdleConnections() { r.client.CloseIdleConnections() }
 

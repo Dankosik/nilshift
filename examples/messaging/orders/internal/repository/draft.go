@@ -96,6 +96,17 @@ func (s Store) draftDB() postgres.Operation {
 	})
 }
 
+func draftWriteError(err error) error {
+	switch {
+	case errors.Is(err, postgres.ErrCommitUnknown):
+		return errors.Join(ErrUnknown, err)
+	case errors.Is(err, postgres.ErrCommitAborted):
+		return errors.Join(ErrUnavailable, err)
+	default:
+		return err
+	}
+}
+
 func (s Store) Lookup(ctx context.Context, req Request) (Response, bool, error) {
 	readCtx, cancel := budget.OperationContext(ctx, draftReadTimeout)
 	defer cancel()
@@ -159,20 +170,7 @@ func (s Store) Save(ctx context.Context, req Request) (Response, idempotency.Out
 	got, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (draftWriteOutcome, bool, error) {
 		return saveDraftTx(ctx, tx, s.Inserter, req)
 	})
-	return got.resp, got.outcome, draftWriteError(CreateOperation, err)
-}
-
-func draftWriteError(operation string, err error) error {
-	switch {
-	case errors.Is(err, postgres.ErrCommitUnknown):
-		return errors.Join(ErrUnknown, err)
-	case errors.Is(err, postgres.ErrCommitAborted):
-		if operation == CancelOperation && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-			return err
-		}
-		return errors.Join(ErrUnavailable, err)
-	}
-	return err
+	return got.resp, got.outcome, draftWriteError(err)
 }
 
 func saveDraftTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], req Request) (draftWriteOutcome, bool, error) {

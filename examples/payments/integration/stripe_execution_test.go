@@ -30,12 +30,35 @@ import (
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/stripepay"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
 const stripeAccount = "acct_Execution"
+
+func assembleStripe[C any](t *testing.T, pool *pgxpool.Pool, config C, command jobs.Command[C]) (*jobs.Registry, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), command.StartupTimeout)
+	defer cancel()
+	var registry *jobs.Registry
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		assemble, err := command.Prepare(ctx, config, life)
+		if err != nil {
+			return err
+		}
+		registry, err = assemble(ctx, pool, life)
+		return err
+	})
+	t.Cleanup(func() {
+		resources.Stop()
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		check(t, resources.Close(cleanup))
+	})
+	return registry, err
+}
 
 func TestStripeProfile(t *testing.T) {
 	ctx := t.Context()
@@ -155,7 +178,7 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 	})
 	keyFile := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(keyFile, []byte("rk_test_write"), 0o600))
-	registry, err := stripepay.Worker(ctx, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}, transport, payworker.LocalSettlement())
+	registry, err := assembleStripe(t, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}, stripepay.WorkerCommand(payworker.LocalSettlement(), transport))
 	check(t, err)
 	exec := func(query string) {
 		t.Helper()
@@ -175,6 +198,16 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
                         AND NOT EXISTS(SELECT FROM app.payment_facts) FROM app.river_job WHERE args->>'payment_id'=$1`, spec.PaymentID, tries)
 		if change != "" {
 			exec(change)
+		}
+		if tries == 3 {
+			var resumable bool
+			check(t, admin.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.stripe_intents i
+                JOIN app.stripe_dispatch d USING(payment_id) JOIN app.payments p USING(payment_id)
+                WHERE payment_id=$1 AND intent_id='pi_created' AND d.confirm_authorized_at IS NULL
+                AND d.stop_reason IS NULL AND p.dispatch_count=0 AND p.status='uncertain')`, spec.PaymentID).Scan(&resumable))
+			if !resumable {
+				t.Fatal("failed confirmation authorization lost the unconfirmed intent")
+			}
 		}
 		check(t, postgres.Transact(ctx, app, func(tx pgx.Tx) error {
 			_, err := client.InsertTx(ctx, tx, payenqueue.StripeArgs{PaymentID: spec.PaymentID}, &river.InsertOpts{MaxAttempts: 1, Queue: payenqueue.StripeQueue})
@@ -231,7 +264,7 @@ func verifySeparateDatabase(t *testing.T, c *pgtest.Cluster, spec payenqueue.Spe
 	transport := stripeTransport(t, func(http.ResponseWriter, *http.Request) { t.Error("wrong database reached Stripe") })
 	key := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(key, []byte("rk_test_write"), 0o600))
-	if _, err := stripepay.Worker(ctx, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: key}, transport, payworker.LocalSettlement()); err == nil {
+	if _, err := assembleStripe(t, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: key}, stripepay.WorkerCommand(payworker.LocalSettlement(), transport)); err == nil {
 		t.Fatal("Stripe worker admitted to demo")
 	}
 	for _, pair := range [][2]string{{"payments", "paystripe_worker"}, {"paystripe", "payments_worker"}} {
@@ -307,7 +340,6 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 			return err
 		}))
 	}
-	bind(spec.PaymentID, "pi_race")
 	expired, aged, disputed := start(), start(), start()
 	bind(expired, "pi_expired")
 	exec("UPDATE app.payments SET pay_by=now(), payment_token=NULL WHERE payment_id=$1", expired)
@@ -332,7 +364,8 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	bind(action.PaymentID, "pi_action")
 	exec("UPDATE app.river_job SET max_attempts=1")
 	exec("ALTER TABLE app.payment_facts ADD CONSTRAINT lost_local_commit CHECK(false) NOT VALID")
-	var posts, reads atomic.Int32
+	var creates, posts, reads atomic.Int32
+	firstCreating := make(chan struct{})
 	confirming := make(chan struct{})
 	observed := make(chan struct{})
 	release := make(chan struct{})
@@ -341,6 +374,22 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/account":
 			_, _ = w.Write([]byte(`{"object":"account","id":"acct_Execution"}`))
+		case "POST /v1/payment_intents":
+			if r.Header.Get("Idempotency-Key") != "create:"+spec.PaymentID || r.FormValue("confirm") != "false" {
+				t.Error("concurrent creation changed identity or requested confirmation")
+			}
+			if creates.Add(1) == 1 {
+				close(firstCreating)
+				select {
+				case <-confirming:
+				case <-release:
+					return
+				case <-r.Context().Done():
+					t.Error("second executor did not confirm")
+					return
+				}
+			}
+			_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_race","amount":2500,"currency":"usd","amount_received":0,"livemode":false,"confirmation_method":"manual","capture_method":"automatic","status":"requires_payment_method"}`))
 		case "POST /v1/payment_intents/pi_race/confirm":
 			if posts.Add(1) != 1 {
 				t.Error("confirmed twice")
@@ -375,19 +424,19 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	keyFile := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(keyFile, []byte("rk_test_write"), 0o600))
 	cfg := stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}
-	if _, err := stripepay.Worker(ctx, worker, cfg, transport, payworker.LocalSettlement()); err == nil {
+	if _, err := assembleStripe(t, worker, cfg, stripepay.WorkerCommand(payworker.LocalSettlement(), transport)); err == nil {
 		t.Fatal("events without publication allowed")
 	}
-	registry, err := stripepay.Worker(ctx, worker, cfg, transport, outcome.Settlement())
+	registry, err := assembleStripe(t, worker, cfg, stripepay.WorkerCommand(outcome.Settlement(), transport))
 	check(t, err)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, worker, registry) })
 	select {
-	case <-confirming:
+	case <-firstCreating:
 		again()
 	case <-done:
-		t.Fatalf("worker stopped before confirming: %v", wait())
+		t.Fatalf("worker stopped before creation: %v", wait())
 	case <-time.After(15 * time.Second):
-		t.Fatal("missing confirmation")
+		t.Fatal("missing creation")
 	}
 	awaitSQLOrDone(t, ctx, admin, done, wait, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=6 AND bool_and(state IN ('completed','cancelled','discarded'))
         FROM app.river_job WHERE queue='stripe_payments'`)
@@ -400,8 +449,8 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
         AND (SELECT stop_reason='requires_action' FROM app.stripe_dispatch WHERE payment_id=$4)
         AND (SELECT dispatch_count=1 AND status='uncertain' FROM app.payments WHERE payment_id=$5)`,
 		expired, aged, disputed, action.PaymentID, spec.PaymentID).Scan(&held))
-	if !held || posts.Load() != 1 || reads.Load() != 1 {
-		t.Fatalf("lost hold or duplicate confirm: held=%v POST=%d GET=%d", held, posts.Load(), reads.Load())
+	if !held || creates.Load() != 2 || posts.Load() != 1 || reads.Load() != 1 {
+		t.Fatalf("lost hold or duplicate confirm: held=%v create=%d confirm=%d GET=%d", held, creates.Load(), posts.Load(), reads.Load())
 	}
 	exec("ALTER TABLE app.payment_facts DROP CONSTRAINT lost_local_commit")
 	again()

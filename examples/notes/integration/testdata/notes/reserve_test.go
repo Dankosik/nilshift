@@ -81,8 +81,6 @@ func expectRefusal(t *testing.T, ctx context.Context, pool *pgxpool.Pool, view *
 func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *observedCache, id int64) {
 	t.Helper()
 	first, second := testView(t, e.notes, cache), testView(t, e.notes, cache)
-	e.notes.Invalidate = first.Invalidate
-	defer func() { e.notes.Invalidate = nil }()
 
 	before := e.reads(t, ctx)
 	leader, cancel := context.WithCancel(ctx)
@@ -254,7 +252,6 @@ func (e *previewEnv) singleRelease(t *testing.T, ctx context.Context, editor sto
 	if note, err := view.Get(ctx, 142); err != nil || note != e.before {
 		t.Fatal("SET retained the source slot")
 	}
-	editor.Invalidate = cached.Invalidate
 	edit := notes.Edit{ID: 143, Expected: 1, Op: [16]byte{143}, Title: "confirmed"}
 	if result, err := editor.Rename(ctx, alice, edit); err != nil || result != (notes.EditResult{Changed: true, Revision: 2}) {
 		t.Fatalf("write during SET: %+v, %v", result, err)

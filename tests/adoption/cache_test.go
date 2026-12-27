@@ -150,7 +150,6 @@ Telemetry:
 	t.Run("deniedWrites", func(t *testing.T) {
 		l.probe(t, "TestCacheWriteFailure")
 		requireCacheFailure(t, a, "set", "denied", "permission")
-		requireCacheFailure(t, b, "del", "denied", "permission")
 	})
 	t.Run("commitLoss", func(t *testing.T) { l.disconnect(t, "TestCacheCommitLoss") })
 	t.Run("preview", func(t *testing.T) {
@@ -280,7 +279,7 @@ func TestCacheAdoption(t *testing.T) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/valkey.conf"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
-	for _, pkg := range []string{"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "redis", "telemetry", "sharedread", "valkeyview", "proc", "managedhttp", "internal/httpassembly"} {
+	for _, pkg := range []string{"endpoint", "httpclient", "regfile", "service", "secretfile", "tlsroots", "web", "redis", "telemetry", "sharedread", "valkeyview", "proc", "managedhttp", "internal/httpassembly"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	for _, sub := range [][]string{{"cmd", "display"}, {"internal", "display"}, {"internal", "title"}} {
@@ -302,7 +301,7 @@ func TestCacheAdoption(t *testing.T) {
 	})
 	result := adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/redis/...", "./internal/platform/sharedread", "./internal/platform/valkeyview", "./services/notes/..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientRejectsInvalidConfig"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestNewClientAppliesCustomTimeouts"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/redis", Test: "TestTransportOverridesRejected"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/notes/internal/display", Test: "TestDisplayCacheFailureSignals"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/sharedread", Test: "TestAdmissionAfterCancellation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/sharedread", Test: "TestCanceledSubscribers"},

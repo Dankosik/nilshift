@@ -99,7 +99,10 @@ func (s Store) Cancel(parent context.Context, req CancelRequest) (CancelResponse
 			return replayCancel(ctx, db, req, saved)
 		},
 	})
-	return response, outcome, draftWriteError(CancelOperation, err)
+	if errors.Is(err, postgres.ErrCommitAborted) && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return response, outcome, err
+	}
+	return response, outcome, draftWriteError(err)
 }
 
 func (req CancelRequest) cancelTx(ctx context.Context, tx pgx.Tx, candResp CancelResponse) error {

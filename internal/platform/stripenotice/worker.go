@@ -84,19 +84,9 @@ func (w worker) block(ctx context.Context, job *river.Job[ingest.Args], reason, 
 }
 
 func (w worker) apply(ctx context.Context, tx pgx.Tx, job *river.Job[ingest.Args], n stripe.Notice, b stripepay.Binding, result payworker.ChargeResult) (ingest.Decision, error) {
-	waiting := awaitingSuccess(n, result)
-	terminal := func(d ingest.Decision) (ingest.Decision, error) {
-		if waiting {
-			if err := ingest.CheckAttemptTx(ctx, tx, job); err != nil {
-				return ingest.Decision{}, err
-			}
-		}
-		return d, nil
-	}
-
 	current, err := stripepay.Lookup(ctx, tx, w.source, n.PaymentIntentID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && current != b) {
-		return terminal(ingest.Blocked("binding_changed", b.PaymentID))
+		return ingest.Blocked("binding_changed", b.PaymentID), nil
 	}
 	if err != nil {
 		return ingest.Decision{}, err
@@ -108,21 +98,21 @@ func (w worker) apply(ctx context.Context, tx pgx.Tx, job *river.Job[ingest.Args
 	receiptOutcome := d.Kind
 	switch d.Kind {
 	case payworker.DecisionConflict, payworker.DecisionBlocked:
-		return terminal(ingest.Blocked("payment_dispute", b.PaymentID))
+		return ingest.Blocked("payment_dispute", b.PaymentID), nil
 	case payworker.DecisionAlreadyApplied:
 		if n.Type == stripe.EventProcessing {
 			receiptOutcome = payworker.DecisionStale
 		}
 	case payworker.DecisionApplied:
-		if waiting {
+		if awaitingSuccess(n, result) {
 			if job.Attempt < job.MaxAttempts {
 				return ingest.RetryAfterCommit(payworker.ErrUnconfirmed), nil
 			}
-			return terminal(ingest.Blocked("status_unconfirmed", b.PaymentID))
+			return ingest.Blocked("status_unconfirmed", b.PaymentID), nil
 		}
 	case payworker.DecisionStale:
 	default:
 		return ingest.Decision{}, payworker.ErrUnconfirmed
 	}
-	return terminal(ingest.Completed(string(receiptOutcome), cmp.Or(d.EventID, b.PaymentID)))
+	return ingest.Completed(string(receiptOutcome), cmp.Or(d.EventID, b.PaymentID)), nil
 }

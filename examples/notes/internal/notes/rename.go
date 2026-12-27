@@ -52,22 +52,8 @@ func (n Notes) Rename(parent context.Context, who Identity, edit Edit) (EditResu
 		if result.Changed {
 			outcome = idempotency.OutcomeCreated
 		}
-		return result, outcome, err
+		return result, outcome, commitFailure(err)
 	})
-	switch {
-	case errors.Is(err, postgres.ErrCommitUnknown):
-		return EditResult{}, errors.Join(ErrOutcomeUnknown, err)
-	case errors.Is(err, postgres.ErrCommitAborted):
-		if _, serverError := errors.AsType[*pgconn.PgError](err); serverError {
-			return EditResult{}, errors.Join(ErrUnavailable, err)
-		}
-		if !errors.Is(err, context.DeadlineExceeded) {
-			return EditResult{}, errors.Join(ErrAborted, err)
-		}
-	}
-	if err == nil && result.Changed && n.Invalidate != nil {
-		n.Invalidate(op, edit.ID)
-	}
 	return result, err
 }
 
@@ -139,4 +125,20 @@ func commandFailure(ctx context.Context, err error) error {
 	default:
 		return err
 	}
+}
+
+func commitFailure(err error) error {
+	if errors.Is(err, postgres.ErrCommitUnknown) {
+		return errors.Join(ErrOutcomeUnknown, err)
+	}
+	if !errors.Is(err, postgres.ErrCommitAborted) {
+		return err
+	}
+	if _, serverError := errors.AsType[*pgconn.PgError](err); serverError {
+		return errors.Join(ErrUnavailable, err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return errors.Join(ErrAborted, err)
 }

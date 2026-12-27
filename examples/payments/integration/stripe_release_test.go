@@ -106,7 +106,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	key := filepath.Join(t.TempDir(), "executor")
 	check(t, os.WriteFile(key, []byte("rk_test_executor"), 0o600))
 	cfg := stripepay.WorkerConfig{AccountID: f.source.AccountID, WriteKeyFile: key}
-	executor, err := stripepay.Worker(ctx, f.worker, cfg, transport, publish)
+	executor, err := assembleStripe(t, f.worker, cfg, stripepay.WorkerCommand(publish, transport))
 	check(t, err)
 	if events {
 		_, err = f.db.Exec(ctx, "UPDATE app.river_job SET max_attempts=1 WHERE queue='stripe_payments'")
@@ -206,7 +206,7 @@ func (f *webhookFlow) finishBacklog(t *testing.T, publish payworker.SettlementPl
 		stripeReply(w, "succeeded", "ch_release")
 	})
 	cfg := stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: f.readKey}
-	reader, err := stripenotice.Register(ctx, f.worker, cfg, transport, publish)
+	reader, err := assembleStripe(t, f.worker, cfg, stripenotice.Command(publish, transport))
 	check(t, err)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, reader) })
 	awaitSQLOrDone(t, ctx, f.db, done, wait, 20*time.Second, 25*time.Millisecond,

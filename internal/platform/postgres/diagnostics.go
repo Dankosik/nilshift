@@ -189,12 +189,6 @@ func (o Observer) CheckAccess(ctx context.Context, phase, query string, args ...
 	return o.Observe(ctx, phase, start, err)
 }
 
-func (o Observer) CheckPredicate(ctx context.Context, phase, query string) error {
-	start := time.Now()
-	err := CheckPredicate(ctx, o.Pool, query)
-	return o.Observe(ctx, phase, start, err)
-}
-
 func (o Observer) Observe(ctx context.Context, phase string, start time.Time, err error) error {
 	return o.observe(ctx, phase, time.Since(start), err)
 }
@@ -230,6 +224,13 @@ var dbMetrics = otelmetric.Bind(dbScopeName, func(meter metric.Meter) (operation
 	return operationMetrics{operations, duration, commits}, errors.Join(opsErr, durationErr, commitErr)
 })
 
+func recordCommit(ctx context.Context, err error) {
+	_, outcome, _ := TechnicalOutcome(ctx, err)
+	if metrics, bindErr := dbMetrics(); bindErr == nil {
+		metrics.commits.Add(ctx, 1, metric.WithAttributes(attribute.String("db.outcome", outcome)))
+	}
+}
+
 func (o Observer) emit(ctx context.Context, phase string, elapsed time.Duration, outcome, cause string) {
 	if o.Pool == nil {
 		return
@@ -242,9 +243,6 @@ func (o Observer) emit(ctx context.Context, phase string, elapsed time.Duration,
 	))
 	metrics.operations.Add(ctx, 1, attrs)
 	metrics.duration.Record(ctx, elapsed.Seconds(), attrs)
-	if phase == commitPhase {
-		metrics.commits.Add(ctx, 1, metric.WithAttributes(attribute.String("db.outcome", outcome)))
-	}
 	if o.Message == "" {
 		return
 	}

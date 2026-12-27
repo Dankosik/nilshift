@@ -59,7 +59,7 @@ func (h *cacheHook) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 			c.SetErr(err)
 			return err
 		}
-		if (cmd.Name() == "set" || cmd.Name() == "del") && h.onWriteCtx != nil {
+		if cmd.Name() == "set" && h.onWriteCtx != nil {
 			h.onWriteCtx(ctx)
 		}
 		h.mu.Lock()
@@ -100,15 +100,6 @@ func (h *cacheHook) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 				}
 			}
 			c.SetVal("OK")
-			return nil
-		case *goredis.IntCmd:
-			key, _ := c.Args()[1].(string)
-			var removed int64
-			if _, ok := h.values[key]; ok {
-				delete(h.values, key)
-				removed = 1
-			}
-			c.SetVal(removed)
 			return nil
 		default:
 			err := errors.New("unexpected command")
@@ -277,19 +268,10 @@ func TestCacheAside(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	require(canceled, card{}, context.Canceled)
-	v.Invalidate(canceled, 42)
-	require(t.Context(), want, nil, "get")
-	v.Invalidate(t.Context(), 42)
-	if got := h.takeCmds(); !slices.Equal(got, []string{"del"}) {
-		t.Fatal(got)
-	}
 	f.resources.Stop()
 	require(t.Context(), want, nil, "get")
-	f.client.Delete(t.Context(), p.SharedKey(42))
-	v.Invalidate(t.Context(), 42)
-	if len(h.takeCmds()) != 0 {
-		t.Fatal("invalidated after stopping")
-	}
+	delete(h.values, "42")
+	require(t.Context(), want, nil, "get")
 }
 
 type brokenCodec int
@@ -357,8 +339,7 @@ func TestCommandDeadlines(t *testing.T) {
 		if got, err := v.Get(t.Context(), 3); err != nil || got != (card{3, "local"}) {
 			t.Fatalf("refill: %+v, %v", got, err)
 		}
-		v.Invalidate(t.Context(), 3)
-		if got := f.hook.takeCmds(); !slices.Equal(got, []string{"get", "set", "del"}) {
+		if got := f.hook.takeCmds(); !slices.Equal(got, []string{"get", "set"}) {
 			t.Fatalf("commands: %v", got)
 		}
 	})
@@ -443,6 +424,23 @@ func TestCloseDetached(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestLookupOutageWarnings(t *testing.T) {
+	var logs bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(service.NewLogger(&logs))
+	f := setup(t)
+	v := f.view(t, projection())
+	for i, failure := range []error{os.ErrDeadlineExceeded, errors.New("private-marker"), nil, os.ErrDeadlineExceeded} {
+		f.hook.getErr = failure
+		if got, err := v.Get(t.Context(), i); err != nil || got != (card{i, "local"}) {
+			t.Fatalf("read %d: %+v, %v", i, got, err)
+		}
+	}
+	if strings.Count(logs.String(), `"msg":"valkey"`) != 2 || strings.Count(logs.String(), `"cause":"net_timeout"`) != 2 || f.hook.setCalls.Load() != 1 {
+		t.Fatal("expected one warning per outage and a single fill on recovery")
 	}
 }
 

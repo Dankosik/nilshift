@@ -26,7 +26,7 @@ func Attach(life *proc.Scope, pool *pgxpool.Pool, binding event.Binding, stream 
 	}
 	if err := life.Require(func(ctx context.Context) error {
 		observer := postgres.Observer{Pool: pool, Message: "outbox producer"}
-		return observer.CheckPredicate(ctx, "delivery", "SELECT "+enqueue.InsertAccess)
+		return observer.CheckAccess(ctx, "delivery", "SELECT "+enqueue.InsertAccess)
 	}); err != nil {
 		return nil, err
 	}
