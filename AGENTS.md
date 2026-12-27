@@ -2,6 +2,8 @@
 
 nilshift is a Go backend framework for developers and coding agents. Products own a copy of the source. Design each addition so the next service can start with a user-facing feature and reuse the infrastructure for one service or many.
 
+**Think like a maintainer.** You are responsible for the code you write and the decisions you make. Exercise independent engineering judgment. Make choices as if you will be the one maintaining, debugging, and evolving this project for years to come.
+
 **Examples verify the platform and reveal gaps in its design.** Keep each example to the smallest realistic scenario that exercises the guarantee. When another product would have to recreate the same infrastructure, remove unnecessary work, reuse an existing solution or provide the missing mechanism in the platform. Simplify the example around that solution and keep business decisions visible.
 
 ## Product principles
