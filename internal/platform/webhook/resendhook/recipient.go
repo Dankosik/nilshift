@@ -57,8 +57,20 @@ func (r *Recipients) Witness(address string) (Witness, error) {
 	return r.witness(address), nil
 }
 
+type requestV1 struct {
+	DeliveryID      string `json:"DeliveryID"`
+	From            string `json:"From"`
+	ReplyTo         string `json:"ReplyTo"`
+	To              string `json:"To"`
+	Subject         string `json:"Subject"`
+	Text            string `json:"Text"`
+	HTML            string `json:"HTML"`
+	TemplateName    string `json:"TemplateName"`
+	TemplateVersion int64  `json:"TemplateVersion"`
+}
+
 func (r *Recipients) RequestWitness(msg mail.Message) (Witness, error) {
-	data, err := json.Marshal(msg)
+	data, err := json.Marshal(requestV1(msg))
 	if err != nil {
 		return nil, ErrRecipients
 	}

@@ -122,10 +122,10 @@ func (t Tracker) recordSendReceiptTx(ctx context.Context, tx pgx.Tx, deliveryID 
 			return err
 		}
 	}
-	if err := hold(ctx, tx, deliveryID, "send_conflict"); err != nil {
+	if err := hold(ctx, tx, deliveryID, reasonSendConflict); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries SET status='cancelled',last_error_code='send_conflict',finalized_at=now()
+	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries SET status='cancelled',last_error_code='`+reasonSendConflict+`',finalized_at=now()
 		WHERE delivery_id=$1 AND status='pending'`, deliveryID)
 	return err
 }
@@ -144,6 +144,6 @@ func bind(ctx context.Context, tx pgx.Tx, id, source, emailID string) (bool, err
 
 func hold(ctx context.Context, tx pgx.Tx, id, reason string) error {
 	_, err := tx.Exec(ctx, `UPDATE app.resend_attempts SET hold_reason=$2
-		WHERE delivery_id=$1 AND hold_reason IS DISTINCT FROM 'send_conflict'`, id, reason)
+		WHERE delivery_id=$1 AND hold_reason IS DISTINCT FROM '`+reasonSendConflict+`'`, id, reason)
 	return err
 }

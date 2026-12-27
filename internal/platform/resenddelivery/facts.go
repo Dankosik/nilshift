@@ -35,6 +35,15 @@ const (
 	ReasonInvalidSourceOrProjection = "invalid_source_or_projection"
 )
 
+const (
+	reasonSendConflict      = "send_conflict"
+	reasonTagConflict       = "tag_conflict"
+	reasonRecipientConflict = "recipient_conflict"
+	reasonEmailConflict     = "email_conflict"
+	reasonAwaitingBinding   = "awaiting_binding"
+	reasonResendUnavailable = "resend_unavailable"
+)
+
 type BindingMode bool
 
 const (
@@ -45,8 +54,17 @@ const (
 type Observation struct {
 	recipients      *resendhook.Recipients
 	notice          resendhook.Delivery
-	lookupID        string
+	apiDeliveryID   string
 	bindingRecovery Decision
+}
+
+type lockedAttempt struct {
+	recipient      resendhook.Witness
+	provider       string
+	receiptEmailID string
+	holdReason     string
+	boundEmailID   string
+	delivered      bool
 }
 
 var ErrUnconfirmed = errors.New("resend_delivery_unconfirmed")
@@ -69,7 +87,7 @@ func (t Tracker) PrepareStatus(ctx context.Context, deliveryID, emailID string) 
 	return Observation{
 		recipients:      t.Recipients,
 		notice:          resendhook.Delivery{DeliveryID: deliveryID, EmailID: emailID, Recipient: w},
-		lookupID:        email.DeliveryID,
+		apiDeliveryID:   email.DeliveryID,
 		bindingRecovery: Decision{Outcome: Blocked, Reason: "missing_binding"},
 	}, nil
 }
@@ -79,7 +97,7 @@ func (t Tracker) Prepare(ctx context.Context, pool *pgxpool.Pool, sourceID strin
 		(n.DeliveryID != "" && !strict.ValidUUID(n.DeliveryID)) {
 		return Observation{}, nil
 	}
-	o := Observation{recipients: t.Recipients, notice: n, bindingRecovery: Decision{Outcome: Waiting, Reason: "awaiting_binding"}}
+	o := Observation{recipients: t.Recipients, notice: n, bindingRecovery: Decision{Outcome: Waiting, Reason: reasonAwaitingBinding}}
 	if mode == AwaitBinding {
 		return o, nil
 	}
@@ -106,16 +124,16 @@ func (t Tracker) Prepare(ctx context.Context, pool *pgxpool.Pool, sourceID strin
 	email, err := t.Retrieve(ctx, n.EmailID)
 	if err != nil {
 		if !errors.Is(err, mail.ErrPermanent) {
-			o.bindingRecovery = Decision{Outcome: Waiting, Reason: "resend_unavailable"}
+			o.bindingRecovery = Decision{Outcome: Waiting, Reason: reasonResendUnavailable}
 		}
 		return o, ctx.Err()
 	}
 	if !strict.ValidUUID(email.DeliveryID) {
 		return o, nil
 	}
-	o.lookupID = email.DeliveryID
+	o.apiDeliveryID = email.DeliveryID
 	apiRecipient, err := t.Recipients.Witness(email.Recipient)
-	if err == nil && o.lookupID == n.DeliveryID && t.Recipients.Match(recipient, apiRecipient) && t.Recipients.Match(n.Recipient, apiRecipient) {
+	if err == nil && o.apiDeliveryID == n.DeliveryID && t.Recipients.Match(recipient, apiRecipient) && t.Recipients.Match(n.Recipient, apiRecipient) {
 		o.bindingRecovery = Decision{Outcome: Ready}
 	}
 	return o, nil
@@ -133,7 +151,7 @@ func (o Observation) AssessAndRecordHoldsTx(ctx context.Context, tx pgx.Tx) (Dec
 		WHERE a.source_id=$1 AND d.delivery_id IN (
 			(SELECT delivery_id FROM app.resend_bindings WHERE source_id=$1 AND email_id=$2),
 			NULLIF($3::text,'')::uuid, NULLIF($4::text,'')::uuid)
-		ORDER BY d.delivery_id FOR UPDATE OF d)`, source, n.EmailID, n.DeliveryID, o.lookupID).Scan(&candidates)
+		ORDER BY d.delivery_id FOR UPDATE OF d)`, source, n.EmailID, n.DeliveryID, o.apiDeliveryID).Scan(&candidates)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -145,49 +163,55 @@ func (o Observation) AssessAndRecordHoldsTx(ctx context.Context, tx pgx.Tx) (Dec
 	}
 	if len(candidates) > 1 {
 		for _, id := range candidates {
-			if err := hold(ctx, tx, id, "tag_conflict"); err != nil {
+			if err := hold(ctx, tx, id, reasonTagConflict); err != nil {
 				return Decision{}, err
 			}
 		}
-		return Decision{Outcome: Blocked, Reason: "tag_conflict"}, nil
+		return Decision{Outcome: Blocked, Reason: reasonTagConflict}, nil
 	}
 	return o.assessAndHoldLocked(ctx, tx, candidates[0])
 }
 
 func (o Observation) assessAndHoldLocked(ctx context.Context, tx pgx.Tx, id string) (Decision, error) {
-	n := o.notice
-	var recipient resendhook.Witness
-	var provider, localID, holdReason, boundID string
-	var delivered bool
+	var attempt lockedAttempt
 	err := tx.QueryRow(ctx, `SELECT a.recipient,coalesce(d.provider_name,''),coalesce(d.provider_message_id,''),coalesce(a.hold_reason,''),
 		coalesce(b.email_id,''), EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1)
 		FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
 		LEFT JOIN app.resend_bindings b USING(delivery_id)
-		WHERE delivery_id=$1 AND a.source_id=$2`, id, o.recipients.SourceID()).Scan(&recipient, &provider, &localID, &holdReason, &boundID, &delivered)
+		WHERE delivery_id=$1 AND a.source_id=$2`, id, o.recipients.SourceID()).Scan(
+		&attempt.recipient, &attempt.provider, &attempt.receiptEmailID, &attempt.holdReason, &attempt.boundEmailID, &attempt.delivered)
 	if err != nil {
 		return Decision{}, err
 	}
-	decision := Decision{Outcome: Ready}
-	var writeHold bool
-	switch {
-	case holdReason == "send_conflict" || holdReason == "tag_conflict" || holdReason == "email_conflict" || holdReason == "recipient_conflict":
-		decision = Decision{Outcome: Blocked, Reason: holdReason}
-	case n.DeliveryID != "" && n.DeliveryID != id, o.lookupID != "" && o.lookupID != id:
-		decision, writeHold = Decision{Outcome: Blocked, Reason: "tag_conflict"}, true
-	case !o.recipients.Match(recipient, n.Recipient):
-		decision, writeHold = Decision{Outcome: Blocked, Reason: "recipient_conflict"}, true
-	case (provider != "" && provider != "resend") || (localID != "" && localID != n.EmailID) || (boundID != "" && boundID != n.EmailID):
-		decision, writeHold = Decision{Outcome: Blocked, Reason: "email_conflict"}, true
-	case delivered:
-		decision = Decision{Outcome: AlreadyApplied}
-	case localID == "" && boundID == "" && o.bindingRecovery.Outcome != Ready:
-		decision, writeHold = o.bindingRecovery, true
-	}
-	decision.DeliveryID = id
+	decision, writeHold := o.assessAttempt(id, attempt)
 	if writeHold {
 		return decision, hold(ctx, tx, id, decision.Reason)
 	}
 	return decision, nil
+}
+
+func (o Observation) assessAttempt(id string, attempt lockedAttempt) (Decision, bool) {
+	n := o.notice
+	decision := Decision{Outcome: Ready}
+	var writeHold bool
+	switch {
+	case attempt.holdReason == reasonSendConflict || attempt.holdReason == reasonTagConflict ||
+		attempt.holdReason == reasonEmailConflict || attempt.holdReason == reasonRecipientConflict:
+		decision = Decision{Outcome: Blocked, Reason: attempt.holdReason}
+	case n.DeliveryID != "" && n.DeliveryID != id, o.apiDeliveryID != "" && o.apiDeliveryID != id:
+		decision, writeHold = Decision{Outcome: Blocked, Reason: reasonTagConflict}, true
+	case !o.recipients.Match(attempt.recipient, n.Recipient):
+		decision, writeHold = Decision{Outcome: Blocked, Reason: reasonRecipientConflict}, true
+	case attempt.provider != "" && attempt.provider != "resend", attempt.receiptEmailID != "" && attempt.receiptEmailID != n.EmailID,
+		attempt.boundEmailID != "" && attempt.boundEmailID != n.EmailID:
+		decision, writeHold = Decision{Outcome: Blocked, Reason: reasonEmailConflict}, true
+	case attempt.delivered:
+		decision = Decision{Outcome: AlreadyApplied}
+	case attempt.receiptEmailID == "" && attempt.boundEmailID == "" && o.bindingRecovery.Outcome != Ready:
+		decision, writeHold = o.bindingRecovery, true
+	}
+	decision.DeliveryID = id
+	return decision, writeHold
 }
 
 func (o Observation) Apply(ctx context.Context, tx pgx.Tx) (Decision, error) {
@@ -201,7 +225,7 @@ func (o Observation) Apply(ctx context.Context, tx pgx.Tx) (Decision, error) {
 		return Decision{}, err
 	}
 	if !ok {
-		d = Decision{Outcome: Blocked, DeliveryID: id, Reason: "email_conflict"}
+		d = Decision{Outcome: Blocked, DeliveryID: id, Reason: reasonEmailConflict}
 		return d, hold(ctx, tx, id, d.Reason)
 	}
 	return record(ctx, tx, id, o.notice)
@@ -216,7 +240,8 @@ func record(ctx context.Context, tx pgx.Tx, id string, n resendhook.Delivery) (D
 	if err != nil {
 		return Decision{}, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE app.resend_attempts SET hold_reason=NULL WHERE delivery_id=$1 AND hold_reason IN ('awaiting_binding','resend_unavailable')`, id); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE app.resend_attempts SET hold_reason=NULL WHERE delivery_id=$1
+		AND hold_reason IN ('`+reasonAwaitingBinding+`','`+reasonResendUnavailable+`')`, id); err != nil {
 		return Decision{}, err
 	}
 	var at *time.Time

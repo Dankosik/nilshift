@@ -2,8 +2,10 @@ package resendhook_test
 
 import (
 	"bytes"
+	"encoding/hex"
 	"testing"
 
+	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/webhook/resendhook"
 )
 
@@ -55,5 +57,29 @@ func TestRecipientRotation(t *testing.T) {
 	}
 	if _, err := resendhook.NewRecipients(source, nil); err == nil {
 		t.Fatal("missing keys accepted")
+	}
+}
+
+func TestRequestWitnessV1MatchesSavedEvidence(t *testing.T) {
+	r := recipients(t, source, map[string][]byte{"one": bytes.Repeat([]byte{1}, 32)})
+	saved, err := hex.DecodeString("a358bd4d682ee29670b537a88c98df26aee88d4de0c346af4179a048d33b2ec4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := mail.Message{
+		DeliveryID:      "43b28ffa-58bb-4432-8a58-cbb546f4e492",
+		From:            "Invitations <no-reply@example.test>",
+		To:              address,
+		Subject:         "Приглашение 🌿",
+		Text:            "café <&>\n",
+		TemplateName:    "invitation",
+		TemplateVersion: 7,
+	}
+	got, err := r.RequestWitness(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Match(resendhook.Witness{"one": saved}, got) {
+		t.Fatal("request no longer matches saved v1 evidence")
 	}
 }
