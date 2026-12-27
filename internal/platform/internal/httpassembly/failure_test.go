@@ -1,4 +1,4 @@
-package httpapi
+package httpassembly
 
 import (
 	"context"
