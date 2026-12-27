@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
@@ -58,7 +57,7 @@ type Subscriber struct {
 	CheckAccess  func(context.Context, *pgxpool.Pool) error
 	Apply        func(logicalConsumer string) (inbox.Handler, error)
 	BeforeIntake worker.BeforeIntake
-	ordered      func(*pgxpool.Pool, Config, *inbox.Subscriber) (orderedReceiver, error)
+	ordered      func() (inbox.Handler, error)
 }
 
 func (s Subscriber) Main(defaultConfig string) {
@@ -127,19 +126,14 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 	if err := s.CheckAccess(startup, pool); err != nil {
 		return classifyStartupError(runCtx, startup, err)
 	}
-	receive := func(ctx context.Context, consumer js.Consumer, _ *worker.Readiness) error {
-		return subscriber.Run(ctx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
-	}
-	var checkOrdered func(context.Context, *pgxpool.Pool) error
 	if s.ordered != nil {
-		ordered, err := s.ordered(pool, cfg, subscriber)
+		apply, err = s.ordered()
 		if err != nil {
 			return classifyStartupError(runCtx, startup, err)
 		}
-		if err := ordered.check(startup, pool); err != nil {
+		if err := apply.CheckOrderedAccess(startup, pool); err != nil {
 			return classifyStartupError(runCtx, startup, err)
 		}
-		receive, checkOrdered = ordered.run, ordered.check
 	}
 	client, err := jetstream.Open(startup, cfg.JetStream)
 	if err != nil {
@@ -185,13 +179,20 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 		}
 		signal.Start(func(probe context.Context) bool {
 			return client.Conn.IsConnected() && inbox.CheckInboxAccess(probe, pool) == nil &&
-				s.CheckAccess(probe, pool) == nil && (checkOrdered == nil || checkOrdered(probe, pool) == nil) &&
+				s.CheckAccess(probe, pool) == nil && (s.ordered == nil || apply.CheckOrderedAccess(probe, pool) == nil) &&
 				client.Conn.IsConnected()
 		})
 		slog.InfoContext(runCtx, s.readyEvent())
 		return func() { signal.Close() }, nil
 	}
-	return receive(runCtx, consumer, signal)
+	receive := func(ctx context.Context) error {
+		return subscriber.Run(ctx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
+	}
+	if s.ordered == nil {
+		return receive(runCtx)
+	}
+	reconciler := inbox.Reconciler{Pool: pool, Handler: apply, LogicalConsumer: cfg.LogicalConsumer, Stream: s.Stream, Generation: cfg.Generation}
+	return runOrdered(runCtx, reconciler, signal, receive)
 }
 
 func classifyStartupError(ctx, startup context.Context, err error) error {

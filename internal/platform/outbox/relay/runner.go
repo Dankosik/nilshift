@@ -108,14 +108,11 @@ func (r Runner) RunWithPublisher(
 	if r.Register == nil || !r.Policy.valid() || pool == nil || publish == nil {
 		return jobs.ErrRegistry
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	runner := jobs.Runner{BeforeIntake: r.BeforeIntake}
 	if r.CheckAccess != nil {
 		runner.Ready = func(probe context.Context) bool { return r.CheckAccess(probe, pool) == nil }
 	}
-	return runner.RunWithPool(ctx, pool, func(startup context.Context, _ *proc.Scope) (*jobs.Registry, error) {
+	return runner.RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
 		if err := r.checkStartupAccess(ctx, startup, pool); err != nil {
 			return nil, err
 		}
@@ -182,11 +179,11 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 }
 
 func reason(err error) string {
-	if reason, ok := jobs.KnownStartupReason(err); ok {
-		if reason == proc.ErrCleanup.Error() && errors.Is(err, jetstream.ErrDrain) {
+	if diagnostic, ok := jobs.KnownStartupReason(err); ok {
+		if diagnostic.Phase == proc.ErrCleanup && errors.Is(err, jetstream.ErrDrain) {
 			return jetstream.ErrDrain.Error()
 		}
-		return reason
+		return diagnostic.Text
 	}
 	switch {
 	case errors.Is(err, jetstream.ErrUnavailable):
