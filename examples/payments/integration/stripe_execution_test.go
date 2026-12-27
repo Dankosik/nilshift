@@ -42,7 +42,11 @@ func TestStripeProfile(t *testing.T) {
 			c := pgtest.Start(t)
 			c.Prepare(t, "paystripe", "app,worker")
 			plan.Config = c.Config("paystripe_migrator")
-			for _, want := range []int{10, 0} {
+			steps := 10
+			if mode == "events" {
+				steps++
+			}
+			for _, want := range []int{steps, 0} {
 				if got, err := migrate.Run(ctx, plan); err != nil || got != want {
 					t.Fatalf("applied %d, want %d, err=%v", got, want, err)
 				}

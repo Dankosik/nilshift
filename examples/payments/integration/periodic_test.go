@@ -13,6 +13,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/payments/events/jobregistry"
+	payrelay "example.com/backend/examples/payments/events/worker"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
@@ -69,7 +70,7 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 	publisher, err := jetstream.Open(ctx, broker.StartPayments(t).Config(broker.Publisher))
 	check(t, err)
 	t.Cleanup(publisher.Conn.Close)
-	relay := jobregistry.Relay(&outboxrelay.Worker{Publish: publisher.Publish})
+	relay := jobregistry.Relay(&outboxrelay.Worker{Pool: pool, Policy: payrelay.Relay().Policy, Publish: publisher.Publish})
 	worker, err := jobregistry.PaymentWorker(ctx, pool, 1, payworker.DemoGateway{})
 	check(t, err)
 	stopPayment := start(worker, `SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')

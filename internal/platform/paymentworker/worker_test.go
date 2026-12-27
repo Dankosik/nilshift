@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jobs"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payworker "example.com/backend/internal/platform/paymentworker"
@@ -28,7 +29,7 @@ func TestStartupChecksPreserveCancellation(t *testing.T) {
 			t.Fatalf("canceled access check returned %v", err)
 		}
 	}
-	if registry, err := payworker.EventsWorker(t.Context(), nil, 1, nil, nil); registry != nil || !errors.Is(err, jobs.ErrRegistry) {
+	if registry, err := payworker.EventsWorker(t.Context(), nil, 1, nil, payworker.Publication{}); registry != nil || !errors.Is(err, jobs.ErrRegistry) {
 		t.Fatalf("missing publication returned registry=%v, err=%v", registry, err)
 	}
 }
@@ -66,10 +67,10 @@ func TestWorkerAssemblyRejectsInvalidInputsBeforeAccess(t *testing.T) {
 		if r, err := payworker.LocalWorker(t.Context(), pool, tc.workers, tc.gateway); r != nil || !errors.Is(err, jobs.ErrRegistry) {
 			t.Errorf("local worker: %v, want invalid registry", err)
 		}
-		if r, err := payworker.EventsWorker(t.Context(), pool, tc.workers, tc.gateway, func(context.Context, *pgxpool.Pool) (payworker.OnSettledTx, error) {
+		if r, err := payworker.EventsWorker(t.Context(), pool, tc.workers, tc.gateway, payworker.Publication{Stream: "PAYMENTS", Encode: func(payworker.Outcome) (event.Message, error) {
 			t.Fatal("publication initialized with invalid worker settings")
-			return nil, nil
-		}); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+			return event.Message{}, nil
+		}}); r != nil || !errors.Is(err, jobs.ErrRegistry) {
 			t.Errorf("events worker: %v, want invalid registry", err)
 		}
 	}
@@ -150,6 +151,17 @@ func TestReasonErrorsImplementJobReason(t *testing.T) {
 		re, ok := errors.AsType[jobs.ReasonError](tc.err)
 		if !ok || re.JobReason() != tc.want || tc.err.Error() != tc.want {
 			t.Errorf("payment error %q must report %q in both Error and JobReason", tc.err, tc.want)
+		}
+	}
+}
+
+func TestEventSettlementRequiresContract(t *testing.T) {
+	for _, p := range []payworker.Publication{
+		{Stream: "PAYMENTS"},
+		{Encode: func(payworker.Outcome) (event.Message, error) { return event.Message{}, nil }},
+	} {
+		if settle, err := p.Settlement(); settle != nil || !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("invalid contract accepted: %v", err)
 		}
 	}
 }

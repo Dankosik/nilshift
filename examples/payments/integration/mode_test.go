@@ -144,7 +144,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					old.Extra = nil
 					apply(old, 2)
 				} else {
-					apply(opts, 7)
+					apply(opts, 7+tc.wantPublications)
 				}
 
 				db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
@@ -193,7 +193,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				}
 				if installation == "upgrade" {
 					refuse(tc.worker, "job_startup_failed")
-					apply(opts, 5)
+					apply(opts, 5+tc.wantPublications)
 				}
 				apply(opts, 0)
 				if installation == "upgrade" {

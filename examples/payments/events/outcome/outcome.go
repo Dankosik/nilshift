@@ -4,63 +4,57 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/proto"
 
 	"example.com/backend/examples/payments/events/contract"
 	v1 "example.com/backend/examples/payments/events/gen/events/payments/v1"
 	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/jobs/enqueue"
+
 	"example.com/backend/internal/platform/outbox/record"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/service/strict"
 )
 
-const AccessSQL = "SELECT " + enqueue.InsertAccess
-
 var ErrInvalid = errors.New("payment_outcome_invalid")
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	if err := payworker.CheckFactAccess(ctx, pool); err != nil {
-		return err
-	}
-	return jobs.CheckAccess(ctx, pool, AccessSQL)
+	return payworker.CheckPublicationAccess(ctx, pool)
 }
 
-func Encode(o payworker.Outcome) (event.Message, error) {
+func payload(o payworker.Outcome) (*v1.PaymentOutcome, error) {
 	if !strict.ValidUUID(o.EventID) || !strict.ValidUUID(o.TenantID) || !strict.ValidUUID(o.PaymentID) ||
 		!strict.ValidUUID(o.ReservationID) || !strict.ValidUUID(o.OrderID) || o.DecidedAt.IsZero() {
-		return event.Message{}, ErrInvalid
+		return nil, ErrInvalid
 	}
 	var status v1.PaymentOutcomeStatus
 	switch o.Status {
 	case payworker.StatusSucceeded:
 		if o.DeclineCode != "" {
-			return event.Message{}, ErrInvalid
+			return nil, ErrInvalid
 		}
 		status = v1.PaymentOutcomeStatus_PAYMENT_OUTCOME_STATUS_SUCCEEDED
 	case payworker.StatusDeclined:
 		if !strict.CleanBounded(o.DeclineCode, payworker.MaxDeclineCodeBytes) {
-			return event.Message{}, ErrInvalid
+			return nil, ErrInvalid
 		}
 		status = v1.PaymentOutcomeStatus_PAYMENT_OUTCOME_STATUS_DECLINED
 	default:
-		return event.Message{}, ErrInvalid
+		return nil, ErrInvalid
 	}
 	switch o.EvidenceSource {
 	case payworker.EvidenceProviderDirect, payworker.EvidenceProviderInquiry, payworker.EvidenceOperatorVerified:
 		if !payworker.ValidProviderProof(o.ProviderName, o.ProviderChargeID) {
-			return event.Message{}, ErrInvalid
+			return nil, ErrInvalid
 		}
 	case payworker.EvidencePreSendRejected, payworker.EvidenceOperatorAsserted:
 		if o.Status != payworker.StatusDeclined || o.ProviderName != "" || o.ProviderChargeID != "" {
-			return event.Message{}, ErrInvalid
+			return nil, ErrInvalid
 		}
 	default:
-		return event.Message{}, ErrInvalid
+		return nil, ErrInvalid
 	}
-	msg, err := contract.Outcome.EncodeProto(o.EventID, o.ReservationID, 1, o.DecidedAt, &v1.PaymentOutcome{
+	return &v1.PaymentOutcome{
 		TenantId:         o.TenantID,
 		PaymentId:        o.PaymentID,
 		ReservationId:    o.ReservationID,
@@ -70,7 +64,16 @@ func Encode(o payworker.Outcome) (event.Message, error) {
 		ProviderName:     o.ProviderName,
 		ProviderChargeId: o.ProviderChargeID,
 		DeclineCode:      o.DeclineCode,
-	})
+	}, nil
+}
+
+func Encode(o payworker.Outcome) (event.Message, error) {
+	body, err := payload(o)
+	if err != nil {
+		return event.Message{}, err
+	}
+	msg, err := contract.Outcome.EncodeProto(o.EventID, o.ReservationID, 1, o.DecidedAt, body)
+
 	if errors.Is(err, event.ErrInvalid) {
 		return event.Message{}, ErrInvalid
 	}
@@ -78,19 +81,36 @@ func Encode(o payworker.Outcome) (event.Message, error) {
 }
 
 func NewOnSettledTx() (payworker.OnSettledTx, error) {
-	inserter, err := enqueue.NewInserter()
-	if err != nil {
-		return nil, err
+	return Publication().Settlement()
+}
+
+func Publication() payworker.Publication {
+	return payworker.Publication{Stream: contract.Stream, Encode: Encode}
+}
+
+func Authorize(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) error {
+	if pub.Destination != contract.Stream {
+		return outbox.ErrInvalid
 	}
-	return func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
-		msg, err := Encode(o)
-		if err != nil {
-			return err
-		}
-		if err := payworker.RecordFactTx(ctx, tx, o); err != nil {
-			return err
-		}
-		_, err = outbox.Record(ctx, tx, inserter, contract.Stream, msg)
+	fact, err := payworker.PublicationFact(ctx, pool, jobID, pub)
+	if err != nil {
 		return err
-	}, nil
+	}
+	msg, err := pub.Message()
+	if err != nil {
+		return err
+	}
+	id, observed, err := contract.Outcome.DecodeProto[v1.PaymentOutcome](msg)
+	if err != nil || id.Entity != fact.ReservationID || id.Revision != 1 {
+		return outbox.ErrInvalid
+	}
+	at, err := id.OccurredAt()
+	if err != nil || !at.Equal(fact.DecidedAt) {
+		return outbox.ErrInvalid
+	}
+	expected, err := payload(fact)
+	if err != nil || !proto.Equal(expected, observed) {
+		return outbox.ErrInvalid
+	}
+	return nil
 }

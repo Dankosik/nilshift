@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
@@ -13,7 +14,8 @@ func Runner() relay.Runner {
 	return relay.Runner{
 		Owner:       paymentstate.StripeOwner,
 		ServiceName: "payments-stripe-relay",
-		CheckAccess: payworker.CheckEventsMode,
+		CheckAccess: payworker.CheckRelayAccess,
+		Policy:      relay.Verified(outcome.Authorize),
 		Register: func(w *relay.Worker) *jobs.Registry {
 			r := jobs.NewRegistry()
 			payworker.RegisterStripeMaintenance(r)

@@ -46,6 +46,8 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 
 	platformDirs := []string{
 		"internal/platform/endpoint",
+		"internal/platform/event",
+		"internal/platform/outbox/record",
 		"internal/platform/idempotency",
 		"internal/platform/jobs",
 		"internal/platform/pgapi",

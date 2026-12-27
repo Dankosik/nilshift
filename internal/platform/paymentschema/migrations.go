@@ -15,6 +15,9 @@ var migrationFiles embed.FS
 //go:embed verify.sql
 var verifySQL string
 
+//go:embed publications.sql
+var verifyPublications string
+
 //go:embed profiles/*/*.sql
 var profiles embed.FS
 
@@ -23,7 +26,9 @@ func LocalMigrations() migrate.Options {
 }
 
 func EventsMigrations() migrate.Options {
-	return migrationOptions("profiles/events", paymentstate.SettlementEvents)
+	options := migrationOptions("profiles/events", paymentstate.SettlementEvents)
+	options.Extra[0].VerifySQL += " AND (" + verifyPublications + ")"
+	return options
 }
 
 func migrationOptions(path, expectedMode string) migrate.Options {
@@ -31,7 +36,7 @@ func migrationOptions(path, expectedMode string) migrate.Options {
 	if err != nil {
 		return migrate.Options{}
 	}
-	verifyMode := "SELECT mode = '" + expectedMode + "' FROM app.settlement_mode"
+	verifyMode := "SELECT (SELECT mode FROM app.settlement_mode) = '" + expectedMode + "'"
 	return migrate.Options{
 		Owner:           "payments",
 		Roles:           []string{"app", "worker"},

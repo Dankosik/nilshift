@@ -238,7 +238,7 @@ func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, wri
 	o := Outcome{
 		EventID: uuid.NewV7().String(), PaymentID: id, Status: res.Status, ProviderName: res.ProviderName,
 		ProviderChargeID: res.ProviderChargeID, DeclineCode: res.DeclineCode, EvidenceSource: write.evidenceSource,
-		DecidedAt: time.Now().UTC(),
+		DecidedAt: time.Now().UTC().Truncate(time.Microsecond),
 	}
 	err := tx.QueryRow(ctx, `UPDATE app.payments
 		SET status = @status, payment_token = NULL, provider_name = @provider_name,
@@ -262,5 +262,28 @@ func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, wri
 	if err != nil {
 		return "", err
 	}
-	return o.EventID, onSettled(ctx, tx, o)
+	if err := onSettled(ctx, tx, o); err != nil {
+		return "", err
+	}
+	var mode string
+	if err := tx.QueryRow(ctx, `SELECT mode FROM app.settlement_mode WHERE EXISTS (
+        SELECT FROM app.payment_facts WHERE event_id=$1 AND payment_id=$2)`, o.EventID, id).Scan(&mode); err != nil {
+		return "", err
+	}
+	switch mode {
+	case paymentstate.SettlementEvents:
+		var bound bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.payment_publications b
+            JOIN app.river_job j ON j.id=b.job_id WHERE b.event_id=$1 AND j.kind='publish_event_v1'
+            AND j.queue='publish' AND j.args->>'event_id'=b.event_id::text)`, o.EventID).Scan(&bound); err != nil {
+			return "", err
+		}
+		if !bound {
+			return "", jobs.ErrRegistry
+		}
+	case paymentstate.SettlementLocal:
+	default:
+		return "", jobs.ErrRegistry
+	}
+	return o.EventID, nil
 }

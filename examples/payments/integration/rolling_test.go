@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -110,7 +111,7 @@ func TestPollingWorkerRollout(t *testing.T) {
 				predecessor, unblock = start(legacy)
 				pending = submit("hold")
 				await(predecessor, pending, "p.status='uncertain' AND j.state='running'")
-				if out, err := migrator.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "applied=3" {
+				if out, err := migrator.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != fmt.Sprintf("applied=%d", 3+tc.publications) {
 					t.Fatalf("polling expansion: %v: %s", err, out)
 				}
 			}
@@ -129,10 +130,10 @@ func TestPollingWorkerRollout(t *testing.T) {
 			await(intermediate, held, "p.status='uncertain' AND j.state='running'")
 			next, resume := start(current)
 			fresh := submit("new")
-			await(next, fresh, `p.status='processing' AND p.poll_until < p.pay_by AND j.state='scheduled'`)
+			await(next, fresh, `p.status='processing' AND p.payment_token IS NULL AND p.poll_until < p.pay_by AND j.state='scheduled'`)
 			_, err = release.Write([]byte{1})
 			check(t, err)
-			await(intermediate, held, `p.status='processing' AND p.poll_until=p.pay_by AND j.state='scheduled'`)
+			await(intermediate, held, `p.status='processing' AND p.payment_token IS NULL AND p.poll_until=p.pay_by AND j.state='scheduled'`)
 			check(t, intermediate.Stop())
 			wake(held)
 			await(next, held, `p.poll_until=p.pay_by AND p.inquiry_count=1 AND j.state='scheduled'`)

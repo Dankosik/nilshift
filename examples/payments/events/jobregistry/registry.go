@@ -13,18 +13,11 @@ import (
 )
 
 func PaymentWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*jobs.Registry, error) {
-	return withMaintenance(payworker.EventsWorker(ctx, pool, maxWorkers, gateway, publication))
+	return withMaintenance(payworker.EventsWorker(ctx, pool, maxWorkers, gateway, outcome.Publication()))
 }
 
 func PaymentBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*jobs.Registry, error) {
-	return withMaintenance(payworker.EventsBridgeWorker(ctx, pool, maxWorkers, gateway, publication))
-}
-
-func publication(ctx context.Context, pool *pgxpool.Pool) (payworker.OnSettledTx, error) {
-	if err := outcome.CheckAccess(ctx, pool); err != nil {
-		return nil, err
-	}
-	return outcome.NewOnSettledTx()
+	return withMaintenance(payworker.EventsBridgeWorker(ctx, pool, maxWorkers, gateway, outcome.Publication()))
 }
 
 func withMaintenance(r *jobs.Registry, err error) (*jobs.Registry, error) {

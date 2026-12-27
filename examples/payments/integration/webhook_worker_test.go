@@ -31,9 +31,9 @@ func (f *webhookFlow) payment(t *testing.T, intent string) string {
 	id := uuid.NewV7().String()
 	_, err := f.db.Exec(ctx, `INSERT INTO app.payments
 		(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency, stripe_account, pay_by,
-		 status, uncertain_since, dispatch_count, river_job_id)
+		 status, uncertain_since, dispatch_count, river_job_id,payment_token)
 		VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1200, 'USD', $2,
-		now()-interval '1 minute', 'uncertain', now(), 1, 12345)`, id, f.source.AccountID)
+		now()-interval '1 minute', 'uncertain', now(), 1, 12345,'tok_stripe_visa')`, id, f.source.AccountID)
 	check(t, err)
 	if intent != "" {
 		f.bind(t, id, intent)
@@ -179,7 +179,7 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 	retry()
 	awaitRetry(3, "payment_unconfirmed")
 	var deadline time.Time
-	check(t, f.db.QueryRow(ctx, `SELECT poll_until FROM app.payments WHERE payment_id=$1 AND status='processing'
+	check(t, f.db.QueryRow(ctx, `SELECT poll_until FROM app.payments WHERE payment_id=$1 AND status='processing' AND payment_token IS NULL
 		AND pay_by<now() AND poll_until>now()+interval '14 minutes' AND river_job_id=12345 AND last_error_code IS NULL`, id).Scan(&deadline))
 	f.post(t, stripeBody("evt_processing", "processing", "pi_order"))
 	pgtest.AwaitSQL(t, f.db, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS(SELECT FROM app.webhook_events

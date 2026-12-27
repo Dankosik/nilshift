@@ -48,29 +48,33 @@ func localWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gatewa
 }
 
 func EventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
-	publication func(context.Context, *pgxpool.Pool) (OnSettledTx, error),
+	publication Publication,
 ) (*jobs.Registry, error) {
 	return eventsWorker(ctx, pool, maxWorkers, gateway, publication, false)
 }
 
 func EventsBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
-	publication func(context.Context, *pgxpool.Pool) (OnSettledTx, error),
+	publication Publication,
 ) (*jobs.Registry, error) {
 	return eventsWorker(ctx, pool, maxWorkers, gateway, publication, true)
 }
 
 func eventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
-	publication func(context.Context, *pgxpool.Pool) (OnSettledTx, error), bridge bool,
+	publication Publication, bridge bool,
 ) (*jobs.Registry, error) {
-	if publication == nil || maxWorkers < 1 || gateway == nil {
+	if maxWorkers < 1 || gateway == nil {
 		return nil, jobs.ErrRegistry
 	}
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	onSettled, err := publication.Settlement()
+	if err != nil {
+		return nil, err
+	}
 	if err := CheckEventsMode(startup, pool); err != nil {
 		return nil, err
 	}
-	onSettled, err := publication(startup, pool)
+	err = CheckPublicationAccess(startup, pool)
 	if err != nil {
 		return nil, err
 	}

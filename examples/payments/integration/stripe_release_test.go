@@ -58,6 +58,8 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 		plan = payments.StripeEventsMigrations()
 	}
 	f := stripeBeforeRecovery(t, plan)
+	plan.Config = f.cluster.Config("paystripe_migrator")
+	remaining := 1
 	diagnostics := pgtest.DiagnosticReader(t, f.db, "payments_saga.sql")
 	spec := payenqueue.Spec{
 		PaymentID: uuid.NewV7().String(), TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
@@ -70,6 +72,16 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 		_, err := payenqueue.StartStripeTx(ctx, tx, client, spec, f.source.AccountID)
 		return err
 	}))
+	if events {
+		if striperelay.Runner().CheckAccess(ctx, f.worker) == nil {
+			t.Fatal("relay accepted a database without publication bindings")
+		}
+		applied, err := migrate.Run(ctx, plan)
+		if err != nil || applied != 2 {
+			t.Fatalf("events expansion applied %d migrations: %v", applied, err)
+		}
+		remaining = 0
+	}
 	var creates, confirms atomic.Int32
 	transport := stripeTransport(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -118,8 +130,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	body := stripeBody("evt_release", "succeeded", "pi_order")
 	f.post(t, body)
 	f.server.Close()
-	plan.Config = f.cluster.Config("paystripe_migrator")
-	for _, want := range []int{1, 0} {
+	for _, want := range []int{remaining, 0} {
 		applied, err := migrate.Run(ctx, plan)
 		check(t, err)
 		if applied != want {
@@ -161,6 +172,11 @@ func stripeBeforeRecovery(t *testing.T, plan migrate.Options) *webhookFlow {
 	plan.Extra = append(plan.Extra[:last:last], migrate.Input{
 		FS: fstest.MapFS{file: &fstest.MapFile{Data: initial}}, VerifySQL: schema.VerifySQL,
 	})
+	const mode = "00005_events.sql"
+	if data, err := fs.ReadFile(plan.Extra[0].FS, mode); err == nil {
+		plan.Extra = append([]migrate.Input(nil), plan.Extra...)
+		plan.Extra[0] = migrate.Input{FS: fstest.MapFS{mode: &fstest.MapFile{Data: data}}}
+	}
 	return stripeWebhookWithPlan(t, plan)
 }
 

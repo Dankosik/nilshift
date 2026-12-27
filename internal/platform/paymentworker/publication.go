@@ -1,0 +1,98 @@
+package payworker
+
+import (
+	"context"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/outbox/record"
+	"example.com/backend/internal/platform/service/strict"
+)
+
+type Publication struct {
+	Stream string
+	Encode func(Outcome) (event.Message, error)
+}
+
+func (p Publication) Settlement() (OnSettledTx, error) {
+	if !outbox.ValidDestination(p.Stream) || p.Encode == nil {
+		return nil, jobs.ErrRegistry
+	}
+	client, err := enqueue.NewInserter()
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, tx pgx.Tx, o Outcome) error {
+		msg, err := p.Encode(o)
+		if err != nil {
+			return err
+		}
+		if err := RecordFactTx(ctx, tx, o); err != nil {
+			return err
+		}
+		recording, err := outbox.Record(ctx, tx, client, p.Stream, msg)
+		if err != nil {
+			return err
+		}
+		if recording.EventID != o.EventID {
+			return outbox.ErrInvalid
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO app.payment_publications(event_id,job_id,binding_digest) VALUES ($1,$2,$3)`, o.EventID, recording.JobID, recording.BindingDigest[:])
+		return err
+	}, nil
+}
+
+const publicationReadSQL = `has_table_privilege('app.payment_publications','SELECT')
+ AND NOT has_any_column_privilege('app.payment_publications','UPDATE')
+ AND NOT has_table_privilege('app.payment_publications','DELETE,TRUNCATE')
+ AND has_table_privilege('app.payment_facts','SELECT')`
+
+func CheckPublicationAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := CheckFactAccess(ctx, pool); err != nil {
+		return err
+	}
+	return jobs.CheckAccess(ctx, pool, "SELECT "+enqueue.InsertAccess+" AND "+publicationReadSQL+
+		" AND has_table_privilege('app.payment_publications','INSERT')")
+}
+
+func CheckRelayAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := CheckEventsMode(ctx, pool); err != nil {
+		return err
+	}
+	return jobs.CheckAccess(ctx, pool, "SELECT "+publicationReadSQL+`
+ AND NOT EXISTS (SELECT FROM app.river_job j
+ WHERE j.kind='publish_event_v1' AND j.queue='publish' AND j.state NOT IN ('completed','cancelled','discarded')
+ AND NOT EXISTS (SELECT FROM app.payment_publications b JOIN app.payment_facts f USING(event_id)
+ WHERE b.job_id=j.id AND b.event_id::text=j.args->>'event_id'))`)
+}
+
+func PublicationFact(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) (Outcome, error) {
+	if !strict.ValidUUID(pub.EventID) {
+		return Outcome{}, outbox.ErrInvalid
+	}
+	var o Outcome
+	var r outbox.Recording
+	var digest []byte
+	var events bool
+	err := pool.QueryRow(ctx, `SELECT f.event_id::text, b.job_id, b.binding_digest,
+ f.payment_id::text,f.tenant_id::text,f.reservation_id::text,f.order_id::text,f.outcome,
+ COALESCE(f.provider_name,''),COALESCE(f.provider_charge_id,''),COALESCE(f.decline_code,''),
+ f.evidence_source,f.decided_at,(SELECT mode='events' FROM app.settlement_mode) IS TRUE
+ FROM app.payment_publications b JOIN app.payment_facts f USING(event_id) WHERE f.event_id=$1`, pub.EventID).Scan(
+		&o.EventID, &r.JobID, &digest, &o.PaymentID, &o.TenantID, &o.ReservationID, &o.OrderID, &o.Status, &o.ProviderName, &o.ProviderChargeID, &o.DeclineCode, &o.EvidenceSource, &o.DecidedAt, &events)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if !events || len(digest) != len(r.BindingDigest) {
+		return Outcome{}, outbox.ErrInvalid
+	}
+	r.EventID = o.EventID
+	r.BindingDigest = [32]byte(digest)
+	if err := r.Match(jobID, pub); err != nil {
+		return Outcome{}, err
+	}
+	return o, nil
+}
