@@ -24,14 +24,16 @@ type authState struct {
 	State                     string   `json:"s"`
 	Verifier                  string   `json:"v,omitempty"`
 	Nonce                     string   `json:"n,omitempty"`
-	Origin                    string   `json:"o"`
 	Flow                      authFlow `json:"out,omitempty"`
 	ExpiresAtUnixNano         int64    `json:"exp"`
 	PreviousSessionCookieHash []byte   `json:"prev,omitempty"`
 }
 
+func (st authState) expired(now time.Time) bool {
+	return !now.Before(time.Unix(0, st.ExpiresAtUnixNano))
+}
+
 func (s *Server) sealState(w http.ResponseWriter, st authState) error {
-	st.Origin = s.settings.Origin
 	st.ExpiresAtUnixNano = s.trust.Now().Add(s.settings.AttemptTTL).UnixNano()
 	raw, err := json.Marshal(st)
 	if err != nil {
@@ -62,8 +64,7 @@ func (s *Server) openState(r *http.Request, state string, flow authFlow) (authSt
 	if plain == nil || json.Unmarshal(plain, &st) != nil {
 		return authState{}, false
 	}
-	if st.Flow != flow || st.Origin != s.settings.Origin ||
-		!s.trust.Now().Before(time.Unix(0, st.ExpiresAtUnixNano)) ||
+	if st.Flow != flow || st.expired(s.trust.Now()) ||
 		subtle.ConstantTimeCompare([]byte(state), []byte(st.State)) != 1 {
 		return authState{}, false
 	}

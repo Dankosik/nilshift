@@ -41,7 +41,7 @@ func TestSiteMigrations(t *testing.T) {
 	check(t, err)
 	site := siteschema.Options()
 	site.Config = base.Config
-	for _, want := range []int{3, 0} {
+	for _, want := range []int{4, 0} {
 		applied, err := migrate.Run(ctx, site)
 		if err != nil || applied != want {
 			t.Fatalf("site applied %d, want %d, error %v", applied, want, err)
@@ -54,7 +54,7 @@ func TestSiteMigrations(t *testing.T) {
 	expect(t, e.site, get(t, "/readyz", nil), http.StatusOK)
 	session := sessionCookie(t, expect(t, e.site, callback(t, e.site, e.provider, "device-a"), http.StatusSeeOther))
 	account(t, e.site, session)
-	for _, grant := range []string{"INSERT (subject) ON app.customers", "SELECT ON app.office_staff", "DELETE ON app.identity_sessions"} {
+	for _, grant := range []string{"INSERT (subject) ON app.customers", "SELECT ON app.office_staff", "DELETE ON app.identity_sessions", "INSERT ON app.identity_session_revocations"} {
 		_, err = admin.Exec(ctx, "REVOKE "+grant+" FROM booking_app")
 		check(t, err)
 		expect(t, e.site, get(t, "/readyz", nil), http.StatusServiceUnavailable)

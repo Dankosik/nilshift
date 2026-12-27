@@ -71,6 +71,11 @@ func (s authSuite) testIdleAndAbsoluteExpiryAndSelectiveCleanup(t *testing.T) {
 	expect(t, f.api, get(session, active), 401)
 	expect(t, f.api, post(confirm, active, `{"value":5}`), http.StatusUnauthorized)
 	live := f.login(t, "live")
+	f.exec(t, `INSERT INTO identity_session_revocations (issuer, client_id, sid, expires_at)
+		VALUES ($1, $2, 'recent', statement_timestamp() + interval '1 hour')`, f.idp.Issuer, f.cfg.ClientID)
+	f.exec(t, `INSERT INTO identity_session_revocations (issuer, client_id, sid, expires_at)
+		SELECT $1, $2, n::text, statement_timestamp() - interval '1 minute' FROM generate_series(1,1001) n`,
+		f.idp.Issuer, f.cfg.ClientID)
 	f.count(t, "SELECT count(*) FROM identity_sessions", 3)
 	invalid, err := browser.RunSessionCleanup(t.Context(), f.pool, live.Value, time.Second)
 	if err == nil || invalid.Mode != "invalid" || invalid.Outcome != "error" {
@@ -96,6 +101,8 @@ func (s authSuite) testIdleAndAbsoluteExpiryAndSelectiveCleanup(t *testing.T) {
 		t.Fatalf("cleanup = %+v, %v", result, err)
 	}
 	f.count(t, "SELECT count(*) FROM identity_sessions", 1)
+	f.count(t, "SELECT count(*) FROM identity_session_revocations", 1)
+	f.count(t, "SELECT count(*) FROM identity_session_revocations WHERE sid='recent'", 1)
 	checkSession(t, f.api, live)
 	expect(t, f.api, post(confirm, live, `{"value":6}`), http.StatusOK)
 	report, err := json.Marshal([]browser.SessionCleanupResult{invalid, off, preview, result})
