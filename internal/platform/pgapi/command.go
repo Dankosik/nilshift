@@ -18,11 +18,6 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-type startupFailure struct{ primary, cleanup error }
-
-func (e *startupFailure) Error() string   { return "startup and cleanup failed" }
-func (e *startupFailure) Unwrap() []error { return []error{e.primary, e.cleanup} }
-
 func Command[C any](owner string, run func(context.Context, C) error) {
 	slog.SetDefault(service.NewLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -38,8 +33,8 @@ func Command[C any](owner string, run func(context.Context, C) error) {
 	if err != nil {
 		phase, cause := Failure(err)
 		fmt.Fprintf(os.Stderr, "%s phase=%s outcome=failed cause=%s", owner, phase, cause)
-		if failure, ok := errors.AsType[*startupFailure](err); ok {
-			_, secondary := Failure(failure.cleanup)
+		if failure, ok := errors.AsType[*proc.StartupFailure](err); ok {
+			_, secondary := Failure(failure.Cleanup)
 			fmt.Fprint(os.Stderr, " cleanup=", secondary)
 		}
 		fmt.Fprintln(os.Stderr)
@@ -48,8 +43,8 @@ func Command[C any](owner string, run func(context.Context, C) error) {
 }
 
 func Failure(err error) (phase, cause string) {
-	if failure, ok := errors.AsType[*startupFailure](err); ok {
-		return "startup", startupCause(failure.primary)
+	if failure, ok := errors.AsType[*proc.StartupFailure](err); ok {
+		return "startup", startupCause(failure.Primary)
 	}
 	switch {
 	case errors.Is(err, web.ErrDrainTimeout):

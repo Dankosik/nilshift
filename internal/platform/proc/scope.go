@@ -16,6 +16,11 @@ var (
 	ErrCleanupTimeout = errors.New("cleanup_timeout")
 )
 
+type StartupFailure struct{ Primary, Cleanup error }
+
+func (e *StartupFailure) Error() string   { return "startup and cleanup failed" }
+func (e *StartupFailure) Unwrap() []error { return []error{e.Primary, e.Cleanup} }
+
 type Scope struct {
 	resources *Resources
 }

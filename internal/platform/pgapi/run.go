@@ -122,7 +122,7 @@ func Run(ctx context.Context, opts Options, mount func(context.Context, *pgxpool
 	defer done()
 	cleanupErr := p.cleanup(clean, resources)
 	if cleanupErr != nil && err != nil && !errors.Is(err, web.ErrServe) {
-		return &startupFailure{err, cleanupErr}
+		return &proc.StartupFailure{Primary: err, Cleanup: cleanupErr}
 	}
 	return errors.Join(err, cleanupErr)
 }
