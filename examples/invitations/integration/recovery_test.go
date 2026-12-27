@@ -5,6 +5,7 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	netmail "net/mail"
@@ -29,6 +30,7 @@ import (
 	"example.com/backend/examples/invitations/jobs/producer"
 	platform "example.com/backend/internal/platform/jobs"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/mail"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resendworker"
@@ -256,6 +258,7 @@ func TestInvitationDispatch(t *testing.T) {
 	t.Run("concurrentSubmissionExpires", s.testConcurrentSubmissionExpires)
 	t.Run("coreDispatchOutcomesAndRetries", s.testCoreDispatchOutcomesAndRetries)
 	t.Run("changedPayloadAfterLostReply", s.testChangedPayloadAfterLostReply)
+	t.Run("lostReplyAcrossRestarts", s.testLostReply)
 	t.Run("expiresDuringPreparation", s.testExpiresDuringPreparation)
 	t.Run("renderFailureAndInvalidReply", s.testRenderFailureAndInvalidReply)
 	t.Run("prepareCallbackErrors", s.testPrepareCallbackErrors)
@@ -472,6 +475,107 @@ func (s *dispatchSuite) testConcurrentSubmissionExpires(t *testing.T) {
 		FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
 	if s.mailSrv.callsFor(id) != 1 {
 		t.Fatal("expired delivery contacted the provider again")
+	}
+}
+
+type singleSend struct {
+	client *resend.Client
+	stop   context.CancelFunc
+	err    error
+}
+
+func (s *singleSend) Send(ctx context.Context, msg mail.Message) (mail.Receipt, error) {
+	receipt, err := s.client.Send(ctx, msg)
+	s.err = err
+	s.stop()
+	return receipt, err
+}
+
+func (s *dispatchSuite) runOnce(t *testing.T, cfg resend.Config) error {
+	t.Helper()
+	ctx, stop := context.WithTimeout(t.Context(), 15*time.Second)
+	defer stop()
+	sender := &singleSend{client: newResendClient(t, cfg), stop: stop}
+	check(t, s.mailWorker.Run(ctx, s.pool, sender, 1, sender.client.Timeout()))
+	return sender.err
+}
+
+func (s *dispatchSuite) testLostReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, replyTo, outcome string
+	}{
+		{"samePayload", "", "success"},
+		{"changedPayloadAfterLostReply", "changed@example.test", "cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			spans := oteltest.RecordSpans(t)
+			reader := oteltest.RecordMetrics(t)
+			srv := startResendStub(t)
+			cfg := srv.config("Invitations <sender-canary@example.test>")
+			inv := uuid.New().String()
+			id := s.createInvitation(t, inv, "recipient-canary@example.test")
+			srv.queue(id, stubMailAction{dropAfterAccept: true})
+			firstErr := s.runOnce(t, cfg)
+			original, ok := srv.byKey(id)
+			if !errors.Is(firstErr, mail.ErrRetryable) || !ok || srv.callsTotal() != 1 ||
+				original.Headers["X-Entity-Ref-ID"] != id || !strings.Contains(original.Text, inv) ||
+				len(original.To) != 1 || original.To[0] != "recipient-canary@example.test" ||
+				!strings.Contains(original.request, "sender-canary") {
+				t.Fatal("expected one accepted invitation and a retryable error after losing the reply")
+			}
+			s.assertSQL(t, `SELECT d.status='pending' AND d.attempt_count=1 AND d.provider_message_id IS NULL
+				AND d.last_error_code='mail_retryable' AND d.send_by > now()
+				AND j.state IN ('available','retryable') AND j.scheduled_at < d.send_by
+				AND j.attempt=1 AND j.errors[1]->>'error'='mail_retryable'
+				FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
+
+			cfg.ReplyTo = tc.replyTo
+			secondErr := s.runOnce(t, cfg)
+			requests := srv.retryRequests(t, id, original.ID)
+			if tc.replyTo == "" {
+				check(t, secondErr)
+				if requests[0] != requests[1] {
+					t.Fatal("retry changed the request body")
+				}
+				s.assertSQL(t, `SELECT d.status='sent' AND d.provider_name='resend' AND d.provider_message_id=$2
+					AND d.last_error_code IS NULL AND d.attempt_count=2 AND j.state='completed' AND j.attempt=2
+					FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id, original.ID)
+			} else {
+				if requests[0] == requests[1] || !strings.Contains(requests[1], tc.replyTo) || !errors.Is(secondErr, mail.ErrPermanent) {
+					t.Fatal("expected a permanent conflict for changed content")
+				}
+				s.assertSQL(t, `SELECT d.status='failed' AND d.provider_message_id IS NULL AND d.attempt_count=2
+					AND d.last_error_code='mail_permanent' AND j.state='cancelled' AND j.attempt=2
+					AND j.errors[2]->>'error'='JobCancelError: mail_permanent'
+					FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
+			}
+
+			var riverErrors string
+			check(t, s.admin.QueryRow(t.Context(), `SELECT to_json(errors)::text FROM app.river_job
+				WHERE args->>'delivery_id'=$1`, id).Scan(&riverErrors))
+			var observed strings.Builder
+			fmt.Fprintf(&observed, "%+v %#v %+v %#v %s %s", firstErr, firstErr, secondErr, secondErr, logs.String(), riverErrors)
+			var traced bool
+			for _, sp := range spans.Ended() {
+				fmt.Fprint(&observed, sp.Name(), sp.Attributes(), sp.Status(), sp.Events(), sp.Links())
+				if sp.Name() == "river.attempt" && sp.Status().Description == "mail_retryable" {
+					traced = true
+				}
+			}
+			if !traced || !strings.Contains(logs.String(), `"reason":"mail_retryable"`) {
+				t.Fatal("missing retry reason in River attempt logs or spans")
+			}
+			for _, private := range []string{
+				srv.apiKey, srv.srv.URL, cfg.APIKeyFile, cfg.CAFile, "-canary", "@example.test",
+				id, inv, original.Subject, original.ID, "invalid_idempotent_request",
+			} {
+				if private == "" || strings.Contains(observed.String(), private) {
+					t.Fatal("private mail data in sender errors, logs, spans or River errors")
+				}
+			}
+			checkMailAttemptMetrics(t, reader, tc.outcome)
+		})
 	}
 }
 

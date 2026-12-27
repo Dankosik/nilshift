@@ -129,6 +129,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 	if wholeLibrary {
 		required = append(required,
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/delegation", Test: "TestNewServerAndExchangerValidation"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/httpclient", Test: "TestRequestDestination"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency", Test: "TestKey"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/identity/bearer", Test: "TestBearerRejectsInvalidCredentialsBeforeOperation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/inbox/consume", Test: "TestRetryDelayFollowsDurable"},
@@ -268,6 +269,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 	unusedPlatform := []string{
 		"internal/platform/delegation",
 		"internal/platform/event",
+		"internal/platform/httpclient",
 		"internal/platform/idempotency",
 		"internal/platform/identity",
 		"internal/platform/inbox",
@@ -284,6 +286,9 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"internal/platform/worker",
 	}
 
+	clientDeps := adoptiontest.Paths(strings.Fields(run(t, full.dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/httpclient")))
+	clientDeps.Reject(t, forbiddenModules...)
+	clientDeps.Reject(t, "go.opentelemetry.io/otel", "go.opentelemetry.io/otel/")
 	for _, product := range []*adoptedStandalone{full, selected} {
 		deps := adoptiontest.Paths(product.deps)
 		mods := adoptiontest.Paths(product.mods)

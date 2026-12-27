@@ -133,7 +133,7 @@ func TestResendWebhook(t *testing.T) {
 		Source: f.source,
 	}
 	cfg.Mail.RequestTimeoutMillis = 6500
-	cfg.Mail.BaseURL, cfg.Mail.CAFile = provider.URL, dir+"/stub.pem"
+	cfg.Mail.BaseURL, cfg.Mail.CAFile = provider.URL+f.mailSrv.basePath, dir+"/stub.pem"
 	bin := buildBinary(t, dir, "worker", "../jobs/webhooks/cmd/worker")
 	config := writeJSONFile(t, dir, "worker.yaml", cfg)
 	start := func(t *testing.T) *probe.Process {

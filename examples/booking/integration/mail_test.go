@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -59,6 +60,8 @@ type sentEmail struct {
 	Subject string   `json:"subject"`
 	Text    string   `json:"text"`
 	HTML    string   `json:"html"`
+	body    string
+	posts   int
 }
 
 type stubAction struct {
@@ -128,8 +131,9 @@ func (s *resendStub) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.Header.Get("Idempotency-Key")
+	body, err := io.ReadAll(r.Body)
 	var msg sentEmail
-	if err := json.UnmarshalRead(r.Body, &msg); err != nil || key == "" {
+	if err != nil || json.Unmarshal(body, &msg) != nil || key == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -150,9 +154,15 @@ func (s *resendStub) handle(w http.ResponseWriter, r *http.Request) {
 	stored, exists := s.accepted[key]
 	if !exists {
 		msg.ID = "re_" + uuid.NewV7().String()
-		s.accepted[key] = msg
+		msg.body = string(body)
 		stored = msg
+	} else if stored.body != string(body) {
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusConflict)
+		return
 	}
+	stored.posts++
+	s.accepted[key] = stored
 	s.mu.Unlock()
 	if act.dropAfterAccept {
 		if hj, ok := w.(http.Hijacker); ok {
@@ -420,17 +430,23 @@ func TestBookingMailDelivery(t *testing.T) {
 		}
 
 		var pendingR4 bool
-		check(t, env.admin.QueryRow(ctx, `SELECT status='pending' AND attempt_count=1 AND last_error_code='mail_retryable'
+		check(t, env.admin.QueryRow(ctx, `SELECT status='pending' AND attempt_count=1 AND last_error_code='mail_retryable' AND provider_message_id IS NULL
 			FROM app.mail_deliveries WHERE delivery_id=$1`, delR4).Scan(&pendingR4))
 		if !pendingR4 {
 			t.Fatal("R4 lost reply was not left pending with mail_retryable")
 		}
+		original, found := env.mailSrv.byKey(delR4)
+		if !found || original.posts != 1 || env.mailSrv.calls.Load() != 2 {
+			t.Fatal("expected one R1 POST and one accepted R4 POST before recovery")
+		}
 		_, err = env.admin.Exec(ctx, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE args->>'delivery_id'=$1", delR4)
 		check(t, err)
-		env.runWorkerUntil(t, 2, `SELECT status='sent' AND attempt_count=2 FROM app.mail_deliveries WHERE delivery_id=$1`, delR4)
+		env.runWorkerUntil(t, 2, `SELECT status='sent' AND attempt_count=2 AND provider_message_id=$2
+			FROM app.mail_deliveries WHERE delivery_id=$1`, delR4, original.ID)
 
-		if env.mailSrv.count() != 2 {
-			t.Fatalf("expected exactly 2 distinct emails accepted (R1, R4), got %d", env.mailSrv.count())
+		recovered, found := env.mailSrv.byKey(delR4)
+		if !found || recovered.posts != 2 || env.mailSrv.calls.Load() != 3 || env.mailSrv.count() != 2 {
+			t.Fatal("expected exactly one more R4 POST with the original payload and no new acceptance")
 		}
 
 		resR6 := env.postRoom(t, "R6", uuid.New().String(), http.StatusCreated)
