@@ -24,10 +24,10 @@ import (
 )
 
 type executor struct {
-	pool      *pgxpool.Pool
-	source    stripehook.Source
-	client    *stripeclient.Client
-	onSettled payworker.OnSettledTx
+	pool   *pgxpool.Pool
+	source stripehook.Source
+	client *stripeclient.Client
+	record payworker.SettlementRecorder
 }
 
 type step uint8
@@ -112,7 +112,7 @@ func (e executor) claim(ctx context.Context, job *river.Job[payenqueue.StripeArg
 func (d *dispatch) authorizeTx(ctx context.Context, tx pgx.Tx, jobID int64, status paymentstate.Status, token string, original *dispatch) error {
 	const createWindowSQL = "interval '24 hours'"
 	var disputed, expired, windowEnded, pollEnded, authorized, stopped bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.payment_disputes WHERE payment_id=p.payment_id),
+	err := tx.QueryRow(ctx, `SELECT `+paymentstate.HasDisputeSQL+`,
             p.pay_by<=clock_timestamp(),COALESCE(p.uncertain_since + `+createWindowSQL+`<=clock_timestamp(), false),
             COALESCE(p.poll_until,p.pay_by)<=clock_timestamp(), d.confirm_authorized_at IS NOT NULL,
             d.stop_reason IS NOT NULL, COALESCE(i.intent_id,'')
@@ -234,7 +234,7 @@ func (e executor) persist(parent context.Context, job *river.Job[payenqueue.Stri
 			}
 		}
 		var err error
-		decision, err = payworker.ApplyExecutionTx(ctx, tx, job.Args.PaymentID, settlementResult, e.onSettled, job.ID, attempt)
+		decision, err = payworker.ApplyProviderResultForJobTx(ctx, tx, job.Args.PaymentID, settlementResult, e.record, job.ID, attempt)
 		if err != nil {
 			return err
 		}

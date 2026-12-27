@@ -20,7 +20,7 @@ func Runner() relay.Runner {
 			r := jobs.NewRegistry()
 
 			jobs.Register(r, outbox.Queue, 1, w)
-			return maintenance.Complete(r)
+			return maintenance.DeclareJobsAndScheduleReconciliation(r)
 		},
 	}
 }

@@ -36,17 +36,17 @@ func (decision Decision) NewlyFinalized() bool {
 	return decision.Kind == DecisionApplied && decision.EventID != ""
 }
 
-func ApplyInquiryTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, onSettled OnSettledTx) (Decision, error) {
-	return applyTx(ctx, tx, paymentID, result, providerWrite(InquiryAttempt), onSettled)
+func ApplyInquiryTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, record SettlementRecorder) (Decision, error) {
+	return applyTx(ctx, tx, paymentID, result, providerWrite(InquiryAttempt), record)
 }
 
-func ApplyExecutionTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, onSettled OnSettledTx, jobID int64, attempt ProviderAttempt) (Decision, error) {
+func ApplyProviderResultForJobTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, record SettlementRecorder, jobID int64, attempt ProviderAttempt) (Decision, error) {
 	if jobID <= 0 || (attempt != DirectAttempt && attempt != InquiryAttempt) {
 		return Decision{}, ErrRejected
 	}
 	write := providerWrite(attempt)
 	write.jobID = &jobID
-	return applyTx(ctx, tx, paymentID, result, write, onSettled)
+	return applyTx(ctx, tx, paymentID, result, write, record)
 }
 
 type lockedPayment struct {
@@ -64,6 +64,12 @@ func lockPayment(ctx context.Context, tx pgx.Tx, id string) (lockedPayment, erro
 	return p, err
 }
 
+func hasDisputeTx(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
+	var disputed bool
+	err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$1)", id).Scan(&disputed)
+	return disputed, err
+}
+
 func AssessInquiryAndRecordDisputeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult) (Decision, error) {
 	if tx == nil {
 		return Decision{}, jobs.ErrRegistry
@@ -72,8 +78,8 @@ func AssessInquiryAndRecordDisputeTx(ctx context.Context, tx pgx.Tx, id string, 
 	if err != nil {
 		return Decision{}, err
 	}
-	var disputed bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$1)", id).Scan(&disputed); err != nil {
+	disputed, err := hasDisputeTx(ctx, tx, id)
+	if err != nil {
 		return Decision{}, err
 	}
 	if disputed {
@@ -105,8 +111,8 @@ func AssessInquiryAndRecordDisputeTx(ctx context.Context, tx pgx.Tx, id string, 
 	return Decision{Kind: kind, EventID: p.eventID}, nil
 }
 
-func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, onSettled OnSettledTx) (Decision, error) {
-	if tx == nil || onSettled == nil {
+func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, record SettlementRecorder) (Decision, error) {
+	if tx == nil || record == nil {
 		return Decision{}, jobs.ErrRegistry
 	}
 	p, err := lockPayment(ctx, tx, id)
@@ -114,8 +120,7 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 		return Decision{}, err
 	}
 	if p.underReview {
-		var disputed bool
-		err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$1)", id).Scan(&disputed)
+		disputed, err := hasDisputeTx(ctx, tx, id)
 		if err != nil {
 			return Decision{}, err
 		}
@@ -139,7 +144,7 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 			decision.pollAfter = res.PollAfter
 			decision.pollUntil, err = processingTx(ctx, tx, id, res, write)
 		} else {
-			decision.EventID, err = finalizeTx(ctx, tx, id, res, write, onSettled)
+			decision.EventID, err = finalizeTx(ctx, tx, id, res, write, record)
 		}
 	default:
 	}
@@ -175,19 +180,17 @@ func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionK
 		return DecisionInsufficient
 	}
 	matches := p.provider == res.ProviderName && p.chargeID == res.ProviderChargeID
-	if p.eventID != "" {
-		if !matches {
-			return DecisionConflict
-		}
+	hasOutcome := p.eventID != ""
+	if !matches && (hasOutcome || p.status == paymentstate.StatusProcessing) {
+		return DecisionConflict
+	}
+	if hasOutcome {
 		if res.Status == StatusProcessing {
 			return DecisionStale
 		}
 		if p.status == paymentstate.Status(res.Status) && p.declineCode == res.DeclineCode {
 			return DecisionAlreadyApplied
 		}
-		return DecisionConflict
-	}
-	if p.status == paymentstate.StatusProcessing && !matches {
 		return DecisionConflict
 	}
 	return DecisionApplied
@@ -237,7 +240,7 @@ func processingTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, w
 	return time.Now().Add(deadline.Sub(dbNow)), nil
 }
 
-func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, onSettled OnSettledTx) (string, error) {
+func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, record SettlementRecorder) (string, error) {
 	o := Outcome{
 		EventID: uuid.NewV7().String(), PaymentID: id, Status: res.Status, ProviderName: res.ProviderName,
 		ProviderChargeID: res.ProviderChargeID, DeclineCode: res.DeclineCode, EvidenceSource: write.evidenceSource,
@@ -265,7 +268,7 @@ func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, wri
 	if err != nil {
 		return "", err
 	}
-	if err := onSettled(ctx, tx, o); err != nil {
+	if err := record(ctx, tx, o); err != nil {
 		return "", err
 	}
 	if err := verifySettlementTx(ctx, tx, o.EventID, id); err != nil {

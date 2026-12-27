@@ -5,4 +5,4 @@ import (
 	"example.com/backend/internal/platform/stripepay"
 )
 
-func main() { stripepay.ReconcileCommand(outcome.Publication).Main() }
+func main() { stripepay.ReconcileCommand(outcome.Settlement()).Main() }

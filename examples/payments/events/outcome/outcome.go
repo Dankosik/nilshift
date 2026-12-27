@@ -79,8 +79,12 @@ func Encode(o payworker.Outcome) (event.Message, error) {
 	return msg, err
 }
 
-func NewOnSettledTx() (payworker.OnSettledTx, error) {
-	return Publication().Settlement()
+func NewSettlementRecorder() (payworker.SettlementRecorder, error) {
+	return Settlement().Recorder()
+}
+
+func Settlement() payworker.SettlementPlan {
+	return payworker.EventsSettlement(Publication())
 }
 
 func Publication() payworker.Publication {

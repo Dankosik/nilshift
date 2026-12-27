@@ -95,7 +95,7 @@ func exerciseRental(t *testing.T, events bool) {
 		return err
 	}}
 	if events {
-		profile.Publication = &publication
+		profile.Settlement = payworker.EventsSettlement(publication)
 	}
 	r, err := payworker.Register(ctx, worker, 2, profile)
 	check(t, err)

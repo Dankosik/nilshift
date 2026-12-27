@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"example.com/backend/internal/platform/jobs"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/stripepay"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
@@ -27,14 +28,14 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 		{
 			field: "WriteKeyFile",
 			start: func(path string, transport http.RoundTripper) error {
-				_, err := stripepay.Worker(ctx, f.worker, stripepay.WorkerConfig{AccountID: f.source.AccountID, WriteKeyFile: path}, transport, nil)
+				_, err := stripepay.Worker(ctx, f.worker, stripepay.WorkerConfig{AccountID: f.source.AccountID, WriteKeyFile: path}, transport, payworker.LocalSettlement())
 				return err
 			},
 		},
 		{
 			field: "ReadKeyFile",
 			start: func(path string, transport http.RoundTripper) error {
-				_, err := stripepay.ReconcileWorker(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: path}, transport, nil)
+				_, err := stripepay.ReconcileWorker(ctx, f.worker, stripepay.ReconcileConfig{AccountID: f.source.AccountID, ReadKeyFile: path}, transport, payworker.LocalSettlement())
 				return err
 			},
 		},
@@ -95,12 +96,12 @@ func TestStripeInquiryRequiresImmutableBinding(t *testing.T) {
 	} {
 		_, err := f.db.Exec(ctx, invalid)
 		check(t, err)
-		if _, err := stripepay.ReconcileWorker(ctx, f.worker, cfg, transport, nil); err == nil {
+		if _, err := stripepay.ReconcileWorker(ctx, f.worker, cfg, transport, payworker.LocalSettlement()); err == nil {
 			t.Errorf("inquiry admitted after %s", invalid)
 		}
 		_, err = f.db.Exec(ctx, "GRANT SELECT ON app.stripe_intents TO paystripe_worker; REVOKE UPDATE(intent_id) ON app.stripe_intents FROM paystripe_worker")
 		check(t, err)
 	}
-	_, err := stripepay.ReconcileWorker(ctx, f.worker, cfg, transport, nil)
+	_, err := stripepay.ReconcileWorker(ctx, f.worker, cfg, transport, payworker.LocalSettlement())
 	check(t, err)
 }

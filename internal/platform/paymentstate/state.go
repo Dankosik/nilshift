@@ -16,12 +16,13 @@ const ReviewCode = "payment_review"
 
 const (
 	ReconcilableStatusSQL = "p.status IN ('" + string(StatusUncertain) + "', '" + string(StatusProcessing) + "')"
-	NoDisputeSQL          = `NOT EXISTS (SELECT FROM app.payment_disputes d WHERE d.payment_id = p.payment_id)`
+	HasDisputeSQL         = `EXISTS (SELECT FROM app.payment_disputes d WHERE d.payment_id = p.payment_id)`
+	NoDisputeSQL          = `NOT ` + HasDisputeSQL
+	UnfinishedJobSQL      = `j.state NOT IN ('discarded','cancelled','completed')`
 )
 
 const OverdueWithoutActiveJobSQL = `COALESCE(p.poll_until,p.pay_by) <= now()
-	AND NOT EXISTS (SELECT FROM app.river_job j WHERE j.id=p.river_job_id
-		AND j.state NOT IN ('discarded','cancelled','completed'))`
+	AND NOT EXISTS (SELECT FROM app.river_job j WHERE j.id=p.river_job_id AND ` + UnfinishedJobSQL + `)`
 
 const (
 	SettlementLocal  = "local"

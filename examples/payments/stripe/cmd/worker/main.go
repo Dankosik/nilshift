@@ -1,5 +1,8 @@
 package main
 
-import "example.com/backend/internal/platform/stripepay"
+import (
+	payworker "example.com/backend/internal/platform/paymentworker"
+	"example.com/backend/internal/platform/stripepay"
+)
 
-func main() { stripepay.WorkerCommand(nil).Main() }
+func main() { stripepay.WorkerCommand(payworker.LocalSettlement()).Main() }

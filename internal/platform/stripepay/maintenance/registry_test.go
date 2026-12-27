@@ -30,7 +30,7 @@ func TestStripeRelayRequiresApprovalForEveryRetainedKind(t *testing.T) {
 				return errors.New("unexpected publication")
 			}))
 			registry.EnableSchemaWideCompletedCleanup(time.Hour, tc.kinds...)
-			err := jobs.Run(t.Context(), pool, maintenance.Complete(registry))
+			err := jobs.Run(t.Context(), pool, maintenance.DeclareJobsAndScheduleReconciliation(registry))
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("startup: %v, want %v", err, tc.want)
 			}

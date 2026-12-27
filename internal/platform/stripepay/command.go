@@ -14,7 +14,7 @@ import (
 	"example.com/backend/internal/platform/telemetry"
 )
 
-func WorkerCommand(publish Publication) jobs.Command[WorkerConfig] {
+func WorkerCommand(plan payworker.SettlementPlan) jobs.Command[WorkerConfig] {
 	return jobs.Command[WorkerConfig]{
 		Owner:          paymentstate.StripeOwner,
 		Postgres:       func(c *WorkerConfig) postgres.Config { return c.Postgres },
@@ -30,7 +30,7 @@ func WorkerCommand(publish Publication) jobs.Command[WorkerConfig] {
 				if err != nil {
 					return nil, err
 				}
-				return worker(ctx, pool, c.AccountID, count, publish, func(ctx context.Context) (*stripeclient.Client, error) {
+				return worker(ctx, pool, c.AccountID, count, plan, func(ctx context.Context) (*stripeclient.Client, error) {
 					client, err := key.Open(ctx, c.AccountID, nil)
 					if err != nil {
 						return nil, err
@@ -45,13 +45,13 @@ func WorkerCommand(publish Publication) jobs.Command[WorkerConfig] {
 	}
 }
 
-func ReconcileCommand(publish Publication) jobs.Command[ReconcileConfig] {
+func ReconcileCommand(plan payworker.SettlementPlan) jobs.Command[ReconcileConfig] {
 	return ReaderCommand(func(ctx context.Context, pool *pgxpool.Pool, c ReconcileConfig, open ReaderOpener) (*jobs.Registry, error) {
 		count, err := payworker.ResolveMaxWorkers(c.MaxWorkers)
 		if err != nil {
 			return nil, err
 		}
-		return reconcileWorker(ctx, pool, c.AccountID, count, publish, open)
+		return reconcileWorker(ctx, pool, c.AccountID, count, plan, open)
 	})
 }
 

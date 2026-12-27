@@ -21,7 +21,7 @@ type worker struct {
 	pool   *pgxpool.Pool
 	source stripe.Source
 	reader *stripepay.Reader
-	settle payworker.OnSettledTx
+	settle payworker.SettlementRecorder
 }
 
 func Decode(source stripe.Source, receipt ingest.Receipt) (stripe.Notice, error) {

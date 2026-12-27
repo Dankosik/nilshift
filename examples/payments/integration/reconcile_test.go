@@ -156,7 +156,7 @@ func processingUntilReview(t *testing.T, mode string) {
 	var originalWindow, scheduled time.Time
 	check(t, db.QueryRow(ctx, `SELECT p.poll_until, j.scheduled_at FROM app.payments p
 		JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id).Scan(&originalWindow, &scheduled))
-	publish, err := outcome.NewOnSettledTx()
+	publish, err := outcome.NewSettlementRecorder()
 	check(t, err)
 	var observed payworker.Decision
 	check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
@@ -419,7 +419,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		gateway.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) {
 			return payworker.ChargeResult{}, errors.New("unexpected charge")
 		}
-		worker := payworker.Worker{Pool: pool, Gateway: gateway, OnSettledTx: payworker.RecordFactTx}
+		worker := payworker.Worker{Pool: pool, Gateway: gateway, RecordSettlementTx: payworker.RecordFactTx}
 		job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: 1}, Args: payenqueue.Args{PaymentID: malformed}}
 		err := worker.Work(t.Context(), job)
 		if !errors.Is(err, payworker.ErrInvalidReply) {
@@ -441,7 +441,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		failSink := errors.New("publication unavailable")
 		worker := payworker.Worker{
 			Pool: pool, Gateway: gateway,
-			OnSettledTx: func(context.Context, pgx.Tx, payworker.Outcome) error { return failSink },
+			RecordSettlementTx: func(context.Context, pgx.Tx, payworker.Outcome) error { return failSink },
 		}
 		job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: 1}, Args: payenqueue.Args{PaymentID: active}}
 		for _, interrupted := range []bool{false, true} {

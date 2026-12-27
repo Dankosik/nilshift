@@ -33,6 +33,7 @@ import (
 	"example.com/backend/internal/platform/outbox/relay"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payments "example.com/backend/internal/platform/paymentschema"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/stripenotice"
@@ -51,10 +52,10 @@ func TestStripeRelease(t *testing.T) {
 func exerciseStripeRelease(t *testing.T, events bool) {
 	t.Helper()
 	ctx := t.Context()
-	var publish stripepay.Publication
+	var publish payworker.SettlementPlan
 	plan := payments.StripeLocalMigrations()
 	if events {
-		publish = outcome.Publication
+		publish = outcome.Settlement()
 		plan = payments.StripeEventsMigrations()
 	}
 	f := stripeBeforeRecovery(t, plan)
@@ -195,7 +196,7 @@ func (f *webhookFlow) rejectIncompatible(t *testing.T) {
 	}
 }
 
-func (f *webhookFlow) finishBacklog(t *testing.T, publish stripepay.Publication, decision string) {
+func (f *webhookFlow) finishBacklog(t *testing.T, publish payworker.SettlementPlan, decision string) {
 	t.Helper()
 	ctx := t.Context()
 	transport := inquiryTransport(t, func(w http.ResponseWriter, r *http.Request) {

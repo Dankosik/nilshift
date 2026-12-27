@@ -6,5 +6,5 @@ import (
 )
 
 func main() {
-	stripenotice.Command(outcome.Publication).Main()
+	stripenotice.Command(outcome.Settlement()).Main()
 }

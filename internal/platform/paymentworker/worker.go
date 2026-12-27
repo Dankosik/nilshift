@@ -44,15 +44,15 @@ const (
 
 type Worker struct {
 	river.WorkerDefaults[payenqueue.Args]
-	Pool        *pgxpool.Pool
-	Gateway     Gateway
-	OnSettledTx OnSettledTx
-	CallTimeout time.Duration
-	bridge      bool
+	Pool               *pgxpool.Pool
+	Gateway            Gateway
+	RecordSettlementTx SettlementRecorder
+	CallTimeout        time.Duration
+	bridge             bool
 }
 
 func (w *Worker) ValidateWorker() error {
-	if w == nil || w.Pool == nil || w.Gateway == nil || w.OnSettledTx == nil ||
+	if w == nil || w.Pool == nil || w.Gateway == nil || w.RecordSettlementTx == nil ||
 		w.CallTimeout < 0 || w.CallTimeout > maxCallTimeout {
 		return jobs.ErrRegistry
 	}
@@ -99,23 +99,23 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 	if row.status == paymentstate.StatusProcessing && row.pollingEnded {
 		return nil
 	}
-	var retryUntil time.Time
+	var redispatchUntil time.Time
 	if row.status == paymentstate.StatusUncertain || row.status == paymentstate.StatusProcessing {
 		res, exists, inqErr := w.settlement().inquire(ctx, row.id)
 		if inqErr != nil || !exists {
 			return w.recordUnconfirmed(ctx, row.id, job.ID, InquiryAttempt)
 		}
-		until, permitsRetry := res.redispatchUntil(row.id)
-		if row.status != paymentstate.StatusUncertain || !permitsRetry {
+		until, hasRedispatchProof := res.redispatchUntil(row.id)
+		if row.status != paymentstate.StatusUncertain || !hasRedispatchProof {
 			return w.applyResult(ctx, job, res, InquiryAttempt)
 		}
-		retryUntil = until
+		redispatchUntil = until
 		if err := w.recordAttempt(ctx, row.id, job.ID, InquiryAttempt, ""); err != nil {
 			return err
 		}
 	}
 
-	decision, err := w.claimDispatch(ctx, row, job.ID, retryUntil)
+	decision, err := w.claimDispatch(ctx, row, job.ID, redispatchUntil)
 	if err != nil {
 		return err
 	}
@@ -179,17 +179,17 @@ const (
 	dispatchClaimed
 )
 
-func (w *Worker) claimDispatch(ctx context.Context, row paymentRow, jobID int64, retryUntil time.Time) (dispatchDecision, error) {
+func (w *Worker) claimDispatch(ctx context.Context, row paymentRow, jobID int64, redispatchUntil time.Time) (dispatchDecision, error) {
 	decision := dispatchSkipped
 	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		var err error
-		decision, err = claimDispatchTx(ctx, tx, row, jobID, retryUntil)
+		decision, err = claimDispatchTx(ctx, tx, row, jobID, redispatchUntil)
 		return err
 	})
 	return decision, err
 }
 
-func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64, retryUntil time.Time) (dispatchDecision, error) {
+func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64, redispatchUntil time.Time) (dispatchDecision, error) {
 	tag, err := tx.Exec(ctx, `SELECT FROM app.payments p
 			WHERE payment_id = $1 AND status = $2 AND dispatch_count = $3 AND `+automaticPaymentSQL+`
 			AND `+paymentstate.NoDisputeSQL+`
@@ -217,7 +217,7 @@ func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64
 				uncertain_since = COALESCE(uncertain_since, clock_timestamp()), river_job_id = $2
 			WHERE payment_id = $1 AND pay_by > clock_timestamp()
 				AND ($3 OR $4::timestamptz > clock_timestamp())
-				AND payment_token = $5`, row.id, jobID, fresh, retryUntil, row.token)
+				AND payment_token = $5`, row.id, jobID, fresh, redispatchUntil, row.token)
 	if err != nil {
 		return dispatchSkipped, err
 	}

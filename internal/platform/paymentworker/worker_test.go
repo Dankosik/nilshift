@@ -173,11 +173,11 @@ func TestWorkerValidation(t *testing.T) {
 		ok   bool
 	}{
 		{"empty", &payworker.Worker{}, false},
-		{"missing_gateway", &payworker.Worker{Pool: pool, OnSettledTx: noopSettle}, false},
+		{"missing_gateway", &payworker.Worker{Pool: pool, RecordSettlementTx: noopSettle}, false},
 		{"missing_on_settled", &payworker.Worker{Pool: pool, Gateway: testGateway{}}, false},
-		{"negative_timeout", &payworker.Worker{Pool: pool, Gateway: testGateway{}, OnSettledTx: noopSettle, CallTimeout: -time.Second}, false},
-		{"excessive_timeout", &payworker.Worker{Pool: pool, Gateway: testGateway{}, OnSettledTx: noopSettle, CallTimeout: 10 * time.Second}, false},
-		{"valid", &payworker.Worker{Pool: pool, Gateway: testGateway{}, OnSettledTx: noopSettle, CallTimeout: 3 * time.Second}, true},
+		{"negative_timeout", &payworker.Worker{Pool: pool, Gateway: testGateway{}, RecordSettlementTx: noopSettle, CallTimeout: -time.Second}, false},
+		{"excessive_timeout", &payworker.Worker{Pool: pool, Gateway: testGateway{}, RecordSettlementTx: noopSettle, CallTimeout: 10 * time.Second}, false},
+		{"valid", &payworker.Worker{Pool: pool, Gateway: testGateway{}, RecordSettlementTx: noopSettle, CallTimeout: 3 * time.Second}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.w.ValidateWorker()
@@ -190,7 +190,7 @@ func TestWorkerValidation(t *testing.T) {
 		})
 	}
 
-	w := &payworker.Worker{Pool: pool, Gateway: testGateway{}, OnSettledTx: noopSettle}
+	w := &payworker.Worker{Pool: pool, Gateway: testGateway{}, RecordSettlementTx: noopSettle}
 	err := w.Work(t.Context(), &river.Job[payenqueue.Args]{Args: payenqueue.Args{PaymentID: "not-a-uuid"}})
 	cancelErr, ok := errors.AsType[*river.JobCancelError](err)
 	if !ok || !errors.Is(cancelErr, payworker.ErrRejected) {
@@ -231,9 +231,9 @@ func TestApplyExecutionRejectsInvalidAttempt(t *testing.T) {
 		{"operator_evidence", 1, payworker.EvidenceOperatorVerified},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decision, err := payworker.ApplyExecutionTx(t.Context(), nil, "", payworker.ChargeResult{}, nil, tc.jobID, tc.attempt)
+			decision, err := payworker.ApplyProviderResultForJobTx(t.Context(), nil, "", payworker.ChargeResult{}, nil, tc.jobID, tc.attempt)
 			if decision != (payworker.Decision{}) || !errors.Is(err, payworker.ErrRejected) {
-				t.Fatalf("ApplyExecutionTx returned decision=%+v err=%v, want zero decision and ErrRejected", decision, err)
+				t.Fatalf("ApplyProviderResultForJobTx returned decision=%+v err=%v, want zero decision and ErrRejected", decision, err)
 			}
 		})
 	}
@@ -244,7 +244,7 @@ func TestEventSettlementRequiresContract(t *testing.T) {
 		{Stream: "PAYMENTS"},
 		{Encode: func(payworker.Outcome) (event.Message, error) { return event.Message{}, nil }},
 	} {
-		if settle, err := p.Settlement(); settle != nil || !errors.Is(err, jobs.ErrRegistry) {
+		if settle, err := payworker.EventsSettlement(p).Recorder(); settle != nil || !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("invalid contract accepted: %v", err)
 		}
 	}

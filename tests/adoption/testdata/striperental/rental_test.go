@@ -37,11 +37,11 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func settlement() worker.Publication {
+func settlement() worker.SettlementPlan {
 	b := event.Binding{Subject: "rental.settled.v1", Source: "urn:rental", Type: "settled.v1", Schema: "urn:rental:status:v1"}
-	return worker.Publication{Stream: "RENTALS", Encode: func(o worker.Outcome) (event.Message, error) {
+	return worker.EventsSettlement(worker.Publication{Stream: "RENTALS", Encode: func(o worker.Outcome) (event.Message, error) {
 		return b.EncodeProto(o.EventID, o.ReservationID, 1, o.DecidedAt, &wrapperspb.StringValue{Value: string(o.Status)})
-	}}
+	}})
 }
 
 func check(t *testing.T, err error) {
@@ -76,10 +76,10 @@ func exercise(t *testing.T, events bool) {
 	cluster := pgtest.Start(t)
 	cluster.Prepare(t, "paystripe", "app,worker")
 	plan := schema.StripeLocalMigrations()
-	var publish stripepay.Publication
+	var publish worker.SettlementPlan
 	if events {
 		plan = schema.StripeEventsMigrations()
-		publish = settlement
+		publish = settlement()
 	}
 	plan.Config = cluster.Config("paystripe_migrator")
 	_, err := migrate.Run(ctx, plan)

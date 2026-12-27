@@ -91,7 +91,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 
 	inserter, err := jobenqueue.NewInserter()
 	check(t, err)
-	onSettled, err := outcome.NewOnSettledTx()
+	onSettled, err := outcome.NewSettlementRecorder()
 	check(t, err)
 
 	tenant := uuid.NewV7()
@@ -522,9 +522,9 @@ func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
 			} else {
 				id, _ = seedDispatched(t, admin)
 			}
-			publish, err := outcome.NewOnSettledTx()
+			publish, err := outcome.NewSettlementRecorder()
 			check(t, err)
-			apply := func(sink payworker.OnSettledTx) error {
+			apply := func(sink payworker.SettlementRecorder) error {
 				return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 					_, err := payworker.ApplyInquiryTx(ctx, tx, id, payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "shop", ProviderChargeID: "paid"}, sink)
 					return err

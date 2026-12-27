@@ -17,7 +17,7 @@ type reconciler struct {
 	pool   *pgxpool.Pool
 	source stripehook.Source
 	reader *Reader
-	settle payworker.OnSettledTx
+	settle payworker.SettlementRecorder
 }
 
 func (w reconciler) work(ctx context.Context, job *river.Job[payenqueue.ReconcileArgs]) error {

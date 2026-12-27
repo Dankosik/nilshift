@@ -17,19 +17,19 @@ import (
 	"example.com/backend/internal/platform/webhook/stripe"
 )
 
-func Command(publish stripepay.Publication) jobs.Command[stripepay.ReconcileConfig] {
+func Command(plan payworker.SettlementPlan) jobs.Command[stripepay.ReconcileConfig] {
 	return stripepay.ReaderCommand(func(ctx context.Context, pool *pgxpool.Pool, c stripepay.ReconcileConfig, open stripepay.ReaderOpener) (*jobs.Registry, error) {
-		return register(ctx, pool, c, publish, open)
+		return register(ctx, pool, c, plan, open)
 	})
 }
 
-func Register(parent context.Context, pool *pgxpool.Pool, c stripepay.ReconcileConfig, transport http.RoundTripper, publish stripepay.Publication) (*jobs.Registry, error) {
-	return register(parent, pool, c, publish, func(ctx context.Context) (*stripepay.Reader, error) {
+func Register(parent context.Context, pool *pgxpool.Pool, c stripepay.ReconcileConfig, transport http.RoundTripper, plan payworker.SettlementPlan) (*jobs.Registry, error) {
+	return register(parent, pool, c, plan, func(ctx context.Context) (*stripepay.Reader, error) {
 		return c.Reader(ctx, transport)
 	})
 }
 
-func register(parent context.Context, pool *pgxpool.Pool, c stripepay.ReconcileConfig, publish stripepay.Publication, open stripepay.ReaderOpener) (*jobs.Registry, error) {
+func register(parent context.Context, pool *pgxpool.Pool, c stripepay.ReconcileConfig, plan payworker.SettlementPlan, open stripepay.ReaderOpener) (*jobs.Registry, error) {
 	maxWorkers, err := payworker.ResolveMaxWorkers(c.MaxWorkers)
 	if err != nil {
 		return nil, err
@@ -40,7 +40,7 @@ func register(parent context.Context, pool *pgxpool.Pool, c stripepay.ReconcileC
 		ctx, cancel = context.WithTimeout(parent, stripepay.StartupTimeout)
 		defer cancel()
 	}
-	r, settle, err := stripepay.Settlement(ctx, pool, c.AccountID, publish, func(ctx context.Context) error {
+	r, settle, err := stripepay.Settlement(ctx, pool, c.AccountID, plan, func(ctx context.Context) error {
 		return jobs.CheckAccessFor(ctx, pool, "stripe_notice", "SELECT "+schema.WorkerAccessSQL)
 	})
 	if err != nil {
@@ -53,5 +53,5 @@ func register(parent context.Context, pool *pgxpool.Pool, c stripepay.ReconcileC
 	}
 	w := worker{pool: pool, source: source, reader: reader, settle: settle}
 	jobs.Register(r, ingest.Queue, maxWorkers, river.WorkFunc(w.work))
-	return maintenance.Complete(r), nil
+	return maintenance.DeclareJobsAndScheduleReconciliation(r), nil
 }

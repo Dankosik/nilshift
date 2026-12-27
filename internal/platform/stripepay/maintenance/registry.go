@@ -7,7 +7,7 @@ import (
 	"example.com/backend/internal/platform/webhook/ingest"
 )
 
-func Complete(r *jobs.Registry) *jobs.Registry {
+func DeclareJobsAndScheduleReconciliation(r *jobs.Registry) *jobs.Registry {
 	jobs.DeclareKind[payenqueue.StripeArgs](r, payenqueue.StripeQueue)
 	jobs.DeclareKind[ingest.Args](r, ingest.Queue)
 	return payworker.ScheduleReconciliation(r)

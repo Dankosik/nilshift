@@ -21,7 +21,7 @@ const (
 
 type settlement struct {
 	pool        *pgxpool.Pool
-	onSettledTx OnSettledTx
+	record      SettlementRecorder
 	status      func(context.Context, string) (ChargeResult, bool, error)
 	callTimeout time.Duration
 	bridge      bool
@@ -29,7 +29,7 @@ type settlement struct {
 
 func (w *Worker) settlement() settlement {
 	return settlement{
-		pool: w.Pool, onSettledTx: w.OnSettledTx, bridge: w.bridge,
+		pool: w.Pool, record: w.RecordSettlementTx, bridge: w.bridge,
 		status: w.Gateway.Status, callTimeout: cmp.Or(w.CallTimeout, defaultCallTimeout),
 	}
 }
@@ -89,7 +89,7 @@ func (s settlement) persist(ctx context.Context, id string, res ChargeResult, wr
 			}
 		}
 		var err error
-		decision, err = applyTx(persistCtx, tx, id, res, write, s.onSettledTx)
+		decision, err = applyTx(persistCtx, tx, id, res, write, s.record)
 		if err != nil {
 			return err
 		}

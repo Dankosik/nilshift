@@ -155,7 +155,7 @@ func stripeRecovery(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn, sp
 	})
 	keyFile := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(keyFile, []byte("rk_test_write"), 0o600))
-	registry, err := stripepay.Worker(ctx, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}, transport, nil)
+	registry, err := stripepay.Worker(ctx, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}, transport, payworker.LocalSettlement())
 	check(t, err)
 	exec := func(query string) {
 		t.Helper()
@@ -231,7 +231,7 @@ func verifySeparateDatabase(t *testing.T, c *pgtest.Cluster, spec payenqueue.Spe
 	transport := stripeTransport(t, func(http.ResponseWriter, *http.Request) { t.Error("wrong database reached Stripe") })
 	key := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(key, []byte("rk_test_write"), 0o600))
-	if _, err := stripepay.Worker(ctx, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: key}, transport, nil); err == nil {
+	if _, err := stripepay.Worker(ctx, worker, stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: key}, transport, payworker.LocalSettlement()); err == nil {
 		t.Fatal("Stripe worker admitted to demo")
 	}
 	for _, pair := range [][2]string{{"payments", "paystripe_worker"}, {"paystripe", "payments_worker"}} {
@@ -375,10 +375,10 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	keyFile := filepath.Join(t.TempDir(), "write")
 	check(t, os.WriteFile(keyFile, []byte("rk_test_write"), 0o600))
 	cfg := stripepay.WorkerConfig{AccountID: stripeAccount, WriteKeyFile: keyFile}
-	if _, err := stripepay.Worker(ctx, worker, cfg, transport, nil); err == nil {
+	if _, err := stripepay.Worker(ctx, worker, cfg, transport, payworker.LocalSettlement()); err == nil {
 		t.Fatal("events without publication allowed")
 	}
-	registry, err := stripepay.Worker(ctx, worker, cfg, transport, outcome.Publication)
+	registry, err := stripepay.Worker(ctx, worker, cfg, transport, outcome.Settlement())
 	check(t, err)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, worker, registry) })
 	select {

@@ -19,11 +19,8 @@ func TestSettlementChecksAccessBeforePublication(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	pool := postgrestest.ClosedPool(t)
-	publish := func() payworker.Publication {
-		t.Fatal("publication factory called before Stripe access checks passed")
-		return payworker.Publication{}
-	}
-	registry, settle, err := stripepay.Settlement(ctx, pool, "acct_shop", publish, nil)
+	plan := payworker.EventsSettlement(payworker.Publication{})
+	registry, settle, err := stripepay.Settlement(ctx, pool, "acct_shop", plan, nil)
 	if registry != nil || settle != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled settlement returned registry=%v recorder=%v err=%v", registry, settle != nil, err)
 	}
@@ -31,9 +28,9 @@ func TestSettlementChecksAccessBeforePublication(t *testing.T) {
 
 func TestPrepareRestrictedKeysBeforeDatabase(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "credential")
-	writer := stripepay.WorkerCommand(nil)
-	reader := stripepay.ReconcileCommand(nil)
-	notice := stripenotice.Command(nil)
+	writer := stripepay.WorkerCommand(payworker.LocalSettlement())
+	reader := stripepay.ReconcileCommand(payworker.LocalSettlement())
+	notice := stripenotice.Command(payworker.LocalSettlement())
 	execute := stripepay.WorkerConfig{AccountID: "acct_shop", WriteKeyFile: file}
 	inquire := stripepay.ReconcileConfig{AccountID: "acct_shop", ReadKeyFile: file}
 	for _, key := range []string{"rk_test_valid", "rk_live_denied", "sk_test_excessive"} {

@@ -19,11 +19,11 @@ type Observation[T any] struct {
 	Proof  T
 }
 
-func Reconcile[T any](ctx context.Context, pool *pgxpool.Pool, job *river.Job[payenqueue.ReconcileArgs], onSettled OnSettledTx, status func(context.Context, string) (Observation[T], bool, error), verifyTx func(context.Context, pgx.Tx, T) error) error {
-	if pool == nil || job == nil || onSettled == nil || status == nil || verifyTx == nil {
+func Reconcile[T any](ctx context.Context, pool *pgxpool.Pool, job *river.Job[payenqueue.ReconcileArgs], record SettlementRecorder, status func(context.Context, string) (Observation[T], bool, error), verifyTx func(context.Context, pgx.Tx, T) error) error {
+	if pool == nil || job == nil || record == nil || status == nil || verifyTx == nil {
 		return jobs.ErrRegistry
 	}
-	s := settlement{pool: pool, onSettledTx: onSettled, callTimeout: defaultCallTimeout}
+	s := settlement{pool: pool, record: record, callTimeout: defaultCallTimeout}
 	return reconcilePayment(ctx, s, job, status, verifyTx)
 }
 

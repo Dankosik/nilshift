@@ -17,6 +17,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
+	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -72,7 +73,7 @@ func heldInquiry(t *testing.T) (http.RoundTripper, func(), func()) {
 	}, resume
 }
 
-func (f *webhookFlow) reconcile(t *testing.T, publish stripepay.Publication, transport http.RoundTripper) {
+func (f *webhookFlow) reconcile(t *testing.T, publish payworker.SettlementPlan, transport http.RoundTripper) {
 	t.Helper()
 	ctx := t.Context()
 	pool := openWorkerPool(t, "paystripe", f.cluster.Config("paystripe_worker"))
@@ -93,7 +94,7 @@ func TestStripeReconciliationRechecksBinding(t *testing.T) {
 	f := stripeWebhook(t, false)
 	ctx := t.Context()
 	transport, started, resume := heldInquiry(t)
-	f.reconcile(t, nil, transport)
+	f.reconcile(t, payworker.LocalSettlement(), transport)
 	id := f.payment(t, "pi_order")
 	client, err := enqueue.NewInserter()
 	check(t, err)
@@ -120,10 +121,11 @@ func TestStripeReconciliationRechecksBinding(t *testing.T) {
 }
 
 func TestStripeNoticeSettlement(t *testing.T) {
-	for mode, publish := range map[string]stripepay.Publication{"local": nil, "events": outcome.Publication} {
+	for mode, publish := range map[string]payworker.SettlementPlan{"local": payworker.LocalSettlement(), "events": outcome.Settlement()} {
 		t.Run(mode, func(t *testing.T) {
-			f := stripeWebhook(t, publish != nil)
-			if publish == nil {
+			events := mode == "events"
+			f := stripeWebhook(t, events)
+			if !events {
 				t.Run("conflict_during_inquiry", f.conflictDuringInquiry)
 				t.Run("conflict_after_settlement", f.conflictAfterSettlement)
 				t.Run("exhausted", f.exhausted)
@@ -182,7 +184,7 @@ func TestStripeNoticeSettlement(t *testing.T) {
 						AND (SELECT count(*)=$4 FROM app.river_job WHERE queue='publish')
 						AND (SELECT count(*)=1 FROM app.payment_facts) AND p.dispatch_count=1 AND p.river_job_id=12345
 						AND p.status='succeeded' AND fact.evidence_source='provider_inquiry' AND fact.provider_charge_id='ch_full'
-						FROM app.payments p JOIN app.payment_facts fact USING(payment_id) WHERE p.payment_id=$1`, id, jobID, expected, map[bool]int{false: 0, true: 1}[publish != nil]).Scan(&valid))
+						FROM app.payments p JOIN app.payment_facts fact USING(payment_id) WHERE p.payment_id=$1`, id, jobID, expected, map[bool]int{false: 0, true: 1}[events]).Scan(&valid))
 					if !valid {
 						t.Fatal("replay, reconciliation and late processing did not converge on the first settlement")
 					}

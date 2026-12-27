@@ -14,11 +14,21 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-type SettlementPlan func() Publication
+type SettlementPlan struct {
+	publication *Publication
+}
+
+func LocalSettlement() SettlementPlan {
+	return SettlementPlan{}
+}
+
+func EventsSettlement(publication Publication) SettlementPlan {
+	return SettlementPlan{publication: &publication}
+}
 
 func (plan SettlementPlan) CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	mode, check := checkLocalMode, CheckFactAccess
-	if plan != nil {
+	if plan.publication != nil {
 		mode, check = CheckEventsMode, CheckPublicationAccess
 	}
 	if err := mode(ctx, pool); err != nil {
@@ -30,15 +40,8 @@ func (plan SettlementPlan) CheckAccess(ctx context.Context, pool *pgxpool.Pool) 
 	return check(ctx, pool)
 }
 
-func (plan SettlementPlan) Recorder() (OnSettledTx, error) {
-	if plan == nil {
-		return RecordFactTx, nil
-	}
-	return plan().Settlement()
-}
-
 func (plan SettlementPlan) DeclareJobs(r *jobs.Registry) {
-	if plan != nil {
+	if plan.publication != nil {
 		jobs.DeclareKind[outbox.PublishEventV1](r, outbox.Queue)
 	}
 }
@@ -48,7 +51,11 @@ type Publication struct {
 	Encode func(Outcome) (event.Message, error)
 }
 
-func (p Publication) Settlement() (OnSettledTx, error) {
+func (plan SettlementPlan) Recorder() (SettlementRecorder, error) {
+	if plan.publication == nil {
+		return RecordFactTx, nil
+	}
+	p := *plan.publication
 	if !outbox.ValidDestination(p.Stream) || p.Encode == nil {
 		return nil, jobs.ErrRegistry
 	}
@@ -80,6 +87,11 @@ const publicationReadSQL = `has_table_privilege('app.payment_publications','SELE
  AND NOT has_any_column_privilege('app.payment_publications','UPDATE')
  AND NOT has_table_privilege('app.payment_publications','DELETE,TRUNCATE')`
 
+const (
+	publicationJobSQL     = `j.kind='` + outbox.Kind + `' AND j.queue='` + outbox.Queue + `'`
+	publicationBindingSQL = `b.job_id=j.id AND b.event_id::text=j.args->>'event_id'`
+)
+
 func CheckPublicationAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := CheckFactAccess(ctx, pool); err != nil {
 		return err
@@ -95,16 +107,15 @@ func CheckRelayAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return jobs.CheckAccessFor(ctx, pool, "payments_relay", "SELECT "+publicationReadSQL+`
  AND has_table_privilege('app.payment_facts','SELECT')
  AND NOT EXISTS (SELECT FROM app.river_job j
- WHERE j.kind='`+outbox.Kind+`' AND j.queue='`+outbox.Queue+`' AND j.state NOT IN ('completed','cancelled','discarded')
+ WHERE `+publicationJobSQL+` AND `+paymentstate.UnfinishedJobSQL+`
  AND NOT EXISTS (SELECT FROM app.payment_publications b JOIN app.payment_facts f USING(event_id)
- WHERE b.job_id=j.id AND b.event_id::text=j.args->>'event_id'))`)
+ WHERE `+publicationBindingSQL+`))`)
 }
 
 func verifyPublicationTx(ctx context.Context, tx pgx.Tx, eventID string) error {
 	var bound bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.payment_publications b
-            JOIN app.river_job j ON j.id=b.job_id WHERE b.event_id=$1 AND j.kind='`+outbox.Kind+`'
-            AND j.queue='`+outbox.Queue+`' AND j.args->>'event_id'=b.event_id::text)`, eventID).Scan(&bound); err != nil {
+            JOIN app.river_job j ON `+publicationBindingSQL+` WHERE b.event_id=$1 AND `+publicationJobSQL+`)`, eventID).Scan(&bound); err != nil {
 		return err
 	}
 	if !bound {

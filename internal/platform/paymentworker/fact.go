@@ -24,7 +24,7 @@ type Outcome struct {
 	DecidedAt        time.Time
 }
 
-type OnSettledTx func(ctx context.Context, tx pgx.Tx, o Outcome) error
+type SettlementRecorder func(ctx context.Context, tx pgx.Tx, o Outcome) error
 
 func RecordFactTx(ctx context.Context, tx pgx.Tx, o Outcome) error {
 	_, err := tx.Exec(ctx, `INSERT INTO app.payment_facts

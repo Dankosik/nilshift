@@ -23,5 +23,5 @@ func PaymentBridgeWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int
 func Relay[W river.Worker[outbox.PublishEventV1]](worker W) *jobs.Registry {
 	r := jobs.NewRegistry()
 	jobs.Register(r, outbox.Queue, 1, worker)
-	return payworker.Complete(r)
+	return payworker.DeclareJobsAndScheduleReconciliation(r)
 }

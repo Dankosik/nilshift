@@ -885,7 +885,7 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 	e.assertStock(t, ctx, e.tenant, sku, 1, 0)
 	seq := e.assertInboxRow(t, ctx, eventID, r1.ID)
 
-	publish, err := outcome.NewOnSettledTx()
+	publish, err := outcome.NewSettlementRecorder()
 	if err != nil {
 		t.Fatal(err)
 	}

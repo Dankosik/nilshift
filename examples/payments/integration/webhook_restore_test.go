@@ -55,7 +55,7 @@ func TestStripeIndependentRestore(t *testing.T) {
 	gap := ingest.Gap{SourceID: f.source.ID(), Start: time.Now()}
 	before := f.cluster.Snapshot(t, "paystripe")
 
-	settle, err := outcome.NewOnSettledTx()
+	settle, err := outcome.NewSettlementRecorder()
 	check(t, err)
 	apply := func(pool *pgxpool.Pool) payworker.Decision {
 		t.Helper()

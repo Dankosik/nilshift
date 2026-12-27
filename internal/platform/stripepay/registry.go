@@ -35,9 +35,7 @@ func (c WorkerConfig) loadWriteKey() (stripeclient.Key, error) {
 	return stripeclient.LoadWriteKey(stripehook.Source{AccountID: c.AccountID}, c.WriteKeyFile)
 }
 
-type Publication = payworker.SettlementPlan
-
-func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, publish Publication, check func(context.Context) error) (*jobs.Registry, payworker.OnSettledTx, error) {
+func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, plan payworker.SettlementPlan, check func(context.Context) error) (*jobs.Registry, payworker.SettlementRecorder, error) {
 	r := jobs.NewRegistry()
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	r.CheckAccess = func(ctx context.Context) error {
@@ -51,7 +49,7 @@ func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, publi
         AND NOT has_table_privilege('app.stripe_intents','DELETE,TRUNCATE')`); err != nil {
 			return err
 		}
-		if err := publish.CheckAccess(ctx, pool); err != nil {
+		if err := plan.CheckAccess(ctx, pool); err != nil {
 			return err
 		}
 		if check != nil {
@@ -62,15 +60,15 @@ func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, publi
 	if err := r.CheckAccess(ctx); err != nil {
 		return nil, nil, err
 	}
-	settle, err := publish.Recorder()
+	settle, err := plan.Recorder()
 	if err != nil {
 		return nil, nil, err
 	}
-	publish.DeclareJobs(r)
+	plan.DeclareJobs(r)
 	return r, settle, nil
 }
 
-func Worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport http.RoundTripper, publish Publication) (*jobs.Registry, error) {
+func Worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport http.RoundTripper, plan payworker.SettlementPlan) (*jobs.Registry, error) {
 	count, err := payworker.ResolveMaxWorkers(cfg.MaxWorkers)
 	if err != nil {
 		return nil, err
@@ -81,13 +79,13 @@ func Worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport
 	if err != nil {
 		return nil, err
 	}
-	return worker(ctx, pool, cfg.AccountID, count, publish, func(ctx context.Context) (*stripeclient.Client, error) {
+	return worker(ctx, pool, cfg.AccountID, count, plan, func(ctx context.Context) (*stripeclient.Client, error) {
 		return key.Open(ctx, cfg.AccountID, transport)
 	})
 }
 
-func worker(ctx context.Context, pool *pgxpool.Pool, accountID string, count int, publish Publication, open func(context.Context) (*stripeclient.Client, error)) (*jobs.Registry, error) {
-	r, settle, err := Settlement(ctx, pool, accountID, publish, func(ctx context.Context) error {
+func worker(ctx context.Context, pool *pgxpool.Pool, accountID string, count int, plan payworker.SettlementPlan, open func(context.Context) (*stripeclient.Client, error)) (*jobs.Registry, error) {
+	r, settle, err := Settlement(ctx, pool, accountID, plan, func(ctx context.Context) error {
 		return jobs.CheckAccessFor(ctx, pool, "stripe_execution", `SELECT has_table_privilege('app.stripe_intents','INSERT')
         AND has_table_privilege('app.stripe_dispatch','SELECT')
         AND has_column_privilege('app.stripe_dispatch','payment_id','INSERT')
@@ -101,12 +99,12 @@ func worker(ctx context.Context, pool *pgxpool.Pool, accountID string, count int
 	if err != nil {
 		return nil, err
 	}
-	e := executor{pool: pool, source: stripehook.Source{AccountID: accountID}, client: client, onSettled: settle}
+	e := executor{pool: pool, source: stripehook.Source{AccountID: accountID}, client: client, record: settle}
 	jobs.Register(r, payenqueue.StripeQueue, count, river.WorkFunc(e.work))
-	return maintenance.Complete(r), nil
+	return maintenance.DeclareJobsAndScheduleReconciliation(r), nil
 }
 
-func ReconcileWorker(ctx context.Context, pool *pgxpool.Pool, cfg ReconcileConfig, transport http.RoundTripper, publish Publication) (*jobs.Registry, error) {
+func ReconcileWorker(ctx context.Context, pool *pgxpool.Pool, cfg ReconcileConfig, transport http.RoundTripper, plan payworker.SettlementPlan) (*jobs.Registry, error) {
 	count, err := payworker.ResolveMaxWorkers(cfg.MaxWorkers)
 	if err != nil {
 		return nil, err
@@ -117,13 +115,13 @@ func ReconcileWorker(ctx context.Context, pool *pgxpool.Pool, cfg ReconcileConfi
 	if err != nil {
 		return nil, err
 	}
-	return reconcileWorker(ctx, pool, cfg.AccountID, count, publish, func(ctx context.Context) (*Reader, error) {
+	return reconcileWorker(ctx, pool, cfg.AccountID, count, plan, func(ctx context.Context) (*Reader, error) {
 		return openReader(ctx, key, cfg.AccountID, transport)
 	})
 }
 
-func reconcileWorker(ctx context.Context, pool *pgxpool.Pool, accountID string, count int, publish Publication, open ReaderOpener) (*jobs.Registry, error) {
-	r, settle, err := Settlement(ctx, pool, accountID, publish, nil)
+func reconcileWorker(ctx context.Context, pool *pgxpool.Pool, accountID string, count int, plan payworker.SettlementPlan, open ReaderOpener) (*jobs.Registry, error) {
+	r, settle, err := Settlement(ctx, pool, accountID, plan, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -133,5 +131,5 @@ func reconcileWorker(ctx context.Context, pool *pgxpool.Pool, accountID string, 
 	}
 	w := reconciler{pool: pool, source: stripehook.Source{AccountID: accountID}, reader: reader, settle: settle}
 	jobs.Register(r, payenqueue.Queue, count, river.WorkFunc(w.work))
-	return maintenance.Complete(r), nil
+	return maintenance.DeclareJobsAndScheduleReconciliation(r), nil
 }
