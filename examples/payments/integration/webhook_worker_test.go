@@ -189,7 +189,7 @@ func (f *webhookFlow) recoverPending(t *testing.T) {
 	result := payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stripe", ProviderChargeID: "ch_full", PollAfter: 45 * time.Second}
 	var decision payworker.Decision
 	check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
-		d, err := payworker.ApplyExecutionTx(ctx, tx, id, result, settle, 12345, payworker.EvidenceProviderInquiry)
+		d, err := payworker.ApplyExecutionTx(ctx, tx, id, result, settle, 12345, payworker.InquiryAttempt)
 		decision = d
 		return err
 	}))

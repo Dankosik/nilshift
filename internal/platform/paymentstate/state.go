@@ -1,5 +1,7 @@
 package paymentstate
 
+const Owner = "payments"
+
 type Status string
 
 const (

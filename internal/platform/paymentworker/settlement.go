@@ -52,8 +52,22 @@ type settlementWrite struct {
 	verifyTx         func(context.Context, pgx.Tx) error
 }
 
-func providerWrite(kind attemptKind) settlementWrite {
-	return settlementWrite{evidenceSource: string(kind), inquiryIncrement: kind.inquiryIncrement()}
+type ProviderAttempt string
+
+const (
+	DirectAttempt  ProviderAttempt = EvidenceProviderDirect
+	InquiryAttempt ProviderAttempt = EvidenceProviderInquiry
+)
+
+func (attempt ProviderAttempt) inquiryIncrement() int64 {
+	if attempt == InquiryAttempt {
+		return 1
+	}
+	return 0
+}
+
+func providerWrite(attempt ProviderAttempt) settlementWrite {
+	return settlementWrite{evidenceSource: string(attempt), inquiryIncrement: attempt.inquiryIncrement()}
 }
 
 func alreadyCountedInquiryWrite() settlementWrite {

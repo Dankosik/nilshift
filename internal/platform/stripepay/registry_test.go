@@ -8,10 +8,26 @@ import (
 	"testing"
 
 	"example.com/backend/internal/platform/jobs"
+	payworker "example.com/backend/internal/platform/paymentworker"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/stripenotice"
 	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/webhook/stripe"
 )
+
+func TestSettlementChecksAccessBeforePublication(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	pool := postgrestest.ClosedPool(t)
+	publish := func() payworker.Publication {
+		t.Fatal("publication factory called before Stripe access checks passed")
+		return payworker.Publication{}
+	}
+	registry, settle, err := stripepay.Settlement(ctx, pool, "acct_shop", publish, nil)
+	if registry != nil || settle != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled settlement returned registry=%v recorder=%v err=%v", registry, settle != nil, err)
+	}
+}
 
 func TestPrepareRestrictedKeysBeforeDatabase(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "credential")

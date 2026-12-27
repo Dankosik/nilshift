@@ -56,7 +56,7 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 	if d.action == create {
 		if err := e.create(ctx, d); err != nil {
 			if errors.Is(err, ErrBindingConflict) {
-				return e.persist(ctx, job, d.Binding, payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}, payworker.EvidenceProviderDirect, false)
+				return e.persist(ctx, job, d.Binding, payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}, payworker.DirectAttempt, false)
 			}
 			return err
 		}
@@ -66,14 +66,14 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 		}
 	}
 	var intent *stripe.PaymentIntent
-	var evidence string
+	var attempt payworker.ProviderAttempt
 	switch d.action {
 	case confirm:
 		intent, err = e.client.Confirm(ctx, d.PaymentID, d.IntentID)
-		evidence = payworker.EvidenceProviderDirect
+		attempt = payworker.DirectAttempt
 	case inquire:
 		intent, err = e.client.Retrieve(ctx, d.IntentID)
-		evidence = payworker.EvidenceProviderInquiry
+		attempt = payworker.InquiryAttempt
 	default:
 		return nil
 	}
@@ -81,7 +81,7 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 		return payworker.ErrUnconfirmed
 	}
 	res := observe(d.Binding, intent)
-	return e.persist(ctx, job, d.Binding, res, evidence, res.Status == payworker.StatusInsufficient && intent.Status == stripe.PaymentIntentStatusRequiresAction)
+	return e.persist(ctx, job, d.Binding, res, attempt, res.Status == payworker.StatusInsufficient && intent.Status == stripe.PaymentIntentStatusRequiresAction)
 }
 
 func (e executor) claim(ctx context.Context, job *river.Job[payenqueue.StripeArgs], original *dispatch) (dispatch, error) {
@@ -210,7 +210,7 @@ func (e executor) create(ctx context.Context, d dispatch) error {
 	})
 }
 
-func (e executor) persist(parent context.Context, job *river.Job[payenqueue.StripeArgs], b Binding, res payworker.ChargeResult, evidence string, requiresAction bool) error {
+func (e executor) persist(parent context.Context, job *river.Job[payenqueue.StripeArgs], b Binding, res payworker.ChargeResult, attempt payworker.ProviderAttempt, requiresAction bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 1500*time.Millisecond)
 	defer cancel()
 	var decision payworker.Decision
@@ -223,7 +223,7 @@ func (e executor) persist(parent context.Context, job *river.Job[payenqueue.Stri
 			}
 		}
 		var err error
-		decision, err = payworker.ApplyExecutionTx(ctx, tx, job.Args.PaymentID, res, e.onSettled, job.ID, evidence)
+		decision, err = payworker.ApplyExecutionTx(ctx, tx, job.Args.PaymentID, res, e.onSettled, job.ID, attempt)
 		if err != nil {
 			return err
 		}

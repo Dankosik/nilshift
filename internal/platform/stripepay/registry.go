@@ -9,7 +9,6 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/outbox/record"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
@@ -68,7 +67,7 @@ func openReader(ctx context.Context, key stripeclient.Key, accountID string, tra
 	return &Reader{client: client, accountID: accountID}, nil
 }
 
-type Publication func() payworker.Publication
+type Publication = payworker.SettlementPlan
 
 func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, publish Publication, check func(context.Context) error) (*jobs.Registry, payworker.OnSettledTx, error) {
 	r := jobs.NewRegistry()
@@ -84,7 +83,7 @@ func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, publi
         AND NOT has_table_privilege('app.stripe_intents','DELETE,TRUNCATE')`); err != nil {
 			return err
 		}
-		if err := payworker.CheckSettlementAccess(ctx, pool, publish != nil); err != nil {
+		if err := publish.CheckAccess(ctx, pool); err != nil {
 			return err
 		}
 		if check != nil {
@@ -95,14 +94,11 @@ func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, publi
 	if err := r.CheckAccess(ctx); err != nil {
 		return nil, nil, err
 	}
-	if publish == nil {
-		return r, payworker.RecordFactTx, nil
-	}
-	settle, err := publish().Settlement()
+	settle, err := publish.Recorder()
 	if err != nil {
 		return nil, nil, err
 	}
-	jobs.Know[outbox.PublishEventV1](r, outbox.Queue)
+	publish.DeclareJobs(r)
 	return r, settle, nil
 }
 

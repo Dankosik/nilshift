@@ -37,14 +37,14 @@ func (decision Decision) NewlyFinalized() bool {
 }
 
 func ApplyInquiryTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, onSettled OnSettledTx) (Decision, error) {
-	return applyTx(ctx, tx, paymentID, result, providerWrite(inquiryAttempt), onSettled)
+	return applyTx(ctx, tx, paymentID, result, providerWrite(InquiryAttempt), onSettled)
 }
 
-func ApplyExecutionTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, onSettled OnSettledTx, jobID int64, evidenceSource string) (Decision, error) {
-	if jobID <= 0 || (evidenceSource != EvidenceProviderDirect && evidenceSource != EvidenceProviderInquiry) {
+func ApplyExecutionTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, onSettled OnSettledTx, jobID int64, attempt ProviderAttempt) (Decision, error) {
+	if jobID <= 0 || (attempt != DirectAttempt && attempt != InquiryAttempt) {
 		return Decision{}, ErrRejected
 	}
-	write := providerWrite(attemptKind(evidenceSource))
+	write := providerWrite(attempt)
 	write.jobID = &jobID
 	return applyTx(ctx, tx, paymentID, result, write, onSettled)
 }
@@ -79,7 +79,7 @@ func AssessInquiryAndRecordDisputeTx(ctx context.Context, tx pgx.Tx, id string, 
 	if disputed {
 		return Decision{Kind: DecisionBlocked}, nil
 	}
-	write := providerWrite(inquiryAttempt)
+	write := providerWrite(InquiryAttempt)
 	kind := p.decide(res, write)
 	switch kind {
 	case DecisionConflict:
@@ -151,7 +151,7 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 
 func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionKind {
 	if write.evidenceSource == EvidencePreSendRejected {
-		if p.status != paymentstate.StatusPending || p.dispatchCount != 0 || p.underReview || p.eventID != "" {
+		if !p.beforeFirstDispatch() || p.underReview || p.eventID != "" {
 			return DecisionStale
 		}
 		return DecisionApplied

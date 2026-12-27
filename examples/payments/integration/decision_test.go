@@ -168,7 +168,7 @@ func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jo
 	result := payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}
 	apply := func(ctx context.Context, tx pgx.Tx, direct bool) (payworker.Decision, error) {
 		if direct {
-			return payworker.ApplyExecutionTx(ctx, tx, id, result, onSettled, jobID, payworker.EvidenceProviderDirect)
+			return payworker.ApplyExecutionTx(ctx, tx, id, result, onSettled, jobID, payworker.DirectAttempt)
 		}
 		return payworker.ApplyInquiryTx(ctx, tx, id, result, onSettled)
 	}

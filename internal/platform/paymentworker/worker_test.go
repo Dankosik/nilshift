@@ -220,6 +220,25 @@ func TestReasonErrorsImplementJobReason(t *testing.T) {
 	}
 }
 
+func TestApplyExecutionRejectsInvalidAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		jobID   int64
+		attempt payworker.ProviderAttempt
+	}{
+		{"missing_job", 0, payworker.DirectAttempt},
+		{"missing_attempt", 1, ""},
+		{"operator_evidence", 1, payworker.EvidenceOperatorVerified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decision, err := payworker.ApplyExecutionTx(t.Context(), nil, "", payworker.ChargeResult{}, nil, tc.jobID, tc.attempt)
+			if decision != (payworker.Decision{}) || !errors.Is(err, payworker.ErrRejected) {
+				t.Fatalf("ApplyExecutionTx returned decision=%+v err=%v, want zero decision and ErrRejected", decision, err)
+			}
+		})
+	}
+}
+
 func TestEventSettlementRequiresContract(t *testing.T) {
 	for _, p := range []payworker.Publication{
 		{Stream: "PAYMENTS"},

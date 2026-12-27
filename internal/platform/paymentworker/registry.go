@@ -10,7 +10,6 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/outbox/record"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/service/configerr"
@@ -63,7 +62,11 @@ func register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	settle, err := p.settlement()
+	var plan SettlementPlan
+	if publication := p.Publication; publication != nil {
+		plan = func() Publication { return *publication }
+	}
+	settle, err := p.settlement(plan)
 	if err != nil {
 		return nil, err
 	}
@@ -73,25 +76,19 @@ func register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile
 		if err := jobs.CheckAccessFor(ctx, pool, "payments_database", "SELECT current_database()='"+paymentstate.Owner+"'"); err != nil {
 			return err
 		}
-		return CheckSettlementAccess(ctx, pool, p.Publication != nil)
+		return plan.CheckAccess(ctx, pool)
 	}
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, worker)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
-	if p.Publication != nil {
-		jobs.Know[outbox.PublishEventV1](r, outbox.Queue)
-	}
+	plan.DeclareJobs(r)
 	return Complete(r), nil
 }
 
-func (p Profile) settlement() (OnSettledTx, error) {
-	record := OnSettledTx(RecordFactTx)
-	if p.Publication != nil {
-		var err error
-		record, err = p.Publication.Settlement()
-		if err != nil {
-			return nil, err
-		}
+func (p Profile) settlement(plan SettlementPlan) (OnSettledTx, error) {
+	record, err := plan.Recorder()
+	if err != nil {
+		return nil, err
 	}
 	if p.AfterSettlementRecordedTx == nil {
 		return record, nil
@@ -106,10 +103,10 @@ func (p Profile) settlement() (OnSettledTx, error) {
 
 func Complete(r *jobs.Registry) *jobs.Registry {
 	jobs.Know[payenqueue.Args](r, payenqueue.Queue)
-	return CompleteReconciliation(r)
+	return ScheduleReconciliation(r)
 }
 
-func CompleteReconciliation(r *jobs.Registry) *jobs.Registry {
+func ScheduleReconciliation(r *jobs.Registry) *jobs.Registry {
 	jobs.Know[payenqueue.ReconcileArgs](r, payenqueue.Queue)
 	jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
 	return r

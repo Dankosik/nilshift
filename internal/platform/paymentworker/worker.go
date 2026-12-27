@@ -42,50 +42,6 @@ const (
 	ErrInvalidReply reasonError = "payment_invalid_reply"
 )
 
-type Outcome struct {
-	EventID          string
-	TenantID         string
-	PaymentID        string
-	ReservationID    string
-	OrderID          string
-	Status           ChargeStatus
-	ProviderName     string
-	ProviderChargeID string
-	DeclineCode      string
-	EvidenceSource   string
-	DecidedAt        time.Time
-}
-
-type OnSettledTx func(ctx context.Context, tx pgx.Tx, o Outcome) error
-
-func RecordFactTx(ctx context.Context, tx pgx.Tx, o Outcome) error {
-	_, err := tx.Exec(ctx, `INSERT INTO app.payment_facts
-		(event_id, payment_id, tenant_id, reservation_id, order_id, outcome,
-		 provider_name, provider_charge_id, decline_code, evidence_source, decided_at)
-		VALUES (@event_id, @payment_id, @tenant_id, @reservation_id, @order_id, @outcome,
-			@provider_name, @provider_charge_id, @decline_code, @evidence_source, @decided_at)`, pgx.StrictNamedArgs{
-		"event_id":           o.EventID,
-		"payment_id":         o.PaymentID,
-		"tenant_id":          o.TenantID,
-		"reservation_id":     o.ReservationID,
-		"order_id":           o.OrderID,
-		"outcome":            string(o.Status),
-		"provider_name":      nullableText(o.ProviderName),
-		"provider_charge_id": nullableText(o.ProviderChargeID),
-		"decline_code":       nullableText(o.DeclineCode),
-		"evidence_source":    o.EvidenceSource,
-		"decided_at":         o.DecidedAt.UTC(),
-	})
-	return err
-}
-
-func nullableText(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return new(s)
-}
-
 type Worker struct {
 	river.WorkerDefaults[payenqueue.Args]
 	Pool        *pgxpool.Pool
@@ -106,6 +62,10 @@ func (w *Worker) ValidateWorker() error {
 type dispatchSnapshot struct {
 	status        paymentstate.Status
 	dispatchCount int64
+}
+
+func (s dispatchSnapshot) beforeFirstDispatch() bool {
+	return s.status == paymentstate.StatusPending && s.dispatchCount == 0
 }
 
 type paymentRow struct {
@@ -143,14 +103,14 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 	if row.status == paymentstate.StatusUncertain || row.status == paymentstate.StatusProcessing {
 		res, exists, inqErr := w.settlement().inquire(ctx, row.id)
 		if inqErr != nil || !exists {
-			return w.recordUnconfirmed(ctx, row.id, job.ID, inquiryAttempt)
+			return w.recordUnconfirmed(ctx, row.id, job.ID, InquiryAttempt)
 		}
 		until, permitsRetry := res.redispatchUntil(row.id)
 		if row.status != paymentstate.StatusUncertain || !permitsRetry {
-			return w.applyResult(ctx, job, res, inquiryAttempt)
+			return w.applyResult(ctx, job, res, InquiryAttempt)
 		}
 		retryUntil = until
-		if err := w.recordAttempt(ctx, row.id, job.ID, inquiryAttempt, ""); err != nil {
+		if err := w.recordAttempt(ctx, row.id, job.ID, InquiryAttempt, ""); err != nil {
 			return err
 		}
 	}
@@ -178,9 +138,9 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 	})
 	cancel()
 	if chargeErr != nil {
-		return w.recordUnconfirmed(ctx, row.id, job.ID, dispatchAttempt)
+		return w.recordUnconfirmed(ctx, row.id, job.ID, DirectAttempt)
 	}
-	return w.applyResult(ctx, job, res, dispatchAttempt)
+	return w.applyResult(ctx, job, res, DirectAttempt)
 }
 
 func (w *Worker) settlePreSendDecline(ctx context.Context, job *river.Job[payenqueue.Args], paymentID, code string) error {
@@ -188,8 +148,8 @@ func (w *Worker) settlePreSendDecline(ctx context.Context, job *river.Job[payenq
 		settlementWrite{evidenceSource: EvidencePreSendRejected}, job)
 }
 
-func (w *Worker) applyResult(ctx context.Context, job *river.Job[payenqueue.Args], res ChargeResult, kind attemptKind) error {
-	return w.settlement().persist(ctx, job.Args.PaymentID, res, providerWrite(kind), job)
+func (w *Worker) applyResult(ctx context.Context, job *river.Job[payenqueue.Args], res ChargeResult, attempt ProviderAttempt) error {
+	return w.settlement().persist(ctx, job.Args.PaymentID, res, providerWrite(attempt), job)
 }
 
 func (w *Worker) loadRow(ctx context.Context, id string) (paymentRow, error) {
@@ -237,8 +197,8 @@ func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64
 	if err != nil || tag.RowsAffected() == 0 {
 		return dispatchSkipped, err
 	}
-	fresh := row.status == paymentstate.StatusPending && row.dispatchCount == 0
-	if !fresh && (row.status != paymentstate.StatusUncertain || retryUntil.IsZero() || row.token == "") {
+	fresh := row.beforeFirstDispatch()
+	if !fresh && (row.status != paymentstate.StatusUncertain || row.token == "") {
 		return dispatchSkipped, ErrUnconfirmed
 	}
 	if row.token == "" {
@@ -270,28 +230,14 @@ func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64
 	return dispatchExpired, nil
 }
 
-type attemptKind string
-
-const (
-	dispatchAttempt attemptKind = EvidenceProviderDirect
-	inquiryAttempt  attemptKind = EvidenceProviderInquiry
-)
-
-func (kind attemptKind) inquiryIncrement() int64 {
-	if kind == inquiryAttempt {
-		return 1
-	}
-	return 0
-}
-
-func (w *Worker) recordUnconfirmed(ctx context.Context, id string, jobID int64, kind attemptKind) error {
-	if err := w.recordAttempt(ctx, id, jobID, kind, ErrUnconfirmed); err != nil {
+func (w *Worker) recordUnconfirmed(ctx context.Context, id string, jobID int64, attempt ProviderAttempt) error {
+	if err := w.recordAttempt(ctx, id, jobID, attempt, ErrUnconfirmed); err != nil {
 		return err
 	}
 	return ErrUnconfirmed
 }
 
-func (w *Worker) recordAttempt(ctx context.Context, id string, jobID int64, kind attemptKind, reason reasonError) error {
+func (w *Worker) recordAttempt(ctx context.Context, id string, jobID int64, attempt ProviderAttempt, reason reasonError) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()
 	return postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
@@ -299,7 +245,7 @@ func (w *Worker) recordAttempt(ctx context.Context, id string, jobID int64, kind
 			SET inquiry_count = inquiry_count + $3,
 				last_error_code = COALESCE(NULLIF($4, ''), last_error_code), river_job_id = $2
 			WHERE payment_id = $1 AND `+automaticPaymentSQL,
-			id, jobID, kind.inquiryIncrement(), string(reason))
+			id, jobID, attempt.inquiryIncrement(), string(reason))
 		return err
 	})
 }

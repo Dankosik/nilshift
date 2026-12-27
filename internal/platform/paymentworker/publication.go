@@ -14,6 +14,35 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
+type SettlementPlan func() Publication
+
+func (plan SettlementPlan) CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	mode, check := checkLocalMode, CheckFactAccess
+	if plan != nil {
+		mode, check = CheckEventsMode, CheckPublicationAccess
+	}
+	if err := mode(ctx, pool); err != nil {
+		return err
+	}
+	if err := CheckAccess(ctx, pool); err != nil {
+		return err
+	}
+	return check(ctx, pool)
+}
+
+func (plan SettlementPlan) Recorder() (OnSettledTx, error) {
+	if plan == nil {
+		return RecordFactTx, nil
+	}
+	return plan().Settlement()
+}
+
+func (plan SettlementPlan) DeclareJobs(r *jobs.Registry) {
+	if plan != nil {
+		jobs.Know[outbox.PublishEventV1](r, outbox.Queue)
+	}
+}
+
 type Publication struct {
 	Stream string
 	Encode func(Outcome) (event.Message, error)
