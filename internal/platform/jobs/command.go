@@ -1,7 +1,9 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"io"
 	"time"
 
@@ -80,4 +82,44 @@ func RunManaged(ctx context.Context, opts worker.Options, assemble func(context.
 		}
 		return prepare(startup, pool, r)
 	})
+}
+
+func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble func(context.Context, *proc.Scope) (*Registry, error)) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if pool == nil || assemble == nil {
+		return ErrRegistry
+	}
+	startup, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
+	defer cancel()
+	var run func(context.Context) error
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		r, err := assemble(startup, life)
+		if err != nil {
+			return err
+		}
+		run, err = prepare(startup, pool, r)
+		return err
+	})
+	defer func() {
+		resources.Stop()
+		if errors.Is(err, ErrDrainTimeout) {
+			return
+		}
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer stop()
+		if closeErr := resources.Close(cleanup); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	if err != nil {
+		return cmp.Or(startup.Err(), err)
+	}
+	if err := resources.CheckAccess(startup); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, resources.Stop)
+	defer stop()
+	return run(ctx)
 }

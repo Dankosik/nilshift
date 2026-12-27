@@ -13,10 +13,12 @@ import (
 	"example.com/backend/internal/platform/mail/resend"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry"
 )
 
 type Config struct {
+	sender     *resend.Client
 	Postgres   postgres.Config   `yaml:"Postgres"`
 	Mail       resend.Config     `yaml:"Mail"`
 	MaxWorkers int               `yaml:"MaxWorkers"`
@@ -35,38 +37,59 @@ func (l Local) valid() bool {
 }
 
 func (l Local) Main(owner, configFile string) {
-	var run func(context.Context, *pgxpool.Pool, Config) error
-	if l.valid() {
-		run = l.RunWithConfig
+	cmd := jobs.Command[Config]{
+		Owner: owner, ConfigFile: configFile,
+		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
+		Telemetry: func(c *Config) *telemetry.Config { return c.Telemetry },
+		Prepare:   prepare,
 	}
-	jobs.Command[Config]{
-		Owner:      owner,
-		ConfigFile: configFile,
-		Postgres:   func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry:  func(c *Config) *telemetry.Config { return c.Telemetry },
-		Run:        run,
-	}.Main()
+	if l.valid() {
+		cmd.Assemble = func(ctx context.Context, pool *pgxpool.Pool, c Config, life *proc.Scope) (*jobs.Registry, error) {
+			return l.Assemble(ctx, pool, c.sender, c.MaxWorkers, c.sender.Timeout(), life)
+		}
+	}
+	cmd.Main()
+}
+
+func prepare(_ context.Context, c *Config, life *proc.Scope) error {
+	count, err := mailworker.ResolveWorkerCount(c.MaxWorkers)
+	if err != nil {
+		return err
+	}
+	sender, err := resend.New(c.Mail)
+	if err != nil {
+		return fmt.Errorf("%w: %w", jobs.ErrConfig, err)
+	}
+	if err := life.OnClose(func(context.Context) error { sender.CloseIdleConnections(); return nil }); err != nil {
+		sender.CloseIdleConnections()
+		return err
+	}
+	c.MaxWorkers = count
+	c.sender = sender
+	return mailworker.ValidateTimeouts(0, sender.Timeout())
 }
 
 func (l Local) RunWithConfig(ctx context.Context, pool *pgxpool.Pool, cfg Config) error {
 	if !l.valid() {
 		return jobs.ErrRegistry
 	}
-	maxWorkers, err := mailworker.ResolveWorkerCount(cfg.MaxWorkers)
-	if err != nil {
-		return err
-	}
-	sender, err := resend.New(cfg.Mail)
-	if err != nil {
-		return fmt.Errorf("%w: %w", jobs.ErrConfig, err)
-	}
-	defer sender.CloseIdleConnections()
-	return l.Run(ctx, pool, sender, maxWorkers, sender.Timeout())
+	return jobs.RunWithPool(ctx, pool, func(startup context.Context, life *proc.Scope) (*jobs.Registry, error) {
+		if err := prepare(startup, &cfg, life); err != nil {
+			return nil, err
+		}
+		return l.Assemble(startup, pool, cfg.sender, cfg.MaxWorkers, cfg.sender.Timeout(), life)
+	})
 }
 
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration) error {
+	return jobs.RunWithPool(ctx, pool, func(startup context.Context, life *proc.Scope) (*jobs.Registry, error) {
+		return l.Assemble(startup, pool, sender, maxWorkers, sendTimeout, life)
+	})
+}
+
+func (l Local) Assemble(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Sender, maxWorkers int, sendTimeout time.Duration, life *proc.Scope) (*jobs.Registry, error) {
 	if !l.valid() {
-		return jobs.ErrRegistry
+		return nil, jobs.ErrRegistry
 	}
 	w := &mailworker.Worker{
 		Pool:             pool,
@@ -75,5 +98,14 @@ func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, sender mailworker.Se
 		BeforeMarkSentTx: l.BeforeMarkSentTx,
 		SendTimeout:      sendTimeout,
 	}
-	return mailworker.Run(ctx, w, maxWorkers, l.CheckAccess, l.Register)
+	if _, err := mailworker.ResolveWorkerCount(maxWorkers); err != nil {
+		return nil, err
+	}
+	if err := w.ValidateWorker(); err != nil {
+		return nil, err
+	}
+	if err := l.CheckAccess(ctx, pool); err != nil {
+		return nil, err
+	}
+	return mailworker.Assemble(ctx, w, maxWorkers, life, l.Register)
 }
