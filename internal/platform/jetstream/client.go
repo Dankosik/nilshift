@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"net"
-	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -19,7 +18,6 @@ import (
 
 	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/service/tlskeypair"
 	"example.com/backend/internal/platform/tlsroots"
 )
@@ -215,17 +213,11 @@ func (d *startupDialer) enableReconnect() {
 }
 
 func (cfg Config) validEndpoint() bool {
-	u, err := url.Parse(cfg.URL)
-	if err != nil || u.Scheme != "tls" || cfg.URL != "tls://"+u.Host {
-		return false
-	}
-	port := u.Port()
-	hostPrefix, ok := strict.LowerASCII(strings.TrimSuffix(u.Host, port))
+	target, ok := strings.CutPrefix(cfg.URL, "tls://")
 	if !ok {
 		return false
 	}
-	target := hostPrefix + strings.TrimLeft(port, "0")
-	_, _, err = endpoint.Target(target)
+	_, _, err := endpoint.Target(target)
 	return err == nil
 }
 

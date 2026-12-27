@@ -84,9 +84,8 @@ func transportClient(transport http.RoundTripper) (*http.Client, error) {
 		return nil, err
 	}
 	return httpclient.New(origin, roots, httpclient.Limits{
-		Timeout:                timeout,
-		MaxResponseHeaderBytes: 10 << 20,
-		MaxResponseBytes:       maxResponseBytes,
+		Timeout:          timeout,
+		MaxResponseBytes: maxResponseBytes,
 	})
 }
 

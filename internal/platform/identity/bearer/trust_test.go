@@ -31,6 +31,7 @@ import (
 
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/tlsroots"
 )
@@ -899,8 +900,8 @@ func TestOpenTrustDistinguishesConfigFromProviderOutageAndSupportsSystemCA(t *te
 				}
 				t.Fatalf("OpenTrust(%s) = (%v, %v), want nil and ErrConfig", name, trust, err)
 			}
-			if errors.Is(err, tlsroots.ErrInvalid) || errors.Is(err, tlsroots.ErrRead) || errors.Is(err, tlsroots.ErrNotRegular) {
-				t.Fatalf("OpenTrust(%s) leaked tlsroots sentinel: %v", name, err)
+			if errors.Is(err, tlsroots.ErrInvalid) || errors.Is(err, regfile.ErrRead) || errors.Is(err, regfile.ErrNotRegular) || errors.Is(err, regfile.ErrTooLarge) {
+				t.Fatalf("OpenTrust(%s) leaked trust source error: %v", name, err)
 			}
 			if !strings.Contains(err.Error(), "CA file") {
 				t.Fatalf("OpenTrust(%s) did not identify the configured CA file: %v", name, err)

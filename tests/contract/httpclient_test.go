@@ -39,7 +39,7 @@ func newRateEndpoint(t *testing.T, server *httptest.Server) rateEndpoint {
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
 	client, err := httpclient.New(*base, roots, httpclient.Limits{
-		Timeout: 5 * time.Second, MaxResponseHeaderBytes: 4096, MaxResponseBytes: 128,
+		Timeout: 5 * time.Second, MaxResponseBytes: 128,
 	})
 	if err != nil {
 		t.Fatal(err)

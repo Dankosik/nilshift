@@ -199,12 +199,14 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 		t.Fatalf("lost commit response returned (%d, %v), want no value and unknown outcome", value, err)
 	}
 
-	if _, err := write(t.Context(), t.Context(), connWith(stubTx{
-		commit: func(context.Context) error { return &pgconn.PgError{Code: "40001"} },
+	serialization := &pgconn.PgError{Code: "40001"}
+	if value, err := write(t.Context(), t.Context(), connWith(stubTx{
+		commit:   func(context.Context) error { return serialization },
+		rollback: func(context.Context) error { return pgconn.ErrConnClosed },
 	}, nil), defaultWriteOptions, obs, func(context.Context, pgx.Tx) (int, bool, error) {
 		return 1, true, nil
-	}); !errors.Is(err, ErrCommitAborted) {
-		t.Fatalf("default aborted commit error = %v, want ErrCommitAborted", err)
+	}); value != 0 || !errors.Is(err, ErrCommitAborted) || !errors.Is(err, serialization) {
+		t.Fatalf("serialization failure returned (%d, %v), want no value and confirmed abort with cause", value, err)
 	}
 
 	if released != 6 {
@@ -222,6 +224,7 @@ func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 		"commit=outcome_unknown/connection",
 		"write=ok/none",
 		"commit=aborted/40001",
+		"rollback=unavailable/connection",
 	}
 	if got := parsePhaseLogs(t, logs); !slices.Equal(got, want) {
 		t.Fatalf("observed phases = %v, want %v", got, want)

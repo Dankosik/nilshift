@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -15,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go/logging"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/httpclient"
@@ -25,6 +27,8 @@ import (
 )
 
 var ErrConfig = configerr.New("s3store")
+
+var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
 type Config struct {
 	Endpoint             string `json:"Endpoint" yaml:"Endpoint"`
@@ -57,10 +61,10 @@ func New(cfg Config) (*Store, error) {
 		strings.ContainsAny(cfg.Endpoint, "?#") || (u.Path != "" && u.Path != "/") {
 		return nil, ErrConfig.Field("Endpoint", configerr.Invalid)
 	}
-	if !endpoint.ValidDNSName(cfg.Region) || strings.Contains(cfg.Region, ".") {
+	if !smithyhttp.ValidHostLabel(cfg.Region) || strings.Trim(cfg.Region, "-") != cfg.Region {
 		return nil, ErrConfig.Field("Region", configerr.Invalid)
 	}
-	if len(cfg.Bucket) < 3 || len(cfg.Bucket) > 63 || !endpoint.ValidDNSName(cfg.Bucket) {
+	if !bucketName.MatchString(cfg.Bucket) {
 		return nil, ErrConfig.Field("Bucket", configerr.Invalid)
 	}
 	if cfg.RequestTimeoutMillis <= 0 || cfg.RequestTimeoutMillis > time.Duration(math.MaxInt64).Milliseconds() {
