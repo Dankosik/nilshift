@@ -124,7 +124,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		check(t, trust.Ready(t.Context()))
 		cfg := c.Server
 		cfg.ListenOn = freeAddress(t)
-		cfg.TimeoutMillis, cfg.ShutdownWaitMillis = 500, 2500
+		cfg.TimeoutMillis, cfg.ShutdownWaitMillis = 500, 3050
 		base := "http://" + cfg.ListenOn
 		var wg sync.WaitGroup
 		defer wg.Wait()
@@ -139,10 +139,20 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		wg.Go(func() {
 			done <- pgapi.Run(ctx, pgapi.Options{
 				Owner: "invitations", ServiceName: "invitations", Postgres: c.Postgres, StartupTimeout: time.Second,
-			}, func(_ context.Context, p *pgxpool.Pool) (*web.Server, func(), error) {
+			}, func(_ context.Context, p *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
 				pool = p
 				t.Cleanup(pool.Close)
-				s, err := web.New(cfg, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				if err := life.OnClose(func(context.Context) error {
+					closed.Add(1)
+					if p.Stat().AcquiredConns() != 0 {
+						t.Error("closing resources before handler finished")
+					}
+					trust.Close()
+					return nil
+				}); err != nil {
+					return nil, err
+				}
+				return web.New(cfg, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 					conn, err := p.Acquire(r.Context())
 					if err != nil {
 						t.Errorf("acquire: %T", err)
@@ -152,13 +162,6 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 					close(entered)
 					<-release
 				}))
-				return s, func() {
-					closed.Add(1)
-					if p.Stat().AcquiredConns() != 0 {
-						t.Error("closing resources before handler finished")
-					}
-					trust.Close()
-				}, err
 			})
 		})
 		if got := probe.WaitReady(ctx, base, 200, 4096); got.Status != 200 {
@@ -212,16 +215,14 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 			defer cancel()
 			var released int
 			err := bearerapi.Run(ctx, app.Options(), cfg, func(mux *http.ServeMux, pool *pgxpool.Pool, config app.Config, extra *proc.Scope) (bearerapi.Checks, error) {
-				if err := extra.OnClose(func() { released++ }); err != nil {
+				if err := extra.OnClose(func(context.Context) error { released++; return nil }); err != nil {
 					return bearerapi.Checks{}, err
 				}
 				return app.Mount(svc.NoDelivery)(mux, pool, config, extra)
 			})
-			if released != 1 {
-				t.Fatalf("release count %d", released)
-			}
-			if !errors.Is(err, tc.failure) || !connected.Load() {
-				t.Fatalf("expected a session before %v, got %v", tc.failure, err)
+			mounted := tc.name == "bind"
+			if !errors.Is(err, tc.failure) || connected.Load() != mounted || (released == 1) != mounted || released > 1 {
+				t.Fatalf("expected %v, got %v, issuer connected=%v, release count=%d", tc.failure, err, connected.Load(), released)
 			}
 			assertClosed(t)
 		})

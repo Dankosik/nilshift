@@ -297,7 +297,7 @@ func TestDirectRateAssembly(t *testing.T) {
 					warm(rates)
 					scope = nil
 				}
-				if err := scope.OnClose(rates.client.CloseIdleConnections); err != nil {
+				if err := scope.OnClose(func(context.Context) error { rates.client.CloseIdleConnections(); return nil }); err != nil {
 					rates.client.CloseIdleConnections()
 					return err
 				}
@@ -309,7 +309,9 @@ func TestDirectRateAssembly(t *testing.T) {
 				}
 				return outcome
 			})
-			resources.Close()
+			if err := resources.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 			if !errors.Is(err, outcome) {
 				t.Fatalf("assembly = %v, want %v", err, outcome)
 			}

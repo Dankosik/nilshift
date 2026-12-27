@@ -33,7 +33,7 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal("wrong owner, service or identity")
 	}
 	c.Postgres = postgres.Config{}
-	if err := bearerapi.Run(t.Context(), opts, c, booking.Mount(nil)); !errors.Is(err, postgres.ErrConfig) {
+	if err := bearerapi.RunPrepared(t.Context(), opts, c, booking.Prepare(nil)); !errors.Is(err, postgres.ErrConfig) {
 		t.Fatalf("expected PostgreSQL configuration check after validating server settings, got %v", err)
 	}
 }
@@ -58,7 +58,7 @@ func TestConfigValidation(t *testing.T) {
 			cfg := loadConfig(t)
 			cfg.Postgres = postgres.Config{}
 			mutate(&cfg)
-			err := bearerapi.Run(t.Context(), app.Options(), cfg, booking.Mount(nil))
+			err := bearerapi.RunPrepared(t.Context(), app.Options(), cfg, booking.Prepare(nil))
 			if !errors.Is(err, configerr.ErrInvalid) {
 				t.Fatalf("invalid configuration reached PostgreSQL: %v", err)
 			}

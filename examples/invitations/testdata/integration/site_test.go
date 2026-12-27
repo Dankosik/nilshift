@@ -137,7 +137,13 @@ func (s *site) mount(t *testing.T, pool *pgxpool.Pool) http.Handler {
 		}
 		return checks.Access(ctx)
 	})
-	t.Cleanup(resources.Close)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Second)
+		defer cancel()
+		if err := resources.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
 	if err != nil {
 		t.Fatalf("mount invitations: %T", err)
 	}

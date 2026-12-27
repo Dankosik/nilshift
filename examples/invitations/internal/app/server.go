@@ -46,7 +46,7 @@ func (c MailConfig) decodeResendDisabled() (bool, error) {
 	}
 	var disabled bool
 	if c.ResendDisabled.ShortTag() != "!!bool" || c.ResendDisabled.Decode(&disabled) != nil {
-		return false, bearerapi.ErrConfig
+		return false, bearerapi.ErrConfig.Field("ResendDisabled", configerr.Invalid)
 	}
 	return disabled, nil
 }

@@ -60,7 +60,7 @@ func TestInvitationRequiresNewMail(t *testing.T) {
 	check(t, err)
 	opened, err := svc.WithMail(producer.Attach, false).Open(s.app)
 	check(t, err)
-	t.Cleanup(opened.Close)
+	cleanupResources(t, opened.Close)
 	check(t, opened.CheckStartup(ctx))
 	service, err := newServiceContext(4096, trust, profile, team, opened.Service())
 	check(t, err)

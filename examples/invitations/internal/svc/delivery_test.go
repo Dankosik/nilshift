@@ -35,10 +35,10 @@ func TestOpenedInvitationsClosesDeliveryResources(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var released []string
 			profile := svc.WithDelivery(func(scope *proc.Scope, _ *pgxpool.Pool) (svc.EnqueueTx, error) {
-				if err := scope.OnClose(func() { released = append(released, "first") }); err != nil {
+				if err := scope.OnClose(func(context.Context) error { released = append(released, "first"); return nil }); err != nil {
 					return nil, err
 				}
-				if err := scope.OnClose(func() { released = append(released, "second") }); err != nil {
+				if err := scope.OnClose(func(context.Context) error { released = append(released, "second"); return nil }); err != nil {
 					return nil, err
 				}
 				return func(context.Context, pgx.Tx, string) error { return nil }, tc.err
@@ -51,8 +51,12 @@ func TestOpenedInvitationsClosesDeliveryResources(t *testing.T) {
 				if len(released) != 0 {
 					t.Fatalf("Open released resources on success: %v", released)
 				}
-				opened.Close()
-				opened.Close()
+				if err := opened.Close(t.Context()); err != nil {
+					t.Error(err)
+				}
+				if err := opened.Close(t.Context()); err != nil {
+					t.Error(err)
+				}
 			}
 			if want := []string{"second", "first"}; !slices.Equal(released, want) {
 				t.Fatalf("released %v, want %v", released, want)
@@ -76,11 +80,15 @@ func TestOpenedInvitationsRefusesIncompleteAssembly(t *testing.T) {
 	if err != nil || opened.Service().DB != pool {
 		t.Fatalf("opening without delivery returned %v", err)
 	}
-	t.Cleanup(opened.Close)
+	defer func() {
+		if err := opened.Close(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	released := false
 	incomplete := svc.Profile(func(scope *proc.Scope, _ *pgxpool.Pool) (svc.Invitations, error) {
-		return svc.Invitations{}, scope.OnClose(func() { released = true })
+		return svc.Invitations{}, scope.OnClose(func(context.Context) error { released = true; return nil })
 	})
 	if opened, err := incomplete.Open(pool); opened != nil || !errors.Is(err, proc.ErrRegistration) || !released {
 		t.Fatalf("incomplete Open returned %v, %v, released=%t", opened, err, released)
@@ -89,6 +97,8 @@ func TestOpenedInvitationsRefusesIncompleteAssembly(t *testing.T) {
 		if err := unopened.CheckStartup(t.Context()); !errors.Is(err, proc.ErrRegistration) || unopened.Ready(t.Context()) {
 			t.Fatalf("unopened profile returned %v or reported ready", err)
 		}
-		unopened.Close()
+		if err := unopened.Close(t.Context()); err != nil {
+			t.Error(err)
+		}
 	}
 }

@@ -110,7 +110,7 @@ func openInvitations(t *testing.T, pool *pgxpool.Pool, mail bool, hook svc.Enque
 	}
 	opened, err := profile.Open(pool)
 	check(t, err)
-	t.Cleanup(opened.Close)
+	cleanupResources(t, opened.Close)
 	return opened
 }
 

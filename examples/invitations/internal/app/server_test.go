@@ -87,8 +87,7 @@ func TestRequiredDelivery(t *testing.T) {
 			_, err := app.Mount(profile)(http.NewServeMux(), pool, validConfig(), extra)
 			return err
 		})
-		resources.Close()
-		return err
+		return errors.Join(err, resources.Close(t.Context()))
 	}
 	if err := mount(svc.NoDelivery); err != nil {
 		t.Fatal(err)

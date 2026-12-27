@@ -80,7 +80,11 @@ func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, de
 	check(t, err)
 	mux := http.NewServeMux()
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
-		checks, err := booking.Mount(delivery)(mux, pool, config, extra)
+		mount, err := booking.Prepare(delivery)(config, extra)
+		if err != nil {
+			return err
+		}
+		checks, err := mount(mux, pool, config, extra)
 		if err != nil {
 			return err
 		}
@@ -89,7 +93,7 @@ func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, de
 		}
 		return extra.Require(checks.Access)
 	})
-	t.Cleanup(resources.Close)
+	t.Cleanup(func() { ctx, cancel := cleanupContext(t); defer cancel(); check(t, resources.Close(ctx)) })
 	if err != nil {
 		return nil, err
 	}

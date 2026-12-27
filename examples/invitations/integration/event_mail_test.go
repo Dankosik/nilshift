@@ -112,7 +112,7 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 
 	opened, err := svc.WithDelivery(producer.Attach).Open(invAppPool)
 	check(t, err)
-	t.Cleanup(opened.Close)
+	cleanupResources(t, opened.Close)
 	check(t, opened.CheckStartup(t.Context()))
 	serviceCtx, err := newServiceContext(4096, trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, teamID, opened.Service())
 	check(t, err)

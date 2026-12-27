@@ -13,8 +13,8 @@ import (
 
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -76,7 +76,7 @@ func TestCommandFailureReasons(t *testing.T) {
 		{errors.Join(&pgconn.PgError{Code: pgerrcode.QueryCanceled}, context.DeadlineExceeded), "startup", "startup_timeout"},
 		{web.ErrServe, "serve", "serve_failed"},
 		{errors.Join(web.ErrServe, web.ErrDrainTimeout, context.DeadlineExceeded), "shutdown", "http_drain_timeout"},
-		{errors.Join(pgapi.ErrCleanupTimeout, context.DeadlineExceeded), "shutdown", "cleanup_timeout"},
+		{errors.Join(proc.ErrCleanupTimeout, context.DeadlineExceeded), "shutdown", "cleanup_timeout"},
 		{private, "startup", "unexpected_error"},
 	} {
 		phase, cause := bearerapi.Failure(errors.Join(tc.err, private))

@@ -2,14 +2,18 @@ package bearerapi_test
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/bearerapi"
+	"example.com/backend/internal/platform/identity/bearer/bearertest"
+	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -20,9 +24,14 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
 	opts := bearerapi.Options{Owner: "orders", ServiceName: "orders-api", Scope: "orders.read", StartupTimeout: time.Second, WriteReserve: time.Second}
 	cfg := bearerapi.Config{ListenOn: "127.0.0.1:8443", MaxBytes: 4096, MaxConcurrent: 8, TimeoutMillis: 2000, ShutdownWaitMillis: 5000, Postgres: fix.Config("orders", "orders_app")}
-	cfg.TLS.CertFile, cfg.TLS.KeyFile = "cert.pem", "key.pem"
+	dir := peertest.WriteStandardPKI(t, time.Now())
+	cfg.TLS.CertFile, cfg.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
 	cfg.Identity.ClientID, cfg.Identity.Audience = "orders-web", "orders-api"
-	cfg.Identity.CAFile, cfg.Identity.Issuer = fix.CAFile, "https://issuer.example.org"
+	issuer := bearertest.NewIssuer(t)
+	cfg.Identity.CAFile, cfg.Identity.Issuer = dir+"/issuer.pem", issuer.URL
+	if err := os.WriteFile(cfg.Identity.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for name, mutate := range map[string]func(*bearerapi.Options){
 		"missing_scope":   func(o *bearerapi.Options) { o.Scope = "" },
 		"ambiguous_scope": func(o *bearerapi.Options) { o.PerRouteScopes = true },
@@ -43,16 +52,19 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 			}
 		})
 	}
-	for _, failure := range []string{"mount", "missing_schema", "missing_access", "extra"} {
+	for _, failure := range []string{"mount", "missing_schema", "missing_access", "extra", "panic"} {
 		t.Run(failure, func(t *testing.T) {
 			var closes, probes int
 			failed := errors.New("assembly refused")
-			err := bearerapi.Run(t.Context(), opts, cfg, func(_ *http.ServeMux, pool *pgxpool.Pool, _ bearerapi.Config, extra *proc.Scope) (bearerapi.Checks, error) {
-				if err := extra.OnClose(func() {
+			var saved *proc.Scope
+			err := bearerapi.Run(t.Context(), opts, cfg, func(mux *http.ServeMux, pool *pgxpool.Pool, _ bearerapi.Config, extra *proc.Scope) (bearerapi.Checks, error) {
+				saved = extra
+				if err := extra.OnClose(func(context.Context) error {
 					closes++
 					if postgrestest.IsClosedPool(t.Context(), pool) {
 						t.Error("early close")
 					}
+					return nil
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -62,6 +74,9 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 				accepted := func(context.Context) error { return nil }
 				checks := bearerapi.Checks{Schema: accepted, Access: accepted}
 				switch failure {
+				case "panic":
+					mux.Handle("GET /private-canary", http.NotFoundHandler())
+					mux.Handle("GET /private-canary", http.NotFoundHandler())
 				case "mount":
 					return checks, failed
 				case "missing_schema":
@@ -73,6 +88,12 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 			})
 			if err == nil || closes != 1 {
 				t.Fatalf("startup returned %v, released %d times", err, closes)
+			}
+			if failure == "panic" && !errors.Is(err, proc.ErrAssembly) {
+				t.Fatalf("panic not converted to startup failure: %v", err)
+			}
+			if !errors.Is(saved.OnDrain(func(context.Context) error { return nil }), proc.ErrRegistration) {
+				t.Fatal("failed mount accepted a new user")
 			}
 			if failure == "extra" {
 				if probes != 1 || !errors.Is(err, failed) {

@@ -33,7 +33,7 @@ const pgImage = probe.PostgresImage
 var standardShutdownPhases = []string{
 	"stopping",
 	"users_done acquired=0",
-	"trust_closed",
+	"resources_closed",
 	"telemetry_stopped",
 	"postgres_closed",
 	"logger_closing",

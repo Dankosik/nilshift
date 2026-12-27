@@ -37,6 +37,15 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
+func cleanupResources(t testing.TB, release func(context.Context) error) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := cleanupCtx(t)
+		defer cancel()
+		check(t, release(ctx))
+	})
+}
+
 func check(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
@@ -267,7 +276,7 @@ func openProducer[T any](t *testing.T, pool *pgxpool.Pool, attach func(*proc.Sco
 		enqueue, err = attach(extra, pool)
 		return err
 	})
-	t.Cleanup(resources.Close)
+	cleanupResources(t, resources.Close)
 	check(t, err)
 	check(t, resources.CheckAccess(t.Context()))
 	return enqueue

@@ -54,28 +54,30 @@ func (c Config) cursors() (*cursor.Codec[uuid.UUID, pages.Binding], error) {
 	return codec, nil
 }
 
-func Mount(delivery *Delivery) bearerapi.Mount[Config] {
-	return func(mux *http.ServeMux, pool *pgxpool.Pool, c Config, extra *proc.Scope) (bearerapi.Checks, error) {
+func Prepare(delivery *Delivery) bearerapi.Prepare[Config] {
+	return func(c Config, _ *proc.Scope) (bearerapi.Mount[Config], error) {
 		codec, err := c.cursors()
 		if err != nil {
-			return bearerapi.Checks{}, err
+			return nil, err
 		}
-		reservations, err := svc.NewReservations(extra, pool, delivery)
-		if err != nil {
-			return bearerapi.Checks{}, err
-		}
-		list := pages.Reservations{Store: reservations, Cursors: codec}
-		handler.Mount(mux, &svc.ServiceContext{
-			Reservations: reservations,
-			MaxBytes:     c.MaxBytes,
-			Customer: func(ctx context.Context) (uuid.UUID, error) {
-				caller, ok := identity.Caller(ctx)
-				if !ok {
-					return uuid.Nil(), identity.ErrInvalid
-				}
-				return svc.CustomerID(ctx, pool, caller.Issuer, caller.Subject)
-			},
-		}, list.List)
-		return bearerapi.Checks{Schema: reservations.CheckSchema, Access: reservations.CheckAccess}, nil
+		return func(mux *http.ServeMux, pool *pgxpool.Pool, c Config, extra *proc.Scope) (bearerapi.Checks, error) {
+			reservations, err := svc.NewReservations(extra, pool, delivery)
+			if err != nil {
+				return bearerapi.Checks{}, err
+			}
+			list := pages.Reservations{Store: reservations, Cursors: codec}
+			handler.Mount(mux, &svc.ServiceContext{
+				Reservations: reservations,
+				MaxBytes:     c.MaxBytes,
+				Customer: func(ctx context.Context) (uuid.UUID, error) {
+					caller, ok := identity.Caller(ctx)
+					if !ok {
+						return uuid.Nil(), identity.ErrInvalid
+					}
+					return svc.CustomerID(ctx, pool, caller.Issuer, caller.Subject)
+				},
+			}, list.List)
+			return bearerapi.Checks{Schema: reservations.CheckSchema, Access: reservations.CheckAccess}, nil
+		}, nil
 	}
 }

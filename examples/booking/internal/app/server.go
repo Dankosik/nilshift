@@ -16,5 +16,5 @@ func Options() bearerapi.Options {
 }
 
 func Main(delivery *booking.Delivery) {
-	bearerapi.Main(Options(), booking.Mount(delivery))
+	bearerapi.Prepared(Options(), booking.Prepare(delivery))
 }

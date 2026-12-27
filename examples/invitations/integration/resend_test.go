@@ -29,7 +29,7 @@ func TestInvitationResend(t *testing.T) {
 	actor := svc.Actor{TenantID: site.team, PrincipalID: site.account}
 	opened, err := svc.WithMail(producer.Attach, false).Open(s.app)
 	check(t, err)
-	t.Cleanup(opened.Close)
+	cleanupResources(t, opened.Close)
 	check(t, opened.CheckStartup(ctx))
 	service, err := svc.NewServiceContext(4096, actor.TenantID, opened.Service())
 	check(t, err)
@@ -186,7 +186,7 @@ func resendService(t *testing.T, pool *pgxpool.Pool, actor svc.Actor) *svc.Servi
 	t.Helper()
 	opened, err := svc.WithMail(producer.Attach, false).Open(pool)
 	check(t, err)
-	t.Cleanup(opened.Close)
+	cleanupResources(t, opened.Close)
 	check(t, pool.Ping(t.Context()))
 	service, err := svc.NewServiceContext(4096, actor.TenantID, opened.Service())
 	check(t, err)

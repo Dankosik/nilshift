@@ -210,11 +210,14 @@ func TestNewProtectedAPIFailsClosedOnInvalidInputs(t *testing.T) {
 	config := booking.Config{MaxBytes: 4096}
 	mount := func(db *pgxpool.Pool, delivery *booking.Delivery) error {
 		resources, err := proc.Assemble(func(extra *proc.Scope) error {
-			_, err := booking.Mount(delivery)(http.NewServeMux(), db, config, extra)
+			register, err := booking.Prepare(delivery)(config, extra)
+			if err != nil {
+				return err
+			}
+			_, err = register(http.NewServeMux(), db, config, extra)
 			return err
 		})
-		resources.Close()
-		return err
+		return errors.Join(err, resources.Close(t.Context()))
 	}
 	for _, tc := range []struct {
 		files  []string

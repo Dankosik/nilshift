@@ -51,7 +51,7 @@ func (site *invitationSite) profileHandler(t *testing.T, pool *pgxpool.Pool, mou
 	t.Cleanup(trust.Close)
 	auth, err := identity.Bearer(trust, identity.Profile{ClientID: "team-web", Audience: "team-api"}, app.Options().Scope)
 	check(t, err)
-	cfg := service.Server{ShutdownWaitMillis: 4000, ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, MaxBytes: 4096, TimeoutMillis: 2000}
+	cfg := service.Server{ShutdownWaitMillis: 4050, ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, MaxBytes: 4096, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
 		checks, err := mount(mux, pool, app.Config{Server: cfg, TeamID: site.team}, extra)
@@ -63,7 +63,7 @@ func (site *invitationSite) profileHandler(t *testing.T, pool *pgxpool.Pool, mou
 		}
 		return checks.Access(t.Context())
 	})
-	t.Cleanup(resources.Close)
+	cleanupResources(t, resources.Close)
 	check(t, err)
 	check(t, resources.CheckAccess(t.Context()))
 	server, err := web.NewWithAuth(t.Context(), cfg, mux, auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil })
