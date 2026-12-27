@@ -52,20 +52,16 @@ func Handle[T any](decode func(event.Message) (event.Identity, T, error), effect
 		if err != nil {
 			return err
 		}
-		return applyEffect(ctx, tx, d, id, fact, effect)
+		inserted, err := recordReceiptTx(ctx, tx, d, id)
+		if err != nil {
+			return err
+		}
+		if inserted {
+			return effect(ctx, tx, d, id, fact)
+		}
+		deliveryLogger(d).InfoContext(ctx, "inbox_duplicate", slog.String("event_id", id.ID))
+		return nil
 	}}
-}
-
-func applyEffect[T any](ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, fact T, effect func(context.Context, pgx.Tx, Delivery, event.Identity, T) error) error {
-	inserted, err := recordReceiptTx(ctx, tx, d, id)
-	if err != nil {
-		return err
-	}
-	if inserted {
-		return effect(ctx, tx, d, id, fact)
-	}
-	deliveryLogger(d).InfoContext(ctx, "inbox_duplicate", slog.String("event_id", id.ID))
-	return nil
 }
 
 func deliveryLogger(d Delivery) *slog.Logger {

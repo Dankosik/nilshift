@@ -57,29 +57,29 @@ func orderedHandler[T any](decode func(Delivery) (event.Identity, T, error), com
 	if decode == nil || complete == nil {
 		return Handler{}
 	}
-	return Handler{ordered: profile, apply: func(ctx context.Context, tx pgx.Tx, d Delivery) error {
-		id, fact, err := decode(d)
+	return Handler{ordered: profile, apply: func(ctx context.Context, tx pgx.Tx, incoming Delivery) error {
+		id, incomingFact, err := decode(incoming)
 		if err != nil {
 			return err
 		}
-		original, ready, err := retainRevision(ctx, tx, d, id)
+		retained, ready, err := retainRevision(ctx, tx, incoming, id)
 		if err != nil || !ready {
 			return err
 		}
-		if _, err := matchQuarantine(ctx, tx, original); err != nil {
+		if _, err := lockAndMatchQuarantine(ctx, tx, retained); err != nil {
 			return err
 		}
-		inserted, err := recordReceiptTx(ctx, tx, original, id)
+		inserted, err := recordReceiptTx(ctx, tx, retained, id)
 		if err != nil {
 			return err
 		}
 		if !inserted {
 			return ErrConflict
 		}
-		if err := complete(ctx, tx, original, id, fact); err != nil {
+		if err := complete(ctx, tx, retained, id, incomingFact); err != nil {
 			return err
 		}
-		return checkApplied(ctx, tx, original, id)
+		return checkApplied(ctx, tx, retained, id)
 	}}
 }
 
@@ -97,16 +97,16 @@ func checkApplied(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity)
 	if err != nil {
 		return err
 	}
-	_, err = originalDelivery(raw, d, id)
+	_, err = retainedDelivery(raw, d, id)
 	return err
 }
 
-func originalDelivery(raw []byte, d Delivery, id event.Identity) (Delivery, error) {
-	original, saved, ok := restoreDelivery(raw, d.LogicalConsumer, d.Stream, d.Generation)
+func retainedDelivery(raw []byte, expected Delivery, id event.Identity) (Delivery, error) {
+	retained, saved, ok := restoreDelivery(raw, expected.LogicalConsumer, expected.Stream, expected.Generation)
 	if !ok || saved != id {
 		return Delivery{}, ErrConflict
 	}
-	return original, nil
+	return retained, nil
 }
 
 func (h Handler) Match(ctx context.Context, tx pgx.Tx, d Delivery) (bool, error) {
@@ -138,13 +138,13 @@ func (h Handler) verifyRevision(ctx context.Context, tx pgx.Tx, d Delivery, id e
 	return nil
 }
 
-func retainRevision(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) (Delivery, bool, error) {
+func retainRevision(ctx context.Context, tx pgx.Tx, incoming Delivery, id event.Identity) (Delivery, bool, error) {
 	if id.Revision < 1 || id.Entity == "" {
 		return Delivery{}, false, ErrInvalid
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO app.inbox_revisions
 		(logical_consumer, event_id, entity, revision, delivery)
-		VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, d.LogicalConsumer, id.ID, id.Entity, id.Revision, d)
+		VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, incoming.LogicalConsumer, id.ID, id.Entity, id.Revision, incoming)
 	if err != nil {
 		return Delivery{}, false, err
 	}
@@ -153,38 +153,35 @@ func retainRevision(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identit
 	var ready bool
 	err = tx.QueryRow(ctx, `SELECT delivery, status, ready FROM app.inbox_revisions
 		WHERE logical_consumer=$1 AND event_id=$2 AND entity=$3 AND revision=$4 FOR UPDATE`,
-		d.LogicalConsumer, id.ID, id.Entity, id.Revision).Scan(&raw, &status, &ready)
+		incoming.LogicalConsumer, id.ID, id.Entity, id.Revision).Scan(&raw, &status, &ready)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Delivery{}, false, ErrConflict
 	}
 	if err != nil {
 		return Delivery{}, false, err
 	}
-	original, err := originalDelivery(raw, d, id)
+	retained, err := retainedDelivery(raw, incoming, id)
 	if err != nil {
 		return Delivery{}, false, err
 	}
-	switch status {
-	case "pending":
-		if !ready {
-			found, err := d.Match(ctx, tx, id)
-			if err != nil {
-				return Delivery{}, false, err
-			}
-			if found {
-				return Delivery{}, false, ErrConflict
-			}
-		}
-		return original, ready, nil
-	case "applied":
-		found, err := d.Match(ctx, tx, id)
-		if err == nil && !found {
-			return Delivery{}, false, ErrConflict
-		}
-		return Delivery{}, false, err
-	default:
+	if status == "pending" && ready {
+		return retained, true, nil
+	}
+	applied := status == "applied"
+	if status != "pending" && !applied {
 		return Delivery{}, false, ErrConflict
 	}
+	found, err := incoming.Match(ctx, tx, id)
+	if err != nil {
+		return Delivery{}, false, err
+	}
+	if found != applied {
+		return Delivery{}, false, ErrConflict
+	}
+	if applied {
+		return Delivery{}, false, nil
+	}
+	return retained, false, nil
 }
 
 func restoreDelivery(raw []byte, logical, stream, generation string) (Delivery, event.Identity, bool) {

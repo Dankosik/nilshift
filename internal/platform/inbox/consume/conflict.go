@@ -37,7 +37,7 @@ func RepairConflict(ctx context.Context, pool *pgxpool.Pool, caseID uuid.UUID, h
 		if d.LogicalConsumer != original.LogicalConsumer || d.Stream != original.Stream || d.Generation != original.Generation || d.Sequence != original.Sequence {
 			return ErrConflict
 		}
-		found, err := matchQuarantine(ctx, tx, original)
+		found, err := lockAndMatchQuarantine(ctx, tx, original)
 		if err != nil {
 			return err
 		}

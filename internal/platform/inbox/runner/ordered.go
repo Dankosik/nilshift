@@ -16,7 +16,7 @@ type Ordered struct {
 	Stream       string
 	Subject      string
 	CheckAccess  func(context.Context, *pgxpool.Pool) error
-	Flow         func() (inbox.Handler, error)
+	BuildHandler func() (inbox.Handler, error)
 	BeforeIntake worker.BeforeIntake
 }
 
@@ -26,7 +26,7 @@ func (o Ordered) Main(defaultConfig string)                 { o.subscriber().Mai
 func (o Ordered) subscriber() Subscriber {
 	return Subscriber{
 		Owner: o.Owner, ServiceName: o.ServiceName, Stream: o.Stream, Subject: o.Subject,
-		CheckAccess: o.CheckAccess, BeforeIntake: o.BeforeIntake, ordered: o.Flow,
+		CheckAccess: o.CheckAccess, BeforeIntake: o.BeforeIntake, buildOrderedHandler: o.BuildHandler,
 	}
 }
 

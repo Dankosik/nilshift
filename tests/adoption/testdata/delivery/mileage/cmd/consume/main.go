@@ -56,6 +56,6 @@ func main() {
 			AND has_table_privilege('app.trips','SELECT') AND has_column_privilege('app.trips','metres','UPDATE')
 			AND has_column_privilege('app.trips','revision','UPDATE')`)
 		},
-		Flow: flow,
+		BuildHandler: flow,
 	}.Main("subscriber.yaml")
 }

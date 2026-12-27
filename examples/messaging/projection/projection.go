@@ -57,7 +57,7 @@ var Authorize = orderedoutbox.Authorizer(applied, destination)
 func Subscriber() runner.Ordered {
 	return runner.Ordered{
 		Owner: "projection", ServiceName: "projection-subscriber", Stream: drafted.Destination,
-		Subject: "orders.*.v1", CheckAccess: checkAccess, Flow: Handler,
+		Subject: "orders.*.v1", CheckAccess: checkAccess, BuildHandler: Handler,
 	}
 }
 

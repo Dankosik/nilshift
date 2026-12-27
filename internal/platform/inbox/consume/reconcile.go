@@ -149,7 +149,8 @@ func (r Reconciler) batch(ctx context.Context, cursor *sweep) (bool, error) {
 		if err != nil {
 			cursor.blocked = true
 			kind, cause := postgres.Classify(ctx, err)
-			if errors.Is(err, ErrUncertain) || kind != postgres.Timeout && cause != pgerrcode.LockNotAvailable && cause != pgerrcode.DeadlockDetected {
+			temporarilyBlocked := kind == postgres.Timeout || cause == pgerrcode.LockNotAvailable || cause == pgerrcode.DeadlockDetected
+			if errors.Is(err, ErrUncertain) || !temporarilyBlocked {
 				return false, err
 			}
 			if ctx.Err() == nil {
@@ -223,7 +224,7 @@ func (r Reconciler) applyPending(ctx context.Context, tx pgx.Tx, d Delivery, id 
 	if reason == "" {
 		return "", err
 	}
-	found, err := matchQuarantine(ctx, tx, d)
+	found, err := lockAndMatchQuarantine(ctx, tx, d)
 	if errors.Is(err, ErrConflict) {
 		return Conflict, nil
 	}

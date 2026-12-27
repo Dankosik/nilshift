@@ -166,7 +166,7 @@ func TestOrderedReadinessEndsBeforeLastDeliveryOnRepairFailure(t *testing.T) {
 		return context.Canceled
 	}
 	s := projection.Subscriber()
-	s.Flow = func() (inbox.Handler, error) {
+	s.BuildHandler = func() (inbox.Handler, error) {
 		return inbox.HandleOrderedContinuation(func(d inbox.Delivery) (event.Identity, struct{}, error) {
 			id, err := event.Parse(d.Message)
 			return id, struct{}{}, err

@@ -50,14 +50,14 @@ func (c Config) Validate() error {
 }
 
 type Subscriber struct {
-	Owner        string
-	ServiceName  string
-	Stream       string
-	Subject      string
-	CheckAccess  func(context.Context, *pgxpool.Pool) error
-	Apply        func(logicalConsumer string) (inbox.Handler, error)
-	BeforeIntake worker.BeforeIntake
-	ordered      func() (inbox.Handler, error)
+	Owner               string
+	ServiceName         string
+	Stream              string
+	Subject             string
+	CheckAccess         func(context.Context, *pgxpool.Pool) error
+	Apply               func(logicalConsumer string) (inbox.Handler, error)
+	BeforeIntake        worker.BeforeIntake
+	buildOrderedHandler func() (inbox.Handler, error)
 }
 
 func (s Subscriber) Main(defaultConfig string) {
@@ -96,7 +96,7 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 	}
 	var apply inbox.Handler
 	var err error
-	if s.ordered == nil {
+	if s.buildOrderedHandler == nil {
 		apply, err = s.Apply(cfg.LogicalConsumer)
 		if err != nil {
 			return err
@@ -126,8 +126,8 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 	if err := s.CheckAccess(startup, pool); err != nil {
 		return classifyStartupError(runCtx, startup, err)
 	}
-	if s.ordered != nil {
-		apply, err = s.ordered()
+	if s.buildOrderedHandler != nil {
+		apply, err = s.buildOrderedHandler()
 		if err != nil {
 			return classifyStartupError(runCtx, startup, err)
 		}
@@ -179,7 +179,7 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 		}
 		signal.Start(func(probe context.Context) bool {
 			return client.Conn.IsConnected() && inbox.CheckInboxAccess(probe, pool) == nil &&
-				s.CheckAccess(probe, pool) == nil && (s.ordered == nil || apply.CheckOrderedAccess(probe, pool) == nil) &&
+				s.CheckAccess(probe, pool) == nil && (s.buildOrderedHandler == nil || apply.CheckOrderedAccess(probe, pool) == nil) &&
 				client.Conn.IsConnected()
 		})
 		slog.InfoContext(runCtx, s.readyEvent())
@@ -188,7 +188,7 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 	receive := func(ctx context.Context) error {
 		return subscriber.Run(ctx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
 	}
-	if s.ordered == nil {
+	if s.buildOrderedHandler == nil {
 		return receive(runCtx)
 	}
 	reconciler := inbox.Reconciler{Pool: pool, Handler: apply, LogicalConsumer: cfg.LogicalConsumer, Stream: s.Stream, Generation: cfg.Generation}
@@ -281,7 +281,7 @@ func (s Subscriber) validate() error {
 	if !worker.ValidIdentity(s.Owner, s.ServiceName) ||
 		s.Stream == "" || strings.TrimSpace(s.Stream) != s.Stream ||
 		s.Subject == "" || strings.TrimSpace(s.Subject) != s.Subject ||
-		s.CheckAccess == nil || (s.Apply == nil && s.ordered == nil) {
+		s.CheckAccess == nil || (s.Apply == nil && s.buildOrderedHandler == nil) {
 		return configerr.ErrAssembly
 	}
 	return nil
