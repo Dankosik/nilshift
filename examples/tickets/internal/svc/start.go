@@ -43,6 +43,7 @@ func (s Service) db() postgres.Operation {
 }
 
 func (s Service) StartExport(ctx context.Context, actor Actor, key string, req api.StartTicketExportRequest) (api.AcceptedTicketExport, idempotency.Outcome, error) {
+	owner := exportjob.Actor(actor)
 	return command.Run(ctx, s.db(), command.Op[api.AcceptedTicketExport]{
 		Scope:       idempotency.Scope{TenantID: actor.TenantID, PrincipalID: actor.UserID, Operation: "tickets.export.start", Key: key},
 		Observation: command.Observation{LogMessage: "ticket export start", Denied: []error{ErrForbidden, ErrAdmissionClosed}, TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable},
@@ -56,7 +57,7 @@ func (s Service) StartExport(ctx context.Context, actor Actor, key string, req a
 			return nil
 		},
 		PrepareCandidateTx: func(ctx context.Context, tx pgx.Tx) (api.AcceptedTicketExport, idempotency.Receipt, error) {
-			allowed, err := export.LockAccess(ctx, tx, actor.TenantID, actor.UserID)
+			allowed, err := export.LockAccess(ctx, tx, owner)
 			if err != nil {
 				return api.AcceptedTicketExport{}, idempotency.Receipt{}, err
 			}
@@ -74,7 +75,7 @@ func (s Service) StartExport(ctx context.Context, actor Actor, key string, req a
 			if s.Submit == nil {
 				return postgres.ErrTarget
 			}
-			return s.Submit(ctx, tx, accepted.ExportID, actor.TenantID, actor.UserID, export.Filter{
+			return s.Submit(ctx, tx, accepted.ExportID, owner, export.Filter{
 				Format: string(req.Format), Status: string(req.Filters.Status),
 			})
 		},

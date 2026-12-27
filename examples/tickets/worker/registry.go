@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/tickets/internal/export"
+	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/exportworker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/proc"
@@ -20,8 +21,8 @@ func Exports(pool *pgxpool.Pool) exportworker.Workers[export.GenerateArgs, expor
 		Pool:    pool,
 		Profile: export.Profile(), Concurrency: 2, BatchSize: BatchSize, Every: 15 * time.Second,
 		Snapshot: snapshot(pool),
-		LockPermission: func(ctx context.Context, tx pgx.Tx, tenant, user string, _ export.Filter) (bool, error) {
-			return export.LockAccess(ctx, tx, tenant, user)
+		LockPermission: func(ctx context.Context, tx pgx.Tx, actor exportjob.Actor, _ export.Filter) (bool, error) {
+			return export.LockAccess(ctx, tx, actor)
 		},
 	}
 }

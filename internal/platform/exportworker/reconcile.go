@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	matches = `j.kind=$1 AND j.queue=$2 AND j.args=jsonb_build_object('export_id',e.export_id)`
+	matches = `j.kind=$1 AND j.queue=$2 AND ` + generationArgsMatch
 	stopped = `(` + matches + ` AND j.state IN ('available','running','scheduled','retryable')) IS NOT TRUE`
 )
 

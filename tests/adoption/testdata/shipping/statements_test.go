@@ -139,8 +139,8 @@ func TestStatements(t *testing.T) {
 	}
 	ready, release := make(chan struct{}), make(chan struct{})
 	compute := snapshot(work)
-	stopFirst, stopped := run(func(ctx context.Context, tenant, user string, f filter, dst io.Writer) (time.Time, error) {
-		at, err := compute(ctx, tenant, user, f, dst)
+	stopFirst, stopped := run(func(ctx context.Context, actor exportjob.Actor, f filter, dst io.Writer) (time.Time, error) {
+		at, err := compute(ctx, actor, f, dst)
 		if err != nil {
 			return at, err
 		}

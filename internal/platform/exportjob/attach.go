@@ -15,22 +15,22 @@ import (
 )
 
 type (
-	Submit[T any] func(ctx context.Context, tx pgx.Tx, id, tenant, user string, filter T) error
-	Insert[T any] func(ctx context.Context, tx pgx.Tx, id string, jobID int64, tenant, user string, filter T) error
+	Submit[T any] func(ctx context.Context, tx pgx.Tx, id string, actor Actor, filter T) error
+	Insert[T any] func(ctx context.Context, tx pgx.Tx, id string, jobID int64, actor Actor, filter T) error
 )
 
 func Attach[T any](life *proc.Scope, pool *pgxpool.Pool, p Profile[T]) (Submit[T], error) {
 	const access = `has_table_privilege('app.export_runs','SELECT')
  AND (SELECT bool_and(has_column_privilege('app.export_runs',col,'INSERT'))
  FROM unnest(ARRAY['export_id','tenant_id','user_id','intent_version','input','river_job_id']) col)`
-	return AttachNormalized[GenerateArgs](life, pool, p, access, func(ctx context.Context, tx pgx.Tx, id string, jobID int64, tenant, user string, filter T) error {
+	return AttachNormalized[GenerateArgs](life, pool, p, access, func(ctx context.Context, tx pgx.Tx, id string, jobID int64, actor Actor, filter T) error {
 		raw, err := json.Marshal(input[T]{filter, p.Lifetime.Microseconds()})
 		if err != nil || len(raw) > maxInputBytes {
 			return postgres.ErrTarget
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO app.export_runs
  (export_id,tenant_id,user_id,intent_version,input,river_job_id)
- VALUES ($1,$2,$3,$4,$5,$6)`, id, tenant, user, p.Version, raw, jobID)
+ VALUES ($1,$2,$3,$4,$5,$6)`, id, actor.TenantID, actor.UserID, p.Version, raw, jobID)
 		if err == nil && tag.RowsAffected() != 1 {
 			return postgres.ErrTarget
 		}
@@ -51,14 +51,14 @@ func AttachNormalized[A Generation, T any](life *proc.Scope, pool *pgxpool.Pool,
 	}); err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, tx pgx.Tx, id, tenant, user string, filter T) error {
-		if !strict.ValidUUID(id) || !strict.ValidUUID(tenant) || !strict.ValidUUID(user) || !p.Validate(filter) {
+	return func(ctx context.Context, tx pgx.Tx, id string, actor Actor, filter T) error {
+		if !strict.ValidUUID(id) || !strict.ValidUUID(actor.TenantID) || !strict.ValidUUID(actor.UserID) || !p.Validate(filter) {
 			return postgres.ErrTarget
 		}
 		inserted, err := client.InsertTx(ctx, tx, A(GenerateArgs{ExportID: id}), &river.InsertOpts{Queue: p.Queue})
 		if err != nil {
 			return err
 		}
-		return insert(ctx, tx, id, inserted.Job.ID, tenant, user, filter)
+		return insert(ctx, tx, id, inserted.Job.ID, actor, filter)
 	}, nil
 }

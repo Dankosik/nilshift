@@ -6,12 +6,15 @@ import (
 	"io"
 	"time"
 
+	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/postgres"
 )
 
-var ErrAccessRevoked = errors.New("access_revoked")
+const accessRevokedCode = "access_revoked"
 
-type Snapshot[T any] func(ctx context.Context, tenant, user string, filter T, dst io.Writer) (time.Time, error)
+var ErrAccessRevoked = errors.New(accessRevokedCode)
+
+type Snapshot[T any] func(ctx context.Context, actor exportjob.Actor, filter T, dst io.Writer) (time.Time, error)
 
 type outcome struct {
 	data    []byte
@@ -33,12 +36,12 @@ func (b *bounded) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func capture[T any](ctx context.Context, limit int, snapshot Snapshot[T], tenant, user string, filter T) (outcome, error) {
+func capture[T any](ctx context.Context, limit int, snapshot Snapshot[T], actor exportjob.Actor, filter T) (outcome, error) {
 	dst := bounded{data: make([]byte, 0, limit)}
-	at, err := snapshot(ctx, tenant, user, filter, &dst)
+	at, err := snapshot(ctx, actor, filter, &dst)
 	switch {
 	case errors.Is(err, ErrAccessRevoked):
-		return outcome{failure: "access_revoked"}, nil
+		return outcome{failure: accessRevokedCode}, nil
 	case dst.overflow:
 		return outcome{failure: "result_too_large"}, nil
 	case err != nil:

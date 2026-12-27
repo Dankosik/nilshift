@@ -18,7 +18,7 @@ type Config[T any] struct {
 	BatchSize      int
 	Every          time.Duration
 	Snapshot       Snapshot[T]
-	LockPermission func(ctx context.Context, tx pgx.Tx, tenant, user string, filter T) (bool, error)
+	LockPermission func(ctx context.Context, tx pgx.Tx, actor exportjob.Actor, filter T) (bool, error)
 }
 
 type Workers[A exportjob.Generation, R river.JobArgs, T any] struct {

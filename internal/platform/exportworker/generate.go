@@ -15,10 +15,11 @@ import (
 )
 
 type attempt[T any] struct {
-	exportID, tenantID, userID string
-	jobID, generation          int64
-	filter                     T
-	lifetime                   time.Duration
+	exportID          string
+	actor             exportjob.Actor
+	jobID, generation int64
+	filter            T
+	lifetime          time.Duration
 }
 
 func (w Workers[A, R, T]) Generate(ctx context.Context, job *river.Job[A]) error {
@@ -29,9 +30,9 @@ func (w Workers[A, R, T]) Generate(ctx context.Context, job *river.Job[A]) error
 		return w.claim(work, tx, job, &a)
 	})
 	if err != nil || a.generation == 0 {
-		return w.resolve(ctx, a, err)
+		return w.resolve(ctx, a, "claim", err)
 	}
-	result, err := capture(work, w.Profile.MaxBytes, w.Snapshot, a.tenantID, a.userID, a.filter)
+	result, err := capture(work, w.Profile.MaxBytes, w.Snapshot, a.actor, a.filter)
 	if err != nil {
 		return err
 	}
@@ -44,15 +45,17 @@ func (w Workers[A, R, T]) Generate(ctx context.Context, job *river.Job[A]) error
 			return nil
 		}
 	}
-	return w.resolve(ctx, a, err)
+	return w.resolve(ctx, a, "publish", err)
 }
+
+const generationArgsMatch = `j.args=jsonb_build_object('export_id',e.export_id)`
 
 func (w Workers[A, R, T]) claim(ctx context.Context, tx pgx.Tx, job *river.Job[A], a *attempt[T]) error {
 	var raw []byte
 	var version int64
 	err := tx.QueryRow(ctx, `SELECT tenant_id,user_id,intent_version,input FROM app.export_runs
 		WHERE export_id=$1 AND river_job_id=$2 AND status='pending' FOR UPDATE`, a.exportID, a.jobID).
-		Scan(&a.tenantID, &a.userID, &version, &raw)
+		Scan(&a.actor.TenantID, &a.actor.UserID, &version, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -67,7 +70,7 @@ func (w Workers[A, R, T]) claim(ctx context.Context, tx pgx.Tx, job *river.Job[A
 		SET generation=generation+1,lease_until=clock_timestamp()+@lease::interval
 		WHERE e.export_id=@id AND EXISTS (
 			SELECT FROM app.river_job j WHERE j.id=e.river_job_id
-				AND j.kind=@kind AND j.queue=@queue AND j.args=jsonb_build_object('export_id',e.export_id)
+				AND j.kind=@kind AND j.queue=@queue AND `+generationArgsMatch+`
 				AND j.state='running' AND j.attempt=@attempt AND j.attempted_at=@at AND j.attempted_by=@by
 			FOR UPDATE)
 		RETURNING generation`, pgx.StrictNamedArgs{
@@ -94,12 +97,12 @@ func (w Workers[A, R, T]) publish(ctx context.Context, tx pgx.Tx, a attempt[T], 
 	if !current {
 		return errSuperseded
 	}
-	allowed, err := w.LockPermission(ctx, tx, a.tenantID, a.userID, a.filter)
+	allowed, err := w.LockPermission(ctx, tx, a.actor, a.filter)
 	if err != nil {
 		return err
 	}
 	if !allowed {
-		result = outcome{failure: "access_revoked"}
+		result = outcome{failure: accessRevokedCode}
 	}
 	tag, err := tx.Exec(ctx, `WITH decision AS (SELECT clock_timestamp() AS ts)
 		UPDATE app.export_runs SET
@@ -118,9 +121,9 @@ func (w Workers[A, R, T]) publish(ctx context.Context, tx pgx.Tx, a attempt[T], 
 	return err
 }
 
-func (w Workers[A, R, T]) resolve(ctx context.Context, a attempt[T], err error) error {
+func (w Workers[A, R, T]) resolve(ctx context.Context, a attempt[T], phase string, err error) error {
 	if errors.Is(err, postgres.ErrCommitUnknown) {
-		slog.WarnContext(ctx, "export commit unconfirmed", "reason", "job_commit_unknown", "job_id", a.jobID, "generation", a.generation)
+		slog.WarnContext(ctx, "export commit unconfirmed", "reason", "job_commit_unknown", "phase", phase, "job_id", a.jobID, "generation", a.generation)
 	} else if !errors.Is(err, errExpired) {
 		return err
 	}

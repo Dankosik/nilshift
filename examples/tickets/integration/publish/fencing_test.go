@@ -222,8 +222,15 @@ func (l *lab) lostReply(t *testing.T, loseCommit int, rollback bool) {
 	_, err = locker.Exec(t.Context(), "ROLLBACK")
 	tickettest.Check(t, err)
 	err = <-done
-	if !strings.Contains(logs.String(), "reason=job_commit_unknown") || strings.Contains(logs.String(), "Delivery") || strings.Contains(logs.String(), job.Args.ExportID) {
-		t.Fatal("expected redacted diagnostic on lost acknowledgement")
+	phase := "publish"
+	if loseCommit == 1 {
+		phase = "claim"
+	}
+	log := logs.String()
+	if strings.Count(log, `msg="export commit unconfirmed"`) != 1 ||
+		!strings.Contains(log, `msg="export commit unconfirmed" reason=job_commit_unknown phase=`+phase+" ") ||
+		strings.Contains(log, "Delivery") || strings.Contains(log, job.Args.ExportID) {
+		t.Fatalf("expected one redacted diagnostic for unconfirmed %s", phase)
 	}
 	fresh := tickettest.Connect(t, l.cluster.AdminDSN("tickets"))
 	var status string

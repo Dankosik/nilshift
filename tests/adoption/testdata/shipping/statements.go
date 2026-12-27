@@ -45,8 +45,8 @@ func access(ctx context.Context, tx pgx.Tx, a exportjob.Actor, f filter) (export
 	return exportjob.Access{Status: true, Download: download}, err
 }
 
-func allowed(ctx context.Context, tx pgx.Tx, tenant, user string, f filter) (bool, error) {
-	rights, err := access(ctx, tx, exportjob.Actor{TenantID: tenant, UserID: user}, f)
+func allowed(ctx context.Context, tx pgx.Tx, a exportjob.Actor, f filter) (bool, error) {
+	rights, err := access(ctx, tx, a, f)
 	return rights.Download, err
 }
 
@@ -74,7 +74,7 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 		}
 		scope := idempotency.Scope{TenantID: a.TenantID, PrincipalID: a.UserID, Key: key}
 		id, _, err := start.Run(r.Context(), db, scope, f, func(ctx context.Context, tx pgx.Tx) (string, error) {
-			ok, err := allowed(ctx, tx, a.TenantID, a.UserID, f)
+			ok, err := allowed(ctx, tx, a, f)
 			if err != nil {
 				return "", err
 			}
@@ -83,7 +83,7 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 			}
 			return uuid.NewV7().String(), nil
 		}, func(ctx context.Context, tx pgx.Tx, id string) error {
-			return submit(ctx, tx, id, a.TenantID, a.UserID, f)
+			return submit(ctx, tx, id, a, f)
 		}, func(ctx context.Context, q idempotency.RowQuerier, original filter, id string) error {
 			if original.RequestKey != key || !statements.Validate(original) {
 				return idempotency.ErrUnresolved
