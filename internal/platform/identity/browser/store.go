@@ -37,7 +37,11 @@ const (
 )
 
 func Ready(ctx context.Context, pool *pgxpool.Pool) bool {
-	return postgres.CheckPredicate(ctx, pool, readyQuery) == nil
+	return CheckAccess(ctx, pool) == nil
+}
+
+func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	return postgres.CheckAccess(ctx, pool, readyQuery)
 }
 
 type sessionRow struct {

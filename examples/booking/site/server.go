@@ -11,8 +11,10 @@ import (
 
 	"example.com/backend/examples/booking/internal/handler"
 	"example.com/backend/examples/booking/internal/svc"
+	"example.com/backend/internal/platform/browserapi"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 )
@@ -35,13 +37,11 @@ func customers(pool *pgxpool.Pool) browser.Accounts {
 }
 
 func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool) (*web.Server, error) {
-	if err := c.Validate(); err != nil {
-		return nil, err
-	}
-	auth, err := browser.New(cfg, trust, pool, customers(pool))
-	if err != nil {
-		return nil, err
-	}
+	site := browserapi.Site{Accounts: customers, CheckAccess: checkAccess, Mount: mount}
+	return site.Local(c, cfg, trust, pool)
+}
+
+func mount(mux *http.ServeMux, pool *pgxpool.Pool, _ service.Server) error {
 	svcCtx := &svc.ServiceContext{Pool: pool, Customer: func(ctx context.Context) (uuid.UUID, error) {
 		id, ok := browser.AccountID(ctx)
 		if !ok {
@@ -49,18 +49,13 @@ func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool 
 		}
 		return id, nil
 	}}
-	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/reservations/{id}", handler.GetReservationHandler(svcCtx))
 	mux.HandleFunc("GET /v1/reservations/count", handler.CountHandler(svcCtx))
-	return web.New(c.Server(), auth.Handler(mux), web.WithNoStore(), web.WithReady(func(ctx context.Context) bool {
-		if !browser.Ready(ctx, pool) {
-			return false
-		}
-		var canRegister bool
-		if err := pool.QueryRow(ctx, "SELECT has_table_privilege('customers', 'INSERT')").Scan(&canRegister); err != nil || !canRegister {
-			return false
-		}
-		_, err := pool.Exec(ctx, svc.ReservationProjection)
-		return err == nil
-	}))
+	return nil
+}
+
+func checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	return postgres.CheckAccess(ctx, pool, `SELECT has_column_privilege('customers', 'issuer', 'INSERT')
+		AND has_column_privilege('customers', 'subject', 'INSERT')
+		AND NOT EXISTS (`+svc.ReservationProjection+`)`)
 }

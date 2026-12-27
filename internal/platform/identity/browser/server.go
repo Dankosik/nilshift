@@ -21,6 +21,7 @@ import (
 )
 
 const defaultTokenTimeout = 5 * time.Second
+const CookieKeyBytes = 32
 
 var ErrForbidden = errors.New("account or scope denied")
 
@@ -79,32 +80,11 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 		return nil, fmt.Errorf("browser auth requires a PostgreSQL pool: %w", configerr.ErrAssembly)
 	case accounts == nil:
 		return nil, fmt.Errorf("browser auth requires an account resolver: %w", configerr.ErrAssembly)
-	case !identity.ValidStrictName(cfg.ClientID):
-		return nil, fmt.Errorf("browser auth requires a non-empty ClientID without whitespace or control characters: %w", identity.ErrConfig.Field("ClientID", configerr.Invalid))
-	case !validOrigin(cfg.Origin):
-		return nil, fmt.Errorf("browser auth requires a canonical HTTPS Origin: %w", identity.ErrConfig.Field("Origin", configerr.Invalid))
-	case strings.TrimSpace(cfg.ClientSecret) == "":
-		return nil, fmt.Errorf("browser auth requires a non-blank ClientSecret: %w", identity.ErrConfig.Field("ClientSecret", configerr.Required))
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
 	profile := identity.Profile{ClientID: cfg.ClientID, Audience: cfg.Audience}
-	if cfg.Audience != "" || cfg.Scope != "" {
-		if err := profile.Validate(); err != nil {
-			return nil, fmt.Errorf("browser auth requires a canonical product Audience: %w", err)
-		}
-		if !identity.ValidScope(cfg.Scope) || cfg.Scope == "offline_access" || cfg.Scope == "openid" {
-			return nil, fmt.Errorf("browser auth requires one product scope other than openid or offline_access: %w", identity.ErrConfig.Field("Scope", configerr.Invalid))
-		}
-	}
-	switch {
-	case cfg.AttemptTTL <= 0:
-		return nil, fmt.Errorf("browser auth requires positive AttemptTTL: %w", identity.ErrConfig.Field("AttemptTTL", configerr.OutOfRange))
-	case cfg.IdleTTL <= 0:
-		return nil, fmt.Errorf("browser auth requires positive IdleTTL: %w", identity.ErrConfig.Field("IdleTTL", configerr.OutOfRange))
-	case cfg.AbsoluteTTL < cfg.IdleTTL:
-		return nil, fmt.Errorf("browser auth requires AbsoluteTTL >= IdleTTL: %w", identity.ErrConfig.Field("AbsoluteTTL", configerr.Conflict))
-	case cfg.TokenTimeout < 0:
-		return nil, fmt.Errorf("browser auth requires non-negative TokenTimeout: %w", identity.ErrConfig.Field("TokenTimeout", configerr.OutOfRange))
-	}
 	if cfg.TokenTimeout == 0 {
 		cfg.TokenTimeout = defaultTokenTimeout
 	}
@@ -122,16 +102,48 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 	}, nil
 }
 
+func (cfg Config) Validate() error {
+	switch {
+	case !identity.ValidStrictName(cfg.ClientID):
+		return fmt.Errorf("browser auth requires a non-empty ClientID without whitespace or control characters: %w", identity.ErrConfig.Field("ClientID", configerr.Invalid))
+	case !validOrigin(cfg.Origin):
+		return fmt.Errorf("browser auth requires a canonical HTTPS Origin: %w", identity.ErrConfig.Field("Origin", configerr.Invalid))
+	case strings.TrimSpace(cfg.ClientSecret) == "":
+		return fmt.Errorf("browser auth requires a non-blank ClientSecret: %w", identity.ErrConfig.Field("ClientSecret", configerr.Required))
+	}
+	profile := identity.Profile{ClientID: cfg.ClientID, Audience: cfg.Audience}
+	if cfg.Audience != "" || cfg.Scope != "" {
+		if err := profile.Validate(); err != nil {
+			return fmt.Errorf("browser auth requires a canonical product Audience: %w", err)
+		}
+		if !identity.ValidScope(cfg.Scope) || cfg.Scope == "offline_access" || cfg.Scope == "openid" {
+			return fmt.Errorf("browser auth requires one product scope other than openid or offline_access: %w", identity.ErrConfig.Field("Scope", configerr.Invalid))
+		}
+	}
+	switch {
+	case cfg.AttemptTTL <= 0:
+		return fmt.Errorf("browser auth requires positive AttemptTTL: %w", identity.ErrConfig.Field("AttemptTTL", configerr.OutOfRange))
+	case cfg.IdleTTL <= 0:
+		return fmt.Errorf("browser auth requires positive IdleTTL: %w", identity.ErrConfig.Field("IdleTTL", configerr.OutOfRange))
+	case cfg.AbsoluteTTL < cfg.IdleTTL:
+		return fmt.Errorf("browser auth requires AbsoluteTTL >= IdleTTL: %w", identity.ErrConfig.Field("AbsoluteTTL", configerr.Conflict))
+	case cfg.TokenTimeout < 0:
+		return fmt.Errorf("browser auth requires non-negative TokenTimeout: %w", identity.ErrConfig.Field("TokenTimeout", configerr.OutOfRange))
+	case len(cfg.CookieKey) != CookieKeyBytes:
+		return fmt.Errorf("browser cookie key must be 32 bytes: %w", identity.ErrConfig.Field("CookieKey", configerr.Invalid))
+	}
+	for _, k := range cfg.PreviousCookieKeys {
+		if len(k) != CookieKeyBytes {
+			return identity.ErrConfig.Field("PreviousCookieKeys", configerr.Invalid)
+		}
+	}
+	return nil
+}
+
 func buildAEADs(primary []byte, previous [][]byte) ([]cipher.AEAD, error) {
 	keys := append([][]byte{primary}, previous...)
 	aeads := make([]cipher.AEAD, 0, len(keys))
-	for i, key := range keys {
-		if len(key) != 32 {
-			if i != 0 {
-				return nil, identity.ErrConfig.Field("PreviousCookieKeys", configerr.Invalid)
-			}
-			return nil, fmt.Errorf("browser cookie key must be 32 bytes: %w", identity.ErrConfig.Field("CookieKey", configerr.Invalid))
-		}
+	for _, key := range keys {
 		block, err := aes.NewCipher(key)
 		if err != nil {
 			return nil, fmt.Errorf("initialize browser cookie cipher: %w", identity.ErrConfig)

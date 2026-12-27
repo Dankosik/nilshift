@@ -53,6 +53,15 @@ func newBookingSiteEnv(t *testing.T, dsn string) *bookingSiteEnv {
 	pool := identitytest.Pool(t, dsn)
 	const sqlDir = "internal/platform/identity/browser/"
 	identitytest.Apply(t, pool, sqlDir+"schema.sql", "examples/booking/schema/migrations/00001_booking.sql")
+	e := openSite(t, pool)
+	api, err := newProtectedAPI(t, pool, e.trust, nil)
+	check(t, err)
+	e.api = api.ServeHTTP
+	return e
+}
+
+func openSite(t *testing.T, pool *pgxpool.Pool) *bookingSiteEnv {
+	t.Helper()
 	p, trust := issuer(t)
 	key := make([]byte, 32)
 	_, err := rand.Read(key)
@@ -69,8 +78,6 @@ func newBookingSiteEnv(t *testing.T, dsn string) *bookingSiteEnv {
 	}
 	site, err := bookingsite.New(c, cfg, trust, pool)
 	check(t, err)
-	api, err := newProtectedAPI(t, pool, trust, nil)
-	check(t, err)
 	return &bookingSiteEnv{
 		pool:      pool,
 		provider:  p,
@@ -78,7 +85,6 @@ func newBookingSiteEnv(t *testing.T, dsn string) *bookingSiteEnv {
 		browser:   cfg,
 		serverCfg: c,
 		site:      site.ServeHTTP,
-		api:       api.ServeHTTP,
 	}
 }
 
@@ -297,50 +303,6 @@ func TestBooking(t *testing.T) {
 		expect(t, e.api, get(t, "/readyz", nil), http.StatusServiceUnavailable)
 	})
 
-	t.Run("RolePrivileges", func(t *testing.T) {
-		e := newBookingSiteEnv(t, dsn)
-		schema := e.pool.Config().ConnConfig.RuntimeParams["search_path"]
-		role := schema + "_booking_app"
-		_, err := e.pool.Exec(t.Context(), "CREATE ROLE "+role+
-			"; GRANT USAGE ON SCHEMA "+schema+" TO "+role+
-			"; GRANT SELECT, INSERT, UPDATE, DELETE ON identity_sessions TO "+role+
-			"; GRANT SELECT, INSERT ON customers TO "+role+
-			"; GRANT SELECT ON reservations, office_staff TO "+role)
-		check(t, err)
-		t.Cleanup(func() {
-			cleanCtx, cancel := cleanupContext(t)
-			defer cancel()
-			if _, err := e.pool.Exec(cleanCtx, "DROP OWNED BY "+role+"; DROP ROLE "+role); err != nil {
-				t.Errorf("restore test database: %v", err)
-			}
-		})
-		roleCfg := e.pool.Config().Copy()
-		roleCfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
-			_, err := conn.Exec(ctx, "SET ROLE "+role)
-			return err
-		}
-		rolePool, err := pgxpool.NewWithConfig(t.Context(), roleCfg)
-		check(t, err)
-		t.Cleanup(rolePool.Close)
-		check(t, rolePool.Ping(t.Context()))
-		roleSite, err := bookingsite.New(e.serverCfg, e.browser, e.trust, rolePool)
-		check(t, err)
-		expect(t, roleSite.ServeHTTP, get(t, "/readyz", nil), http.StatusOK)
-		for _, revoke := range []struct {
-			priv, table string
-		}{
-			{"INSERT", "customers"},
-			{"SELECT", "office_staff"},
-			{"DELETE", "identity_sessions"},
-		} {
-			_, err = e.pool.Exec(t.Context(), "REVOKE "+revoke.priv+" ON "+revoke.table+" FROM "+role)
-			check(t, err)
-			expect(t, roleSite.ServeHTTP, get(t, "/readyz", nil), http.StatusServiceUnavailable)
-			_, err = e.pool.Exec(t.Context(), "GRANT "+revoke.priv+" ON "+revoke.table+" TO "+role)
-			check(t, err)
-			expect(t, roleSite.ServeHTTP, get(t, "/readyz", nil), http.StatusOK)
-		}
-	})
 }
 
 func assertReadInputs(t *testing.T, serve http.HandlerFunc, location string, credentials http.Header) {

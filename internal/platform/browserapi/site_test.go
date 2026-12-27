@@ -1,0 +1,69 @@
+package browserapi_test
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/browserapi"
+	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
+)
+
+func TestBrowserPreflight(t *testing.T) {
+	fix := postgrestest.WriteFixture(t, "secret-canary")
+	opts := browserapi.Options{Owner: "staff", ServiceName: "staff-site", StartupTimeout: time.Second}
+	site := browserapi.Site{
+		Accounts:    func(*pgxpool.Pool) browser.Accounts { t.Fatal("preflight opened an account resolver"); return nil },
+		CheckAccess: func(context.Context, *pgxpool.Pool) error { t.Fatal("preflight queried PostgreSQL"); return nil },
+		Mount: func(*http.ServeMux, *pgxpool.Pool, service.Server) error {
+			t.Fatal("preflight mounted a handler")
+			return nil
+		},
+	}
+	var c browserapi.Config
+	c.Server = service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 1500, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8}
+	c.Postgres = fix.Config("staff", "staff_app")
+	c.Identity.ClientID = "staff"
+	c.Identity.Issuer = "https://issuer.example"
+	c.Identity.CAFile = fix.CAFile
+	c.Identity.Origin = "https://staff.example"
+	c.Identity.ClientSecretFile = fix.PasswordFile
+	c.Identity.CookieKeyFile = t.TempDir() + "/key-canary"
+	c.Identity.AttemptTTL = time.Minute
+	c.Identity.IdleTTL = time.Hour
+	c.Identity.AbsoluteTTL = time.Hour
+	if err := os.WriteFile(c.Identity.CookieKeyFile, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		field  string
+		mutate func(*browserapi.Config)
+	}{
+		{"Origin", func(c *browserapi.Config) { c.Identity.Origin = "http://staff.example" }},
+		{"IdleTTL", func(c *browserapi.Config) { c.Identity.IdleTTL = 0 }},
+		{"AbsoluteTTL", func(c *browserapi.Config) { c.Identity.AbsoluteTTL = time.Minute }},
+		{"JWKSURL", func(c *browserapi.Config) { c.Identity.JWKSURL = "https://issuer.example/certs" }},
+		{"ClientSecretFile", func(c *browserapi.Config) { c.Identity.ClientSecretFile = c.Identity.CookieKeyFile }},
+		{"CookieKeyFile", func(c *browserapi.Config) { c.Identity.CookieKeyFile = fix.PasswordFile }},
+		{"PreviousCookieKeyFiles", func(c *browserapi.Config) { c.Identity.PreviousCookieKeyFiles = []string{fix.PasswordFile} }},
+		{"CertFile", func(*browserapi.Config) {}},
+	} {
+		t.Run(test.field, func(t *testing.T) {
+			bad := c
+			test.mutate(&bad)
+			err := site.Run(t.Context(), opts, bad)
+			d, ok := configerr.Details(err)
+			if !ok || d.Field != test.field || strings.Contains(err.Error(), "canary") {
+				t.Fatalf("expected safe preflight failure for %s, got %v", test.field, err)
+			}
+		})
+	}
+}
