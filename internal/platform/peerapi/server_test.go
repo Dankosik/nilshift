@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
-	health "google.golang.org/grpc/health/grpc_health_v1"
 
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peerapi"
@@ -14,7 +13,7 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-func TestServiceRequiresExplicitHealth(t *testing.T) {
+func TestServiceRequiresMethods(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now(), "reader.test")
 	c := peerapi.Config{
 		Server: service.Server{ListenOn: "127.0.0.1:8801", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
@@ -22,12 +21,10 @@ func TestServiceRequiresExplicitHealth(t *testing.T) {
 	}
 	mount := func(*grpc.Server) {}
 	methods := []string{"/schedule.Route/Read"}
-	if server, err := peerapi.Service(c, methods, mount); server != nil || !errors.Is(err, configerr.ErrInvalid) {
-		t.Fatalf("service with no health policy: %v", err)
+	if server, err := peerapi.Service(c, nil, mount); server != nil || !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("service with no methods: %v", err)
 	}
-	server, err := peerapi.Service(c, append(methods, health.Health_Check_FullMethodName), mount)
-	if err != nil {
+	if _, err := peerapi.Service(c, methods, mount); err != nil {
 		t.Fatal(err)
 	}
-	server.Stop()
 }

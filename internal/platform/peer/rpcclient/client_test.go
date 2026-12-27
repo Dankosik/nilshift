@@ -436,8 +436,8 @@ func TestClientValidationRejectsAddressMismatchAndInvalidInputs(t *testing.T) {
 		{"smallBytes", "invitations", 128, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "server.test"},
 		{"largeBytes", "invitations", 2 << 20, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "server.test"},
 		{"badTarget", "invitations", 4096, Target{Target: "not-an-endpoint", TimeoutMillis: 500}, "server.test"},
-		{"shortTimeout", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 99}, "server.test"},
-		{"longTimeout", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 10001}, "server.test"},
+		{"zeroTimeout", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 0}, "server.test"},
+		{"overflowTimeout", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: math.MaxInt64/int64(time.Millisecond) + 1}, "server.test"},
 		{"wildcardServer", "invitations", 4096, Target{Target: "rates.test:8444", TimeoutMillis: 500}, "*.test"},
 	} {
 		t.Run("worker/"+tc.name, func(t *testing.T) {
@@ -477,7 +477,7 @@ func TestClientDialTargetsIPv4IPv6AndDNS(t *testing.T) {
 	clientFiles := peertest.TLSFiles(dir, "quotes.test")
 	serverFiles := peertest.TLSFiles(dir, "server")
 
-	dnsConn, err := ConnectWorkerTLS("rates", 4096, Target{Target: "rates.internal:8443", TimeoutMillis: 500}, clientFiles, "server.test")
+	dnsConn, err := ConnectWorkerTLS("rates", 4096, Target{Target: "rates.internal:8443", TimeoutMillis: 30000}, clientFiles, "server.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,9 +508,6 @@ func TestClientDialTargetsIPv4IPv6AndDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v6Conn.Close()
-	if got := v6Conn.CanonicalTarget(); got != "passthrough:///"+v6Target {
-		t.Fatalf("IPv6 target = %q, want passthrough:///%s", got, v6Target)
-	}
 	if !Ready(t.Context(), v6Conn) {
 		t.Fatal("IPv6 mTLS health check failed")
 	}

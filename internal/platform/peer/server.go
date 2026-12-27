@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,7 +13,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/keepalive"
 
@@ -25,12 +24,11 @@ import (
 )
 
 const (
-	maxHeaderBytes       = 8 << 10
-	maxConnectionIdle    = 5 * time.Minute
-	wrapUpWait           = time.Second
-	minForceStopWait     = 500 * time.Millisecond
-	maxConcurrentRPCs    = 1024
-	healthStreamHeadroom = 1
+	maxHeaderBytes        = 8 << 10
+	maxConnectionIdle     = 5 * time.Minute
+	wrapUpWait            = time.Second
+	minForceStopWait      = 500 * time.Millisecond
+	refusalStreamHeadroom = 1
 )
 
 var (
@@ -101,18 +99,8 @@ type Server struct {
 	options      serverOptions
 	allowedPeers *rpctls.PeerSet
 	creds        credentials.TransportCredentials
-	wrapUp       time.Duration
+	started      atomic.Bool
 	slots        chan struct{}
-
-	mu            sync.Mutex
-	started       bool
-	stopped       bool
-	drainAt       atomic.Pointer[time.Time]
-	stopSignal    chan struct{}
-	stopDone      chan struct{}
-	drainTimedOut bool
-	grpcServer    *grpc.Server
-	healthServer  *health.Server
 }
 
 func NewServer(c service.LocalConfig, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
@@ -132,30 +120,19 @@ func NewTLSServer(c service.Server, files TLS, allowedPeers []string, register f
 	if err != nil {
 		return nil, err
 	}
-	return newTLSServer(c, files, peers, register, opts)
-}
-
-func NewServiceServer(c service.Server, files TLS, allowedPeers, methods []string, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
-	peers, err := rpctls.NewPeerSet(allowedPeers)
-	if err != nil {
-		return nil, err
-	}
-	guard, err := serviceOnlyInterceptor(peers, methods)
-	if err != nil {
-		return nil, err
-	}
-	if err := c.Validate(); err != nil {
-		return nil, err
-	}
-	return newTLSServer(c, files, peers, register, append([]ServerOption{WithUnaryInterceptors(guard)}, opts...))
-}
-
-func newTLSServer(c service.Server, files TLS, peers *rpctls.PeerSet, register func(*grpc.Server), opts []ServerOption) (*Server, error) {
 	creds, err := peers.ServerCredentials(files)
 	if err != nil {
 		return nil, err
 	}
 	return newServer(c, peers, creds, register, opts)
+}
+
+func NewServiceServer(c service.Server, files TLS, allowedPeers, methods []string, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
+	guard, err := serviceOnlyInterceptor(methods)
+	if err != nil {
+		return nil, err
+	}
+	return NewTLSServer(c, files, allowedPeers, register, append([]ServerOption{WithUnaryInterceptors(guard)}, opts...)...)
 }
 
 func newServer(c service.Server, allowedPeers *rpctls.PeerSet, creds credentials.TransportCredentials, register func(*grpc.Server), serverOpts []ServerOption) (*Server, error) {
@@ -179,10 +156,7 @@ func newServer(c service.Server, allowedPeers *rpctls.PeerSet, creds credentials
 		options:      parsed,
 		allowedPeers: allowedPeers,
 		creds:        creds,
-		wrapUp:       wrapUpWait,
 		slots:        make(chan struct{}, c.MaxConcurrent),
-		stopSignal:   make(chan struct{}),
-		stopDone:     make(chan struct{}),
 	}, nil
 }
 
@@ -199,21 +173,6 @@ func (s *Server) Serve(ctx context.Context) error {
 	})
 }
 
-func (s *Server) serveWithListener(ctx context.Context, lis net.Listener) error {
-	if lis == nil {
-		return errors.New("RPC server requires a listener")
-	}
-	opened := false
-	err := s.serve(ctx, func() (net.Listener, error) {
-		opened = true
-		return lis, nil
-	})
-	if !opened {
-		_ = lis.Close()
-	}
-	return err
-}
-
 func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) error {
 	if s == nil || s.register == nil {
 		return errors.New("RPC server is not initialized")
@@ -221,24 +180,69 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 	if ctx == nil {
 		return errors.New("RPC server requires a context")
 	}
-	alreadyStopped, err := s.claimStart(ctx)
-	if err != nil {
+	if s.started.Swap(true) {
+		return errors.New("RPC server already started")
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if alreadyStopped {
-		return nil
+	run, drain := context.WithCancel(ctx)
+	defer drain()
+	g := s.newGRPCServer(run)
+	if err := s.registerServices(g); err != nil {
+		g.Stop()
+		return err
 	}
-	g, h := s.newGRPCServer(ctx)
-	var lis net.Listener
-	if err = s.registerServices(g); err == nil {
-		lis, err = open()
-	}
+	lis, err := open()
 	if err != nil {
 		g.Stop()
-		s.markAborted()
 		return err
 	}
-	return s.serveBound(ctx, lis, g, h)
+	if err := ctx.Err(); err != nil {
+		g.Stop()
+		return errors.Join(err, lis.Close())
+	}
+	service.LogRuntime(ctx, "rpc")
+	served := make(chan struct{})
+	go func() {
+		err = g.Serve(lis)
+		close(served)
+	}()
+	select {
+	case <-ctx.Done():
+	case <-served:
+	}
+	drain()
+	start := time.Now()
+	if s.options.onDrain != nil {
+		s.options.onDrain(start.Add(time.Duration(s.cfg.ShutdownWaitMillis) * time.Millisecond))
+	}
+	select {
+	case <-served:
+	case <-time.After(wrapUpWait):
+	}
+	drained := make(chan struct{})
+	go func() {
+		g.GracefulStop()
+		close(drained)
+	}()
+	timeout := time.Duration(s.cfg.TimeoutMillis) * time.Millisecond
+	remaining := max(wrapUpWait, timeout) - time.Since(start)
+	var unfinished bool
+	select {
+	case <-drained:
+	case <-time.After(max(remaining, 0) + minForceStopWait):
+		unfinished = len(s.slots) != 0
+		g.Stop()
+	}
+	<-served
+	if unfinished {
+		return errors.Join(ErrServe, ErrDrainTimeout)
+	}
+	if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+		return ErrServe
+	}
+	return nil
 }
 
 func (s *Server) registerServices(g *grpc.Server) (err error) {
@@ -251,43 +255,11 @@ func (s *Server) registerServices(g *grpc.Server) (err error) {
 	return nil
 }
 
-func (s *Server) claimStart(ctx context.Context) (alreadyStopped bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.started {
-		return false, errors.New("RPC server already started")
-	}
-	s.started = true
-	if s.stopped {
-		return true, nil
-	}
-	if err := ctx.Err(); err != nil {
-		s.abortLocked()
-		return false, err
-	}
-	return false, nil
-}
-
-func (s *Server) markAborted() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.abortLocked()
-}
-
-func (s *Server) abortLocked() {
-	s.beginDrainLocked()
-	if !s.stopped {
-		s.stopped = true
-		close(s.stopSignal)
-		close(s.stopDone)
-	}
-}
-
-func (s *Server) newGRPCServer(ctx context.Context) (*grpc.Server, *health.Server) {
+func (s *Server) newGRPCServer(ctx context.Context) *grpc.Server {
 	c := s.cfg
 	timeout := time.Duration(c.TimeoutMillis) * time.Millisecond
-	draining := func() bool { return s.drainAt.Load() != nil || ctx.Err() != nil }
-	unary := []grpc.UnaryServerInterceptor{unaryServer(s.slots, timeout, draining, s.allowedPeers)}
+	draining := func() bool { return ctx.Err() != nil }
+	unary := []grpc.UnaryServerInterceptor{unaryServer(s.slots, draining, s.allowedPeers)}
 	unary = append(unary, s.options.unary...)
 	handler := rpcotel.Server(s.options.meterProvider, s.options.tracerProvider)
 	opts := []grpc.ServerOption{
@@ -297,7 +269,7 @@ func (s *Server) newGRPCServer(ctx context.Context) (*grpc.Server, *health.Serve
 		grpc.MaxHeaderListSize(maxHeaderBytes),
 		grpc.MaxRecvMsgSize(int(c.MaxBytes)),
 		grpc.MaxSendMsgSize(int(c.MaxBytes)),
-		grpc.MaxConcurrentStreams(uint32(min(max(c.MaxConcurrent, 1), maxConcurrentRPCs) + healthStreamHeadroom)),
+		grpc.MaxConcurrentStreams(uint32(min(cap(s.slots), math.MaxInt32)) + refusalStreamHeadroom),
 		grpc.StatsHandler(tapStatsHandler{handler}),
 		grpc.ChainUnaryInterceptor(unary...),
 		grpc.ChainStreamInterceptor(disableStream),
@@ -306,130 +278,6 @@ func (s *Server) newGRPCServer(ctx context.Context) (*grpc.Server, *health.Serve
 		opts = append(opts, grpc.Creds(s.creds))
 	}
 	g := grpc.NewServer(opts...)
-	h := health.NewServer()
-	healthpb.RegisterHealthServer(g, &readinessHealthServer{base: h, ready: s.options.ready, draining: draining})
-	return g, h
-}
-
-func (s *Server) serveBound(ctx context.Context, lis net.Listener, g *grpc.Server, h *health.Server) error {
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		g.Stop()
-		_ = lis.Close()
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		s.abortLocked()
-		s.mu.Unlock()
-		g.Stop()
-		return errors.Join(err, lis.Close())
-	}
-	if s.drainAt.Load() != nil {
-		h.Shutdown()
-	}
-	s.grpcServer = g
-	s.healthServer = h
-	s.mu.Unlock()
-
-	defer func() { _ = lis.Close() }()
-	service.LogRuntime(ctx, "rpc")
-
-	serveDone := make(chan struct{})
-	var watcher sync.WaitGroup
-	watcher.Go(func() {
-		select {
-		case <-ctx.Done():
-			s.beginDrain()
-			if s.wrapUp > 0 {
-				timer := time.NewTimer(s.wrapUp)
-				select {
-				case <-timer.C:
-				case <-s.stopSignal:
-					timer.Stop()
-				case <-serveDone:
-					timer.Stop()
-					return
-				}
-			}
-			s.Stop()
-		case <-s.stopSignal:
-		case <-serveDone:
-		}
-	})
-
-	err := g.Serve(lis)
-	close(serveDone)
-	s.Stop()
-	watcher.Wait()
-	if s.drainTimedOut {
-		return errors.Join(ErrServe, ErrDrainTimeout)
-	}
-	if err == nil || errors.Is(err, grpc.ErrServerStopped) {
-		return nil
-	}
-	return ErrServe
-}
-
-func (s *Server) Stop() {
-	if s == nil || s.register == nil {
-		return
-	}
-	s.mu.Lock()
-	s.beginDrainLocked()
-	if s.stopped {
-		done := s.stopDone
-		s.mu.Unlock()
-		<-done
-		return
-	}
-	s.stopped = true
-	close(s.stopSignal)
-	g := s.grpcServer
-	drainAt := *s.drainAt.Load()
-	done := s.stopDone
-	s.mu.Unlock()
-
-	defer close(done)
-	if g == nil {
-		return
-	}
-	timer := time.NewTimer(s.forceStopBudget(drainAt))
-	defer timer.Stop()
-	drained := make(chan struct{})
-	go func() {
-		g.GracefulStop()
-		close(drained)
-	}()
-	select {
-	case <-drained:
-	case <-timer.C:
-		s.drainTimedOut = len(s.slots) != 0
-		g.Stop()
-	}
-}
-
-func (s *Server) beginDrain() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.beginDrainLocked()
-}
-
-func (s *Server) beginDrainLocked() {
-	if s.drainAt.Load() == nil {
-		now := time.Now()
-		s.drainAt.Store(&now)
-		if s.options.onDrain != nil {
-			s.options.onDrain(now.Add(time.Duration(s.cfg.ShutdownWaitMillis) * time.Millisecond))
-		}
-	}
-	if s.healthServer != nil {
-		s.healthServer.Shutdown()
-	}
-}
-
-func (s *Server) forceStopBudget(drainAt time.Time) time.Duration {
-	timeout := time.Duration(s.cfg.TimeoutMillis) * time.Millisecond
-	total := max(wrapUpWait, timeout) + minForceStopWait
-	return max(minForceStopWait, total-time.Since(drainAt))
+	healthpb.RegisterHealthServer(g, &readinessHealthServer{ready: s.options.ready, draining: draining})
+	return g
 }
