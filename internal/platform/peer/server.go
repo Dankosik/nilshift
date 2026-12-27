@@ -40,6 +40,7 @@ var (
 )
 
 type serverOptions struct {
+	onDrain        func(time.Time)
 	ready          []func(context.Context) bool
 	unary          []grpc.UnaryServerInterceptor
 	meterProvider  metric.MeterProvider
@@ -47,6 +48,16 @@ type serverOptions struct {
 }
 
 type ServerOption func(*serverOptions) error
+
+func WithDrain(signal func(time.Time)) ServerOption {
+	return func(o *serverOptions) error {
+		if signal == nil || o.onDrain != nil {
+			return configerr.ErrAssembly
+		}
+		o.onDrain = signal
+		return nil
+	}
+}
 
 func WithReadiness(ready func(context.Context) bool) ServerOption {
 	return func(o *serverOptions) error {
@@ -198,12 +209,29 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 	if alreadyStopped {
 		return nil
 	}
-	lis, err := open()
-	if err != nil {
+	g, h := s.newGRPCServer(ctx)
+	if err := s.registerServices(g); err != nil {
+		g.Stop()
 		s.markAborted()
 		return err
 	}
-	return s.serveBound(ctx, lis)
+	lis, err := open()
+	if err != nil {
+		g.Stop()
+		s.markAborted()
+		return err
+	}
+	return s.serveBound(ctx, lis, g, h)
+}
+
+func (s *Server) registerServices(g *grpc.Server) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = configerr.ErrAssembly
+		}
+	}()
+	s.register(g)
+	return nil
 }
 
 func (s *Server) claimStart(ctx context.Context) (alreadyStopped bool, err error) {
@@ -263,13 +291,10 @@ func (s *Server) newGRPCServer(ctx context.Context) (*grpc.Server, *health.Serve
 	g := grpc.NewServer(opts...)
 	h := health.NewServer()
 	healthpb.RegisterHealthServer(g, &readinessHealthServer{base: h, ready: s.options.ready, draining: draining})
-	s.register(g)
 	return g, h
 }
 
-func (s *Server) serveBound(ctx context.Context, lis net.Listener) error {
-	g, h := s.newGRPCServer(ctx)
-
+func (s *Server) serveBound(ctx context.Context, lis net.Listener, g *grpc.Server, h *health.Server) error {
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
@@ -377,6 +402,9 @@ func (s *Server) beginDrainLocked() {
 	if s.drainAt.Load() == nil {
 		now := time.Now()
 		s.drainAt.Store(&now)
+		if s.options.onDrain != nil {
+			s.options.onDrain(now.Add(time.Duration(s.cfg.ShutdownWaitMillis) * time.Millisecond))
+		}
 	}
 	if s.healthServer != nil {
 		s.healthServer.Shutdown()
