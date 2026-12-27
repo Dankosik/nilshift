@@ -156,7 +156,7 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 	if err != nil {
 		return 0, ErrSources
 	}
-	if err := reconcileChecksums(ctx, db, store, sources, o.River != nil); err != nil {
+	if err := verifyHistory(ctx, db, store, sources, o.River != nil); err != nil {
 		return 0, err
 	}
 	if err := checkValidIndexes(ctx, db); err != nil {
@@ -194,11 +194,10 @@ func applyGoose(ctx context.Context, db *sql.DB, store database.Store, sources [
 	if err != nil {
 		return 0, ErrSources
 	}
-	applied := 0
-	for {
+	for applied := 0; ; applied++ {
 		result, err := provider.UpByOne(ctx)
 		if errors.Is(err, goose.ErrNoNextVersion) {
-			break
+			return applied, nil
 		}
 		if err != nil {
 			return applied, err
@@ -206,9 +205,7 @@ func applyGoose(ctx context.Context, db *sql.DB, store database.Store, sources [
 		if result.Empty || result.Source == nil {
 			return applied, ErrSources
 		}
-		applied++
 	}
-	return applied, nil
 }
 
 func validRoles(roles []string, hasRiver bool) error {

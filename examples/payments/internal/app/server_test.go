@@ -180,12 +180,12 @@ func TestConfigRejectsTimeoutBelowWriteReserve(t *testing.T) {
 		TenantID:      "10000000-0000-4000-8000-0000000000aa",
 		PrincipalID:   "20000000-0000-4000-8000-0000000000bb",
 	}
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("Config.Validate accepted TimeoutMillis <= WriteReserve")
+	if err := app.Run(t.Context(), cfg); !errors.Is(err, app.ErrConfig) {
+		t.Fatalf("expected insufficient write budget before PostgreSQL, got %v", err)
 	}
 	cfg.TimeoutMillis = 2000
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("valid config failed: %v", err)
+	if err := app.Run(t.Context(), cfg); !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("valid write budget did not reach PostgreSQL validation: %v", err)
 	}
 }
 

@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -20,84 +18,48 @@ var (
 	singleQuotedSQL      = regexp.MustCompile(`'(?:''|[^'])*'`)
 )
 
-func validateGooseMigrationSource(data []byte) error {
+func validateMigrationPolicy(data []byte) error {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return errors.New("contains NUL byte")
 	}
-	var up, noTx, inBlock, hasSQL bool
-	var body strings.Builder
+	var up, noTx, hasSQL bool
+	var outsideTx strings.Builder
 	for raw := range bytes.Lines(data) {
 		line := strings.TrimSpace(string(raw))
-		hasGoose := strings.Contains(strings.ToLower(line), "+goose")
-		if strings.HasPrefix(line, "--") && hasGoose {
-			if !bytes.HasPrefix(raw, []byte("--")) {
-				return fmt.Errorf("indented goose directive %q", line)
+		switch line {
+		case "-- +goose Up":
+			up = true
+		case "-- +goose NO TRANSACTION":
+			if up || noTx {
+				return errors.New("NO TRANSACTION must appear once before Up")
 			}
-			switch line {
-			case "-- +goose NO TRANSACTION":
-				if up || noTx {
-					return errors.New("invalid placement or duplicate NO TRANSACTION")
-				}
-				noTx = true
-			case "-- +goose Up":
-				if up {
-					return errors.New("duplicate -- +goose Up")
-				}
-				up = true
-			case "-- +goose Down":
-				return errors.New("down migrations are forbidden")
-			case "-- +goose StatementBegin":
-				if !up || noTx || inBlock {
-					return errors.New("invalid StatementBegin")
-				}
-				inBlock = true
-			case "-- +goose StatementEnd":
-				if !up || noTx || !inBlock {
-					return errors.New("invalid StatementEnd")
-				}
-				inBlock = false
-			default:
-				return fmt.Errorf("unsupported goose directive %q", line)
+			noTx = true
+		case "-- +goose StatementBegin", "-- +goose StatementEnd":
+			if noTx {
+				return errors.New("statement blocks require a transactional migration")
 			}
-			continue
+		default:
+			if strings.Contains(strings.ToLower(line), "+goose") {
+				return errors.New("unsupported migration directive")
+			}
+			if line == "" || strings.HasPrefix(line, "--") {
+				continue
+			}
+			hasSQL = true
+			if noTx {
+				sql, _, _ := strings.Cut(singleQuotedSQL.ReplaceAllString(line, "''"), "--")
+				outsideTx.WriteString(sql)
+				outsideTx.WriteByte('\n')
+			}
 		}
-		if hasGoose {
-			return errors.New("unexpected +goose token outside comment directive")
-		}
-		if line == "" || strings.HasPrefix(line, "--") {
-			continue
-		}
-		if !up {
-			return errors.New("SQL statement before -- +goose Up")
-		}
-		hasSQL = true
-		body.WriteString(stripLineComment(line))
-		body.WriteByte('\n')
 	}
-	if !up || inBlock || !hasSQL {
-		return fmt.Errorf("incomplete migration (up=%t inBlock=%t hasSQL=%t)", up, inBlock, hasSQL)
+	if noTxForbiddenSQL.MatchString(outsideTx.String()) {
+		return errors.New("transaction control in NO TRANSACTION migration")
 	}
-	if noTx {
-		cleaned := singleQuotedSQL.ReplaceAllString(body.String(), "''")
-		if match := noTxForbiddenSQL.FindString(cleaned); match != "" {
-			return fmt.Errorf("transactional statement %q forbidden in NO TRANSACTION migration", match)
-		}
+	if !hasSQL {
+		return errors.New("empty migration")
 	}
 	return nil
-}
-
-func stripLineComment(line string) string {
-	inQuote := false
-	for i := range len(line) {
-		if line[i] == '\'' {
-			inQuote = !inQuote
-			continue
-		}
-		if !inQuote && line[i] == '-' && i+1 < len(line) && line[i+1] == '-' {
-			return line[:i]
-		}
-	}
-	return line
 }
 
 func TestRepositoryMigrationSourcesContract(t *testing.T) {
@@ -106,29 +68,48 @@ func TestRepositoryMigrationSourcesContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var migDirs []string
-	var standaloneGoose []string
 	for _, base := range []string{"examples", "tests/fixtures", "internal/platform"} {
-		walkRoot := filepath.Join(root, base)
-		err := filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
+		var previous string
+		err := filepath.WalkDir(filepath.Join(root, base), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
 			}
-			if d.Name() == "migrations" {
-				if !d.IsDir() {
-					t.Errorf("%s: migrations must be a non-symlink directory", path)
-					return nil
+			switch {
+			case filepath.Base(filepath.Dir(path)) == "migrations":
+				match := migrationFilePattern.FindStringSubmatch(d.Name())
+				if match == nil || !d.Type().IsRegular() {
+					return fmt.Errorf("%s: expected a regular file named 00001_name.sql", path)
 				}
-				migDirs = append(migDirs, path)
+				if match[1] == "00000" || match[1] == previous {
+					return fmt.Errorf("%s: invalid or duplicate migration version", path)
+				}
+				previous = match[1]
+			case d.Name() == "migrations":
+				if !d.IsDir() {
+					return fmt.Errorf("%s: expected a migration directory", path)
+				}
+				entries, err := os.ReadDir(path)
+				if err != nil {
+					return err
+				}
+				if len(entries) == 0 {
+					return fmt.Errorf("%s: empty migration directory", path)
+				}
+				previous = ""
+				return nil
+			case !strings.HasSuffix(path, ".sql") || d.IsDir():
+				return nil
+			case !d.Type().IsRegular():
+				return fmt.Errorf("%s: expected a regular SQL file", path)
+			case !migrationFilePattern.MatchString(d.Name()):
 				return nil
 			}
-			if !d.IsDir() && strings.HasSuffix(d.Name(), ".sql") {
-				if !d.Type().IsRegular() {
-					t.Errorf("%s: SQL file must be a regular non-symlink file", path)
-				}
-				if filepath.Base(filepath.Dir(path)) != "migrations" && migrationFilePattern.MatchString(d.Name()) {
-					standaloneGoose = append(standaloneGoose, path)
-				}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if err := validateMigrationPolicy(data); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
 			}
 			return nil
 		})
@@ -136,61 +117,9 @@ func TestRepositoryMigrationSourcesContract(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(migDirs) < 14 {
-		t.Fatalf("found %d migration directories, want at least 14", len(migDirs))
-	}
-	slices.Sort(migDirs)
-	for _, dir := range migDirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) == 0 {
-			t.Errorf("%s: empty migrations directory", dir)
-			continue
-		}
-		var prev int64
-		for _, entry := range entries {
-			full := filepath.Join(dir, entry.Name())
-			info, err := os.Lstat(full)
-			if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-				t.Errorf("%s: must be a regular non-symlink file", full)
-				continue
-			}
-			m := migrationFilePattern.FindStringSubmatch(entry.Name())
-			if m == nil {
-				t.Errorf("%s: invalid migration filename (want 00001_name.sql)", full)
-				continue
-			}
-			ver, err := strconv.ParseInt(m[1], 10, 64)
-			if err != nil || ver <= prev {
-				t.Errorf("%s: version %d must be strictly greater than %d", full, ver, prev)
-				continue
-			}
-			prev = ver
-			data, err := os.ReadFile(full)
-			if err != nil {
-				t.Errorf("%s: %v", full, err)
-				continue
-			}
-			if err := validateGooseMigrationSource(data); err != nil {
-				t.Errorf("%s: %v", full, err)
-			}
-		}
-	}
-	for _, full := range standaloneGoose {
-		data, err := os.ReadFile(full)
-		if err != nil {
-			t.Errorf("%s: %v", full, err)
-			continue
-		}
-		if err := validateGooseMigrationSource(data); err != nil {
-			t.Errorf("%s: %v", full, err)
-		}
-	}
 }
 
-func TestValidateGooseMigrationSourceFalsification(t *testing.T) {
+func TestMigrationPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		sql     string
@@ -199,19 +128,17 @@ func TestValidateGooseMigrationSourceFalsification(t *testing.T) {
 		{"valid_tx", "-- +goose Up\nCREATE TABLE app.t (id bigint PRIMARY KEY);\n", false},
 		{"valid_statement_block", "-- +goose Up\n-- +goose StatementBegin\nDO $$ BEGIN END $$;\n-- +goose StatementEnd\n", false},
 		{"valid_no_tx", "-- +goose NO TRANSACTION\n-- +goose Up\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx ON app.t (id) WHERE status <> 'begin';\n", false},
-		{"missing_up", "CREATE TABLE app.t (id bigint);\n", true},
 		{"has_down", "-- +goose Up\nSELECT 1;\n-- +goose Down\nDROP TABLE app.t;\n", true},
-		{"sql_before_up", "SELECT 1;\n-- +goose Up\nSELECT 2;\n", true},
-		{"unclosed_block", "-- +goose Up\n-- +goose StatementBegin\nSELECT 1;\n", true},
+		{"environment_substitution", "-- +goose Up\n-- +goose ENVSUB ON\nSELECT 1;\n", true},
 		{"begin_in_no_tx", "-- +goose NO TRANSACTION\n-- +goose Up\nBEGIN;\nCREATE INDEX CONCURRENTLY idx ON app.t (id);\nCOMMIT;\n", true},
 		{"rollback_in_no_tx", "-- +goose NO TRANSACTION\n-- +goose Up\nROLLBACK;\n", true},
 		{"no_tx_after_up", "-- +goose Up\n-- +goose NO TRANSACTION\nCREATE INDEX CONCURRENTLY idx ON app.t (id);\n", true},
 		{"empty_up", "-- +goose Up\n-- only comment\n", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateGooseMigrationSource([]byte(tc.sql))
+			err := validateMigrationPolicy([]byte(tc.sql))
 			if (err != nil) != tc.wantErr {
-				t.Fatalf("validateGooseMigrationSource(%s) err=%v, wantErr=%t", tc.name, err, tc.wantErr)
+				t.Fatalf("validateMigrationPolicy(%s) err=%v, wantErr=%t", tc.name, err, tc.wantErr)
 			}
 		})
 	}

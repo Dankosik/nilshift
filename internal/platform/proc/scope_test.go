@@ -86,8 +86,10 @@ func TestResourcesFrozenAfterAssembly(t *testing.T) {
 		t.Fatal("expected current access once per check")
 	}
 	resources.Stop()
-	if saved.CheckAccess(t.Context()) == nil || calls != 2 {
-		t.Fatal("stopped resources admitted a check")
+	for _, check := range []func(context.Context) error{saved.CheckAccess, resources.CheckAccess} {
+		if err := check(t.Context()); !errors.Is(err, context.Canceled) || calls != 2 {
+			t.Fatalf("check after stop: err=%v calls=%d", err, calls)
+		}
 	}
 	for range 2 {
 		if err := resources.Close(t.Context()); !errors.Is(err, down) || !errors.Is(err, proc.ErrCleanup) {
@@ -96,6 +98,36 @@ func TestResourcesFrozenAfterAssembly(t *testing.T) {
 	}
 	if !slices.Equal(closed, []int{0, 2, 1}) {
 		t.Fatalf("cleanup order %v", closed)
+	}
+}
+
+func TestStopDuringAccessCheck(t *testing.T) {
+	for _, checks := range []int{1, 2} {
+		var resources *proc.Resources
+		calls := 0
+		resources, err := proc.Assemble(func(s *proc.Scope) error {
+			for range checks {
+				if err := s.Require(func(context.Context) error {
+					calls++
+					resources.Stop()
+					return nil
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := resources.CheckAccess(ctx); !errors.Is(err, context.Canceled) || calls != 0 {
+			t.Fatalf("canceled probe: err=%v calls=%d", err, calls)
+		}
+		if err := resources.CheckAccess(t.Context()); !errors.Is(err, context.Canceled) || calls != 1 {
+			t.Fatalf("stop during probe with %d checks: err=%v calls=%d", checks, err, calls)
+		}
 	}
 }
 

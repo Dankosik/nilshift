@@ -157,15 +157,15 @@ func exercise(t *testing.T, events bool) {
 	if !events {
 		transport = barrier
 	}
-	reg, err := stripepay.Worker(ctx, pool, stripepay.WorkerConfig{AccountID: account, WriteKeyFile: key("rk_test_writer")}, transport, publish)
+	execute, err := stripepay.WorkerCommand(publish, transport).Prepare(ctx, stripepay.WorkerConfig{AccountID: account, WriteKeyFile: key("rk_test_writer")}, nil)
 	check(t, err)
-	start := func(r *jobs.Registry) func() {
+	start := func(assemble jobs.Assemble) func() {
 		run, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
-		go func() { done <- jobs.Run(run, pool, r) }()
+		go func() { done <- jobs.RunWithPool(run, pool, assemble) }()
 		return func() { cancel(); check(t, <-done) }
 	}
-	defer start(reg)()
+	defer start(execute)()
 	wait := func(sql string) { t.Helper(); pgtest.AwaitSQL(t, db, 15*time.Second, 20*time.Millisecond, sql) }
 	wait(`SELECT EXISTS(SELECT FROM app.stripe_dispatch d JOIN app.payments p USING(payment_id)
 		JOIN app.river_job j ON j.id=p.river_job_id WHERE d.confirm_authorized_at IS NOT NULL AND p.dispatch_count=1 AND p.status='uncertain' AND j.state='discarded')`)
@@ -205,7 +205,7 @@ func exercise(t *testing.T, events bool) {
 			t.Fatalf("intake: %d", res.StatusCode)
 		}
 	}
-	notices, err := stripenotice.Register(ctx, pool, stripepay.ReconcileConfig{AccountID: account, ReadKeyFile: key("rk_test_reader")}, base, publish)
+	notices, err := stripenotice.Command(publish, base).Prepare(ctx, stripepay.ReconcileConfig{AccountID: account, ReadKeyFile: key("rk_test_reader")}, nil)
 	check(t, err)
 	defer start(notices)()
 	wait(`SELECT count(*)=1 AND bool_and(f.outcome='succeeded' AND f.provider_charge_id='ch_rent' AND j.queue='publish')

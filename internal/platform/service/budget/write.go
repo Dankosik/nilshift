@@ -64,18 +64,10 @@ func (b Write) FullReserve() time.Duration {
 }
 
 func (b Write) ValidateTimeout(ms int64) error {
-	return b.validateTimeout(ms, 0)
-}
-
-func (b Write) ValidatePortalTimeout(ms int64) error {
-	return b.validateTimeout(ms, CallerReserve)
-}
-
-func (b Write) validateTimeout(ms int64, extra time.Duration) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
-	if ms <= 0 || ms > math.MaxInt64/int64(time.Millisecond) || time.Duration(ms)*time.Millisecond-extra <= b.reserve() {
+	if ms <= 0 || ms > math.MaxInt64/int64(time.Millisecond) || time.Duration(ms)*time.Millisecond <= b.reserve() {
 		return ErrTimeoutConflict
 	}
 	return nil

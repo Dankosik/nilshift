@@ -6,18 +6,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/pressly/goose/v3/database"
 )
 
 const journalTable = "migrations.goose_db_version"
 
-type checksumRow struct {
-	filename string
-	sha256   string
-}
-
-func reconcileChecksums(ctx context.Context, db *sql.DB, store database.Store, sources []source, hasRiver bool) (err error) {
+func verifyHistory(ctx context.Context, db *sql.DB, store database.Store, sources []source, hasRiver bool) (err error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return cmp.Or(ctx.Err(), errSession)
@@ -37,7 +33,34 @@ func reconcileChecksums(ctx context.Context, db *sql.DB, store database.Store, s
 	if !hasRiver && hasRiverTable {
 		return cmp.Or(ctx.Err(), fmt.Errorf("found River history with River disabled: %w", ErrHistory))
 	}
-	if !hasChecksums {
+	var applied []*database.ListMigrationsResult
+	if hasGoose {
+		applied, err = store.ListMigrations(ctx, tx)
+		if err != nil {
+			return cmp.Or(ctx.Err(), fmt.Errorf("read Goose versions: %w", ErrHistory))
+		}
+		slices.Reverse(applied)
+		if len(applied) == 0 || applied[0].Version != 0 || !applied[0].IsApplied {
+			return fmt.Errorf("invalid initial Goose version: %w", ErrHistory)
+		}
+		applied = applied[1:]
+	}
+	if len(applied) > len(sources) {
+		return fmt.Errorf("more applied versions than migration files: %w", ErrHistory)
+	}
+	for i, row := range applied {
+		if !row.IsApplied || row.Version != sources[i].Version {
+			return fmt.Errorf("unexpected applied version for %s: %w", sources[i].Name, ErrHistory)
+		}
+	}
+	if hasChecksums {
+		if err := verifyChecksums(ctx, tx, sources[:len(applied)]); err != nil {
+			return cmp.Or(ctx.Err(), err)
+		}
+	} else {
+		if len(applied) != 0 {
+			return fmt.Errorf("missing checksum table: %w", ErrHistory)
+		}
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE migrations.applied_checksums (
 			version bigint PRIMARY KEY CHECK (version > 0),
 			filename text NOT NULL UNIQUE,
@@ -48,97 +71,35 @@ func reconcileChecksums(ctx context.Context, db *sql.DB, store database.Store, s
 			return cmp.Or(ctx.Err(), fmt.Errorf("create checksum table: %w", ErrHistory))
 		}
 	}
-	recorded, err := readAppliedChecksums(ctx, tx)
-	if err != nil {
-		return cmp.Or(ctx.Err(), fmt.Errorf("read applied checksums: %w", ErrHistory))
-	}
-	var applied map[int64]bool
-	if hasGoose {
-		applied, err = readGooseVersions(ctx, tx, store)
-		if err != nil {
-			return cmp.Or(ctx.Err(), fmt.Errorf("read Goose versions: %w", ErrHistory))
-		}
-	}
-	toInsert, err := planChecksumBackfill(sources, recorded, applied)
-	if err != nil {
-		return cmp.Or(ctx.Err(), err)
-	}
-	for _, src := range toInsert {
-		if err := recordChecksum(ctx, tx, src); err != nil {
-			return err
-		}
-	}
 	if tx.Commit() != nil {
-		return cmp.Or(ctx.Err(), fmt.Errorf("commit checksum reconciliation: %w", ErrHistory))
+		return cmp.Or(ctx.Err(), fmt.Errorf("commit history check: %w", ErrHistory))
 	}
 	return nil
 }
 
-func planChecksumBackfill(sources []source, recorded map[int64]checksumRow, applied map[int64]bool) ([]source, error) {
-	if len(applied) > len(sources) {
-		return nil, fmt.Errorf("more applied versions than migration files: %w", ErrHistory)
-	}
-	var backfill []source
-	matched := 0
-	for _, src := range sources[:len(applied)] {
-		if !applied[src.Version] {
-			return nil, fmt.Errorf("missing applied version for %s: %w", src.Name, ErrHistory)
-		}
-		row, ok := recorded[src.Version]
-		if !ok {
-			backfill = append(backfill, src)
-			continue
-		}
-		if src.Name != row.filename {
-			return nil, fmt.Errorf("filename mismatch for %s: %w", src.Name, ErrHistory)
-		}
-		if src.SHA256 != row.sha256 {
-			return nil, fmt.Errorf("checksum mismatch for %s: %w", src.Name, ErrHistory)
-		}
-		matched++
-	}
-	if matched != len(recorded) {
-		return nil, fmt.Errorf("checksum without applied version: %w", ErrHistory)
-	}
-	return backfill, nil
-}
-
-func readAppliedChecksums(ctx context.Context, tx *sql.Tx) (map[int64]checksumRow, error) {
+func verifyChecksums(ctx context.Context, tx *sql.Tx, applied []source) error {
 	rows, err := tx.QueryContext(ctx, `SELECT version, filename, sha256 FROM migrations.applied_checksums ORDER BY version`)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("read applied checksums: %w", ErrHistory)
 	}
 	defer func() { _ = rows.Close() }()
-	recorded := make(map[int64]checksumRow)
-	for rows.Next() {
+	for _, src := range applied {
 		var version int64
-		var row checksumRow
-		if err := rows.Scan(&version, &row.filename, &row.sha256); err != nil {
-			return nil, err
+		var filename, sha256 string
+		if !rows.Next() || rows.Scan(&version, &filename, &sha256) != nil || version != src.Version {
+			return fmt.Errorf("missing or invalid checksum record for %s: %w", src.Name, ErrHistory)
 		}
-		recorded[version] = row
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return recorded, rows.Close()
-}
-
-func readGooseVersions(ctx context.Context, tx *sql.Tx, store database.Store) (map[int64]bool, error) {
-	rows, err := store.ListMigrations(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	applied := make(map[int64]bool, len(rows))
-	for _, row := range rows {
-		if !row.IsApplied || row.Version < 0 || applied[row.Version] {
-			return nil, ErrHistory
+		if src.Name != filename {
+			return fmt.Errorf("filename mismatch for %s: %w", src.Name, ErrHistory)
 		}
-		if row.Version != 0 {
-			applied[row.Version] = true
+		if src.SHA256 != sha256 {
+			return fmt.Errorf("checksum mismatch for %s: %w", src.Name, ErrHistory)
 		}
 	}
-	return applied, nil
+	if rows.Next() || rows.Err() != nil {
+		return fmt.Errorf("unexpected checksum history: %w", ErrHistory)
+	}
+	return nil
 }
 
 type checksumStore struct {
@@ -183,10 +144,6 @@ func (s checksumStore) insertVersion(ctx context.Context, tx *sql.Tx, req databa
 	if err := s.StoreExtender.Insert(ctx, tx, req); err != nil {
 		return err
 	}
-	return recordChecksum(ctx, tx, src)
-}
-
-func recordChecksum(ctx context.Context, tx *sql.Tx, src source) error {
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO migrations.applied_checksums (version, filename, sha256) VALUES ($1, $2, $3)`,
 		src.Version, src.Name, src.SHA256); err != nil {

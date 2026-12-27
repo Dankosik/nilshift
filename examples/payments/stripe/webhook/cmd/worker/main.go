@@ -6,5 +6,5 @@ import (
 )
 
 func main() {
-	stripenotice.Command(payworker.LocalSettlement()).Main()
+	stripenotice.Command(payworker.LocalSettlement(), nil).Main()
 }

@@ -73,7 +73,11 @@ check-migrations:
         in_tx=()
         no_tx=()
         while IFS= read -r -d '' f; do
-            [[ $f =~ (^internal/platform/|/migrations/|/0[0-9]{4}_) ]] || continue
+            if [[ $f =~ /[0-9]{5}_ ]]; then
+                goose -env=none -dir "$f" validate
+            elif [[ $f != internal/platform/* && $f != */migrations/* ]]; then
+                continue
+            fi
             if grep -F -- '-- +goose NO TRANSACTION' "$f" >/dev/null; then
                 no_tx+=("$f")
             elif [[ $? == 1 ]]; then
