@@ -181,6 +181,23 @@ func startBlackholeCollector(t *testing.T) (endpoint, caFile string) {
 	})
 }
 
+func TestAccessDiagnosticsUseOperationPhase(t *testing.T) {
+	logs := captureLogs(t)
+	pool := postgrestest.ClosedPool(t)
+	const query = "SELECT 'private_query' = $1"
+	if err := CheckAccessFor(t.Context(), pool, "mail_source", query, "private_value"); err == nil {
+		t.Fatal("access to closed pool succeeded")
+	}
+	if err := CheckAccess(t.Context(), pool, query, "private_value"); err == nil {
+		t.Fatal("access to closed pool succeeded")
+	}
+	out := logs.String()
+	if strings.Count(out, `"phase":"mail_source"`) != 1 || strings.Count(out, `"phase":"jobs_access"`) != 1 ||
+		strings.Contains(out, "private_") {
+		t.Fatalf("unexpected access diagnostics: %s", out)
+	}
+}
+
 func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	type custom struct {
 		Postgres postgres.Config `yaml:"Postgres"`

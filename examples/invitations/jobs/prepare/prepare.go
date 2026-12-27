@@ -44,7 +44,7 @@ const readSource = `SELECT email, access_revoked
 	WHERE id = $1`
 
 func CheckSourceAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return jobs.CheckAccess(ctx, pool, "SELECT NOT EXISTS ("+readSource+" LIMIT 0)", nil)
+	return jobs.CheckAccessFor(ctx, pool, "mail_source", "SELECT NOT EXISTS ("+readSource+" LIMIT 0)", nil)
 }
 
 func Prepare(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {

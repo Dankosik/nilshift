@@ -74,10 +74,10 @@ func (accessError) Error() string     { return ErrAccess.Error() }
 func (e accessError) Unwrap() []error { return []error{ErrAccess, e.cause} }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
-	return checkAccess(ctx, pool, "jobs_access", query, args...)
+	return CheckAccessFor(ctx, pool, "jobs_access", query, args...)
 }
 
-func checkAccess(ctx context.Context, pool *pgxpool.Pool, phase, query string, args ...any) error {
+func CheckAccessFor(ctx context.Context, pool *pgxpool.Pool, phase, query string, args ...any) error {
 	start := time.Now()
 	err := postgres.CheckAccess(ctx, pool, query, args...)
 	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
@@ -112,10 +112,10 @@ func CheckWorkerAccess(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 func checkWorkerAccess(ctx context.Context, pool *pgxpool.Pool, periodic bool) error {
-	if err := checkAccess(ctx, pool, "river_writable", "SELECT "+postgres.WritableSQL); err != nil {
+	if err := CheckAccessFor(ctx, pool, "river_writable", "SELECT "+postgres.WritableSQL); err != nil {
 		return err
 	}
-	return checkAccess(ctx, pool, "river_access", "SELECT "+workerAccessSQL+
+	return CheckAccessFor(ctx, pool, "river_access", "SELECT "+workerAccessSQL+
 		" AND (NOT $1::boolean OR ("+enqueue.InsertAccess+"))", periodic)
 }
 
