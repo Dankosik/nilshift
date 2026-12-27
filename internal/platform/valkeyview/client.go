@@ -13,17 +13,22 @@ import (
 	"example.com/backend/internal/platform/sharedread"
 )
 
-type Client struct {
-	raw        *goredis.Client
-	get, write time.Duration
-	stopping   <-chan struct{}
+type Timeouts struct {
+	Get   time.Duration
+	Write time.Duration
 }
 
-func Attach(life *proc.Scope, cfg *redis.Config, getTimeout, writeTimeout time.Duration) (*Client, error) {
+type Client struct {
+	raw      *goredis.Client
+	timeouts Timeouts
+	stopping <-chan struct{}
+}
+
+func Attach(life *proc.Scope, cfg *redis.Config, timeouts Timeouts) (*Client, error) {
 	if cfg == nil {
 		return nil, nil //nolint:nilnil // An omitted cache disables remote copies.
 	}
-	if getTimeout <= 0 || writeTimeout <= 0 {
+	if timeouts.Get <= 0 || timeouts.Write <= 0 {
 		return nil, sharedread.ErrConfig
 	}
 	raw, err := redis.NewClient(*cfg)
@@ -33,7 +38,7 @@ func Attach(life *proc.Scope, cfg *redis.Config, getTimeout, writeTimeout time.D
 	if err := life.OwnCloser(raw); err != nil {
 		return nil, err
 	}
-	return &Client{raw: raw, get: getTimeout, write: writeTimeout, stopping: life.Stopping()}, nil
+	return &Client{raw: raw, timeouts: timeouts, stopping: life.Stopping()}, nil
 }
 
 func (c *Client) Raw() *goredis.Client { return c.raw }
@@ -58,7 +63,7 @@ func (c copies[K, V]) Check() error {
 }
 
 func (c copies[K, V]) Get(parent context.Context, raw string, key K, validate func(K, V) error) (value V, lookup sharedread.Lookup) {
-	ctx, cancel := context.WithTimeout(parent, c.get)
+	ctx, cancel := context.WithTimeout(parent, c.timeouts.Get)
 	defer cancel()
 	start := time.Now()
 	data, err := c.raw.Get(ctx, raw).Bytes()
@@ -97,7 +102,7 @@ func (c *Client) writable(ctx context.Context) bool {
 }
 
 func (c copies[K, V]) Set(parent context.Context, raw string, value V) {
-	ctx, cancel := context.WithTimeout(parent, c.write)
+	ctx, cancel := context.WithTimeout(parent, c.timeouts.Write)
 	defer cancel()
 	start := time.Now()
 	defer func() {
@@ -122,7 +127,7 @@ func (c *Client) Delete(parent context.Context, raw string) {
 	if c == nil || c.raw == nil || raw == "" || !c.writable(parent) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(parent, c.write)
+	ctx, cancel := context.WithTimeout(parent, c.timeouts.Write)
 	defer cancel()
 	start := time.Now()
 	err := c.raw.Del(ctx, raw).Err()

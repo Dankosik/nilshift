@@ -35,7 +35,7 @@ func source(t *testing.T, limit int) (*sharedread.Source, *proc.Resources) {
 
 func projection() sharedread.Projection[int, int] {
 	return sharedread.Projection[int, int]{
-		Name: "postcard", Participants: 8, Timeout: 450 * time.Millisecond,
+		Name: "postcard", Participants: 8, LoadTimeout: 450 * time.Millisecond,
 		Key:       strconv.Itoa,
 		Authorize: func(context.Context, int) error { return nil },
 		Validate: func(key, value int) error {
@@ -50,7 +50,7 @@ func projection() sharedread.Projection[int, int] {
 
 func view(t *testing.T, s *sharedread.Source, p sharedread.Projection[int, int]) *sharedread.View[int, int] {
 	t.Helper()
-	v, err := sharedread.New(s, p)
+	v, err := sharedread.New(s, p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestConfiguration(t *testing.T) {
 	for _, bad := range []func(*sharedread.Projection[int, int]){
 		func(p *sharedread.Projection[int, int]) { p.Name = "" },
 		func(p *sharedread.Projection[int, int]) { p.Participants = 0 },
-		func(p *sharedread.Projection[int, int]) { p.Timeout = -1 },
+		func(p *sharedread.Projection[int, int]) { p.LoadTimeout = -1 },
 		func(p *sharedread.Projection[int, int]) { p.Key = nil },
 		func(p *sharedread.Projection[int, int]) { p.Authorize = nil },
 		func(p *sharedread.Projection[int, int]) { p.Load = nil },
@@ -86,16 +86,16 @@ func TestConfiguration(t *testing.T) {
 	} {
 		p := projection()
 		bad(&p)
-		if _, err := sharedread.New(s, p); !errors.Is(err, sharedread.ErrConfig) {
+		if _, err := sharedread.New(s, p, nil); !errors.Is(err, sharedread.ErrConfig) {
 			t.Fatal("incomplete projection")
 		}
 	}
 	type mutable struct{ Buffer [1][]byte }
 	if _, err := sharedread.New(s, sharedread.Projection[int, mutable]{
-		Name: "mutable", Participants: 1, Timeout: time.Second, Key: strconv.Itoa, Authorize: projection().Authorize,
+		Name: "mutable", Participants: 1, LoadTimeout: time.Second, Key: strconv.Itoa, Authorize: projection().Authorize,
 		Load:     func(context.Context, int) (mutable, error) { return mutable{}, nil },
 		Validate: func(int, mutable) error { return nil },
-	}); !errors.Is(err, sharedread.ErrConfig) {
+	}, nil); !errors.Is(err, sharedread.ErrConfig) {
 		t.Fatal("shared a mutable buffer")
 	}
 	v := view(t, s, projection())
@@ -107,6 +107,30 @@ func TestConfiguration(t *testing.T) {
 	}
 	if _, err := v.Get(t.Context(), 1); !errors.Is(err, sharedread.ErrUnavailable) {
 		t.Fatal("admitted a read after drain")
+	}
+}
+
+var errInvalidCopies = errors.New("invalid copies")
+
+type invalidCopies struct{ sharedread.Copies[int, int] }
+
+func (*invalidCopies) Check() error { return errInvalidCopies }
+
+func TestCopiesConfiguration(t *testing.T) {
+	s, r := source(t, 1)
+	defer func() {
+		if err := r.Close(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	var copies *invalidCopies
+	p := projection()
+	if v, err := sharedread.New(s, p, copies); v != nil || !errors.Is(err, errInvalidCopies) {
+		t.Fatalf("typed nil cache: view %v, error %v", v, err)
+	}
+	p.LoadTimeout = 0
+	if v, err := sharedread.New(s, p, copies); v != nil || !errors.Is(err, sharedread.ErrConfig) {
+		t.Fatalf("invalid projection: view %v, error %v", v, err)
 	}
 }
 

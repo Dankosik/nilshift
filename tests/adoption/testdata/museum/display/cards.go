@@ -50,7 +50,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, c
 		return err
 	}
 	view, err := sharedread.New(source, sharedread.Projection[Key, Card]{
-		Name: "cards", Participants: 3, Timeout: 1500 * time.Millisecond,
+		Name: "cards", Participants: 3, LoadTimeout: 1500 * time.Millisecond,
 		Key: func(k Key) string {
 			return "local:museum:display:primary:" + c.History + ":public:v1:" + k.Museum + ":" + k.Exhibition + ":" + k.Locale
 		},

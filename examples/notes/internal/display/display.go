@@ -40,7 +40,7 @@ func (v View) Get(ctx context.Context, id int64) (Note, error) {
 }
 
 func Attach(life *proc.Scope, cfg *redis.Config) (*valkeyview.Client, error) {
-	return valkeyview.Attach(life, cfg, 120*time.Millisecond, 90*time.Millisecond)
+	return valkeyview.Attach(life, cfg, valkeyview.Timeouts{Get: 120 * time.Millisecond, Write: 90 * time.Millisecond})
 }
 
 func DatabaseKey(id int64) string {
@@ -56,7 +56,7 @@ func New(source *sharedread.Source, cache *valkeyview.Client, key func(int64) st
 		return nil, sharedread.ErrConfig
 	}
 	v, err := sharedread.New(source, sharedread.Projection[int64, snapshot]{
-		Name: "notes_display", Participants: readers, Timeout: 450 * time.Millisecond,
+		Name: "notes_display", Participants: readers, LoadTimeout: 450 * time.Millisecond,
 		Key: key, Authorize: authorize,
 		Load: func(ctx context.Context, id int64) (snapshot, error) {
 			note, err := load(ctx, id)

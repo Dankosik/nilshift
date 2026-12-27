@@ -26,15 +26,15 @@ import (
 )
 
 type cacheHook struct {
-	mu       sync.Mutex
-	values   map[string]string
-	cmds     []string
-	getErr   error
-	onGet    func()
-	onGetCtx func(context.Context) error
-	onSetCtx func(context.Context)
-	lastTTL  time.Duration
-	setCalls atomic.Int32
+	mu         sync.Mutex
+	values     map[string]string
+	cmds       []string
+	getErr     error
+	onGet      func()
+	onGetCtx   func(context.Context) error
+	onWriteCtx func(context.Context)
+	lastTTL    time.Duration
+	setCalls   atomic.Int32
 }
 
 func (*cacheHook) DialHook(goredis.DialHook) goredis.DialHook {
@@ -60,8 +60,8 @@ func (h *cacheHook) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 			c.SetErr(err)
 			return err
 		}
-		if cmd.Name() == "set" && h.onSetCtx != nil {
-			h.onSetCtx(ctx)
+		if (cmd.Name() == "set" || cmd.Name() == "del") && h.onWriteCtx != nil {
+			h.onWriteCtx(ctx)
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -151,7 +151,7 @@ func setup(t *testing.T) fixture {
 		if err != nil {
 			return err
 		}
-		f.client, err = valkeyview.Attach(life, config(t), 120*time.Millisecond, 90*time.Millisecond)
+		f.client, err = valkeyview.Attach(life, config(t), valkeyview.Timeouts{Get: 120 * time.Millisecond, Write: 90 * time.Millisecond})
 		return err
 	})
 	if err != nil {
@@ -170,7 +170,7 @@ func setup(t *testing.T) fixture {
 
 func projection() sharedread.Projection[int, card] {
 	return sharedread.Projection[int, card]{
-		Name: "cards", Participants: 2, Timeout: 450 * time.Millisecond, Key: strconv.Itoa,
+		Name: "cards", Participants: 2, LoadTimeout: 450 * time.Millisecond, Key: strconv.Itoa,
 		Load: func(_ context.Context, id int) (card, error) { return card{id, "local"}, nil },
 		Validate: func(id int, c card) error {
 			if c.ID != id || c.Title == "" {
@@ -274,7 +274,7 @@ func TestCodecPanic(t *testing.T) {
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(service.NewLogger(&logs))
 	v, err := sharedread.New(f.source, sharedread.Projection[int, brokenCodec]{
-		Name: "prices", Participants: 1, Timeout: time.Second, Key: strconv.Itoa, Authorize: projection().Authorize,
+		Name: "prices", Participants: 1, LoadTimeout: time.Second, Key: strconv.Itoa, Authorize: projection().Authorize,
 		Load:     func(_ context.Context, id int) (brokenCodec, error) { return brokenCodec(id), nil },
 		Validate: func(int, brokenCodec) error { return nil },
 	}, valkeyview.JSON[int, brokenCodec](f.client, time.Second))
@@ -313,6 +313,21 @@ func TestCommandDeadlines(t *testing.T) {
 		if got, err := v.Get(t.Context(), 2); err != nil || got != (card{2, "final"}) || f.hook.setCalls.Load() != 0 {
 			t.Fatal("expired fill changed a successful read or attempted SET")
 		}
+		f.hook.takeCmds()
+		f.hook.onWriteCtx = func(ctx context.Context) {
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) != 90*time.Millisecond {
+				t.Error("cache write did not respect its budget")
+			}
+		}
+		v = f.view(t, projection())
+		if got, err := v.Get(t.Context(), 3); err != nil || got != (card{3, "local"}) {
+			t.Fatalf("refill: %+v, %v", got, err)
+		}
+		v.Invalidate(t.Context(), 3)
+		if got := f.hook.takeCmds(); !slices.Equal(got, []string{"get", "set", "del"}) {
+			t.Fatalf("commands: %v", got)
+		}
 	})
 }
 
@@ -337,7 +352,7 @@ func TestCloseDetached(t *testing.T) {
 					}
 					return card{id, "source"}, nil
 				}
-				f.hook.onSetCtx = func(ctx context.Context) {
+				f.hook.onWriteCtx = func(ctx context.Context) {
 					deadline, ok := ctx.Deadline()
 					if !ok || time.Until(deadline) != 50*time.Millisecond || ctx.Value(requestKey{}) != nil {
 						t.Error("SET did not share the clean load budget")

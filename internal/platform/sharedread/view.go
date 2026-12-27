@@ -13,7 +13,7 @@ import (
 type Projection[K, V any] struct {
 	Name         string
 	Participants int
-	Timeout      time.Duration
+	LoadTimeout  time.Duration
 	Key          func(K) string
 	Authorize    func(context.Context, K) error
 	Load         func(context.Context, K) (V, error)
@@ -43,20 +43,18 @@ type View[K, V any] struct {
 	copies       Copies[K, V]
 }
 
-func New[K, V any](source *Source, p Projection[K, V], copies ...Copies[K, V]) (*View[K, V], error) {
-	if source == nil || source.slots == nil || p.Name == "" || p.Participants <= 0 || p.Timeout <= 0 ||
-		p.Key == nil || p.Authorize == nil || p.Load == nil || p.Validate == nil || len(copies) > 1 ||
+func New[K, V any](source *Source, p Projection[K, V], copies Copies[K, V]) (*View[K, V], error) {
+	if source == nil || source.slots == nil || p.Name == "" || p.Participants <= 0 || p.LoadTimeout <= 0 ||
+		p.Key == nil || p.Authorize == nil || p.Load == nil || p.Validate == nil ||
 		!immutable(reflect.TypeFor[K]()) || !immutable(reflect.TypeFor[V]()) {
 		return nil, ErrConfig
 	}
-	v := &View[K, V]{source: source, projection: p, participants: make(chan struct{}, p.Participants)}
-	if len(copies) == 1 && copies[0] != nil {
-		if err := copies[0].Check(); err != nil {
+	if copies != nil {
+		if err := copies.Check(); err != nil {
 			return nil, err
 		}
-		v.copies = copies[0]
 	}
-	return v, nil
+	return &View[K, V]{source: source, projection: p, participants: make(chan struct{}, p.Participants), copies: copies}, nil
 }
 
 func immutable(t reflect.Type) bool {
@@ -173,7 +171,7 @@ func (v *View[K, V]) load(raw string, key K, disposition Lookup) <-chan singlefl
 				result, err = nil, errors.New("shared read failed")
 			}
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), p.Timeout)
+		ctx, cancel := context.WithTimeout(context.Background(), p.LoadTimeout)
 		defer cancel()
 		count(ctx, p.Name, "load")
 		active(ctx, p.Name, "load", 1)
@@ -185,7 +183,7 @@ func (v *View[K, V]) load(raw string, key K, disposition Lookup) <-chan singlefl
 		if err := p.Validate(key, value); err != nil {
 			return nil, err
 		}
-		if disposition == Refill && ctx.Err() == nil && v.source.writing() {
+		if disposition == Refill && ctx.Err() == nil && v.source.allowsCacheWrites() {
 			v.copies.Set(ctx, raw, value)
 		}
 		return value, nil
@@ -210,7 +208,7 @@ func (v *View[K, V]) Invalidate(ctx context.Context, key K) {
 		return
 	}
 	defer v.source.end()
-	if raw := v.projection.Key(key); raw != "" && v.source.writing() {
+	if raw := v.projection.Key(key); raw != "" && v.source.allowsCacheWrites() {
 		v.copies.Delete(ctx, raw)
 	}
 }

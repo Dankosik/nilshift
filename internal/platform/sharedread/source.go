@@ -68,7 +68,7 @@ func (s *Source) drain(ctx context.Context) error {
 	}
 }
 
-func (s *Source) writing() bool {
+func (s *Source) allowsCacheWrites() bool {
 	select {
 	case <-s.stopping:
 		return false

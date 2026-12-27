@@ -29,19 +29,20 @@ func TestAttach(t *testing.T) {
 	c := config(t)
 	var client *valkeyview.Client
 	r, err := proc.Assemble(func(life *proc.Scope) error {
-		if _, err := valkeyview.Attach(life, nil, time.Second, time.Second); err != nil {
-			t.Fatal(err)
+		if disabled, err := valkeyview.Attach(life, nil, valkeyview.Timeouts{}); disabled != nil || err != nil {
+			t.Fatalf("disabled cache: %v, %v", disabled, err)
 		}
-		if _, err := valkeyview.Attach(life, &redis.Config{}, time.Second, time.Second); !errors.Is(err, redis.ErrConfig) {
+		timeouts := valkeyview.Timeouts{Get: time.Second, Write: time.Second}
+		if _, err := valkeyview.Attach(life, &redis.Config{}, timeouts); !errors.Is(err, redis.ErrConfig) {
 			t.Fatalf("invalid client %v", err)
 		}
-		for _, durations := range [][2]time.Duration{{0, time.Second}, {time.Second, -1}} {
-			if _, err := valkeyview.Attach(life, c, durations[0], durations[1]); err == nil {
+		for _, invalid := range []valkeyview.Timeouts{{Get: 0, Write: time.Second}, {Get: time.Second, Write: -1}} {
+			if _, err := valkeyview.Attach(life, c, invalid); !errors.Is(err, sharedread.ErrConfig) {
 				t.Error("bad command timeout accepted")
 			}
 		}
 		var err error
-		client, err = valkeyview.Attach(life, c, time.Second, time.Second)
+		client, err = valkeyview.Attach(life, c, timeouts)
 		return err
 	})
 	if err != nil {

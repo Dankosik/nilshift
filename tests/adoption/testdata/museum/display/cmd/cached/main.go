@@ -21,7 +21,7 @@ type config struct {
 
 func main() {
 	pgapi.HTTPS(display.Profile, func(_ context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c config, life *proc.Scope) error {
-		client, err := valkeyview.Attach(life, &c.Cache, 200*time.Millisecond, 200*time.Millisecond)
+		client, err := valkeyview.Attach(life, &c.Cache, valkeyview.Timeouts{Get: 200 * time.Millisecond, Write: 200 * time.Millisecond})
 		if err != nil {
 			return err
 		}
