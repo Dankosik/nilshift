@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"example.com/backend/internal/platform/httpclient"
 )
 
 func newTrustTransport(roots *x509.CertPool) *http.Transport {
@@ -82,7 +84,7 @@ func (t *Trust) Client(timeout time.Duration) *http.Client {
 func (t *Trust) httpClient(timeout time.Duration, maxBytes int64) *http.Client {
 	client := &http.Client{
 		Transport:     trustTransport{},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		CheckRedirect: httpclient.NoRedirect,
 	}
 	if t.initialized() && t.ctx.Err() == nil {
 		client.Timeout = timeout

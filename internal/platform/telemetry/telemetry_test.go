@@ -731,6 +731,33 @@ func TestOTLPRejectsTLS12Collector(t *testing.T) {
 	}
 }
 
+func TestOTLPRejectsPlainHTTPFromEnvironment(t *testing.T) {
+	saveGlobals(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
+	_, caFile := newLoopbackCert(t)
+	var hits atomic.Int32
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.Start()
+	tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
+		Enabled:     true,
+		Endpoint:    strings.TrimPrefix(srv.URL, "http://"),
+		CAFile:      caFile,
+		SampleRatio: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, span := otel.Tracer("telemetry-test").Start(t.Context(), "export.span")
+	span.End()
+	err = tel.Shutdown(t.Context(), 2*time.Second)
+	if got := hits.Load(); got != 0 || err == nil {
+		t.Fatalf("plain HTTP collector received %d requests, shutdown error %v", got, err)
+	}
+}
+
 func TestOTLPDoesNotFollowRedirects(t *testing.T) {
 	saveGlobals(t)
 	logs := captureLogs(t)

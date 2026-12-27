@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 	"uuid"
@@ -22,6 +23,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	"example.com/backend/internal/platform/endpoint"
+	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltrace"
 	"example.com/backend/internal/platform/telemetry/otelviews"
@@ -129,7 +131,11 @@ func startPrepared(ctx context.Context, serviceName string, cfg Config, roots *x
 		oteltrace.Configure()
 		return &Handle{tracerProvider: tp}, nil
 	}
-	tel := &Handle{client: newCollectorClient(roots)}
+	client, err := newCollectorClient(cfg.Endpoint, roots)
+	if err != nil {
+		return nil, fmt.Errorf("collector HTTP client initialization failed: %w", configerr.ErrAssembly)
+	}
+	tel := &Handle{client: client}
 	if err := tel.startExport(ctx, serviceName, cfg); err != nil {
 		_ = tel.shutdown(context.WithoutCancel(ctx), exportTimeout)
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -143,7 +149,7 @@ func startPrepared(ctx context.Context, serviceName string, cfg Config, roots *x
 	return tel, nil
 }
 
-func newCollectorClient(roots *x509.CertPool) *http.Client {
+func newCollectorClient(host string, roots *x509.CertPool) (*http.Client, error) {
 	transport := &http.Transport{
 		Proxy: nil,
 		DialContext: (&net.Dialer{
@@ -159,13 +165,7 @@ func newCollectorClient(roots *x509.CertPool) *http.Client {
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     30 * time.Second,
 	}
-	return &http.Client{
-		Transport: transport,
-		Timeout:   exportTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	return httpclient.Restrict(url.URL{Scheme: "https", Host: host}, transport, exportTimeout, maxCollectorResponse)
 }
 
 func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config) error {
