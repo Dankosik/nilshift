@@ -323,7 +323,9 @@ func TestCanceledSubscribers(t *testing.T) {
 		if !errors.Is((<-a).err, context.Canceled) || !errors.Is((<-b).err, context.Canceled) {
 			t.Fatal("expected canceled readers")
 		}
-		pending := oteltest.CollectMetrics(t, reader)
+		if _, err := v.Get(t.Context(), 2); !errors.Is(err, sharedread.ErrUnavailable) {
+			t.Fatal("abandoned load released its source slot early")
+		}
 		time.Sleep(400 * time.Millisecond)
 		before := time.Now()
 		if _, err := v.Get(t.Context(), 1); !errors.Is(err, context.DeadlineExceeded) || time.Since(before) != 50*time.Millisecond {
@@ -331,11 +333,12 @@ func TestCanceledSubscribers(t *testing.T) {
 		}
 		synctest.Wait()
 		finished := oteltest.CollectMetrics(t, reader)
-		if !maps.Equal(displayCounts(t, finished), map[string]int64{"reader": 3, "disabled": 3, "load": 1, "source": 1, "canceled": 2}) {
+		if !maps.Equal(displayCounts(t, finished), map[string]int64{"reader": 4, "source": 1, "canceled": 2, "source_rejected": 1}) {
 			t.Errorf("unexpected events %v", displayCounts(t, finished))
 		}
-		checkDisplayWork(t, pending, 2, 1)
-		checkDisplayWork(t, finished, 0, 0)
+		if _, err := v.Get(t.Context(), 2); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("source slot was not reusable after completion")
+		}
 	})
 }
 
@@ -347,16 +350,4 @@ func displayCounts(t *testing.T, metrics map[string]metricdata.Metrics) map[stri
 		events[event.AsString()] = point.Value
 	}
 	return events
-}
-
-func checkDisplayWork(t *testing.T, metrics map[string]metricdata.Metrics, subscriptions, loads int64) {
-	t.Helper()
-	got := map[string]int64{}
-	for _, point := range oteltest.IntSumPoints(t, metrics, "shared_read_active") {
-		work, _ := point.Attributes.Value("view.work")
-		got[work.AsString()] = point.Value
-	}
-	if !maps.Equal(got, map[string]int64{"participant": subscriptions, "load": loads}) {
-		t.Errorf("active display work = %v, want %d subscriptions and %d loads", got, subscriptions, loads)
-	}
 }

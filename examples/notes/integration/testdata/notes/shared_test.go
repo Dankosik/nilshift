@@ -83,9 +83,9 @@ func (e *previewEnv) readers(t *testing.T, ctx context.Context) {
 		events          string
 	}{
 		{"no_cache", 151, nil, false, false, "source"},
-		{"offline", 152, offline, false, false, "get source del"},
-		{"revoked", 153, e.cache, true, false, "get source del set"},
-		{"revoked_offline", 154, offline, true, false, "get source del"},
+		{"offline", 152, offline, false, false, "get source"},
+		{"revoked", 153, e.cache, true, false, "get source set"},
+		{"revoked_offline", 154, offline, true, false, "get source"},
 		{"missing", 155, e.cache, true, true, "get source"},
 		{"missing_offline", 156, offline, true, true, "get source"},
 	} {
@@ -99,9 +99,7 @@ func (e *previewEnv) readers(t *testing.T, ctx context.Context) {
 					t.Fatal("cannot seed prior revision")
 				}
 				update = func() {
-					editor := e.writer
-					editor.Invalidate = view.Invalidate
-					got, err := editor.Rename(ctx, alice, notes.Edit{ID: id, Expected: 7, Op: [16]byte{tc.id}, Title: "after"})
+					got, err := e.writer.Rename(ctx, alice, notes.Edit{ID: id, Expected: 7, Op: [16]byte{tc.id}, Title: "after"})
 					if err != nil || got != (notes.EditResult{Revision: 8, Changed: true}) {
 						t.Fatal("concurrent change did not commit")
 					}

@@ -34,7 +34,6 @@ type Copies[V any] interface {
 	Check() error
 	Get(context.Context, string, func(V) error) (V, Lookup)
 	Set(context.Context, string, V)
-	Delete(context.Context, string)
 }
 
 type View[K, V any] struct {
@@ -107,20 +106,16 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	case v.participants <- struct{}{}:
 	default:
 		v.source.users.Done()
-		reject(ctx, p.Name, "view_rejected")
+		count(ctx, p.Name, "view_rejected")
 		return zero, ErrUnavailable
 	}
 	detached := false
 	defer func() {
 		if !detached {
-			v.finish(ctx)
+			v.finish()
 		}
 	}()
-	active(ctx, p.Name, "participant", 1)
 	count(ctx, p.Name, "reader")
-	if v.copies == nil {
-		count(ctx, p.Name, "disabled")
-	}
 	raw := p.SharedKey(key)
 	if raw == "" {
 		return zero, ErrConfig
@@ -130,7 +125,7 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	select {
 	case <-ctx.Done():
 		detached = true
-		go v.receive(ch) //nolint:contextcheck // A canceled reader must release its context before shared work ends.
+		go v.receive(ch)
 	case res = <-ch:
 	}
 	if access := v.authorizeDelivery(ctx, key); access != nil {
@@ -162,11 +157,10 @@ func (v *View[K, V]) authorizeDelivery(ctx context.Context, key K) error {
 
 func (v *View[K, V]) receive(ch <-chan singleflight.Result) {
 	<-ch
-	v.finish(context.Background())
+	v.finish()
 }
 
-func (v *View[K, V]) finish(ctx context.Context) {
-	active(ctx, v.projection.Name, "participant", -1)
+func (v *View[K, V]) finish() {
 	<-v.participants
 	v.source.users.Done()
 }
@@ -195,9 +189,6 @@ func (v *View[K, V]) load(raw string, key K) <-chan singleflight.Result {
 				return nil, err
 			}
 		}
-		count(ctx, p.Name, "load")
-		active(ctx, p.Name, "load", 1)
-		defer active(ctx, p.Name, "load", -1)
 		value, err := v.read(ctx, key)
 		if err != nil {
 			return nil, err
@@ -217,20 +208,10 @@ func (v *View[K, V]) read(ctx context.Context, key K) (V, error) {
 	case v.source.slots <- struct{}{}:
 		defer func() { <-v.source.slots }()
 	default:
-		reject(ctx, v.projection.Name, "source_rejected")
+		count(ctx, v.projection.Name, "source_rejected")
 		var zero V
 		return zero, ErrUnavailable
 	}
 	count(ctx, v.projection.Name, "source")
 	return v.projection.Load(ctx, key)
-}
-
-func (v *View[K, V]) Invalidate(ctx context.Context, key K) {
-	if v == nil || v.copies == nil || ctx.Err() != nil || !v.source.begin() {
-		return
-	}
-	defer v.source.users.Done()
-	if raw := v.projection.SharedKey(key); raw != "" && v.source.allowsCacheWrites() {
-		v.copies.Delete(ctx, raw)
-	}
 }
