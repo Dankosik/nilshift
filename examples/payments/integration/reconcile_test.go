@@ -504,8 +504,10 @@ func TestPaymentsReconciliation(t *testing.T) {
 			case <-call.Done():
 				return payworker.ChargeResult{}, false, call.Err()
 			}
-			return payworker.ChargeResult{Status: payworker.StatusNotAccepted,
-				Redispatch: payworker.RedispatchProof{PaymentID: id, PriorSendersExcluded: true, DeduplicatedUntil: time.Now().Add(time.Hour)}}, true, nil
+			return payworker.ChargeResult{
+				Status:     payworker.StatusNotAccepted,
+				Redispatch: payworker.RedispatchProof{PaymentID: id, PriorSendersExcluded: true, DeduplicatedUntil: time.Now().Add(time.Hour)},
+			}, true, nil
 		}
 		res := payworker.ChargeResult{
 			ProviderName: "stub", ProviderChargeID: "ref_" + id,
@@ -585,7 +587,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		}
 		waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: tc.id}), tc.reviewState)
 		respond <- struct{}{}
-		waitJob(original, "completed")
+		await(`SELECT finalized_at IS NOT NULL FROM app.river_job WHERE id=$1`, original)
 		var intact bool
 		check(t, db.QueryRow(ctx, `SELECT river_job_id=$2 AND dispatch_count=1 AND inquiry_count=1 AND provider_name='stub'
 			AND status=$3 AND provider_charge_id=$4 AND (last_error_code IS NOT DISTINCT FROM 'payment_review')=$5
@@ -593,6 +595,23 @@ func TestPaymentsReconciliation(t *testing.T) {
 			tc.id, original, tc.status, tc.reference, tc.id == late).Scan(&intact))
 		if !intact {
 			t.Errorf("late charge reply lost review evidence or overwrote settlement after %s review", tc.reviewState)
+		}
+		if tc.id == late {
+			waitJob(original, "completed")
+			continue
+		}
+		check(t, db.QueryRow(ctx, `SELECT EXISTS(
+			SELECT FROM app.payment_disputes d JOIN app.payment_facts f USING(payment_id)
+			JOIN app.payment_publications b ON b.event_id=f.event_id
+			WHERE d.payment_id=$1 AND d.outcome_event_id=f.event_id
+			AND d.observed_status='processing' AND d.provider_name='stub'
+			AND d.provider_charge_id='late' AND d.evidence_source='provider_direct'
+			AND f.outcome='declined' AND f.provider_charge_id=$2
+			AND (SELECT count(*)=1 AND bool_and(id=b.job_id) FROM app.river_job
+				WHERE queue='publish' AND args->>'event_id'=f.event_id::text)
+			AND (SELECT state='cancelled' FROM app.river_job WHERE id=$3))`, tc.id, tc.reference, original).Scan(&intact))
+		if !intact {
+			t.Error("late processing on another charge must open a dispute and preserve the original obligation")
 		}
 	}
 	waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: overdue}), "cancelled")

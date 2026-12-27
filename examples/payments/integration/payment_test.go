@@ -231,8 +231,10 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 			return payworker.ChargeResult{}, errors.New("connection reset after charge committed")
 		case "tok_lost_before_provider":
 			if charges, _ := gw.counts(req.PaymentID); charges == 1 {
-				settledAtGW[req.PaymentID] = payworker.ChargeResult{Status: payworker.StatusNotAccepted,
-					Redispatch: payworker.RedispatchProof{PaymentID: req.PaymentID, PriorSendersExcluded: true, DeduplicatedUntil: time.Now().Add(time.Hour)}}
+				settledAtGW[req.PaymentID] = payworker.ChargeResult{
+					Status:     payworker.StatusNotAccepted,
+					Redispatch: payworker.RedispatchProof{PaymentID: req.PaymentID, PriorSendersExcluded: true, DeduplicatedUntil: time.Now().Add(time.Hour)},
+				}
 				return payworker.ChargeResult{}, errors.New("dial reset before reaching provider")
 			}
 			return payworker.ChargeResult{

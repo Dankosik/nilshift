@@ -24,7 +24,8 @@ type Payment struct {
 
 func Current(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, paymentID, tenantID, principalID string) (Payment, error) {
+}, paymentID, tenantID, principalID string,
+) (Payment, error) {
 	var p Payment
 	err := db.QueryRow(ctx, `SELECT reservation_id::text, COALESCE(order_id::text,''), amount_minor, currency, status,
  last_error_code IS NOT DISTINCT FROM $4, created_at, finalized_at

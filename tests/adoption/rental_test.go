@@ -44,7 +44,7 @@ func (g rentalGateway) Charge(ctx context.Context, req payworker.ChargeRequest) 
 	}
 }
 
-func (g rentalGateway) Status(context.Context, string) (payworker.ChargeResult, bool, error) {
+func (rentalGateway) Status(context.Context, string) (payworker.ChargeResult, bool, error) {
 	return payworker.ChargeResult{Status: payworker.StatusNotAccepted}, true, nil
 }
 

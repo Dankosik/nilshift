@@ -176,10 +176,13 @@ func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionK
 	}
 	matches := p.provider == res.ProviderName && p.chargeID == res.ProviderChargeID
 	if p.eventID != "" {
+		if !matches {
+			return DecisionConflict
+		}
 		if res.Status == StatusProcessing {
 			return DecisionStale
 		}
-		if matches && p.status == paymentstate.Status(res.Status) && p.declineCode == res.DeclineCode {
+		if p.status == paymentstate.Status(res.Status) && p.declineCode == res.DeclineCode {
 			return DecisionAlreadyApplied
 		}
 		return DecisionConflict
