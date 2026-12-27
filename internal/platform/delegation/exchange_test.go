@@ -113,9 +113,11 @@ func TestExchangerConfigurationAndZeroValue(t *testing.T) {
 func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	p := newExchangeProvider(t)
 	trust := p.trust(t)
+	const clientID = "portal:api"
 	const secret = "private-secret+1/2=3"
+	const escapedSecret = "private-secret%2B1%2F2%3D3"
 	ex, err := delegation.NewExchanger(trust, delegation.ExchangerConfig{
-		ClientID: "portal-api", ClientSecret: secret, Timeout: time.Second, MaxBytes: 8192,
+		ClientID: clientID, ClientSecret: secret, Timeout: time.Second, MaxBytes: 8192,
 		Targets: map[string]delegation.Target{
 			"invitations": {Audience: "invitations-rpc", AudienceScope: "aud-invitations-rpc"},
 		},
@@ -129,12 +131,12 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 
 	subjectRaw := p.signSubject(t, "openid invitations.get invitations.create", 120)
 	ctx := p.authenticatedContext(t, trust, subjectRaw)
-	exchangedRaw := p.signExchanged(t, nil)
+	exchangedRaw := p.signExchanged(t, map[string]any{"client_id": clientID, "azp": clientID})
 
 	p.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok := r.BasicAuth()
-		if !ok || user != "portal-api" || pass != "private-secret%2B1%2F2%3D3" {
-			t.Errorf("unexpected basic auth: ok=%t user=%q pass=%q", ok, user, pass)
+		if !ok || user != "portal%3Aapi" || pass != escapedSecret {
+			t.Error("expected form-escaped client ID and secret in Basic authentication")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -167,14 +169,17 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Exchange failed: %v", err)
 	}
-	if tok.Access.Subject != "private-user" || tok.Access.ClientID != "portal-api" || tok.Access.SID != "private-sid" {
+	if tok.Access.Subject != "private-user" || tok.Access.ClientID != clientID || tok.Access.SID != "private-sid" {
 		t.Fatalf("unexpected delegated access: %+v", tok.Access)
+	}
+	if ex.Expired(tok.Access) || !ex.Expired(identity.Access{ExpiresAt: trust.Now()}) || !ex.Expired(identity.Access{}) {
+		t.Fatal("only credentials expiring after the current time should be live")
 	}
 	md, err := tok.GetRequestMetadata(t.Context())
 	if err != nil || md["authorization"] != "Bearer "+exchangedRaw || !tok.RequireTransportSecurity() {
 		t.Fatalf("unexpected request metadata: %v, %v", md, err)
 	}
-	if strings.Contains(fmt.Sprintf("%v %+v %#v", ex, ex, ex), secret) {
+	if formatted := fmt.Sprintf("%v %+v %#v", ex, ex, ex); strings.Contains(formatted, secret) || strings.Contains(formatted, escapedSecret) {
 		t.Fatal("Exchanger formatting exposed client secret")
 	}
 	if strings.Contains(fmt.Sprintf("%v %+v %#v", tok, tok, tok), exchangedRaw) {
@@ -188,7 +193,7 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 		slog.Any("ex", ex),
 		slog.Any("nil_ex", nilEx),
 		slog.Any("cfg", delegation.ExchangerConfig{
-			ClientID: "portal-api", ClientSecret: secret, Timeout: time.Second, MaxBytes: 8192,
+			ClientID: clientID, ClientSecret: secret, Timeout: time.Second, MaxBytes: 8192,
 			Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
 		}),
 		slog.Any("delegated", tok),
@@ -213,7 +218,7 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 		t.Fatal("missing successful exchange event with configured target")
 	}
 	observed := logs.String() + fmt.Sprint(spans)
-	for _, sensitive := range []string{secret, subjectRaw, exchangedRaw, "private-user", "private-sid"} {
+	for _, sensitive := range []string{secret, escapedSecret, subjectRaw, exchangedRaw, "private-user", "private-sid"} {
 		if strings.Contains(observed, sensitive) {
 			t.Fatalf("sensitive value %q leaked into telemetry", sensitive)
 		}

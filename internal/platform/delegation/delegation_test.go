@@ -561,123 +561,10 @@ func TestWriteRPCProblems(t *testing.T) {
 		}
 	})
 
-	issuer := bearertest.NewIssuer(t)
-	now := time.Unix(1_700_000_000, 0)
-	issuer.Clock.Store(now.Unix())
-	exchanger, err := delegation.NewExchanger(issuer.Trust(t), delegation.ExchangerConfig{
-		ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
-		Targets: map[string]delegation.Target{"target": {Audience: "target-rpc"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	liveCreds := delegation.Credentials{Access: identity.Access{ExpiresAt: now.Add(time.Minute)}}
-	expiredCreds := delegation.Credentials{Access: identity.Access{ExpiresAt: now.Add(-time.Second)}}
-	expiringCreds := delegation.Credentials{Access: identity.Access{ExpiresAt: now}}
-	uncommitted := metadata.Pairs("write-outcome", "uncommitted")
-
-	for _, tc := range []struct {
-		name     string
-		creds    delegation.Credentials
-		trailer  metadata.MD
-		err      error
-		wantHTTP int
-		wantCode string
-	}{
-		{"invalid_arg", liveCreds, nil, status.Error(codes.InvalidArgument, "InvalidArgument"), 400, "invalid_request"},
-		{"denied", liveCreds, nil, status.Error(codes.PermissionDenied, "PermissionDenied"), 403, "forbidden"},
-		{"unspecified_precondition", liveCreds, nil, status.Error(codes.FailedPrecondition, "idempotency_payload_mismatch"), 500, "outcome_unknown"},
-		{"unauth_live", liveCreds, nil, status.Error(codes.Unauthenticated, "Unauthenticated"), 503, "dependency_unavailable"},
-		{"unauth_expired", expiredCreds, nil, status.Error(codes.Unauthenticated, "Unauthenticated"), 401, "unauthorized"},
-		{"unauth_at_expiry", expiringCreds, nil, status.Error(codes.Unauthenticated, "Unauthenticated"), 401, "unauthorized"},
-		{"unauth_zero", delegation.Credentials{}, nil, status.Error(codes.Unauthenticated, "Unauthenticated"), 401, "unauthorized"},
-		{"unavail_uncommitted", liveCreds, uncommitted, status.Error(codes.Unavailable, "Unavailable"), 503, "dependency_unavailable"},
-		{"unavail_unknown", liveCreds, nil, status.Error(codes.Unavailable, "Unavailable"), 500, "outcome_unknown"},
-		{"exhausted_uncommitted", liveCreds, uncommitted, status.Error(codes.ResourceExhausted, "ResourceExhausted"), 503, "dependency_unavailable"},
-		{"exhausted_unknown", liveCreds, nil, status.Error(codes.ResourceExhausted, "ResourceExhausted"), 500, "outcome_unknown"},
-		{"deadline_uncommitted", liveCreds, uncommitted, status.Error(codes.DeadlineExceeded, "DeadlineExceeded"), 504, "timeout"},
-		{"deadline_unknown", liveCreds, nil, status.Error(codes.DeadlineExceeded, "DeadlineExceeded"), 500, "outcome_unknown"},
-		{"canceled_live", liveCreds, nil, status.Error(codes.Canceled, "Canceled"), 500, "outcome_unknown"},
-		{"canceled_uncommitted", liveCreds, uncommitted, status.Error(codes.Canceled, "Canceled"), 500, "internal"},
-		{"internal_uncommitted", liveCreds, uncommitted, status.Error(codes.Internal, "Internal"), 500, "internal"},
-		{"internal", liveCreds, nil, status.Error(codes.Internal, "Internal"), 500, "outcome_unknown"},
-		{"unknown_status", liveCreds, uncommitted, status.Error(codes.Unknown, "Unknown"), 500, "outcome_unknown"},
-	} {
-		t.Run("write/"+tc.name, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/op", nil)
-			exchanger.WriteRPCWriteProblem(w, r, tc.err, tc.creds, tc.trailer)
-			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
-		})
-	}
-	t.Run("write/local_refusal", func(t *testing.T) {
-		conn, err := rpcclient.ConnectLocal("owner", rpcclient.Caller{ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 4096}, rpcclient.Target{Target: "127.0.0.1:8081", TimeoutMillis: 500})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close()
-		ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-		defer cancel()
-		_, err = health.NewHealthClient(conn).Check(ctx, &health.HealthCheckRequest{})
-		if !rpcclient.StoppedBeforeDispatch(err) {
-			t.Fatalf("expected local refusal, got %v", err)
-		}
-		w := httptest.NewRecorder()
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/op", nil)
-		exchanger.WriteRPCWriteProblem(w, r, err, liveCreds, nil)
-		checkProblem(t, w, 504, "timeout")
-	})
-	t.Run("write/canceled_parent", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		w := httptest.NewRecorder()
-		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/op", nil)
-		exchanger.WriteRPCWriteProblem(w, r, status.Error(codes.Canceled, "Canceled"), liveCreds, nil)
-		if w.Body.Len() != 0 {
-			t.Fatalf("canceled parent wrote write problem: %s", w.Body.String())
-		}
-	})
-
-	for _, tc := range []struct {
-		name     string
-		creds    delegation.Credentials
-		trailer  metadata.MD
-		err      error
-		wantHTTP int
-		wantCode string
-	}{
-		{"invalid_arg", liveCreds, nil, status.Error(codes.InvalidArgument, "InvalidArgument"), 400, "invalid_request"},
-		{"denied", liveCreds, nil, status.Error(codes.PermissionDenied, "PermissionDenied"), 403, "forbidden"},
-		{"not_found", liveCreds, nil, status.Error(codes.NotFound, "NotFound"), 404, "not_found"},
-		{"unauth_live", liveCreds, nil, status.Error(codes.Unauthenticated, "Unauthenticated"), 503, "dependency_unavailable"},
-		{"unauth_expired", expiredCreds, nil, status.Error(codes.Unauthenticated, "Unauthenticated"), 401, "unauthorized"},
-		{"unauth_at_expiry", expiringCreds, nil, status.Error(codes.Unauthenticated, "Unauthenticated"), 401, "unauthorized"},
-		{"unauth_zero", delegation.Credentials{}, nil, status.Error(codes.Unauthenticated, "Unauthenticated"), 401, "unauthorized"},
-		{"unavailable", liveCreds, nil, status.Error(codes.Unavailable, "Unavailable"), 503, "dependency_unavailable"},
-		{"exhausted_uncommitted", liveCreds, uncommitted, status.Error(codes.ResourceExhausted, "ResourceExhausted"), 503, "dependency_unavailable"},
-		{"exhausted_oversize", liveCreds, nil, status.Error(codes.ResourceExhausted, "ResourceExhausted"), 502, "invalid_reply"},
-		{"deadline", liveCreds, nil, status.Error(codes.DeadlineExceeded, "DeadlineExceeded"), 504, "timeout"},
-		{"canceled_live", liveCreds, nil, status.Error(codes.Canceled, "Canceled"), 500, "internal"},
-		{"internal", liveCreds, nil, status.Error(codes.Internal, "Internal"), 500, "internal"},
-	} {
-		t.Run("read/"+tc.name, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/op/1", nil)
-			exchanger.WriteRPCReadProblem(w, r, tc.err, tc.creds, tc.trailer)
-			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
-		})
-	}
-	t.Run("read/canceled_parent", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		w := httptest.NewRecorder()
-		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/op/1", nil)
-		exchanger.WriteRPCReadProblem(w, r, status.Error(codes.Canceled, "Canceled"), liveCreds, nil)
-		if w.Body.Len() != 0 {
-			t.Fatalf("canceled parent wrote read problem: %s", w.Body.String())
-		}
-	})
-
+	var none delegation.RPCEvidence
+	expired := delegation.RPCEvidence{Expired: true}
+	uncommitted := delegation.RPCEvidence{OwnerConfirmedUncommitted: true}
+	local := delegation.RPCEvidence{BeforeDispatch: true}
 	for _, tc := range []struct {
 		name     string
 		op       delegation.RPCOperation
@@ -686,21 +573,61 @@ func TestWriteRPCProblems(t *testing.T) {
 		wantHTTP int
 		wantCode string
 	}{
-		{"zero_operation", "", codes.Unavailable, delegation.RPCEvidence{}, 500, "outcome_unknown"},
-		{"unknown_operation", "other", codes.FailedPrecondition, delegation.RPCEvidence{}, 500, "outcome_unknown"},
-		{"read_unknown_status", delegation.ReadOperation, codes.Unknown, delegation.RPCEvidence{}, 500, "internal"},
-		{"local_exhausted", delegation.WriteOperation, codes.ResourceExhausted, delegation.RPCEvidence{BeforeDispatch: true}, 502, "invalid_reply"},
-		{"local_exhausted_with_confirmation", delegation.WriteOperation, codes.ResourceExhausted, delegation.RPCEvidence{BeforeDispatch: true, OwnerConfirmedUncommitted: true}, 503, "dependency_unavailable"},
-		{"local_unavailable", delegation.WriteOperation, codes.Unavailable, delegation.RPCEvidence{BeforeDispatch: true}, 503, "dependency_unavailable"},
-		{"local_internal", delegation.WriteOperation, codes.Internal, delegation.RPCEvidence{BeforeDispatch: true}, 500, "internal"},
-		{"local_canceled", delegation.WriteOperation, codes.Canceled, delegation.RPCEvidence{BeforeDispatch: true}, 500, "internal"},
-		{"local_unknown_status", delegation.WriteOperation, codes.Unknown, delegation.RPCEvidence{BeforeDispatch: true}, 500, "outcome_unknown"},
+		{"write/invalid_arg", delegation.WriteOperation, codes.InvalidArgument, none, 400, "invalid_request"},
+		{"write/denied", delegation.WriteOperation, codes.PermissionDenied, none, 403, "forbidden"},
+		{"write/unspecified_precondition", delegation.WriteOperation, codes.FailedPrecondition, none, 500, "outcome_unknown"},
+		{"write/unauth_live", delegation.WriteOperation, codes.Unauthenticated, none, 503, "dependency_unavailable"},
+		{"write/unauth_expired", delegation.WriteOperation, codes.Unauthenticated, expired, 401, "unauthorized"},
+		{"write/unavail_uncommitted", delegation.WriteOperation, codes.Unavailable, uncommitted, 503, "dependency_unavailable"},
+		{"write/unavail_unknown", delegation.WriteOperation, codes.Unavailable, none, 500, "outcome_unknown"},
+		{"write/exhausted_uncommitted", delegation.WriteOperation, codes.ResourceExhausted, uncommitted, 503, "dependency_unavailable"},
+		{"write/exhausted_unknown", delegation.WriteOperation, codes.ResourceExhausted, none, 500, "outcome_unknown"},
+		{"write/deadline_uncommitted", delegation.WriteOperation, codes.DeadlineExceeded, uncommitted, 504, "timeout"},
+		{"write/deadline_unknown", delegation.WriteOperation, codes.DeadlineExceeded, none, 500, "outcome_unknown"},
+		{"write/canceled_live", delegation.WriteOperation, codes.Canceled, none, 500, "outcome_unknown"},
+		{"write/canceled_uncommitted", delegation.WriteOperation, codes.Canceled, uncommitted, 500, "internal"},
+		{"write/internal_uncommitted", delegation.WriteOperation, codes.Internal, uncommitted, 500, "internal"},
+		{"write/internal", delegation.WriteOperation, codes.Internal, none, 500, "outcome_unknown"},
+		{"write/unknown_status", delegation.WriteOperation, codes.Unknown, uncommitted, 500, "outcome_unknown"},
+		{"write/local_refusal", delegation.WriteOperation, codes.DeadlineExceeded, local, 504, "timeout"},
+		{"read/invalid_arg", delegation.ReadOperation, codes.InvalidArgument, none, 400, "invalid_request"},
+		{"read/denied", delegation.ReadOperation, codes.PermissionDenied, none, 403, "forbidden"},
+		{"read/not_found", delegation.ReadOperation, codes.NotFound, none, 404, "not_found"},
+		{"read/unauth_live", delegation.ReadOperation, codes.Unauthenticated, none, 503, "dependency_unavailable"},
+		{"read/unauth_expired", delegation.ReadOperation, codes.Unauthenticated, expired, 401, "unauthorized"},
+		{"read/unavailable", delegation.ReadOperation, codes.Unavailable, none, 503, "dependency_unavailable"},
+		{"read/exhausted_uncommitted", delegation.ReadOperation, codes.ResourceExhausted, uncommitted, 503, "dependency_unavailable"},
+		{"read/exhausted_oversize", delegation.ReadOperation, codes.ResourceExhausted, none, 502, "invalid_reply"},
+		{"read/deadline", delegation.ReadOperation, codes.DeadlineExceeded, none, 504, "timeout"},
+		{"read/canceled_live", delegation.ReadOperation, codes.Canceled, none, 500, "internal"},
+		{"read/internal", delegation.ReadOperation, codes.Internal, none, 500, "internal"},
+		{"formatter/zero_operation", "", codes.Unavailable, none, 500, "outcome_unknown"},
+		{"formatter/unknown_operation", "other", codes.FailedPrecondition, none, 500, "outcome_unknown"},
+		{"formatter/read_unknown_status", delegation.ReadOperation, codes.Unknown, none, 500, "internal"},
+		{"formatter/local_exhausted", delegation.WriteOperation, codes.ResourceExhausted, local, 502, "invalid_reply"},
+		{"formatter/local_exhausted_with_confirmation", delegation.WriteOperation, codes.ResourceExhausted, delegation.RPCEvidence{BeforeDispatch: true, OwnerConfirmedUncommitted: true}, 503, "dependency_unavailable"},
+		{"formatter/local_unavailable", delegation.WriteOperation, codes.Unavailable, local, 503, "dependency_unavailable"},
+		{"formatter/local_internal", delegation.WriteOperation, codes.Internal, local, 500, "internal"},
+		{"formatter/local_canceled", delegation.WriteOperation, codes.Canceled, local, 500, "internal"},
+		{"formatter/local_unknown_status", delegation.WriteOperation, codes.Unknown, local, 500, "outcome_unknown"},
 	} {
-		t.Run("formatter/"+tc.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/op", nil)
 			delegation.WriteRPCProblem(w, r, status.Error(tc.code, tc.code.String()), tc.op, tc.facts)
 			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
+		})
+	}
+	for _, op := range []delegation.RPCOperation{delegation.ReadOperation, delegation.WriteOperation} {
+		t.Run(string(op)+"/canceled_parent", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/op", nil)
+			delegation.WriteRPCProblem(w, r, status.Error(codes.Canceled, "Canceled"), op, none)
+			if w.Body.Len() != 0 {
+				t.Fatalf("canceled parent wrote response: %s", w.Body.String())
+			}
 		})
 	}
 }
