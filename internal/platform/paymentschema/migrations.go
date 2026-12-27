@@ -26,9 +26,7 @@ func LocalMigrations() migrate.Options {
 }
 
 func EventsMigrations() migrate.Options {
-	options := migrationOptions("profiles/events", paymentstate.SettlementEvents)
-	options.Extra[0].VerifySQL += " AND (" + verifyPublications + ")"
-	return options
+	return migrationOptions("profiles/events", paymentstate.SettlementEvents)
 }
 
 func migrationOptions(path, expectedMode string) migrate.Options {
@@ -37,12 +35,15 @@ func migrationOptions(path, expectedMode string) migrate.Options {
 		return migrate.Options{}
 	}
 	verifyMode := "SELECT (SELECT mode FROM app.settlement_mode) = '" + expectedMode + "'"
-	return migrate.Options{
+	if expectedMode == paymentstate.SettlementEvents {
+		verifyMode += " AND (" + verifyPublications + ")"
+	}
+	return migrate.WithReceipts(migrate.Options{
 		Owner:           "payments",
 		Roles:           []string{"app", "worker"},
 		Base:            migrate.Input{FS: migrationFiles, VerifySQL: verifySQL},
 		Extra:           []migrate.Input{{FS: files, VerifySQL: verifyMode}},
 		River:           jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL, migrate.VerifyReceiptSQL},
-	}
+		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL},
+	})
 }

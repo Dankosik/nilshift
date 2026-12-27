@@ -9,6 +9,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/outbox/record"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/webhook/ingest"
@@ -75,11 +76,15 @@ func eventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gatew
 	if err := CheckEventsMode(startup, pool); err != nil {
 		return nil, err
 	}
-	err = CheckPublicationAccess(startup, pool)
+	if err := CheckPublicationAccess(startup, pool); err != nil {
+		return nil, err
+	}
+	r, err := registerWorker(startup, maxWorkers, &Worker{Pool: pool, Gateway: gateway, OnSettledTx: onSettled, bridge: bridge})
 	if err != nil {
 		return nil, err
 	}
-	return registerWorker(startup, maxWorkers, &Worker{Pool: pool, Gateway: gateway, OnSettledTx: onSettled, bridge: bridge})
+	jobs.Know[outbox.PublishEventV1](r, outbox.Queue)
+	return r, nil
 }
 
 func registerWorker(ctx context.Context, maxWorkers int, worker *Worker) (*jobs.Registry, error) {

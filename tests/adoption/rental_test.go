@@ -5,6 +5,7 @@ package adoption_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
@@ -47,11 +49,20 @@ func (g rentalGateway) Status(context.Context, string) (payworker.ChargeResult, 
 }
 
 func TestRentalLateDispatch(t *testing.T) {
+	t.Run("local", func(t *testing.T) { exerciseRental(t, false) })
+	t.Run("events", func(t *testing.T) { exerciseRental(t, true) })
+}
+
+func exerciseRental(t *testing.T, events bool) {
+	t.Helper()
 	ctx, finish := context.WithTimeout(t.Context(), 30*time.Second)
 	defer finish()
 	c := pgtest.Start(t)
 	c.Prepare(t, "payments", "app,worker")
 	opts := payments.LocalMigrations()
+	if events {
+		opts = payments.EventsMigrations()
+	}
 	opts.Config = c.Config("payments_migrator")
 	_, err := migrate.Run(ctx, opts)
 	check(t, err)
@@ -68,17 +79,32 @@ func TestRentalLateDispatch(t *testing.T) {
 		PaymentID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(),
 		TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(), AmountMinor: 1800, Currency: "EUR", PaymentToken: "rental", PayBy: time.Now().Add(time.Hour),
 	}
+	gateway := rentalGateway{ready: make(chan struct{}), resume: make(chan struct{})}
+	publication := payworker.Publication{Stream: "RENTALS", Encode: func(o payworker.Outcome) (event.Message, error) {
+		binding := event.Binding{Subject: "rentals.paid.v1", Source: "urn:rental:charges", Type: "rental.paid.v1", Schema: "urn:rental:paid:v1"}
+		return binding.Encode(o.EventID, o.ReservationID, 1, o.DecidedAt, []byte(o.PaymentID))
+	}}
+	var r *jobs.Registry
+	if events {
+		r, err = payworker.EventsWorker(ctx, worker, 2, gateway, publication)
+	} else {
+		r, err = payworker.LocalWorker(ctx, worker, 2, gateway)
+	}
+	check(t, err)
+	start := func(reg *jobs.Registry) func() {
+		run, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- jobs.Run(run, worker, reg) }()
+		stop := sync.OnceValue(func() error { cancel(); return <-done })
+		return func() { check(t, stop()) }
+	}
+	stop := start(r)
+	defer stop()
+	pgtest.AwaitSQL(t, db, 10*time.Second, 10*time.Millisecond, `SELECT EXISTS(SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')`)
 	check(t, postgres.Transact(ctx, api, func(tx pgx.Tx) error {
 		_, err := payenqueue.StartTx(ctx, tx, client, order)
 		return err
 	}))
-	gateway := rentalGateway{ready: make(chan struct{}), resume: make(chan struct{})}
-	r, err := payworker.LocalWorker(ctx, worker, 2, gateway)
-	check(t, err)
-	run, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- jobs.Run(run, worker, r) }()
-	defer func() { cancel(); check(t, <-done) }()
 	select {
 	case <-gateway.ready:
 	case <-time.After(10 * time.Second):
@@ -112,4 +138,15 @@ func TestRentalLateDispatch(t *testing.T) {
 	}
 	pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT count(*)=1 AND bool_and(outcome='succeeded' AND reservation_id=$2)
  FROM app.payment_facts WHERE payment_id=$1`, order.PaymentID, order.ReservationID)
+	if !events {
+		return
+	}
+	stop()
+	next, err := payworker.EventsBridgeWorker(ctx, worker, 1, gateway, publication)
+	check(t, err)
+	stopNext := start(next)
+	defer stopNext()
+	pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT count(*)>=2 AND
+	 (SELECT count(*)=1 AND bool_and(state='available' AND attempt=0 AND args->>'destination'='RENTALS')
+	 FROM app.river_job WHERE kind='publish_event_v1') FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed'`)
 }
