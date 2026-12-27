@@ -316,7 +316,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 		var caseID uuid.UUID
 		check(t, admin.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine WHERE stream_sequence=3").Scan(&caseID))
 
-		err = deliveries.Redrive(ctx, pool, caseID)
+		err = inbox.Redrive(ctx, pool, caseID, deliveries.Handler())
 		if !errors.Is(err, inbox.ErrConflict) {
 			t.Fatalf("Redrive with conflicting delivery = %v, want inbox.ErrConflict", err)
 		}
@@ -349,7 +349,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 				}
 				return nil
 			}))
-			if err := deliveries.Redrive(ctx, pool, caseID); !errors.Is(err, inbox.ErrUncertain) || errors.Is(err, inboxmail.ErrTerminalJob) {
+			if err := inbox.Redrive(ctx, pool, caseID, deliveries.Handler()); !errors.Is(err, inbox.ErrUncertain) || errors.Is(err, inboxmail.ErrTerminalJob) {
 				t.Errorf("redrive with parked job returned %v", err)
 			}
 			expect(t, admin, "SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1", caseID)
@@ -361,7 +361,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 		assertHeld()
 		_, err = admin.Exec(ctx, "UPDATE app.river_job SET state='scheduled' WHERE id=$1", jobID)
 		check(t, err)
-		check(t, deliveries.Redrive(ctx, pool, caseID))
+		check(t, inbox.Redrive(ctx, pool, caseID, deliveries.Handler()))
 		expect(t, admin, "SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$1", caseID)
 	})
 }
@@ -520,7 +520,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 			mailsub.LogicalConsumer, seq1).Scan(&case1))
 
 		callsBefore := s.mailSrv.callsTotal()
-		check(t, deliveries.Redrive(ctx, s.mailWorkerPool, case1))
+		check(t, inbox.Redrive(ctx, s.mailWorkerPool, case1, deliveries.Handler()))
 		expect(t, s.mailAdmin, `SELECT (SELECT count(*)=1 FROM app.inbox WHERE event_id=$1)
 			AND (SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$2)
 			AND (SELECT count(*)=1 FROM app.mail_deliveries WHERE source_id=$3 AND status='pending' AND attempt_count=0)
@@ -533,7 +533,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 			t.Fatalf("unexpected delivered email after redrive: ok=%v msg=%+v calls=%d", ok, sent, s.mailSrv.callsTotal())
 		}
 
-		err = deliveries.Redrive(ctx, s.mailWorkerPool, case1)
+		err = inbox.Redrive(ctx, s.mailWorkerPool, case1, deliveries.Handler())
 		if !errors.Is(err, inbox.ErrQuarantineClosed) {
 			t.Fatalf("second Redrive = %v, want ErrQuarantineClosed", err)
 		}
@@ -568,7 +568,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 		})
 		wg.Go(func() {
 			<-startRace
-			redriveErr = deliveries.Redrive(ctx, s.mailWorkerPool, case2)
+			redriveErr = inbox.Redrive(ctx, s.mailWorkerPool, case2, deliveries.Handler())
 		})
 		close(startRace)
 		wg.Wait()
@@ -616,17 +616,26 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 		previous := slog.Default()
 		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 		defer slog.SetDefault(previous)
-		if err := deliveries.Redrive(ctx, s.mailWorkerPool, dupCase); !errors.Is(err, inboxmail.ErrTerminalJob) {
+		if err := inbox.Redrive(ctx, s.mailWorkerPool, dupCase, deliveries.Handler()); !errors.Is(err, inboxmail.ErrTerminalJob) {
 			t.Fatalf("redrive with discarded mail returned %v", err)
 		}
-		var duplicate struct {
-			Message string `json:"msg"`
-			Level   string `json:"level"`
-			EventID string `json:"event_id"`
+		duplicates := 0
+		for line := range strings.Lines(logs.String()) {
+			var entry struct {
+				Message string `json:"msg"`
+				Level   string `json:"level"`
+				EventID string `json:"event_id"`
+			}
+			check(t, json.Unmarshal([]byte(line), &entry))
+			if entry.Message == "mail_delivery_duplicate" {
+				if entry.Level != "INFO" || entry.EventID != dupEvt2.String() {
+					t.Fatalf("mail delivery duplicate diagnostic = %+v", entry)
+				}
+				duplicates++
+			}
 		}
-		check(t, json.Unmarshal([]byte(logs.String()), &duplicate))
-		if duplicate.Message != "mail_delivery_duplicate" || duplicate.Level != "INFO" || duplicate.EventID != dupEvt2.String() {
-			t.Fatalf("mail delivery duplicate diagnostic = %+v", duplicate)
+		if duplicates != 1 {
+			t.Fatalf("duplicate diagnostics = %d, want 1", duplicates)
 		}
 		expect(t, s.mailAdmin, `SELECT resolution_state='investigating'
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE event_id=$1)

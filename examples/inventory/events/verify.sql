@@ -22,8 +22,6 @@ AND NOT has_any_column_privilege('inventory_app', 'app.inbox', 'SELECT,INSERT,UP
 AND NOT has_table_privilege('inventory_app', 'app.inbox', 'DELETE,TRUNCATE')
 AND has_table_privilege('inventory_worker', 'app.inbox_quarantine', 'SELECT')
 AND has_table_privilege('inventory_worker', 'app.inbox_quarantine', 'INSERT')
-AND has_column_privilege('inventory_worker', 'app.inbox_quarantine', 'last_seen_at', 'UPDATE')
-AND has_column_privilege('inventory_worker', 'app.inbox_quarantine', 'attempt_count', 'UPDATE')
 AND has_column_privilege('inventory_worker', 'app.inbox_quarantine', 'resolution_state', 'UPDATE')
 AND NOT has_column_privilege('inventory_worker', 'app.inbox_quarantine', 'original_headers', 'UPDATE')
 AND NOT has_column_privilege('inventory_worker', 'app.inbox_quarantine', 'original_payload', 'UPDATE')

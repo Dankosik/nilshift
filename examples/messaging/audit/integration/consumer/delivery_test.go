@@ -236,7 +236,7 @@ func TestAuditDelivery(t *testing.T) {
 		t.Fatal("uncertain quarantine was acknowledged")
 	}
 	check(t, once(ctx, sub, runner))
-	expectSQL(t, admin, `SELECT count(*)=1 AND max(attempt_count)=2 FROM app.inbox_quarantine`)
+	expectSQL(t, admin, `SELECT count(*)=1 AND bool_and(failure_code='invalid') FROM app.inbox_quarantine`)
 	termCtx, stopTerm := context.WithTimeout(ctx, 3*time.Second)
 	defer stopTerm()
 	notTerminated := errors.New("final delivery still ack-pending")

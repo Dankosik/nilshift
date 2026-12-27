@@ -65,7 +65,7 @@ func TestInboxCommitSignals(t *testing.T) {
 	requireSubscriber(t, err)
 	t.Cleanup(pool.Close)
 
-	server := broker.StartProjection(t)
+	server := broker.Start(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
 
@@ -168,7 +168,7 @@ func TestInboxCommitSignals(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	send(samples["legacy"], 1)
-	receive(pgerrcode.SerializationFailure, "-NAK {", 1, 1)
+	receive(pgerrcode.SerializationFailure, "", 1, 1)
 	receive(pgerrcode.StatementCompletionUnknown, "", 2, 1)
 	var aborted, uncertain bool
 	for line := range strings.Lines(logs.String()) {
@@ -193,10 +193,10 @@ func TestInboxCommitSignals(t *testing.T) {
 	}
 	receive("", "+ACK", 3, 0)
 	send(samples["conflict"], 2)
-	receive("uncommitted quarantine", "-NAK {", 4, 1)
+	receive("uncommitted quarantine", "", 4, 1)
 	receive("", "+TERM", 5, 0)
-	if !strings.Contains(logs.String(), "msg=inbox_terminated ") || strings.Contains(logs.String(), "msg=inbox_term_uncertain ") {
-		t.Fatal("successful quarantine termination was not reported as such")
+	if !strings.Contains(logs.String(), "msg=inbox_term_sent ") || strings.Contains(logs.String(), "msg=inbox_term_uncertain ") {
+		t.Fatal("successful terminal signal send was not reported")
 	}
 	requireSubscriber(t, admin.QueryRow(ctx, `SELECT (SELECT count(*)=1 FROM app.inbox)
 		AND (SELECT count(*)=1 FROM app.audit_entry)
@@ -216,9 +216,9 @@ func TestInboxCommitSignals(t *testing.T) {
 	}))
 	requireSubscriber(t, err)
 	if strings.Contains(logs.String(), "private-handler-marker") ||
-		!strings.Contains(logs.String(), "msg=inbox_retry_uncertain ") ||
+		!strings.Contains(logs.String(), "msg=inbox_retry ") ||
 		!strings.Contains(logs.String(), "processing_cause=deadline") ||
-		!strings.Contains(logs.String(), "broker_cause=connection") {
-		t.Fatal("failed retry must distinguish handler timeout from broker disconnect without leaking details")
+		strings.Contains(logs.String(), "broker_cause=") {
+		t.Fatal("unacknowledged failure must report only the handler timeout without leaking details")
 	}
 }

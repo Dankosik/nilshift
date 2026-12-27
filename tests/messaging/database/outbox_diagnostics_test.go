@@ -37,29 +37,6 @@ func TestOutboxCoverage(t *testing.T) {
 		deny(t, reader, "SELECT args FROM app.river_job")
 		deny(t, reader, "SELECT intent FROM app.draft_request")
 	})
-	t.Run("projection", func(t *testing.T) {
-		c.Provision(t, fixture+"/projection", "projection", "worker")
-		db := connect(t, c.AdminDSN("projection"))
-		reader := pgtest.DiagnosticReader(t, db, "outbox_projection.sql")
-		sql(t, db, `INSERT INTO app.projection_changes(logical_consumer, event_id, entity, revision, delivery, status)
-			SELECT 'projection', gen_random_uuid(), gen_random_uuid(), 2, '{"payload":"private_delivery_canary"}', s
-			FROM unnest(ARRAY['conflict','pending']) s`)
-		assert(t, reader, "SELECT expected_count=0 AND missing_count=0 FROM diagnostics.outbox_projection_coverage")
-		sql(t, db, `UPDATE app.projection_changes SET status='applied', continuation_id=gen_random_uuid(),
-			publication_job_id=42, publication_binding=sha256('test') WHERE status='pending'`)
-		const missing = "SELECT expected_count=1 AND missing_count=1 FROM diagnostics.outbox_projection_coverage"
-		assert(t, reader, missing)
-		sql(t, db, `INSERT INTO app.river_job(id,queue,kind,max_attempts,args)
-			SELECT 42,'publish','publish_event_v1',1,jsonb_build_object('event_id',event_id,'destination','PROJECTIONS')
-			FROM app.projection_changes WHERE status='applied'`)
-		assert(t, reader, missing)
-		sql(t, db, `UPDATE app.river_job SET args=args || jsonb_build_object('event_id',c.continuation_id)
-			FROM app.projection_changes c WHERE c.status='applied'`)
-		assert(t, reader, "SELECT coverage='job_event' AND expected_count=1 AND missing_count=0 FROM diagnostics.outbox_projection_coverage")
-		sql(t, db, "UPDATE app.river_job SET id=43")
-		assert(t, reader, missing)
-		deny(t, reader, "SELECT delivery FROM app.projection_changes")
-	})
 	t.Run("payments", func(t *testing.T) {
 		c.Provision(t, "../../../examples/payments/events", "payments", "app,worker")
 		db := connect(t, c.AdminDSN("payments"))

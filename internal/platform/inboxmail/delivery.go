@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -63,7 +62,7 @@ func New[T any](decode func(event.Message) (event.Identity, T, error), spec func
 }
 
 func (d Delivery) Handler() inbox.Handler {
-	return d.handler
+	return d.handler.WithRedriveCheck(d.Match)
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
@@ -115,25 +114,6 @@ func (d Delivery) Match(ctx context.Context, tx pgx.Tx, msg inbox.Delivery) (boo
 		}
 	}
 	return err == nil, err
-}
-
-func (d Delivery) Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID uuid.UUID) error {
-	return inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
-		return inbox.RedriveVerifiedTx(ctx, tx, quarantineID, d.handler, func(ctx context.Context, tx pgx.Tx, msg inbox.Delivery, id event.Identity) error {
-			got, spec, err := d.decode(msg.Message)
-			if err != nil {
-				return err
-			}
-			if got != id {
-				return inbox.ErrConflict
-			}
-			err = verifyDeliveryJob(ctx, tx, spec)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return inbox.ErrConflict
-			}
-			return err
-		})
-	})
 }
 
 const (

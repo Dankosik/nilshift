@@ -1444,14 +1444,12 @@ func (e *sagaEnv) testInboxQuarantineRedriveMissedRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	original := inbox.Delivery{
+		LogicalConsumer: subscriber.LogicalConsumer, Stream: subscriber.Stream, Generation: "g1", Sequence: seq,
+		Message: event.Message{Subject: raw.Subject, Header: raw.Header, Data: raw.Data},
+	}
 	if err := inbox.Transact(ctx, e.invWorkerPool, func(tx pgx.Tx) error {
-		return inbox.CaptureTx(ctx, tx, inbox.Delivery{
-			LogicalConsumer: subscriber.LogicalConsumer,
-			Stream:          subscriber.Stream,
-			Generation:      "g1",
-			Sequence:        seq,
-			Message:         event.Message{Subject: raw.Subject, Header: raw.Header, Data: raw.Data},
-		}, inbox.Missing)
+		return inbox.CaptureTx(ctx, tx, original, inbox.Missing)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1474,6 +1472,21 @@ func (e *sagaEnv) testInboxQuarantineRedriveMissedRelease(t *testing.T) {
 
 	apply, err := subscriber.NewConsumerApply(subscriber.LogicalConsumer)
 	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := e.invWorkerPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = postgres.Rollback(ctx, tx) }()
+	receiptOnly := inbox.Handle(subscriber.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, subscriber.Outcome) error { return nil })
+	if err := receiptOnly.ApplyTx(ctx, tx, original); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.RedriveTx(ctx, tx, caseID, apply); !errors.Is(err, inbox.ErrConflict) {
+		t.Fatalf("receipt without reservation decision: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := inbox.Redrive(ctx, e.invWorkerPool, caseID, apply); err != nil {

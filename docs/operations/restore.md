@@ -26,9 +26,9 @@ Exchange restricted, sanitized owner exports (keeping raw payloads and credentia
 | Divergence | Recovery rule |
 | --- | --- |
 | Downstream event survives a lost producer decision | Restore the original intent, scoped receipt, saved reply, business decision and publication obligation from a verified later history. A delivered email cannot establish the caller's intent. Keep writes fenced if the old key could become a new command. |
-| Confirmed producer obligation missing from broker | Verify absence for the affected generation and check each subscriber. Republish only proven gaps with the original ID, destination, subject, immutable attributes and bytes. For Orders and Projection check the bound job ID and digest. A new job with identical bytes cannot replace that binding. |
+| Confirmed producer obligation missing from broker | Verify absence for the affected generation and check each subscriber. Republish only proven gaps with the original ID, destination, subject, immutable attributes and bytes. For Orders check the bound job ID and digest. A new job with identical bytes cannot replace that binding. |
 | Subscriber behind an advanced broker cursor | Inspect from a verified earlier boundary. Account for effects that survived elsewhere before replaying missing work through the same logical consumer. |
-| Broker cursor behind subscriber state | Re-consume through the same logical subscriber. Check receipts and effects, including Projection's retained deliveries and continuations. A pending revision can already have an acknowledgement while waiting for a predecessor. |
+| Broker cursor behind subscriber state | Re-consume through the same logical subscriber. Check receipts and effects. A receipt can record a decision to ignore an older snapshot. Rebuild a missing view from authoritative state if the surviving receipts would suppress required writes. |
 | Source history expired before capture | Record the exact unverified sequence range, owner, and evidence; close only on surviving proof from the producer or explicit owner disposition. |
 | External provider acknowledgement lost | Provider owner inquires under the saved provider reference while dispatch stays fenced and dependent holds (such as stock reservations) remain intact until a verified terminal outcome is recorded. |
 
@@ -65,7 +65,7 @@ Before any irreversible transition, name the owner of the erasure and revocation
 
 ## Verify and reopen
 
-1. Re-run reconciliation across all unresolved gaps, pending revisions, retry budgets, and uncertain external operations.
+1. Re-run reconciliation across all unresolved gaps, open quarantine cases, retry budgets, and uncertain external operations.
 2. Document repaired counts, confirmed versus potential loss, elapsed recovery time, and explicit owner sign-off for any remaining uncertainty.
 3. On fresh connections, replay a prior key and event, then submit a new authorized intent. Verify the original reply, durable publication and one logical effect per required subscriber. Compare send attempts and provider acceptances separately under the [original transport guarantees](README.md#mail-acceptance-and-duplicate-risk).
 4. Ramp traffic gradually within spare capacity and backlog-age bounds; immediately re-fence admission and preserve evidence on any mismatch.

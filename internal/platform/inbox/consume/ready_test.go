@@ -8,25 +8,13 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 )
 
 func TestRedriveAccessDiagnostics(t *testing.T) {
 	checkAccessDiagnostic(t, "redrive_access", inbox.CheckRedriveAccess)
-}
-
-func TestOrderedAccessDiagnostics(t *testing.T) {
-	decode := func(d inbox.Delivery) (event.Identity, struct{}, error) {
-		id, err := event.Parse(d.Message)
-		return id, struct{}{}, err
-	}
-	effect := func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, struct{}) error { return nil }
-	h := inbox.HandleOrdered(decode, effect)
-	checkAccessDiagnostic(t, "ordered_access", h.CheckOrderedAccess)
 }
 
 func checkAccessDiagnostic(t *testing.T, phase string, checkAccess func(context.Context, *pgxpool.Pool) error) {
