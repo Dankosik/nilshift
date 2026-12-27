@@ -7,10 +7,9 @@ import (
 )
 
 func AppProducer(owner string, base migrate.Input) migrate.Options {
-	return migrate.Options{
-		Owner: owner, Roles: []string{"app", "worker"}, Base: base, River: jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL, verifyRuns},
-	}
+	opts := jobsmigrate.AppProducer(owner, base)
+	opts.SchemaVerifySQL = append(opts.SchemaVerifySQL, verifyRuns)
+	return opts
 }
 
 const verifyRuns = migrate.RuntimeRolesSQL + `

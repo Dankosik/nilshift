@@ -17,6 +17,9 @@ import (
 
 const MaxAttempts = 10
 
+const RunnableStatesSQL = "'" + string(rivertype.JobStateAvailable) + "','" + string(rivertype.JobStateRunning) +
+	"','" + string(rivertype.JobStateScheduled) + "','" + string(rivertype.JobStateRetryable) + "'"
+
 const InsertAccess = `has_sequence_privilege('app.river_job_id_seq', 'USAGE')
 	AND has_function_privilege('app.river_job_state_in_bitmask(bit,app.river_job_state)', 'EXECUTE')
 	AND has_table_privilege('app.river_job', 'SELECT')

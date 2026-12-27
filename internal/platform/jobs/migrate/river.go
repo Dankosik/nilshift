@@ -12,6 +12,16 @@ import (
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 
+func AppProducer(owner string, base migrate.Input) migrate.Options {
+	return migrate.Options{
+		Owner:           owner,
+		Roles:           []string{"app", "worker"},
+		Base:            base,
+		River:           Apply,
+		SchemaVerifySQL: []string{VerifyWorkerWithAppEnqueueSQL},
+	}
+}
+
 func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := ctx.Err(); err != nil {
 		return err

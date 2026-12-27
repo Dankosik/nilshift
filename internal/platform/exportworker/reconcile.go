@@ -7,12 +7,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
+	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 )
 
 const (
 	matches = `j.kind=$1 AND j.queue=$2 AND ` + generationArgsMatch
-	stopped = `(` + matches + ` AND j.state IN ('available','running','scheduled','retryable')) IS NOT TRUE`
+	stopped = `(` + matches + ` AND j.state IN (` + enqueue.RunnableStatesSQL + `)) IS NOT TRUE`
 )
 
 const failStopped = `WITH candidates AS (

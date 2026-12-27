@@ -38,12 +38,7 @@ func migrationOptions(expectedMode string) migrate.Options {
 	if expectedMode == paymentstate.SettlementEvents {
 		verifyMode += " AND (" + verifyPublications + ")"
 	}
-	return migrate.WithReceiptVerification(migrate.Options{
-		Owner:           paymentstate.Owner,
-		Roles:           []string{"app", "worker"},
-		Base:            migrate.Input{FS: migrationFiles, VerifySQL: verifySQL},
-		Extra:           []migrate.Input{{FS: files, VerifySQL: verifyMode}},
-		River:           jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL},
-	})
+	opts := jobsmigrate.AppProducer(paymentstate.Owner, migrate.Input{FS: migrationFiles, VerifySQL: verifySQL})
+	opts.Extra = []migrate.Input{{FS: files, VerifySQL: verifyMode}}
+	return migrate.WithReceiptVerification(opts)
 }

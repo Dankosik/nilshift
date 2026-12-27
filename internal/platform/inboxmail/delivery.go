@@ -163,7 +163,7 @@ func checkDuplicateDelivery(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spe
 func verifyDeliveryJob(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) error {
 	const query = "SELECT " + deliveryIdentitySQL + `, d.status <> 'pending' OR (
 			SELECT CASE
-				WHEN bool_or(j.state IN ('available','running','scheduled','retryable')) THEN true
+				WHEN bool_or(j.state IN (` + enqueue.RunnableStatesSQL + `)) THEN true
 				WHEN bool_and(j.state IN ('completed','cancelled','discarded')) THEN false
 			END
 			FROM app.river_job j
