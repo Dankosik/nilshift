@@ -9,15 +9,9 @@ import (
 	"example.com/backend/examples/invitations/internal/access"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/budget"
 )
 
-const (
-	readTimeout   = 450 * time.Millisecond
-	writeTimeout  = 1350 * time.Millisecond
-	commitReserve = 550 * time.Millisecond
-	WriteReserve  = commitReserve + budget.CallerReserve
-)
+const readTimeout = 450 * time.Millisecond
 
 type Invitations struct {
 	DB                 *pgxpool.Pool

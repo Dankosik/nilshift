@@ -3,7 +3,6 @@ package invitationsrpc
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -43,7 +42,7 @@ func NewHandler(teamID string, inv svc.Invitations) (*Handler, error) {
 }
 
 func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, opened *svc.OpenedInvitations) (*peer.Server, error) {
-	if err := validateRPCWriteTimeout(cfg.Server.TimeoutMillis); err != nil {
+	if err := svc.Writes().ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
 		return nil, err
 	}
 	handler, err := NewHandler(cfg.TeamID, opened.Service())
@@ -68,13 +67,6 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, ope
 	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
 		return guard.Ready(ctx) == nil && opened.Ready(ctx)
 	}))
-}
-
-func validateRPCWriteTimeout(ms int64) error {
-	if svc.Writes().ValidateTimeout(ms) != nil {
-		return fmt.Errorf("invitations RPC TimeoutMillis must exceed %d ms", svc.Writes().Reserve().Milliseconds())
-	}
-	return nil
 }
 
 func (h *Handler) authorize(ctx context.Context, action svc.Action) (svc.Actor, error) {
