@@ -49,11 +49,11 @@ AND EXISTS (
         AND pg_get_indexdef(indexrelid, 1, false) = 'issuer'
         AND pg_get_indexdef(indexrelid, 2, false) = 'client_id'
         AND pg_get_indexdef(indexrelid, 3, false) = 'sid')
-AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attnum) = ARRAY[
-        'cookie_hash bytea','account_id uuid','issuer text','client_id text','subject text','sid text',
-        'idle_until timestamp with time zone','absolute_until timestamp with time zone'] AND bool_and(attnotnull)
+AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLATE "C") = ARRAY[
+        'absolute_until timestamp with time zone','account_id uuid','client_id text','cookie_hash bytea',
+        'idle_until timestamp with time zone','issuer text','sid text','subject text']
     FROM pg_catalog.pg_attribute
-    WHERE attrelid = 'app.identity_sessions'::regclass AND attnum > 0 AND NOT attisdropped)
+    WHERE attrelid = 'app.identity_sessions'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
 AND bool_or(NOT worker) AND bool_and(scoped
     AND NOT has_table_privilege(login, 'app.identity_sessions', 'TRUNCATE,TRIGGER,MAINTAIN')
     AND NOT has_any_column_privilege(login, 'app.identity_sessions', 'REFERENCES')
@@ -77,11 +77,14 @@ AND EXISTS (
     SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.inbox_quarantine'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
         AND pg_get_constraintdef(oid) = 'PRIMARY KEY (quarantine_id)')
-AND EXISTS (
-    SELECT FROM pg_catalog.pg_attribute
-    JOIN pg_catalog.pg_attrdef ON adrelid = attrelid AND adnum = attnum
-    WHERE attrelid = 'app.inbox'::regclass AND attname = 'applied_at' AND NOT attisdropped
-        AND attnotnull AND atttypid = 'timestamptz'::regtype AND pg_get_expr(adbin, adrelid) = 'clock_timestamp()')
+AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLATE "C") = ARRAY[
+        'applied_at timestamp with time zone','ce_causationid text','ce_dataschema text','ce_entityrevision bigint',
+        'ce_source text','ce_subject text','ce_time_raw text','ce_type text','event_id uuid','logical_consumer text',
+        'payload_sha256 text','stream text','stream_generation text','stream_sequence bigint','subject text']
+        AND bool_and(pg_get_expr(adbin, adrelid) = 'clock_timestamp()') FILTER (WHERE attname = 'applied_at')
+    FROM pg_catalog.pg_attribute
+    LEFT JOIN pg_catalog.pg_attrdef ON adrelid = attrelid AND adnum = attnum
+    WHERE attrelid = 'app.inbox'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
 AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attnum) = ARRAY[
         'quarantine_id uuid','logical_consumer text','stream text','stream_generation text','stream_sequence bigint',
         'subject text','original_headers bytea','original_payload bytea','payload_sha256 text','event_id uuid',
