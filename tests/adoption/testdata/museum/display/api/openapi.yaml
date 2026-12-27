@@ -1,0 +1,34 @@
+openapi: 3.0.3
+info: { title: Exhibition cards, version: 1.0.0 }
+paths:
+  /v1/public/{museum}/exhibitions/{id}/{locale}:
+    get:
+      operationId: Card
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid, x-go-type: string } }
+        - { name: locale, in: path, required: true, schema: { type: string, pattern: '^[a-z]{2}$' } }
+        - { name: museum, in: path, required: true, schema: { type: string, format: uuid, x-go-type: string } }
+      responses:
+        '200':
+          description: Published title, possibly stale
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [title]
+                properties:
+                  title: { type: string }
+        default: { $ref: '#/components/responses/Failure' }
+components:
+  responses:
+    Failure:
+      description: Request refused, dependency unavailable or outcome unknown
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [status, code, title]
+            properties:
+              status: { type: integer }
+              code: { type: string }
+              title: { type: string }

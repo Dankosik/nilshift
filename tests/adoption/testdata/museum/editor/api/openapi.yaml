@@ -1,0 +1,73 @@
+openapi: 3.0.3
+info: { title: Exhibition editing, version: 1.0.0 }
+paths:
+  /v1/exhibitions/{id}/titles/{locale}/rename:
+    post:
+      operationId: Rename
+      security: [{ bearerAuth: [titles:edit] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid, x-go-type: string } }
+        - { name: locale, in: path, required: true, schema: { type: string, pattern: '^[a-z]{2}$' } }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, pattern: '^"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Title' }
+      responses:
+        '200':
+          description: The original decision. Read the linked resource for its current title.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [change, revision, href]
+                properties:
+                  change: { type: string, format: uuid, x-go-type: string }
+                  revision: { type: integer, format: int64 }
+                  href: { type: string }
+        '409': { $ref: '#/components/responses/Failure' }
+        '422': { $ref: '#/components/responses/Failure' }
+        default: { $ref: '#/components/responses/Failure' }
+  /v1/exhibitions/{id}/titles/{locale}:
+    get:
+      operationId: Current
+      security: [{ bearerAuth: [titles:edit] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid, x-go-type: string } }
+        - { name: locale, in: path, required: true, schema: { type: string, pattern: '^[a-z]{2}$' } }
+      responses:
+        '200':
+          description: Current review copy on the primary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Title' }
+        default: { $ref: '#/components/responses/Failure' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: openIdConnect
+      openIdConnectUrl: https://login.museum.test/.well-known/openid-configuration
+  schemas:
+    Title:
+      type: object
+      additionalProperties: false
+      required: [title, revision]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 160 }
+        revision: { type: integer, format: int64, minimum: 1 }
+  responses:
+    Failure:
+      description: Request refused, dependency unavailable or outcome unknown
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [status, code, title]
+            properties:
+              status: { type: integer }
+              code: { type: string }
+              title: { type: string }

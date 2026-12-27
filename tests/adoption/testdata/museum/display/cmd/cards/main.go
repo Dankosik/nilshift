@@ -1,0 +1,17 @@
+package main
+
+import (
+	"net/http"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.org/museum/display"
+	"example.org/museum/internal/platform/pgapi"
+	"example.org/museum/internal/platform/proc"
+)
+
+func main() {
+	pgapi.HTTPS(display.Profile, func(mux *http.ServeMux, pool *pgxpool.Pool, c display.Config, life *proc.Scope) error {
+		return display.Mount(mux, pool, c, life, nil)
+	})
+}
