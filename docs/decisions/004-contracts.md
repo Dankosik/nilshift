@@ -23,7 +23,13 @@ Keep wire contracts next to the service that owns them—**OpenAPI** specificati
 * **API subsets.** A portal publishes only the operations it serves. Generate bindings for that subset and match its policy exactly. Check that an owner-only route stays unreachable even to an authorized portal caller.
 * **Write uncertainty.** Distinguish a local failure before dispatch from a failure after dispatch. Only a documented rejection from the authenticated owner can establish that a dispatched command had no effect. A broken connection, malformed reply or unrecognized status leaves the outcome unknown.
 
-### Browser key rotation and delegation failures
+### Browser sessions and delegation failures
+
+Browser sign-in requires a provider that issues a session identifier in ID tokens and assigns a fresh identifier after logout. Register session-specific Back-Channel Logout with explicitly typed logout tokens. A subject alone cannot select a single device. Applications that require an API scope check it at sign-in and enforce current account access locally on every protected request. Established sessions survive a provider outage on running replicas. Starting a new replica still requires discovery and signing keys.
+
+Session creation and logout serialize per issuer, client and provider session. Logout atomically removes matching sessions and records the revocation even when the first login is still in flight. A delayed callback must pass both the revocation check and the original attempt deadline before it can replace a session. This does not cancel requests that already passed authorization.
+
+Keep clocks synchronized. All replicas must cover the longest outstanding login attempt plus the clock skew between replicas when retaining revocations. Drain outstanding attempts before shortening that window. Apply the additive database migration first and switch login and logout traffic together after draining old writers. Older writers do not enforce recorded revocations. During a rollback, keep the expanded schema and suspend those flows until every writer can enforce revocation again.
 
 Each browser replica needs one active key to issue login and logout cookies. During rotation, make the new key readable on every replica before switching issuance. Keep the old key for reading until the last attempt issued with it has expired. Established sessions survive key retirement because they use separate database handles.
 

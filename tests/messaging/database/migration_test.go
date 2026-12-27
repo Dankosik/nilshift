@@ -438,6 +438,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	sql(t, worker, "SELECT * FROM app.inbox")
 	deny(t, worker, "SELECT * FROM app.request_receipt")
 	deny(t, worker, "SELECT * FROM app.identity_sessions")
+	deny(t, worker, "SELECT * FROM app.identity_session_revocations")
 	deny(t, app, "SELECT * FROM app.inbox")
 	deny(t, app, "DELETE FROM app.request_receipt")
 
@@ -492,6 +493,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	}
 	for _, drift := range []struct{ breakSQL, repairSQL string }{
 		{"ALTER TABLE app.identity_sessions ALTER COLUMN sid DROP NOT NULL", "ALTER TABLE app.identity_sessions ALTER COLUMN sid SET NOT NULL"},
+		{"ALTER TABLE app.identity_session_revocations ALTER COLUMN expires_at DROP NOT NULL", "ALTER TABLE app.identity_session_revocations ALTER COLUMN expires_at SET NOT NULL"},
 		{"ALTER TABLE app.inbox RENAME COLUMN ce_source TO source", "ALTER TABLE app.inbox RENAME COLUMN source TO ce_source"},
 		{"ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT", "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at SET DEFAULT clock_timestamp()"},
 		{"ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey, ADD PRIMARY KEY (tenant_id, operation, idempotency_key)", "ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey, ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)"},
@@ -513,6 +515,7 @@ func TestPlatformSnapshots(t *testing.T) {
 		sql(t, admin, drift.repairSQL)
 	}
 	sql(t, admin, "ALTER TABLE app.identity_sessions ADD COLUMN device_label text")
+	sql(t, admin, "ALTER TABLE app.identity_session_revocations ADD COLUMN reason text")
 	if n, err := migrate.Run(t.Context(), o); n != 0 || err != nil {
 		t.Fatalf("repeat: applied=%d err=%v", n, err)
 	}

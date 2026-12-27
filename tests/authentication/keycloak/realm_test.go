@@ -217,7 +217,10 @@ func start(t *testing.T, app http.Handler) *realm {
 	k.Client().Timeout = 10 * time.Second
 	admin := oauth2.Config{
 		ClientID: "admin-cli",
-		Endpoint: oauth2.Endpoint{TokenURL: k.URL + "/realms/master/protocol/openid-connect/token", AuthStyle: oauth2.AuthStyleInParams},
+		Endpoint: oauth2.Endpoint{
+			TokenURL:  k.URL + "/realms/master/protocol/openid-connect/token",
+			AuthStyle: oauth2.AuthStyleInParams,
+		},
 	}
 	ctx := context.WithValue(t.Context(), oauth2.HTTPClient, k.Client())
 	token, err := admin.PasswordCredentialsToken(ctx, "admin", adminPass)
