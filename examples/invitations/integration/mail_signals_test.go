@@ -16,13 +16,11 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"example.com/backend/examples/invitations/jobs/prepare"
 	"example.com/backend/examples/invitations/jobs/producer"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/mail/resendworker"
-	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -165,14 +163,12 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 		return invID, createInvitationWithMail(tb, ctx, appPool, admin, enqueueMail, invID, recipient)
 	}
 
-	var snapshot map[string]metricdata.Metrics
 	runWorkerUntil := func(tb *testing.T, cond string, args ...any) {
 		tb.Helper()
 		done, errFn, stopRun := startBackground(tb, ctx, func(runCtx context.Context) error {
 			return mailWorker.Run(runCtx, workerPool, workerClient, 2, 2*time.Second)
 		})
 		awaitSQLOrDone(tb, ctx, admin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
-		snapshot = oteltest.CollectMetrics(tb, reader)
 		check(tb, stopRun())
 	}
 
@@ -286,29 +282,6 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 	t.Run("quotas_preserve_the_last_attempt_and_remain_visible", func(t *testing.T) {
 		logs := captureLogs(t)
 		spans := oteltest.RecordSpans(t)
-		gauge := func(name, kind string) int64 {
-			t.Helper()
-			g, ok := snapshot[name].Data.(metricdata.Gauge[int64])
-			if ok {
-				for _, p := range g.DataPoints {
-					if k, _ := p.Attributes.Value("limit_kind"); k.AsString() == kind {
-						return p.Value
-					}
-				}
-			}
-			t.Fatalf("missing %s for %s", name, kind)
-			return 0
-		}
-		resume := func(id string, attempts int64, want bool) {
-			t.Helper()
-			check(t, postgres.Transact(ctx, workerPool, func(tx pgx.Tx) error {
-				resumed, err := mailworker.ResumeQuotaTx(ctx, tx, id, attempts)
-				if err == nil && resumed != want {
-					t.Errorf("resumed=%v, want %v on recorded attempt %d", resumed, want, attempts)
-				}
-				return err
-			}))
-		}
 		snoozed := jobAttemptKey{queue: "mail", kind: "mail_send_v1", outcome: "snoozed", exhausted: "false"}
 		before := collectJobAttempts(t, reader)[snoozed]
 		block := func(name, delay, code string) string {
@@ -361,51 +334,22 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 			!strings.Contains(out, `"limit_kind":"daily_quota"`) || !strings.Contains(out, `"limit_kind":"monthly_quota"`) {
 			t.Fatalf("unexpected quota diagnostics with %d attempts", attempts)
 		}
-		var earliest time.Time
-		check(t, admin.QueryRow(ctx, "SELECT send_by FROM app.mail_deliveries WHERE delivery_id=$1", held).Scan(&earliest))
-		if gauge("mail_quota_blocked_deliveries", "daily_quota") != 2 || gauge("mail_quota_blocked_deliveries", "monthly_quota") != 1 ||
-			gauge("mail_quota_at_risk_deliveries", "daily_quota") < 1 || gauge("mail_quota_earliest_send_by_timestamp_seconds", "daily_quota") != earliest.Unix() {
-			t.Fatal("quota backlog did not survive a worker restart")
-		}
-		resume(held, 1, false)
-		_, err := admin.Exec(ctx, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE args->>'delivery_id'=$1", held)
+		_, err := admin.Exec(ctx, "UPDATE app.invitations SET access_revoked=true WHERE id=(SELECT source_id FROM app.mail_deliveries WHERE delivery_id=$1)", monthly)
 		check(t, err)
-		runWorkerUntil(t, `SELECT state='scheduled' OR finalized_at IS NOT NULL FROM app.river_job WHERE args->>'delivery_id'=$1`, held)
-		if mailSrv.callsFor(held) != 1 {
-			t.Fatal("an early claim bypassed a persisted quota wait")
-		}
-		expect(t, roConn, `SELECT status='pending' AND attempt_count=1 AND job_attempt=0 AND job_state='scheduled'
-			FROM diagnostics.mail_backlog WHERE delivery_id=$1`, held)
-		resume(daily, 1, true)
-		resume(daily, 1, false)
-		mailSrv.queue(daily, stubMailAction{status: 429, errorName: "daily_quota_exceeded"})
-		runWorkerUntil(t, `SELECT job_state='scheduled' AND attempt_count=2 AND job_attempt=0
-			FROM diagnostics.mail_backlog WHERE delivery_id=$1`, daily)
-		resume(daily, 1, false)
-		resume(daily, 2, true)
-		_, err = admin.Exec(ctx, "UPDATE app.river_job SET scheduled_at=now()+interval '10 minutes' WHERE args->>'delivery_id'=$1", held)
-		check(t, err)
-		runWorkerUntil(t, `SELECT d.status='sent' AND d.attempt_count=3 AND d.last_error_code IS NULL
-			AND j.state='completed' AND j.attempt=1 FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, daily)
-		if gauge("mail_quota_at_risk_deliveries", "daily_quota") != 1 {
-			t.Fatal("an earlier River schedule hid the provider hold through expiry")
-		}
-		resume(daily, 3, false)
-		_, err = admin.Exec(ctx, "UPDATE app.invitations SET access_revoked=true WHERE id=(SELECT source_id FROM app.mail_deliveries WHERE delivery_id=$1)", monthly)
-		check(t, err)
-		resume(monthly, 1, true)
-		runWorkerUntil(t, "SELECT status='cancelled' AND last_error_code='revoked' FROM app.mail_deliveries WHERE delivery_id=$1", monthly)
 		_, err = admin.Exec(ctx, "UPDATE app.mail_deliveries SET send_by=now() WHERE delivery_id=$1", held)
 		check(t, err)
-		resume(held, 1, false)
-		_, err = admin.Exec(ctx, "UPDATE app.river_job SET state='available', scheduled_at=now() WHERE args->>'delivery_id'=$1", held)
+		_, err = admin.Exec(ctx, `UPDATE app.river_job SET state='available', scheduled_at=now()
+			WHERE args->>'delivery_id' IN ($1,$2,$3)`, daily, monthly, held)
 		check(t, err)
-		runWorkerUntil(t, "SELECT status='cancelled' AND last_error_code='expired' FROM app.mail_deliveries WHERE delivery_id=$1", held)
-		if mailSrv.callsFor(daily) != 3 || mailSrv.callsFor(monthly) != 1 || mailSrv.callsFor(held) != 1 {
-			t.Fatal("resumption changed the delivery identity or bypassed revocation or expiry")
-		}
-		if gauge("mail_quota_blocked_deliveries", "daily_quota") != 0 || gauge("mail_quota_blocked_deliveries", "monthly_quota") != 0 {
-			t.Fatal("completed or cancelled deliveries still counted as blocked")
+		runWorkerUntil(t, `SELECT count(*)=3 AND bool_and(j.state='completed' AND j.attempt=1 AND
+			CASE d.delivery_id
+				WHEN $1 THEN d.status='sent' AND d.attempt_count=2 AND d.last_error_code IS NULL
+				WHEN $2 THEN d.status='cancelled' AND d.last_error_code='revoked'
+				WHEN $3 THEN d.status='cancelled' AND d.last_error_code='expired'
+			END) FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
+			WHERE d.delivery_id IN ($1,$2,$3)`, daily, monthly, held)
+		if mailSrv.callsFor(daily) != 2 || mailSrv.callsFor(monthly) != 1 || mailSrv.callsFor(held) != 1 {
+			t.Fatal("early retry changed the delivery identity or bypassed revocation or expiry")
 		}
 	})
 

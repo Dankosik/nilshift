@@ -23,7 +23,7 @@ func TestQuotaWakeHonorsProviderAndDeliveryWindow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			deadline := now.Add(tc.remaining)
-			wake := quotaWake(now, deadline, &mail.RateLimitError{QuotaResetAt: reset, RetryAfter: tc.delay})
+			wake := resetWake(now, deadline, &mail.RateLimitError{QuotaResetAt: reset, RetryAfter: tc.delay})
 			if tc.remaining == tc.floor {
 				if !wake.Equal(deadline) {
 					t.Fatalf("expiry wake at %v, want %v", wake, deadline)
@@ -39,7 +39,7 @@ func TestQuotaWakeHonorsProviderAndDeliveryWindow(t *testing.T) {
 
 func TestDeliveryAttemptExpiry(t *testing.T) {
 	deadline := time.Unix(1_000, 0)
-	attempt := deliveryAttempt{localSendBy: deadline}
+	attempt := deliveryRow{localSendBy: deadline}
 	if attempt.expiredAt(deadline.Add(-time.Nanosecond)) {
 		t.Fatal("delivery expired before its deadline")
 	}
@@ -69,8 +69,8 @@ func TestReadyDeliverySendDeadline(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ready := readyDelivery{
-				attempt:  deliveryAttempt{localSendBy: now.Add(tc.delivery)},
-				prepared: Prepared{}.LimitSendDeadline(tc.prepared),
+				deliveryRow: deliveryRow{localSendBy: now.Add(tc.delivery)},
+				prepared:    Prepared{}.LimitSendDeadline(tc.prepared),
 			}
 			deadline, ok := ready.deadlineForSend(now, tc.sendTimeout)
 			if ok != !tc.want.IsZero() || !deadline.Equal(tc.want) {

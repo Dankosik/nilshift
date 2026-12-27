@@ -24,12 +24,12 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 	if w == nil {
 		return jobs.ErrRegistry
 	}
-	return jobs.RunWithPool(ctx, w.Pool, func(startup context.Context, _ *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-		return Assemble(startup, w, maxWorkers, life, checkSource, register)
+	return jobs.RunWithPool(ctx, w.Pool, func(startup context.Context, _ *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+		return Assemble(startup, w, maxWorkers, checkSource, register)
 	})
 }
 
-func Assemble(ctx context.Context, w *Worker, maxWorkers int, life *proc.Scope, checkSource func(context.Context, *pgxpool.Pool) error, register func(context.Context, *jobs.Registry, int) error) (*jobs.Registry, error) {
+func Assemble(ctx context.Context, w *Worker, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error, register func(context.Context, *jobs.Registry, int) error) (*jobs.Registry, error) {
 	count, err := ResolveWorkerCount(maxWorkers)
 	if err != nil {
 		return nil, err
@@ -55,13 +55,6 @@ func Assemble(ctx context.Context, w *Worker, maxWorkers int, life *proc.Scope, 
 		if err := register(ctx, r, count); err != nil {
 			return nil, err
 		}
-	}
-	stop, err := ObserveQuotaBacklog(w.readQuotaBacklog)
-	if err != nil {
-		return nil, err
-	}
-	if err := life.OwnClose(stop); err != nil {
-		return nil, err
 	}
 	return r, nil
 }
