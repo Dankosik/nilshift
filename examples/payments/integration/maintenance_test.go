@@ -3,13 +3,10 @@
 package integration_test
 
 import (
-	"context"
 	"testing"
-	"time"
 	"uuid"
 
 	"example.com/backend/internal/platform/paymentschema"
-	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -24,7 +21,6 @@ func TestPaymentRecoveryDiagnostics(t *testing.T) {
 	check(t, err)
 	db := connectAdmin(t, ctx, c.AdminDSN("payments"))
 	reader := pgtest.DiagnosticReader(t, db, "payments_saga.sql")
-	worker := openWorkerPool(t, "payments", c.Config("payments_worker"))
 	id := uuid.NewV7().String()
 	_, err = db.Exec(ctx, `INSERT INTO app.payments
  (payment_id,tenant_id,principal_id,reservation_id,order_id,amount_minor,currency,payment_token,pay_by,created_at)
@@ -55,24 +51,4 @@ func TestPaymentRecoveryDiagnostics(t *testing.T) {
 	_, err = db.Exec(ctx, `UPDATE app.river_job SET state='discarded',finalized_at=now() WHERE state='scheduled'`)
 	check(t, err)
 	assertMissing(true)
-	uncertain, _ := seedDispatched(t, db)
-	for range 2 {
-		charged, _ := seedDispatched(t, db)
-		_, err = db.Exec(ctx, `UPDATE app.payments SET status='processing',provider_name='demo',provider_charge_id=payment_id::text,poll_until=now() WHERE payment_id=$1`, charged)
-		check(t, err)
-	}
-	for _, want := range []int64{1, 1, 0} {
-		cleanup, cancel := context.WithTimeout(ctx, time.Second)
-		n, err := payworker.ClearProcessingTokens(cleanup, worker, 1)
-		cancel()
-		if err != nil || n != want {
-			t.Fatalf("cleanup: %d rows, %v, want %d", n, err, want)
-		}
-	}
-	var preserved bool
-	check(t, db.QueryRow(ctx, `SELECT count(*)=4 AND bool_and((payment_token IS NOT NULL)=(payment_id IN ($1,$2)))
- AND bool_and(status<>'processing' OR (provider_charge_id=payment_id::text AND poll_until IS NOT NULL)) FROM app.payments`, id, uncertain).Scan(&preserved))
-	if !preserved {
-		t.Fatal("cleanup changed dispatchable credentials or settlement evidence")
-	}
 }

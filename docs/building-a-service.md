@@ -232,7 +232,9 @@ Give the business fact its own unique key because different notifications can pr
 
 ### Call a provider
 
-For one payment per reservation, the product supplies the authoritative amount, currency, reservation and consequence of settlement. Keep one decision across worker replies, inquiries and signed notifications. An empty lookup cannot rule out a delayed sender. Hold conflicting evidence for review and keep the reservation until the outcome is established. Use the [Stripe profile](operations/stripe-test.md) only in test mode.
+For one payment per reservation, supply the authoritative amount, currency, reservation, deadline and payment token. A missing token rejects the command before acceptance. The platform records the terminal fact and any required publication together. Add the product consequence to that transaction when it shares the database.
+
+Use the generic executor for a provider that can look up an operation by its stable payment reference. Once dispatch is authorized, retries only request status. A lost response or empty lookup leaves the reservation held. Use a provider-specific executor when authorization needs multiple stages. Keep one settlement decision across replies, inquiries and signed notifications. Use the [Stripe profile](operations/stripe-test.md) only in test mode.
 
 For mail, decide whether acceptance by the provider is sufficient. [Tracking delivery to an individual recipient](operations/resend-delivery.md) ties the authorized attempt to a provider message using the send response or a matching signed event. Only the delivery event proves arrival at the recipient’s mail server. Keep permission to accept notifications separate from the ability to send. Reconcile outstanding evidence before retrying or declaring delivery.
 
