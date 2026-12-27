@@ -15,11 +15,6 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-const (
-	dbTime       = 500 * time.Millisecond
-	pageRequests = 3
-)
-
 type Config struct {
 	S3              s3store.Config `yaml:"S3"`
 	HistoryVerified bool           `yaml:"HistoryVerified"`
@@ -36,7 +31,7 @@ func Prepare(scope *proc.Scope, c Config) (*Prepared, error) {
 	if !c.HistoryVerified {
 		return nil, jobs.ErrConfig.Field("HistoryVerified", configerr.Required)
 	}
-	if c.S3.RequestTimeoutMillis >= (jobs.DefaultJobTimeout-2*dbTime).Milliseconds()/pageRequests {
+	if c.S3.RequestTimeoutMillis >= (jobs.DefaultJobTimeout-pageStateAndCursorBudget).Milliseconds()/pageRequests {
 		return nil, jobs.ErrConfig.Field("S3.RequestTimeoutMillis", configerr.Conflict)
 	}
 	store, err := s3store.New(c.S3)
@@ -46,7 +41,7 @@ func Prepare(scope *proc.Scope, c Config) (*Prepared, error) {
 	if err := scope.OwnClose(store.CloseIdleConnections); err != nil {
 		return nil, err
 	}
-	return &Prepared{store: store, deleting: c.DeleteVersions, pageBudget: pageRequests*store.RequestTimeout() + 2*dbTime}, nil
+	return &Prepared{store: store, deleting: c.DeleteVersions, pageBudget: pageBudget(store.RequestTimeout())}, nil
 }
 
 func (p *Prepared) Open(ctx context.Context, pool *pgxpool.Pool, policy Policy) (*Reconciler, error) {
@@ -74,7 +69,7 @@ func Register[T river.JobArgs](registry *jobs.Registry, queue string, w *Reconci
 			outcome = err.Error()
 		}
 		fields := []any{
-			"job_id", job.ID, "attempt", job.Attempt, "outcome", outcome,
+			"job_id", job.ID, "attempt", job.Attempt, "outcome", outcome, "cursor_table", w.policy.CursorTable.table(),
 			"deleting", w.prepared.deleting, "expired", report.Expired, "oldest_due_seconds", report.OldestDueSeconds,
 			"pages", report.Pages, "candidates", len(report.Candidates), "deleted", report.Deleted, "discrepancies", report.Discrepancies,
 			"complete", report.Complete, "last_complete", report.LastComplete,

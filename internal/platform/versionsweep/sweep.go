@@ -168,6 +168,16 @@ func (w *Reconciler) Run(ctx context.Context, pages int) (Report, error) {
 	return result, nil
 }
 
+const (
+	dbTime                   = 500 * time.Millisecond
+	pageRequests             = 3
+	pageStateAndCursorBudget = 2 * dbTime
+)
+
+func pageBudget(requestTimeout time.Duration) time.Duration {
+	return pageRequests*requestTimeout + pageStateAndCursorBudget
+}
+
 func (w *Reconciler) page(ctx context.Context, pos s3store.Version, result *Report) (pageStep, error) {
 	page, found, err := w.prepared.store.ListVersion(ctx, w.policy.Prefix, pos)
 	if err != nil {

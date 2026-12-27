@@ -317,13 +317,17 @@ func expectCleanupProgress(t *testing.T, logs string, jobID int64, attempt int, 
 	matches := 0
 	for line := range strings.SplitSeq(logs, "\n") {
 		var event struct {
-			Message string `json:"msg"`
-			JobID   int64  `json:"job_id"`
-			Attempt int    `json:"attempt"`
-			Outcome string `json:"outcome"`
+			Message     string `json:"msg"`
+			JobID       int64  `json:"job_id"`
+			Attempt     int    `json:"attempt"`
+			Outcome     string `json:"outcome"`
+			CursorTable string `json:"cursor_table"`
 		}
 		if json.Unmarshal([]byte(line), &event) == nil && event.Message == "version reconciliation" &&
 			event.JobID == jobID && event.Attempt == attempt && event.Outcome == outcome {
+			if event.CursorTable != "app.attachment_scan" {
+				t.Fatalf("cleanup progress event for job %d attempt %d did not identify the attachment cursor", jobID, attempt)
+			}
 			matches++
 		}
 	}
