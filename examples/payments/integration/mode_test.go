@@ -83,7 +83,7 @@ func TestPollingDeadlineUpgrade(t *testing.T) {
 	pgtest.AwaitSQLWhileRunning(t, db, proc, 5*time.Second, time.Millisecond, `SELECT EXISTS (
 		SELECT FROM pg_locks WHERE relation='app.payments'::regclass
 		AND mode='AccessExclusiveLock' AND NOT granted)`)
-	check(t, postgres.CheckPredicate(ctx, app, "SELECT count(payment_id)=4 FROM app.payments"))
+	check(t, postgres.CheckAccess(ctx, app, "SELECT count(payment_id)=4 FROM app.payments"))
 	if proc.Wait() == nil || strings.TrimSpace(proc.Stderr()) != "migration_failed" {
 		t.Fatalf("upgrade under a competing write: %q", proc.Output())
 	}

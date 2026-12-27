@@ -75,7 +75,7 @@ For example, an exhibition editor needs permission to change a reviewed title, r
 
 ### Choose what readiness promises
 
-List the operations that must remain available on each executable. An invitation API that mounts resend needs permission to update the sending limit. A creation-only interface can omit that check. Orders keeps serving saved responses when a new draft cannot be recorded, so its probe requires receipt lookup. Authorization still applies to every replay.
+List the operations that must remain available on each executable. An invitation API that mounts resend needs permission to update the sending limit. A creation-only interface can omit that check. Orders keeps serving saved responses even when the primary defaults to read-only transactions, so it accepts that primary and checks receipt lookup. A standby remains ineligible. Authorization still applies to every replay.
 
 Use the release migrator to verify the whole schema and grant policy. At startup, check the subset the executable uses, including result types, validated constraints for required values and any conflict targets needed by commands. Plan complex writes without executing them. Keep historical queue scans out of recurring probes.
 

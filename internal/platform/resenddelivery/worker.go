@@ -59,7 +59,7 @@ func (l Local) prepare(_ context.Context, c Config, life *proc.Scope) (jobs.Asse
 				return jobs.CheckAccessFor(check, pool, "webhook_ingest", "SELECT "+schema.WorkerAccessSQL)
 			})
 		}
-		return local.Assemble(ctx, pool, prepared, life)
+		return local.Assemble(ctx, pool, prepared)
 	}, nil
 }
 

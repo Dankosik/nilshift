@@ -73,7 +73,7 @@ func TestReadinessUnderDatabasePressure(t *testing.T) {
 		if held.Load() {
 			started <- struct{}{}
 		}
-		if err := postgres.CheckPredicate(ctx, pool, "SELECT EXISTS(SELECT id FROM app.effects WHERE id = 1)"); err != nil {
+		if err := postgres.CheckAccess(ctx, pool, "SELECT EXISTS(SELECT id FROM app.effects WHERE id = 1)"); err != nil {
 			return false
 		}
 		succeeded.Add(1)

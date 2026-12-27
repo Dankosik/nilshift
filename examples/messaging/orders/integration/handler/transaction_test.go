@@ -17,6 +17,7 @@ import (
 	"example.com/backend/examples/messaging/orders/internal/repository"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -82,6 +83,7 @@ func TestOrdersCommitLoss(t *testing.T) {
 		Intent: repository.Intent{ProductID: product, Quantity: 1, AmountMinor: 100, Currency: "USD", OfferRevision: 7},
 	}
 	gate := cluster.Gate(t, "orders_app")
+	metrics := oteltest.RecordMetrics(t)
 	first := &draftTrace{holdCommit: gate.Hold}
 	writer := store(gate.Config, first)
 	writeCtx, cancelWrite := context.WithCancel(ctx)
@@ -130,5 +132,12 @@ func TestOrdersCommitLoss(t *testing.T) {
 	check(t, observer.QueryRow(ctx, query, req.Key).Scan(&after, &drafts, &receipts, &jobs))
 	if after != saved || drafts != 1 || receipts != 1 || jobs != 2 {
 		t.Fatal("replay changed the decision or repeated a write")
+	}
+	points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, metrics), "db_commit_outcomes_total")
+	if len(points) != 1 || points[0].Value != 1 {
+		t.Fatalf("commit outcomes = %v, want exactly one lost reply", points)
+	}
+	if outcome, _ := points[0].Attributes.Value("db.outcome"); outcome.AsString() != "outcome_unknown" {
+		t.Fatalf("lost COMMIT reply recorded as %q", outcome.AsString())
 	}
 }
