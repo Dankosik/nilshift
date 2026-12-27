@@ -6,7 +6,6 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -18,7 +17,6 @@ import (
 	"github.com/aws/smithy-go/logging"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
-	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
@@ -56,9 +54,8 @@ func (Store) GoString() string      { return "s3store.Store{[redacted]}" }
 func (*Store) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Store, error) {
-	u, err := url.Parse(cfg.Endpoint)
-	if err != nil || u.Scheme != "https" || u.User != nil || !endpoint.ValidURLHost(u) ||
-		strings.ContainsAny(cfg.Endpoint, "?#") || (u.Path != "" && u.Path != "/") {
+	u, err := httpclient.ParseBaseURL(cfg.Endpoint)
+	if err != nil || (u.Path != "" && u.Path != "/") {
 		return nil, ErrConfig.Field("Endpoint", configerr.Invalid)
 	}
 	if !smithyhttp.ValidHostLabel(cfg.Region) || strings.Trim(cfg.Region, "-") != cfg.Region {
