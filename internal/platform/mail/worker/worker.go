@@ -99,16 +99,11 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) err
 	if err != nil {
 		return w.finishPreparation(ctx, job, delivery.ID, prepDecision{action: prepFailRender})
 	}
-	now := time.Now()
-	window := ready.prepared.sendDeadline
-	if ready.attempt.expiredAt(now) || !window.IsZero() && !now.Before(window) {
+	deadline, ok := ready.deadlineForSend(time.Now(), w.SendTimeout)
+	if !ok {
 		return w.finishPreparation(ctx, job, delivery.ID, prepDecision{action: prepCancel, cancelReason: expiredReason})
 	}
-	timeout := cmp.Or(w.SendTimeout, mail.DefaultSendTimeout)
-	if !window.IsZero() {
-		timeout = min(timeout, window.Sub(now), ready.attempt.sendDeadline.Sub(now))
-	}
-	sendCtx, cancel := context.WithDeadline(ctx, now.Add(timeout))
+	sendCtx, cancel := context.WithDeadline(ctx, deadline)
 	receipt, sendErr := w.Sender.Send(sendCtx, msg)
 	cancel()
 	if sendErr == nil {
@@ -128,18 +123,33 @@ func (*Worker) NextRetry(job *river.Job[mailenqueue.Args]) time.Time {
 }
 
 type deliveryAttempt struct {
-	delivery     Delivery
-	dbSendBy     time.Time
-	sendDeadline time.Time
+	delivery         Delivery
+	dbSendBy         time.Time
+	deliveryDeadline time.Time
 }
 
 func (a deliveryAttempt) expiredAt(now time.Time) bool {
-	return !now.Before(a.sendDeadline)
+	return !now.Before(a.deliveryDeadline)
 }
 
 type readyDelivery struct {
 	attempt  deliveryAttempt
 	prepared Prepared
+}
+
+func (r readyDelivery) deadlineForSend(now time.Time, timeout time.Duration) (time.Time, bool) {
+	if r.attempt.expiredAt(now) {
+		return time.Time{}, false
+	}
+	timeout = cmp.Or(timeout, mail.DefaultSendTimeout)
+	preparedDeadline := r.prepared.preparedDeadline
+	if preparedDeadline.IsZero() {
+		return now.Add(timeout), true
+	}
+	if !now.Before(preparedDeadline) {
+		return time.Time{}, false
+	}
+	return now.Add(min(timeout, preparedDeadline.Sub(now), r.attempt.deliveryDeadline.Sub(now))), true
 }
 
 type deliveryRow struct {
@@ -390,7 +400,7 @@ func loadDelivery(ctx context.Context, db rowQuerier, id string, lock bool) (del
 		return deliveryRow{}, err
 	}
 	return deliveryRow{
-		attempt: deliveryAttempt{delivery: delivery, dbSendBy: sendBy, sendDeadline: queryStart.Add(sendBy.Sub(dbStatementStart))},
+		attempt: deliveryAttempt{delivery: delivery, dbSendBy: sendBy, deliveryDeadline: queryStart.Add(sendBy.Sub(dbStatementStart))},
 		status:  status,
 	}, nil
 }

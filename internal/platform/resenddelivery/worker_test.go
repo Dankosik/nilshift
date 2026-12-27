@@ -51,4 +51,14 @@ func TestLookupNeedsSeparateCredentialsBeforeDatabaseAccess(t *testing.T) {
 	if err := local.Run(t.Context(), pool, cfg); !errors.Is(err, checkAccess) {
 		t.Fatalf("separate lookup credential rejected: %v", err)
 	}
+	cfg.LookupCAFile = dir + "/missing-ca"
+	err = local.Run(t.Context(), pool, cfg)
+	if detail, ok := configerr.Details(err); !ok || detail.Field != "LookupCAFile" || detail.Reason != configerr.Conflict {
+		t.Fatalf("lookup CA override without a URL: %v", err)
+	}
+	cfg.LookupBaseURL = "https://lookup.example.test"
+	err = local.Run(t.Context(), pool, cfg)
+	if detail, ok := configerr.Details(err); !ok || detail.Field != "CAFile" {
+		t.Fatalf("lookup CA file was not checked: %v", err)
+	}
 }

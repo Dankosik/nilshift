@@ -27,8 +27,24 @@ type Config struct {
 	LookupAPIKeyFile    string            `yaml:"LookupAPIKeyFile"`
 	LookupBaseURL       string            `yaml:"LookupBaseURL"`
 	LookupCAFile        string            `yaml:"LookupCAFile"`
-	tracker             Tracker
-	sender              *resend.Client
+}
+
+func (c Config) lookupConfig() (resend.Config, error) {
+	if c.LookupAPIKeyFile == "" {
+		return resend.Config{}, jobs.ErrConfig.Field("LookupAPIKeyFile", configerr.Required)
+	}
+	if c.LookupAPIKeyFile == c.Mail.APIKeyFile {
+		return resend.Config{}, jobs.ErrConfig.Field("LookupAPIKeyFile", configerr.Conflict)
+	}
+	lookup := c.Mail
+	lookup.APIKeyFile = c.LookupAPIKeyFile
+	if c.LookupBaseURL != "" {
+		lookup.BaseURL = c.LookupBaseURL
+		lookup.CAFile = c.LookupCAFile
+	} else if c.LookupCAFile != "" {
+		return resend.Config{}, jobs.ErrConfig.Field("LookupCAFile", configerr.Conflict)
+	}
+	return lookup, nil
 }
 
 func (l Local) Main(owner, configFile string) {
@@ -36,65 +52,54 @@ func (l Local) Main(owner, configFile string) {
 		Owner: owner, ConfigFile: configFile,
 		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
 		Telemetry: func(c *Config) *telemetry.Config { return c.Telemetry },
-		Prepare:   l.prepare, Assemble: l.assemble,
+		Prepare:   l.prepare,
 	}.Main()
 }
 
 func (l Local) Run(ctx context.Context, pool *pgxpool.Pool, c Config) error {
-	return jobs.RunWithPool(ctx, pool, func(startup context.Context, life *proc.Scope) (*jobs.Registry, error) {
-		if err := l.prepare(startup, &c, life); err != nil {
+	return jobs.RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+		assemble, err := l.prepare(startup, c, life)
+		if err != nil {
 			return nil, err
 		}
-		return l.assemble(startup, pool, c, life)
+		return assemble(startup, pool, life)
 	})
 }
 
-func (l Local) prepare(_ context.Context, c *Config, life *proc.Scope) error {
+func (l Local) prepare(_ context.Context, c Config, life *proc.Scope) (jobs.Assemble, error) {
 	if l.CheckAccess == nil || l.PrepareTx == nil {
-		return jobs.ErrRegistry
+		return nil, jobs.ErrRegistry
 	}
 	recipients, err := c.Source.Open()
 	if err != nil {
 		if issue := resendhook.RecipientKeyFileConfigError(err, jobs.ErrConfig); issue != nil {
-			return issue
+			return nil, issue
 		}
-		return jobs.ErrConfig
+		return nil, jobs.ErrConfig
 	}
-	c.sender, err = c.Prepare(life)
+	prepared, err := c.Prepare(life)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if c.LookupAPIKeyFile == "" {
-		return jobs.ErrConfig.Field("LookupAPIKeyFile", configerr.Required)
-	}
-	if c.LookupAPIKeyFile == c.Mail.APIKeyFile {
-		return jobs.ErrConfig.Field("LookupAPIKeyFile", configerr.Conflict)
-	}
-	lookup := resendworker.Config{Mail: c.Mail}
-	lookup.Mail.APIKeyFile = c.LookupAPIKeyFile
-	if c.LookupBaseURL != "" {
-		lookup.Mail.BaseURL = c.LookupBaseURL
-		lookup.Mail.CAFile = c.LookupCAFile
-	} else if c.LookupCAFile != "" {
-		return jobs.ErrConfig.Field("LookupCAFile", configerr.Conflict)
-	}
-	reader, err := lookup.Prepare(life)
+	lookup, err := c.lookupConfig()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	c.tracker = Tracker{Recipients: recipients, Retrieve: reader.Retrieve}
-	return nil
-}
-
-func (l Local) assemble(ctx context.Context, pool *pgxpool.Pool, c Config, life *proc.Scope) (*jobs.Registry, error) {
-	local := c.tracker.Outgoing(l, c.sender)
-	local.Register = func(_ context.Context, r *jobs.Registry, count int) error {
-		jobs.Register(r, ingest.Queue, count, &subscriber{pool: pool, tracker: c.tracker})
-		return life.Require(func(check context.Context) error {
-			return jobs.CheckAccessFor(check, pool, "webhook_ingest", "SELECT "+schema.WorkerAccessSQL)
-		})
+	reader, err := resendworker.OpenClient(lookup, life)
+	if err != nil {
+		return nil, err
 	}
-	return local.Assemble(ctx, pool, c.sender, c.MaxWorkers, c.sender.Timeout(), life)
+	tracker := Tracker{Recipients: recipients, Retrieve: reader.Retrieve}
+	return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+		local := tracker.Outgoing(l, prepared.Sender)
+		local.Register = func(_ context.Context, r *jobs.Registry, count int) error {
+			jobs.Register(r, ingest.Queue, count, &subscriber{pool: pool, tracker: tracker})
+			return life.Require(func(check context.Context) error {
+				return jobs.CheckAccessFor(check, pool, "webhook_ingest", "SELECT "+schema.WorkerAccessSQL)
+			})
+		}
+		return local.Assemble(ctx, pool, prepared.Sender, prepared.WorkerCount, prepared.Sender.Timeout(), life)
+	}, nil
 }
 
 type subscriber struct {
@@ -132,11 +137,12 @@ func (s *subscriber) Work(ctx context.Context, job *river.Job[ingest.Args]) erro
 		mode = VerifyMissingBinding
 	}
 	observation, prepErr := prepareEvent(ctx, s.pool, s.tracker, receipt, mode)
-	if prepErr != nil && !errors.Is(prepErr, ErrProjection) {
+	unsupportedProjection := errors.Is(prepErr, ErrProjection)
+	if prepErr != nil && !unsupportedProjection {
 		return prepErr
 	}
 	return ingest.RunAttempt(ctx, s.pool, job, func(tx pgx.Tx) (ingest.Decision, error) {
-		if errors.Is(prepErr, ErrProjection) {
+		if unsupportedProjection {
 			return ingest.Blocked(ErrProjection.Error(), ""), nil
 		}
 		d, err := observation.Apply(ctx, tx)

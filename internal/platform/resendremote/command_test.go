@@ -61,8 +61,12 @@ func TestRemoteSourceLifetime(t *testing.T) {
 				return mailworker.Cancel("revoked"), nil
 			})
 			resources, err := proc.Assemble(func(life *proc.Scope) error {
-				if err := cmd.Prepare(t.Context(), &c, life); err != nil {
+				assemble, err := cmd.Prepare(t.Context(), c, life)
+				if err != nil {
 					return err
+				}
+				if assemble == nil {
+					t.Fatal("prepared command has no assembler")
 				}
 				if tc.failAfterOpen {
 					return jobs.ErrAccess

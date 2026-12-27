@@ -26,13 +26,13 @@ const (
 )
 
 type Prepared struct {
-	kind         preparedKind
-	to           string
-	replyTo      string
-	rendered     mailtemplate.Rendered
-	cancelReason string
-	retryErr     error
-	sendDeadline time.Time
+	kind             preparedKind
+	to               string
+	replyTo          string
+	rendered         mailtemplate.Rendered
+	cancelReason     string
+	retryErr         error
+	preparedDeadline time.Time
 }
 
 func Ready(to string, rendered mailtemplate.Rendered) Prepared {
@@ -49,8 +49,8 @@ func (p Prepared) WithReplyTo(replyTo string) Prepared {
 }
 
 func (p Prepared) WithSendDeadline(deadline time.Time) Prepared {
-	if !deadline.IsZero() && (p.sendDeadline.IsZero() || deadline.Before(p.sendDeadline)) {
-		p.sendDeadline = deadline
+	if !deadline.IsZero() && (p.preparedDeadline.IsZero() || deadline.Before(p.preparedDeadline)) {
+		p.preparedDeadline = deadline
 	}
 	return p
 }

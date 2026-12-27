@@ -173,11 +173,12 @@ func TestParcelMailOwnership(t *testing.T) {
 			cfg.Mail = sender
 			cfg.Source = resendremote.SourceConfig{Target: addr, ServerName: "server.test", TimeoutMillis: 1000}
 			cfg.WorkloadTLS = peertest.TLSFiles(dir, "dispatch.test")
-			return jobs.RunWithPool(ctx, pool, func(startup context.Context, life *proc.Scope) (*jobs.Registry, error) {
-				if err := cmd.Prepare(startup, &cfg, life); err != nil {
+			return jobs.RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+				assemble, err := cmd.Prepare(startup, cfg, life)
+				if err != nil {
 					return nil, err
 				}
-				return cmd.Assemble(startup, pool, cfg, life)
+				return assemble(startup, pool, life)
 			})
 		})
 		sql(t, admin, "DELETE FROM app.river_job WHERE state='completed'")

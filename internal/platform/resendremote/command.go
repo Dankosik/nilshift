@@ -23,8 +23,6 @@ type Config struct {
 	resendworker.Config `yaml:",inline"`
 	Source              SourceConfig `yaml:"Source"`
 	WorkloadTLS         rpctls.TLS   `yaml:"WorkloadTLS"`
-	worker              mailworker.Worker
-	conn                *grpc.ClientConn
 }
 
 type SourceConfig struct {
@@ -44,52 +42,50 @@ func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnI
 	if client == nil || prepare == nil {
 		return cmd
 	}
-	cmd.Prepare = func(ctx context.Context, c *Config, life *proc.Scope) error {
+	cmd.Prepare = func(ctx context.Context, c Config, life *proc.Scope) (jobs.Assemble, error) {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		source := c.Source
 		if source.TimeoutMillis < 100 || source.TimeoutMillis > mailworker.MaxPrepareTimeout.Milliseconds() {
-			return jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.OutOfRange)
+			return nil, jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.OutOfRange)
 		}
-		sender, err := c.Prepare(life)
+		prepared, err := c.Prepare(life)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		timeout := time.Duration(source.TimeoutMillis) * time.Millisecond
-		if mailworker.ValidateTimeouts(timeout, sender.Timeout()) != nil {
-			return jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.Conflict)
+		sendTimeout := prepared.Sender.Timeout()
+		if mailworker.ValidateTimeouts(timeout, sendTimeout) != nil {
+			return nil, jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.Conflict)
 		}
 		conn, err := rpcclient.ConnectWorkerTLS(peer, 64<<10,
 			rpcclient.Target{Target: source.Target, TimeoutMillis: source.TimeoutMillis},
 			c.WorkloadTLS, source.ServerName)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if err := life.OnClose(func(context.Context) error { return conn.Close() }); err != nil {
-			return errors.Join(err, conn.Close())
+			return nil, errors.Join(err, conn.Close())
 		}
 		remote := client(conn)
 		if any(remote) == nil {
-			return configerr.ErrAssembly
+			return nil, configerr.ErrAssembly
 		}
-		c.conn = conn
-		c.worker = mailworker.Worker{
-			Sender: sender, PrepareTimeout: timeout, SendTimeout: sender.Timeout(),
-			Source: mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
-				return prepare(ctx, remote, d)
-			}),
-		}
-		return nil
-	}
-	cmd.Assemble = func(ctx context.Context, pool *pgxpool.Pool, c Config, life *proc.Scope) (*jobs.Registry, error) {
-		c.worker.Pool = pool
-		r, err := mailworker.Assemble(ctx, &c.worker, c.MaxWorkers, life, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		r.Ready = func(probe context.Context) bool { return rpcclient.Ready(probe, c.conn) }
-		return r, nil
+		return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+			w := &mailworker.Worker{
+				Pool: pool, Sender: prepared.Sender, PrepareTimeout: timeout, SendTimeout: sendTimeout,
+				Source: mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
+					return prepare(ctx, remote, d)
+				}),
+			}
+			r, err := mailworker.Assemble(ctx, w, prepared.WorkerCount, life, nil, nil)
+			if err != nil {
+				return nil, err
+			}
+			r.Ready = func(probe context.Context) bool { return rpcclient.Ready(probe, conn) }
+			return r, nil
+		}, nil
 	}
 	return cmd
 }

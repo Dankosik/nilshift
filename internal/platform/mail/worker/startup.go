@@ -24,7 +24,7 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 	if w == nil {
 		return jobs.ErrRegistry
 	}
-	return jobs.RunWithPool(ctx, w.Pool, func(startup context.Context, life *proc.Scope) (*jobs.Registry, error) {
+	return jobs.RunWithPool(ctx, w.Pool, func(startup context.Context, _ *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
 		return Assemble(startup, w, maxWorkers, life, checkSource, register)
 	})
 }
@@ -60,8 +60,7 @@ func Assemble(ctx context.Context, w *Worker, maxWorkers int, life *proc.Scope, 
 	if err != nil {
 		return nil, err
 	}
-	if err := life.OnClose(func(context.Context) error { stop(); return nil }); err != nil {
-		stop()
+	if err := life.OwnClose(stop); err != nil {
 		return nil, err
 	}
 	return r, nil
