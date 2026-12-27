@@ -16,7 +16,6 @@ import (
 	"time"
 	"uuid"
 
-	striperelay "example.com/backend/examples/payments/events/stripe/relay"
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"

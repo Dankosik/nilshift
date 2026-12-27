@@ -10,7 +10,6 @@ import (
 	"example.com/backend/examples/payments/events/contract"
 	v1 "example.com/backend/examples/payments/events/gen/events/payments/v1"
 	"example.com/backend/internal/platform/event"
-
 	"example.com/backend/internal/platform/outbox/record"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/service/strict"
