@@ -25,6 +25,7 @@ import (
 	"example.com/backend/examples/inventory/internal/stock"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -934,6 +935,16 @@ func (w *warehouse) testReadOnlyDecisionReplay(t *testing.T, tenant uuid.UUID, a
 	w.assertConservation(t, tenant, sku, 2, 1)
 }
 
+func mountHTTP(t *testing.T, store stock.Store, authenticate handler.Authenticate) http.HandlerFunc {
+	t.Helper()
+	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 8, MaxBytes: 4096, TimeoutMillis: 2000}
+	server, err := handler.New(cfg.Server(), store, authenticate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server.ServeHTTP
+}
+
 func (w *warehouse) testInventoryHTTPWorkflow(t *testing.T) {
 	ctx := t.Context()
 	tenant := uuid.NewV7()
@@ -974,11 +985,10 @@ func (w *warehouse) testInventoryHTTPWorkflow(t *testing.T) {
 	}
 
 	store := stock.Store{DB: w.rrApp, Authorize: auth}
-	mux := http.NewServeMux()
 	actors := map[string]stock.Actor{
 		"owner": owner, "peer": peer, "unpriv": unprivileged, "noread": readDenied, "outsider": outsider,
 	}
-	handler.Register(mux, store, 4096, func(r *http.Request) (stock.Actor, bool) {
+	serve := mountHTTP(t, store, func(r *http.Request) (stock.Actor, bool) {
 		a, ok := actors[r.Header.Get("X-Test-Actor")]
 		return a, ok
 	})
@@ -996,7 +1006,7 @@ func (w *warehouse) testInventoryHTTPWorkflow(t *testing.T) {
 			req.Header.Set("Idempotency-Key", `"`+key+`"`)
 		}
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
+		serve(rec, req)
 		if rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s %s missing Cache-Control: no-store", method, path)
 		}

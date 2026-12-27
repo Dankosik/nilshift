@@ -588,7 +588,7 @@ func (w *response) finalize(interrupted error, panicked bool) (abort bool) {
 		return panicked
 	}
 	if panicked || interrupted != nil {
-		clear(w.Header())
+		resetHeaders(w.Header())
 		Problem(w, http.StatusInternalServerError)
 	} else {
 		w.WriteHeader(http.StatusOK)

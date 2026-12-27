@@ -5,24 +5,30 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"uuid"
 
 	"example.com/backend/examples/inventory/internal/handler"
 	"example.com/backend/examples/inventory/internal/stock"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/service"
 )
 
 func mount(t *testing.T, auth handler.Authenticate) http.HandlerFunc {
 	t.Helper()
-	mux := http.NewServeMux()
-	handler.Register(mux, stock.Store{
+	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 8, MaxBytes: 4096, TimeoutMillis: 2000}
+	server, err := handler.New(cfg.Server(), stock.Store{
 		Authorize: func(context.Context, idempotency.RowQuerier, stock.Actor, stock.Action, stock.Reservation) error {
 			return nil
 		},
-	}, 4096, auth)
-	return mux.ServeHTTP
+	}, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server.ServeHTTP
 }
 
 func expectProblem(t *testing.T, w *httptest.ResponseRecorder, wantStatus int, wantCode string) {
@@ -30,8 +36,9 @@ func expectProblem(t *testing.T, w *httptest.ResponseRecorder, wantStatus int, w
 	if w.Code != wantStatus {
 		t.Fatalf("status = %d body=%s, want %d", w.Code, w.Body.String(), wantStatus)
 	}
-	if w.Header().Get("Content-Type") != "application/problem+json" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Location") != "" {
-		t.Fatalf("unexpected headers: %v", w.Header())
+	h := w.Result().Header
+	if h.Get("Content-Type") != "application/problem+json" || h.Get("Cache-Control") != "no-store" || h.Get("Location") != "" {
+		t.Fatalf("unexpected headers: %v", h)
 	}
 	var p struct {
 		Status int    `json:"status"`
@@ -43,6 +50,28 @@ func expectProblem(t *testing.T, w *httptest.ResponseRecorder, wantStatus int, w
 	if p.Status != wantStatus || p.Code != wantCode {
 		t.Fatalf("problem = %+v, want status=%d code=%q", p, wantStatus, wantCode)
 	}
+}
+
+func TestReservationErrorHeaders(t *testing.T) {
+	serve := mount(t, func(*http.Request) (stock.Actor, bool) {
+		return stock.Actor{TenantID: uuid.NewV7(), PrincipalID: uuid.NewV7()}, true
+	})
+	t.Run("method", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		serve(w, httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/reservations", http.NoBody))
+		expectProblem(t, w, http.StatusMethodNotAllowed, "method_not_allowed")
+		if got := w.Result().Header.Get("Allow"); got != "POST" {
+			t.Fatalf("Allow = %q, want POST", got)
+		}
+	})
+	t.Run("timeout", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/reservations", iotest.ErrReader(os.ErrDeadlineExceeded))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", `"`+uuid.NewV7().String()+`"`)
+		serve(w, r)
+		expectProblem(t, w, http.StatusRequestTimeout, "request_timeout")
+	})
 }
 
 func TestHandlersRejectUnauthorizedAndBadKeysBeforeBodyRead(t *testing.T) {

@@ -1469,6 +1469,8 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 	c.TimeoutMillis = 200
 	serve := mountConfig(t, c, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /panic", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
 			w.Header().Set("X-Private", "secret")
 			w.Header().Set("Location", "/secret")
 			w.Header().Set("Allow", "GET")
@@ -1517,6 +1519,9 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 		h := w.Result().Header
 		if h.Get("Traceparent") == "" {
 			t.Errorf("%s dropped Traceparent on %d", tc.path, tc.status)
+		}
+		if tc.path == "/panic" && (h.Get("Cache-Control") != "no-store" || h.Get("Referrer-Policy") != "no-referrer") {
+			t.Errorf("panic lost privacy headers: %v", h)
 		}
 		for _, forbidden := range []string{"X-Private", "Location", "Allow", "WWW-Authenticate"} {
 			if h.Get(forbidden) != "" {

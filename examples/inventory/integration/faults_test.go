@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"example.com/backend/examples/inventory/internal/handler"
 	"example.com/backend/examples/inventory/internal/stock"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
@@ -60,11 +59,9 @@ func waitCommitBlocked(t *testing.T, admin *pgx.Conn, blockerPID uint32) {
 
 func mountStore(t *testing.T, store stock.Store, actor stock.Actor) http.HandlerFunc {
 	t.Helper()
-	mux := http.NewServeMux()
-	handler.Register(mux, store, 4096, func(*http.Request) (stock.Actor, bool) {
+	return mountHTTP(t, store, func(*http.Request) (stock.Actor, bool) {
 		return actor, true
 	})
-	return mux.ServeHTTP
 }
 
 func TestInventoryCommitOutcomeUnknown(t *testing.T) {

@@ -80,13 +80,25 @@ func DependencyUnavailable(w http.ResponseWriter) {
 	WriteProblem(w, http.StatusServiceUnavailable, "dependency_unavailable", "A dependency is unavailable")
 }
 
+func resetHeaders(h http.Header) {
+	noStore := h.Get("Cache-Control") == "no-store"
+	noReferrer := h.Get("Referrer-Policy") == "no-referrer"
+	clear(h)
+	if noStore {
+		h.Set("Cache-Control", "no-store")
+	}
+	if noReferrer {
+		h.Set("Referrer-Policy", "no-referrer")
+	}
+}
+
 func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 	if status < 400 || status > 599 || code == "" || title == "" {
 		status = http.StatusInternalServerError
 		code, title = problemCodes[status], http.StatusText(status)
 	}
 	if status == http.StatusRequestTimeout {
-		clear(w.Header())
+		resetHeaders(w.Header())
 	}
 	if rw := observedResponse(w); rw != nil {
 		rw.setErrorCode(code)

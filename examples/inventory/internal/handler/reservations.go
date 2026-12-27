@@ -8,6 +8,7 @@ import (
 	"example.com/backend/examples/inventory/internal/stock"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 )
@@ -26,16 +27,17 @@ type decisionBody struct {
 	EvidenceRef string `json:"evidenceRef"`
 }
 
-func Register(mux *http.ServeMux, store stock.Store, limit int64, authenticate Authenticate) {
-	mux.HandleFunc("POST /v1/reservations", reserveHandler(store, limit, authenticate))
-	mux.HandleFunc("POST /v1/reservations/{id}/confirm", decisionHandler(store, limit, authenticate, stock.OutcomeConfirmed))
-	mux.HandleFunc("POST /v1/reservations/{id}/release", decisionHandler(store, limit, authenticate, stock.OutcomeReleased))
+func New(cfg service.Server, store stock.Store, authenticate Authenticate) (*web.Server, error) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/reservations", reserveHandler(store, cfg.MaxBytes, authenticate))
+	mux.HandleFunc("POST /v1/reservations/{id}/confirm", decisionHandler(store, cfg.MaxBytes, authenticate, stock.OutcomeConfirmed))
+	mux.HandleFunc("POST /v1/reservations/{id}/release", decisionHandler(store, cfg.MaxBytes, authenticate, stock.OutcomeReleased))
 	mux.HandleFunc("GET /v1/reservations/{id}", getHandler(store, authenticate))
+	return web.New(cfg, mux, web.WithNoStore(), web.WithoutProbes())
 }
 
 func reserveHandler(store stock.Store, limit int64, authenticate Authenticate) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := authenticateActor(w, r, authenticate)
 		if !ok {
 			return
@@ -79,7 +81,6 @@ func decisionHandler(
 	outcome stock.Outcome,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := authenticateActor(w, r, authenticate)
 		if !ok {
 			return
@@ -132,7 +133,6 @@ func getHandler(
 	authenticate Authenticate,
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
 		actor, ok := authenticateActor(w, r, authenticate)
 		if !ok {
 			return

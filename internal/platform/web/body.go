@@ -43,7 +43,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 	case r.ContentLength > limit:
 		return reject(http.StatusRequestEntityTooLarge)
 	case r.Context().Err() != nil:
-		clear(w.Header())
+		resetHeaders(w.Header())
 		return reject(http.StatusInternalServerError)
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
@@ -55,7 +55,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		case errors.Is(err, os.ErrDeadlineExceeded):
 			return reject(http.StatusRequestTimeout)
 		case r.Context().Err() != nil:
-			clear(w.Header())
+			resetHeaders(w.Header())
 			return reject(http.StatusInternalServerError)
 		default:
 			return reject(http.StatusBadRequest)
@@ -65,7 +65,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		rw.unreadBody = false
 	}
 	if r.Context().Err() != nil {
-		clear(w.Header())
+		resetHeaders(w.Header())
 		return reject(http.StatusInternalServerError)
 	}
 	return body, true
