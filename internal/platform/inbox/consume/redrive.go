@@ -27,6 +27,19 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID uuid.UUID, ap
 }
 
 func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Handler) error {
+	return redriveTx(ctx, tx, quarantineID, apply, nil)
+}
+
+type Verification func(context.Context, pgx.Tx, Delivery, event.Identity) error
+
+func RedriveVerifiedTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Handler, verify Verification) error {
+	if verify == nil {
+		return configerr.ErrAssembly
+	}
+	return redriveTx(ctx, tx, quarantineID, apply, verify)
+}
+
+func redriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Handler, verify Verification) error {
 	if !apply.Valid() {
 		return configerr.ErrAssembly
 	}
@@ -57,6 +70,11 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 		}
 		if !found {
 			return ErrNotApplied
+		}
+	}
+	if verify != nil {
+		if err := verify(ctx, tx, d, id); err != nil {
+			return err
 		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.inbox_quarantine
