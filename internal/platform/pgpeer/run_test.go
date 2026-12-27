@@ -51,7 +51,8 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 		}, func(*grpc.Server, *pgxpool.Pool) { t.Error("registered without database access") })
 	}
 	c.RPC.TLS.KeyFile = filepath.Join(dir, "private-canary")
-	if err := run(); checked || pgpeer.Reason(err) != "configuration_invalid component=rpc field=KeyFile reason=unreadable" {
+	err = run()
+	if _, cause := pgpeer.Failure(err); checked || cause != "configuration_invalid component=rpc field=KeyFile reason=unreadable" {
 		t.Fatalf("before pool: checked=%v err=%v", checked, err)
 	}
 	c.RPC.TLS = files
@@ -63,8 +64,9 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 	if err := lis.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(); !checked || pgpeer.Reason(err) != "postgres_unavailable" {
-		t.Fatalf("database: checked=%v reason=%s err=%v", checked, pgpeer.Reason(err), err)
+	err = run()
+	if _, cause := pgpeer.Failure(err); !checked || cause != "postgres_unavailable" {
+		t.Fatalf("database: checked=%v reason=%s err=%v", checked, cause, err)
 	}
 }
 
@@ -114,7 +116,7 @@ func TestReasonRedactsAndPrioritizesDrain(t *testing.T) {
 		{pgpeer.ErrTrust, "trust_unavailable"},
 		{nil, "unexpected_error"},
 	} {
-		got := pgpeer.Reason(errors.Join(tc.err, errors.New("private-canary")))
+		_, got := pgpeer.Failure(errors.Join(tc.err, errors.New("private-canary")))
 		if got != tc.want {
 			t.Errorf("%v: got %q; want %q", tc.err, got, tc.want)
 		}

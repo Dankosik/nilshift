@@ -49,7 +49,7 @@ type serverOptions struct {
 
 type ServerOption func(*serverOptions) error
 
-func WithDrain(signal func(shutdownDeadline time.Time)) ServerOption {
+func WithDrainSignal(signal func(shutdownDeadline time.Time)) ServerOption {
 	return func(o *serverOptions) error {
 		if signal == nil || o.onDrain != nil {
 			return configerr.ErrAssembly
@@ -210,12 +210,10 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 		return nil
 	}
 	g, h := s.newGRPCServer(ctx)
-	if err := s.registerServices(g); err != nil {
-		g.Stop()
-		s.markAborted()
-		return err
+	var lis net.Listener
+	if err = s.registerServices(g); err == nil {
+		lis, err = open()
 	}
-	lis, err := open()
 	if err != nil {
 		g.Stop()
 		s.markAborted()

@@ -65,7 +65,7 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, poo
 		bookingv1.RegisterBookingServiceServer(g, handler)
 	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
 		return guard.Ready(ctx) == nil && resources.CheckAccess(ctx) == nil
-	}), peer.WithDrain(func(end time.Time) { deadline = end; resources.Stop() }))
+	}), peer.WithDrainSignal(func(end time.Time) { deadline = end; resources.Stop() }))
 	if err != nil {
 		return nil, err
 	}

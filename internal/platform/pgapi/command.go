@@ -3,7 +3,6 @@ package pgapi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -17,13 +16,7 @@ import (
 
 func Command[C any](owner string, run func(context.Context, C) error) {
 	service.RunConfigured(owner, "", run, func(err error) {
-		phase, cause := Failure(err)
-		fmt.Fprintf(os.Stderr, "%s phase=%s outcome=failed cause=%s", owner, phase, cause)
-		if failure, ok := errors.AsType[*proc.StartupError](err); ok {
-			_, secondary := Failure(failure.Cleanup)
-			fmt.Fprint(os.Stderr, " cleanup=", secondary)
-		}
-		fmt.Fprintln(os.Stderr)
+		proc.ReportFailure(os.Stderr, owner, err, Failure)
 	})
 }
 

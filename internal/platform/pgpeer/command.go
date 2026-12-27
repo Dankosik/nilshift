@@ -3,7 +3,6 @@ package pgpeer
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 
 	"example.com/backend/internal/platform/peer"
@@ -13,29 +12,19 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-func Main(file string, opts Options, check Check, register Register) {
+func Main(file string, opts Options, readinessCheck Check, register Register) {
 	MainConfig(file, opts.Name, func(ctx context.Context, c Config) error {
-		return Run(ctx, c, opts, check, register)
+		return Run(ctx, c, opts, readinessCheck, register)
 	})
 }
 
 func MainConfig[C any](file, name string, run func(context.Context, C) error) {
 	service.RunConfigured(name, file, run, func(err error) {
-		phase, cause := classify(err)
-		secondary := ""
-		if failure, ok := errors.AsType[*proc.StartupError](err); ok {
-			secondary = " cleanup=" + Reason(failure.Cleanup)
-		}
-		fmt.Fprintf(os.Stderr, "%s phase=%s outcome=failed cause=%s%s\n", name, phase, cause, secondary)
+		proc.ReportFailure(os.Stderr, name, err, Failure)
 	})
 }
 
-func Reason(err error) string {
-	_, cause := classify(err)
-	return cause
-}
-
-func classify(err error) (phase, cause string) {
+func Failure(err error) (phase, cause string) {
 	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
 		_, cause := classifyPrimary(failure.Primary)
 		return "startup", cause

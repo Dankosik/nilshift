@@ -155,7 +155,8 @@ func TestShipmentOwner(t *testing.T) {
 	}
 	opts := owner.Options()
 	provider.Down(true)
-	if err := delegatedrpc.Run(ctx, cfg, opts, owner.Check, owner.Register); !errors.Is(err, identity.ErrUnavailable) || pgpeer.Reason(err) != "trust_unavailable" {
+	err = delegatedrpc.Run(ctx, cfg, opts, owner.Check, owner.Register)
+	if _, cause := pgpeer.Failure(err); !errors.Is(err, identity.ErrUnavailable) || cause != "trust_unavailable" {
 		t.Fatalf("owner startup without user trust: %v", err)
 	}
 	provider.Down(false)

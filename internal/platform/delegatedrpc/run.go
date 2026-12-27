@@ -31,13 +31,13 @@ type Options struct {
 	Preflight pgpeer.Check
 }
 
-func Main(file string, opts Options, check pgpeer.Check, register pgpeer.Register) {
+func Main(file string, opts Options, readinessCheck pgpeer.Check, register pgpeer.Register) {
 	pgpeer.MainConfig(file, opts.Name, func(ctx context.Context, cfg Config) error {
-		return Run(ctx, cfg, opts, check, register)
+		return Run(ctx, cfg, opts, readinessCheck, register)
 	})
 }
 
-func Run(ctx context.Context, cfg Config, opts Options, check pgpeer.Check, register pgpeer.Register) error {
+func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Check, register pgpeer.Register) error {
 	if err := opts.Writes.ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
 		return err
 	}
@@ -71,7 +71,7 @@ func Run(ctx context.Context, cfg Config, opts Options, check pgpeer.Check, regi
 	return pgpeer.RunDelegated(ctx, pgpeer.DelegatedOptions{
 		Server: cfg.Server, TLS: cfg.TLS, Postgres: cfg.Postgres,
 		Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight, Prepare: prepare,
-	}, check, register)
+	}, readinessCheck, register)
 }
 
 func validateMethods(peers map[string]delegation.PeerPolicy) error {

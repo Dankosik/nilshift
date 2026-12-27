@@ -61,19 +61,19 @@ type runOptions struct {
 	preflight Check
 }
 
-func Run(ctx context.Context, c Config, opts Options, check Check, register Register) error {
+func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, register Register) error {
 	common := runOptions{postgres: c.Postgres, name: opts.Name, open: opts.Open, preflight: opts.Preflight}
-	return run(ctx, common, check, register, func(_ context.Context, _ *proc.Scope, mount func(*grpc.Server), ready, drain peer.ServerOption) (*peer.Server, error) {
+	return run(ctx, common, readinessCheck, register, func(_ context.Context, _ *proc.Scope, mount func(*grpc.Server), ready, drain peer.ServerOption) (*peer.Server, error) {
 		return peerapi.Service(c.RPC, opts.Methods, mount, ready, drain)
 	})
 }
 
-func RunDelegated(ctx context.Context, opts DelegatedOptions, check Check, register Register) error {
+func RunDelegated(ctx context.Context, opts DelegatedOptions, readinessCheck Check, register Register) error {
 	if opts.Prepare == nil {
 		return configerr.ErrAssembly
 	}
 	common := runOptions{postgres: opts.Postgres, name: opts.Name, open: opts.Open, preflight: opts.Preflight}
-	return run(ctx, common, check, register, func(ctx context.Context, life *proc.Scope, mount func(*grpc.Server), ready, drain peer.ServerOption) (*peer.Server, error) {
+	return run(ctx, common, readinessCheck, register, func(ctx context.Context, life *proc.Scope, mount func(*grpc.Server), ready, drain peer.ServerOption) (*peer.Server, error) {
 		policy, err := opts.Prepare(ctx, life)
 		if err != nil {
 			return nil, err
@@ -82,8 +82,8 @@ func RunDelegated(ctx context.Context, opts DelegatedOptions, check Check, regis
 	})
 }
 
-func run(ctx context.Context, opts runOptions, check Check, register Register, build serverBuilder) error {
-	if opts.open == nil || check == nil || register == nil {
+func run(ctx context.Context, opts runOptions, readinessCheck Check, register Register, build serverBuilder) error {
+	if opts.open == nil || readinessCheck == nil || register == nil {
 		return configerr.ErrAssembly
 	}
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -97,9 +97,9 @@ func run(ctx context.Context, opts runOptions, check Check, register Register, b
 	)
 	mount := func(g *grpc.Server) { register(g, pool) }
 	ready := peer.WithReadiness(func(ctx context.Context) bool {
-		return resources.CheckAccess(ctx) == nil && check(ctx, pool) == nil
+		return resources.CheckAccess(ctx) == nil && readinessCheck(ctx, pool) == nil
 	})
-	drain := peer.WithDrain(func(end time.Time) {
+	drain := peer.WithDrainSignal(func(end time.Time) {
 		shutdownDeadline = end
 		resources.Stop()
 	})
@@ -124,7 +124,7 @@ func run(ctx context.Context, opts runOptions, check Check, register Register, b
 				return err
 			}
 		}
-		return check(startup, pool)
+		return readinessCheck(startup, pool)
 	})
 	if err == nil {
 		err = resources.CheckAccess(startup)
