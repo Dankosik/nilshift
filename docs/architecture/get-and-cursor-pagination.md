@@ -12,7 +12,7 @@ Keep input rules with the operation. Reads that all reject a body, a query strin
 
 | Owner | Responsibility |
 | --- | --- |
-| Independent cursor component | Authenticate the supplied context, protect the position, bound the encoded token, enforce expiry and support key rotation |
+| Independent cursor component | Authenticate the supplied context, protect the position, enforce the product's encoded size limit on issue and resume, enforce expiry and support key rotation |
 | Existing assembly | Apply the route policy, request budget and response conventions |
 | Product | Define visibility, order, filters, context, query, page size, token lifetime, transport limits and client recovery |
 
@@ -34,7 +34,7 @@ Booking carries the optional page size and token in request headers. This keeps 
 
 Continuation depends on clients and intermediaries preserving the headers. If an intermediary drops the token, the server sees a valid first request. Before appending a continuation, the Booking client checks that the returned identifiers advance strictly from the last accepted identifier. On a repeated or backward page it keeps the previous list and offers a restart. This catches a repeated first page on an unchanged set. With changing data, even an unexpected first page can contain only later identifiers, so the order check cannot prove header delivery.
 
-The product supplies a typed context covering the operation, ordering semantics, caller, office and normalized filters. The cursor component authenticates that context and protects the position and expiry with authenticated encryption. It defines the encoding and its size bound. The product must ensure that its largest valid position fits the request and response contracts. Page size can change. Room grants and credentials stay outside the token so renewed credentials work and changed permissions take effect on the next read. Every request must establish its own authority.
+The product supplies a typed context covering the operation, ordering semantics, caller, office and normalized filters. The cursor component authenticates that context and protects the position and expiry with authenticated encryption. Booking already shows the last identifier to the caller. Binding the continuation prevents a client from silently skipping the start of a different account's or office's list after a switch. The product chooses one limit that fits both request and response contracts and verifies that the largest valid position fits. Page size can change. Room grants and credentials stay outside the token so renewed credentials work and changed permissions take effect on the next read. Every request must establish its own authority.
 
 * A missing token starts a traversal. A successful response contains an array, even when empty. Absence of a continuation marks the end of that read.
 * The client advances only after applying a complete page. After a lost reply it can submit the previous token again within its retry budget. The data may have changed.

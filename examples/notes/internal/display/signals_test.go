@@ -54,7 +54,7 @@ func TestDisplayCacheFailureSignals(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	server, err := web.New(web.LocalServer(cfg), mux, web.WithNoStore())
+	server, err := web.New(web.LocalServer(cfg), mux)
 	if err != nil {
 		t.Fatal(err)
 	}
