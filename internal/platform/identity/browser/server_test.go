@@ -373,8 +373,8 @@ func TestZeroBrowserServerFailsClosed(t *testing.T) {
 	if _, err := browser.PruneExpiredSessions(t.Context(), depPool); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("internal timeout PruneExpiredSessions = %v, want ErrUnavailable", err)
 	}
-	if browser.Ready(t.Context(), nil) || browser.Ready(t.Context(), depPool) {
-		t.Fatal("Ready must return false for nil or failing pool")
+	if browser.CheckAccess(t.Context(), nil) == nil || browser.CheckAccess(t.Context(), depPool) == nil {
+		t.Fatal("CheckAccess must reject nil or failing pool")
 	}
 	var zero browser.Server
 	for _, tc := range []struct {

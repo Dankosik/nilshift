@@ -34,7 +34,6 @@ type ServiceContext struct {
 	Notes   store
 	allowed func() bool
 	Display *display.View
-	Cache   *valkeyview.Client
 }
 
 var alice = notes.Identity{Issuer: "https://notes.test", Subject: "alice"}
@@ -61,18 +60,21 @@ func (s *ServiceContext) run(ctx context.Context) error {
 	if err := s.Config.Validate(); err != nil {
 		return err
 	}
-	return pgapi.Run(ctx, pgapi.Options{
+	return pgapi.RunPrepared(ctx, pgapi.Options{
 		Owner: "notes", ServiceName: "notes", StartupTimeout: 2 * time.Second, Role: pgapi.App,
 		Postgres: s.Config.Postgres, Telemetry: s.Config.Telemetry,
-		Prepare: func(life *proc.Scope) error {
-			var err error
-			s.Cache, err = display.Attach(life, s.Config.Cache)
-			return err
-		},
-	}, s.mount)
+	}, func(life *proc.Scope) (pgapi.BuildServer, error) {
+		cache, err := display.Attach(life, s.Config.Cache)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+			return s.mount(ctx, pool, life, cache)
+		}, nil
+	})
 }
 
-func (s *ServiceContext) mount(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+func (s *ServiceContext) mount(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope, cache *valkeyview.Client) (*web.Server, error) {
 	var err error
 	s.Notes, err = postgresNotes(life, pool)
 	if err != nil {
@@ -81,7 +83,7 @@ func (s *ServiceContext) mount(ctx context.Context, pool *pgxpool.Pool, life *pr
 	if err := s.Notes.Check(ctx); err != nil {
 		return nil, err
 	}
-	s.Display, err = display.New(s.Notes.source, s.Cache, display.DatabaseKey, s.Notes.readDisplay, func(context.Context, int64) error {
+	s.Display, err = display.New(s.Notes.source, cache, display.DatabaseKey, s.Notes.readDisplay, func(context.Context, int64) error {
 		if !s.allowed() {
 			return display.ErrPermission
 		}

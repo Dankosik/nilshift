@@ -30,8 +30,9 @@ type Options struct {
 	Postgres       postgres.Config
 	Telemetry      *telemetry.Config
 	Role           Role
-	Prepare        func(*proc.Scope) error
 }
+
+type BuildServer func(context.Context, *pgxpool.Pool, *proc.Scope) (*web.Server, error)
 
 type process struct {
 	owner       string
@@ -40,8 +41,15 @@ type process struct {
 	stopMetrics func()
 }
 
-func Run(ctx context.Context, opts Options, mount func(context.Context, *pgxpool.Pool, *proc.Scope) (*web.Server, error)) error {
-	if mount == nil || opts.StartupTimeout <= 0 {
+func Run(ctx context.Context, opts Options, build func(context.Context, *pgxpool.Pool, *proc.Scope) (*web.Server, error)) error {
+	if build == nil {
+		return configerr.ErrAssembly
+	}
+	return RunPrepared(ctx, opts, func(*proc.Scope) (BuildServer, error) { return build, nil })
+}
+
+func RunPrepared(ctx context.Context, opts Options, prepare func(*proc.Scope) (BuildServer, error)) error {
+	if prepare == nil || opts.StartupTimeout <= 0 {
 		return configerr.ErrAssembly
 	}
 	startup, cancel := context.WithTimeout(ctx, opts.StartupTimeout)
@@ -54,29 +62,30 @@ func Run(ctx context.Context, opts Options, mount func(context.Context, *pgxpool
 	if err != nil {
 		return err
 	}
-	prepare := postgres.PreparePool
+	preparePool := postgres.PreparePool
 	switch opts.Role {
 	case "":
 		opts.Role = App
 	case App:
 	case Reader:
-		prepare = postgres.PrepareReaderPool
+		preparePool = postgres.PrepareReaderPool
 	default:
 		return postgres.ErrConfig.Field("Role", configerr.Invalid)
 	}
-	open, err := prepare(startup, opts.Owner, opts.Postgres)
+	open, err := preparePool(startup, opts.Owner, opts.Postgres)
 	if err != nil {
 		return err
 	}
 	p := process{owner: opts.Owner}
 	var server *web.Server
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		if opts.Prepare != nil {
-			if err := opts.Prepare(life); err != nil {
-				return err
-			}
+		build, err := prepare(life)
+		if err != nil {
+			return err
 		}
-		var err error
+		if build == nil {
+			return configerr.ErrAssembly
+		}
 		p.pool, err = open()
 		if err != nil {
 			return err
@@ -86,7 +95,7 @@ func Run(ctx context.Context, opts Options, mount func(context.Context, *pgxpool
 			return err
 		}
 		p.stopMetrics = postgres.ObservePool(p.pool, string(opts.Role))
-		server, err = mount(startup, p.pool, life)
+		server, err = build(startup, p.pool, life)
 		if err == nil && server == nil {
 			return configerr.ErrAssembly
 		}

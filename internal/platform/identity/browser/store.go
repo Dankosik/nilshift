@@ -35,10 +35,6 @@ const (
 	extendIdleDeadline idleDeadlineMode = true
 )
 
-func Ready(ctx context.Context, pool *pgxpool.Pool) bool {
-	return CheckAccess(ctx, pool) == nil
-}
-
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return postgres.CheckAccess(ctx, pool, readyQuery)
 }

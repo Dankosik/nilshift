@@ -45,35 +45,28 @@ func (s Site) Run(ctx context.Context, opts Options, c Config) error {
 	if err != nil {
 		return err
 	}
-	var trust *identity.Trust
-	return pgapi.Run(ctx, pgapi.Options{
+	return pgapi.RunPrepared(ctx, pgapi.Options{
 		Owner: opts.Owner, ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout,
 		Role: pgapi.App, Postgres: c.Postgres, Telemetry: c.Telemetry,
-		Prepare: func(life *proc.Scope) error {
-			var err error
-			trust, err = identity.OpenTrust(c.Identity.TrustSource)
-			if err != nil {
-				return err
-			}
-			if err := life.OnClose(func(context.Context) error {
-				trust.Close()
-				return nil
-			}); err != nil {
-				trust.Close()
-				return err
-			}
-			return nil
-		},
-	}, func(start context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
-		server, err := s.server(c.Server, cfg, trust, pool, tls)
+	}, func(life *proc.Scope) (pgapi.BuildServer, error) {
+		trust, err := identity.OpenTrust(c.Identity.TrustSource)
 		if err != nil {
 			return nil, err
 		}
-		ep, err := trust.Endpoints(start)
-		if err != nil || ep.AuthURL == "" || ep.TokenURL == "" || trust.Ready(start) != nil {
-			return nil, web.ErrTrust
+		if err := life.OwnClose(trust.Close); err != nil {
+			return nil, err
 		}
-		return server, life.Require(s.access(pool))
+		return func(start context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+			server, err := s.server(c.Server, cfg, trust, pool, tls)
+			if err != nil {
+				return nil, err
+			}
+			ep, err := trust.Endpoints(start)
+			if err != nil || ep.AuthURL == "" || ep.TokenURL == "" || trust.Ready(start) != nil {
+				return nil, web.ErrTrust
+			}
+			return server, life.Require(s.access(pool))
+		}, nil
 	})
 }
 

@@ -40,7 +40,14 @@ func Run(ctx context.Context, name string, startup time.Duration, scope string, 
 	return managedhttp.HTTPS(ctx, managedhttp.Options{
 		ServiceName: name, StartupTimeout: startup, Server: c.Server, TLS: c.TLS, Telemetry: c.Telemetry,
 	}, func(_ context.Context, mux *http.ServeMux, life *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
-		trust, auth, err := Open(life, c.Trust, c.Profile, scope)
+		trust, err := identity.OpenTrust(c.Trust)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := life.OwnClose(trust.Close); err != nil {
+			return nil, nil, err
+		}
+		auth, err := identity.Bearer(trust, c.Profile, scope)
 		if err != nil {
 			return nil, nil, err
 		}

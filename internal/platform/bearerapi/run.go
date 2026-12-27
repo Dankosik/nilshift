@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
@@ -111,45 +110,52 @@ func RunPrepared[C Settings](ctx context.Context, opts Options, c C, prepare Pre
 	if err := c.Validate(); err != nil {
 		return configerr.Validation(err)
 	}
-	var (
-		tls   web.Option
-		trust *identity.Trust
-		auth  func(http.Handler) http.Handler
-		mount Mount[C]
-	)
-	return pgapi.Run(ctx, pgapi.Options{
+	return pgapi.RunPrepared(ctx, pgapi.Options{
 		Owner: opts.Owner, ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout, Postgres: base.Postgres, Telemetry: base.Telemetry, Role: pgapi.App,
-		Prepare: func(s *proc.Scope) error {
-			var err error
-			tls, err = web.PrepareTLS(base.TLS)
-			if err != nil {
-				return err
-			}
-			trust, auth, err = bearerhttp.Open(s, base.Identity.TrustSource, base.Identity.Profile, opts.Scope)
-			if err != nil {
-				return err
-			}
-			mount, err = prepare(c, s)
-			if err == nil && mount == nil {
-				return configerr.ErrAssembly
-			}
-			return err
-		},
-	}, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
-		mux := http.NewServeMux()
-		checks, err := mount(mux, pool, c, life)
+	}, func(s *proc.Scope) (pgapi.BuildServer, error) {
+		tls, err := web.PrepareTLS(base.TLS)
 		if err != nil {
 			return nil, err
 		}
-		if err := checks.startup(startup); err != nil {
-			return nil, err
-		}
-		protected, err := checks.protect(startup, auth)
+		trust, err := identity.OpenTrust(base.Identity.TrustSource)
 		if err != nil {
 			return nil, err
 		}
-		return web.NewWithAuth(startup, base.Server, mux, protected,
-			func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, tls, web.WithReady(checks.ready))
+		if err := s.OwnClose(trust.Close); err != nil {
+			return nil, err
+		}
+		var auth func(http.Handler) http.Handler
+		if opts.PerRouteScopes {
+			auth, err = identity.BearerForRoutes(trust, base.Identity.Profile)
+		} else {
+			auth, err = identity.Bearer(trust, base.Identity.Profile, opts.Scope)
+		}
+		if err != nil {
+			return nil, err
+		}
+		mount, err := prepare(c, s)
+		if err != nil {
+			return nil, err
+		}
+		if mount == nil {
+			return nil, configerr.ErrAssembly
+		}
+		return func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+			mux := http.NewServeMux()
+			checks, err := mount(mux, pool, c, life)
+			if err != nil {
+				return nil, err
+			}
+			if err := checks.startup(startup); err != nil {
+				return nil, err
+			}
+			protected, err := checks.protect(startup, auth)
+			if err != nil {
+				return nil, err
+			}
+			return web.NewWithAuth(startup, base.Server, mux, protected,
+				func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, tls, web.WithReady(checks.ready))
+		}, nil
 	})
 }
 
