@@ -2,7 +2,6 @@ package webhook
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/stripepay/receiver"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/ingest"
@@ -69,22 +69,7 @@ func Mount(ctx context.Context, pool *pgxpool.Pool, c Config) (*web.Server, erro
 	if err != nil {
 		return nil, err
 	}
-	if err := paymentstate.CheckStripe(ctx, pool, c.Stripe.Source.AccountID); err != nil {
-		return nil, err
-	}
-	receive, err := ingest.New(ctx, pool, c.MaxBytes, commitReserve, func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {
-		n, err := v.Verify(header, body)
-		notice := ingest.Notice[stripe.Notice]{SourceID: n.Source.ID(), EventID: n.EventID, Type: n.Type, OccurredAt: n.Created, Version: n.Version, Projection: n}
-		switch {
-		case err == nil:
-			notice.Status = ingest.Supported
-		case errors.Is(err, stripe.ErrUnsubscribed):
-			notice.Status = ingest.Unsubscribed
-		case errors.Is(err, stripe.ErrProjection):
-			notice.Status = ingest.Incompatible
-		}
-		return notice
-	}, stripe.Notice.Equivalent)
+	receive, err := receiver.New(ctx, pool, v, c.MaxBytes, commitReserve)
 	if err != nil {
 		return nil, err
 	}
