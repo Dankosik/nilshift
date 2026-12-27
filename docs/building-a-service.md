@@ -211,6 +211,8 @@ Choose the account, environment and subscription in trusted configuration. Keep 
 
 Use the shared intake to read the bounded body, verify it, compare a replay and commit a receipt with one River job. Supply the verifier, a minimal versioned projection and the comparison rule. Install the receipt schema and role grants as service migrations. Register the webhook job type with every maintenance leader before admitting traffic.
 
+After signature and envelope verification, events outside the subscription receive a successful response without consulting the database, even if an identifier matches a previous receipt. A subscribed event with an incompatible projection gets a retryable failure. Keep the original projection readable for as long as accepted work can be retried. [Operator recovery](operations/webhook-redrive.md) authorizes another worker attempt or closes a reviewed case. Only the worker applies the business effect.
+
 In the worker, obtain external proof before starting the transaction. The shared attempt runner locks the receipt and verifies the current job attempt. The product rechecks the local binding, applies its decision and chooses whether to complete, block or retry. Completion and blocking commit the product changes, any required publication, the receipt decision and job completion together.
 
 When evidence is still pending, the product can save progress or a hold and request a retry after commit. The runner leaves the receipt pending and reports the retry only after a successful commit. A transaction error takes precedence. The product decides what to do on the last attempt.
