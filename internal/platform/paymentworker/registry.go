@@ -12,6 +12,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -27,9 +28,9 @@ func ResolveMaxWorkers(configured int) (int, error) {
 }
 
 type Profile struct {
-	Provider    Gateway
-	OnSettledTx OnSettledTx
-	Publication *Publication
+	Provider                  Gateway
+	AfterSettlementRecordedTx OnSettledTx
+	Publication               *Publication
 }
 
 func LocalWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*jobs.Registry, error) {
@@ -69,7 +70,7 @@ func register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile
 	worker := &Worker{Pool: pool, Gateway: p.Provider, OnSettledTx: settle, bridge: bridge}
 	r := jobs.NewRegistry()
 	r.CheckAccess = func(ctx context.Context) error {
-		if err := jobs.CheckAccessFor(ctx, pool, "payments_database", "SELECT current_database()='payments'"); err != nil {
+		if err := jobs.CheckAccessFor(ctx, pool, "payments_database", "SELECT current_database()='"+paymentstate.Owner+"'"); err != nil {
 			return err
 		}
 		return CheckSettlementAccess(ctx, pool, p.Publication != nil)
@@ -92,14 +93,14 @@ func (p Profile) settlement() (OnSettledTx, error) {
 			return nil, err
 		}
 	}
-	if p.OnSettledTx == nil {
+	if p.AfterSettlementRecordedTx == nil {
 		return record, nil
 	}
 	return func(ctx context.Context, tx pgx.Tx, o Outcome) error {
 		if err := record(ctx, tx, o); err != nil {
 			return err
 		}
-		return p.OnSettledTx(ctx, tx, o)
+		return p.AfterSettlementRecordedTx(ctx, tx, o)
 	}, nil
 }
 

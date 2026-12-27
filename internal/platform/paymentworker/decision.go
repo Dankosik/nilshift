@@ -151,7 +151,7 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 
 func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionKind {
 	if write.evidenceSource == EvidencePreSendRejected {
-		if p.status != paymentstate.StatusPending || p.dispatchCount != 0 || p.dispatchSnapshot != write.preSendSnapshot || p.underReview || p.eventID != "" {
+		if p.status != paymentstate.StatusPending || p.dispatchCount != 0 || p.underReview || p.eventID != "" {
 			return DecisionStale
 		}
 		return DecisionApplied
@@ -268,25 +268,24 @@ func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, wri
 	if err := onSettled(ctx, tx, o); err != nil {
 		return "", err
 	}
+	if err := verifySettlementTx(ctx, tx, o.EventID, id); err != nil {
+		return "", err
+	}
+	return o.EventID, nil
+}
+
+func verifySettlementTx(ctx context.Context, tx pgx.Tx, eventID, paymentID string) error {
 	var mode string
 	if err := tx.QueryRow(ctx, `SELECT mode FROM app.settlement_mode WHERE EXISTS (
-        SELECT FROM app.payment_facts WHERE event_id=$1 AND payment_id=$2)`, o.EventID, id).Scan(&mode); err != nil {
-		return "", err
+        SELECT FROM app.payment_facts WHERE event_id=$1 AND payment_id=$2)`, eventID, paymentID).Scan(&mode); err != nil {
+		return err
 	}
 	switch mode {
 	case paymentstate.SettlementEvents:
-		var bound bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.payment_publications b
-            JOIN app.river_job j ON j.id=b.job_id WHERE b.event_id=$1 AND j.kind='publish_event_v1'
-            AND j.queue='publish' AND j.args->>'event_id'=b.event_id::text)`, o.EventID).Scan(&bound); err != nil {
-			return "", err
-		}
-		if !bound {
-			return "", jobs.ErrRegistry
-		}
+		return verifyPublicationTx(ctx, tx, eventID)
 	case paymentstate.SettlementLocal:
+		return nil
 	default:
-		return "", jobs.ErrRegistry
+		return jobs.ErrRegistry
 	}
-	return o.EventID, nil
 }

@@ -189,7 +189,7 @@ func (s *Service) CheckAccess(ctx context.Context) error {
 }
 
 func (s *Service) probeAccess(ctx context.Context) error {
-	profile := "current_database()='payments'"
+	profile := "current_database()='" + paymentstate.Owner + "'"
 	if s.stripeAccount != "" {
 		if err := paymentstate.CheckStripe(ctx, s.Pool, s.stripeAccount); err != nil {
 			return err

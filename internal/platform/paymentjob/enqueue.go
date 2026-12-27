@@ -12,6 +12,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -125,10 +126,10 @@ func startTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec 
 		(payment_id, tenant_id, principal_id, reservation_id, order_id, amount_minor, currency, payment_token, pay_by`
 	args := []any{paymentID, spec.TenantID, spec.PrincipalID, spec.ReservationID, spec.OrderID, spec.AmountMinor, spec.Currency, tokenArg, spec.PayBy.UTC()}
 	var job river.JobArgs = Args{PaymentID: paymentID}
-	query := insert + `) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE current_database()='payments'`
+	query := insert + `) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE current_database()='` + paymentstate.Owner + `'`
 	if accountID != "" {
 		query = insert + `,stripe_account) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,account_id
-            FROM app.stripe_profile WHERE current_database()='paystripe' AND account_id=$10 AND NOT live_mode`
+            FROM app.stripe_profile WHERE current_database()='` + paymentstate.StripeOwner + `' AND account_id=$10 AND NOT live_mode`
 		args = append(args, accountID)
 		job = StripeArgs{PaymentID: paymentID}
 	}

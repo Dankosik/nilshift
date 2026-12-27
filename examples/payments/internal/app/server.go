@@ -78,7 +78,7 @@ func RunStripe(ctx context.Context, c StripeConfig) error {
 }
 
 func run(ctx context.Context, c Config, accountID string) error {
-	owner, newService := "payments", svc.New
+	owner, newService := paymentstate.Owner, svc.New
 	if accountID != "" {
 		owner = paymentstate.StripeOwner
 		newService = func(pool *pgxpool.Pool) (*svc.Service, error) {

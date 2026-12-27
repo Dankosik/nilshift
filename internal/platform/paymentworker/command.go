@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry"
@@ -27,7 +28,7 @@ func WorkerCommand(configFile string, open func(context.Context, *proc.Scope) (G
 		return jobs.Command[WorkerConfig]{}
 	}
 	return jobs.Command[WorkerConfig]{
-		Owner: "payments", ConfigFile: configFile,
+		Owner: paymentstate.Owner, ConfigFile: configFile,
 		Postgres:  func(c *WorkerConfig) postgres.Config { return c.Postgres },
 		Telemetry: func(c *WorkerConfig) *telemetry.Config { return c.Telemetry },
 		Assemble: func(ctx context.Context, pool *pgxpool.Pool, c WorkerConfig, life *proc.Scope) (*jobs.Registry, error) {

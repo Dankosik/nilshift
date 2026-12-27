@@ -66,9 +66,22 @@ func CheckRelayAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return jobs.CheckAccessFor(ctx, pool, "payments_relay", "SELECT "+publicationReadSQL+`
  AND has_table_privilege('app.payment_facts','SELECT')
  AND NOT EXISTS (SELECT FROM app.river_job j
- WHERE j.kind='publish_event_v1' AND j.queue='publish' AND j.state NOT IN ('completed','cancelled','discarded')
+ WHERE j.kind='`+outbox.Kind+`' AND j.queue='`+outbox.Queue+`' AND j.state NOT IN ('completed','cancelled','discarded')
  AND NOT EXISTS (SELECT FROM app.payment_publications b JOIN app.payment_facts f USING(event_id)
  WHERE b.job_id=j.id AND b.event_id::text=j.args->>'event_id'))`)
+}
+
+func verifyPublicationTx(ctx context.Context, tx pgx.Tx, eventID string) error {
+	var bound bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.payment_publications b
+            JOIN app.river_job j ON j.id=b.job_id WHERE b.event_id=$1 AND j.kind='`+outbox.Kind+`'
+            AND j.queue='`+outbox.Queue+`' AND j.args->>'event_id'=b.event_id::text)`, eventID).Scan(&bound); err != nil {
+		return err
+	}
+	if !bound {
+		return jobs.ErrRegistry
+	}
+	return nil
 }
 
 func PublicationFact(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) (Outcome, error) {

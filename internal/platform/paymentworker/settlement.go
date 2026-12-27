@@ -48,7 +48,6 @@ type settlementWrite struct {
 	evidenceSource   string
 	inquiryIncrement int64
 	jobID            *int64
-	preSendSnapshot  dispatchSnapshot
 	bridge           bool
 	verifyTx         func(context.Context, pgx.Tx) error
 }

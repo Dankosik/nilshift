@@ -15,6 +15,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/examples/payments/events/outcome"
+	"example.com/backend/internal/platform/jobs"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payments "example.com/backend/internal/platform/paymentschema"
 	payworker "example.com/backend/internal/platform/paymentworker"
@@ -46,6 +47,14 @@ func TestPaymentDecisions(t *testing.T) {
 			cfg := cluster.Config("payments_worker")
 			cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis = 3000, 4000
 			pool := openWorkerPool(t, "payments", cfg)
+			t.Run("without_fact", func(t *testing.T) {
+				assertIncompleteSettlement(t, db, pool, func(context.Context, pgx.Tx, payworker.Outcome) error { return nil }, pgx.ErrNoRows)
+			})
+			if mode == "events" {
+				t.Run("without_publication", func(t *testing.T) {
+					assertIncompleteSettlement(t, db, pool, payworker.RecordFactTx, jobs.ErrRegistry)
+				})
+			}
 			if mode == "local" {
 				t.Run("redispatch_requires_live_proof", func(t *testing.T) { checkRedispatchProof(t, db, pool) })
 			}
@@ -65,6 +74,29 @@ func TestPaymentDecisions(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func assertIncompleteSettlement(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, onSettled payworker.OnSettledTx, wantErr error) {
+	t.Helper()
+	ctx := t.Context()
+	id, _ := seedDispatched(t, db)
+	res := payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}
+	var decision payworker.Decision
+	err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		decision, err = payworker.ApplyInquiryTx(ctx, tx, id, res, onSettled)
+		return err
+	})
+	if !errors.Is(err, wantErr) || decision.EventID != "" {
+		t.Fatalf("incomplete settlement returned decision=%+v err=%v, want no event and %v", decision, err, wantErr)
+	}
+	var intact bool
+	check(t, db.QueryRow(ctx, `SELECT status='uncertain' AND outcome_event_id IS NULL AND inquiry_count=0
+		AND NOT EXISTS (SELECT FROM app.payment_facts WHERE payment_id=$1)
+		FROM app.payments WHERE payment_id=$1`, id).Scan(&intact))
+	if !intact {
+		t.Fatal("incomplete settlement left a partial update")
 	}
 }
 

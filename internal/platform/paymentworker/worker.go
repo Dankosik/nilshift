@@ -116,7 +116,6 @@ type paymentRow struct {
 	amountMinor     int64
 	markedForReview bool
 	pollingEnded    bool
-	retryUntil      time.Time
 }
 
 func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) error {
@@ -140,29 +139,31 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 	if row.status == paymentstate.StatusProcessing && row.pollingEnded {
 		return nil
 	}
+	var retryUntil time.Time
 	if row.status == paymentstate.StatusUncertain || row.status == paymentstate.StatusProcessing {
 		res, exists, inqErr := w.settlement().inquire(ctx, row.id)
 		if inqErr != nil || !exists {
 			return w.recordUnconfirmed(ctx, row.id, job.ID, inquiryAttempt)
 		}
-		if row.status != paymentstate.StatusUncertain || !res.permitsRetry(row.id) {
+		until, permitsRetry := res.redispatchUntil(row.id)
+		if row.status != paymentstate.StatusUncertain || !permitsRetry {
 			return w.applyResult(ctx, job, res, inquiryAttempt)
 		}
-		row.retryUntil = res.Redispatch.DeduplicatedUntil
+		retryUntil = until
 		if err := w.recordAttempt(ctx, row.id, job.ID, inquiryAttempt, ""); err != nil {
 			return err
 		}
 	}
 
-	decision, err := w.claimDispatch(ctx, row, job.ID)
+	decision, err := w.claimDispatch(ctx, row, job.ID, retryUntil)
 	if err != nil {
 		return err
 	}
 	switch decision {
 	case dispatchExpired:
-		return w.settlePreSendDecline(ctx, job, row, "expired_before_dispatch")
+		return w.settlePreSendDecline(ctx, job, row.id, "expired_before_dispatch")
 	case dispatchMissingToken:
-		return w.settlePreSendDecline(ctx, job, row, "payment_token_missing")
+		return w.settlePreSendDecline(ctx, job, row.id, "payment_token_missing")
 	case dispatchClaimed:
 	default:
 		return nil
@@ -182,9 +183,9 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 	return w.applyResult(ctx, job, res, dispatchAttempt)
 }
 
-func (w *Worker) settlePreSendDecline(ctx context.Context, job *river.Job[payenqueue.Args], row paymentRow, code string) error {
-	return w.settlement().persist(ctx, row.id, ChargeResult{Status: StatusDeclined, DeclineCode: code},
-		settlementWrite{evidenceSource: EvidencePreSendRejected, preSendSnapshot: row.dispatchSnapshot}, job)
+func (w *Worker) settlePreSendDecline(ctx context.Context, job *river.Job[payenqueue.Args], paymentID, code string) error {
+	return w.settlement().persist(ctx, paymentID, ChargeResult{Status: StatusDeclined, DeclineCode: code},
+		settlementWrite{evidenceSource: EvidencePreSendRejected}, job)
 }
 
 func (w *Worker) applyResult(ctx context.Context, job *river.Job[payenqueue.Args], res ChargeResult, kind attemptKind) error {
@@ -218,17 +219,17 @@ const (
 	dispatchClaimed
 )
 
-func (w *Worker) claimDispatch(ctx context.Context, row paymentRow, jobID int64) (dispatchDecision, error) {
+func (w *Worker) claimDispatch(ctx context.Context, row paymentRow, jobID int64, retryUntil time.Time) (dispatchDecision, error) {
 	decision := dispatchSkipped
 	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		var err error
-		decision, err = claimDispatchTx(ctx, tx, row, jobID)
+		decision, err = claimDispatchTx(ctx, tx, row, jobID, retryUntil)
 		return err
 	})
 	return decision, err
 }
 
-func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64) (dispatchDecision, error) {
+func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64, retryUntil time.Time) (dispatchDecision, error) {
 	tag, err := tx.Exec(ctx, `SELECT FROM app.payments p
 			WHERE payment_id = $1 AND status = $2 AND dispatch_count = $3 AND `+automaticPaymentSQL+`
 			AND `+paymentstate.NoDisputeSQL+`
@@ -237,7 +238,7 @@ func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64
 		return dispatchSkipped, err
 	}
 	fresh := row.status == paymentstate.StatusPending && row.dispatchCount == 0
-	if !fresh && (row.status != paymentstate.StatusUncertain || row.retryUntil.IsZero() || row.token == "") {
+	if !fresh && (row.status != paymentstate.StatusUncertain || retryUntil.IsZero() || row.token == "") {
 		return dispatchSkipped, ErrUnconfirmed
 	}
 	if row.token == "" {
@@ -256,7 +257,7 @@ func claimDispatchTx(ctx context.Context, tx pgx.Tx, row paymentRow, jobID int64
 				uncertain_since = COALESCE(uncertain_since, clock_timestamp()), river_job_id = $2
 			WHERE payment_id = $1 AND pay_by > clock_timestamp()
 				AND ($3 OR $4::timestamptz > clock_timestamp())
-				AND payment_token = $5`, row.id, jobID, fresh, row.retryUntil, row.token)
+				AND payment_token = $5`, row.id, jobID, fresh, retryUntil, row.token)
 	if err != nil {
 		return dispatchSkipped, err
 	}

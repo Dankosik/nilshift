@@ -46,10 +46,13 @@ type RedispatchProof struct {
 	DeduplicatedUntil    time.Time
 }
 
-func (res ChargeResult) permitsRetry(id string) bool {
+func (res ChargeResult) redispatchUntil(paymentID string) (time.Time, bool) {
 	p := res.Redispatch
-	return res == (ChargeResult{Status: StatusNotAccepted, Redispatch: p}) &&
-		p.PaymentID == id && p.PriorSendersExcluded && !p.DeduplicatedUntil.IsZero()
+	if res != (ChargeResult{Status: StatusNotAccepted, Redispatch: p}) ||
+		p.PaymentID != paymentID || !p.PriorSendersExcluded || p.DeduplicatedUntil.IsZero() {
+		return time.Time{}, false
+	}
+	return p.DeduplicatedUntil, true
 }
 
 type Gateway interface {

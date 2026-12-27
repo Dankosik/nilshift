@@ -22,15 +22,15 @@ var verifyPublications string
 var profiles embed.FS
 
 func LocalMigrations() migrate.Options {
-	return migrationOptions("profiles/local", paymentstate.SettlementLocal)
+	return migrationOptions(paymentstate.SettlementLocal)
 }
 
 func EventsMigrations() migrate.Options {
-	return migrationOptions("profiles/events", paymentstate.SettlementEvents)
+	return migrationOptions(paymentstate.SettlementEvents)
 }
 
-func migrationOptions(path, expectedMode string) migrate.Options {
-	files, err := fs.Sub(profiles, path)
+func migrationOptions(expectedMode string) migrate.Options {
+	files, err := fs.Sub(profiles, "profiles/"+expectedMode)
 	if err != nil {
 		return migrate.Options{}
 	}
@@ -39,7 +39,7 @@ func migrationOptions(path, expectedMode string) migrate.Options {
 		verifyMode += " AND (" + verifyPublications + ")"
 	}
 	return migrate.WithReceipts(migrate.Options{
-		Owner:           "payments",
+		Owner:           paymentstate.Owner,
 		Roles:           []string{"app", "worker"},
 		Base:            migrate.Input{FS: migrationFiles, VerifySQL: verifySQL},
 		Extra:           []migrate.Input{{FS: files, VerifySQL: verifyMode}},

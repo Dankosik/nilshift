@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	Owner              = "payments"
 	StripeOwner        = "paystripe"
 	StripeWebhookScope = "payments"
 )

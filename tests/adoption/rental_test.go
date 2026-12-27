@@ -87,7 +87,7 @@ func exerciseRental(t *testing.T, events bool) {
 	_, err = db.Exec(ctx, `CREATE TABLE app.rental_ready(reservation_id uuid PRIMARY KEY,event_id uuid NOT NULL REFERENCES app.payment_facts(event_id));
 	GRANT INSERT ON app.rental_ready TO payments_worker`)
 	check(t, err)
-	profile := payworker.Profile{Provider: gateway, OnSettledTx: func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
+	profile := payworker.Profile{Provider: gateway, AfterSettlementRecordedTx: func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
 		if o.Status != payworker.StatusSucceeded {
 			return nil
 		}
