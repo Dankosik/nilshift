@@ -46,7 +46,7 @@ const (
 	defaultIdleInTxTimeoutMillis = 2000
 	defaultWriteLockTimeoutMs    = 650
 	defaultWriteStatementMs      = 750
-	defaultMigrationLockMs       = 1000
+	defaultMigrationLockMs       = 25
 	defaultMigrationStatementMs  = 5000
 	maxConnectTimeoutMillis      = 60000
 	maxLockTimeoutMillis         = 60000

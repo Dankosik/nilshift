@@ -97,7 +97,7 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 	switch profile {
 	case "jobs":
 		product = append(product, "jobs")
-		platform = append(platform, "jobs", "mail", "mailjob", "worker", "workerhttp")
+		platform = append(platform, "httpclient", "jobs", "mail", "mailjob", "worker", "workerhttp")
 	case "events":
 		product = append(product, "events/cmd/api", "events/cmd/migrate", "events/api", "events/contract", "events/producer", "events/migrations")
 		platform = append(platform, "event", "outbox/record", "jobs/enqueue", "jobs/migrate")

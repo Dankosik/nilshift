@@ -196,7 +196,7 @@ func TestNewMigrationPoolRequiresOneMigratorSession(t *testing.T) {
 		t.Fatalf("expected a lazy single-session migration handle, got %+v", stats)
 	}
 	params := db.Config().ConnConfig.RuntimeParams
-	if params["lock_timeout"] != "1s" || params["statement_timeout"] != "5s" {
+	if params["lock_timeout"] != "25ms" || params["statement_timeout"] != "5s" {
 		t.Fatalf("migration lock timeout %q, statement timeout %q", params["lock_timeout"], params["statement_timeout"])
 	}
 }
