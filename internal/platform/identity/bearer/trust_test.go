@@ -104,8 +104,6 @@ func TestTrustRejectsIncompleteSettings(t *testing.T) {
 	for _, change := range []func(*identity.Config){
 		func(c *identity.Config) { c.Roots = nil },
 		func(c *identity.Config) { c.Roots = x509.NewCertPool() },
-		func(c *identity.Config) { c.JWKSURL = "http://auth.example.com/jwks" },
-		func(c *identity.Config) { c.JWKSURL = "https://auth.example.com/jwks?x=1" },
 		func(c *identity.Config) { c.ClockSkew = -time.Second },
 		func(c *identity.Config) { c.AllowedAlgs = []string{"none"} },
 		func(c *identity.Config) { c.AllowedAlgs = []string{"HS256"} },
@@ -139,7 +137,7 @@ func TestTrustRejectsIncompleteSettings(t *testing.T) {
 	}
 }
 
-func TestDiscoveryArbitraryIssuerPathsAndJWKSOverride(t *testing.T) {
+func TestDiscoveryArbitraryIssuerPaths(t *testing.T) {
 	t.Parallel()
 	for _, basePath := range []string{"", "/", "/tenant/v2"} {
 		t.Run("path_"+basePath, func(t *testing.T) {
@@ -159,48 +157,42 @@ func TestDiscoveryArbitraryIssuerPathsAndJWKSOverride(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("jwks_url_override_skips_discovery", func(t *testing.T) {
-		t.Parallel()
-		iss := bearertest.NewIssuer(t)
-		var discoveryHits atomic.Int32
-		iss.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
-			discoveryHits.Add(1)
-			w.WriteHeader(http.StatusNotFound)
-		})
-		trust := iss.Trust(t, func(c *identity.Config) {
-			c.JWKSURL = iss.JWKSURL
-		})
-		access, err := trust.Access(t.Context(), iss.Sign(t, iss.Claims("at+jwt")), identity.Profile{ClientID: "web", Audience: "api"})
-		if err != nil || access.Subject != "user" {
-			t.Fatalf("Access with JWKSURL override = (%+v, %v)", access, err)
-		}
-		if discoveryHits.Load() != 0 {
-			t.Fatalf("JWKSURL override still hit discovery %d times", discoveryHits.Load())
-		}
-	})
 }
 
-func TestDiscoveryStillValidatesRevocationMetadata(t *testing.T) {
-	t.Parallel()
+func TestDiscoveryOnlyRequiresSigningMetadataForBearer(t *testing.T) {
 	iss := bearertest.NewIssuer(t)
-	trust := iss.Trust(t)
-	iss.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.MarshalWrite(w, map[string]string{
-			"issuer":              iss.URL,
-			"jwks_uri":            iss.JWKSURL,
-			"revocation_endpoint": "http://issuer.example/revoke",
-		}); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-		}
-	})
-	if ep, err := trust.Endpoints(t.Context()); !errors.Is(err, identity.ErrUnavailable) || ep != (identity.Endpoints{}) {
-		t.Fatalf("Endpoints with invalid revocation metadata = (%+v, %v), want no endpoints and ErrUnavailable", ep, err)
-	}
-	iss.SetDiscoveryHandler(nil)
-	if ep, err := trust.Endpoints(t.Context()); err != nil || ep.JWKSURL != iss.JWKSURL {
-		t.Fatalf("Endpoints after corrected discovery = (%+v, %v), want working JWKS URL", ep, err)
+	for _, field := range []string{"revocation_endpoint", "token_endpoint", "authorization_endpoint", "end_session_endpoint"} {
+		t.Run(field, func(t *testing.T) {
+			doc := map[string]string{
+				"issuer": iss.URL, "jwks_uri": iss.JWKSURL, "token_endpoint": iss.TokenURL,
+				"authorization_endpoint": iss.URL + "/auth", "end_session_endpoint": iss.EndSessionURL,
+			}
+			doc[field] = "http://issuer.example/insecure"
+			iss.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.MarshalWrite(w, doc)
+			})
+			trust := iss.Trust(t)
+			if err := trust.Ready(t.Context()); err != nil {
+				t.Fatalf("unused metadata blocked signing keys: %v", err)
+			}
+			token, err := trust.TokenEndpoint(t.Context())
+			if field == "token_endpoint" {
+				if token != "" || !errors.Is(err, identity.ErrUnavailable) {
+					t.Fatalf("unsafe exchange endpoint = %q, %v", token, err)
+				}
+			} else if err != nil || token != iss.TokenURL {
+				t.Fatalf("exchange endpoint = %q, %v", token, err)
+			}
+			ep, err := trust.Endpoints(t.Context())
+			if field == "revocation_endpoint" {
+				if err != nil || ep.TokenURL != iss.TokenURL {
+					t.Fatalf("browser discovery rejected unused metadata: %v", err)
+				}
+			} else if !errors.Is(err, identity.ErrUnavailable) || ep != (identity.Endpoints{}) {
+				t.Fatalf("unsafe browser endpoints = (%+v, %v)", ep, err)
+			}
+		})
 	}
 }
 
@@ -293,7 +285,10 @@ func TestKeyOutageHasBoundedTrustAndColdRecovery(t *testing.T) {
 	if err := trust.Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("cold readiness = %v", err)
 	}
-	check(identity.ErrRefreshLimited)
+	check(identity.ErrUnavailable)
+	if iss.JWKSRequests.Load() != 1 {
+		t.Fatal("cold outage retried before the refresh interval")
+	}
 	iss.PublishKeys(k.Public)
 	iss.Clock.Add(60)
 	check(nil)
@@ -304,7 +299,7 @@ func TestKeyOutageHasBoundedTrustAndColdRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := trust.Access(t.Context(), missing, p); !errors.Is(err, identity.ErrRefreshLimited) {
+	if _, err := trust.Access(t.Context(), missing, p); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("unconfirmed absence = %v", err)
 	}
 	iss.SetCertsHandler(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{")) })
@@ -314,9 +309,12 @@ func TestKeyOutageHasBoundedTrustAndColdRecovery(t *testing.T) {
 	if _, err := trust.Access(t.Context(), missing, p); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("failed refresh = %v", err)
 	}
-	check(identity.ErrRefreshLimited)
-	if err := trust.Ready(t.Context()); !errors.Is(err, identity.ErrRefreshLimited) {
+	check(identity.ErrUnavailable)
+	if err := trust.Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
 		t.Fatalf("expired readiness = %v", err)
+	}
+	if iss.JWKSRequests.Load() != 4 {
+		t.Fatal("repeated requests bypassed the refresh interval")
 	}
 	iss.PublishKeys(k.Public)
 	iss.Clock.Add(60)
@@ -383,15 +381,12 @@ func TestJWKSRequiresUsableSigningKeys(t *testing.T) {
 		{invalid},
 		{good, good},
 		{weakRSA},
-		{good, weakRSA},
 		{withPrivateD},
 		{good, withPrivateD},
 		{withSymmetricK},
 		{good, withSymmetricK},
 		{withX5U},
-		{good, withX5U},
 		{keyOpsSign},
-		{good, keyOpsSign},
 		{keyOpsVerifyAndSign},
 	} {
 		publish(set...)
@@ -413,7 +408,7 @@ func TestJWKSRequiresUsableSigningKeys(t *testing.T) {
 		}
 	}
 	verifyOnly := cloneMap(map[string]any{"key_ops": []string{"verify"}})
-	publish(enc, verifyOnly)
+	publish(enc, weakRSA, keyOpsSign, withX5U, verifyOnly)
 	iss.Clock.Add(60)
 	if err := trust.Ready(t.Context()); err != nil {
 		t.Fatalf("mixed set with verify key_ops = %v", err)
@@ -469,7 +464,7 @@ func TestTrustBoundsDiscoveryAndJWKSResponses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	discovery, err := json.Marshal(map[string]string{"issuer": iss.URL, "jwks_uri": iss.JWKSURL})
+	discovery, err := json.Marshal(map[string]string{"issuer": iss.URL, "jwks_uri": iss.JWKSURL, "authorization_endpoint": iss.URL + "/auth", "token_endpoint": iss.TokenURL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1183,7 +1178,6 @@ func TestTrustSourceJSONRoundTrip(t *testing.T) {
 				Issuer:          "https://auth.example.test",
 				CAFile:          "system",
 				ClockSkewMillis: 45_000,
-				JWKSURL:         "https://auth.example.test/jwks",
 				AllowedAlgs:     []string{"ES256", "EdDSA"},
 			},
 		},
@@ -1199,7 +1193,7 @@ func TestTrustSourceJSONRoundTrip(t *testing.T) {
 				t.Fatalf("json.Unmarshal(TrustSource): %v (raw=%s)", err, raw)
 			}
 			if got.Issuer != tc.src.Issuer || got.CAFile != tc.src.CAFile || got.ClockSkewMillis != tc.src.ClockSkewMillis ||
-				got.JWKSURL != tc.src.JWKSURL || !slices.Equal(got.AllowedAlgs, tc.src.AllowedAlgs) {
+				!slices.Equal(got.AllowedAlgs, tc.src.AllowedAlgs) {
 				t.Fatalf("round-trip mismatch: got=%+v want=%+v", got, tc.src)
 			}
 		})

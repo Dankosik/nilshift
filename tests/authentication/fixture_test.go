@@ -123,6 +123,7 @@ func (f *fixture) trust(t *testing.T, overrides ...func(*identity.Config)) *iden
 	t.Helper()
 	cfg := identity.Config{
 		Issuer: f.idp.Issuer, Roots: f.idp.Roots, MaxAge: time.Minute,
+		AllowedAlgs:     []string{"RS256", "ES256", "EdDSA"},
 		RefreshInterval: time.Second, Timeout: time.Second, MaxBytes: 65536, Now: f.idp.Now,
 	}
 	for _, fn := range overrides {

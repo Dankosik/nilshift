@@ -107,12 +107,9 @@ func NewExchanger(ctx context.Context, trust *identity.Trust, cfg ExchangerConfi
 	if err := profile.Validate(); err != nil {
 		return nil, err
 	}
-	ep, err := trust.Endpoints(ctx)
+	tokenURL, err := trust.TokenEndpoint(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if ep.TokenURL == "" {
-		return nil, identity.ErrUnavailable
 	}
 	return &Exchanger{
 		trust:               trust,
@@ -123,7 +120,7 @@ func NewExchanger(ctx context.Context, trust *identity.Trust, cfg ExchangerConfi
 		maxBytes:            cfg.MaxBytes,
 		name:                cfg.Name,
 		profile:             profile,
-		tokenURL:            ep.TokenURL,
+		tokenURL:            tokenURL,
 	}, nil
 }
 

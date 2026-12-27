@@ -89,7 +89,7 @@ func TestReservationReplicas(t *testing.T) {
 			if int(problem.Status) != status || problem.Code != code || resp.Header.Get("Content-Type") != "application/problem+json" {
 				t.Fatalf("expected problem %d %s", status, code)
 			}
-			if status == 401 && resp.Header.Get("WWW-Authenticate") != "Bearer" {
+			if status == 401 && resp.Header.Get("WWW-Authenticate") != `Bearer error="invalid_token"` {
 				t.Fatal("missing Bearer challenge")
 			}
 		}

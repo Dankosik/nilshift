@@ -260,24 +260,21 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 }
 
 func TestExchangerRequiresTokenEndpointAtStartup(t *testing.T) {
-	for _, static := range []bool{false, true} {
-		p := newExchangeProvider(t)
-		p.TokenURL = ""
-		trust := p.Trust(t, func(c *identity.Config) {
-			if static {
-				c.JWKSURL = p.JWKSURL
-			}
-		})
-		if err := trust.Ready(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
-			ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
-			Name: "invitations", Audience: "invitations-rpc",
-		})
-		if ex != nil || !errors.Is(err, identity.ErrUnavailable) || p.TokenRequests.Load() != 0 {
-			t.Fatalf("static JWKS %t: exchanger %v, error %v, requests %d", static, ex, err, p.TokenRequests.Load())
-		}
+	p := newExchangeProvider(t)
+	p.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.MarshalWrite(w, map[string]string{"issuer": p.URL, "jwks_uri": p.JWKSURL})
+	})
+	trust := p.trust(t)
+	if err := trust.Ready(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
+		ClientID: "portal-api", ClientSecret: "secret", Timeout: time.Second, MaxBytes: 4096,
+		Name: "invitations", Audience: "invitations-rpc",
+	})
+	if ex != nil || !errors.Is(err, identity.ErrUnavailable) || p.TokenRequests.Load() != 0 {
+		t.Fatalf("exchanger %v, error %v, requests %d", ex, err, p.TokenRequests.Load())
 	}
 }
 

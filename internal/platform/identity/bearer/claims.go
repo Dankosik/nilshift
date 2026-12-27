@@ -3,7 +3,8 @@ package identity
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -47,12 +48,16 @@ func timeClaim(raw jsontext.Value) (time.Time, bool) {
 	if raw.Kind() != '0' {
 		return time.Time{}, false
 	}
-	var n float64
-	if err := json.Unmarshal(raw, &n); err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-		return time.Time{}, false
+	seconds := string(raw)
+	if strings.ContainsAny(seconds, "eE") {
+		n, err := strconv.ParseFloat(seconds, 64)
+		if err != nil {
+			return time.Time{}, false
+		}
+		seconds = strconv.FormatFloat(n, 'f', -1, 64)
 	}
-	sec, frac := math.Modf(n)
-	return time.Unix(int64(sec), int64(math.Round(frac*1e9))), true
+	offset, err := time.ParseDuration(seconds + "s")
+	return time.Unix(0, int64(offset)), err == nil
 }
 
 func evaluateClaimTimes(claims *tokenClaims, now time.Time, skew time.Duration) (time.Time, error) {
@@ -60,13 +65,13 @@ func evaluateClaimTimes(claims *tokenClaims, now time.Time, skew time.Duration) 
 	if !ok {
 		return time.Time{}, ErrInvalid
 	}
+	latest := now.Add(skew)
 	iat, ok := timeClaim(claims.Issued)
-	if !ok || iat.Unix() <= 0 || now.Add(skew).Before(iat) {
+	if !ok || iat.Unix() <= 0 || latest.Before(iat) {
 		return time.Time{}, ErrInvalid
 	}
 	if claims.NotBefore != nil {
-		nbf, ok := timeClaim(claims.NotBefore)
-		if !ok || now.Add(skew).Before(nbf) {
+		if nbf, ok := timeClaim(claims.NotBefore); !ok || latest.Before(nbf) {
 			return time.Time{}, ErrInvalid
 		}
 	}

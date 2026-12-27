@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -84,6 +85,9 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange Exchan
 	}
 	return bearerhttp.Run(ctx, p.ServiceName, p.StartupTimeout, c, func(start context.Context, mux *http.ServeMux, life *proc.Scope, trust *identity.Trust) error {
 		ex, err := delegation.NewExchanger(start, trust, exchangeConfig)
+		if errors.Is(err, identity.ErrUnavailable) {
+			return web.ErrTrust
+		}
 		if err != nil {
 			return err
 		}

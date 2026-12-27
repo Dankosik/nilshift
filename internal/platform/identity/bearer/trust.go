@@ -32,11 +32,10 @@ const (
 const clockSkewRangeMessage = "identity clock skew must be between 0 and %s: %w"
 
 var (
-	ErrConfig         = configerr.New("identity")
-	ErrUnavailable    = errors.New("identity dependency unavailable")
-	ErrRefreshLimited = fmt.Errorf("refresh limited: %w", ErrUnavailable)
-	ErrInvalid        = errors.New("invalid identity token")
-	ErrExpired        = fmt.Errorf("expired: %w", ErrInvalid)
+	ErrConfig      = configerr.New("identity")
+	ErrUnavailable = errors.New("identity dependency unavailable")
+	ErrInvalid     = errors.New("invalid identity token")
+	ErrExpired     = fmt.Errorf("expired: %w", ErrInvalid)
 
 	errClockSkew       = fmt.Errorf(clockSkewRangeMessage, maxClockSkew, ErrConfig.Field("ClockSkew", configerr.OutOfRange))
 	errClockSkewMillis = fmt.Errorf(clockSkewRangeMessage, maxClockSkew, ErrConfig.Field("ClockSkewMillis", configerr.OutOfRange))
@@ -45,7 +44,6 @@ var (
 type TrustSource struct {
 	Issuer          string   `json:"Issuer" yaml:"Issuer"`
 	CAFile          string   `json:"CAFile" yaml:"CAFile"`
-	JWKSURL         string   `json:"JWKSURL,omitempty" yaml:"JWKSURL,omitempty"`
 	ClockSkewMillis int64    `json:"ClockSkewMillis,omitempty" yaml:"ClockSkewMillis,omitempty"`
 	AllowedAlgs     []string `json:"AllowedAlgs,omitempty" yaml:"AllowedAlgs,omitempty"`
 }
@@ -53,7 +51,7 @@ type TrustSource struct {
 func (TrustSource) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func (s TrustSource) Validate() error {
-	if err := validateTrustURLs(s.Issuer, s.JWKSURL); err != nil {
+	if err := validateIssuer(s.Issuer); err != nil {
 		return err
 	}
 	if s.CAFile == "" || strings.TrimSpace(s.CAFile) != s.CAFile {
@@ -80,7 +78,6 @@ func OpenTrust(src TrustSource) (*Trust, error) {
 	return NewTrust(Config{
 		Issuer:          src.Issuer,
 		Roots:           roots,
-		JWKSURL:         src.JWKSURL,
 		ClockSkew:       time.Duration(src.ClockSkewMillis) * time.Millisecond,
 		AllowedAlgs:     src.AllowedAlgs,
 		Timeout:         defaultTrustTimeout,
@@ -93,7 +90,6 @@ func OpenTrust(src TrustSource) (*Trust, error) {
 type Config struct {
 	Issuer          string
 	Roots           *x509.CertPool
-	JWKSURL         string
 	ClockSkew       time.Duration
 	AllowedAlgs     []string
 	MaxAge          time.Duration
@@ -110,10 +106,8 @@ type Trust struct {
 	ctx         context.Context //nolint:containedctx // Trust lifecycle context canceled on Close
 	cancel      context.CancelFunc
 
-	mu              sync.Mutex
-	discoverPending chan struct{}
-	endpoints       *Endpoints
-
+	mu             sync.Mutex
+	endpoints      Endpoints
 	refreshPending chan struct{}
 	keys           map[string]jose.JSONWebKey
 	validUntil     time.Time
@@ -132,18 +126,15 @@ type keySnapshot struct {
 	refreshErr error
 }
 
-func validateTrustURLs(issuer, jwksURL string) error {
+func validateIssuer(issuer string) error {
 	if !validHTTPSURL(issuer) {
 		return fmt.Errorf("identity issuer must be a canonical HTTPS URL: %w", ErrConfig.Field("Issuer", configerr.Invalid))
-	}
-	if jwksURL != "" && !validHTTPSURL(jwksURL) {
-		return fmt.Errorf("identity JWKS URL must be a canonical HTTPS URL: %w", ErrConfig.Field("JWKSURL", configerr.Invalid))
 	}
 	return nil
 }
 
 func NewTrust(cfg Config) (*Trust, error) {
-	if err := validateTrustURLs(cfg.Issuer, cfg.JWKSURL); err != nil {
+	if err := validateIssuer(cfg.Issuer); err != nil {
 		return nil, err
 	}
 	if cfg.Roots == nil || cfg.Roots.Equal(x509.NewCertPool()) {
@@ -180,17 +171,13 @@ func NewTrust(cfg Config) (*Trust, error) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	t := &Trust{
+	return &Trust{
 		cfg:         cfg,
 		allowedAlgs: algs,
 		transport:   newTrustTransport(cfg.Roots),
 		ctx:         ctx,
 		cancel:      cancel,
-	}
-	if cfg.JWKSURL != "" {
-		t.endpoints = &Endpoints{JWKSURL: cfg.JWKSURL}
-	}
-	return t, nil
+	}, nil
 }
 
 func validHTTPSURL(raw string) bool {
@@ -233,13 +220,9 @@ func (t *Trust) Close() {
 	t.cancel()
 	t.mu.Lock()
 	pending := t.refreshPending
-	discoverPending := t.discoverPending
 	t.mu.Unlock()
 	if pending != nil {
 		<-pending
-	}
-	if discoverPending != nil {
-		<-discoverPending
 	}
 	t.transport.CloseIdleConnections()
 }
@@ -267,7 +250,7 @@ func (t *Trust) snapshot(ctx context.Context) keySnapshot {
 	now := t.cfg.Now()
 	if t.refreshPending == nil && !now.Before(t.nextAttempt) {
 		t.refreshPending = make(chan struct{})
-		go t.refresh(context.WithoutCancel(ctx))
+		go t.refresh(t.endpoints)
 	}
 	pending := t.refreshPending
 	if pending != nil {
@@ -289,23 +272,28 @@ func (t *Trust) snapshot(ctx context.Context) keySnapshot {
 	if !now.Before(t.validUntil) {
 		keys = nil
 	}
-	if pending == nil && t.refreshFailed {
-		return keySnapshot{keys: keys, refreshErr: ErrRefreshLimited}
-	}
 	if t.refreshFailed || len(keys) == 0 {
 		return keySnapshot{keys: keys, refreshErr: ErrUnavailable}
 	}
 	return keySnapshot{keys: keys}
 }
 
-func (t *Trust) refresh(ctx context.Context) {
-	keys, err := t.fetchKeys(ctx)
+func (t *Trust) refresh(ep Endpoints) {
+	var keys map[string]jose.JSONWebKey
+	var err error
+	if ep.JWKSURL == "" {
+		ep, err = t.fetchDiscovery(t.ctx)
+	}
+	if err == nil {
+		keys, err = t.fetchKeys(t.ctx, ep.JWKSURL)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.cfg.Now()
 	t.nextAttempt = now.Add(t.cfg.RefreshInterval)
 	t.refreshFailed = err != nil
 	if err == nil {
+		t.endpoints = ep
 		t.keys = keys
 		t.validUntil = now.Add(t.cfg.MaxAge)
 	}

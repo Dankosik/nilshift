@@ -14,7 +14,7 @@ Give the portal the generated routes and one policy per operation. The portal ch
 
 Supply the portal listener, TLS certificate and key, trusted issuer and audience, token exchange client and secret file, approved target audience, and the owner's mTLS identity and address. The owner grants the portal workload access to the health check and requires a delegated user on business methods. The portal verifies the owner's readiness on startup and during service. Bring the owner up first. The process owns the trust source and RPC connection through shutdown.
 
-Bind the destination address, TLS name, RPC client and audience together at startup. The caller cannot select a destination through request data. The portal must discover a token endpoint before serving. A static key set alone only supports verification. Startup does not issue a user token or prove that a particular exchange will succeed.
+Bind the destination address, TLS name, RPC client and audience together at startup. The caller cannot select a destination through request data. The portal must discover a token endpoint before serving. A working key endpoint alone is insufficient for exchange. Startup does not issue a user token or prove that a particular exchange will succeed.
 
 Choose the owner's write budget for both direct and delegated paths. Leave room in the RPC timeout for the owner's reserves and in the incoming HTTP timeout for the response. Exchange and dispatch share the request deadline. A successful exchange does not guarantee enough time remains for the command.
 
