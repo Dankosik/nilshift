@@ -421,7 +421,7 @@ func (s authSuite) testCallbackRejectsNonBearerTokenType(t *testing.T) {
 	pool := identitytest.Pool(t, s.dsn)
 	identitytest.Apply(t, pool,
 		"internal/platform/identity/browser/schema.sql",
-		"examples/browser-confirm/migrations/00001_browser_confirm.sql")
+		"examples/browser-confirm/schema/migrations/00001_browser_confirm.sql")
 	idp := identitytest.New(t, "invitations-web", "invitations-api", "invitations.write")
 	var tokenType atomic.Pointer[string]
 	tokenType.Store(new("MAC"))

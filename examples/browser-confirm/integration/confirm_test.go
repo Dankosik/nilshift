@@ -22,8 +22,10 @@ import (
 	"example.com/backend/examples/browser-confirm"
 	"example.com/backend/examples/browser-confirm/internal/handler"
 	"example.com/backend/examples/browser-confirm/internal/svc"
+	"example.com/backend/examples/browser-confirm/schema"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/oidc"
@@ -32,34 +34,30 @@ import (
 
 const (
 	auth      = "internal/platform/identity/browser/"
-	schemaSQL = "examples/browser-confirm/migrations/00001_browser_confirm.sql"
+	schemaSQL = "examples/browser-confirm/schema/migrations/00001_browser_confirm.sql"
 )
 
 func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 	cluster := pgtest.Start(t)
-	pool := identitytest.Pool(t, cluster.AdminDSN("postgres"))
-	identitytest.Apply(t, pool, auth+"schema.sql", schemaSQL)
-	grants := identitytest.ReadSQL(t, "examples/browser-confirm/grants.sql")
 	ctx := t.Context()
-	schema := pool.Config().ConnConfig.RuntimeParams["search_path"]
-	role := schema + "_app"
-	_, err := pool.Exec(ctx, "CREATE ROLE "+role+"; GRANT USAGE ON SCHEMA "+schema+" TO "+role+";"+
-		strings.ReplaceAll(grants, `:"app_role"`, role)+
-		"INSERT INTO employees VALUES (gen_random_uuid(), 'issuer', 'employee');")
+	cluster.Prepare(t, "confirmations", "app")
+	opts := schema.Options()
+	opts.Config = cluster.Config("confirmations_migrator")
+	for _, want := range []int{4, 0} {
+		if applied, err := migrate.Run(ctx, opts); err != nil || applied != want {
+			t.Fatalf("applied %d, want %d, error %v", applied, want, err)
+		}
+	}
+	const role = "confirmations_app"
+	pool, err := pgxpool.New(ctx, cluster.DSN("confirmations_migrator"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = pool.Exec(cleanup, "DROP OWNED BY "+role+"; DROP ROLE "+role)
-	})
-	roleCfg := pool.Config()
-	roleCfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
-		_, err := conn.Exec(ctx, "SET ROLE "+role)
-		return err
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, "INSERT INTO employees VALUES (gen_random_uuid(), 'issuer', 'employee')"); err != nil {
+		t.Fatal(err)
 	}
-	rolePool, err := pgxpool.NewWithConfig(ctx, roleCfg)
+	rolePool, err := pgxpool.New(ctx, cluster.DSN(role))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +102,12 @@ func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 		if !svc.Ready(ctx, rolePool) {
 			t.Fatalf("ready returned false after restoring %s on %s", revoke.priv, revoke.table)
 		}
+	}
+	if _, err := pool.Exec(ctx, "GRANT INSERT (subject) ON employees TO confirmations_app"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Fatalf("unexpected employee grant: %v", err)
 	}
 }
 

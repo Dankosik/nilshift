@@ -202,7 +202,7 @@ func TestKeycloak(t *testing.T) {
 	}
 	pool := identitytest.Pool(t, dsn)
 	const sql = "internal/platform/identity/browser/"
-	identitytest.Apply(t, pool, sql+"schema.sql", "examples/browser-confirm/migrations/00001_browser_confirm.sql")
+	identitytest.Apply(t, pool, sql+"schema.sql", "examples/browser-confirm/schema/migrations/00001_browser_confirm.sql")
 
 	cluster := &replicaCluster{}
 
