@@ -2,6 +2,7 @@ package idempotency
 
 import (
 	"context"
+	"regexp"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -65,27 +66,8 @@ func validOutcome(outcome Outcome) bool {
 	}
 }
 
+var operationName = regexp.MustCompile(`^[a-z][a-z0-9]*([._-][a-z0-9]+)*$`)
+
 func ValidOperation(op string) bool {
-	if op == "" || len(op) > maxOperationLen {
-		return false
-	}
-	if op[0] < 'a' || op[0] > 'z' {
-		return false
-	}
-	prevSep := false
-	for i := 1; i < len(op); i++ {
-		c := op[i]
-		switch {
-		case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
-			prevSep = false
-		case c == '.' || c == '_' || c == '-':
-			if prevSep {
-				return false
-			}
-			prevSep = true
-		default:
-			return false
-		}
-	}
-	return !prevSep
+	return len(op) <= maxOperationLen && operationName.MatchString(op)
 }
