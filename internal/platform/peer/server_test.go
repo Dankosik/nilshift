@@ -1243,25 +1243,22 @@ func TestServerReadinessAndMethodContracts(t *testing.T) {
 	var readyA, readyB atomic.Bool
 	readyA.Store(true)
 	readyB.Store(true)
-	var callsA, callsB atomic.Int32
+	var callsA, callsB, intercepted atomic.Int32
 
-	serviceOnly, err := ServiceOnlyInterceptor([]string{"quotes.test"}, []string{
-		healthpb.Health_Check_FullMethodName,
-		workRunFullMethod,
-	})
-	if err != nil {
-		_ = lis.Close()
-		t.Fatal(err)
-	}
+	allowed := []string{"quotes.test"}
+	methods := []string{healthpb.Health_Check_FullMethodName, workRunFullMethod}
 	var drainDuringProbe atomic.Bool
 	var srv *Server
-	srv, err = NewTLSServer(service.Server{
+	srv, err := NewServiceServer(service.Server{
 		ListenOn: addr, TimeoutMillis: 1500, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 4000,
-	}, peertest.TLSFiles(dir, "server"), []string{"quotes.test"}, func(g *grpc.Server) {
+	}, peertest.TLSFiles(dir, "server"), allowed, methods, func(g *grpc.Server) {
 		g.RegisterService(&workServiceDesc, unaryHandler[healthpb.HealthCheckRequest, healthpb.HealthCheckResponse](func(context.Context, *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
 			return &healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING}, nil
 		}))
-	}, WithUnaryInterceptors(serviceOnly), WithReadiness(func(context.Context) bool {
+	}, WithUnaryInterceptors(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+		intercepted.Add(1)
+		return handle(ctx, req)
+	}), WithReadiness(func(context.Context) bool {
 		callsA.Add(1)
 		if drainDuringProbe.Load() {
 			srv.beginDrain()
@@ -1275,6 +1272,7 @@ func TestServerReadinessAndMethodContracts(t *testing.T) {
 		_ = lis.Close()
 		t.Fatal(err)
 	}
+	allowed[0] = "other.test"
 	startPeerServer(t, srv, lis)
 
 	conn, err := rpcclient.ConnectTLS("contracts",
@@ -1318,11 +1316,15 @@ func TestServerReadinessAndMethodContracts(t *testing.T) {
 
 	t.Run("authAndMethodAllowlist", func(t *testing.T) {
 		aBefore := callsA.Load()
+		before := intercepted.Load()
 		if _, err := hc.Check(t.Context(), &healthpb.HealthCheckRequest{Service: "unknown"}); status.Code(err) != codes.NotFound {
 			t.Fatalf("unknown service = %v, want NotFound", err)
 		}
 		if callsA.Load() != aBefore {
 			t.Fatal("readiness probe ran for unknown service")
+		}
+		if intercepted.Load() != before+1 {
+			t.Fatal("authorized Check did not reach the service interceptor")
 		}
 		authCtx := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", "Bearer secret"))
 		if _, err := hc.Check(authCtx, &healthpb.HealthCheckRequest{}); status.Code(err) != codes.Unauthenticated {
@@ -1334,6 +1336,9 @@ func TestServerReadinessAndMethodContracts(t *testing.T) {
 
 		if _, err := hc.List(t.Context(), &healthpb.HealthListRequest{}); status.Code(err) != codes.PermissionDenied {
 			t.Fatalf("Health/List = %v, want PermissionDenied", err)
+		}
+		if intercepted.Load() != before+1 {
+			t.Fatal("rejected RPC reached the service interceptor")
 		}
 
 		stream, err := hc.Watch(t.Context(), &healthpb.HealthCheckRequest{})

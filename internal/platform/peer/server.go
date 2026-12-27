@@ -99,7 +99,7 @@ type Server struct {
 	cfg          service.Server
 	register     func(*grpc.Server)
 	options      serverOptions
-	allowedPeers []string
+	allowedPeers *rpctls.PeerSet
 	creds        credentials.TransportCredentials
 	wrapUp       time.Duration
 	slots        chan struct{}
@@ -128,18 +128,37 @@ func NewTLSServer(c service.Server, files TLS, allowedPeers []string, register f
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	peers, err := rpctls.NormalizePeers(allowedPeers)
+	peers, err := rpctls.NewPeerSet(allowedPeers)
 	if err != nil {
 		return nil, err
 	}
-	creds, err := files.ServerCredentials(peers)
+	return newTLSServer(c, files, peers, register, opts)
+}
+
+func NewServiceServer(c service.Server, files TLS, allowedPeers, methods []string, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
+	peers, err := rpctls.NewPeerSet(allowedPeers)
+	if err != nil {
+		return nil, err
+	}
+	guard, err := serviceOnlyInterceptor(peers, methods)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	return newTLSServer(c, files, peers, register, append([]ServerOption{WithUnaryInterceptors(guard)}, opts...))
+}
+
+func newTLSServer(c service.Server, files TLS, peers *rpctls.PeerSet, register func(*grpc.Server), opts []ServerOption) (*Server, error) {
+	creds, err := peers.ServerCredentials(files)
 	if err != nil {
 		return nil, err
 	}
 	return newServer(c, peers, creds, register, opts)
 }
 
-func newServer(c service.Server, allowedPeers []string, creds credentials.TransportCredentials, register func(*grpc.Server), serverOpts []ServerOption) (*Server, error) {
+func newServer(c service.Server, allowedPeers *rpctls.PeerSet, creds credentials.TransportCredentials, register func(*grpc.Server), serverOpts []ServerOption) (*Server, error) {
 	if register == nil {
 		return nil, fmt.Errorf("RPC service requires a registration function: %w", configerr.ErrAssembly)
 	}

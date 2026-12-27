@@ -26,12 +26,7 @@ func Service(c Config, methods []string, register func(*grpc.Server), opts ...pe
 	if !slices.Contains(methods, health.Health_Check_FullMethodName) {
 		return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Required)
 	}
-	guard, err := peer.ServiceOnlyInterceptor(c.AllowedPeers, methods)
-	if err != nil {
-		return nil, err
-	}
-	withGuard := append([]peer.ServerOption{peer.WithUnaryInterceptors(guard)}, opts...)
-	return peer.NewTLSServer(c.Server, c.TLS, c.AllowedPeers, register, withGuard...)
+	return peer.NewServiceServer(c.Server, c.TLS, c.AllowedPeers, methods, register, opts...)
 }
 
 func MainLocal(name, file string, register func(*grpc.Server)) {

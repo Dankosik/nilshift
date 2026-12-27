@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/tap"
 
 	"example.com/backend/internal/platform/peer/internal/rpcstatus"
+	"example.com/backend/internal/platform/peer/rpctls"
 )
 
 func clampTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
@@ -50,7 +51,7 @@ func disableStream(any, grpc.ServerStream, *grpc.StreamServerInfo, grpc.StreamHa
 	return status.Error(codes.Unimplemented, "streaming is disabled")
 }
 
-func unaryServer(slots chan struct{}, timeout time.Duration, isDraining func() bool, allowedPeers []string) grpc.UnaryServerInterceptor {
+func unaryServer(slots chan struct{}, timeout time.Duration, isDraining func() bool, allowedPeers *rpctls.PeerSet) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (reply any, err error) {
 		start := time.Now()
 		var busy bool

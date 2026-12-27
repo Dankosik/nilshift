@@ -49,6 +49,26 @@ func trustBundle(data []byte, now time.Time) *x509.CertPool {
 	return roots
 }
 
+type PeerSet struct {
+	names []string
+}
+
+func NewPeerSet(names []string) (*PeerSet, error) {
+	peers, err := NormalizePeers(names)
+	if err != nil {
+		return nil, err
+	}
+	return &PeerSet{names: peers}, nil
+}
+
+func (p PeerSet) Contains(name string) bool {
+	return slices.Contains(p.names, name)
+}
+
+func (p PeerSet) Match(state tls.ConnectionState) (string, bool) {
+	return MatchPeer(state, p.names)
+}
+
 func NormalizePeers(names []string) ([]string, error) {
 	if len(names) == 0 {
 		return nil, fmt.Errorf("RPC requires at least one explicit peer DNS name: %w", ErrConfig.Field("AllowedPeers", configerr.Required))
@@ -97,11 +117,18 @@ func (f TLS) ClientCredentials(serverName string) (credentials.TransportCredenti
 }
 
 func (f TLS) ServerCredentials(allowedPeers []string) (credentials.TransportCredentials, error) {
-	peers, err := NormalizePeers(allowedPeers)
+	peers, err := NewPeerSet(allowedPeers)
 	if err != nil {
 		return nil, err
 	}
-	cfg, roots, err := f.baseConfig(peers, x509.ExtKeyUsageServerAuth)
+	return peers.ServerCredentials(f)
+}
+
+func (p PeerSet) ServerCredentials(f TLS) (credentials.TransportCredentials, error) {
+	if len(p.names) == 0 {
+		return nil, ErrConfig.Field("AllowedPeers", configerr.Required)
+	}
+	cfg, roots, err := f.baseConfig(p.names, x509.ExtKeyUsageServerAuth)
 	if err != nil {
 		return nil, err
 	}
