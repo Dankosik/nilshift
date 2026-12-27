@@ -256,6 +256,11 @@ func TestWorkerWriteTimeouts(t *testing.T) {
 		}
 	}
 	check(t, postgres.TransactWithWriteTimeouts(ctx, pool, settings("810ms", "920ms")))
+	rejected := errors.New("worker rejected write")
+	err = postgres.TransactWithWriteTimeouts(ctx, pool, func(pgx.Tx) error { return rejected })
+	if !errors.Is(err, rejected) {
+		t.Fatalf("worker write error = %v, want %v", err, rejected)
+	}
 	check(t, postgres.Transact(ctx, pool, settings("75ms", "250ms")))
 }
 

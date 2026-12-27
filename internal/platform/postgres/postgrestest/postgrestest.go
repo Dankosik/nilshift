@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/puddle/v2"
 
 	"example.com/backend/internal/platform/postgres"
 )
@@ -148,5 +150,5 @@ func IsClosedPool(ctx context.Context, pool *pgxpool.Pool) bool {
 		conn.Release()
 		return false
 	}
-	return err != nil && strings.Contains(err.Error(), "closed pool")
+	return errors.Is(err, puddle.ErrClosedPool)
 }
