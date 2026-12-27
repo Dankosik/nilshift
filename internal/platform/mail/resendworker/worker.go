@@ -31,11 +31,11 @@ type Prepared struct {
 }
 
 type Local struct {
-	CheckAccess      func(context.Context, *pgxpool.Pool) error
-	PrepareTx        func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
-	BeforeMarkSentTx func(ctx context.Context, tx pgx.Tx, deliveryID string, receipt mail.Receipt) error
-	Register         func(context.Context, *jobs.Registry, int) error
-	BeforeIntake     worker.BeforeIntake
+	CheckAccess  func(context.Context, *pgxpool.Pool) error
+	PrepareTx    func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
+	RecordSentTx func(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64, receipt mail.Receipt) error
+	Register     func(context.Context, *jobs.Registry, int) error
+	BeforeIntake worker.BeforeIntake
 }
 
 func (l Local) valid() bool {
@@ -60,22 +60,14 @@ func (c Config) Prepare(life *proc.Scope) (Prepared, error) {
 	if err != nil {
 		return Prepared{}, err
 	}
-	sender, err := OpenClient(c.Mail, life)
+	sender, err := resend.New(c.Mail)
 	if err != nil {
+		return Prepared{}, fmt.Errorf("%w: %w", jobs.ErrConfig, err)
+	}
+	if err := life.OwnClose(sender.CloseIdleConnections); err != nil {
 		return Prepared{}, err
 	}
 	return Prepared{Sender: sender, WorkerCount: count}, nil
-}
-
-func OpenClient(cfg resend.Config, life *proc.Scope) (*resend.Client, error) {
-	client, err := resend.New(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", jobs.ErrConfig, err)
-	}
-	if err := life.OwnClose(client.CloseIdleConnections); err != nil {
-		return nil, err
-	}
-	return client, nil
 }
 
 func (l Local) Prepare(_ context.Context, cfg Config, life *proc.Scope) (jobs.Assemble, error) {
@@ -118,11 +110,11 @@ func (l Local) assemble(ctx context.Context, pool *pgxpool.Pool, sender mailwork
 		return nil, jobs.ErrRegistry
 	}
 	w := &mailworker.Worker{
-		Pool:             pool,
-		Sender:           sender,
-		Source:           mailworker.TxSource(l.PrepareTx),
-		BeforeMarkSentTx: l.BeforeMarkSentTx,
-		SendTimeout:      sendTimeout,
+		Pool:         pool,
+		Sender:       sender,
+		Source:       mailworker.TxSource(l.PrepareTx),
+		RecordSentTx: l.RecordSentTx,
+		SendTimeout:  sendTimeout,
 	}
 	return mailworker.Assemble(ctx, w, maxWorkers, life, l.CheckAccess, l.Register)
 }

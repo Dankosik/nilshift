@@ -20,7 +20,6 @@ import (
 
 type Tracker struct {
 	Recipients *resendhook.Recipients
-	Retrieve   func(context.Context, string) (resend.Email, error)
 }
 
 type Local struct {
@@ -42,7 +41,7 @@ func (t Tracker) outgoing(source Local, sender *resend.Client) resendworker.Loca
 			}
 			return t.authorize(ctx, tx, prepared, sender.ApplySenderDefaults(msg))
 		},
-		BeforeMarkSentTx: t.bindReceiptOrCancelTx,
+		RecordSentTx: t.recordResponseTx,
 	}
 }
 
@@ -107,14 +106,16 @@ func (t Tracker) authorize(ctx context.Context, tx pgx.Tx, prepared mailworker.P
 	return prepared.LimitSendDeadline(start.Add(expiry.Sub(dbNow))), nil
 }
 
-func (t Tracker) bindReceiptOrCancelTx(ctx context.Context, tx pgx.Tx, deliveryID string, r mail.Receipt) error {
-	var existing string
-	if err := tx.QueryRow(ctx, `SELECT coalesce(provider_message_id,'') FROM app.mail_deliveries
-		WHERE delivery_id=$1 FOR UPDATE`, deliveryID).Scan(&existing); err != nil {
+func (t Tracker) recordResponseTx(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64, r mail.Receipt) error {
+	if r.Provider != resend.ProviderName || !resendhook.ValidEmailID(r.MessageID) {
+		return cancelPendingForSendConflictTx(ctx, tx, deliveryID)
+	}
+	d, attempt, err := t.lockAttempt(ctx, tx, deliveryID, r.MessageID)
+	if err != nil {
 		return err
 	}
-	if r.Provider == resend.ProviderName && resendhook.ValidEmailID(r.MessageID) && (existing == "" || existing == r.MessageID) {
-		ok, err := bind(ctx, tx, deliveryID, t.Recipients.SourceID(), r.MessageID)
+	if d.Outcome == Ready && d.DeliveryID == deliveryID && (attempt.receiptEmailID == "" || attempt.receiptEmailID == r.MessageID) {
+		ok, err := t.record(ctx, tx, acceptance{deliveryID: deliveryID, emailID: r.MessageID, jobID: &jobID})
 		if err != nil || ok {
 			return err
 		}

@@ -12,9 +12,10 @@ paths:
         Send the original JSON bytes without content encoding. Svix signs the
         message identifier, timestamp and body. Each delivery attempt needs a
         fresh signature. A Bearer token grants no access to this operation.
-        For email.delivered supply created_at, data.email_id, data.to with one
-        recipient and, when available, data.tags.delivery_id. Extra fields are
-        allowed. After an unknown commit outcome, retry the same event ID.
+        For email.sent and email.delivered supply created_at, data.email_id,
+        data.to with one recipient and data.tags.delivery_id. A known email ID
+        can identify an untagged event. Extra fields are allowed.
+        After an unknown commit outcome, retry the same event ID.
       security:
         - svixId: []
           svixTimestamp: []

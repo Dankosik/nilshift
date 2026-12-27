@@ -64,12 +64,12 @@ func RemoteSource(prepare func(context.Context, Delivery) (Prepared, error)) Sou
 
 type Worker struct {
 	river.WorkerDefaults[mailenqueue.Args]
-	Pool             *pgxpool.Pool
-	Sender           Sender
-	Source           Source
-	BeforeMarkSentTx func(ctx context.Context, tx pgx.Tx, deliveryID string, receipt mail.Receipt) error
-	PrepareTimeout   time.Duration
-	SendTimeout      time.Duration
+	Pool           *pgxpool.Pool
+	Sender         Sender
+	Source         Source
+	RecordSentTx   func(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64, receipt mail.Receipt) error
+	PrepareTimeout time.Duration
+	SendTimeout    time.Duration
 }
 
 func (w *Worker) ValidateWorker() error {
@@ -283,22 +283,26 @@ func (w *Worker) markSent(ctx context.Context, job *river.Job[mailenqueue.Args],
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistTimeout)
 	defer cancel()
 	return postgres.Transact(persistCtx, w.Pool, func(tx pgx.Tx) error {
-		if w.BeforeMarkSentTx != nil {
-			if err := w.BeforeMarkSentTx(persistCtx, tx, deliveryID, r); err != nil {
-				return err
-			}
+		record := w.RecordSentTx
+		if record == nil {
+			record = recordSentTx
 		}
-		if _, err := tx.Exec(persistCtx, `UPDATE app.mail_deliveries
-			SET status = 'sent', provider_name = $2, provider_message_id = $3,
-				attempt_count = attempt_count + 1, last_error_code = NULL,
-				river_job_id = $4, finalized_at = now()
-			WHERE delivery_id = $1 AND status = 'pending'`,
-			deliveryID, r.Provider, r.MessageID, job.ID); err != nil {
+		if err := record(persistCtx, tx, deliveryID, job.ID, r); err != nil {
 			return err
 		}
 		_, err := river.JobCompleteTx[*riverpgxv5.Driver](persistCtx, tx, job)
 		return err
 	})
+}
+
+func recordSentTx(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64, r mail.Receipt) error {
+	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries
+		SET status = 'sent', provider_name = $2, provider_message_id = $3,
+			attempt_count = attempt_count + 1, last_error_code = NULL,
+			river_job_id = $4, finalized_at = now()
+		WHERE delivery_id = $1 AND status = 'pending'`,
+		deliveryID, r.Provider, r.MessageID, jobID)
+	return err
 }
 
 func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue.Args], attempt deliveryAttempt, sendErr error) error {

@@ -23,14 +23,14 @@ func TestAssessAttemptConflictPrecedence(t *testing.T) {
 	const id = "43b28ffa-58bb-4432-8a58-cbb546f4e492"
 	const otherID = "786dd3a9-05f9-4c79-8cf9-ec22ae33e9a1"
 	for _, tc := range []struct {
-		name          string
-		holdReason    string
-		apiDeliveryID string
-		recipient     resendhook.Witness
-		boundEmailID  string
-		outcome       Outcome
-		reason        string
-		writeHold     bool
+		name         string
+		holdReason   string
+		deliveryID   string
+		recipient    resendhook.Witness
+		boundEmailID string
+		outcome      Outcome
+		reason       string
+		writeHold    bool
 	}{
 		{"existing hold before tag conflict", "send_conflict", otherID, other, "different-email", Blocked, "send_conflict", false},
 		{"tag conflict before recipient conflict", "", otherID, other, "different-email", Blocked, "tag_conflict", true},
@@ -39,13 +39,11 @@ func TestAssessAttemptConflictPrecedence(t *testing.T) {
 		{"matching recorded delivery", "", id, match, "email", AlreadyApplied, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o := Observation{
-				recipients:    recipients,
-				notice:        resendhook.Delivery{DeliveryID: id, EmailID: "email", Recipient: match},
-				apiDeliveryID: tc.apiDeliveryID,
-			}
+			event := resendhook.Notice{Type: resendhook.Delivered, Delivery: resendhook.Delivery{
+				DeliveryID: tc.deliveryID, EmailID: "email", Recipient: tc.recipient,
+			}}
 			attempt := lockedAttempt{
-				recipient:      tc.recipient,
+				recipient:      match,
 				provider:       "resend",
 				receiptEmailID: "email",
 				holdReason:     tc.holdReason,
@@ -53,7 +51,7 @@ func TestAssessAttemptConflictPrecedence(t *testing.T) {
 				delivered:      true,
 			}
 			want := Decision{Outcome: tc.outcome, DeliveryID: id, Reason: tc.reason}
-			got, writeHold := o.assessAttempt(id, attempt)
+			got, writeHold := (Tracker{Recipients: recipients}).assessAttempt(id, event, attempt)
 			if got != want || writeHold != tc.writeHold {
 				t.Fatalf("decision = %+v, write hold = %t, want %+v and %t", got, writeHold, want, tc.writeHold)
 			}

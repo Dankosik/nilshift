@@ -2,13 +2,10 @@ package resenddelivery
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/webhook/resendhook"
@@ -21,7 +18,6 @@ const (
 	Applied        Outcome = "applied"
 	AlreadyApplied Outcome = "already_applied"
 	Blocked        Outcome = "blocked"
-	Waiting        Outcome = "waiting"
 )
 
 type Decision struct {
@@ -32,7 +28,6 @@ type Decision struct {
 
 const (
 	ReasonNoAuthorizedAttempt       = "no_authorized_attempt"
-	ReasonMissingProof              = "missing_proof"
 	ReasonInvalidSourceOrProjection = "invalid_source_or_projection"
 )
 
@@ -41,22 +36,13 @@ const (
 	reasonTagConflict       = "tag_conflict"
 	reasonRecipientConflict = "recipient_conflict"
 	reasonEmailConflict     = "email_conflict"
-	reasonAwaitingBinding   = "awaiting_binding"
-	reasonResendUnavailable = "resend_unavailable"
 )
 
-type BindingMode bool
-
-const (
-	AwaitBinding         BindingMode = false
-	VerifyMissingBinding BindingMode = true
-)
-
-type Observation struct {
-	recipients      *resendhook.Recipients
-	notice          resendhook.Delivery
-	apiDeliveryID   string
-	bindingRecovery Decision
+type acceptance struct {
+	deliveryID  string
+	emailID     string
+	jobID       *int64
+	deliveredAt time.Time
 }
 
 type lockedAttempt struct {
@@ -68,199 +54,128 @@ type lockedAttempt struct {
 	delivered      bool
 }
 
-var ErrUnconfirmed = errors.New("resend_delivery_unconfirmed")
-
-func (t Tracker) PrepareStatus(ctx context.Context, deliveryID, emailID string) (Observation, error) {
-	if t.Recipients == nil || t.Retrieve == nil || !strict.ValidUUID(deliveryID) || emailID == "" {
-		return Observation{}, ErrUnconfirmed
-	}
-	email, err := t.Retrieve(ctx, emailID)
-	if err != nil {
-		return Observation{}, err
-	}
-	if email.LastEvent != "delivered" || (email.DeliveryID != "" && !strict.ValidUUID(email.DeliveryID)) {
-		return Observation{}, ErrUnconfirmed
-	}
-	w, err := t.Recipients.Witness(email.Recipient)
-	if err != nil {
-		return Observation{}, err
-	}
-	return Observation{
-		recipients:      t.Recipients,
-		notice:          resendhook.Delivery{DeliveryID: deliveryID, EmailID: emailID, Recipient: w},
-		apiDeliveryID:   email.DeliveryID,
-		bindingRecovery: Decision{Outcome: Blocked, Reason: "missing_binding"},
-	}, nil
-}
-
-func (t Tracker) Prepare(ctx context.Context, pool *pgxpool.Pool, sourceID string, n resendhook.Delivery, mode BindingMode) (Observation, error) {
-	if t.Recipients == nil || sourceID != t.Recipients.SourceID() || sourceID == "" || n.OccurredAt.IsZero() || n.EmailID == "" ||
+func (t Tracker) assess(ctx context.Context, tx pgx.Tx, event resendhook.Notice) (Decision, error) {
+	n := event.Delivery
+	if t.Recipients == nil || event.SourceID == "" || event.SourceID != t.Recipients.SourceID() ||
+		(event.Type != resendhook.Sent && event.Type != resendhook.Delivered) ||
+		n.OccurredAt.IsZero() || !resendhook.ValidEmailID(n.EmailID) || len(n.Recipient) == 0 ||
 		(n.DeliveryID != "" && !strict.ValidUUID(n.DeliveryID)) {
-		return Observation{}, nil
-	}
-	o := Observation{recipients: t.Recipients, notice: n, bindingRecovery: Decision{Outcome: Waiting, Reason: reasonAwaitingBinding}}
-	if mode == AwaitBinding {
-		return o, nil
-	}
-	return t.verifyMissingBinding(ctx, pool, sourceID, o)
-}
-
-func (t Tracker) verifyMissingBinding(ctx context.Context, pool *pgxpool.Pool, sourceID string, o Observation) (Observation, error) {
-	n := o.notice
-	o.bindingRecovery = Decision{Outcome: Blocked, Reason: ReasonMissingProof}
-	if n.DeliveryID == "" {
-		return o, nil
-	}
-	var recipient resendhook.Witness
-	err := pool.QueryRow(ctx, `SELECT a.recipient FROM app.resend_attempts a JOIN app.mail_deliveries d USING(delivery_id)
-		WHERE a.source_id=$1 AND a.delivery_id=$2 AND d.provider_message_id IS NULL
-		AND NOT EXISTS (SELECT FROM app.resend_bindings WHERE source_id=$1 AND email_id=$3)`, sourceID, n.DeliveryID, n.EmailID).Scan(&recipient)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return o, nil
-	}
-	if err != nil {
-		return Observation{}, err
-	}
-	if !t.Recipients.Match(recipient, n.Recipient) {
-		return o, nil
-	}
-	if t.Retrieve == nil {
-		return o, nil
-	}
-	email, err := t.Retrieve(ctx, n.EmailID)
-	if err != nil {
-		if !errors.Is(err, mail.ErrPermanent) {
-			o.bindingRecovery = Decision{Outcome: Waiting, Reason: reasonResendUnavailable}
-		}
-		return o, ctx.Err()
-	}
-	if !strict.ValidUUID(email.DeliveryID) {
-		return o, nil
-	}
-	o.apiDeliveryID = email.DeliveryID
-	apiRecipient, err := t.Recipients.Witness(email.Recipient)
-	if err == nil && o.apiDeliveryID == n.DeliveryID && t.Recipients.Match(recipient, apiRecipient) && t.Recipients.Match(n.Recipient, apiRecipient) {
-		o.bindingRecovery = Decision{Outcome: Ready}
-	}
-	return o, nil
-}
-
-func (o Observation) AssessAndRecordHoldsTx(ctx context.Context, tx pgx.Tx) (Decision, error) {
-	if o.recipients == nil {
 		return Decision{Outcome: Blocked, Reason: ReasonInvalidSourceOrProjection}, nil
 	}
-	n := o.notice
-	source := o.recipients.SourceID()
-	var candidates []string
-	err := tx.QueryRow(ctx, `SELECT ARRAY(
-		SELECT d.delivery_id::text FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
-		WHERE a.source_id=$1 AND d.delivery_id IN (
-			(SELECT delivery_id FROM app.resend_bindings WHERE source_id=$1 AND email_id=$2),
-			NULLIF($3::text,'')::uuid, NULLIF($4::text,'')::uuid)
-		ORDER BY d.delivery_id FOR UPDATE OF d)`, source, n.EmailID, n.DeliveryID, o.apiDeliveryID).Scan(&candidates)
-	if err != nil {
-		return Decision{}, err
+	d, attempt, err := t.lockAttempt(ctx, tx, n.DeliveryID, n.EmailID)
+	if err != nil || d.Outcome != Ready {
+		return d, err
 	}
-	if len(candidates) == 0 {
-		if n.DeliveryID == "" && o.bindingRecovery.Outcome == Waiting {
-			return o.bindingRecovery, nil
-		}
-		return Decision{Outcome: Blocked, Reason: ReasonNoAuthorizedAttempt}, nil
-	}
-	if len(candidates) > 1 {
-		for _, id := range candidates {
-			if err := hold(ctx, tx, id, reasonTagConflict); err != nil {
-				return Decision{}, err
-			}
-		}
-		return Decision{Outcome: Blocked, Reason: reasonTagConflict}, nil
-	}
-	return o.assessAndHoldLocked(ctx, tx, candidates[0])
-}
-
-func (o Observation) assessAndHoldLocked(ctx context.Context, tx pgx.Tx, id string) (Decision, error) {
-	var attempt lockedAttempt
-	err := tx.QueryRow(ctx, `SELECT a.recipient,coalesce(d.provider_name,''),coalesce(d.provider_message_id,''),coalesce(a.hold_reason,''),
-		coalesce(b.email_id,''), EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1)
-		FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
-		LEFT JOIN app.resend_bindings b USING(delivery_id)
-		WHERE delivery_id=$1 AND a.source_id=$2`, id, o.recipients.SourceID()).Scan(
-		&attempt.recipient, &attempt.provider, &attempt.receiptEmailID, &attempt.holdReason, &attempt.boundEmailID, &attempt.delivered)
-	if err != nil {
-		return Decision{}, err
-	}
-	decision, writeHold := o.assessAttempt(id, attempt)
+	decision, writeHold := t.assessAttempt(d.DeliveryID, event, attempt)
 	if writeHold {
-		return decision, hold(ctx, tx, id, decision.Reason)
+		return decision, hold(ctx, tx, d.DeliveryID, decision.Reason)
 	}
 	return decision, nil
 }
 
-func (o Observation) assessAttempt(id string, attempt lockedAttempt) (Decision, bool) {
-	n := o.notice
+func (t Tracker) lockAttempt(ctx context.Context, tx pgx.Tx, deliveryID, emailID string) (Decision, lockedAttempt, error) {
+	var candidates []string
+	var attempt lockedAttempt
+	source := t.Recipients.SourceID()
+	err := tx.QueryRow(ctx, `SELECT ARRAY(
+		SELECT d.delivery_id::text FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
+		WHERE a.source_id=$1 AND d.delivery_id IN (
+			(SELECT delivery_id FROM app.resend_bindings WHERE source_id=$1 AND email_id=$2),
+			NULLIF($3::text,'')::uuid)
+		ORDER BY d.delivery_id FOR UPDATE OF d)`, source, emailID, deliveryID).Scan(&candidates)
+	if err != nil {
+		return Decision{}, attempt, err
+	}
+	if len(candidates) == 0 {
+		return Decision{Outcome: Blocked, Reason: ReasonNoAuthorizedAttempt}, attempt, nil
+	}
+	if len(candidates) > 1 {
+		for _, id := range candidates {
+			if err := hold(ctx, tx, id, reasonTagConflict); err != nil {
+				return Decision{}, attempt, err
+			}
+		}
+		return Decision{Outcome: Blocked, Reason: reasonTagConflict}, attempt, nil
+	}
+	id := candidates[0]
+	err = tx.QueryRow(ctx, `SELECT a.recipient,coalesce(d.provider_name,''),coalesce(d.provider_message_id,''),coalesce(a.hold_reason,''),
+		coalesce(b.email_id,''), EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1)
+		FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
+		LEFT JOIN app.resend_bindings b USING(delivery_id)
+		WHERE delivery_id=$1 AND a.source_id=$2`, id, source).Scan(
+		&attempt.recipient, &attempt.provider, &attempt.receiptEmailID, &attempt.holdReason, &attempt.boundEmailID, &attempt.delivered)
+	if err != nil {
+		return Decision{}, attempt, err
+	}
+	return Decision{Outcome: Ready, DeliveryID: id}, attempt, nil
+}
+
+func (t Tracker) assessAttempt(id string, event resendhook.Notice, attempt lockedAttempt) (Decision, bool) {
+	n := event.Delivery
 	decision := Decision{Outcome: Ready}
 	var writeHold bool
 	switch {
 	case attempt.holdReason == reasonSendConflict || attempt.holdReason == reasonTagConflict ||
 		attempt.holdReason == reasonEmailConflict || attempt.holdReason == reasonRecipientConflict:
 		decision = Decision{Outcome: Blocked, Reason: attempt.holdReason}
-	case n.DeliveryID != "" && n.DeliveryID != id, o.apiDeliveryID != "" && o.apiDeliveryID != id:
+	case n.DeliveryID != "" && n.DeliveryID != id:
 		decision, writeHold = Decision{Outcome: Blocked, Reason: reasonTagConflict}, true
-	case !o.recipients.Match(attempt.recipient, n.Recipient):
+	case !t.Recipients.Match(attempt.recipient, n.Recipient):
 		decision, writeHold = Decision{Outcome: Blocked, Reason: reasonRecipientConflict}, true
 	case attempt.provider != "" && attempt.provider != resend.ProviderName, attempt.receiptEmailID != "" && attempt.receiptEmailID != n.EmailID,
 		attempt.boundEmailID != "" && attempt.boundEmailID != n.EmailID:
 		decision, writeHold = Decision{Outcome: Blocked, Reason: reasonEmailConflict}, true
-	case attempt.delivered:
+	case attempt.delivered || (event.Type == resendhook.Sent && attempt.boundEmailID != "" && attempt.receiptEmailID != ""):
 		decision = Decision{Outcome: AlreadyApplied}
-	case attempt.receiptEmailID == "" && attempt.boundEmailID == "" && o.bindingRecovery.Outcome != Ready:
-		decision, writeHold = o.bindingRecovery, true
 	}
 	decision.DeliveryID = id
 	return decision, writeHold
 }
 
-func (o Observation) Apply(ctx context.Context, tx pgx.Tx) (Decision, error) {
-	d, err := o.AssessAndRecordHoldsTx(ctx, tx)
+func (t Tracker) ApplyTx(ctx context.Context, tx pgx.Tx, event resendhook.Notice) (Decision, error) {
+	d, err := t.assess(ctx, tx, event)
 	if err != nil || d.Outcome != Ready {
 		return d, err
 	}
-	id := d.DeliveryID
-	ok, err := bind(ctx, tx, id, o.recipients.SourceID(), o.notice.EmailID)
+	a := acceptance{deliveryID: d.DeliveryID, emailID: event.Delivery.EmailID}
+	if event.Type == resendhook.Delivered {
+		a.deliveredAt = event.Delivery.OccurredAt
+	}
+	ok, err := t.record(ctx, tx, a)
 	if err != nil {
 		return Decision{}, err
 	}
 	if !ok {
-		d = Decision{Outcome: Blocked, DeliveryID: id, Reason: reasonEmailConflict}
-		return d, hold(ctx, tx, id, d.Reason)
+		d.Outcome, d.Reason = Blocked, reasonTagConflict
+		return d, hold(ctx, tx, d.DeliveryID, d.Reason)
 	}
-	return record(ctx, tx, id, o.notice)
+	d.Outcome = Applied
+	return d, nil
 }
 
-func record(ctx context.Context, tx pgx.Tx, id string, n resendhook.Delivery) (Decision, error) {
-	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries SET provider_name=$3,provider_message_id=$2,
+func (t Tracker) record(ctx context.Context, tx pgx.Tx, a acceptance) (bool, error) {
+	ok, err := bind(ctx, tx, a.deliveryID, t.Recipients.SourceID(), a.emailID)
+	if err != nil || !ok {
+		return false, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE app.mail_deliveries SET provider_name=$3,provider_message_id=$2,
 		status=CASE WHEN status='pending' THEN 'sent' ELSE status END,
 		last_error_code=CASE WHEN status='pending' THEN NULL ELSE last_error_code END,
-		finalized_at=CASE WHEN status='pending' THEN now() ELSE finalized_at END
-		WHERE delivery_id=$1 AND (status='pending' OR provider_message_id IS NULL)`, id, n.EmailID, resend.ProviderName)
+		finalized_at=CASE WHEN status='pending' THEN now() ELSE finalized_at END,
+		attempt_count=attempt_count + CASE WHEN $4::bigint IS NULL THEN 0 ELSE 1 END,
+		river_job_id=coalesce($4,river_job_id)
+		WHERE delivery_id=$1 AND (status='pending' OR provider_message_id IS NULL)`,
+		a.deliveryID, a.emailID, resend.ProviderName, a.jobID)
 	if err != nil {
-		return Decision{}, err
+		return false, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE app.resend_attempts SET hold_reason=NULL WHERE delivery_id=$1
-		AND hold_reason IN ('`+reasonAwaitingBinding+`','`+reasonResendUnavailable+`')`, id); err != nil {
-		return Decision{}, err
+		AND hold_reason IN ('awaiting_binding','resend_unavailable')`, a.deliveryID); err != nil {
+		return false, err
 	}
-	var at *time.Time
-	if !n.OccurredAt.IsZero() {
-		at = &n.OccurredAt
+	if !a.deliveredAt.IsZero() {
+		_, err = tx.Exec(ctx, `INSERT INTO app.mail_delivered(delivery_id,delivered_at) VALUES($1,$2)
+			ON CONFLICT DO NOTHING`, a.deliveryID, a.deliveredAt)
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO app.mail_delivered(delivery_id,delivered_at) VALUES($1,$2)
-		ON CONFLICT DO NOTHING`, id, at)
-	if err != nil {
-		return Decision{}, err
-	}
-	if tag.RowsAffected() == 0 {
-		return Decision{Outcome: AlreadyApplied, DeliveryID: id}, nil
-	}
-	return Decision{Outcome: Applied, DeliveryID: id}, nil
+	return err == nil, err
 }
