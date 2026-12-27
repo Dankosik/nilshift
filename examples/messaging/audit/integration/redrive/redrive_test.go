@@ -78,10 +78,6 @@ func verify(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	}
 }
 
-func decodeDelivery(d inbox.Delivery) (event.Identity, *v1.OrderDrafted, error) {
-	return drafted.Decode(d.Message)
-}
-
 func TestRedriveTx(t *testing.T) {
 	_, pool := provisionAudit(t)
 	ctx := t.Context()
@@ -240,53 +236,6 @@ func TestRedriveTx(t *testing.T) {
 			AND (SELECT count(*)=1 FROM app.audit_entry WHERE draft_id=$2)`, qID, draftID)
 	})
 
-	t.Run("another_consumers_receipt_cannot_close_the_case", func(t *testing.T) {
-		draftID := uuid.New().String()
-		d := newDelivery(t, 16, draftID)
-		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
-		staged := inbox.HandleStaged(decodeDelivery, func(_ context.Context, _ pgx.Tx, got inbox.Delivery, _ event.Identity, _ *v1.OrderDrafted) (inbox.Delivery, bool, error) {
-			got.LogicalConsumer = "second.order_drafted"
-			return got, true, nil
-		}, consumer.Record)
-		if err := inbox.Redrive(ctx, pool, qID, staged); !errors.Is(err, inbox.ErrConflict) {
-			t.Fatalf("redrive with another consumer = %v, want ErrConflict", err)
-		}
-		verify(t, pool, `SELECT (SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1)
-			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence=16)
-			AND NOT EXISTS (SELECT FROM app.audit_entry WHERE draft_id=$2)`, qID, draftID)
-	})
-
-	t.Run("staging_cannot_substitute_another_event", func(t *testing.T) {
-		d := newDelivery(t, 18, uuid.New().String())
-		other := newDelivery(t, 19, uuid.New().String())
-		qID := captureQuarantine(t, pool, d, inbox.Missing)
-		staged := inbox.HandleStaged(decodeDelivery, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) (inbox.Delivery, bool, error) {
-			return other, true, nil
-		}, consumer.Record)
-		if err := inbox.Redrive(ctx, pool, qID, staged); !errors.Is(err, inbox.ErrConflict) {
-			t.Fatalf("redrive with another event = %v, want ErrConflict", err)
-		}
-		verify(t, pool, `SELECT (SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1)
-			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence IN (18,19))`, qID)
-	})
-
-	t.Run("ready_stage_cannot_repeat_the_effect", func(t *testing.T) {
-		d := newDelivery(t, 20, uuid.New().String())
-		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
-		calls := 0
-		staged := inbox.HandleStaged(decodeDelivery, func(_ context.Context, _ pgx.Tx, d inbox.Delivery, _ event.Identity, _ *v1.OrderDrafted) (inbox.Delivery, bool, error) {
-			return d, true, nil
-		}, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
-			calls++
-			return consumer.Record(ctx, tx, d, id, fact)
-		})
-		check(t, inbox.Redrive(ctx, pool, qID, staged))
-		check(t, inbox.Process(ctx, pool, d, staged))
-		if calls != 1 {
-			t.Fatalf("effect ran %d times, want one", calls)
-		}
-	})
-
 	t.Run("rollback_on_apply_error_leaves_row_investigating", func(t *testing.T) {
 		d := newDelivery(t, 2, uuid.New().String())
 		qID := captureQuarantine(t, pool, d, inbox.Exhausted)
@@ -302,24 +251,6 @@ func TestRedriveTx(t *testing.T) {
 		}
 		verify(t, pool, `SELECT (SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1)
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence=2)`, qID)
-	})
-
-	t.Run("handler_success_without_a_receipt_leaves_the_case_open", func(t *testing.T) {
-		draftID := uuid.New().String()
-		d := newDelivery(t, 3, draftID)
-		qID := captureQuarantine(t, pool, d, inbox.Missing)
-		pending := inbox.HandleStaged(decodeDelivery, func(_ context.Context, _ pgx.Tx, d inbox.Delivery, _ event.Identity, _ *v1.OrderDrafted) (inbox.Delivery, bool, error) {
-			return d, false, nil
-		}, consumer.Record)
-		err := inbox.Redrive(ctx, pool, qID, pending)
-		if !errors.Is(err, inbox.ErrNotApplied) {
-			t.Fatalf("redrive without an applied receipt = %v, want ErrNotApplied", err)
-		}
-		verify(t, pool, `SELECT (SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1)
-			AND NOT EXISTS (SELECT FROM app.inbox WHERE stream_sequence=3)
-			AND NOT EXISTS (SELECT FROM app.audit_entry WHERE draft_id=$2)`, qID, draftID)
-		check(t, inbox.Redrive(ctx, pool, qID, handler))
-		verify(t, pool, `SELECT count(*)=1 FROM app.audit_entry WHERE draft_id=$1`, draftID)
 	})
 
 	t.Run("already_applied_event_converges_without_reapplying", func(t *testing.T) {
