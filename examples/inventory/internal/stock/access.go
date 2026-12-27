@@ -15,6 +15,14 @@ const accessProjectionSQL = `SELECT i.tenant_id, i.sku, i.available,
 	CROSS JOIN app.stock_reservation_decision d
 	LIMIT 0`
 
+const DecisionInsertAccessSQL = `has_column_privilege('app.stock_reservation_decision', 'tenant_id', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'reservation_id', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'principal_id', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'request_key', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'outcome', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'reason', 'INSERT')
+		AND has_column_privilege('app.stock_reservation_decision', 'evidence_ref', 'INSERT')`
+
 func (s Store) CheckStartup(ctx context.Context) error {
 	if s.DB == nil {
 		return postgres.ErrTarget
@@ -62,12 +70,6 @@ func (s Store) checkAccess(ctx context.Context) error {
 		AND has_column_privilege('app.stock_reservation', 'request_key', 'INSERT')
 		AND has_column_privilege('app.stock_reservation', 'sku', 'INSERT')
 		AND has_column_privilege('app.stock_reservation', 'quantity', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'tenant_id', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'reservation_id', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'principal_id', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'request_key', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'outcome', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'reason', 'INSERT')
-		AND has_column_privilege('app.stock_reservation_decision', 'evidence_ref', 'INSERT')`)
+		AND `+DecisionInsertAccessSQL)
 	return s.db().Observe(ctx, "ready", start, err)
 }

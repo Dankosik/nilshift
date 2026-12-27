@@ -229,34 +229,6 @@ func runtimePool(ctx context.Context, owner, login string, profile sessionProfil
 	return pgxpool.NewWithConfig(ctx, poolCfg)
 }
 
-func CheckPredicate(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
-	if pool == nil {
-		return ErrTarget
-	}
-	var ok bool
-	if err := pool.QueryRow(ctx, query, args...).Scan(&ok); err != nil {
-		return err
-	}
-	if !ok {
-		return ErrTarget
-	}
-	return nil
-}
-
-func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
-	if pool == nil {
-		return ErrTarget
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	err := CheckPredicate(ctx, pool, query, args...)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
-	}
-	return err
-}
-
 func IsInsufficientPrivilege(err error) bool {
 	pg, ok := errors.AsType[*pgconn.PgError](err)
 	return ok && pg != nil && pg.Code == pgerrcode.InsufficientPrivilege
@@ -381,7 +353,7 @@ func checkTarget(database, user string, profile sessionProfile) func(context.Con
 			AND session_user::text = $2 AND current_user::text = $2
 			AND current_setting('search_path') = 'app, pg_temp'
 			AND current_schemas(false) = ARRAY['app']::name[]
-			AND NOT pg_is_in_recovery() AND ($4 OR NOT current_setting('transaction_read_only')::boolean)
+			AND `+PrimarySQL+` AND ($4 OR `+transactionWritableSQL+`)
 			AND r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
 			AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
 			AND d.datdba <> r.oid AND has_database_privilege(d.oid, 'CONNECT')

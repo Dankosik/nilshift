@@ -20,8 +20,7 @@ const (
 	sessionExpiry  = `LEAST(idle_until, absolute_until)`
 	expiredSession = sessionExpiry + ` <= statement_timestamp()`
 	activeSession  = `idle_until > clock_timestamp() AND absolute_until > clock_timestamp()`
-	readyQuery     = `SELECT NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
+	readyQuery     = `SELECT ` + postgres.WritableSQL + `
 		AND has_table_privilege('identity_sessions', 'SELECT')
 		AND has_table_privilege('identity_sessions', 'INSERT')
 		AND has_table_privilege('identity_sessions', 'UPDATE')
@@ -166,7 +165,7 @@ func PreviewExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (eligible i
 	const query = `SELECT count(*),
 			extract(epoch FROM statement_timestamp() - min(` + sessionExpiry + `))::float8
 		FROM identity_sessions WHERE ` + expiredSession + `
-		HAVING NOT pg_is_in_recovery()`
+		HAVING ` + postgres.PrimarySQL
 	if err := pool.QueryRow(ctx, query).Scan(&eligible, &oldestSeconds); err != nil {
 		return 0, nil, dbErr(ctx)
 	}

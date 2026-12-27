@@ -55,8 +55,7 @@ func (s Service) CheckSchema(ctx context.Context) error {
 }
 
 func (s Service) CheckAccess(ctx context.Context) error {
-	err := postgres.CheckAccess(ctx, s.Pool, `SELECT NOT pg_is_in_recovery()
-		AND NOT current_setting('transaction_read_only')::boolean
+	err := postgres.CheckAccess(ctx, s.Pool, `SELECT `+postgres.WritableSQL+`
 		AND has_table_privilege('app.ticket_users', 'SELECT')
 		AND has_table_privilege('app.ticket_exports', 'SELECT')
 		AND has_column_privilege('app.ticket_members', 'lock_anchor','UPDATE')
