@@ -54,34 +54,45 @@ type dispatch struct {
 	action    step
 }
 
+type providerObservation struct {
+	binding        Binding
+	attempt        payworker.ProviderAttempt
+	result         payworker.ChargeResult
+	requiresAction bool
+}
+
 func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs]) error {
 	if !strict.ValidUUID(job.Args.PaymentID) {
 		return river.JobCancel(payworker.ErrRejected)
 	}
-	d, err := e.claim(ctx, job, nil)
+	initial, err := e.claim(ctx, job, nil)
 	if err != nil {
 		return err
 	}
-	if d.action == create {
-		if err := e.createAndBindIntent(ctx, d.paymentID, d.terms); err != nil {
+	current := initial
+	if initial.action == create {
+		if err := e.createAndBindIntent(ctx, initial.paymentID, initial.terms); err != nil {
 			if errors.Is(err, ErrBindingConflict) {
-				return e.persist(ctx, job, Binding{}, payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}, payworker.DirectAttempt, false)
+				return e.persist(ctx, job, providerObservation{
+					attempt: payworker.DirectAttempt,
+					result:  payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"},
+				})
 			}
 			return err
 		}
-		d, err = e.claim(ctx, job, &d.terms)
+		current, err = e.claim(ctx, job, &initial.terms)
 		if err != nil {
 			return err
 		}
 	}
 	var intent *stripe.PaymentIntent
 	var attempt payworker.ProviderAttempt
-	switch d.action {
+	switch current.action {
 	case confirm:
-		intent, err = e.client.Confirm(ctx, d.paymentID, d.intentID)
+		intent, err = e.client.Confirm(ctx, current.paymentID, current.intentID)
 		attempt = payworker.DirectAttempt
 	case inquire:
-		intent, err = e.client.Retrieve(ctx, d.intentID)
+		intent, err = e.client.Retrieve(ctx, current.intentID)
 		attempt = payworker.InquiryAttempt
 	default:
 		return nil
@@ -90,11 +101,16 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 		return payworker.ErrUnconfirmed
 	}
 	binding := Binding{
-		PaymentID: d.paymentID, AccountID: e.source.AccountID, IntentID: d.intentID,
-		AmountMinor: d.terms.amountMinor, Currency: d.terms.currency,
+		PaymentID: current.paymentID, AccountID: e.source.AccountID, IntentID: current.intentID,
+		AmountMinor: current.terms.amountMinor, Currency: current.terms.currency,
 	}
-	res := observe(binding, intent)
-	return e.persist(ctx, job, binding, res, attempt, res.Status == payworker.StatusInsufficient && intent.Status == stripe.PaymentIntentStatusRequiresAction)
+	result := observe(binding, intent)
+	return e.persist(ctx, job, providerObservation{
+		binding:        binding,
+		attempt:        attempt,
+		result:         result,
+		requiresAction: result.Status == payworker.StatusInsufficient && intent.Status == stripe.PaymentIntentStatusRequiresAction,
+	})
 }
 
 func (e executor) claim(ctx context.Context, job *river.Job[payenqueue.StripeArgs], originalTerms *creationTerms) (dispatch, error) {
@@ -241,25 +257,25 @@ func validateCreateReply(terms creationTerms, intent *stripe.PaymentIntent) erro
 	return nil
 }
 
-func (e executor) persist(parent context.Context, job *river.Job[payenqueue.StripeArgs], b Binding, providerResult payworker.ChargeResult, attempt payworker.ProviderAttempt, requiresAction bool) error {
+func (e executor) persist(parent context.Context, job *river.Job[payenqueue.StripeArgs], observation providerObservation) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), payworker.PersistTimeout)
 	defer cancel()
 	var decision payworker.Decision
 	err := postgres.Transact(ctx, e.pool, func(tx pgx.Tx) error {
-		settlementResult := providerResult
-		if b.IntentID != "" {
-			if err := b.checkTx(ctx, tx); errors.Is(err, ErrBindingConflict) {
+		settlementResult := observation.result
+		if observation.binding.IntentID != "" {
+			if err := observation.binding.checkTx(ctx, tx); errors.Is(err, ErrBindingConflict) {
 				settlementResult = payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}
 			} else if err != nil {
 				return err
 			}
 		}
 		var err error
-		decision, err = payworker.ApplyProviderResultForJobTx(ctx, tx, job.Args.PaymentID, settlementResult, e.record, job.ID, attempt)
+		decision, err = payworker.ApplyProviderResultForJobTx(ctx, tx, job.Args.PaymentID, settlementResult, e.record, job.ID, observation.attempt)
 		if err != nil {
 			return err
 		}
-		if requiresAction && decision.Kind == payworker.DecisionInsufficient {
+		if observation.requiresAction && decision.Kind == payworker.DecisionInsufficient {
 			return stopTx(ctx, tx, job.Args.PaymentID, "requires_action")
 		}
 		if decision.NewlyFinalized() {
@@ -276,7 +292,7 @@ func (e executor) persist(parent context.Context, job *river.Job[payenqueue.Stri
 	if err != nil {
 		return err
 	}
-	if requiresAction {
+	if observation.requiresAction {
 		return river.JobCancel(payworker.ErrUnconfirmed)
 	}
 	return decision.JobResult()

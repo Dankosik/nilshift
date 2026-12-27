@@ -28,13 +28,10 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, source stripe.Source, read
 	}
 	return ingest.Redrive(ctx, pool, source.ID(), review, func(r ingest.Receipt) (ingest.AssessTx, error) {
 		n, err := Decode(source, r)
-		if errors.Is(err, payworker.ErrRejected) {
+		if err != nil {
 			return func(context.Context, pgx.Tx) (ingest.Assessment, error) {
 				return ingest.Assessment{Effect: ingest.Insufficient}, nil
 			}, nil
-		}
-		if err != nil {
-			return nil, err
 		}
 		binding, err := stripepay.Lookup(ctx, pool, source, n.PaymentIntentID)
 		var result payworker.ChargeResult
