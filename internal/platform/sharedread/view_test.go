@@ -209,6 +209,13 @@ func TestCollidingKeys(t *testing.T) {
 			s, _ := source(t, 1)
 			p := projection()
 			p.SharedKey = func(int) string { return "42" }
+			denied := errors.New("access denied")
+			p.AuthorizeDelivery = func(_ context.Context, id int) error {
+				if id == 3 {
+					return denied
+				}
+				return nil
+			}
 			release := make(chan struct{})
 			var loadErr error
 			want := result{value: 1}
@@ -224,6 +231,7 @@ func TestCollidingKeys(t *testing.T) {
 			first := read(t.Context(), v, 1)
 			synctest.Wait()
 			other := read(t.Context(), v, 2)
+			forbidden := read(t.Context(), v, 3)
 			synctest.Wait()
 			close(release)
 			if got := <-first; got != want {
@@ -231,6 +239,9 @@ func TestCollidingKeys(t *testing.T) {
 			}
 			if got := <-other; got.value != 0 || !errors.Is(got.err, sharedread.ErrConfig) {
 				t.Fatalf("different key received %+v", got)
+			}
+			if got := <-forbidden; got != (result{err: denied}) {
+				t.Fatalf("unauthorized reader received %+v", got)
 			}
 		})
 	}
