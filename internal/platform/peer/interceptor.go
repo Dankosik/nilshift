@@ -15,21 +15,14 @@ import (
 	"example.com/backend/internal/platform/peer/rpctls"
 )
 
-func clampTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= timeout {
-		return ctx, nil
-	}
-	return context.WithTimeout(ctx, timeout)
-}
-
 type tapCancelKey struct{}
 
 func withTapTimeout(timeout time.Duration) tap.ServerInHandle {
 	return func(ctx context.Context, _ *tap.Info) (context.Context, error) {
-		bounded, cancel := clampTimeout(ctx, timeout)
-		if cancel == nil {
-			return bounded, nil
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= timeout {
+			return ctx, nil
 		}
+		bounded, cancel := context.WithTimeout(ctx, timeout)
 		return context.WithValue(bounded, tapCancelKey{}, cancel), nil
 	}
 }
@@ -51,7 +44,7 @@ func disableStream(any, grpc.ServerStream, *grpc.StreamServerInfo, grpc.StreamHa
 	return status.Error(codes.Unimplemented, "streaming is disabled")
 }
 
-func unaryServer(slots chan struct{}, timeout time.Duration, isDraining func() bool, allowedPeers *rpctls.PeerSet) grpc.UnaryServerInterceptor {
+func unaryServer(slots chan struct{}, isDraining func() bool, allowedPeers *rpctls.PeerSet) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (reply any, err error) {
 		start := time.Now()
 		var busy bool
@@ -81,10 +74,6 @@ func unaryServer(slots chan struct{}, timeout time.Duration, isDraining func() b
 			return nil, status.Error(codes.ResourceExhausted, "busy")
 		}
 
-		ctx, cancel := clampTimeout(ctx, timeout)
-		if cancel != nil {
-			defer cancel()
-		}
 		if ctx.Err() != nil {
 			return nil, status.FromContextError(ctx.Err()).Err()
 		}

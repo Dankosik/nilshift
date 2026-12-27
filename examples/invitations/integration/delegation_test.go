@@ -165,7 +165,6 @@ func serveInvitationsRPCChild(t *testing.T) {
 		},
 	}, trust, opened)
 	check(t, err)
-	defer server.Stop()
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	check(t, server.Serve(runCtx))

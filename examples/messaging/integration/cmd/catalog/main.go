@@ -110,6 +110,5 @@ func run(file string) error {
 	if err != nil {
 		return err
 	}
-	defer s.Stop()
 	return s.Serve(runCtx)
 }
