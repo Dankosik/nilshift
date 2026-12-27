@@ -228,6 +228,8 @@ func TestFailureRedactsRawErrors(t *testing.T) {
 		{err: web.ErrListen, want: "listen_failed"},
 		{err: web.ErrServe, want: "serve_failed"},
 		{err: errors.Join(web.ErrServe, context.DeadlineExceeded), want: "serve_failed"},
+		{err: errors.Join(web.ErrServe, app.ErrConfig), want: "serve_failed"},
+		{err: errors.Join(web.ErrListen, app.ErrConfig), want: "configuration_invalid component=payments"},
 		{err: context.Canceled, want: "startup_canceled"},
 		{err: context.DeadlineExceeded, want: "startup_timeout"},
 		{err: &pgconn.PgError{Code: pgerrcode.QueryCanceled}, want: "postgres_timeout"},

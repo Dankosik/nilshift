@@ -9,7 +9,10 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-const EntityRefHeader = "X-Entity-Ref-ID"
+const (
+	EntityRefHeader = "X-Entity-Ref-ID"
+	DeliveryIDTag   = "delivery_id"
+)
 
 type Message struct {
 	DeliveryID      string

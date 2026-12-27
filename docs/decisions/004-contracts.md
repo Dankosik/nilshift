@@ -6,7 +6,8 @@ Keep wire contracts next to the service that owns them—**OpenAPI** specificati
 
 * **OpenAPI-first HTTP:** Describe external HTTP operations, request/response models, RFC 9457 problem schemas, idempotency headers, and security schemes in OpenAPI so frontend clients and Go server bindings share one source of truth. Keep operations shared by all profiles in the common contract. A profile that adds an operation owns a separate extension and mounts it alongside the common routes.
 * **One response owner:** Generate standard HTTP routing and parameter bindings. A typed JSON adapter can enforce input limits and dispatch to the product's success writer or error mapping. Direct handlers retain the same authorization order and own their input checks and response. Once either path writes a response, the caller must leave it intact.
-* **Strict public boundaries:** Enforce strict JSON decoding on state-changing HTTP routes (rejecting unknown keys, duplicate keys, malformed UTF-8, trailing documents, and ambiguous absence versus zero) and emit uniform RFC 9457 problem responses—including on parameter-binding failures—without leaking internal causes or addresses.
+* **Strict client commands:** Reject unknown keys, duplicate keys, malformed UTF-8, trailing documents, and ambiguous absence versus zero. Emit uniform RFC 9457 problem responses including on parameter-binding failures, keeping internal causes and addresses private.
+* **Signed provider notifications:** Give each subscription its own exact HTTP operation. Authenticate the bounded, untransformed bytes and the delivery time under the configured source before interpreting fields. Allow additive provider fields only when they leave the supported meaning unchanged. Reject ambiguous envelopes. Withhold acknowledgement when a supported type cannot be projected safely. Client credentials cannot authorize a notification or vice versa.
 * **Contract discipline:** Lint and check breaking schema changes against supported releases; reserve removed Protobuf tags and names; treat schema diffs as necessary but insufficient because they miss authorization, semantics, and latency rules.
 
 ## Identity, delegation, and replay
@@ -52,6 +53,10 @@ Replaying a payment restores acceptance even after settlement. The local Payment
 Read the linked payment for the current result. Follow the polling delay only within the client's wait budget. If the budget expires or the payment enters review, stop polling and keep the link for reconciliation. The original payment may still settle. A confirmed payment alone says nothing about inventory or shipment. Keep provider evidence and raw reasons private.
 
 ## Event evolution
+
+The provider controls the format of an incoming notification. Retain the verified source, external identity and minimal versioned evidence needed to process and compare it. Check an existing identity even if the new type falls outside the subscription. A changed signature alone leaves the identity intact. Acknowledgement covers durable acceptance, a matching replay, a recorded dispute or a deliberately ignored unrelated type. It gives no assurance that a purchase succeeded or a recipient read a message.
+
+Products control the events they publish to other services.
 
 * **Immutable occurrences:** Events carry a stable occurrence identity, original occurrence timestamp, versioned schema metadata, and immutable binary Protobuf payload bytes preserved verbatim across retries and redrives.
 * **Reader-first evolution:** Deploy compatible decoders before enabling writers of new schemas, and keep older readers alive while retries, quarantines, or backup restores can still deliver older payloads. Introduce a new versioned subject or event type for breaking semantic changes.

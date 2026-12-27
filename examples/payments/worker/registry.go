@@ -9,7 +9,6 @@ import (
 	"github.com/riverqueue/river"
 
 	payenqueue "example.com/backend/examples/payments/enqueue"
-	"example.com/backend/examples/payments/internal/paymentstate"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/service/configerr"
 )
@@ -39,7 +38,7 @@ func localWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gatewa
 	}
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := checkMode(startup, pool, paymentstate.SettlementLocal); err != nil {
+	if err := CheckLocalMode(startup, pool); err != nil {
 		return nil, err
 	}
 	if err := CheckFactAccess(startup, pool); err != nil {
@@ -82,6 +81,9 @@ func registerWorker(ctx context.Context, maxWorkers int, worker *Worker) (*jobs.
 	if err := worker.ValidateWorker(); err != nil {
 		return nil, err
 	}
+	if err := jobs.CheckAccess(ctx, worker.Pool, "SELECT current_database()='payments'"); err != nil {
+		return nil, err
+	}
 	if err := CheckAccess(ctx, worker.Pool); err != nil {
 		return nil, err
 	}
@@ -89,16 +91,22 @@ func registerWorker(ctx context.Context, maxWorkers int, worker *Worker) (*jobs.
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, worker)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
-	registerReconciliationSchedule(r)
+	RegisterReconciliationSchedule(r)
 	return r, nil
 }
 
 func RegisterMaintenance(r *jobs.Registry) {
 	jobs.RegisterMaintenance[payenqueue.Args](r)
 	jobs.RegisterMaintenance[payenqueue.ReconcileArgs](r)
-	registerReconciliationSchedule(r)
+	RegisterReconciliationSchedule(r)
 }
 
-func registerReconciliationSchedule(r *jobs.Registry) {
+func RegisterStripeMaintenance(r *jobs.Registry) {
+	jobs.RegisterMaintenance[payenqueue.StripeArgs](r)
+	jobs.RegisterMaintenance[payenqueue.ReconcileArgs](r)
+	RegisterReconciliationSchedule(r)
+}
+
+func RegisterReconciliationSchedule(r *jobs.Registry) {
 	jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
 }

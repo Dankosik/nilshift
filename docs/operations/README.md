@@ -75,6 +75,8 @@ Rollback preserves committed deletions. Before returning to an earlier build, pr
 
 ## Jobs and delivery recovery
 
+For signed deliveries, distinguish [a receipt awaiting a decision](webhook-redrive.md) from [a missing notification](webhook-gaps.md). Start with the verified source and event identity. Stop both recovery paths if local history may have rolled back.
+
 Inspect authoritative state before authorizing any repair—never mutate queue rows manually or auto-replay malformed records:
 
 * **Stalled or exhausted local jobs:** Check maintenance leader liveness, overdue queue age, and retained discarded or cancelled rows directly in the owning database. Separate transient pre-dispatch failures from post-dispatch uncertainty.
@@ -101,6 +103,17 @@ Use the read-only ticket export diagnostics alongside the River leader and backl
 An export owns its outcome. A missing or mismatched job, a parked job without a release path, or a terminal job without publication warrants investigation. Check the publication lease before acting. A late queue completion can coexist with a live generation. Let River recover interrupted attempts and let reconciliation close stranded exports after the lease ends. Never infer failure from age alone. For an unknown commit, verify the product row on the primary. A final failure requires a new user request.
 
 Track cleanup delay separately. Expiry ends download access immediately. Maintenance releases expired bytes in batches and preserves the decision and receipt. Treat premature loss as a storage incident. Do not regenerate a file under the old identity.
+
+### Enabling provider notifications
+
+| Profile | Before enabling the endpoint | Processes and access |
+| --- | --- | --- |
+| Test Stripe | Provision a fresh `paystripe` database with separate credentials. Apply the Stripe migration for the chosen settlement mode. As the migration owner, record the single approved test account in `app.stripe_profile`. Keep the account fixed for the life of the database. | Keep payment commands on loopback. Expose only `POST /webhooks/stripe` on the dedicated HTTPS listener. Use distinct restricted test keys for execution and read-only inquiry. Run the executor, reconciliation worker, notification worker and, in event mode, the relay. |
+| Invitations with Resend | Apply the optional delivery and receipt migrations on top of local mail. Configure one stable source identifying Resend, account, environment and subscription. Use the same source and versioned recipient comparison keys for intake and sending. | Mount `POST /webhooks/resend` beside the protected API. Give the API the Svix verification keys. The mail worker handles both sending and delivery receipts. Keep the provider API credential with the worker. |
+
+Use the [reader-first release order](release.md#enabling-signed-deliveries). Never share demo and Stripe logins. A missing test account or a mismatch stops execution. In the Stripe test profile, the local token selects a single test method. Require a separate approval and a new design before accepting real payment credentials.
+
+Rotate endpoint signing keys independently of recipient comparison keys. Add each new comparison key under a fresh version on all participating processes before retiring an older one. Retain the versions needed to compare outstanding deliveries and late replays. A delivery to one recipient's server proves neither a read nor delivery of a later resend.
 
 ### Mail acceptance and duplicate risk
 
@@ -157,6 +170,8 @@ Use the ordinary worker for new installations. To roll from a dispatch-only poll
 Once an independent deadline has been written, roll back only as far as the bridge. If old and independent writers already overlap, fence the dispatch-only versions first and inspect affected payments against provider evidence. Never extend a saved deadline or repeat a charge to repair an interrupted rollout.
 
 ### Overdue payments
+
+A dispute about a payment blocks dispatch, polling decisions and targeted reconciliation on that payment. An ordinary review marker alone still permits targeted reconciliation. Inspect the dispute alongside the original fact. A dispute about the contents of a webhook stops that receipt only. Independent inquiry may still establish the payment outcome.
 
 Confirmed processing keeps the reservation held. The settlement worker defers its next status inquiry without spending a retry attempt. A provider adapter can specify a positive delay with each processing response. Otherwise the worker uses the service default. Choose a delay that fits provider limits and the number of payments in flight.
 

@@ -22,7 +22,9 @@ func ResolveWorkerCount(configured int) (int, error) {
 	return cmp.Or(configured, 2), nil
 }
 
-func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error) error {
+func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error,
+	register func(context.Context, *jobs.Registry, int) error,
+) error {
 	count, err := ResolveWorkerCount(maxWorkers)
 	if err != nil {
 		return err
@@ -40,6 +42,12 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 	if err == nil {
 		err = CheckAccess(startup, w.Pool)
 	}
+	r := jobs.NewRegistry()
+	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
+	jobs.Register(r, mailenqueue.Queue, count, w)
+	if err == nil && register != nil {
+		err = register(startup, r, count)
+	}
 	err = cmp.Or(startup.Err(), err)
 	cancel()
 	if err != nil {
@@ -50,8 +58,5 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 		return err
 	}
 	defer stop()
-	r := jobs.NewRegistry()
-	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
-	jobs.Register(r, mailenqueue.Queue, count, w)
 	return jobs.Run(ctx, w.Pool, r)
 }

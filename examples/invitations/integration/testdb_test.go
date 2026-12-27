@@ -296,9 +296,16 @@ type sentMail struct {
 	Text    string            `json:"text"`
 	HTML    string            `json:"html"`
 	Headers map[string]string `json:"headers"`
+	Tags    []struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	} `json:"tags"`
+	LastEvent string `json:"last_event"`
 }
 
 type stubMailAction struct {
+	accepted        chan<- string
+	release         <-chan string
 	dropAfterAccept bool
 	status          int
 	errorName       string
@@ -381,7 +388,15 @@ func (s *resendStub) retryRequests(t *testing.T, key, originalID string) [2]stri
 
 func (s *resendStub) handle(w http.ResponseWriter, r *http.Request) {
 	s.total.Add(1)
-	if r.Method != http.MethodPost || r.RequestURI != s.basePath+"/emails" || r.Header.Get("Authorization") != "Bearer "+s.apiKey {
+	if r.Header.Get("Authorization") != "Bearer "+s.apiKey {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if r.Method == http.MethodGet {
+		s.retrieve(w, r)
+		return
+	}
+	if r.Method != http.MethodPost || r.RequestURI != s.basePath+"/emails" {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -424,6 +439,21 @@ func (s *resendStub) handle(w http.ResponseWriter, r *http.Request) {
 		stored = msg
 	}
 	s.mu.Unlock()
+	if act.accepted != nil {
+		select {
+		case act.accepted <- stored.ID:
+		case <-r.Context().Done():
+			return
+		}
+		select {
+		case id := <-act.release:
+			if id != "" {
+				stored.ID = id
+			}
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if act.dropAfterAccept {
 		if hj, ok := w.(http.Hijacker); ok {
 			if conn, _, err := hj.Hijack(); err == nil {
@@ -439,4 +469,17 @@ func (s *resendStub) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = fmt.Fprintf(w, `{"id":%q}`, stored.ID)
+}
+
+func (s *resendStub) retrieve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.accepted {
+		if r.RequestURI == s.basePath+"/emails/"+m.ID {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(w, map[string]any{"object": "email", "id": m.ID, "to": m.To, "tags": m.Tags, "last_event": m.LastEvent})
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNotFound)
 }

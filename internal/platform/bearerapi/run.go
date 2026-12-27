@@ -163,6 +163,10 @@ func (opts Options) newServer(
 	if err != nil {
 		return nil, err
 	}
+	auth, err = checks.protect(startup, auth)
+	if err != nil {
+		return nil, err
+	}
 	return web.NewWithAuth(startup, base.Server, mux, auth,
 		func(ctx context.Context) bool { return trust.Ready(ctx) == nil },
 		web.WithTLS(base.TLS),

@@ -1,0 +1,66 @@
+openapi: 3.0.3
+info:
+  title: Invitations Resend delivery subscription
+  version: 1.0.0
+  description: Optional signed notifications alongside the Bearer-protected local mail API.
+paths:
+  /webhooks/resend:
+    post:
+      operationId: receiveResendEvent
+      summary: Accept a signed delivery notification
+      description: |
+        Send the original JSON bytes without content encoding. Svix signs the
+        message identifier, timestamp and body. Each delivery attempt needs a
+        fresh signature. A Bearer token grants no access to this operation.
+        For email.delivered supply created_at, data.email_id, data.to with one
+        recipient and, when available, data.tags.delivery_id. Extra fields are
+        allowed. After an unknown commit outcome, retry the same event ID.
+      security:
+        - svixId: []
+          svixTimestamp: []
+          svixSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              properties:
+                type:
+                  type: string
+                  minLength: 1
+      responses:
+        '200':
+          description: Accepted, matched a receipt, recorded a conflict or ignored an unrelated event.
+          headers:
+            Cache-Control:
+              $ref: '../../../api/openapi.yaml#/components/headers/NoStore'
+        '400':
+          $ref: '../../../api/openapi.yaml#/components/responses/Problem'
+        '405':
+          $ref: '../../../api/openapi.yaml#/components/responses/MethodNotAllowed'
+        '408':
+          $ref: '../../../api/openapi.yaml#/components/responses/Problem'
+        '413':
+          $ref: '../../../api/openapi.yaml#/components/responses/Problem'
+        '415':
+          $ref: '../../../api/openapi.yaml#/components/responses/Problem'
+        '500':
+          $ref: '../../../api/openapi.yaml#/components/responses/Problem'
+        '503':
+          $ref: '../../../api/openapi.yaml#/components/responses/Problem'
+components:
+  securitySchemes:
+    svixId:
+      type: apiKey
+      in: header
+      name: svix-id
+    svixTimestamp:
+      type: apiKey
+      in: header
+      name: svix-timestamp
+    svixSignature:
+      type: apiKey
+      in: header
+      name: svix-signature
