@@ -18,7 +18,7 @@ var (
 
 type StartupError struct{ Primary, Cleanup error }
 
-func (e *StartupError) Error() string   { return "startup and cleanup failed" }
+func (*StartupError) Error() string     { return "startup and cleanup failed" }
 func (e *StartupError) Unwrap() []error { return []error{e.Primary, e.Cleanup} }
 
 type Scope struct {
