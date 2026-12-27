@@ -43,12 +43,14 @@ type Options struct {
 	CheckAccess    func(context.Context, *pgxpool.Pool) error
 }
 
+type Launch func(ctx context.Context, started func()) error
+
 func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.Pool) error) error {
 	if run == nil {
 		return configerr.ErrAssembly
 	}
-	return RunManaged(ctx, opts, func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (func(context.Context) error, error) {
-		return func(ctx context.Context) error { return run(ctx, pool) }, nil
+	return RunManaged(ctx, opts, func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (Launch, error) {
+		return func(ctx context.Context, started func()) error { started(); return run(ctx, pool) }, nil
 	})
 }
 
@@ -113,7 +115,15 @@ func (p *process) cleanup(ctx context.Context, resources *proc.Resources) error 
 	return err
 }
 
-func RunManaged(ctx context.Context, opts Options, assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (func(context.Context) error, error)) (err error) {
+func (p *process) reportTimeout(ctx context.Context, reason error) {
+	var acquired int32
+	if p.pool != nil {
+		acquired = p.pool.Stat().AcquiredConns()
+	}
+	slog.ErrorContext(ctx, "worker shutdown", "reason", reason.Error(), "acquired", acquired)
+}
+
+func RunManaged(ctx context.Context, opts Options, assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (Launch, error)) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -127,7 +137,7 @@ func RunManaged(ctx context.Context, opts Options, assemble func(context.Context
 	startup, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var p process
-	var run func(context.Context) error
+	var run Launch
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		if err := p.open(startup, opts, life); err != nil {
 			return err
@@ -143,11 +153,17 @@ func RunManaged(ctx context.Context, opts Options, assemble func(context.Context
 	defer func() {
 		resources.Stop()
 		if errors.Is(err, ErrDrainTimeout) {
+			p.reportTimeout(ctx, ErrDrainTimeout)
 			return
 		}
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), poolCloseTimeout+telemetryShutdownTimeout)
 		defer stop()
 		if closeErr := p.cleanup(cleanup, resources); closeErr != nil {
+			if errors.Is(closeErr, proc.ErrDrain) {
+				p.reportTimeout(ctx, proc.ErrDrain)
+			} else if errors.Is(closeErr, proc.ErrCleanupTimeout) {
+				p.reportTimeout(ctx, proc.ErrCleanupTimeout)
+			}
 			if starting {
 				err = &proc.StartupError{Primary: err, Cleanup: closeErr}
 			} else {
@@ -161,11 +177,13 @@ func RunManaged(ctx context.Context, opts Options, assemble func(context.Context
 	if err != nil {
 		return classifyStartupError(ctx, startup, err)
 	}
-	starting = false
 	stop := context.AfterFunc(ctx, resources.Stop)
 	defer stop()
-	service.LogRuntime(ctx, "worker")
-	return run(ctx)
+	return run(ctx, func() {
+		starting = false
+		cancel()
+		service.LogRuntime(ctx, "worker")
+	})
 }
 
 func classifyStartupError(parent, startup context.Context, err error) error {

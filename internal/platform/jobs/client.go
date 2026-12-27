@@ -118,10 +118,10 @@ func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
 	if err != nil {
 		return err
 	}
-	return run(ctx)
+	return run(ctx, cancel)
 }
 
-func prepare(startup context.Context, pool *pgxpool.Pool, r *Registry) (func(context.Context) error, error) {
+func prepare(startup context.Context, pool *pgxpool.Pool, r *Registry) (worker.Launch, error) {
 	if err := startup.Err(); err != nil {
 		return nil, err
 	}
@@ -143,16 +143,16 @@ func prepare(startup context.Context, pool *pgxpool.Pool, r *Registry) (func(con
 	if err := r.checkDatabase(startup, pool); err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context) error {
+	return func(ctx context.Context, ready func()) error {
 		if err := startup.Err(); err != nil {
 			return err
 		}
 		cleaner.reportRetention(ctx, pool.Config().ConnConfig.Database, client, r.effectiveCompletedRetention())
-		return serveClient(ctx, startup, client, totalDrain)
+		return serveClient(ctx, startup, client, totalDrain, ready)
 	}, nil
 }
 
-func serveClient(ctx, startup context.Context, client *river.Client[pgx.Tx], totalDrain time.Duration) error {
+func serveClient(ctx, startup context.Context, client *river.Client[pgx.Tx], totalDrain time.Duration, ready func()) error {
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
 	started := make(chan error, 1)
@@ -169,6 +169,7 @@ func serveClient(ctx, startup context.Context, client *river.Client[pgx.Tx], tot
 		stopErr = startup.Err()
 	}
 	if stopErr == nil {
+		ready()
 		select {
 		case <-client.Stopped():
 			return nil

@@ -103,13 +103,16 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 		check(t, err)
 		var released bool
 		err = jobs.RunManaged(t.Context(), opts, func(_ context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-			if err := life.OnClose(func(context.Context) error { released = true; return nil }); err != nil {
+			if err := life.OnClose(func(context.Context) error { released = true; return errors.New("release failed") }); err != nil {
 				return nil, err
 			}
 			return warehouseRegistry(pool, "pickups"), nil
 		})
 		if !errors.Is(err, context.DeadlineExceeded) || !released || t.Context().Err() != nil {
 			t.Fatalf("startup error %v closed %v", err, released)
+		}
+		if !errors.Is(err, proc.ErrCleanup) || jobs.StartupReason(err) != "startup_timeout" {
+			t.Fatalf("worker dropped startup or cleanup cause: %v", err)
 		}
 		assertNoLeader(t, db)
 	})

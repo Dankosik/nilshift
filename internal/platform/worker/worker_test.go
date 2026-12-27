@@ -273,7 +273,7 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 					return nil
 				},
 			}
-			err := worker.RunManaged(t.Context(), opts, func(ctx context.Context, p *pgxpool.Pool, life *proc.Scope) (func(context.Context) error, error) {
+			err := worker.RunManaged(t.Context(), opts, func(ctx context.Context, p *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
 				if d, ok := ctx.Deadline(); !ok || !d.Equal(deadline) || p != pool {
 					t.Error("assembly outside startup")
 				}
@@ -283,7 +283,11 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 				if err := life.Require(func(context.Context) error { checked = true; return nil }); err != nil {
 					return nil, err
 				}
-				return func(context.Context) error {
+				return func(_ context.Context, started func()) error {
+					started()
+					if !errors.Is(ctx.Err(), context.Canceled) {
+						t.Error("assembly context still active after launch")
+					}
 					ran = true
 					if !checked {
 						t.Error("admitted before dependencies")

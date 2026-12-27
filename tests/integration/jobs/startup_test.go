@@ -1546,6 +1546,19 @@ func (e *telemetryEnv) testDrainTimeoutWithStopBudget(t *testing.T) {
 	if proc.Stderr() != "orders jobs failed job_drain_timeout\n" {
 		t.Fatalf("drain timeout stderr = %q, want %q", proc.Stderr(), "orders jobs failed job_drain_timeout\n")
 	}
+	var held bool
+	for line := range strings.Lines(watcher.String()) {
+		var event struct {
+			Reason   string `json:"reason"`
+			Acquired int    `json:"acquired"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Reason == "job_drain_timeout" && event.Acquired >= 1 {
+			held = true
+		}
+	}
+	if !held {
+		t.Fatal("drain timeout lost the active pool count")
+	}
 	select {
 	case <-watcher.Ready("JOB_CTX_DONE"):
 	default:

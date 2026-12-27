@@ -75,7 +75,7 @@ func RunManaged(ctx context.Context, opts worker.Options, assemble func(context.
 	if assemble == nil {
 		return ErrRegistry
 	}
-	return worker.RunManaged(ctx, opts, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (func(context.Context) error, error) {
+	return worker.RunManaged(ctx, opts, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
 		r, err := assemble(startup, pool, life)
 		if err != nil {
 			return nil, err
@@ -93,7 +93,7 @@ func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble func(context.
 	}
 	startup, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
 	defer cancel()
-	var run func(context.Context) error
+	var run worker.Launch
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		r, err := assemble(startup, life)
 		if err != nil {
@@ -125,5 +125,5 @@ func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble func(context.
 	}
 	stop := context.AfterFunc(ctx, resources.Stop)
 	defer stop()
-	return run(ctx)
+	return run(ctx, cancel)
 }
