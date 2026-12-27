@@ -41,6 +41,7 @@ import (
 	"go.yaml.in/yaml/v3"
 	"google.golang.org/protobuf/proto"
 
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
@@ -250,7 +251,12 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		runner := relay.Runner{Register: relay.SingleQueue(1)}
+		runner := relay.Runner{
+			Policy: relay.Envelope(event.Binding{
+				Subject: "orders.drafted.v1", Source: "urn:orders", Type: "drafted", Schema: "urn:orders:drafted",
+			}, "ORDERS"),
+			Register: relay.SingleQueue(1),
+		}
 		err := runner.RunWithPublisher(ctx, pool, (&jetstream.Client{}).Publish)
 		if !errors.Is(err, jobs.ErrStartup) || err.Error() != "job_startup_failed" {
 			t.Fatalf("relay startup under lock = %v, want job_startup_failed", err)

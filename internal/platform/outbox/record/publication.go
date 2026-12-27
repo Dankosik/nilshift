@@ -33,6 +33,19 @@ type Recording struct {
 	BindingDigest [32]byte
 }
 
+func ScanRecording(row pgx.Row) (Recording, error) {
+	var r Recording
+	var digest []byte
+	if err := row.Scan(&r.EventID, &r.JobID, &digest); err != nil {
+		return Recording{}, err
+	}
+	if len(digest) != len(r.BindingDigest) {
+		return Recording{}, ErrInvalid
+	}
+	r.BindingDigest = [32]byte(digest)
+	return r, nil
+}
+
 func (r Recording) Match(jobID int64, pub PublishEventV1) error {
 	if jobID <= 0 || jobID != r.JobID || pub.EventID != r.EventID || pub.BindingDigest() != r.BindingDigest {
 		return ErrInvalid

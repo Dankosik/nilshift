@@ -10,10 +10,15 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	js "github.com/nats-io/nats.go/jetstream"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/examples/messaging/orders/integration"
-	"example.com/backend/examples/messaging/orders/internal/obligation"
+	"example.com/backend/examples/messaging/orders/internal/relayworker"
 	"example.com/backend/internal/platform/outbox/record"
+	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -46,14 +51,45 @@ func TestOrdersRestorePublicationBinding(t *testing.T) {
 		WHERE j.queue='publish' AND j.kind='publish_event_v1'`).Scan(&original, &pub))
 	check(t, admin.QueryRow(ctx, `INSERT INTO app.river_job (args, kind, max_attempts, queue)
 		SELECT args, kind, max_attempts, queue FROM app.river_job WHERE id=$1 RETURNING id`, original).Scan(&replacement))
-	if err := obligation.Check(ctx, worker, replacement, pub); !errors.Is(err, obligation.ErrInvalid) {
-		t.Fatalf("replacement job with identical bytes = %v, want invalid binding", err)
+	r := relayworker.Relay(relay.SingleQueue(1))
+	check(t, r.CheckAccess(ctx, worker))
+	sends := 0
+	w := relay.Worker{Pool: worker, Policy: r.Policy, Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
+		sends++
+		return nil, context.DeadlineExceeded
+	}}
+	verify := func(jobID int64, candidate outbox.PublishEventV1, want error, terminal bool) {
+		t.Helper()
+		sends = 0
+		job := &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{ID: jobID, Queue: outbox.Queue}, Args: candidate}
+		err := w.Work(ctx, job)
+		_, stopped := errors.AsType[*river.JobCancelError](err)
+		wantSends := 0
+		if errors.Is(want, relay.ErrUnconfirmed) {
+			wantSends = 1
+		}
+		if !errors.Is(err, want) || stopped != terminal || sends != wantSends {
+			t.Fatalf("relay got %v after %d sends, want %v and terminal=%v", err, sends, want, terminal)
+		}
 	}
-	check(t, obligation.Check(ctx, worker, original, pub))
+	verify(replacement, pub, relay.ErrMismatch, true)
+	altered := pub
+	altered.Destination = "OTHER"
+	verify(original, altered, relay.ErrMismatch, true)
+	altered = pub
+	altered.PayloadBase64 = "invalid!"
+	verify(original, altered, relay.ErrMismatch, true)
+	_, err = admin.Exec(ctx, "REVOKE SELECT (publication_binding) ON app.draft_request FROM orders_worker")
+	check(t, err)
+	verify(original, pub, relay.ErrRead, false)
+	_, err = admin.Exec(ctx, "GRANT SELECT (publication_binding) ON app.draft_request TO orders_worker")
+	check(t, err)
+	verify(original, pub, relay.ErrUnconfirmed, false)
 	_, err = admin.Exec(ctx, `UPDATE app.draft_request SET publication_binding=decode(repeat('00',32),'hex')
 		WHERE publication_job_id=$1`, original)
 	check(t, err)
-	if err := obligation.Check(ctx, worker, original, pub); !errors.Is(err, obligation.ErrInvalid) {
-		t.Fatalf("original job with mismatched binding = %v, want invalid binding", err)
-	}
+	verify(original, pub, relay.ErrMismatch, true)
+	_, err = admin.Exec(ctx, "DELETE FROM app.draft_request WHERE publication_job_id=$1", original)
+	check(t, err)
+	verify(original, pub, relay.ErrMissing, true)
 }

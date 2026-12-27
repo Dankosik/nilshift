@@ -492,9 +492,9 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 			_, err := pool.Exec(ctx, "SELECT 1")
 			return err
 		},
-		Authorize: func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error {
+		Policy: relay.Verified(func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error {
 			return nil
-		},
+		}),
 		Register: func(w *relay.Worker) *jobs.Registry {
 			w.Publish = func(context.Context, string, *nats.Msg) (*jetstream.PubAck, error) {
 				if err := os.WriteFile(enteredFile, []byte("entered\n"), 0o600); err != nil {
