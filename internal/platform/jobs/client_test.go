@@ -321,3 +321,43 @@ func TestStartupReasonDistinguishesInterruptionsFromDependencyFailures(t *testin
 		})
 	}
 }
+
+type alternateArgs struct{}
+
+func (alternateArgs) Kind() string { return "test_work_v1" }
+
+func TestKnownKindsMatchQueueAndDecoderBeforeDatabaseAccess(t *testing.T) {
+	pool := postgrestest.ClosedPool(t)
+	for _, tc := range []struct {
+		name     string
+		complete func(*jobs.Registry)
+		valid    bool
+	}{
+		{"leader", func(r *jobs.Registry) {
+			jobs.Know[args](r, "work")
+			jobs.Know[otherArgs](r, "remote")
+			jobs.RegisterPeriodic[otherArgs](r, "remote", time.Minute)
+		}, true},
+		{"wrong_queue", func(r *jobs.Registry) { jobs.Know[args](r, "remote") }, false},
+		{"wrong_decoder", func(r *jobs.Registry) { jobs.Know[alternateArgs](r, "work") }, false},
+		{"alias_collision", func(r *jobs.Registry) { jobs.Know[argsWithAlias](r, "remote") }, false},
+		{"missing_handler", func(r *jobs.Registry) { jobs.Know[otherArgs](r, "work") }, false},
+		{"periodic_decoder", func(r *jobs.Registry) { jobs.RegisterPeriodic[alternateArgs](r, "work", time.Minute) }, false},
+		{"periodic_queue", func(r *jobs.Registry) {
+			jobs.Know[otherArgs](r, "remote")
+			jobs.RegisterPeriodic[otherArgs](r, "different", time.Minute)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := jobs.NewRegistry()
+			jobs.Register(r, "work", 1, river.WorkFunc(func(context.Context, *river.Job[args]) error { return nil }))
+			tc.complete(r)
+			err := jobs.Run(t.Context(), pool, r)
+			if tc.valid {
+				assertRegistryPassedToStartup(t, err)
+			} else if !errors.Is(err, jobs.ErrRegistry) {
+				t.Fatalf("registry returned %v", err)
+			}
+		})
+	}
+}

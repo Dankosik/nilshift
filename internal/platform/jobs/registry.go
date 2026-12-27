@@ -11,7 +11,11 @@ import (
 	"github.com/riverqueue/river/rivertype"
 )
 
-const maintenanceOnly = ""
+type binding struct {
+	queue   string
+	decoder reflect.Type
+	aliases []string
+}
 
 type WorkerValidator interface {
 	ValidateWorker() error
@@ -21,7 +25,7 @@ type Registry struct {
 	add                []func(*river.Workers) error
 	periodic           []*river.PeriodicJob
 	queues             map[string]river.QueueConfig
-	queueByKind        map[string]string
+	kinds              map[string]binding
 	checks             []func() error
 	invalid            bool
 	softStop           time.Duration
@@ -40,7 +44,7 @@ func (r *Registry) EnableSchemaWideCompletedCleanup(retention time.Duration, app
 	r.completedRetention = retention
 	approved := slices.Sorted(slices.Values(approvedKinds))
 	r.checks = append(r.checks, func() error {
-		if !slices.Equal(approved, slices.Sorted(maps.Keys(r.queueByKind))) {
+		if !slices.Equal(approved, slices.Sorted(maps.Keys(r.kinds))) {
 			return ErrRegistry
 		}
 		return nil
@@ -53,12 +57,12 @@ func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Dur
 	}
 	var args T
 	r.checks = append(r.checks, func() error {
-		localQueue, known := r.queueByKind[args.Kind()]
-		if !known || queue == "" || every < time.Second {
+		local, known := r.kinds[args.Kind()]
+		if !known || queue == "" || every < time.Second || local.decoder != reflect.TypeFor[T]() {
 			return ErrRegistry
 		}
 		_, polled := r.queues[queue]
-		if localQueue == queue || (localQueue == maintenanceOnly && !polled) {
+		if local.queue == queue || (local.queue == "" && !polled) {
 			return nil
 		}
 		return ErrRegistry
@@ -111,21 +115,51 @@ func RegisterMaintenance[T river.JobArgs](r *Registry) {
 	if r == nil {
 		return
 	}
-	registerKind(r, maintenanceOnly, river.WorkFunc(func(context.Context, *river.Job[T]) error {
+	registerKind(r, "", river.WorkFunc(func(context.Context, *river.Job[T]) error {
 		return ErrRegistry
 	}))
 }
 
+func Know[T river.JobArgs](r *Registry, queue string) {
+	if r == nil {
+		return
+	}
+	var args T
+	if queue == "" {
+		r.invalid = true
+		return
+	}
+	if local, known := r.kinds[args.Kind()]; known {
+		if local.queue != queue || local.decoder != reflect.TypeFor[T]() || !slices.Equal(local.aliases, aliasesFor(args)) {
+			r.invalid = true
+		}
+		return
+	}
+	registerKind(r, queue, river.WorkFunc(func(context.Context, *river.Job[T]) error { return ErrRegistry }))
+	r.checks = append(r.checks, func() error {
+		if _, polled := r.queues[queue]; polled {
+			return ErrRegistry
+		}
+		return nil
+	})
+}
+
+func aliasesFor(args river.JobArgs) []string {
+	if aliases, ok := args.(river.JobArgsWithKindAliases); ok {
+		return aliases.KindAliases()
+	}
+	return nil
+}
+
 func registerKind[T river.JobArgs](r *Registry, queue string, w river.Worker[T]) {
 	var args T
-	if r.queueByKind == nil {
-		r.queueByKind = make(map[string]string)
+	if r.kinds == nil {
+		r.kinds = make(map[string]binding)
 	}
-	r.queueByKind[args.Kind()] = queue
-	if aliases, ok := any(args).(river.JobArgsWithKindAliases); ok {
-		for _, alias := range aliases.KindAliases() {
-			r.queueByKind[alias] = queue
-		}
+	b := binding{queue: queue, decoder: reflect.TypeFor[T](), aliases: slices.Clone(aliasesFor(args))}
+	r.kinds[args.Kind()] = b
+	for _, alias := range b.aliases {
+		r.kinds[alias] = b
 	}
 	if _, ok := any(args).(river.JobArgsWithHooks); ok {
 		r.invalid = true

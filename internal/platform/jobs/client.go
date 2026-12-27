@@ -168,7 +168,7 @@ func (r *Registry) checkDatabase(ctx context.Context, pool *pgxpool.Pool) error 
 	if err := pool.QueryRow(ctx, `SELECT EXISTS (
 		SELECT FROM app.river_job WHERE kind <> ALL($1::text[])
 	), (`+workerAccessSQL+`) AND (NOT $2::boolean OR (`+enqueue.InsertAccess+`))`,
-		slices.Collect(maps.Keys(r.queueByKind)), len(r.periodic) > 0).Scan(&unknown, &allowed); err != nil {
+		slices.Collect(maps.Keys(r.kinds)), len(r.periodic) > 0).Scan(&unknown, &allowed); err != nil {
 		return startupError(ctx, err)
 	}
 	if unknown {
