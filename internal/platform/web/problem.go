@@ -90,6 +90,10 @@ func resetHeaders(h http.Header) {
 }
 
 func WriteProblem(w http.ResponseWriter, status int, code, title string) {
+	rw := observedResponse(w)
+	if rw != nil && rw.status != 0 {
+		return
+	}
 	if status < 400 || status > 599 || code == "" || title == "" {
 		status = http.StatusInternalServerError
 		code, title = problemCodes[status], http.StatusText(status)
@@ -97,7 +101,7 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 	if status == http.StatusRequestTimeout {
 		resetHeaders(w.Header())
 	}
-	if rw := observedResponse(w); rw != nil {
+	if rw != nil {
 		rw.setErrorCode(code)
 	}
 	w.Header().Del("Location")

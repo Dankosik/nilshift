@@ -493,14 +493,28 @@ func TestCommittedResponseOwnsCompletionCode(t *testing.T) {
 	logs := captureLogs(t)
 	serve := mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /done", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
 			w.WriteHeader(http.StatusAccepted)
-			web.Problem(w, http.StatusInternalServerError)
+			_, _ = io.WriteString(w, "accepted")
+			web.Problem(transparentWriter{w}, http.StatusInternalServerError)
+		})
+		mux.HandleFunc("GET /stream", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "first")
+			web.Problem(w, http.StatusRequestTimeout)
+			_, _ = io.WriteString(w, " second")
 		})
 	})
-	if w := get(serve, "/done"); w.Code != http.StatusAccepted {
-		t.Fatalf("committed status changed to %d", w.Code)
+	w := get(serve, "/done")
+	if w.Code != http.StatusAccepted || w.Body.String() != "accepted" || w.Header().Get("Content-Type") != "text/plain" {
+		t.Fatalf("late problem changed committed response: %d %v %q", w.Code, w.Header(), w.Body.String())
 	}
 	checkCompletion(t, logs.Bytes(), "GET", "/done", http.StatusAccepted, "", false)
+	logs.Reset()
+	w = get(serve, "/stream")
+	if w.Code != http.StatusOK || w.Body.String() != "first second" || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("late timeout changed implicit response: %d %v %q", w.Code, w.Header(), w.Body.String())
+	}
+	checkCompletion(t, logs.Bytes(), "GET", "/stream", http.StatusOK, "", false)
 }
 
 func TestEarlyHintsDoNotCommitFinalResponse(t *testing.T) {
@@ -1100,6 +1114,32 @@ func TestSlowUploadStopsBeforeWriteDeadline(t *testing.T) {
 		t.Errorf("unexpected Cache-Control on upload timeout: %q", got)
 	}
 	checkResponses(t, server, request+"}", wantReply{500, "internal"})
+}
+
+func TestHandlerPlainTextErrorNormalization(t *testing.T) {
+	serve := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /missing", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "private-marker")
+		})
+		mux.HandleFunc("GET /restricted", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Allow", "POST")
+			http.Error(w, "private-marker", http.StatusMethodNotAllowed)
+		})
+		mux.HandleFunc("GET /invalid", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "invalid input", http.StatusBadRequest)
+		})
+	})
+
+	checkProblem(t, get(serve, "/missing"), http.StatusNotFound, "not_found")
+	restricted := get(serve, "/restricted")
+	checkProblem(t, restricted, http.StatusMethodNotAllowed, "method_not_allowed")
+	checkAllow(t, restricted.Result().Header, "POST")
+	if w := get(serve, "/invalid"); w.Code != http.StatusBadRequest || w.Body.String() != "invalid input\n" {
+		t.Fatalf("unexpected replacement of handler error: %d %q", w.Code, w.Body.String())
+	}
 }
 
 func TestAllowAndMethodNotAllowedContracts(t *testing.T) {
