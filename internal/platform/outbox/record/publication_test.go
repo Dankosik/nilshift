@@ -160,6 +160,25 @@ func TestRetainedPublication(t *testing.T) {
 	}
 }
 
+func TestRestoreRecording(t *testing.T) {
+	const eventID = "019b9523-d718-7871-9e50-8abedb47bcb7"
+	const jobID = 42
+	binding := [32]byte{0: 0x5b, 31: 0x4b}
+	digest := bytes.Clone(binding[:])
+	recording, err := outbox.RestoreRecording(eventID, jobID, digest)
+	digest[0] = 0
+	want := outbox.Recording{EventID: eventID, JobID: jobID, BindingDigest: binding}
+	if err != nil || recording != want {
+		t.Fatalf("restored recording %+v, error %v, want %+v", recording, err, want)
+	}
+	for _, length := range []int{31, 33} {
+		recording, err := outbox.RestoreRecording(eventID, jobID, make([]byte, length))
+		if !errors.Is(err, outbox.ErrInvalid) || recording != (outbox.Recording{}) {
+			t.Fatalf("restored %d-byte digest as %+v, error %v", length, recording, err)
+		}
+	}
+}
+
 func BenchmarkPublicationBinding(b *testing.B) {
 	binding := event.Binding{
 		Subject: "records.created.v1",

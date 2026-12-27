@@ -34,16 +34,20 @@ type Recording struct {
 }
 
 func ScanRecording(row pgx.Row) (Recording, error) {
-	var r Recording
+	var eventID string
+	var jobID int64
 	var digest []byte
-	if err := row.Scan(&r.EventID, &r.JobID, &digest); err != nil {
+	if err := row.Scan(&eventID, &jobID, &digest); err != nil {
 		return Recording{}, err
 	}
-	if len(digest) != len(r.BindingDigest) {
+	return RestoreRecording(eventID, jobID, digest)
+}
+
+func RestoreRecording(eventID string, jobID int64, digest []byte) (Recording, error) {
+	if len(digest) != sha256.Size {
 		return Recording{}, ErrInvalid
 	}
-	r.BindingDigest = [32]byte(digest)
-	return r, nil
+	return Recording{EventID: eventID, JobID: jobID, BindingDigest: [sha256.Size]byte(digest)}, nil
 }
 
 func (r Recording) Match(jobID int64, pub PublishEventV1) error {
@@ -54,6 +58,29 @@ func (r Recording) Match(jobID int64, pub PublishEventV1) error {
 }
 
 func (r Recording) Load(ctx context.Context, tx pgx.Tx) (PublishEventV1, error) {
+	pub, err := r.load(ctx, tx)
+	if err != nil {
+		return PublishEventV1{}, err
+	}
+	if _, err := pub.Message(); err != nil {
+		return PublishEventV1{}, err
+	}
+	return pub, nil
+}
+
+func (r Recording) LoadBound(ctx context.Context, tx pgx.Tx, binding event.Binding) (PublishEventV1, event.Identity, error) {
+	pub, err := r.load(ctx, tx)
+	if err != nil {
+		return PublishEventV1{}, event.Identity{}, err
+	}
+	_, id, err := pub.BoundMessage(binding)
+	if err != nil {
+		return PublishEventV1{}, event.Identity{}, err
+	}
+	return pub, id, nil
+}
+
+func (r Recording) load(ctx context.Context, tx pgx.Tx) (PublishEventV1, error) {
 	var kind, queue string
 	var raw []byte
 	err := tx.QueryRow(ctx, "SELECT kind, queue, args FROM app.river_job WHERE id=$1", r.JobID).Scan(&kind, &queue, &raw)
@@ -63,9 +90,6 @@ func (r Recording) Load(ctx context.Context, tx pgx.Tx) (PublishEventV1, error) 
 	var pub PublishEventV1
 	if kind != Kind || queue != Queue || json.Unmarshal(raw, &pub) != nil || r.Match(r.JobID, pub) != nil {
 		return PublishEventV1{}, ErrInvalid
-	}
-	if _, err := pub.Message(); err != nil {
-		return PublishEventV1{}, err
 	}
 	return pub, nil
 }

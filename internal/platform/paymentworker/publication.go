@@ -10,6 +10,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/outbox/record"
+	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -75,23 +76,25 @@ func PublicationFact(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub o
 		return Outcome{}, outbox.ErrInvalid
 	}
 	var o Outcome
-	var r outbox.Recording
+	var recordedJobID int64
 	var digest []byte
 	var events bool
 	err := pool.QueryRow(ctx, `SELECT f.event_id::text, b.job_id, b.binding_digest,
  f.payment_id::text,f.tenant_id::text,f.reservation_id::text,f.order_id::text,f.outcome,
  COALESCE(f.provider_name,''),COALESCE(f.provider_charge_id,''),COALESCE(f.decline_code,''),
- f.evidence_source,f.decided_at,(SELECT mode='events' FROM app.settlement_mode) IS TRUE
- FROM app.payment_publications b JOIN app.payment_facts f USING(event_id) WHERE f.event_id=$1`, pub.EventID).Scan(
-		&o.EventID, &r.JobID, &digest, &o.PaymentID, &o.TenantID, &o.ReservationID, &o.OrderID, &o.Status, &o.ProviderName, &o.ProviderChargeID, &o.DeclineCode, &o.EvidenceSource, &o.DecidedAt, &events)
+ f.evidence_source,f.decided_at,(SELECT mode=$2 FROM app.settlement_mode) IS TRUE
+ FROM app.payment_publications b JOIN app.payment_facts f USING(event_id) WHERE f.event_id=$1`, pub.EventID, paymentstate.SettlementEvents).Scan(
+		&o.EventID, &recordedJobID, &digest, &o.PaymentID, &o.TenantID, &o.ReservationID, &o.OrderID, &o.Status, &o.ProviderName, &o.ProviderChargeID, &o.DeclineCode, &o.EvidenceSource, &o.DecidedAt, &events)
 	if err != nil {
 		return Outcome{}, err
 	}
-	if !events || len(digest) != len(r.BindingDigest) {
+	if !events {
 		return Outcome{}, outbox.ErrInvalid
 	}
-	r.EventID = o.EventID
-	r.BindingDigest = [32]byte(digest)
+	r, err := outbox.RestoreRecording(o.EventID, recordedJobID, digest)
+	if err != nil {
+		return Outcome{}, err
+	}
 	if err := r.Match(jobID, pub); err != nil {
 		return Outcome{}, err
 	}

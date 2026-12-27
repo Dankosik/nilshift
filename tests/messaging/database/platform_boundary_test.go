@@ -58,7 +58,11 @@ func TestPublicationDecisions(t *testing.T) {
 			for _, subject := range tc.subjects {
 				bindings = append(bindings, event.Binding{Subject: subject, Source: "urn:" + tc.owner, Type: subject, Schema: "urn:test:v1"})
 			}
-			recordings := make(map[string]outbox.Recording)
+			type recordedPublication struct {
+				recording outbox.Recording
+				binding   event.Binding
+			}
+			recordings := make(map[string]recordedPublication)
 			save := func(ctx context.Context, tx pgx.Tx) error {
 				tag, err := tx.Exec(ctx, "INSERT INTO app.accepted VALUES (1) ON CONFLICT DO NOTHING")
 				if err != nil || tag.RowsAffected() == 0 {
@@ -73,7 +77,7 @@ func TestPublicationDecisions(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					recordings[recorded.EventID] = recorded
+					recordings[recorded.EventID] = recordedPublication{recording: recorded, binding: binding}
 				}
 				return nil
 			}
@@ -111,7 +115,7 @@ func TestPublicationDecisions(t *testing.T) {
 			assertSQL(t, ctx, admin, `SELECT (SELECT count(*)=1 FROM app.accepted) AND
 				(SELECT count(*)=$1 FROM app.river_job WHERE queue='publish')`, len(bindings))
 			for _, recorded := range recordings {
-				checkStoredPublication(t, ctx, admin, pool, recorded)
+				checkStoredPublication(t, ctx, admin, pool, recorded.recording, recorded.binding)
 			}
 
 			type published struct {
@@ -129,7 +133,7 @@ func TestPublicationDecisions(t *testing.T) {
 			jobs.Register(registry, outbox.Queue, 1, &relay.Worker{
 				Pool: pool,
 				Policy: relay.Verified(func(_ context.Context, _ *pgxpool.Pool, id int64, pub outbox.PublishEventV1) error {
-					return recordings[pub.EventID].Match(id, pub)
+					return recordings[pub.EventID].recording.Match(id, pub)
 				}),
 				Publish: func(_ context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
 					mu.Lock()
@@ -175,14 +179,29 @@ func TestPublicationDecisions(t *testing.T) {
 	}
 }
 
-func checkStoredPublication(t *testing.T, ctx context.Context, admin *pgx.Conn, worker *pgxpool.Pool, recorded outbox.Recording) {
+func checkStoredPublication(t *testing.T, ctx context.Context, admin *pgx.Conn, worker *pgxpool.Pool, recorded outbox.Recording, binding event.Binding) {
 	t.Helper()
 	check(t, pgx.BeginFunc(ctx, worker, func(tx pgx.Tx) error {
 		pub, err := recorded.Load(ctx, tx)
-		if err == nil && pub.EventID != recorded.EventID {
+		if err != nil {
+			return err
+		}
+		if pub.EventID != recorded.EventID {
 			t.Fatal("loaded another publication")
 		}
-		return err
+		bound, id, err := recorded.LoadBound(ctx, tx, binding)
+		if err != nil {
+			return err
+		}
+		if bound.EventID != recorded.EventID || id.ID != recorded.EventID || id.Entity != "1" || id.Revision != 1 {
+			t.Fatalf("loaded unexpected publication %q and identity %+v", bound.EventID, id)
+		}
+		wrong := binding
+		wrong.Type += ".other"
+		if _, _, err := recorded.LoadBound(ctx, tx, wrong); !errors.Is(err, outbox.ErrInvalid) {
+			t.Fatalf("load with wrong binding returned %v", err)
+		}
+		return nil
 	}))
 	for query, want := range map[string]error{
 		"UPDATE app.river_job SET queue='other' WHERE id=$1":                                      outbox.ErrInvalid,
@@ -196,9 +215,13 @@ func checkStoredPublication(t *testing.T, ctx context.Context, admin *pgx.Conn, 
 		_, err = tx.Exec(ctx, query, recorded.JobID)
 		check(t, err)
 		_, err = recorded.Load(ctx, tx)
+		_, _, boundErr := recorded.LoadBound(ctx, tx, binding)
 		check(t, postgres.Rollback(ctx, tx))
 		if !errors.Is(err, want) {
 			t.Fatalf("load after %s returned %v, want %v", query, err, want)
+		}
+		if !errors.Is(boundErr, want) {
+			t.Fatalf("bound load after %s returned %v, want %v", query, boundErr, want)
 		}
 	}
 }

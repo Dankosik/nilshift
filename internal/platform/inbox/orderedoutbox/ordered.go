@@ -73,7 +73,7 @@ func New[T any](
 		if err != nil {
 			return err
 		}
-		pub, err := rec.Load(ctx, tx)
+		pub, next, err := rec.LoadBound(ctx, tx, binding)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return inbox.ErrUncertain
@@ -82,8 +82,7 @@ func New[T any](
 		case err != nil:
 			return err
 		}
-		_, next, err := pub.BoundMessage(binding)
-		if err != nil || pub.Destination != destination || next.CausationID != id.ID || next.Entity != id.Entity || next.Revision != id.Revision {
+		if pub.Destination != destination || next.CausationID != id.ID || next.Entity != id.Entity || next.Revision != id.Revision {
 			return inbox.ErrConflict
 		}
 		return nil
