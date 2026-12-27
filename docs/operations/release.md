@@ -16,7 +16,11 @@ Authenticate every release package before promotion and halt on missing scope, f
 
 * **Separate out-of-band migrator:** Run migrations through a dedicated one-shot migrator binary with explicit migrator credentials—never run DDL from serving APIs or workers, and withhold runtime database access on fresh installations until initial migrations and postconditions pass.
 * **Serialized append-only history:** Lint migration DDL statically in CI and execute embedded release migrations serially under one verified session holding the migration lock. Verify applied migration versions, filenames, and SQL checksums against persisted history before running any DDL, and preserve applied history immutably—append higher versions rather than editing history or running automatic down migrations.
-* **Postconditions and interruption recovery:** Verify schema, privilege, and constraint postconditions on every release (including no-op runs). After an interrupted migration, confirm the prior session and lock are clear, verify ledger and catalog consistency before resuming an identical package, and inspect any interrupted concurrent index explicitly before dropping or rebuilding it.
+* **Postconditions and interruption recovery:** Verify schema, privilege, and constraint postconditions on every release (including no-op runs). After an interruption, confirm the prior session and lock are clear. Check both the migration history and the actual objects before resuming the identical package.
+
+The version and checksum commit together. Transactional changes share that commit. Nontransactional statements can survive without either record and will run again on retry. Inspect their effects first, including the definition and validity of any concurrent index. Repair partial changes before replay if repeating them would be unsafe. A failure during postcondition checks leaves committed migrations in place.
+
+Older releases can have recorded versions without checksums. The migrator fills those gaps from the supplied files. Verify those files against the original release before recovery because a version alone cannot establish which SQL ran.
 
 For a [rolling schema change](../decisions/011-postgres.md#rolling-schema-changes), rehearse on a populated copy. Hold a representative write open and check that later application reads can still finish within budget while the migrator waits. Separately measure the successful migration through commit under load. A short lock wait does not limit the time spent updating rows after acquisition.
 

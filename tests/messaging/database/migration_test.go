@@ -288,6 +288,70 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 	if applied, err := migrate.Run(t.Context(), opts(withInvalidIdx)); applied != 1 || err != nil {
 		t.Fatalf("repaired concurrent unique index run: applied=%d err=%v, want applied=1 err=nil", applied, err)
 	}
+
+	sql(t, admin, "INSERT INTO migrations.goose_db_version(version_id, is_applied) VALUES (1, true)")
+	if n, err := migrate.Run(t.Context(), opts(withInvalidIdx)); n != 0 || !errors.Is(err, migrate.ErrHistory) {
+		t.Fatalf("duplicate Goose version: applied=%d err=%v, want ErrHistory", n, err)
+	}
+}
+
+func TestInterruptedChecksumCommit(t *testing.T) {
+	c := pgtest.Start(t)
+	for _, tc := range []struct {
+		owner      string
+		migration  string
+		afterCrash string
+	}{
+		{"atomic", "-- +goose Up\nCREATE INDEX lookup ON app.items(id);\n", "to_regclass('app.lookup') IS NULL"},
+		{
+			"concurrent", "-- +goose NO TRANSACTION\n-- +goose Up\nCREATE INDEX CONCURRENTLY IF NOT EXISTS lookup ON app.items(id);\n",
+			"EXISTS (SELECT FROM pg_index WHERE indexrelid = 'app.lookup'::regclass AND indisvalid)",
+		},
+	} {
+		t.Run(tc.owner, func(t *testing.T) {
+			c.Prepare(t, tc.owner, "app")
+			admin := connect(t, c.AdminDSN(tc.owner))
+			files := fstest.MapFS{
+				"00001_items.sql": &fstest.MapFile{Data: []byte("-- +goose Up\nCREATE TABLE app.items(id int);\n")},
+			}
+			opts := migrate.Options{
+				Owner: tc.owner, Roles: []string{"app"}, Config: c.Config(tc.owner + "_migrator"),
+				Base: migrate.Input{FS: files},
+			}
+			if n, err := migrate.Run(t.Context(), opts); n != 1 || err != nil {
+				t.Fatalf("bootstrap: applied=%d err=%v", n, err)
+			}
+			sql(t, admin, `CREATE FUNCTION public.interrupt_checksum() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN
+					PERFORM pg_terminate_backend(pg_backend_pid());
+					RETURN NEW;
+				END; $$;
+				CREATE TRIGGER interrupt_checksum AFTER INSERT ON migrations.applied_checksums
+				FOR EACH ROW WHEN (NEW.version = 3) EXECUTE FUNCTION public.interrupt_checksum()`)
+			files["00002_populate.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nINSERT INTO app.items VALUES (7);\n")}
+			files["00003_lookup.sql"] = &fstest.MapFile{Data: []byte(tc.migration)}
+			if n, err := migrate.Run(t.Context(), opts); n != 1 || !errors.Is(err, migrate.ErrHistory) {
+				t.Fatalf("interrupted checksum: applied=%d err=%v", n, err)
+			}
+			assert(t, admin, "SELECT "+tc.afterCrash)
+			assert(t, admin, "SELECT array_agg(version_id ORDER BY id)=ARRAY[0,1,2]::bigint[] FROM migrations.goose_db_version")
+			assert(t, admin, "SELECT array_agg(version ORDER BY version)=ARRAY[1,2]::bigint[] FROM migrations.applied_checksums")
+			sql(t, admin, "DROP TRIGGER interrupt_checksum ON migrations.applied_checksums")
+			resume := opts
+			resume.Base.VerifySQL = "SELECT pg_terminate_backend(pg_backend_pid())"
+			if n, err := migrate.Run(t.Context(), resume); n != 1 || !errors.Is(err, migrate.ErrPostconditions) {
+				t.Fatalf("interrupted after commit: applied=%d err=%v", n, err)
+			}
+			assert(t, admin, "SELECT array_agg(id)=ARRAY[7] FROM app.items")
+			assert(t, admin, "SELECT indisvalid FROM pg_index WHERE indexrelid='app.lookup'::regclass")
+			assert(t, admin, "SELECT array_agg(version_id ORDER BY id)=ARRAY[0,1,2,3]::bigint[] FROM migrations.goose_db_version")
+			assertSQL(t, t.Context(), admin, `SELECT count(*)=1 FROM migrations.applied_checksums
+				WHERE version=3 AND filename='00003_lookup.sql' AND sha256=$1`, sha256Hex([]byte(tc.migration)))
+			if n, err := migrate.Run(t.Context(), opts); n != 0 || err != nil {
+				t.Fatalf("after recovery: applied=%d err=%v", n, err)
+			}
+		})
+	}
 }
 
 func TestWorkerOnlyRiver(t *testing.T) {

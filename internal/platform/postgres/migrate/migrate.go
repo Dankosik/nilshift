@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/database"
 	"github.com/pressly/goose/v3/lock"
 
 	"example.com/backend/internal/platform/postgres"
@@ -151,7 +152,11 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 	}
 	defer func() { err = errors.Join(err, unlockSession(ctx, db, locker)) }()
 
-	if err := reconcileChecksums(ctx, db, sources, o.River != nil); err != nil {
+	store, err := database.NewStore(database.DialectPostgres, journalTable)
+	if err != nil {
+		return 0, ErrSources
+	}
+	if err := reconcileChecksums(ctx, db, store, sources, o.River != nil); err != nil {
 		return 0, err
 	}
 	if err := checkValidIndexes(ctx, db); err != nil {
@@ -162,7 +167,7 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 			return 0, err
 		}
 	}
-	applied, err = applyGoose(ctx, db, sources)
+	applied, err = applyGoose(ctx, db, store, sources)
 	if err != nil {
 		return applied, err
 	}
@@ -172,16 +177,20 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 	return applied, nil
 }
 
-func applyGoose(ctx context.Context, db *sql.DB, sources []source) (int, error) {
+func applyGoose(ctx context.Context, db *sql.DB, store database.Store, sources []source) (int, error) {
+	pg, ok := store.(database.StoreExtender)
+	if !ok {
+		return 0, ErrSources
+	}
 	files := make(fstest.MapFS, len(sources))
 	byVersion := make(map[int64]source, len(sources))
 	for _, s := range sources {
 		files[s.Name] = &fstest.MapFile{Data: s.Data, Mode: 0o444}
 		byVersion[s.Version] = s
 	}
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, files,
+	provider, err := goose.NewProvider(goose.DialectCustom, db, files,
 		goose.WithDisableGlobalRegistry(true),
-		goose.WithTableName(journalTable))
+		goose.WithStore(checksumStore{pg, byVersion}))
 	if err != nil {
 		return 0, ErrSources
 	}
@@ -196,13 +205,6 @@ func applyGoose(ctx context.Context, db *sql.DB, sources []source) (int, error) 
 		}
 		if result.Empty || result.Source == nil {
 			return applied, ErrSources
-		}
-		src, ok := byVersion[result.Source.Version]
-		if !ok {
-			return applied, fmt.Errorf("unknown version applied by Goose: %w", ErrHistory)
-		}
-		if err := recordChecksum(ctx, db, src); err != nil {
-			return applied, err
 		}
 		applied++
 	}
