@@ -25,6 +25,7 @@ import (
 	"example.com/backend/examples/browser-confirm/internal/handler"
 	"example.com/backend/examples/browser-confirm/internal/svc"
 	"example.com/backend/examples/browser-confirm/schema"
+	"example.com/backend/internal/platform/browserapi"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -64,7 +65,13 @@ func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(rolePool.Close)
-	if !svc.Ready(ctx, rolePool) {
+	server, _ := testSite(t, rolePool, nil, nil)
+	ready := func() bool {
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/readyz", http.NoBody))
+		return w.Code == http.StatusOK
+	}
+	if !ready() {
 		t.Fatal("ready returned false under least-privilege app role")
 	}
 	t.Run("session cleanup", func(t *testing.T) {
@@ -89,7 +96,7 @@ func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 		if _, err := pool.Exec(ctx, "REVOKE "+revoke.priv+" ON "+revoke.table+" FROM "+role); err != nil {
 			t.Fatal(err)
 		}
-		if svc.Ready(ctx, rolePool) {
+		if ready() {
 			t.Fatalf("ready returned true after revoking %s on %s", revoke.priv, revoke.table)
 		}
 		if revoke.table == "identity_sessions" {
@@ -101,7 +108,7 @@ func TestAppRoleCanConfirmButCannotRegisterEmployees(t *testing.T) {
 		if _, err := pool.Exec(ctx, "GRANT "+revoke.priv+" ON "+revoke.table+" TO "+role); err != nil {
 			t.Fatal(err)
 		}
-		if !svc.Ready(ctx, rolePool) {
+		if !ready() {
 			t.Fatalf("ready returned false after restoring %s on %s", revoke.priv, revoke.table)
 		}
 	}
@@ -145,72 +152,71 @@ func TestEmployeeMatchRequiresExactPair(t *testing.T) {
 	}
 }
 
+const origin = "https://app.example.com"
+
+func testSite(t *testing.T, pool *pgxpool.Pool, accounts browser.Accounts, configure func(*pgxpool.Config)) (*web.Server, *identitytest.Provider) {
+	t.Helper()
+	const scope = "invitations.write"
+	idp := identitytest.New(t, "invitations-web", "invitations-api", scope)
+	trust, err := identity.NewTrust(identity.Config{
+		Issuer: idp.Issuer, Roots: idp.Roots, MaxAge: time.Minute,
+		RefreshInterval: time.Second, Timeout: time.Second, MaxBytes: 65536, Now: idp.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(trust.Close)
+	cfg := browser.Config{
+		Origin: origin, ClientID: "invitations-web", Audience: "invitations-api",
+		Scope: scope, ClientSecret: identitytest.Secret,
+		CookieKey:  bytes.Repeat([]byte{1}, 32),
+		AttemptTTL: time.Minute, IdleTTL: 15 * time.Minute, AbsoluteTTL: time.Hour,
+		TokenTimeout: time.Second,
+	}
+	c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}
+	if accounts == nil && configure == nil {
+		server, err := browserconfirm.New(c, cfg, trust, pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return server, idp
+	}
+	if accounts == nil {
+		accounts = svc.Employees(pool)
+	}
+	handlerPool := pool
+	if configure != nil {
+		hCfg := pool.Config()
+		configure(hCfg)
+		handlerPool, err = pgxpool.NewWithConfig(t.Context(), hCfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(handlerPool.Close)
+	}
+
+	site := browserapi.Site{
+		Accounts:    func(*pgxpool.Pool) browser.Accounts { return accounts },
+		CheckAccess: svc.CheckAccess,
+		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, c service.Server) error {
+			return handler.Mount(mux, svc.New(handlerPool, c.MaxBytes))
+		},
+	}
+	server, err := site.Local(c, cfg, trust, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server, idp
+}
+
 func TestInvitationsReadyAndConfirmBoundaries(t *testing.T) {
 	cluster := pgtest.Start(t)
 	dsn := cluster.AdminDSN("postgres")
-	const (
-		origin = "https://app.example.com"
-		scope  = "invitations.write"
-	)
 	setupServer := func(t *testing.T, accounts browser.Accounts, configure func(*pgxpool.Config)) (http.Handler, *identitytest.Provider, *pgxpool.Pool) {
 		t.Helper()
 		pool := identitytest.Pool(t, dsn)
 		identitytest.Apply(t, pool, auth+"schema.sql", schemaSQL)
-		idp := identitytest.New(t, "invitations-web", "invitations-api", scope)
-		trust, err := identity.NewTrust(identity.Config{
-			Issuer: idp.Issuer, Roots: idp.Roots, MaxAge: time.Minute,
-			RefreshInterval: time.Second, Timeout: time.Second, MaxBytes: 65536, Now: idp.Now,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(trust.Close)
-		cfg := browser.Config{
-			Origin: origin, ClientID: "invitations-web", Audience: "invitations-api",
-			Scope: scope, ClientSecret: identitytest.Secret,
-			CookieKey:  bytes.Repeat([]byte{1}, 32),
-			AttemptTTL: time.Minute, IdleTTL: 15 * time.Minute, AbsoluteTTL: time.Hour,
-			TokenTimeout: time.Second,
-		}
-		c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 65536, MaxConcurrent: 8}
-		var server *web.Server
-		if accounts == nil && configure == nil {
-			server, err = browserconfirm.New(c, cfg, trust, pool)
-			if err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			if accounts == nil {
-				accounts = svc.Employees(pool)
-			}
-			authSrv, err := browser.New(cfg, trust, pool, accounts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			handlerPool := pool
-			if configure != nil {
-				hCfg := pool.Config()
-				configure(hCfg)
-				handlerPool, err = pgxpool.NewWithConfig(t.Context(), hCfg)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(handlerPool.Close)
-			}
-			mux := http.NewServeMux()
-			if err := handler.Mount(mux, svc.New(handlerPool, c.MaxBytes)); err != nil {
-				t.Fatal(err)
-			}
-			server, err = web.New(c.Server(), authSrv.Handler(mux),
-				web.WithNoStore(),
-				web.WithReady(func(ctx context.Context) bool {
-					return svc.Ready(ctx, pool)
-				}),
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
+		server, idp := testSite(t, pool, accounts, configure)
 		return server, idp, pool
 	}
 	login := func(t *testing.T, api http.Handler, idp *identitytest.Provider) *http.Cookie {

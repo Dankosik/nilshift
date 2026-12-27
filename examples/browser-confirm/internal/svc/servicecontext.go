@@ -30,13 +30,8 @@ const readyQuery = `SELECT has_table_privilege('employees', 'SELECT')
 	AND has_column_privilege('confirmations', 'value', 'INSERT')
 	AND NOT EXISTS (SELECT account_id, issuer, subject FROM employees WHERE false)`
 
-func Ready(ctx context.Context, pool *pgxpool.Pool) bool {
-	if !browser.Ready(ctx, pool) {
-		return false
-	}
-	var ok bool
-	err := pool.QueryRow(ctx, readyQuery).Scan(&ok)
-	return err == nil && ok
+func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	return postgres.CheckAccess(ctx, pool, readyQuery)
 }
 
 func Employees(pool *pgxpool.Pool) browser.Accounts {

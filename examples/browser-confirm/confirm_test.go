@@ -30,7 +30,7 @@ func TestConfirmFailsClosedWithoutSessionMiddleware(t *testing.T) {
 	if err := handler.Mount(mux, &svc.ServiceContext{MaxBytes: c.MaxBytes}); err != nil {
 		t.Fatal(err)
 	}
-	server, err := web.New(c.Server(), mux)
+	server, err := web.New(web.LocalServer(c), mux)
 	if err != nil {
 		t.Fatal(err)
 	}

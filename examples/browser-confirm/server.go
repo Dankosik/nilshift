@@ -1,13 +1,13 @@
 package browserconfirm
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/browser-confirm/internal/handler"
 	"example.com/backend/examples/browser-confirm/internal/svc"
+	"example.com/backend/internal/platform/browserapi"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/postgres"
@@ -16,24 +16,15 @@ import (
 )
 
 func New(c service.LocalConfig, cfg browser.Config, trust *identity.Trust, pool *pgxpool.Pool) (*web.Server, error) {
-	if err := c.Validate(); err != nil {
-		return nil, err
-	}
 	if err := postgres.DefaultWriteBudget().ValidateTimeout(c.TimeoutMillis); err != nil {
 		return nil, err
 	}
-	auth, err := browser.New(cfg, trust, pool, svc.Employees(pool))
-	if err != nil {
-		return nil, err
+	site := browserapi.Site{
+		Accounts:    svc.Employees,
+		CheckAccess: svc.CheckAccess,
+		Mount: func(mux *http.ServeMux, pool *pgxpool.Pool, c service.Server) error {
+			return handler.Mount(mux, svc.New(pool, c.MaxBytes))
+		},
 	}
-	mux := http.NewServeMux()
-	if err := handler.Mount(mux, svc.New(pool, c.MaxBytes)); err != nil {
-		return nil, err
-	}
-	return web.New(c.Server(), auth.Handler(mux),
-		web.WithNoStore(),
-		web.WithReady(func(ctx context.Context) bool {
-			return svc.Ready(ctx, pool)
-		}),
-	)
+	return site.Local(c, cfg, trust, pool)
 }
