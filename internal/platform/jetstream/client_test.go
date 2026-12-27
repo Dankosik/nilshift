@@ -32,8 +32,6 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 	for _, validURL := range []string{
 		"tls://localhost:4222",
 		"tls://broker.test:4222",
-		"tls://BROKER.test:4222",
-		"tls://localhost:04222",
 		"tls://127.0.0.1:4222",
 		"tls://[2001:db8::1]:4222",
 	} {
@@ -44,6 +42,7 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{
+		"tls://BROKER.test:4222", "tls://localhost:04222",
 		"tls://localhost:not-a-port",
 		"nats://localhost:4222", "TLS://localhost:4222", "tls://u:synthetic-secret-marker@localhost:4222",
 		"tls://localhost:0", "tls://localhost:000", "tls://localhost:65536", "tls://localhost:065536",
