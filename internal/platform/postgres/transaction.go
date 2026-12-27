@@ -194,16 +194,13 @@ func TransactWithWriteTimeouts(ctx context.Context, pool *pgxpool.Pool, work fun
 	if pool == nil {
 		return ErrTarget
 	}
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Release()
-	tx, err := conn.BeginTx(ctx, connectionWriteOptions(conn))
-	if err != nil {
-		return err
-	}
-	return transact(ctx, tx, work)
+	return pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		tx, err := conn.BeginTx(ctx, connectionWriteOptions(conn))
+		if err != nil {
+			return err
+		}
+		return transact(ctx, tx, work)
+	})
 }
 
 func transact(ctx context.Context, tx pgx.Tx, work func(pgx.Tx) error) error {
