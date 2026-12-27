@@ -27,9 +27,9 @@ func (j JSON[I, T]) Validate() error {
 }
 
 func (j JSON[I, T]) Run(ctx context.Context, db postgres.Operation, scope idempotency.Scope, intent I,
-	plan func(context.Context, pgx.Tx) (T, error),
-	apply func(context.Context, pgx.Tx, T) error,
-	verifyReplay func(context.Context, idempotency.RowQuerier, I, T) error,
+	prepareCandidateTx func(context.Context, pgx.Tx) (T, error),
+	applyWinnerTx func(context.Context, pgx.Tx, T) error,
+	authorizeAndVerifyReplay func(ctx context.Context, q idempotency.RowQuerier, savedIntent I, savedResponse T) error,
 ) (T, idempotency.Outcome, error) {
 	if scope.Operation != "" && scope.Operation != j.Operation {
 		var zero T
@@ -40,37 +40,37 @@ func (j JSON[I, T]) Run(ctx context.Context, db postgres.Operation, scope idempo
 		Scope:       scope,
 		Observation: j.Observation,
 		CheckBeforeLookup: func() error {
-			if plan == nil || verifyReplay == nil || !strict.ValidUUID(scope.Key) || !strict.ValidUUID(scope.PrincipalID) || !strict.ValidUUID(scope.TenantID) {
+			if prepareCandidateTx == nil || authorizeAndVerifyReplay == nil || !strict.ValidUUID(scope.Key) || !strict.ValidUUID(scope.PrincipalID) || !strict.ValidUUID(scope.TenantID) {
 				return ErrInvalid
 			}
 			return j.Validate()
 		},
 		PrepareCandidateTx: func(ctx context.Context, tx pgx.Tx) (T, idempotency.Receipt, error) {
-			value, err := plan(ctx, tx)
+			value, err := prepareCandidateTx(ctx, tx)
 			if err != nil {
 				return value, idempotency.Receipt{}, err
 			}
 			receipt, err := j.Format.Encode(intent, value)
 			return value, receipt, err
 		},
-		ApplyWinnerTx: apply,
+		ApplyWinnerTx: applyWinnerTx,
 		Replay: func(ctx context.Context, q idempotency.RowQuerier, saved idempotency.Receipt) (T, error) {
 			var zero T
-			response, err := j.Format.DecodeResponse(saved)
+			savedResponse, err := j.Format.DecodeResponse(saved)
 			if err != nil {
 				return zero, err
 			}
-			original, err := j.Format.DecodeIntent(saved)
+			savedIntent, err := j.Format.DecodeIntent(saved)
 			if err != nil {
 				return zero, err
 			}
-			if err := verifyReplay(ctx, q, original, response); err != nil {
+			if err := authorizeAndVerifyReplay(ctx, q, savedIntent, savedResponse); err != nil {
 				return zero, err
 			}
-			if !j.Equal(original, intent) {
+			if !j.Equal(savedIntent, intent) {
 				return zero, idempotency.ErrMismatch
 			}
-			return response, nil
+			return savedResponse, nil
 		},
 	})
 }

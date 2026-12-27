@@ -47,28 +47,50 @@ func TestRunLogsOnlyValidOperationNames(t *testing.T) {
 	}
 }
 
-func TestErrorOutcome(t *testing.T) {
-	if got := (command.Observation{}).ErrorOutcome(nil); got != "" {
-		t.Fatalf("no error classified as %q", got)
-	}
+func TestObserveErrorOutcome(t *testing.T) {
 	denied := errors.New("access denied")
+	scope := idempotency.Scope{Operation: "museum.rename"}
+	observation := command.Observation{Denied: []error{denied}}
 	for _, tc := range []struct {
+		name string
 		err  error
-		want idempotency.Outcome
+		want string
 	}{
-		{errors.Join(postgres.ErrCommitUnknown, context.DeadlineExceeded), "unknown"},
-		{errors.Join(postgres.ErrCommitAborted, idempotency.ErrMismatch), "aborted"},
-		{errors.Join(denied, idempotency.ErrMismatch), "denied"},
-		{errors.Join(postgres.ErrCommitAborted, context.Canceled), "aborted"},
-		{errors.Join(errors.New("replay refused"), denied), "denied"},
-		{idempotency.ErrUnresolved, "unknown"},
-		{idempotency.ErrMismatch, "mismatch"},
-		{idempotency.ErrInProgress, "in_progress"},
-		{context.DeadlineExceeded, ""},
+		{"no_error", nil, ""},
+		{"unknown_before_deadline", errors.Join(postgres.ErrCommitUnknown, context.DeadlineExceeded), "unknown"},
+		{"aborted_before_mismatch", errors.Join(postgres.ErrCommitAborted, idempotency.ErrMismatch), "aborted"},
+		{"denied_before_mismatch", errors.Join(denied, idempotency.ErrMismatch), "denied"},
+		{"aborted_before_cancellation", errors.Join(postgres.ErrCommitAborted, context.Canceled), "aborted"},
+		{"denied_replay", errors.Join(errors.New("replay refused"), denied), "denied"},
+		{"unresolved", idempotency.ErrUnresolved, "unknown"},
+		{"mismatch", idempotency.ErrMismatch, "mismatch"},
+		{"in_progress", idempotency.ErrInProgress, "in_progress"},
+		{"deadline", context.DeadlineExceeded, ""},
 	} {
-		if got := (command.Observation{Denied: []error{denied}}).ErrorOutcome(tc.err); got != tc.want {
-			t.Errorf("outcome for %v = %q, want %q", tc.err, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			reader := oteltest.RecordMetrics(t)
+			_, _, err := command.Observe(t.Context(), scope, observation, func(context.Context) (int, idempotency.Outcome, error) {
+				return 0, "", tc.err
+			})
+			if err != tc.err {
+				t.Fatalf("observed error = %v, want %v", err, tc.err)
+			}
+			const counter = "idempotency_outcomes_total"
+			metrics := oteltest.CollectMetrics(t, reader)
+			if tc.want == "" {
+				if _, ok := metrics[counter]; ok {
+					t.Fatalf("unexpected outcome metric for %v", tc.err)
+				}
+				return
+			}
+			points := oteltest.IntSumPoints(t, metrics, counter)
+			if len(points) != 1 || points[0].Value != 1 {
+				t.Fatalf("operation outcomes = %v", points)
+			}
+			if out, _ := points[0].Attributes.Value("op_outcome"); out.AsString() != tc.want {
+				t.Fatalf("outcome for %v = %v, want %q", tc.err, out, tc.want)
+			}
+		})
 	}
 }
 

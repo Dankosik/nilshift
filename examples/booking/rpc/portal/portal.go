@@ -74,7 +74,7 @@ func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, p api
 
 func (s *server) GetReservation(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
 	scopes, ok := s.reads.RequireActor(w, r)
-	if !ok || !web.NoParameters(w, r) {
+	if !ok || !web.RequirePathOnly(w, r) {
 		return
 	}
 	raw := r.PathValue("id")

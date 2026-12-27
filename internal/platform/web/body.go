@@ -72,7 +72,7 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 	return body, true
 }
 
-func NoParameters(w http.ResponseWriter, r *http.Request) bool {
+func RequirePathOnly(w http.ResponseWriter, r *http.Request) bool {
 	if r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Idempotency-Key")) != 0 {
 		Problem(w, http.StatusBadRequest)
 		return false

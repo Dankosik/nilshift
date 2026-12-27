@@ -19,7 +19,7 @@ func (s *server) GetTicket(w http.ResponseWriter, r *http.Request, id api.Ticket
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	if !web.NoParameters(w, r) {
+	if !web.RequirePathOnly(w, r) {
 		return
 	}
 	ticket, err := s.service.GetTicket(r.Context(), c.actor, ticketID)

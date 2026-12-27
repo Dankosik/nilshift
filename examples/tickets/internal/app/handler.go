@@ -129,7 +129,7 @@ func allowRead(w http.ResponseWriter, r *http.Request, id string) bool {
 		web.Problem(w, http.StatusBadRequest)
 		return false
 	}
-	return web.NoParameters(w, r)
+	return web.RequirePathOnly(w, r)
 }
 
 func (s *server) GetTicketExport(w http.ResponseWriter, r *http.Request, id api.ExportID) {

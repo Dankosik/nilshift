@@ -86,7 +86,7 @@ func (h *handler) Reassign(ctx context.Context, req *ticketsv1.ReassignRequest) 
 	}
 	return &ticketsv1.ReassignResponse{Outcome: &ticketsv1.ReassignResponse_Change{Change: &ticketsv1.AssignmentChange{
 		TicketId: change.TicketID, AssigneeId: change.AssigneeID, Revision: change.Revision,
-		Replayed: outcome == idempotency.OutcomeReplayed || outcome == idempotency.OutcomeReplayedRace,
+		Replayed: outcome.IsReplay(),
 	}}}, nil
 }
 

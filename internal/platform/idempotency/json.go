@@ -33,7 +33,7 @@ func (f JSON[I, T]) Encode(intent I, response T) (Receipt, error) {
 	if err != nil {
 		return Receipt{}, err
 	}
-	if jsontext.Value(rawIntent).Kind() == 'n' || jsontext.Value(rawResponse).Kind() == 'n' {
+	if jsontext.Value(rawIntent).Kind() == jsontext.KindNull || jsontext.Value(rawResponse).Kind() == jsontext.KindNull {
 		return Receipt{}, errFormat
 	}
 	return Receipt{ComparisonVersion: f.ComparisonVersion, Intent: rawIntent, ResponseVersion: f.ResponseVersion, HTTPStatus: f.HTTPStatus, Response: rawResponse}, nil
@@ -57,7 +57,7 @@ func (f JSON[I, T]) DecodeIntent(saved Receipt) (I, error) {
 
 func decode[T any](raw jsontext.Value) (T, error) {
 	var value T
-	if raw.Kind() == 'n' || json.Unmarshal(raw, &value, json.RejectUnknownMembers(true)) != nil {
+	if raw.Kind() == jsontext.KindNull || json.Unmarshal(raw, &value, json.RejectUnknownMembers(true)) != nil {
 		var zero T
 		return zero, ErrUnresolved
 	}

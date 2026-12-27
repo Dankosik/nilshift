@@ -87,7 +87,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, c
 type handler struct{ view *sharedread.View[Key, Card] }
 
 func (h handler) Card(w http.ResponseWriter, r *http.Request, museum, id, locale string) {
-	if !web.NoParameters(w, r) {
+	if !web.RequirePathOnly(w, r) {
 		return
 	}
 	if !strict.ValidUUID(museum) || !catalog.ValidTarget(id, locale) {

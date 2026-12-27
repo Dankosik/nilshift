@@ -42,18 +42,16 @@ func Observe[T any](ctx context.Context, scope idempotency.Scope, obs Observatio
 
 func (obs Observation) observedOutcome(outcome idempotency.Outcome, err error) idempotency.Outcome {
 	if err != nil {
-		failure := obs.ErrorOutcome(err)
+		failure := obs.errorOutcome(err)
 		if failure == "" && outcome == idempotency.OutcomeAborted {
 			return outcome
 		}
 		return failure
 	}
-	switch outcome {
-	case idempotency.OutcomeCreated, idempotency.OutcomeReplayed, idempotency.OutcomeReplayedRace:
+	if outcome.IsSuccess() {
 		return outcome
-	default:
-		return ""
 	}
+	return ""
 }
 
 func (obs Observation) logOutcome(outcome idempotency.Outcome, err error) string {
@@ -73,10 +71,8 @@ func (obs Observation) logOutcome(outcome idempotency.Outcome, err error) string
 	}
 }
 
-func (obs Observation) ErrorOutcome(err error) idempotency.Outcome {
+func (obs Observation) errorOutcome(err error) idempotency.Outcome {
 	switch {
-	case err == nil:
-		return ""
 	case IsOutcomeUnknown(err), errors.Is(err, obs.Unknown):
 		return idempotency.OutcomeUnknown
 	case errors.Is(err, postgres.ErrCommitAborted):

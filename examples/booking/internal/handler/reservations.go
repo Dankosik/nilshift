@@ -125,7 +125,7 @@ func newBrowserReadServer(s *svc.ServiceContext) *server {
 
 func (s *server) requireRead(w http.ResponseWriter, r *http.Request) (svc.Staff, bool) {
 	member, ok := s.requireReadStaff(w, r)
-	if !ok || !web.NoParameters(w, r) {
+	if !ok || !web.RequirePathOnly(w, r) {
 		return svc.Staff{}, false
 	}
 	return member, true

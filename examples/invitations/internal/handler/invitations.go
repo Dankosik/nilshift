@@ -72,7 +72,7 @@ func (s *server) GetInvitation(w http.ResponseWriter, r *http.Request, id uuid.U
 	if !ok {
 		return
 	}
-	if !web.NoParameters(w, r) {
+	if !web.RequirePathOnly(w, r) {
 		return
 	}
 	rawID := r.PathValue("id")

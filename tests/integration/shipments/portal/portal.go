@@ -72,7 +72,7 @@ func (s *server) CreateShipment(w http.ResponseWriter, r *http.Request, p api.Cr
 
 func (s *server) GetShipment(w http.ResponseWriter, r *http.Request, id string) {
 	scopes, ok := s.reads.RequireActor(w, r)
-	if !ok || !web.NoParameters(w, r) {
+	if !ok || !web.RequirePathOnly(w, r) {
 		return
 	}
 

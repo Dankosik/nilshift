@@ -86,7 +86,7 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 
 func (h *editor) Current(w http.ResponseWriter, r *http.Request, id, locale string) {
 	actor, ok := h.policy.RequireActor(w, r)
-	if !ok || !web.NoParameters(w, r) {
+	if !ok || !web.RequirePathOnly(w, r) {
 		return
 	}
 	if !catalog.ValidTarget(id, locale) {
