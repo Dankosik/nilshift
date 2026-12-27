@@ -7,9 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -157,7 +155,7 @@ func (p *process) finish(ctx context.Context, resources *proc.Resources, startin
 		p.reportTimeout(ctx, proc.ErrCleanupTimeout)
 	}
 	if starting {
-		return &proc.StartupError{Primary: err, Cleanup: closeErr}
+		return proc.StartupResult(err, closeErr)
 	}
 	return errors.Join(err, closeErr)
 }
@@ -207,13 +205,17 @@ func RunManaged(ctx context.Context, opts Options, prepare PrepareBeforePool) (e
 	if err != nil {
 		return classifyStartupError(ctx, startup, err)
 	}
-	stop := context.AfterFunc(ctx, resources.Stop)
-	defer stop()
-	return run(ctx, func() {
+	return run.Serve(ctx, resources, func() {
 		starting = false
 		cancel()
 		service.LogRuntime(ctx, "worker")
 	})
+}
+
+func (run Launch) Serve(ctx context.Context, resources *proc.Resources, started func()) error {
+	stop := context.AfterFunc(ctx, resources.Stop)
+	defer stop()
+	return run(ctx, started)
 }
 
 func classifyStartupError(parent, startup context.Context, err error) error {
@@ -238,33 +240,11 @@ func CommandLabel(serviceName, fallback string) string {
 }
 
 func LoadConfig[C any](ctx context.Context, serviceName, defaultFile string, args []string) (C, error) {
-	var zero C
-	file, err := service.ParseConfigFlag(serviceName, defaultFile, args)
-	if err != nil {
-		return zero, fmt.Errorf("%w: %w", ErrConfig, err)
-	}
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-	cfg, err := service.Load[C](file)
+	cfg, err := service.LoadConfig[C](ctx, serviceName, defaultFile, args)
 	if errors.Is(err, configerr.ErrInvalid) {
-		return zero, fmt.Errorf("%w: %w", ErrConfig, err)
+		return cfg, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
 	return cfg, err
-}
-
-func Main(exec func(ctx context.Context, args []string, stderr io.Writer) int) {
-	slog.SetDefault(service.NewLogger(os.Stdout))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	var args []string
-	if len(os.Args) > 1 {
-		args = os.Args[1:]
-	}
-	code := exec(ctx, args, os.Stderr)
-	stop()
-	if code != 0 {
-		os.Exit(code)
-	}
 }
 
 func ReportFailure(stderr io.Writer, label string, err error, reason func(error) string) int {

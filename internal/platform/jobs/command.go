@@ -9,6 +9,7 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -34,7 +35,7 @@ type Command[C any] struct {
 }
 
 func (c Command[C]) Main() {
-	worker.Main(c.execute)
+	service.Main(c.execute)
 }
 
 func (c Command[C]) execute(ctx context.Context, args []string, stderr io.Writer) int {

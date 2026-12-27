@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func main() {
@@ -76,16 +76,12 @@ func checkYAML(path string, data []byte) error {
 	if bytes.ContainsRune(data, '\t') {
 		return fmt.Errorf("%s: contains tab character", path)
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc any
-	if err := dec.Decode(&doc); err != nil {
+	if err := yaml.Load(data, &doc); err != nil {
 		return fmt.Errorf("%s: invalid YAML: %w", path, err)
 	}
 	if doc == nil {
 		return fmt.Errorf("%s: empty YAML document", path)
-	}
-	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("%s: expected single YAML document", path)
 	}
 	return nil
 }

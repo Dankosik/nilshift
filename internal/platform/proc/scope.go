@@ -22,11 +22,21 @@ type StartupError struct{ Primary, Cleanup error }
 func (*StartupError) Error() string     { return "startup and cleanup failed" }
 func (e *StartupError) Unwrap() []error { return []error{e.Primary, e.Cleanup} }
 
-func ServerResult(primary, cleanup, serveErr error) error {
-	if cleanup != nil && primary != nil && !errors.Is(primary, serveErr) {
-		return &StartupError{Primary: primary, Cleanup: cleanup}
+func StartupResult(primary, cleanup error) error {
+	if primary == nil {
+		return cleanup
 	}
-	return errors.Join(primary, cleanup)
+	if cleanup == nil {
+		return primary
+	}
+	return &StartupError{Primary: primary, Cleanup: cleanup}
+}
+
+func ServerResult(primary, cleanup, serveErr error) error {
+	if errors.Is(primary, serveErr) {
+		return errors.Join(primary, cleanup)
+	}
+	return StartupResult(primary, cleanup)
 }
 
 func ShutdownCause(err, drainTimeout error) error {

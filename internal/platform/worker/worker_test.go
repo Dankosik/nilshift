@@ -237,6 +237,8 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 	fix := postgrestest.WriteFixture(t, "valid-test-password\n")
 	for _, step := range []string{"prepare", "access", "assemble", "run", "drain"} {
 		t.Run(step, func(t *testing.T) {
+			parent, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			var deadline time.Time
 			var pool *pgxpool.Pool
 			var closed, checked, ran bool
@@ -276,10 +278,21 @@ func TestManagedStartupAndCleanup(t *testing.T) {
 					if step == "drain" {
 						return worker.ErrDrainTimeout
 					}
+					select {
+					case <-life.Stopping():
+						t.Fatal("startup completion stopped the worker")
+					default:
+					}
+					cancel()
+					select {
+					case <-life.Stopping():
+					case <-time.After(time.Second):
+						t.Fatal("resources did not receive cancellation during launch")
+					}
 					return failed
 				}, nil
 			}
-			err := worker.RunManaged(t.Context(), opts, func(ctx context.Context, life *proc.Scope) (worker.Assemble, error) {
+			err := worker.RunManaged(parent, opts, func(ctx context.Context, life *proc.Scope) (worker.Assemble, error) {
 				deadline, _ = ctx.Deadline()
 				if err := life.OnClose(func(ctx context.Context) error {
 					if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {

@@ -14,6 +14,7 @@ import (
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
@@ -61,7 +62,7 @@ type Subscriber struct {
 }
 
 func (s Subscriber) Main(defaultConfig string) {
-	worker.Main(func(ctx context.Context, args []string, stderr io.Writer) int {
+	service.Main(func(ctx context.Context, args []string, stderr io.Writer) int {
 		noticeDone := make(chan struct{})
 		stopNotice := context.AfterFunc(ctx, func() {
 			defer close(noticeDone)
