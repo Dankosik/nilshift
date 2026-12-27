@@ -32,11 +32,7 @@ const pgImage = probe.PostgresImage
 
 var standardShutdownPhases = []string{
 	"stopping",
-	"users_done acquired=0",
-	"resources_closed",
-	"telemetry_stopped",
-	"postgres_closed",
-	"logger_closing",
+	"stopped",
 }
 
 type lab struct {

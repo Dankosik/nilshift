@@ -11,10 +11,9 @@ import (
 )
 
 type Managed struct {
-	CheckStartup       bool
-	PreferCancellation bool
-	Stopping           func()
-	Cleanup            func(ctx context.Context, release error, served bool) error
+	CheckStartup bool
+	Stopping     func()
+	Cleanup      func(ctx context.Context, release error) error
 }
 
 func (m Managed) Run(ctx, startup context.Context, cancel context.CancelFunc, build func(*proc.Scope) (*web.Server, error)) error {
@@ -30,8 +29,8 @@ func (m Managed) Run(ctx, startup context.Context, cancel context.CancelFunc, bu
 	if err == nil && m.CheckStartup {
 		err = resources.CheckAccess(startup)
 	}
-	if cause := startup.Err(); cause != nil && (err == nil || m.PreferCancellation) {
-		err = cause
+	if cause := startup.Err(); cause != nil && !errors.Is(err, cause) {
+		err = errors.Join(err, cause)
 	}
 	cancel()
 
@@ -52,6 +51,8 @@ func (m Managed) Run(ctx, startup context.Context, cancel context.CancelFunc, bu
 	clean, done := proc.CleanupContext(ctx, shutdownDeadline, web.CleanupTimeout)
 	defer done()
 	release := resources.Close(clean)
-	cleanupErr := m.Cleanup(clean, release, err == nil)
-	return proc.ServerResult(err, cleanupErr, web.ErrServe)
+	if m.Cleanup != nil {
+		release = m.Cleanup(clean, release)
+	}
+	return proc.ServerResult(err, release, web.ErrServe)
 }
