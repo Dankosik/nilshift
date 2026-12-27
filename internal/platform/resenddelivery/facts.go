@@ -102,6 +102,11 @@ func (t Tracker) Prepare(ctx context.Context, pool *pgxpool.Pool, sourceID strin
 	if mode == AwaitBinding {
 		return o, nil
 	}
+	return t.verifyMissingBinding(ctx, pool, sourceID, o)
+}
+
+func (t Tracker) verifyMissingBinding(ctx context.Context, pool *pgxpool.Pool, sourceID string, o Observation) (Observation, error) {
+	n := o.notice
 	o.bindingRecovery = Decision{Outcome: Blocked, Reason: ReasonMissingProof}
 	if n.DeliveryID == "" {
 		return o, nil

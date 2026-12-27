@@ -5,6 +5,7 @@ import (
 
 	"example.com/backend/internal/platform/mail/migrate"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/resenddelivery/schema/privileges"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 )
 
@@ -22,7 +23,7 @@ SELECT bool_or(worker) AND bool_or(NOT worker)
         AND has_column_privilege(login, attrelid, attnum, 'SELECT') = worker
         AND has_column_privilege(login, attrelid, attnum, 'INSERT') =
             (worker AND CASE attrelid
-                WHEN 'app.resend_attempts'::regclass THEN attname IN ('delivery_id','source_id','recipient','request_witness')
+                WHEN 'app.resend_attempts'::regclass THEN attname IN (` + privileges.AttemptInsertColumns + `)
                 WHEN 'app.resend_bindings'::regclass THEN attname IN ('delivery_id','source_id','email_id')
                 ELSE attname IN ('delivery_id','delivered_at') END)
         AND has_column_privilege(login, attrelid, attnum, 'UPDATE') =

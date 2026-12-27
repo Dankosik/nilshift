@@ -15,6 +15,7 @@ import (
 	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
+	"example.com/backend/internal/platform/resenddelivery/schema/privileges"
 	"example.com/backend/internal/platform/webhook/resendhook"
 )
 
@@ -42,7 +43,7 @@ func (t Tracker) outgoing(source Local, sender *resend.Client) resendworker.Loca
 			}
 			return t.authorize(ctx, tx, prepared, sender.ApplySenderDefaults(msg))
 		},
-		BeforeMarkSentTx: t.recordSendReceiptTx,
+		BeforeMarkSentTx: t.bindReceiptOrCancelTx,
 	}
 }
 
@@ -53,7 +54,7 @@ func (l Local) checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return jobs.CheckAccessFor(ctx, pool, "resend_delivery", `SELECT has_table_privilege('app.resend_attempts','SELECT')
 		AND has_column_privilege('app.resend_attempts','hold_reason','UPDATE')
 		AND (SELECT bool_and(has_column_privilege('app.resend_attempts',col,'INSERT'))
-			FROM unnest(ARRAY['delivery_id','source_id','recipient','request_witness']) AS col)
+			FROM unnest(ARRAY[`+privileges.AttemptInsertColumns+`]) AS col)
 		AND has_table_privilege('app.resend_bindings','SELECT')
 		AND has_table_privilege('app.resend_bindings','INSERT')
 		AND has_table_privilege('app.mail_delivered','SELECT')
@@ -107,7 +108,7 @@ func (t Tracker) authorize(ctx context.Context, tx pgx.Tx, prepared mailworker.P
 	return prepared.LimitSendDeadline(start.Add(expiry.Sub(dbNow))), nil
 }
 
-func (t Tracker) recordSendReceiptTx(ctx context.Context, tx pgx.Tx, deliveryID string, r mail.Receipt) error {
+func (t Tracker) bindReceiptOrCancelTx(ctx context.Context, tx pgx.Tx, deliveryID string, r mail.Receipt) error {
 	var existing string
 	if err := tx.QueryRow(ctx, `SELECT coalesce(provider_message_id,'') FROM app.mail_deliveries
 		WHERE delivery_id=$1 FOR UPDATE`, deliveryID).Scan(&existing); err != nil {
@@ -119,28 +120,14 @@ func (t Tracker) recordSendReceiptTx(ctx context.Context, tx pgx.Tx, deliveryID 
 			return err
 		}
 	}
+	return cancelPendingForSendConflictTx(ctx, tx, deliveryID)
+}
+
+func cancelPendingForSendConflictTx(ctx context.Context, tx pgx.Tx, deliveryID string) error {
 	if err := hold(ctx, tx, deliveryID, reasonSendConflict); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries SET status='cancelled',last_error_code='`+reasonSendConflict+`',finalized_at=now()
 		WHERE delivery_id=$1 AND status='pending'`, deliveryID)
-	return err
-}
-
-func bind(ctx context.Context, tx pgx.Tx, id, source, emailID string) (bool, error) {
-	tag, err := tx.Exec(ctx, `INSERT INTO app.resend_bindings (delivery_id,source_id,email_id)
-		VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, id, source, emailID)
-	if err != nil || tag.RowsAffected() == 1 {
-		return err == nil, err
-	}
-	var matches bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.resend_bindings
-		WHERE delivery_id=$1 AND source_id=$2 AND email_id=$3)`, id, source, emailID).Scan(&matches)
-	return matches, err
-}
-
-func hold(ctx context.Context, tx pgx.Tx, id, reason string) error {
-	_, err := tx.Exec(ctx, `UPDATE app.resend_attempts SET hold_reason=$2
-		WHERE delivery_id=$1 AND hold_reason IS DISTINCT FROM '`+reasonSendConflict+`'`, id, reason)
 	return err
 }
