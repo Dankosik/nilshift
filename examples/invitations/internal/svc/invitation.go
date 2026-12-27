@@ -9,6 +9,7 @@ import (
 
 	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -24,6 +25,20 @@ const invitationSQL = `SELECT i.id, i.email, i.team_id, i.created_by, i.access_r
 const mailSourceProjection = `SELECT id::text, email, access_revoked FROM app.invitations`
 
 const mailSourceSQL = mailSourceProjection + " WHERE id=$1"
+
+const mailSourceRequiredColumnsSQL = `('app.invitations'::regclass, 'id', 'uuid'::regtype),
+		('app.invitations'::regclass, 'email', 'text'::regtype),
+		('app.invitations'::regclass, 'access_revoked', 'boolean'::regtype)`
+
+const mailSourceSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
+		` + mailSourceRequiredColumnsSQL + `
+	)
+	SELECT ` + postgres.PrimarySQL + `
+		AND NOT EXISTS (` + mailSourceProjection + ` WHERE false)
+		AND count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+		WHERE NOT attisdropped AND ` + requiredColumnSQL + ` AND EXISTS (
+			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
+		)`
 
 type MailSource struct {
 	ID            string
@@ -64,13 +79,7 @@ func (inv Invitations) Get(parent context.Context, actor Actor, id string) (api.
 }
 
 func (inv Invitations) CheckMailSource(ctx context.Context) error {
-	return inv.observer().CheckPredicate(ctx, "ready", `SELECT NOT pg_is_in_recovery()
-		AND NOT EXISTS (`+mailSourceProjection+` WHERE false)
-		AND count(*) = 3 FROM pg_catalog.pg_attribute
-		WHERE attrelid = 'app.invitations'::regclass AND NOT attisdropped AND `+requiredColumnSQL+`
-		AND ((attname = 'id' AND atttypid = 'uuid'::regtype)
-			OR (attname = 'email' AND atttypid = 'text'::regtype)
-			OR (attname = 'access_revoked' AND atttypid = 'boolean'::regtype))`)
+	return inv.observer().CheckPredicate(ctx, "ready", mailSourceSchemaSQL)
 }
 
 func (inv Invitations) MailSource(parent context.Context, id string) (MailSource, error) {

@@ -85,25 +85,32 @@ const claimResendSQL = `INSERT INTO app.invitation_resends (invitation_id) VALUE
 	ON CONFLICT (invitation_id) DO UPDATE SET requested_at = clock_timestamp()
 	WHERE app.invitation_resends.requested_at <= clock_timestamp() - interval '1 minute'`
 
+const resendSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
+		('app.invitation_resend_source'::regclass, 'id', 'uuid'::regtype),
+		('app.invitation_resend_source'::regclass, 'team_id', 'uuid'::regtype),
+		('app.invitation_resend_source'::regclass, 'created_by', 'uuid'::regtype),
+		('app.invitation_resend_source'::regclass, 'access_revoked', 'boolean'::regtype),
+		('app.invitation_resends'::regclass, 'invitation_id', 'uuid'::regtype),
+		('app.invitation_resends'::regclass, 'requested_at', 'timestamptz'::regtype)
+	)
+	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+		WHERE NOT attisdropped AND (
+			attrelid = 'app.invitation_resend_source'::regclass
+			OR (` + requiredColumnSQL + ` AND (attname <> 'requested_at' OR atthasdef))
+		) AND EXISTS (
+			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
+		)`
+
 func (inv Invitations) CheckSchemaWithResend(ctx context.Context) error {
 	if err := inv.CheckSchema(ctx); err != nil {
 		return err
 	}
 	start := time.Now()
-	err := postgres.CheckPredicate(ctx, inv.DB, `SELECT count(*) = 6 FROM pg_catalog.pg_attribute
-		WHERE NOT attisdropped AND CASE attrelid
-		WHEN 'app.invitation_resend_source'::regclass THEN
-			(attname IN ('id', 'team_id', 'created_by') AND atttypid = 'uuid'::regtype)
-			OR (attname = 'access_revoked' AND atttypid = 'boolean'::regtype)
-		WHEN 'app.invitation_resends'::regclass THEN
-			`+requiredColumnSQL+` AND (
-				(attname = 'invitation_id' AND atttypid = 'uuid'::regtype)
-				OR (attname = 'requested_at' AND atttypid = 'timestamptz'::regtype AND atthasdef))
-		END`)
+	err := postgres.CheckPredicate(ctx, inv.DB, resendSchemaSQL)
 	if err == nil {
 		_, err = inv.DB.Exec(ctx, "EXPLAIN "+claimResendSQL, nil)
 	}
-	return inv.observeSchema(ctx, start, err)
+	return inv.observeSchema(ctx, "resend_schema", start, err)
 }
 
 func (inv Invitations) CheckResendAccess(ctx context.Context) error {
