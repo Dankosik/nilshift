@@ -8,19 +8,19 @@ const (
 const orderedView = `
 , expected AS (
 	SELECT * FROM (VALUES
-		('logical_consumer','text',true,false),
-		('event_id','uuid',true,false),
-		('entity','text',true,false),
-		('revision','bigint',true,false),
-		('delivery','jsonb',true,false),
-		('received_at','timestamp with time zone',false,false),
-		('status','text',false,true),
-		('ready','boolean',false,false),
-		('continuation_id','uuid',false,true),
-		('publication_job_id','bigint',false,true),
-		('publication_binding','bytea',false,true)
-	) AS spec(col,typ,ins,upd),profile
-	WHERE publishes OR col NOT IN ('continuation_id','publication_job_id','publication_binding')
+		('logical_consumer','text',true,false,false),
+		('event_id','uuid',true,false,false),
+		('entity','text',true,false,false),
+		('revision','bigint',true,false,false),
+		('delivery','jsonb',true,false,false),
+		('received_at','timestamp with time zone',false,false,false),
+		('status','text',false,true,false),
+		('ready','boolean',false,false,false),
+		('continuation_id','uuid',false,true,true),
+		('publication_job_id','bigint',false,true,true),
+		('publication_binding','bytea',false,true,true)
+	) AS spec(col,typ,ins,upd,publication_only),profile
+	WHERE publishes OR NOT publication_only
 )
 SELECT EXISTS (SELECT FROM information_schema.views
 	WHERE table_schema='app' AND table_name='inbox_revisions'

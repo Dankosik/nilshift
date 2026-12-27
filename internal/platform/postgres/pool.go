@@ -130,7 +130,15 @@ const (
 )
 
 func NewPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	return runtimePool(ctx, owner, owner+"_app", writePrimary, cfg)
+	open, err := PreparePool(ctx, owner, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return open()
+}
+
+func PreparePool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
+	return prepareRuntimePool(ctx, owner, owner+"_app", writePrimary, cfg)
 }
 
 func NewPrimaryReadPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
@@ -211,14 +219,6 @@ func runtimePool(ctx context.Context, owner, login string, profile sessionProfil
 		return nil, err
 	}
 	return open()
-}
-
-func PreparePool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
-	return prepareRuntimePool(ctx, owner, owner+"_app", writePrimary, cfg)
-}
-
-func PrepareReaderPool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
-	return prepareRuntimePool(ctx, owner, owner+"_reader", readPrimary, cfg)
 }
 
 func prepareRuntimePool(ctx context.Context, owner, login string, profile sessionProfile, cfg Config) (func() (*pgxpool.Pool, error), error) {

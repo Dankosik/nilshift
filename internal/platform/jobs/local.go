@@ -53,7 +53,7 @@ func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job
 		if err != nil {
 			return err
 		}
-		if done == nil || done.ID != job.ID || done.State != rivertype.JobStateCompleted {
+		if done.ID != job.ID || done.State != rivertype.JobStateCompleted {
 			return ErrAttempt
 		}
 		return nil

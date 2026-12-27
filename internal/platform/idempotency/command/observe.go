@@ -28,27 +28,34 @@ func Observe[T any](ctx context.Context, scope idempotency.Scope, obs Observatio
 		ctx = correlation.WithOperationRef(ctx, scope.Ref())
 	}
 	value, outcome, err := run(ctx)
-	if err != nil {
-		failure := obs.ErrorOutcome(err)
-		if failure == "" && outcome == idempotency.OutcomeAborted {
-			failure = outcome
-		}
-		outcome = failure
-		var zero T
-		value = zero
-	} else if outcome != idempotency.OutcomeCreated && outcome != idempotency.OutcomeReplayed && outcome != idempotency.OutcomeReplayedRace {
-		outcome = ""
-	}
-	idempotency.RecordOutcome(ctx, scope.Operation, outcome)
-	attrs := []slog.Attr{slog.String("op_outcome", obs.logOutcome(outcome, err))}
+	observed := obs.observedOutcome(outcome, err)
+	idempotency.RecordOutcome(ctx, scope.Operation, observed)
+	attrs := []slog.Attr{slog.String("op_outcome", obs.logOutcome(observed, err))}
 	if idempotency.ValidOperation(scope.Operation) {
 		attrs = append(attrs, slog.String("operation", scope.Operation))
 	}
 	slog.LogAttrs(ctx, slog.LevelInfo, cmp.Or(obs.LogMessage, "command"), attrs...)
 	if err != nil {
-		return value, "", err
+		var zero T
+		return zero, "", err
 	}
-	return value, outcome, nil
+	return value, observed, nil
+}
+
+func (obs Observation) observedOutcome(outcome idempotency.Outcome, err error) idempotency.Outcome {
+	if err != nil {
+		failure := obs.ErrorOutcome(err)
+		if failure == "" && outcome == idempotency.OutcomeAborted {
+			return outcome
+		}
+		return failure
+	}
+	switch outcome {
+	case idempotency.OutcomeCreated, idempotency.OutcomeReplayed, idempotency.OutcomeReplayedRace:
+		return outcome
+	default:
+		return ""
+	}
 }
 
 func (obs Observation) logOutcome(outcome idempotency.Outcome, err error) string {

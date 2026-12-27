@@ -7,7 +7,15 @@ import (
 )
 
 func NewReaderPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
-	return runtimePool(ctx, owner, owner+"_reader", readPrimary, cfg)
+	open, err := PrepareReaderPool(ctx, owner, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return open()
+}
+
+func PrepareReaderPool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
+	return prepareRuntimePool(ctx, owner, owner+"_reader", readPrimary, cfg)
 }
 
 func CheckReaderAccess(ctx context.Context, pool *pgxpool.Pool, projection string) error {
