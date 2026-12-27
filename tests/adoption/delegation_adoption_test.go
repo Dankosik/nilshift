@@ -22,7 +22,7 @@ func TestDelegationAdoption(t *testing.T) {
 	}
 	for _, pkg := range []string{
 		"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "peer", "postgres", "proc", "idempotency", "identity/bearer", "delegation",
-		"telemetry", "internal/httpassembly", "managedhttp", "bearerhttp", "peerapi", "peerclient", "pgpeer", "pgrpc",
+		"telemetry", "internal/httpassembly", "internal/trustassembly", "managedhttp", "bearerhttp", "peerapi", "peerclient", "pgpeer", "pgrpc",
 	} {
 		check(t, os.CopyFS(dir+"/internal/platform/"+pkg, os.DirFS(root+"/internal/platform/"+pkg)))
 	}

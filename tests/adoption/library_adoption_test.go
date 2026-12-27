@@ -78,7 +78,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform"), os.DirFS(filepath.Join(root, "internal", "platform"))))
 	} else {
 		copyInstrumentation(t, root, dir)
-		for _, pkg := range []string{"endpoint", "httpapi", "internal/httpassembly", "regfile", "service", "web"} {
+		for _, pkg := range []string{"endpoint", "httpapi", "internal/httpassembly", "proc", "regfile", "service", "web"} {
 			check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 		}
 	}
@@ -212,6 +212,7 @@ func assertStandaloneExecutedTests(t *testing.T, full, selected *adoptedStandalo
 		return rel == "internal/platform/endpoint" ||
 			rel == "internal/platform/httpapi" ||
 			rel == "internal/platform/internal/httpassembly" ||
+			rel == "internal/platform/proc" ||
 			rel == "internal/platform/regfile" ||
 			rel == "internal/platform/service" ||
 			strings.HasPrefix(rel, "internal/platform/service/") ||

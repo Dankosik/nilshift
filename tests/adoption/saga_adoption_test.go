@@ -34,7 +34,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 	}
 	platformDirs := []string{
 		"httpclient", "stripeclient", "stripepay", "stripenotice",
-		"endpoint", "event", "idempotency", "inbox/consume", "inbox/runner",
+		"endpoint", "event", "idempotency", "inbox/consume", "inbox/runner", "internal/httpassembly",
 		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "proc", "postgres", "paymentworker", "paymentstate", "paymentjob", "paymentschema",
 		"regfile", "service", "secretfile", "telemetry", "tlsroots", "web", "webhook/ingest", "webhook/stripe", "worker",
 	}
