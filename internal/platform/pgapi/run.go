@@ -32,7 +32,7 @@ type Options struct {
 	Role           Role
 }
 
-type BuildServer func(context.Context, *pgxpool.Pool, *proc.Scope) (*web.Server, error)
+type BuildServer func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error)
 
 type process struct {
 	owner       string
@@ -41,15 +41,15 @@ type process struct {
 	stopMetrics func()
 }
 
-func Run(ctx context.Context, opts Options, build func(context.Context, *pgxpool.Pool, *proc.Scope) (*web.Server, error)) error {
+func Run(ctx context.Context, opts Options, build func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error)) error {
 	if build == nil {
 		return configerr.ErrAssembly
 	}
 	return RunPrepared(ctx, opts, func(*proc.Scope) (BuildServer, error) { return build, nil })
 }
 
-func RunPrepared(ctx context.Context, opts Options, prepare func(*proc.Scope) (BuildServer, error)) error {
-	if prepare == nil || opts.StartupTimeout <= 0 {
+func RunPrepared(ctx context.Context, opts Options, prepareBeforePool func(life *proc.Scope) (BuildServer, error)) error {
+	if prepareBeforePool == nil || opts.StartupTimeout <= 0 {
 		return configerr.ErrAssembly
 	}
 	startup, cancel := context.WithTimeout(ctx, opts.StartupTimeout)
@@ -79,7 +79,7 @@ func RunPrepared(ctx context.Context, opts Options, prepare func(*proc.Scope) (B
 	p := process{owner: opts.Owner}
 	var server *web.Server
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		build, err := prepare(life)
+		build, err := prepareBeforePool(life)
 		if err != nil {
 			return err
 		}

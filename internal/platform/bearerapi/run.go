@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/internal/trustassembly"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -45,14 +46,14 @@ func (c Config) base() Config { return c }
 
 type Mount[C Settings] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (Checks, error)
 
-type Prepare[C Settings] func(C, *proc.Scope) (Mount[C], error)
+type Prepare[C Settings] func(config C, life *proc.Scope) (Mount[C], error)
 
 func Main[C Settings](opts Options, mount Mount[C]) {
 	pgapi.Command(opts.Owner, func(ctx context.Context, c C) error { return Run(ctx, opts, c, mount) })
 }
 
-func MainPrepared[C Settings](opts Options, prepare Prepare[C]) {
-	pgapi.Command(opts.Owner, func(ctx context.Context, c C) error { return RunPrepared(ctx, opts, c, prepare) })
+func MainPrepared[C Settings](opts Options, prepareBeforePool Prepare[C]) {
+	pgapi.Command(opts.Owner, func(ctx context.Context, c C) error { return RunPrepared(ctx, opts, c, prepareBeforePool) })
 }
 
 func (opts Options) validate(c Config) error {
@@ -72,7 +73,11 @@ func (opts Options) validate(c Config) error {
 	}
 	for _, writes := range opts.Writes {
 		if err := writes.ValidateTimeout(c.TimeoutMillis); err != nil {
-			return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
+			detail, _ := configerr.Details(err)
+			if detail.Field == "TimeoutMillis" && detail.Reason == string(configerr.Conflict) {
+				return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
+			}
+			return errors.Join(ErrConfig, err)
 		}
 	}
 	if err := web.ValidateHTTPS(c.Server); err != nil {
@@ -95,12 +100,12 @@ func Run[C Settings](ctx context.Context, opts Options, c C, mount Mount[C]) err
 	return RunPrepared(ctx, opts, c, func(C, *proc.Scope) (Mount[C], error) { return mount, nil })
 }
 
-func RunPrepared[C Settings](ctx context.Context, opts Options, c C, prepare Prepare[C]) error {
+func RunPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBeforePool Prepare[C]) error {
 	base := c.base()
 	if err := opts.validate(base); err != nil {
 		return err
 	}
-	if prepare == nil {
+	if prepareBeforePool == nil {
 		return configerr.ErrAssembly
 	}
 	if err := c.Validate(); err != nil {
@@ -108,16 +113,13 @@ func RunPrepared[C Settings](ctx context.Context, opts Options, c C, prepare Pre
 	}
 	return pgapi.RunPrepared(ctx, pgapi.Options{
 		Owner: opts.Owner, ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout, Postgres: base.Postgres, Telemetry: base.Telemetry, Role: pgapi.App,
-	}, func(s *proc.Scope) (pgapi.BuildServer, error) {
+	}, func(life *proc.Scope) (pgapi.BuildServer, error) {
 		tls, err := web.PrepareTLS(base.TLS)
 		if err != nil {
 			return nil, err
 		}
-		trust, err := identity.OpenTrust(base.Identity.TrustSource)
+		trust, err := trustassembly.AttachTrust(life, base.Identity.TrustSource)
 		if err != nil {
-			return nil, err
-		}
-		if err := s.OwnClose(trust.Close); err != nil {
 			return nil, err
 		}
 		var auth func(http.Handler) http.Handler
@@ -129,7 +131,7 @@ func RunPrepared[C Settings](ctx context.Context, opts Options, c C, prepare Pre
 		if err != nil {
 			return nil, err
 		}
-		mount, err := prepare(c, s)
+		mount, err := prepareBeforePool(c, life)
 		if err != nil {
 			return nil, err
 		}

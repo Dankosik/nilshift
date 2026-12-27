@@ -1,8 +1,6 @@
 package browserapi
 
 import (
-	"time"
-
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/pgapi"
@@ -15,17 +13,11 @@ import (
 type Config struct {
 	pgapi.Config `yaml:",inline"`
 	Identity     struct {
-		identity.TrustSource   `yaml:",inline"`
-		identity.Profile       `yaml:",inline"`
-		Origin                 string        `yaml:"Origin"`
-		Scope                  string        `yaml:"Scope"`
-		ClientSecretFile       string        `yaml:"ClientSecretFile"`
-		CookieKeyFile          string        `yaml:"CookieKeyFile"`
-		PreviousCookieKeyFiles []string      `yaml:"PreviousCookieKeyFiles"`
-		AttemptTTL             time.Duration `yaml:"AttemptTTL"`
-		IdleTTL                time.Duration `yaml:"IdleTTL"`
-		AbsoluteTTL            time.Duration `yaml:"AbsoluteTTL"`
-		TokenTimeout           time.Duration `yaml:"TokenTimeout"`
+		identity.TrustSource    `yaml:",inline"`
+		browser.SessionSettings `yaml:",inline"`
+		ClientSecretFile        string   `yaml:"ClientSecretFile"`
+		CookieKeyFile           string   `yaml:"CookieKeyFile"`
+		PreviousCookieKeyFiles  []string `yaml:"PreviousCookieKeyFiles"`
 	} `yaml:"Identity"`
 }
 
@@ -50,9 +42,9 @@ func (c Config) loadSessionConfig() (browser.Config, error) {
 		return browser.Config{}, identity.ErrConfig.Field("CookieKeyFile", reason)
 	}
 	cfg := browser.Config{
-		Origin: src.Origin, ClientID: src.ClientID, Audience: src.Audience, Scope: src.Scope,
-		ClientSecret: secret, CookieKey: key, AttemptTTL: src.AttemptTTL, IdleTTL: src.IdleTTL,
-		AbsoluteTTL: src.AbsoluteTTL, TokenTimeout: src.TokenTimeout,
+		SessionSettings: src.SessionSettings,
+		ClientSecret:    secret,
+		CookieKey:       key,
 	}
 	for _, path := range src.PreviousCookieKeyFiles {
 		previous, reason := cookieKey(path)

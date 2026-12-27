@@ -8,6 +8,7 @@ import (
 
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/internal/trustassembly"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/postgres"
@@ -45,11 +46,8 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 		return err
 	}
 	prepare := func(_ context.Context, life *proc.Scope) (pgpeer.PreparedDelegation, error) {
-		trust, err := identity.OpenTrust(cfg.Trust)
+		trust, err := trustassembly.AttachTrust(life, cfg.Trust)
 		if err != nil {
-			return pgpeer.PreparedDelegation{}, err
-		}
-		if err := life.OwnClose(trust.Close); err != nil {
 			return pgpeer.PreparedDelegation{}, err
 		}
 		guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: cfg.Audience, Peers: opts.Peers})

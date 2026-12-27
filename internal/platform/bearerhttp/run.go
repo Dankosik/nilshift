@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/internal/trustassembly"
 	"example.com/backend/internal/platform/managedhttp"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
@@ -40,11 +41,8 @@ func Run(ctx context.Context, name string, startup time.Duration, scope string, 
 	return managedhttp.HTTPS(ctx, managedhttp.Options{
 		ServiceName: name, StartupTimeout: startup, Server: c.Server, TLS: c.TLS, Telemetry: c.Telemetry,
 	}, func(_ context.Context, mux *http.ServeMux, life *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
-		trust, err := identity.OpenTrust(c.Trust)
+		trust, err := trustassembly.AttachTrust(life, c.Trust)
 		if err != nil {
-			return nil, nil, err
-		}
-		if err := life.OwnClose(trust.Close); err != nil {
 			return nil, nil, err
 		}
 		auth, err := identity.Bearer(trust, c.Profile, scope)

@@ -35,18 +35,21 @@ type AccountQuery struct {
 
 type Accounts func(ctx context.Context, q AccountQuery) (uuid.UUID, error)
 
+type SessionSettings struct {
+	identity.Profile `yaml:",inline"`
+	Origin           string        `yaml:"Origin"`
+	Scope            string        `yaml:"Scope"`
+	AttemptTTL       time.Duration `yaml:"AttemptTTL"`
+	IdleTTL          time.Duration `yaml:"IdleTTL"`
+	AbsoluteTTL      time.Duration `yaml:"AbsoluteTTL"`
+	TokenTimeout     time.Duration `yaml:"TokenTimeout"`
+}
+
 type Config struct {
-	Origin             string
-	ClientID           string
-	Audience           string
+	SessionSettings
 	ClientSecret       string
-	Scope              string
 	CookieKey          []byte
 	PreviousCookieKeys [][]byte
-	IdleTTL            time.Duration
-	AbsoluteTTL        time.Duration
-	AttemptTTL         time.Duration
-	TokenTimeout       time.Duration
 }
 
 func (Config) String() string       { return "[redacted]" }
@@ -86,7 +89,6 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	profile := identity.Profile{ClientID: cfg.ClientID, Audience: cfg.Audience}
 	if cfg.TokenTimeout == 0 {
 		cfg.TokenTimeout = defaultTokenTimeout
 	}
@@ -95,7 +97,7 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 		return nil, err
 	}
 	return &Server{
-		origin: cfg.Origin, profile: profile, scope: cfg.Scope,
+		origin: cfg.Origin, profile: cfg.Profile, scope: cfg.Scope,
 		idleTTL: cfg.IdleTTL, absoluteTTL: cfg.AbsoluteTTL,
 		attemptTTL: cfg.AttemptTTL, tokenTimeout: cfg.TokenTimeout,
 		trust: trust, pool: pool, accounts: accounts,
@@ -113,9 +115,8 @@ func (cfg Config) Validate() error {
 	case strings.TrimSpace(cfg.ClientSecret) == "":
 		return fmt.Errorf("browser auth requires a non-blank ClientSecret: %w", identity.ErrConfig.Field("ClientSecret", configerr.Required))
 	}
-	profile := identity.Profile{ClientID: cfg.ClientID, Audience: cfg.Audience}
 	if cfg.Audience != "" || cfg.Scope != "" {
-		if err := profile.Validate(); err != nil {
+		if err := cfg.Profile.Validate(); err != nil {
 			return fmt.Errorf("browser auth requires a canonical product Audience: %w", err)
 		}
 		if !identity.ValidScope(cfg.Scope) || cfg.Scope == "offline_access" || cfg.Scope == "openid" {

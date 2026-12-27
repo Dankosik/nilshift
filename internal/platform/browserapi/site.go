@@ -9,6 +9,7 @@ import (
 
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/internal/trustassembly"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -49,11 +50,8 @@ func (s Site) Run(ctx context.Context, opts Options, c Config) error {
 		Owner: opts.Owner, ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout,
 		Role: pgapi.App, Postgres: c.Postgres, Telemetry: c.Telemetry,
 	}, func(life *proc.Scope) (pgapi.BuildServer, error) {
-		trust, err := identity.OpenTrust(c.Identity.TrustSource)
+		trust, err := trustassembly.AttachTrust(life, c.Identity.TrustSource)
 		if err != nil {
-			return nil, err
-		}
-		if err := life.OwnClose(trust.Close); err != nil {
 			return nil, err
 		}
 		return func(start context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {

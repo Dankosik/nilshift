@@ -36,6 +36,10 @@ func (b Write) Reserve() time.Duration {
 	if b.Validate() != nil {
 		return math.MaxInt64
 	}
+	return b.reserve()
+}
+
+func (b Write) reserve() time.Duration {
 	return max(b.CommitReserve+CallerReserve, b.MinimumRequest)
 }
 
@@ -58,7 +62,7 @@ func (b Write) validateTimeout(ms int64, extra time.Duration) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
-	if ms <= 0 || ms > math.MaxInt64/int64(time.Millisecond) || time.Duration(ms)*time.Millisecond-extra <= b.Reserve() {
+	if ms <= 0 || ms > math.MaxInt64/int64(time.Millisecond) || time.Duration(ms)*time.Millisecond-extra <= b.reserve() {
 		return configerr.New("write").Field("TimeoutMillis", configerr.Conflict)
 	}
 	return nil

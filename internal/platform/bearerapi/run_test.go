@@ -56,6 +56,18 @@ func TestFailedAssemblyReleasesResources(t *testing.T) {
 			if !errors.Is(err, bearerapi.ErrConfig) {
 				t.Fatalf("invalid options: %v", err)
 			}
+			var want string
+			switch name {
+			case "zero_profile":
+				want = "configuration_invalid component=write reason=out_of_range"
+			case "second_write":
+				want = "configuration_invalid component=api field=TimeoutMillis reason=conflict"
+			}
+			if want != "" {
+				if _, cause := bearerapi.Failure(err); cause != want {
+					t.Fatalf("startup cause = %q, want %q", cause, want)
+				}
+			}
 		})
 	}
 	for _, failure := range []string{"mount", "missing_schema", "missing_access", "extra", "panic"} {
