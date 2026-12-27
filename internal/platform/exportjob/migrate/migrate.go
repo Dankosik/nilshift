@@ -32,8 +32,14 @@ SELECT bool_or(worker) AND bool_or(NOT worker) AND bool_and(scoped
     'snapshot_at timestamp with time zone','finalized_at timestamp with time zone','expires_at timestamp with time zone',
     'result_bytes bytea','size_bytes bigint','cleaned_at timestamp with time zone','failure_code text']
     AND bool_and(attnotnull = (attname IN ('export_id','tenant_id','user_id','intent_version',
-        'input','river_job_id','status','generation','created_at')))
-    FROM pg_attribute WHERE attrelid='app.export_runs'::regclass AND attnum>0 AND NOT attisdropped)
+        'input','river_job_id','status','generation','created_at'))
+        AND pg_get_expr(adbin,adrelid) IS NOT DISTINCT FROM CASE attname
+            WHEN 'status' THEN $$'pending'::text$$
+            WHEN 'generation' THEN '0'
+            WHEN 'created_at' THEN 'clock_timestamp()'
+        END)
+    FROM pg_attribute LEFT JOIN pg_attrdef ON adrelid=attrelid AND adnum=attnum
+    WHERE attrelid='app.export_runs'::regclass AND attnum>0 AND NOT attisdropped)
  AND to_regclass('app.export_runs_pending_idx') IS NOT NULL
  AND to_regclass('app.export_runs_cleanup_idx') IS NOT NULL
 FROM rights CROSS JOIN pg_attribute

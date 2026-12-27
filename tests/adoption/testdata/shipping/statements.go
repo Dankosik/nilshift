@@ -22,15 +22,16 @@ import (
 )
 
 type filter struct {
-	Warehouse string `json:"warehouse"`
-	Day       string `json:"day"`
+	Warehouse  string `json:"warehouse"`
+	Day        string `json:"day"`
+	RequestKey string `json:"request_key"`
 }
 
 var statements = exportjob.Profile[filter]{
 	Queue: "statements", Version: 1, MaxBytes: 512 << 10, Lifetime: 12 * time.Hour,
 	Validate: func(f filter) bool {
 		_, err := time.Parse(time.DateOnly, f.Day)
-		return err == nil && f.Warehouse != ""
+		return err == nil && f.Warehouse != "" && strict.ValidUUID(f.RequestKey)
 	},
 }
 
@@ -65,13 +66,9 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /statements/{warehouse}/{day}", func(w http.ResponseWriter, r *http.Request) {
-		f := filter{Warehouse: r.PathValue("warehouse"), Day: r.PathValue("day")}
-		if !statements.Validate(f) {
-			w.WriteHeader(400)
-			return
-		}
 		key, err := httpcommand.Key(r.Header)
-		if err != nil {
+		f := filter{Warehouse: r.PathValue("warehouse"), Day: r.PathValue("day"), RequestKey: key}
+		if err != nil || !statements.Validate(f) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -88,11 +85,14 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 		}, func(ctx context.Context, tx pgx.Tx, id string) error {
 			return submit(ctx, tx, id, a.TenantID, a.UserID, f)
 		}, func(ctx context.Context, q idempotency.RowQuerier, original filter, id string) error {
-			if !strict.ValidUUID(id) || !statements.Validate(original) {
+			if original.RequestKey != key || !statements.Validate(original) {
 				return idempotency.ErrUnresolved
 			}
 			var ok bool
-			return q.QueryRow(ctx, `SELECT download FROM app.warehouse_access WHERE tenant_id=$1 AND user_id=$2 AND warehouse=$3 AND download`, a.TenantID, a.UserID, original.Warehouse).Scan(&ok)
+			if err := q.QueryRow(ctx, `SELECT download FROM app.warehouse_access WHERE tenant_id=$1 AND user_id=$2 AND warehouse=$3 AND download`, a.TenantID, a.UserID, original.Warehouse).Scan(&ok); err != nil {
+				return err
+			}
+			return runs.VerifyReceipt(ctx, q, a, id, func(saved filter) bool { return saved == original })
 		})
 		if err != nil {
 			respond(w, err)

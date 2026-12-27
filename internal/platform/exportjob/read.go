@@ -8,7 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 type (
@@ -46,17 +48,34 @@ func Open[T any](pool *pgxpool.Pool, p Profile[T], policy Policy[T]) (*Runs[T], 
 
 const owned = ` FROM app.export_runs WHERE export_id=$1 AND tenant_id=$2 AND user_id=$3`
 
+func (r *Runs[T]) input(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string) (T, error) {
+	var version int64
+	var raw []byte
+	if err := q.QueryRow(ctx, `SELECT intent_version,input`+owned, id, actor.TenantID, actor.UserID).Scan(&version, &raw); err != nil {
+		var zero T
+		return zero, err
+	}
+	filter, _, err := r.profile.Restore(version, raw)
+	return filter, err
+}
+
+func (r *Runs[T]) VerifyReceipt(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string, matches func(T) bool) error {
+	if r == nil || r.policy == nil || matches == nil || !strict.ValidUUID(id) {
+		return idempotency.ErrUnresolved
+	}
+	filter, err := r.input(ctx, q, actor, id)
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, postgres.ErrTarget) || (err == nil && !matches(filter)) {
+		return idempotency.ErrUnresolved
+	}
+	return err
+}
+
 func (r *Runs[T]) read(ctx context.Context, actor Actor, id string, query func(pgx.Tx, Access) error) error {
 	if r == nil || r.policy == nil {
 		return postgres.ErrTarget
 	}
 	return postgres.Transact(ctx, r.pool, func(tx pgx.Tx) error {
-		var version int64
-		var raw []byte
-		if err := tx.QueryRow(ctx, `SELECT intent_version,input`+owned, id, actor.TenantID, actor.UserID).Scan(&version, &raw); err != nil {
-			return err
-		}
-		filter, _, err := r.profile.Restore(version, raw)
+		filter, err := r.input(ctx, tx, actor, id)
 		if err != nil {
 			return err
 		}

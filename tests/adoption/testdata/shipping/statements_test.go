@@ -58,13 +58,26 @@ func TestStatements(t *testing.T) {
 		t.Fatalf("optional filter accepted: %v", err)
 	}
 	exec("ALTER TABLE app.export_runs ALTER COLUMN input SET NOT NULL")
+	for _, drift := range []struct{ change, restore string }{
+		{"status SET DEFAULT 'failed'", "status SET DEFAULT 'pending'"},
+		{"generation DROP DEFAULT", "generation SET DEFAULT 0"},
+		{"created_at SET DEFAULT statement_timestamp()", "created_at SET DEFAULT clock_timestamp()"},
+	} {
+		exec("ALTER TABLE app.export_runs ALTER COLUMN " + drift.change)
+		if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
+			t.Errorf("accepted %s: %v", drift.change, err)
+		}
+		exec("ALTER TABLE app.export_runs ALTER COLUMN " + drift.restore)
+	}
 	if n, err := migrate.Run(ctx, opts); n != 0 || err != nil {
 		t.Fatalf("no-op %d %v", n, err)
 	}
 	actor := exportjob.Actor{TenantID: uuid.NewV7().String(), UserID: uuid.NewV7().String()}
 	exec("INSERT INTO app.warehouse_access(tenant_id,user_id,warehouse,download) VALUES ($1,$2,'north',true)", actor.TenantID, actor.UserID)
 	exec(`INSERT INTO app.shipments VALUES ($1,'north','2026-03-01',2),($1,'north','2026-03-02',4),($1,'south','2026-03-01',8)`, actor.TenantID)
-	app, err := postgres.NewPool(ctx, "shipping", cluster.Config("shipping_app"))
+	appConfig := cluster.Config("shipping_app")
+	appConfig.MaxConns = 1
+	app, err := postgres.NewPool(ctx, "shipping", appConfig)
 	check(err)
 	defer app.Close()
 	if _, err := exportjob.Open(app, statements, nil); err == nil {
@@ -186,4 +199,22 @@ func TestStatements(t *testing.T) {
 		t.Fatal("lost acceptance or status after cleanup")
 	}
 	request("GET", status+"/file", 410)
+	first := key
+	key = uuid.NewV7().String()
+	other := request("POST", path, 202)
+	if other == id {
+		t.Fatal("different requests shared a run")
+	}
+	key = first
+	for _, wrong := range []string{uuid.NewV7().String(), other} {
+		exec("UPDATE app.request_receipt SET response=to_jsonb($1::text) WHERE idempotency_key=$2", wrong, key)
+		request("POST", path, 503)
+	}
+	exec("UPDATE app.request_receipt SET response=to_jsonb($1::text) WHERE idempotency_key=$2", id, key)
+	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{filter,day}','"2026-03-02"') WHERE export_id=$1`, id)
+	request("POST", path, 503)
+	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{filter,day}','"2026-03-01"') WHERE export_id=$1`, id)
+	if request("POST", path, 202) != id {
+		t.Fatal("lost original acceptance")
+	}
 }
