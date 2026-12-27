@@ -1,0 +1,338 @@
+package sharedread_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/sharedread"
+	"example.com/backend/internal/platform/telemetry/oteltest"
+)
+
+func source(t *testing.T, limit int) (*sharedread.Source, *proc.Resources) {
+	t.Helper()
+	var s *sharedread.Source
+	r, err := proc.Assemble(func(life *proc.Scope) error {
+		var err error
+		s, err = sharedread.Attach(life, limit)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, r
+}
+
+func projection() sharedread.Projection[int, int] {
+	return sharedread.Projection[int, int]{
+		Name: "postcard", Participants: 8, Timeout: 450 * time.Millisecond,
+		Key:       strconv.Itoa,
+		Authorize: func(context.Context, int) error { return nil },
+		Validate: func(key, value int) error {
+			if value != key {
+				return errors.New("wrong postcard")
+			}
+			return nil
+		},
+		Load: func(_ context.Context, id int) (int, error) { return id, nil },
+	}
+}
+
+func view(t *testing.T, s *sharedread.Source, p sharedread.Projection[int, int]) *sharedread.View[int, int] {
+	t.Helper()
+	v, err := sharedread.New(s, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+type result struct {
+	value int
+	err   error
+}
+
+func TestConfiguration(t *testing.T) {
+	s, r := source(t, 1)
+	var empty sharedread.View[int, int]
+	if value, err := empty.Get(t.Context(), 1); !errors.Is(err, sharedread.ErrUnavailable) || value != 0 {
+		t.Fatal("empty view granted access")
+	}
+	if _, err := sharedread.Attach(new(proc.Scope), 1); !errors.Is(err, proc.ErrRegistration) {
+		t.Fatal("unowned source")
+	}
+	_, err := proc.Assemble(func(life *proc.Scope) error { _, err := sharedread.Attach(life, 0); return err })
+	if !errors.Is(err, sharedread.ErrConfig) {
+		t.Fatal("empty capacity accepted")
+	}
+	for _, bad := range []func(*sharedread.Projection[int, int]){
+		func(p *sharedread.Projection[int, int]) { p.Name = "" },
+		func(p *sharedread.Projection[int, int]) { p.Participants = 0 },
+		func(p *sharedread.Projection[int, int]) { p.Timeout = -1 },
+		func(p *sharedread.Projection[int, int]) { p.Key = nil },
+		func(p *sharedread.Projection[int, int]) { p.Authorize = nil },
+		func(p *sharedread.Projection[int, int]) { p.Load = nil },
+		func(p *sharedread.Projection[int, int]) { p.Validate = nil },
+	} {
+		p := projection()
+		bad(&p)
+		if _, err := sharedread.New(s, p); !errors.Is(err, sharedread.ErrConfig) {
+			t.Fatal("incomplete projection")
+		}
+	}
+	type mutable struct{ Buffer [1][]byte }
+	if _, err := sharedread.New(s, sharedread.Projection[int, mutable]{
+		Name: "mutable", Participants: 1, Timeout: time.Second, Key: strconv.Itoa, Authorize: projection().Authorize,
+		Load:     func(context.Context, int) (mutable, error) { return mutable{}, nil },
+		Validate: func(int, mutable) error { return nil },
+	}); !errors.Is(err, sharedread.ErrConfig) {
+		t.Fatal("shared a mutable buffer")
+	}
+	v := view(t, s, projection())
+	if value, err := v.Get(t.Context(), 1); err != nil || value != 1 {
+		t.Fatal("valid view failed")
+	}
+	if err := r.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Get(t.Context(), 1); !errors.Is(err, sharedread.ErrUnavailable) {
+		t.Fatal("admitted a read after drain")
+	}
+}
+
+func read(ctx context.Context, v *sharedread.View[int, int], key int) <-chan result {
+	done := make(chan result, 1)
+	go func() { value, err := v.Get(ctx, key); done <- result{value, err} }()
+	return done
+}
+
+func TestAdmissionAfterCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := source(t, 1)
+		p := projection()
+		var calls atomic.Int32
+		var release chan struct{}
+		p.Load = func(ctx context.Context, key int) (int, error) {
+			calls.Add(1)
+			select {
+			case <-release:
+				return key, nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		}
+		v := view(t, s, p)
+		for round := range 2 {
+			release = make(chan struct{})
+			leader, cancel := context.WithCancel(t.Context())
+			early := read(leader, v, 11)
+			synctest.Wait()
+			cancel()
+			if got := <-early; got != (result{0, context.Canceled}) {
+				t.Fatalf("leader %+v", got)
+			}
+			live := read(t.Context(), v, 11)
+			synctest.Wait()
+			for i := range 7 {
+				reader, stop := context.WithCancel(t.Context())
+				done := read(reader, v, 11)
+				synctest.Wait()
+				stop()
+				want := context.Canceled
+				if i == 6 {
+					want = sharedread.ErrUnavailable
+				}
+				if got := <-done; got != (result{0, want}) {
+					t.Fatalf("reader %d: %+v", i+3, got)
+				}
+			}
+			close(release)
+			synctest.Wait()
+			if got := <-live; got != (result{11, nil}) || int(calls.Load()) != round+1 {
+				t.Fatalf("live %+v, calls %d", got, calls.Load())
+			}
+		}
+	})
+}
+
+func TestTwoViewsOneSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := source(t, 2)
+		p := projection()
+		release := make(chan struct{})
+		var calls atomic.Int32
+		p.Load = func(_ context.Context, key int) (int, error) { calls.Add(1); <-release; return key, nil }
+		first := view(t, s, p)
+		p.Name = "schedule"
+		second := view(t, s, p)
+		p.Name = "map"
+		third := view(t, s, p)
+		a, b := read(t.Context(), first, 1), read(t.Context(), second, 2)
+		synctest.Wait()
+		got, err := third.Get(t.Context(), 1)
+		close(release)
+		if !errors.Is(err, sharedread.ErrUnavailable) || got != 0 || calls.Load() != 2 {
+			t.Fatalf("saturated: %v %v, loads %d", got, err, calls.Load())
+		}
+		if x, y := <-a, <-b; x != (result{1, nil}) || y != (result{2, nil}) {
+			t.Fatalf("loads: %+v %+v", x, y)
+		}
+		if got, err := third.Get(t.Context(), 1); err != nil || got != 1 || calls.Load() != 3 {
+			t.Fatal("source did not recover")
+		}
+	})
+}
+
+func TestDelivery(t *testing.T) {
+	for _, test := range []string{"revoked", "missing", "cancel", "panic", "invalid"} {
+		t.Run(test, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				defer slog.SetDefault(slog.Default())
+				slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+				s, _ := source(t, 1)
+				p := projection()
+				denied, missing := errors.New("access denied"), errors.New("not found")
+				release := make(chan struct{})
+				var calls atomic.Int32
+				type identity struct{}
+				ctx, cancel := context.WithCancel(context.WithValue(t.Context(), identity{}, true))
+				defer cancel()
+				var revoked atomic.Bool
+				p.Authorize = func(ctx context.Context, _ int) error {
+					if ctx.Value(identity{}) != nil && revoked.Load() {
+						if test == "cancel" {
+							cancel()
+							return nil
+						}
+						return denied
+					}
+					return nil
+				}
+				p.Load = func(ctx context.Context, key int) (int, error) {
+					if ctx.Value(identity{}) != nil {
+						t.Error("leader identity retained")
+					}
+					if calls.Add(1) > 1 {
+						return key, nil
+					}
+					<-release
+					switch test {
+					case "missing":
+						return 0, missing
+					case "panic":
+						panic("private-panic")
+					case "invalid":
+						return 0, nil
+					default:
+						return key, nil
+					}
+				}
+				v := view(t, s, p)
+				reader := read(ctx, v, 1)
+				synctest.Wait()
+				other := read(t.Context(), v, 1)
+				synctest.Wait()
+				revoked.Store(test != "panic" && test != "invalid")
+				close(release)
+				a, b := <-reader, <-other
+				if calls.Load() != 1 || a.value != 0 || a.err == nil {
+					t.Fatalf("reader %+v, calls %d", a, calls.Load())
+				}
+				switch test {
+				case "cancel":
+					if !errors.Is(a.err, context.Canceled) || b != (result{1, nil}) {
+						t.Fatal(a, b)
+					}
+				case "missing":
+					if !errors.Is(a.err, denied) || b != (result{0, missing}) {
+						t.Fatal(a, b)
+					}
+				case "revoked":
+					if !errors.Is(a.err, denied) || b != (result{1, nil}) {
+						t.Fatal(a, b)
+					}
+				case "panic", "invalid":
+					if b.err == nil || b.value != 0 {
+						t.Fatal("bad result exposed")
+					}
+					if test == "panic" && (!bytes.Contains(logs.Bytes(), []byte("panic")) || bytes.Contains(logs.Bytes(), []byte("private-"))) {
+						t.Fatal("missing redacted panic diagnostic")
+					}
+				}
+				if got, err := v.Get(t.Context(), 1); err != nil || got != 1 {
+					t.Fatal("failed to reuse after rejection")
+				}
+			})
+		})
+	}
+}
+
+func TestCanceledSubscribers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader := oteltest.RecordMetrics(t)
+		s, _ := source(t, 1)
+		p := projection()
+		p.Load = func(ctx context.Context, id int) (int, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) != 450*time.Millisecond {
+				t.Error("unbounded source")
+			}
+			<-ctx.Done()
+			return 0, ctx.Err()
+		}
+		v := view(t, s, p)
+		ctx, cancel := context.WithCancel(t.Context())
+		a, b := read(ctx, v, 1), read(ctx, v, 1)
+		synctest.Wait()
+		cancel()
+		if !errors.Is((<-a).err, context.Canceled) || !errors.Is((<-b).err, context.Canceled) {
+			t.Fatal("expected canceled readers")
+		}
+		pending := oteltest.CollectMetrics(t, reader)
+		time.Sleep(400 * time.Millisecond)
+		before := time.Now()
+		if _, err := v.Get(t.Context(), 1); !errors.Is(err, context.DeadlineExceeded) || time.Since(before) != 50*time.Millisecond {
+			t.Fatal("late caller did not join abandoned load")
+		}
+		synctest.Wait()
+		finished := oteltest.CollectMetrics(t, reader)
+		if !maps.Equal(displayCounts(t, finished), map[string]int64{"reader": 3, "disabled": 3, "load": 1, "source": 1, "canceled": 2}) {
+			t.Errorf("unexpected events %v", displayCounts(t, finished))
+		}
+		checkDisplayWork(t, pending, 2, 1)
+		checkDisplayWork(t, finished, 0, 0)
+	})
+}
+
+func displayCounts(t *testing.T, metrics map[string]metricdata.Metrics) map[string]int64 {
+	t.Helper()
+	events := map[string]int64{}
+	for _, point := range oteltest.IntSumPoints(t, metrics, "shared_read_events_total") {
+		event, _ := point.Attributes.Value("view.event")
+		events[event.AsString()] = point.Value
+	}
+	return events
+}
+
+func checkDisplayWork(t *testing.T, metrics map[string]metricdata.Metrics, subscriptions, loads int64) {
+	t.Helper()
+	got := map[string]int64{}
+	for _, point := range oteltest.IntSumPoints(t, metrics, "shared_read_active") {
+		work, _ := point.Attributes.Value("view.work")
+		got[work.AsString()] = point.Value
+	}
+	if !maps.Equal(got, map[string]int64{"participant": subscriptions, "load": loads}) {
+		t.Errorf("active display work = %v, want %d subscriptions and %d loads", got, subscriptions, loads)
+	}
+}

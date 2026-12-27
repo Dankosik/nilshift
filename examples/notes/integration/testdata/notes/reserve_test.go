@@ -15,6 +15,7 @@ import (
 
 	"example.com/backend/examples/notes/internal/display"
 	"example.com/backend/examples/notes/internal/notes"
+	"example.com/backend/internal/platform/sharedread"
 )
 
 func (p *previewTrace) holdSelect() (<-chan struct{}, func()) {
@@ -31,16 +32,16 @@ type displayResult struct {
 	err  error
 }
 
-func showAsync(ctx context.Context, view *display.Preview, id int64) <-chan displayResult {
+func showAsync(ctx context.Context, view *display.View, id int64) <-chan displayResult {
 	done := make(chan displayResult, 1)
 	go func() {
-		note, err := view.Show(ctx, id, func() bool { return true })
+		note, err := view.Get(ctx, id)
 		done <- displayResult{note, err}
 	}()
 	return done
 }
 
-func (e *previewEnv) holdDisplay(t *testing.T, ctx context.Context, view *display.Preview, id int64) (<-chan displayResult, func()) {
+func (e *previewEnv) holdDisplay(t *testing.T, ctx context.Context, view *display.View, id int64) (<-chan displayResult, func()) {
 	t.Helper()
 	entered, release := e.trace.holdSelect()
 	done := showAsync(ctx, view, id)
@@ -66,12 +67,12 @@ func (e *previewEnv) reads(t *testing.T, ctx context.Context) int {
 	return count
 }
 
-func expectRefusal(t *testing.T, ctx context.Context, pool *pgxpool.Pool, view *display.Preview, id int64) {
+func expectRefusal(t *testing.T, ctx context.Context, pool *pgxpool.Pool, view *display.View, id int64) {
 	t.Helper()
 	before := pool.Stat()
-	note, err := view.Show(ctx, id, func() bool { return true })
+	note, err := view.Get(ctx, id)
 	after := pool.Stat()
-	if !errors.Is(err, display.ErrUnavailable) || note != (display.Note{}) || after.AcquireCount() != before.AcquireCount() ||
+	if !errors.Is(err, sharedread.ErrUnavailable) || note != (display.Note{}) || after.AcquireCount() != before.AcquireCount() ||
 		after.CanceledAcquireCount() != before.CanceledAcquireCount() {
 		t.Fatalf("saturated display: err=%v, new acquisitions=%d, waits canceled=%d", err,
 			after.AcquireCount()-before.AcquireCount(), after.CanceledAcquireCount()-before.CanceledAcquireCount())
@@ -94,17 +95,16 @@ func (h *failedGetHook) ProcessHook(next goredis.ProcessHook) goredis.ProcessHoo
 	}
 }
 
-func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *goredis.Client, id int64) {
+func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *observedCache, id int64) {
 	t.Helper()
 	hook := &failedGetHook{previewTrace: e.trace, failed: make(chan struct{})}
 	if cache != nil {
 		cache.AddHook(hook)
 	}
-	first, second := e.notes.Preview(cache, nil), e.notes.Preview(cache, nil)
+	first, second := testView(t, e.notes, cache), testView(t, e.notes, cache)
 	e.notes.Invalidate = first.Invalidate
 	defer func() { e.notes.Invalidate = nil }()
-	defer first.Wait()
-	defer second.Wait()
+
 	before := e.reads(t, ctx)
 	leader, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -139,14 +139,14 @@ func (e *previewEnv) checkReserve(t *testing.T, ctx context.Context, cache *gore
 	if res := <-right; res.err != nil || res.note != e.before {
 		t.Fatal("second view did not return its snapshot")
 	}
-	if note, err := second.Show(ctx, id, func() bool { return true }); err != nil || note != e.after {
+	if note, err := second.Get(ctx, id); err != nil || note != e.after {
 		t.Fatal("released capacity did not admit a fresh display")
 	}
 	releaseLeft()
 	if res := <-waiting; res.err != nil || res.note != e.before {
 		t.Fatal("subscriber did not receive the original snapshot")
 	}
-	first.Wait()
+
 	if e.reader.Stat().AcquiredConns() != 0 || e.reads(t, ctx)-before != 4 {
 		t.Fatal("unexpected outstanding leases or extra reads")
 	}
@@ -189,8 +189,8 @@ func (e *previewEnv) recoverCache(t *testing.T, ctx context.Context) {
 		e.witness.Set(ctx, corrupt, "corrupt", time.Minute).Err() != nil {
 		t.Fatal("could not seed recovery keys")
 	}
-	view := e.notes.Preview(e.cache, nil)
-	defer view.Wait()
+	view := testView(t, e.notes, e.cache)
+
 	before := e.reads(t, ctx)
 	hold := e.cache.Conn()
 	recoverClient := sync.OnceFunc(func() { _ = hold.Close() })
@@ -210,7 +210,7 @@ func (e *previewEnv) recoverCache(t *testing.T, ctx context.Context) {
 	recoverClient()
 	expectRefusal(t, ctx, e.reader, view, 147)
 	expectRefusal(t, ctx, e.reader, view, 150)
-	if note, err := view.Show(ctx, 146, func() bool { return true }); err != nil || note != (display.Note{Title: "cached", Revision: 9}) ||
+	if note, err := view.Get(ctx, 146); err != nil || note != (display.Note{Title: "cached", Revision: 9}) ||
 		e.reads(t, ctx)-before != 2 {
 		t.Fatal("recovered cache did not serve a hit independently of saturated reads")
 	}
@@ -242,27 +242,27 @@ func (d *delayedSet) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 	}
 }
 
-func (e *previewEnv) singleRelease(t *testing.T, ctx context.Context, notes store) {
-	view := notes.Preview(nil, nil)
-	defer view.Wait()
+func (e *previewEnv) singleRelease(t *testing.T, ctx context.Context, editor store) {
+	view := testView(t, editor, nil)
+
 	held, release := e.holdDisplay(t, ctx, view, 143)
 	defer release()
-	pool := notes.DB
+	pool := editor.DB
 	expectRefusal(t, ctx, pool, view, 142)
 	release()
 	if res := <-held; res.err != nil || res.note != e.before {
 		t.Fatal("single-connection display did not complete")
 	}
 	e.trace.setAfterSelect(func() { panic("test read failure") })
-	if note, err := view.Show(ctx, 143, func() bool { return true }); err == nil || note != (display.Note{}) || pool.Stat().AcquiredConns() != 0 {
+	if note, err := view.Get(ctx, 143); err == nil || note != (display.Note{}) || pool.Stat().AcquiredConns() != 0 {
 		t.Fatal("read panic leaked a lease or returned data")
 	}
 
 	cache := newDisplayCache(t)
 	gate := &delayedSet{previewTrace: e.trace, entered: make(chan struct{}), release: make(chan struct{})}
 	cache.AddHook(gate)
-	cached := notes.Preview(cache, nil)
-	defer cached.Wait()
+	cached := testView(t, editor, cache)
+
 	unblock := sync.OnceFunc(func() { close(gate.release) })
 	defer unblock()
 	setting := showAsync(ctx, cached, 143)
@@ -276,8 +276,16 @@ func (e *previewEnv) singleRelease(t *testing.T, ctx context.Context, notes stor
 	if pool.Stat().AcquiredConns() != 0 {
 		t.Fatal("SET retained a database lease")
 	}
-	if note, err := view.Show(ctx, 142, func() bool { return true }); err != nil || note != e.before {
+	if note, err := view.Get(ctx, 142); err != nil || note != e.before {
 		t.Fatal("SET retained the source slot")
+	}
+	editor.Invalidate = cached.Invalidate
+	edit := notes.Edit{ID: 143, Expected: 1, Op: [16]byte{143}, Title: "confirmed"}
+	if result, err := editor.Rename(ctx, alice, edit); err != nil || result != (notes.EditResult{Changed: true, Revision: 2}) {
+		t.Fatalf("write during SET: %+v, %v", result, err)
+	}
+	if current, err := editor.readDisplay(ctx, 143); err != nil || current != (display.Note{Title: "confirmed", Revision: 2}) {
+		t.Fatal("confirmation did not bypass the delayed fill")
 	}
 	unblock()
 	if res := <-setting; res.err != nil || res.note != e.before {

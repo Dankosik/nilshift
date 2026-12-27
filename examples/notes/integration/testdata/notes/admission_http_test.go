@@ -17,7 +17,6 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 
-	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
@@ -54,16 +53,11 @@ func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
 	if _, err := e.observer.Exec(ctx, `INSERT INTO app.note(space_id,id,title) SELECT 1,id,'initial' FROM generate_series(170,175) id`); err != nil {
 		t.Fatal("could not seed admission checks")
 	}
-	cache, err := redis.NewClient(*cfg.Cache)
-	if err != nil {
-		t.Fatal("admission cache configuration failed")
-	}
-	defer cache.Close()
+	cache := attachCache(t, cfg.Cache)
 	cache.AddHook(e.trace)
-	s := &ServiceContext{Config: cfg, Notes: e.notes, allowed: func() bool { return true }, Cache: cache}
-	s.Preview = s.Notes.Preview(cache, nil)
-	s.Notes.Invalidate = s.Preview.Invalidate
-	defer s.Preview.Wait()
+	s := &ServiceContext{Config: cfg, Notes: e.notes, allowed: func() bool { return true }, Cache: cache.managed}
+	s.Display = testView(t, s.Notes, cache)
+	s.Notes.Invalidate = s.Display.Invalidate
 	server := serveNotes(t, s)
 	defer server.Close()
 	t.Run("route", func(t *testing.T) {
@@ -72,7 +66,7 @@ func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
 		cache.AddHook(gate)
 		e.routeFull(t, server, gate)
 		counts := displayCounts(t, oteltest.CollectMetrics(t, reader))
-		if counts["route_rejected"] != 1 || counts["postgres_rejected"] != 0 {
+		if counts["view_rejected"] != 1 || counts["source_rejected"] != 0 {
 			t.Fatalf("expected one route refusal, got %v", counts)
 		}
 	})
@@ -80,7 +74,7 @@ func (e *previewEnv) admission(t *testing.T, ctx context.Context) {
 		reader := oteltest.RecordMetrics(t)
 		e.sourceFull(t, server)
 		counts := displayCounts(t, oteltest.CollectMetrics(t, reader))
-		if counts["route_rejected"] != 0 || counts["postgres_rejected"] != 1 {
+		if counts["view_rejected"] != 0 || counts["source_rejected"] != 1 {
 			t.Fatalf("expected one database refusal, got %v", counts)
 		}
 	})

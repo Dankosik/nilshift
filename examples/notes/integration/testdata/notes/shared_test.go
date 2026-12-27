@@ -21,6 +21,7 @@ type subscriptionContext struct {
 	afterGet <-chan struct{}
 	joined   chan struct{}
 	ready    atomic.Bool
+	revoked  atomic.Bool
 	once     sync.Once
 }
 
@@ -40,12 +41,12 @@ func (c *subscriptionContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-func (e *previewEnv) twoReaders(t *testing.T, ctx context.Context, view *display.Preview, cache *goredis.Client, id int64, revoke bool, afterCancel func()) displayResult {
+func (e *previewEnv) twoReaders(t *testing.T, ctx context.Context, view *display.View, cache *observedCache, id int64, revoke bool, afterCancel func()) displayResult {
 	t.Helper()
 	before := e.reads(t, ctx)
 	leader, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer view.Wait()
+
 	follower := &subscriptionContext{Context: ctx, joined: make(chan struct{})}
 	hook := &failedGetHook{previewTrace: e.trace, failed: make(chan struct{})}
 	if cache != nil {
@@ -59,10 +60,10 @@ func (e *previewEnv) twoReaders(t *testing.T, ctx context.Context, view *display
 		readers.Wait()
 	}()
 	hook.armed.Store(true)
-	var revoked atomic.Bool
+
 	second := make(chan displayResult, 1)
 	readers.Go(func() {
-		note, err := view.Show(follower, id, func() bool { return !revoked.Load() })
+		note, err := view.Get(follower, id)
 		second <- displayResult{note, err}
 	})
 	select {
@@ -84,7 +85,7 @@ func (e *previewEnv) twoReaders(t *testing.T, ctx context.Context, view *display
 	if afterCancel != nil {
 		afterCancel()
 	}
-	revoked.Store(revoke)
+	follower.revoked.Store(revoke)
 	release()
 	result := <-second
 	if e.reads(t, ctx)-before != 1 || e.reader.Stat().AcquiredConns() != 0 {
@@ -99,7 +100,7 @@ func (e *previewEnv) readers(t *testing.T, ctx context.Context) {
 	for _, tc := range []struct {
 		name            string
 		id              byte
-		cache           *goredis.Client
+		cache           *observedCache
 		revoke, missing bool
 		events          string
 	}{
@@ -113,7 +114,7 @@ func (e *previewEnv) readers(t *testing.T, ctx context.Context) {
 		t.Run(tc.name, func(t *testing.T) {
 			id := int64(tc.id)
 			e.trace.reset()
-			view := e.notes.Preview(tc.cache, nil)
+			view := testView(t, e.notes, tc.cache)
 			var update func()
 			if !tc.missing {
 				if _, err := e.observer.Exec(ctx, "INSERT INTO app.note(space_id,id,title,revision) VALUES(1,$1,'before',7)", id); err != nil {
@@ -185,14 +186,14 @@ func (e *previewEnv) mixedGets(t *testing.T, ctx context.Context) {
 	for _, leaderMiss := range []bool{true, false} {
 		cache := newDisplayCache(t)
 		afterGet := make(chan struct{})
-		view := e.notes.Preview(cache, nil)
+		view := testView(t, e.notes, cache)
 		seed := func(client *goredis.Client, miss bool) error {
 			if err := client.Del(ctx, key).Err(); err != nil || miss {
 				return err
 			}
 			return e.admin.Do(ctx, "LPUSH", key, "wrong-type").Err()
 		}
-		if seed(cache, leaderMiss) != nil {
+		if seed(cache.Client, leaderMiss) != nil {
 			t.Fatal("cannot prepare initiating GET")
 		}
 		cache.AddHook(&mixedGetTrace{previewTrace: e.trace, afterGet: afterGet})
@@ -209,7 +210,7 @@ func (e *previewEnv) mixedGets(t *testing.T, ctx context.Context) {
 			readers.Wait()
 		}()
 		show := func(ctx context.Context) {
-			got, err := view.Show(ctx, 140, func() bool { return true })
+			got, err := view.Get(ctx, 140)
 			if err != nil || got != e.before {
 				t.Error("shared display failed")
 			}

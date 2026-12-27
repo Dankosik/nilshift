@@ -11,6 +11,7 @@ import (
 	"example.com/backend/examples/notes/internal/notes"
 	"example.com/backend/examples/notes/internal/title"
 	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/sharedread"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -54,11 +55,11 @@ func (s *ServiceContext) display(w http.ResponseWriter, r *http.Request) {
 	if id == 0 {
 		return
 	}
-	n, err := s.Preview.Show(r.Context(), id, s.allowed)
+	n, err := s.Display.Get(r.Context(), id)
 	switch {
 	case errors.Is(err, display.ErrPermission):
 		web.Problem(w, http.StatusForbidden)
-	case errors.Is(err, display.ErrUnavailable):
+	case errors.Is(err, sharedread.ErrUnavailable):
 		web.Problem(w, http.StatusServiceUnavailable)
 	case err != nil:
 		notes.Problem(r.Context(), w, err)

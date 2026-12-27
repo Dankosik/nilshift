@@ -137,7 +137,7 @@ func (l *lab) upgrade(t *testing.T) {
 		out := expectExit(t, next.another(t, "5432", false), 1)
 		if !strings.Contains(out, `"phase":"ready"`) || !strings.Contains(out, `"outcome":"unavailable"`) ||
 			!strings.Contains(out, `"cause":"`+pgerrcode.UndefinedColumn+`"`) ||
-			!strings.Contains(out, `"phase":"postgres_closed"`) || strings.Contains(out, "listen_failed") {
+			!strings.Contains(out, "notes phase=postgres_closed") || strings.Contains(out, "listen_failed") {
 			t.Fatal("candidate did not reject its projection before serving")
 		}
 	}) {
