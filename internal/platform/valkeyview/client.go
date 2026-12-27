@@ -41,8 +41,6 @@ func Attach(life *proc.Scope, cfg *redis.Config, timeouts Timeouts) (*Client, er
 	return &Client{raw: raw, timeouts: timeouts, stopping: life.Stopping()}, nil
 }
 
-func (c *Client) Raw() *goredis.Client { return c.raw }
-
 type copies[V any] struct {
 	*Client
 	ttl time.Duration
