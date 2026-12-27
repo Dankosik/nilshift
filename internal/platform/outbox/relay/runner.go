@@ -14,6 +14,7 @@ import (
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -45,7 +46,7 @@ func SingleQueue(maxWorkers int) func(*Worker) *jobs.Registry {
 }
 
 func (r Runner) Main(defaultConfig string) {
-	worker.Main(func(ctx context.Context, args []string, stderr io.Writer) int {
+	service.Main(func(ctx context.Context, args []string, stderr io.Writer) int {
 		return r.execute(ctx, args, stderr, defaultConfig)
 	})
 }

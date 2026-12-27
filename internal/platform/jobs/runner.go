@@ -111,13 +111,7 @@ func (runner Runner) RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemb
 		}
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer stop()
-		if closeErr := resources.Close(cleanup); closeErr != nil {
-			if err != nil {
-				err = &proc.StartupError{Primary: err, Cleanup: closeErr}
-			} else {
-				err = closeErr
-			}
-		}
+		err = proc.StartupResult(err, resources.Close(cleanup))
 	}()
 	if err != nil {
 		return cmp.Or(startup.Err(), err)
@@ -125,9 +119,7 @@ func (runner Runner) RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemb
 	if err := resources.CheckAccess(startup); err != nil {
 		return err
 	}
-	stop := context.AfterFunc(ctx, resources.Stop)
-	defer stop()
-	return run(ctx, cancel)
+	return run.Serve(ctx, resources, cancel)
 }
 
 func (runner Runner) prepareRegistry(startup context.Context, pool *pgxpool.Pool, life *proc.Scope, check func(context.Context, *pgxpool.Pool) error, assemble Assemble) (worker.Launch, error) {
@@ -238,10 +230,7 @@ func (p riverProcess) serve(ctx, startup context.Context, notify func()) error {
 }
 
 func (p riverProcess) drain(pendingStart <-chan error, readinessDrained <-chan struct{}, startupErr error) error {
-	drainFailure := ErrDrainTimeout
-	if startupErr != nil {
-		drainFailure = &proc.StartupError{Primary: startupErr, Cleanup: ErrDrainTimeout}
-	}
+	drainFailure := proc.StartupResult(startupErr, ErrDrainTimeout)
 	timer := time.NewTimer(p.totalDrain)
 	defer timer.Stop()
 	if pendingStart != nil {
