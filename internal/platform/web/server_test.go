@@ -1648,17 +1648,13 @@ func TestTLSOptionsSetNoStore(t *testing.T) {
 	mux.HandleFunc("GET /items", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	for name, option := range map[string]web.Option{"prepared": prepared, "deferred": web.WithTLS(files)} {
-		t.Run(name, func(t *testing.T) {
-			srv, err := web.New(cfg, mux, option)
-			if err != nil {
-				t.Fatal(err)
-			}
-			w := get(srv, "https://example.test/items")
-			if got := w.Result().Header.Values("Cache-Control"); w.Code != http.StatusNoContent || !slices.Equal(got, []string{"no-store"}) {
-				t.Fatalf("GET /items returned %d and Cache-Control %q, want 204 and no-store", w.Code, got)
-			}
-		})
+	srv, err := web.New(cfg, mux, prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := get(srv, "https://example.test/items")
+	if got := w.Result().Header.Values("Cache-Control"); w.Code != http.StatusNoContent || !slices.Equal(got, []string{"no-store"}) {
+		t.Fatalf("GET /items returned %d and Cache-Control %q, want 204 and no-store", w.Code, got)
 	}
 }
 
@@ -1708,14 +1704,14 @@ func TestNewProtectedTrustAndHealthProbeBoundaries(t *testing.T) {
 		{"dir_as_key", web.TLS{CertFile: validFiles.CertFile, KeyFile: dir}},
 	} {
 		t.Run("trust/"+tc.name, func(t *testing.T) {
-			_, err := web.NewWithAuth(t.Context(), httpsCfg, http.NewServeMux(), authMW, authReady, web.WithTLS(tc.files))
+			_, err := web.PrepareTLS(tc.files)
 			if tc.name == "wrong_key" {
 				if d, ok := configerr.Details(err); !ok || d.Field != "CertFile/KeyFile" {
 					t.Errorf("key pair failure blamed a single file: %v", err)
 				}
 			}
 			if !errors.Is(err, web.ErrConfig) || errors.Is(err, web.ErrTrust) {
-				t.Fatalf("NewWithAuth(%s) = %v, want ErrConfig", tc.name, err)
+				t.Fatalf("PrepareTLS(%s) = %v, want ErrConfig", tc.name, err)
 			}
 		})
 	}
@@ -1725,7 +1721,11 @@ func TestNewProtectedTrustAndHealthProbeBoundaries(t *testing.T) {
 		web.JSON(w, http.StatusOK, map[string]string{"id": r.PathValue("id")})
 	})
 	logs := captureLogs(t)
-	srv, err := web.NewWithAuth(t.Context(), httpsCfg, mux, authMW, authReady, web.WithTLS(validFiles))
+	prepared, err := web.PrepareTLS(validFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := web.NewWithAuth(t.Context(), httpsCfg, mux, authMW, authReady, prepared)
 	if err != nil {
 		t.Fatalf("New(valid) = %v", err)
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	peerapi.Local("catalog", "examples/rpc/catalog/etc/catalog.yaml", func(g *grpc.Server) {
+	peerapi.MainLocal("catalog", "examples/rpc/catalog/etc/catalog.yaml", func(g *grpc.Server) {
 		catalogv1.RegisterCatalogServiceServer(g, catalog.Service{AmountMinor: 12345})
 	})
 }

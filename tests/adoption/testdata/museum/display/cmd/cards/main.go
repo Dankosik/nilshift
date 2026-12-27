@@ -12,7 +12,7 @@ import (
 )
 
 func main() {
-	pgapi.HTTPS(display.Profile, func(_ context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c display.Config, life *proc.Scope) error {
+	pgapi.MainHTTPS(display.Profile, func(_ context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c display.Config, life *proc.Scope) error {
 		return display.Mount(mux, pool, c, life, nil)
 	})
 }

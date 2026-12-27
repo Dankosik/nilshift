@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 
 	"example.com/backend/internal/platform/service"
@@ -12,10 +11,8 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-func Local[C any](name, defaultFile string, reason func(error) string, run func(context.Context, C, *http.ServeMux) error) {
-	service.RunConfigured(name, defaultFile, func(ctx context.Context, cfg C) error {
-		return run(ctx, cfg, http.NewServeMux())
-	}, func(err error) {
+func Local[C any](name, defaultFile string, reason func(error) string, run func(context.Context, C) error) {
+	service.RunConfigured(name, defaultFile, run, func(err error) {
 		fmt.Fprintln(os.Stderr, name, reason(err))
 	})
 }

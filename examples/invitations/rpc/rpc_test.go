@@ -200,7 +200,11 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	profile.Mount(mux, target, cfg.Server.MaxBytes)
-	srv, err := web.NewWithAuth(t.Context(), cfg.Server, mux, auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, web.WithTLS(cfg.TLS))
+	prepared, err := web.PrepareTLS(cfg.TLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := web.NewWithAuth(t.Context(), cfg.Server, mux, auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, prepared)
 	if err != nil {
 		t.Fatal(err)
 	}

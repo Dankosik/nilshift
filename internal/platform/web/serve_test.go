@@ -223,6 +223,10 @@ func TestShutdownServerBoundsStuckHandler(t *testing.T) {
 func TestProtectedTLSAndTransportLogBoundaries(t *testing.T) {
 	now := time.Now()
 	files, roots := writeTestCertPair(t, t.TempDir(), "server", now.Add(-time.Hour), now.Add(time.Hour), []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+	prepared, err := PrepareTLS(files)
+	if err != nil {
+		t.Fatal(err)
+	}
 	logs := &syncServeLogBuffer{}
 	prevLogger := slog.Default()
 	slog.SetDefault(service.NewLogger(logs))
@@ -237,7 +241,7 @@ func TestProtectedTLSAndTransportLogBoundaries(t *testing.T) {
 	}, http.NewServeMux(),
 		func(next http.Handler) http.Handler { return next },
 		func(context.Context) bool { return true },
-		WithTLS(files),
+		prepared,
 	)
 	if err != nil {
 		t.Fatal(err)

@@ -101,9 +101,13 @@ func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, de
 	if err := resources.CheckAccess(ctx); err != nil {
 		return nil, err
 	}
+	prepared, err := web.PrepareTLS(config.TLS)
+	if err != nil {
+		return nil, err
+	}
 	return web.NewWithAuth(ctx, config.Server, mux, auth,
 		func(ctx context.Context) bool { return trust.Ready(ctx) == nil },
-		web.WithTLS(config.TLS), web.WithReady(func(ctx context.Context) bool { return resources.CheckAccess(ctx) == nil }))
+		prepared, web.WithReady(func(ctx context.Context) bool { return resources.CheckAccess(ctx) == nil }))
 }
 
 func newOffice(t *testing.T, dsn string) office {

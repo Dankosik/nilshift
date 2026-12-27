@@ -12,7 +12,7 @@ import (
 )
 
 func main() {
-	managedhttp.Local("quotes", "examples/rpc/quotes/etc/quotes.yaml", mount)
+	managedhttp.MainLocal("quotes", "examples/rpc/quotes/etc/quotes.yaml", mount)
 }
 
 func mount(mux *http.ServeMux, c config.Config, life *proc.Scope) error {

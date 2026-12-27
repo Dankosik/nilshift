@@ -29,9 +29,9 @@ type Settings interface {
 
 type Mount[C Settings] func(*http.ServeMux, C, *proc.Scope) error
 
-func Local[C Settings](name, file string, mount Mount[C]) {
-	httpassembly.Local(name, file, reason, func(ctx context.Context, c C, mux *http.ServeMux) error {
-		return local(ctx, name, c, mux, mount)
+func MainLocal[C Settings](name, file string, mount Mount[C]) {
+	httpassembly.Local(name, file, reason, func(ctx context.Context, c C) error {
+		return local(ctx, name, c, mount)
 	})
 }
 
@@ -39,10 +39,10 @@ func RunLocal[C Settings](ctx context.Context, name string, c C, mount Mount[C])
 	if err := c.Validate(); err != nil {
 		return configerr.Validation(err)
 	}
-	return local(ctx, name, c, http.NewServeMux(), mount)
+	return local(ctx, name, c, mount)
 }
 
-func local[C Settings](ctx context.Context, name string, c C, mux *http.ServeMux, mount Mount[C]) error {
+func local[C Settings](ctx context.Context, name string, c C, mount Mount[C]) error {
 	if mount == nil {
 		return configerr.ErrAssembly
 	}
@@ -51,6 +51,7 @@ func local[C Settings](ctx context.Context, name string, c C, mux *http.ServeMux
 		return err
 	}
 	return run(ctx, name, 5*time.Second, base.Telemetry, false, func(_ context.Context, life *proc.Scope) (*web.Server, error) {
+		mux := http.NewServeMux()
 		if err := mount(mux, c, life); err != nil {
 			return nil, err
 		}
@@ -72,7 +73,7 @@ type ProtectedMount func(
 	life *proc.Scope,
 ) (middleware func(http.Handler) http.Handler, trustReady func(context.Context) bool, err error)
 
-func HTTPS(ctx context.Context, opts Options, mount ProtectedMount) error {
+func RunHTTPS(ctx context.Context, opts Options, mount ProtectedMount) error {
 	if mount == nil {
 		return configerr.ErrAssembly
 	}
@@ -134,11 +135,7 @@ func run(ctx context.Context, name string, timeout time.Duration, telCfg *teleme
 	}
 	cancel()
 	if err == nil {
-		server.AddReadinessCheck(resources.CheckAccess)
-		err = server.ServeManaged(ctx, func(deadline time.Time) {
-			shutdownDeadline = deadline
-			resources.Stop()
-		})
+		shutdownDeadline, err = httpassembly.ServeManaged(ctx, server, resources, nil)
 		if errors.Is(err, web.ErrDrainTimeout) {
 			return err
 		}

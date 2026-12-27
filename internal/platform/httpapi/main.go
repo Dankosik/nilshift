@@ -11,10 +11,11 @@ import (
 )
 
 func Main(name, defaultFile string, mount func(*http.ServeMux, service.LocalConfig)) {
-	httpassembly.Local(name, defaultFile, httpassembly.Failure, func(ctx context.Context, c service.LocalConfig, mux *http.ServeMux) error {
+	httpassembly.Local(name, defaultFile, httpassembly.Failure, func(ctx context.Context, c service.LocalConfig) error {
 		if mount == nil {
 			return configerr.ErrAssembly
 		}
+		mux := http.NewServeMux()
 		mount(mux, c)
 		server, err := web.New(web.LocalServer(c), mux)
 		if err != nil {

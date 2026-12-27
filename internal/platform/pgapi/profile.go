@@ -40,7 +40,7 @@ type Profile struct {
 
 type Mount[C any] func(context.Context, *http.ServeMux, *pgxpool.Pool, C, *proc.Scope) error
 
-func HTTPS[C interface {
+func MainHTTPS[C interface {
 	base() Config
 	Validate() error
 }](profile Profile, mount Mount[C]) {
@@ -57,7 +57,7 @@ func HTTPS[C interface {
 	})
 }
 
-func Local[C interface {
+func RunLocal[C interface {
 	local() LocalConfig
 	Validate() error
 }](ctx context.Context, profile Profile, c C, mount Mount[C]) error {

@@ -38,7 +38,7 @@ func Run(ctx context.Context, name string, startup time.Duration, scope string, 
 	if !identity.ValidScope(scope) {
 		return identity.ErrConfig.Field("Scope", configerr.Invalid)
 	}
-	return managedhttp.HTTPS(ctx, managedhttp.Options{
+	return managedhttp.RunHTTPS(ctx, managedhttp.Options{
 		ServiceName: name, StartupTimeout: startup, Server: c.Server, TLS: c.TLS, Telemetry: c.Telemetry,
 	}, func(_ context.Context, mux *http.ServeMux, life *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
 		trust, err := trustassembly.AttachTrust(life, c.Trust)

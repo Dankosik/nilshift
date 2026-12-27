@@ -15,7 +15,7 @@ type config struct {
 }
 
 func main() {
-	managedhttp.Local("notes", "examples/notes/cmd/display/display.yaml", mount)
+	managedhttp.MainLocal("notes", "examples/notes/cmd/display/display.yaml", mount)
 }
 
 func mount(mux *http.ServeMux, c config, life *proc.Scope) error {

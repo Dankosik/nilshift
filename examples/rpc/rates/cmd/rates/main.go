@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	peerapi.Local("rates", "examples/rpc/rates/etc/rates.yaml", func(g *grpc.Server) {
+	peerapi.MainLocal("rates", "examples/rpc/rates/etc/rates.yaml", func(g *grpc.Server) {
 		ratesv1.RegisterRatesServiceServer(g, rates.Service{})
 	})
 }

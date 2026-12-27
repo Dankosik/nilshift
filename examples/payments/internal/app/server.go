@@ -85,7 +85,7 @@ func run(ctx context.Context, c Config, accountID string) error {
 			return svc.NewStripe(pool, accountID)
 		}
 	}
-	return pgapi.Local(ctx, pgapi.Profile{
+	return pgapi.RunLocal(ctx, pgapi.Profile{
 		Owner: owner, ServiceName: owner + "-api", StartupTimeout: 10 * time.Second, Role: pgapi.App,
 	}, c, func(startup context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope) error {
 		paymentSvc, err := newService(pool)

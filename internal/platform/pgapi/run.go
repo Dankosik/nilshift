@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/internal/httpassembly"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
@@ -110,10 +111,7 @@ func RunPrepared(ctx context.Context, opts Options, prepareBeforePool func(life 
 	cancel()
 	var shutdownDeadline time.Time
 	if err == nil {
-		server.AddReadinessCheck(resources.CheckAccess)
-		err = server.ServeManaged(ctx, func(deadline time.Time) {
-			shutdownDeadline = deadline
-			resources.Stop()
+		shutdownDeadline, err = httpassembly.ServeManaged(ctx, server, resources, func() {
 			fmt.Fprintln(os.Stderr, p.owner, "phase=stopping")
 		})
 	}

@@ -72,12 +72,10 @@ func (s Site) Local(c service.LocalConfig, cfg browser.Config, trust *identity.T
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	server, err := s.server(web.LocalServer(c), cfg, trust, pool)
-	if err != nil {
-		return nil, err
-	}
-	server.AddReadinessCheck(s.access(pool))
-	return server, nil
+	checkAccess := s.access(pool)
+	return s.server(web.LocalServer(c), cfg, trust, pool, web.WithReady(func(ctx context.Context) bool {
+		return checkAccess(ctx) == nil
+	}))
 }
 
 func (s Site) access(pool *pgxpool.Pool) func(context.Context) error {

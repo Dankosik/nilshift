@@ -34,7 +34,7 @@ func Service(c Config, methods []string, register func(*grpc.Server), opts ...pe
 	return peer.NewTLSServer(c.Server, c.TLS, c.AllowedPeers, register, withGuard...)
 }
 
-func Local(name, file string, register func(*grpc.Server)) {
+func MainLocal(name, file string, register func(*grpc.Server)) {
 	service.RunConfigured(name, file, func(ctx context.Context, c service.LocalConfig) error {
 		server, err := peer.NewServer(c, register)
 		if err != nil {

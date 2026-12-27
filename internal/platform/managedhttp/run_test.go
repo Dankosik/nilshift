@@ -45,7 +45,7 @@ func TestHTTPSRequiresLocalMaterialBeforeMount(t *testing.T) {
 		ServiceName: "schedule", StartupTimeout: time.Second,
 		Server: service.Server{ListenOn: "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 5000},
 	}
-	err := managedhttp.HTTPS(t.Context(), opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
+	err := managedhttp.RunHTTPS(t.Context(), opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
 		t.Error("mounted before TLS")
 		return nil, nil, nil
 	})

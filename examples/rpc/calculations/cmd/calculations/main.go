@@ -18,7 +18,7 @@ import (
 )
 
 func main() {
-	managedhttp.Local("calculations", "examples/rpc/calculations/etc/calculations.yaml", mount)
+	managedhttp.MainLocal("calculations", "examples/rpc/calculations/etc/calculations.yaml", mount)
 }
 
 func mount(mux *http.ServeMux, c config, life *proc.Scope) error {
