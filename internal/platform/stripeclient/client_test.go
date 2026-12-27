@@ -74,10 +74,10 @@ func TestScopedTestKeys(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "key")
 	source := stripe.Source{AccountID: "acct_shop"}
 	for _, writer := range []bool{false, true} {
-		value, load := "rk_test_reader", stripeclient.ReadKey
+		value, load := "rk_test_reader", stripeclient.LoadReadKey
 		want := stripeclient.ErrAccount
 		if writer {
-			value, load, want = "rk_test_writer", stripeclient.WriteKey, stripeclient.ErrUnavailable
+			value, load, want = "rk_test_writer", stripeclient.LoadWriteKey, stripeclient.ErrUnavailable
 		}
 		if err := os.WriteFile(file, []byte(value), 0o600); err != nil {
 			t.Fatal(err)

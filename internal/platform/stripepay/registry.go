@@ -12,11 +12,8 @@ import (
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
-	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/stripeclient"
 	"example.com/backend/internal/platform/stripepay/maintenance"
-	"example.com/backend/internal/platform/telemetry"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
 
@@ -34,37 +31,8 @@ type ReconcileConfig struct {
 	ReadKeyFile            string `yaml:"ReadKeyFile"`
 }
 
-func openClient(ctx context.Context, key stripeclient.Key, account string, transport http.RoundTripper, life *proc.Scope) (*stripeclient.Client, error) {
-	client, err := key.Open(ctx, account, transport)
-	if err != nil {
-		return nil, err
-	}
-	if life != nil {
-		if err := life.OwnClose(client.CloseIdleConnections); err != nil {
-			return nil, err
-		}
-	}
-	return client, nil
-}
-
-func (c WorkerConfig) writeKey() (stripeclient.Key, error) {
-	return stripeclient.WriteKey(stripehook.Source{AccountID: c.AccountID}, c.WriteKeyFile)
-}
-
-func (c *ReconcileConfig) readKey() (stripeclient.Key, error) {
-	return stripeclient.ReadKey(stripehook.Source{AccountID: c.AccountID}, c.ReadKeyFile)
-}
-
-func (c *ReconcileConfig) Reader(ctx context.Context, transport http.RoundTripper) (*Reader, error) {
-	return NewReader(ctx, stripehook.Source{AccountID: c.AccountID}, c.ReadKeyFile, transport)
-}
-
-func openReader(ctx context.Context, key stripeclient.Key, accountID string, transport http.RoundTripper, life *proc.Scope) (*Reader, error) {
-	client, err := openClient(ctx, key, accountID, transport, life)
-	if err != nil {
-		return nil, err
-	}
-	return &Reader{client: client, accountID: accountID}, nil
+func (c WorkerConfig) loadWriteKey() (stripeclient.Key, error) {
+	return stripeclient.LoadWriteKey(stripehook.Source{AccountID: c.AccountID}, c.WriteKeyFile)
 }
 
 type Publication = payworker.SettlementPlan
@@ -103,25 +71,23 @@ func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, publi
 }
 
 func Worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport http.RoundTripper, publish Publication) (*jobs.Registry, error) {
-	return worker(ctx, pool, cfg, transport, publish, nil, nil)
-}
-
-func worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport http.RoundTripper, publish Publication, key *stripeclient.Key, life *proc.Scope) (*jobs.Registry, error) {
 	count, err := payworker.ResolveMaxWorkers(cfg.MaxWorkers)
 	if err != nil {
 		return nil, err
 	}
-	if key == nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, StartupTimeout)
-		defer cancel()
-		loaded, err := cfg.writeKey()
-		if err != nil {
-			return nil, err
-		}
-		key = &loaded
+	ctx, cancel := context.WithTimeout(ctx, StartupTimeout)
+	defer cancel()
+	key, err := cfg.loadWriteKey()
+	if err != nil {
+		return nil, err
 	}
-	r, settle, err := Settlement(ctx, pool, cfg.AccountID, publish, func(ctx context.Context) error {
+	return worker(ctx, pool, cfg.AccountID, count, publish, func(ctx context.Context) (*stripeclient.Client, error) {
+		return key.Open(ctx, cfg.AccountID, transport)
+	})
+}
+
+func worker(ctx context.Context, pool *pgxpool.Pool, accountID string, count int, publish Publication, open func(context.Context) (*stripeclient.Client, error)) (*jobs.Registry, error) {
+	r, settle, err := Settlement(ctx, pool, accountID, publish, func(ctx context.Context) error {
 		return jobs.CheckAccessFor(ctx, pool, "stripe_execution", `SELECT has_table_privilege('app.stripe_intents','INSERT')
         AND has_table_privilege('app.stripe_dispatch','SELECT')
         AND has_column_privilege('app.stripe_dispatch','payment_id','INSERT')
@@ -131,93 +97,41 @@ func worker(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig, transport
 	if err != nil {
 		return nil, err
 	}
-	source := stripehook.Source{AccountID: cfg.AccountID}
-	client, err := openClient(ctx, *key, source.AccountID, transport, life)
+	client, err := open(ctx)
 	if err != nil {
 		return nil, err
 	}
-	e := executor{pool: pool, source: source, client: client, onSettled: settle}
+	e := executor{pool: pool, source: stripehook.Source{AccountID: accountID}, client: client, onSettled: settle}
 	jobs.Register(r, payenqueue.StripeQueue, count, river.WorkFunc(e.work))
 	return maintenance.Complete(r), nil
 }
 
 func ReconcileWorker(ctx context.Context, pool *pgxpool.Pool, cfg ReconcileConfig, transport http.RoundTripper, publish Publication) (*jobs.Registry, error) {
-	return reconcileWorker(ctx, pool, cfg, transport, publish, nil)
-}
-
-func reconcileWorker(ctx context.Context, pool *pgxpool.Pool, cfg ReconcileConfig, transport http.RoundTripper, publish Publication, open ReaderOpener) (*jobs.Registry, error) {
 	count, err := payworker.ResolveMaxWorkers(cfg.MaxWorkers)
 	if err != nil {
 		return nil, err
 	}
-	if open == nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, StartupTimeout)
-		defer cancel()
-		key, err := cfg.readKey()
-		if err != nil {
-			return nil, err
-		}
-		open = func(ctx context.Context) (*Reader, error) {
-			return openReader(ctx, key, cfg.AccountID, transport, nil)
-		}
-	}
-	r, settle, err := Settlement(ctx, pool, cfg.AccountID, publish, nil)
+	ctx, cancel := context.WithTimeout(ctx, StartupTimeout)
+	defer cancel()
+	key, err := cfg.loadReadKey()
 	if err != nil {
 		return nil, err
 	}
-	source := stripehook.Source{AccountID: cfg.AccountID}
+	return reconcileWorker(ctx, pool, cfg.AccountID, count, publish, func(ctx context.Context) (*Reader, error) {
+		return openReader(ctx, key, cfg.AccountID, transport)
+	})
+}
+
+func reconcileWorker(ctx context.Context, pool *pgxpool.Pool, accountID string, count int, publish Publication, open ReaderOpener) (*jobs.Registry, error) {
+	r, settle, err := Settlement(ctx, pool, accountID, publish, nil)
+	if err != nil {
+		return nil, err
+	}
 	reader, err := open(ctx)
 	if err != nil {
 		return nil, err
 	}
-	w := reconciler{pool: pool, source: source, reader: reader, settle: settle}
+	w := reconciler{pool: pool, source: stripehook.Source{AccountID: accountID}, reader: reader, settle: settle}
 	jobs.Register(r, payenqueue.Queue, count, river.WorkFunc(w.work))
 	return maintenance.Complete(r), nil
-}
-
-func WorkerCommand(publish Publication) jobs.Command[WorkerConfig] {
-	return jobs.Command[WorkerConfig]{
-		Owner:          paymentstate.StripeOwner,
-		Postgres:       func(c *WorkerConfig) postgres.Config { return c.Postgres },
-		Telemetry:      func(c *WorkerConfig) *telemetry.Config { return c.Telemetry },
-		StartupTimeout: StartupTimeout,
-		Prepare: func(_ context.Context, c WorkerConfig, _ *proc.Scope) (jobs.Assemble, error) {
-			key, err := c.writeKey()
-			if err != nil {
-				return nil, err
-			}
-			return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-				return worker(ctx, pool, c, nil, publish, &key, life)
-			}, nil
-		},
-	}
-}
-
-func ReconcileCommand(publish Publication) jobs.Command[ReconcileConfig] {
-	return ReaderCommand(func(ctx context.Context, pool *pgxpool.Pool, c ReconcileConfig, open ReaderOpener) (*jobs.Registry, error) {
-		return reconcileWorker(ctx, pool, c, nil, publish, open)
-	})
-}
-
-type ReaderOpener func(context.Context) (*Reader, error)
-
-func ReaderCommand(assemble func(context.Context, *pgxpool.Pool, ReconcileConfig, ReaderOpener) (*jobs.Registry, error)) jobs.Command[ReconcileConfig] {
-	return jobs.Command[ReconcileConfig]{
-		Owner:          paymentstate.StripeOwner,
-		Postgres:       func(c *ReconcileConfig) postgres.Config { return c.Postgres },
-		Telemetry:      func(c *ReconcileConfig) *telemetry.Config { return c.Telemetry },
-		StartupTimeout: StartupTimeout,
-		Prepare: func(_ context.Context, c ReconcileConfig, _ *proc.Scope) (jobs.Assemble, error) {
-			key, err := c.readKey()
-			if err != nil {
-				return nil, err
-			}
-			return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-				return assemble(ctx, pool, c, func(ctx context.Context) (*Reader, error) {
-					return openReader(ctx, key, c.AccountID, nil, life)
-				})
-			}, nil
-		},
-	}
 }

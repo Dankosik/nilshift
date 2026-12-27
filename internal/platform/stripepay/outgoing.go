@@ -186,20 +186,11 @@ func stopTx(ctx context.Context, tx pgx.Tx, id, reason string) error {
 
 func (e executor) create(ctx context.Context, d dispatch) error {
 	intent, err := e.client.Create(ctx, d.PaymentID, d.AmountMinor, d.Currency)
-	if err != nil || intent.LastResponse == nil || intent.LastResponse.StatusCode != http.StatusOK {
+	if err != nil {
 		return payworker.ErrUnconfirmed
 	}
-	var proof struct {
-		Live     *bool  `json:"livemode"`
-		Received *int64 `json:"amount_received"`
-	}
-	if json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil || proof.Live == nil || proof.Received == nil || !stripehook.ValidPaymentIntentID(intent.ID) {
-		return payworker.ErrUnconfirmed
-	}
-	if *proof.Live || *proof.Received != 0 || intent.Object != "payment_intent" ||
-		!stripeclient.MatchesCreateParams(intent, d.AmountMinor, d.Currency) || intent.Status != stripe.PaymentIntentStatusRequiresPaymentMethod ||
-		intent.LatestCharge != nil || intent.PaymentMethod != nil {
-		return ErrBindingConflict
+	if err := validateCreateReply(d.Binding, intent); err != nil {
+		return err
 	}
 	return postgres.Transact(ctx, e.pool, func(tx pgx.Tx) error {
 		if err := BindTx(ctx, tx, e.source, d.PaymentID, intent.ID); err != nil {
@@ -210,20 +201,40 @@ func (e executor) create(ctx context.Context, d dispatch) error {
 	})
 }
 
-func (e executor) persist(parent context.Context, job *river.Job[payenqueue.StripeArgs], b Binding, res payworker.ChargeResult, attempt payworker.ProviderAttempt, requiresAction bool) error {
+func validateCreateReply(b Binding, intent *stripe.PaymentIntent) error {
+	if intent.LastResponse == nil || intent.LastResponse.StatusCode != http.StatusOK {
+		return payworker.ErrUnconfirmed
+	}
+	var proof struct {
+		Live     *bool  `json:"livemode"`
+		Received *int64 `json:"amount_received"`
+	}
+	if json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil || proof.Live == nil || proof.Received == nil || !stripehook.ValidPaymentIntentID(intent.ID) {
+		return payworker.ErrUnconfirmed
+	}
+	if *proof.Live || *proof.Received != 0 || intent.Object != "payment_intent" ||
+		!stripeclient.MatchesCreateParams(intent, b.AmountMinor, b.Currency) || intent.Status != stripe.PaymentIntentStatusRequiresPaymentMethod ||
+		intent.LatestCharge != nil || intent.PaymentMethod != nil {
+		return ErrBindingConflict
+	}
+	return nil
+}
+
+func (e executor) persist(parent context.Context, job *river.Job[payenqueue.StripeArgs], b Binding, providerResult payworker.ChargeResult, attempt payworker.ProviderAttempt, requiresAction bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 1500*time.Millisecond)
 	defer cancel()
 	var decision payworker.Decision
 	err := postgres.Transact(ctx, e.pool, func(tx pgx.Tx) error {
+		settlementResult := providerResult
 		if b.IntentID != "" {
 			if err := b.checkTx(ctx, tx); errors.Is(err, ErrBindingConflict) {
-				res = payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}
+				settlementResult = payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"}
 			} else if err != nil {
 				return err
 			}
 		}
 		var err error
-		decision, err = payworker.ApplyExecutionTx(ctx, tx, job.Args.PaymentID, res, e.onSettled, job.ID, attempt)
+		decision, err = payworker.ApplyExecutionTx(ctx, tx, job.Args.PaymentID, settlementResult, e.onSettled, job.ID, attempt)
 		if err != nil {
 			return err
 		}

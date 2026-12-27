@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/stripepay"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
@@ -43,7 +44,7 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 			const file = "key_config_path_canary"
 			path := filepath.Join(t.TempDir(), file)
 			deny := stripeTransport(t, func(w http.ResponseWriter, _ *http.Request) {
-				t.Error("attempted Stripe account lookup before key validation")
+				t.Error("attempted Stripe account lookup before checking startup prerequisites")
 				w.WriteHeader(http.StatusBadRequest)
 			})
 			expect := func(reason string) {
@@ -61,6 +62,13 @@ func TestStripeWorkerKeyDiagnostics(t *testing.T) {
 			check(t, os.WriteFile(path, []byte(secret), 0o600))
 			expect("invalid")
 			check(t, os.WriteFile(path, []byte("rk_test_key_config"), 0o600))
+			_, err := f.db.Exec(ctx, "REVOKE SELECT ON app.stripe_intents FROM paystripe_worker")
+			check(t, err)
+			if err := worker.start(path, deny); !errors.Is(err, jobs.ErrAccess) {
+				t.Errorf("expected settlement access failure, got %v", err)
+			}
+			_, err = f.db.Exec(ctx, "GRANT SELECT ON app.stripe_intents TO paystripe_worker")
+			check(t, err)
 			allow := stripeTransport(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/v1/account" || r.Header.Get("Authorization") != "Bearer rk_test_key_config" {
 					t.Error("unexpected Stripe account lookup")

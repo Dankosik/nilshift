@@ -36,11 +36,11 @@ func (Key) String() string       { return "[redacted]" }
 func (Key) GoString() string     { return "stripeclient.Key{[redacted]}" }
 func (Key) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
-func ReadKey(source stripehook.Source, file string) (Key, error) {
+func LoadReadKey(source stripehook.Source, file string) (Key, error) {
 	return loadKey(source, file, func(reason configerr.Reason) error { return stripehook.ErrConfig.Field("ReadKeyFile", reason) })
 }
 
-func WriteKey(source stripehook.Source, file string) (Key, error) {
+func LoadWriteKey(source stripehook.Source, file string) (Key, error) {
 	key, err := loadKey(source, file, func(reason configerr.Reason) error { return stripehook.ErrConfig.Field("WriteKeyFile", reason) })
 	if err != nil {
 		return Key{}, err
