@@ -131,8 +131,10 @@ func (d Delivery) Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID 
 	})
 }
 
-const deliveryIdentitySQL = `d.source_kind=$2 AND d.source_id::text=$3 AND d.template_name=$4 AND d.template_version=$5`
-const deliveryKeySQL = ` FROM app.mail_deliveries d WHERE d.delivery_key=$1`
+const (
+	deliveryIdentitySQL = `d.source_kind=$2 AND d.source_id::text=$3 AND d.template_name=$4 AND d.template_version=$5`
+	deliveryKeySQL      = ` FROM app.mail_deliveries d WHERE d.delivery_key=$1`
+)
 
 func checkDuplicateDelivery(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) error {
 	var same bool
