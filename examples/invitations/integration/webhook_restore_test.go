@@ -18,7 +18,7 @@ import (
 
 func TestMailIndependentRestore(t *testing.T) {
 	ctx := t.Context()
-	s, tracker := trackedDispatch(t)
+	s, tracker := newTrackedDispatch(t)
 	opts := webhooks.Migrations()
 	opts.Config = s.cluster.Config("invitations_migrator")
 	_, err := migrate.Run(ctx, opts)
@@ -34,7 +34,7 @@ func TestMailIndependentRestore(t *testing.T) {
 	check(t, err)
 	resend, _, err := service.Resend(ctx, actor, resendKey, invite.ID)
 	check(t, err)
-	s.runUntil(t, s.client, `SELECT (SELECT count(*)=2 AND bool_and(status='sent') FROM app.mail_deliveries)
+	s.runUntil(t, `SELECT (SELECT count(*)=2 AND bool_and(status='sent') FROM app.mail_deliveries)
 		AND count(*)=2 AND bool_and(state='completed') FROM app.river_job`)
 	keys := []string{"invitation:" + invite.ID, "invitation:resend:" + resend.RequestID}
 	var ids [2]string
@@ -45,7 +45,7 @@ func TestMailIndependentRestore(t *testing.T) {
 			t.Fatal("provider did not accept original delivery")
 		}
 		if i == 0 {
-			applyNotice(t, s, tracker, signedDelivery(t, tracker, ids[i], m.ID, trackedRecipient), delivery.AwaitBinding, delivery.Applied)
+			applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, ids[i], m.ID, trackedRecipient), delivery.AwaitBinding, delivery.Applied)
 		} else {
 			m.LastEvent = "delivered"
 			s.mailSrv.mu.Lock()

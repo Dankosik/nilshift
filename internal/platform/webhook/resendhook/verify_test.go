@@ -60,7 +60,7 @@ func TestDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	replay, err := verify(e, "\n"+strings.Replace(delivered, "confidential subject", "other", 1))
-	if err != nil || replay.EventID != n.EventID || !r.Equivalent(stored, replay.Delivery) {
+	if err != nil || replay.EventID != n.EventID || !e.Equivalent(stored, replay.Delivery) {
 		t.Fatal("equivalent delivery lost")
 	}
 	var logs bytes.Buffer

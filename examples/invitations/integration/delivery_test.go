@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -63,15 +64,30 @@ func TestResendDeliveryAccess(t *testing.T) {
 
 const trackedRecipient = "track-canary@example.test"
 
-func trackedDispatch(t *testing.T) (*dispatchSuite, delivery.Tracker) {
+type trackedDispatch struct {
+	*dispatchSuite
+	local delivery.Local
+	cfg   delivery.Config
+}
+
+func newTrackedDispatch(t *testing.T) (*trackedDispatch, delivery.Tracker) {
 	t.Helper()
 	s := newDispatchSuite(t)
 	trackDeliveries(t, s)
-	r, err := resendhook.NewRecipients("resend:test:invitations", map[string][]byte{"v1": bytes.Repeat([]byte{1}, 32)})
+	keyFile := t.TempDir() + "/recipient"
+	check(t, os.WriteFile(keyFile, bytes.Repeat([]byte{1}, 32), 0o600))
+	source := resendhook.Source{SourceID: "resend:test:invitations", RecipientKeyFiles: map[string]string{"v1": keyFile}}
+	r, err := source.Open()
 	check(t, err)
 	tracker := delivery.Tracker{Recipients: r, Retrieve: s.client.Retrieve}
-	s.mailWorker = tracker.Outgoing(trackedMail, s.client)
-	return s, tracker
+	return &trackedDispatch{dispatchSuite: s, local: trackedMail, cfg: trackedWorkerConfig(t, s, source)}, tracker
+}
+
+func (s *trackedDispatch) runUntil(t *testing.T, cond string, args ...any) {
+	t.Helper()
+	s.awaitDispatch(t, func(ctx context.Context) error {
+		return s.local.Run(ctx, s.pool, s.cfg)
+	}, cond, args...)
 }
 
 func signedDelivery(t *testing.T, tracker delivery.Tracker, id, emailID, to string) resendhook.Notice {
@@ -105,12 +121,12 @@ func applyNotice(t *testing.T, s *dispatchSuite, tracker delivery.Tracker, n res
 	return d
 }
 
-func lostReply(t *testing.T, s *dispatchSuite, invite string) (string, string) {
+func lostReply(t *testing.T, s *trackedDispatch, invite string) (string, string) {
 	t.Helper()
 	id := s.createInvitation(t, invite, trackedRecipient)
 	s.exec(t, `UPDATE app.river_job SET max_attempts=1 WHERE args->>'delivery_id'=$1`, id)
 	s.mailSrv.queue(id, stubMailAction{dropAfterAccept: true})
-	s.runUntil(t, s.client, `SELECT state='discarded' FROM app.river_job WHERE args->>'delivery_id'=$1`, id)
+	s.runUntil(t, `SELECT state='discarded' FROM app.river_job WHERE args->>'delivery_id'=$1`, id)
 	msg, ok := s.mailSrv.byKey(id)
 	if !ok || s.mailSrv.callsFor(id) != 1 {
 		t.Fatal("expected a single acceptance")
@@ -118,11 +134,11 @@ func lostReply(t *testing.T, s *dispatchSuite, invite string) (string, string) {
 	return id, msg.ID
 }
 
-func resumeDispatch(t *testing.T, s *dispatchSuite, id string) {
+func resumeDispatch(t *testing.T, s *trackedDispatch, id string) {
 	t.Helper()
 	s.exec(t, `UPDATE app.river_job SET state='available', finalized_at=NULL, scheduled_at=now(), max_attempts=2
 		WHERE args->>'delivery_id'=$1`, id)
-	s.runUntil(t, s.client, `SELECT attempt=2 AND state IN ('completed','discarded','cancelled') FROM app.river_job WHERE args->>'delivery_id'=$1`, id)
+	s.runUntil(t, `SELECT attempt=2 AND state IN ('completed','discarded','cancelled') FROM app.river_job WHERE args->>'delivery_id'=$1`, id)
 	if s.mailSrv.callsFor(id) != 1 {
 		t.Fatal("retried a held or completed delivery")
 	}
@@ -146,18 +162,18 @@ func reportDeliveredAs(t *testing.T, s *dispatchSuite, id, tagID string) string 
 }
 
 func TestResendDeliveryFacts(t *testing.T) {
-	s, tracker := trackedDispatch(t)
+	s, tracker := newTrackedDispatch(t)
 	reader := pgtest.DiagnosticReader(t, s.admin, "resend_gaps.sql")
 	for _, conflict := range []bool{false, true} {
 		t.Run(fmt.Sprintf("early evidence with conflicting reply %t", conflict), func(t *testing.T) {
 			id := s.createInvitation(t, uuid.New().String(), trackedRecipient)
 			accepted, release := make(chan string, 1), make(chan string, 1)
 			s.mailSrv.queue(id, stubMailAction{accepted: accepted, release: release})
-			cfg := s.mailSrv.config("Invitations <no-reply@example.test>")
-			cfg.RequestTimeoutMillis = 7000
-			sender := newResendClient(t, cfg)
+			cfg := s.cfg
+			cfg.Mail.RequestTimeoutMillis = 7000
+			cfg.MaxWorkers = 1
 			done, runErr, stop := startBackground(t, t.Context(), func(ctx context.Context) error {
-				return s.mailWorker.Run(ctx, s.pool, sender, 1, sender.Timeout())
+				return s.local.Run(ctx, s.pool, cfg)
 			})
 			var emailID string
 			select {
@@ -168,8 +184,8 @@ func TestResendDeliveryFacts(t *testing.T) {
 				t.Fatal("provider never reached")
 			}
 			n := signedDelivery(t, tracker, id, emailID, trackedRecipient)
-			applyNotice(t, s, tracker, n, delivery.AwaitBinding, delivery.Waiting)
-			applyNotice(t, s, tracker, n, delivery.VerifyMissingBinding, delivery.Applied)
+			applyNotice(t, s.dispatchSuite, tracker, n, delivery.AwaitBinding, delivery.Waiting)
+			applyNotice(t, s.dispatchSuite, tracker, n, delivery.VerifyMissingBinding, delivery.Applied)
 			s.assertSQL(t, `SELECT d.status='sent' AND d.provider_message_id=$2 AND j.state='running'
 				FROM app.mail_deliveries d JOIN app.mail_delivered USING(delivery_id)
 				JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text WHERE d.delivery_id=$1`, id, emailID)
@@ -199,34 +215,34 @@ func TestResendDeliveryFacts(t *testing.T) {
 	}
 	t.Run("conflicting tag holds pending delivery", func(t *testing.T) {
 		a := s.createInvitation(t, uuid.New().String(), trackedRecipient)
-		s.runUntil(t, s.client, `SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1`, a)
+		s.runUntil(t, `SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1`, a)
 		msg, ok := s.mailSrv.byKey(a)
 		if !ok {
 			t.Fatal("no acceptance")
 		}
 		b, _ := lostReply(t, s, uuid.New().String())
-		applyNotice(t, s, tracker, signedDelivery(t, tracker, b, msg.ID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
-		applyNotice(t, s, tracker, signedDelivery(t, tracker, a, msg.ID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
+		applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, b, msg.ID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
+		applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, a, msg.ID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
 		resumeDispatch(t, s, b)
 		assertBothHeld(t, a, b)
 	})
 	t.Run("conflicting lookup holds both unbound deliveries", func(t *testing.T) {
 		a, _ := lostReply(t, s, uuid.New().String())
 		b, emailB := lostReply(t, s, uuid.New().String())
-		applyNotice(t, s, tracker, signedDelivery(t, tracker, a, emailB, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
-		applyNotice(t, s, tracker, signedDelivery(t, tracker, b, emailB, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
+		applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, a, emailB, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
+		applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, b, emailB, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
 		assertBothHeld(t, a, b)
 	})
 	t.Run("conflicting lookup survives late binding", func(t *testing.T) {
 		id, emailID := lostReply(t, s, uuid.New().String())
-		reportDeliveredAs(t, s, id, uuid.New().String())
+		reportDeliveredAs(t, s.dispatchSuite, id, uuid.New().String())
 		n := signedDelivery(t, tracker, id, emailID, trackedRecipient)
 		ctx := t.Context()
 		o, err := tracker.Prepare(ctx, s.pool, n.SourceID, n.Delivery, delivery.VerifyMissingBinding)
 		check(t, err)
 		s.exec(t, `UPDATE app.river_job SET state='available', finalized_at=NULL, scheduled_at=now(), max_attempts=2
 			WHERE args->>'delivery_id'=$1`, id)
-		s.runUntil(t, s.client, `SELECT status='sent' AND provider_message_id=$2 FROM app.mail_deliveries WHERE delivery_id=$1`, id, emailID)
+		s.runUntil(t, `SELECT status='sent' AND provider_message_id=$2 FROM app.mail_deliveries WHERE delivery_id=$1`, id, emailID)
 		var d delivery.Decision
 		check(t, postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
 			d, err = o.Apply(ctx, tx)
@@ -240,9 +256,9 @@ func TestResendDeliveryFacts(t *testing.T) {
 	})
 	t.Run("conflicting lookup on delivery status", func(t *testing.T) {
 		id := s.createInvitation(t, uuid.New().String(), trackedRecipient)
-		s.runUntil(t, s.client, `SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+		s.runUntil(t, `SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
 		other, _ := lostReply(t, s, uuid.New().String())
-		emailID := reportDeliveredAs(t, s, id, other)
+		emailID := reportDeliveredAs(t, s.dispatchSuite, id, other)
 		ctx := t.Context()
 		o, err := tracker.PrepareStatus(ctx, id, emailID)
 		check(t, err)
@@ -257,10 +273,10 @@ func TestResendDeliveryFacts(t *testing.T) {
 		n := signedDelivery(t, tracker, id, emailID, trackedRecipient)
 		foreign := n
 		foreign.SourceID = "resend:other"
-		applyNotice(t, s, tracker, foreign, delivery.VerifyMissingBinding, delivery.Blocked)
-		applyNotice(t, s, tracker, signedDelivery(t, tracker, "", emailID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
-		applyNotice(t, s, tracker, signedDelivery(t, tracker, id, emailID, "other@example.test"), delivery.VerifyMissingBinding, delivery.Blocked)
-		applyNotice(t, s, tracker, signedDelivery(t, tracker, id, uuid.New().String(), trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
+		applyNotice(t, s.dispatchSuite, tracker, foreign, delivery.VerifyMissingBinding, delivery.Blocked)
+		applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, "", emailID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
+		applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, id, emailID, "other@example.test"), delivery.VerifyMissingBinding, delivery.Blocked)
+		applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, id, uuid.New().String(), trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
 		s.assertSQL(t, `SELECT provider_message_id IS NULL AND NOT EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1)
 			FROM app.mail_deliveries WHERE delivery_id=$1`, id)
 		resumeDispatch(t, s, id)
@@ -272,29 +288,29 @@ func TestResendDeliveryFacts(t *testing.T) {
 		cfg := s.mailSrv.config("Invitations <no-reply@example.test>")
 		cfg.BaseURL = "https://" + freeAddress(t)
 		unavailable.Retrieve = newResendClient(t, cfg).Retrieve
-		applyNotice(t, s, unavailable, n, delivery.VerifyMissingBinding, delivery.Waiting)
+		applyNotice(t, s.dispatchSuite, unavailable, n, delivery.VerifyMissingBinding, delivery.Waiting)
 		resumeDispatch(t, s, id)
-		applyNotice(t, s, tracker, n, delivery.VerifyMissingBinding, delivery.Applied)
+		applyNotice(t, s.dispatchSuite, tracker, n, delivery.VerifyMissingBinding, delivery.Applied)
 		s.assertSQL(t, `SELECT status='sent' AND provider_message_id=$2 AND hold_reason IS NULL
 			FROM app.mail_deliveries JOIN app.resend_attempts USING(delivery_id) WHERE delivery_id=$1`, id, emailID)
 	})
 	t.Run("rotation preserves original request and key", func(t *testing.T) {
 		id, emailID := lostReply(t, s, uuid.New().String())
+		retry := *s
+		keyFile := t.TempDir() + "/recipient-v2"
+		check(t, os.WriteFile(keyFile, bytes.Repeat([]byte{2}, 32), 0o600))
+		retry.cfg.Source.RecipientKeyFiles = map[string]string{"v1": s.cfg.Source.RecipientKeyFiles["v1"], "v2": keyFile}
 		rotated := tracker
 		var err error
-		rotated.Recipients, err = resendhook.NewRecipients(tracker.Recipients.SourceID(), map[string][]byte{
-			"v1": bytes.Repeat([]byte{1}, 32), "v2": bytes.Repeat([]byte{2}, 32),
-		})
+		rotated.Recipients, err = retry.cfg.Source.Open()
 		check(t, err)
-		retry := *s
-		retry.mailWorker = rotated.Outgoing(trackedMail, retry.client)
 		s.exec(t, `UPDATE app.river_job SET state='available', finalized_at=NULL, scheduled_at=now(), max_attempts=2
 			WHERE args->>'delivery_id'=$1`, id)
-		retry.runUntil(t, s.client, `SELECT status='sent' AND provider_message_id=$2 FROM app.mail_deliveries WHERE delivery_id=$1`, id, emailID)
+		retry.runUntil(t, `SELECT status='sent' AND provider_message_id=$2 FROM app.mail_deliveries WHERE delivery_id=$1`, id, emailID)
 		if s.mailSrv.callsFor(id) != 2 {
 			t.Fatal("lost original delivery key on retry")
 		}
-		applyNotice(t, s, rotated, signedDelivery(t, tracker, id, emailID, trackedRecipient), delivery.AwaitBinding, delivery.Applied)
+		applyNotice(t, s.dispatchSuite, rotated, signedDelivery(t, tracker, id, emailID, trackedRecipient), delivery.AwaitBinding, delivery.Applied)
 	})
 	t.Run("recipient changed after lost reply", func(t *testing.T) {
 		invite := uuid.New().String()
@@ -314,16 +330,16 @@ func TestResendDeliveryFacts(t *testing.T) {
 		id, emailID := lostReply(t, s, invite)
 		s.exec(t, `UPDATE app.invitations SET access_revoked=true WHERE id=$1`, invite)
 		resumeDispatch(t, s, id)
-		applyNotice(t, s, tracker, signedDelivery(t, tracker, id, emailID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Applied)
+		applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, id, emailID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Applied)
 		s.assertSQL(t, `SELECT status='cancelled' AND last_error_code='revoked' AND provider_message_id=$2
 			FROM app.mail_deliveries JOIN app.mail_delivered USING(delivery_id) WHERE delivery_id=$1`, id, emailID)
 	})
 	t.Run("deadline and idempotency window", func(t *testing.T) {
 		id := s.createInvitation(t, uuid.New().String(), trackedRecipient)
 		s.exec(t, `UPDATE app.mail_deliveries SET send_by=now() WHERE delivery_id=$1`, id)
-		s.runUntil(t, s.client, `SELECT status='cancelled' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+		s.runUntil(t, `SELECT status='cancelled' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
 		s.assertSQL(t, `SELECT NOT EXISTS(SELECT FROM app.resend_attempts WHERE delivery_id=$1)`, id)
-		applyNotice(t, s, tracker, signedDelivery(t, tracker, id, uuid.New().String(), trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
+		applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, id, uuid.New().String(), trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
 		if s.mailSrv.callsFor(id) != 0 {
 			t.Fatal("expired mail sent")
 		}
@@ -341,7 +357,7 @@ func TestResendDeliveryFacts(t *testing.T) {
 		}))
 		var second string
 		check(t, s.admin.QueryRow(ctx, `SELECT delivery_id FROM app.mail_deliveries WHERE source_id=$1 AND delivery_id<>$2`, invite, first).Scan(&second))
-		s.runUntil(t, s.client, `SELECT count(*)=2 FROM app.mail_deliveries WHERE source_id=$1 AND status='sent'`, invite)
+		s.runUntil(t, `SELECT count(*)=2 FROM app.mail_deliveries WHERE source_id=$1 AND status='sent'`, invite)
 		before := s.mailSrv.callsTotal()
 		for _, id := range []string{first, second} {
 			msg, ok := s.mailSrv.byKey(id)
@@ -350,7 +366,7 @@ func TestResendDeliveryFacts(t *testing.T) {
 			}
 			for i, tag := range []string{"", id} {
 				n := signedDelivery(t, tracker, tag, msg.ID, trackedRecipient)
-				if d := applyNotice(t, s, tracker, n, delivery.VerifyMissingBinding, []delivery.Outcome{delivery.Applied, delivery.AlreadyApplied}[i]); d.DeliveryID != id {
+				if d := applyNotice(t, s.dispatchSuite, tracker, n, delivery.VerifyMissingBinding, []delivery.Outcome{delivery.Applied, delivery.AlreadyApplied}[i]); d.DeliveryID != id {
 					t.Fatal("event linked to wrong delivery")
 				}
 			}
@@ -375,8 +391,8 @@ func TestResendDeliveryFacts(t *testing.T) {
 			}
 			return p, err
 		}
-		drift.mailWorker = tracker.Outgoing(changed, s.client)
-		drift.runUntil(t, s.client, `SELECT status='cancelled' AND provider_message_id IS NULL FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+		drift.local = changed
+		drift.runUntil(t, `SELECT status='cancelled' AND provider_message_id IS NULL FROM app.mail_deliveries WHERE delivery_id=$1`, id)
 		m, ok := s.mailSrv.byKey(id)
 		if !ok || s.mailSrv.callsFor(id) != 1 {
 			t.Fatal("sent a different request under the original key")
@@ -415,7 +431,7 @@ func TestResendDeliveryFacts(t *testing.T) {
 		}
 		s.assertSQL(t, `SELECT provider_message_id IS NULL AND NOT EXISTS(SELECT FROM app.resend_bindings WHERE delivery_id=$1)
 			AND NOT EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1) FROM app.mail_deliveries WHERE delivery_id=$1`, id)
-		applyNotice(t, s, tracker, n, delivery.VerifyMissingBinding, delivery.Applied)
+		applyNotice(t, s.dispatchSuite, tracker, n, delivery.VerifyMissingBinding, delivery.Applied)
 		check(t, postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
 			d, err := o.AssessAndRecordHoldsTx(ctx, tx)
 			if err == nil && d.Outcome != delivery.AlreadyApplied {
@@ -429,7 +445,7 @@ func TestResendDeliveryFacts(t *testing.T) {
 	t.Run("status only", func(t *testing.T) {
 		ctx := t.Context()
 		id := s.createInvitation(t, uuid.New().String(), trackedRecipient)
-		s.runUntil(t, s.client, `SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+		s.runUntil(t, `SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
 		m, ok := s.mailSrv.byKey(id)
 		if !ok {
 			t.Fatal("not accepted")

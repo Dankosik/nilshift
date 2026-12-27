@@ -17,8 +17,7 @@ import (
 var errAPIConfig = configerr.New("api")
 
 type Subscription struct {
-	endpoint   *resendhook.Endpoint
-	recipients *resendhook.Recipients
+	endpoint *resendhook.Endpoint
 }
 
 func Prepare(source resendhook.Source, signingSecretFiles []string) (*Subscription, error) {
@@ -40,15 +39,15 @@ func Prepare(source resendhook.Source, signingSecretFiles []string) (*Subscripti
 	if err != nil {
 		return nil, errAPIConfig.Field("SigningSecretFiles", configerr.Invalid)
 	}
-	return &Subscription{endpoint: endpoint, recipients: recipients}, nil
+	return &Subscription{endpoint: endpoint}, nil
 }
 
 func (s *Subscription) SignedPOST(pool *pgxpool.Pool, pattern string, maxBytes int64, reserve time.Duration) func(context.Context) (string, http.Handler, error) {
 	return func(ctx context.Context) (string, http.Handler, error) {
-		if s == nil || s.endpoint == nil || s.recipients == nil {
+		if s == nil || s.endpoint == nil {
 			return "", nil, ingest.ErrConfig
 		}
-		handler, err := ingest.New(ctx, pool, maxBytes, reserve, verify(s.endpoint), s.recipients.Equivalent)
+		handler, err := ingest.New(ctx, pool, maxBytes, reserve, verify(s.endpoint), s.endpoint.Equivalent)
 		return pattern, handler, err
 	}
 }

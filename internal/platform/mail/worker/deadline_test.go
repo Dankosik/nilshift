@@ -39,7 +39,7 @@ func TestQuotaWakeHonorsProviderAndDeliveryWindow(t *testing.T) {
 
 func TestDeliveryAttemptExpiry(t *testing.T) {
 	deadline := time.Unix(1_000, 0)
-	attempt := deliveryAttempt{deliveryDeadline: deadline}
+	attempt := deliveryAttempt{localSendBy: deadline}
 	if attempt.expiredAt(deadline.Add(-time.Nanosecond)) {
 		t.Fatal("delivery expired before its deadline")
 	}
@@ -69,8 +69,8 @@ func TestReadyDeliverySendDeadline(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ready := readyDelivery{
-				attempt:  deliveryAttempt{deliveryDeadline: now.Add(tc.delivery)},
-				prepared: Prepared{}.WithSendDeadline(tc.prepared),
+				attempt:  deliveryAttempt{localSendBy: now.Add(tc.delivery)},
+				prepared: Prepared{}.LimitSendDeadline(tc.prepared),
 			}
 			deadline, ok := ready.deadlineForSend(now, tc.sendTimeout)
 			if ok != !tc.want.IsZero() || !deadline.Equal(tc.want) {

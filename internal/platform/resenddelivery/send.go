@@ -28,10 +28,7 @@ type Local struct {
 	PrepareTx   func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
 }
 
-func (t Tracker) Outgoing(source Local, sender *resend.Client) resendworker.Local {
-	if t.Recipients == nil || t.Recipients.SourceID() == "" || sender == nil || source.CheckAccess == nil || source.PrepareTx == nil {
-		return resendworker.Local{}
-	}
+func (t Tracker) outgoing(source Local, sender *resend.Client) resendworker.Local {
 	return resendworker.Local{
 		CheckAccess: source.checkAccess,
 		PrepareTx: func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
@@ -53,7 +50,7 @@ func (l Local) checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := l.CheckAccess(ctx, pool); err != nil {
 		return err
 	}
-	return jobs.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.resend_attempts','SELECT')
+	return jobs.CheckAccessFor(ctx, pool, "resend_delivery", `SELECT has_table_privilege('app.resend_attempts','SELECT')
 		AND has_column_privilege('app.resend_attempts','hold_reason','UPDATE')
 		AND (SELECT bool_and(has_column_privilege('app.resend_attempts',col,'INSERT'))
 			FROM unnest(ARRAY['delivery_id','source_id','recipient','request_witness']) AS col)
@@ -107,7 +104,7 @@ func (t Tracker) authorize(ctx context.Context, tx pgx.Tx, prepared mailworker.P
 		}
 		return mailworker.Cancel(reason), hold(ctx, tx, msg.DeliveryID, reason)
 	}
-	return prepared.WithSendDeadline(start.Add(expiry.Sub(dbNow))), nil
+	return prepared.LimitSendDeadline(start.Add(expiry.Sub(dbNow))), nil
 }
 
 func (t Tracker) recordSendReceiptTx(ctx context.Context, tx pgx.Tx, deliveryID string, r mail.Receipt) error {
@@ -116,7 +113,7 @@ func (t Tracker) recordSendReceiptTx(ctx context.Context, tx pgx.Tx, deliveryID 
 		WHERE delivery_id=$1 FOR UPDATE`, deliveryID).Scan(&existing); err != nil {
 		return err
 	}
-	if r.Provider == "resend" && !strings.ContainsAny(r.MessageID, " @") && (existing == "" || existing == r.MessageID) {
+	if r.Provider == resend.ProviderName && !strings.ContainsAny(r.MessageID, " @") && (existing == "" || existing == r.MessageID) {
 		ok, err := bind(ctx, tx, deliveryID, t.Recipients.SourceID(), r.MessageID)
 		if err != nil || ok {
 			return err

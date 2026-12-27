@@ -25,13 +25,13 @@ import (
 )
 
 const (
-	providerName           = "resend"
+	ProviderName           = "resend"
 	defaultBaseURL         = "https://api.resend.com"
 	maxResponseHeaderBytes = 10 << 20
 	maxResponseBytes       = 64 << 10
 )
 
-var ErrConfig = configerr.New(providerName)
+var ErrConfig = configerr.New(ProviderName)
 
 type Config struct {
 	BaseURL              string `json:"BaseURL" yaml:"BaseURL"`
@@ -154,7 +154,7 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 	if err != nil {
 		return mail.Receipt{}, classifyError(ctx, err)
 	}
-	receipt := mail.Receipt{Provider: providerName, MessageID: sent.Id}
+	receipt := mail.Receipt{Provider: ProviderName, MessageID: sent.Id}
 	if !receipt.Valid() {
 		return mail.Receipt{}, mail.ErrRetryable
 	}

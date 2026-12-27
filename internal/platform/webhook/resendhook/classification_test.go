@@ -63,7 +63,7 @@ func TestMaterialDifferences(t *testing.T) {
 		strings.Replace(delivered, "delivery_id", "unrelated", 1),
 	} {
 		other, err := verify(e, change)
-		if err != nil || r.Equivalent(original.Delivery, other.Delivery) {
+		if err != nil || e.Equivalent(original.Delivery, other.Delivery) {
 			t.Fatal("changed delivery accepted as equivalent")
 		}
 	}

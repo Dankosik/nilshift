@@ -16,7 +16,12 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, tracker Tracker, review in
 	}
 	return ingest.Redrive(ctx, pool, tracker.Recipients.SourceID(), review, func(r ingest.Receipt) (ingest.AssessTx, error) {
 		o, err := prepareEvent(ctx, pool, tracker, r, VerifyMissingBinding)
-		if err != nil && !errors.Is(err, ErrProjection) {
+		if errors.Is(err, ErrProjection) {
+			return func(context.Context, pgx.Tx) (ingest.Assessment, error) {
+				return redriveAssessment(Decision{Outcome: Blocked, Reason: ReasonInvalidSourceOrProjection})
+			}, nil
+		}
+		if err != nil {
 			return nil, err
 		}
 		return func(ctx context.Context, tx pgx.Tx) (ingest.Assessment, error) {
@@ -44,4 +49,15 @@ func redriveAssessment(d Decision) (ingest.Assessment, error) {
 		return ingest.Assessment{}, ingest.ErrReview
 	}
 	return ingest.Assessment{Effect: effect, Reference: d.DeliveryID}, nil
+}
+
+func blockedRedriveEffect(reason string) ingest.Effect {
+	switch reason {
+	case ReasonNoAuthorizedAttempt:
+		return ingest.Unbound
+	case ReasonMissingProof, ReasonInvalidSourceOrProjection:
+		return ingest.Insufficient
+	default:
+		return ingest.Disputed
+	}
 }

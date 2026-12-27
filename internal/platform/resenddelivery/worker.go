@@ -95,7 +95,7 @@ func (l Local) prepare(_ context.Context, c Config, life *proc.Scope) (jobs.Asse
 		if issue := resendhook.RecipientKeyFileConfigError(err, jobs.ErrConfig); issue != nil {
 			return nil, issue
 		}
-		return nil, jobs.ErrConfig
+		return nil, jobs.ErrConfig.Field("Source", configerr.Invalid)
 	}
 	prepared, err := c.Prepare(life)
 	if err != nil {
@@ -111,23 +111,15 @@ func (l Local) prepare(_ context.Context, c Config, life *proc.Scope) (jobs.Asse
 	}
 	tracker := Tracker{Recipients: recipients, Retrieve: reader.Retrieve}
 	return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
-		return tracker.assembleOutgoing(ctx, pool, life, l, prepared, func(_ context.Context, r *jobs.Registry, count int) error {
+		local := tracker.outgoing(l, prepared.Sender)
+		local.Register = func(_ context.Context, r *jobs.Registry, count int) error {
 			jobs.Register(r, ingest.Queue, count, &subscriber{pool: pool, tracker: tracker})
 			return life.Require(func(check context.Context) error {
 				return jobs.CheckAccessFor(check, pool, "webhook_ingest", "SELECT "+schema.WorkerAccessSQL)
 			})
-		})
+		}
+		return local.Assemble(ctx, pool, prepared, life)
 	}, nil
-}
-
-func (t Tracker) assembleOutgoing(
-	ctx context.Context, pool *pgxpool.Pool, life *proc.Scope, source Local,
-	prepared resendworker.Prepared, register func(context.Context, *jobs.Registry, int) error,
-) (*jobs.Registry, error) {
-	sender := prepared.Sender
-	local := t.Outgoing(source, sender)
-	local.Register = register
-	return local.Assemble(ctx, pool, sender, prepared.WorkerCount, sender.Timeout(), life)
 }
 
 type subscriber struct {

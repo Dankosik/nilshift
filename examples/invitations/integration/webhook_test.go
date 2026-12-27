@@ -113,10 +113,15 @@ func (f *webhookFlow) delivered(t *testing.T, event, id, emailID, to string) {
 
 func (f *webhookFlow) trackedConfig(t *testing.T) resenddelivery.Config {
 	t.Helper()
-	cfg := resenddelivery.Config{Source: f.source, LookupAPIKeyFile: t.TempDir() + "/lookup"}
+	return trackedWorkerConfig(t, f.dispatchSuite, f.source)
+}
+
+func trackedWorkerConfig(t *testing.T, s *dispatchSuite, source resendhook.Source) resenddelivery.Config {
+	t.Helper()
+	cfg := resenddelivery.Config{Source: source, LookupAPIKeyFile: t.TempDir() + "/lookup"}
 	check(t, os.WriteFile(cfg.LookupAPIKeyFile, []byte(lookupKey), 0o600))
-	cfg.Postgres = f.cluster.Config("invitations_worker")
-	cfg.Mail = f.mailSrv.config("Invitations <no-reply@example.test>")
+	cfg.Postgres = s.cluster.Config("invitations_worker")
+	cfg.Mail = s.mailSrv.config("Invitations <no-reply@example.test>")
 	return cfg
 }
 

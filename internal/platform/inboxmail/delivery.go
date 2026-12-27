@@ -33,7 +33,7 @@ func New[T any](decode func(event.Message) (event.Identity, T, error), spec func
 	if err != nil {
 		return Delivery{}, err
 	}
-	handler := inbox.Handle(decode, func(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, id event.Identity, fact T) error {
+	handler := inbox.Handle(decode, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact T) error {
 		want := spec(fact)
 		created, err := mailenqueue.RecordTx(ctx, tx, inserter, want)
 		if err != nil || created {
@@ -42,7 +42,12 @@ func New[T any](decode func(event.Message) (event.Identity, T, error), spec func
 		if err := checkDuplicateDelivery(ctx, tx, want); err != nil {
 			return err
 		}
-		slog.InfoContext(ctx, "mail_delivery_duplicate", slog.String("event_id", id.ID))
+		slog.InfoContext(ctx, "mail_delivery_duplicate",
+			slog.String("event_id", id.ID),
+			slog.String("logical_consumer", d.LogicalConsumer),
+			slog.String("stream", d.Stream),
+			slog.String("stream_generation", d.Generation),
+			slog.Uint64("sequence", d.Sequence))
 		return nil
 	})
 	return Delivery{

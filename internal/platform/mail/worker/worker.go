@@ -123,13 +123,13 @@ func (*Worker) NextRetry(job *river.Job[mailenqueue.Args]) time.Time {
 }
 
 type deliveryAttempt struct {
-	delivery         Delivery
-	dbSendBy         time.Time
-	deliveryDeadline time.Time
+	delivery    Delivery
+	dbSendBy    time.Time
+	localSendBy time.Time
 }
 
 func (a deliveryAttempt) expiredAt(now time.Time) bool {
-	return !now.Before(a.deliveryDeadline)
+	return !now.Before(a.localSendBy)
 }
 
 type readyDelivery struct {
@@ -142,14 +142,14 @@ func (r readyDelivery) deadlineForSend(now time.Time, timeout time.Duration) (ti
 		return time.Time{}, false
 	}
 	timeout = cmp.Or(timeout, mail.DefaultSendTimeout)
-	preparedDeadline := r.prepared.preparedDeadline
-	if preparedDeadline.IsZero() {
+	sourceSendDeadline := r.prepared.sourceSendDeadline
+	if sourceSendDeadline.IsZero() {
 		return now.Add(timeout), true
 	}
-	if !now.Before(preparedDeadline) {
+	if !now.Before(sourceSendDeadline) {
 		return time.Time{}, false
 	}
-	return now.Add(min(timeout, preparedDeadline.Sub(now), r.attempt.deliveryDeadline.Sub(now))), true
+	return now.Add(min(timeout, sourceSendDeadline.Sub(now), r.attempt.localSendBy.Sub(now))), true
 }
 
 type deliveryRow struct {
@@ -390,17 +390,17 @@ func loadDelivery(ctx context.Context, db rowQuerier, id string, lock bool) (del
 	}
 	delivery := Delivery{ID: id}
 	var status string
-	var sendBy, dbStatementStart time.Time
+	var dbSendBy, dbStatementStart time.Time
 	queryStart := time.Now()
 	err := db.QueryRow(ctx, query, id).Scan(
 		&delivery.SourceID, &delivery.TemplateName, &delivery.TemplateVersion,
-		&sendBy, &status, &dbStatementStart,
+		&dbSendBy, &status, &dbStatementStart,
 	)
 	if err != nil {
 		return deliveryRow{}, err
 	}
 	return deliveryRow{
-		attempt: deliveryAttempt{delivery: delivery, dbSendBy: sendBy, deliveryDeadline: queryStart.Add(sendBy.Sub(dbStatementStart))},
+		attempt: deliveryAttempt{delivery: delivery, dbSendBy: dbSendBy, localSendBy: queryStart.Add(dbSendBy.Sub(dbStatementStart))},
 		status:  status,
 	}, nil
 }

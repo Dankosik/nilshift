@@ -236,14 +236,19 @@ func (s *dispatchSuite) replayableInvitation(t *testing.T) (string, func(time.Ti
 
 func (s *dispatchSuite) runUntil(t *testing.T, sender mailworker.Sender, cond string, args ...any) {
 	t.Helper()
+	s.awaitDispatch(t, func(runCtx context.Context) error {
+		return s.mailWorker.Run(runCtx, s.pool, sender, 2, 2*time.Second)
+	}, cond, args...)
+}
+
+func (s *dispatchSuite) awaitDispatch(t *testing.T, run func(context.Context) error, cond string, args ...any) {
+	t.Helper()
 	var ok bool
 	check(t, s.admin.QueryRow(t.Context(), cond, args...).Scan(&ok))
 	if ok {
 		return
 	}
-	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return s.mailWorker.Run(runCtx, s.pool, sender, 2, 2*time.Second)
-	})
+	done, errFn, stopRun := startBackground(t, t.Context(), run)
 	awaitSQLOrDone(t, t.Context(), s.admin, done, errFn, 15*time.Second, 15*time.Millisecond, cond, args...)
 	check(t, stopRun())
 }

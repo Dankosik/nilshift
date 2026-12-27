@@ -109,7 +109,7 @@ func (r *Recipients) delivery(body []byte) (Delivery, error) {
 	return Delivery{EmailID: data.EmailID, DeliveryID: tag, OccurredAt: event.CreatedAt.UTC(), Recipient: w}, nil
 }
 
-func (r *Recipients) Equivalent(a, b Delivery) bool {
-	return a.EmailID != "" && a.EmailID == b.EmailID && a.DeliveryID == b.DeliveryID &&
-		!a.OccurredAt.IsZero() && a.OccurredAt.Equal(b.OccurredAt) && r.Match(a.Recipient, b.Recipient)
+func (e *Endpoint) Equivalent(a, b Delivery) bool {
+	return e != nil && a.EmailID != "" && a.EmailID == b.EmailID && a.DeliveryID == b.DeliveryID &&
+		!a.OccurredAt.IsZero() && a.OccurredAt.Equal(b.OccurredAt) && e.recipients.Match(a.Recipient, b.Recipient)
 }

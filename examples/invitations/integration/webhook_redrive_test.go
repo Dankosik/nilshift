@@ -18,9 +18,11 @@ func TestResendRedrive(t *testing.T) {
 	recipients, err := f.source.Open()
 	check(t, err)
 	tracker := delivery.Tracker{Recipients: recipients, Retrieve: f.client.Retrieve}
-	f.mailWorker = tracker.Outgoing(trackedMail, f.client)
+	cfg := f.trackedConfig(t)
 	id := f.createInvitation(t, uuid.NewV7().String(), trackedRecipient)
-	f.runUntil(t, f.client, "SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1", id)
+	f.awaitDispatch(t, func(ctx context.Context) error {
+		return trackedMail.Run(ctx, f.pool, cfg)
+	}, "SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1", id)
 	msg, ok := f.mailSrv.byKey(id)
 	if !ok {
 		t.Fatal("missing send")
@@ -32,7 +34,6 @@ func TestResendRedrive(t *testing.T) {
  RAISE EXCEPTION 'fact unavailable'; END $$;
  CREATE TRIGGER refuse_fact BEFORE INSERT ON app.mail_delivered
  FOR EACH ROW EXECUTE FUNCTION app.refuse_fact()`)
-	cfg := f.trackedConfig(t)
 	cfg.MaxWorkers = 1
 	done, errFn, stop := startBackground(t, t.Context(), func(ctx context.Context) error { return trackedMail.Run(ctx, f.pool, cfg) })
 	awaitSQLOrDone(t, t.Context(), f.admin, done, errFn, 15*time.Second, 20*time.Millisecond, `SELECT EXISTS(

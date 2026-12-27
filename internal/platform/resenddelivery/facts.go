@@ -9,8 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/mail"
+	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/service/strict"
-	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/resendhook"
 )
 
@@ -44,17 +44,6 @@ const (
 	reasonAwaitingBinding   = "awaiting_binding"
 	reasonResendUnavailable = "resend_unavailable"
 )
-
-func blockedRedriveEffect(reason string) ingest.Effect {
-	switch reason {
-	case ReasonNoAuthorizedAttempt:
-		return ingest.Unbound
-	case ReasonMissingProof, ReasonInvalidSourceOrProjection:
-		return ingest.Insufficient
-	default:
-		return ingest.Disputed
-	}
-}
 
 type BindingMode bool
 
@@ -214,7 +203,7 @@ func (o Observation) assessAttempt(id string, attempt lockedAttempt) (Decision, 
 		decision, writeHold = Decision{Outcome: Blocked, Reason: reasonTagConflict}, true
 	case !o.recipients.Match(attempt.recipient, n.Recipient):
 		decision, writeHold = Decision{Outcome: Blocked, Reason: reasonRecipientConflict}, true
-	case attempt.provider != "" && attempt.provider != "resend", attempt.receiptEmailID != "" && attempt.receiptEmailID != n.EmailID,
+	case attempt.provider != "" && attempt.provider != resend.ProviderName, attempt.receiptEmailID != "" && attempt.receiptEmailID != n.EmailID,
 		attempt.boundEmailID != "" && attempt.boundEmailID != n.EmailID:
 		decision, writeHold = Decision{Outcome: Blocked, Reason: reasonEmailConflict}, true
 	case attempt.delivered:
@@ -244,11 +233,11 @@ func (o Observation) Apply(ctx context.Context, tx pgx.Tx) (Decision, error) {
 }
 
 func record(ctx context.Context, tx pgx.Tx, id string, n resendhook.Delivery) (Decision, error) {
-	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries SET provider_name='resend',provider_message_id=$2,
+	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries SET provider_name=$3,provider_message_id=$2,
 		status=CASE WHEN status='pending' THEN 'sent' ELSE status END,
 		last_error_code=CASE WHEN status='pending' THEN NULL ELSE last_error_code END,
 		finalized_at=CASE WHEN status='pending' THEN now() ELSE finalized_at END
-		WHERE delivery_id=$1 AND (status='pending' OR provider_message_id IS NULL)`, id, n.EmailID)
+		WHERE delivery_id=$1 AND (status='pending' OR provider_message_id IS NULL)`, id, n.EmailID, resend.ProviderName)
 	if err != nil {
 		return Decision{}, err
 	}
