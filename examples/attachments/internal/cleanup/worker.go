@@ -19,30 +19,29 @@ type Config struct {
 	Postgres            postgres.Config `yaml:"Postgres"`
 	versionsweep.Config `yaml:",inline"`
 	Telemetry           *telemetry.Config `yaml:"Telemetry"`
-	prepared            *versionsweep.Prepared
 }
 
 type args struct{}
 
 func (args) Kind() string { return "attachment_reconcile_v1" }
 
-func Prepare(_ context.Context, c *Config, scope *proc.Scope) error {
-	var err error
-	c.prepared, err = versionsweep.Prepare(scope, c.Config)
-	return err
-}
-
-func Assemble(ctx context.Context, pool *pgxpool.Pool, c Config, _ *proc.Scope) (*jobs.Registry, error) {
-	w, err := Open(ctx, pool, c)
+func Prepare(_ context.Context, c Config, scope *proc.Scope) (jobs.Assemble, error) {
+	prepared, err := versionsweep.Prepare(scope, c.Config)
 	if err != nil {
 		return nil, err
 	}
-	registry := jobs.NewRegistry()
-	return registry, versionsweep.Register[args](registry, "attachments", w)
+	return func(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+		w, err := Open(ctx, pool, prepared)
+		if err != nil {
+			return nil, err
+		}
+		registry := jobs.NewRegistry()
+		return registry, versionsweep.Register[args](registry, "attachments", w)
+	}, nil
 }
 
-func Open(ctx context.Context, pool *pgxpool.Pool, c Config) (*versionsweep.Reconciler, error) {
-	return c.prepared.Open(ctx, pool, versionsweep.Policy{
+func Open(ctx context.Context, pool *pgxpool.Pool, prepared *versionsweep.Prepared) (*versionsweep.Reconciler, error) {
+	return prepared.Open(ctx, pool, versionsweep.Policy{
 		Cursor: versionsweep.Attachments, Prefix: objectkey.Prefix, CheckAccess: CheckAccess, ExpireTx: Expire,
 		State: func(ctx context.Context, key string) (versionsweep.State, error) {
 			var state, version string

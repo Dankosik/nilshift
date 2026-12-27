@@ -681,11 +681,12 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 			signals <- ready
 			return nil
 		}}
-		return runner.RunWithPool(runCtx, s.mailWorkerPool, func(startup context.Context, life *proc.Scope) (*jobs.Registry, error) {
-			if err := cmd.Prepare(startup, &cfg, life); err != nil {
+		return runner.RunWithPool(runCtx, s.mailWorkerPool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+			assemble, err := cmd.Prepare(startup, cfg, life)
+			if err != nil {
 				return nil, err
 			}
-			return cmd.Assemble(startup, s.mailWorkerPool, cfg, life)
+			return assemble(startup, pool, life)
 		})
 	})
 	awaitSQLOrDone(t, ctx, s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, `SELECT d.status='pending'

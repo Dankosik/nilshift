@@ -38,10 +38,13 @@ func cleanupConfig(t *testing.T, db database, s *seaweed.Server) cleanup.Config 
 	check(t, os.WriteFile(dir+"/access", []byte(s.Worker.AccessKeyID), 0o600))
 	check(t, os.WriteFile(dir+"/secret", []byte(s.Worker.SecretAccessKey), 0o600))
 	return cleanup.Config{
-		Postgres:        db.cluster.Config("attachments_worker"),
-		HistoryVerified: true, S3: s3store.Config{
-			Endpoint: s.Endpoint, CAFile: s.CAFile, Region: seaweed.Region, Bucket: seaweed.Bucket,
-			AccessKeyIDFile: dir + "/access", SecretAccessKeyFile: dir + "/secret", RequestTimeoutMillis: 2000,
+		Postgres: db.cluster.Config("attachments_worker"),
+		Config: versionsweep.Config{
+			HistoryVerified: true,
+			S3: s3store.Config{
+				Endpoint: s.Endpoint, CAFile: s.CAFile, Region: seaweed.Region, Bucket: seaweed.Bucket,
+				AccessKeyIDFile: dir + "/access", SecretAccessKeyFile: dir + "/secret", RequestTimeoutMillis: 2000,
+			},
 		},
 	}
 }
@@ -53,10 +56,15 @@ func openCleanup(t *testing.T, cfg cleanup.Config) *versionsweep.Reconciler {
 	pool, err := postgres.NewWorkerPool(ctx, "attachments", cfg.Postgres)
 	check(t, err)
 	t.Cleanup(pool.Close)
-	life, err := proc.Assemble(func(scope *proc.Scope) error { return cleanup.Prepare(ctx, &cfg, scope) })
+	var prepared *versionsweep.Prepared
+	life, err := proc.Assemble(func(scope *proc.Scope) error {
+		client, err := versionsweep.Prepare(scope, cfg.Config)
+		prepared = client
+		return err
+	})
 	t.Cleanup(func() { check(t, life.Close(context.WithoutCancel(t.Context()))) })
 	check(t, err)
-	worker, err := cleanup.Open(ctx, pool, cfg)
+	worker, err := cleanup.Open(ctx, pool, prepared)
 	check(t, err)
 	return worker
 }
@@ -77,11 +85,13 @@ func TestExpiryCommitUnknown(t *testing.T) {
 	check(t, os.WriteFile(dir+"/secret", []byte(rand.Text()), 0o600))
 	gate := db.cluster.Gate(t, "attachments_worker")
 	cfg := cleanup.Config{
-		Postgres:        gate.Config,
-		HistoryVerified: true, DeleteVersions: true,
-		S3: s3store.Config{
-			Endpoint: server.URL, CAFile: dir + "/ca", Region: seaweed.Region, Bucket: seaweed.Bucket,
-			AccessKeyIDFile: dir + "/access", SecretAccessKeyFile: dir + "/secret", RequestTimeoutMillis: 2000,
+		Postgres: gate.Config,
+		Config: versionsweep.Config{
+			HistoryVerified: true, DeleteVersions: true,
+			S3: s3store.Config{
+				Endpoint: server.URL, CAFile: dir + "/ca", Region: seaweed.Region, Bucket: seaweed.Bucket,
+				AccessKeyIDFile: dir + "/access", SecretAccessKeyFile: dir + "/secret", RequestTimeoutMillis: 2000,
+			},
 		},
 	}
 	cfg.Postgres.LockTimeoutMillis = 8000

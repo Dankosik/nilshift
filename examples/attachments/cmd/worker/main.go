@@ -17,6 +17,5 @@ func main() {
 		Telemetry:      func(c *cleanup.Config) *telemetry.Config { return c.Telemetry },
 		StartupTimeout: 5 * time.Second,
 		Prepare:        cleanup.Prepare,
-		Assemble:       cleanup.Assemble,
 	}.Main()
 }

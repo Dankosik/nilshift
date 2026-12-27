@@ -229,7 +229,7 @@ func (l *lab) readiness(t *testing.T) {
 			prepared <- signal
 			return nil
 		}}
-		result = runner.RunWithPool(run, pool, func(_ context.Context, life *proc.Scope) (*jobs.Registry, error) {
+		result = runner.RunWithPool(run, pool, func(_ context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
 			return expiryworker.Assemble(pool, jobregistry.Local, life)
 		})
 	}()
