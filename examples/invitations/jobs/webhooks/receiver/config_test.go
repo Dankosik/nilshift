@@ -55,7 +55,7 @@ func TestRecipientKeyStartupDiagnostics(t *testing.T) {
 	}{
 		{"unreadable", "", secretfile.ErrRead, field, "unreadable", field, "unreadable"},
 		{"invalid_file", keyContent + "\nextra", secretfile.ErrInvalid, field, "invalid", field, "invalid"},
-		{"invalid_source", "short-secret", resendhook.ErrRecipients, "Source", "invalid", "", ""},
+		{"invalid_source", "short-secret", resendhook.ErrRecipients, "Source", "invalid", "Source", "invalid"},
 		{"valid", keyContent, nil, "", "", "From", "invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

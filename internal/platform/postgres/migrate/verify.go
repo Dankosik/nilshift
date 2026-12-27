@@ -40,7 +40,7 @@ func (e postconditionError) Error() string {
 	return fmt.Sprintf("%s: %s: %s", e.source, e.cause, ErrPostconditions)
 }
 
-func (e postconditionError) Unwrap() error {
+func (postconditionError) Unwrap() error {
 	return ErrPostconditions
 }
 
