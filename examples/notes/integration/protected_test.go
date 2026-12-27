@@ -69,7 +69,11 @@ func expectResponse(t *testing.T, c call, res probe.HTTPResult, status int, want
 	if res.Header.Get("Content-Type") != "application/problem+json" || json.Unmarshal(data, &problem, json.RejectUnknownMembers(true)) != nil || problem.Code != want || problem.Status != status || problem.Title == "" {
 		t.Fatalf("expected %d %s problem at %s", status, want, c.path)
 	}
-	if status == 401 && res.Header.Get("WWW-Authenticate") != "Bearer" {
+	challenge := "Bearer"
+	if c.token != "" {
+		challenge = `Bearer error="invalid_token"`
+	}
+	if status == 401 && res.Header.Get("WWW-Authenticate") != challenge {
 		t.Fatal("missing Bearer challenge")
 	}
 	if status == 405 && res.Header.Get("Allow") != "POST" {

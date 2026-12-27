@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"io"
 	"net/http"
 	"time"
 
@@ -21,19 +20,6 @@ func newTrustTransport(roots *x509.CertPool) *http.Transport {
 	}
 }
 
-type cancelBody struct {
-	io.ReadCloser
-	stop   func() bool
-	cancel context.CancelFunc
-}
-
-func (b *cancelBody) Close() error {
-	b.stop()
-	err := b.ReadCloser.Close()
-	b.cancel()
-	return err
-}
-
 type trustTransport struct {
 	ctx      context.Context //nolint:containedctx // Trust lifecycle context checked during RoundTrip
 	base     *http.Transport
@@ -44,32 +30,17 @@ func (t trustTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if t.ctx == nil || t.ctx.Err() != nil {
 		return nil, ErrUnavailable
 	}
-	ctx, cancel := context.WithCancel(r.Context())
-	stop := context.AfterFunc(t.ctx, cancel) //nolint:contextcheck // cancel in-flight request when Trust.Close cancels lifecycle context
-	resp, err := t.base.RoundTrip(r.WithContext(ctx))
+	resp, err := t.base.RoundTrip(r)
 	if err != nil {
-		stop()
-		cancel()
-		if t.ctx.Err() != nil {
-			t.base.CloseIdleConnections()
-			return nil, ErrUnavailable
-		}
 		return nil, err
-	}
-	body := io.ReadCloser(&cancelBody{ReadCloser: resp.Body, stop: stop, cancel: cancel})
-	if t.ctx.Err() != nil {
-		_ = body.Close()
-		t.base.CloseIdleConnections()
-		return nil, ErrUnavailable
 	}
 	if t.maxBytes > 0 {
 		if resp.ContentLength > t.maxBytes {
-			_ = body.Close()
+			_ = resp.Body.Close()
 			return nil, ErrUnavailable
 		}
-		body = http.MaxBytesReader(nil, body, t.maxBytes)
+		resp.Body = http.MaxBytesReader(nil, resp.Body, t.maxBytes)
 	}
-	resp.Body = body
 	return resp, nil
 }
 

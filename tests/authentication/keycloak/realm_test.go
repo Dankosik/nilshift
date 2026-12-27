@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	"golang.org/x/oauth2"
 )
 
 const (
@@ -72,14 +73,15 @@ type pause struct {
 
 type realm struct {
 	*httptest.Server
-	roots                        *x509.CertPool
-	pin, origin, admin, password string
-	secret                       map[string]string
-	tokens                       atomic.Pointer[pair]
-	nonce                        atomic.Pointer[string]
-	hold                         atomic.Pointer[pause]
-	outage                       atomic.Bool
-	jwksFetches                  atomic.Int64
+	roots                 *x509.CertPool
+	pin, origin, password string
+	admin                 *http.Client
+	secret                map[string]string
+	tokens                atomic.Pointer[pair]
+	nonce                 atomic.Pointer[string]
+	hold                  atomic.Pointer[pause]
+	outage                atomic.Bool
+	jwksFetches           atomic.Int64
 }
 
 func (k *realm) capture(res *http.Response) error {
@@ -213,16 +215,14 @@ func start(t *testing.T, app http.Handler) *realm {
 		t.Fatal("Keycloak did not become ready")
 	}
 	k.Client().Timeout = 10 * time.Second
-	res, err := k.Client().PostForm(k.URL+"/realms/master/protocol/openid-connect/token",
-		url.Values{"username": {"admin"}, "password": {adminPass}, "grant_type": {"password"}, "client_id": {"admin-cli"}})
-	check(t, err)
-	defer res.Body.Close()
-	var token pair
-	check(t, json.UnmarshalRead(res.Body, &token))
-	if token.Access == "" {
-		t.Fatalf("Keycloak bootstrap HTTP %d", res.StatusCode)
+	admin := oauth2.Config{
+		ClientID: "admin-cli",
+		Endpoint: oauth2.Endpoint{TokenURL: k.URL + "/realms/master/protocol/openid-connect/token", AuthStyle: oauth2.AuthStyleInParams},
 	}
-	k.admin = token.Access
+	ctx := context.WithValue(t.Context(), oauth2.HTTPClient, k.Client())
+	token, err := admin.PasswordCredentialsToken(ctx, "admin", adminPass)
+	check(t, err)
+	k.admin = admin.Client(ctx, token)
 	return k
 }
 
@@ -236,11 +236,10 @@ func (k *realm) api(t *testing.T, method, path string, body, result any) {
 	}
 	req, err := http.NewRequestWithContext(t.Context(), method, k.URL+"/admin/realms"+path, reqBody)
 	check(t, err)
-	req.Header.Set("Authorization", "Bearer "+k.admin)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := k.Client().Do(req)
+	res, err := k.admin.Do(req)
 	check(t, err)
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {

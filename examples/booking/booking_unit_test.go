@@ -22,9 +22,9 @@ import (
 	"example.com/backend/examples/booking"
 	"example.com/backend/examples/booking/internal/handler"
 	"example.com/backend/examples/booking/internal/svc"
-	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
+	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
@@ -232,7 +232,7 @@ func TestNewProtectedAPIFailsClosedOnInvalidInputs(t *testing.T) {
 	} {
 		config.CursorKeyFiles = tc.files
 		err := mount(pool, nil)
-		phase, cause := bearerapi.Failure(err)
+		phase, cause := pgapi.Failure(err)
 		if !errors.Is(err, configerr.ErrInvalid) || strings.Contains(err.Error(), dir) || phase != "startup" ||
 			cause != "configuration_invalid component=booking field=CursorKeyFiles reason="+tc.reason {
 			t.Fatalf("expected a safe cursor key diagnostic with reason %s before mounting routes", tc.reason)

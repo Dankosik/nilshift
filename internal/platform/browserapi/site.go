@@ -63,8 +63,7 @@ func (s Site) run(ctx context.Context, opts Options, c Config) error {
 			if err != nil {
 				return nil, err
 			}
-			ep, err := trust.Endpoints(start)
-			if err != nil || ep.AuthURL == "" || ep.TokenURL == "" || trust.Ready(start) != nil {
+			if _, err := trust.Endpoints(start); err != nil {
 				return nil, web.ErrTrust
 			}
 			return server, life.Require(s.access(pool))

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -73,6 +74,28 @@ func RecordAuthSourceError(ctx context.Context, reason AuthSourceReason) {
 	counter.Add(ctx, 1, metric.WithAttributes(attribute.String("access.reason", string(reason))))
 }
 
+func ActorPolicy[A any](scopes []string, authorize func(context.Context, Access) (A, error), problem func(context.Context, http.ResponseWriter, error)) *web.ActorPolicy[A] {
+	if authorize == nil {
+		return nil
+	}
+	required := slices.Clone(scopes)
+	return &web.ActorPolicy[A]{
+		Scopes: required,
+		Authorize: func(ctx context.Context) (A, error) {
+			var zero A
+			caller, ok := Caller(ctx)
+			if !ok {
+				return zero, web.StatusError(http.StatusInternalServerError)
+			}
+			if !caller.HasAllScopes(required) {
+				return zero, web.StatusError(http.StatusForbidden)
+			}
+			return authorize(ctx, caller)
+		},
+		Problem: problem,
+	}
+}
+
 func Bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) http.Handler, error) {
 	if !ValidScope(scope) {
 		return nil, ErrConfig.Field("Scope", configerr.Invalid)
@@ -115,7 +138,11 @@ func bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) htt
 			web.CloseUnread(w, r)
 			switch auth.status {
 			case http.StatusUnauthorized:
-				w.Header().Set("WWW-Authenticate", "Bearer")
+				challenge := "Bearer"
+				if auth.invalidToken {
+					challenge = `Bearer error="invalid_token"`
+				}
+				w.Header().Set("WWW-Authenticate", challenge)
 			case http.StatusGatewayTimeout:
 				RecordAuthSourceError(ctx, AuthSourceTimeout)
 			case http.StatusServiceUnavailable:
@@ -153,9 +180,10 @@ func ParseBearer(values []string) (string, BearerStatus) {
 }
 
 type bearerAuth struct {
-	subject SubjectToken
-	outcome string
-	status  int
+	invalidToken bool
+	subject      SubjectToken
+	outcome      string
+	status       int
 }
 
 func authenticateBearer(r *http.Request, trust *Trust, profile Profile, scope string) (auth bearerAuth, respond bool) {
@@ -177,9 +205,9 @@ func authenticateBearer(r *http.Request, trust *Trust, profile Profile, scope st
 	case errors.Is(err, ErrUnavailable):
 		return bearerAuth{outcome: string(AuthSourceUnavailable), status: http.StatusServiceUnavailable}, true
 	case errors.Is(err, ErrExpired):
-		return bearerAuth{outcome: "expired", status: http.StatusUnauthorized}, true
+		return bearerAuth{outcome: "expired", status: http.StatusUnauthorized, invalidToken: true}, true
 	case err != nil:
-		return bearerAuth{outcome: "invalid", status: http.StatusUnauthorized}, true
+		return bearerAuth{outcome: "invalid", status: http.StatusUnauthorized, invalidToken: true}, true
 	case scope != "" && !caller.HasScope(scope):
 		return bearerAuth{outcome: "insufficient_scope", status: http.StatusForbidden}, true
 	}
