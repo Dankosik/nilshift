@@ -135,7 +135,11 @@ func checkDelivery(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec, verify
 	var accounted *bool
 	err := tx.QueryRow(ctx, `SELECT d.source_kind=$2 AND d.source_id::text=$3 AND d.template_name=$4 AND d.template_version=$5,
 		NOT $6::boolean OR d.status <> 'pending' OR (
-			SELECT bool_or(j.state NOT IN ('completed','cancelled','discarded')) FROM app.river_job j
+			SELECT CASE
+				WHEN bool_or(j.state IN ('available','running','scheduled','retryable')) THEN true
+				WHEN bool_and(j.state IN ('completed','cancelled','discarded')) THEN false
+			END
+			FROM app.river_job j
 			WHERE j.kind=$7 AND j.queue=$8 AND j.args @> jsonb_build_object('delivery_id', d.delivery_id::text)
 		)
 		FROM app.mail_deliveries d WHERE d.delivery_key=$1`,

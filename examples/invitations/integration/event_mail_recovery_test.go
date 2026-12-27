@@ -320,6 +320,48 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 		}
 		expect(t, admin, `SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1`, caseID)
 	})
+
+	t.Run("parked_mail_cannot_resolve_quarantine", func(t *testing.T) {
+		id := uuid.NewV7().String()
+		msg, err := contract.EncodeCreated(uuid.NewV7().String(), id, time.Now())
+		check(t, err)
+		d := inbox.Delivery{
+			LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: "g1", Sequence: 5, Message: msg,
+		}
+		check(t, inbox.Process(ctx, pool, d, deliveries.Handler()))
+		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
+			return inbox.CaptureTx(ctx, tx, d, inbox.Missing)
+		}))
+		var caseID uuid.UUID
+		check(t, admin.QueryRow(ctx, "SELECT quarantine_id FROM app.inbox_quarantine WHERE stream_sequence=5").Scan(&caseID))
+		var jobID int64
+		check(t, admin.QueryRow(ctx, `UPDATE app.river_job SET state='pending'
+			WHERE args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)
+			RETURNING id`, id).Scan(&jobID))
+		assertHeld := func() {
+			t.Helper()
+			check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
+				matched, err := deliveries.Match(ctx, tx, d)
+				if matched || !errors.Is(err, inbox.ErrUncertain) || errors.Is(err, inboxmail.ErrTerminalJob) {
+					t.Errorf("parked job matched %t, %v", matched, err)
+				}
+				return nil
+			}))
+			if err := deliveries.Redrive(ctx, pool, caseID); !errors.Is(err, inbox.ErrUncertain) || errors.Is(err, inboxmail.ErrTerminalJob) {
+				t.Errorf("redrive with parked job returned %v", err)
+			}
+			expect(t, admin, "SELECT resolution_state='investigating' FROM app.inbox_quarantine WHERE quarantine_id=$1", caseID)
+		}
+		assertHeld()
+		_, err = admin.Exec(ctx, `INSERT INTO app.river_job (kind, queue, args, max_attempts, state, finalized_at)
+			SELECT kind, queue, args, max_attempts, 'discarded', now() FROM app.river_job WHERE id=$1`, jobID)
+		check(t, err)
+		assertHeld()
+		_, err = admin.Exec(ctx, "UPDATE app.river_job SET state='scheduled' WHERE id=$1", jobID)
+		check(t, err)
+		check(t, deliveries.Redrive(ctx, pool, caseID))
+		expect(t, admin, "SELECT resolution_state='resolved_redriven' FROM app.inbox_quarantine WHERE quarantine_id=$1", caseID)
+	})
 }
 
 type eventMailRecoverySuite struct {
