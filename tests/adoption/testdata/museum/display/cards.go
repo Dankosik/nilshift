@@ -6,9 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"example.org/museum/display/internal/api"
 	"example.org/museum/internal/catalog"
 	"example.org/museum/internal/platform/pgapi"
@@ -19,9 +16,14 @@ import (
 	"example.org/museum/internal/platform/service/strict"
 	"example.org/museum/internal/platform/sharedread"
 	"example.org/museum/internal/platform/web"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var Profile = pgapi.Profile{Owner: "museum", ServiceName: "museum-cards", Role: pgapi.Reader, StartupTimeout: 5 * time.Second}
+var Profile = pgapi.Profile{
+	Owner: "museum", ServiceName: "museum-cards", StartupTimeout: 5 * time.Second,
+	Role: pgapi.Reader, ReaderView: "cards",
+}
 
 type Config struct {
 	pgapi.Config `yaml:",inline"`
@@ -35,16 +37,18 @@ func (c Config) Validate() error {
 	return nil
 }
 
-type Key struct{ Museum, Exhibition, Locale string }
-type Card struct {
-	Key   Key
-	Title string
-}
+type (
+	Key  struct{ Museum, Exhibition, Locale string }
+	Card struct {
+		Key   Key
+		Title string
+	}
+)
 
-func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, copies sharedread.Copies[Card]) (func(context.Context) error, error) {
+func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, copies sharedread.Copies[Card]) (pgapi.Checks, error) {
 	source, err := pgview.Attach(life, pool, 3)
 	if err != nil {
-		return nil, err
+		return pgapi.Checks{}, err
 	}
 	view, err := sharedread.New(source, sharedread.Projection[Key, Card]{
 		Name: "cards", Participants: 3, LoadTimeout: 1500 * time.Millisecond,
@@ -75,10 +79,15 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, c
 		},
 	}, copies)
 	if err != nil {
-		return nil, err
+		return pgapi.Checks{}, err
 	}
 	api.HandlerWithOptions(handler{view}, api.StdHTTPServerOptions{BaseRouter: mux, ErrorHandlerFunc: web.BindingError})
-	return func(ctx context.Context) error { return postgres.CheckReaderAccess(ctx, pool, "cards") }, nil
+	return pgapi.Checks{Schema: func(ctx context.Context) error {
+		return postgres.CheckAccess(ctx, pool, `SELECT pg_typeof((NULL::app.cards).museum) = 'uuid'::regtype
+			AND pg_typeof((NULL::app.cards).exhibition) = 'uuid'::regtype
+			AND pg_typeof((NULL::app.cards).locale) = 'text'::regtype
+			AND pg_typeof((NULL::app.cards).title) = 'text'::regtype`)
+	}}, nil
 }
 
 type handler struct{ view *sharedread.View[Key, Card] }
