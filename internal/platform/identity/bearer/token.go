@@ -2,7 +2,6 @@ package identity
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"strings"
 )
 
@@ -36,43 +35,28 @@ func (t *Trust) access(ctx context.Context, raw, clientID, audience string, dele
 		return Access{}, ErrInvalid
 	}
 	now := t.cfg.Now()
-	skew := t.cfg.ClockSkew
-	exp, status := evaluateClaimTimes(claims, now, skew)
-	if status == claimTimesInvalid {
+	sub := stringClaim(claims.Subject)
+	if !validName(sub) || !validName(stringClaim(claims.TokenID)) || stringClaim(claims.ClientID) != clientID {
 		return Access{}, ErrInvalid
 	}
-	sub, ok := stringClaim(claims.Subject)
-	if !ok || !validName(sub) {
+	sid := stringClaim(claims.SessionID)
+	if (delegated || claims.SessionID != nil) && !validName(sid) {
 		return Access{}, ErrInvalid
 	}
-	jti, ok := stringClaim(claims.TokenID)
-	if !ok || !validName(jti) {
+	if (delegated || claims.AuthorizedParty != nil) && stringClaim(claims.AuthorizedParty) != clientID {
 		return Access{}, ErrInvalid
 	}
-	cid, ok := stringClaim(claims.ClientID)
-	if !ok || cid != clientID {
-		return Access{}, ErrInvalid
-	}
-	var sid string
-	if claims.SessionID != nil || delegated {
-		var ok bool
-		sid, ok = stringClaim(claims.SessionID)
-		if !ok || !validName(sid) {
-			return Access{}, ErrInvalid
+	scope := stringClaim(claims.Scope)
+	if claims.Scope != nil {
+		for s := range strings.SplitSeq(scope, " ") {
+			if !ValidScope(s) {
+				return Access{}, ErrInvalid
+			}
 		}
 	}
-	if claims.AuthorizedParty != nil || delegated {
-		azp, ok := stringClaim(claims.AuthorizedParty)
-		if !ok || azp != clientID {
-			return Access{}, ErrInvalid
-		}
-	}
-	scope, ok := parseScopes(claims.Scope)
-	if !ok {
-		return Access{}, ErrInvalid
-	}
-	if status == claimTimesExpired {
-		return Access{}, ErrExpired
+	exp, err := evaluateClaimTimes(claims, now, t.cfg.ClockSkew)
+	if err != nil {
+		return Access{}, err
 	}
 	return Access{
 		Issuer:    t.cfg.Issuer,
@@ -82,20 +66,4 @@ func (t *Trust) access(ctx context.Context, raw, clientID, audience string, dele
 		Scope:     scope,
 		ExpiresAt: exp,
 	}, nil
-}
-
-func parseScopes(raw jsontext.Value) (string, bool) {
-	if raw == nil {
-		return "", true
-	}
-	scope, ok := stringClaim(raw)
-	if !ok {
-		return "", false
-	}
-	for s := range strings.SplitSeq(scope, " ") {
-		if !ValidScope(s) {
-			return "", false
-		}
-	}
-	return scope, true
 }

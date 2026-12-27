@@ -159,6 +159,11 @@ func TestVerifyLoginIDAndLogoutRejectMisdirectedOrUnverifiedTokens(t *testing.T)
 				delete(c, name)
 				reject(key.Sign(t, typ, c))
 			}
+			for _, name := range []string{"sub", "sid", "azp"} {
+				c := iss.Claims(typ)
+				c[name] = []string{"web"}
+				reject(key.Sign(t, typ, c))
+			}
 			for name, value := range map[string]any{
 				"iss": iss.URL + "/another", "aud": []string{"web", "other"}, "azp": "other",
 				"iat": iss.Clock.Load() + 10, "exp": iss.Clock.Load() - 5, "nbf": iss.Clock.Load() + 10, "sid": "session\u2003id", "sub": "",

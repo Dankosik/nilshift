@@ -86,9 +86,6 @@ type rawJWKMeta struct {
 }
 
 func parseJWKS(body []byte, allowed []jose.SignatureAlgorithm) (map[string]jose.JSONWebKey, error) {
-	if !jsontext.Value(body).IsValid() {
-		return nil, ErrUnavailable
-	}
 	var set rawJWKS
 	if err := json.Unmarshal(body, &set); err != nil {
 		return nil, ErrUnavailable
@@ -158,63 +155,50 @@ func validPublicKey(key any, alg string) bool {
 }
 
 func (t *Trust) verifyJWS(ctx context.Context, raw, wantType string) ([]byte, error) {
-	jws, err := parseJWS(raw, t.allowedAlgs)
-	if err != nil {
-		return nil, err
+	head, _, ok := strings.Cut(raw, ".")
+	if !ok {
+		return nil, ErrInvalid
 	}
-	typ, present := jws.header.ExtraHeaders[jose.HeaderType]
+	header, err := base64.RawURLEncoding.DecodeString(head)
+	if err != nil || !jsontext.Value(header).IsValid() {
+		return nil, ErrInvalid
+	}
+	jws, err := jose.ParseSignedCompact(raw, t.allowedAlgs)
+	if err != nil || len(jws.Signatures) != 1 || len(jws.Signatures[0].Signature) == 0 {
+		return nil, ErrInvalid
+	}
+	if !jsontext.Value(jws.UnsafePayloadWithoutVerification()).IsValid() {
+		return nil, ErrInvalid
+	}
+	hdr := jws.Signatures[0].Header
+	if !validName(hdr.KeyID) || hdr.JSONWebKey != nil {
+		return nil, ErrInvalid
+	}
+	for _, forbidden := range []jose.HeaderKey{"jku", "x5u", "crit", "b64"} {
+		if _, present := hdr.ExtraHeaders[forbidden]; present {
+			return nil, ErrInvalid
+		}
+	}
+	typ, present := hdr.ExtraHeaders[jose.HeaderType]
 	optionalLoginType := wantType == "JWT" && (!present || typ == "")
 	if typ != wantType && !optionalLoginType {
 		return nil, ErrInvalid
 	}
 
 	snap := t.snapshot(ctx)
-	key, ok := snap.keys[jws.header.KeyID]
+	key, ok := snap.keys[hdr.KeyID]
 	if !ok {
 		if snap.refreshErr != nil {
 			return nil, snap.refreshErr
 		}
 		return nil, ErrInvalid
 	}
-	if key.Algorithm != "" && key.Algorithm != jws.header.Algorithm {
+	if key.Algorithm != "" && key.Algorithm != hdr.Algorithm {
 		return nil, ErrInvalid
 	}
-	payload, err := jws.signature.Verify(&key)
+	payload, err := jws.Verify(&key)
 	if err != nil {
 		return nil, ErrInvalid
 	}
 	return payload, nil
-}
-
-type parsedJWS struct {
-	signature *jose.JSONWebSignature
-	header    jose.Header
-}
-
-func parseJWS(raw string, allowed []jose.SignatureAlgorithm) (parsedJWS, error) {
-	head, _, ok := strings.Cut(raw, ".")
-	if !ok {
-		return parsedJWS{}, ErrInvalid
-	}
-	header, err := base64.RawURLEncoding.DecodeString(head)
-	if err != nil || !jsontext.Value(header).IsValid() {
-		return parsedJWS{}, ErrInvalid
-	}
-	jws, err := jose.ParseSignedCompact(raw, allowed)
-	if err != nil || len(jws.Signatures) != 1 || len(jws.Signatures[0].Signature) == 0 {
-		return parsedJWS{}, ErrInvalid
-	}
-	if !jsontext.Value(jws.UnsafePayloadWithoutVerification()).IsValid() {
-		return parsedJWS{}, ErrInvalid
-	}
-	hdr := jws.Signatures[0].Header
-	if !validName(hdr.KeyID) || hdr.JSONWebKey != nil {
-		return parsedJWS{}, ErrInvalid
-	}
-	for _, forbidden := range []jose.HeaderKey{"jku", "x5u", "crit", "b64"} {
-		if _, present := hdr.ExtraHeaders[forbidden]; present {
-			return parsedJWS{}, ErrInvalid
-		}
-	}
-	return parsedJWS{signature: jws, header: hdr}, nil
 }

@@ -2,6 +2,7 @@ package bearertest
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -28,22 +29,26 @@ type Key struct {
 	Alg     jose.SignatureAlgorithm
 }
 
+func signingKey(priv crypto.Signer, kid string, alg jose.SignatureAlgorithm) Key {
+	return Key{
+		Private: priv,
+		Alg:     alg,
+		Public: jose.JSONWebKey{
+			Key:       priv.Public(),
+			KeyID:     kid,
+			Algorithm: string(alg),
+			Use:       "sig",
+		},
+	}
+}
+
 func NewRSAKey(t testing.TB, kid string) Key {
 	t.Helper()
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Key{
-		Private: priv,
-		Alg:     jose.RS256,
-		Public: jose.JSONWebKey{
-			Key:       &priv.PublicKey,
-			KeyID:     kid,
-			Algorithm: string(jose.RS256),
-			Use:       "sig",
-		},
-	}
+	return signingKey(priv, kid, jose.RS256)
 }
 
 func NewECDSAKey(t testing.TB, kid string) Key {
@@ -52,34 +57,16 @@ func NewECDSAKey(t testing.TB, kid string) Key {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Key{
-		Private: priv,
-		Alg:     jose.ES256,
-		Public: jose.JSONWebKey{
-			Key:       &priv.PublicKey,
-			KeyID:     kid,
-			Algorithm: string(jose.ES256),
-			Use:       "sig",
-		},
-	}
+	return signingKey(priv, kid, jose.ES256)
 }
 
 func NewEdDSAKey(t testing.TB, kid string) Key {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Key{
-		Private: priv,
-		Alg:     jose.EdDSA,
-		Public: jose.JSONWebKey{
-			Key:       pub,
-			KeyID:     kid,
-			Algorithm: string(jose.EdDSA),
-			Use:       "sig",
-		},
-	}
+	return signingKey(priv, kid, jose.EdDSA)
 }
 
 func (k Key) SignRaw(alg jose.SignatureAlgorithm, kid string, headers map[jose.HeaderKey]any, claims map[string]any) (string, error) {
