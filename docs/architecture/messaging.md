@@ -52,6 +52,15 @@ Keep operational identities separate so retries, redeliveries, and repairs never
 | External provider key / ref | One remote side effect (payment, email) | Reused across safe retries and inquiries until reconciled. |
 | Trace ID / causation ID | Diagnostic correlation vs. causal link | Trace ID may change across retries (linked via span links); causation ID points to the causing event ID. |
 
+## Publication policy
+
+Choose a publication policy explicitly for every relay. The producer binds its event contract and destination at startup, checks queue access and records the original message in the business transaction. A producer that already enqueues other work can reuse its inserter.
+
+* **Fixed envelope.** Check the configured stream, subject, event contract and envelope integrity on every attempt. Invitations accepts the cost of manual reconciliation. After an independent restore, pause publication until the owner reconciles original commands and downstream effects. A valid envelope alone cannot establish that its sending decision survived.
+* **Verified decision.** Use this when another service changes inventory or incurs an obligation. Commit the event ID, queue job ID and digest of the original envelope with the owning decision. Before sending, check the contract and destination, read the immutable decision and compare all three values. A replacement job with identical bytes still fails. Orders uses its existing draft decision. Payments links publication to the accepted fact. These checks assume the owner can establish the integrity of its own history.
+
+Missing evidence and a proven mismatch each stop that publication and retain the job for investigation. A failed read allows a bounded retry. Cancellation before publication prevents sending. Once a send has started, a lost reply leaves acceptance uncertain. Retry the original job with unchanged bytes and identity. Record success only for an acknowledgement from the intended stream with a positive sequence.
+
 ## Core delivery invariants
 
 * **Keep external calls outside database transactions.** Perform initial authorization, receipt lookup and external reads before opening the write transaction. Recheck mutable permissions in the owning database inside the transaction. Commit business state, idempotency receipt and durable job or outbox record atomically. Publish to the broker and call external providers outside SQL transactions.

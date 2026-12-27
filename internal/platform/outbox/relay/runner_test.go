@@ -124,6 +124,11 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 		if err := (Runner{}).RunWithPublisher(t.Context(), pool, noopPublish); !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("zero runner = %v, want jobs.ErrRegistry", err)
 		}
+		missingPolicy := r
+		missingPolicy.Policy = Policy{}
+		if err := missingPolicy.RunWithPublisher(t.Context(), pool, noopPublish); !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("missing policy = %v, want jobs.ErrRegistry", err)
+		}
 		if err := r.RunWithPublisher(t.Context(), nil, noopPublish); !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("nil pool = %v, want jobs.ErrRegistry", err)
 		}
