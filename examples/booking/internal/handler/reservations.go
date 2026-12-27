@@ -194,7 +194,7 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	}
 	switch {
 	case errors.Is(err, ErrInvalidCursor):
-		web.InvalidCursor(w)
+		web.WriteProblem(w, http.StatusBadRequest, "invalid_cursor", "Restart from the first page")
 	case errors.Is(err, identity.ErrInvalid):
 		web.Problem(w, http.StatusUnauthorized)
 	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, svc.ErrRoomDenied):

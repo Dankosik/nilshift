@@ -104,5 +104,5 @@ func (s Site) server(c service.Server, cfg browser.Config, trust *identity.Trust
 	if err := s.Mount(mux, pool, c); err != nil {
 		return nil, err
 	}
-	return web.New(c, auth.Handler(mux), append(options, web.WithNoStore())...)
+	return web.New(c, auth.Handler(mux), options...)
 }

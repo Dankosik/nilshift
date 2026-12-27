@@ -51,7 +51,7 @@ func Mount(c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) (*we
 	}
 	mux := http.NewServeMux()
 	register(mux, c, paymentSvc, actor)
-	return web.New(web.LocalServer(c), mux, web.WithNoStore(), web.WithReady(paymentSvc.Ready))
+	return web.New(web.LocalServer(c), mux, web.WithReady(paymentSvc.Ready))
 }
 
 func register(mux *http.ServeMux, c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) {
