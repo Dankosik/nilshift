@@ -86,6 +86,7 @@ func invitationPlatform() []string {
 	return []string{
 		"endpoint", "regfile", "service", "secretfile", "tlsroots", "telemetry", "web",
 		"bearerapi", "bearerhttp", "proc", "pgapi", "postgres", "idempotency", "identity/bearer",
+		"internal/httpassembly", "managedhttp", "peer",
 	}
 }
 
@@ -102,7 +103,7 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 		platform = append(platform, "httpclient", "jobs", "mail", "mailjob", "worker")
 	case "events":
 		product = append(product, "events/cmd/api", "events/cmd/migrate", "events/api", "events/contract", "events/producer", "events/migrations")
-		platform = append(platform, "event", "outbox/record", "jobs/enqueue", "jobs/migrate")
+		platform = append(platform, "event", "outbox/record", "outbox/outboxjob", "jobs/enqueue", "jobs/migrate")
 		files = append(files, "events/buf.gen.yaml", "events/migrations.go", "events/verify.sql")
 	}
 	copyInvitationSources(t, l.root, l.checkout, platform, product, files)

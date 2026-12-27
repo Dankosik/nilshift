@@ -20,17 +20,19 @@ func TestDelegationAdoption(t *testing.T) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "dev/generate/bearer.tmpl"} {
 		write(t, dir+"/"+file, read(t, root+"/"+file))
 	}
-	copyInstrumentation(t, root, dir)
-	for _, pkg := range []string{"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "peer", "postgres", "proc", "idempotency", "identity/bearer", "delegation"} {
+	for _, pkg := range []string{"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "peer", "postgres", "proc", "idempotency", "identity/bearer", "delegation",
+		"telemetry", "internal/httpassembly", "managedhttp", "bearerhttp", "peerapi", "peerclient", "pgpeer", "pgrpc"} {
 		check(t, os.CopyFS(dir+"/internal/platform/"+pkg, os.DirFS(root+"/internal/platform/"+pkg)))
 	}
 	for _, tree := range []string{
 		"invitations/api",
 		"invitations/notice",
+		"invitations/internal/access",
 		"invitations/internal/svc",
 		"invitations/migrations",
 		"invitations/rpc",
 		"booking/api",
+		"booking/internal/access",
 		"booking/internal/svc",
 		"booking/schema/migrations",
 		"booking/rpc",

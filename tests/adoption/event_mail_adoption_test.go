@@ -31,8 +31,8 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 	dir := t.TempDir()
 	binDir := t.TempDir()
 	platform := append(invitationPlatform(),
-		"event", "outbox/record", "outbox/relay",
-		"httpclient", "inbox/consume", "inbox/runner", "inboxmail", "jetstream", "jobs", "mail", "peer",
+		"event", "outbox/record", "outbox/outboxjob", "outbox/relay",
+		"httpclient", "inbox/consume", "inbox/runner", "inboxmail", "jetstream", "jobs", "mail",
 		"peerapi", "pgpeer", "resendremote", "worker",
 	)
 	product := []string{

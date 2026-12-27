@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	"example.com/backend/examples/payments/stripe/webhook"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
+	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/stripe"
 )
@@ -23,8 +23,11 @@ func TestWebhookBudgetBeforePostgres(t *testing.T) {
 		t.Fatalf("no time for ingestion: %v", err)
 	}
 	c.TimeoutMillis++
-	if err := webhook.Run(t.Context(), c); !errors.Is(err, postgres.ErrConfig) {
+	if err := c.Validate(); err != nil {
 		t.Fatalf("positive ingestion window: %v", err)
+	}
+	if err := webhook.Run(t.Context(), c); !errors.Is(err, web.ErrConfig) {
+		t.Fatalf("expected TLS preparation before network access: %v", err)
 	}
 }
 

@@ -27,6 +27,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -938,7 +939,7 @@ func (w *warehouse) testReadOnlyDecisionReplay(t *testing.T, tenant uuid.UUID, a
 func mountHTTP(t *testing.T, store stock.Store, authenticate handler.Authenticate) http.HandlerFunc {
 	t.Helper()
 	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 8, MaxBytes: 4096, TimeoutMillis: 2000}
-	server, err := handler.New(cfg.Server(), store, authenticate)
+	server, err := handler.New(web.LocalServer(cfg), store, authenticate)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,12 +15,13 @@ import (
 	"example.com/backend/examples/inventory/internal/stock"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/web"
 )
 
 func mount(t *testing.T, auth handler.Authenticate) http.HandlerFunc {
 	t.Helper()
 	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 8, MaxBytes: 4096, TimeoutMillis: 2000}
-	server, err := handler.New(cfg.Server(), stock.Store{
+	server, err := handler.New(web.LocalServer(cfg), stock.Store{
 		Authorize: func(context.Context, idempotency.RowQuerier, stock.Actor, stock.Action, stock.Reservation) error {
 			return nil
 		},
