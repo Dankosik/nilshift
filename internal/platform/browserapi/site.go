@@ -31,13 +31,17 @@ type Site struct {
 }
 
 func (s Site) Main(opts Options) {
-	pgapi.Command(opts.Owner, func(ctx context.Context, c Config) error { return s.Run(ctx, opts, c) })
+	pgapi.Command(opts.Owner, func(ctx context.Context, c Config) error { return s.run(ctx, opts, c) })
 }
 
 func (s Site) Run(ctx context.Context, opts Options, c Config) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
+	return s.run(ctx, opts, c)
+}
+
+func (s Site) run(ctx context.Context, opts Options, c Config) error {
 	cfg, err := c.loadSessionConfig()
 	if err != nil {
 		return err

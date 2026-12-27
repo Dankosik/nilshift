@@ -68,7 +68,7 @@ func (s *Server) Handler(protected http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if spec, matched, valid := matchAuthRoute(r, authRoutes, s.origin); matched {
+		if spec, matched, valid := matchAuthRoute(r, authRoutes, s.settings.Origin); matched {
 			if !valid {
 				reject(w, r, "route", http.StatusBadRequest)
 				return
@@ -149,7 +149,7 @@ func (s *Server) checkCSRF(w http.ResponseWriter, r *http.Request, action string
 	}
 	sfs, orig := r.Header.Values("Sec-Fetch-Site"), r.Header.Values("Origin")
 	if len(sfs) > 1 || len(orig) > 1 || (len(sfs) == 0 && len(orig) == 0) ||
-		(len(orig) == 1 && orig[0] != s.origin) ||
+		(len(orig) == 1 && orig[0] != s.settings.Origin) ||
 		(len(sfs) == 1 && sfs[0] != "same-origin" && sfs[0] != "none") {
 		reject(w, r, action, http.StatusForbidden)
 		return false
@@ -215,7 +215,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		reject(w, r, "callback", http.StatusBadRequest)
 		return
 	}
-	exchangeCtx, cancel := context.WithTimeout(ctx, s.tokenTimeout)
+	exchangeCtx, cancel := context.WithTimeout(ctx, s.settings.TokenTimeout)
 	defer cancel()
 	oauthCfg := s.oauthConfig(ep)
 	token, err := oauthCfg.Exchange(context.WithValue(exchangeCtx, oauth2.HTTPClient, s.client), authorizationCode, oauth2.VerifierOption(st.Verifier))
@@ -259,14 +259,14 @@ func (s *Server) verifyCallbackTokens(w http.ResponseWriter, r *http.Request, to
 		return identity.Principal{}, false
 	}
 	principal, err := s.trust.VerifyLoginID(ctx, idToken, identity.IDBinding{
-		ClientID: s.profile.ClientID, Nonce: nonce, AccessToken: token.AccessToken,
+		ClientID: s.settings.ClientID, Nonce: nonce, AccessToken: token.AccessToken,
 	})
 	if err != nil {
 		rejectErr(w, r, "id_token", err)
 		return identity.Principal{}, false
 	}
-	if s.scope != "" {
-		access, err := s.trust.Access(ctx, token.AccessToken, s.profile)
+	if s.settings.Scope != "" {
+		access, err := s.trust.Access(ctx, token.AccessToken, s.settings.Profile)
 		if err != nil {
 			rejectErr(w, r, "access_token", err)
 			return identity.Principal{}, false
@@ -275,7 +275,7 @@ func (s *Server) verifyCallbackTokens(w http.ResponseWriter, r *http.Request, to
 			reject(w, r, "callback", http.StatusBadRequest)
 			return identity.Principal{}, false
 		}
-		if !access.HasScope(s.scope) {
+		if !access.HasScope(s.settings.Scope) {
 			reject(w, r, "scope", http.StatusForbidden)
 			return identity.Principal{}, false
 		}
@@ -285,13 +285,13 @@ func (s *Server) verifyCallbackTokens(w http.ResponseWriter, r *http.Request, to
 
 func (s *Server) oauthConfig(ep identity.Endpoints) oauth2.Config {
 	scopes := []string{"openid"}
-	if s.scope != "" {
-		scopes = append(scopes, s.scope)
+	if s.settings.Scope != "" {
+		scopes = append(scopes, s.settings.Scope)
 	}
 	return oauth2.Config{
-		ClientID:     s.profile.ClientID,
+		ClientID:     s.settings.ClientID,
 		ClientSecret: s.clientSecret,
-		RedirectURL:  s.origin + callbackPath,
+		RedirectURL:  s.settings.Origin + callbackPath,
 		Scopes:       scopes,
 		Endpoint: oauth2.Endpoint{
 			AuthURL:   ep.AuthURL,
@@ -351,8 +351,8 @@ func (s *Server) logoutSSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	params := url.Values{
-		"client_id":                {s.profile.ClientID},
-		"post_logout_redirect_uri": {s.origin + signedOutPath},
+		"client_id":                {s.settings.ClientID},
+		"post_logout_redirect_uri": {s.settings.Origin + signedOutPath},
 		"state":                    {state},
 	}
 	w.Header().Set("Location", ep.EndSessionURL+"?"+params.Encode())
@@ -398,7 +398,7 @@ func (s *Server) backchannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	principal, err := s.trust.VerifyLogout(ctx, logoutToken, s.profile.ClientID)
+	principal, err := s.trust.VerifyLogout(ctx, logoutToken, s.settings.ClientID)
 	if err == nil {
 		err = s.revokeSID(ctx, principal)
 	}

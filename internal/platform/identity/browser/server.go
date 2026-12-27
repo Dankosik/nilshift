@@ -57,13 +57,7 @@ func (Config) GoString() string     { return "browser.Config{[redacted]}" }
 func (Config) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 type Server struct {
-	origin       string
-	profile      identity.Profile
-	scope        string
-	idleTTL      time.Duration
-	absoluteTTL  time.Duration
-	attemptTTL   time.Duration
-	tokenTimeout time.Duration
+	settings     SessionSettings
 	trust        *identity.Trust
 	pool         *pgxpool.Pool
 	accounts     Accounts
@@ -97,10 +91,8 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 		return nil, err
 	}
 	return &Server{
-		origin: cfg.Origin, profile: cfg.Profile, scope: cfg.Scope,
-		idleTTL: cfg.IdleTTL, absoluteTTL: cfg.AbsoluteTTL,
-		attemptTTL: cfg.AttemptTTL, tokenTimeout: cfg.TokenTimeout,
-		trust: trust, pool: pool, accounts: accounts,
+		settings: cfg.SessionSettings,
+		trust:    trust, pool: pool, accounts: accounts,
 		clientSecret: cfg.ClientSecret, aeads: aeads, client: trust.Client(0),
 		aad: []byte(trust.Issuer() + "\x00" + cfg.ClientID + "\x00" + cfg.Origin),
 	}, nil
