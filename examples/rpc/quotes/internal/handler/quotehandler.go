@@ -5,10 +5,10 @@ import (
 	"errors"
 	"net/http"
 
+	"example.com/backend/examples/rpc/gen/ratesv1"
 	"example.com/backend/examples/rpc/quotes/internal/api"
 	"example.com/backend/examples/rpc/quotes/internal/clients"
 	"example.com/backend/examples/rpc/quotes/internal/logic"
-	"example.com/backend/examples/rpc/quotes/internal/svc"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -17,10 +17,10 @@ type server struct {
 	quotes   logic.QuoteLogic
 }
 
-func Mount(mux *http.ServeMux, svcCtx *svc.ServiceContext) {
-	rates := clients.Rates{Client: svcCtx.Rates}
+func Mount(mux *http.ServeMux, maxBytes int64, client ratesv1.RatesServiceClient) {
+	rates := clients.Rates{Client: client}
 	s := &server{
-		maxBytes: svcCtx.Config.MaxBytes,
+		maxBytes: maxBytes,
 		quotes:   logic.QuoteLogic{LookupRate: rates.LookupRate},
 	}
 	api.HandlerWithOptions(s, api.StdHTTPServerOptions{

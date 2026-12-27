@@ -1,10 +1,13 @@
 package config
 
-import "example.com/backend/internal/platform/service"
+import (
+	"example.com/backend/internal/platform/managedhttp"
+	"example.com/backend/internal/platform/service"
+)
 
 type Config struct {
-	service.LocalConfig `yaml:",inline"`
-	Peers               struct {
+	managedhttp.Config `yaml:",inline"`
+	Peers              struct {
 		Rates service.Peer `yaml:"Rates"`
 	} `yaml:"Peers"`
 }

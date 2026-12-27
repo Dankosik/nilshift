@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -13,15 +12,15 @@ import (
 	"example.com/backend/examples/rpc/calculations/internal/logic"
 	"example.com/backend/examples/rpc/gen/catalogv1"
 	"example.com/backend/examples/rpc/gen/ratesv1"
-	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/managedhttp"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
 type config struct {
-	service.LocalConfig `yaml:",inline"`
-	Peers               struct {
+	managedhttp.Config `yaml:",inline"`
+	Peers              struct {
 		Rates   service.Peer `yaml:"Rates"`
 		Catalog service.Peer `yaml:"Catalog"`
 	} `yaml:"Peers"`
@@ -35,33 +34,8 @@ func (c config) Validate() error {
 }
 
 type serviceContext struct {
-	Rates          ratesv1.RatesServiceClient
-	Catalog        catalogv1.CatalogServiceClient
-	rates, catalog *grpc.ClientConn
-}
-
-func (s *serviceContext) connect(c config) error {
-	caller := rpcclient.Caller{ListenOn: c.ListenOn, TimeoutMillis: c.TimeoutMillis, MaxBytes: c.MaxBytes}
-	var err error
-	s.rates, err = rpcclient.ConnectLocal("rates", caller, c.Peers.Rates)
-	if err != nil {
-		return err
-	}
-	s.catalog, err = rpcclient.ConnectLocal("catalog", caller, c.Peers.Catalog)
-	if err != nil {
-		return errors.Join(err, s.rates.Close())
-	}
-	s.Rates = ratesv1.NewRatesServiceClient(s.rates)
-	s.Catalog = catalogv1.NewCatalogServiceClient(s.catalog)
-	return nil
-}
-
-func (s *serviceContext) close() error {
-	return errors.Join(s.catalog.Close(), s.rates.Close())
-}
-
-func (s *serviceContext) ready(ctx context.Context) bool {
-	return rpcclient.Ready(ctx, s.rates)
+	Rates   ratesv1.RatesServiceClient
+	Catalog catalogv1.CatalogServiceClient
 }
 
 func (s *serviceContext) rate(ctx context.Context, tier string) (int64, error) {
