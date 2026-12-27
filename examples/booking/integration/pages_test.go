@@ -13,6 +13,7 @@ import (
 	"time"
 	"uuid"
 
+	"example.com/backend/examples/booking/internal/access"
 	"example.com/backend/examples/booking/internal/handler"
 	"example.com/backend/examples/booking/internal/ownerapi"
 	"example.com/backend/examples/booking/internal/pages"
@@ -156,7 +157,7 @@ func TestBookingReservationPages(t *testing.T) {
 
 	t.Run("IssueFailure", func(t *testing.T) {
 		store := svc.Reservations{Pool: o.owner}
-		auth, err := identity.Bearer(o.trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, svc.ScopeRead)
+		auth, err := identity.Bearer(o.trust, identity.Profile{ClientID: "booking-web", Audience: "booking-api"}, access.ScopeRead)
 		check(t, err)
 		mux := http.NewServeMux()
 		handler.Mount(mux, &svc.ServiceContext{

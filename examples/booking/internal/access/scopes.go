@@ -1,4 +1,4 @@
-package svc
+package access
 
 const (
 	ScopeRead  = "booking.read"

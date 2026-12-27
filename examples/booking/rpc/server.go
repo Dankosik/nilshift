@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"example.com/backend/examples/booking/internal/access"
 	"example.com/backend/examples/booking/internal/svc"
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	"example.com/backend/internal/platform/delegation"
@@ -141,7 +142,7 @@ func (h *Handler) authorizeStaff(ctx context.Context, required []string) (svc.St
 }
 
 func (h *Handler) CreateReservation(ctx context.Context, req *bookingv1.CreateReservationRequest) (*bookingv1.CreateReservationResponse, error) {
-	member, err := h.authorizeStaff(ctx, svc.CreateScopes())
+	member, err := h.authorizeStaff(ctx, access.CreateScopes())
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +159,7 @@ func (h *Handler) CreateReservation(ctx context.Context, req *bookingv1.CreateRe
 }
 
 func (h *Handler) GetReservation(ctx context.Context, req *bookingv1.GetReservationRequest) (*bookingv1.GetReservationResponse, error) {
-	member, err := h.authorizeStaff(ctx, svc.ReadScopes())
+	member, err := h.authorizeStaff(ctx, access.ReadScopes())
 	if err != nil {
 		return nil, err
 	}

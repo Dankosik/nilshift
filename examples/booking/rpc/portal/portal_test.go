@@ -3,6 +3,7 @@ package portal_test
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	bookingportal "example.com/backend/examples/booking/rpc/portal"
+	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/identity/bearer"
@@ -24,6 +26,7 @@ import (
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -77,7 +80,8 @@ func TestBookingPortalValidation(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test")
 	tlsFiles := peertest.TLSFiles(dir, "server")
 	serverTLS := web.TLS{CertFile: tlsFiles.CertFile, KeyFile: tlsFiles.KeyFile}
-	cfg := bookingportal.Config{
+	profile := bookingportal.Profile()
+	cfg := bearerhttp.Config{
 		Server:  service.Server{ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
 		TLS:     serverTLS,
 		Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
@@ -87,14 +91,6 @@ func TestBookingPortalValidation(t *testing.T) {
 		Caller: rpcclient.Caller{ListenOn: cfg.Server.ListenOn, TimeoutMillis: cfg.Server.TimeoutMillis, MaxBytes: cfg.Server.MaxBytes},
 		Peer:   rpcclient.Target{Target: "127.0.0.1:8445", TimeoutMillis: 601},
 	}
-	for _, timeout := range []int64{599, 600} {
-		short := dest
-		short.Peer.TimeoutMillis = timeout
-		if target, conn, err := bookingportal.OpenTarget(ex, short, bookingv1.NewBookingServiceClient); err == nil || conn != nil || target != nil {
-			t.Fatalf("portal opened an RPC target with %d ms and no time for a reservation write", timeout)
-		}
-	}
-
 	var (
 		rpcErr     error
 		rpcReply   *bookingv1.CreateReservationResponse
@@ -121,27 +117,32 @@ func TestBookingPortalValidation(t *testing.T) {
 			return getReply, getErr
 		},
 	}
-	target, conn, err := bookingportal.OpenTarget(ex, dest, func(grpc.ClientConnInterface) bookingv1.BookingServiceClient { return client })
+	target, conn, err := unary.Open(ex, dest, func(grpc.ClientConnInterface) bookingv1.BookingServiceClient { return client })
 	if err != nil {
 		t.Fatalf("portal rejected an RPC budget above the write reserve: %v", err)
 	}
 	defer conn.Close()
-	if _, err := bookingportal.Mount(t.Context(), cfg, trust, new(unary.Target[bookingv1.BookingServiceClient])); err == nil {
-		t.Fatal("portal accepted an unbound target")
-	}
-	for _, timeout := range []int64{649, 650} {
-		short := cfg
-		short.Server.TimeoutMillis = timeout
-		if _, err := bookingportal.Mount(t.Context(), short, trust, target); err == nil {
-			t.Errorf("portal accepted %d ms without time for a reservation write", timeout)
+	for _, tc := range []struct{ incoming, rpc int64 }{{650, 601}, {2000, 600}, {1000, 951}} {
+		invalid, peer := cfg, dest
+		invalid.Server.TimeoutMillis = tc.incoming
+		peer.Peer.TimeoutMillis = tc.rpc
+		err := profile.Run(t.Context(), invalid, delegation.ExchangerConfig{}, peer)
+		if detail, ok := configerr.Details(err); !ok || detail.Field != "TimeoutMillis" {
+			t.Fatalf("invalid timeout %+v gave %v", tc, err)
 		}
 	}
 	boundary := cfg
 	boundary.Server.TimeoutMillis = 651
-	if _, err := bookingportal.Mount(t.Context(), boundary, trust, target); err != nil {
-		t.Fatalf("portal rejected a budget above the write reserve: %v", err)
+	if err := profile.Run(t.Context(), boundary, delegation.ExchangerConfig{}, dest); !errors.Is(err, identity.ErrConfig) {
+		t.Fatalf("valid timeouts rejected before checking issuer: %v", err)
 	}
-	srv, err := bookingportal.Mount(t.Context(), cfg, trust, target)
+	auth, err := identity.Bearer(trust, cfg.Profile, profile.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	profile.Mount(mux, target, cfg.Server.MaxBytes)
+	srv, err := web.NewWithAuth(t.Context(), cfg.Server, mux, auth, func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, web.WithTLS(cfg.TLS))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +173,28 @@ func TestBookingPortalValidation(t *testing.T) {
 	}
 
 	key := `"` + uuid.New().String() + `"`
+	for _, suffix := range []string{"?", "?invalid=1"} {
+		body := strings.NewReader("{")
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/reservations"+suffix, body)
+		req.Header.Set("Authorization", "Bearer "+fullTok)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		result := httptest.NewRecorder()
+		srv.ServeHTTP(result, req)
+		if result.Code != 400 || body.Len() != 1 {
+			t.Fatalf("unexpected query %q: HTTP %d unread %d", suffix, result.Code, body.Len())
+		}
+	}
+	for path, want := range map[string]int{"/v1/reservations": 405, "/v1/reservations/count": 400, "/v1/reservations/30000000-0000-4000-8000-000000000001?": 400} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+fullTok)
+		result := httptest.NewRecorder()
+		srv.ServeHTTP(result, req)
+		if result.Code != want {
+			t.Fatalf("unexpected GET %s: HTTP %d", path, result.Code)
+		}
+	}
+
 	badBody := strings.NewReader("{")
 	badReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/reservations", badBody)
 	badReq.Header.Set("Authorization", "Bearer "+readTok)
@@ -253,7 +276,8 @@ func TestBookingPortalValidation(t *testing.T) {
 		wantHTTP int
 		wantCode string
 	}{
-		{"invalid_id", &bookingv1.CreateReservationResponse{Id: new("not-a-uuid")}, nil, nil, http.StatusBadGateway, "invalid_reply"},
+		{"invalid_id", &bookingv1.CreateReservationResponse{Id: new("not-a-uuid")}, nil, nil, http.StatusInternalServerError, "outcome_unknown"},
+		{"mismatch", nil, status.Error(codes.FailedPrecondition, "mismatch"), nil, http.StatusUnprocessableEntity, "idempotency_payload_mismatch"},
 		{"occupied", nil, status.Error(codes.AlreadyExists, "AlreadyExists"), nil, http.StatusConflict, "conflict"},
 		{"unavailable_uncommitted", nil, status.Error(codes.Unavailable, "Unavailable"), metadata.Pairs("write-outcome", "uncommitted"), http.StatusServiceUnavailable, "dependency_unavailable"},
 		{"unavailable_without_trailer", nil, status.Error(codes.Unavailable, "Unavailable"), nil, http.StatusInternalServerError, "outcome_unknown"},

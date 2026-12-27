@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"example.com/backend/examples/booking/internal/access"
 	"example.com/backend/examples/booking/internal/api"
 	"example.com/backend/examples/booking/internal/ownerapi"
 	"example.com/backend/examples/booking/internal/svc"
@@ -31,12 +32,12 @@ type server struct {
 }
 
 func Mount(mux *http.ServeMux, s *svc.ServiceContext, list List) {
-	reads := staffPolicy(s, svc.ReadScopes())
+	reads := staffPolicy(s, access.ReadScopes())
 	srv := &server{
 		svc:              s,
 		list:             list,
 		requireReadStaff: reads.RequireActor,
-		writes:           staffPolicy(s, svc.CreateScopes()),
+		writes:           staffPolicy(s, access.CreateScopes()),
 	}
 	routes := api.ServerInterfaceWrapper{
 		Handler:          srv,
