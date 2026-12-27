@@ -113,12 +113,6 @@ func TestPaymentsSettlementMode(t *testing.T) {
 				}
 			}
 			apply(opts, 0)
-			tag, err := db.Exec(ctx, `DELETE FROM migrations.applied_checksums
-						WHERE version=(SELECT max(version_id) FROM migrations.goose_db_version)`)
-			check(t, err)
-			if tag.RowsAffected() != 1 {
-				t.Fatal("expected one interrupted checksum write")
-			}
 			other := tc.opposite
 			other.Config = opts.Config
 			if n, err := migrate.Run(ctx, other); n != 0 || !errors.Is(err, migrate.ErrHistory) {

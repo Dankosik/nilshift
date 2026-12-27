@@ -7,10 +7,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"example.com/backend/internal/platform/internal/httpassembly"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -42,13 +42,11 @@ func startupCause(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "startup_timeout"
 	}
-	if diagnostic, ok := configerr.Diagnostic(err); ok {
+	if diagnostic, ok := httpassembly.StartupCause(err); ok {
 		return diagnostic
 	}
-	for _, known := range []error{postgres.ErrTarget, web.ErrTrust, web.ErrListen, proc.ErrAssembly, proc.ErrRegistration} {
-		if errors.Is(err, known) {
-			return known.Error()
-		}
+	if errors.Is(err, postgres.ErrTarget) {
+		return postgres.ErrTarget.Error()
 	}
 	switch kind, _ := postgres.Classify(context.Background(), err); kind {
 	case postgres.Timeout:

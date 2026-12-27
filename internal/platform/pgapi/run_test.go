@@ -3,6 +3,7 @@ package pgapi_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"testing"
 	"time"
@@ -23,12 +24,21 @@ func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
 	opts := pgapi.Options{
-		Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second,
+		Role: pgapi.App, Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second,
 		Postgres: fix.Config("orders", "orders_app"),
+	}
+	missing := opts
+	missing.Role = ""
+	err := pgapi.RunPrepared(t.Context(), missing, func(*proc.Scope) (pgapi.BuildServer, error) {
+		t.Fatal("prepared dependencies without an explicit database role")
+		return nil, nil
+	})
+	if !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("missing role = %v", err)
 	}
 	bad := opts
 	bad.Postgres.PasswordFile = ""
-	err := pgapi.RunPrepared(t.Context(), bad, func(*proc.Scope) (pgapi.BuildServer, error) {
+	err = pgapi.RunPrepared(t.Context(), bad, func(*proc.Scope) (pgapi.BuildServer, error) {
 		t.Fatal("prepared server before validating pool configuration")
 		return nil, nil
 	})
@@ -84,7 +94,7 @@ func TestRunUnwindsPartialStartup(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
 	opts := pgapi.Options{
-		Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second,
+		Role: pgapi.App, Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second,
 		Postgres: fix.Config("orders", "orders_app"),
 	}
 	var pool *pgxpool.Pool
@@ -122,8 +132,37 @@ func TestRunUnwindsPartialStartup(t *testing.T) {
 		cancel()
 		return mount(startup, p, life)
 	})
-	if !errors.Is(err, context.Canceled) || errors.Is(err, web.ErrTrust) || released != 2 || !postgrestest.IsClosedPool(t.Context(), pool) {
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, web.ErrTrust) || released != 2 || !postgrestest.IsClosedPool(t.Context(), pool) {
 		t.Fatalf("canceled startup = %v, released %d times", err, released)
+	}
+	if phase, cause := pgapi.Failure(err); phase != "startup" || cause != "startup_canceled" {
+		t.Fatalf("canceled startup reported as %s %s", phase, cause)
+	}
+}
+
+func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
+	oteltest.IsolateGlobals(t)
+	profile := pgapi.Profile{Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second, Role: pgapi.App}
+	cfg := pgapi.LocalConfig{
+		Profile: "local", ListenOn: "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2,
+		Postgres: postgrestest.WriteFixture(t, "app-pass-canary\n").Config("orders", "orders_app"),
+	}
+	denied := errors.New("access denied")
+	for _, tc := range []struct {
+		check func(context.Context) error
+		want  error
+	}{
+		{nil, proc.ErrRegistration},
+		{func(context.Context) error { return denied }, denied},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		err := pgapi.RunLocal(ctx, profile, cfg, func(context.Context, *http.ServeMux, *pgxpool.Pool, pgapi.LocalConfig, *proc.Scope) (func(context.Context) error, error) {
+			return tc.check, nil
+		})
+		cancel()
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("access check = %v, want %v", err, tc.want)
+		}
 	}
 }
 
@@ -139,7 +178,7 @@ func TestCleanupSharesOneDeadline(t *testing.T) {
 	defer func() { os.Stderr = stderr }()
 	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
 	opts := pgapi.Options{
-		Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second,
+		Role: pgapi.App, Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second,
 		Postgres: fix.Config("orders", "orders_app"),
 	}
 	release := make(chan struct{})

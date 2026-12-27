@@ -141,12 +141,7 @@ func (s *Scope) CheckAccess(ctx context.Context) error {
 	if !sealed {
 		return ErrAssembly
 	}
-	select {
-	case <-r.stopping:
-		return context.Canceled
-	default:
-		return r.CheckAccess(ctx)
-	}
+	return r.CheckAccess(ctx)
 }
 
 func (r *Resources) Stop() {
@@ -155,11 +150,23 @@ func (r *Resources) Stop() {
 
 func (r *Resources) CheckAccess(ctx context.Context) error {
 	for _, check := range r.checks {
+		if err := r.accessErr(ctx); err != nil {
+			return err
+		}
 		if err := check(ctx); err != nil {
 			return err
 		}
 	}
-	return ctx.Err()
+	return r.accessErr(ctx)
+}
+
+func (r *Resources) accessErr(ctx context.Context) error {
+	select {
+	case <-r.stopping:
+		return context.Canceled
+	default:
+		return ctx.Err()
+	}
 }
 
 func (r *Resources) Close(ctx context.Context) error {

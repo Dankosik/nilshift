@@ -26,6 +26,10 @@ Expand with a short, atomic change that includes the necessary grants. Keep the 
 
 Choose the schema checks and grant checks together for the selected process roles. The profile verifies the live database even when no migration is pending. The product still owns the ordered SQL snapshots and their release.
 
+Validate migration syntax with the same engine that applies it. Keep repository policy separate from parsing. A release must match the recorded prefix of applied files, including names and checksums. Missing evidence requires operator recovery before the release can proceed.
+
+Check the columns used by readers and writers, their types, and the constraints that protect stored data. Session and inbox writes name their columns, so their checks allow additional nullable columns and different physical column order. Table-wide grants also cover new columns. Review access to any added data during expansion.
+
 Copy each selected platform schema or grant as a complete, newly numbered service migration at assembly time. Commit that snapshot and embed it in the migrator. This keeps the plan and the checksum ledger on the same files, with no second version registry or dependency on a later platform release. Keep a single service sequence across all inputs. Install tables before their grants and enable the River migration hook before granting queue access.
 
 Select producer rights explicitly. A local mail worker reads and updates deliveries created by the application. An event subscriber that creates deliveries also needs permission to insert them. Pair the selected rights with the matching platform privilege checks and the service's own schema checks on every run. When a table already exists, retain its original migration, adopt checks directly and append only the necessary corrections. Never replay a creation script or regenerate a historical snapshot.

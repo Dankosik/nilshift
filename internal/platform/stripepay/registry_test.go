@@ -28,9 +28,9 @@ func TestSettlementChecksAccessBeforePublication(t *testing.T) {
 
 func TestPrepareRestrictedKeysBeforeDatabase(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "credential")
-	writer := stripepay.WorkerCommand(payworker.LocalSettlement())
-	reader := stripepay.ReconcileCommand(payworker.LocalSettlement())
-	notice := stripenotice.Command(payworker.LocalSettlement())
+	writer := stripepay.WorkerCommand(payworker.LocalSettlement(), nil)
+	reader := stripepay.ReconcileCommand(payworker.LocalSettlement(), nil)
+	notice := stripenotice.Command(payworker.LocalSettlement(), nil)
 	execute := stripepay.WorkerConfig{AccountID: "acct_shop", WriteKeyFile: file}
 	inquire := stripepay.ReconcileConfig{AccountID: "acct_shop", ReadKeyFile: file}
 	for _, key := range []string{"rk_test_valid", "rk_live_denied", "sk_test_excessive"} {

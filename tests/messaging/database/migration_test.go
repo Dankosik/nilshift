@@ -249,23 +249,34 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 		t.Fatalf("deleted applied migration got %v, want ErrHistory", err)
 	}
 
-	sql(t, admin, "DROP TABLE migrations.applied_checksums")
-	assert(t, admin, "SELECT to_regclass('migrations.applied_checksums') IS NULL AND to_regclass('migrations.goose_db_version') IS NOT NULL")
 	withThird := baseFS()
 	mig3 := "-- +goose Up\nCREATE TABLE app.third(id bigint PRIMARY KEY);\n"
 	withThird["00003_third.sql"] = &fstest.MapFile{Data: []byte(mig3)}
-	applied, err = migrate.Run(t.Context(), opts(withThird))
-	if applied != 1 || err != nil {
-		t.Fatalf("backfill from goose_db_version without applied_checksums: applied=%d err=%v, want applied=1 err=nil", applied, err)
+	sql(t, admin, "INSERT INTO migrations.applied_checksums(version, filename, sha256) VALUES (3,'00003_third.sql','orphan')")
+	if n, err := migrate.Run(t.Context(), opts(withThird)); n != 0 || !errors.Is(err, migrate.ErrHistory) {
+		t.Fatalf("checksum without applied version: applied=%d err=%v", n, err)
 	}
-	assert(t, admin, "SELECT array_agg(version ORDER BY version)=ARRAY[1,2,3]::bigint[] FROM migrations.applied_checksums")
-	tamperedAfterBackfill := fstest.MapFS{
-		"00001_initial.sql":   &fstest.MapFile{Data: []byte(mig1 + "-- tampered\n")},
-		"00002_secondary.sql": &fstest.MapFile{Data: []byte(mig2)},
-		"00003_third.sql":     &fstest.MapFile{Data: []byte(mig3)},
+	sql(t, admin, "DELETE FROM migrations.applied_checksums WHERE version=3")
+	sql(t, admin, "UPDATE migrations.goose_db_version SET is_applied=false WHERE version_id=2")
+	if n, err := migrate.Run(t.Context(), opts(withThird)); n != 0 || !errors.Is(err, migrate.ErrHistory) {
+		t.Fatalf("unapplied Goose version: applied=%d err=%v", n, err)
 	}
-	if _, err := migrate.Run(t.Context(), opts(tamperedAfterBackfill)); !errors.Is(err, migrate.ErrHistory) {
-		t.Fatalf("tampered migration after backfill got %v, want ErrHistory", err)
+	sql(t, admin, "UPDATE migrations.goose_db_version SET is_applied=true WHERE version_id=2")
+	sql(t, admin, "ALTER TABLE migrations.applied_checksums RENAME TO saved_checksums")
+	if n, err := migrate.Run(t.Context(), opts(withThird)); n != 0 || !errors.Is(err, migrate.ErrHistory) {
+		t.Fatalf("missing checksum table: applied=%d err=%v", n, err)
+	}
+	assert(t, admin, "SELECT to_regclass('app.third') IS NULL AND to_regclass('migrations.applied_checksums') IS NULL")
+	sql(t, admin, "ALTER TABLE migrations.saved_checksums RENAME TO applied_checksums")
+	sql(t, admin, "DELETE FROM migrations.applied_checksums WHERE version=2")
+	if n, err := migrate.Run(t.Context(), opts(withThird)); n != 0 || !errors.Is(err, migrate.ErrHistory) {
+		t.Fatalf("missing checksum row: applied=%d err=%v", n, err)
+	}
+	assert(t, admin, "SELECT to_regclass('app.third') IS NULL AND count(*)=1 FROM migrations.applied_checksums")
+	_, err = admin.Exec(t.Context(), "INSERT INTO migrations.applied_checksums (version,filename,sha256) VALUES (2,'00002_secondary.sql',$1)", sha256Hex([]byte(mig2)))
+	check(t, err)
+	if n, err := migrate.Run(t.Context(), opts(withThird)); n != 1 || err != nil {
+		t.Fatalf("restored history: applied=%d err=%v", n, err)
 	}
 
 	sql(t, admin, "INSERT INTO app.initial(id, code) VALUES (1, 'dup'), (2, 'dup')")
@@ -289,6 +300,16 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 		t.Fatalf("repaired concurrent unique index run: applied=%d err=%v, want applied=1 err=nil", applied, err)
 	}
 
+	withInvalidIdx["00005_revoke.sql"] = &fstest.MapFile{Data: []byte("-- +goose Up\nREVOKE SELECT ON migrations.goose_db_version FROM orders_migrator;\n")}
+	n, err := migrate.Run(t.Context(), opts(withInvalidIdx))
+	assert(t, admin, "SELECT max(version_id)=5 AND (SELECT max(version)=5 FROM migrations.applied_checksums) FROM migrations.goose_db_version")
+	if n != 1 || err == nil {
+		t.Fatalf("lost journal access after commit: applied=%d err=%v", n, err)
+	}
+	sql(t, admin, "GRANT SELECT ON migrations.goose_db_version TO orders_migrator")
+	if n, err := migrate.Run(t.Context(), opts(withInvalidIdx)); n != 0 || err != nil {
+		t.Fatalf("restored journal access: applied=%d err=%v", n, err)
+	}
 	sql(t, admin, "INSERT INTO migrations.goose_db_version(version_id, is_applied) VALUES (1, true)")
 	if n, err := migrate.Run(t.Context(), opts(withInvalidIdx)); n != 0 || !errors.Is(err, migrate.ErrHistory) {
 		t.Fatalf("duplicate Goose version: applied=%d err=%v, want ErrHistory", n, err)
@@ -470,6 +491,8 @@ func TestPlatformSnapshots(t *testing.T) {
 		sql(t, admin, "REVOKE "+drift+" FROM service_app")
 	}
 	for _, drift := range []struct{ breakSQL, repairSQL string }{
+		{"ALTER TABLE app.identity_sessions ALTER COLUMN sid DROP NOT NULL", "ALTER TABLE app.identity_sessions ALTER COLUMN sid SET NOT NULL"},
+		{"ALTER TABLE app.inbox RENAME COLUMN ce_source TO source", "ALTER TABLE app.inbox RENAME COLUMN source TO ce_source"},
 		{"ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT", "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at SET DEFAULT clock_timestamp()"},
 		{"ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey, ADD PRIMARY KEY (tenant_id, operation, idempotency_key)", "ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey, ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)"},
 		{"ALTER TABLE app.inbox DROP CONSTRAINT inbox_pkey, ADD PRIMARY KEY (event_id)", "ALTER TABLE app.inbox DROP CONSTRAINT inbox_pkey, ADD PRIMARY KEY (logical_consumer, event_id)"},
@@ -489,6 +512,7 @@ func TestPlatformSnapshots(t *testing.T) {
 		}
 		sql(t, admin, drift.repairSQL)
 	}
+	sql(t, admin, "ALTER TABLE app.identity_sessions ADD COLUMN device_label text")
 	if n, err := migrate.Run(t.Context(), o); n != 0 || err != nil {
 		t.Fatalf("repeat: applied=%d err=%v", n, err)
 	}

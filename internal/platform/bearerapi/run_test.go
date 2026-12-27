@@ -6,6 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +22,46 @@ import (
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
+
+type commandConfig struct {
+	bearerapi.Config `yaml:",inline"`
+}
+
+func (commandConfig) Validate() error {
+	_, err := os.Stdout.WriteString("validated\n")
+	return err
+}
+
+func TestCommandValidatesProductOnceBeforeOpeningPool(t *testing.T) {
+	if file := os.Getenv("BEARERAPI_TEST_CONFIG"); file != "" {
+		os.Args = []string{"orders", "-f", file}
+		bearerapi.Main(bearerapi.Options{Owner: "orders", ServiceName: "orders-api", Scope: "orders.read", StartupTimeout: time.Second},
+			func(*http.ServeMux, *pgxpool.Pool, commandConfig, *proc.Scope) (bearerapi.Checks, error) {
+				t.Fatal("mounted without database configuration")
+				return bearerapi.Checks{}, nil
+			})
+		return
+	}
+	file := filepath.Join(t.TempDir(), "orders.yaml")
+	const config = `ListenOn: 127.0.0.1:8443
+TimeoutMillis: 2000
+ShutdownWaitMillis: 5000
+MaxBytes: 4096
+MaxConcurrent: 8
+TLS: {CertFile: server.pem, KeyFile: server.key}
+Identity: {Issuer: "https://127.0.0.1:9443", CAFile: issuer.pem, ClientID: orders-web, Audience: orders-api}
+`
+	if err := os.WriteFile(file, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCommandValidatesProductOnceBeforeOpeningPool$")
+	cmd.Env = append(os.Environ(), "BEARERAPI_TEST_CONFIG="+file)
+	out, err := cmd.CombinedOutput()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 ||
+		!strings.HasPrefix(string(out), "validated\norders phase=startup outcome=failed cause=configuration_invalid component=postgres ") {
+		t.Fatalf("command returned %v, output %q", err, out)
+	}
+}
 
 func TestFailedAssemblyReleasesResources(t *testing.T) {
 	oteltest.IsolateGlobals(t)

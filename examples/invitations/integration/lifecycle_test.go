@@ -140,7 +140,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		var pool *pgxpool.Pool
 		wg.Go(func() {
 			done <- pgapi.Run(ctx, pgapi.Options{
-				Owner: "invitations", ServiceName: "invitations", Postgres: c.Postgres, StartupTimeout: time.Second,
+				Owner: "invitations", ServiceName: "invitations", Postgres: c.Postgres, StartupTimeout: time.Second, Role: pgapi.App,
 			}, func(_ context.Context, p *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
 				pool = p
 				t.Cleanup(pool.Close)
@@ -532,7 +532,7 @@ func refuseStartupFile(t *testing.T, bin string, cfg app.Config, cfgPath, cause 
 	}
 	code, exited := proc.ExitCode()
 	if err == nil || !exited || code != 1 || !strings.Contains(logs, "phase=startup outcome=failed cause="+cause+"\n") ||
-		strings.HasPrefix(cause, "configuration_invalid ") == strings.Contains(logs, "postgres_closed") || strings.Contains(logs, "users_done") {
+		strings.Contains(logs, "phase=stopping") || strings.Contains(logs, "phase=stopped") {
 		t.Fatalf("expected bounded startup failure %s, got err=%v exited=%t code=%d: %s", cause, err, exited, code, logs)
 	}
 }

@@ -85,7 +85,7 @@ func notesShutdownPhases(t *testing.T, logs string) []string {
 	for line := range strings.Lines(logs) {
 		if detail, ok := strings.CutPrefix(line, "notes phase="); ok {
 			phase, _, _ := strings.Cut(strings.TrimSpace(detail), " ")
-			if phase != "stopping" {
+			if phase == "stopping" || phase == "stopped" {
 				phases = append(phases, phase)
 			}
 			continue
@@ -96,8 +96,8 @@ func notesShutdownPhases(t *testing.T, logs string) []string {
 		if json.Unmarshal([]byte(line), &event) != nil {
 			continue
 		}
-		if len(phases) > 0 && (event.Msg == "http request" || event.Msg == "notes postgres") {
-			t.Fatal("a client was still in use during shutdown")
+		if slices.Contains(phases, "stopped") && (event.Msg == "http request" || event.Msg == "notes postgres") {
+			t.Fatal("a client was still in use after shutdown")
 		}
 	}
 	return phases
@@ -107,12 +107,12 @@ func verifyOrder(t *testing.T, logs string, forced bool) {
 	t.Helper()
 	phases := notesShutdownPhases(t, logs)
 	if forced {
-		if len(phases) > 0 {
+		if slices.Contains(phases, "stopped") {
 			t.Fatal("forced stop reported clean shutdown")
 		}
 		return
 	}
-	if !slices.Equal(phases, []string{"users_done", "resources_closed", "telemetry_stopped", "postgres_closed", "logger_closing"}) {
+	if !slices.Equal(phases, standardShutdownPhases) {
 		t.Fatalf("missing or out-of-order shutdown phases: %v", phases)
 	}
 }
