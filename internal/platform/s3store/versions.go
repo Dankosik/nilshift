@@ -52,10 +52,15 @@ func (s *Store) ListVersion(ctx context.Context, prefix string, after Version) (
 	if err != nil {
 		return VersionPage{}, versionError(err)
 	}
+	return parseVersionPage(out, prefix, after)
+}
+
+func parseVersionPage(out *s3.ListObjectVersionsOutput, prefix string, after Version) (VersionPage, error) {
 	if out.IsTruncated == nil || len(out.Versions)+len(out.DeleteMarkers) > 1 || len(out.CommonPrefixes) > 0 {
 		return VersionPage{}, ErrIntegrity
 	}
 	page := VersionPage{More: *out.IsTruncated}
+	next := Version{Key: aws.ToString(out.NextKeyMarker), VersionID: aws.ToString(out.NextVersionIdMarker)}
 	switch {
 	case len(out.DeleteMarkers) > 0:
 		v := out.DeleteMarkers[0]
@@ -65,7 +70,7 @@ func (s *Store) ListVersion(ctx context.Context, prefix string, after Version) (
 		v := out.Versions[0]
 		page.Version = Version{Key: aws.ToString(v.Key), VersionID: aws.ToString(v.VersionId)}
 	default:
-		if page.More || aws.ToString(out.NextKeyMarker) != "" || aws.ToString(out.NextVersionIdMarker) != "" {
+		if page.More || next != (Version{}) {
 			return VersionPage{}, ErrIntegrity
 		}
 		return page, nil
@@ -74,8 +79,7 @@ func (s *Store) ListVersion(ctx context.Context, prefix string, after Version) (
 	if !strings.HasPrefix(v.Key, prefix) || v.Key < after.Key || v == after || !strict.CleanBounded(v.Key, 1024) || !strict.CleanBounded(v.VersionID, 1024) {
 		return VersionPage{}, ErrIntegrity
 	}
-	next := Version{Key: aws.ToString(out.NextKeyMarker), VersionID: aws.ToString(out.NextVersionIdMarker)}
-	if page.More && next != v || !page.More && next != (Version{}) && next != v {
+	if next != v && (page.More || next != (Version{})) {
 		return VersionPage{}, ErrIntegrity
 	}
 	return page, nil

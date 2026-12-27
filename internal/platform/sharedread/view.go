@@ -85,12 +85,10 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	if v == nil || v.source == nil || !v.source.begin() {
 		return zero, ErrUnavailable
 	}
-	admitted, detached := false, false
+	release := v.source.end
 	defer func() {
-		if !admitted {
-			v.source.end()
-		} else if !detached {
-			v.finish(ctx)
+		if release != nil {
+			release()
 		}
 	}()
 	p := v.projection
@@ -102,7 +100,7 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	}
 	select {
 	case v.participants <- struct{}{}:
-		admitted = true
+		release = func() { v.finish(ctx) }
 	default:
 		reject(ctx, p.Name, "view_rejected")
 		return zero, ErrUnavailable
@@ -125,7 +123,7 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 		ch := v.load(raw, key, disposition) //nolint:contextcheck // Shared work has its own deadline and never inherits reader values.
 		select {
 		case <-ctx.Done():
-			detached = true
+			release = nil
 			go v.receive(ch) //nolint:contextcheck // A canceled reader must release its context before shared work ends.
 		case res := <-ch:
 			err = res.Err

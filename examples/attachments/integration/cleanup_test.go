@@ -407,10 +407,16 @@ func TestAttachmentCleanup(t *testing.T) {
 	})
 	t.Run("resume and wrap", func(t *testing.T) {
 		w := openCleanup(t, cfg)
-		report, err := w.Run(t.Context(), 2)
+		report, err := w.Run(t.Context(), 1)
+		check(t, err)
+		if report.Complete || report.LastComplete != nil || report.Pages != 1 || report.Deleted != 1 {
+			t.Fatal("deleting the first version must repeat the first page")
+		}
+		pgtest.AwaitSQL(t, db.admin, time.Second, time.Millisecond, `SELECT deleting AND completed_at IS NULL AND key_marker IS NULL AND version_marker IS NULL FROM app.attachment_scan`)
+		report, err = w.Run(t.Context(), 1)
 		check(t, err)
 		pgtest.AwaitSQL(t, db.admin, time.Second, time.Millisecond, `SELECT deleting AND completed_at IS NULL AND key_marker IS NOT NULL FROM app.attachment_scan`)
-		if report.Complete || report.Deleted != 1 {
+		if report.Complete || report.Pages != 1 || report.Deleted != 0 {
 			t.Fatal("restart skipped a version at the page boundary")
 		}
 		first.expect(t, s, false)
@@ -419,11 +425,14 @@ func TestAttachmentCleanup(t *testing.T) {
 		for range 20 {
 			report, err = restarted.Run(t.Context(), 1)
 			check(t, err)
+			if report.Deleted != 0 && (report.Complete || report.LastComplete != nil) {
+				t.Fatal("deletion must preserve the scan position")
+			}
 			if report.Complete {
 				break
 			}
 		}
-		if !report.Complete {
+		if !report.Complete || report.LastComplete == nil {
 			t.Fatal("never reached last page")
 		}
 		oldPut.expect(t, s, true)

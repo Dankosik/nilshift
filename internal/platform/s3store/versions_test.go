@@ -24,14 +24,17 @@ func TestVersionPages(t *testing.T) {
 	}{
 		{"next version", entry + next + more, true},
 		{"final", entry + done, true},
+		{"final with matching marker", entry + next + done, true},
 		{"empty", done, true},
 		{"delete marker", strings.ReplaceAll(entry, "Version>", "DeleteMarker>") + more + next, true},
 		{"missing truncation", entry, false},
 		{"two entries", entry + entry + done, false},
 		{"empty truncated", more, false},
+		{"empty with marker", next + done, false},
 		{"foreign prefix", strings.Replace(entry, "acts/", "other/", 1) + done, false},
 		{"missing marker", entry + more, false},
 		{"wrong continuation", entry + more + strings.Replace(next, "2", "1", 1), false},
+		{"wrong final marker", entry + done + strings.Replace(next, "2", "1", 1), false},
 		{"repeated pair", strings.Replace(entry, "2", "3", 1) + done, false},
 		{"repeated delete marker", strings.ReplaceAll(strings.Replace(entry, "2", "3", 1), "Version>", "DeleteMarker>") + done, false},
 	} {
