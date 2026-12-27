@@ -18,6 +18,7 @@ import (
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
@@ -228,5 +229,77 @@ func TestRunLogsProcessRuntimeOnlyAfterStartup(t *testing.T) {
 	out := logs.String()
 	if !strings.Contains(out, `"msg":"process_runtime"`) || !strings.Contains(out, `"role":"worker"`) {
 		t.Fatalf("missing process_runtime worker log: %s", out)
+	}
+}
+
+func TestManagedStartupAndCleanup(t *testing.T) {
+	isolateTelemetry(t)
+	fix := postgrestest.WriteFixture(t, "valid-test-password\n")
+	for _, step := range []string{"prepare", "access", "assemble", "run", "drain"} {
+		t.Run(step, func(t *testing.T) {
+			var deadline time.Time
+			var pool *pgxpool.Pool
+			var closed, checked, ran bool
+			failed := errors.New("fail")
+			opts := worker.Options{Owner: "orders", ServiceName: "orders-jobs", Postgres: fix.Config("orders", "orders_worker"),
+				Prepare: func(ctx context.Context, life *proc.Scope) error {
+					deadline, _ = ctx.Deadline()
+					if err := life.OnClose(func(ctx context.Context) error {
+						if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {
+							t.Error("missing cleanup budget")
+						}
+						if pool != nil && postgrestest.IsClosedPool(ctx, pool) {
+							t.Error("pool closed before clients")
+						}
+						closed = true
+						return nil
+					}); err != nil {
+						return err
+					}
+					if step == "prepare" {
+						return failed
+					}
+					return nil
+				},
+				CheckAccess: func(ctx context.Context, p *pgxpool.Pool) error {
+					pool = p
+					if d, ok := ctx.Deadline(); !ok || !d.Equal(deadline) {
+						t.Error("access deadline changed")
+					}
+					if step == "access" {
+						return failed
+					}
+					return nil
+				}}
+			err := worker.RunManaged(t.Context(), opts, func(ctx context.Context, p *pgxpool.Pool, life *proc.Scope) (func(context.Context) error, error) {
+				if d, ok := ctx.Deadline(); !ok || !d.Equal(deadline) || p != pool {
+					t.Error("assembly outside startup")
+				}
+				if step == "assemble" {
+					return nil, failed
+				}
+				if err := life.Require(func(context.Context) error { checked = true; return nil }); err != nil {
+					return nil, err
+				}
+				return func(context.Context) error {
+					ran = true
+					if !checked {
+						t.Error("admitted before dependencies")
+					}
+					if step == "drain" {
+						return worker.ErrDrainTimeout
+					}
+					return failed
+				}, nil
+			})
+			if step == "drain" {
+				defer pool.Close()
+				if !errors.Is(err, worker.ErrDrainTimeout) || closed || postgrestest.IsClosedPool(t.Context(), pool) {
+					t.Fatalf("drain error %v closed %t", err, closed)
+				}
+			} else if !errors.Is(err, failed) || !closed || ran != (step == "run") || (pool != nil && !postgrestest.IsClosedPool(t.Context(), pool)) {
+				t.Fatalf("error %v closed %t ran %t", err, closed, ran)
+			}
+		})
 	}
 }

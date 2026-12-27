@@ -105,46 +105,82 @@ func CheckWorkerAccess(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 func Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) error {
-	if err := ctx.Err(); err != nil {
+	startup, cancel := context.WithTimeout(ctx, worker.StartupTimeout)
+	defer cancel()
+	run, err := prepare(startup, pool, r)
+	if err != nil {
 		return err
 	}
-	if r == nil || r.invalid || len(r.queues) == 0 {
-		return ErrRegistry
+	return run(ctx)
+}
+
+func prepare(startup context.Context, pool *pgxpool.Pool, r *Registry) (func(context.Context) error, error) {
+	if err := startup.Err(); err != nil {
+		return nil, err
+	}
+	if r == nil || r.invalid || len(r.queues) == 0 || pool == nil {
+		return nil, ErrRegistry
 	}
 	softStop, totalDrain := softStopTimeout, drainTimeout
 	if r.softStop != 0 || r.totalDrain != 0 {
 		if r.softStop <= 0 || r.totalDrain <= r.softStop {
-			return ErrRegistry
+			return nil, ErrRegistry
 		}
 		softStop, totalDrain = r.softStop, r.totalDrain
 	}
 	cleaner := new(riverCleanerLogHandler)
 	client, err := r.newClient(pool, softStop, cleaner)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := r.checkDatabase(ctx, pool); err != nil {
-		return err
+	if err := r.checkDatabase(startup, pool); err != nil {
+		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	cleaner.reportRetention(ctx, pool.Config().ConnConfig.Database, client, r.effectiveCompletedRetention())
-	if err := client.Start(ctx); err != nil {
-		return startupError(ctx, err)
-	}
+	return func(ctx context.Context) error {
+		if err := startup.Err(); err != nil {
+			return err
+		}
+		cleaner.reportRetention(ctx, pool.Config().ConnConfig.Database, client, r.effectiveCompletedRetention())
+		return serveClient(ctx, startup, client, totalDrain)
+	}, nil
+}
+
+func serveClient(ctx, startup context.Context, client *river.Client[pgx.Tx], totalDrain time.Duration) error {
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	started := make(chan error, 1)
+	go func() { started <- client.Start(run) }()
 	var stopErr error
-	if startErr := ctx.Err(); startErr != nil {
-		stopErr = startErr
-	} else {
+	select {
+	case err := <-started:
+		if err != nil {
+			return startupError(startup, err)
+		}
+		started = nil
+		stopErr = startup.Err()
+	case <-startup.Done():
+		stopErr = startup.Err()
+	}
+	if stopErr == nil {
 		select {
 		case <-client.Stopped():
 			return nil
 		case <-ctx.Done():
 		}
 	}
+	cancel()
 	timer := time.NewTimer(totalDrain)
 	defer timer.Stop()
+	if started != nil {
+		select {
+		case err := <-started:
+			if err != nil {
+				return stopErr
+			}
+		case <-timer.C:
+			return ErrDrainTimeout
+		}
+	}
 	select {
 	case <-client.Stopped():
 		return stopErr

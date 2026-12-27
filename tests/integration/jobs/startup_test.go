@@ -46,6 +46,7 @@ import (
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -815,7 +816,7 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 	t.Cleanup(func() { os.Args = origArgs })
 	os.Args = []string{"jobs-telemetry-subprocess", "-f", cfgPath}
 
-	runRegistry := func(ctx context.Context, pool *pgxpool.Pool) error {
+	assemble := func(life *proc.Scope) (*jobs.Registry, error) {
 		r := jobs.NewRegistry()
 		jobs.Register(r, testQueue, 1, river.WorkFunc(func(jobCtx context.Context, job *river.Job[telemetryJobArgs]) error {
 			switch job.Args.Case {
@@ -827,13 +828,13 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 				return fmt.Errorf("provider failure %s %s %s", job.Args.Email, job.Args.Token, probe.Marker)
 			case "hold":
 				_, _ = fmt.Fprintln(os.Stdout, "IN_FLIGHT")
-				<-ctx.Done()
+				<-life.Stopping()
 				return nil
 			default:
 				return nil
 			}
 		}))
-		return jobs.Run(ctx, pool, r)
+		return r, nil
 	}
 
 	switch mode {
@@ -843,8 +844,8 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 			ConfigFile: cfgPath,
 			Postgres:   func(c *workerTelemetryConfig) postgres.Config { return c.Postgres },
 			Telemetry:  func(c *workerTelemetryConfig) *telemetry.Config { return c.Telemetry },
-			Run: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig) error {
-				return runRegistry(ctx, pool)
+			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
+				return assemble(life)
 			},
 		}.Main()
 	case "main_with_block_startup":
@@ -853,7 +854,7 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 			ConfigFile: cfgPath,
 			Postgres:   func(c *workerTelemetryConfig) postgres.Config { return c.Postgres },
 			Telemetry:  func(c *workerTelemetryConfig) *telemetry.Config { return c.Telemetry },
-			Run: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig) error {
+			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
 				conns := make([]*pgxpool.Conn, 0, 4)
 				for range 4 {
 					conn, err := pool.Acquire(ctx)
@@ -861,14 +862,14 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 						for _, held := range conns {
 							held.Release()
 						}
-						return err
+						return nil, err
 					}
 					if _, err := conn.Exec(ctx, "SET lock_timeout = '10s'; SET statement_timeout = '10s'"); err != nil {
 						conn.Release()
 						for _, held := range conns {
 							held.Release()
 						}
-						return err
+						return nil, err
 					}
 					conns = append(conns, conn)
 				}
@@ -877,7 +878,7 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 				}
 				_, _ = fmt.Fprintln(os.Stdout, "WARMED")
 				_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-				return runRegistry(ctx, pool)
+				return assemble(life)
 			},
 		}.Main()
 	case "main_with_drain_timeout":
@@ -886,7 +887,7 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 			ConfigFile: cfgPath,
 			Postgres:   func(c *workerTelemetryConfig) postgres.Config { return c.Postgres },
 			Telemetry:  func(c *workerTelemetryConfig) *telemetry.Config { return c.Telemetry },
-			Run: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig) error {
+			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
 				r := jobs.NewRegistry()
 				r.SetStopBudget(150*time.Millisecond, 400*time.Millisecond)
 				jobs.Register(r, testQueue, 1, river.WorkFunc(func(jobCtx context.Context, _ *river.Job[telemetryJobArgs]) error {
@@ -900,7 +901,7 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 					_, _ = fmt.Fprintln(os.Stdout, "JOB_CTX_DONE")
 					select {}
 				}))
-				return jobs.Run(ctx, pool, r)
+				return r, nil
 			},
 		}.Main()
 	}

@@ -3,10 +3,12 @@ package jobs
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
@@ -19,25 +21,14 @@ type Config struct {
 func NoTelemetry[C any](*C) *telemetry.Config { return nil }
 
 type Command[C any] struct {
-	Owner      string
-	ConfigFile string
-	Postgres   func(*C) postgres.Config
-	Telemetry  func(*C) *telemetry.Config
-	Run        func(context.Context, *pgxpool.Pool, C) error
-}
-
-func Main(owner, configFile string, run func(context.Context, *pgxpool.Pool) error) {
-	var runCfg func(context.Context, *pgxpool.Pool, Config) error
-	if run != nil {
-		runCfg = func(ctx context.Context, pool *pgxpool.Pool, _ Config) error { return run(ctx, pool) }
-	}
-	Command[Config]{
-		Owner:      owner,
-		ConfigFile: configFile,
-		Postgres:   func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry:  func(c *Config) *telemetry.Config { return c.Telemetry },
-		Run:        runCfg,
-	}.Main()
+	Owner          string
+	ConfigFile     string
+	Postgres       func(*C) postgres.Config
+	Telemetry      func(*C) *telemetry.Config
+	StartupTimeout time.Duration
+	Prepare        func(context.Context, *C, *proc.Scope) error
+	CheckAccess    func(context.Context, *pgxpool.Pool) error
+	Assemble       func(context.Context, *pgxpool.Pool, C, *proc.Scope) (*Registry, error)
 }
 
 func (c Command[C]) Main() {
@@ -50,7 +41,7 @@ func (c Command[C]) execute(ctx context.Context, args []string, stderr io.Writer
 }
 
 func (c Command[C]) serve(ctx context.Context, args []string) error {
-	if c.Postgres == nil || c.Telemetry == nil || c.Run == nil {
+	if c.Postgres == nil || c.Telemetry == nil || c.Assemble == nil || !worker.ValidIdentity(c.Owner, c.Owner+"-jobs") {
 		return ErrRegistry
 	}
 	cfg, err := worker.LoadConfig[C](ctx, c.Owner+"-jobs", c.ConfigFile, args)
@@ -60,12 +51,33 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return worker.Run(ctx, worker.Options{
-		Owner:       c.Owner,
-		ServiceName: c.Owner + "-jobs",
-		Postgres:    c.Postgres(&cfg),
-		Telemetry:   c.Telemetry(&cfg),
-	}, func(runCtx context.Context, pool *pgxpool.Pool) error {
-		return c.Run(runCtx, pool, cfg)
+	return RunManaged(ctx, worker.Options{
+		Owner:          c.Owner,
+		ServiceName:    c.Owner + "-jobs",
+		Postgres:       c.Postgres(&cfg),
+		Telemetry:      c.Telemetry(&cfg),
+		StartupTimeout: c.StartupTimeout,
+		CheckAccess:    c.CheckAccess,
+		Prepare: func(startup context.Context, life *proc.Scope) error {
+			if c.Prepare == nil {
+				return nil
+			}
+			return c.Prepare(startup, &cfg, life)
+		},
+	}, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*Registry, error) {
+		return c.Assemble(startup, pool, cfg, life)
+	})
+}
+
+func RunManaged(ctx context.Context, opts worker.Options, assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error)) error {
+	if assemble == nil {
+		return ErrRegistry
+	}
+	return worker.RunManaged(ctx, opts, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (func(context.Context) error, error) {
+		r, err := assemble(startup, pool, life)
+		if err != nil {
+			return nil, err
+		}
+		return prepare(startup, pool, r)
 	})
 }
