@@ -36,29 +36,23 @@ func Reason(err error) string {
 }
 
 func classify(err error) (phase, cause string) {
-	failure, startupFailure := errors.AsType[*proc.StartupError](err)
-	if startupFailure {
-		err = failure.Primary
+	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
+		_, cause := classifyPrimary(failure.Primary)
+		return "startup", cause
 	}
-	for _, match := range []struct {
-		err   error
-		phase string
-	}{
-		{peer.ErrDrainTimeout, "shutdown"},
-		{proc.ErrDrain, "shutdown"},
-		{proc.ErrCleanupTimeout, "shutdown"},
-		{proc.ErrCleanup, "shutdown"},
-		{peer.ErrServe, "serve"},
-		{peer.ErrListen, "startup"},
-		{proc.ErrAssembly, "startup"},
-		{postgres.ErrTarget, "startup"},
-		{ErrTrust, "startup"},
-	} {
-		if errors.Is(err, match.err) {
-			if startupFailure {
-				return "startup", match.err.Error()
-			}
-			return match.phase, match.err.Error()
+	return classifyPrimary(err)
+}
+
+func classifyPrimary(err error) (phase, cause string) {
+	if shutdown := proc.ShutdownCause(err, peer.ErrDrainTimeout); shutdown != nil {
+		return "shutdown", shutdown.Error()
+	}
+	if errors.Is(err, peer.ErrServe) {
+		return "serve", peer.ErrServe.Error()
+	}
+	for _, known := range []error{peer.ErrListen, proc.ErrAssembly, postgres.ErrTarget, ErrTrust} {
+		if errors.Is(err, known) {
+			return "startup", known.Error()
 		}
 	}
 	if diagnostic, ok := configerr.Diagnostic(err); ok {

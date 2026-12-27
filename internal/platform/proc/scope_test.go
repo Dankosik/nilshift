@@ -11,6 +11,21 @@ import (
 	"example.com/backend/internal/platform/proc"
 )
 
+func TestShutdownCausePrioritizesUnfinishedWork(t *testing.T) {
+	transport := errors.New("transport timeout")
+	for _, tc := range []struct{ err, want error }{
+		{errors.Join(proc.ErrCleanup, proc.ErrCleanupTimeout, proc.ErrDrain, transport), transport},
+		{errors.Join(proc.ErrCleanup, proc.ErrCleanupTimeout, proc.ErrDrain), proc.ErrDrain},
+		{errors.Join(proc.ErrCleanup, proc.ErrCleanupTimeout), proc.ErrCleanupTimeout},
+		{proc.ErrCleanup, proc.ErrCleanup},
+		{proc.ErrAssembly, nil},
+	} {
+		if got := proc.ShutdownCause(tc.err, transport); !errors.Is(got, tc.want) {
+			t.Errorf("shutdown cause of %v = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
 func TestServerResultPreservesStartupAndServePhases(t *testing.T) {
 	startup := errors.New("startup")
 	serve := errors.New("serve")

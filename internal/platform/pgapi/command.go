@@ -31,20 +31,13 @@ func Failure(err error) (phase, cause string) {
 	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
 		return "startup", startupCause(failure.Primary)
 	}
-	switch {
-	case errors.Is(err, web.ErrDrainTimeout):
-		return "shutdown", web.ErrDrainTimeout.Error()
-	case errors.Is(err, proc.ErrDrain):
-		return "shutdown", proc.ErrDrain.Error()
-	case errors.Is(err, proc.ErrCleanupTimeout):
-		return "shutdown", proc.ErrCleanupTimeout.Error()
-	case errors.Is(err, proc.ErrCleanup):
-		return "shutdown", proc.ErrCleanup.Error()
-	case errors.Is(err, web.ErrServe):
-		return "serve", web.ErrServe.Error()
-	default:
-		return "startup", startupCause(err)
+	if shutdown := proc.ShutdownCause(err, web.ErrDrainTimeout); shutdown != nil {
+		return "shutdown", shutdown.Error()
 	}
+	if errors.Is(err, web.ErrServe) {
+		return "serve", web.ErrServe.Error()
+	}
+	return "startup", startupCause(err)
 }
 
 func startupCause(err error) string {

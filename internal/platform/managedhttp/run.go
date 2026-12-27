@@ -162,7 +162,10 @@ func reason(err error) string {
 	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
 		return reason(failure.Primary) + " cleanup=" + reason(failure.Cleanup)
 	}
-	for _, cause := range []error{web.ErrDrainTimeout, proc.ErrDrain, proc.ErrCleanupTimeout, proc.ErrCleanup, proc.ErrAssembly, proc.ErrRegistration} {
+	if shutdown := proc.ShutdownCause(err, web.ErrDrainTimeout); shutdown != nil {
+		return shutdown.Error()
+	}
+	for _, cause := range []error{proc.ErrAssembly, proc.ErrRegistration} {
 		if errors.Is(err, cause) {
 			return cause.Error()
 		}

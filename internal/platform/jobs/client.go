@@ -47,7 +47,10 @@ func KnownStartupReason(err error) (StartupDiagnostic, bool) {
 	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
 		return KnownStartupReason(failure.Primary)
 	}
-	for _, phase := range []error{ErrDrainTimeout, proc.ErrDrain, proc.ErrCleanupTimeout, proc.ErrCleanup, proc.ErrAssembly, proc.ErrRegistration} {
+	if shutdown := proc.ShutdownCause(err, ErrDrainTimeout); shutdown != nil {
+		return StartupDiagnostic{Text: shutdown.Error(), Phase: shutdown}, true
+	}
+	for _, phase := range []error{proc.ErrAssembly, proc.ErrRegistration} {
 		if errors.Is(err, phase) {
 			return StartupDiagnostic{Text: phase.Error(), Phase: phase}, true
 		}

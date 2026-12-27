@@ -29,6 +29,15 @@ func ServerResult(primary, cleanup, serveErr error) error {
 	return errors.Join(primary, cleanup)
 }
 
+func ShutdownCause(err, drainTimeout error) error {
+	for _, cause := range []error{drainTimeout, ErrDrain, ErrCleanupTimeout, ErrCleanup} {
+		if errors.Is(err, cause) {
+			return cause
+		}
+	}
+	return nil
+}
+
 type Scope struct {
 	resources *Resources
 }
