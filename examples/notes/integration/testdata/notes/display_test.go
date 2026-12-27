@@ -486,7 +486,6 @@ func unavailableCache(t *testing.T) *observedCache {
 		Address: deadAddr, User: "notes_display", MaxConns: 1,
 		PasswordFile: "/run/probe/notes_display", CAFile: "/run/probe/ca.crt",
 	})
-
 }
 
 func (e *previewEnv) contention(t *testing.T, ctx context.Context) {
