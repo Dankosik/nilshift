@@ -7,7 +7,6 @@ import (
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
-	"example.com/backend/internal/platform/webhook/ingest"
 )
 
 func Runner() relay.Runner {
@@ -18,10 +17,9 @@ func Runner() relay.Runner {
 		Policy:      relay.Verified(outcome.Authorize),
 		Register: func(w *relay.Worker) *jobs.Registry {
 			r := jobs.NewRegistry()
-			payworker.RegisterStripeMaintenance(r)
-			jobs.RegisterMaintenance[ingest.Args](r)
+
 			jobs.Register(r, outbox.Queue, 1, w)
-			return r
+			return payworker.CompleteStripe(r)
 		},
 	}
 }

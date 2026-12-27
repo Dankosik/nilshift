@@ -24,13 +24,12 @@ func withMaintenance(r *jobs.Registry, err error) (*jobs.Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	jobs.RegisterMaintenance[outbox.PublishEventV1](r)
+	jobs.Know[outbox.PublishEventV1](r, outbox.Queue)
 	return r, nil
 }
 
 func Relay[W river.Worker[outbox.PublishEventV1]](worker W) *jobs.Registry {
 	r := jobs.NewRegistry()
-	payworker.RegisterMaintenance(r)
 	jobs.Register(r, outbox.Queue, 1, worker)
-	return r
+	return payworker.Complete(r)
 }

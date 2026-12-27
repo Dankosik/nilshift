@@ -11,6 +11,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/webhook/ingest"
 )
 
 func ResolveMaxWorkers(configured int) (int, error) {
@@ -95,22 +96,22 @@ func registerWorker(ctx context.Context, maxWorkers int, worker *Worker) (*jobs.
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, worker)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
-	RegisterReconciliationSchedule(r)
-	return r, nil
+	return Complete(r), nil
 }
 
-func RegisterMaintenance(r *jobs.Registry) {
-	jobs.RegisterMaintenance[payenqueue.Args](r)
-	jobs.RegisterMaintenance[payenqueue.ReconcileArgs](r)
-	RegisterReconciliationSchedule(r)
+func Complete(r *jobs.Registry) *jobs.Registry {
+	jobs.Know[payenqueue.Args](r, payenqueue.Queue)
+	return completeReconciliation(r)
 }
 
-func RegisterStripeMaintenance(r *jobs.Registry) {
-	jobs.RegisterMaintenance[payenqueue.StripeArgs](r)
-	jobs.RegisterMaintenance[payenqueue.ReconcileArgs](r)
-	RegisterReconciliationSchedule(r)
+func CompleteStripe(r *jobs.Registry) *jobs.Registry {
+	jobs.Know[payenqueue.StripeArgs](r, payenqueue.StripeQueue)
+	jobs.Know[ingest.Args](r, ingest.Queue)
+	return completeReconciliation(r)
 }
 
-func RegisterReconciliationSchedule(r *jobs.Registry) {
+func completeReconciliation(r *jobs.Registry) *jobs.Registry {
+	jobs.Know[payenqueue.ReconcileArgs](r, payenqueue.Queue)
 	jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
+	return r
 }
