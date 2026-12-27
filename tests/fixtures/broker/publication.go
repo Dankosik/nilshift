@@ -52,7 +52,7 @@ func Publish(c *jetstream.Client) func(context.Context, string, *nats.Msg) (*js.
 func RunRelay(ctx context.Context, pool *pgxpool.Pool, s relay.Setup, before worker.BeforeIntake, publish func(context.Context, string, *nats.Msg) (*js.PubAck, error)) error {
 	r := s.Register(&relay.Worker{Pool: pool, Verify: s.Verify, Publish: publish})
 	if s.CheckAccess != nil {
-		r.CheckAccess = func(ctx context.Context) error { return s.CheckAccess(ctx, pool) }
+		r.Require(func(ctx context.Context) error { return s.CheckAccess(ctx, pool) })
 	}
 	return (jobs.Runner{BeforeIntake: before}).Run(ctx, pool, r)
 }
