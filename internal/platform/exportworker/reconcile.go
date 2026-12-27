@@ -56,5 +56,11 @@ func (w Workers[T]) Reconcile(ctx context.Context, _ *river.Job[exportjob.Reconc
 		return err
 	})
 
+	if reconcile == nil {
+		return cleanup
+	}
+	if cleanup == nil {
+		return reconcile
+	}
 	return errors.Join(reconcile, cleanup)
 }

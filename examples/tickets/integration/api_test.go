@@ -211,11 +211,13 @@ func testInterruptedDownload(t *testing.T, site *apiFixture, token, id string) {
 	auth, err := identity.Bearer(trust, cfg.Identity.Profile, app.ReadScope)
 	tickettest.Check(t, err)
 	mux := http.NewServeMux()
-	_, err = proc.Assemble(func(life *proc.Scope) error {
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		_, err := app.Mount(mux, pool, cfg, life)
 		return err
 	})
 	tickettest.Check(t, err)
+	defer func() { tickettest.Check(t, resources.Close(ctx)) }()
+	tickettest.Check(t, resources.CheckAccess(ctx))
 	handler := auth(mux)
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		broken := &interruptedCSV{ResponseWriter: w, pool: pool}

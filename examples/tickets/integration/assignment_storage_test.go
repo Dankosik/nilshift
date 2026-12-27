@@ -73,9 +73,23 @@ func TestAssignmentUpgrade(t *testing.T) {
 	next := first
 	next.key = uuid.NewV7().String()
 	pending := accept(next.key)
+	writer, err := legacyWorker.Begin(ctx)
+	tickettest.Check(t, err)
+	defer func() { _ = writer.Rollback(ctx) }()
 	var jobID int64
-	tickettest.Check(t, legacyWorker.QueryRow(ctx, `UPDATE app.ticket_exports SET generation=1,lease_until=now()
+	tickettest.Check(t, writer.QueryRow(ctx, `UPDATE app.ticket_exports SET generation=1,lease_until=now()
 		WHERE export_id=$1 RETURNING river_job_id`, pending).Scan(&jobID))
+	if _, err := migrate.Run(ctx, opts); err == nil {
+		t.Fatal("transfer completed while a legacy writer held the export")
+	}
+	var untouched bool
+	tickettest.Check(t, admin.QueryRow(ctx, `SELECT NOT EXISTS (TABLE app.export_runs)
+		AND (SELECT count(*)=2 FROM app.ticket_exports)
+		AND (SELECT count(*)=2 FROM app.river_job WHERE kind='tickets_generate_export')`).Scan(&untouched))
+	if !untouched {
+		t.Fatal("interrupted transfer split the export history")
+	}
+	tickettest.Check(t, writer.Commit(ctx))
 
 	applied, err := migrate.Run(ctx, opts)
 	if err != nil || applied == 0 {

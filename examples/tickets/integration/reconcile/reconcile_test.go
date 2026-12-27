@@ -58,26 +58,33 @@ func TestTicketReconciliation(t *testing.T) {
 	t.Run("access", l.access)
 	t.Run("job_identity_and_continuation", l.continuation)
 	t.Run("progress_past_locks_and_retries", l.progress)
-	t.Run("cancel_with_lost_commit_reply", l.unknownCommit)
+	t.Run("cancel_with_lost_commit_reply", func(t *testing.T) { l.interrupt(t, false) })
+	t.Run("interrupt_cleanup", func(t *testing.T) { l.interrupt(t, true) })
 	t.Run("cleanup", l.cleanup)
 	t.Run("cleanup_during_scan_failure", l.cleanupDuringScanFailure)
 	t.Run("drain_during_publication", l.drain)
 	t.Run("last_attempt_crash", l.crash)
 }
 
-func (l *lab) unknownCommit(t *testing.T) {
+func (l *lab) interrupt(t *testing.T, cleanup bool) {
 	l.seed(t, 1)
+	trigger := "CONSTRAINT TRIGGER pause_failure AFTER UPDATE ON app.export_runs DEFERRABLE INITIALLY DEFERRED"
+	if cleanup {
+		l.exec(t, `UPDATE app.export_runs SET status='succeeded', created_at=now()-interval '2 days',
+			snapshot_at=now()-interval '2 days', finalized_at=now()-interval '2 days',
+			expires_at=now()-interval '1 day', result_bytes='x',size_bytes=1`)
+		trigger = "TRIGGER pause_failure BEFORE UPDATE ON app.export_runs"
+	}
 	l.exec(t, `DELETE FROM app.river_job;
 		INSERT INTO app.river_job (kind,queue,args,max_attempts)
-			VALUES ('reconcile_exports','ticket_exports','{}',3);
+			VALUES ('reconcile_exports','ticket_exports','{}',1);
 		CREATE FUNCTION app.pause_failure() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
 			PERFORM pg_advisory_xact_lock(750);
 			RETURN NEW;
 		END;
 		$$;
-		CREATE CONSTRAINT TRIGGER pause_failure AFTER UPDATE ON app.export_runs
-			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.pause_failure();
+		CREATE `+trigger+` FOR EACH ROW EXECUTE FUNCTION app.pause_failure();
 		SELECT pg_advisory_lock(750)`)
 	t.Cleanup(func() {
 		ctx, done := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
@@ -108,8 +115,17 @@ func (l *lab) unknownCommit(t *testing.T) {
 		<-done
 	}()
 	pgtest.AwaitSQL(t, l.db, 15*time.Second, 10*time.Millisecond, `SELECT EXISTS (
-		SELECT FROM pg_stat_activity WHERE usename='tickets_worker' AND lower(query)='commit'
+		SELECT FROM pg_stat_activity WHERE usename='tickets_worker'
+			AND (lower(query)='commit' OR query LIKE '%SET result_bytes=NULL%')
 			AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
+	if cleanup {
+		cancel()
+		<-done
+		tickettest.Check(t, runErr)
+		assert(t, l.db, `SELECT state='available' AND attempt=0 AND coalesce(cardinality(errors),0)=0 FROM app.river_job`)
+		assert(t, l.db, `SELECT result_bytes IS NOT NULL AND cleaned_at IS NULL FROM app.export_runs`)
+		return
+	}
 	gate.Hold()
 	l.exec(t, `SELECT pg_advisory_unlock(750)`)
 	gate.Wait(t)
