@@ -24,7 +24,9 @@ import (
 
 	"example.com/backend/examples/attachments/internal/cleanup"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/s3store"
+	"example.com/backend/internal/platform/versionsweep"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/fixtures/seaweed"
@@ -36,24 +38,26 @@ func cleanupConfig(t *testing.T, db database, s *seaweed.Server) cleanup.Config 
 	check(t, os.WriteFile(dir+"/access", []byte(s.Worker.AccessKeyID), 0o600))
 	check(t, os.WriteFile(dir+"/secret", []byte(s.Worker.SecretAccessKey), 0o600))
 	return cleanup.Config{
-		Postgres: db.cluster.Config("attachments_worker"),
-		S3: s3store.Config{
+		Postgres:        db.cluster.Config("attachments_worker"),
+		HistoryVerified: true, S3: s3store.Config{
 			Endpoint: s.Endpoint, CAFile: s.CAFile, Region: seaweed.Region, Bucket: seaweed.Bucket,
 			AccessKeyIDFile: dir + "/access", SecretAccessKeyFile: dir + "/secret", RequestTimeoutMillis: 2000,
 		},
 	}
 }
 
-func openCleanup(t *testing.T, cfg cleanup.Config) *cleanup.Reconciler {
+func openCleanup(t *testing.T, cfg cleanup.Config) *versionsweep.Reconciler {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	pool, err := postgres.NewWorkerPool(ctx, "attachments", cfg.Postgres)
 	check(t, err)
 	t.Cleanup(pool.Close)
-	worker, err := cleanup.Open(pool, cfg)
+	life, err := proc.Assemble(func(scope *proc.Scope) error { return cleanup.Prepare(ctx, &cfg, scope) })
+	t.Cleanup(func() { check(t, life.Close(context.WithoutCancel(t.Context()))) })
 	check(t, err)
-	t.Cleanup(worker.Close)
+	worker, err := cleanup.Open(ctx, pool, cfg)
+	check(t, err)
 	return worker
 }
 
@@ -73,7 +77,8 @@ func TestExpiryCommitUnknown(t *testing.T) {
 	check(t, os.WriteFile(dir+"/secret", []byte(rand.Text()), 0o600))
 	gate := db.cluster.Gate(t, "attachments_worker")
 	cfg := cleanup.Config{
-		Postgres: gate.Config, DeleteVersions: true,
+		Postgres:        gate.Config,
+		HistoryVerified: true, DeleteVersions: true,
 		S3: s3store.Config{
 			Endpoint: server.URL, CAFile: dir + "/ca", Region: seaweed.Region, Bucket: seaweed.Bucket,
 			AccessKeyIDFile: dir + "/access", SecretAccessKeyFile: dir + "/secret", RequestTimeoutMillis: 2000,
@@ -125,7 +130,7 @@ func overlapCleanup(t *testing.T, s *seaweed.Server, cfg cleanup.Config, accepte
 	restricted := cfg
 	restricted.S3.Endpoint, restricted.S3.CAFile = proxy.Endpoint, proxy.CAFile
 	report, err := openCleanup(t, restricted).Run(t.Context(), 32)
-	if err == nil || err.Error() != "attachment_delete_failure" || !strings.Contains(proxy.Logs.String(), "DELETE offline") || report.Complete {
+	if err == nil || err.Error() != "version_delete_unknown" || !strings.Contains(proxy.Logs.String(), "DELETE offline") || report.Complete {
 		t.Fatal("DELETE unavailable after verifying accepted version")
 	}
 	extra.expect(t, s, true)
@@ -149,7 +154,7 @@ func overlapCleanup(t *testing.T, s *seaweed.Server, cfg cleanup.Config, accepte
 	done := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	var slowReport cleanup.Report
+	var slowReport versionsweep.Report
 	go func() {
 		var err error
 		slowReport, err = slow.Run(ctx, 1)
@@ -208,7 +213,7 @@ func stoppedRiver(t *testing.T, db database, s *seaweed.Server, cfg cleanup.Conf
 	proxy.Offline.Store(true)
 	failing := start()
 	pgtest.AwaitSQLWhileRunning(t, db.admin, failing, 15*time.Second, 25*time.Millisecond, `SELECT state='expired' AND
-        EXISTS(SELECT FROM app.river_job WHERE id=$1 AND errors[1]->>'error'='attachment_list_failure')
+        EXISTS(SELECT FROM app.river_job WHERE id=$1 AND errors[1]->>'error'='version_list_failure')
         FROM app.attachment_upload WHERE object_key=$2`, pending, key)
 	check(t, failing.Stop())
 	v.expect(t, s, true)
@@ -223,12 +228,12 @@ func stoppedRiver(t *testing.T, db database, s *seaweed.Server, cfg cleanup.Conf
 	v.expect(t, s, false)
 	var attempt int
 	check(t, db.admin.QueryRow(t.Context(), `SELECT attempt FROM app.river_job WHERE id=$1`, pending).Scan(&attempt))
-	expectCleanupProgress(t, failing.Output(), pending, 1, "attachment_list_failure")
+	expectCleanupProgress(t, failing.Output(), pending, 1, "version_list_failure")
 	expectCleanupProgress(t, resumed.Output(), pending, attempt, "ok")
 	var records string
 	check(t, db.admin.QueryRow(t.Context(), `SELECT string_agg(args::text||errors::text,'') FROM app.river_job`).Scan(&records))
 	logs := stopped.Output() + failing.Output() + resumed.Output() + records + proxy.Logs.String()
-	if !strings.Contains(logs, "attachment_list_failure") || !strings.Contains(logs, "attachment reconciliation") {
+	if !strings.Contains(logs, "version_list_failure") || !strings.Contains(logs, "version reconciliation") {
 		t.Fatal("missing worker diagnostics")
 	}
 	for _, marker := range []string{v.id, key, v.body, proxy.Endpoint, s.Worker.AccessKeyID, s.Worker.SecretAccessKey} {
@@ -248,7 +253,7 @@ func expectCleanupProgress(t *testing.T, logs string, jobID int64, attempt int, 
 			Attempt int    `json:"attempt"`
 			Outcome string `json:"outcome"`
 		}
-		if json.Unmarshal([]byte(line), &event) == nil && event.Message == "attachment reconciliation" &&
+		if json.Unmarshal([]byte(line), &event) == nil && event.Message == "version reconciliation" &&
 			event.JobID == jobID && event.Attempt == attempt && event.Outcome == outcome {
 			matches++
 		}
@@ -380,7 +385,7 @@ func TestAttachmentCleanup(t *testing.T) {
 		interrupted := cfg
 		interrupted.S3.Endpoint, interrupted.S3.CAFile = proxy.Endpoint, proxy.CAFile
 		report, err := openCleanup(t, interrupted).Run(t.Context(), 1)
-		if err == nil || err.Error() != "attachment_delete_failure" || !dropped.Load() {
+		if err == nil || err.Error() != "version_delete_unknown" || !dropped.Load() {
 			t.Fatal("lost DELETE response was not reported")
 		}
 		if report.Complete || report.Pages != 0 || report.Deleted != 0 || len(report.Candidates) != 1 ||
@@ -394,6 +399,7 @@ func TestAttachmentCleanup(t *testing.T) {
 		w := openCleanup(t, cfg)
 		report, err := w.Run(t.Context(), 2)
 		check(t, err)
+		pgtest.AwaitSQL(t, db.admin, time.Second, time.Millisecond, `SELECT deleting AND completed_at IS NULL AND key_marker IS NOT NULL FROM app.attachment_scan`)
 		if report.Complete || report.Deleted != 1 {
 			t.Fatal("restart skipped a version at the page boundary")
 		}

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/examples/attachments/internal/api"
+	"example.com/backend/internal/platform/fileflow"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/internal/platform/service/budget"
@@ -27,14 +28,13 @@ func (s *server) DownloadAttachment(w http.ResponseWriter, r *http.Request, tick
 		return
 	}
 	ctx := r.Context()
-	object, err := s.staffAttachment(ctx, caller, ticketID, attachmentID)
-	if err != nil {
-		problem(ctx, w, err)
-		return
-	}
-	body, err := s.files.ReadVerified(ctx, object, s.maxBytes)
+	body, err := s.files.ReadAuthorized(ctx, func(ctx context.Context) (s3store.ObjectVersion, error) {
+		return s.staffAttachment(ctx, caller, ticketID, attachmentID)
+	})
 	if err != nil {
 		switch {
+		case errors.Is(err, fileflow.ErrBindingChanged):
+			slog.ErrorContext(ctx, "attachment download", slog.String("reason", "binding_changed"))
 		case errors.Is(err, s3store.ErrNotFound):
 			slog.ErrorContext(ctx, "attachment download", slog.String("reason", "missing_version"))
 		case errors.Is(err, s3store.ErrIntegrity):
@@ -42,17 +42,7 @@ func (s *server) DownloadAttachment(w http.ResponseWriter, r *http.Request, tick
 		case errors.Is(err, s3store.ErrInvalid):
 			slog.ErrorContext(ctx, "attachment download", slog.String("reason", "integrity_failure"), slog.String("stage", "reference_validation"))
 		}
-		storageProblem(w, err)
-		return
-	}
-	current, err := s.staffAttachment(ctx, caller, ticketID, attachmentID)
-	if err != nil {
-		problem(ctx, w, err)
-		return
-	}
-	if current != object {
-		slog.ErrorContext(ctx, "attachment download", slog.String("reason", "binding_changed"))
-		web.DependencyUnavailable(w)
+		fileProblem(ctx, w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -64,6 +54,14 @@ func (s *server) DownloadAttachment(w http.ResponseWriter, r *http.Request, tick
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(body)
 	}
+}
+
+func fileProblem(ctx context.Context, w http.ResponseWriter, err error) {
+	if errors.Is(err, fileflow.ErrStorage) || errors.Is(err, fileflow.ErrBindingChanged) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		storageProblem(w, err)
+		return
+	}
+	problem(ctx, w, err)
 }
 
 func (s *server) staffAttachment(parent context.Context, caller identity.Access, ticketID, id string) (s3store.ObjectVersion, error) {

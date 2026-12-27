@@ -44,7 +44,7 @@ func TestUploadIntent(t *testing.T) {
 	}
 	check(t, r.Stop())
 	s.config.AcceptUploads = false
-	s.config.MaxBytes = 512
+	s.config.NewUploadBytes = 512
 	r = s.start(t)
 	status := r.send(t, r.request(t, "author", http.MethodGet, path, ""), 200, "")
 	var upload api.UploadStatus

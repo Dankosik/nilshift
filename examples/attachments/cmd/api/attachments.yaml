@@ -2,6 +2,7 @@ ListenOn: 127.0.0.1:8443
 TimeoutMillis: 3000
 ShutdownWaitMillis: 6000
 MaxBytes: 1048576
+NewUploadBytes: 1048576
 MaxConcurrent: 8
 AcceptUploads: true
 UploadLifetimeSeconds: 900

@@ -1,0 +1,85 @@
+package versionsweep
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+
+	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/s3store"
+	"example.com/backend/internal/platform/service/configerr"
+)
+
+const (
+	dbTime       = 500 * time.Millisecond
+	pageRequests = 3
+)
+
+type Config struct {
+	S3              s3store.Config `yaml:"S3"`
+	HistoryVerified bool           `yaml:"HistoryVerified"`
+	DeleteVersions  bool           `yaml:"DeleteVersions"`
+}
+
+type Prepared struct {
+	store    *s3store.Store
+	deleting bool
+	step     time.Duration
+}
+
+func Prepare(scope *proc.Scope, c Config) (*Prepared, error) {
+	if !c.HistoryVerified {
+		return nil, jobs.ErrConfig.Field("HistoryVerified", configerr.Required)
+	}
+	if c.S3.RequestTimeoutMillis >= (jobs.DefaultJobTimeout-2*dbTime).Milliseconds()/pageRequests {
+		return nil, jobs.ErrConfig.Field("S3.RequestTimeoutMillis", configerr.Conflict)
+	}
+	store, err := s3store.New(c.S3)
+	if err != nil {
+		return nil, errors.Join(jobs.ErrConfig, err)
+	}
+	if err := scope.OnClose(func(context.Context) error { store.CloseIdleConnections(); return nil }); err != nil {
+		store.CloseIdleConnections()
+		return nil, err
+	}
+	return &Prepared{store: store, deleting: c.DeleteVersions, step: pageRequests*time.Duration(c.S3.RequestTimeoutMillis)*time.Millisecond + 2*dbTime}, nil
+}
+
+func (p *Prepared) Open(ctx context.Context, pool *pgxpool.Pool, policy Policy) (*Reconciler, error) {
+	if p == nil || p.store == nil || pool == nil || !s3store.ValidPrefix(policy.Prefix) || policy.CheckAccess == nil || policy.ExpireTx == nil || policy.State == nil {
+		return nil, jobs.ErrConfig
+	}
+	if err := policy.CheckAccess(ctx, pool); err != nil {
+		return nil, err
+	}
+	if err := policy.Cursor.CheckAccess(ctx, pool); err != nil {
+		return nil, err
+	}
+	return &Reconciler{pool: pool, prepared: p, policy: policy}, nil
+}
+
+func Register[T river.JobArgs](registry *jobs.Registry, queue string, w *Reconciler) error {
+	if registry == nil || w == nil || w.prepared == nil || queue == "" {
+		return jobs.ErrConfig
+	}
+	registry.SetStopBudget(jobs.DefaultJobTimeout, jobs.DefaultJobTimeout+2*time.Second)
+	jobs.Register(registry, queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
+		report, err := w.Run(ctx, 64)
+		outcome := "ok"
+		if err != nil {
+			outcome = err.Error()
+		}
+		slog.InfoContext(ctx, "version reconciliation", "job_id", job.ID, "attempt", job.Attempt, "outcome", outcome,
+			"deleting", w.prepared.deleting, "expired", report.Expired, "oldest_due_seconds", report.OldestDueSeconds,
+			"pages", report.Pages, "candidates", len(report.Candidates), "deleted", report.Deleted, "discrepancies", report.Discrepancies,
+			"complete", report.Complete, "last_complete", report.LastComplete)
+		return err
+	}))
+	jobs.RegisterPeriodic[T](registry, queue, time.Minute)
+	return nil
+}

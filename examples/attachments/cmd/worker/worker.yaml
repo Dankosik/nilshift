@@ -14,3 +14,4 @@ S3:
   SecretAccessKeyFile: /config/worker_secret
   RequestTimeoutMillis: 2000
 DeleteVersions: false
+HistoryVerified: false

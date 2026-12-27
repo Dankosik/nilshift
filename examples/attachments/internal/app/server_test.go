@@ -2,7 +2,6 @@ package app_test
 
 import (
 	"errors"
-	"net/http"
 	"os"
 	"testing"
 
@@ -21,11 +20,11 @@ func TestUploadRequiresTimeBeforeFinalWrite(t *testing.T) {
 	}
 	cfg.Postgres = postgres.Config{}
 	cfg.TimeoutMillis = 1400
-	if err := bearerapi.Run(t.Context(), app.Options(), cfg, app.Mount); !errors.Is(err, bearerapi.ErrConfig) {
+	if err := bearerapi.RunPrepared(t.Context(), app.Options(), cfg, app.Prepare); !errors.Is(err, bearerapi.ErrConfig) {
 		t.Fatalf("no time for upload: %v", err)
 	}
 	cfg.TimeoutMillis++
-	if err := bearerapi.Run(t.Context(), app.Options(), cfg, app.Mount); !errors.Is(err, postgres.ErrConfig) {
+	if err := bearerapi.RunPrepared(t.Context(), app.Options(), cfg, app.Prepare); !errors.Is(err, postgres.ErrConfig) {
 		t.Fatalf("positive upload window: %v", err)
 	}
 }
@@ -41,7 +40,7 @@ func TestUploadLifetimeConfiguration(t *testing.T) {
 	}
 	for _, invalid := range []int32{0, -1} {
 		cfg.UploadLifetimeSeconds = invalid
-		err := bearerapi.Run(t.Context(), app.Options(), cfg, app.Mount)
+		err := bearerapi.RunPrepared(t.Context(), app.Options(), cfg, app.Prepare)
 		phase, cause := bearerapi.Failure(err)
 		if !errors.Is(err, bearerapi.ErrConfig) || phase != "startup" ||
 			cause != "configuration_invalid component=api field=UploadLifetimeSeconds reason=out_of_range" {
@@ -62,14 +61,13 @@ func TestStorageConfiguration(t *testing.T) {
 	cfg.S3.Endpoint = "https://127.0.0.1:1"
 	mount := func() error {
 		resources, err := proc.Assemble(func(scope *proc.Scope) error {
-			_, err := app.Mount(http.NewServeMux(), nil, cfg, scope)
+			_, err := app.Prepare(cfg, scope)
 			return err
 		})
 		if err == nil {
 			err = resources.CheckAccess(t.Context())
 		}
-		resources.Close()
-		return err
+		return errors.Join(err, resources.Close(t.Context()))
 	}
 	if err := os.WriteFile(cfg.S3.AccessKeyIDFile, []byte("access"), 0o600); err != nil {
 		t.Fatal(err)

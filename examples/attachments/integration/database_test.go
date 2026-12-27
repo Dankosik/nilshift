@@ -97,7 +97,7 @@ func TestUploadSchema(t *testing.T) {
 	check(t, err)
 	var expired bool
 	check(t, tx.QueryRow(ctx, `SELECT state='expired' FROM app.attachment_upload WHERE object_key='fixture'`).Scan(&expired))
-	if count != 1 || !expired {
+	if count.Expired != 1 || !expired {
 		t.Fatal("wrong expiry target")
 	}
 	check(t, postgres.Rollback(ctx, tx))

@@ -111,7 +111,7 @@ func (s *server) create(parent context.Context, caller identity.Access, a author
 			if !s.acceptUploads {
 				return web.StatusError(http.StatusServiceUnavailable)
 			}
-			if req.File.Size > s.maxBytes {
+			if req.File.Size > s.newUploadBytes {
 				return web.StatusError(http.StatusRequestEntityTooLarge)
 			}
 			objectKey := objectkey.Prefix + a.tenant + "/" + uuid.New().String()
