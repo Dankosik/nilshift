@@ -60,10 +60,10 @@ func RunLocal(ctx context.Context, profile Profile, cfg LocalConfig, mount Mount
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	return serve(ctx, profile, Config{Server: web.LocalServer(cfg.LocalConfig), Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}, cfg, mount, web.WithNoStore())
+	return serve(ctx, profile, Config{Server: web.LocalServer(cfg.LocalConfig), Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}, cfg, mount)
 }
 
-func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C], option web.Option) error {
+func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C], options ...web.Option) error {
 	if mount == nil {
 		return configerr.ErrAssembly
 	}
@@ -77,6 +77,6 @@ func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C
 		if err := life.Require(check); err != nil {
 			return nil, err
 		}
-		return web.New(cfg.Server, mux, option)
+		return web.New(cfg.Server, mux, options...)
 	})
 }

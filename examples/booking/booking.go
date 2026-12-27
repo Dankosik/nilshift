@@ -47,7 +47,7 @@ func (c Config) cursors() (*cursor.Codec[uuid.UUID, pages.Binding], error) {
 		}
 		keys[i] = key
 	}
-	codec, err := cursor.New[uuid.UUID, pages.Binding](keys[0], keys[1:]...)
+	codec, err := cursor.New[uuid.UUID, pages.Binding](pages.MaxTokenLength, keys...)
 	if err != nil {
 		return nil, errConfig.Field("CursorKeyFiles", configerr.Invalid)
 	}
