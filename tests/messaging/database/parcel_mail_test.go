@@ -103,16 +103,25 @@ func TestParcelMailOwnership(t *testing.T) {
 			t.Fatalf("duplicate local issue returned %v", err)
 		}
 		check(t, pgx.BeginFunc(ctx, app, func(tx pgx.Tx) error { return notify(ctx, tx, uuid.NewV7().String()) }))
+		admin := connect(t, cluster.AdminDSN("warehouse"))
+		check(t, pgx.BeginFunc(ctx, app, func(tx pgx.Tx) error { return notify(ctx, tx, "lost-reply") }))
+		sql(t, admin, `UPDATE app.mail_deliveries SET created_at=now()-interval '25 hours'
+			WHERE delivery_key='lost-reply'`)
 		local := resendworker.Local{
 			CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
-			PrepareTx: func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
+			PrepareTx: func(_ context.Context, _ pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
+				if d.SourceKind != "parcel" || d.SourceID != parcel || d.DeliveryKey == "" {
+					return mailworker.Cancel("wrong_source"), nil
+				}
 				return ready("Books"), nil
 			},
 		}
 		pool := openPool(t, cluster, "warehouse_worker")
-		runParcelWorker(t, connect(t, cluster.AdminDSN("warehouse")), 2, func(ctx context.Context, cfg resend.Config) error {
+		runParcelWorker(t, admin, 2, func(ctx context.Context, cfg resend.Config) error {
 			return local.RunWithConfig(ctx, pool, resendworker.Config{Mail: cfg})
 		})
+		assertSQL(t, ctx, admin, `SELECT status='cancelled' AND last_error_code='expired' AND send_by>now()
+			FROM app.mail_deliveries WHERE delivery_key='lost-reply'`)
 	})
 
 	t.Run("split_accepts_matching_delivery", func(t *testing.T) {
@@ -149,6 +158,12 @@ func TestParcelMailOwnership(t *testing.T) {
 		check(t, inbox.Process(ctx, pool, msg, deliveries.Handler()))
 		assertSQL(t, ctx, admin, `SELECT (SELECT count(*)=2 FROM app.inbox)
 			AND (SELECT count(*)=1 FROM app.river_job) AND count(*)=1 AND bool_and(send_by=$1) FROM app.mail_deliveries`, first.Add(time.Hour))
+		sql(t, admin, `WITH old AS (
+			INSERT INTO app.mail_deliveries (delivery_id, delivery_key, source_kind, source_id, template_name, template_version, created_at, send_by)
+			SELECT gen_random_uuid(), 'late', source_kind, source_id, template_name, template_version, now()-interval '25 hours', send_by
+			FROM app.mail_deliveries RETURNING delivery_id)
+			INSERT INTO app.river_job (kind, queue, args, max_attempts)
+			SELECT 'mail_send_v1','mail',jsonb_build_object('delivery_id',delivery_id),1 FROM old`)
 
 		dir := peertest.WriteStandardPKI(t, time.Now(), "dispatch.test")
 		creds, err := peertest.TLSFiles(dir, "server").ServerCredentials([]string{"dispatch.test"})
@@ -158,6 +173,10 @@ func TestParcelMailOwnership(t *testing.T) {
 		}, grpc.Creds(creds))
 		cmd := resendremote.Command("dispatch", "worker.yaml", "warehouse", pb.NewShipmentServiceClient,
 			func(ctx context.Context, source pb.ShipmentServiceClient, d mailworker.Delivery) (mailworker.Prepared, error) {
+				if d.SourceKind != "parcel" || d.DeliveryKey != parcel {
+					t.Error("unexpected remote preparation")
+					return mailworker.Cancel("wrong_source"), nil
+				}
 				reply, err := source.GetShipment(ctx, &pb.GetShipmentRequest{Id: d.SourceID})
 				if err != nil {
 					return mailworker.Prepared{}, err
@@ -180,6 +199,8 @@ func TestParcelMailOwnership(t *testing.T) {
 				return assemble(startup, pool, life)
 			})
 		})
+		assertSQL(t, ctx, admin, `SELECT status='cancelled' AND last_error_code='expired' AND send_by>now()
+			FROM app.mail_deliveries WHERE delivery_key='late'`)
 		sql(t, admin, "DELETE FROM app.river_job WHERE state='completed'")
 		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
 			if found, err := deliveries.Match(ctx, tx, msg); err != nil || !found {
@@ -216,6 +237,6 @@ func runParcelWorker(t *testing.T, admin *pgx.Conn, expected int32, run func(con
 			t.Fatalf("provider calls=%d, want %d", calls.Load(), expected)
 		}
 	}()
-	pgtest.AwaitSQL(t, admin, 15*time.Second, 25*time.Millisecond, `SELECT count(*)=$1 AND bool_and(status='sent')
+	pgtest.AwaitSQL(t, admin, 15*time.Second, 25*time.Millisecond, `SELECT count(*) FILTER (WHERE status='sent')=$1
 		AND (SELECT bool_and(state='completed') FROM app.river_job) FROM app.mail_deliveries`, expected)
 }

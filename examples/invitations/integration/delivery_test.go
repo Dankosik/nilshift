@@ -146,6 +146,43 @@ func resumeDispatch(t *testing.T, s *trackedDispatch, id string) {
 func TestResendDeliveryFacts(t *testing.T) {
 	s, tracker := newTrackedDispatch(t)
 	reader := pgtest.DiagnosticReader(t, s.admin, "resend_gaps.sql")
+	t.Run("business effect rolls back with late delivery", func(t *testing.T) {
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Log(s.logs.String())
+			}
+		})
+		invite := uuid.New().String()
+		id, emailID := lostReply(t, s, invite)
+		n := signedDelivery(t, tracker, id, emailID, trackedRecipient)
+		withEffect := tracker
+		unavailable := errors.New("pickup unavailable")
+		withEffect.OnDeliveredTx = func(ctx context.Context, tx pgx.Tx, fact delivery.Delivered) error {
+			if fact.DeliveryID != id || fact.SourceKind != "invitation" || fact.SourceID != invite ||
+				fact.DeliveryKey != notice.Initial(invite).DeliveryKey || !fact.DeliveredAt.Equal(n.Delivery.OccurredAt) {
+				t.Fatal("wrong delivery identity or time")
+			}
+			var visible bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1)", id).Scan(&visible); err != nil {
+				return err
+			}
+			if !visible {
+				t.Fatal("delivery missing from effect transaction")
+			}
+			return unavailable
+		}
+		err := postgres.Transact(t.Context(), s.pool, func(tx pgx.Tx) error {
+			_, err := withEffect.ApplyTx(t.Context(), tx, n)
+			return err
+		})
+		if !errors.Is(err, unavailable) {
+			t.Fatalf("effect failure: %v", err)
+		}
+		s.assertSQL(t, `SELECT provider_message_id IS NULL AND NOT EXISTS(SELECT FROM app.resend_bindings WHERE delivery_id=$1)
+			AND NOT EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1) FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+		applyNotice(t, s.dispatchSuite, tracker, n, delivery.Applied)
+		applyNotice(t, s.dispatchSuite, withEffect, n, delivery.AlreadyApplied)
+	})
 	for _, conflict := range []bool{false, true} {
 		t.Run(fmt.Sprintf("early evidence with conflicting reply %t", conflict), func(t *testing.T) {
 			var other, otherEmail string
@@ -193,6 +230,8 @@ func TestResendDeliveryFacts(t *testing.T) {
 				JOIN app.mail_delivered USING(delivery_id) WHERE d.delivery_id=$1`, id, emailID, map[bool]string{true: "send_conflict"}[conflict])
 			expect(t, reader, `SELECT count(*)=$2 AND count(*) FILTER(WHERE held AND delivered AND NOT needs_binding)=$2
 				FROM diagnostics.resend_gaps WHERE delivery_id=$1`, id, map[bool]int{true: 1}[conflict])
+			expect(t, reader, `SELECT held=$2 AND delivered AND delivered_at IS NOT NULL AND NOT needs_binding
+				FROM diagnostics.resend_delivery WHERE delivery_id=$1`, id, conflict)
 			if s.mailSrv.callsFor(id) != 1 {
 				t.Fatal("resent an accepted invitation")
 			}

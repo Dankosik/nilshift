@@ -226,6 +226,23 @@ Start with the protected API, receipt workflow and PostgreSQL worker. Commit the
 
 Give each attempt a limited right to publish. A newer claim supersedes the older one. Reconcile a missing or terminal job only after checking the product decision and any live claim. This works for a reproducible file. An external charge requires evidence from the provider before another attempt is safe.
 
+### Send transactional email
+
+Start with the product decision and the evidence it needs.
+
+| Requirement | Assembly |
+|---|---|
+| Queue one email with a successful command | Use the local mail producer in the winning transaction. Give a deliberate resend a new delivery key. |
+| Send from the same database | Use the local worker. Supply the source access check and transactional preparation. |
+| Send from an independent subscriber | Use the inbox mail producer and the remote worker with a generated RPC client. Check the returned identity and current eligibility. |
+| Recover lost acceptance from a signed event or confirm arrival at a recipient’s server | Use [tracked local Resend delivery](operations/resend-delivery.md). The worker handles both queues and the signed endpoint supplies verification and replay comparison. |
+| Display progress | Opt into the mail status projection for the chosen profile. Authorize the business resource and use its original delivery key. |
+| Act on delivery | Supply a local transaction function to the tracked worker. Record the business effect or its durable obligation in that transaction. |
+
+Use the source kind and identity to find the business record and the delivery key to distinguish separate requests for that record. Preparation runs again on retries. Recheck permission, use the saved template version and keep inputs stable. Return a cancellation with a short, non-sensitive reason when permission ends. Keep the provider call outside the transaction.
+
+Set the business deadline according to the product. Ordinary local and remote Resend workers also bound submission from queue creation. A sufficiently old job can expire before its first send. Tracking measures the provider window from the first authorized attempt and checks the original parameters locally. See [acceptance and duplicate risk](operations/README.md#mail-acceptance-and-duplicate-risk).
+
 ### Receive signed notifications
 
 Choose the account, environment and subscription in trusted configuration. Keep them stable through endpoint key rotation. Expose only the exact signed operation on the external listener. Give its process the verification keys and receipt permissions. Keep permission to initiate payments or send mail with the outgoing executor.

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json/v2"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"example.com/backend/internal/platform/mail/migrate"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resendworker"
+	"example.com/backend/internal/platform/mail/state"
 	"example.com/backend/internal/platform/mailjob"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -65,6 +67,10 @@ func TestRentalReady(t *testing.T) {
 	app, err := postgres.NewPool(ctx, "rentals", config("app"))
 	check(err)
 	defer app.Close()
+	check(mailstate.CheckAccess(ctx, app))
+	if _, err := mailstate.Current(ctx, app, "missing"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("missing delivery: %v", err)
+	}
 	pool, err := postgres.NewWorkerPool(ctx, "rentals", config("worker"))
 	check(err)
 	defer pool.Close()
@@ -113,9 +119,15 @@ func TestRentalReady(t *testing.T) {
 		From: "desk@example.test", BaseURL: provider.URL, APIKeyFile: put("send", "send-only"),
 		CAFile: put("ca", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw}))),
 	}
-	send := func(run func(context.Context) error, confirm func(string), condition string) {
+	send := func(run func(context.Context) error, confirm func(string), condition string) string {
 		t.Helper()
-		check(postgres.Transact(ctx, app, func(tx pgx.Tx) error { return enqueue(ctx, tx, uuid.New().String()) }))
+		rental := uuid.New().String()
+		check(postgres.Transact(ctx, app, func(tx pgx.Tx) error { return enqueue(ctx, tx, rental) }))
+		pending, err := mailstate.Current(ctx, app, "ready/"+rental)
+		check(err)
+		if pending != (mailstate.Result{Status: mailstate.Pending}) {
+			t.Fatalf("before submission: %+v", pending)
+		}
 		work, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		var runErr error
@@ -143,7 +155,7 @@ func TestRentalReady(t *testing.T) {
 			var ok bool
 			check(pool.QueryRow(ctx, condition, id).Scan(&ok))
 			if ok {
-				break
+				return rental
 			}
 			select {
 			case <-time.After(20 * time.Millisecond):
@@ -155,8 +167,14 @@ func TestRentalReady(t *testing.T) {
 		}
 	}
 	ordinary := resendworker.Local{CheckAccess: letters.CheckAccess, PrepareTx: letters.PrepareTx}
-	send(func(ctx context.Context) error { return ordinary.RunWithConfig(ctx, pool, cfg.Config) }, nil,
+	first := send(func(ctx context.Context) error { return ordinary.RunWithConfig(ctx, pool, cfg.Config) }, nil,
 		`SELECT status='sent' AND to_regclass('app.mail_delivered') IS NULL FROM app.mail_deliveries WHERE delivery_id=$1`)
+	acceptedOnly := mailstate.Result{Status: mailstate.Sent, Accepted: true}
+	result, err := mailstate.Current(ctx, app, "ready/"+first)
+	check(err)
+	if result != acceptedOnly {
+		t.Fatalf("ordinary delivery: %+v", result)
+	}
 	tracked := schema.AppProducer("rentals", queue, mail, snapshot("tracked").FS)
 	tracked.Config = plan.Config
 	_, err = migrate.Run(ctx, tracked)
@@ -169,7 +187,7 @@ func TestRentalReady(t *testing.T) {
 	check(err)
 	mux := http.NewServeMux()
 	mux.Handle(pattern, handler)
-	send(func(ctx context.Context) error { return letters.Run(ctx, pool, cfg) }, func(id string) {
+	second := send(func(ctx context.Context) error { return letters.Run(ctx, pool, cfg) }, func(id string) {
 		defer close(release)
 		body := fmt.Sprintf(`{"type":"email.delivered","created_at":"2026-03-04T18:35:12Z","data":{"email_id":"mail_2","to":[%q],"tags":{"delivery_id":%q}}}`, recipient, id)
 		for _, event := range []string{"msg_first", "msg_second"} {
@@ -186,5 +204,26 @@ func TestRentalReady(t *testing.T) {
 		FROM app.mail_delivered JOIN app.mail_deliveries USING(delivery_id) WHERE delivery_id=$1 AND provider_message_id='mail_2'`)
 	if calls.Load() != 2 {
 		t.Fatalf("sends %d", calls.Load())
+	}
+	check(mailstate.CheckAccess(ctx, app))
+	result, err = mailstate.Current(ctx, app, "ready/"+first)
+	check(err)
+	if result != acceptedOnly {
+		t.Fatalf("historical acceptance: %+v", result)
+	}
+	result, err = mailstate.Current(ctx, app, "ready/"+second)
+	check(err)
+	want := time.Date(2026, 3, 4, 18, 35, 12, 0, time.UTC)
+	if result.Status != mailstate.Sent || !result.Accepted || !result.Delivered || result.UnderReview ||
+		result.DeliveredAt == nil || !result.DeliveredAt.Equal(want) {
+		t.Fatalf("tracked delivery: %+v", result)
+	}
+	var pickup time.Time
+	check(app.QueryRow(ctx, "SELECT started_at FROM app.pickup WHERE rental_id=$1", second).Scan(&pickup))
+	if !pickup.Equal(want) {
+		t.Fatalf("pickup started at %v", pickup)
+	}
+	if _, err := app.Exec(ctx, "SELECT recipient FROM app.resend_attempts"); !postgres.IsInsufficientPrivilege(err) {
+		t.Fatalf("application read private evidence: %v", err)
 	}
 }

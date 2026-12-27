@@ -71,10 +71,11 @@ type Worker struct {
 	RecordSentTx   func(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64, receipt mail.Receipt) error
 	PrepareTimeout time.Duration
 	SendTimeout    time.Duration
+	MaxDeliveryAge time.Duration
 }
 
 func (w *Worker) ValidateWorker() error {
-	if w == nil || w.Pool == nil || w.Sender == nil || (w.Source.prepareTx == nil && w.Source.prepareRemote == nil) {
+	if w == nil || w.Pool == nil || w.Sender == nil || w.MaxDeliveryAge < 0 || (w.Source.prepareTx == nil && w.Source.prepareRemote == nil) {
 		return jobs.ErrRegistry
 	}
 	return ValidateTimeouts(w.PrepareTimeout, w.SendTimeout)
@@ -96,6 +97,9 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[mailenqueue.Args]) err
 	msg, err := ready.prepared.Message(delivery)
 	if err != nil {
 		return w.finishPreparation(ctx, job, Prepared{kind: preparedRenderFailed})
+	}
+	if w.MaxDeliveryAge > 0 {
+		ready.prepared = ready.prepared.LimitSendDeadline(ready.localSendBy)
 	}
 	deadline, ok := ready.deadlineForSend(time.Now(), w.SendTimeout)
 	if !ok {
@@ -162,7 +166,7 @@ func (w *Worker) prepareWithTx(ctx context.Context, job *river.Job[mailenqueue.A
 	var ready *readyDelivery
 	var jobErr error
 	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
-		row, err := loadDelivery(ctx, tx, job.Args.DeliveryID, true)
+		row, err := w.loadDelivery(ctx, tx, job.Args.DeliveryID, true)
 		if errors.Is(err, pgx.ErrNoRows) {
 			jobErr = river.JobCancel(mail.ErrPermanent)
 			return nil
@@ -209,7 +213,7 @@ func (w *Worker) prepareRemote(ctx context.Context, job *river.Job[mailenqueue.A
 	var row deliveryRow
 	err := w.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
 		var err error
-		row, err = loadDelivery(ctx, conn, job.Args.DeliveryID, false)
+		row, err = w.loadDelivery(ctx, conn, job.Args.DeliveryID, false)
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -348,12 +352,12 @@ func (w *Worker) deferSubmission(ctx context.Context, job *river.Job[mailenqueue
 		code = new(reset.JobReason())
 	}
 	var attempts int64
-	var deadline, now time.Time
+	var created, deadline, now time.Time
 	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `UPDATE app.mail_deliveries
 			SET attempt_count = attempt_count + 1, last_error_code = $3, river_job_id = $2
 			WHERE delivery_id = $1 AND status = 'pending'
-			RETURNING attempt_count, send_by, clock_timestamp()`, job.Args.DeliveryID, job.ID, code).Scan(&attempts, &deadline, &now)
+			RETURNING attempt_count, created_at, send_by, clock_timestamp()`, job.Args.DeliveryID, job.ID, code).Scan(&attempts, &created, &deadline, &now)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -361,6 +365,7 @@ func (w *Worker) deferSubmission(ctx context.Context, job *river.Job[mailenqueue
 	if err != nil {
 		return err
 	}
+	deadline = w.sendBy(created, deadline)
 	if reset != nil {
 		return river.JobSnooze(max(0, time.Until(resetWake(now, deadline, reset))))
 	}
@@ -372,9 +377,16 @@ type rowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func loadDelivery(ctx context.Context, db rowQuerier, id string, lock bool) (deliveryRow, error) {
-	const read = `SELECT source_id, template_name, template_version,
-		send_by, status, statement_timestamp()
+func (w *Worker) sendBy(created, deadline time.Time) time.Time {
+	if w.MaxDeliveryAge > 0 && created.Add(w.MaxDeliveryAge).Before(deadline) {
+		return created.Add(w.MaxDeliveryAge)
+	}
+	return deadline
+}
+
+func (w *Worker) loadDelivery(ctx context.Context, db rowQuerier, id string, lock bool) (deliveryRow, error) {
+	const read = `SELECT delivery_key, source_kind, source_id, template_name, template_version,
+		created_at, send_by, status, statement_timestamp()
 		FROM app.mail_deliveries WHERE delivery_id = $1`
 	query := read
 	if lock {
@@ -382,15 +394,16 @@ func loadDelivery(ctx context.Context, db rowQuerier, id string, lock bool) (del
 	}
 	delivery := Delivery{ID: id}
 	var status string
-	var dbSendBy, dbStatementStart time.Time
+	var created, dbSendBy, dbStatementStart time.Time
 	queryStart := time.Now()
 	err := db.QueryRow(ctx, query, id).Scan(
-		&delivery.SourceID, &delivery.TemplateName, &delivery.TemplateVersion,
-		&dbSendBy, &status, &dbStatementStart,
+		&delivery.DeliveryKey, &delivery.SourceKind, &delivery.SourceID, &delivery.TemplateName, &delivery.TemplateVersion,
+		&created, &dbSendBy, &status, &dbStatementStart,
 	)
 	if err != nil {
 		return deliveryRow{}, err
 	}
+	dbSendBy = w.sendBy(created, dbSendBy)
 	return deliveryRow{
 		delivery: delivery, status: status, dbSendBy: dbSendBy,
 		localSendBy: queryStart.Add(dbSendBy.Sub(dbStatementStart)),
