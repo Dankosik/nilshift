@@ -20,10 +20,10 @@ type config struct {
 }
 
 func main() {
-	pgapi.MainHTTPS(display.Profile, func(_ context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c config, life *proc.Scope) error {
+	pgapi.MainHTTPS(display.Profile, func(_ context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c config, life *proc.Scope) (func(context.Context) error, error) {
 		client, err := valkeyview.Attach(life, &c.Cache, valkeyview.Timeouts{Get: 200 * time.Millisecond, Write: 200 * time.Millisecond})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		return display.Mount(mux, pool, c.Config, life, valkeyview.JSON[display.Card](client, time.Minute))
 	})

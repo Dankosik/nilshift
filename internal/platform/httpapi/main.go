@@ -11,7 +11,7 @@ import (
 )
 
 func Main(name, defaultFile string, mount func(*http.ServeMux, service.LocalConfig)) {
-	httpassembly.Local(name, defaultFile, httpassembly.Failure, func(ctx context.Context, c service.LocalConfig) error {
+	httpassembly.Local(name, defaultFile, func(ctx context.Context, c service.LocalConfig) error {
 		if mount == nil {
 			return configerr.ErrAssembly
 		}
