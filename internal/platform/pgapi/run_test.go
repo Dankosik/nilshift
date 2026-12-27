@@ -140,14 +140,39 @@ func TestRunUnwindsPartialStartup(t *testing.T) {
 	}
 }
 
+type localSettings struct {
+	pgapi.LocalConfig
+	Limit int
+}
+
+func (c *localSettings) Validate() error {
+	if c.Limit < 1 {
+		return configerr.New("orders").Field("Limit", configerr.OutOfRange)
+	}
+	return nil
+}
+
 func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	profile := pgapi.Profile{Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second, Role: pgapi.App}
-	cfg := pgapi.LocalConfig{
+	cfg := localSettings{
+		Limit:   10,
 		Profile: "local", ListenOn: "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2,
 		Postgres: postgrestest.WriteFixture(t, "app-pass-canary\n").Config("orders", "orders_app"),
 	}
 	denied := errors.New("access denied")
+	badLimit, public := cfg, cfg
+	badLimit.Limit = 0
+	public.ListenOn = "0.0.0.0:1234"
+	for _, invalid := range []localSettings{badLimit, public} {
+		err := pgapi.RunLocal(t.Context(), profile, invalid, func(context.Context, *http.ServeMux, *pgxpool.Pool, localSettings, *proc.Scope) (func(context.Context) error, error) {
+			t.Fatal("mounted with invalid settings")
+			return nil, nil
+		})
+		if !errors.Is(err, configerr.ErrInvalid) {
+			t.Fatalf("invalid settings: %v", err)
+		}
+	}
 	for _, tc := range []struct {
 		check func(context.Context) error
 		want  error
@@ -156,7 +181,10 @@ func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 		{func(context.Context) error { return denied }, denied},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		err := pgapi.RunLocal(ctx, profile, cfg, func(context.Context, *http.ServeMux, *pgxpool.Pool, pgapi.LocalConfig, *proc.Scope) (func(context.Context) error, error) {
+		err := pgapi.RunLocal(ctx, profile, cfg, func(_ context.Context, _ *http.ServeMux, _ *pgxpool.Pool, got localSettings, _ *proc.Scope) (func(context.Context) error, error) {
+			if got.Limit != cfg.Limit {
+				t.Fatalf("mount received limit %d", got.Limit)
+			}
 			return tc.check, nil
 		})
 		cancel()

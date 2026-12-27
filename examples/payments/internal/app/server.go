@@ -39,9 +39,6 @@ func (c Config) Validate() error {
 	if !strict.ValidUUID(c.PrincipalID) {
 		return ErrConfig.Field("PrincipalID", configerr.Invalid)
 	}
-	if c.Telemetry != nil {
-		return c.Telemetry.ValidateSettings()
-	}
 	return nil
 }
 
@@ -50,26 +47,35 @@ func Mount(c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) (*we
 		return nil, configerr.ErrAssembly
 	}
 	mux := http.NewServeMux()
-	register(mux, c, paymentSvc, actor)
+	register(mux, c.MaxBytes, paymentSvc, actor)
 	return web.New(web.LocalServer(c), mux, web.WithReady(paymentSvc.Ready))
 }
 
-func register(mux *http.ServeMux, c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) {
-	api.HandlerWithOptions(&demoServer{service: paymentSvc, actor: actor, limit: c.MaxBytes}, api.StdHTTPServerOptions{
+func register(mux *http.ServeMux, limit int64, paymentSvc *svc.Service, actor svc.Actor) {
+	api.HandlerWithOptions(&demoServer{service: paymentSvc, actor: actor, limit: limit}, api.StdHTTPServerOptions{
 		BaseRouter:       mux,
 		ErrorHandlerFunc: web.BindingError,
 	})
 }
 
+func profile(owner string) pgapi.Profile {
+	return pgapi.Profile{Owner: owner, ServiceName: owner + "-api", StartupTimeout: 10 * time.Second, Role: pgapi.App}
+}
+
 func Main() {
-	pgapi.Command(paymentstate.Owner, func(ctx context.Context, c Config) error { return run(ctx, c, "") })
+	pgapi.MainLocal(profile(paymentstate.Owner), mount)
 }
 
 func Run(ctx context.Context, c Config) error {
-	if err := c.Validate(); err != nil {
-		return configerr.Validation(err)
+	return pgapi.RunLocal(ctx, profile(paymentstate.Owner), c, mount)
+}
+
+func mount(ctx context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (func(context.Context) error, error) {
+	s, err := svc.New(pool)
+	if err != nil {
+		return nil, err
 	}
-	return run(ctx, c, "")
+	return c.mount(ctx, mux, s)
 }
 
 type StripeConfig struct {
@@ -77,34 +83,30 @@ type StripeConfig struct {
 	AccountID string `yaml:"AccountID"`
 }
 
-func MainStripe() {
-	pgapi.Command(paymentstate.StripeOwner, func(ctx context.Context, c StripeConfig) error {
-		if c.AccountID == "" {
-			return ErrConfig.Field("AccountID", configerr.Required)
-		}
-		return run(ctx, c.Config, c.AccountID)
-	})
+func (c StripeConfig) Validate() error {
+	if err := c.Config.Validate(); err != nil {
+		return err
+	}
+	if c.AccountID == "" {
+		return ErrConfig.Field("AccountID", configerr.Required)
+	}
+	return nil
 }
 
-func run(ctx context.Context, c Config, accountID string) error {
-	owner, newService := paymentstate.Owner, svc.New
-	if accountID != "" {
-		owner = paymentstate.StripeOwner
-		newService = func(pool *pgxpool.Pool) (*svc.Service, error) {
-			return svc.NewStripe(pool, accountID)
-		}
-	}
-	return pgapi.RunLocal(ctx, pgapi.Profile{
-		Owner: owner, ServiceName: owner + "-api", StartupTimeout: 10 * time.Second, Role: pgapi.App,
-	}, c.LocalConfig, func(startup context.Context, mux *http.ServeMux, pool *pgxpool.Pool, local pgapi.LocalConfig, _ *proc.Scope) (func(context.Context) error, error) {
-		paymentSvc, err := newService(pool)
+func MainStripe() {
+	pgapi.MainLocal(profile(paymentstate.StripeOwner), func(ctx context.Context, mux *http.ServeMux, pool *pgxpool.Pool, c StripeConfig, _ *proc.Scope) (func(context.Context) error, error) {
+		s, err := svc.NewStripe(pool, c.AccountID)
 		if err != nil {
 			return nil, err
 		}
-		if err := paymentSvc.CheckStartup(startup); err != nil {
-			return nil, err
-		}
-		register(mux, local.LocalConfig, paymentSvc, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
-		return paymentSvc.CheckAccess, nil
+		return c.mount(ctx, mux, s)
 	})
+}
+
+func (c Config) mount(ctx context.Context, mux *http.ServeMux, s *svc.Service) (func(context.Context) error, error) {
+	if err := s.CheckStartup(ctx); err != nil {
+		return nil, err
+	}
+	register(mux, c.MaxBytes, s, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
+	return s.CheckAccess, nil
 }

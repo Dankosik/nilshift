@@ -36,7 +36,7 @@ func TestLocalUnwindsBeforeServing(t *testing.T) {
 			var closed int
 			err := managedhttp.RunLocal(t.Context(), "schedule", c, func(mux *http.ServeMux, c managedhttp.Config, life *proc.Scope) error {
 				var err error
-				first, err = peerclient.Local(life, c.LocalConfig, "seats", service.Peer{Target: "127.0.0.1:1234", TimeoutMillis: 100})
+				first, err = peerclient.RequiredLocal(life, c.LocalConfig, "seats", service.Peer{Target: "127.0.0.1:1234", TimeoutMillis: 100})
 				if err != nil {
 					return err
 				}
@@ -52,7 +52,7 @@ func TestLocalUnwindsBeforeServing(t *testing.T) {
 					return err
 				}
 				if tc.name == "second" {
-					_, err = peerclient.Local(life, c.LocalConfig, "delay", service.Peer{})
+					_, err = peerclient.OptionalLocal(life, c.LocalConfig, "delay", service.Peer{})
 					return err
 				}
 				mux.Handle("/", http.NotFoundHandler())

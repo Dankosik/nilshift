@@ -11,19 +11,15 @@ import (
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/stripeclient"
 	"example.com/backend/internal/platform/stripepay/maintenance"
-	"example.com/backend/internal/platform/telemetry"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
 )
 
 func WorkerCommand(plan payworker.SettlementPlan, transport http.RoundTripper) jobs.Command[WorkerConfig] {
 	return jobs.Command[WorkerConfig]{
 		Owner:          paymentstate.StripeOwner,
-		Postgres:       func(c *WorkerConfig) postgres.Config { return c.Postgres },
-		Telemetry:      func(c *WorkerConfig) *telemetry.Config { return c.Telemetry },
 		StartupTimeout: StartupTimeout,
 		Prepare: func(_ context.Context, c WorkerConfig, _ *proc.Scope) (jobs.Assemble, error) {
 			source := stripehook.Source{AccountID: c.AccountID}
@@ -65,8 +61,6 @@ func ReconcileCommand(plan payworker.SettlementPlan, transport http.RoundTripper
 func ReaderCommand(plan payworker.SettlementPlan, transport http.RoundTripper, check func(context.Context, *pgxpool.Pool) error, register func(*jobs.Registry, *pgxpool.Pool, *Reader, *payworker.SettlementRecorder, int)) jobs.Command[ReconcileConfig] {
 	return jobs.Command[ReconcileConfig]{
 		Owner:          paymentstate.StripeOwner,
-		Postgres:       func(c *ReconcileConfig) postgres.Config { return c.Postgres },
-		Telemetry:      func(c *ReconcileConfig) *telemetry.Config { return c.Telemetry },
 		StartupTimeout: StartupTimeout,
 		Prepare: func(_ context.Context, c ReconcileConfig, _ *proc.Scope) (jobs.Assemble, error) {
 			key, err := stripeclient.LoadReadKey(stripehook.Source{AccountID: c.AccountID}, c.ReadKeyFile)

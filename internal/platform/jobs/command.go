@@ -19,15 +19,17 @@ type Config struct {
 	Telemetry *telemetry.Config `yaml:"Telemetry"`
 }
 
-func NoTelemetry[C any](*C) *telemetry.Config { return nil }
+func (c Config) JobConfig() Config { return c }
 
-type Command[C any] struct {
+type Settings interface {
+	JobConfig() Config
+}
+
+type Command[C Settings] struct {
 	Owner              string
 	ServiceName        string
 	ConfigFile         string
 	FailureReason      func(error) string
-	Postgres           func(*C) postgres.Config
-	Telemetry          func(*C) *telemetry.Config
 	StartupTimeout     time.Duration
 	Prepare            func(context.Context, C, *proc.Scope) (Assemble, error)
 	CheckAccess        func(context.Context, *pgxpool.Pool) error
@@ -37,7 +39,7 @@ type Command[C any] struct {
 }
 
 func (c Command[C]) valid() bool {
-	return c.Postgres != nil && c.Telemetry != nil && (c.Prepare == nil) != (c.Assemble == nil) && worker.ValidIdentity(c.Owner, c.serviceName())
+	return (c.Prepare == nil) != (c.Assemble == nil) && worker.ValidIdentity(c.Owner, c.serviceName())
 }
 
 func (c Command[C]) Main() {
@@ -75,13 +77,23 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 		return err
 	}
 	cancel()
-	return c.Run(ctx, cfg)
+	return c.runValidated(ctx, cfg)
 }
 
 func (c Command[C]) Run(ctx context.Context, cfg C) error {
 	if !c.valid() {
 		return ErrRegistry
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := service.ValidateConfig(&cfg); err != nil {
+		return worker.ConfigError(err)
+	}
+	return c.runValidated(ctx, cfg)
+}
+
+func (c Command[C]) runValidated(ctx context.Context, cfg C) error {
 	if c.RunWithDiagnostics != nil {
 		if c.BeforeIntake != nil {
 			return ErrRegistry
@@ -94,11 +106,12 @@ func (c Command[C]) Run(ctx context.Context, cfg C) error {
 }
 
 func (c Command[C]) run(ctx context.Context, cfg C, before worker.BeforeIntake) error {
+	base := cfg.JobConfig()
 	opts := worker.Options{
 		Owner:          c.Owner,
 		ServiceName:    c.serviceName(),
-		Postgres:       c.Postgres(&cfg),
-		Telemetry:      c.Telemetry(&cfg),
+		Postgres:       base.Postgres,
+		Telemetry:      base.Telemetry,
 		StartupTimeout: c.StartupTimeout,
 		CheckAccess:    c.CheckAccess,
 	}

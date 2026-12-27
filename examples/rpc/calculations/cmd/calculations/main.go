@@ -22,17 +22,15 @@ func main() {
 }
 
 func mount(mux *http.ServeMux, c config, life *proc.Scope) error {
-	rates, err := peerclient.Local(life, c.LocalConfig, "rates", c.Peers.Rates)
+	rates, err := peerclient.RequiredLocal(life, c.LocalConfig, "rates", c.Peers.Rates)
 	if err != nil {
 		return err
 	}
-	catalog, err := peerclient.Local(life, c.LocalConfig, "catalog", c.Peers.Catalog)
+	catalog, err := peerclient.OptionalLocal(life, c.LocalConfig, "catalog", c.Peers.Catalog)
 	if err != nil {
 		return err
 	}
-	if err := life.Require(peerclient.Health(rates)); err != nil {
-		return err
-	}
+
 	clients := serviceContext{Rates: ratesv1.NewRatesServiceClient(rates), Catalog: catalogv1.NewCatalogServiceClient(catalog)}
 	calc := logic.Calculator{Rate: clients.rate, Amount: clients.amount}
 	mux.HandleFunc("POST /final", handler(c.MaxBytes, calc.Final))

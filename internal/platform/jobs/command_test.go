@@ -37,6 +37,7 @@ import (
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
@@ -199,25 +200,66 @@ func TestAccessDiagnosticsUseOperationPhase(t *testing.T) {
 	}
 }
 
-func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
-	type custom struct {
-		Postgres postgres.Config `yaml:"Postgres"`
-		Extra    string          `yaml:"Extra"`
-	}
-	pgFn := func(c *custom) postgres.Config { return c.Postgres }
-	runFn := func(context.Context, *pgxpool.Pool, custom, *proc.Scope) (*Registry, error) { return nil, nil }
+type batchConfig struct {
+	Config `yaml:",inline"`
+	Batch  int `yaml:"Batch"`
+}
 
-	if err := (Command[custom]{Owner: "test", Telemetry: NoTelemetry[custom], Assemble: runFn}).serve(t.Context(), nil); !errors.Is(err, ErrRegistry) {
-		t.Fatalf("nil pg returned %v, want ErrRegistry", err)
+func (c *batchConfig) Validate() error {
+	if c.Batch < 1 {
+		return configerr.New("orders").Field("Batch", configerr.OutOfRange)
 	}
-	if err := (Command[custom]{Owner: "test", Postgres: pgFn, Assemble: runFn}).serve(t.Context(), nil); !errors.Is(err, ErrRegistry) {
-		t.Fatalf("nil telemetry selector returned %v, want ErrRegistry", err)
+	return nil
+}
+
+func TestCommandValidatesBeforeDiagnosticsAndPreparation(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "jobs.yaml")
+	prepared := errors.New("prepared")
+	var steps []string
+	cmd := Command[batchConfig]{
+		Owner: "orders", ConfigFile: file,
+		RunWithDiagnostics: func(ctx context.Context, _ batchConfig, run func(context.Context, worker.BeforeIntake) error) error {
+			steps = append(steps, "diagnostics")
+			return run(ctx, nil)
+		},
+		Prepare: func(context.Context, batchConfig, *proc.Scope) (Assemble, error) {
+			steps = append(steps, "prepare")
+			return nil, prepared
+		},
 	}
-	if err := (Command[custom]{Owner: "test", Postgres: pgFn, Telemetry: NoTelemetry[custom]}).serve(t.Context(), nil); !errors.Is(err, ErrRegistry) {
+	for _, batch := range []int{0, 1} {
+		if err := os.WriteFile(file, []byte(fmt.Sprintf("Batch: %d\n", batch)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, run := range []func() error{
+			func() error { return cmd.serve(t.Context(), nil) },
+			func() error { return cmd.Run(t.Context(), batchConfig{Batch: batch}) },
+		} {
+			steps = nil
+			err := run()
+			if batch == 0 {
+				if !errors.Is(err, ErrConfig) || StartupReason(err) != "configuration_invalid component=orders field=Batch reason=out_of_range" || len(steps) != 0 {
+					t.Fatalf("invalid batch: %v, steps %v", err, steps)
+				}
+			} else if !errors.Is(err, prepared) || strings.Join(steps, " ") != "diagnostics prepare" {
+				t.Fatalf("valid batch: %v, steps %v", err, steps)
+			}
+		}
+	}
+}
+
+type databaseOnly struct {
+	Database postgres.Config `yaml:"Postgres"`
+}
+
+func (c databaseOnly) JobConfig() Config { return Config{Postgres: c.Database} }
+
+func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
+	if err := (Command[databaseOnly]{Owner: "test"}).serve(t.Context(), nil); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("nil run returned %v, want ErrRegistry", err)
 	}
 
-	cmd := Command[custom]{Owner: "test", Postgres: pgFn, Telemetry: NoTelemetry[custom], Assemble: runFn}
+	cmd := Command[databaseOnly]{Owner: "test", Assemble: func(context.Context, *pgxpool.Pool, databaseOnly, *proc.Scope) (*Registry, error) { return nil, nil }}
 
 	file := filepath.Join(t.TempDir(), "worker.yaml")
 	if err := os.WriteFile(file, []byte("Postgres:\n  Address: 127.0.0.1:5432\nUnknown: value\n"), 0o600); err != nil {
@@ -241,18 +283,16 @@ func TestServeRejectsInvalidConfigAndNilHooks(t *testing.T) {
 	}
 	nilPrepared := cmd
 	nilPrepared.Assemble = nil
-	nilPrepared.Prepare = func(context.Context, custom, *proc.Scope) (Assemble, error) { return nil, nil }
+	nilPrepared.Prepare = func(context.Context, databaseOnly, *proc.Scope) (Assemble, error) { return nil, nil }
 	if err := nilPrepared.serve(t.Context(), []string{"-f", validFile}); !errors.Is(err, ErrRegistry) {
 		t.Fatalf("nil prepared assembly returned %v, want ErrRegistry before pool setup", err)
 	}
 
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	noEnter := Command[custom]{
-		Owner:     "test",
-		Postgres:  pgFn,
-		Telemetry: NoTelemetry[custom],
-		Assemble: func(context.Context, *pgxpool.Pool, custom, *proc.Scope) (*Registry, error) {
+	noEnter := Command[databaseOnly]{
+		Owner: "test",
+		Assemble: func(context.Context, *pgxpool.Pool, databaseOnly, *proc.Scope) (*Registry, error) {
 			t.Fatal("run entered on canceled/expired context")
 			return nil, nil
 		},
@@ -272,17 +312,11 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 	addr, caPath, passPath := writeTestPGFixture(t)
 
 	t.Run("invalid_enabled_telemetry_rejected_before_run", func(t *testing.T) {
-		type workerCfg struct {
-			Postgres  postgres.Config   `yaml:"Postgres"`
-			Telemetry *telemetry.Config `yaml:"Telemetry"`
-		}
 		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, "Telemetry:\n  Enabled: true\n  Endpoint: https://bad.example.test:4318\n  SampleRatio: 1\n")
 		entered := false
-		err := (Command[workerCfg]{
-			Owner:     "orders",
-			Postgres:  func(c *workerCfg) postgres.Config { return c.Postgres },
-			Telemetry: func(c *workerCfg) *telemetry.Config { return c.Telemetry },
-			Assemble: func(context.Context, *pgxpool.Pool, workerCfg, *proc.Scope) (*Registry, error) {
+		err := (Command[Config]{
+			Owner: "orders",
+			Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
 				entered = true
 				return nil, nil
 			},
@@ -296,10 +330,6 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 	})
 
 	t.Run("absent_or_disabled_telemetry_runs_without_collector", func(t *testing.T) {
-		type workerCfg struct {
-			Postgres  postgres.Config   `yaml:"Postgres"`
-			Telemetry *telemetry.Config `yaml:"Telemetry"`
-		}
 		for _, tc := range []struct {
 			name  string
 			extra string
@@ -310,11 +340,9 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, tc.extra)
 				entered := false
-				err := (Command[workerCfg]{
-					Owner:     "orders",
-					Postgres:  func(c *workerCfg) postgres.Config { return c.Postgres },
-					Telemetry: func(c *workerCfg) *telemetry.Config { return c.Telemetry },
-					Assemble: func(_ context.Context, pool *pgxpool.Pool, _ workerCfg, _ *proc.Scope) (*Registry, error) {
+				err := (Command[Config]{
+					Owner: "orders",
+					Assemble: func(_ context.Context, pool *pgxpool.Pool, _ Config, _ *proc.Scope) (*Registry, error) {
 						entered = true
 						if pool == nil {
 							t.Fatal("nil pool passed to run")
@@ -333,16 +361,11 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 	})
 
 	t.Run("explicit_no_telemetry_runs_without_collector", func(t *testing.T) {
-		type workerCfg struct {
-			Postgres postgres.Config `yaml:"Postgres"`
-		}
 		cfgFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, "")
 		entered := false
-		err := (Command[workerCfg]{
-			Owner:     "orders",
-			Postgres:  func(c *workerCfg) postgres.Config { return c.Postgres },
-			Telemetry: NoTelemetry[workerCfg],
-			Assemble: func(_ context.Context, pool *pgxpool.Pool, _ workerCfg, _ *proc.Scope) (*Registry, error) {
+		err := (Command[databaseOnly]{
+			Owner: "orders",
+			Assemble: func(_ context.Context, pool *pgxpool.Pool, _ databaseOnly, _ *proc.Scope) (*Registry, error) {
 				entered = true
 				if pool == nil {
 					t.Fatal("nil pool passed to run")
@@ -351,10 +374,10 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 			},
 		}).serve(t.Context(), []string{"-f", cfgFile})
 		if !errors.Is(err, ErrRegistry) {
-			t.Fatalf("NoTelemetry returned %v", err)
+			t.Fatalf("database-only worker returned %v", err)
 		}
 		if !entered {
-			t.Fatal("NoTelemetry did not enter run")
+			t.Fatal("database-only worker did not enter run")
 		}
 	})
 
@@ -365,15 +388,13 @@ func TestServeTelemetrySelectionAndValidation(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		err := (Command[Config]{
-			Owner:    "orders",
-			Postgres: func(c *Config) postgres.Config { return c.Postgres },
-			Telemetry: func(c *Config) *telemetry.Config {
+			Owner: "orders",
+			Prepare: func(context.Context, Config, *proc.Scope) (Assemble, error) {
 				cancel()
-				return c.Telemetry
-			},
-			Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
-				t.Fatal("run entered after mid-startup cancellation")
-				return nil, nil
+				return func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error) {
+					t.Fatal("run entered after mid-startup cancellation")
+					return nil, nil
+				}, nil
 			},
 		}).serve(ctx, []string{"-f", cfgFile})
 		if !errors.Is(err, context.Canceled) || errors.Is(err, telemetry.ErrConfig) {
@@ -578,9 +599,7 @@ func TestServeTelemetryBoundedOutageShutdown(t *testing.T) {
 
 		start := time.Now()
 		err := (Command[Config]{
-			Owner:     "orders",
-			Postgres:  func(c *Config) postgres.Config { return c.Postgres },
-			Telemetry: func(c *Config) *telemetry.Config { return c.Telemetry },
+			Owner: "orders",
 			Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
 				t.Fatal("run entered despite invalid postgres config")
 				return nil, nil
@@ -610,9 +629,7 @@ func TestServeTelemetryBoundedOutageShutdown(t *testing.T) {
 		var poolRef *pgxpool.Pool
 		start := time.Now()
 		err := (Command[Config]{
-			Owner:     "orders",
-			Postgres:  func(c *Config) postgres.Config { return c.Postgres },
-			Telemetry: func(c *Config) *telemetry.Config { return c.Telemetry },
+			Owner: "orders",
 			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ Config, _ *proc.Scope) (*Registry, error) {
 				poolRef = pool
 				spanCtx, span := otel.Tracer(jobtelemetry.ScopeName).Start(ctx, "worker.outage.probe")
@@ -650,8 +667,6 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 		"Telemetry:\n  Enabled: true\n  Endpoint: collector.test:4318\n  CAFile: /"+secretMarker+"/ca.pem\n  SampleRatio: 1.5\n")
 	validFile := writeWorkerYAML(t, "orders", addr, caPath, passPath, "")
 
-	pgFn := func(c *Config) postgres.Config { return c.Postgres }
-	telFn := func(c *Config) *telemetry.Config { return c.Telemetry }
 	okRun := func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) { return nil, nil }
 
 	for _, tc := range []struct {
@@ -677,8 +692,6 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 			cmd := Command[Config]{
 				Owner:      "orders",
 				ConfigFile: tc.configFile,
-				Postgres:   pgFn,
-				Telemetry:  telFn,
 				Assemble:   tc.run,
 			}
 			code := cmd.execute(t.Context(), tc.args, &stderr)
@@ -699,9 +712,6 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 }
 
 func TestExecuteDrainTimeoutSkipsCleanupAndWritesReason(t *testing.T) {
-	pgFn := func(c *Config) postgres.Config { return c.Postgres }
-	telFn := func(c *Config) *telemetry.Config { return c.Telemetry }
-
 	t.Run("skips_pool_close_and_metrics_unregister", func(t *testing.T) {
 		isolateWorkerTelemetry(t)
 		addr, caPath, passPath := writeTestPGFixture(t)
@@ -727,8 +737,6 @@ func TestExecuteDrainTimeoutSkipsCleanupAndWritesReason(t *testing.T) {
 		code := (Command[Config]{
 			Owner:      "orders",
 			ConfigFile: cfgFile,
-			Postgres:   pgFn,
-			Telemetry:  telFn,
 			Assemble: func(_ context.Context, pool *pgxpool.Pool, _ Config, _ *proc.Scope) (*Registry, error) {
 				poolRef = pool
 				return nil, fmt.Errorf("worker drain: %w", ErrDrainTimeout)
@@ -772,8 +780,6 @@ func TestExecuteDrainTimeoutSkipsCleanupAndWritesReason(t *testing.T) {
 		code := (Command[Config]{
 			Owner:      "orders",
 			ConfigFile: cfgFile,
-			Postgres:   pgFn,
-			Telemetry:  telFn,
 			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ Config, _ *proc.Scope) (*Registry, error) {
 				poolRef = pool
 				spanCtx, span := otel.Tracer(jobtelemetry.ScopeName).Start(ctx, "worker.drain.timeout.probe")
@@ -828,8 +834,6 @@ func TestMainSubprocessGuards(t *testing.T) {
 			Command[Config]{
 				Owner:      "orders",
 				ConfigFile: cfgPath,
-				Postgres:   func(c *Config) postgres.Config { return c.Postgres },
-				Telemetry:  func(c *Config) *telemetry.Config { return c.Telemetry },
 				Assemble:   func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) { return nil, nil },
 			}.Main()
 		case "main_with_drain_timeout":
@@ -837,8 +841,6 @@ func TestMainSubprocessGuards(t *testing.T) {
 			Command[Config]{
 				Owner:      "orders",
 				ConfigFile: cfgPath,
-				Postgres:   func(c *Config) postgres.Config { return c.Postgres },
-				Telemetry:  func(c *Config) *telemetry.Config { return c.Telemetry },
 				Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
 					return nil, ErrDrainTimeout
 				},
@@ -898,14 +900,6 @@ func TestCommandReleasesPreparedClientsAfterFailure(t *testing.T) {
 	var deadline time.Time
 	err := (Command[Config]{
 		Owner: "orders",
-		Postgres: func(c *Config) postgres.Config {
-			order = append(order, "postgres")
-			return c.Postgres
-		},
-		Telemetry: func(*Config) *telemetry.Config {
-			order = append(order, "telemetry")
-			return nil
-		},
 		Prepare: func(ctx context.Context, _ Config, life *proc.Scope) (Assemble, error) {
 			deadline, _ = ctx.Deadline()
 			order = append(order, "prepare")
@@ -934,16 +928,14 @@ func TestCommandReleasesPreparedClientsAfterFailure(t *testing.T) {
 			return nil
 		},
 	}).serve(t.Context(), []string{"-f", config})
-	if !errors.Is(err, ErrRegistry) || strings.Join(order, " ") != "postgres telemetry prepare access assemble second client" {
+	if !errors.Is(err, ErrRegistry) || strings.Join(order, " ") != "prepare access assemble second client" {
 		t.Fatalf("startup %v, order %v", err, order)
 	}
 }
 
 func TestCommandRejectsConflictingAssemblyCallbacks(t *testing.T) {
 	cmd := Command[Config]{
-		Owner:     "orders",
-		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry: NoTelemetry[Config],
+		Owner: "orders",
 		Prepare: func(context.Context, Config, *proc.Scope) (Assemble, error) {
 			t.Fatal("invalid command reached preparation")
 			return nil, nil
@@ -964,8 +956,6 @@ func TestStartupAndCleanupReportBothCauses(t *testing.T) {
 	cfg := writeWorkerYAML(t, "orders", addr, ca, password, "")
 	cmd := Command[Config]{
 		Owner: "orders", ConfigFile: cfg,
-		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry: NoTelemetry[Config],
 		Assemble: func(_ context.Context, _ *pgxpool.Pool, _ Config, life *proc.Scope) (*Registry, error) {
 			if err := life.OnClose(func(context.Context) error { return errors.New("private cleanup payload") }); err != nil {
 				return nil, err

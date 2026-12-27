@@ -1,7 +1,6 @@
 package jobs
 
 import (
-	"cmp"
 	"context"
 	"time"
 
@@ -133,15 +132,15 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 			return err
 		}
 		if r.Connect != nil {
-			if err := r.Connect(startup); err != nil || startup.Err() != nil {
-				return cmp.Or(startup.Err(), err)
+			if err := proc.CheckStartup(startup, r.Connect(startup)); err != nil {
+				return err
 			}
 		}
 		signal := worker.NewReadiness(ctx)
 		if runner.BeforeIntake != nil {
-			if err := runner.BeforeIntake(startup, signal.Ready); err != nil || startup.Err() != nil {
+			if err := proc.CheckStartup(startup, runner.BeforeIntake(startup, signal.Ready)); err != nil {
 				signal.Close()
-				return cmp.Or(startup.Err(), err)
+				return err
 			}
 		}
 		process := riverProcess{

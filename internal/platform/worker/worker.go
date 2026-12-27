@@ -1,7 +1,6 @@
 package worker
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -228,7 +227,7 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 	}
 	if err != nil {
 		if borrowed != nil {
-			return cmp.Or(startup.Err(), err)
+			return proc.CheckStartup(startup, err)
 		}
 		return classifyStartupError(ctx, startup, err)
 	}
@@ -244,11 +243,14 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 }
 
 func classifyStartupError(parent, startup context.Context, err error) error {
-	if parentErr := parent.Err(); parentErr != nil {
-		return parentErr
+	if parent.Err() != nil {
+		return proc.CheckStartup(parent, err)
 	}
-	if startup.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return ErrStartup
+	}
+	if startup.Err() != nil {
+		return errors.Join(err, ErrStartup)
 	}
 	return err
 }
@@ -266,10 +268,14 @@ func CommandLabel(serviceName, fallback string) string {
 
 func LoadConfig[C any](ctx context.Context, serviceName, defaultFile string, args []string) (C, error) {
 	cfg, err := service.LoadConfig[C](ctx, serviceName, defaultFile, args)
+	return cfg, ConfigError(err)
+}
+
+func ConfigError(err error) error {
 	if errors.Is(err, configerr.ErrInvalid) {
-		return cfg, fmt.Errorf("%w: %w", ErrConfig, err)
+		return fmt.Errorf("%w: %w", ErrConfig, err)
 	}
-	return cfg, err
+	return err
 }
 
 func ReportFailure(stderr io.Writer, label string, err error, reason func(error) string) int {

@@ -232,6 +232,37 @@ func TestRunLogsProcessRuntimeOnlyAfterStartup(t *testing.T) {
 	}
 }
 
+func TestCanceledPreparationKeepsFailureAndReleasesResources(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	refused := errors.New("invalid provider credentials")
+	closed := false
+	err := worker.RunManaged(ctx, worker.Options{}, func(_ context.Context, life *proc.Scope) (worker.Assemble, error) {
+		if err := life.OwnClose(func() { closed = true }); err != nil {
+			return nil, err
+		}
+		cancel()
+		return nil, refused
+	})
+	if !errors.Is(err, refused) || !errors.Is(err, context.Canceled) || !closed {
+		t.Fatalf("startup = %v, closed = %v", err, closed)
+	}
+}
+
+func TestBorrowedPoolKeepsAssemblyFailureOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	refused := errors.New("schema mismatch")
+	pool := postgrestest.UnreachablePool(t)
+	err := worker.RunWithPool(ctx, pool, func(context.Context, *pgxpool.Pool, *proc.Scope) (worker.Launch, error) {
+		cancel()
+		return nil, refused
+	})
+	if !errors.Is(err, refused) || !errors.Is(err, context.Canceled) || postgrestest.IsClosedPool(t.Context(), pool) {
+		t.Fatalf("borrowed pool startup = %v", err)
+	}
+}
+
 func TestManagedStartupAndCleanup(t *testing.T) {
 	isolateTelemetry(t)
 	fix := postgrestest.WriteFixture(t, "valid-test-password\n")

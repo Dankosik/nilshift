@@ -13,10 +13,8 @@ import (
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/peer/rpctls"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/telemetry"
 )
 
 type Config struct {
@@ -36,8 +34,6 @@ func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnI
 ) jobs.Command[Config] {
 	cmd := jobs.Command[Config]{
 		Owner: owner, ConfigFile: configFile,
-		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry: func(c *Config) *telemetry.Config { return c.Telemetry },
 	}
 	if client == nil || prepare == nil {
 		return cmd

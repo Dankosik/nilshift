@@ -50,6 +50,17 @@ Use a separate operator pool for deletion. [Preview](operations/README.md#retent
 
 ## 3. Assemble each executable in four steps
 
+Choose the narrowest process profile that owns the resources you need. Start in the corresponding platform package. Use the individual server, process and configuration packages directly when the application needs a different lifecycle.
+
+| Executable | Starting package | Product supplies |
+| --- | --- | --- |
+| Loopback HTTP | `httpapi` for routes alone, `managedhttp` for extra settings or clients | Routes and any required peers |
+| Local or public HTTPS API with PostgreSQL | `pgapi` | Database role, routes and an access check |
+| Authenticated PostgreSQL API or browser site | `bearerapi` or `browserapi` | Permissions or account policy and storage checks |
+| Unary RPC | `peerapi` for local calls, `pgpeer` for a database owner | Methods, permitted callers and required access |
+| River worker | `jobs` or the selected delivery adapter | Job registrations, business checks and preparation of extra clients |
+| Release migration | `postgres/migrate` | Migration sources, roles and postconditions |
+
 1. **Define wire contracts first:** Write OpenAPI schemas for external HTTP routes (for both frontend client generation and server bindings) and Protobuf schemas for inter-service RPCs and versioned events ([ADR 004](decisions/004-contracts.md)). Generate wire bindings with standard tooling and never hand-edit generated output.
 2. **Define storage and privileges.** For durable state, supply service-owned schemas, expand-first migrations and least-privilege grants ([ADR 011](decisions/011-postgres.md)). When the application queues mail, use the local mail migration profile to install River and verify both roles. The worker can complete deliveries. A subscriber that creates deliveries needs a different profile.
 3. **Choose a process runner.** The runner owns strict configuration loading, redacted diagnostics and signal handling ([ADR 012](decisions/012-runtime.md)).
@@ -58,10 +69,16 @@ Use a separate operator pool for deletion. [Preview](operations/README.md#retent
    * For a PostgreSQL-backed API, validate product settings and mount routes using the application pool. Supply a startup schema check and a storage access check that runs at startup and on every readiness probe. The runner owns identity trust. As you acquire each extra resource, register its cleanup immediately, then its access check. This lets the runner unwind even a partially built service.
    * For a [portal](architecture/delegated-portals.md), publish a contract containing only the selected operations. Use a protected HTTP process with managed peer connections. An owner that serves only RPC checks the permissions of those methods. A dedicated source can run with [read access to a single projection](operations/reader.md).
    * For a public HTTPS endpoint or a local API backed by PostgreSQL, choose the application or reader role explicitly. Return the access check for the operations this service needs when mounting its routes. The runner checks it before listening and again on readiness. HTTPS alone provides transport protection. Choose the authenticated profile for routes requiring a verified identity.
-   * For local gateways, keep assembly local and attach each peer when it opens. The process may start while a required peer is down, but readiness must reflect that outage. For service-only RPC, list the allowed workload identities and business methods. Each allowed workload also gets the readiness check. Delegated services grant readiness explicitly per workload. Verify the TLS material before opening a pool.
+   * For local gateways, attach each peer as required or optional. Both choices transfer connection ownership. Required peers automatically participate in readiness. The gateway may start while one is down and becomes ready when all required peers recover. Choose optional only if the gateway can still fulfil its routed promise. For service-only RPC, list the allowed workload identities and business methods. Each allowed workload also gets the readiness check. Delegated services grant readiness explicitly per workload. Verify the TLS material before opening a pool.
    * For a [browser application](#sign-in-with-a-browser-session), choose the account policy, public origin and provider. The browser runner protects all product routes and handles sign-in, session cookies and sign-out. Size the product body limit for product commands. Provider logout has its own limit.
    * Prepare local material before connecting. Give each resource one owner. Register checks for required dependencies only. The runner stops admission, drains handlers and waits for autonomous work before it releases clients or closes the pool. A failed drain requires process exit. Never close those clients in an outer deferred call.
 4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. Supply the product operation, the error mapping and the success writer. Only one path writes a response.
+
+### Extend a process configuration
+
+Embed the profile settings inline in the root YAML structure. The River worker profile already supplies PostgreSQL and optional telemetry. A custom worker schema can expose those settings explicitly and omit telemetry altogether. Prepare local credentials before opening the pool. Use the ordinary assembly step when the job registrations need only the pool and validated settings.
+
+Strict decoding checks the shape of the file. The loader calls only the root validator, including one inherited from an embedded profile. Define a root validator for product rules and call the checks for any nested product settings yourself. The runners enforce their infrastructure requirements even when you override the inherited validator. Keep validation free of I/O and report invalid settings with fixed component, field and reason labels. Test a valid configuration and one rejected before clients open, including direct launch with typed settings when used.
 
 Use canonical network targets. Write DNS names in lowercase, bracket IPv6 addresses and supply a nonzero decimal port without leading zeros. JetStream requires one TLS target such as `tls://broker.internal:4222`. For path-style S3 storage, configure the endpoint separately from the signing region and bucket. A bucket occupies one path segment and can have a numeric suffix such as `archive.2026`. The provider decides whether the name is available and valid for that storage service.
 

@@ -524,9 +524,8 @@ type orderDraftExpiryArgs struct {
 func (orderDraftExpiryArgs) Kind() string { return "order_draft_expiry_v1" }
 
 type workerTelemetryConfig struct {
-	Postgres  postgres.Config   `yaml:"Postgres"`
-	Telemetry *telemetry.Config `yaml:"Telemetry"`
-	Extra     string            `yaml:"Extra"`
+	jobs.Config `yaml:",inline"`
+	Extra       string `yaml:"Extra"`
 }
 
 type otlpCollector struct {
@@ -877,8 +876,6 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 		jobs.Command[workerTelemetryConfig]{
 			Owner:      "orders",
 			ConfigFile: cfgPath,
-			Postgres:   func(c *workerTelemetryConfig) postgres.Config { return c.Postgres },
-			Telemetry:  func(c *workerTelemetryConfig) *telemetry.Config { return c.Telemetry },
 			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
 				return assemble(life)
 			},
@@ -887,8 +884,6 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 		jobs.Command[workerTelemetryConfig]{
 			Owner:      "orders",
 			ConfigFile: cfgPath,
-			Postgres:   func(c *workerTelemetryConfig) postgres.Config { return c.Postgres },
-			Telemetry:  func(c *workerTelemetryConfig) *telemetry.Config { return c.Telemetry },
 			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
 				conns := make([]*pgxpool.Conn, 0, 4)
 				for range 4 {
@@ -920,8 +915,6 @@ func TestJobsWorkerTelemetrySubprocess(t *testing.T) {
 		jobs.Command[workerTelemetryConfig]{
 			Owner:      "orders",
 			ConfigFile: cfgPath,
-			Postgres:   func(c *workerTelemetryConfig) postgres.Config { return c.Postgres },
-			Telemetry:  func(c *workerTelemetryConfig) *telemetry.Config { return c.Telemetry },
 			Assemble: func(ctx context.Context, pool *pgxpool.Pool, _ workerTelemetryConfig, life *proc.Scope) (*jobs.Registry, error) {
 				r := jobs.NewRegistry()
 				r.SetStopBudget(150*time.Millisecond, 400*time.Millisecond)

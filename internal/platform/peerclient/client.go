@@ -11,7 +11,18 @@ import (
 	"example.com/backend/internal/platform/service"
 )
 
-func Local(life *proc.Scope, c service.LocalConfig, name string, target service.Peer) (*grpc.ClientConn, error) {
+func RequiredLocal(life *proc.Scope, c service.LocalConfig, name string, target service.Peer) (*grpc.ClientConn, error) {
+	conn, err := OptionalLocal(life, c, name, target)
+	if err != nil {
+		return nil, err
+	}
+	if err := life.Require(Health(conn)); err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
+func OptionalLocal(life *proc.Scope, c service.LocalConfig, name string, target service.Peer) (*grpc.ClientConn, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}

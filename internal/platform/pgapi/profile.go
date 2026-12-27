@@ -30,6 +30,22 @@ type LocalConfig struct {
 
 func (c Config) base() Config { return c }
 
+func (c LocalConfig) local() LocalConfig { return c }
+
+func (c LocalConfig) Validate() error {
+	if err := c.LocalConfig.Validate(); err != nil {
+		return err
+	}
+	if c.Telemetry != nil {
+		return c.Telemetry.ValidateSettings()
+	}
+	return nil
+}
+
+type LocalSettings interface {
+	local() LocalConfig
+}
+
 type Profile struct {
 	Owner          string
 	ServiceName    string
@@ -56,11 +72,25 @@ func MainHTTPS[C interface {
 	})
 }
 
-func RunLocal(ctx context.Context, profile Profile, cfg LocalConfig, mount Mount[LocalConfig]) error {
-	if err := cfg.Validate(); err != nil {
+func MainLocal[C LocalSettings](profile Profile, mount Mount[C]) {
+	Command(profile.Owner, func(ctx context.Context, c C) error {
+		return local(ctx, profile, c, mount)
+	})
+}
+
+func RunLocal[C LocalSettings](ctx context.Context, profile Profile, c C, mount Mount[C]) error {
+	if err := service.ValidateConfig(&c); err != nil {
 		return err
 	}
-	return serve(ctx, profile, Config{Server: web.LocalServer(cfg.LocalConfig), Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}, cfg, mount)
+	return local(ctx, profile, c, mount)
+}
+
+func local[C LocalSettings](ctx context.Context, profile Profile, c C, mount Mount[C]) error {
+	cfg := c.local()
+	if err := cfg.LocalConfig.Validate(); err != nil {
+		return err
+	}
+	return serve(ctx, profile, Config{Server: web.LocalServer(cfg.LocalConfig), Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}, c, mount)
 }
 
 func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C], options ...web.Option) error {
