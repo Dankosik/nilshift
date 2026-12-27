@@ -399,6 +399,18 @@ func TestJWKSRequiresUsableSigningKeys(t *testing.T) {
 			t.Fatalf("unusable set = %v", err)
 		}
 	}
+	for _, document := range []string{
+		`{"keys":[],"keys":[` + string(goodBytes) + `]}`,
+		`{"keys":[` + strings.Replace(string(goodBytes), "{", `{"kid":"other",`, 1) + `]}`,
+		`{"keys":[` + string(goodBytes) + `],"extra":{"x":1,"x":1}}`,
+		`{"keys":[` + string(goodBytes) + `]} {}`,
+	} {
+		iss.PublishRawJWKS([]byte(document))
+		iss.Clock.Add(60)
+		if err := trust.Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
+			t.Fatalf("ambiguous JWKS readiness = %v, want ErrUnavailable", err)
+		}
+	}
 	verifyOnly := cloneMap(map[string]any{"key_ops": []string{"verify"}})
 	publish(enc, verifyOnly)
 	iss.Clock.Add(60)

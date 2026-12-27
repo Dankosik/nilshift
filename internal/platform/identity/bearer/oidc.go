@@ -52,17 +52,15 @@ func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (
 	if !ok {
 		return Principal{}, ErrInvalid
 	}
-	sub, okSub := stringClaim(claims.Subject)
-	sid, okSID := stringClaim(claims.SessionID)
-	nonce, okNonce := stringClaim(claims.Nonce)
-	if !okSub || !okSID || !okNonce || !ValidStrictName(sub) || !ValidStrictName(sid) ||
+	sub, sid := stringClaim(claims.Subject), stringClaim(claims.SessionID)
+	nonce := stringClaim(claims.Nonce)
+	if !ValidStrictName(sub) || !ValidStrictName(sid) ||
 		subtle.ConstantTimeCompare([]byte(nonce), []byte(want.Nonce)) != 1 {
 		return Principal{}, ErrInvalid
 	}
-	if claims.AccessHash != nil {
-		if atHash, ok := stringClaim(claims.AccessHash); !ok || atHash == "" || want.AccessToken == "" || tok.VerifyAccessToken(want.AccessToken) != nil {
-			return Principal{}, ErrInvalid
-		}
+	if claims.AccessHash != nil && (stringClaim(claims.AccessHash) == "" ||
+		want.AccessToken == "" || tok.VerifyAccessToken(want.AccessToken) != nil) {
+		return Principal{}, ErrInvalid
 	}
 	return Principal{Issuer: t.cfg.Issuer, Subject: sub, SID: sid}, nil
 }
@@ -79,31 +77,18 @@ func (t *Trust) VerifyLogout(ctx context.Context, raw, clientID string) (Princip
 		return Principal{}, err
 	}
 	claims, ok := t.parseOIDCClaims(payload, clientID)
-	if !ok {
+	if !ok || claims.Nonce != nil {
 		return Principal{}, ErrInvalid
 	}
-	if claims.Nonce != nil {
+	sub, sid := stringClaim(claims.Subject), stringClaim(claims.SessionID)
+	if !ValidStrictName(stringClaim(claims.TokenID)) || !ValidStrictName(sid) {
 		return Principal{}, ErrInvalid
 	}
-	jti, okJTI := stringClaim(claims.TokenID)
-	sid, okSID := stringClaim(claims.SessionID)
-	if !okJTI || !okSID || !ValidStrictName(jti) || !ValidStrictName(sid) {
-		return Principal{}, ErrInvalid
-	}
-	var sub string
-	if claims.Subject != nil {
-		if sub, ok = stringClaim(claims.Subject); !ok || !ValidStrictName(sub) {
-			return Principal{}, ErrInvalid
-		}
-	}
-	if claims.Events.Kind() != '{' {
+	if claims.Subject != nil && !ValidStrictName(sub) {
 		return Principal{}, ErrInvalid
 	}
 	var events map[string]jsontext.Value
-	if err := json.Unmarshal(claims.Events, &events); err != nil {
-		return Principal{}, ErrInvalid
-	}
-	if ev, ok := events[backchannelLogoutEvent]; !ok || ev.Kind() != '{' {
+	if json.Unmarshal(claims.Events, &events) != nil || events[backchannelLogoutEvent].Kind() != '{' {
 		return Principal{}, ErrInvalid
 	}
 	return Principal{Issuer: t.cfg.Issuer, Subject: sub, SID: sid}, nil
@@ -114,13 +99,10 @@ func (t *Trust) parseOIDCClaims(payload []byte, clientID string) (*tokenClaims, 
 	if !ok {
 		return nil, false
 	}
-	if claims.AuthorizedParty != nil {
-		if azp, ok := stringClaim(claims.AuthorizedParty); !ok || azp != clientID {
-			return nil, false
-		}
+	if claims.AuthorizedParty != nil && stringClaim(claims.AuthorizedParty) != clientID {
+		return nil, false
 	}
-	now, skew := t.cfg.Now(), t.cfg.ClockSkew
-	if _, status := evaluateClaimTimes(claims, now, skew); status != claimTimesValid {
+	if _, err := evaluateClaimTimes(claims, t.cfg.Now(), t.cfg.ClockSkew); err != nil {
 		return nil, false
 	}
 	return claims, true

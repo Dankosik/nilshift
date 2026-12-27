@@ -38,6 +38,7 @@ func TestAccessRejectsAmbiguousSignedFields(t *testing.T) {
 	}{
 		{`{"typ":"at+jwt","alg":"RS256"}`, string(c)},
 		{`{"typ":"JWT",` + header[1:], string(c)},
+		{`{"extra":"` + "\xff" + `",` + header[1:], string(c)},
 		{header, `{"sub":"other",` + string(c[1:])},
 		{`{"jwk":{},` + header[1:], string(c)},
 		{`{"jku":"https://attacker.example/jwks",` + header[1:], string(c)},
@@ -247,6 +248,9 @@ func TestAccessDistinguishesExpiredFromInvalid(t *testing.T) {
 		"null_sid":      func(c map[string]any) { c["sid"] = nil },
 		"null_azp":      func(c map[string]any) { c["azp"] = nil },
 		"null_scope":    func(c map[string]any) { c["scope"] = nil },
+		"empty_scope":   func(c map[string]any) { c["scope"] = "" },
+		"array_scope":   func(c map[string]any) { c["scope"] = []string{"read"} },
+		"numeric_jti":   func(c map[string]any) { c["jti"] = 1 },
 		"blank_sid":     func(c map[string]any) { c["sid"] = " " },
 		"invalid_scope": func(c map[string]any) { c["scope"] = "read\twrite" },
 	} {

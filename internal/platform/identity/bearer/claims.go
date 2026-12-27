@@ -35,15 +35,12 @@ func decodeBoundClaims(payload []byte, issuer, audience string) (*tokenClaims, b
 	return &claims, true
 }
 
-func stringClaim(raw jsontext.Value) (string, bool) {
-	if raw.Kind() != '"' {
-		return "", false
-	}
+func stringClaim(raw jsontext.Value) string {
 	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return "", false
+	if raw.Kind() != '"' || json.Unmarshal(raw, &s) != nil {
+		return ""
 	}
-	return s, true
+	return s
 }
 
 func timeClaim(raw jsontext.Value) (time.Time, bool) {
@@ -58,31 +55,23 @@ func timeClaim(raw jsontext.Value) (time.Time, bool) {
 	return time.Unix(int64(sec), int64(math.Round(frac*1e9))), true
 }
 
-type claimTimesStatus uint8
-
-const (
-	claimTimesInvalid claimTimesStatus = iota
-	claimTimesExpired
-	claimTimesValid
-)
-
-func evaluateClaimTimes(claims *tokenClaims, now time.Time, skew time.Duration) (time.Time, claimTimesStatus) {
+func evaluateClaimTimes(claims *tokenClaims, now time.Time, skew time.Duration) (time.Time, error) {
 	exp, ok := timeClaim(claims.Expires)
 	if !ok {
-		return time.Time{}, claimTimesInvalid
+		return time.Time{}, ErrInvalid
 	}
 	iat, ok := timeClaim(claims.Issued)
 	if !ok || iat.Unix() <= 0 || now.Add(skew).Before(iat) {
-		return time.Time{}, claimTimesInvalid
+		return time.Time{}, ErrInvalid
 	}
 	if claims.NotBefore != nil {
 		nbf, ok := timeClaim(claims.NotBefore)
 		if !ok || now.Add(skew).Before(nbf) {
-			return time.Time{}, claimTimesInvalid
+			return time.Time{}, ErrInvalid
 		}
 	}
 	if !now.Before(exp.Add(skew)) {
-		return exp, claimTimesExpired
+		return time.Time{}, ErrExpired
 	}
-	return exp, claimTimesValid
+	return exp, nil
 }
