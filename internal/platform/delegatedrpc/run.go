@@ -3,10 +3,7 @@ package delegatedrpc
 import (
 	"context"
 	"errors"
-	"maps"
-	"slices"
 
-	"google.golang.org/grpc"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 
 	"example.com/backend/internal/platform/delegation"
@@ -45,8 +42,42 @@ func Run(ctx context.Context, cfg Config, opts Options, check pgpeer.Check, regi
 	if err := opts.Writes.ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
 		return err
 	}
+	if err := validateMethods(opts.Peers); err != nil {
+		return err
+	}
+	c := pgpeer.Config{Postgres: cfg.Postgres, RPC: peerapi.Config{
+		Server: cfg.Server, TLS: cfg.TLS,
+	}}
+	db := pgpeer.Options{Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight}
+	return pgpeer.RunDelegated(ctx, c, db, check, register, func(_ context.Context, life *proc.Scope) (pgpeer.PreparedDelegation, error) {
+		trust, err := identity.OpenTrust(cfg.Trust)
+		if err != nil {
+			return pgpeer.PreparedDelegation{}, err
+		}
+		if err := life.OwnClose(trust.Close); err != nil {
+			return pgpeer.PreparedDelegation{}, err
+		}
+		guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: cfg.Audience, Peers: opts.Peers})
+		if err != nil {
+			return pgpeer.PreparedDelegation{}, err
+		}
+		policy := pgpeer.PreparedDelegation{
+			Interceptor:  guard.UnaryServerInterceptor(),
+			AllowedPeers: guard.AllowedPeers(),
+		}
+		return policy, life.Require(func(ctx context.Context) error {
+			err := guard.Ready(ctx)
+			if errors.Is(err, identity.ErrUnavailable) {
+				return errors.Join(pgpeer.ErrTrust, err)
+			}
+			return err
+		})
+	})
+}
+
+func validateMethods(peers map[string]delegation.PeerPolicy) error {
 	hasProbe, hasUser := false, false
-	for _, policy := range opts.Peers {
+	for _, policy := range peers {
 		for method, grant := range policy.Methods {
 			switch {
 			case method == health.Health_Check_FullMethodName && grant == delegation.ServiceOnly:
@@ -61,29 +92,5 @@ func Run(ctx context.Context, cfg Config, opts Options, check pgpeer.Check, regi
 	if !hasProbe || !hasUser {
 		return identity.ErrConfig.Field("Methods", configerr.Required)
 	}
-	c := pgpeer.Config{Postgres: cfg.Postgres, RPC: peerapi.Config{
-		Server: cfg.Server, TLS: cfg.TLS, AllowedPeers: slices.Collect(maps.Keys(opts.Peers)),
-	}}
-	db := pgpeer.Options{Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight}
-	return pgpeer.RunDelegated(ctx, c, db, check, register, func(_ context.Context, life *proc.Scope) (grpc.UnaryServerInterceptor, error) {
-		trust, err := identity.OpenTrust(cfg.Trust)
-		if err != nil {
-			return nil, err
-		}
-		if err := life.OnClose(func(context.Context) error { trust.Close(); return nil }); err != nil {
-			trust.Close()
-			return nil, err
-		}
-		guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: cfg.Audience, Peers: opts.Peers})
-		if err != nil {
-			return nil, err
-		}
-		return guard.UnaryServerInterceptor(), life.Require(func(ctx context.Context) error {
-			err := guard.Ready(ctx)
-			if errors.Is(err, identity.ErrUnavailable) {
-				return errors.Join(pgpeer.ErrTrust, err)
-			}
-			return err
-		})
-	})
+	return nil
 }

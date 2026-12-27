@@ -37,19 +37,21 @@ func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
 			func(context.Context, *pgxpool.Pool) error { t.Fatal("touched database"); return nil },
 			func(*grpc.Server, *pgxpool.Pool) { t.Fatal("registered service") })
 	}
-	if err := run(); !errors.Is(err, identity.ErrConfig) {
-		t.Fatalf("no health policy: %v", err)
+	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Methods reason=required" {
+		t.Fatalf("no health policy: %s", got)
 	}
-	methods[health.Health_Check_FullMethodName] = delegation.ServiceOnly
+	opts.Peers["probe.test"] = delegation.PeerPolicy{Methods: map[string]delegation.Grant{
+		health.Health_Check_FullMethodName: delegation.ServiceOnly,
+	}}
 	methods["/shipping.ShipmentService/UpdateShipment"] = delegation.ServiceOnly
-	if err := run(); !errors.Is(err, identity.ErrConfig) {
-		t.Fatalf("command without delegation: %v", err)
+	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Methods reason=conflict" {
+		t.Fatalf("command without delegation: %s", got)
 	}
-	delete(methods, "/shipping.ShipmentService/UpdateShipment")
 	cfg.Server.TimeoutMillis = 600
 	if diagnostic, _ := configerr.Diagnostic(run()); diagnostic != "configuration_invalid component=write field=TimeoutMillis reason=conflict" {
 		t.Fatalf("insufficient command budget: %s", diagnostic)
 	}
+	delete(methods, "/shipping.ShipmentService/UpdateShipment")
 	cfg.Server.TimeoutMillis = 1000
 	cfg.Audience = ""
 	if err := run(); !errors.Is(err, identity.ErrConfig) {

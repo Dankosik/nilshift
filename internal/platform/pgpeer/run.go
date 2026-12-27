@@ -3,11 +3,7 @@ package pgpeer
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,7 +13,6 @@ import (
 	"example.com/backend/internal/platform/peerapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -29,10 +24,16 @@ type Config struct {
 }
 
 type (
-	Check    func(context.Context, *pgxpool.Pool) error
-	Register func(*grpc.Server, *pgxpool.Pool)
-	Prepare  func(context.Context, *proc.Scope) (grpc.UnaryServerInterceptor, error)
+	Check         func(context.Context, *pgxpool.Pool) error
+	Register      func(*grpc.Server, *pgxpool.Pool)
+	Prepare       func(context.Context, *proc.Scope) (PreparedDelegation, error)
+	serverBuilder func(context.Context, *proc.Scope, func(*grpc.Server), peer.ServerOption, peer.ServerOption) (*peer.Server, error)
 )
+
+type PreparedDelegation struct {
+	Interceptor  grpc.UnaryServerInterceptor
+	AllowedPeers []string
+}
 
 type Options struct {
 	Name      string
@@ -41,51 +42,26 @@ type Options struct {
 	Preflight Check
 }
 
-func Main(file string, opts Options, check Check, register Register) {
-	MainConfig(file, opts.Name, func(ctx context.Context, c Config) error {
-		return Run(ctx, c, opts, check, register)
-	})
-}
-
-func MainConfig[C any](file, name string, run func(context.Context, C) error) {
-	slog.SetDefault(service.NewLogger(os.Stdout))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	path, err := service.ParseConfigFlag(name, file, os.Args[1:])
-	if err == nil {
-		var c C
-		c, err = service.Load[C](path)
-		if err == nil {
-			err = run(ctx, c)
-		}
-	}
-	stop()
-	if err != nil {
-		phase := "startup"
-		secondary := ""
-		if failure, ok := errors.AsType[*proc.StartupError](err); ok {
-			secondary = " cleanup=" + Reason(failure.Cleanup)
-		} else if errors.Is(err, peer.ErrDrainTimeout) || errors.Is(err, proc.ErrCleanup) || errors.Is(err, proc.ErrDrain) || errors.Is(err, proc.ErrCleanupTimeout) {
-			phase = "shutdown"
-		} else if errors.Is(err, peer.ErrServe) {
-			phase = "serve"
-		}
-		fmt.Fprintf(os.Stderr, "%s phase=%s outcome=failed cause=%s%s\n", name, phase, Reason(err), secondary)
-		os.Exit(1)
-	}
-}
-
 func Run(ctx context.Context, c Config, opts Options, check Check, register Register) error {
-	return run(ctx, c, opts, check, register, nil)
+	return run(ctx, c, opts, check, register, func(_ context.Context, _ *proc.Scope, mount func(*grpc.Server), ready, drain peer.ServerOption) (*peer.Server, error) {
+		return peerapi.Service(c.RPC, opts.Methods, mount, ready, drain)
+	})
 }
 
 func RunDelegated(ctx context.Context, c Config, opts Options, check Check, register Register, prepare Prepare) error {
 	if prepare == nil || len(opts.Methods) != 0 {
 		return configerr.ErrAssembly
 	}
-	return run(ctx, c, opts, check, register, prepare)
+	return run(ctx, c, opts, check, register, func(ctx context.Context, life *proc.Scope, mount func(*grpc.Server), ready, drain peer.ServerOption) (*peer.Server, error) {
+		policy, err := prepare(ctx, life)
+		if err != nil {
+			return nil, err
+		}
+		return peer.NewTLSServer(c.RPC.Server, c.RPC.TLS, policy.AllowedPeers, mount, peer.WithUnaryInterceptors(policy.Interceptor), ready, drain)
+	})
 }
 
-func run(ctx context.Context, c Config, opts Options, check Check, register Register, prepare Prepare) error {
+func run(ctx context.Context, c Config, opts Options, check Check, register Register, build serverBuilder) error {
 	if opts.Open == nil || check == nil || register == nil {
 		return configerr.ErrAssembly
 	}
@@ -111,7 +87,7 @@ func run(ctx context.Context, c Config, opts Options, check Check, register Regi
 			return err
 		}
 		var err error
-		server, err = opts.server(startup, c.RPC, life, mount, prepare, ready, drain)
+		server, err = build(startup, life, mount, ready, drain)
 		if err != nil {
 			return err
 		}
@@ -146,17 +122,6 @@ func run(ctx context.Context, c Config, opts Options, check Check, register Regi
 	return errors.Join(err, release)
 }
 
-func (opts Options) server(ctx context.Context, c peerapi.Config, life *proc.Scope, mount func(*grpc.Server), prepare Prepare, ready, drain peer.ServerOption) (*peer.Server, error) {
-	if prepare == nil {
-		return peerapi.Service(c, opts.Methods, mount, ready, drain)
-	}
-	guard, err := prepare(ctx, life)
-	if err != nil {
-		return nil, err
-	}
-	return peer.NewTLSServer(c.Server, c.TLS, c.AllowedPeers, mount, peer.WithUnaryInterceptors(guard), ready, drain)
-}
-
 func cleanup(ctx context.Context, deadline time.Time, resources *proc.Resources, pool *pgxpool.Pool) error {
 	cleanup, done := proc.CleanupContext(ctx, deadline, time.Second)
 	defer done()
@@ -169,32 +134,4 @@ func cleanup(ctx context.Context, deadline time.Time, resources *proc.Resources,
 		}
 	}
 	return release
-}
-
-func Reason(err error) string {
-	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
-		err = failure.Primary
-	}
-	for _, e := range []error{peer.ErrDrainTimeout, proc.ErrDrain, proc.ErrCleanupTimeout, proc.ErrCleanup, peer.ErrServe, peer.ErrListen, proc.ErrAssembly, postgres.ErrTarget, ErrTrust} {
-		if errors.Is(err, e) {
-			return e.Error()
-		}
-	}
-	if diagnostic, ok := configerr.Diagnostic(err); ok {
-		return diagnostic
-	}
-	switch {
-	case errors.Is(err, context.Canceled):
-		return "startup_canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "startup_timeout"
-	}
-	switch kind, _ := postgres.Classify(context.Background(), err); kind {
-	case postgres.Timeout:
-		return "postgres_timeout"
-	case postgres.Unavailable:
-		return "postgres_unavailable"
-	default:
-		return "unexpected_error"
-	}
 }
