@@ -483,7 +483,12 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 		want error
 	}{
 		{"missing_delivery", "DELETE FROM app.mail_deliveries WHERE source_id=$1", inbox.ErrConflict},
-		{"spec_mismatch", "UPDATE app.mail_deliveries SET source_kind='other' WHERE source_id=$1", inbox.ErrConflict},
+		{"wrong_source_kind", "UPDATE app.mail_deliveries SET source_kind='other' WHERE source_id=$1", inbox.ErrConflict},
+		{"wrong_source_id", "UPDATE app.mail_deliveries SET source_id=gen_random_uuid() WHERE source_id=$1", inbox.ErrConflict},
+		{"wrong_template", "UPDATE app.mail_deliveries SET template_name='other' WHERE source_id=$1", inbox.ErrConflict},
+		{"wrong_template_version", "UPDATE app.mail_deliveries SET template_version=2 WHERE source_id=$1", inbox.ErrConflict},
+		{"pending_wrong_job", "UPDATE app.river_job SET kind='other' WHERE args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)", inbox.ErrUncertain},
+		{"pending_wrong_queue", "UPDATE app.river_job SET queue='other' WHERE args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)", inbox.ErrUncertain},
 		{"pending_missing_job", "DELETE FROM app.river_job WHERE queue='mail' AND args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)", inbox.ErrUncertain},
 	} {
 		tx, err := s.mailAdmin.Begin(ctx)
