@@ -35,7 +35,6 @@ import (
 	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/examples/invitations/internal/svc"
 	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
-	"example.com/backend/examples/invitations/rpc/mailserver"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/inbox/consume"
@@ -48,6 +47,8 @@ import (
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/peerapi"
+	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/broker"
@@ -123,9 +124,9 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 	check(t, mtls.WriteServer(certDir, "invitations-mail.test", time.Now(), "mail-worker.test", "intruder.test"))
 	rpcAddr := freeAddress(t)
 	sourceBin := buildBinary(t, certDir, "mail-source", "../events/cmd/mail-source")
-	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", mailserver.Config{
+	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", pgpeer.Config{
 		Postgres: cluster.Config("invitations_app"),
-		RPC: mailserver.ServerConfig{
+		RPC: peerapi.Config{
 			Server: service.Server{ListenOn: rpcAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{
 				CAFile:   filepath.Join(certDir, "ca.pem"),
@@ -628,9 +629,9 @@ func (s *eventMailSuite) testSourceOutageRecoversAutomatically(t *testing.T) {
 
 	dir := t.TempDir()
 	outageAddr := freeAddress(t)
-	outageCfgPath := writeJSONFile(t, dir, "outage-mail-source.yaml", mailserver.Config{
+	outageCfgPath := writeJSONFile(t, dir, "outage-mail-source.yaml", pgpeer.Config{
 		Postgres: s.cluster.Config("invitations_app"),
-		RPC: mailserver.ServerConfig{
+		RPC: peerapi.Config{
 			Server: service.Server{ListenOn: outageAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{
 				CAFile:   filepath.Join(s.certDir, "ca.pem"),

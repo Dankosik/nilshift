@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	health "google.golang.org/grpc/health/grpc_health_v1"
@@ -12,54 +13,35 @@ import (
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
 	"example.com/backend/internal/platform/peer"
+	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/strict"
 )
-
-type Config struct {
-	Postgres postgres.Config `yaml:"Postgres"`
-	RPC      ServerConfig    `yaml:"RPC"`
-}
-
-type ServerConfig struct {
-	Server       service.Server `yaml:"Server"`
-	TLS          peer.TLS       `yaml:"TLS"`
-	AllowedPeers []string       `yaml:"AllowedPeers"`
-}
 
 type Handler struct {
 	invitationsmailv1.UnimplementedInvitationsMailServiceServer
 	inv svc.Invitations
 }
 
-func NewHandler(inv svc.Invitations) (*Handler, error) {
-	if inv.DB == nil {
-		return nil, errors.New("invitations mail RPC requires a database pool")
+func Options() pgpeer.Options {
+	return pgpeer.Options{
+		Name: "invitations", Open: postgres.NewReaderPool,
+		Preflight: func(ctx context.Context, pool *pgxpool.Pool) error {
+			return postgres.CheckReaderAccess(ctx, pool, "invitation_mail_source")
+		},
+		Methods: []string{
+			invitationsmailv1.InvitationsMailService_GetInvitationMailData_FullMethodName,
+			health.Health_Check_FullMethodName,
+		},
 	}
-	return &Handler{inv: inv}, nil
 }
 
-func NewServer(ctx context.Context, cfg ServerConfig, inv svc.Invitations) (*peer.Server, error) {
-	handler, err := NewHandler(inv)
-	if err != nil {
-		return nil, err
-	}
-	serviceOnly, err := peer.ServiceOnlyInterceptor(cfg.AllowedPeers, []string{
-		invitationsmailv1.InvitationsMailService_GetInvitationMailData_FullMethodName,
-		health.Health_Check_FullMethodName,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := inv.CheckMailSource(ctx); err != nil {
-		return nil, err
-	}
-	return peer.NewTLSServer(cfg.Server, cfg.TLS, cfg.AllowedPeers, func(g *grpc.Server) {
-		invitationsmailv1.RegisterInvitationsMailServiceServer(g, handler)
-	}, peer.WithUnaryInterceptors(serviceOnly), peer.WithReadiness(func(ctx context.Context) bool {
-		return inv.CheckMailSource(ctx) == nil
-	}))
+func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	return (svc.Invitations{DB: pool}).CheckMailSource(ctx)
+}
+
+func Register(g *grpc.Server, pool *pgxpool.Pool) {
+	invitationsmailv1.RegisterInvitationsMailServiceServer(g, &Handler{inv: svc.Invitations{DB: pool}})
 }
 
 func (h *Handler) GetInvitationMailData(ctx context.Context, req *invitationsmailv1.GetInvitationMailDataRequest) (*invitationsmailv1.GetInvitationMailDataResponse, error) {

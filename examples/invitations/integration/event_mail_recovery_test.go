@@ -21,7 +21,6 @@ import (
 	"example.com/backend/examples/invitations/events/producer"
 	relayworker "example.com/backend/examples/invitations/events/worker"
 	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
-	"example.com/backend/examples/invitations/rpc/mailserver"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inboxmail"
@@ -33,6 +32,8 @@ import (
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/peerapi"
+	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/mtls"
@@ -358,9 +359,9 @@ func newEventMailRecoverySuite(t *testing.T) *eventMailRecoverySuite {
 	rpcAddr := freeAddress(t)
 	sourceBin := buildBinary(t, certDir, "mail-source", "../events/cmd/mail-source")
 
-	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", mailserver.Config{
+	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", pgpeer.Config{
 		Postgres: cluster.Config("invitations_app"),
-		RPC: mailserver.ServerConfig{
+		RPC: peerapi.Config{
 			Server: service.Server{ListenOn: rpcAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
 			TLS: peer.TLS{
 				CAFile:   filepath.Join(certDir, "ca.pem"),
