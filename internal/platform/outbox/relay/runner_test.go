@@ -44,7 +44,7 @@ func validRunner() Runner {
 		Owner:       "orders",
 		ServiceName: "orders-worker",
 		CheckAccess: noopCheckAccess,
-		Policy:      Verified(noopAuthorize),
+		Policy:      VerifyRecordedPublication(noopAuthorize),
 		Register:    SingleQueue(1),
 	}
 }
@@ -87,7 +87,7 @@ func TestRunnerValidation(t *testing.T) {
 		Owner:       "orders",
 		ServiceName: "orders-worker",
 		CheckAccess: countingCheck,
-		Policy:      Verified(noopAuthorize),
+		Policy:      VerifyRecordedPublication(noopAuthorize),
 		Register:    countingRegister,
 	}
 	for name, mutate := range map[string]func(*Runner){
@@ -96,7 +96,7 @@ func TestRunnerValidation(t *testing.T) {
 		"invalid_service_name": func(r *Runner) { r.ServiceName = "Bad Name" },
 		"missing_register":     func(r *Runner) { r.Register = nil },
 		"missing_policy":       func(r *Runner) { r.Policy = Policy{} },
-		"missing_verifier":     func(r *Runner) { r.Policy = Verified(nil) },
+		"missing_verifier":     func(r *Runner) { r.Policy = VerifyRecordedPublication(nil) },
 		"single_queue_zero":    func(r *Runner) { r.Register = SingleQueue(0) },
 	} {
 		t.Run("process/"+name, func(t *testing.T) {
@@ -119,7 +119,7 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 		checkCalls := 0
 		r := Runner{
 			CheckAccess: func(context.Context, *pgxpool.Pool) error { checkCalls++; return nil },
-			Policy:      Verified(noopAuthorize),
+			Policy:      VerifyRecordedPublication(noopAuthorize),
 			Register:    SingleQueue(1),
 		}
 		if err := (Runner{}).RunWithPublisher(t.Context(), pool, noopPublish); !errors.Is(err, jobs.ErrRegistry) {
@@ -165,7 +165,7 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 				sawDeadline, remaining = ok, time.Until(d)
 				return denied
 			},
-			Policy:   Verified(noopAuthorize),
+			Policy:   VerifyRecordedPublication(noopAuthorize),
 			Register: failRegister,
 		}
 		if err := r.RunWithPublisher(t.Context(), pool, noopPublish); !errors.Is(err, jobs.ErrAccess) || !errors.Is(err, denied) ||
@@ -193,7 +193,7 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				r := Runner{
 					CheckAccess: func(context.Context, *pgxpool.Pool) error { return tc.accessErr },
-					Policy:      Verified(noopAuthorize),
+					Policy:      VerifyRecordedPublication(noopAuthorize),
 					Register:    failRegister,
 				}
 				err := r.RunWithPublisher(t.Context(), pool, noopPublish)
@@ -218,7 +218,7 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 			parent, cancel := context.WithCancel(t.Context())
 			r := Runner{
 				CheckAccess: func(context.Context, *pgxpool.Pool) error { cancel(); return returnErr },
-				Policy:      Verified(noopAuthorize),
+				Policy:      VerifyRecordedPublication(noopAuthorize),
 				Register: func(*Worker) *jobs.Registry {
 					t.Fatal("Register entered after parent cancellation")
 					return nil
@@ -231,7 +231,7 @@ func TestRunWithPublisherFailClosedAndErrorClassification(t *testing.T) {
 	})
 
 	t.Run("river_access_query_failure_wrapped_as_err_startup_over_drain", func(t *testing.T) {
-		r := Runner{CheckAccess: noopCheckAccess, Policy: Verified(noopAuthorize), Register: SingleQueue(1)}
+		r := Runner{CheckAccess: noopCheckAccess, Policy: VerifyRecordedPublication(noopAuthorize), Register: SingleQueue(1)}
 		err := r.RunWithPublisher(t.Context(), pool, noopPublish)
 		if !errors.Is(err, jobs.ErrStartup) {
 			t.Fatalf("RunWithPublisher against unreachable PG = %v, want jobs.ErrStartup", err)

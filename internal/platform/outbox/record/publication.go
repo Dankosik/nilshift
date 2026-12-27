@@ -119,7 +119,11 @@ func (PublishEventV1) InsertOpts() river.InsertOpts {
 }
 
 func New(destination string, msg event.Message) (PublishEventV1, error) {
-	id, err := event.Parse(msg)
+	return newPublication(destination, msg, event.Parse)
+}
+
+func newPublication(destination string, msg event.Message, parse func(event.Message) (event.Identity, error)) (PublishEventV1, error) {
+	id, err := parse(msg)
 	if err != nil {
 		return PublishEventV1{}, ErrInvalid
 	}
@@ -215,10 +219,18 @@ func (pub PublishEventV1) message(parse func(event.Message) (event.Identity, err
 }
 
 func Record(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], destination string, msg event.Message) (Recording, error) {
+	return record(ctx, tx, client, destination, msg, event.Parse)
+}
+
+func RecordBound(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], destination string, msg event.Message, binding event.Binding) (Recording, error) {
+	return record(ctx, tx, client, destination, msg, binding.Parse)
+}
+
+func record(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], destination string, msg event.Message, parse func(event.Message) (event.Identity, error)) (Recording, error) {
 	if tx == nil || client == nil {
 		return Recording{}, ErrInvalid
 	}
-	pub, err := New(destination, msg)
+	pub, err := newPublication(destination, msg, parse)
 	if err != nil {
 		return Recording{}, err
 	}

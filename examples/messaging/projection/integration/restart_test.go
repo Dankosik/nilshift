@@ -273,7 +273,7 @@ func verifyPublications(t *testing.T, cluster *pgtest.Cluster, server *broker.Se
 	pool, _ := worker(t, cluster.Config("projection_worker"))
 	publisher := connect(t, server.Config(broker.ProjectionPublisher))
 	registry := jobs.NewRegistry()
-	jobs.Register(registry, outbox.Queue, 2, &relay.Worker{Pool: pool, Policy: relay.Verified(projection.Authorize), Publish: publisher.Publish})
+	jobs.Register(registry, outbox.Queue, 2, &relay.Worker{Pool: pool, Policy: relay.VerifyRecordedPublication(projection.Authorize), Publish: publisher.Publish})
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- jobs.Run(run, pool, registry) }()

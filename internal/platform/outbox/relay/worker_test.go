@@ -44,7 +44,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		traced := pub
 		traced.ApprovedTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 		var propagated string
-		w := relay.Worker{Policy: relay.Envelope(binding, "METERS"), Publish: func(_ context.Context, _ string, msg *nats.Msg) (*js.PubAck, error) {
+		w := relay.Worker{Policy: relay.BoundEnvelope(binding, "METERS"), Publish: func(_ context.Context, _ string, msg *nats.Msg) (*js.PubAck, error) {
 			propagated = msg.Header["traceparent"][0]
 			return nil, jetstream.ErrUnavailable
 		}}
@@ -70,7 +70,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		job := &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{ID: 2, Queue: outbox.Queue}, Args: pub}
 		w := relay.Worker{
 			Pool: pool,
-			Policy: relay.Verified(func(ctx context.Context, _ *pgxpool.Pool, _ int64, _ outbox.PublishEventV1) error {
+			Policy: relay.VerifyRecordedPublication(func(ctx context.Context, _ *pgxpool.Pool, _ int64, _ outbox.PublishEventV1) error {
 				cancel()
 				return ctx.Err()
 			}),
@@ -89,7 +89,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		job := &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{ID: 2, Queue: outbox.Queue}, Args: pub}
 		w := relay.Worker{
 			Pool: pool,
-			Policy: relay.Verified(func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error {
+			Policy: relay.VerifyRecordedPublication(func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error {
 				cancel()
 				return nil
 			}),
@@ -134,7 +134,7 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 			var sends int
 			w := relay.Worker{
 				Pool: pool,
-				Policy: relay.Verified(func(_ context.Context, db *pgxpool.Pool, id int64, stored outbox.PublishEventV1) error {
+				Policy: relay.VerifyRecordedPublication(func(_ context.Context, db *pgxpool.Pool, id int64, stored outbox.PublishEventV1) error {
 					if tc.cancel {
 						cancel()
 					}
@@ -185,7 +185,7 @@ func TestIncompleteRelayRefusedBeforeStartup(t *testing.T) {
 	registry := jobs.NewRegistry()
 	jobs.Register(registry, outbox.Queue, 1, &relay.Worker{
 		Pool:   pool,
-		Policy: relay.Verified(func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error { return nil }),
+		Policy: relay.VerifyRecordedPublication(func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error { return nil }),
 	})
 	if err := jobs.Run(t.Context(), pool, registry); !errors.Is(err, jobs.ErrRegistry) || jobs.StartupReason(err) != "job_registry_invalid" {
 		t.Errorf("incomplete relay accepted at startup: %v", err)
@@ -213,11 +213,11 @@ func TestEnvelopeRequiresFixedRoute(t *testing.T) {
 	if err := w.ValidateWorker(); err == nil {
 		t.Fatal("worker without a publication policy accepted")
 	}
-	w.Policy = relay.Envelope(binding, "bad.stream")
+	w.Policy = relay.BoundEnvelope(binding, "bad.stream")
 	if err := w.ValidateWorker(); err == nil {
 		t.Fatal("worker accepted invalid destination")
 	}
-	w.Policy = relay.Envelope(binding, "METERS")
+	w.Policy = relay.BoundEnvelope(binding, "METERS")
 	for _, field := range []*string{&job.Args.Subject, &job.Args.Destination} {
 		before := *field
 		*field = "OTHER"

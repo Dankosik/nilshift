@@ -15,7 +15,7 @@ func Runner() relay.Runner {
 		Owner:       paymentstate.StripeOwner,
 		ServiceName: "payments-stripe-relay",
 		CheckAccess: payworker.CheckRelayAccess,
-		Policy:      relay.Verified(outcome.Authorize),
+		Policy:      relay.VerifyRecordedPublication(outcome.Authorize),
 		Register: func(w *relay.Worker) *jobs.Registry {
 			r := jobs.NewRegistry()
 

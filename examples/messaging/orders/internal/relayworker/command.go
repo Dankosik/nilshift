@@ -11,7 +11,7 @@ func Relay(register func(*relay.Worker) *jobs.Registry) relay.Runner {
 		Owner:       "orders",
 		ServiceName: "orders-worker",
 		CheckAccess: obligation.CheckAccess,
-		Policy:      relay.Verified(obligation.Check),
+		Policy:      relay.VerifyRecordedPublication(obligation.Check),
 		Register:    register,
 	}
 }

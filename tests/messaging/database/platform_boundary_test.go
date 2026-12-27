@@ -132,7 +132,7 @@ func TestPublicationDecisions(t *testing.T) {
 			}
 			jobs.Register(registry, outbox.Queue, 1, &relay.Worker{
 				Pool: pool,
-				Policy: relay.Verified(func(_ context.Context, _ *pgxpool.Pool, id int64, pub outbox.PublishEventV1) error {
+				Policy: relay.VerifyRecordedPublication(func(_ context.Context, _ *pgxpool.Pool, id int64, pub outbox.PublishEventV1) error {
 					return recordings[pub.EventID].recording.Match(id, pub)
 				}),
 				Publish: func(_ context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {

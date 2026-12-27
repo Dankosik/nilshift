@@ -21,18 +21,20 @@ import (
 
 var errConfiguration = errors.New("publication_worker_incomplete")
 
+type RecordingVerifier func(ctx context.Context, pool *pgxpool.Pool, jobID int64, publication outbox.PublishEventV1) error
+
 type Policy struct {
 	binding event.Binding
 	stream  string
-	verify  func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error
+	verify  RecordingVerifier
 }
 
-func Envelope(binding event.Binding, stream string) Policy {
+func BoundEnvelope(binding event.Binding, stream string) Policy {
 	return Policy{binding: binding, stream: stream}
 }
 
-func Verified(check func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error) Policy {
-	return Policy{verify: check}
+func VerifyRecordedPublication(verify RecordingVerifier) Policy {
+	return Policy{verify: verify}
 }
 
 func (p Policy) valid() bool {

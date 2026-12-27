@@ -76,7 +76,7 @@ func TestVerifiedDispatch(t *testing.T) {
 	monitor, err := worker.Acquire(ctx)
 	check(err)
 	defer monitor.Release()
-	runner := relay.Runner{Policy: relay.Verified(Verify), Register: relay.SingleQueue(1)}
+	runner := relay.Runner{Policy: relay.VerifyRecordedPublication(Verify), Register: relay.SingleQueue(1)}
 	var sent atomic.Int32
 	run, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)

@@ -13,7 +13,7 @@ func Relay() relay.Runner {
 		Owner:       paymentstate.Owner,
 		ServiceName: "payments-relay",
 		CheckAccess: payworker.CheckRelayAccess,
-		Policy:      relay.Verified(outcome.Authorize),
+		Policy:      relay.VerifyRecordedPublication(outcome.Authorize),
 		Register:    jobregistry.Relay[*relay.Worker],
 	}
 }

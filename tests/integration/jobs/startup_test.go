@@ -265,7 +265,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		runner := relay.Runner{
-			Policy: relay.Envelope(event.Binding{
+			Policy: relay.BoundEnvelope(event.Binding{
 				Subject: "orders.drafted.v1", Source: "urn:orders", Type: "drafted", Schema: "urn:orders:drafted",
 			}, "ORDERS"),
 			Register: relay.SingleQueue(1),

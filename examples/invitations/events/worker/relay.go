@@ -9,7 +9,7 @@ func Relay() relay.Runner {
 	return relay.Runner{
 		Owner:       "invitations",
 		ServiceName: "invitations-relay",
-		Policy:      relay.Envelope(contract.Created, contract.Stream),
+		Policy:      relay.BoundEnvelope(contract.Created, contract.Stream),
 		Register:    relay.SingleQueue(1),
 	}
 }

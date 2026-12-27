@@ -128,7 +128,7 @@ func inspect(t *testing.T, c *pgtest.Cluster, sql string, args ...any) {
 func newRefusingRelayWorker(t *testing.T, pool *pgxpool.Pool) *relay.Worker {
 	t.Helper()
 	return &relay.Worker{
-		Pool: pool, Policy: relay.Verified(projection.Authorize),
+		Pool: pool, Policy: relay.VerifyRecordedPublication(projection.Authorize),
 		Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 			t.Fatal("unauthorized publication reached publisher")
 			return nil, nil

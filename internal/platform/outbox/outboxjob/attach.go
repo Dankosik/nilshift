@@ -31,9 +31,6 @@ func Attach(life *proc.Scope, pool *pgxpool.Pool, binding event.Binding, stream 
 		return nil, err
 	}
 	return func(ctx context.Context, tx pgx.Tx, msg event.Message) (outbox.Recording, error) {
-		if _, err := binding.Parse(msg); err != nil {
-			return outbox.Recording{}, outbox.ErrInvalid
-		}
-		return outbox.Record(ctx, tx, client, stream, msg)
+		return outbox.RecordBound(ctx, tx, client, stream, msg, binding)
 	}, nil
 }

@@ -20,6 +20,9 @@ const access = "SELECT " + enqueue.InsertAccess + `
 	AND (SELECT bool_and(has_column_privilege('app.inbox_revisions', col, 'UPDATE'))
 		FROM unnest(ARRAY['continuation_id','publication_job_id','publication_binding']) AS col)`
 
+const selectAppliedRecording = `SELECT continuation_id::text, publication_job_id, publication_binding
+	FROM app.inbox_revisions WHERE status='applied'`
+
 func New[T any](
 	decode func(inbox.Delivery) (event.Identity, T, error),
 	apply func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, T) ([]byte, error),
@@ -67,8 +70,7 @@ func New[T any](
 		if err := verify(ctx, tx, d, id, fact); err != nil {
 			return err
 		}
-		rec, err := outbox.ScanRecording(tx.QueryRow(ctx, `SELECT continuation_id::text, publication_job_id, publication_binding
-			FROM app.inbox_revisions WHERE logical_consumer=$1 AND event_id=$2 AND status='applied'`,
+		rec, err := outbox.ScanRecording(tx.QueryRow(ctx, selectAppliedRecording+` AND logical_consumer=$1 AND event_id=$2`,
 			d.LogicalConsumer, id.ID))
 		if err != nil {
 			return err
@@ -96,8 +98,7 @@ func Authorizer(binding event.Binding, destination string) func(context.Context,
 		if err != nil || pub.Destination != destination {
 			return outbox.ErrInvalid
 		}
-		rec, err := outbox.ScanRecording(pool.QueryRow(ctx, `SELECT continuation_id::text, publication_job_id, publication_binding
-			FROM app.inbox_revisions WHERE publication_job_id=$1 AND continuation_id=$2 AND status='applied'`,
+		rec, err := outbox.ScanRecording(pool.QueryRow(ctx, selectAppliedRecording+` AND publication_job_id=$1 AND continuation_id=$2`,
 			jobID, pub.EventID))
 		if err != nil {
 			return err
