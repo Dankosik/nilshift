@@ -405,7 +405,7 @@ func TestOrdersReplay(t *testing.T) {
 	access := dir + "/grant"
 	check(t, os.WriteFile(access, []byte("allow"), 0o600))
 	service, a := mount(t, cluster, target, access)
-	_, b := mount(t, cluster, target, access)
+	second, b := mount(t, cluster, target, access)
 	for _, keys := range [][]string{nil, {key, key}, {key + ", " + key}, {strings.Trim(key, `"`)}} {
 		problem(t, post(ctx, a, body, keys...), 400, "invalid_request")
 	}
@@ -452,6 +452,14 @@ func TestOrdersReplay(t *testing.T) {
 	restoreDraftReq()
 	checkDrafts(t, cluster, 0)
 
+	for _, replica := range []*svc.ServiceContext{service, second} {
+		pool := replica.Drafts.Store.Pool
+		held, err := pool.Acquire(ctx)
+		check(t, err)
+		err = pool.Ping(ctx)
+		held.Release()
+		check(t, err)
+	}
 	lock, err := db.Begin(ctx)
 	check(t, err)
 	reqCtx, cancelReqs := context.WithCancel(ctx)
