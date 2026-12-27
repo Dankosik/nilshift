@@ -21,7 +21,7 @@ type Config[T any] struct {
 	LockPermission func(ctx context.Context, tx pgx.Tx, actor exportjob.Actor, filter T) (bool, error)
 }
 
-type Workers[A exportjob.Generation, R river.JobArgs, T any] struct {
+type Workers[A exportjob.GenerateJobArgs, R river.JobArgs, T any] struct {
 	Config[T]
 	Pool *pgxpool.Pool
 }

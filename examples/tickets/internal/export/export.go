@@ -35,13 +35,13 @@ func Profile() exportjob.Profile[Filter] {
 func Attach(life *proc.Scope, pool *pgxpool.Pool) (exportjob.Submit[Filter], error) {
 	const access = `(SELECT bool_and(has_column_privilege('app.ticket_exports',col,'INSERT'))
  FROM unnest(ARRAY['export_id','tenant_id','user_id','intent_version','format','filter_status','river_job_id']) col)`
-	return exportjob.AttachNormalized[GenerateArgs](life, pool, Profile(), access, insert)
+	return exportjob.AttachWithInsert[GenerateArgs](life, pool, Profile(), access, insert)
 }
 
-func insert(ctx context.Context, tx pgx.Tx, id string, jobID int64, actor exportjob.Actor, f Filter) error {
+func insert(ctx context.Context, tx pgx.Tx, id string, jobID int64, actor exportjob.Actor, version int64, f Filter) error {
 	tag, err := tx.Exec(ctx, `INSERT INTO app.ticket_exports
  (export_id,tenant_id,user_id,intent_version,format,filter_status,river_job_id)
- VALUES ($1,$2,$3,1,$4,$5,$6)`, id, actor.TenantID, actor.UserID, f.Format, f.Status, jobID)
+ VALUES ($1,$2,$3,$4,$5,$6,$7)`, id, actor.TenantID, actor.UserID, version, f.Format, f.Status, jobID)
 	if err == nil && tag.RowsAffected() != 1 {
 		return postgres.ErrTarget
 	}

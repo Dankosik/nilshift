@@ -116,7 +116,7 @@ func TestStatements(t *testing.T) {
 	}
 	request("GET", status+"/file", 409)
 	await := func(query string) { t.Helper(); pgtest.AwaitSQL(t, admin, 12*time.Second, 20*time.Millisecond, query) }
-	await(`SELECT count(*)=1 AND bool_and(j.args=jsonb_build_object('export_id',r.export_id))
+	await(`SELECT count(*)=1 AND bool_and(r.intent_version=7 AND j.args=jsonb_build_object('export_id',r.export_id))
  FROM app.export_runs r JOIN app.river_job j ON r.river_job_id=j.id JOIN app.request_receipt c ON c.response=to_jsonb(r.export_id)`)
 	run := func(s exportworker.Snapshot[filter]) (func(), <-chan struct{}) {
 		t.Helper()

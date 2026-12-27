@@ -25,10 +25,7 @@ type attempt[T any] struct {
 func (w Workers[A, R, T]) Generate(ctx context.Context, job *river.Job[A]) error {
 	work, stop := postgres.WorkContext(ctx, 2*time.Second)
 	defer stop()
-	a := attempt[T]{exportID: exportjob.GenerateArgs(job.Args).ExportID, jobID: job.ID}
-	err := postgres.Transact(work, w.Pool, func(tx pgx.Tx) error {
-		return w.claim(work, tx, job, &a)
-	})
+	a, err := w.claim(work, job)
 	if err != nil || a.generation == 0 {
 		return w.resolve(ctx, a, "claim", err)
 	}
@@ -50,23 +47,25 @@ func (w Workers[A, R, T]) Generate(ctx context.Context, job *river.Job[A]) error
 
 const generationArgsMatch = `j.args=jsonb_build_object('export_id',e.export_id)`
 
-func (w Workers[A, R, T]) claim(ctx context.Context, tx pgx.Tx, job *river.Job[A], a *attempt[T]) error {
-	var raw []byte
-	var version int64
-	err := tx.QueryRow(ctx, `SELECT tenant_id,user_id,intent_version,input FROM app.export_runs
+func (w Workers[A, R, T]) claim(ctx context.Context, job *river.Job[A]) (attempt[T], error) {
+	a := attempt[T]{exportID: exportjob.GenerateArgs(job.Args).ExportID, jobID: job.ID}
+	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
+		var raw []byte
+		var version int64
+		err := tx.QueryRow(ctx, `SELECT tenant_id,user_id,intent_version,input FROM app.export_runs
 		WHERE export_id=$1 AND river_job_id=$2 AND status='pending' FOR UPDATE`, a.exportID, a.jobID).
-		Scan(&a.actor.TenantID, &a.actor.UserID, &version, &raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	a.filter, a.lifetime, err = w.Profile.Restore(version, raw)
-	if err != nil {
-		return err
-	}
-	err = tx.QueryRow(ctx, `UPDATE app.export_runs e
+			Scan(&a.actor.TenantID, &a.actor.UserID, &version, &raw)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		a.filter, a.lifetime, err = w.Profile.Restore(version, raw)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `UPDATE app.export_runs e
 		SET generation=generation+1,lease_until=clock_timestamp()+@lease::interval
 		WHERE e.export_id=@id AND EXISTS (
 			SELECT FROM app.river_job j WHERE j.id=e.river_job_id
@@ -74,13 +73,15 @@ func (w Workers[A, R, T]) claim(ctx context.Context, tx pgx.Tx, job *river.Job[A
 				AND j.state='running' AND j.attempt=@attempt AND j.attempted_at=@at AND j.attempted_by=@by
 			FOR UPDATE)
 		RETURNING generation`, pgx.StrictNamedArgs{
-		"id": a.exportID, "lease": jobs.DefaultJobTimeout, "kind": job.Args.Kind(), "queue": w.Profile.Queue,
-		"attempt": job.Attempt, "at": job.AttemptedAt, "by": job.AttemptedBy,
-	}).Scan(&a.generation)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	return err
+			"id": a.exportID, "lease": jobs.DefaultJobTimeout, "kind": job.Args.Kind(), "queue": w.Profile.Queue,
+			"attempt": job.Attempt, "at": job.AttemptedAt, "by": job.AttemptedBy,
+		}).Scan(&a.generation)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return a, err
 }
 
 var (

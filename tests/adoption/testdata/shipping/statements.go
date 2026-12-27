@@ -28,7 +28,7 @@ type filter struct {
 }
 
 var statements = exportjob.Profile[filter]{
-	Queue: "statements", Version: 1, MaxBytes: 512 << 10, Lifetime: 12 * time.Hour,
+	Queue: "statements", Version: 7, MaxBytes: 512 << 10, Lifetime: 12 * time.Hour,
 	Validate: func(f filter) bool {
 		_, err := time.Parse(time.DateOnly, f.Day)
 		return err == nil && f.Warehouse != "" && strict.ValidUUID(f.RequestKey)

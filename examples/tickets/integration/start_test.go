@@ -117,6 +117,37 @@ func TestStartExport(t *testing.T) {
 		tickettest.Check(t, err)
 	}
 
+	t.Run("producer_access", func(t *testing.T) {
+		ctx := t.Context()
+		reader := oteltest.RecordMetrics(t)
+		resources, err := proc.Assemble(func(life *proc.Scope) error {
+			_, err := export.Attach(life, open.Pool)
+			return err
+		})
+		tickettest.Check(t, err)
+		tickettest.Check(t, resources.CheckAccess(ctx))
+
+		_, err = admin.Exec(ctx, "REVOKE INSERT(intent_version) ON app.ticket_exports FROM tickets_app")
+		tickettest.Check(t, err)
+		if err := resources.CheckAccess(ctx); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("producer access = %v, want %v", err, postgres.ErrTarget)
+		}
+		_, err = admin.Exec(ctx, "GRANT INSERT(intent_version) ON app.ticket_exports TO tickets_app")
+		tickettest.Check(t, err)
+
+		got := make(map[string]int64)
+		for _, point := range oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "db_operations_total") {
+			phase, _ := point.Attributes.Value("db.phase")
+			if phase.AsString() == "export_producer_access" {
+				outcome, _ := point.Attributes.Value("db.outcome")
+				got[outcome.AsString()] += point.Value
+			}
+		}
+		if len(got) != 2 || got["ok"] != 1 || got["unavailable"] != 1 {
+			t.Fatalf("producer access metrics = %v, want one success and one refusal", got)
+		}
+	})
+
 	t.Run("admission", func(t *testing.T) {
 		ctx := t.Context()
 		id := first.run(ctx, open).accepted(t, idempotency.OutcomeCreated)

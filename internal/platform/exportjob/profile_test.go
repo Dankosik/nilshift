@@ -1,10 +1,13 @@
 package exportjob_test
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"example.com/backend/internal/platform/exportjob"
+	"example.com/backend/internal/platform/postgres"
 )
 
 type filter struct {
@@ -12,23 +15,41 @@ type filter struct {
 }
 
 func TestRestore(t *testing.T) {
-	p := exportjob.Profile[filter]{Queue: "statements", Version: 1, Lifetime: 12 * time.Hour, MaxBytes: 512 << 10, Validate: func(f filter) bool { return f.Warehouse != "" }}
+	validations := 0
+	p := exportjob.Profile[filter]{
+		Queue: "statements", Version: 1, Lifetime: 12 * time.Hour, MaxBytes: 512 << 10,
+		Validate: func(f filter) bool {
+			validations++
+			return f.Warehouse != ""
+		},
+	}
 	const saved = `{"filter":{"warehouse":"north"},"lifetime_us":3600000000}`
 	f, ttl, err := p.Restore(1, []byte(saved))
 	if err != nil || f.Warehouse != "north" || ttl != time.Hour {
 		t.Fatalf("restore: %v %v %v", f, ttl, err)
 	}
-	if _, _, err := p.Restore(2, []byte(saved)); err == nil {
-		t.Fatal("accepted another version")
-	}
-	for _, raw := range []string{
-		`{"filter":{"warehouse":"north"}}`,
-		`{"filter":{"warehouse":"north"},"lifetime_us":9223372036854775807}`,
-		`{"filter":{},"lifetime_us":1}`,
-		`{"filter":{"warehouse":"north","extra":true},"lifetime_us":1}`,
+	for _, tc := range []struct {
+		name        string
+		version     int64
+		raw         string
+		validations int
+	}{
+		{"wrong_version", 2, saved, 0},
+		{"oversized_input", 1, strings.Repeat(" ", 16<<10) + saved, 0},
+		{"missing_lifetime", 1, `{"filter":{"warehouse":"north"}}`, 0},
+		{"overflowing_lifetime", 1, `{"filter":{"warehouse":"north"},"lifetime_us":9223372036854775807}`, 0},
+		{"invalid_filter", 1, `{"filter":{},"lifetime_us":1}`, 1},
+		{"unknown_member", 1, `{"filter":{"warehouse":"north","extra":true},"lifetime_us":1}`, 0},
 	} {
-		if _, _, err := p.Restore(1, []byte(raw)); err == nil {
-			t.Fatalf("accepted %s", raw)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			validations = 0
+			f, ttl, err := p.Restore(tc.version, []byte(tc.raw))
+			if f != (filter{}) || ttl != 0 || !errors.Is(err, postgres.ErrTarget) {
+				t.Fatalf("restore = %v %v %v, want zero input and %v", f, ttl, err, postgres.ErrTarget)
+			}
+			if validations != tc.validations {
+				t.Fatalf("validated the filter %d times, want %d", validations, tc.validations)
+			}
+		})
 	}
 }

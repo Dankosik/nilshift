@@ -29,11 +29,15 @@ type input[T any] struct {
 }
 
 func (p Profile[T]) Restore(version int64, raw []byte) (T, time.Duration, error) {
+	var zero T
+	if !p.Valid() || version != p.Version || len(raw) > maxInputBytes {
+		return zero, 0, postgres.ErrTarget
+	}
 	var in input[T]
-	if !p.Valid() || version != p.Version || len(raw) > maxInputBytes ||
-		json.Unmarshal(raw, &in, json.RejectUnknownMembers(true)) != nil ||
-		in.Lifetime <= 0 || in.Lifetime > math.MaxInt64/int64(time.Microsecond) || !p.Validate(in.Filter) {
-		var zero T
+	if err := json.Unmarshal(raw, &in, json.RejectUnknownMembers(true)); err != nil {
+		return zero, 0, postgres.ErrTarget
+	}
+	if in.Lifetime <= 0 || in.Lifetime > math.MaxInt64/int64(time.Microsecond) || !p.Validate(in.Filter) {
 		return zero, 0, postgres.ErrTarget
 	}
 	return in.Filter, time.Duration(in.Lifetime) * time.Microsecond, nil
@@ -49,7 +53,7 @@ type ReconcileArgs struct{}
 
 func (ReconcileArgs) Kind() string { return "reconcile_exports" }
 
-type Generation interface {
+type GenerateJobArgs interface {
 	~struct {
 		ExportID string `json:"export_id"`
 	}
