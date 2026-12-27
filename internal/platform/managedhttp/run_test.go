@@ -18,14 +18,14 @@ type settings struct{ managedhttp.Config }
 func (settings) Validate() error { return nil }
 
 func TestProfileValidationAndPartialStartup(t *testing.T) {
-	c := settings{managedhttp.Config{LocalConfig: service.LocalConfig{
+	c := settings{
 		Profile: "local", ListenOn: "0.0.0.0:1234", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
-	}}}
+	}
 	mounted, closed := false, false
 	rejected := errors.New("route conflict")
 	mount := func(_ *http.ServeMux, _ settings, life *proc.Scope) error {
 		mounted = true
-		if err := life.OnClose(func(ctx context.Context) error { closed = true; return ctx.Err() }); err != nil {
+		if err := life.OnClose(func(ctx context.Context) error { closed = true; return errors.Join(ctx.Err(), errors.New("release")) }); err != nil {
 			return err
 		}
 		return rejected
@@ -34,7 +34,8 @@ func TestProfileValidationAndPartialStartup(t *testing.T) {
 		t.Fatalf("public bind: err=%v mounted=%v", err, mounted)
 	}
 	c.ListenOn = "127.0.0.1:1234"
-	if err := managedhttp.RunLocal(t.Context(), "schedule", c, mount); !errors.Is(err, rejected) || !closed {
+	err := managedhttp.RunLocal(t.Context(), "schedule", c, mount)
+	if failure, ok := errors.AsType[*proc.StartupError](err); !ok || !errors.Is(failure.Primary, rejected) || !errors.Is(failure.Cleanup, proc.ErrCleanup) || !closed {
 		t.Fatalf("startup: err=%v closed=%v", err, closed)
 	}
 }

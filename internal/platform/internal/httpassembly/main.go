@@ -15,7 +15,7 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-func Local[C any](name, defaultFile string, run func(context.Context, C, *http.ServeMux) error) {
+func Local[C any](name, defaultFile string, reason func(error) string, run func(context.Context, C, *http.ServeMux) error) {
 	slog.SetDefault(service.NewLogger(os.Stdout))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	path, err := service.ParseConfigFlag(name, defaultFile, os.Args[1:])
@@ -28,12 +28,12 @@ func Local[C any](name, defaultFile string, run func(context.Context, C, *http.S
 	}
 	stop()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, name, failure(err))
+		fmt.Fprintln(os.Stderr, name, reason(err))
 		os.Exit(1)
 	}
 }
 
-func failure(err error) string {
+func Failure(err error) string {
 	for _, cause := range []error{web.ErrDrainTimeout, web.ErrServe, web.ErrListen} {
 		if errors.Is(err, cause) {
 			return cause.Error()

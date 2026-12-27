@@ -26,9 +26,11 @@ type Config struct {
 	RPC      peerapi.Config  `yaml:"RPC"`
 }
 
-type Check func(context.Context, *pgxpool.Pool) error
-type Register func(*grpc.Server, *pgxpool.Pool)
-type Prepare func(context.Context, *proc.Scope) (grpc.UnaryServerInterceptor, error)
+type (
+	Check    func(context.Context, *pgxpool.Pool) error
+	Register func(*grpc.Server, *pgxpool.Pool)
+	Prepare  func(context.Context, *proc.Scope) (grpc.UnaryServerInterceptor, error)
+)
 
 type Options struct {
 	Name      string
@@ -57,12 +59,15 @@ func MainConfig[C any](file, name string, run func(context.Context, C) error) {
 	stop()
 	if err != nil {
 		phase := "startup"
-		if errors.Is(err, peer.ErrDrainTimeout) || errors.Is(err, proc.ErrCleanup) || errors.Is(err, proc.ErrDrain) || errors.Is(err, proc.ErrCleanupTimeout) {
+		secondary := ""
+		if failure, ok := errors.AsType[*proc.StartupError](err); ok {
+			secondary = " cleanup=" + Reason(failure.Cleanup)
+		} else if errors.Is(err, peer.ErrDrainTimeout) || errors.Is(err, proc.ErrCleanup) || errors.Is(err, proc.ErrDrain) || errors.Is(err, proc.ErrCleanupTimeout) {
 			phase = "shutdown"
 		} else if errors.Is(err, peer.ErrServe) {
 			phase = "serve"
 		}
-		fmt.Fprintf(os.Stderr, "%s phase=%s outcome=failed cause=%s\n", name, phase, Reason(err))
+		fmt.Fprintf(os.Stderr, "%s phase=%s outcome=failed cause=%s%s\n", name, phase, Reason(err), secondary)
 		os.Exit(1)
 	}
 }
@@ -104,15 +109,7 @@ func run(ctx context.Context, c Config, opts Options, check Check, register Regi
 			return err
 		}
 		var err error
-		if prepare == nil {
-			server, err = peerapi.Service(c.RPC, opts.Methods, mount, ready, drain)
-		} else {
-			guard, prepErr := prepare(startup, life)
-			if prepErr != nil {
-				return prepErr
-			}
-			server, err = peer.NewTLSServer(c.RPC.Server, c.RPC.TLS, c.RPC.AllowedPeers, mount, peer.WithUnaryInterceptors(guard), ready, drain)
-		}
+		server, err = opts.server(startup, c.RPC, life, mount, prepare, ready, drain)
 		if err != nil {
 			return err
 		}
@@ -140,6 +137,25 @@ func run(ctx context.Context, c Config, opts Options, check Check, register Regi
 			return err
 		}
 	}
+	release := cleanup(ctx, deadline, resources, pool)
+	if release != nil && err != nil && !errors.Is(err, peer.ErrServe) {
+		return &proc.StartupError{Primary: err, Cleanup: release}
+	}
+	return errors.Join(err, release)
+}
+
+func (opts Options) server(ctx context.Context, c peerapi.Config, life *proc.Scope, mount func(*grpc.Server), prepare Prepare, ready, drain peer.ServerOption) (*peer.Server, error) {
+	if prepare == nil {
+		return peerapi.Service(c, opts.Methods, mount, ready, drain)
+	}
+	guard, err := prepare(ctx, life)
+	if err != nil {
+		return nil, err
+	}
+	return peer.NewTLSServer(c.Server, c.TLS, c.AllowedPeers, mount, peer.WithUnaryInterceptors(guard), ready, drain)
+}
+
+func cleanup(ctx context.Context, deadline time.Time, resources *proc.Resources, pool *pgxpool.Pool) error {
 	end := time.Now().Add(time.Second)
 	if !deadline.IsZero() && deadline.Before(end) {
 		end = deadline
@@ -147,17 +163,19 @@ func run(ctx context.Context, c Config, opts Options, check Check, register Regi
 	cleanup, done := context.WithDeadline(context.WithoutCancel(ctx), end)
 	defer done()
 	release := resources.Close(cleanup)
-	if errors.Is(release, proc.ErrDrain) || errors.Is(release, proc.ErrCleanupTimeout) {
-		return errors.Join(err, release)
+	if pool != nil && !errors.Is(release, proc.ErrDrain) && !errors.Is(release, proc.ErrCleanupTimeout) {
+		if time.Until(end) <= 0 || postgres.ClosePool(cleanup, pool) != nil {
+			slog.ErrorContext(ctx, "RPC shutdown", "phase", "postgres_close_timeout", "acquired", pool.Stat().AcquiredConns())
+			release = errors.Join(release, proc.ErrCleanupTimeout)
+		}
 	}
-	if pool != nil && (cleanup.Err() != nil || postgres.ClosePool(cleanup, pool) != nil) {
-		slog.ErrorContext(ctx, "RPC shutdown", "phase", "postgres_close_timeout", "acquired", pool.Stat().AcquiredConns())
-		release = errors.Join(release, proc.ErrCleanupTimeout)
-	}
-	return errors.Join(err, release)
+	return release
 }
 
 func Reason(err error) string {
+	if failure, ok := errors.AsType[*proc.StartupError](err); ok {
+		err = failure.Primary
+	}
 	for _, e := range []error{peer.ErrDrainTimeout, proc.ErrDrain, proc.ErrCleanupTimeout, proc.ErrCleanup, peer.ErrServe, peer.ErrListen, proc.ErrAssembly, postgres.ErrTarget} {
 		if errors.Is(err, e) {
 			return e.Error()

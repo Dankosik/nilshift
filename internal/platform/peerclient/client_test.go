@@ -24,7 +24,7 @@ func TestLocalUnwindsBeforeServing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer occupied.Close()
-	c := managedhttp.Config{LocalConfig: service.LocalConfig{Profile: "local", ListenOn: occupied.Addr().String(), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 1}}
+	c := managedhttp.Config{Profile: "local", ListenOn: occupied.Addr().String(), TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 1}
 	for _, tc := range []struct {
 		name string
 		want error

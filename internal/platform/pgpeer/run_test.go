@@ -27,7 +27,7 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
 	files := peertest.TLSFiles(dir, "server")
 	password := filepath.Join(dir, "db-password")
-	if err := os.WriteFile(password, []byte("private-token"), 0600); err != nil {
+	if err := os.WriteFile(password, []byte("private-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -74,6 +74,7 @@ func TestReasonRedactsAndPrioritizesDrain(t *testing.T) {
 		want string
 	}{
 		{configerr.ErrInvalid, "configuration_invalid"},
+		{&proc.StartupError{Primary: configerr.ErrInvalid, Cleanup: proc.ErrCleanupTimeout}, "configuration_invalid"},
 		{errors.Join(peer.ErrServe, peer.ErrDrainTimeout, proc.ErrCleanupTimeout), "rpc_drain_timeout"},
 		{errors.Join(peer.ErrServe, proc.ErrCleanupTimeout), "cleanup_timeout"},
 		{peer.ErrServe, "serve_failed"},
