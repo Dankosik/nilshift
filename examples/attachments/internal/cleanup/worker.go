@@ -61,11 +61,10 @@ func Prepare(_ context.Context, c Config, scope *proc.Scope) (jobs.Assemble, err
 	if err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
-		if err := w.Bind(ctx, pool); err != nil {
-			return nil, err
-		}
+	return func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+		w.pool = pool
 		registry := jobs.NewRegistry()
+		registry.Require(func(ctx context.Context) error { return CheckAccess(ctx, pool) })
 		registry.SetStopBudget(jobs.DefaultJobTimeout, jobs.DefaultJobTimeout+2*time.Second)
 		jobs.Register(registry, "attachments", 1, river.WorkFunc(func(ctx context.Context, job *river.Job[args]) error {
 			report, err := w.Run(ctx, 64)

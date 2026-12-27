@@ -24,7 +24,7 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 	if w == nil {
 		return jobs.ErrRegistry
 	}
-	return jobs.RunWithPool(ctx, w.Pool, func(startup context.Context, _ *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+	return (jobs.Runner{}).RunWithPool(ctx, w.Pool, func(startup context.Context, _ *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
 		return Assemble(startup, w, maxWorkers, checkSource, register)
 	})
 }
@@ -41,14 +41,14 @@ func Assemble(ctx context.Context, w *Worker, maxWorkers int, checkSource func(c
 		return nil, err
 	}
 	r := jobs.NewRegistry()
-	r.CheckAccess = func(check context.Context) error {
+	r.Require(func(check context.Context) error {
 		if checkSource != nil {
 			if err := checkSource(check, w.Pool); err != nil {
 				return err
 			}
 		}
 		return CheckAccess(check, w.Pool)
-	}
+	})
 	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
 	jobs.Register(r, mailenqueue.Queue, count, w)
 	if register != nil {

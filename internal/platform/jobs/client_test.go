@@ -155,36 +155,6 @@ func TestWorkerRejectsUnsupportedExtensionsAndNilWorkers(t *testing.T) {
 	})
 }
 
-func TestCompletedCleanupRequiresAllSchemaKinds(t *testing.T) {
-	pool := postgrestest.ClosedPool(t)
-	for _, tc := range []struct {
-		name  string
-		after time.Duration
-		kinds []string
-		valid bool
-	}{
-		{"complete", time.Hour, []string{"test_work_v1", "test_alias_v2", "test_other_work_v1"}, true},
-		{"zero", 0, []string{"test_work_v1", "test_alias_v2", "test_other_work_v1"}, false},
-		{"negative", -1, []string{"test_work_v1", "test_alias_v2", "test_other_work_v1"}, false},
-		{"missing_maintenance", time.Hour, []string{"test_alias_v2", "test_work_v1"}, false},
-		{"missing_alias", time.Hour, []string{"test_alias_v2", "test_other_work_v1"}, false},
-		{"duplicate", time.Hour, []string{"test_alias_v2", "test_work_v1", "test_work_v1"}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var r jobs.Registry
-			jobs.Register(&r, "work", 1, river.WorkFunc(func(context.Context, *river.Job[argsWithAlias]) error { return nil }))
-			r.EnableSchemaWideCompletedCleanup(tc.after, tc.kinds...)
-			jobs.DeclareKind[otherArgs](&r, "remote")
-			err := jobs.Run(t.Context(), pool, &r)
-			if tc.valid {
-				assertRegistryPassedToStartup(t, err)
-			} else if !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("Run = %v, want ErrRegistry", err)
-			}
-		})
-	}
-}
-
 func TestPeriodicRegistration(t *testing.T) {
 	pool := postgrestest.ClosedPool(t)
 	for _, tc := range []struct {
@@ -348,7 +318,7 @@ func TestRunWithPoolPassesBorrowedPoolAndCleansUpAssemblyFailure(t *testing.T) {
 	pool := postgrestest.UnreachablePool(t)
 	assemblyErr := errors.New("assembly stopped")
 	closed := false
-	err := jobs.RunWithPool(t.Context(), pool, func(_ context.Context, borrowed *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+	err := (jobs.Runner{}).RunWithPool(t.Context(), pool, func(_ context.Context, borrowed *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
 		if borrowed != pool {
 			t.Fatal("assembly got a different pool")
 		}

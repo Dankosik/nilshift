@@ -57,12 +57,12 @@ func Register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile
 	settle.after = p.AfterSettlementRecordedTx
 	worker := &Worker{Pool: pool, Gateway: p.Provider, Recorder: settle}
 	r := jobs.NewRegistry()
-	r.CheckAccess = func(ctx context.Context) error {
+	r.Require(func(ctx context.Context) error {
 		if err := jobs.CheckAccessFor(ctx, pool, "payments_database", "SELECT current_database()='"+paymentstate.Owner+"'"); err != nil {
 			return err
 		}
 		return p.Settlement.CheckAccess(ctx, pool)
-	}
+	})
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, worker)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(worker.settlement().reconcile))

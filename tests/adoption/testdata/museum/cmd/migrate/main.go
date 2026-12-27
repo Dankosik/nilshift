@@ -9,7 +9,7 @@ import (
 //go:embed 00001_catalog.sql 00002_receipts.sql
 var catalog embed.FS
 
-//go:embed 00003_river.sql 00004_jobs.sql 00005_mail.sql 00006_producer.sql
+//go:embed 00003_river.sql 00004_jobs.sql 00005_mail.sql 00006_producer.sql 00007_retain_jobs.sql
 var notifications embed.FS
 
 func main() {

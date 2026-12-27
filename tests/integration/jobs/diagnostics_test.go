@@ -36,39 +36,15 @@ func TestRiverHistoryDiagnostics(t *testing.T) {
 			('test', 'first', '{}', 1, 'available', NULL)`)
 	check(t, err)
 	assertDiagnostic(t, reader, "SELECT count(*)=1 AND max(job_count)=1 FROM diagnostics.river_backlog")
-	assertDiagnostic(t, reader, "SELECT mode='unknown' AND leader_id IS NULL FROM diagnostics.river_maintenance")
-	assertDiagnostic(t, reader, `SELECT count(*)=3 AND count(eligible_count)=0 AND count(held_count)=0
-		AND count(not_due_count)=0 AND count(oldest_eligible_seconds)=0
+	assertDiagnostic(t, reader, "SELECT NOT leader_present FROM diagnostics.river_leader")
+	assertDiagnostic(t, reader, `SELECT count(*)=3 AND sum(completed_count)=4
 		AND NOT bool_or(to_jsonb(h)::text LIKE '%private_job_canary%') FROM diagnostics.river_completed h`)
+	assertDiagnostic(t, reader, `SELECT completed_count=2 AND oldest_completed_seconds BETWEEN 7200 AND 7260
+		FROM diagnostics.river_completed WHERE queue='first' AND kind='test'`)
 	for _, q := range []string{"SELECT args FROM app.river_job", "DELETE FROM app.river_job", "DELETE FROM diagnostics.river_jobs"} {
 		_, err := reader.Exec(ctx, q)
 		if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege {
 			t.Fatalf("expected insufficient privilege for %s, got %v", q, err)
 		}
 	}
-	_, err = reader.Exec(ctx, "BEGIN READ ONLY; SET LOCAL app.river_candidate_retention_ns = '{-1,-1}'")
-	check(t, err)
-	assertDiagnostic(t, reader, `SELECT mode='hold' AND held_count=2 AND eligible_count=0 AND not_due_count=0
-		AND oldest_eligible_seconds IS NULL AND oldest_completed_seconds BETWEEN 7200 AND 7260
-		FROM diagnostics.river_completed WHERE queue='first' AND kind='test'`)
-	_, err = reader.Exec(ctx, "SET LOCAL app.river_candidate_retention_ns = '{-1,3600000000000}'")
-	check(t, err)
-	assertDiagnostic(t, reader, `SELECT mode='conflict' AND stop_cleanup FROM diagnostics.river_maintenance`)
-	assertDiagnostic(t, reader, "SELECT count(held_count)=0 AND count(eligible_count)=0 FROM diagnostics.river_completed")
-	_, err = reader.Exec(ctx, "SET LOCAL app.river_candidate_retention_ns = '{3600000000000,NULL}'")
-	check(t, err)
-	assertDiagnostic(t, reader, `SELECT mode='unknown' AND stop_cleanup FROM diagnostics.river_maintenance`)
-	assertDiagnostic(t, reader, "SELECT count(eligible_count)=0 FROM diagnostics.river_completed")
-	_, err = reader.Exec(ctx, "SET LOCAL app.river_candidate_retention_ns = '{3600000000000,3600000000000}'")
-	check(t, err)
-	assertDiagnostic(t, reader, `SELECT mode='cleanup' AND held_count=0 AND eligible_count=1 AND not_due_count=1
-		AND oldest_eligible_seconds BETWEEN 3600 AND 3660 FROM diagnostics.river_completed WHERE queue='first' AND kind='test'`)
-	assertDiagnostic(t, reader, `SELECT eligible_count=0 AND oldest_eligible_seconds IS NULL
-		FROM diagnostics.river_completed WHERE queue='second'`)
-	_, err = reader.Exec(ctx, "SET LOCAL app.river_candidate_retention_ns = '{0}'")
-	check(t, err)
-	assertDiagnostic(t, reader, `SELECT mode='unknown' AND stop_cleanup FROM diagnostics.river_maintenance`)
-	_, err = reader.Exec(ctx, "COMMIT")
-	check(t, err)
-	assertDiagnostic(t, reader, `SELECT mode='unknown' FROM diagnostics.river_maintenance`)
 }

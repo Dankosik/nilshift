@@ -27,13 +27,13 @@ const access = `SELECT has_table_privilege('app.export_runs','SELECT')
  AND (SELECT bool_and(has_column_privilege('app.export_runs',col,'UPDATE'))
  FROM unnest(ARRAY[` + schema.WorkerUpdateColumns + `]) col)`
 
-func (w Workers[T]) Register(ctx context.Context, r *jobs.Registry) error {
+func (w Workers[T]) Register(r *jobs.Registry) error {
 	if r == nil || w.Pool == nil || !w.Profile.Valid() || w.Snapshot == nil || w.LockPermission == nil || w.Concurrency < 1 || w.BatchSize < 1 || w.Every < time.Second {
 		return jobs.ErrRegistry
 	}
-	if err := jobs.CheckAccess(ctx, w.Pool, access); err != nil {
-		return err
-	}
+	r.Require(func(ctx context.Context) error {
+		return jobs.CheckAccess(ctx, w.Pool, access)
+	})
 	r.SetStopBudget(jobs.DefaultJobTimeout+time.Second, jobs.DefaultJobTimeout+3*time.Second)
 	jobs.Register(r, w.Profile.Queue, w.Concurrency, river.WorkFunc(w.Generate))
 	jobs.Register(r, w.Profile.Queue, w.Concurrency, river.WorkFunc(w.Reconcile))

@@ -85,7 +85,7 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 		check(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		err = jobs.RunManaged(ctx, opts, func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+		err = (jobs.Runner{}).RunManaged(ctx, opts, func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
 			return warehouseRegistry(pool, "pickups"), nil
 		})
 		if !errors.Is(err, jobs.ErrUnknownKind) {
@@ -102,7 +102,7 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 		_, err = tx.Exec(t.Context(), "LOCK app.river_queue IN ACCESS EXCLUSIVE MODE")
 		check(t, err)
 		var released bool
-		err = jobs.RunManaged(t.Context(), opts, func(_ context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+		err = (jobs.Runner{}).RunManaged(t.Context(), opts, func(_ context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
 			if err := life.OnClose(func(context.Context) error { released = true; return errors.New("release failed") }); err != nil {
 				return nil, err
 			}
@@ -122,7 +122,7 @@ func TestWarehouseLeaderScheduleAndStartup(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() {
-			done <- jobs.RunManaged(ctx, opts, func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
+			done <- (jobs.Runner{}).RunManaged(ctx, opts, func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
 				return warehouseRegistry(pool, queue), nil
 			})
 		}()

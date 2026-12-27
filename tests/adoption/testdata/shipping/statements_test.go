@@ -123,7 +123,7 @@ func TestStatements(t *testing.T) {
 		workers := exportworker.Workers[filter]{
 			Pool: work, Profile: statements, Concurrency: 1, Every: time.Second, BatchSize: 8, Snapshot: s, LockPermission: allowed,
 		}
-		check(workers.Register(ctx, registry))
+		check(workers.Register(registry))
 		run, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		var runErr error

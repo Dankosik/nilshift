@@ -36,9 +36,9 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 			FROM unnest(ARRAY['tenant_id','user_id','active','can_export']) AS col)`)
 }
 
-func Assemble(ctx context.Context, pool *pgxpool.Pool, _ jobs.Config, _ *proc.Scope) (*jobs.Registry, error) {
+func Assemble(_ context.Context, pool *pgxpool.Pool, _ jobs.Config, _ *proc.Scope) (*jobs.Registry, error) {
 	r := jobs.NewRegistry()
-	if err := Exports(pool).Register(ctx, r); err != nil {
+	if err := Exports(pool).Register(r); err != nil {
 		return nil, err
 	}
 	return r, nil

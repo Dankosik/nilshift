@@ -215,7 +215,8 @@ func processingUntilReview(t *testing.T, mode string) {
 		t.Fatalf("after review: charges=%d inquiries=%d, want 1/3", charges, calls)
 	}
 	assertSettlementSignals(t, logs.String(), reader)
-	pruneReviewHistory(t, db, pool, 3)
+	operator := c.JobOperator(t, db)
+	pruneReviewHistory(t, db, operator, 3)
 	gw.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
 		confirmed := proof
 		confirmed.Status = payworker.StatusSucceeded
@@ -241,7 +242,7 @@ func processingUntilReview(t *testing.T, mode string) {
 	if charges, calls := gw.counts(id); !settled || charges != 1 || calls != 4 {
 		t.Fatalf("addressed inquiry: settled=%t charges=%d inquiries=%d", settled, charges, calls)
 	}
-	pruneReviewHistory(t, db, pool, 2)
+	pruneReviewHistory(t, db, operator, 2)
 }
 
 func assertSettlementSignals(t *testing.T, logs string, reader *sdkmetric.ManualReader) {
@@ -297,20 +298,17 @@ func pruneReviewHistory(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, expected
 		return snapshot
 	}
 	before := evidence()
-	options := jobs.PruneOptions{Mode: jobs.PruneExecute, BatchSize: 1}
-	if _, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, options); !errors.Is(err, jobs.ErrPruneConfig) {
+	if _, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, time.Time{}, 1); !errors.Is(err, jobs.ErrPruneConfig) {
 		t.Fatalf("unapproved cutoff: %v", err)
 	}
-	options.ApprovedFinalizationCutoff = cutoff
 	canceled, stop := context.WithCancel(pruneCtx)
 	stop()
-	if _, err := maintenance.PruneReconciliationChecks(canceled, pool, options); !errors.Is(err, context.Canceled) {
+	if _, err := maintenance.PruneReconciliationChecks(canceled, pool, cutoff, 1); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled prune: %v", err)
 	}
-	options.Mode = jobs.PrunePreview
-	preview, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, options)
+	preview, err := maintenance.PreviewReconciliationChecks(pruneCtx, pool, cutoff)
 	check(t, err)
-	if preview.EligibleCount == nil || int(*preview.EligibleCount) != expected {
+	if int(preview.EligibleCount) != expected {
 		t.Fatalf("expected %d scans and inquiries: %+v", expected, preview)
 	}
 	assertRemaining := func(remaining int) {
@@ -322,12 +320,11 @@ func pruneReviewHistory(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, expected
 		}
 	}
 	assertRemaining(expected)
-	options.Mode = jobs.PruneExecute
 	for remaining := expected; remaining >= 0; remaining-- {
-		result, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, options)
+		result, err := maintenance.PruneReconciliationChecks(pruneCtx, pool, cutoff, 1)
 		check(t, err)
 		deleted := min(remaining, 1)
-		if result.DeletedCount == nil || *result.DeletedCount != deleted {
+		if result != deleted {
 			t.Fatalf("expected %d deletions: %+v", deleted, result)
 		}
 		assertRemaining(remaining - deleted)

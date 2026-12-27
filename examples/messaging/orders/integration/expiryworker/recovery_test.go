@@ -107,11 +107,12 @@ func (w *claimant) Middleware(job *rivertype.JobRow) []rivertype.WorkerMiddlewar
 }
 
 type lab struct {
-	c      *pgtest.Cluster
-	db     *pgx.Conn
-	app    *pgxpool.Pool
-	client *river.Client[pgx.Tx]
-	args   expiry.DraftExpiryCheck
+	c        *pgtest.Cluster
+	db       *pgx.Conn
+	app      *pgxpool.Pool
+	operator *pgxpool.Pool
+	client   *river.Client[pgx.Tx]
+	args     expiry.DraftExpiryCheck
 }
 
 func (l *lab) child(t *testing.T) *probe.Process {
@@ -182,7 +183,7 @@ func TestBrokerlessExpiryRecovery(t *testing.T) {
 	t.Cleanup(app.Close)
 	client, err := enqueue.NewInserter()
 	check(t, err)
-	l := &lab{c: c, db: db, app: app, client: client}
+	l := &lab{c: c, db: db, app: app, operator: c.JobOperator(t, db), client: client}
 	raw, err := os.ReadFile("../../../../../tests/compatibility/jobs/order_draft_expiry_v1.json")
 	check(t, err)
 	check(t, json.Unmarshal(raw, &l.args))
@@ -637,8 +638,7 @@ func (l *lab) lostCompletion(t *testing.T, stopWorker bool) {
 	gate.Wait(t)
 	l.assert(t, `SELECT status='expired' AND revision=5 AND (SELECT state='completed' FROM app.river_job)
 		FROM app.order_draft`)
-	result := prune(t, workerPool(t, l.c.Config("orders_worker")), approvedChecks())
-	requireDeleted(t, result, 0)
+	prune(t, l.operator, cutoffTime(), 10_000, 0)
 	l.assert(t, "SELECT state='completed' FROM app.river_job")
 	if stopWorker {
 		stop()
@@ -699,7 +699,7 @@ func (l *lab) turnover(t *testing.T) {
 	check(t, tx.Commit(ctx))
 	l.exec(t, "UPDATE app.river_job SET finalized_at=now()-interval '30 days'")
 	l.assert(t, "SELECT count(*)=4 FROM app.river_job WHERE finalized_at IS NOT NULL")
-	requireDeleted(t, prune(t, pool, approvedChecks()), 2)
+	prune(t, l.operator, cutoffTime(), 10_000, 2)
 	l.assert(t, `SELECT count(*)=2 AND bool_or(state='cancelled') AND bool_or(state='discarded') FROM app.river_job`)
 }
 

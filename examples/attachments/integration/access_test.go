@@ -24,12 +24,21 @@ func TestCleanupAccess(t *testing.T) {
 		return cleanup.CheckAccess(ctx, pool)
 	}
 	check(t, checkAccess())
+	assemble, err := cleanup.Prepare(ctx, cleanup.Config{HistoryVerified: true}, nil)
+	check(t, err)
+	registry, err := assemble(ctx, pool, nil)
+	check(t, err)
+	admitted := errors.New("reached intake")
+	runner := jobs.Runner{BeforeIntake: func(context.Context, func(context.Context) bool) error { return admitted }}
 	for _, permission := range []string{"SELECT (next_cleanup_at) ON app.attachment_upload", "UPDATE (state) ON app.attachment_upload", "UPDATE (next_cleanup_at) ON app.attachment_upload"} {
 		db.exec(t, "REVOKE "+permission+" FROM attachments_worker")
-		if err := checkAccess(); !errors.Is(err, jobs.ErrAccess) {
+		if err := runner.Run(ctx, pool, registry); !errors.Is(err, jobs.ErrAccess) {
 			t.Fatalf("missing %s: %v", permission, err)
 		}
 		db.exec(t, "GRANT "+permission+" TO attachments_worker")
+	}
+	if err := runner.Run(ctx, pool, registry); !errors.Is(err, admitted) {
+		t.Fatalf("restored cleanup access: %v", err)
 	}
 	db.exec(t, "GRANT UPDATE (object_key) ON app.attachment_upload TO attachments_worker")
 	if err := checkAccess(); !errors.Is(err, jobs.ErrAccess) {

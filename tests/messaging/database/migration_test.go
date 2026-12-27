@@ -133,10 +133,10 @@ func TestRiverMigration(t *testing.T) {
 			return
 		}
 	}
-	migration(t, run(t), "applied=3")
+	migration(t, run(t), "applied=4")
 	migration(t, run(t), "applied=0")
 	assert(t, admin, "SELECT count(*)=8 AND bool_and(line='main') FROM app.river_migration")
-	assert(t, admin, "SELECT array_agg(version ORDER BY version)=ARRAY[1,2,3]::bigint[] FROM migrations.applied_checksums")
+	assert(t, admin, "SELECT array_agg(version ORDER BY version)=ARRAY[1,2,3,4]::bigint[] FROM migrations.applied_checksums")
 	sql(t, admin, "REVOKE SELECT ON app.request_receipt FROM orders_app")
 	migration(t, run(t), `migration_postconditions check=Base.VerifySQL cause="expected true"`)
 	sql(t, admin, "GRANT SELECT ON app.request_receipt TO orders_app")
@@ -524,8 +524,8 @@ func TestLocalMailPrivilegesUpgrade(t *testing.T) {
 	for _, tc := range []struct {
 		owner, base, wantUpgrade string
 	}{
-		{"booking", "booking/schema", "applied=1"},
-		{"invitations", "invitations", "applied=2"},
+		{"booking", "booking/schema", "applied=2"},
+		{"invitations", "invitations", "applied=3"},
 	} {
 		owner := tc.owner
 		t.Run(owner, func(t *testing.T) {

@@ -14,7 +14,7 @@ Combine durable local jobs, transactional publication, and independent event con
 * **Transactional inbox:** Commit the consumer deduplication receipt, local state mutation, and any mandatory follow-up job in one database transaction before acknowledging the broker. On duplicate redelivery, verify immutable content matches before re-acknowledging; quarantine conflicting content without overwriting the committed effect.
 * **Strict process separation:** Producer APIs enqueue obligations without importing broker clients; relays publish without serving client HTTP; plain subscribers consume without needing job-queue dependencies unless they enqueue mandatory follow-ups.
 * **Finite retries and explicit recovery:** Retain exhausted or cancelled jobs (disable silent auto-deletion on every maintenance leader) and ensure every eligible maintenance leader recognizes all retained job kinds before introducing new writers. Pair finite broker delivery limits with durable quarantine (committed before terminal acknowledgement), transactional inbox redrive, and operator inspection over retained stream history and diagnostic views instead of bespoke approval or reconciliation CLI frameworks.
-* **Schema-wide retention.** Keep completed jobs by default. A publication job can hold the producer's only original and acknowledgement. Accept the storage cost while recovery depends on it. Permit automatic expiry only when every kind shares a proven lifetime and operators can exclude concurrent retries and individual holds. In mixed schemas, give each eligible kind one explicit cleanup owner.
+* **Selective cleanup.** Disable automatic expiry of finalized jobs on every leader. A publication job can hold the producer's only original and acknowledgement. Other jobs in the same queue may outlive their usefulness much earlier. Reserve deletion for a trusted operator working on one approved kind and queue at a time. Workers retain permission to maintain queues and leadership.
 
 ## Evidence and progress
 
@@ -34,6 +34,6 @@ Register any required recovery evidence with the handler. Check it before resolv
   * *Dedicated PostgreSQL outbox table* buys independent archival, sequencing, and narrower grants at the cost of building and operating custom leasing, fairness, cleanup, and repair.
   * *CDC (e.g. Debezium) + Kafka* fits existing streaming platforms, strict partitioned ordering, or log-scale replay, adding replication-slot WAL management and partition operations.
   * *RabbitMQ or Temporal* fit AMQP ecosystems or long-running centrally orchestrated workflows with complex timers.
-* **Reopen when:** Outages routinely outlive bounded retention, strict per-entity publication ordering becomes mandatory without consumer-side gap repair, or schema-wide River maintenance policy becomes incompatible with workload isolation.
+* **Reopen when:** Outages routinely outlive bounded retention, strict per-entity publication ordering becomes mandatory without consumer-side gap repair, or selective cleanup can no longer keep up with measured storage growth.
 
 [Messaging architecture](../architecture/messaging.md) · [Independent restore](../operations/restore.md)

@@ -172,7 +172,7 @@ func TestParcelMailOwnership(t *testing.T) {
 			cfg.Mail = sender
 			cfg.Source = resendremote.SourceConfig{Target: addr, ServerName: "server.test", TimeoutMillis: 1000}
 			cfg.WorkloadTLS = peertest.TLSFiles(dir, "dispatch.test")
-			return jobs.RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
+			return (jobs.Runner{}).RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
 				assemble, err := cmd.Prepare(startup, cfg, life)
 				if err != nil {
 					return nil, err

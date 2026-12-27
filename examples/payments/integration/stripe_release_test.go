@@ -60,7 +60,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	}
 	f := stripeBeforeRecovery(t, plan)
 	plan.Config = f.cluster.Config("paystripe_migrator")
-	remaining := 1
+	remaining := 2
 	diagnostics := pgtest.DiagnosticReader(t, f.db, "payments_saga.sql")
 	spec := payenqueue.Spec{
 		PaymentID: uuid.NewV7().String(), TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
@@ -78,7 +78,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 			t.Fatal("relay accepted a database without publication bindings")
 		}
 		applied, err := migrate.Run(ctx, plan)
-		if err != nil || applied != 2 {
+		if err != nil || applied != 3 {
 			t.Fatalf("events expansion applied %d migrations: %v", applied, err)
 		}
 		remaining = 0
@@ -166,6 +166,10 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 
 func stripeBeforeRecovery(t *testing.T, plan migrate.Options) *webhookFlow {
 	t.Helper()
+	base, err := fs.ReadFile(plan.Base.FS, "migrations/00001_river.sql")
+	check(t, err)
+	plan.Base.FS = fstest.MapFS{"00001_river.sql": {Data: base}}
+	plan.SchemaVerifySQL = append([]string{"SELECT has_table_privilege('paystripe_worker','app.river_job','DELETE')"}, plan.SchemaVerifySQL[1:]...)
 	const file = "00010_webhooks.sql"
 	last := len(plan.Extra) - 1
 	initial, err := fs.ReadFile(plan.Extra[last].FS, file)

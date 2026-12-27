@@ -67,7 +67,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 					t.Fatalf("applied=%d, want %d, err=%v", n, want, err)
 				}
 			}
-			apply(opts, 2+tc.wantPublications)
+			apply(opts, 3+tc.wantPublications)
 			db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 			app := openPool(t, "payments", cluster.Config("payments_app"))
 			worker := openWorkerPool(t, "payments", cluster.Config("payments_worker"))

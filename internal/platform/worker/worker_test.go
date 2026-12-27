@@ -330,11 +330,14 @@ func TestManagedCleanupFailurePreservesLaunchPhase(t *testing.T) {
 	launchErr := errors.New("launch failed")
 	closeErr := errors.New("close failed")
 	for _, tc := range []struct {
-		name    string
-		started bool
+		name     string
+		started  bool
+		borrowed bool
 	}{
 		{name: "startup"},
 		{name: "running", started: true},
+		{name: "borrowed_startup", borrowed: true},
+		{name: "borrowed_running", borrowed: true, started: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var pool *pgxpool.Pool
@@ -351,9 +354,14 @@ func TestManagedCleanupFailurePreservesLaunchPhase(t *testing.T) {
 					return launchErr
 				}, nil
 			}
-			err := worker.RunManaged(t.Context(), opts, func(context.Context, *proc.Scope) (worker.Assemble, error) {
-				return assemble, nil
-			})
+			var err error
+			if tc.borrowed {
+				err = worker.RunWithPool(t.Context(), postgrestest.UnreachablePool(t), assemble)
+			} else {
+				err = worker.RunManaged(t.Context(), opts, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+					return assemble, nil
+				})
+			}
 			if !errors.Is(err, launchErr) || !errors.Is(err, closeErr) || !errors.Is(err, proc.ErrCleanup) {
 				t.Fatalf("expected launch and cleanup errors, got %v", err)
 			}
@@ -361,8 +369,8 @@ func TestManagedCleanupFailurePreservesLaunchPhase(t *testing.T) {
 			if startup == tc.started || startup && (!errors.Is(failure.Primary, launchErr) || !errors.Is(failure.Cleanup, closeErr)) {
 				t.Fatalf("unexpected startup error: %v", err)
 			}
-			if pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
-				t.Fatal("finished cleanup left pool open")
+			if pool == nil || postgrestest.IsClosedPool(t.Context(), pool) == tc.borrowed {
+				t.Fatal("cleanup violated pool ownership")
 			}
 		})
 	}

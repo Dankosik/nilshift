@@ -3,7 +3,6 @@ package jobs
 import (
 	"cmp"
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -57,10 +56,6 @@ func (runner Runner) Run(ctx context.Context, pool *pgxpool.Pool, r *Registry) e
 	return run(ctx, cancel)
 }
 
-func RunManaged(ctx context.Context, opts worker.Options, assemble Assemble) error {
-	return (Runner{}).RunManaged(ctx, opts, assemble)
-}
-
 func (runner Runner) RunManaged(ctx context.Context, opts worker.Options, assemble Assemble) error {
 	if assemble == nil {
 		return ErrRegistry
@@ -85,41 +80,16 @@ func (runner Runner) runManaged(ctx context.Context, opts worker.Options, prepar
 	})
 }
 
-func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) error {
-	return (Runner{}).RunWithPool(ctx, pool, assemble)
-}
-
-func (runner Runner) RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) (err error) {
+func (runner Runner) RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if pool == nil || assemble == nil {
 		return ErrRegistry
 	}
-	startup, cancel := worker.StartupContext(ctx)
-	defer cancel()
-	var run worker.Launch
-	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		var err error
-		run, err = runner.prepareRegistry(startup, pool, life, nil, assemble)
-		return err
+	return worker.RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
+		return runner.prepareRegistry(startup, pool, life, nil, assemble)
 	})
-	defer func() {
-		resources.Stop()
-		if errors.Is(err, ErrDrainTimeout) {
-			return
-		}
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer stop()
-		err = proc.StartupResult(err, resources.Close(cleanup))
-	}()
-	if err != nil {
-		return cmp.Or(startup.Err(), err)
-	}
-	if err := resources.CheckAccess(startup); err != nil {
-		return err
-	}
-	return run.Serve(ctx, resources, cancel)
 }
 
 func (runner Runner) prepareRegistry(startup context.Context, pool *pgxpool.Pool, life *proc.Scope, check func(context.Context, *pgxpool.Pool) error, assemble Assemble) (worker.Launch, error) {
@@ -148,8 +118,7 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 		}
 		softStop, totalDrain = r.softStop, r.totalDrain
 	}
-	cleaner := new(riverCleanerLogHandler)
-	client, err := r.newClient(pool, softStop, cleaner)
+	client, err := r.newClient(pool, softStop)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +144,6 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 				return cmp.Or(startup.Err(), err)
 			}
 		}
-		cleaner.reportRetention(ctx, pool.Config().ConnConfig.Database, client, r.effectiveCompletedRetention())
 		process := riverProcess{
 			client: client, pool: pool, totalDrain: totalDrain, signal: signal,
 			ready: func(probe context.Context) bool {

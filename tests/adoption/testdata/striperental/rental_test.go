@@ -162,7 +162,7 @@ func exercise(t *testing.T, events bool) {
 	start := func(assemble jobs.Assemble) func() {
 		run, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
-		go func() { done <- jobs.RunWithPool(run, pool, assemble) }()
+		go func() { done <- (jobs.Runner{}).RunWithPool(run, pool, assemble) }()
 		return func() { cancel(); check(t, <-done) }
 	}
 	defer start(execute)()

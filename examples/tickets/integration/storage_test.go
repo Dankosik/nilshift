@@ -34,6 +34,10 @@ func TestTicketMigrations(t *testing.T) {
 	}
 	for _, drift := range []struct{ change, restore string }{
 		{
+			"GRANT DELETE ON app.river_job TO tickets_worker",
+			"REVOKE DELETE ON app.river_job FROM tickets_worker",
+		},
+		{
 			"ALTER TABLE app.export_runs ALTER COLUMN input DROP NOT NULL",
 			"ALTER TABLE app.export_runs ALTER COLUMN input SET NOT NULL",
 		},
@@ -202,7 +206,8 @@ func TestTicketStorage(t *testing.T) {
 	tickettest.Expire(t, admin, id)
 	_, err = worker.Exec(ctx, cleanup)
 	tickettest.Check(t, err)
-	tag, err := worker.Exec(ctx, "DELETE FROM app.river_job WHERE id=$1", jobID)
+	expectStorageError(t, worker, "42501", "DELETE FROM app.river_job WHERE id=$1", jobID)
+	tag, err := admin.Exec(ctx, "DELETE FROM app.river_job WHERE id=$1", jobID)
 	tickettest.Check(t, err)
 	if tag.RowsAffected() != 1 {
 		t.Fatal("generation job was not cleaned")

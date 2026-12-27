@@ -225,7 +225,7 @@ func verifyPaymentsStandaloneRuntime(t *testing.T, productDir, binDir, runtimeDi
 	payAdmin := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
 
 	migCfg := cluster.Config("payments_migrator")
-	for _, want := range []string{"applied=2", "applied=0"} {
+	for _, want := range []string{"applied=3", "applied=0"} {
 		out, migErr := runCommandCleanPG(t, serviceDir, migrateBin,
 			"DATA_ADDRESS="+migCfg.Address,
 			"DATA_PASSWORD_FILE="+migCfg.PasswordFile,
