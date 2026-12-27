@@ -7,6 +7,7 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry"
 )
 
@@ -21,25 +22,24 @@ func (c WorkerConfig) Validate() error {
 	return err
 }
 
-func WorkerCommand(configFile string, assemble func(context.Context, *pgxpool.Pool, int, Gateway) (*jobs.Registry, error)) jobs.Command[WorkerConfig] {
-	if assemble == nil {
+func WorkerCommand(configFile string, open func(context.Context, *proc.Scope) (Gateway, error), assemble func(context.Context, *pgxpool.Pool, int, Gateway) (*jobs.Registry, error)) jobs.Command[WorkerConfig] {
+	if assemble == nil || open == nil {
 		return jobs.Command[WorkerConfig]{}
 	}
 	return jobs.Command[WorkerConfig]{
-		Owner:      "payments",
-		ConfigFile: configFile,
-		Postgres:   func(c *WorkerConfig) postgres.Config { return c.Postgres },
-		Telemetry:  func(c *WorkerConfig) *telemetry.Config { return c.Telemetry },
-		Run: func(ctx context.Context, pool *pgxpool.Pool, cfg WorkerConfig) error {
-			maxWorkers, err := ResolveMaxWorkers(cfg.MaxWorkers)
+		Owner: "payments", ConfigFile: configFile,
+		Postgres:  func(c *WorkerConfig) postgres.Config { return c.Postgres },
+		Telemetry: func(c *WorkerConfig) *telemetry.Config { return c.Telemetry },
+		Assemble: func(ctx context.Context, pool *pgxpool.Pool, c WorkerConfig, life *proc.Scope) (*jobs.Registry, error) {
+			maxWorkers, err := ResolveMaxWorkers(c.MaxWorkers)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			r, err := assemble(ctx, pool, maxWorkers, DemoGateway{})
+			gateway, err := open(ctx, life)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			return jobs.Run(ctx, pool, r)
+			return assemble(ctx, pool, maxWorkers, gateway)
 		},
 	}
 }

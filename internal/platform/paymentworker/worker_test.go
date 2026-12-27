@@ -50,7 +50,7 @@ func TestWorkerConfigBeforeStartup(t *testing.T) {
 	if _, err := service.Load[payworker.WorkerConfig](file); err != nil {
 		t.Fatalf("default concurrency rejected: %v", err)
 	}
-	if cmd := payworker.WorkerCommand(file, nil); cmd.Run != nil {
+	if cmd := payworker.WorkerCommand(file, nil, nil); cmd.Assemble != nil {
 		t.Fatal("missing registry builder produced a runnable command")
 	}
 }
@@ -61,7 +61,7 @@ func TestWorkerAssemblyRejectsInvalidInputsBeforeAccess(t *testing.T) {
 		workers int
 		gateway payworker.Gateway
 	}{
-		{0, payworker.DemoGateway{}},
+		{0, testGateway{}},
 		{1, nil},
 	} {
 		if r, err := payworker.LocalWorker(t.Context(), pool, tc.workers, tc.gateway); r != nil || !errors.Is(err, jobs.ErrRegistry) {
@@ -109,10 +109,10 @@ func TestWorkerValidation(t *testing.T) {
 	}{
 		{"empty", &payworker.Worker{}, false},
 		{"missing_gateway", &payworker.Worker{Pool: pool, OnSettledTx: noopSettle}, false},
-		{"missing_on_settled", &payworker.Worker{Pool: pool, Gateway: payworker.DemoGateway{}}, false},
-		{"negative_timeout", &payworker.Worker{Pool: pool, Gateway: payworker.DemoGateway{}, OnSettledTx: noopSettle, CallTimeout: -time.Second}, false},
-		{"excessive_timeout", &payworker.Worker{Pool: pool, Gateway: payworker.DemoGateway{}, OnSettledTx: noopSettle, CallTimeout: 10 * time.Second}, false},
-		{"valid", &payworker.Worker{Pool: pool, Gateway: payworker.DemoGateway{}, OnSettledTx: noopSettle, CallTimeout: 3 * time.Second}, true},
+		{"missing_on_settled", &payworker.Worker{Pool: pool, Gateway: testGateway{}}, false},
+		{"negative_timeout", &payworker.Worker{Pool: pool, Gateway: testGateway{}, OnSettledTx: noopSettle, CallTimeout: -time.Second}, false},
+		{"excessive_timeout", &payworker.Worker{Pool: pool, Gateway: testGateway{}, OnSettledTx: noopSettle, CallTimeout: 10 * time.Second}, false},
+		{"valid", &payworker.Worker{Pool: pool, Gateway: testGateway{}, OnSettledTx: noopSettle, CallTimeout: 3 * time.Second}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.w.ValidateWorker()
@@ -125,7 +125,7 @@ func TestWorkerValidation(t *testing.T) {
 		})
 	}
 
-	w := &payworker.Worker{Pool: pool, Gateway: payworker.DemoGateway{}, OnSettledTx: noopSettle}
+	w := &payworker.Worker{Pool: pool, Gateway: testGateway{}, OnSettledTx: noopSettle}
 	err := w.Work(t.Context(), &river.Job[payenqueue.Args]{Args: payenqueue.Args{PaymentID: "not-a-uuid"}})
 	cancelErr, ok := errors.AsType[*river.JobCancelError](err)
 	if !ok || !errors.Is(cancelErr, payworker.ErrRejected) {
@@ -165,3 +165,5 @@ func TestEventSettlementRequiresContract(t *testing.T) {
 		}
 	}
 }
+
+type testGateway struct{ payworker.Gateway }

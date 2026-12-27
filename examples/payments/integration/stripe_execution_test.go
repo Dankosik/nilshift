@@ -19,6 +19,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/internal/demo"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
@@ -85,7 +86,7 @@ func TestStripeProfile(t *testing.T) {
 				t.Fatal("accepted a different token or account")
 			}
 			check(t, start(stripeAccount, spec.PaymentToken))
-			if _, err := payworker.LocalWorker(ctx, worker, 1, payworker.DemoGateway{}); err == nil {
+			if _, err := payworker.LocalWorker(ctx, worker, 1, demo.Gateway{}); err == nil {
 				t.Fatal("demo worker admitted to Stripe")
 			}
 			var intact bool
@@ -230,7 +231,7 @@ func verifySeparateDatabase(t *testing.T, c *pgtest.Cluster, spec payenqueue.Spe
 	if !untouched {
 		t.Fatal("Stripe worker consumed demo work")
 	}
-	if _, err := payworker.LocalWorker(ctx, worker, 1, payworker.DemoGateway{}); err != nil {
+	if _, err := payworker.LocalWorker(ctx, worker, 1, demo.Gateway{}); err != nil {
 		t.Fatal(err)
 	}
 }

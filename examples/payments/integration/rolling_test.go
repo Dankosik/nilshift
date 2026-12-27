@@ -41,6 +41,10 @@ func TestPollingWorkerRollout(t *testing.T) {
 				t.Helper()
 				dir := t.TempDir()
 				bin := filepath.Join(dir, target)
+				if source == root {
+					runInDir(t, source, "go", "build", "-mod=readonly", "-o", bin, "./integration/testdata/rolling.go")
+					return bin
+				}
 				original := filepath.Join(source, "worker", "demo_gateway.go")
 				overlay := filepath.Join(dir, "overlay.json")
 				data, err := json.Marshal(map[string]map[string]string{"Replace": {original: provider}})
@@ -77,7 +81,11 @@ func TestPollingWorkerRollout(t *testing.T) {
 				r, w, err := os.Pipe()
 				check(t, err)
 				t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
-				return probe.StartProcess(t, probe.ProcessConfig{Dir: work, Env: cleanPGEnv(os.Environ()), Stdin: r, WaitDelay: 10 * time.Second}, bin, "-f", cfg), w
+				args := []string{"-f", cfg}
+				if bin != legacy {
+					args = append([]string{tc.name + "/" + filepath.Base(bin)}, args...)
+				}
+				return probe.StartProcess(t, probe.ProcessConfig{Dir: work, Env: cleanPGEnv(os.Environ()), Stdin: r, WaitDelay: 10 * time.Second}, bin, args...), w
 			}
 			submit := func(token string) string {
 				t.Helper()

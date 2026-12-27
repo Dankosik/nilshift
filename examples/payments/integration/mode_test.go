@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/internal/demo"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
@@ -289,9 +290,9 @@ func verifyProviderCalls(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, mode, i
 	ctx := t.Context()
 	gw := newStubGateway()
 	gw.chargeFn = func(req payworker.ChargeRequest) (payworker.ChargeResult, error) {
-		return payworker.DemoGateway{}.Charge(ctx, req)
+		return demo.Gateway{}.Charge(ctx, req)
 	}
-	gw.statusFn = payworker.DemoGateway{}.Status
+	gw.statusFn = demo.Gateway{}.Status
 	matching, wrong := payworker.LocalWorker, jobregistry.PaymentWorker
 	if mode == "events" {
 		matching, wrong = wrong, matching

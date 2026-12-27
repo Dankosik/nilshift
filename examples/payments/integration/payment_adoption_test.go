@@ -51,6 +51,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		"internal/platform/idempotency",
 		"internal/platform/jobs",
 		"internal/platform/pgapi",
+		"internal/platform/proc",
 		"internal/platform/paymentstate",
 		"internal/platform/paymentworker",
 		"internal/platform/paymentjob",

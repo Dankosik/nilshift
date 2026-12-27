@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -33,7 +34,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 	}
 	platformDirs := []string{
 		"endpoint", "event", "idempotency", "inbox/consume", "inbox/runner",
-		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "postgres", "paymentworker", "paymentstate", "paymentjob", "paymentschema",
+		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "proc", "postgres", "paymentworker", "paymentstate", "paymentjob", "paymentschema",
 		"regfile", "service", "secretfile", "telemetry", "tlsroots", "web", "webhook/ingest", "webhook/stripe", "worker",
 	}
 	for _, rel := range platformDirs {
@@ -68,7 +69,20 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/inventory/events/subscriber", Test: "TestConstructorsAndAuthorizerFailClosed"},
 	)
 
-	write(t, filepath.Join(paymentDir, "worker", "demo_gateway.go"), read(t, "testdata/payment_gateway.go.txt"))
+	write(t, filepath.Join(paymentDir, "testgateway", "gateway.go"), read(t, "testdata/payment_gateway.go.txt"))
+	for name, assembly := range map[string]string{"local": "payworker.LocalWorker", "events": "jobregistry.PaymentWorker"} {
+		imports := ""
+		if name == "events" {
+			imports = `"example.org/acme/services/payments/events/jobregistry"`
+		}
+		write(t, filepath.Join(paymentDir, "testworker", name, "main.go"), []byte(fmt.Sprintf(`package main
+ import (
+ "example.org/acme/services/payments/testgateway"
+ payworker "example.org/acme/internal/platform/paymentworker"
+ %s
+ )
+ func main(){payworker.WorkerCommand("",testgateway.Open,%s).Main()}`, imports, assembly)))
+	}
 	verifyAdoptedCommands(t, dir, binDir, []adoptedCommandSpec{
 		{
 			name:       "payments-api",
@@ -82,7 +96,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		},
 		{
 			name:       "payments-local-worker",
-			pkg:        "./services/payments/cmd/worker",
+			pkg:        "./services/payments/testworker/local",
 			reqMods:    []string{"github.com/riverqueue/river"},
 			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{"example.org/acme/services/payments/events", "example.org/acme/services/inventory"},
@@ -96,7 +110,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		},
 		{
 			name:       "payments-worker",
-			pkg:        "./services/payments/events/cmd/worker",
+			pkg:        "./services/payments/testworker/events",
 			reqMods:    []string{"github.com/riverqueue/river"},
 			forbidMods: []string{"github.com/nats-io/", "github.com/pressly/goose/v3"},
 			forbidPkgs: []string{"example.org/acme/services/inventory"},
