@@ -4,41 +4,81 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
+	"time"
 )
 
-var ErrRegistration = errors.New("invalid resource registration")
+var (
+	ErrRegistration   = errors.New("invalid resource registration")
+	ErrAssembly       = errors.New("assembly_failed")
+	ErrDrain          = errors.New("resource_drain_failed")
+	ErrCleanup        = errors.New("cleanup_failed")
+	ErrCleanupTimeout = errors.New("cleanup_timeout")
+)
 
 type Scope struct {
 	resources *Resources
 }
 
 type Resources struct {
-	sealed  bool
-	checks  []func(context.Context) error
-	cleanup []func()
+	mu              sync.Mutex
+	sealed          bool
+	checks          []func(context.Context) error
+	drains, cleanup []func(context.Context) error
+	stopping        chan struct{}
+	stop, close     sync.Once
+	err             error
 }
 
-func Assemble(build func(*Scope) error) (*Resources, error) {
-	resources := new(Resources)
-	err := build(&Scope{resources: resources})
-	resources.sealed = true
-	return resources, err
+func Assemble(build func(*Scope) error) (resources *Resources, err error) {
+	resources = &Resources{stopping: make(chan struct{})}
+	defer func() {
+		resources.mu.Lock()
+		resources.sealed = true
+		resources.mu.Unlock()
+		if recover() != nil {
+			err = ErrAssembly
+		}
+		if err != nil {
+			resources.Stop()
+		}
+	}()
+	return resources, build(&Scope{resources: resources})
+}
+
+func (s *Scope) register(step func(context.Context) error, list func(*Resources) *[]func(context.Context) error) error {
+	if s == nil || s.resources == nil || step == nil {
+		return ErrRegistration
+	}
+	r := s.resources
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sealed {
+		return ErrRegistration
+	}
+	steps := list(r)
+	*steps = append(*steps, step)
+	return nil
 }
 
 func (s *Scope) Require(check func(context.Context) error) error {
-	if s == nil || s.resources == nil || s.resources.sealed || check == nil {
-		return ErrRegistration
-	}
-	s.resources.checks = append(s.resources.checks, check)
-	return nil
+	return s.register(check, func(r *Resources) *[]func(context.Context) error { return &r.checks })
 }
 
-func (s *Scope) OnClose(release func()) error {
-	if s == nil || s.resources == nil || s.resources.sealed || release == nil {
-		return ErrRegistration
-	}
-	s.resources.cleanup = append(s.resources.cleanup, release)
-	return nil
+func (s *Scope) OnClose(release func(context.Context) error) error {
+	return s.register(release, func(r *Resources) *[]func(context.Context) error { return &r.cleanup })
+}
+
+func (s *Scope) OnDrain(wait func(context.Context) error) error {
+	return s.register(wait, func(r *Resources) *[]func(context.Context) error { return &r.drains })
+}
+
+func (s *Scope) Stopping() <-chan struct{} {
+	return s.resources.stopping
+}
+
+func (r *Resources) Stop() {
+	r.stop.Do(func() { close(r.stopping) })
 }
 
 func (r *Resources) CheckAccess(ctx context.Context) error {
@@ -50,8 +90,53 @@ func (r *Resources) CheckAccess(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (r *Resources) Close() {
+func (r *Resources) Close(ctx context.Context) error {
+	r.Stop()
+	r.close.Do(func() {
+		r.err = r.shutdown(ctx)
+	})
+	return r.err
+}
+
+func (r *Resources) shutdown(ctx context.Context) error {
+	for _, wait := range r.drains {
+		if err := run(ctx, wait); err != nil {
+			return errors.Join(ErrDrain, err)
+		}
+	}
+	var result error
 	for _, release := range slices.Backward(r.cleanup) {
-		release()
+		if err := run(ctx, release); err != nil {
+			result = errors.Join(result, ErrCleanup, err)
+			if errors.Is(err, ErrCleanupTimeout) {
+				break
+			}
+		}
+	}
+	return result
+}
+
+func run(ctx context.Context, step func(context.Context) error) error {
+	deadline, timed := ctx.Deadline()
+	expired := func() bool { return ctx.Err() != nil || timed && !time.Now().Before(deadline) }
+	if expired() {
+		return ErrCleanupTimeout
+	}
+	done := make(chan error, 1)
+	go func() {
+		if expired() {
+			done <- ErrCleanupTimeout
+			return
+		}
+		done <- step(ctx)
+	}()
+	select {
+	case <-ctx.Done():
+		return ErrCleanupTimeout
+	case err := <-done:
+		if expired() {
+			return errors.Join(ErrCleanupTimeout, err)
+		}
+		return err
 	}
 }
