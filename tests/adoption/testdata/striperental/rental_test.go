@@ -38,7 +38,7 @@ import (
 )
 
 func settlement() worker.SettlementPlan {
-	b := event.Binding{Subject: "rental.settled.v1", Source: "urn:rental", Type: "settled.v1", Schema: "urn:rental:status:v1"}
+	b := event.Subject("rental.settled.v1")
 	return worker.EventsSettlement(worker.Publication{Stream: "RENTALS", Encode: func(o worker.Outcome) (event.Message, error) {
 		return b.EncodeProto(o.EventID, o.ReservationID, 1, o.DecidedAt, &wrapperspb.StringValue{Value: string(o.Status)})
 	}})

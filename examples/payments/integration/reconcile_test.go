@@ -201,7 +201,7 @@ func processingUntilReview(t *testing.T, mode string) {
 	await(`SELECT status='processing' AND last_error_code='payment_review' AND inquiry_count=4
 		AND poll_until=$2 AND dispatch_count=1 AND outcome_event_id IS NULL AND river_job_id=$3
 		AND provider_name='stub' AND provider_charge_id='ref_processing'
-		AND NOT EXISTS (SELECT FROM app.payment_facts) AND NOT EXISTS (SELECT FROM app.river_job WHERE kind='publish_event_v1')
+		AND NOT EXISTS (SELECT FROM app.payment_facts) AND NOT EXISTS (SELECT FROM app.river_job WHERE kind='publish_event')
 		FROM app.payments WHERE payment_id=$1`, id, expired, jobID)
 	check(t, stop())
 	diagnostics := pgtest.DiagnosticReader(t, db, "payments_saga.sql")
@@ -236,7 +236,7 @@ func processingUntilReview(t *testing.T, mode string) {
 		AND p.provider_charge_id='ref_processing' AND f.provider_charge_id=p.provider_charge_id
 		AND f.outcome=p.status AND f.event_id=p.outcome_event_id AND f.evidence_source='provider_inquiry'
 		AND (SELECT count(*)=$3 AND count(*) FILTER (WHERE args->>'event_id'=p.outcome_event_id::text
-			AND queue='publish' AND length(args->>'payload_base64')>0)=$3 FROM app.river_job WHERE kind='publish_event_v1')
+			AND queue='publish' AND length(args->>'data')>0)=$3 FROM app.river_job WHERE kind='publish_event')
 		FROM app.payments p JOIN app.payment_facts f USING (payment_id) WHERE p.payment_id=$1`,
 		id, jobID, publications).Scan(&settled))
 	if charges, calls := gw.counts(id); !settled || charges != 1 || calls != 4 {
@@ -644,7 +644,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		assertReview(count)
 	}
 	_, err = db.Exec(ctx, `ALTER TABLE app.river_job ADD CONSTRAINT refuse_publication
-		CHECK (kind <> 'publish_event_v1') NOT VALID`)
+		CHECK (kind <> 'publish_event') NOT VALID`)
 	check(t, err)
 	waitJob(enqueueJob(payenqueue.ReconcileArgs{PaymentID: overdue}), "discarded")
 	assertReview(7)

@@ -6,14 +6,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"slices"
 	"testing"
 	"time"
 	"uuid"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/examples/invitations/events/contract"
@@ -25,16 +23,16 @@ import (
 
 func retainedInvitation(t *testing.T, db *pgx.Conn, invitation, eventID string, original *js.RawStreamMsg) event.Message {
 	t.Helper()
-	var pub outbox.PublishEventV1
+	var pub outbox.PublishEvent
 	check(t, db.QueryRow(t.Context(), `SELECT args FROM app.river_job WHERE queue='publish'
-		AND kind='publish_event_v1' AND state='completed' AND args->>'event_id'=$1
+		AND kind='publish_event' AND state='completed' AND args->>'event_id'=$1
 		AND metadata->'publication'->>'stream'=$2 AND (metadata->'publication'->>'sequence')::bigint=$3`,
 		eventID, contract.Stream, original.Sequence).Scan(&pub))
-	msg, err := pub.Message()
+	msg, err := broker.Message(pub)
 	check(t, err)
 	id, created, err := contract.DecodeCreated(msg)
 	check(t, err)
-	if pub.Destination != contract.Stream || id.ID != eventID || created.InvitationID != invitation {
+	if pub.Stream != contract.Stream || id.ID != eventID || created.InvitationID != invitation {
 		t.Fatal("retained publication does not match the producer decision")
 	}
 	verifyInvitationCopy(t, msg, original)
@@ -46,10 +44,8 @@ func verifyInvitationCopy(t *testing.T, msg event.Message, copyMsg *js.RawStream
 	if copyMsg.Subject != msg.Subject || !bytes.Equal(copyMsg.Data, msg.Data) {
 		t.Fatal("invitation subject or original bytes changed")
 	}
-	for name, values := range msg.Header {
-		if name != "traceparent" && !slices.Equal(copyMsg.Header[name], values) {
-			t.Fatalf("changed immutable attribute %s", name)
-		}
+	if copyMsg.Header.Get("Nats-Msg-Id") != broker.ID(t, msg) {
+		t.Fatal("changed publication ID")
 	}
 }
 
@@ -104,7 +100,7 @@ func TestRestoreExpiredInvitationPublication(t *testing.T) {
 		t.Fatal("expected an empty replacement stream in a new generation")
 	}
 	operator := connect(t, s.brokerSrv, broker.Publisher)
-	ack, err := operator.Publish(ctx, contract.Stream, &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
+	ack, err := broker.Send(ctx, operator, contract.Stream, msg)
 	check(t, err)
 	if ack.Duplicate || ack.Stream != contract.Stream {
 		t.Fatal("replacement stream did not accept the original")

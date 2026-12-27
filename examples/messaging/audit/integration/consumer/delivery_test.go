@@ -104,7 +104,7 @@ func TestPullOne(t *testing.T) {
 		}
 		for range 2 {
 			msg := delivery(t, last+1).Message
-			ack, err := pub.Publish(ctx, drafted.Destination, &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
+			ack, err := pub.JS.PublishMsg(ctx, &nats.Msg{Subject: msg.Subject, Data: msg.Data, Header: nats.Header{"traceparent": {"malformed"}}}, js.WithMsgID(broker.ID(t, msg)), js.WithExpectStream(drafted.Destination))
 			check(t, err)
 			last = ack.Sequence
 		}
@@ -138,7 +138,7 @@ func TestPullOne(t *testing.T) {
 	sub, err = client.Bind(ctx, jetstream.ConsumerSpec{Stream: drafted.Destination, Durable: cfg.Durable, Subject: drafted.Subject, HandlerBudget: inbox.HandlerBudget})
 	check(t, err)
 	msg := delivery(t, last+1).Message
-	ack, err := pub.Publish(ctx, drafted.Destination, &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
+	ack, err := broker.Send(ctx, pub, drafted.Destination, msg)
 	check(t, err)
 	run, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
@@ -223,10 +223,9 @@ func TestAuditDelivery(t *testing.T) {
 	gate.Hold()
 	expectSQL(t, admin, `SELECT pg_advisory_unlock(931)`)
 	gate.Wait(t)
-	headers, err := event.MarshalHeader(malformed.Header)
-	check(t, err)
+
 	expectSQL(t, admin, `SELECT count(*)=1 FROM app.inbox_quarantine WHERE stream_sequence=$1
-		AND event_id IS NULL AND original_headers=$2 AND original_payload=$3`, ack.Sequence, headers, malformed.Data)
+		AND event_id IS NULL AND original_payload=$2`, ack.Sequence, malformed.Data)
 	gate.Drop()
 	check(t, <-completed)
 	wg.Wait()

@@ -12,7 +12,6 @@ import (
 	"example.com/backend/examples/invitations/events/contract"
 	v1 "example.com/backend/examples/invitations/events/internal/gen/events/invitations/v1"
 	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/outbox/record"
 )
 
 func TestCreatedContract(t *testing.T) {
@@ -33,7 +32,10 @@ func TestCreatedContract(t *testing.T) {
 	}
 
 	t.Run("additive_unknown_proto_field", func(t *testing.T) {
-		withExtra := append([]byte(nil), msg.Data...)
+		_, withExtra, err := event.Decode(msg.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
 		withExtra = protowire.AppendTag(withExtra, 99, protowire.BytesType)
 		withExtra = protowire.AppendString(withExtra, "additive-v1-field")
 		extended, err := contract.Created.Encode(eventID, invID, 1, at, withExtra)
@@ -69,7 +71,7 @@ func TestCreatedContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustEncode := func(b event.Binding, entity string, rev int64, data []byte) event.Message {
+	mustEncode := func(b event.Subject, entity string, rev int64, data []byte) event.Message {
 		t.Helper()
 		m, err := b.Encode(eventID, entity, rev, at, data)
 		if err != nil {
@@ -85,12 +87,7 @@ func TestCreatedContract(t *testing.T) {
 	}{
 		{
 			name: "unsupported_type_v2",
-			msg: mustEncode(event.Binding{
-				Subject: contract.Created.Subject,
-				Source:  contract.Created.Source,
-				Type:    "example.invitations.created.v2",
-				Schema:  contract.Created.Schema,
-			}, invID, 1, payload),
+			msg:  mustEncode(event.Subject("invitations.created.v2"), invID, 1, payload),
 			want: event.ErrUnsupported,
 		},
 		{"missing_revision", mustEncode(contract.Created, invID, 0, payload), event.ErrInvalid},
@@ -106,37 +103,4 @@ func TestCreatedContract(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("bound_publication", func(t *testing.T) {
-		pub, err := outbox.New(contract.Stream, msg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		bound, boundID, err := pub.BoundMessage(contract.Created)
-		if err != nil || boundID != id {
-			t.Fatalf("BoundMessage valid = (%+v, %v), want (%+v, nil)", boundID, err, id)
-		}
-		pubID, pubFact, err := contract.DecodeCreated(bound)
-		if err != nil || pubID != id || pubFact.InvitationID != invID || !pubFact.OccurredAt.Equal(at) {
-			t.Fatalf("DecodeCreated bound message = (%+v, %+v, %v)", pubID, pubFact, err)
-		}
-
-		badPub, err := outbox.New(contract.Stream, mustEncode(contract.Created, invID, 1, mismatchPayload))
-		if err != nil {
-			t.Fatal(err)
-		}
-		bound, _, err = badPub.BoundMessage(contract.Created)
-		if err != nil {
-			t.Fatalf("BoundMessage with mismatched entity and payload = %v", err)
-		}
-		if _, _, err := contract.DecodeCreated(bound); !errors.Is(err, event.ErrInvalid) {
-			t.Fatalf("DecodeCreated with mismatched entity and payload = %v, want event.ErrInvalid", err)
-		}
-
-		tamperedPub := pub
-		tamperedPub.PayloadSHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
-		if _, _, err := tamperedPub.BoundMessage(contract.Created); !errors.Is(err, outbox.ErrInvalid) {
-			t.Fatalf("BoundMessage tampered hash = %v, want outbox.ErrInvalid", err)
-		}
-	})
 }

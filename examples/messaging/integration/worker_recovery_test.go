@@ -135,7 +135,7 @@ func TestWorkerRecovery(t *testing.T) {
 	record("before relay enrollment")
 
 	checkWorker(t, orders.Save(ctx, pool, uuid.New().String()))
-	var pub outbox.PublishEventV1
+	var pub outbox.PublishEvent
 	var publication int64
 	checkWorker(t, db.QueryRow(ctx, `SELECT j.id, j.args FROM app.draft_request d JOIN app.river_job j
 		ON j.id=d.publication_job_id AND j.args->>'event_id'=d.event_id::text`).Scan(&publication, &pub))
@@ -331,21 +331,23 @@ func TestWorkerRecovery(t *testing.T) {
 		AND EXISTS (SELECT FROM app.river_leader WHERE expires_at>now() AND leader_id=attempted_by[2])
 		FROM app.river_job WHERE id=$1`, last, publication)
 	stop(finisher)
-	checkWorker(t, orders.Check(ctx, workerPool, publication, pub))
+	parsed, err := pub.Open(publication)
+	checkWorker(t, err)
+	checkWorker(t, orders.Check(ctx, workerPool, parsed))
 	observer, err := jetstream.Open(ctx, b.Config(broker.Recovery))
 	checkWorker(t, err)
 	t.Cleanup(observer.Conn.Close)
-	stream, err := observer.JS.Stream(ctx, pub.Destination)
+	stream, err := observer.JS.Stream(ctx, pub.Stream)
 	checkWorker(t, err)
 	streamInfo, err := stream.Info(ctx)
 	checkWorker(t, err)
 	rawMsg, err := stream.GetMsg(ctx, 1)
 	checkWorker(t, err)
-	original, err := pub.Message()
+	original, err := broker.Message(pub)
 	checkWorker(t, err)
-	if streamInfo.State.Msgs != 1 || streamInfo.State.LastSeq != 1 || rawMsg.Header.Get("ce-id") != pub.EventID || !bytes.Equal(rawMsg.Data, original.Data) {
-		t.Fatalf("expected one original publication for %s, msgs=%d last=%d ce-id=%q",
-			pub.EventID, streamInfo.State.Msgs, streamInfo.State.LastSeq, rawMsg.Header.Get("ce-id"))
+	if streamInfo.State.Msgs != 1 || streamInfo.State.LastSeq != 1 || rawMsg.Header.Get("Nats-Msg-Id") != pub.EventID || !bytes.Equal(rawMsg.Data, original.Data) {
+		t.Fatalf("expected one original publication for %s, msgs=%d last=%d message ID=%q",
+			pub.EventID, streamInfo.State.Msgs, streamInfo.State.LastSeq, rawMsg.Header.Get("Nats-Msg-Id"))
 	}
 	await(`SELECT count(*)=6 AND count(*) FILTER (WHERE state='completed')=5
 		AND count(*) FILTER (WHERE kind='order_draft_expiry_v1' AND state='scheduled' AND attempt=0)=1

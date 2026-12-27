@@ -3,6 +3,8 @@ package contract
 import (
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	v1 "example.com/backend/examples/invitations/events/internal/gen/events/invitations/v1"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/service/strict"
@@ -12,12 +14,7 @@ const Stream = "INVITATIONS"
 
 const createdRevision = 1
 
-var Created = event.Binding{
-	Subject: "invitations.created.v1",
-	Source:  "urn:example:invitations",
-	Type:    "example.invitations.created.v1",
-	Schema:  "urn:example:invitations:created:v1",
-}
+var Created = event.Subject("invitations.created.v1")
 
 type InvitationCreated struct {
 	InvitationID string
@@ -32,16 +29,20 @@ func EncodeCreated(eventID, invitationID string, at time.Time) (event.Message, e
 }
 
 func DecodeCreated(msg event.Message) (event.Identity, InvitationCreated, error) {
-	identity, payload, err := Created.DecodeProto[v1.InvitationCreated](msg)
+	identity, body, err := Created.Decode(msg)
 	if err != nil {
 		return event.Identity{}, InvitationCreated{}, err
 	}
-	if identity.Revision != createdRevision || !strict.ValidUUID(identity.Entity) || payload.GetInvitationId() != identity.Entity {
-		return event.Identity{}, InvitationCreated{}, event.ErrInvalid
+	if err := ValidateCreated(identity, body); err != nil {
+		return event.Identity{}, InvitationCreated{}, err
 	}
-	occurredAt, err := identity.OccurredAt()
-	if err != nil {
-		return event.Identity{}, InvitationCreated{}, event.ErrInvalid
+	return identity, InvitationCreated{InvitationID: identity.Entity, OccurredAt: identity.OccurredAt}, nil
+}
+
+func ValidateCreated(identity event.Identity, body []byte) error {
+	var payload v1.InvitationCreated
+	if identity.Subject != string(Created) || proto.Unmarshal(body, &payload) != nil || identity.CausationID != "" || identity.Revision != createdRevision || !strict.ValidUUID(identity.Entity) || payload.GetInvitationId() != identity.Entity {
+		return event.ErrInvalid
 	}
-	return identity, InvitationCreated{InvitationID: payload.GetInvitationId(), OccurredAt: occurredAt}, nil
+	return nil
 }

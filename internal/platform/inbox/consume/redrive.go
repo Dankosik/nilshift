@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 var (
@@ -43,7 +44,7 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 		return err
 	}
 	d, id := target.delivery, target.identity
-	ctx, span := d.Message.StartRetryAttempt(ctx, "inbox.redrive")
+	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{Scope: "messaging", Name: "inbox.redrive", Parent: target.parent, Retry: true})
 	defer span.End()
 	if err := apply.apply(ctx, tx, d, &id); err != nil {
 		return err

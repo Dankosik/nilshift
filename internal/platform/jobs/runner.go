@@ -132,6 +132,11 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 		if err := startup.Err(); err != nil {
 			return err
 		}
+		if r.Connect != nil {
+			if err := r.Connect(startup); err != nil || startup.Err() != nil {
+				return cmp.Or(startup.Err(), err)
+			}
+		}
 		signal := worker.NewReadiness(ctx)
 		if runner.BeforeIntake != nil {
 			if err := runner.BeforeIntake(startup, signal.Ready); err != nil || startup.Err() != nil {

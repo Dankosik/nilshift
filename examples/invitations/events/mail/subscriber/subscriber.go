@@ -21,5 +21,5 @@ func New() (inboxmail.Delivery, error) {
 }
 
 func Runner() runner.Subscriber {
-	return inboxmail.Subscriber("mail", "mail-subscriber", contract.Stream, contract.Created.Subject, New)
+	return inboxmail.Subscriber("mail", "mail-subscriber", contract.Stream, string(contract.Created), New)
 }

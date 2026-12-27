@@ -18,6 +18,7 @@ import (
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
@@ -76,12 +77,12 @@ func TestVerifiedDispatch(t *testing.T) {
 	monitor, err := worker.Acquire(ctx)
 	check(err)
 	defer monitor.Release()
-	runner := relay.Runner{Policy: relay.VerifyRecordedPublication(Verify), Register: relay.SingleQueue(1)}
+	reg := jobs.NewRegistry()
 	var sent atomic.Int32
 	run, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		done <- runner.RunWithPublisher(run, worker, func(_ context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
+		jobs.Register(reg, outbox.Queue, 1, &relay.Worker{Pool: worker, Verify: Verify, Publish: func(_ context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
 			if stream != "SHIPMENTS" || m.Subject != msg.Subject || m.Header.Get(js.MsgIDHeader) != id || !bytes.Equal(m.Data, msg.Data) {
 				t.Error("publication changed")
 			}
@@ -89,7 +90,8 @@ func TestVerifiedDispatch(t *testing.T) {
 				return nil, context.DeadlineExceeded
 			}
 			return &js.PubAck{Stream: stream, Sequence: 71, Duplicate: true}, nil
-		})
+		}})
+		done <- jobs.Run(run, worker, reg)
 	}()
 	defer func() {
 		stop()

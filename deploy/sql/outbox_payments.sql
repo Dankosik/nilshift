@@ -15,7 +15,7 @@ WITH profile AS (
 ), publications AS (
     SELECT DISTINCT args ->> 'event_id' AS event_id
     FROM app.river_job
-    WHERE queue = 'publish' AND kind = 'publish_event_v1' AND args ->> 'destination' = 'PAYMENTS'
+    WHERE queue = 'publish' AND kind = 'publish_event' AND args ->> 'stream' = 'PAYMENTS'
 )
 SELECT
     CASE p.history_mode WHEN 'events' THEN 'event_only' WHEN 'local' THEN 'not_required' ELSE 'unknown' END AS coverage,
@@ -48,8 +48,8 @@ SELECT
 FROM app.river_job AS j
 WHERE
     j.queue = 'publish'
-    AND j.kind = 'publish_event_v1'
-    AND j.args ->> 'destination' = 'PAYMENTS'
+    AND j.kind = 'publish_event'
+    AND j.args ->> 'stream' = 'PAYMENTS'
     AND (
         j.state <> 'completed'
         OR j.metadata -> 'publication' ->> 'stream' IS DISTINCT FROM 'PAYMENTS'

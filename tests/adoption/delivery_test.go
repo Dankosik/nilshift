@@ -8,7 +8,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/nats-io/nats.go"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"example.com/backend/internal/platform/event"
@@ -60,11 +59,11 @@ func TestIndependentDeliveryAdoption(t *testing.T) {
 	producer, err := jetstream.Open(t.Context(), server.Config(broker.Publisher))
 	check(t, err)
 	defer producer.Conn.Close()
-	move := event.Binding{Subject: "shipments.moved.v1", Source: "urn:shipping", Type: "shipping.move", Schema: "urn:shipping:distance"}
+	move := event.Subject("shipments.moved.v1")
 	send := func(id string, at time.Time, revision, metres int64) uint64 {
 		msg, err := move.EncodeProto(id, "tenant-one/trip-12", revision, at, wrapperspb.Int64(metres))
 		check(t, err)
-		ack, err := producer.Publish(t.Context(), "SHIPMENTS", &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
+		ack, err := broker.Send(t.Context(), producer, "SHIPMENTS", msg)
 		check(t, err)
 		return ack.Sequence
 	}

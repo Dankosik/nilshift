@@ -85,13 +85,11 @@ func deliveryLogger(d Delivery) *slog.Logger {
 
 func recordReceiptTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity) (bool, error) {
 	tag, err := tx.Exec(ctx, `INSERT INTO app.inbox
-        (logical_consumer, event_id, subject, ce_source, ce_type, ce_subject,
-        ce_time_raw, ce_dataschema, ce_entityrevision, ce_causationid, payload_sha256,
+        (logical_consumer, event_id, subject, entity_id, payload_sha256,
         stream, stream_generation, stream_sequence)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
         ON CONFLICT (logical_consumer, event_id) DO NOTHING`,
-		d.LogicalConsumer, id.ID, id.Subject, id.Source, id.Type, id.Entity,
-		id.TimeRaw, id.Schema, id.Revision, id.CausationID, id.SHA256,
+		d.LogicalConsumer, id.ID, id.Subject, id.Entity, id.DigestHex(),
 		d.Stream, d.Generation, d.Sequence)
 	if err != nil {
 		return false, err
@@ -114,19 +112,16 @@ type RowQuerier interface {
 }
 
 func (d Delivery) Match(ctx context.Context, db RowQuerier, id event.Identity) (bool, error) {
-	var saved event.Identity
-	err := db.QueryRow(ctx, `SELECT event_id::text, subject, ce_source, ce_type, ce_subject,
-        ce_time_raw, ce_dataschema, ce_entityrevision, ce_causationid, payload_sha256
-        FROM app.inbox WHERE logical_consumer=$1 AND event_id=$2`, d.LogicalConsumer, id.ID).
-		Scan(&saved.ID, &saved.Subject, &saved.Source, &saved.Type, &saved.Entity,
-			&saved.TimeRaw, &saved.Schema, &saved.Revision, &saved.CausationID, &saved.SHA256)
+	var same bool
+	err := db.QueryRow(ctx, `SELECT subject=$3 AND entity_id=$4 AND payload_sha256=$5
+ FROM app.inbox WHERE logical_consumer=$1 AND event_id=$2`, d.LogicalConsumer, id.ID, id.Subject, id.Entity, id.DigestHex()).Scan(&same)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if saved != id {
+	if !same {
 		return false, ErrConflict
 	}
 	return true, nil

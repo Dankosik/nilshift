@@ -92,7 +92,7 @@ func checkDrafts(t *testing.T, cluster *pgtest.Cluster, want int) {
 	var drafts, receipts, publications, expiries int
 	check(t, fresh.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.order_draft),
             (SELECT count(*) FROM app.draft_request),
-            (SELECT count(*) FROM app.river_job WHERE kind='publish_event_v1'),
+            (SELECT count(*) FROM app.river_job WHERE kind='publish_event'),
             (SELECT count(*) FROM app.river_job WHERE kind='order_draft_expiry_v1')`).
 		Scan(&drafts, &receipts, &publications, &expiries))
 	if drafts != want || receipts != want || publications != want || expiries != want {

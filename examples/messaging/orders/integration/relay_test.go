@@ -33,7 +33,7 @@ func TestOrdersRelayPublicationBindingAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close(ctx) }()
-	r := relayworker.Relay(jobregistry.Relay)
+	r := relayworker.Relay(jobregistry.Relay).Command("")
 	cfg := relay.Config{Postgres: c.Config("orders_worker"), JetStream: server.Config(broker.Publisher)}
 	exec := func(statement string) {
 		t.Helper()

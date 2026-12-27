@@ -21,6 +21,7 @@ type WorkerValidator interface {
 }
 
 type Registry struct {
+	Connect    func(context.Context) error
 	required   []func(context.Context) error
 	Ready      func(context.Context) bool
 	workers    *river.Workers

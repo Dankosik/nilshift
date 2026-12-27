@@ -3,6 +3,7 @@
 package integration_test
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/stripepay/recovery"
 	"example.com/backend/internal/platform/webhook/ingest"
+	"example.com/backend/tests/fixtures/broker"
 )
 
 func TestStripeIndependentRestore(t *testing.T) {
@@ -110,7 +112,7 @@ func TestStripeIndependentRestore(t *testing.T) {
 	check(t, err)
 	db = connectAdmin(t, ctx, f.cluster.AdminDSN("paystripe"))
 	restored := restoredPublication(t, db, id)
-	if restored.BindingDigest() != original.BindingDigest() {
+	if restored.EventID != original.EventID || restored.Stream != original.Stream || !bytes.Equal(restored.Data, original.Data) {
 		t.Fatal("restored publication changed identity or content")
 	}
 	compareInventory(restored)
@@ -136,19 +138,19 @@ func TestStripeIndependentRestore(t *testing.T) {
 	compareInventory(restoredPublication(t, db, id))
 }
 
-func restoredPublication(t *testing.T, db *pgx.Conn, payment string) outbox.PublishEventV1 {
+func restoredPublication(t *testing.T, db *pgx.Conn, payment string) outbox.PublishEvent {
 	t.Helper()
-	var pub outbox.PublishEventV1
+	var pub outbox.PublishEvent
 	check(t, db.QueryRow(t.Context(), `SELECT j.args FROM app.payments p
 		JOIN app.payment_facts f ON p.payment_id=f.payment_id AND p.outcome_event_id=f.event_id
-		JOIN app.river_job j ON j.args->>'event_id'=f.event_id::text AND j.kind='publish_event_v1'
+		JOIN app.river_job j ON j.args->>'event_id'=f.event_id::text AND j.kind='publish_event'
 		WHERE p.payment_id=$1 AND p.status='succeeded' AND f.provider_charge_id='ch_restore'
 			AND (SELECT count(*)=1 FROM app.payment_facts)
-			AND (SELECT count(*)=1 FROM app.river_job WHERE kind='publish_event_v1')`, payment).Scan(&pub))
+			AND (SELECT count(*)=1 FROM app.river_job WHERE kind='publish_event')`, payment).Scan(&pub))
 	return pub
 }
 
-func preserveInventory(t *testing.T, f *webhookFlow, actor svc.Actor, payment svc.AcceptedPayment, pub outbox.PublishEventV1) func(outbox.PublishEventV1) {
+func preserveInventory(t *testing.T, f *webhookFlow, actor svc.Actor, payment svc.AcceptedPayment, pub outbox.PublishEvent) func(outbox.PublishEvent) {
 	t.Helper()
 	ctx := t.Context()
 	c := f.cluster
@@ -169,14 +171,14 @@ func preserveInventory(t *testing.T, f *webhookFlow, actor svc.Actor, payment sv
 	apply, err := subscriber.NewConsumerApply(subscriber.LogicalConsumer)
 	check(t, err)
 	d := inbox.Delivery{LogicalConsumer: subscriber.LogicalConsumer, Stream: subscriber.Stream, Generation: "restore", Sequence: 1}
-	d.Message, err = pub.Message()
+	d.Message, err = broker.Message(pub)
 	check(t, err)
 	check(t, inbox.Process(ctx, pool, d, apply))
 	match, err := subscriber.NewMatch(subscriber.ServicePrincipal(subscriber.LogicalConsumer))
 	check(t, err)
-	return func(candidate outbox.PublishEventV1) {
+	return func(candidate outbox.PublishEvent) {
 		t.Helper()
-		msg, err := candidate.Message()
+		msg, err := broker.Message(candidate)
 		check(t, err)
 		d.Message = msg
 		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {

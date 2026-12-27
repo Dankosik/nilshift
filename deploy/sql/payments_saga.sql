@@ -72,5 +72,5 @@ LEFT JOIN app.payment_facts AS f
     ON f.payment_id = p.payment_id AND f.tenant_id = p.tenant_id
     AND f.reservation_id = p.reservation_id AND f.order_id = p.order_id
 LEFT JOIN app.river_job AS oj
-    ON oj.kind = 'publish_event_v1' AND oj.queue = 'publish'
+    ON oj.kind = 'publish_event' AND oj.queue = 'publish'
     AND oj.args ->> 'event_id' = p.outcome_event_id::text;

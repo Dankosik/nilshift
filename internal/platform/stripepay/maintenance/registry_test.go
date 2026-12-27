@@ -37,7 +37,7 @@ func TestStripeRelayMaintenance(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := jobs.NewRegistry()
-			jobs.Register(r, outbox.Queue, 1, river.WorkFunc(func(context.Context, *river.Job[outbox.PublishEventV1]) error {
+			jobs.Register(r, outbox.Queue, 1, river.WorkFunc(func(context.Context, *river.Job[outbox.PublishEvent]) error {
 				return errors.New("unexpected publication")
 			}))
 			if tc.conflict != nil {

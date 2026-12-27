@@ -17,7 +17,6 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
 	"example.com/backend/examples/messaging/audit/internal/consumer"
@@ -107,7 +106,7 @@ func (e *runnerEnv) publish(t *testing.T) publication {
 	before, err := e.obsCons.Info(ctx)
 	check(t, err)
 	msg := delivery(t, 0).Message
-	ack, err := e.pub.Publish(ctx, drafted.Destination, &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
+	ack, err := broker.Send(ctx, e.pub, drafted.Destination, msg)
 	check(t, err)
 	waitCtx, stopWait := context.WithTimeout(ctx, 2*time.Second)
 	defer stopWait()
@@ -127,7 +126,7 @@ func (e *runnerEnv) publish(t *testing.T) publication {
 		}
 		t.Fatalf("published sequence %d did not appear pending on consumer: %+v", ack.Sequence, info)
 	}
-	return publication{id: msg.Header["ce-id"][0], sequence: ack.Sequence, deliveredBefore: before.Delivered.Consumer}
+	return publication{id: broker.ID(t, msg), sequence: ack.Sequence, deliveredBefore: before.Delivered.Consumer}
 }
 
 func (e *runnerEnv) pgSessions(t *testing.T, ctx context.Context) (int, int64) {
@@ -455,9 +454,9 @@ func (e *runnerEnv) testReadiness(t *testing.T) {
 		return err == nil && info.NumWaiting == 1
 	})
 	msg := delivery(t, 0).Message
-	ack, err := e.pub.Publish(ctx, drafted.Destination, &nats.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data})
+	ack, err := broker.Send(ctx, e.pub, drafted.Destination, msg)
 	check(t, err)
-	p := publication{id: msg.Header["ce-id"][0], sequence: ack.Sequence}
+	p := publication{id: broker.ID(t, msg), sequence: ack.Sequence}
 	e.awaitAck(t, p, 1)
 	e.expectApplied(t, p)
 	exec(`GRANT UPDATE (resolution_state) ON app.inbox_quarantine TO audit_worker;

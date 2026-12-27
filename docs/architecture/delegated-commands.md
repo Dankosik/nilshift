@@ -13,9 +13,9 @@ Use the same command, principal, normalized key and receipt for direct and deleg
 | What the portal observes | What it can tell the caller |
 | --- | --- |
 | Exchange failed or the call stopped locally before dispatch | This attempt never reached the owner. Distinguish an expired credential, denied access, unavailable dependency and exhausted deadline. |
-| A trusted owner confirms refusal or rollback in the response trailers | This attempt did not commit. Report the corresponding technical failure. A previous attempt can still have committed. |
+| A trusted owner sends a single confirmation of refusal or rollback in the response trailers | This attempt did not commit. Report the corresponding technical failure. A previous attempt can still have committed. |
 | A complete, valid result or a documented business rejection | Return that decision. Interpret a precondition failure as a key mismatch only where the method promises that meaning. |
-| A lost acknowledgment, unreadable receipt, invalid success reply or undocumented write failure without evidence | Keep the outcome unknown. Preserve the original key and intent. Reconcile with the same owner within the original recovery window. |
+| A lost acknowledgment, repeated or conflicting outcome trailers, unreadable receipt, invalid success reply or undocumented write failure without evidence | Keep the outcome unknown. Preserve the original key and intent. Reconcile with the same owner within the original recovery window. |
 
 Translate technical errors immediately at the transaction boundary. Only use the rollback classifier for an operation that returns either success or explicit uncertainty whenever commit is possible. A failure during post-commit work can never establish rollback. If the caller has disconnected, stop writing the response.
 

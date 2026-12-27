@@ -10,12 +10,12 @@ import (
 	"example.com/backend/internal/platform/stripepay/maintenance"
 )
 
-func Runner() relay.Runner {
-	return relay.Runner{
+func Runner() relay.Setup {
+	return relay.Setup{
 		Owner:       paymentstate.StripeOwner,
 		ServiceName: "payments-stripe-relay",
 		CheckAccess: payworker.CheckRelayAccess,
-		Policy:      relay.VerifyRecordedPublication(outcome.Authorize),
+		Verify:      outcome.Authorize,
 		Register: func(w *relay.Worker) *jobs.Registry {
 			r := jobs.NewRegistry()
 

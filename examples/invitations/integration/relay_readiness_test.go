@@ -32,7 +32,7 @@ func TestInvitationRelayReadiness(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	r := relayworker.Relay()
+	r := relayworker.Relay().Command("")
 	prepared := make(chan func(context.Context) bool, 1)
 	r.BeforeIntake = func(startup context.Context, ready func(context.Context) bool) error {
 		if ready(startup) {
@@ -89,9 +89,10 @@ func TestInvitationRelayReadiness(t *testing.T) {
 	record := openProducer(t, writer, producer.Attach)
 	id := uuid.NewV7().String()
 	check(t, pgx.BeginFunc(ctx, writer, func(tx pgx.Tx) error { return record(ctx, tx, id) }))
+	_, eventID := invitationJob(t, db, id)
 	awaitSQLOrDone(t, ctx, db, done, runErr, 15*time.Second, 25*time.Millisecond,
 		`SELECT state='completed' AND metadata->'publication'->>'stream'='INVITATIONS'
-			FROM app.river_job WHERE queue='publish' AND args#>>'{immutable_attributes,ce-subject,0}'=$1`, id)
+			FROM app.river_job WHERE queue='publish' AND args->>'event_id'=$1`, eventID)
 	check(t, stop())
 	if ready(ctx) {
 		t.Fatal("relay ready after stop")

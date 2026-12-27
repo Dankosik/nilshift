@@ -336,7 +336,6 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- srv.Serve(t.Context()) }()
 	t.Cleanup(func() {
-		srv.Stop()
 		if err := <-serveDone; err != nil {
 			t.Error(err)
 		}

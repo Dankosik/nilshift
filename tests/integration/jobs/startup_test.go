@@ -41,10 +41,9 @@ import (
 	"go.yaml.in/yaml/v4"
 	"google.golang.org/protobuf/proto"
 
-	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -258,19 +257,16 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 	})
 
 	t.Run("relay_preserves_job_startup_failure", func(t *testing.T) {
-		pool := warmedRuntimeWorkerPool(t, c.Config("orders_worker"))
 		release := lockTableExclusive(t, c, "app.river_job")
 		defer release()
-
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		runner := relay.Runner{
-			Policy: relay.BoundEnvelope(event.Binding{
-				Subject: "orders.drafted.v1", Source: "urn:orders", Type: "drafted", Schema: "urn:orders:drafted",
-			}, "ORDERS"),
-			Register: relay.SingleQueue(1),
-		}
-		err := runner.RunWithPublisher(ctx, pool, (&jetstream.Client{}).Publish)
+		cmd := relay.Setup{Owner: "orders", ServiceName: "orders-relay", Verify: func(context.Context, *pgxpool.Pool, outbox.Publication) error { return nil }, Register: func(w *relay.Worker) *jobs.Registry {
+			r := jobs.NewRegistry()
+			jobs.Register(r, outbox.Queue, 1, w)
+			return r
+		}}.Command("")
+		err := cmd.Run(ctx, relay.Config{Postgres: c.Config("orders_worker")})
 		if !errors.Is(err, jobs.ErrStartup) || err.Error() != "job_startup_failed" {
 			t.Fatalf("relay startup under lock = %v, want job_startup_failed", err)
 		}

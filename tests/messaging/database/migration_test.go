@@ -494,7 +494,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	for _, drift := range []struct{ breakSQL, repairSQL string }{
 		{"ALTER TABLE app.identity_sessions ALTER COLUMN sid DROP NOT NULL", "ALTER TABLE app.identity_sessions ALTER COLUMN sid SET NOT NULL"},
 		{"ALTER TABLE app.identity_session_revocations ALTER COLUMN expires_at DROP NOT NULL", "ALTER TABLE app.identity_session_revocations ALTER COLUMN expires_at SET NOT NULL"},
-		{"ALTER TABLE app.inbox RENAME COLUMN ce_source TO source", "ALTER TABLE app.inbox RENAME COLUMN source TO ce_source"},
+		{"ALTER TABLE app.inbox RENAME COLUMN entity_id TO source", "ALTER TABLE app.inbox RENAME COLUMN source TO entity_id"},
 		{"ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT", "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at SET DEFAULT clock_timestamp()"},
 		{"ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey, ADD PRIMARY KEY (tenant_id, operation, idempotency_key)", "ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey, ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)"},
 		{"ALTER TABLE app.inbox DROP CONSTRAINT inbox_pkey, ADD PRIMARY KEY (event_id)", "ALTER TABLE app.inbox DROP CONSTRAINT inbox_pkey, ADD PRIMARY KEY (logical_consumer, event_id)"},

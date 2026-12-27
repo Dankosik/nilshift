@@ -11,12 +11,12 @@ import (
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
 const (
@@ -74,8 +74,12 @@ func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsu
 	if ctx.Err() != nil {
 		return nil
 	}
+	limit := 128 << 10
+	if n := info.Config.MaxRequestMaxBytes; n > 0 {
+		limit = min(limit, n)
+	}
 	iter, err := consumer.Messages(
-		js.PullMaxMessagesWithBytesLimit(1, info.Config.MaxRequestMaxBytes),
+		js.PullMaxMessagesWithBytesLimit(1, limit),
 		js.PullExpiry(jetstream.PullExpiry),
 		js.WithMessagesErrOnMissingHeartbeat(false),
 	)
@@ -107,7 +111,7 @@ func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsu
 		}
 		d := Delivery{
 			LogicalConsumer: logicalConsumer, Stream: md.Stream, Generation: generation, Sequence: md.Sequence.Stream,
-			Message: event.Message{Subject: msg.Subject(), Header: msg.Headers(), Data: msg.Data()},
+			Message: event.Message{Subject: msg.Subject(), Data: msg.Data()},
 			Final:   md.NumDelivered >= maxDeliver,
 		}
 		if err := s.consume(ctx, msg, d, md.NumDelivered, apply); err != nil {
@@ -121,12 +125,7 @@ func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, att
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), HandlerBudget)
 	defer cancel()
 	retry := attempt > 1
-	var span trace.Span
-	if retry {
-		ctx, span = d.Message.StartRetryAttempt(ctx, "inbox.receive")
-	} else {
-		ctx, span = d.Message.StartAttempt(ctx, "inbox.receive")
-	}
+	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{Scope: "messaging", Name: "inbox.receive", Parent: msg.Headers().Get("traceparent"), Retry: retry})
 	defer span.End()
 	log := deliveryLogger(d).With(slog.Uint64("attempt", attempt))
 	defer func() {

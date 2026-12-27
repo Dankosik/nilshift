@@ -16,6 +16,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/examples/messaging/orders/integration"
+	"example.com/backend/examples/messaging/orders/internal/jobregistry"
 	"example.com/backend/examples/messaging/orders/internal/relayworker"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
@@ -45,23 +46,23 @@ func TestOrdersRestorePublicationBinding(t *testing.T) {
 	}()
 
 	var original, replacement int64
-	var pub outbox.PublishEventV1
+	var pub outbox.PublishEvent
 	check(t, admin.QueryRow(ctx, `SELECT j.id, j.args FROM app.river_job j
 		JOIN app.draft_request d ON d.publication_job_id=j.id
-		WHERE j.queue='publish' AND j.kind='publish_event_v1'`).Scan(&original, &pub))
+		WHERE j.queue='publish' AND j.kind='publish_event'`).Scan(&original, &pub))
 	check(t, admin.QueryRow(ctx, `INSERT INTO app.river_job (args, kind, max_attempts, queue)
 		SELECT args, kind, max_attempts, queue FROM app.river_job WHERE id=$1 RETURNING id`, original).Scan(&replacement))
-	r := relayworker.Relay(relay.SingleQueue(1))
+	r := relayworker.Relay(jobregistry.Relay)
 	check(t, r.CheckAccess(ctx, worker))
 	sends := 0
-	w := relay.Worker{Pool: worker, Policy: r.Policy, Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
+	w := relay.Worker{Pool: worker, Verify: r.Verify, Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 		sends++
 		return nil, context.DeadlineExceeded
 	}}
-	verify := func(jobID int64, candidate outbox.PublishEventV1, want error, terminal bool) {
+	verify := func(jobID int64, candidate outbox.PublishEvent, want error, terminal bool) {
 		t.Helper()
 		sends = 0
-		job := &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{ID: jobID, Queue: outbox.Queue}, Args: candidate}
+		job := &river.Job[outbox.PublishEvent]{JobRow: &rivertype.JobRow{ID: jobID, Queue: outbox.Queue}, Args: candidate}
 		err := w.Work(ctx, job)
 		_, stopped := errors.AsType[*river.JobCancelError](err)
 		wantSends := 0
@@ -74,10 +75,10 @@ func TestOrdersRestorePublicationBinding(t *testing.T) {
 	}
 	verify(replacement, pub, relay.ErrMismatch, true)
 	altered := pub
-	altered.Destination = "OTHER"
+	altered.Stream = "OTHER"
 	verify(original, altered, relay.ErrMismatch, true)
 	altered = pub
-	altered.PayloadBase64 = "invalid!"
+	altered.Data = []byte("invalid!")
 	verify(original, altered, relay.ErrMismatch, true)
 	_, err = admin.Exec(ctx, "REVOKE SELECT (publication_binding) ON app.draft_request FROM orders_worker")
 	check(t, err)

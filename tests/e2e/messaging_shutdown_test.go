@@ -296,7 +296,7 @@ func (l *lab) finalDelivery(t *testing.T, addr string, sub jetstream.Consumer, s
 		AND (SELECT count(*)=3 FROM app.audit_entry)`)
 	original, err := stream.GetMsg(ctx, 3)
 	check(t, err)
-	if original.Header.Get("ce-id") == "" || len(original.Data) == 0 {
+	if original.Header.Get("Nats-Msg-Id") == "" || len(original.Data) == 0 {
 		t.Fatalf("stream sequence 3 missing recoverable event envelope: %+v", original.Header)
 	}
 }
@@ -487,16 +487,16 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 	enteredFile := os.Getenv("E2E_RELAY_ENTERED_FILE")
 	returnedFile := os.Getenv("E2E_RELAY_RETURNED_FILE")
 
-	r := relay.Runner{
+	r := relay.Setup{
 		Owner:       "orders",
 		ServiceName: "orders-relay",
 		CheckAccess: func(ctx context.Context, pool *pgxpool.Pool) error {
 			_, err := pool.Exec(ctx, "SELECT 1")
 			return err
 		},
-		Policy: relay.VerifyRecordedPublication(func(context.Context, *pgxpool.Pool, int64, outbox.PublishEventV1) error {
+		Verify: func(context.Context, *pgxpool.Pool, outbox.Publication) error {
 			return nil
-		}),
+		},
 		Register: func(w *relay.Worker) *jobs.Registry {
 			w.Publish = func(context.Context, string, *nats.Msg) (*jetstream.PubAck, error) {
 				if err := os.WriteFile(enteredFile, []byte("entered\n"), 0o600); err != nil {
@@ -517,7 +517,7 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 		origArgs := os.Args
 		t.Cleanup(func() { os.Args = origArgs })
 		os.Args = []string{"orders-relay", "-f", cfgPath}
-		r.Main(cfgPath)
+		r.Command(cfgPath).Main()
 	case "run":
 		cfg, err := service.Load[relay.Config](cfgPath)
 		if err != nil {
@@ -533,7 +533,7 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 			_, _ = io.Copy(io.Discard, os.Stdin)
 			close(allowExit)
 		}()
-		err = r.Run(runCtx, cfg)
+		err = r.Command(cfgPath).Run(runCtx, cfg)
 		if !errors.Is(err, jobs.ErrDrainTimeout) {
 			t.Fatalf("Run returned %v, want jobs.ErrDrainTimeout", err)
 		}

@@ -40,7 +40,7 @@ func (l *lab) pruneChecks(t *testing.T) {
 	l.exec(t, `INSERT INTO app.river_job (kind, queue, args, max_attempts, state, finalized_at) VALUES
 		('order_draft_expiry_v1','other','{}',1,'completed',$1),
 		('other','default','{}',1,'completed',$1),
-		('publish_event_v1','publish','{}',1,'completed',$1)`, cutoff.Add(-time.Hour))
+		('publish_event','publish','{}',1,'completed',$1)`, cutoff.Add(-time.Hour))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	worker := workerPool(t, l.c.Config("orders_worker"))

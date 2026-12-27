@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
-	"github.com/nats-io/nats.go"
 
 	"example.com/backend/examples/messaging/projection"
 	"example.com/backend/internal/platform/event"
@@ -128,7 +127,7 @@ func TestSnapshotAfterRestart(t *testing.T) {
 	}
 	send := func(m event.Message) uint64 {
 		t.Helper()
-		ack, err := producer.Publish(ctx, "ORDERS", &nats.Msg{Subject: m.Subject, Header: m.Header, Data: m.Data})
+		ack, err := broker.Send(ctx, producer, "ORDERS", m)
 		check(t, err)
 		return ack.Sequence
 	}
@@ -148,5 +147,5 @@ func TestSnapshotAfterRestart(t *testing.T) {
 	kill()
 	inspect(t, cluster, `SELECT revision=2 AND quantity=7 AND (SELECT count(*)=2 FROM app.inbox)
  AND (SELECT stream_sequence=$2 FROM app.inbox WHERE event_id=$3)
- AND NOT EXISTS (SELECT FROM app.inbox_quarantine) FROM app.projection WHERE entity=$1`, entity, seq, event.ExtractID(two))
+ AND NOT EXISTS (SELECT FROM app.inbox_quarantine) FROM app.projection WHERE entity=$1`, entity, seq, broker.ID(t, two))
 }

@@ -5,6 +5,7 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -109,7 +110,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 			ReservationID: resID.String(),
 			OrderID:       orderID.String(),
 			Status:        status,
-			DecidedAt:     time.Now().UTC(),
+			DecidedAt:     time.Unix(time.Now().Unix(), 123456789).UTC(),
 		}
 		var provName, provCharge, declCode *string
 		if status == payworker.StatusSucceeded {
@@ -141,7 +142,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 		Owner:       "inventory",
 		ServiceName: "inventory-subscriber",
 		Stream:      subscriber.Stream,
-		Subject:     subscriber.PaymentOutcome.Subject,
+		Subject:     string(subscriber.PaymentOutcome),
 		CheckAccess: subscriber.CheckStockAccess,
 		Apply:       subscriber.NewConsumerApply,
 	}
@@ -250,7 +251,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 				Postgres:  cluster.Config("payments_worker"),
 				JetStream: brk.Config(broker.Publisher),
 			}
-			if err := payrelay.Relay().Run(subCtx, downCfg); !errors.Is(err, jetstream.ErrUnavailable) {
+			if err := payrelay.Relay().Command("").Run(subCtx, downCfg); !errors.Is(err, jetstream.ErrUnavailable) {
 				t.Fatalf("Run during broker outage = %v, want jetstream.ErrUnavailable", err)
 			}
 			var untouched bool
@@ -266,7 +267,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 				JetStream: brk.Config(broker.Publisher),
 			}
 			relayDone, relayErr, stopRelay := startBackground(t, subCtx, func(runCtx context.Context) error {
-				return payrelay.Relay().Run(runCtx, runCfg)
+				return payrelay.Relay().Command("").Run(runCtx, runCfg)
 			})
 			awaitSQLOrDone(t, subCtx, payAdmin, relayDone, relayErr, 20*time.Second, 25*time.Millisecond,
 				`SELECT state='completed' AND metadata->'publication'->>'stream'='PAYMENTS' FROM app.river_job WHERE id=$1`, jobID)
@@ -285,9 +286,9 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 		t.Run("lost_publish_confirmation_retried_with_same_event_and_one_effect", func(t *testing.T) {
 			subCtx := t.Context()
 			_, eventID, jobID := recordSettledOutcome(t, r2, o2, payworker.StatusSucceeded, "")
-			var original outbox.PublishEventV1
+			var original outbox.PublishEvent
 			check(t, payAdmin.QueryRow(subCtx, `SELECT args FROM app.river_job WHERE id=$1`, jobID).Scan(&original))
-			wantMsg, err := original.Message()
+			wantMsg, err := broker.Message(original)
 			check(t, err)
 
 			pubClient, err := jetstream.Open(subCtx, brk.Config(broker.Publisher))
@@ -297,8 +298,8 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 			var sends atomic.Int32
 			var payloadMismatch atomic.Bool
 			relayDone, relayErr, stopRelay := startBackground(t, subCtx, func(runCtx context.Context) error {
-				return payrelay.Relay().RunWithPublisher(runCtx, payWorkerPool, func(workCtx context.Context, dst string, m *nats.Msg) (*js.PubAck, error) {
-					if dst != original.Destination || m.Subject != wantMsg.Subject || m.Header.Get(js.MsgIDHeader) != eventID || !bytes.Equal(m.Data, wantMsg.Data) {
+				return broker.RunRelay(runCtx, payWorkerPool, payrelay.Relay(), nil, func(workCtx context.Context, dst string, m *nats.Msg) (*js.PubAck, error) {
+					if dst != original.Stream || m.Subject != wantMsg.Subject || m.Header.Get(js.MsgIDHeader) != eventID || !bytes.Equal(m.Data, wantMsg.Data) {
 						payloadMismatch.Store(true)
 						return nil, outbox.ErrInvalid
 					}
@@ -311,9 +312,9 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 						if err := pubClient.Conn.FlushWithContext(workCtx); err != nil {
 							return nil, err
 						}
-						return nil, jetstream.ErrUnconfirmed
+						return nil, context.DeadlineExceeded
 					}
-					return pubClient.Publish(workCtx, dst, m)
+					return broker.Publish(pubClient)(workCtx, dst, m)
 				})
 			})
 			awaitSQLOrDone(t, subCtx, payAdmin, relayDone, relayErr, 20*time.Second, 25*time.Millisecond,
@@ -334,7 +335,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 			check(t, err)
 			raw, err := stream.GetMsg(subCtx, seq)
 			check(t, err)
-			if raw.Header.Get("ce-id") != eventID || !bytes.Equal(raw.Data, wantMsg.Data) {
+			if raw.Header.Get("Nats-Msg-Id") != eventID || !bytes.Equal(raw.Data, wantMsg.Data) {
 				t.Fatal("broker record differed from original payment outcome")
 			}
 
@@ -368,9 +369,9 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 			})
 
 			_, eventID, jobID := recordSettledOutcome(t, r3, o3, payworker.StatusDeclined, "card_declined")
-			var original outbox.PublishEventV1
+			var original outbox.PublishEvent
 			check(t, payAdmin.QueryRow(subCtx, `SELECT args FROM app.river_job WHERE id=$1`, jobID).Scan(&original))
-			wantMsg, err := original.Message()
+			wantMsg, err := broker.Message(original)
 			check(t, err)
 
 			pubClient, err := jetstream.Open(subCtx, brk.Config(broker.Publisher))
@@ -380,8 +381,8 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 			var firstSeq uint64
 			firstCtx, interruptFirst := context.WithCancel(subCtx)
 			defer interruptFirst()
-			check(t, payrelay.Relay().RunWithPublisher(firstCtx, payWorkerPool, func(workCtx context.Context, dst string, m *nats.Msg) (*js.PubAck, error) {
-				ack, err := pubClient.Publish(workCtx, dst, m)
+			check(t, broker.RunRelay(firstCtx, payWorkerPool, payrelay.Relay(), nil, func(workCtx context.Context, dst string, m *nats.Msg) (*js.PubAck, error) {
+				ack, err := broker.Publish(pubClient)(workCtx, dst, m)
 				if err != nil {
 					return nil, err
 				}
@@ -428,7 +429,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 				JetStream: brk.Config(broker.Publisher),
 			}
 			relayDone, relayErr, stopRelay := startBackground(t, subCtx, func(runCtx context.Context) error {
-				return payrelay.Relay().Run(runCtx, runCfg)
+				return payrelay.Relay().Command("").Run(runCtx, runCfg)
 			})
 			awaitSQLOrDone(t, subCtx, payAdmin, relayDone, relayErr, 20*time.Second, 25*time.Millisecond,
 				`SELECT state='completed' AND (metadata->'publication'->>'sequence')::bigint > $2
@@ -440,7 +441,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 			for _, seq := range []uint64{firstSeq, secondSeq} {
 				raw, err := stream.GetMsg(subCtx, seq)
 				check(t, err)
-				if raw.Subject != wantMsg.Subject || raw.Header.Get("ce-id") != eventID || !bytes.Equal(raw.Data, wantMsg.Data) {
+				if raw.Subject != wantMsg.Subject || raw.Header.Get("Nats-Msg-Id") != eventID || !bytes.Equal(raw.Data, wantMsg.Data) {
 					t.Fatalf("sequence %d altered message content", seq)
 				}
 			}
@@ -498,7 +499,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 }
 
 func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
-	for owner, runner := range map[string]relay.Runner{"payments": payrelay.Relay(), "paystripe": striperelay.Runner()} {
+	for owner, runner := range map[string]relay.Setup{"payments": payrelay.Relay(), "paystripe": striperelay.Runner()} {
 		t.Run(owner, func(t *testing.T) {
 			ctx := t.Context()
 			cluster := pgtest.Start(t)
@@ -555,22 +556,22 @@ func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
 			var raw []byte
 			var jobID int64
 			check(t, admin.QueryRow(ctx, `SELECT id,args FROM app.river_job WHERE queue='publish'`).Scan(&jobID, &raw))
-			var pub outbox.PublishEventV1
+			var pub outbox.PublishEvent
 			check(t, json.Unmarshal(raw, &pub))
 			check(t, runner.CheckAccess(ctx, pool))
 			calls := 0
-			worker := relay.Worker{Pool: pool, Policy: runner.Policy, Publish: func(_ context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
+			worker := relay.Worker{Pool: pool, Verify: runner.Verify, Publish: func(_ context.Context, stream string, m *nats.Msg) (*js.PubAck, error) {
 				calls++
-				original, err := pub.Message()
+				original, err := broker.Message(pub)
 				check(t, err)
 				if stream != "PAYMENTS" || m.Subject != original.Subject || !bytes.Equal(m.Data, original.Data) {
 					t.Fatal("relay changed the publication")
 				}
-				return nil, jetstream.ErrUnavailable
+				return nil, js.ErrNoStreamResponse
 			}}
-			attempt := func(job int64, args outbox.PublishEventV1, want error) {
+			attempt := func(job int64, args outbox.PublishEvent, want error) {
 				t.Helper()
-				err := worker.Work(ctx, &river.Job[outbox.PublishEventV1]{JobRow: &rivertype.JobRow{ID: job, Queue: outbox.Queue}, Args: args})
+				err := worker.Work(ctx, &river.Job[outbox.PublishEvent]{JobRow: &rivertype.JobRow{ID: job, Queue: outbox.Queue}, Args: args})
 				if !errors.Is(err, want) {
 					t.Fatalf("relay returned %v, want %v", err, want)
 				}
@@ -578,12 +579,12 @@ func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
 			attempt(jobID, pub, relay.ErrUnavailable)
 			attempt(jobID+1, pub, relay.ErrMismatch)
 			changed := pub
-			changed.Destination = "ELSEWHERE"
+			changed.Stream = "ELSEWHERE"
 			attempt(jobID, changed, relay.ErrMismatch)
 			_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=decode(repeat('00',32),'hex')`)
 			check(t, err)
 			attempt(jobID, pub, relay.ErrMismatch)
-			digest := pub.BindingDigest()
+			digest := sha256.Sum256(pub.Data)
 			_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=$1`, digest[:])
 			check(t, err)
 			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET provider_charge_id='another'`)

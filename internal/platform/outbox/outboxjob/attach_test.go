@@ -12,14 +12,14 @@ import (
 
 func TestAttachRequiresValidContractAndQueueAccess(t *testing.T) {
 	pool := postgrestest.UnreachablePool(t)
-	move := event.Binding{Subject: "shipments.move", Type: "move", Source: "urn:dispatch", Schema: "urn:dispatch:move"}
+	move := event.Subject("shipments.move")
 	var sealed *proc.Scope
 	life, err := proc.Assemble(func(scope *proc.Scope) error {
 		sealed = scope
 		if publish, err := outboxjob.Attach(scope, nil, move, "MOVES"); err == nil || publish != nil {
 			t.Fatal("accepted missing pool")
 		}
-		if publish, err := outboxjob.Attach(scope, pool, event.Binding{}, "MOVES"); err == nil || publish != nil {
+		if publish, err := outboxjob.Attach(scope, pool, event.Subject(""), "MOVES"); err == nil || publish != nil {
 			t.Fatal("accepted missing binding")
 		}
 		if publish, err := outboxjob.Attach(scope, pool, move, "bad.stream"); err == nil || publish != nil {

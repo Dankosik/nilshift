@@ -42,6 +42,6 @@ func RegisterExpiry(registry *jobs.Registry, pool *pgxpool.Pool) {
 	jobs.Register(registry, expiry.Queue, 2, &expiryworker.Worker{Pool: pool})
 }
 
-func Check(ctx context.Context, pool *pgxpool.Pool, jobID int64, pub outbox.PublishEventV1) error {
-	return obligation.Check(ctx, pool, jobID, pub)
+func Check(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) error {
+	return obligation.Check(ctx, pool, pub)
 }

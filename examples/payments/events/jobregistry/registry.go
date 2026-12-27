@@ -16,7 +16,7 @@ func PaymentWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gate
 	return payworker.EventsWorker(ctx, pool, maxWorkers, gateway, outcome.Publication())
 }
 
-func Relay[W river.Worker[outbox.PublishEventV1]](worker W) *jobs.Registry {
+func Relay[W river.Worker[outbox.PublishEvent]](worker W) *jobs.Registry {
 	r := jobs.NewRegistry()
 	jobs.Register(r, outbox.Queue, 1, worker)
 	return payworker.DeclareJobsAndScheduleReconciliation(r)
