@@ -128,6 +128,23 @@ func resumeDispatch(t *testing.T, s *dispatchSuite, id string) {
 	}
 }
 
+func reportDeliveredAs(t *testing.T, s *dispatchSuite, id, tagID string) string {
+	t.Helper()
+	s.mailSrv.mu.Lock()
+	defer s.mailSrv.mu.Unlock()
+	message := s.mailSrv.accepted[id]
+	for i, tag := range message.Tags {
+		if tag.Name == "delivery_id" {
+			message.Tags[i].Value = tagID
+			message.LastEvent = "delivered"
+			s.mailSrv.accepted[id] = message
+			return message.ID
+		}
+	}
+	t.Fatal("missing delivery tag")
+	return ""
+}
+
 func TestResendDeliveryFacts(t *testing.T) {
 	s, tracker := trackedDispatch(t)
 	reader := pgtest.DiagnosticReader(t, s.admin, "resend_gaps.sql")
@@ -174,6 +191,12 @@ func TestResendDeliveryFacts(t *testing.T) {
 			}
 		})
 	}
+	assertBothHeld := func(t *testing.T, a, b string) {
+		t.Helper()
+		s.assertSQL(t, `SELECT count(*) FILTER (WHERE hold_reason='tag_conflict')=2 AND count(f.delivery_id)=0
+			FROM app.resend_attempts a LEFT JOIN app.mail_delivered f USING(delivery_id)
+			WHERE a.delivery_id IN ($1,$2)`, a, b)
+	}
 	t.Run("conflicting tag holds pending delivery", func(t *testing.T) {
 		a := s.createInvitation(t, uuid.New().String(), trackedRecipient)
 		s.runUntil(t, s.client, `SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1`, a)
@@ -185,9 +208,49 @@ func TestResendDeliveryFacts(t *testing.T) {
 		applyNotice(t, s, tracker, signedDelivery(t, tracker, b, msg.ID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
 		applyNotice(t, s, tracker, signedDelivery(t, tracker, a, msg.ID, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
 		resumeDispatch(t, s, b)
-		s.assertSQL(t, `SELECT count(*)=2 AND bool_and(hold_reason='tag_conflict') AND count(f.delivery_id)=0
-			FROM app.resend_attempts a LEFT JOIN app.mail_delivered f USING(delivery_id)
-			WHERE a.delivery_id IN ($1,$2)`, a, b)
+		assertBothHeld(t, a, b)
+	})
+	t.Run("conflicting lookup holds both unbound deliveries", func(t *testing.T) {
+		a, _ := lostReply(t, s, uuid.New().String())
+		b, emailB := lostReply(t, s, uuid.New().String())
+		applyNotice(t, s, tracker, signedDelivery(t, tracker, a, emailB, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
+		applyNotice(t, s, tracker, signedDelivery(t, tracker, b, emailB, trackedRecipient), delivery.VerifyMissingBinding, delivery.Blocked)
+		assertBothHeld(t, a, b)
+	})
+	t.Run("conflicting lookup survives late binding", func(t *testing.T) {
+		id, emailID := lostReply(t, s, uuid.New().String())
+		reportDeliveredAs(t, s, id, uuid.New().String())
+		n := signedDelivery(t, tracker, id, emailID, trackedRecipient)
+		ctx := t.Context()
+		o, err := tracker.Prepare(ctx, s.pool, n.SourceID, n.Delivery, delivery.VerifyMissingBinding)
+		check(t, err)
+		s.exec(t, `UPDATE app.river_job SET state='available', finalized_at=NULL, scheduled_at=now(), max_attempts=2
+			WHERE args->>'delivery_id'=$1`, id)
+		s.runUntil(t, s.client, `SELECT status='sent' AND provider_message_id=$2 FROM app.mail_deliveries WHERE delivery_id=$1`, id, emailID)
+		var d delivery.Decision
+		check(t, postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
+			d, err = o.Apply(ctx, tx)
+			return err
+		}))
+		if d.Outcome != delivery.Blocked || d.Reason != "tag_conflict" {
+			t.Fatalf("late binding overrode conflicting evidence: %+v", d)
+		}
+		s.assertSQL(t, `SELECT hold_reason='tag_conflict' AND NOT EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1)
+			FROM app.resend_attempts WHERE delivery_id=$1`, id)
+	})
+	t.Run("conflicting lookup on delivery status", func(t *testing.T) {
+		id := s.createInvitation(t, uuid.New().String(), trackedRecipient)
+		s.runUntil(t, s.client, `SELECT status='sent' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
+		other, _ := lostReply(t, s, uuid.New().String())
+		emailID := reportDeliveredAs(t, s, id, other)
+		ctx := t.Context()
+		o, err := tracker.PrepareStatus(ctx, id, emailID)
+		check(t, err)
+		check(t, postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
+			_, err := o.Apply(ctx, tx)
+			return err
+		}))
+		assertBothHeld(t, id, other)
 	})
 	t.Run("proof requires account recipient and API", func(t *testing.T) {
 		id, emailID := lostReply(t, s, uuid.New().String())

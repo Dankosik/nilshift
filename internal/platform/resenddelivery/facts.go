@@ -45,6 +45,7 @@ const (
 type Observation struct {
 	recipients      *resendhook.Recipients
 	notice          resendhook.Delivery
+	lookupID        string
 	bindingRecovery Decision
 }
 
@@ -58,7 +59,7 @@ func (t Tracker) PrepareStatus(ctx context.Context, deliveryID, emailID string) 
 	if err != nil {
 		return Observation{}, err
 	}
-	if email.LastEvent != "delivered" || (email.DeliveryID != "" && email.DeliveryID != deliveryID) {
+	if email.LastEvent != "delivered" || (email.DeliveryID != "" && !strict.ValidUUID(email.DeliveryID)) {
 		return Observation{}, ErrUnconfirmed
 	}
 	w, err := t.Recipients.Witness(email.Recipient)
@@ -68,6 +69,7 @@ func (t Tracker) PrepareStatus(ctx context.Context, deliveryID, emailID string) 
 	return Observation{
 		recipients:      t.Recipients,
 		notice:          resendhook.Delivery{DeliveryID: deliveryID, EmailID: emailID, Recipient: w},
+		lookupID:        email.DeliveryID,
 		bindingRecovery: Decision{Outcome: Blocked, Reason: "missing_binding"},
 	}, nil
 }
@@ -108,8 +110,12 @@ func (t Tracker) Prepare(ctx context.Context, pool *pgxpool.Pool, sourceID strin
 		}
 		return o, ctx.Err()
 	}
+	if !strict.ValidUUID(email.DeliveryID) {
+		return o, nil
+	}
+	o.lookupID = email.DeliveryID
 	apiRecipient, err := t.Recipients.Witness(email.Recipient)
-	if err == nil && email.DeliveryID == n.DeliveryID && t.Recipients.Match(recipient, apiRecipient) && t.Recipients.Match(n.Recipient, apiRecipient) {
+	if err == nil && o.lookupID == n.DeliveryID && t.Recipients.Match(recipient, apiRecipient) && t.Recipients.Match(n.Recipient, apiRecipient) {
 		o.bindingRecovery = Decision{Outcome: Ready}
 	}
 	return o, nil
@@ -122,15 +128,12 @@ func (o Observation) AssessAndRecordHoldsTx(ctx context.Context, tx pgx.Tx) (Dec
 	n := o.notice
 	source := o.recipients.SourceID()
 	var candidates []string
-	var tag *string
-	if n.DeliveryID != "" {
-		tag = &n.DeliveryID
-	}
 	err := tx.QueryRow(ctx, `SELECT ARRAY(
 		SELECT d.delivery_id::text FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
 		WHERE a.source_id=$1 AND d.delivery_id IN (
-			(SELECT delivery_id FROM app.resend_bindings WHERE source_id=$1 AND email_id=$2),$3::uuid)
-		ORDER BY d.delivery_id FOR UPDATE OF d)`, source, n.EmailID, tag).Scan(&candidates)
+			(SELECT delivery_id FROM app.resend_bindings WHERE source_id=$1 AND email_id=$2),
+			NULLIF($3::text,'')::uuid, NULLIF($4::text,'')::uuid)
+		ORDER BY d.delivery_id FOR UPDATE OF d)`, source, n.EmailID, n.DeliveryID, o.lookupID).Scan(&candidates)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -169,7 +172,7 @@ func (o Observation) assessAndHoldLocked(ctx context.Context, tx pgx.Tx, id stri
 	switch {
 	case holdReason == "send_conflict" || holdReason == "tag_conflict" || holdReason == "email_conflict" || holdReason == "recipient_conflict":
 		decision = Decision{Outcome: Blocked, Reason: holdReason}
-	case n.DeliveryID != "" && n.DeliveryID != id:
+	case n.DeliveryID != "" && n.DeliveryID != id, o.lookupID != "" && o.lookupID != id:
 		decision, writeHold = Decision{Outcome: Blocked, Reason: "tag_conflict"}, true
 	case !o.recipients.Match(recipient, n.Recipient):
 		decision, writeHold = Decision{Outcome: Blocked, Reason: "recipient_conflict"}, true
