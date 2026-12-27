@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"github.com/pressly/goose/v3/database"
 )
 
 const journalTable = "migrations.goose_db_version"
@@ -15,7 +17,7 @@ type checksumRow struct {
 	sha256   string
 }
 
-func reconcileChecksums(ctx context.Context, db *sql.DB, sources []source, hasRiver bool) (err error) {
+func reconcileChecksums(ctx context.Context, db *sql.DB, store database.Store, sources []source, hasRiver bool) (err error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return cmp.Or(ctx.Err(), errSession)
@@ -52,7 +54,7 @@ func reconcileChecksums(ctx context.Context, db *sql.DB, sources []source, hasRi
 	}
 	var applied map[int64]bool
 	if hasGoose {
-		applied, err = readGooseVersions(ctx, tx)
+		applied, err = readGooseVersions(ctx, tx, store)
 		if err != nil {
 			return cmp.Or(ctx.Err(), fmt.Errorf("read Goose versions: %w", ErrHistory))
 		}
@@ -122,42 +124,70 @@ func readAppliedChecksums(ctx context.Context, tx *sql.Tx) (map[int64]checksumRo
 	return recorded, rows.Close()
 }
 
-func readGooseVersions(ctx context.Context, tx *sql.Tx) (map[int64]bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT version_id, is_applied FROM `+journalTable+` ORDER BY id`)
+func readGooseVersions(ctx context.Context, tx *sql.Tx, store database.Store) (map[int64]bool, error) {
+	rows, err := store.ListMigrations(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	applied := make(map[int64]bool)
-	for rows.Next() {
-		var version int64
-		var isApplied bool
-		if err := rows.Scan(&version, &isApplied); err != nil || !isApplied || version < 0 {
+	applied := make(map[int64]bool, len(rows))
+	for _, row := range rows {
+		if !row.IsApplied || row.Version < 0 || applied[row.Version] {
 			return nil, ErrHistory
 		}
-		if version == 0 {
-			continue
+		if row.Version != 0 {
+			applied[row.Version] = true
 		}
-		if applied[version] {
-			return nil, ErrHistory
-		}
-		applied[version] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
 	}
 	return applied, nil
 }
 
-type checksumExecutor interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
+type checksumStore struct {
+	database.StoreExtender
+	byVersion map[int64]source
 }
 
-func recordChecksum(ctx context.Context, executor checksumExecutor, src source) error {
-	if _, err := executor.ExecContext(ctx,
+func (s checksumStore) Insert(ctx context.Context, db database.DBTxConn, req database.InsertRequest) (err error) {
+	if req.Version == 0 {
+		return s.StoreExtender.Insert(ctx, db, req)
+	}
+	src, ok := s.byVersion[req.Version]
+	if !ok {
+		return fmt.Errorf("unknown version applied by Goose: %w", ErrHistory)
+	}
+	if tx, ok := db.(*sql.Tx); ok {
+		return s.insertVersion(ctx, tx, req, src)
+	}
+	conn, ok := db.(*sql.Conn)
+	if !ok {
+		return errSession
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return cmp.Or(ctx.Err(), errSession)
+	}
+	defer func() {
+		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
+			err = errors.Join(err, errSession)
+		}
+	}()
+	if err := s.insertVersion(ctx, tx, req, src); err != nil {
+		return err
+	}
+	if tx.Commit() != nil {
+		return cmp.Or(ctx.Err(), fmt.Errorf("commit migration history: %w", ErrHistory))
+	}
+	return nil
+}
+
+func (s checksumStore) insertVersion(ctx context.Context, tx *sql.Tx, req database.InsertRequest, src source) error {
+	if err := s.StoreExtender.Insert(ctx, tx, req); err != nil {
+		return err
+	}
+	return recordChecksum(ctx, tx, src)
+}
+
+func recordChecksum(ctx context.Context, tx *sql.Tx, src source) error {
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO migrations.applied_checksums (version, filename, sha256) VALUES ($1, $2, $3)`,
 		src.Version, src.Name, src.SHA256); err != nil {
 		return cmp.Or(ctx.Err(), fmt.Errorf("record checksum for %s: %w", src.Name, ErrHistory))
