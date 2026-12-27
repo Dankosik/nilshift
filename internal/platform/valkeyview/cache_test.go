@@ -193,7 +193,7 @@ func TestSharedLookup(t *testing.T) {
 		p := projection()
 		var gets, loads atomic.Int32
 		release := make(chan struct{})
-		f.hook.onGetCtx = func(ctx context.Context) error {
+		f.hook.onGetCtx = func(context.Context) error {
 			gets.Add(1)
 			<-release
 			return goredis.Nil
@@ -208,7 +208,13 @@ func TestSharedLookup(t *testing.T) {
 		go func() { _, err := v.Get(first, 42); left <- err }()
 		synctest.Wait()
 		done := make(chan card, 1)
-		go func() { c, _ := v.Get(t.Context(), 42); done <- c }()
+		go func() {
+			c, err := v.Get(t.Context(), 42)
+			if err != nil {
+				t.Error(err)
+			}
+			done <- c
+		}()
 		synctest.Wait()
 		cancel()
 		synctest.Wait()
@@ -319,7 +325,10 @@ func TestCommandDeadlines(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := setup(t)
 		p := projection()
+		var remaining time.Duration
 		p.Load = func(ctx context.Context, id int) (card, error) {
+			deadline, _ := ctx.Deadline()
+			remaining = time.Until(deadline)
 			<-ctx.Done()
 			if id == 1 {
 				return card{}, ctx.Err()
@@ -329,8 +338,9 @@ func TestCommandDeadlines(t *testing.T) {
 		f.hook.onGetCtx = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 		v := f.view(t, p)
 		start := time.Now()
-		if _, err := v.Get(t.Context(), 1); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 450*time.Millisecond {
-			t.Fatal("GET and shared load did not respect their budgets")
+		if _, err := v.Get(t.Context(), 1); !errors.Is(err, context.DeadlineExceeded) ||
+			time.Since(start) != 450*time.Millisecond || remaining != 330*time.Millisecond {
+			t.Fatalf("GET and source took %v, source budget %v, error %v", time.Since(start), remaining, err)
 		}
 		f.hook.onGetCtx = nil
 		if got, err := v.Get(t.Context(), 2); err != nil || got != (card{2, "final"}) || f.hook.setCalls.Load() != 0 {
