@@ -91,10 +91,8 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...
 }
 
 func CheckAccessFor(ctx context.Context, pool *pgxpool.Pool, phase, query string, args ...any) error {
-	start := time.Now()
-	err := postgres.CheckAccess(ctx, pool, query, args...)
 	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
-	err = obs.Observe(ctx, phase, start, err)
+	err := obs.CheckAccess(ctx, phase, query, args...)
 	if postgres.IsInsufficientPrivilege(err) {
 		return accessError{err}
 	}

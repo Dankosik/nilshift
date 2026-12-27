@@ -258,6 +258,29 @@ func TestObserverCannotTurnFailureIntoSuccess(t *testing.T) {
 	}
 }
 
+func TestObservedAccessPreservesCancellation(t *testing.T) {
+	ctx, cfg, _ := testConfig(t)
+	pool, err := postgres.NewPool(ctx, "ledger2", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	logs := captureLogs(t)
+	probe, cancel := context.WithCancel(ctx)
+	cancel()
+	obs := postgres.Observer{Pool: pool, Message: "database"}
+	if err := obs.CheckAccess(probe, "startup_access", "SELECT $1::bool", true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("access error = %v", err)
+	}
+	var event struct {
+		Phase   string `json:"phase"`
+		Outcome string `json:"outcome"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event.Phase != "startup_access" || event.Outcome != "canceled" {
+		t.Fatalf("access log = %s, error = %v", logs.Bytes(), err)
+	}
+}
+
 func TestObservePoolAndOperationMetrics(t *testing.T) {
 	logs := captureLogs(t)
 	reader := oteltest.RecordMetrics(t)

@@ -3,7 +3,6 @@ package exportjob
 import (
 	"context"
 	"encoding/json/v2"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -48,10 +47,8 @@ func AttachWithInsert[A GenerateJobArgs, T any](life *proc.Scope, pool *pgxpool.
 		return nil, err
 	}
 	if err := life.Require(func(ctx context.Context) error {
-		start := time.Now()
-		err := postgres.CheckAccess(ctx, pool, "SELECT "+enqueue.InsertAccess+" AND ("+access+")")
 		observer := postgres.Observer{Pool: pool, Message: "export producer"}
-		return observer.Observe(ctx, "export_producer_access", start, err)
+		return observer.CheckAccess(ctx, "export_producer_access", "SELECT "+enqueue.InsertAccess+" AND ("+access+")")
 	}); err != nil {
 		return nil, err
 	}
