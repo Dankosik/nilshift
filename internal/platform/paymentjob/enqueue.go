@@ -3,6 +3,7 @@ package payenqueue
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 	"uuid"
 
@@ -63,6 +64,8 @@ type Spec struct {
 	PaymentToken  string
 	PayBy         time.Time
 }
+
+func (Spec) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func (s Spec) Validate() error {
 	if s.PaymentID != "" && !strict.ValidUUID(s.PaymentID) {

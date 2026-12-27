@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 	"uuid"
@@ -70,6 +71,8 @@ type StartRequest struct {
 	PaymentToken  string
 	PayBySeconds  int64
 }
+
+func (StartRequest) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 type AcceptedPayment struct {
 	PaymentID     string                    `json:"payment_id"`

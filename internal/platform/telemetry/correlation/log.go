@@ -1,7 +1,6 @@
 package correlation
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -9,20 +8,6 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 )
-
-const redactedValue = "[redacted]"
-
-var sensitiveByLastByte = func() [256][]string {
-	var tokens [256][]string
-	for _, token := range []string{
-		"authorization", "cookie", "token", "secret", "password", "passwd",
-		"apikey", "privatekey", "session", "csrf", "signature",
-	} {
-		last := token[len(token)-1]
-		tokens[last] = append(tokens[last], token)
-	}
-	return tokens
-}()
 
 type handlerOp struct {
 	group string
@@ -39,10 +24,7 @@ func NewHandler(w io.Writer) slog.Handler {
 	if w == nil {
 		w = io.Discard
 	}
-	beforeGroup := slog.NewJSONHandler(w, &slog.HandlerOptions{
-		Level:       slog.LevelInfo,
-		ReplaceAttr: redactAttr,
-	})
+	beforeGroup := slog.NewJSONHandler(w, nil)
 	return &contextHandler{beforeGroup: beforeGroup, grouped: beforeGroup}
 }
 
@@ -117,31 +99,4 @@ func appendContextAttrs(ctx context.Context, attrs []slog.Attr) []slog.Attr {
 		attrs = append(attrs, slog.String("op_ref", ref))
 	}
 	return attrs
-}
-
-func redactAttr(groups []string, a slog.Attr) slog.Attr {
-	if isSensitiveKey(a.Key) || slices.ContainsFunc(groups, isSensitiveKey) {
-		return slog.String(a.Key, redactedValue)
-	}
-	return a
-}
-
-func isSensitiveKey(key string) bool {
-	normalized := make([]byte, 0, len(key))
-	for i := range len(key) {
-		c := key[i]
-		if c == '-' || c == '_' || c == '.' {
-			continue
-		}
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		normalized = append(normalized, c)
-		for _, token := range sensitiveByLastByte[c] {
-			if bytes.HasSuffix(normalized, []byte(token)) {
-				return true
-			}
-		}
-	}
-	return false
 }

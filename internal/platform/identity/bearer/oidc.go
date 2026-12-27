@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"log/slog"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 )
@@ -22,6 +23,8 @@ type IDBinding struct {
 	Nonce       string
 	AccessToken string
 }
+
+func (IDBinding) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 type verifiedPayloadKeySet []byte
 

@@ -40,6 +40,12 @@ Review the resulting call site. Show which platform component provides the guara
 * Never hand-edit generated OpenAPI or Protobuf bindings; edit the contract source, regenerate cleanly, and verify a clean second pass. Preserve applied migration history in adopting products.
 * Keep documentation strictly high-level and durable: update ADRs or architectural docs when high-level contracts, boundaries, or recovery models change, without adding links to source files, Go symbols, versions, or test inventories.
 
+### Credential flow checks
+
+The CI audit runs the standard CodeQL checks for clear-text logging and log injection. Enable the credential category only for this analysis. The model describes sources by Go package, type and member. Module-relative packages follow the main module, while external SDK paths stay fixed. A finding fails the audit. Review the value at its source and log only safe fields.
+
+To reproduce the audit, run `bash dev/codeql/check.sh` from a disposable checkout with Go, jq and the CodeQL CLI bundle on the path. Go autobuild can update dependency files. When changing a source model, check a direct leak under a neutral field name and a safe event in a separate product copy. Use the actual JSON output to check formatting and containers, which static analysis can miss.
+
 ### Test design and placement
 
 Give every invariant one clear owner at the real boundary that makes the promise. Keep a test only if a plausible bug in handwritten production code turns it red and would slip past the owning layer:
