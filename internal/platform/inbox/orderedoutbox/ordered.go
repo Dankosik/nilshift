@@ -50,14 +50,11 @@ func New[T any](
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE app.inbox_revisions SET status='applied',
-			continuation_id=$3,publication_job_id=$4,publication_binding=$5
-			WHERE logical_consumer=$1 AND event_id=$2 AND status='pending'`,
-			d.LogicalConsumer, id.ID, rec.EventID, rec.JobID, rec.BindingDigest[:])
-		if err == nil && tag.RowsAffected() != 1 {
-			return inbox.ErrConflict
-		}
-		return err
+		return inbox.MarkContinuationAppliedTx(ctx, tx, d, id, inbox.Continuation{
+			EventID:       rec.EventID,
+			JobID:         rec.JobID,
+			BindingDigest: rec.BindingDigest,
+		})
 	}
 	verifyContinuationTx := func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity) error {
 		actual, fact, err := decode(d)

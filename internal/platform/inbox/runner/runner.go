@@ -94,14 +94,14 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	var apply inbox.Handler
+	var handler inbox.Handler
 	var err error
 	if s.buildOrderedHandler == nil {
-		apply, err = s.Apply(cfg.LogicalConsumer)
+		handler, err = s.Apply(cfg.LogicalConsumer)
 		if err != nil {
 			return err
 		}
-		if !apply.Valid() || apply.Ordered() {
+		if !handler.Valid() || handler.Ordered() {
 			return configerr.ErrAssembly
 		}
 	}
@@ -112,11 +112,11 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 		Telemetry:      cfg.Telemetry,
 		StartupTimeout: startupTimeout,
 	}, func(runCtx context.Context, pool *pgxpool.Pool) error {
-		return s.serve(runCtx, pool, cfg, apply)
+		return s.serve(runCtx, pool, cfg, handler)
 	})
 }
 
-func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config, apply inbox.Handler) (runErr error) {
+func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config, handler inbox.Handler) (runErr error) {
 	startup, cancel := worker.StartupContext(runCtx)
 	defer cancel()
 	subscriber, err := inbox.NewSubscriber(startup, pool)
@@ -127,11 +127,11 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 		return classifyStartupError(runCtx, startup, err)
 	}
 	if s.buildOrderedHandler != nil {
-		apply, err = s.buildOrderedHandler()
+		handler, err = s.buildOrderedHandler()
 		if err != nil {
 			return classifyStartupError(runCtx, startup, err)
 		}
-		if err := apply.CheckOrderedAccess(startup, pool); err != nil {
+		if err := handler.CheckOrderedAccess(startup, pool); err != nil {
 			return classifyStartupError(runCtx, startup, err)
 		}
 	}
@@ -179,19 +179,19 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 		}
 		signal.Start(func(probe context.Context) bool {
 			return client.Conn.IsConnected() && inbox.CheckInboxAccess(probe, pool) == nil &&
-				s.CheckAccess(probe, pool) == nil && (s.buildOrderedHandler == nil || apply.CheckOrderedAccess(probe, pool) == nil) &&
+				s.CheckAccess(probe, pool) == nil && (!handler.Ordered() || handler.CheckOrderedAccess(probe, pool) == nil) &&
 				client.Conn.IsConnected()
 		})
 		slog.InfoContext(runCtx, s.readyEvent())
 		return func() { signal.Close() }, nil
 	}
 	receive := func(ctx context.Context) error {
-		return subscriber.Run(ctx, consumer, cfg.LogicalConsumer, cfg.Generation, apply)
+		return subscriber.Run(ctx, consumer, cfg.LogicalConsumer, cfg.Generation, handler)
 	}
-	if s.buildOrderedHandler == nil {
+	if !handler.Ordered() {
 		return receive(runCtx)
 	}
-	reconciler := inbox.Reconciler{Pool: pool, Handler: apply, LogicalConsumer: cfg.LogicalConsumer, Stream: s.Stream, Generation: cfg.Generation}
+	reconciler := inbox.Reconciler{Pool: pool, Handler: handler, LogicalConsumer: cfg.LogicalConsumer, Stream: s.Stream, Generation: cfg.Generation}
 	return runOrdered(runCtx, reconciler, signal, receive)
 }
 

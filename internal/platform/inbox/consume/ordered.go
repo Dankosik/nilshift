@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/service/configerr"
@@ -23,12 +24,7 @@ func HandleOrdered[T any](
 		if err := effect(ctx, tx, d, id, fact); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE app.inbox_revisions SET status='applied'
-			WHERE logical_consumer=$1 AND event_id=$2 AND status='pending'`, d.LogicalConsumer, id.ID)
-		if err == nil && tag.RowsAffected() != 1 {
-			return ErrConflict
-		}
-		return err
+		return markAppliedTx(ctx, tx, d, id, nil)
 	}
 	return orderedHandler(decode, applyAndMarkTx, &orderedProfile{})
 }
@@ -51,6 +47,33 @@ func HandleOrderedContinuation[T any](
 		return Handler{}
 	}
 	return orderedHandler(decode, applyAndMarkWithContinuationTx, &orderedProfile{access: access, verifyContinuationTx: verifyContinuationTx})
+}
+
+type Continuation struct {
+	EventID       string
+	JobID         int64
+	BindingDigest [32]byte
+}
+
+func MarkContinuationAppliedTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, continuation Continuation) error {
+	return markAppliedTx(ctx, tx, d, id, &continuation)
+}
+
+func markAppliedTx(ctx context.Context, tx pgx.Tx, d Delivery, id event.Identity, continuation *Continuation) error {
+	const update = `UPDATE app.inbox_revisions SET status='applied'`
+	const wherePending = ` WHERE logical_consumer=$1 AND event_id=$2 AND status='pending'`
+	var tag pgconn.CommandTag
+	var err error
+	if continuation == nil {
+		tag, err = tx.Exec(ctx, update+wherePending, d.LogicalConsumer, id.ID)
+	} else {
+		tag, err = tx.Exec(ctx, update+`, continuation_id=$3,publication_job_id=$4,publication_binding=$5`+wherePending,
+			d.LogicalConsumer, id.ID, continuation.EventID, continuation.JobID, continuation.BindingDigest[:])
+	}
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrConflict
+	}
+	return err
 }
 
 func orderedHandler[T any](decode func(Delivery) (event.Identity, T, error), applyAndMarkTx func(context.Context, pgx.Tx, Delivery, event.Identity, T) error, profile *orderedProfile) Handler {
@@ -178,10 +201,7 @@ func retainRevision(ctx context.Context, tx pgx.Tx, incoming Delivery, id event.
 	if found != applied {
 		return Delivery{}, false, ErrConflict
 	}
-	if applied {
-		return Delivery{}, false, nil
-	}
-	return retained, false, nil
+	return Delivery{}, false, nil
 }
 
 func restoreDelivery(raw []byte, expected subscriptionKey) (Delivery, event.Identity, bool) {
