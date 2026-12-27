@@ -2,7 +2,6 @@ package delegation
 
 import (
 	"context"
-	"encoding/base64"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -80,12 +79,13 @@ func (c Credentials) GetRequestMetadata(context.Context, ...string) (map[string]
 }
 
 type Exchanger struct {
-	trust      *identity.Trust
-	client     *http.Client
-	authHeader string
-	timeout    time.Duration
-	maxBytes   int64
-	targets    map[string]frozenTarget
+	trust               *identity.Trust
+	client              *http.Client
+	escapedClientID     string
+	escapedClientSecret string
+	timeout             time.Duration
+	maxBytes            int64
+	targets             map[string]frozenTarget
 }
 
 func (Exchanger) String() string        { return "[redacted]" }
@@ -126,14 +126,14 @@ func NewExchanger(trust *identity.Trust, cfg ExchangerConfig) (*Exchanger, error
 		targets[name] = frozenTarget{name: name, profile: profile, audienceScope: target.AudienceScope}
 	}
 	client := trust.Client(0)
-	creds := url.QueryEscape(cfg.ClientID) + ":" + url.QueryEscape(cfg.ClientSecret)
 	return &Exchanger{
-		trust:      trust,
-		client:     client,
-		authHeader: "Basic " + base64.StdEncoding.EncodeToString([]byte(creds)),
-		timeout:    cfg.Timeout,
-		maxBytes:   cfg.MaxBytes,
-		targets:    targets,
+		trust:               trust,
+		client:              client,
+		escapedClientID:     url.QueryEscape(cfg.ClientID),
+		escapedClientSecret: url.QueryEscape(cfg.ClientSecret),
+		timeout:             cfg.Timeout,
+		maxBytes:            cfg.MaxBytes,
+		targets:             targets,
 	}, nil
 }
 
@@ -262,7 +262,7 @@ func (e *Exchanger) requestExchange(ctx, callCtx context.Context, tokenURL, subj
 		target.recordExchange(ctx, "unavailable")
 		return "", identity.ErrUnavailable
 	}
-	httpReq.Header.Set("Authorization", e.authHeader)
+	httpReq.SetBasicAuth(e.escapedClientID, e.escapedClientSecret)
 	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	httpReq.Header.Set("Accept", "application/json")
 

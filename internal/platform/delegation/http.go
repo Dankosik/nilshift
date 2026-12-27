@@ -6,12 +6,9 @@ import (
 	"net/http"
 
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -46,21 +43,6 @@ type RPCEvidence struct {
 	BeforeDispatch            bool
 	OwnerConfirmedUncommitted bool
 	Expired                   bool
-}
-
-func (e *Exchanger) WriteRPCWriteProblem(w http.ResponseWriter, r *http.Request, err error, creds Credentials, trailer metadata.MD) {
-	WriteRPCProblem(w, r, err, WriteOperation, RPCEvidence{
-		BeforeDispatch:            rpcclient.StoppedBeforeDispatch(err),
-		Expired:                   e.Expired(creds.Access),
-		OwnerConfirmedUncommitted: peer.Uncommitted(trailer),
-	})
-}
-
-func (e *Exchanger) WriteRPCReadProblem(w http.ResponseWriter, r *http.Request, err error, creds Credentials, trailer metadata.MD) {
-	WriteRPCProblem(w, r, err, ReadOperation, RPCEvidence{
-		Expired:                   e.Expired(creds.Access),
-		OwnerConfirmedUncommitted: peer.Uncommitted(trailer),
-	})
 }
 
 func WriteRPCProblem(w http.ResponseWriter, r *http.Request, err error, op RPCOperation, facts RPCEvidence) {
