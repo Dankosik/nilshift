@@ -15,6 +15,7 @@ import (
 	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
+	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
@@ -69,7 +70,7 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 			w.WriteHeader(400)
 			return
 		}
-		key, err := idempotency.Key(r.Header)
+		key, err := httpcommand.Key(r.Header)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return

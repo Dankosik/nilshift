@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -106,22 +105,28 @@ func TestStatements(t *testing.T) {
 	await := func(query string) { t.Helper(); pgtest.AwaitSQL(t, admin, 12*time.Second, 20*time.Millisecond, query) }
 	await(`SELECT count(*)=1 AND bool_and(j.args=jsonb_build_object('export_id',r.export_id))
  FROM app.export_runs r JOIN app.river_job j ON r.river_job_id=j.id JOIN app.request_receipt c ON c.response=to_jsonb(r.export_id)`)
-	run := func(s exportworker.Snapshot[filter]) func() {
+	run := func(s exportworker.Snapshot[filter]) (func(), <-chan struct{}) {
 		t.Helper()
 		registry := jobs.NewRegistry()
 		check(exportworker.Register(ctx, work, registry, exportworker.Config[filter]{
 			Profile: statements, Concurrency: 1, Every: time.Second, BatchSize: 8, Snapshot: s, LockPermission: allowed,
 		}))
 		run, stop := context.WithCancel(ctx)
-		done := make(chan error, 1)
-		go func() { done <- jobs.Run(run, work, registry) }()
-		shutdown := sync.OnceFunc(func() { stop(); check(<-done) })
-		t.Cleanup(shutdown)
-		return shutdown
+		done := make(chan struct{})
+		var runErr error
+		go func() { defer close(done); runErr = jobs.Run(run, work, registry) }()
+		shutdown := func() { stop(); <-done }
+		t.Cleanup(func() {
+			shutdown()
+			if runErr != nil {
+				t.Errorf("worker: %v", runErr)
+			}
+		})
+		return shutdown, done
 	}
 	ready, release := make(chan struct{}), make(chan struct{})
 	compute := snapshot(work)
-	stopFirst := run(func(ctx context.Context, tenant, user string, f filter, dst io.Writer) (time.Time, error) {
+	stopFirst, stopped := run(func(ctx context.Context, tenant, user string, f filter, dst io.Writer) (time.Time, error) {
 		at, err := compute(ctx, tenant, user, f, dst)
 		if err != nil {
 			return at, err
@@ -136,6 +141,8 @@ func TestStatements(t *testing.T) {
 	})
 	select {
 	case <-ready:
+	case <-stopped:
+		t.Fatal("worker exited before computing the first statement")
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
