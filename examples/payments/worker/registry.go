@@ -27,10 +27,10 @@ func ResolveMaxWorkers(configured int) (int, error) {
 }
 
 type Runner struct {
-	Registry     *jobs.Registry
-	pool         *pgxpool.Pool
-	mode         string
-	checkOutcome func(context.Context, *pgxpool.Pool) error
+	Registry              *jobs.Registry
+	pool                  *pgxpool.Pool
+	mode                  string
+	checkSettlementAccess func(context.Context, *pgxpool.Pool) error
 }
 
 func (r *Runner) Run(ctx context.Context, prepare worker.Prepare) error {
@@ -47,7 +47,7 @@ func (r *Runner) checkAccess(ctx context.Context) error {
 	if err := CheckAccess(ctx, r.pool); err != nil {
 		return err
 	}
-	return r.checkOutcome(ctx, r.pool)
+	return r.checkSettlementAccess(ctx, r.pool)
 }
 
 func LocalWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*Runner, error) {
@@ -63,22 +63,27 @@ func localWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, bridge boo
 		func() (OnSettledTx, error) { return RecordFactTx, nil })
 }
 
-func EventsWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
-	checkOutcome func(context.Context, *pgxpool.Pool) error, publication func() (OnSettledTx, error),
-) (*Runner, error) {
-	return registerWorker(pool, maxWorkers, gateway, paymentstate.SettlementEvents, false, checkOutcome, publication)
+type EventPublication struct {
+	CheckAccess    func(context.Context, *pgxpool.Pool) error
+	NewOnSettledTx func() (OnSettledTx, error)
 }
 
-func EventsBridgeWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway,
-	checkOutcome func(context.Context, *pgxpool.Pool) error, publication func() (OnSettledTx, error),
-) (*Runner, error) {
-	return registerWorker(pool, maxWorkers, gateway, paymentstate.SettlementEvents, true, checkOutcome, publication)
+func EventsWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, publication EventPublication) (*Runner, error) {
+	return eventsWorker(pool, maxWorkers, gateway, publication, false)
+}
+
+func EventsBridgeWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, publication EventPublication) (*Runner, error) {
+	return eventsWorker(pool, maxWorkers, gateway, publication, true)
+}
+
+func eventsWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, publication EventPublication, bridge bool) (*Runner, error) {
+	return registerWorker(pool, maxWorkers, gateway, paymentstate.SettlementEvents, bridge, publication.CheckAccess, publication.NewOnSettledTx)
 }
 
 func registerWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, mode string, bridge bool,
-	checkOutcome func(context.Context, *pgxpool.Pool) error, settlement func() (OnSettledTx, error),
+	checkSettlementAccess func(context.Context, *pgxpool.Pool) error, settlement func() (OnSettledTx, error),
 ) (*Runner, error) {
-	if maxWorkers < 1 || gateway == nil || settlement == nil || checkOutcome == nil {
+	if maxWorkers < 1 || gateway == nil || settlement == nil || checkSettlementAccess == nil {
 		return nil, jobs.ErrRegistry
 	}
 	if pool == nil {
@@ -97,7 +102,7 @@ func registerWorker(pool *pgxpool.Pool, maxWorkers int, gateway Gateway, mode st
 	jobs.Register(r, payenqueue.Queue, maxWorkers, w)
 	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(w.settlement().reconcile))
 	RegisterReconciliationSchedule(r)
-	return &Runner{Registry: r, pool: pool, mode: mode, checkOutcome: checkOutcome}, nil
+	return &Runner{Registry: r, pool: pool, mode: mode, checkSettlementAccess: checkSettlementAccess}, nil
 }
 
 func RegisterMaintenance(r *jobs.Registry) {

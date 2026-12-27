@@ -53,13 +53,14 @@ func TestWorkerConfigBeforeStartup(t *testing.T) {
 
 func TestWorkerAssemblyRejectsInvalidInputsBeforeAccess(t *testing.T) {
 	pool := postgrestest.ClosedPool(t)
-	if r, err := payworker.EventsWorker(pool, 1, payworker.DemoGateway{}, payworker.CheckFactAccess, nil); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+	if r, err := payworker.EventsWorker(pool, 1, payworker.DemoGateway{}, payworker.EventPublication{CheckAccess: payworker.CheckFactAccess}); r != nil || !errors.Is(err, jobs.ErrRegistry) {
 		t.Fatalf("missing publication returned runner=%v, err=%v", r, err)
 	}
-	if r, err := payworker.EventsWorker(pool, 1, payworker.DemoGateway{}, nil, func() (payworker.OnSettledTx, error) {
+	newHandler := func() (payworker.OnSettledTx, error) {
 		t.Fatal("publication initialized without a corresponding access check")
 		return nil, nil
-	}); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+	}
+	if r, err := payworker.EventsWorker(pool, 1, payworker.DemoGateway{}, payworker.EventPublication{NewOnSettledTx: newHandler}); r != nil || !errors.Is(err, jobs.ErrRegistry) {
 		t.Fatalf("missing outcome check returned runner=%v, err=%v", r, err)
 	}
 	for _, tc := range []struct {
@@ -72,12 +73,44 @@ func TestWorkerAssemblyRejectsInvalidInputsBeforeAccess(t *testing.T) {
 		if r, err := payworker.LocalWorker(pool, tc.workers, tc.gateway); r != nil || !errors.Is(err, jobs.ErrRegistry) {
 			t.Errorf("local worker: %v, want invalid registry", err)
 		}
-		if r, err := payworker.EventsWorker(pool, tc.workers, tc.gateway, payworker.CheckFactAccess, func() (payworker.OnSettledTx, error) {
+		newHandler := func() (payworker.OnSettledTx, error) {
 			t.Fatal("publication initialized with invalid worker settings")
 			return nil, nil
-		}); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+		}
+		publication := payworker.EventPublication{CheckAccess: payworker.CheckFactAccess, NewOnSettledTx: newHandler}
+		if r, err := payworker.EventsWorker(pool, tc.workers, tc.gateway, publication); r != nil || !errors.Is(err, jobs.ErrRegistry) {
 			t.Errorf("events worker: %v, want invalid registry", err)
 		}
+	}
+}
+
+func TestEventWorkerBuildsSettlementHandlerOnce(t *testing.T) {
+	pool := postgrestest.ClosedPool(t)
+	for _, tc := range []struct {
+		name  string
+		build func(*pgxpool.Pool, int, payworker.Gateway, payworker.EventPublication) (*payworker.Runner, error)
+	}{
+		{"worker", payworker.EventsWorker},
+		{"bridge", payworker.EventsBridgeWorker},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkAccess := func(context.Context, *pgxpool.Pool) error {
+				t.Fatal("assembly ran the settlement access check")
+				return nil
+			}
+			calls := 0
+			newHandler := func() (payworker.OnSettledTx, error) {
+				calls++
+				return payworker.RecordFactTx, nil
+			}
+			publication := payworker.EventPublication{CheckAccess: checkAccess, NewOnSettledTx: newHandler}
+			if r, err := tc.build(nil, 1, payworker.DemoGateway{}, publication); r != nil || !errors.Is(err, jobs.ErrAccess) || calls != 0 {
+				t.Fatalf("nil pool returned runner=%v, err=%v, handler factory calls=%d", r, err, calls)
+			}
+			if r, err := tc.build(pool, 1, payworker.DemoGateway{}, publication); r == nil || err != nil || calls != 1 {
+				t.Fatalf("valid inputs returned runner=%v, err=%v, handler factory calls=%d", r, err, calls)
+			}
+		})
 	}
 }
 

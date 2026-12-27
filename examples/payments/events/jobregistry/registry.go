@@ -11,11 +11,11 @@ import (
 )
 
 func PaymentWorker(pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*payworker.Runner, error) {
-	return withMaintenance(payworker.EventsWorker(pool, maxWorkers, gateway, outcome.CheckAccess, outcome.NewOnSettledTx))
+	return withMaintenance(payworker.EventsWorker(pool, maxWorkers, gateway, outcome.Publication()))
 }
 
 func PaymentBridgeWorker(pool *pgxpool.Pool, maxWorkers int, gateway payworker.Gateway) (*payworker.Runner, error) {
-	return withMaintenance(payworker.EventsBridgeWorker(pool, maxWorkers, gateway, outcome.CheckAccess, outcome.NewOnSettledTx))
+	return withMaintenance(payworker.EventsBridgeWorker(pool, maxWorkers, gateway, outcome.Publication()))
 }
 
 func withMaintenance(r *payworker.Runner, err error) (*payworker.Runner, error) {
