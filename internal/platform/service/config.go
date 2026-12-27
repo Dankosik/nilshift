@@ -3,7 +3,6 @@ package service
 import (
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"math"
 	"net/netip"
@@ -108,8 +107,8 @@ type Caller struct {
 var localAddress = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 
 func (c LocalConfig) Validate() error {
-	if err := checkLocalTimeoutCeiling(c.TimeoutMillis); err != nil {
-		return err
+	if c.TimeoutMillis > maxLocalTimeoutMillis {
+		return errServer.Field("TimeoutMillis", configerr.OutOfRange)
 	}
 	listen, err := c.Server().validate()
 	if err != nil {
@@ -124,52 +123,39 @@ func (c LocalConfig) Validate() error {
 	return nil
 }
 
-func checkLocalTimeoutCeiling(ms int64) error {
-	if ms > maxLocalTimeoutMillis {
-		return fmt.Errorf("TimeoutMillis must be %d..%d: %w", minTimeoutMillis, maxLocalTimeoutMillis, errServer.Field("TimeoutMillis", configerr.OutOfRange))
-	}
-	return nil
-}
-
 func (c Server) Validate() error {
 	_, err := c.validate()
 	return err
 }
 
 func (c Server) validate() (netip.AddrPort, error) {
-	listen, err := endpoint.Listener(c.ListenOn)
+	if c.ShutdownWaitMillis < shutdownReserve.Milliseconds() || c.ShutdownWaitMillis > maxDurationMillis {
+		return netip.AddrPort{}, errServer.Field("ShutdownWaitMillis", configerr.OutOfRange)
+	}
+	listen, err := c.Caller().validate(c.ShutdownWaitMillis-shutdownReserve.Milliseconds(), configerr.Conflict)
 	if err != nil {
-		return netip.AddrPort{}, errServer.Field("ListenOn", configerr.Invalid)
-	}
-	switch {
-	case c.ShutdownWaitMillis < shutdownReserve.Milliseconds() || c.ShutdownWaitMillis > maxDurationMillis:
-		return netip.AddrPort{}, fmt.Errorf("invalid ShutdownWaitMillis duration: %w", errServer.Field("ShutdownWaitMillis", configerr.OutOfRange))
-	case c.TimeoutMillis < minTimeoutMillis || c.TimeoutMillis > c.ShutdownWaitMillis-shutdownReserve.Milliseconds():
-		return netip.AddrPort{}, fmt.Errorf("require TimeoutMillis >= 100 and ShutdownWaitMillis >= TimeoutMillis + 2000: %w", errServer.Field("TimeoutMillis", configerr.Conflict))
-	}
-	if err := ValidateMaxBytes(c.MaxBytes); err != nil {
 		return netip.AddrPort{}, err
 	}
 	if c.MaxConcurrent < 1 || c.MaxConcurrent > 1024 {
-		return netip.AddrPort{}, fmt.Errorf("MaxConcurrent must be 1..1024: %w", errServer.Field("MaxConcurrent", configerr.OutOfRange))
+		return netip.AddrPort{}, errServer.Field("MaxConcurrent", configerr.OutOfRange)
 	}
 	return listen, nil
 }
 
 func ValidateMaxBytes(maxBytes int64) error {
 	if maxBytes < 256 || maxBytes > 1<<20 {
-		return fmt.Errorf("MaxBytes must be 256..1048576: %w", errServer.Field("MaxBytes", configerr.OutOfRange))
+		return errServer.Field("MaxBytes", configerr.OutOfRange)
 	}
 	return nil
 }
 
-func (c Caller) validate() (netip.AddrPort, error) {
+func (c Caller) validate(maxTimeoutMillis int64, timeoutReason configerr.Reason) (netip.AddrPort, error) {
+	if c.TimeoutMillis < minTimeoutMillis || c.TimeoutMillis > maxTimeoutMillis {
+		return netip.AddrPort{}, errServer.Field("TimeoutMillis", timeoutReason)
+	}
 	listen, err := endpoint.Listener(c.ListenOn)
 	if err != nil {
 		return netip.AddrPort{}, errServer.Field("ListenOn", configerr.Invalid)
-	}
-	if c.TimeoutMillis < minTimeoutMillis || c.TimeoutMillis > maxDurationMillis-shutdownReserve.Milliseconds() {
-		return netip.AddrPort{}, fmt.Errorf("invalid caller TimeoutMillis duration: %w", errServer.Field("TimeoutMillis", configerr.OutOfRange))
 	}
 	return listen, ValidateMaxBytes(c.MaxBytes)
 }
@@ -182,15 +168,12 @@ func (p Peer) Validate(c LocalConfig) error {
 }
 
 func (p Peer) ValidateLocalCaller(c Caller) error {
-	if err := checkLocalTimeoutCeiling(c.TimeoutMillis); err != nil {
-		return err
-	}
-	listen, err := c.validate()
+	listen, err := c.validate(maxLocalTimeoutMillis, configerr.OutOfRange)
 	if err != nil {
 		return err
 	}
 	if listen.Addr() != localAddress {
-		return fmt.Errorf("require 127.0.0.1:port: %w", errServer.Field("ListenOn", configerr.Invalid))
+		return errServer.Field("ListenOn", configerr.Invalid)
 	}
 	return p.validateLocalTarget(c.ListenOn, c.TimeoutMillis)
 }
@@ -198,41 +181,29 @@ func (p Peer) ValidateLocalCaller(c Caller) error {
 func (p Peer) validateLocalTarget(listenOn string, timeoutMillis int64) error {
 	target, err := endpoint.Listener(p.Target)
 	if err != nil || target.Addr() != localAddress || p.Target == listenOn {
-		return fmt.Errorf("peer must use a distinct 127.0.0.1:port: %w", errPeer.Field("Target", configerr.Conflict))
+		return errPeer.Field("Target", configerr.Conflict)
 	}
 	return p.validateTimeout(timeoutMillis)
 }
 
-func (p Peer) ValidateServer(c Server) error {
-	listen, err := c.validate()
-	if err != nil {
-		return err
-	}
-	return p.validateTarget(listen, c.TimeoutMillis)
-}
-
 func (p Peer) ValidateCaller(c Caller) error {
-	listen, err := c.validate()
+	listen, err := c.validate(maxDurationMillis-shutdownReserve.Milliseconds(), configerr.OutOfRange)
 	if err != nil {
 		return err
 	}
-	return p.validateTarget(listen, c.TimeoutMillis)
-}
-
-func (p Peer) validateTarget(listen netip.AddrPort, timeoutMillis int64) error {
 	host, port, err := endpoint.Target(p.Target)
 	if err != nil {
 		return errPeer.Field("Target", configerr.Invalid)
 	}
 	if endpoint.SameTarget(listen, host, port) {
-		return fmt.Errorf("peer must use a distinct address: %w", errPeer.Field("Target", configerr.Conflict))
+		return errPeer.Field("Target", configerr.Conflict)
 	}
-	return p.validateTimeout(timeoutMillis)
+	return p.validateTimeout(c.TimeoutMillis)
 }
 
 func (p Peer) validateTimeout(callerMillis int64) error {
 	if p.TimeoutMillis < 25 || p.TimeoutMillis > callerMillis-budget.CallerReserve.Milliseconds() {
-		return fmt.Errorf("peer requires at least 25ms and a 50ms caller reserve: %w", errPeer.Field("TimeoutMillis", configerr.OutOfRange))
+		return errPeer.Field("TimeoutMillis", configerr.OutOfRange)
 	}
 	return nil
 }

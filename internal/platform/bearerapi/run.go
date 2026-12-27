@@ -50,11 +50,11 @@ type Mount[C Settings] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (Chec
 type Prepare[C Settings] func(config C, life *proc.Scope) (Mount[C], error)
 
 func Main[C Settings](opts Options, mount Mount[C]) {
-	pgapi.Command(opts.Owner, func(ctx context.Context, c C) error { return Run(ctx, opts, c, mount) })
+	MainPrepared(opts, mount.prepare())
 }
 
 func MainPrepared[C Settings](opts Options, prepareBeforePool Prepare[C]) {
-	pgapi.Command(opts.Owner, func(ctx context.Context, c C) error { return RunPrepared(ctx, opts, c, prepareBeforePool) })
+	pgapi.Command(opts.Owner, func(ctx context.Context, c C) error { return runPrepared(ctx, opts, c, prepareBeforePool) })
 }
 
 func (opts Options) validate(c Config) error {
@@ -100,23 +100,31 @@ func (opts Options) authenticate(trust *identity.Trust, profile identity.Profile
 	return identity.Bearer(trust, profile, opts.Scope)
 }
 
-func Run[C Settings](ctx context.Context, opts Options, c C, mount Mount[C]) error {
+func (mount Mount[C]) prepare() Prepare[C] {
 	if mount == nil {
-		return configerr.ErrAssembly
+		return nil
 	}
-	return RunPrepared(ctx, opts, c, func(C, *proc.Scope) (Mount[C], error) { return mount, nil })
+	return func(C, *proc.Scope) (Mount[C], error) { return mount, nil }
+}
+
+func Run[C Settings](ctx context.Context, opts Options, c C, mount Mount[C]) error {
+	return RunPrepared(ctx, opts, c, mount.prepare())
 }
 
 func RunPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBeforePool Prepare[C]) error {
-	base := c.base()
-	if err := opts.validate(base); err != nil {
-		return err
+	if err := c.Validate(); err != nil {
+		return configerr.Validation(err)
 	}
+	return runPrepared(ctx, opts, c, prepareBeforePool)
+}
+
+func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBeforePool Prepare[C]) error {
 	if prepareBeforePool == nil {
 		return configerr.ErrAssembly
 	}
-	if err := c.Validate(); err != nil {
-		return configerr.Validation(err)
+	base := c.base()
+	if err := opts.validate(base); err != nil {
+		return err
 	}
 	return pgapi.RunPrepared(ctx, pgapi.Options{
 		Owner: opts.Owner, ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout, Postgres: base.Postgres, Telemetry: base.Telemetry, Role: pgapi.App,
