@@ -14,3 +14,14 @@ CREATE TABLE identity_sessions (
 
 REVOKE ALL ON identity_sessions FROM PUBLIC;
 CREATE INDEX identity_sessions_logout ON identity_sessions (issuer, client_id, sid);
+
+-- squawk-ignore require-table-schema
+CREATE TABLE identity_session_revocations (
+    issuer text NOT NULL,
+    client_id text NOT NULL,
+    sid text NOT NULL,
+    expires_at timestamptz NOT NULL,
+    PRIMARY KEY (issuer, client_id, sid)
+);
+
+REVOKE ALL ON identity_session_revocations FROM PUBLIC;

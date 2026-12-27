@@ -39,6 +39,17 @@ SELECT EXISTS (
     SELECT FROM pg_catalog.pg_class c WHERE c.oid = 'app.identity_sessions'::regclass
 ` + appOnlyTable + `)
 AND EXISTS (
+    SELECT FROM pg_catalog.pg_class c WHERE c.oid = 'app.identity_session_revocations'::regclass
+` + appOnlyTable + `)
+AND EXISTS (
+    SELECT FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'app.identity_session_revocations'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
+        AND pg_get_constraintdef(oid) = 'PRIMARY KEY (issuer, client_id, sid)')
+AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLATE "C") = ARRAY[
+        'client_id text','expires_at timestamp with time zone','issuer text','sid text']
+    FROM pg_catalog.pg_attribute
+    WHERE attrelid = 'app.identity_session_revocations'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
+AND EXISTS (
     SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.identity_sessions'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
         AND pg_get_constraintdef(oid) = 'PRIMARY KEY (cookie_hash)')
@@ -55,14 +66,14 @@ AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLA
     FROM pg_catalog.pg_attribute
     WHERE attrelid = 'app.identity_sessions'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
 AND bool_or(NOT worker) AND bool_and(scoped
-    AND NOT has_table_privilege(login, 'app.identity_sessions', 'TRUNCATE,TRIGGER,MAINTAIN')
-    AND NOT has_any_column_privilege(login, 'app.identity_sessions', 'REFERENCES')
-    AND has_table_privilege(login, 'app.identity_sessions', 'DELETE') = (NOT worker)
-    AND CASE WHEN worker THEN NOT has_any_column_privilege(login, 'app.identity_sessions', 'SELECT,INSERT,UPDATE')
-        ELSE has_table_privilege(login, 'app.identity_sessions', 'SELECT')
-         AND has_table_privilege(login, 'app.identity_sessions', 'INSERT')
-         AND has_table_privilege(login, 'app.identity_sessions', 'UPDATE') END)
-FROM rights`
+    AND NOT has_table_privilege(login, relation, 'TRUNCATE,TRIGGER,MAINTAIN')
+    AND NOT has_any_column_privilege(login, relation, 'REFERENCES')
+    AND has_table_privilege(login, relation, 'DELETE') = (NOT worker)
+    AND CASE WHEN worker THEN NOT has_any_column_privilege(login, relation, 'SELECT,INSERT,UPDATE')
+        ELSE has_table_privilege(login, relation, 'SELECT')
+         AND has_table_privilege(login, relation, 'INSERT')
+         AND has_table_privilege(login, relation, 'UPDATE') END)
+FROM rights CROSS JOIN (VALUES ('app.identity_sessions'), ('app.identity_session_revocations')) AS tables(relation)`
 
 const VerifyInboxSQL = RuntimeRolesSQL + `
 SELECT EXISTS (

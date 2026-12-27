@@ -294,7 +294,7 @@ func (s authSuite) testReadyRequiresEveryBrowserPrivilege(t *testing.T) {
 	role := schema + "_ready_app"
 	if _, err := f.pool.Exec(ctx, "CREATE ROLE "+role+
 		"; GRANT USAGE ON SCHEMA "+schema+" TO "+role+
-		"; GRANT SELECT, INSERT, UPDATE, DELETE ON identity_sessions TO "+role); err != nil {
+		"; GRANT SELECT, INSERT, UPDATE, DELETE ON identity_sessions, identity_session_revocations TO "+role); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

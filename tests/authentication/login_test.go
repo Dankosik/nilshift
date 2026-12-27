@@ -511,6 +511,16 @@ func (s authSuite) testCookieKeyRotationAcrossReplicas(t *testing.T) {
 	loc, binding := begin(t, f.api)
 	cb := f.idp.Authorize(t, loc, "employee", "device-a")
 
+	other := *f
+	other.cfg.Origin = "https://other.example.com"
+	foreign := get(cb, binding)
+	foreign.Host = "other.example.com"
+	foreign.URL.Host = foreign.Host
+	expect(t, other.replica(t), foreign, http.StatusBadRequest)
+	if f.idp.Exchanges() != 0 {
+		t.Fatal("foreign origin consumed the authorization code")
+	}
+
 	f.cfg.CookieKey = k2
 	f.cfg.PreviousCookieKeys = [][]byte{k1}
 	rotated := f.replica(t)
