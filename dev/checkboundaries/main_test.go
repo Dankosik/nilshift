@@ -9,6 +9,35 @@ import (
 
 const testModulePrefix = "example.com/product/"
 
+func TestIndependentCapabilities(t *testing.T) {
+	const platform = testModulePrefix + "internal/platform/"
+	for _, tc := range []struct {
+		from, dep string
+		allowed   bool
+	}{
+		{"internal/platform/web", platform + "proc", false},
+		{"internal/platform/peer/rpcclient", platform + "pgapi", false},
+		{"internal/platform/postgres", platform + "worker", false},
+		{"internal/platform/jobs/enqueue", platform + "jobs", false},
+		{"internal/platform/jobs", platform + "jobs/enqueue", true},
+		{"internal/platform/jobs", platform + "worker", true},
+		{"internal/platform/pgapi", platform + "proc", true},
+		{"internal/platform/sharedread", platform + "proc", true},
+		{"internal/platform/sharedread", "github.com/redis/go-redis/v9", false},
+		{"internal/platform/sharedread", "github.com/jackc/pgx/v5/pgxpool", false},
+		{"internal/platform/valkeyview", "github.com/redis/go-redis/v9", true},
+		{"examples/standalone/cmd/standalone", "google.golang.org/grpc", false},
+		{"examples/standalone/cmd/standalone", "go.opentelemetry.io/otel/sdk/trace", true},
+		{"examples/standalone/cmd/standalone", "go.opentelemetry.io/otel/exporters/otlp/otlptrace", false},
+		{"examples/messaging/audit/cmd/audit", "github.com/riverqueue/river", false},
+	} {
+		err := checkPackage(testModulePrefix, listedPackage{ImportPath: testModulePrefix + tc.from, Deps: []string{tc.dep}})
+		if (err == nil) != tc.allowed {
+			t.Errorf("%s depending on %s: got %v, want allowed=%t", tc.from, tc.dep, err, tc.allowed)
+		}
+	}
+}
+
 func TestRunUsesDeclaredModule(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)

@@ -212,25 +212,19 @@ func checkCommandDeps(modulePrefix, name, from string, deps []string) error {
 }
 
 func checkRuntimeDeps(modulePrefix, name, from string, deps []string) error {
-	const telemetry = "internal/platform/telemetry"
-	const sdk = "go.opentelemetry.io/otel/sdk"
 	testSupport := isPlatformTestHelper(from) || strings.HasPrefix(from, "tests/")
+	brick := isBrick(from) && !testSupport
 	for _, dep := range deps {
+		if brick {
+			if local, ok := strings.CutPrefix(dep, modulePrefix); ok && !isBrick(local) {
+				return fmt.Errorf("%s links %s: independent platform packages cannot depend on assembly", name, dep)
+			}
+		}
 		if matchesPrefix(dep, bannedModules...) {
 			return fmt.Errorf("%s links %s: banned module dependency", name, dep)
 		}
-		if strings.HasPrefix(from, telemetry+"/") && (dep == modulePrefix+telemetry || matchesPrefix(dep, "go.opentelemetry.io/otel/exporters/otlp")) {
-			return fmt.Errorf("%s links %s: telemetry helpers cannot require export", name, dep)
-		}
-		switch from {
-		case "internal/platform/service", telemetry + "/correlation", telemetry + "/otelmetric":
-			if matchesPrefix(dep, sdk) {
-				return fmt.Errorf("%s links %s: only the OpenTelemetry API is allowed", name, dep)
-			}
-		case "internal/platform/web", "internal/platform/peer":
-			if matchesPrefix(dep, sdk+"/metric") {
-				return fmt.Errorf("%s links %s: transport instrumentation cannot require the metrics SDK", name, dep)
-			}
+		if err := checkOptionalDeps(modulePrefix, name, from, dep); err != nil {
+			return err
 		}
 		if testSupport {
 			continue
@@ -243,6 +237,53 @@ func checkRuntimeDeps(modulePrefix, name, from string, deps []string) error {
 		}
 	}
 	return nil
+}
+
+func checkOptionalDeps(modulePrefix, name, from, dep string) error {
+	const telemetry = "internal/platform/telemetry"
+	const sdk = "go.opentelemetry.io/otel/sdk"
+	if strings.HasPrefix(from, telemetry+"/") && (dep == modulePrefix+telemetry || matchesPrefix(dep, "go.opentelemetry.io/otel/exporters/otlp")) {
+		return fmt.Errorf("%s links %s: telemetry helpers cannot require export", name, dep)
+	}
+	switch from {
+	case "internal/platform/sharedread":
+		if matchesPrefix(dep, "github.com/redis/go-redis", "github.com/jackc/pgx") {
+			return fmt.Errorf("%s links %s: shared reads cannot require storage drivers", name, dep)
+		}
+	case "examples/standalone/cmd/standalone":
+		if matchesPrefix(dep, "github.com/jackc/pgx", "google.golang.org/grpc", "go.opentelemetry.io/otel/exporters/otlp", sdk+"/metric") {
+			return fmt.Errorf("%s links %s: standalone must stay HTTP-only", name, dep)
+		}
+	case "examples/messaging/audit/cmd/audit":
+		if matchesPrefix(dep, "github.com/riverqueue") {
+			return fmt.Errorf("%s links %s: plain subscribers cannot require a job queue", name, dep)
+		}
+	case "internal/platform/service", telemetry + "/correlation", telemetry + "/otelmetric":
+		if matchesPrefix(dep, sdk) {
+			return fmt.Errorf("%s links %s: only the OpenTelemetry API is allowed", name, dep)
+		}
+	case "internal/platform/web", "internal/platform/peer":
+		if matchesPrefix(dep, sdk+"/metric") {
+			return fmt.Errorf("%s links %s: transport instrumentation cannot require the metrics SDK", name, dep)
+		}
+	}
+	return nil
+}
+
+func isBrick(rel string) bool {
+	pkg, ok := strings.CutPrefix(rel, "internal/platform/")
+	if !ok {
+		return false
+	}
+	switch pkg {
+	case "idempotency", "mail", "postgres":
+		return true
+	}
+	return matchesPrefix(pkg,
+		"cursor", "endpoint", "event", "httpclient", "identity", "jetstream", "jobs/enqueue",
+		"mail/internal", "mail/resend", "mail/smtp", "mail/template", "outbox/record",
+		"peer", "redis", "regfile", "s3store", "secretfile", "service", "telemetry",
+		"tlsroots", "web", "webhook/stripe", "webhook/svix")
 }
 
 func isPlatformTestHelper(rel string) bool {
