@@ -29,7 +29,7 @@ var allSafeAlgs = []jose.SignatureAlgorithm{
 
 func parseAllowedAlgs(in []string) ([]jose.SignatureAlgorithm, error) {
 	if len(in) == 0 {
-		return slices.Clone(allSafeAlgs), nil
+		return []jose.SignatureAlgorithm{jose.RS256}, nil
 	}
 	out := make([]jose.SignatureAlgorithm, 0, len(in))
 	for i, raw := range in {
@@ -45,12 +45,8 @@ func parseAllowedAlgs(in []string) ([]jose.SignatureAlgorithm, error) {
 	return out, nil
 }
 
-func (t *Trust) fetchKeys(ctx context.Context) (map[string]jose.JSONWebKey, error) {
-	ep, err := t.Endpoints(ctx)
-	if err != nil {
-		return nil, ErrUnavailable
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.JWKSURL, http.NoBody)
+func (t *Trust) fetchKeys(ctx context.Context, endpoint string) (map[string]jose.JSONWebKey, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, ErrUnavailable
 	}
@@ -75,7 +71,6 @@ type rawJWKS struct {
 }
 
 type rawJWKMeta struct {
-	KTY    string   `json:"kty"`
 	KID    string   `json:"kid"`
 	USE    string   `json:"use"`
 	ALG    string   `json:"alg"`
@@ -96,28 +91,25 @@ func parseJWKS(body []byte, allowed []jose.SignatureAlgorithm) (map[string]jose.
 		if err := json.Unmarshal(entry, &meta); err != nil {
 			return nil, ErrUnavailable
 		}
-		if meta.D != "" || meta.K != "" || meta.X5U != "" {
+		if meta.D != "" || meta.K != "" {
 			return nil, ErrUnavailable
 		}
-		if (meta.USE != "" && meta.USE != "sig") ||
-			(meta.KTY != "RSA" && meta.KTY != "EC" && meta.KTY != "OKP") ||
-			(meta.ALG != "" && !slices.Contains(allowed, jose.SignatureAlgorithm(meta.ALG))) {
+		if meta.ALG == "" && len(allowed) == 1 {
+			meta.ALG = string(allowed[0])
+		}
+		if meta.X5U != "" || (meta.USE != "" && meta.USE != "sig") ||
+			!slices.Contains(allowed, jose.SignatureAlgorithm(meta.ALG)) || !validName(meta.KID) ||
+			(meta.KeyOps != nil && !slices.Equal(meta.KeyOps, []string{"verify"})) {
 			continue
 		}
-		if !validName(meta.KID) ||
-			(meta.KeyOps != nil && !slices.Equal(meta.KeyOps, []string{"verify"})) {
-			return nil, ErrUnavailable
+		var jwk jose.JSONWebKey
+		if err := jwk.UnmarshalJSON(entry); err != nil || !jwk.Valid() || !jwk.IsPublic() || !validPublicKey(jwk.Key, meta.ALG) {
+			continue
 		}
 		if _, dup := keys[meta.KID]; dup {
 			return nil, ErrUnavailable
 		}
-		var jwk jose.JSONWebKey
-		if err := jwk.UnmarshalJSON(entry); err != nil || !jwk.Valid() || !jwk.IsPublic() || jwk.CertificatesURL != nil {
-			return nil, ErrUnavailable
-		}
-		if !validPublicKey(jwk.Key, meta.ALG) {
-			return nil, ErrUnavailable
-		}
+		jwk.Algorithm = meta.ALG
 		keys[meta.KID] = jwk
 	}
 	if len(keys) == 0 {
@@ -129,26 +121,20 @@ func parseJWKS(body []byte, allowed []jose.SignatureAlgorithm) (map[string]jose.
 func validPublicKey(key any, alg string) bool {
 	switch pub := key.(type) {
 	case *rsa.PublicKey:
-		if pub == nil || pub.N == nil || pub.N.BitLen() < 2048 {
-			return false
-		}
-		return alg == "" || strings.HasPrefix(alg, "RS") || strings.HasPrefix(alg, "PS")
+		return pub.N.BitLen() >= 2048 && (strings.HasPrefix(alg, "RS") || strings.HasPrefix(alg, "PS"))
 	case *ecdsa.PublicKey:
-		if pub == nil {
-			return false
-		}
 		switch pub.Curve {
 		case elliptic.P256():
-			return alg == "" || alg == string(jose.ES256)
+			return alg == string(jose.ES256)
 		case elliptic.P384():
-			return alg == "" || alg == string(jose.ES384)
+			return alg == string(jose.ES384)
 		case elliptic.P521():
-			return alg == "" || alg == string(jose.ES512)
+			return alg == string(jose.ES512)
 		default:
 			return false
 		}
 	case ed25519.PublicKey:
-		return len(pub) == ed25519.PublicKeySize && (alg == "" || alg == string(jose.EdDSA))
+		return alg == string(jose.EdDSA)
 	default:
 		return false
 	}
@@ -179,9 +165,13 @@ func (t *Trust) verifyJWS(ctx context.Context, raw, wantType string) ([]byte, er
 			return nil, ErrInvalid
 		}
 	}
-	typ, present := hdr.ExtraHeaders[jose.HeaderType]
-	optionalLoginType := wantType == "JWT" && (!present || typ == "")
-	if typ != wantType && !optionalLoginType {
+	value, present := hdr.ExtraHeaders[jose.HeaderType]
+	typ, isString := value.(string)
+	if wantType == "at+jwt" {
+		typ = strings.TrimPrefix(strings.ToLower(typ), "application/")
+	}
+	optionalLoginType := wantType == "JWT" && typ == ""
+	if (present && !isString) || (typ != wantType && !optionalLoginType) {
 		return nil, ErrInvalid
 	}
 
@@ -193,7 +183,7 @@ func (t *Trust) verifyJWS(ctx context.Context, raw, wantType string) ([]byte, er
 		}
 		return nil, ErrInvalid
 	}
-	if key.Algorithm != "" && key.Algorithm != hdr.Algorithm {
+	if key.Algorithm != hdr.Algorithm {
 		return nil, ErrInvalid
 	}
 	payload, err := jws.Verify(&key)

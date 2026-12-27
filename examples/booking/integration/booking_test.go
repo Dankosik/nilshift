@@ -165,7 +165,7 @@ func TestBooking(t *testing.T) {
 		assertProblem(t, serveRec(e.site, get(t, reservations+"/bad-id", nil)), http.StatusUnauthorized, "unauthorized", "")
 		expect(t, e.api, e.bearer(t, "booking-api"), http.StatusForbidden)
 		wrong := expect(t, e.api, e.bearer(t, "invitations-api"), http.StatusUnauthorized)
-		if wrong.Header().Get("WWW-Authenticate") != "Bearer" || wrong.Header().Get("Content-Type") != "application/problem+json" {
+		if wrong.Header().Get("WWW-Authenticate") != `Bearer error="invalid_token"` || wrong.Header().Get("Content-Type") != "application/problem+json" {
 			t.Fatal("foreign audience did not receive a Bearer challenge and problem response")
 		}
 	})

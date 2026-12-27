@@ -22,7 +22,10 @@ func TestVerifyLoginIDBindsNonceAtHashAndAlgorithms(t *testing.T) {
 	ecKey := bearertest.NewECDSAKey(t, "ec")
 	edKey := bearertest.NewEdDSAKey(t, "ed")
 	iss.PublishKeys(rsaKey.Public, ecKey.Public, edKey.Public)
-	trust := iss.Trust(t, func(c *identity.Config) { c.ClockSkew = 5 * time.Second })
+	trust := iss.Trust(t, func(c *identity.Config) {
+		c.ClockSkew = 5 * time.Second
+		c.AllowedAlgs = []string{"RS256", "ES256", "EdDSA"}
+	})
 
 	sha256AtHash := func(tok string) string {
 		sum := sha256.Sum256([]byte(tok))

@@ -1,19 +1,69 @@
 package portal_test
 
 import (
+	"encoding/json/v2"
+	"encoding/pem"
+	"errors"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
 
 	"example.com/backend/internal/platform/bearerhttp"
+	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/delegation/unary"
+	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity/bearer/bearertest"
+	"example.com/backend/internal/platform/peer/peertest"
+	"example.com/backend/internal/platform/peerclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/web"
 )
+
+func TestPortalRequiresTokenEndpointBeforePeerHealth(t *testing.T) {
+	iss := bearertest.NewIssuer(t)
+	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test")
+	ca := dir + "/issuer.pem"
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: iss.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secret := dir + "/secret"
+	if err := os.WriteFile(secret, []byte("portal-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := portal.Portal[grpc.ClientConnInterface]{
+		ServiceName: "portal", Scope: "read", StartupTimeout: 5 * time.Second, Writes: budget.DefaultWrite(),
+		NewClient: func(conn grpc.ClientConnInterface) grpc.ClientConnInterface { return conn },
+		Mount:     func(*http.ServeMux, *unary.Target[grpc.ClientConnInterface], int64) {},
+	}
+	cfg := bearerhttp.Config{
+		Server:  service.Server{ListenOn: "127.0.0.2:8080", TimeoutMillis: 4000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 8000},
+		TLS:     web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"},
+		Trust:   identity.TrustSource{Issuer: iss.URL, CAFile: ca},
+		Profile: identity.Profile{ClientID: "web", Audience: "portal"},
+	}
+	exchange := portal.ExchangeConfig{
+		ClientID: "portal", ClientSecretFile: secret, Timeout: time.Second, MaxBytes: 4096,
+		Targets: map[string]delegation.Target{"owner": {Audience: "owner-rpc"}},
+	}
+	owner := portal.Endpoint{Name: "owner", Peer: service.Peer{Target: "127.0.0.1:1", TimeoutMillis: 3000}, TLS: peertest.TLSFiles(dir, "portal.test"), ServerName: "server.test"}
+	iss.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.MarshalWrite(w, map[string]string{"issuer": iss.URL, "jwks_uri": iss.JWKSURL})
+	})
+	if err := p.Run(t.Context(), cfg, exchange, owner); !errors.Is(err, web.ErrTrust) || iss.JWKSRequests.Load() != 1 {
+		t.Fatalf("missing token endpoint: %v, key fetches %d", err, iss.JWKSRequests.Load())
+	}
+	iss.SetDiscoveryHandler(nil)
+	if err := p.Run(t.Context(), cfg, exchange, owner); !errors.Is(err, peerclient.ErrUnavailable) {
+		t.Fatalf("complete discovery did not reach peer health: %v", err)
+	}
+}
 
 func TestPortalEnforcesOwnerBudgetBeforeReadingCredentials(t *testing.T) {
 	writes := budget.DefaultWrite()

@@ -68,7 +68,7 @@ func TestAccessSupportsMultiAlgorithmAndThumbprintHeaders(t *testing.T) {
 	ecKey := bearertest.NewECDSAKey(t, "ec-1")
 	edKey := bearertest.NewEdDSAKey(t, "ed-1")
 	iss.PublishKeys(rsaKey.Public, ecKey.Public, edKey.Public)
-	trust := iss.Trust(t)
+	trust := iss.Trust(t, func(c *identity.Config) { c.AllowedAlgs = []string{"RS256", "ES256", "EdDSA"} })
 	p := identity.Profile{ClientID: "web", Audience: "api"}
 
 	for _, tc := range []struct {
@@ -123,8 +123,19 @@ func TestSigningKeyAlgorithmMetadata(t *testing.T) {
 		pub.Algorithm = ""
 		iss.PublishKeys(pub)
 		token := k.Sign(t, "at+jwt", iss.Claims("at+jwt"))
-		if _, err := iss.Trust(t).Access(t.Context(), token, profile); err != nil {
+		pinned := iss.Trust(t, func(c *identity.Config) { c.AllowedAlgs = []string{string(k.Alg)} })
+		if _, err := pinned.Access(t.Context(), token, profile); err != nil {
 			t.Errorf("key %q without algorithm rejected: %v", pub.KeyID, err)
+		}
+		if k.Alg != jose.RS256 {
+			if err := iss.Trust(t).Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
+				t.Errorf("default accepted %s: %v", k.Alg, err)
+			}
+		} else {
+			multi := iss.Trust(t, func(c *identity.Config) { c.AllowedAlgs = []string{"RS256", "RS512"} })
+			if err := multi.Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
+				t.Errorf("ambiguous RSA algorithm accepted: %v", err)
+			}
 		}
 	}
 	inconsistent := edKey.Public
@@ -147,6 +158,7 @@ func TestSigningKeyAlgorithmMetadata(t *testing.T) {
 func TestAccessClockSkewLeeway(t *testing.T) {
 	t.Parallel()
 	iss := bearertest.NewIssuer(t)
+	iss.Clock.Store(1_800_000_000)
 	key := bearertest.NewRSAKey(t, "key")
 	iss.PublishKeys(key.Public)
 	p := identity.Profile{ClientID: "web", Audience: "api"}
@@ -158,6 +170,17 @@ func TestAccessClockSkewLeeway(t *testing.T) {
 			t.Fatalf("default ClockSkew = %v, want 30s", trust.ClockSkew())
 		}
 		now := iss.Clock.Load()
+		for raw, expiry := range map[string]time.Time{
+			"2147483648.123456789": time.Unix(2147483648, 123456789),
+			"2.147483648e9":        time.Unix(2147483648, 0),
+		} {
+			exact := iss.Claims("at+jwt")
+			exact["exp"] = jsontext.Value(raw)
+			got, err := trust.Access(t.Context(), key.Sign(t, "at+jwt", exact), p)
+			if err != nil || !got.ExpiresAt.Equal(expiry) {
+				t.Fatalf("exp %s = %v, %v", raw, got.ExpiresAt, err)
+			}
+		}
 		withinExp := iss.Claims("at+jwt")
 		withinExp["exp"] = float64(now) - 29.5
 		got, err := trust.Access(t.Context(), key.Sign(t, "at+jwt", withinExp), p)
@@ -213,8 +236,10 @@ func TestAccessDistinguishesExpiredFromInvalid(t *testing.T) {
 	claims := iss.Claims("at+jwt")
 	claims["aud"] = []string{"api"}
 	claims["scope"] = "!read~"
-	if got, err := trust.Access(t.Context(), key.Sign(t, "at+jwt", claims), p); err != nil || !got.HasScope("!read~") {
-		t.Fatalf("single audience access = (%+v, %v)", got, err)
+	for _, typ := range []string{"at+jwt", "application/at+jwt", "at+JWT"} {
+		if got, err := trust.Access(t.Context(), key.Sign(t, typ, claims), p); err != nil || !got.HasScope("!read~") {
+			t.Fatalf("%s single audience access = (%+v, %v)", typ, got, err)
+		}
 	}
 
 	minimal := iss.Claims("at+jwt")
