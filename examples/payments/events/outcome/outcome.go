@@ -29,7 +29,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := payworker.CheckFactAccess(ctx, pool); err != nil {
 		return err
 	}
-	return jobs.CheckAccess(ctx, pool, AccessSQL)
+	return jobs.CheckAccessFor(ctx, pool, "payments_publication", AccessSQL)
 }
 
 func Encode(o payworker.Outcome) (event.Message, error) {

@@ -38,7 +38,7 @@ func (r *Runner) Run(ctx context.Context, beforeIntake worker.BeforeIntake) erro
 }
 
 func (r *Runner) checkAccess(ctx context.Context) error {
-	if err := jobs.CheckAccess(ctx, r.pool, "SELECT current_database()='payments'"); err != nil {
+	if err := jobs.CheckAccessFor(ctx, r.pool, "payments_database", "SELECT current_database()='payments'"); err != nil {
 		return err
 	}
 	if err := checkMode(ctx, r.pool, r.mode); err != nil {

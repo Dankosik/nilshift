@@ -1,8 +1,11 @@
 package payworker_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,14 +22,40 @@ import (
 	"example.com/backend/internal/platform/service"
 )
 
-func TestStartupChecksPreserveCancellation(t *testing.T) {
+func TestStartupChecksReportPhaseAndPreserveCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	pool := postgrestest.ClosedPool(t)
-	for _, check := range []func(context.Context, *pgxpool.Pool) error{payworker.CheckEventsMode, payworker.CheckAccess, payworker.CheckFactAccess} {
-		if err := check(ctx, pool); !errors.Is(err, context.Canceled) {
-			t.Fatalf("canceled access check returned %v", err)
-		}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, tc := range []struct {
+		phase string
+		check func(context.Context, *pgxpool.Pool) error
+	}{
+		{"payments_settlement_mode", payworker.CheckEventsMode},
+		{"payments_worker", payworker.CheckAccess},
+		{"payments_fact", payworker.CheckFactAccess},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			logs.Reset()
+			if err := tc.check(ctx, pool); !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled access check returned %v", err)
+			}
+			var record struct {
+				Message string `json:"msg"`
+				Phase   string `json:"phase"`
+				Level   string `json:"level"`
+				Outcome string `json:"outcome"`
+			}
+			if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
+				t.Fatalf("expected one structured log entry, got %q: %v", logs.String(), err)
+			}
+			if record.Message != "jobs_database" || record.Phase != tc.phase || record.Level != "INFO" || record.Outcome != "canceled" {
+				t.Fatalf("unexpected access log %+v, want INFO jobs_database with phase %q and canceled outcome", record, tc.phase)
+			}
+		})
 	}
 }
 
