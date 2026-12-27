@@ -116,9 +116,10 @@ func startRates(t *testing.T, dir string, profile rpc.Profile, logs io.Writer) (
 		t.Cleanup(func() { slog.SetDefault(prev) })
 	}
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(t.Context()) }()
+	run, cancel := context.WithCancel(t.Context())
+	go func() { done <- server.Serve(run) }()
 	stop := sync.OnceFunc(func() {
-		server.Stop()
+		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}

@@ -2,38 +2,26 @@ package peer
 
 import (
 	"context"
-	"regexp"
 	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	grpcpeer "google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"example.com/backend/internal/platform/peer/internal/rpcstatus"
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-var methodSegmentPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-
 func ValidFullMethod(method string) bool {
 	rest, ok := strings.CutPrefix(method, "/")
-	if !ok {
-		return false
-	}
-	svc, op, ok := strings.Cut(rest, "/")
-	if !ok || svc == "" || op == "" || strings.Contains(op, "/") {
-		return false
-	}
-	for seg := range strings.SplitSeq(svc, ".") {
-		if !methodSegmentPattern.MatchString(seg) {
-			return false
-		}
-	}
-	return methodSegmentPattern.MatchString(op)
+	svc, op, _ := strings.Cut(rest, "/")
+	return ok && protoreflect.FullName(svc).IsValid() && protoreflect.Name(op).IsValid()
 }
 
 type identityKey struct{}
@@ -58,15 +46,7 @@ func AllowedMetadata(md metadata.MD, allowAuthorization bool) bool {
 	return true
 }
 
-func ServiceOnlyInterceptor(allowedPeers, allowedMethods []string) (grpc.UnaryServerInterceptor, error) {
-	peers, err := rpctls.NewPeerSet(allowedPeers)
-	if err != nil {
-		return nil, err
-	}
-	return serviceOnlyInterceptor(peers, allowedMethods)
-}
-
-func serviceOnlyInterceptor(peers *rpctls.PeerSet, allowedMethods []string) (grpc.UnaryServerInterceptor, error) {
+func serviceOnlyInterceptor(allowedMethods []string) (grpc.UnaryServerInterceptor, error) {
 	if len(allowedMethods) == 0 {
 		return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Required)
 	}
@@ -80,9 +60,9 @@ func serviceOnlyInterceptor(peers *rpctls.PeerSet, allowedMethods []string) (grp
 		}
 		methods[method] = struct{}{}
 	}
+	methods[health.Health_Check_FullMethodName] = struct{}{}
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
-		peerDNS, ok := Identity(ctx)
-		if !ok || !peers.Contains(peerDNS) {
+		if _, ok := Identity(ctx); !ok {
 			return nil, status.Error(codes.PermissionDenied, "forbidden")
 		}
 		if _, ok := methods[info.FullMethod]; !ok {

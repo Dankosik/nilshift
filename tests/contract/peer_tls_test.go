@@ -115,7 +115,6 @@ func serveProtectedRates(t *testing.T, c service.LocalConfig, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer server.Stop()
 	if err := server.Serve(runCtx); err != nil {
 		t.Fatal(err)
 	}
