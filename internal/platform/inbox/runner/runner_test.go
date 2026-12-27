@@ -22,6 +22,7 @@ import (
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -273,6 +274,7 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		{"startup_canceled", errors.Join(context.Canceled, jetstream.ErrDrain), "startup_canceled"},
 		{"startup_timeout", context.DeadlineExceeded, "startup_timeout"},
 		{"jetstream_drain", jetstream.ErrDrain, jetstream.ErrDrain.Error()},
+		{"pool_cleanup_timeout", proc.ErrCleanupTimeout, "cleanup_timeout"},
 		{"pull_failed", fmt.Errorf("broker tls://user:canary@broker.test: %w", inbox.ErrPull), "inbox_pull_failed"},
 		{"fetch_failed", errors.Join(errors.New("broker tls://user:canary@broker.test"), inbox.ErrFetch), "inbox_fetch_failed"},
 		{"metadata_mismatch", inbox.ErrMetadataMismatch, "inbox_metadata_mismatch"},

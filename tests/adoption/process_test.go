@@ -84,7 +84,7 @@ func notesShutdownPhases(t *testing.T, logs string) []string {
 	var phases []string
 	for line := range strings.Lines(logs) {
 		if detail, ok := strings.CutPrefix(line, "notes phase="); ok {
-			phase, _, _ := strings.Cut(detail, " ")
+			phase, _, _ := strings.Cut(strings.TrimSpace(detail), " ")
 			if phase != "stopping" {
 				phases = append(phases, phase)
 			}
@@ -112,8 +112,8 @@ func verifyOrder(t *testing.T, logs string, forced bool) {
 		}
 		return
 	}
-	if !slices.Equal(phases, []string{"users_done", "resources_closed", "postgres_closed", "logger_closing"}) {
-		t.Fatal("missing or out-of-order shutdown phases")
+	if !slices.Equal(phases, []string{"users_done", "resources_closed", "telemetry_stopped", "postgres_closed", "logger_closing"}) {
+		t.Fatalf("missing or out-of-order shutdown phases: %v", phases)
 	}
 }
 

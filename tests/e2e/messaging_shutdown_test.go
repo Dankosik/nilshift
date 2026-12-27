@@ -232,11 +232,12 @@ func (l *lab) overlap(t *testing.T, addr string, sub jetstream.Consumer) {
 	exit := first.wait(t)
 	log := first.output(t)
 	gate.Drop()
-	drained := exit == nil && strings.Contains(log, "audit_drained")
-	if strings.Count(log, "inbox_received") != 1 || !strings.Contains(log, "inbox_uncertain") || !drained {
+	exitErr, ok := errors.AsType[*exec.ExitError](exit)
+	if !ok || exitErr.ExitCode() != 1 || strings.Contains(log, "audit_drained") ||
+		!strings.Contains(log, "audit failed cleanup_timeout") || !strings.Contains(log, `"acquired":1`) ||
+		strings.Count(log, "inbox_received") != 1 || !strings.Contains(log, "inbox_uncertain") {
 		t.Fatalf("subscriber failed to bound shutdown with one admitted delivery: %v\n%s", exit, log)
 	}
-	t.Logf("Audit with COMMIT reply withheld: drained=%t", drained)
 	replacement.await(t, "inbox_redelivery")
 	acknowledged(t, sub, 2)
 	replacement.stop(t)

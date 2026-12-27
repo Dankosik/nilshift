@@ -14,6 +14,7 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
@@ -196,6 +197,8 @@ func (s Subscriber) reason(err error) string {
 		return s.logPrefix() + "_failed"
 	case errors.Is(err, jetstream.ErrDrain):
 		return jetstream.ErrDrain.Error()
+	case errors.Is(err, proc.ErrCleanupTimeout):
+		return proc.ErrCleanupTimeout.Error()
 	case errors.Is(err, inbox.ErrPull):
 		return "inbox_pull_failed"
 	case errors.Is(err, inbox.ErrFetch):

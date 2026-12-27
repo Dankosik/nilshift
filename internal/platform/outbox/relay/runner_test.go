@@ -404,7 +404,9 @@ func TestExecuteFlagsRedactionAndReasonPrecedence(t *testing.T) {
 			wantStderr string
 		}{
 			{"clean_exit", nil, 0, ""},
-			{"startup_and_drain", &proc.StartupError{Primary: worker.ErrStartup, Cleanup: errors.Join(proc.ErrCleanup, jetstream.ErrDrain)}, 1, "orders worker failed job_startup_failed cleanup=cleanup_failed\n"},
+			{"startup_and_drain", &proc.StartupError{Primary: worker.ErrStartup, Cleanup: errors.Join(proc.ErrCleanup, jetstream.ErrDrain)}, 1, "orders worker failed job_startup_failed cleanup=jetstream_drain\n"},
+			{"broker_close", errors.Join(proc.ErrCleanup, jetstream.ErrDrain), 1, "orders worker failed jetstream_drain\n"},
+			{"broker_and_pool_timeout", errors.Join(proc.ErrCleanup, jetstream.ErrDrain, proc.ErrCleanupTimeout), 1, "orders worker failed cleanup_timeout\n"},
 			{"release_timeout", errors.Join(proc.ErrCleanupTimeout, worker.ErrStartup), 1, "orders worker failed cleanup_timeout\n"},
 			{"drain_timeout", jobs.ErrDrainTimeout, 1, "orders worker failed job_drain_timeout\n"},
 			{"registry_over_drain", errors.Join(jobs.ErrRegistry, jetstream.ErrDrain), 1, "orders worker failed job_registry_invalid\n"},

@@ -273,7 +273,11 @@ func (e *rollbackEnv) verifyAcquireTimeoutAndCommitReserve(t *testing.T, ctx con
 		prev := slog.Default()
 		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 		defer slog.SetDefault(prev)
-		note, err := e.notes.Get(call, alice, 1)
+		db := postgres.Operation{Pool: e.pool, Message: "notes postgres", AcquireTimeout: 50 * time.Millisecond}
+		note, err := db.Read(call, "get", func(*pgx.Conn) (notes.Note, error) {
+			t.Fatal("canceled read reached the query")
+			return notes.Note{}, nil
+		})
 		events := logs.snapshot()
 		if !errors.Is(err, context.Canceled) || note != (notes.Note{}) || e.pool.Stat().AcquiredConns() != 0 ||
 			!slices.Contains(events, "before_get=canceled") {

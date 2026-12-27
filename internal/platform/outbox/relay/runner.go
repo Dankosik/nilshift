@@ -164,6 +164,9 @@ func classifyAccessError(parent, startup context.Context, err error) error {
 
 func reason(err error) string {
 	if reason, ok := jobs.KnownStartupReason(err); ok {
+		if reason == proc.ErrCleanup.Error() && errors.Is(err, jetstream.ErrDrain) {
+			return jetstream.ErrDrain.Error()
+		}
 		return reason
 	}
 	switch {

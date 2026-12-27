@@ -172,6 +172,20 @@ func assertNoLeader(t *testing.T, db *pgx.Conn) {
 	}
 }
 
+func awaitLeaderWithBlockedQueue(t *testing.T, db *pgx.Conn) {
+	t.Helper()
+	pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT EXISTS (
+		SELECT FROM pg_stat_activity
+		WHERE datname='orders' AND usename='orders_worker'
+		  AND state='active' AND wait_event_type='Lock'
+		  AND query LIKE '%river_queue%'
+	) AND EXISTS (
+		SELECT FROM app.river_leader WHERE expires_at > now()
+	) AND (
+		SELECT count(*) >= 2 FROM pg_stat_activity WHERE datname='orders' AND usename='orders_worker'
+	)`)
+}
+
 func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 	c := pgtest.Start(t)
 	c.Provision(t, ordersRoot, "orders", "app,worker")
@@ -280,16 +294,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 			wg.Wait()
 		}()
 
-		pgtest.AwaitSQL(t, db, 5*time.Second, 10*time.Millisecond, `SELECT EXISTS (
-			SELECT FROM pg_stat_activity
-			WHERE datname='orders' AND usename='orders_worker'
-			  AND state='active' AND wait_event_type='Lock'
-			  AND query LIKE '%river_queue%'
-		) AND EXISTS (
-			SELECT FROM app.river_leader WHERE expires_at > now()
-		) AND (
-			SELECT count(*) >= 2 FROM pg_stat_activity WHERE datname='orders' AND usename='orders_worker'
-		)`)
+		awaitLeaderWithBlockedQueue(t, db)
 
 		cancelAt := time.Now()
 		cancel()
@@ -336,7 +341,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 	})
 
 	t.Run("client_start_access_denied_after_successful_preflight", func(t *testing.T) {
-		pool := warmedRuntimeWorkerPool(t, c.Config("orders_worker"))
+		pool := warmedUnlockedWorkerPool(t, c)
 		_, err := db.Exec(t.Context(), "ALTER TABLE app.river_queue ENABLE ROW LEVEL SECURITY")
 		check(t, err)
 		t.Cleanup(func() {
@@ -348,7 +353,12 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		check(t, jobs.CheckWorkerAccess(ctx, pool))
-		err = jobs.Run(ctx, pool, newStartupRegistry())
+		release := lockTableExclusive(t, c, "app.river_queue")
+		done := make(chan error, 1)
+		go func() { done <- jobs.Run(ctx, pool, newStartupRegistry()) }()
+		awaitLeaderWithBlockedQueue(t, db)
+		release()
+		err = <-done
 		if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.InsufficientPrivilege ||
 			!errors.Is(err, jobs.ErrAccess) || err.Error() != "job_access_check_failed" {
 			t.Fatalf("client.Start = %v, want safe ErrAccess with SQLSTATE 42501", err)

@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -109,9 +108,7 @@ Telemetry:
 		l.probe(t, "TestNotesCollectorOutage")
 		logs := stop(t, app)
 		assertLogsRedacted(t, logs, probe.Marker, "collector-offline-title", "127.0.0.1:4318")
-		if !slices.Equal(notesShutdownPhases(t, logs), []string{"users_done", "resources_closed", "telemetry_stopped", "postgres_closed", "logger_closing"}) {
-			t.Fatal("collector outage changed Notes shutdown order")
-		}
+		verifyOrder(t, logs, false)
 	})
 	t.Run("close", func(t *testing.T) {
 		l.probe(t, "TestCloseClients",
