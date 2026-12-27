@@ -44,6 +44,8 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
@@ -270,8 +272,8 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 	logCtx := correlation.WithOperationRef(spanCtx, opRef)
 	slog.InfoContext(logCtx, "telemetry_check",
 		slog.String("phase", "write"),
-		slog.String("authorization", "Bearer "+emailMarker),
-		slog.String("token", tokenMarker),
+		slog.Any("delivery", resend.Email{Recipient: emailMarker}),
+		slog.Any("login", identity.IDBinding{AccessToken: tokenMarker}),
 	)
 	otel.Handle(errors.New("raw failure: " + errorMarker))
 	span.End()
@@ -331,6 +333,9 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 		if !slices.Contains(point.GetExplicitBounds(), 0.025) {
 			t.Fatalf("missing 25ms export boundary: %v", point.GetExplicitBounds())
 		}
+	}
+	if !strings.Contains(logOut, `"delivery":"[redacted]"`) || !strings.Contains(logOut, `"login":"[redacted]"`) {
+		t.Fatal("expected redacted delivery and login values in logs")
 	}
 	if !strings.Contains(logOut, `"phase":"write"`) || !strings.Contains(logOut, `"op_ref":"`+opRef+`"`) || !strings.Contains(logOut, `"trace_id":"`+traceID+`"`) || !strings.Contains(logOut, `"telemetry delivery failed"`) {
 		t.Fatalf("expected safe structured fields in logs: %s", logOut)
