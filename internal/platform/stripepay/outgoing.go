@@ -115,7 +115,7 @@ func (e executor) claim(ctx context.Context, job *river.Job[payenqueue.StripeArg
 		if err != nil {
 			return err
 		}
-		if review || status == paymentstate.StatusSucceeded || status == paymentstate.StatusDeclined {
+		if review || status.IsFinal() {
 			return nil
 		}
 		return d.authorizeTx(ctx, tx, job.ID, status, token, originalTerms)
@@ -242,7 +242,7 @@ func validateCreateReply(terms creationTerms, intent *stripe.PaymentIntent) erro
 }
 
 func (e executor) persist(parent context.Context, job *river.Job[payenqueue.StripeArgs], b Binding, providerResult payworker.ChargeResult, attempt payworker.ProviderAttempt, requiresAction bool) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 1500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), payworker.PersistTimeout)
 	defer cancel()
 	var decision payworker.Decision
 	err := postgres.Transact(ctx, e.pool, func(tx pgx.Tx) error {
