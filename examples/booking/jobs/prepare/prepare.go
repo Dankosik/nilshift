@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/jobs"
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 )
@@ -46,12 +46,7 @@ func RenderConfirmation(version int64, reservationID, office, room string) (mail
 }
 
 func CheckSourceAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	var ok bool
-	err := pool.QueryRow(ctx, `SELECT has_table_privilege('app.booking_mail_source', 'SELECT')`).Scan(&ok)
-	if err != nil || !ok {
-		return jobenqueue.ErrAccess
-	}
-	return nil
+	return jobs.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.booking_mail_source', 'SELECT')`)
 }
 
 func Prepare(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {

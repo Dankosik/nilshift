@@ -1,9 +1,26 @@
 package prepare
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 )
+
+func TestSourceCheckPreservesFailure(t *testing.T) {
+	pool := postgrestest.ClosedPool(t)
+	if err := CheckSourceAccess(t.Context(), pool); err == nil || errors.Is(err, jobs.ErrAccess) {
+		t.Fatalf("closed pool returned %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := CheckSourceAccess(ctx, pool); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled startup returned %v", err)
+	}
+}
 
 func TestInvitationTemplateV1(t *testing.T) {
 	rendered, err := RenderInvitation(1, "044bd3a3-4f66-4776-868f-258e951ef287")
