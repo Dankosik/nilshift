@@ -17,7 +17,7 @@ func TestDelegationAdoption(t *testing.T) {
 	check(t, err)
 	dir := t.TempDir()
 
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum"} {
+	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "dev/generate/bearer.tmpl"} {
 		write(t, dir+"/"+file, read(t, root+"/"+file))
 	}
 	copyInstrumentation(t, root, dir)

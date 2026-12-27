@@ -62,6 +62,7 @@ func TestBookingAdoption(t *testing.T) {
 	rewriteProduct(t, dir, bookingMove)
 	serviceDir := filepath.Join(dir, bookingProductApp)
 	regenerateOpenAPI(t, root, serviceDir)
+	regenerateOpenAPI(t, root, filepath.Join(serviceDir, "internal", "ownerapi"))
 	assertNoTemplateReferences(t, dir)
 
 	run(t, dir, "go", "mod", "tidy")
@@ -591,7 +592,7 @@ func (s *adoptedResendStub) byKey(key string) (adoptedResendPayload, bool, int) 
 
 func copyBookingBase(t *testing.T, root, dir string) {
 	t.Helper()
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql"} {
+	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "dev/generate/bearer.tmpl"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	for _, pkg := range []string{"bearerapi", "cursor", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres", "proc", "telemetry", "web", "identity/bearer"} {

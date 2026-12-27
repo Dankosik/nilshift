@@ -111,7 +111,7 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 func copyInvitationSources(t *testing.T, root, dst string, platform, product, files []string) {
 	t.Helper()
 	const source = "examples/invitations"
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql"} {
+	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "dev/generate/bearer.tmpl"} {
 		write(t, filepath.Join(dst, file), read(t, filepath.Join(root, file)))
 	}
 	for _, file := range files {
