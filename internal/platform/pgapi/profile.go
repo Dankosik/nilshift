@@ -38,7 +38,7 @@ type Profile struct {
 	Role           Role
 }
 
-type Mount[C any] func(context.Context, *http.ServeMux, *pgxpool.Pool, C, *proc.Scope) error
+type Mount[C any] func(context.Context, *http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (checkAccess func(context.Context) error, err error)
 
 func MainHTTPS[C interface {
 	base() Config
@@ -72,13 +72,17 @@ func RunLocal[C interface {
 }
 
 func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C], option web.Option) error {
-	if p.Role == "" || mount == nil {
+	if mount == nil {
 		return configerr.ErrAssembly
 	}
-	opts := Options{Owner: p.Owner, ServiceName: p.ServiceName, StartupTimeout: p.StartupTimeout, Role: p.Role, Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}
+	opts := Options{Profile: p, Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}
 	return Run(ctx, opts, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
 		mux := http.NewServeMux()
-		if err := mount(startup, mux, pool, c, life); err != nil {
+		check, err := mount(startup, mux, pool, c, life)
+		if err != nil {
+			return nil, err
+		}
+		if err := life.Require(check); err != nil {
 			return nil, err
 		}
 		return web.New(cfg.Server, mux, option)
