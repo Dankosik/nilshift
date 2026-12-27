@@ -116,9 +116,10 @@ func startRates(t *testing.T, dir string, profile rpc.Profile, logs io.Writer) (
 		t.Cleanup(func() { slog.SetDefault(prev) })
 	}
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(t.Context()) }()
+	run, cancel := context.WithCancel(t.Context())
+	go func() { done <- server.Serve(run) }()
 	stop := sync.OnceFunc(func() {
-		server.Stop()
+		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
@@ -164,7 +165,7 @@ func checkLogs(t *testing.T, tc scenario, logs []byte) {
 	want = append(want, lookup+tc.lookup.String())
 	if tc.profile.GetRate == rpc.RequiresUser {
 		want = append(want,
-			health.Health_Check_FullMethodName+" "+codes.Unauthenticated.String(),
+			health.Health_Check_FullMethodName+" "+healthClaim,
 			lookup+codes.Unauthenticated.String(),
 			lookup+codes.Unauthenticated.String(),
 			lookup+codes.Unauthenticated.String(),
@@ -206,6 +207,13 @@ func TestNewServerRejectsNilServiceAndInvalidGrant(t *testing.T) {
 	t.Run("invalid_grant", func(t *testing.T) {
 		if srv, err := rpc.NewServer(cfg, tlsCfg, rpc.Profile{ClientDNS: "probe.test", CheckHealth: true, GetRate: rpc.Grant(255)}, &rates{}); err == nil || srv != nil {
 			t.Fatalf("NewServer(invalid grant) = (%v, %v), want error", srv, err)
+		}
+	})
+
+	t.Run("worker_without_health", func(t *testing.T) {
+		profile := rpc.Profile{ClientDNS: "worker.test", GetRate: rpc.ServiceOnly}
+		if srv, err := rpc.NewServer(cfg, tlsCfg, profile, &rates{}); err == nil || srv != nil {
+			t.Fatal("granted implicit health access against the workload policy")
 		}
 	})
 
@@ -286,9 +294,17 @@ func TestServiceAccess(t *testing.T) {
 			check: codes.OK, claim: codes.Unauthenticated, lookup: codes.PermissionDenied, calls: 1,
 		},
 		{
+			name: "gateway_without_health",
+			profile: rpc.Profile{
+				ClientDNS: "gateway.test", GetRate: rpc.RequiresUser,
+				Audience: "rates-rpc", DelegatorClientID: "gateway-api",
+			},
+			check: codes.PermissionDenied, claim: codes.Unauthenticated, lookup: codes.PermissionDenied, calls: 1,
+		},
+		{
 			name:    "worker",
-			profile: rpc.Profile{ClientDNS: "worker.test", GetRate: rpc.ServiceOnly},
-			check:   codes.PermissionDenied, claim: codes.Unauthenticated, lookup: codes.OK, calls: 1,
+			profile: rpc.Profile{ClientDNS: "worker.test", CheckHealth: true, GetRate: rpc.ServiceOnly},
+			check:   codes.OK, claim: codes.Unauthenticated, lookup: codes.OK, calls: 1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -306,7 +322,7 @@ func TestServiceAccess(t *testing.T) {
 			reply, err := healthClient.Check(t.Context(), &health.HealthCheckRequest{}, grpc.WaitForReady(true))
 			if tc.check == codes.PermissionDenied {
 				if reply != nil || status.Code(err) != codes.PermissionDenied {
-					t.Fatalf("worker unexpectedly passed Check: %v %v", reply, err)
+					t.Fatalf("gateway unexpectedly passed Check: %v %v", reply, err)
 				}
 			} else if err != nil || reply.GetStatus() != health.HealthCheckResponse_SERVING {
 				t.Fatalf("want SERVING, got %v, %v", reply, err)
@@ -357,8 +373,8 @@ func TestServiceAccess(t *testing.T) {
 					"sub": "admin", "sid": "sess-1", "aud": "rates-rpc", "client_id": "gateway-api", "azp": "gateway-api",
 				})
 				delegCtx := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+validDelegated))
-				if got, err := healthClient.Check(delegCtx, &health.HealthCheckRequest{}); got != nil || status.Code(err) != codes.Unauthenticated {
-					t.Fatalf("ServiceOnly health accepted valid delegated token: %v, %v", got, err)
+				if got, err := healthClient.Check(delegCtx, &health.HealthCheckRequest{}); got != nil || status.Code(err) != want {
+					t.Fatalf("unexpected delegated health response: %v, %v", got, err)
 				}
 				for _, bad := range []struct {
 					name   string

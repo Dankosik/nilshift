@@ -14,6 +14,7 @@ import (
 	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/tlskeypair"
 	"example.com/backend/internal/platform/tlsroots"
 )
 
@@ -59,10 +60,6 @@ func NewPeerSet(names []string) (*PeerSet, error) {
 		return nil, err
 	}
 	return &PeerSet{names: peers}, nil
-}
-
-func (p PeerSet) Contains(name string) bool {
-	return slices.Contains(p.names, name)
 }
 
 func (p PeerSet) Match(state tls.ConnectionState) (string, bool) {
@@ -150,17 +147,9 @@ func (f TLS) baseConfig(peers []string, usage x509.ExtKeyUsage) (*tls.Config, *x
 	if roots == nil {
 		return nil, nil, fmt.Errorf("invalid RPC trust bundle: %w", ErrConfig.Field("CAFile", configerr.Invalid))
 	}
-	certPEM, err := regfile.Read(f.CertFile, maxTLSFileBytes)
+	pair, err := tlskeypair.Load(f.CertFile, f.KeyFile, ErrConfig)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot read RPC CertFile: %w", ErrConfig.Field("CertFile", configerr.Unreadable))
-	}
-	keyPEM, err := regfile.Read(f.KeyFile, maxTLSFileBytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("cannot read RPC KeyFile: %w", ErrConfig.Field("KeyFile", configerr.Unreadable))
-	}
-	pair, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil || pair.Leaf == nil {
-		return nil, nil, fmt.Errorf("invalid RPC key pair: %w", ErrConfig.Field("CertFile/KeyFile", configerr.Invalid))
+		return nil, nil, err
 	}
 	if err := validateIdentity(pair.Leaf, usage, now); err != nil {
 		return nil, nil, err
@@ -179,7 +168,7 @@ func (f TLS) baseConfig(peers []string, usage x509.ExtKeyUsage) (*tls.Config, *x
 }
 
 func validateIdentity(leaf *x509.Certificate, usage x509.ExtKeyUsage, now time.Time) error {
-	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+	if leaf == nil || now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
 		return fmt.Errorf("RPC identity is outside its validity period: %w", ErrConfig.Field("CertFile", configerr.Invalid))
 	}
 	if !slices.ContainsFunc(leaf.DNSNames, endpoint.ValidDNSName) {

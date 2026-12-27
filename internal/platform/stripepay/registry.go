@@ -25,7 +25,7 @@ type ReconcileConfig struct {
 	ReadKeyFile            string `yaml:"ReadKeyFile"`
 }
 
-func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, plan payworker.SettlementPlan, check func(context.Context, *pgxpool.Pool) error) (*jobs.Registry, payworker.SettlementRecorder, error) {
+func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, plan payworker.SettlementPlan, check func(context.Context, *pgxpool.Pool) error) (*jobs.Registry, *payworker.SettlementRecorder, error) {
 	r := jobs.NewRegistry()
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	r.CheckAccess = func(ctx context.Context) error {

@@ -165,7 +165,6 @@ func setup(t *testing.T, owner func(context.Context, string) error) *fixture {
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(t.Context()) }()
 	t.Cleanup(func() {
-		server.Stop()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}

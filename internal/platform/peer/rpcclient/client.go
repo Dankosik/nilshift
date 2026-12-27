@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/netip"
+	"math"
 	"regexp"
 	"time"
 
@@ -26,11 +26,7 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-const (
-	maxHeaderBytes         = 8 << 10
-	minWorkerTimeoutMillis = 100
-	maxWorkerTimeoutMillis = 10000
-)
+const maxHeaderBytes = 8 << 10
 
 var (
 	errCallerReserve = errors.New("caller reserve exhausted")
@@ -56,7 +52,10 @@ func WithTracerProvider(tp trace.TracerProvider) Option {
 	}
 }
 
-func parseOptions(opts []Option) (clientOptions, error) {
+func parseOptions(peerName string, opts []Option) (clientOptions, error) {
+	if !peerNamePattern.MatchString(peerName) {
+		return clientOptions{}, rpctls.ErrConfig.Field("PeerName", configerr.Invalid)
+	}
 	var parsed clientOptions
 	for _, opt := range opts {
 		if opt == nil {
@@ -72,35 +71,30 @@ type Target = service.Peer
 type Caller = service.Caller
 
 func ConnectLocal(peerName string, caller Caller, target Target, opts ...Option) (*grpc.ClientConn, error) {
-	if err := validatePeerName(peerName); err != nil {
+	parsed, err := parseOptions(peerName, opts)
+	if err != nil {
 		return nil, err
 	}
 	if err := target.ValidateLocalCaller(caller); err != nil {
-		return nil, err
-	}
-	parsed, err := parseOptions(opts)
-	if err != nil {
 		return nil, err
 	}
 	return connect(peerName, caller.MaxBytes, target, true, parsed, grpc.WithTransportCredentials(insecure.NewCredentials()))
 }
 
 func ConnectTLS(peerName string, caller Caller, target Target, files rpctls.TLS, serverName string, opts ...Option) (*grpc.ClientConn, error) {
-	if err := validatePeerName(peerName); err != nil {
+	parsed, err := parseOptions(peerName, opts)
+	if err != nil {
 		return nil, err
 	}
 	if err := target.ValidateCaller(caller); err != nil {
-		return nil, err
-	}
-	parsed, err := parseOptions(opts)
-	if err != nil {
 		return nil, err
 	}
 	return connectTLS(peerName, caller.MaxBytes, target, files, serverName, true, parsed)
 }
 
 func ConnectWorkerTLS(peerName string, maxBytes int64, target Target, files rpctls.TLS, serverName string, opts ...Option) (*grpc.ClientConn, error) {
-	if err := validatePeerName(peerName); err != nil {
+	parsed, err := parseOptions(peerName, opts)
+	if err != nil {
 		return nil, err
 	}
 	if err := service.ValidateMaxBytes(maxBytes); err != nil {
@@ -109,21 +103,10 @@ func ConnectWorkerTLS(peerName string, maxBytes int64, target Target, files rpct
 	if _, _, err := endpoint.Target(target.Target); err != nil {
 		return nil, rpctls.ErrConfig.Field("Target", configerr.Invalid)
 	}
-	if target.TimeoutMillis < minWorkerTimeoutMillis || target.TimeoutMillis > maxWorkerTimeoutMillis {
+	if target.TimeoutMillis <= 0 || target.TimeoutMillis > math.MaxInt64/int64(time.Millisecond) {
 		return nil, rpctls.ErrConfig.Field("TimeoutMillis", configerr.OutOfRange)
 	}
-	parsed, err := parseOptions(opts)
-	if err != nil {
-		return nil, err
-	}
 	return connectTLS(peerName, maxBytes, target, files, serverName, false, parsed)
-}
-
-func validatePeerName(peerName string) error {
-	if !peerNamePattern.MatchString(peerName) {
-		return rpctls.ErrConfig.Field("PeerName", configerr.Invalid)
-	}
-	return nil
 }
 
 func connectTLS(peerName string, maxBytes int64, target Target, files rpctls.TLS, serverName string, reserveCaller bool, parsed clientOptions) (*grpc.ClientConn, error) {
@@ -150,11 +133,7 @@ func connect(peerName string, maxBytes int64, target Target, reserveCaller bool,
 		grpc.WithStatsHandler(rpcotel.Client(peerName, parsed.meterProvider, parsed.tracerProvider)),
 		grpc.WithUnaryInterceptor(callBudget(peerName, time.Duration(target.TimeoutMillis)*time.Millisecond, reserveCaller)),
 	)
-	dialTarget := "dns:///" + target.Target
-	if _, err := netip.ParseAddrPort(target.Target); err == nil {
-		dialTarget = "passthrough:///" + target.Target
-	}
-	conn, err := grpc.NewClient(dialTarget, opts...)
+	conn, err := grpc.NewClient("dns:///"+target.Target, opts...)
 	if err != nil {
 		return nil, errors.New("RPC client initialization failed")
 	}

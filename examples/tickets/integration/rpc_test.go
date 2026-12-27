@@ -79,7 +79,6 @@ func newTicketRPC(t *testing.T, site *apiFixture) *ticketRPC {
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(t.Context()) }()
 	t.Cleanup(func() {
-		server.Stop()
 		tickettest.Check(t, <-done)
 	})
 	s := &ticketRPC{site: site, trust: trust, exchanger: exchanger, dir: dir, addr: addr}

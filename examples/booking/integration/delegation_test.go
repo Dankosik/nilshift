@@ -303,7 +303,6 @@ func (e *bookingDelegationEnv) startObservedRPC(t *testing.T, observe grpc.Unary
 		return trust.Ready(ctx) == nil && reservations.CheckAccess(ctx) == nil
 	}))
 	check(t, err)
-	t.Cleanup(server.Stop)
 	serveBookingTest(t, server.Serve)
 }
 

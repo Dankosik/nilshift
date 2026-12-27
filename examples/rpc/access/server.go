@@ -37,15 +37,14 @@ func NewServer(c service.Server, tls peer.TLS, profile Profile, rates ratesv1.Ra
 	register := func(g *grpc.Server) { ratesv1.RegisterRatesServiceServer(g, rates) }
 	const method = ratesv1.RatesService_GetRate_FullMethodName
 	if profile.GetRate != RequiresUser {
-		if profile.DelegatorClientID != "" || (profile.GetRate != 0 && profile.GetRate != ServiceOnly) {
-			return nil, errors.New("invalid rates service policy")
+		if !profile.CheckHealth || profile.DelegatorClientID != "" {
+			return nil, errors.New("service access requires workload health checks and no delegator")
 		}
-		var methods []string
-		if profile.CheckHealth {
-			methods = append(methods, health.Health_Check_FullMethodName)
-		}
+		methods := []string{health.Health_Check_FullMethodName}
 		if profile.GetRate == ServiceOnly {
-			methods = append(methods, method)
+			methods = []string{method}
+		} else if profile.GetRate != 0 {
+			return nil, errors.New("invalid rates service policy")
 		}
 		return peer.NewServiceServer(c, tls, []string{profile.ClientDNS}, methods, register)
 	}

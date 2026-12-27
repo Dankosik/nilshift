@@ -1,8 +1,6 @@
 package rpcstatus
 
 import (
-	"slices"
-
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -14,7 +12,8 @@ const (
 )
 
 func Uncommitted(trailer metadata.MD) bool {
-	return slices.Contains(trailer.Get(WriteOutcomeTrailer), OutcomeUncommitted)
+	values := trailer.Get(WriteOutcomeTrailer)
+	return len(values) == 1 && values[0] == OutcomeUncommitted
 }
 
 func Public(err error) error {

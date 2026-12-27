@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
@@ -115,29 +114,19 @@ func TestWorkerAssemblyRejectsInvalidInputsBeforeAccess(t *testing.T) {
 
 func TestEventWorkerDefersAccessUntilStartup(t *testing.T) {
 	pool := postgrestest.ClosedPool(t)
-	for _, tc := range []struct {
-		name  string
-		build func(context.Context, *pgxpool.Pool, int, payworker.Gateway, payworker.Publication) (*jobs.Registry, error)
-	}{
-		{"worker", payworker.EventsWorker},
-		{"bridge", payworker.EventsBridgeWorker},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			publication := payworker.Publication{Stream: "PAYMENTS", Encode: func(payworker.Outcome) (event.Message, error) {
-				t.Fatal("assembly attempted to encode a payment")
-				return event.Message{}, nil
-			}}
-			if r, err := tc.build(t.Context(), nil, 1, testGateway{}, publication); r != nil || !errors.Is(err, jobs.ErrAccess) {
-				t.Fatalf("nil pool returned registry=%v, err=%v", r, err)
-			}
-			r, err := tc.build(t.Context(), pool, 1, testGateway{}, publication)
-			if r == nil || err != nil {
-				t.Fatalf("valid inputs returned registry=%v, err=%v", r, err)
-			}
-			if err := jobs.Run(t.Context(), pool, r); err == nil {
-				t.Fatal("worker started without database access")
-			}
-		})
+	publication := payworker.Publication{Stream: "PAYMENTS", Encode: func(payworker.Outcome) (event.Message, error) {
+		t.Fatal("assembly attempted to encode a payment")
+		return event.Message{}, nil
+	}}
+	if r, err := payworker.EventsWorker(t.Context(), nil, 1, testGateway{}, publication); r != nil || !errors.Is(err, jobs.ErrAccess) {
+		t.Fatalf("nil pool returned registry=%v, err=%v", r, err)
+	}
+	r, err := payworker.EventsWorker(t.Context(), pool, 1, testGateway{}, publication)
+	if r == nil || err != nil {
+		t.Fatalf("valid inputs returned registry=%v, err=%v", r, err)
+	}
+	if err := jobs.Run(t.Context(), pool, r); err == nil {
+		t.Fatal("worker started without database access")
 	}
 }
 
@@ -165,7 +154,7 @@ func TestResolveMaxWorkers(t *testing.T) {
 
 func TestWorkerValidation(t *testing.T) {
 	pool := &pgxpool.Pool{}
-	noopSettle := func(context.Context, pgx.Tx, payworker.Outcome) error { return nil }
+	local := &payworker.SettlementRecorder{}
 
 	for _, tc := range []struct {
 		name string
@@ -173,11 +162,11 @@ func TestWorkerValidation(t *testing.T) {
 		ok   bool
 	}{
 		{"empty", &payworker.Worker{}, false},
-		{"missing_gateway", &payworker.Worker{Pool: pool, RecordSettlementTx: noopSettle}, false},
-		{"missing_on_settled", &payworker.Worker{Pool: pool, Gateway: testGateway{}}, false},
-		{"negative_timeout", &payworker.Worker{Pool: pool, Gateway: testGateway{}, RecordSettlementTx: noopSettle, CallTimeout: -time.Second}, false},
-		{"excessive_timeout", &payworker.Worker{Pool: pool, Gateway: testGateway{}, RecordSettlementTx: noopSettle, CallTimeout: 10 * time.Second}, false},
-		{"valid", &payworker.Worker{Pool: pool, Gateway: testGateway{}, RecordSettlementTx: noopSettle, CallTimeout: 3 * time.Second}, true},
+		{"missing_gateway", &payworker.Worker{Pool: pool, Recorder: local}, false},
+		{"missing_recorder", &payworker.Worker{Pool: pool, Gateway: testGateway{}}, false},
+		{"negative_timeout", &payworker.Worker{Pool: pool, Gateway: testGateway{}, Recorder: local, CallTimeout: -time.Second}, false},
+		{"excessive_timeout", &payworker.Worker{Pool: pool, Gateway: testGateway{}, Recorder: local, CallTimeout: 10 * time.Second}, false},
+		{"valid", &payworker.Worker{Pool: pool, Gateway: testGateway{}, Recorder: local, CallTimeout: 3 * time.Second}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.w.ValidateWorker()
@@ -190,7 +179,7 @@ func TestWorkerValidation(t *testing.T) {
 		})
 	}
 
-	w := &payworker.Worker{Pool: pool, Gateway: testGateway{}, RecordSettlementTx: noopSettle}
+	w := &payworker.Worker{Pool: pool, Gateway: testGateway{}, Recorder: local}
 	err := w.Work(t.Context(), &river.Job[payenqueue.Args]{Args: payenqueue.Args{PaymentID: "not-a-uuid"}})
 	cancelErr, ok := errors.AsType[*river.JobCancelError](err)
 	if !ok || !errors.Is(cancelErr, payworker.ErrRejected) {

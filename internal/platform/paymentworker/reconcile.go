@@ -19,7 +19,7 @@ type Observation[T any] struct {
 	Proof  T
 }
 
-func Reconcile[T any](ctx context.Context, pool *pgxpool.Pool, job *river.Job[payenqueue.ReconcileArgs], record SettlementRecorder, status func(context.Context, string) (Observation[T], bool, error), verifyTx func(context.Context, pgx.Tx, T) error) error {
+func Reconcile[T any](ctx context.Context, pool *pgxpool.Pool, job *river.Job[payenqueue.ReconcileArgs], record *SettlementRecorder, status func(context.Context, string) (Observation[T], bool, error), verifyTx func(context.Context, pgx.Tx, T) error) error {
 	if pool == nil || job == nil || record == nil || status == nil || verifyTx == nil {
 		return jobs.ErrRegistry
 	}
@@ -51,7 +51,7 @@ func reconcilePayment[T any](ctx context.Context, s settlement, job *river.Job[p
 	if err != nil || !found {
 		return river.JobCancel(ErrUnconfirmed)
 	}
-	write := alreadyCountedInquiryWrite()
+	write := settlementWrite{evidenceSource: EvidenceProviderInquiry}
 	if verifyTx != nil {
 		write.verifyTx = func(ctx context.Context, tx pgx.Tx) error {
 			return verifyTx(ctx, tx, obs.Proof)
