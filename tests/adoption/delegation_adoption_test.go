@@ -72,6 +72,8 @@ func TestDelegationAdoption(t *testing.T) {
 	}
 	const platform = "example.org/acme/internal/platform/"
 	const browser = platform + "identity/browser"
+	dependencies("./internal/platform/delegation/unary").Reject(t,
+		platform+"delegation/portal", platform+"bearerhttp", platform+"managedhttp", platform+"telemetry", "go.opentelemetry.io/otel/exporters/")
 	dependencies("./internal/platform/peer/rpcclient").Reject(t,
 		"github.com/zeromicro/go-zero", "github.com/zeromicro/go-zero/", "k8s.io/", "go.etcd.io/etcd/")
 	dependencies("./internal/platform/identity/bearer").Reject(t,

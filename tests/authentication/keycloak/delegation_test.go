@@ -38,7 +38,7 @@ import (
 	bookingportal "example.com/backend/examples/booking/rpc/portal"
 	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/delegation/unary"
+	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
@@ -136,14 +136,14 @@ func serveKCPortal(t *testing.T) {
 		ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 4000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 7000,
 	}
-	exchange := unary.ExchangeConfig{
+	exchange := delegatedportal.ExchangeConfig{
 		ClientID: "booking-portal", ClientSecretFile: filepath.Join(dir, "exchange.secret"),
 		Timeout: 2 * time.Second, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{
 			"booking": {Audience: "booking-rpc", AudienceScope: "aud-booking-rpc"},
 		},
 	}
-	dest := unary.Destination{
+	endpoint := delegatedportal.Endpoint{
 		Name: "booking", ServerName: "server.test",
 		Peer: rpcclient.Target{Target: os.Getenv("TEST_KC_TARGET"), TimeoutMillis: 2500},
 		TLS: peer.TLS{
@@ -160,7 +160,7 @@ func serveKCPortal(t *testing.T) {
 	}
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	check(t, bookingportal.Profile().Run(runCtx, cfg, exchange, dest))
+	check(t, bookingportal.Profile().Run(runCtx, cfg, exchange, endpoint))
 }
 
 type delegationRealm struct {

@@ -41,7 +41,7 @@ import (
 	invitationportal "example.com/backend/examples/invitations/rpc/portal"
 	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/delegation/unary"
+	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
@@ -179,11 +179,11 @@ func servePortalChild(t *testing.T) {
 		ListenOn: os.Getenv("TEST_DELEG_LISTEN"), TimeoutMillis: 3000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 	}
-	exchange := unary.ExchangeConfig{
+	exchange := delegatedportal.ExchangeConfig{
 		ClientID: "portal-api", ClientSecretFile: filepath.Join(dir, "exchange.secret"), Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{"invitations": {Audience: "invitations-rpc"}},
 	}
-	dest := unary.Destination{
+	endpoint := delegatedportal.Endpoint{
 		Name: "invitations", ServerName: "server.test",
 		Peer: rpcclient.Target{Target: os.Getenv("TEST_DELEG_TARGET"), TimeoutMillis: 2000},
 		TLS: peer.TLS{
@@ -200,7 +200,7 @@ func servePortalChild(t *testing.T) {
 	}
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	check(t, invitationportal.Profile().Run(runCtx, cfg, exchange, dest))
+	check(t, invitationportal.Profile().Run(runCtx, cfg, exchange, endpoint))
 }
 
 func newDelegationSuite(t *testing.T) *delegationSuite {

@@ -38,7 +38,7 @@ import (
 	bookingportal "example.com/backend/examples/booking/rpc/portal"
 	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
-	"example.com/backend/internal/platform/delegation/unary"
+	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
@@ -199,7 +199,7 @@ func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed
 		ListenOn: listen, TimeoutMillis: 3000,
 		MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
 	}
-	exchange := unary.ExchangeConfig{
+	exchange := delegatedportal.ExchangeConfig{
 		ClientID: "booking-portal", ClientSecretFile: filepath.Join(dir, "exchange.secret"), Timeout: 800 * time.Millisecond, MaxBytes: 64 << 10,
 		Targets: map[string]delegation.Target{"booking": {Audience: "booking-rpc"}},
 	}
@@ -210,7 +210,7 @@ func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed
 			return observed
 		}
 	}
-	dest := unary.Destination{
+	endpoint := delegatedportal.Endpoint{
 		Name: "booking", ServerName: "server.test",
 		Peer: rpcclient.Target{Target: target, TimeoutMillis: bookingRPCTimeout.Milliseconds()},
 		TLS: peer.TLS{
@@ -227,7 +227,7 @@ func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed
 	}
 	profile := bookingportal.Profile()
 	profile.NewClient = newClient
-	return func(ctx context.Context) error { return profile.Run(ctx, cfg, exchange, dest) }
+	return func(ctx context.Context) error { return profile.Run(ctx, cfg, exchange, endpoint) }
 }
 
 type observedBookingClient struct {

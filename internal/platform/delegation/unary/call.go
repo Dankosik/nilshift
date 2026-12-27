@@ -45,6 +45,14 @@ func (f *CallError) Error() string {
 }
 func (f *CallError) Unwrap() error { return f.cause }
 
+func OwnerCode(ctx context.Context, err error) codes.Code {
+	failure, ok := errors.AsType[*CallError](err)
+	if !ok || failure.Stage != RPC || errors.Is(ctx.Err(), context.Canceled) {
+		return codes.Unknown
+	}
+	return status.Code(err)
+}
+
 func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
 	evidence := "none"
 	if f.Stage != RPC {

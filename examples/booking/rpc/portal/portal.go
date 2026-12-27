@@ -10,14 +10,15 @@ import (
 	"example.com/backend/examples/booking/internal/access"
 	"example.com/backend/examples/booking/internal/api"
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
+	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/web"
 )
 
-func Profile() unary.Portal[bookingv1.BookingServiceClient] {
-	return unary.Portal[bookingv1.BookingServiceClient]{
+func Profile() delegatedportal.Portal[bookingv1.BookingServiceClient] {
+	return delegatedportal.Portal[bookingv1.BookingServiceClient]{
 		ServiceName: "booking-portal", StartupTimeout: 5 * time.Second, Scope: access.ScopeRead, Writes: access.Writes(),
 		NewClient: bookingv1.NewBookingServiceClient, Mount: mount,
 	}

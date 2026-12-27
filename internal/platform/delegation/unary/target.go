@@ -1,6 +1,7 @@
 package unary
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -9,6 +10,8 @@ import (
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/peer/rpctls"
+	"example.com/backend/internal/platform/peerclient"
+	"example.com/backend/internal/platform/proc"
 )
 
 type Destination struct {
@@ -47,6 +50,20 @@ func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.Cl
 		return nil, nil, errors.New("missing delegated RPC client")
 	}
 	return &Target[C]{exchanger: ex, name: d.Name, client: client, minimumTimeout: d.MinimumTimeout}, conn, nil
+}
+
+func Attach[C any](life *proc.Scope, ex *delegation.Exchanger, d Destination, newClient func(grpc.ClientConnInterface) C) (*Target[C], error) {
+	target, conn, err := Open(ex, d, newClient)
+	if err != nil {
+		return nil, err
+	}
+	if err := life.OnClose(func(context.Context) error { return conn.Close() }); err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	if err := life.Require(peerclient.Health(conn)); err != nil {
+		return nil, err
+	}
+	return target, nil
 }
 
 func (t *Target[C]) Valid() bool {

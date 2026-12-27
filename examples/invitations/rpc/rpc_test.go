@@ -22,6 +22,7 @@ import (
 	invitationportal "example.com/backend/examples/invitations/rpc/portal"
 	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
+	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/delegation/unary"
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
@@ -165,10 +166,13 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 		TLS:     web.TLS{CertFile: tlsFiles.CertFile, KeyFile: tlsFiles.KeyFile},
 		Profile: identity.Profile{ClientID: "frontend-web", Audience: "portal-api"},
 	}
-	dest := unary.Destination{
+	endpoint := delegatedportal.Endpoint{
 		Name: "invitations", ServerName: "server.test", TLS: peertest.TLSFiles(dir, "portal.test"),
+		Peer: rpcclient.Target{Target: addr, TimeoutMillis: rpcCutoff + 1},
+	}
+	dest := unary.Destination{
+		Name: endpoint.Name, ServerName: endpoint.ServerName, TLS: endpoint.TLS, Peer: endpoint.Peer,
 		Caller: rpcclient.Caller{ListenOn: cfg.Server.ListenOn, TimeoutMillis: cfg.Server.TimeoutMillis, MaxBytes: cfg.Server.MaxBytes},
-		Peer:   rpcclient.Target{Target: addr, TimeoutMillis: rpcCutoff + 1},
 	}
 	target, conn, err := unary.Open(ex, dest, profile.NewClient)
 	if err != nil {
@@ -177,17 +181,17 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 	defer conn.Close()
 
 	for _, tc := range []struct{ incoming, rpc int64 }{{650, 601}, {2000, 600}, {1000, 951}} {
-		invalid, peer := cfg, dest
+		invalid, peer := cfg, endpoint
 		invalid.Server.TimeoutMillis = tc.incoming
 		peer.Peer.TimeoutMillis = tc.rpc
-		err := profile.Run(t.Context(), invalid, unary.ExchangeConfig{}, peer)
+		err := profile.Run(t.Context(), invalid, delegatedportal.ExchangeConfig{}, peer)
 		if detail, ok := configerr.Details(err); !ok || detail.Field != "TimeoutMillis" {
 			t.Fatalf("invalid timeout %+v gave %v", tc, err)
 		}
 	}
 	boundary := cfg
 	boundary.Server.TimeoutMillis = 651
-	if err := profile.Run(t.Context(), boundary, unary.ExchangeConfig{}, dest); !errors.Is(err, identity.ErrConfig) {
+	if err := profile.Run(t.Context(), boundary, delegatedportal.ExchangeConfig{}, endpoint); !errors.Is(err, identity.ErrConfig) {
 		t.Fatalf("valid timeouts rejected before checking credentials: %v", err)
 	}
 	auth, err := identity.Bearer(trust, cfg.Profile, profile.Scope)

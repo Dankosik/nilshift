@@ -22,6 +22,7 @@ import (
 	bookingportal "example.com/backend/examples/booking/rpc/portal"
 	"example.com/backend/internal/platform/bearerhttp"
 	"example.com/backend/internal/platform/delegation"
+	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/delegation/unary"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
@@ -88,10 +89,13 @@ func TestBookingPortalValidation(t *testing.T) {
 		TLS:     serverTLS,
 		Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
 	}
-	dest := unary.Destination{
+	endpoint := delegatedportal.Endpoint{
 		Name: "booking", ServerName: "server.test", TLS: peertest.TLSFiles(dir, "portal.test"),
+		Peer: rpcclient.Target{Target: "127.0.0.1:8445", TimeoutMillis: 601},
+	}
+	dest := unary.Destination{
+		Name: endpoint.Name, ServerName: endpoint.ServerName, TLS: endpoint.TLS, Peer: endpoint.Peer,
 		Caller: rpcclient.Caller{ListenOn: cfg.Server.ListenOn, TimeoutMillis: cfg.Server.TimeoutMillis, MaxBytes: cfg.Server.MaxBytes},
-		Peer:   rpcclient.Target{Target: "127.0.0.1:8445", TimeoutMillis: 601},
 	}
 	var (
 		rpcErr     error
@@ -125,24 +129,24 @@ func TestBookingPortalValidation(t *testing.T) {
 	}
 	defer conn.Close()
 	for _, tc := range []struct{ incoming, rpc int64 }{{650, 601}, {2000, 600}, {1000, 951}} {
-		invalid, peer := cfg, dest
+		invalid, peer := cfg, endpoint
 		invalid.Server.TimeoutMillis = tc.incoming
 		peer.Peer.TimeoutMillis = tc.rpc
-		err := profile.Run(t.Context(), invalid, unary.ExchangeConfig{}, peer)
+		err := profile.Run(t.Context(), invalid, delegatedportal.ExchangeConfig{}, peer)
 		if detail, ok := configerr.Details(err); !ok || detail.Field != "TimeoutMillis" {
 			t.Fatalf("invalid timeout %+v gave %v", tc, err)
 		}
 	}
 	boundary := cfg
 	boundary.Server.TimeoutMillis = 651
-	if err := profile.Run(t.Context(), boundary, unary.ExchangeConfig{}, dest); !errors.Is(err, identity.ErrConfig) {
+	if err := profile.Run(t.Context(), boundary, delegatedportal.ExchangeConfig{}, endpoint); !errors.Is(err, identity.ErrConfig) {
 		t.Fatalf("valid timeouts rejected before checking credentials: %v", err)
 	}
 	secret := filepath.Join(t.TempDir(), "private-path")
 	if err := os.WriteFile(secret, []byte("private-secret\nsecond"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	failure := profile.Run(t.Context(), boundary, unary.ExchangeConfig{ClientSecretFile: secret}, dest)
+	failure := profile.Run(t.Context(), boundary, delegatedportal.ExchangeConfig{ClientSecretFile: secret}, endpoint)
 	if detail, ok := configerr.Details(failure); !ok || detail.Field != "ClientSecretFile" || detail.Reason != string(configerr.Invalid) || strings.Contains(failure.Error(), "private-") {
 		t.Fatalf("invalid secret or unredacted diagnostic: %v", failure)
 	}
