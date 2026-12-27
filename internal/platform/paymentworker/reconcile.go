@@ -14,15 +14,28 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-func Reconcile(ctx context.Context, pool *pgxpool.Pool, job *river.Job[payenqueue.ReconcileArgs], onSettled OnSettledTx, status func(context.Context, string) (ChargeResult, bool, error), verifyTx func(context.Context, pgx.Tx) error) error {
+type Observation[T any] struct {
+	Result ChargeResult
+	Proof  T
+}
+
+func Reconcile[T any](ctx context.Context, pool *pgxpool.Pool, job *river.Job[payenqueue.ReconcileArgs], onSettled OnSettledTx, status func(context.Context, string) (Observation[T], bool, error), verifyTx func(context.Context, pgx.Tx, T) error) error {
 	if pool == nil || job == nil || onSettled == nil || status == nil || verifyTx == nil {
 		return jobs.ErrRegistry
 	}
-	s := settlement{pool: pool, onSettledTx: onSettled, status: status, callTimeout: defaultCallTimeout, verifyTx: verifyTx}
-	return s.reconcile(ctx, job)
+	s := settlement{pool: pool, onSettledTx: onSettled, callTimeout: defaultCallTimeout}
+	return reconcilePayment(ctx, s, job, status, verifyTx)
 }
 
 func (s settlement) reconcile(ctx context.Context, job *river.Job[payenqueue.ReconcileArgs]) error {
+	status := func(ctx context.Context, id string) (Observation[struct{}], bool, error) {
+		res, found, err := s.status(ctx, id)
+		return Observation[struct{}]{Result: res}, found, err
+	}
+	return reconcilePayment(ctx, s, job, status, nil)
+}
+
+func reconcilePayment[T any](ctx context.Context, s settlement, job *river.Job[payenqueue.ReconcileArgs], status func(context.Context, string) (Observation[T], bool, error), verifyTx func(context.Context, pgx.Tx, T) error) error {
 	id := job.Args.PaymentID
 	if id != "" && !strict.ValidUUID(id) {
 		return river.JobCancel(ErrRejected)
@@ -34,11 +47,17 @@ func (s settlement) reconcile(ctx context.Context, job *river.Job[payenqueue.Rec
 	if err != nil {
 		return err
 	}
-	res, found, err := s.inquire(ctx, id)
+	obs, found, err := inquire(ctx, s.callTimeout, id, status)
 	if err != nil || !found {
 		return river.JobCancel(ErrUnconfirmed)
 	}
-	return s.persist(ctx, id, res, alreadyCountedInquiryWrite(), nil)
+	write := alreadyCountedInquiryWrite()
+	if verifyTx != nil {
+		write.verifyTx = func(ctx context.Context, tx pgx.Tx) error {
+			return verifyTx(ctx, tx, obs.Proof)
+		}
+	}
+	return s.persist(ctx, id, obs.Result, write, nil)
 }
 
 func (s settlement) beginReviewInquiry(ctx context.Context, args payenqueue.ReconcileArgs) (string, error) {

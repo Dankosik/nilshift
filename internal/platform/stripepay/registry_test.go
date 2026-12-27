@@ -1,11 +1,14 @@
 package stripepay_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/stripenotice"
 	"example.com/backend/internal/platform/stripepay"
 	"example.com/backend/internal/platform/webhook/stripe"
 )
@@ -14,20 +17,31 @@ func TestPrepareRestrictedKeysBeforeDatabase(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "credential")
 	writer := stripepay.WorkerCommand(nil)
 	reader := stripepay.ReconcileCommand(nil)
+	notice := stripenotice.Command(nil)
 	execute := stripepay.WorkerConfig{AccountID: "acct_shop", WriteKeyFile: file}
 	inquire := stripepay.ReconcileConfig{AccountID: "acct_shop", ReadKeyFile: file}
-	for _, key := range []string{"rk_live_denied", "sk_test_excessive", "rk_test_valid"} {
+	for _, key := range []string{"rk_test_valid", "rk_live_denied", "sk_test_excessive"} {
 		if err := os.WriteFile(file, []byte(key), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		for _, err := range []error{writer.Prepare(t.Context(), &execute, nil), reader.Prepare(t.Context(), &inquire, nil)} {
-			if key == "rk_test_valid" {
-				if err != nil {
-					t.Fatal(err)
+		for _, check := range []struct {
+			name    string
+			prepare func(context.Context) (jobs.Assemble, error)
+		}{
+			{"writer", func(ctx context.Context) (jobs.Assemble, error) { return writer.Prepare(ctx, execute, nil) }},
+			{"reconcile", func(ctx context.Context) (jobs.Assemble, error) { return reader.Prepare(ctx, inquire, nil) }},
+			{"notice", func(ctx context.Context) (jobs.Assemble, error) { return notice.Prepare(ctx, inquire, nil) }},
+		} {
+			t.Run(key+"/"+check.name, func(t *testing.T) {
+				assemble, err := check.prepare(t.Context())
+				if key == "rk_test_valid" {
+					if err != nil || assemble == nil {
+						t.Fatalf("expected prepared assembly: %v", err)
+					}
+				} else if assemble != nil || !errors.Is(err, stripe.ErrConfig) {
+					t.Errorf("wrong preparation result: %v", err)
 				}
-			} else if !errors.Is(err, stripe.ErrConfig) {
-				t.Errorf("wrong preparation error: %v", err)
-			}
+			})
 		}
 	}
 }

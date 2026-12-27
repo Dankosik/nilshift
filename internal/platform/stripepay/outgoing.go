@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -94,7 +93,7 @@ func (e executor) claim(ctx context.Context, job *river.Job[payenqueue.StripeArg
 		err := tx.QueryRow(ctx, `SELECT p.amount_minor,p.currency,p.pay_by,p.status,COALESCE(p.payment_token,''),
             p.last_error_code IS NOT DISTINCT FROM $3
             FROM app.payments p JOIN app.stripe_profile s ON s.account_id=p.stripe_account
-            WHERE p.payment_id=$1 AND s.account_id=$2 AND NOT s.live_mode AND current_database()='paystripe'
+            WHERE p.payment_id=$1 AND s.account_id=$2 AND NOT s.live_mode AND current_database()='`+paymentstate.StripeOwner+`'
             FOR UPDATE OF p`, d.PaymentID, d.AccountID, paymentstate.ReviewCode).Scan(&d.AmountMinor, &d.Currency, &d.payBy, &status, &token, &review)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return river.JobCancel(payworker.ErrRejected)
@@ -197,9 +196,9 @@ func (e executor) create(ctx context.Context, d dispatch) error {
 	if json.Unmarshal(intent.LastResponse.RawJSON, &proof) != nil || proof.Live == nil || proof.Received == nil || !stripehook.ValidPaymentIntentID(intent.ID) {
 		return payworker.ErrUnconfirmed
 	}
-	if *proof.Live || *proof.Received != 0 || intent.Object != "payment_intent" || intent.Amount != d.AmountMinor ||
-		string(intent.Currency) != strings.ToLower(d.Currency) || intent.Status != stripe.PaymentIntentStatusRequiresPaymentMethod ||
-		intent.CaptureMethod != "automatic" || intent.ConfirmationMethod != "manual" || intent.LatestCharge != nil || intent.PaymentMethod != nil {
+	if *proof.Live || *proof.Received != 0 || intent.Object != "payment_intent" ||
+		!stripeclient.MatchesCreateParams(intent, d.AmountMinor, d.Currency) || intent.Status != stripe.PaymentIntentStatusRequiresPaymentMethod ||
+		intent.LatestCharge != nil || intent.PaymentMethod != nil {
 		return ErrBindingConflict
 	}
 	return postgres.Transact(ctx, e.pool, func(tx pgx.Tx) error {

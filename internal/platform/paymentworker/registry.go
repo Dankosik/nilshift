@@ -13,7 +13,6 @@ import (
 	"example.com/backend/internal/platform/outbox/record"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/webhook/ingest"
 )
 
 func ResolveMaxWorkers(configured int) (int, error) {
@@ -106,16 +105,10 @@ func (p Profile) settlement() (OnSettledTx, error) {
 
 func Complete(r *jobs.Registry) *jobs.Registry {
 	jobs.Know[payenqueue.Args](r, payenqueue.Queue)
-	return completeReconciliation(r)
+	return CompleteReconciliation(r)
 }
 
-func CompleteStripe(r *jobs.Registry) *jobs.Registry {
-	jobs.Know[payenqueue.StripeArgs](r, payenqueue.StripeQueue)
-	jobs.Know[ingest.Args](r, ingest.Queue)
-	return completeReconciliation(r)
-}
-
-func completeReconciliation(r *jobs.Registry) *jobs.Registry {
+func CompleteReconciliation(r *jobs.Registry) *jobs.Registry {
 	jobs.Know[payenqueue.ReconcileArgs](r, payenqueue.Queue)
 	jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
 	return r

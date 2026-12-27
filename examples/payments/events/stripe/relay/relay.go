@@ -7,6 +7,7 @@ import (
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
+	"example.com/backend/internal/platform/stripepay/maintenance"
 )
 
 func Runner() relay.Runner {
@@ -19,7 +20,7 @@ func Runner() relay.Runner {
 			r := jobs.NewRegistry()
 
 			jobs.Register(r, outbox.Queue, 1, w)
-			return payworker.CompleteStripe(r)
+			return maintenance.Complete(r)
 		},
 	}
 }

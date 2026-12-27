@@ -25,11 +25,7 @@ func NewReader(ctx context.Context, source stripehook.Source, readKeyFile string
 	if err != nil {
 		return nil, err
 	}
-	client, err := key.Open(ctx, source.AccountID, transport)
-	if err != nil {
-		return nil, err
-	}
-	return &Reader{client: client, accountID: source.AccountID}, nil
+	return openReader(ctx, key, source.AccountID, transport, nil)
 }
 
 func (r *Reader) CloseIdleConnections() { r.client.CloseIdleConnections() }

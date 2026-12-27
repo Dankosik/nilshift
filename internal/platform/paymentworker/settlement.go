@@ -23,7 +23,6 @@ type settlement struct {
 	pool        *pgxpool.Pool
 	onSettledTx OnSettledTx
 	status      func(context.Context, string) (ChargeResult, bool, error)
-	verifyTx    func(context.Context, pgx.Tx) error
 	callTimeout time.Duration
 	bridge      bool
 }
@@ -36,9 +35,13 @@ func (w *Worker) settlement() settlement {
 }
 
 func (s settlement) inquire(ctx context.Context, paymentID string) (ChargeResult, bool, error) {
-	callCtx, cancel := context.WithTimeout(ctx, s.callTimeout)
+	return inquire(ctx, s.callTimeout, paymentID, s.status)
+}
+
+func inquire[T any](ctx context.Context, timeout time.Duration, paymentID string, status func(context.Context, string) (T, bool, error)) (T, bool, error) {
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return s.status(callCtx, paymentID)
+	return status(callCtx, paymentID)
 }
 
 type settlementWrite struct {
@@ -47,6 +50,7 @@ type settlementWrite struct {
 	jobID            *int64
 	preSendSnapshot  dispatchSnapshot
 	bridge           bool
+	verifyTx         func(context.Context, pgx.Tx) error
 }
 
 func providerWrite(kind attemptKind) settlementWrite {
@@ -66,8 +70,8 @@ func (s settlement) persist(ctx context.Context, id string, res ChargeResult, wr
 	}
 	var decision Decision
 	err := postgres.Transact(persistCtx, s.pool, func(tx pgx.Tx) error {
-		if s.verifyTx != nil {
-			if err := s.verifyTx(persistCtx, tx); err != nil {
+		if write.verifyTx != nil {
+			if err := write.verifyTx(persistCtx, tx); err != nil {
 				return err
 			}
 		}

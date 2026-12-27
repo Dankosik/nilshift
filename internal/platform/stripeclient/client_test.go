@@ -21,6 +21,7 @@ import (
 func TestScopedTestKeys(t *testing.T) {
 	ctx := t.Context()
 	id := uuid.NewV7().String()
+	otherID := uuid.NewV7().String()
 	var calls atomic.Int32
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "api.stripe.com" || r.TLS == nil {
@@ -31,8 +32,27 @@ func TestScopedTestKeys(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"object":"account","id":"acct_shop"}`)
 		case "GET /v1/payment_intents/pi_order":
 			_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_order"}`)
-		case "POST /v1/payment_intents", "POST /v1/payment_intents/pi_order/confirm":
-			if r.Header.Get("Authorization") != "Bearer rk_test_writer" || r.Header.Get("Idempotency-Key") == "" {
+		case "POST /v1/payment_intents":
+			amount := r.FormValue("amount")
+			paymentID := id
+			if amount == "1201" {
+				paymentID = otherID
+			}
+			if r.Header.Get("Authorization") != "Bearer rk_test_writer" || r.Header.Get("Idempotency-Key") != "create:"+paymentID {
+				t.Error("request without write permission or key")
+			}
+			calls.Add(1)
+			if r.FormValue("currency") != "usd" || r.FormValue("confirmation_method") != "manual" ||
+				r.FormValue("capture_method") != "automatic" || r.FormValue("confirm") != "false" || r.FormValue("allowed_payment_method_types[0]") != "card" {
+				t.Error("unexpected create parameters")
+			}
+			if amount == "1201" {
+				_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_order","amount":1201,"currency":"usd","capture_method":"manual","confirmation_method":"manual"}`)
+				return
+			}
+			panic(http.ErrAbortHandler)
+		case "POST /v1/payment_intents/pi_order/confirm":
+			if r.Header.Get("Authorization") != "Bearer rk_test_writer" || r.Header.Get("Idempotency-Key") != "confirm:"+id {
 				t.Error("request without write permission or key")
 			}
 			calls.Add(1)
@@ -83,11 +103,20 @@ func TestScopedTestKeys(t *testing.T) {
 		if _, err := client.Create(ctx, id, 1200, "USD"); !errors.Is(err, want) {
 			t.Fatalf("create: %v", err)
 		}
+		if writer {
+			intent, err := client.Create(ctx, otherID, 1201, "USD")
+			if err != nil || intent == nil || intent.ID != "pi_order" {
+				t.Fatalf("create failed to return provider response: %v", err)
+			}
+			if stripeclient.MatchesCreateParams(intent, 1201, "USD") {
+				t.Fatal("mismatched capture method accepted")
+			}
+		}
 		if _, err := client.Confirm(ctx, id, "pi_order"); !errors.Is(err, want) {
 			t.Fatalf("confirm: %v", err)
 		}
 	}
-	if calls.Load() != 2 {
+	if calls.Load() != 3 {
 		t.Fatalf("POST count= %d", calls.Load())
 	}
 }

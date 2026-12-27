@@ -135,16 +135,26 @@ func (c *Client) Create(ctx context.Context, paymentID string, amount int64, cur
 	if c == nil || !c.write || !strict.ValidUUID(paymentID) || amount <= 0 || currency == "" {
 		return nil, ErrAccount
 	}
-	params := &stripe.PaymentIntentCreateParams{
-		Amount: &amount, Currency: new(strings.ToLower(currency)),
-		Confirm: new(false), ConfirmationMethod: new("manual"), CaptureMethod: new("automatic"), AllowedPaymentMethodTypes: []*string{new("card")},
-	}
+	params := createParams(amount, currency)
 	params.SetIdempotencyKey("create:" + paymentID)
 	intent, err := c.sdk.V1PaymentIntents.Create(ctx, params)
 	if err != nil {
 		return nil, ErrUnavailable
 	}
 	return intent, nil
+}
+
+func createParams(amount int64, currency string) *stripe.PaymentIntentCreateParams {
+	return &stripe.PaymentIntentCreateParams{
+		Amount: &amount, Currency: new(strings.ToLower(currency)),
+		Confirm: new(false), ConfirmationMethod: new("manual"), CaptureMethod: new("automatic"), AllowedPaymentMethodTypes: []*string{new("card")},
+	}
+}
+
+func MatchesCreateParams(intent *stripe.PaymentIntent, amount int64, currency string) bool {
+	params := createParams(amount, currency)
+	return intent.Amount == *params.Amount && string(intent.Currency) == *params.Currency &&
+		string(intent.ConfirmationMethod) == *params.ConfirmationMethod && string(intent.CaptureMethod) == *params.CaptureMethod
 }
 
 func (c *Client) Confirm(ctx context.Context, paymentID, intentID string) (*stripe.PaymentIntent, error) {
