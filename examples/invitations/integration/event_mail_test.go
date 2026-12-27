@@ -158,15 +158,8 @@ func newEventMailSuite(t *testing.T) *eventMailSuite {
 		publisher:      connect(t, brokerSrv, broker.Publisher),
 		recovery:       connect(t, brokerSrv, broker.Recovery),
 		resendClient:   resendClient,
-		mailRunner: runner.Subscriber{
-			Owner:       "mail",
-			ServiceName: "mail-subscriber",
-			Stream:      contract.Stream,
-			Subject:     contract.Created.Subject,
-			CheckAccess: mailsub.CheckAccess,
-			Apply:       func(string) (inbox.Handler, error) { return mailsub.NewApply() },
-		},
-		generation: uuid.New().String(),
+		mailRunner:     mailsub.Runner(),
+		generation:     uuid.New().String(),
 	}
 
 	s.rpcServer = s.startMailRPC(t)
@@ -382,7 +375,7 @@ func (s *eventMailSuite) testSchemaAndBoundaryAccess(t *testing.T) {
 		defer cancel()
 		_, _ = s.mailAdmin.Exec(cleanCtx, "GRANT SELECT ON app.mail_deliveries TO mail_worker")
 	}()
-	if err := s.mailRunner.Run(ctx, s.mailRunnerConfig()); !errors.Is(err, mailsub.ErrAccess) {
+	if err := s.mailRunner.Run(ctx, s.mailRunnerConfig()); !errors.Is(err, inbox.ErrAccess) {
 		t.Fatalf("subscriber without SELECT on mail_deliveries returned %v, want ErrAccess", err)
 	}
 	if err := mailwkr.Run(ctx, s.mailWorkerPool, s.resendClient, s.sourceClient, 1, 1500*time.Millisecond, 2*time.Second); !errors.Is(err, jobs.ErrAccess) {
@@ -433,10 +426,12 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 		LogicalConsumer: "mail.invitation_created", Stream: contract.Stream, Generation: s.generation, Sequence: happySeq,
 		Message: event.Message{Subject: rawHappy.Subject, Header: rawHappy.Header, Data: rawHappy.Data},
 	}
+	deliveries, err := mailsub.New()
+	check(t, err)
 	check(t, pgx.BeginFunc(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
-		ok, err := mailsub.Match(ctx, tx, happyDelivery)
+		ok, err := deliveries.Match(ctx, tx, happyDelivery)
 		if err != nil || !ok {
-			t.Fatalf("mailsub.Match pending = (%v, %v), want (true, nil)", ok, err)
+			t.Fatalf("deliveries.Match pending = (%v, %v), want (true, nil)", ok, err)
 		}
 		return nil
 	}))
@@ -446,26 +441,26 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 	unappliedMsg, err := contract.EncodeCreated(unappliedEvt.String(), unappliedInv, time.Now())
 	check(t, err)
 	check(t, pgx.BeginFunc(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
-		ok, err := mailsub.Match(ctx, tx, inbox.Delivery{
+		ok, err := deliveries.Match(ctx, tx, inbox.Delivery{
 			LogicalConsumer: "mail.invitation_created", Stream: contract.Stream, Generation: s.generation, Sequence: 99,
 			Message: unappliedMsg,
 		})
 		if err != nil || ok {
-			t.Fatalf("mailsub.Match unapplied = (%v, %v), want (false, nil)", ok, err)
+			t.Fatalf("deliveries.Match unapplied = (%v, %v), want (false, nil)", ok, err)
 		}
-		if _, err := mailsub.Match(ctx, tx, inbox.Delivery{
+		if _, err := deliveries.Match(ctx, tx, inbox.Delivery{
 			LogicalConsumer: "mail.invitation_created", Stream: contract.Stream, Generation: s.generation, Sequence: 99,
 			Message: event.Message{Subject: contract.Created.Subject, Data: []byte{0xff}},
 		}); !errors.Is(err, event.ErrInvalid) {
-			t.Fatalf("mailsub.Match invalid = %v, want event.ErrInvalid", err)
+			t.Fatalf("deliveries.Match invalid = %v, want event.ErrInvalid", err)
 		}
 		mismatchHdr := nats.Header(http.Header(rawHappy.Header).Clone())
 		mismatchHdr["ce-subject"] = []string{unappliedInv}
-		if _, err := mailsub.Match(ctx, tx, inbox.Delivery{
+		if _, err := deliveries.Match(ctx, tx, inbox.Delivery{
 			LogicalConsumer: "mail.invitation_created", Stream: contract.Stream, Generation: s.generation, Sequence: happySeq,
 			Message: event.Message{Subject: rawHappy.Subject, Header: mismatchHdr, Data: unappliedMsg.Data},
 		}); !errors.Is(err, inbox.ErrConflict) {
-			t.Fatalf("mailsub.Match inbox conflict = %v, want inbox.ErrConflict", err)
+			t.Fatalf("deliveries.Match inbox conflict = %v, want inbox.ErrConflict", err)
 		}
 		return nil
 	}))
@@ -482,10 +477,10 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 		check(t, err)
 		_, err = tx.Exec(ctx, tc.sql, happyID)
 		check(t, err)
-		ok, matchErr := mailsub.Match(ctx, tx, happyDelivery)
+		ok, matchErr := deliveries.Match(ctx, tx, happyDelivery)
 		check(t, tx.Rollback(ctx))
 		if ok || !errors.Is(matchErr, tc.want) {
-			t.Fatalf("mailsub.Match %s = (%v, %v), want (false, %v)", tc.name, ok, matchErr, tc.want)
+			t.Fatalf("deliveries.Match %s = (%v, %v), want (false, %v)", tc.name, ok, matchErr, tc.want)
 		}
 	}
 
@@ -596,9 +591,9 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 		t.Fatal("replay contacted the provider again")
 	}
 	check(t, pgx.BeginFunc(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
-		ok, err := mailsub.Match(ctx, tx, happyDelivery)
+		ok, err := deliveries.Match(ctx, tx, happyDelivery)
 		if err != nil || !ok {
-			t.Fatalf("mailsub.Match sent = (%v, %v), want (true, nil)", ok, err)
+			t.Fatalf("deliveries.Match sent = (%v, %v), want (true, nil)", ok, err)
 		}
 		return nil
 	}))

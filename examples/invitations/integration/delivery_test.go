@@ -16,11 +16,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/examples/invitations"
-	"example.com/backend/examples/invitations/internal/notice"
 	"example.com/backend/examples/invitations/jobs"
 	"example.com/backend/examples/invitations/jobs/delivery"
 	"example.com/backend/examples/invitations/jobs/deliveryschema"
 	"example.com/backend/examples/invitations/jobs/resendhook"
+	"example.com/backend/examples/invitations/notice"
 	"example.com/backend/internal/platform/mail/migrate"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"

@@ -92,7 +92,7 @@ func invitationPlatform() []string {
 func (l *lab) copyInvitations(t *testing.T, profile string) {
 	t.Helper()
 	platform := invitationPlatform()
-	product := []string{"api", "cmd", "internal", "migrations"}
+	product := []string{"api", "cmd", "internal", "notice", "migrations"}
 	files := []string{"migrations.go", "verify.sql"}
 	switch profile {
 	case "jobs":

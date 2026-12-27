@@ -24,9 +24,9 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	invapi "example.com/backend/examples/invitations/internal/api"
-	"example.com/backend/examples/invitations/internal/notice"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/examples/invitations/jobs/producer"
+	"example.com/backend/examples/invitations/notice"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/proc"

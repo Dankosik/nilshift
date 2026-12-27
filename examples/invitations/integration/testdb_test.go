@@ -26,8 +26,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations"
-	"example.com/backend/examples/invitations/internal/notice"
 	"example.com/backend/examples/invitations/internal/svc"
+	"example.com/backend/examples/invitations/notice"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/postgres"
