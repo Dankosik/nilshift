@@ -609,7 +609,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 
 func copyBookingJobs(t *testing.T, root, dir string) {
 	t.Helper()
-	for _, pkg := range []string{"jobs", "mail", "mailjob", "worker", "peer", "delegation"} {
+	for _, pkg := range []string{"httpclient", "jobs", "mail", "mailjob", "worker", "peer", "delegation"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	for _, pkg := range []string{"jobs", "rpc"} {
