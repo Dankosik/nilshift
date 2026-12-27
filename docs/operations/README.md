@@ -132,7 +132,7 @@ Configure mail providers with a lowercase DNS name or a canonical destination IP
 
 Mail concurrency applies per worker process. Account for all replicas when sizing database pools and planning provider capacity. Enforce shared sending quotas separately because a concurrency limit cannot bound requests per second.
 
-For [transactional email](../building-a-service.md#send-transactional-email), check worker compatibility before enabling a new template version. Keep every version needed by queued work when rolling back. The delivery deadline bounds an in-flight call even when the source supplies no additional expiry. A relay may have accepted the message before the call timed out.
+For [transactional email](../building-a-service.md#send-transactional-email), check worker compatibility before enabling a new template version. Keep every version needed by queued work when rolling back. The delivery deadline bounds the send context even when the source supplies no additional expiry. SMTP greeting and authentication can still wait for the configured transport timeout. The client checks the context again before submitting the message.
 
 `sent` records acceptance by the provider or SMTP relay. Only independent delivery evidence can establish what reached the recipient. The provider can accept mail before the worker receives the reply or commits its receipt. A pending, failed or cancelled row can therefore coexist with an accepted message. The attempt counter measures locally recorded outcomes, including preparation failures, and can miss a crash after submission.
 

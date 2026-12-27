@@ -203,6 +203,10 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 			d.Message, err = contract.EncodeCreated(eventID, id, time.Now())
 			check(t, err)
 			d.Sequence = 100 + uint64(i)
+			d.Final = false
+			if err := inbox.Process(ctx, pool, d, deliveries.Handler()); err == nil || errors.Is(err, inbox.ErrQuarantined) || errors.Is(err, inbox.ErrUncertain) {
+				t.Fatalf("new event with %s job should retry: %v", state, err)
+			}
 			d.Final = true
 			if err := inbox.Process(ctx, pool, d, deliveries.Handler()); !errors.Is(err, inbox.ErrQuarantined) {
 				t.Fatalf("new event reused %s job: %v", state, err)

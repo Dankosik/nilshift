@@ -491,9 +491,13 @@ func TestPlatformSnapshots(t *testing.T) {
 		}
 		sql(t, admin, "REVOKE "+drift+" FROM service_app")
 	}
+	sql(t, admin, "ALTER TABLE app.mail_deliveries ADD COLUMN extra text DEFAULT 'existing'")
+	sql(t, admin, "ALTER TABLE app.mail_deliveries ALTER COLUMN extra DROP DEFAULT")
 	for _, drift := range []struct{ breakSQL, repairSQL string }{
+		{"ALTER TABLE app.mail_deliveries ALTER COLUMN extra SET NOT NULL", "ALTER TABLE app.mail_deliveries ALTER COLUMN extra DROP NOT NULL"},
 		{"ALTER TABLE app.mail_deliveries DROP CONSTRAINT mail_deliveries_delivery_key_key", "ALTER TABLE app.mail_deliveries ADD UNIQUE (delivery_key)"},
 		{"ALTER TABLE app.mail_deliveries DROP CONSTRAINT mail_deliveries_pkey", "ALTER TABLE app.mail_deliveries ADD PRIMARY KEY (delivery_id)"},
+		{"ALTER TABLE app.mail_deliveries ALTER COLUMN send_by TYPE timestamptz(0)", "ALTER TABLE app.mail_deliveries ALTER COLUMN send_by TYPE timestamptz"},
 		{"ALTER TABLE app.mail_deliveries ALTER COLUMN status SET DEFAULT 'failed'", "ALTER TABLE app.mail_deliveries ALTER COLUMN status SET DEFAULT 'pending'"},
 		{"ALTER TABLE app.mail_deliveries ALTER COLUMN source_kind DROP NOT NULL", "ALTER TABLE app.mail_deliveries ALTER COLUMN source_kind SET NOT NULL"},
 		{"ALTER TABLE app.mail_deliveries ALTER COLUMN river_job_id TYPE text", "ALTER TABLE app.mail_deliveries ALTER COLUMN river_job_id TYPE bigint USING river_job_id::bigint"},

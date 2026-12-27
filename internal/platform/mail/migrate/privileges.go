@@ -26,6 +26,7 @@ SELECT NOT EXISTS (
         AND a.attname=r.name AND NOT a.attisdropped
     LEFT JOIN pg_catalog.pg_attrdef ON adrelid=a.attrelid AND adnum=a.attnum
     WHERE a.atttypid IS DISTINCT FROM r.typ::regtype OR a.attnotnull <> r.mandatory
+        OR (r.name='send_by' AND a.atttypmod NOT IN (-1, 6))
         OR (r.name='status' AND pg_get_expr(adbin,adrelid) IS DISTINCT FROM $$'pending'::text$$)
         OR (r.name='attempt_count' AND pg_get_expr(adbin,adrelid) IS DISTINCT FROM '0')
         OR (r.name='created_at' AND adbin IS NULL))
@@ -36,6 +37,7 @@ AND EXISTS (SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid='app.mail_deliveries'::regclass AND contype='u' AND convalidated AND NOT condeferrable
         AND pg_get_constraintdef(oid)='UNIQUE (delivery_key)')
 AND bool_or(worker) AND bool_or(NOT app_enqueue OR NOT worker) AND bool_and(scoped
+    AND (NOT attnotnull OR atthasdef OR attidentity<>'' OR attname IN (SELECT name FROM required))
     AND has_table_privilege(login, attrelid, 'SELECT') = worker
     AND NOT has_table_privilege(login, attrelid, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
     AND NOT has_column_privilege(login, attrelid, attnum, 'REFERENCES')

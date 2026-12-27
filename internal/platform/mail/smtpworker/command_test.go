@@ -29,7 +29,7 @@ func TestLocalRejectsInvalidSetupBeforePool(t *testing.T) {
 	}{
 		{"missing_access", smtpworker.Local{PrepareTx: local.PrepareTx}, smtpworker.Config{}, jobs.ErrRegistry},
 		{"missing_source", smtpworker.Local{CheckAccess: local.CheckAccess}, smtpworker.Config{}, jobs.ErrRegistry},
-		{"workers", local, smtpworker.Config{MaxWorkers: -1}, jobs.ErrConfig},
+		{"workers", local, smtpworker.Config{MaxWorkers: -1, SMTP: smtp.Config{Host: "relay.example.test", From: "sender@example.test"}}, jobs.ErrConfig},
 		{"smtp", local, smtpworker.Config{}, smtp.ErrConfig},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

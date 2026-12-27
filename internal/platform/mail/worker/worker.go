@@ -138,14 +138,14 @@ type readyDelivery struct {
 }
 
 func (r readyDelivery) deadlineForSend(now time.Time, timeout time.Duration) (time.Time, bool) {
-	if r.expiredAt(now) {
-		return time.Time{}, false
-	}
 	remaining := min(cmp.Or(timeout, mail.DefaultSendTimeout), r.localSendBy.Sub(now))
 	if limit := r.prepared.sourceSendDeadline; !limit.IsZero() {
 		remaining = min(remaining, limit.Sub(now))
 	}
-	return now.Add(remaining), remaining > 0
+	if remaining <= 0 {
+		return time.Time{}, false
+	}
+	return now.Add(remaining), true
 }
 
 func (w *Worker) prepareOrFinishAttempt(ctx context.Context, job *river.Job[mailenqueue.Args]) (*readyDelivery, error) {
