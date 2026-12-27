@@ -145,13 +145,11 @@ func serveBookingRPCChild(t *testing.T) {
 	trust := loadBookingTrust(t, os.Getenv("TEST_BKG_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
 	defer trust.Close()
 
-	server, closeResources, err := bookingrpc.NewServer(ctx, bookingRPCConfig(dir, os.Getenv("TEST_BKG_LISTEN")), trust, pool)
+	run, err := bookingrpc.NewServer(ctx, bookingRPCConfig(dir, os.Getenv("TEST_BKG_LISTEN")), trust, pool)
 	check(t, err)
-	defer closeResources()
-	defer server.Stop()
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	check(t, server.Serve(runCtx))
+	check(t, run(runCtx))
 }
 
 func bookingRPCConfig(dir, listen string) bookingrpc.ServerConfig {

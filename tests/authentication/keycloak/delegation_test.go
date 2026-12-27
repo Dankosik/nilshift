@@ -92,7 +92,7 @@ func serveKCBookingRPC(t *testing.T) {
 	trust := loadKCTrust(t, os.Getenv("TEST_KC_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
 	defer trust.Close()
 
-	server, closeResources, err := bookingrpc.NewServer(ctx, bookingrpc.ServerConfig{
+	run, err := bookingrpc.NewServer(ctx, bookingrpc.ServerConfig{
 		Server: service.Server{
 			ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 3000,
 			MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
@@ -122,11 +122,9 @@ func serveKCBookingRPC(t *testing.T) {
 		},
 	}, trust, pool)
 	check(t, err)
-	defer closeResources()
-	defer server.Stop()
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	check(t, server.Serve(runCtx))
+	check(t, run(runCtx))
 }
 
 func serveKCPortal(t *testing.T) {

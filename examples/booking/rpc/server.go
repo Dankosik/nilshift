@@ -3,6 +3,8 @@ package bookingrpc
 import (
 	"context"
 	"errors"
+	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -38,25 +40,35 @@ type Handler struct {
 	reservations svc.Reservations
 }
 
-func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, pool *pgxpool.Pool) (server *peer.Server, closeResources func(), err error) {
+func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, pool *pgxpool.Pool) (func(context.Context) error, error) {
 	if err := cfg.Server.Validate(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := svc.Writes().ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	guard, err := delegation.NewServer(trust, delegation.ServerConfig{
 		Audience: cfg.Audience,
 		Peers:    cfg.Peers,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := guard.Ready(ctx); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	handler := new(Handler)
-	resources, err := proc.Assemble(func(extra *proc.Scope) error {
+	var resources *proc.Resources
+	var deadline time.Time
+	server, err := peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), func(g *grpc.Server) {
+		bookingv1.RegisterBookingServiceServer(g, handler)
+	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
+		return guard.Ready(ctx) == nil && resources.CheckAccess(ctx) == nil
+	}), peer.WithDrain(func(end time.Time) { deadline = end; resources.Stop() }))
+	if err != nil {
+		return nil, err
+	}
+	resources, err = proc.Assemble(func(extra *proc.Scope) error {
 		reservations, err := svc.NewReservations(extra, pool, cfg.Delivery)
 		if err != nil {
 			return err
@@ -70,20 +82,29 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, poo
 	if err == nil {
 		err = resources.CheckAccess(ctx)
 	}
-	if err != nil {
-		resources.Close()
-		return nil, nil, err
+	cleanup := func(ctx context.Context, err error) error {
+		end := time.Now().Add(time.Second)
+		if !deadline.IsZero() && deadline.Before(end) {
+			end = deadline
+		}
+		closeCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
+		defer cancel()
+		return errors.Join(err, resources.Close(closeCtx))
 	}
-	server, err = peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), func(g *grpc.Server) {
-		bookingv1.RegisterBookingServiceServer(g, handler)
-	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
-		return guard.Ready(ctx) == nil && resources.CheckAccess(ctx) == nil
-	}))
 	if err != nil {
-		resources.Close()
-		return nil, nil, err
+		return nil, cleanup(ctx, err)
 	}
-	return server, resources.Close, nil
+	var started atomic.Bool
+	return func(ctx context.Context) error {
+		if !started.CompareAndSwap(false, true) {
+			return proc.ErrRegistration
+		}
+		err := server.Serve(ctx)
+		if errors.Is(err, peer.ErrDrainTimeout) {
+			return err
+		}
+		return cleanup(ctx, err)
+	}, nil
 }
 
 func (h *Handler) authorizeStaff(ctx context.Context, required []string) (svc.Staff, error) {

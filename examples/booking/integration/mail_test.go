@@ -536,20 +536,18 @@ func TestBookingHTTPAndRPCMailDelivery(t *testing.T) {
 	for _, timeout := range []int64{500, 600} {
 		short := rpcCfg
 		short.Server.TimeoutMillis = timeout
-		if _, _, err := bookingrpc.NewServer(t.Context(), short, env.trust, env.appPool); err == nil || !strings.Contains(err.Error(), "TimeoutMillis") {
+		if _, err := bookingrpc.NewServer(t.Context(), short, env.trust, env.appPool); err == nil || !strings.Contains(err.Error(), "TimeoutMillis") {
 			t.Errorf("RPC with TimeoutMillis=%d returned %v, want timeout configuration error", timeout, err)
 		}
 	}
 
-	rpcServer, closeResources, err := bookingrpc.NewServer(t.Context(), rpcCfg, env.trust, env.appPool)
+	runRPC, err := bookingrpc.NewServer(t.Context(), rpcCfg, env.trust, env.appPool)
 	check(t, err)
-	t.Cleanup(closeResources)
 	serveCtx, stopServe := context.WithCancel(context.WithoutCancel(t.Context()))
 	rpcDone := make(chan error, 1)
-	go func() { rpcDone <- rpcServer.Serve(serveCtx) }()
+	go func() { rpcDone <- runRPC(serveCtx) }()
 	t.Cleanup(func() {
-		defer stopServe()
-		rpcServer.Stop()
+		stopServe()
 		if err := <-rpcDone; err != nil {
 			t.Errorf("booking RPC serve: %v", err)
 		}
@@ -635,7 +633,7 @@ func TestBookingHTTPAndRPCMailDelivery(t *testing.T) {
 			}
 		})
 		expect(t, env.httpServe, get(t, "/readyz", nil), http.StatusServiceUnavailable)
-		if _, _, err := bookingrpc.NewServer(ctx, rpcCfg, env.trust, env.appPool); !errors.Is(err, postgres.ErrTarget) {
+		if _, err := bookingrpc.NewServer(ctx, rpcCfg, env.trust, env.appPool); !errors.Is(err, postgres.ErrTarget) {
 			t.Fatalf("RPC startup without mail grant = %v, want postgres.ErrTarget", err)
 		}
 		hc, err := healthClient.Check(ctx, &health.HealthCheckRequest{})

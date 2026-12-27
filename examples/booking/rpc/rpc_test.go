@@ -52,7 +52,7 @@ func TestBookingRPCValidation(t *testing.T) {
 		defer noTouchPool.Close()
 
 		trust := bearertest.NewTrustServer(t, http.NotFound)
-		_, _, err = bookingrpc.NewServer(t.Context(), bookingrpc.ServerConfig{
+		_, err = bookingrpc.NewServer(t.Context(), bookingrpc.ServerConfig{
 			Server: service.Server{
 				ListenOn:           "127.0.0.1:8444",
 				TimeoutMillis:      2000,
