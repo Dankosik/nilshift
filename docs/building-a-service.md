@@ -75,6 +75,8 @@ Size for a cold cache across all replicas, including a rolling update. Keep the 
 
 Use one load limit per shared source, even when two views use different keys. Readers may leave independently. The process owns the outstanding work and the shutdown wait. A confirmed change can invalidate a copy while a previous load is still running. That load may refill the old revision. Recheck publication rights before delivery and bypass both sharing and caching when a fresh revision is required.
 
+Use immutable keys and projection values. A struct or array can contain other value types, but a nested pointer, slice or map would let one reader change another's result. Choose a positive cache lifetime in whole milliseconds. Each replica admits and coalesces its own loads.
+
 ### Choose what to limit
 
 **Concurrent work.** The standard HTTP server caps requests in flight. Each admitted request, including a replay, holds a slot until its handler returns. A full or draining server returns 503 before authentication. Readiness also needs a slot. Liveness bypasses admission.
@@ -133,6 +135,8 @@ Keep receipt lookup open when refusing new obligations. Attempt limits or server
 If a required rollout source is unavailable, refuse new work with `503 dependency_unavailable` and keep replay independent of that source.
 
 ### Save a reviewed revision
+
+Give each accepted edit its own identifier. Use it in the notification's delivery key so a later save of the same exhibition creates another obligation. Keep the exhibition identifier for looking up the current recipient. If the letter must describe the original change, retain that version with the accepted edit instead of reading the latest title.
 
 Start with the command runner and its standard receipt when the tenant and caller have stable UUIDs and the product can prepare the result before the change. Include the target, reviewed revision and proposed change in the intent. **Check the revision only in the winning write.** An earlier check could reject a retry that should recover a successful save. The receipt confirms that save. Read the resource again for its current state.
 
