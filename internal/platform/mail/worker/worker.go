@@ -314,7 +314,7 @@ func (w *Worker) handleSendError(ctx context.Context, job *river.Job[mailenqueue
 		switch {
 		case !limit.QuotaResetAt.IsZero():
 			job.Args.RetryAt = resetWake(now, row.dbSendBy, limit)
-			return w.deferSubmission(ctx, job, time.Until(job.Args.RetryAt), new(limit.JobReason()))
+			return w.deferSubmission(ctx, job, 0, limit)
 		case limit.RetryAfter > 0:
 			job.Args.RetryAt = now.Add(min(limit.RetryAfter, remaining))
 			if limit.Kind == mail.RequestRate {
@@ -338,18 +338,27 @@ func resetWake(now, deadline time.Time, limit *mail.RateLimitError) time.Time {
 	return wake.Add(window - rand.N(window/2+1)) //nolint:gosec // G404: non-security retry jitter
 }
 
-func (w *Worker) deferSubmission(ctx context.Context, job *river.Job[mailenqueue.Args], delay time.Duration, code *string) error {
+func (w *Worker) deferSubmission(ctx context.Context, job *river.Job[mailenqueue.Args], delay time.Duration, reset *mail.RateLimitError) error {
+	var code *string
+	if reset != nil {
+		code = new(reset.JobReason())
+	}
 	var attempts int64
 	var deadline, now time.Time
-	err := w.Pool.QueryRow(ctx, `UPDATE app.mail_deliveries
-		SET attempt_count = attempt_count + 1, last_error_code = $3, river_job_id = $2
-		WHERE delivery_id = $1 AND status = 'pending'
-		RETURNING attempt_count, send_by, clock_timestamp()`, job.Args.DeliveryID, job.ID, code).Scan(&attempts, &deadline, &now)
+	err := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `UPDATE app.mail_deliveries
+			SET attempt_count = attempt_count + 1, last_error_code = $3, river_job_id = $2
+			WHERE delivery_id = $1 AND status = 'pending'
+			RETURNING attempt_count, send_by, clock_timestamp()`, job.Args.DeliveryID, job.ID, code).Scan(&attempts, &deadline, &now)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if reset != nil {
+		return river.JobSnooze(max(0, time.Until(resetWake(now, deadline, reset))))
 	}
 	delay = max(delay, time.Second<<min(attempts-1, 4))
 	return river.JobSnooze(max(0, min(delay, deadline.Sub(now))))

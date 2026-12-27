@@ -346,7 +346,7 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 				WHEN $1 THEN d.status='sent' AND d.attempt_count=2 AND d.last_error_code IS NULL
 				WHEN $2 THEN d.status='cancelled' AND d.last_error_code='revoked'
 				WHEN $3 THEN d.status='cancelled' AND d.last_error_code='expired'
-			END) FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
+			END IS TRUE) FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
 			WHERE d.delivery_id IN ($1,$2,$3)`, daily, monthly, held)
 		if mailSrv.callsFor(daily) != 2 || mailSrv.callsFor(monthly) != 1 || mailSrv.callsFor(held) != 1 {
 			t.Fatal("early retry changed the delivery identity or bypassed revocation or expiry")

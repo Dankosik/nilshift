@@ -68,10 +68,8 @@ func TestReadyDeliverySendDeadline(t *testing.T) {
 		{"prepared_deadline_reached", time.Second, now, time.Second, time.Time{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ready := readyDelivery{
-				deliveryRow: deliveryRow{localSendBy: now.Add(tc.delivery)},
-				prepared:    Prepared{}.LimitSendDeadline(tc.prepared),
-			}
+			row := deliveryRow{localSendBy: now.Add(tc.delivery)}
+			ready := readyDelivery{deliveryRow: row, prepared: Prepared{}.LimitSendDeadline(tc.prepared)}
 			deadline, ok := ready.deadlineForSend(now, tc.sendTimeout)
 			if ok != !tc.want.IsZero() || !deadline.Equal(tc.want) {
 				t.Fatalf("deadline=%v eligible=%t, want %v", deadline, ok, tc.want)
