@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"os"
 	"sync"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
+	"example.com/backend/tests/fixtures/probe"
 )
 
 func TestOrderedEffectOnlyAfterPredecessor(t *testing.T) {
@@ -247,10 +249,25 @@ func TestProjectionRepairEvidence(t *testing.T) {
 					t.Fatalf("original delivery not quarantined: %v", err)
 				}
 			}
+			var logs probe.SyncBuffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+			defer slog.SetDefault(previous)
 			for i, want := range []bool{true, true, false} {
 				if got, err := reconciler(pool, handler, consumer).Repair(ctx); err != nil || got != want {
 					t.Fatalf("repair %d: progress=%v err=%v, want progress=%v", i, got, err, want)
 				}
+			}
+			var conflict struct {
+				Message  string `json:"msg"`
+				Level    string `json:"level"`
+				Consumer string `json:"logical_consumer"`
+				EventID  string `json:"event_id"`
+			}
+			check(t, json.Unmarshal([]byte(logs.String()), &conflict))
+			if conflict.Message != "inbox_revision_conflict" || conflict.Level != "ERROR" ||
+				conflict.Consumer != consumer || conflict.EventID != event.ExtractID(bad) {
+				t.Fatalf("repair conflict diagnostic = %+v", conflict)
 			}
 			d.Message, d.Sequence = good, 7
 			check(t, inbox.Process(ctx, pool, d, handler))

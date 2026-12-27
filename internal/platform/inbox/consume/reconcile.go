@@ -88,21 +88,13 @@ func (r Reconciler) Run(ctx context.Context) error {
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return nil
 			}
-			kind, cause := postgres.Classify(context.WithoutCancel(ctx), err)
-			switch {
-			case errors.Is(err, ErrUncertain):
-				cause = "uncertain"
-			case kind == postgres.Unavailable:
-				switch cause {
-				case pgerrcode.InsufficientPrivilege, pgerrcode.UndefinedTable, pgerrcode.UndefinedColumn,
-					pgerrcode.InvalidPassword, pgerrcode.InvalidAuthorizationSpecification, pgerrcode.InvalidCatalogName, postgres.CauseTrust:
-					return err
-				}
-			case kind != postgres.Timeout:
+			cause, retry := sweepRetryCause(ctx, err)
+			if !retry {
 				return err
 			}
 			if ctx.Err() == nil {
-				slog.ErrorContext(ctx, "inbox_repair_retry", slog.String("reason", cause))
+				slog.ErrorContext(ctx, "inbox_repair_retry",
+					slog.String("logical_consumer", r.LogicalConsumer), slog.String("reason", cause))
 			}
 		}
 		if !progress || err != nil {
@@ -114,6 +106,26 @@ func (r Reconciler) Run(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func sweepRetryCause(ctx context.Context, err error) (cause string, retry bool) {
+	kind, cause := postgres.Classify(context.WithoutCancel(ctx), err)
+	switch {
+	case errors.Is(err, ErrUncertain):
+		return "uncertain", true
+	case kind == postgres.Timeout:
+		return cause, true
+	case kind == postgres.Unavailable:
+		switch cause {
+		case pgerrcode.InsufficientPrivilege, pgerrcode.UndefinedTable, pgerrcode.UndefinedColumn,
+			pgerrcode.InvalidPassword, pgerrcode.InvalidAuthorizationSpecification, pgerrcode.InvalidCatalogName, postgres.CauseTrust:
+			return "", false
+		default:
+			return cause, true
+		}
+	default:
+		return "", false
+	}
 }
 
 func (r Reconciler) batch(ctx context.Context, cursor *sweep) (bool, error) {
@@ -135,7 +147,8 @@ func (r Reconciler) batch(ctx context.Context, cursor *sweep) (bool, error) {
 				return false, err
 			}
 			if ctx.Err() == nil {
-				slog.WarnContext(ctx, "inbox_repair_blocked", slog.String("reason", cause))
+				slog.WarnContext(ctx, "inbox_repair_blocked",
+					slog.String("logical_consumer", r.LogicalConsumer), slog.String("event_id", item.ID), slog.String("reason", cause))
 			}
 		}
 		cursor.after = &item
@@ -169,7 +182,7 @@ func (r Reconciler) repair(ctx context.Context, eventID string) (bool, error) {
 			return err
 		}
 		changed = true
-		original, ok := RestoreDelivery(raw, r.LogicalConsumer, r.Stream)
+		original, ok := restoreDelivery(raw, r.LogicalConsumer, r.Stream)
 		id, parseErr := event.Parse(original.Message)
 		if !ok || original.Generation != r.Generation || parseErr != nil || id.ID != eventID || id.Entity != entity || id.Revision != revision {
 			blocked = Conflict
@@ -187,7 +200,8 @@ func (r Reconciler) repair(ctx context.Context, eventID string) (bool, error) {
 		return err
 	})
 	if err == nil && blocked != "" {
-		slog.ErrorContext(ctx, "inbox_revision_conflict", slog.String("reason", string(blocked)))
+		slog.ErrorContext(ctx, "inbox_revision_conflict",
+			slog.String("logical_consumer", r.LogicalConsumer), slog.String("event_id", eventID), slog.String("reason", string(blocked)))
 		observeDelivery(ctx, "repair", "conflict")
 	}
 	return changed && err == nil, err
@@ -200,15 +214,8 @@ func (r Reconciler) applyPending(ctx context.Context, tx pgx.Tx, d Delivery, id 
 		}
 		return checkApplied(ctx, sub, d, id)
 	})
-	var reason Reason
-	switch {
-	case errors.Is(err, ErrInvalid):
-		reason = Invalid
-	case errors.Is(err, ErrIncompatible):
-		reason = Incompatible
-	case errors.Is(err, ErrConflict):
-		reason = Conflict
-	default:
+	reason := quarantineReason(err)
+	if reason == "" {
 		return "", err
 	}
 	found, err := matchQuarantine(ctx, tx, d)
@@ -227,30 +234,4 @@ func (r Reconciler) applyPending(ctx context.Context, tx pgx.Tx, d Delivery, id 
 		}
 	}
 	return reason, nil
-}
-
-func (h Handler) CheckOrderedAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	if !h.Ordered() {
-		return configerr.ErrAssembly
-	}
-	err := postgres.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.inbox_revisions','SELECT')
-		AND has_column_privilege('app.inbox_revisions','status','UPDATE')
-		AND (SELECT bool_and(has_column_privilege('app.inbox_revisions',col,'INSERT'))
-			FROM unnest(ARRAY['logical_consumer','event_id','entity','revision','delivery']) col)
-		AND EXISTS (SELECT FROM information_schema.views WHERE table_schema='app' AND table_name='inbox_revisions'
-			AND is_updatable='YES' AND is_insertable_into='YES')
-		AND (SELECT count(*)=2 FROM information_schema.columns WHERE table_schema='app' AND table_name='inbox_revisions'
-			AND ((column_name='ready' AND data_type='boolean') OR (column_name='received_at' AND data_type='timestamp with time zone')))
-		AND EXISTS (SELECT FROM information_schema.columns WHERE table_schema='app' AND table_name='inbox_revisions'
-			AND column_name='continuation_id')=$1`, h.ordered.verify != nil)
-	if errors.Is(postgres.RequiredAccessError(ctx, err), postgres.ErrTarget) {
-		return ErrAccess
-	}
-	if err != nil {
-		return err
-	}
-	if h.ordered.access != "" {
-		return CheckAccess(ctx, pool, h.ordered.access)
-	}
-	return nil
 }

@@ -59,6 +59,10 @@ func redriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 	if err != nil {
 		return err
 	}
+	return redriveLocked(ctx, tx, apply, verify, target)
+}
+
+func redriveLocked(ctx context.Context, tx pgx.Tx, apply Handler, verify Verification, target redriveTarget) error {
 	d, id := target.delivery, target.identity
 	ctx, span := d.Message.StartRetryAttempt(ctx, "inbox.redrive")
 	defer span.End()
@@ -90,7 +94,7 @@ func redriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.inbox_quarantine
 		SET resolution_state = 'resolved_redriven', last_seen_at = clock_timestamp()
-		WHERE quarantine_id = $1 AND resolution_state = $2`, quarantineID.String(), investigating)
+		WHERE quarantine_id = $1 AND resolution_state = $2`, target.caseID.String(), investigating)
 	if err != nil {
 		return err
 	}
@@ -101,6 +105,7 @@ func redriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 }
 
 type redriveTarget struct {
+	caseID   uuid.UUID
 	delivery Delivery
 	identity event.Identity
 }
@@ -139,5 +144,5 @@ func loadOpenQuarantineForUpdate(ctx context.Context, tx pgx.Tx, quarantineID uu
 	if err != nil || id.SHA256 != digest || (storedID != "" && id.ID != storedID) {
 		return redriveTarget{}, ErrInvalid
 	}
-	return redriveTarget{delivery: d, identity: id}, nil
+	return redriveTarget{caseID: quarantineID, delivery: d, identity: id}, nil
 }

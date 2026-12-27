@@ -4,7 +4,9 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -610,8 +612,21 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 		var dupCase uuid.UUID
 		check(t, s.mailAdmin.QueryRow(ctx, `SELECT quarantine_id FROM app.inbox_quarantine
 			WHERE logical_consumer=$1 AND stream_generation='g1' AND stream_sequence=99`, mailsub.LogicalConsumer).Scan(&dupCase))
+		var logs probe.SyncBuffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		defer slog.SetDefault(previous)
 		if err := deliveries.Redrive(ctx, s.mailWorkerPool, dupCase); !errors.Is(err, inboxmail.ErrTerminalJob) {
 			t.Fatalf("redrive with discarded mail returned %v", err)
+		}
+		var duplicate struct {
+			Message string `json:"msg"`
+			Level   string `json:"level"`
+			EventID string `json:"event_id"`
+		}
+		check(t, json.Unmarshal([]byte(logs.String()), &duplicate))
+		if duplicate.Message != "mail_delivery_duplicate" || duplicate.Level != "INFO" || duplicate.EventID != dupEvt2.String() {
+			t.Fatalf("mail delivery duplicate diagnostic = %+v", duplicate)
 		}
 		expect(t, s.mailAdmin, `SELECT resolution_state='investigating'
 			AND NOT EXISTS (SELECT FROM app.inbox WHERE event_id=$1)

@@ -47,11 +47,6 @@ func NewSubscriber(ctx context.Context, pool *pgxpool.Pool) (*Subscriber, error)
 	return &Subscriber{pool: pool}, nil
 }
 
-func ValidateSubscription(consumer js.Consumer, logicalConsumer, generation string) error {
-	_, _, err := checkSubscription(consumer, logicalConsumer, generation)
-	return err
-}
-
 func checkSubscription(consumer js.Consumer, logicalConsumer, generation string) (info *js.ConsumerInfo, maxDeliver uint64, err error) {
 	if consumer == nil {
 		return nil, 0, configerr.ErrAssembly

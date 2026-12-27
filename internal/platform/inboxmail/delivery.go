@@ -33,16 +33,16 @@ func New[T any](decode func(event.Message) (event.Identity, T, error), spec func
 	if err != nil {
 		return Delivery{}, err
 	}
-	handler := inbox.Handle(decode, func(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, _ event.Identity, fact T) error {
+	handler := inbox.Handle(decode, func(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, id event.Identity, fact T) error {
 		want := spec(fact)
 		created, err := mailenqueue.RecordTx(ctx, tx, inserter, want)
 		if err != nil || created {
 			return err
 		}
-		if err := checkDelivery(ctx, tx, want, false); err != nil {
+		if err := checkDuplicateDelivery(ctx, tx, want); err != nil {
 			return err
 		}
-		slog.InfoContext(ctx, "mail_delivery_duplicate")
+		slog.InfoContext(ctx, "mail_delivery_duplicate", slog.String("event_id", id.ID))
 		return nil
 	})
 	return Delivery{
@@ -93,7 +93,7 @@ func (d Delivery) Match(ctx context.Context, tx pgx.Tx, msg inbox.Delivery) (boo
 	if err != nil {
 		return false, err
 	}
-	err = checkDelivery(ctx, tx, spec, true)
+	err = verifyDeliveryJob(ctx, tx, spec)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if found {
 			return false, inbox.ErrConflict
@@ -122,7 +122,7 @@ func (d Delivery) Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID 
 			if got != id {
 				return inbox.ErrConflict
 			}
-			err = checkDelivery(ctx, tx, spec, true)
+			err = verifyDeliveryJob(ctx, tx, spec)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return inbox.ErrConflict
 			}
@@ -131,28 +131,33 @@ func (d Delivery) Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID 
 	})
 }
 
-func checkDelivery(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec, verifyJob bool) error {
-	const identity = `SELECT d.source_kind=$2 AND d.source_id::text=$3 AND d.template_name=$4 AND d.template_version=$5, `
-	const delivery = ` FROM app.mail_deliveries d WHERE d.delivery_key=$1`
-	query := identity + "true" + delivery
-	args := []any{spec.DeliveryKey, spec.SourceKind, spec.SourceID, spec.TemplateName, spec.TemplateVersion}
-	if verifyJob {
-		query = identity + `d.status <> 'pending' OR (
+const deliveryIdentitySQL = `d.source_kind=$2 AND d.source_id::text=$3 AND d.template_name=$4 AND d.template_version=$5`
+const deliveryKeySQL = ` FROM app.mail_deliveries d WHERE d.delivery_key=$1`
+
+func checkDuplicateDelivery(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) error {
+	var same bool
+	err := tx.QueryRow(ctx, "SELECT "+deliveryIdentitySQL+deliveryKeySQL,
+		spec.DeliveryKey, spec.SourceKind, spec.SourceID, spec.TemplateName, spec.TemplateVersion).Scan(&same)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !same) {
+		return inbox.ErrConflict
+	}
+	return err
+}
+
+func verifyDeliveryJob(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) error {
+	const query = "SELECT " + deliveryIdentitySQL + `, d.status <> 'pending' OR (
 			SELECT CASE
 				WHEN bool_or(j.state IN ('available','running','scheduled','retryable')) THEN true
 				WHEN bool_and(j.state IN ('completed','cancelled','discarded')) THEN false
 			END
 			FROM app.river_job j
 			WHERE j.kind=$6 AND j.queue=$7 AND j.args @> jsonb_build_object('delivery_id', d.delivery_id::text)
-		)` + delivery
-		args = append(args, mailenqueue.Kind, mailenqueue.Queue)
-	}
+		)` + deliveryKeySQL
 	var same bool
 	var accounted *bool
-	err := tx.QueryRow(ctx, query, args...).Scan(&same, &accounted)
+	err := tx.QueryRow(ctx, query, spec.DeliveryKey, spec.SourceKind, spec.SourceID,
+		spec.TemplateName, spec.TemplateVersion, mailenqueue.Kind, mailenqueue.Queue).Scan(&same, &accounted)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows) && !verifyJob:
-		return inbox.ErrConflict
 	case err != nil:
 		return err
 	case !same:

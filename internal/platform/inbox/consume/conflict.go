@@ -67,6 +67,6 @@ func RepairConflict(ctx context.Context, pool *pgxpool.Pool, caseID uuid.UUID, h
 		if tag.RowsAffected() != 1 {
 			return ErrConflict
 		}
-		return RedriveTx(ctx, tx, caseID, h)
+		return redriveLocked(ctx, tx, h, nil, target)
 	})
 }

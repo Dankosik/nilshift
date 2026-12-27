@@ -21,6 +21,19 @@ const (
 	Missing      Reason = "missing"
 )
 
+func quarantineReason(err error) Reason {
+	switch {
+	case errors.Is(err, ErrInvalid):
+		return Invalid
+	case errors.Is(err, ErrIncompatible):
+		return Incompatible
+	case errors.Is(err, ErrConflict):
+		return Conflict
+	default:
+		return ""
+	}
+}
+
 func CaptureTx(ctx context.Context, tx pgx.Tx, d Delivery, reason Reason) error {
 	var class string
 	switch reason {
