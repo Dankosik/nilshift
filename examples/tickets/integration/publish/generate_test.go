@@ -14,9 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertest"
 
 	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/examples/tickets/worker"
+	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -56,11 +58,9 @@ func TestExportPublication(t *testing.T) {
 	t.Run("stale_first_claim", l.staleClaim)
 	t.Run("denied_at_read", l.denied)
 	t.Run("revoked_after_read", l.revoke)
-	t.Run("expired_while_waiting", l.expire)
 	t.Run("snapshot_changes", l.snapshot)
-	t.Run("lost_claim", func(t *testing.T) { l.lostReply(t, 1, false) })
-	t.Run("lost_commit", func(t *testing.T) { l.lostReply(t, 2, false) })
-	t.Run("lost_rollback", func(t *testing.T) { l.lostReply(t, 2, true) })
+	t.Run("lost_commit", func(t *testing.T) { l.lostReply(t, false) })
+	t.Run("lost_rollback", func(t *testing.T) { l.lostReply(t, true) })
 	t.Run("csv_limits", l.limits)
 }
 
@@ -79,31 +79,31 @@ func (l *lab) assert(t *testing.T, sql string, args ...any) {
 	}
 }
 
-func (l *lab) enqueue(t *testing.T, status string) *river.Job[export.GenerateArgs] {
+func (l *lab) enqueue(t *testing.T, status string) *river.Job[exportjob.GenerateArgs] {
 	t.Helper()
 	ctx := t.Context()
-	args := export.GenerateArgs{ExportID: uuid.NewV7().String()}
-	job := &river.Job[export.GenerateArgs]{Args: args}
+	args := exportjob.GenerateArgs{ExportID: uuid.NewV7().String()}
+	job := &river.Job[exportjob.GenerateArgs]{Args: args}
 	tickettest.Check(t, postgres.Transact(ctx, l.app, func(tx pgx.Tx) error {
 		res, err := l.inserter.InsertTx(ctx, tx, args, &river.InsertOpts{Queue: export.Queue})
 		if err != nil {
 			return err
 		}
 		job.JobRow = res.Job
-		_, err = tx.Exec(ctx, `INSERT INTO app.ticket_exports
-			(export_id,tenant_id,user_id,intent_version,format,filter_status,river_job_id)
-			VALUES ($1,$2,$3,1,'csv',$4,$5)`, args.ExportID, tickettest.TenantID, tickettest.UserID, status, job.ID)
+		_, err = tx.Exec(ctx, `INSERT INTO app.export_runs
+			(export_id,tenant_id,user_id,intent_version,input,river_job_id)
+			VALUES ($1,$2,$3,1,jsonb_build_object('filter',jsonb_build_object('format','csv','status',$4::text),'lifetime_us',86400000000),$5)`, args.ExportID, tickettest.TenantID, tickettest.UserID, status, job.ID)
 		return err
 	}))
 	return job
 }
 
-func (l *lab) deliver(t *testing.T, job *river.Job[export.GenerateArgs]) *river.Job[export.GenerateArgs] {
+func (l *lab) deliver(t *testing.T, job *river.Job[exportjob.GenerateArgs]) *river.Job[exportjob.GenerateArgs] {
 	t.Helper()
 	ctx := t.Context()
-	copyJob := &river.Job[export.GenerateArgs]{Args: job.Args}
+	copyJob := &river.Job[exportjob.GenerateArgs]{Args: job.Args}
 	tickettest.Check(t, postgres.Transact(ctx, l.pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE app.river_job SET state='running',attempt=attempt+1,
+		_, err := tx.Exec(ctx, `UPDATE app.river_job SET state='running',finalized_at=NULL,attempt=attempt+1,
 			attempted_at=clock_timestamp(),attempted_by=array_append(attempted_by,'test') WHERE id=$1`, job.ID)
 		if err != nil {
 			return err
@@ -114,13 +114,13 @@ func (l *lab) deliver(t *testing.T, job *river.Job[export.GenerateArgs]) *river.
 	return copyJob
 }
 
-func (l *lab) success(t *testing.T, job *river.Job[export.GenerateArgs], want string, generation int) {
+func (l *lab) success(t *testing.T, job *river.Job[exportjob.GenerateArgs], want string, attempt int) {
 	t.Helper()
 	l.assert(t, `SELECT status='succeeded' AND result_bytes=$2 AND size_bytes=$3
-		AND generation=$4 AND lease_until IS NULL AND failure_code IS NULL
+		AND EXISTS (SELECT FROM app.river_job WHERE id=$1 AND attempt=$4 AND state='completed') AND failure_code IS NULL
 		AND created_at <= snapshot_at AND snapshot_at <= finalized_at
 		AND expires_at-finalized_at=interval '24 hours'
-		FROM app.ticket_exports WHERE river_job_id=$1`, job.ID, []byte(want), len(want), generation)
+		FROM app.export_runs WHERE river_job_id=$1`, job.ID, []byte(want), len(want), attempt)
 }
 
 func (l *lab) filtered(t *testing.T) {
@@ -128,7 +128,7 @@ func (l *lab) filtered(t *testing.T) {
 		{"closed", tickettest.ClosedCSV}, {"open", tickettest.OpenCSV},
 	} {
 		job := l.deliver(t, l.enqueue(t, tc.status))
-		tickettest.Check(t, worker.Exports(l.pool).Generate(t.Context(), job))
+		tickettest.Check(t, worker.Exports(l.pool).Generate(rivertest.WorkContext(t.Context(), l.inserter), job))
 		l.success(t, job, tc.want, 1)
 	}
 }
@@ -137,7 +137,7 @@ func (l *lab) limits(t *testing.T) {
 	l.exec(t, `DELETE FROM app.tickets WHERE tenant_id=$1`, tickettest.TenantID)
 	w := worker.Exports(l.pool)
 	job := l.deliver(t, l.enqueue(t, "closed"))
-	tickettest.Check(t, w.Generate(t.Context(), job))
+	tickettest.Check(t, w.Generate(rivertest.WorkContext(t.Context(), l.inserter), job))
 	l.success(t, job, "ticket_id,status,title\n", 1)
 	var want strings.Builder
 	want.WriteString("ticket_id,status,title\n")
@@ -153,12 +153,12 @@ func (l *lab) limits(t *testing.T) {
 		FROM generate_series(1,256) i`, tickettest.TenantID, last)
 	job = l.deliver(t, l.enqueue(t, "closed"))
 	start := time.Now()
-	tickettest.Check(t, w.Generate(t.Context(), job))
+	tickettest.Check(t, w.Generate(rivertest.WorkContext(t.Context(), l.inserter), job))
 	t.Logf("1 MiB publication in %s", time.Since(start))
 	l.success(t, job, want.String(), 1)
 	l.exec(t, `UPDATE app.tickets SET title=title||'x' WHERE tenant_id=$1 AND ticket_id=256`, tickettest.TenantID)
 	job = l.deliver(t, l.enqueue(t, "closed"))
-	tickettest.Check(t, w.Generate(t.Context(), job))
+	tickettest.Check(t, w.Generate(rivertest.WorkContext(t.Context(), l.inserter), job))
 	l.assert(t, `SELECT status='failed' AND failure_code='result_too_large' AND result_bytes IS NULL
-		FROM app.ticket_exports WHERE river_job_id=$1`, job.ID)
+		FROM app.export_runs WHERE river_job_id=$1`, job.ID)
 }

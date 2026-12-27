@@ -16,7 +16,7 @@ Keep instrumentation usable independently of export. Correlation and metric bind
 
 ## Trade-offs and reversal triggers
 
-Distinguish local configuration, missing privileges, unavailable dependencies, uncertain outcomes and incomplete shutdown. Preserve the startup phase when cleanup also fails. Once serving, report unfinished work ahead of cleanup and transport failures. Count one decision per command and expose holds, pending revisions and expired results separately from technical failures. Operators need the authoritative record to resolve a dispute.
+Distinguish local configuration, missing privileges, unavailable dependencies, uncertain outcomes and incomplete shutdown. Preserve the startup phase when cleanup also fails. Once serving, report unfinished work ahead of cleanup and transport failures. Count one decision per command and expose holds, unresolved deliveries and expired results separately from technical failures. Operators need the authoritative record to resolve a dispute.
 
 * Bounded shutdown can drop trailing telemetry; operators must always verify durable business outcomes from authoritative stores rather than metrics or logs alone.
 * Adopting standard OpenTelemetry semantic conventions prioritizes out-of-the-box dashboard and library compatibility over bespoke metric naming.

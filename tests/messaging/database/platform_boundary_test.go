@@ -10,6 +10,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 	"uuid"
 
@@ -24,9 +25,11 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jobs"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -37,14 +40,23 @@ func (followUp) Kind() string { return "follow_up_v1" }
 func TestPublicationDecisions(t *testing.T) {
 	pg := pgtest.Start(t)
 	pg.Provision(t, fixture+"/orders", "orders", "app,worker")
-	pg.Provision(t, fixture+"/projection", "projection", "worker")
+	pg.Prepare(t, "forwarder", "worker")
+	_, err := migrate.Run(t.Context(), migrate.WithInboxVerification(migrate.Options{
+		Owner: "forwarder", Roles: []string{"worker"}, Config: pg.Config("forwarder_migrator"),
+		Base: migrate.Input{FS: fstest.MapFS{
+			"00001_inbox.sql": {Data: []byte(platformSchema(t, "inbox/consume/schema.sql"))},
+			"00002_river.sql": {Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
+		}},
+		River: jobsmigrate.Apply, SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL},
+	}))
+	check(t, err)
 
 	for _, tc := range []struct {
 		owner, writer, stream string
 		subjects              []string
 	}{
 		{"orders", "orders_app", "ORDERS", []string{"orders.drafted.v1", "orders.amended.v1"}},
-		{"projection", "projection_worker", "PROJECTIONS", []string{"projection.applied.v1"}},
+		{"forwarder", "forwarder_worker", "RECEIPTS", []string{"receipts.created.v1"}},
 	} {
 		t.Run(tc.owner, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -85,10 +97,11 @@ func TestPublicationDecisions(t *testing.T) {
 			record := func() error {
 				return pgx.BeginFunc(ctx, writer, func(tx pgx.Tx) error { return save(ctx, tx) })
 			}
-			if tc.owner == "projection" {
+			if tc.owner == "forwarder" {
+				assert(t, writer, "SELECT to_regrole('forwarder_app') IS NULL AND has_column_privilege('app.river_job','kind','UPDATE')")
 				var samples map[string]event.Message
 				check(t, json.Unmarshal(read(t, "../../compatibility/events/drafted.json"), &samples))
-				d := inbox.Delivery{Message: samples["current"], LogicalConsumer: "project", Stream: "ORDERS", Generation: "g1", Sequence: 1}
+				d := inbox.Delivery{Message: samples["current"], LogicalConsumer: "forward", Stream: "ORDERS", Generation: "g1", Sequence: 1}
 				handler := inbox.Handle(func(m event.Message) (event.Identity, followUp, error) {
 					id, err := event.Parse(m)
 					return id, followUp{EventID: id.ID}, err
@@ -106,11 +119,14 @@ func TestPublicationDecisions(t *testing.T) {
 				if record() == nil {
 					t.Fatal("publication without permission committed")
 				}
+				if tc.owner == "forwarder" {
+					assertSQL(t, ctx, admin, "SELECT NOT EXISTS(TABLE app.inbox)")
+				}
 				assertSQL(t, ctx, admin, "SELECT NOT EXISTS(TABLE app.accepted) AND NOT EXISTS(TABLE app.river_job)")
 			}()
 			check(t, record())
 			check(t, record())
-			if tc.owner == "projection" {
+			if tc.owner == "forwarder" {
 				assertSQL(t, ctx, admin, "SELECT (SELECT count(*)=1 FROM app.inbox) AND (SELECT count(*)=1 FROM app.river_job WHERE kind='follow_up_v1')")
 			}
 			assertSQL(t, ctx, admin, `SELECT (SELECT count(*)=1 FROM app.accepted) AND
@@ -128,7 +144,7 @@ func TestPublicationDecisions(t *testing.T) {
 			var nextSeq uint64
 			sent := map[string]published{}
 			registry := jobs.NewRegistry()
-			if tc.owner == "projection" {
+			if tc.owner == "forwarder" {
 				jobs.DeclareKind[followUp](registry, river.QueueDefault)
 			}
 			jobs.Register(registry, outbox.Queue, 1, &relay.Worker{

@@ -20,7 +20,11 @@ Combine durable local jobs, transactional publication, and independent event con
 
 Validate the destination and immutable envelope before publishing. When publication asserts an authoritative business fact, bind the original bytes and job to that fact in the deciding transaction. Verify the binding before sending or reviving the job. Hold missing or conflicting evidence for reconciliation. A temporary failure to read evidence permits a later check.
 
-After acknowledging an out-of-order revision, the subscriber owns progress. Retain the original and resume pending work after restart through the same receipt and transition rules. When a follow-up is mandatory, verify it even on a duplicate receipt before closing a dispute. A missing predecessor must remain visible without indefinitely blocking unrelated entities.
+Every subscription must tolerate duplicates and arbitrary delivery order. A successful decision can include ignoring an older snapshot. Record that decision in the same transaction as the receipt. An event that needs more work must leave a durable product obligation or remain unresolved. The inbox never acknowledges a revision merely to wait for its predecessor.
+
+Products that need every transition in sequence must choose a source of complete history, enforce the transition in the owning store and define how to close gaps. A universal buffer would make every such subscriber operate a second queue without proving that its missing facts will arrive.
+
+Register any required recovery evidence with the handler. Check it before resolving a quarantine case, even on a duplicate receipt. Independent store restores require reconciliation outside ordinary redrive.
 
 ## Alternatives and reversal triggers
 

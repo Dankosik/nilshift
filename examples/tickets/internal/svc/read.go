@@ -23,7 +23,7 @@ const (
 	readTimeout   = 450 * time.Millisecond
 	visibleExport = `
 		FROM app.ticket_members m
-		LEFT JOIN app.ticket_exports e
+		LEFT JOIN app.export_runs e
 		  ON e.tenant_id=m.tenant_id AND e.user_id=m.user_id AND e.export_id=$3
 		WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.active AND m.can_export`
 	metadataSQL = `SELECT coalesce(e.status,''), coalesce(e.failure_code,''),
@@ -71,7 +71,7 @@ const reassignmentAccess = `SELECT ` + postgres.WritableSQL + `
 
 func (s Service) CheckAccess(ctx context.Context) error {
 	return s.checkAccess(ctx, reassignmentAccess+`
-		AND has_table_privilege('app.ticket_exports', 'SELECT')
+		AND has_table_privilege('app.export_runs', 'SELECT')
 		AND has_table_privilege('app.ticket_assignment_change','SELECT')
 		AND (SELECT bool_and(has_column_privilege('app.ticket_members',col,'SELECT'))
 		     FROM unnest(ARRAY['can_export','can_view','can_view_history']) col)`)

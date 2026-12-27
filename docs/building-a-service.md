@@ -27,7 +27,9 @@ Start with what must survive a successful commit. A file importer that finishes 
 | Multi-service synchronous calls | Protobuf contracts, mTLS unary gRPC server and deadline-budgeted peer client. Use Layer 2 delegation for calls on a user's behalf |
 | Notify another service reliably | Store the event identity, destination and encoded bytes in the transactional outbox. Give a separate relay the JetStream publishing credentials |
 | React independently to a fact | Use a durable JetStream consumer. Commit the inbox receipt, local decision and any required follow-up together before acknowledging. Add River only for queued follow-up work |
-| Apply every revision in order | Use the [ordered inbox](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive) with a decoder and a transactional effect. Install the revision journal and its readiness view. Supply the transition rule and bounds for the subscriber's repair loop |
+| Maintain the latest state | Consume complete snapshots and atomically accept only newer revisions. Define how to handle contradictory snapshots at the current revision |
+| Accumulate independent changes | Apply each unique fact once in the inbox transaction. Reconcile with the source if completeness matters |
+| Require every transition in sequence | The product owns predecessor checks, recovery of gaps and progress after restart. Choose a [delivery contract](architecture/messaging.md#ordering-and-mixed-release-evolution) before publishing |
 | End-user sign-in | OIDC/OAuth2 Bearer verification for APIs and browser OIDC sessions for web apps, wired through the server's fail-closed auth boundary |
 | Overlapping public reads | Share bounded local loads across equivalent requests. Add Valkey only for small projections that may lag behind a commit |
 | Private attachments | Bounded HTTP bodies and a [versioned object store](architecture/attachments.md). The product owns access, confirmation and cleanup decisions in PostgreSQL |
@@ -35,6 +37,8 @@ Start with what must survive a successful commit. A file importer that finishes 
 | Common external SaaS (email, payments) | Thin provider adapters over official SDKs or standard protocols with explicit delivery and reconciliation rules |
 
 **Choose one settlement mode per Payments database.** Run the matching migrator and worker. The `local` profile records a payment fact. When Inventory depends on payment outcomes, choose `events` to commit the fact and publication job together and run the relay. Workers and relays check the database mode before starting River. Only the release owner can select the mode for an [existing database](operations/README.md#payments-settlement-mode).
+
+Register a decoder and a transaction-bound effect for each logical consumer. Attach a [redrive check](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive) if a receipt alone cannot establish that the business decision or required job survived. Keep the logical identity stable when changing worker counts or broker generations.
 
 Exercise the selected binaries on a fresh database before release. For event delivery, follow a successful payment through to a confirmed reservation and replay the retained event. The reservation must stay confirmed with a single inbox receipt. Every potential River leader must recognize all retained job kinds and schedule payment reconciliation, including during rollback ([ADR 005](decisions/005-delivery-profile.md)).
 

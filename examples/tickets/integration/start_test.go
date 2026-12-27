@@ -15,6 +15,7 @@ import (
 	"example.com/backend/examples/tickets/internal/api"
 	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/examples/tickets/internal/svc"
+	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -60,17 +61,17 @@ func checkStarts(t *testing.T, admin *pgx.Conn, want int) {
 	var receipts, exports, jobs, linked int
 	tickettest.Check(t, admin.QueryRow(t.Context(), `SELECT
 		(SELECT count(*) FROM app.request_receipt),
-		(SELECT count(*) FROM app.ticket_exports),
+		(SELECT count(*) FROM app.export_runs),
 		(SELECT count(*) FROM app.river_job), count(*)
 		FROM app.request_receipt r
-		JOIN app.ticket_exports e ON e.export_id::text=r.response->>'export_id'
+		JOIN app.export_runs e ON e.export_id::text=r.response->>'export_id'
 			AND e.tenant_id=r.tenant_id AND e.user_id=r.principal_id
 		JOIN app.river_job j ON j.id=e.river_job_id
 		WHERE r.operation='tickets.export.start' AND r.response_version=1 AND r.http_status=202
-			AND r.comparison_version=1 AND e.intent_version=1 AND e.format='csv'
-			AND r.intent=jsonb_build_object('format','csv','filters',jsonb_build_object('status',e.filter_status))
+			AND r.comparison_version=1 AND e.intent_version=1 AND e.input->'filter'->>'format'='csv'
+			AND r.intent=jsonb_build_object('format','csv','filters',jsonb_build_object('status',e.input->'filter'->>'status'))
 			AND j.kind=$1 AND j.queue=$2 AND j.args=jsonb_build_object('export_id',e.export_id)
-			AND j.state='available'`, export.GenerateArgs{}.Kind(), export.Queue).Scan(&receipts, &exports, &jobs, &linked))
+			AND j.state='available'`, exportjob.GenerateArgs{}.Kind(), export.Queue).Scan(&receipts, &exports, &jobs, &linked))
 	if receipts != want || exports != want || jobs != want || linked != want {
 		t.Fatalf("receipts=%d exports=%d jobs=%d linked=%d, want %d each", receipts, exports, jobs, linked, want)
 	}
@@ -86,7 +87,7 @@ func startService(t *testing.T, cfg postgres.Config) svc.Service {
 	tickettest.Check(t, pool.Ping(ctx))
 	s := svc.Service{Pool: pool, Accepting: true}
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		submit, err := export.Attach(life, pool)
+		submit, err := exportjob.Attach(life, pool, export.Profile())
 		s.Submit = submit
 		return err
 	})
@@ -113,7 +114,7 @@ func TestStartExport(t *testing.T) {
 	}
 	reset := func(t *testing.T) {
 		t.Helper()
-		_, err := admin.Exec(t.Context(), `TRUNCATE app.request_receipt, app.ticket_exports, app.river_job`)
+		_, err := admin.Exec(t.Context(), `TRUNCATE app.request_receipt, app.export_runs, app.river_job`)
 		tickettest.Check(t, err)
 	}
 
@@ -121,18 +122,18 @@ func TestStartExport(t *testing.T) {
 		ctx := t.Context()
 		reader := oteltest.RecordMetrics(t)
 		resources, err := proc.Assemble(func(life *proc.Scope) error {
-			_, err := export.Attach(life, open.Pool)
+			_, err := exportjob.Attach(life, open.Pool, export.Profile())
 			return err
 		})
 		tickettest.Check(t, err)
 		tickettest.Check(t, resources.CheckAccess(ctx))
 
-		_, err = admin.Exec(ctx, "REVOKE INSERT(intent_version) ON app.ticket_exports FROM tickets_app")
+		_, err = admin.Exec(ctx, "REVOKE INSERT(intent_version) ON app.export_runs FROM tickets_app")
 		tickettest.Check(t, err)
 		if err := resources.CheckAccess(ctx); !errors.Is(err, postgres.ErrTarget) {
 			t.Fatalf("producer access = %v, want %v", err, postgres.ErrTarget)
 		}
-		_, err = admin.Exec(ctx, "GRANT INSERT(intent_version) ON app.ticket_exports TO tickets_app")
+		_, err = admin.Exec(ctx, "GRANT INSERT(intent_version) ON app.export_runs TO tickets_app")
 		tickettest.Check(t, err)
 
 		got := make(map[string]int64)
@@ -244,13 +245,13 @@ func TestStartExport(t *testing.T) {
 		reset(t)
 		ctx := t.Context()
 		id := first.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
-		_, err := admin.Exec(ctx, `UPDATE app.ticket_exports SET generation=1,status='succeeded',
+		_, err := admin.Exec(ctx, `UPDATE app.export_runs SET status='succeeded',
 			snapshot_at=now(),finalized_at=now(),expires_at=now()+interval '24 hours',
 			result_bytes=$1::bytea,size_bytes=octet_length($1::bytea) WHERE export_id=$2`, []byte(tickettest.ClosedCSV), id)
 		tickettest.Check(t, err)
 		state := func() string {
 			var data string
-			tickettest.Check(t, admin.QueryRow(ctx, `SELECT to_jsonb(e)::text FROM app.ticket_exports e WHERE export_id=$1`, id).Scan(&data))
+			tickettest.Check(t, admin.QueryRow(ctx, `SELECT to_jsonb(e)::text FROM app.export_runs e WHERE export_id=$1`, id).Scan(&data))
 			return data
 		}
 		unchanged := func() {
@@ -263,7 +264,7 @@ func TestStartExport(t *testing.T) {
 		unchanged()
 		tickettest.Expire(t, admin, id)
 		unchanged()
-		_, err = admin.Exec(ctx, `UPDATE app.ticket_exports SET result_bytes=NULL,cleaned_at=clock_timestamp() WHERE export_id=$1`, id)
+		_, err = admin.Exec(ctx, `UPDATE app.export_runs SET result_bytes=NULL,cleaned_at=clock_timestamp() WHERE export_id=$1`, id)
 		tickettest.Check(t, err)
 		unchanged()
 		checkStarts(t, admin, 1)
@@ -338,7 +339,7 @@ func TestStartExport(t *testing.T) {
 		tickettest.Check(t, lock.Rollback(ctx))
 		gate.Wait(t)
 		var committedID string
-		tickettest.Check(t, admin.QueryRow(ctx, `SELECT export_id FROM app.ticket_exports`).Scan(&committedID))
+		tickettest.Check(t, admin.QueryRow(ctx, `SELECT export_id FROM app.export_runs`).Scan(&committedID))
 		gate.Drop()
 		(<-winner).refused(t, postgres.ErrCommitUnknown)
 		if first.run(ctx, open).accepted(t, idempotency.OutcomeReplayed) != committedID {
@@ -362,8 +363,8 @@ func holdStart(t *testing.T, admin *pgx.Conn, wg *sync.WaitGroup, input startInp
 			RETURN NEW;
 		END;
 		$$;
-		DROP TRIGGER IF EXISTS pause_export ON app.ticket_exports;
-		CREATE CONSTRAINT TRIGGER pause_export AFTER INSERT ON app.ticket_exports
+		DROP TRIGGER IF EXISTS pause_export ON app.export_runs;
+		CREATE CONSTRAINT TRIGGER pause_export AFTER INSERT ON app.export_runs
 		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.pause_export('`+decision+`')`)
 	tickettest.Check(t, err)
 	lock, err := admin.Begin(ctx)
