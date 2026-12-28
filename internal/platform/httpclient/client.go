@@ -8,10 +8,29 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"example.com/backend/internal/platform/endpoint"
+	"example.com/backend/internal/platform/service/strict"
 )
+
+var errBaseURL = errors.New("invalid HTTPS base URL")
+
+func ParseBaseURL(raw string) (*url.URL, error) {
+	if strings.ContainsAny(raw, "?#") || !strict.CleanText(raw) {
+		return nil, errBaseURL
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !validBaseURL(u) {
+		return nil, errBaseURL
+	}
+	return u, nil
+}
+
+func validBaseURL(u *url.URL) bool {
+	return validURL(u) && endpoint.ValidURLHost(u) && u.RawQuery == "" && !u.ForceQuery
+}
 
 type Limits struct {
 	Timeout          time.Duration
@@ -34,8 +53,8 @@ func New(baseURL url.URL, roots *x509.CertPool, limits Limits) (*http.Client, er
 }
 
 func Restrict(baseURL url.URL, base http.RoundTripper, timeout time.Duration, maxResponseBytes int64) (*http.Client, error) {
-	if !validURL(&baseURL) || !endpoint.ValidURLHost(&baseURL) || baseURL.RawQuery != "" || baseURL.ForceQuery {
-		return nil, errors.New("invalid HTTPS base URL")
+	if !validBaseURL(&baseURL) {
+		return nil, errBaseURL
 	}
 	if base == nil || timeout <= 0 || maxResponseBytes <= 0 {
 		return nil, errors.New("missing transport or invalid HTTP limits")
@@ -84,6 +103,10 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		_ = resp.Body.Close()
+		return nil, errors.New("unexpected HTTP protocol switch")
 	}
 	resp.Body = http.MaxBytesReader(nil, resp.Body, t.maxBytes)
 	return resp, nil

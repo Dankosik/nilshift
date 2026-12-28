@@ -8,14 +8,12 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	resendapi "github.com/resend/resend-go/v4"
 
-	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/secretfile"
@@ -61,10 +59,11 @@ func (Client) GoString() string { return "resend.Client{[redacted]}" }
 func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Client, error) {
-	baseURL := parseBaseURL(cmp.Or(cfg.BaseURL, defaultBaseURL))
-	if baseURL == nil {
+	baseURL, err := httpclient.ParseBaseURL(cmp.Or(cfg.BaseURL, defaultBaseURL))
+	if err != nil {
 		return nil, ErrConfig.Field("BaseURL", configerr.Invalid)
 	}
+	baseURL.Path = strings.TrimRight(baseURL.Path, "/") + "/"
 	if mail.ParseSender(cfg.From) == nil {
 		return nil, ErrConfig.Field("From", configerr.Invalid)
 	}
@@ -197,16 +196,4 @@ func parseRetryAfter(raw string) time.Duration {
 		return max(0, time.Until(when))
 	}
 	return 0
-}
-
-func parseBaseURL(raw string) *url.URL {
-	if !strict.CleanText(raw) || strings.ContainsAny(raw, "?#") {
-		return nil
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || !endpoint.ValidURLHost(u) {
-		return nil
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/"
-	return u
 }

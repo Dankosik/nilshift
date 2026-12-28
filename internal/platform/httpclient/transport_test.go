@@ -158,6 +158,36 @@ func TestTLSTrust(t *testing.T) {
 	}
 }
 
+func TestProtocolSwitch(t *testing.T) {
+	closed := make(chan struct{})
+	var reached atomic.Bool
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Store(true)
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Upgrade", "websocket")
+		w.WriteHeader(http.StatusSwitchingProtocols)
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			close(closed)
+		}
+	}
+	server.StartTLS()
+	c := newClient(t, parseURL(t, server.URL), trust(server), limits())
+	if resp, err := c.Get(server.URL); err == nil {
+		resp.Body.Close()
+		t.Fatal("returned an upgraded connection as a finite response")
+	}
+	if !reached.Load() {
+		t.Fatal("request did not reach provider")
+	}
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upgraded connection stayed open")
+	}
+}
+
 func TestRedirects(t *testing.T) {
 	var calls atomic.Int32
 	other := httptest.NewTestServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

@@ -47,6 +47,24 @@ func newClient(t *testing.T, base url.URL, roots *x509.CertPool, l httpclient.Li
 	return c
 }
 
+func TestParseBaseURL(t *testing.T) {
+	const base = "https://rates.test:8443/gateway/a%2Fb"
+	u, err := httpclient.ParseBaseURL(base)
+	if err != nil || u.String() != base {
+		t.Fatalf("lost base path: %v, %v", u, err)
+	}
+	for _, raw := range []string{
+		base + "#", base + "?", base + "#canary", base + "?token=canary",
+		base + "%zz", base + "\u0085", base + "\xff", "https://canary@rates.test",
+		"https://rates.test:0443", "http://rates.test", "/relative",
+	} {
+		if got, err := httpclient.ParseBaseURL(raw); got != nil || err == nil ||
+			strings.Contains(err.Error(), "canary") || strings.Contains(err.Error(), "rates.test") {
+			t.Errorf("unsafe base URL result for %q: %v, %v", raw, got, err)
+		}
+	}
+}
+
 func TestConfiguration(t *testing.T) {
 	server := httptest.NewTestServer(t, nil)
 	server.StartTLS()

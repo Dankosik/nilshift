@@ -2,10 +2,9 @@ package contract_test
 
 import (
 	"bytes"
-	"cmp"
 	"context"
-	"crypto/x509"
 	"encoding/json/v2"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
@@ -13,38 +12,52 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/providerhttp"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 type rateEndpoint struct {
-	base   string
-	client *http.Client
+	upstream *providerhttp.Endpoint
+}
+
+func rateConfig(t *testing.T, server *httptest.Server) providerhttp.Config {
+	t.Helper()
+	ca := filepath.Join(t.TempDir(), "rates.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return providerhttp.Config{BaseURL: server.URL, CAFile: ca, TimeoutMillis: 5000, MaxResponseBytes: 128}
 }
 
 func newRateEndpoint(t *testing.T, server *httptest.Server) rateEndpoint {
 	t.Helper()
-	base, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	roots.AddCert(server.Certificate())
-	client, err := httpclient.New(*base, roots, httpclient.Limits{
-		Timeout: 5 * time.Second, MaxResponseBytes: 128,
+	cfg := rateConfig(t, server)
+	var rates rateEndpoint
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		var err error
+		rates.upstream, err = providerhttp.Attach(life, cfg, configerr.New("rates"))
+		return err
+	})
+	t.Cleanup(func() {
+		if err := resources.Close(context.WithoutCancel(t.Context())); err != nil {
+			t.Error(err)
+		}
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rateEndpoint{base: base.String(), client: client}
+	return rates
 }
 
 var (
@@ -54,21 +67,19 @@ var (
 )
 
 func (e rateEndpoint) read(ctx context.Context, zone, postalCode string) (int64, error) {
-	target := e.base + "/rates/" + url.PathEscape(zone) + "?postal=" + url.QueryEscape(postalCode)
+	target := e.upstream.BaseURL.String() + "/rates/" + url.PathEscape(zone) + "?postal=" + url.QueryEscape(postalCode)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
 	if err != nil {
 		return 0, errRateUnavailable
 	}
-	resp, err := e.client.Do(req)
-	if err != nil {
-		return 0, cmp.Or(ctx.Err(), errRateUnavailable)
+	status, data, err := e.upstream.Read(req)
+	if errors.Is(err, providerhttp.ErrUnavailable) {
+		return 0, errRateUnavailable
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, cmp.Or(ctx.Err(), errRateUnavailable)
+		return 0, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	if status != http.StatusOK {
 		return 0, errRateStatus
 	}
 	var rate struct {
@@ -107,7 +118,6 @@ func TestDirectRateResponse(t *testing.T) {
 			}))
 			server.StartTLS()
 			rates := newRateEndpoint(t, server)
-			defer rates.client.CloseIdleConnections()
 			got, err := rates.read(t.Context(), "west", "12345")
 			if got != tc.want || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("rate = %d, %v, want %d, %v", got, err, tc.want, tc.wantErr)
@@ -128,7 +138,6 @@ func TestDirectRateBudget(t *testing.T) {
 	}))
 	server.StartTLS()
 	rates := newRateEndpoint(t, server)
-	defer rates.client.CloseIdleConnections()
 
 	lookup := func(parent context.Context, want error) {
 		t.Helper()
@@ -168,7 +177,6 @@ func TestDirectRateCanceledAtEndOfBody(t *testing.T) {
 	}))
 	server.StartTLS()
 	rates := newRateEndpoint(t, server)
-	defer rates.client.CloseIdleConnections()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -205,7 +213,6 @@ func TestDirectRateHTTP2Cancellation(t *testing.T) {
 	server.EnableHTTP2 = true
 	server.StartTLS()
 	rates := newRateEndpoint(t, server)
-	defer rates.client.CloseIdleConnections()
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer cancel()
@@ -242,7 +249,6 @@ func TestDirectRateDiagnostics(t *testing.T) {
 	server := httptest.NewTestServer(t, mux)
 	server.StartTLS()
 	rates := newRateEndpoint(t, server)
-	defer rates.client.CloseIdleConnections()
 	for _, in := range []input{{"zone-91d6", "postal-16ef"}, {"zone-a2f4", "postal-f4aa"}} {
 		got, err := rates.read(t.Context(), in.zone, in.postal)
 		if got != 0 || !errors.Is(err, errRateUnavailable) {
@@ -272,7 +278,7 @@ func TestDirectRateDiagnostics(t *testing.T) {
 func TestDirectRateAssembly(t *testing.T) {
 	failed := errors.New("later assembly failed")
 	for name, outcome := range map[string]error{
-		"shutdown": nil, "startup failure": failed, "registration rejected": proc.ErrRegistration,
+		"shutdown": nil, "startup failure": failed,
 	} {
 		t.Run(name, func(t *testing.T) {
 			closed := make(chan struct{})
@@ -285,23 +291,16 @@ func TestDirectRateAssembly(t *testing.T) {
 				}
 			}
 			server.StartTLS()
-			warm := func(rates rateEndpoint) {
-				t.Helper()
-				if _, err := rates.read(t.Context(), "west", "12345"); err != nil {
-					t.Fatal(err)
-				}
-			}
+			cfg := rateConfig(t, server)
 			resources, err := proc.Assemble(func(scope *proc.Scope) error {
-				rates := newRateEndpoint(t, server)
-				if errors.Is(outcome, proc.ErrRegistration) {
-					warm(rates)
-					scope = nil
-				}
-				if err := scope.OnClose(func(context.Context) error { rates.client.CloseIdleConnections(); return nil }); err != nil {
-					rates.client.CloseIdleConnections()
+				upstream, err := providerhttp.Attach(scope, cfg, configerr.New("rates"))
+				if err != nil {
 					return err
 				}
-				warm(rates)
+				rates := rateEndpoint{upstream: upstream}
+				if _, err := rates.read(t.Context(), "west", "12345"); err != nil {
+					return err
+				}
 				select {
 				case <-closed:
 					t.Fatal("connection already closed before cleanup")

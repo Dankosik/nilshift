@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"path"
 	"strings"
 	"sync"
@@ -15,7 +14,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
-	"example.com/backend/internal/platform/endpoint"
+	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/tlsroots"
 )
@@ -181,9 +180,8 @@ func NewTrust(cfg Config) (*Trust, error) {
 }
 
 func validHTTPSURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.String() != raw ||
-		strings.HasSuffix(u.Host, ":") || strings.ContainsAny(raw, "?#%*;") || !endpoint.ValidURLHost(u) {
+	u, err := httpclient.ParseBaseURL(raw)
+	if err != nil || u.String() != raw || strings.ContainsAny(raw, "%*;") {
 		return false
 	}
 	if u.Path != "" && path.Clean(u.Path) != u.Path {
