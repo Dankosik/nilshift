@@ -11,13 +11,8 @@ import (
 	"example.com/backend/internal/platform/postgres"
 )
 
-type Checks struct {
-	Schema func(context.Context) error
-	Access func(context.Context) error
-}
-
-func WithReceipts(db postgres.Observer, product Checks) Checks {
-	return Checks{
+func WithReceipts(db postgres.Observer, product postgres.Checks) postgres.Checks {
+	return postgres.Checks{
 		Schema: func(ctx context.Context) error {
 			start := time.Now()
 			err := CheckSchema(ctx, db.Pool)

@@ -58,8 +58,8 @@ const invitationSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
 		)`
 
-func (inv Invitations) Checks() command.Checks {
-	return command.WithReceipts(inv.observer(), command.Checks{Schema: inv.checkSchema, Access: inv.checkStoreAccess})
+func (inv Invitations) Checks() postgres.Checks {
+	return command.WithReceipts(inv.observer(), postgres.Checks{Schema: inv.checkSchema, Access: inv.checkStoreAccess})
 }
 
 func (inv Invitations) checkSchema(ctx context.Context) error {

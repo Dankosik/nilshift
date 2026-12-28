@@ -48,16 +48,16 @@ func AttachCommand[T any](life *proc.Scope, db postgres.Operation, c Command[T])
 	if err != nil {
 		return nil, err
 	}
-	checks := command.WithReceipts(postgres.Observer{Pool: db.Pool}, command.Checks{})
-	var schemaChecked atomic.Bool
+	checks := command.WithReceipts(postgres.Observer{Pool: db.Pool}, postgres.Checks{})
+	var started atomic.Bool
 	if err := life.Require(func(ctx context.Context) error {
-		if err := checks.Access(ctx); err != nil || schemaChecked.Load() {
+		if started.Load() {
+			return checks.Access(ctx)
+		}
+		if err := checks.Startup(ctx); err != nil {
 			return err
 		}
-		if err := checks.Schema(ctx); err != nil {
-			return err
-		}
-		schemaChecked.Store(true)
+		started.Store(true)
 		return nil
 	}); err != nil {
 		return nil, err

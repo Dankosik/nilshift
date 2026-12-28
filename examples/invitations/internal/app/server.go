@@ -9,7 +9,6 @@ import (
 	"example.com/backend/examples/invitations/internal/handler"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/internal/platform/bearerapi"
-	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
@@ -97,7 +96,7 @@ func mount(profile svc.Profile, registerResend func(*svc.ServiceContext) web.Rou
 		if err != nil {
 			return bearerapi.API{}, configerr.ErrAssembly
 		}
-		checks := bearerapi.API{Routes: []web.Routes{handler.Routes(service)}, Checks: pgapi.Checks(inv.Checks())}
+		checks := bearerapi.API{Routes: []web.Routes{handler.Routes(service)}, Checks: inv.Checks()}
 		if registerResend != nil {
 			checks.Schema = inv.CheckSchemaWithResend
 			if err := extra.Require(inv.CheckResendAccess); err != nil {

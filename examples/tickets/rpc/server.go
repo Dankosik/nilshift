@@ -46,7 +46,7 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, tic
 	if err != nil {
 		return nil, err
 	}
-	checks := command.WithReceipts(postgres.Observer{Pool: tickets.Pool}, command.Checks{Access: tickets.CheckReassignmentAccess})
+	checks := command.WithReceipts(postgres.Observer{Pool: tickets.Pool}, postgres.Checks{Access: tickets.CheckReassignmentAccess})
 	check := func(ctx context.Context) error {
 		if err := guard.Ready(ctx); err != nil {
 			return err

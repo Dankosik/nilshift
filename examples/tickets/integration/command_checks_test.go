@@ -94,11 +94,16 @@ func TestTicketCommandChecks(t *testing.T) {
 	}
 	next, fresh := mount()
 	defer func() { tickettest.Check(t, fresh.Close(ctx)) }()
-	err = next.Startup(ctx)
-	if err == nil {
-		err = fresh.CheckAccess(ctx)
+	tickettest.Check(t, next.Startup(ctx))
+	for attempt := range 2 {
+		if err := fresh.CheckAccess(ctx); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("startup attempt %d without a receipt timestamp default = %v, want target rejection", attempt+1, err)
+		}
 	}
-	if !errors.Is(err, postgres.ErrTarget) {
-		t.Fatalf("new process accepted a receipt without its timestamp default: %v", err)
+	_, err = admin.Exec(ctx, "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at SET DEFAULT clock_timestamp()")
+	tickettest.Check(t, err)
+	tickettest.Check(t, fresh.CheckAccess(ctx))
+	if plans := queries.plans.Load(); plans != 2 {
+		t.Fatalf("after schema repair got %d plans, want one per successful startup", plans)
 	}
 }
