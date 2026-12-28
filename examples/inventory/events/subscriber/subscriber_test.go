@@ -194,12 +194,6 @@ func TestConstructorsAndAuthorizerFailClosed(t *testing.T) {
 	if historical != uuid.MustParse("119091d4-52e3-8059-ad14-1681a15634e4") {
 		t.Fatalf("unexpected historical service principal: %v", historical)
 	}
-	if _, err := subscriber.NewApply(uuid.Nil(), subscriber.AuthorizePrincipal(p)); !errors.Is(err, subscriber.ErrConfig) {
-		t.Fatalf("NewApply nil principal = %v, want ErrConfig", err)
-	}
-	if _, err := subscriber.NewApply(p, nil); !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
-		t.Fatalf("NewApply nil authorizer = %v, want ErrAssembly", err)
-	}
 	if _, err := subscriber.NewMatch(uuid.Nil()); !errors.Is(err, subscriber.ErrConfig) {
 		t.Fatalf("NewMatch nil principal = %v, want ErrConfig", err)
 	}
@@ -211,7 +205,7 @@ func TestConstructorsAndAuthorizerFailClosed(t *testing.T) {
 		}
 	}
 	for _, consumer := range []string{subscriber.LogicalConsumer, subscriber.LogicalConsumer + " "} {
-		if apply, err := subscriber.NewConsumerApply(consumer); err != nil || !apply.Valid() {
+		if apply, err := subscriber.NewConsumerApply(consumer); err != nil || !apply.Valid() || apply.Consumer() != consumer {
 			t.Fatalf("NewConsumerApply(%q) = (%v, %v), want non-nil apply", consumer, apply, err)
 		}
 	}

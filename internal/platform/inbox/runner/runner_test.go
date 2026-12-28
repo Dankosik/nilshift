@@ -32,7 +32,7 @@ import (
 func noopCheckAccess(context.Context, *pgxpool.Pool) error { return nil }
 
 func noopApply(string) (inbox.Handler, error) {
-	return inbox.Handle(func(m event.Message) (event.Identity, struct{}, error) {
+	return inbox.Handle("orders.created", func(m event.Message) (event.Identity, struct{}, error) {
 		id, err := event.Parse(m)
 		return id, struct{}{}, err
 	}, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, struct{}) error { return nil }), nil
@@ -121,6 +121,26 @@ func TestSubscriberValidation(t *testing.T) {
 	}
 	if applyCalls != 0 {
 		t.Fatalf("Apply called %d times on invalid specs/configs", applyCalls)
+	}
+
+	wrong := validCfg
+	wrong.LogicalConsumer = "reassigned"
+	err := spec.Run(t.Context(), wrong)
+	if detail, ok := configerr.Details(err); !errors.Is(err, ErrConfig) || !ok || detail.Component != "inbox" || detail.Field != "LogicalConsumer" || detail.Reason != "conflict" {
+		t.Fatalf("reassigned handler = %v", err)
+	}
+
+	fixedHandler, err := noopApply("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixedSpec := validSpec()
+	fixedSpec.Apply = Fixed(fixedHandler)
+	if err := fixedSpec.Run(t.Context(), wrong); !errors.Is(err, ErrConfig) {
+		t.Fatalf("fixed handler with mismatched consumer = %v", err)
+	}
+	if err := fixedSpec.Run(t.Context(), validCfg); !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("fixed handler with matching consumer = %v, want postgres.ErrConfig", err)
 	}
 
 	nilApplySpec := validSpec()
@@ -270,6 +290,7 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		{"jetstream_config", jetstream.ErrConfig, "configuration_invalid component=jetstream"},
 		{"access_error", ErrAccess, ErrAccess.Error()},
 		{"jetstream_consumer", errors.Join(jetstream.ErrConsumer, jetstream.ErrDrain), jetstream.ErrConsumer.Error()},
+		{"jetstream_consumer_field", errors.Join(jetstream.ErrConsumer, jetstream.ErrConfig.Field("FilterSubject", configerr.Conflict)), "configuration_invalid component=jetstream field=FilterSubject reason=conflict"},
 		{"jetstream_unavailable", errors.Join(jetstream.ErrUnavailable, jetstream.ErrDrain), jetstream.ErrUnavailable.Error()},
 		{"startup_canceled", errors.Join(context.Canceled, jetstream.ErrDrain), "startup_canceled"},
 		{"startup_timeout", context.DeadlineExceeded, "startup_timeout"},

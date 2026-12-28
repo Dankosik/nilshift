@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -34,7 +35,7 @@ type stubRow struct {
 func (r stubRow) Scan(dest ...any) error { return r.scan(dest...) }
 
 func TestRedriveTxValidationAndClosedStates(t *testing.T) {
-	noopApply := Handler{apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
+	noopApply := Handler{consumer: "audit", apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
 	id := uuid.NewV7()
 
 	if err := RedriveTx(t.Context(), &stubTx{}, uuid.Nil(), noopApply); !errors.Is(err, ErrInvalid) {
@@ -85,7 +86,7 @@ func TestRedriveTxValidationAndClosedStates(t *testing.T) {
 					}}
 				},
 			}
-			err := RedriveTx(t.Context(), tx, id, Handler{apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error {
+			err := RedriveTx(t.Context(), tx, id, Handler{consumer: "audit", apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error {
 				called = true
 				return nil
 			}})
@@ -94,4 +95,47 @@ func TestRedriveTxValidationAndClosedStates(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("wrong_consumer", func(t *testing.T) {
+		msg, err := event.Subject("orders.drafted.v1").Encode(uuid.NewV7().String(), "order-1", 1, time.Now().UTC(), []byte("ok"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := event.Parse(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		called := false
+		tx := &stubTx{
+			queryRow: func(context.Context, string, ...any) pgx.Row {
+				return stubRow{scan: func(dest ...any) error {
+					vals := []any{"other.consumer", "ORDERS", "g1", uint64(1), msg.Subject, msg.Data, parsed.DigestHex(), parsed.ID, investigating, ""}
+					for i, v := range vals {
+						switch dst := dest[i].(type) {
+						case *string:
+							if s, ok := v.(string); ok {
+								*dst = s
+							}
+						case *uint64:
+							if n, ok := v.(uint64); ok {
+								*dst = n
+							}
+						case *[]byte:
+							if b, ok := v.([]byte); ok {
+								*dst = b
+							}
+						}
+					}
+					return nil
+				}}
+			},
+		}
+		err = RedriveTx(t.Context(), tx, id, Handler{consumer: "audit", apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error {
+			called = true
+			return nil
+		}})
+		if !errors.Is(err, ErrConflict) || called {
+			t.Fatalf("wrong consumer returned err=%v called=%t, want ErrConflict/false", err, called)
+		}
+	})
 }

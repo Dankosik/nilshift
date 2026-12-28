@@ -114,7 +114,7 @@ func TestPublicationDecisions(t *testing.T) {
 				input, err := event.Subject("orders.drafted.v1").Encode(uuid.NewV7().String(), "order", 1, time.Now(), []byte("order"))
 				check(t, err)
 				d := inbox.Delivery{Message: input, LogicalConsumer: "forward", Stream: "ORDERS", Generation: "g1", Sequence: 1}
-				handler := inbox.Handle(func(m event.Message) (event.Identity, followUp, error) {
+				handler := inbox.Handle("forward", func(m event.Message) (event.Identity, followUp, error) {
 					id, err := event.Parse(m)
 					return id, followUp{EventID: id.ID}, err
 				}, func(work context.Context, tx pgx.Tx, _ inbox.Delivery, _ event.Identity, job followUp) error {

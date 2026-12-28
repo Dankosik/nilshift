@@ -22,7 +22,7 @@ func Process(ctx context.Context, pool *pgxpool.Pool, d Delivery, apply Handler)
 }
 
 func process(ctx, work context.Context, pool *pgxpool.Pool, d Delivery, apply Handler) error {
-	if !apply.Valid() {
+	if !apply.accepts(d) {
 		return configerr.ErrAssembly
 	}
 	if pool == nil {

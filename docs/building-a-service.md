@@ -38,7 +38,7 @@ Start with what must survive a successful commit. A file importer that finishes 
 
 **Choose one settlement mode per Payments database.** Run the matching migrator and worker. The `local` profile records a payment fact. When Inventory depends on payment outcomes, choose `events` to commit the fact and publication job together and run the relay. Workers and relays check the database mode before starting River. Only the release owner can select the mode for an [existing database](operations/README.md#payments-settlement-mode).
 
-Register a decoder and a transaction-bound effect for each logical consumer. Attach a [redrive check](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive) if a receipt alone cannot establish that the business decision or required job survived. Keep the logical identity stable when changing worker counts or broker generations.
+For each independent reaction, [assemble one subscriber](#consume-an-event). Keep its logical identity stable when changing worker counts or broker generations.
 
 Exercise the selected binaries on a fresh database before release. For event delivery, follow a successful payment through to a confirmed reservation and replay the retained event. The reservation must stay confirmed with a single inbox receipt. Every potential River leader must recognize all retained job kinds and schedule payment reconciliation, including during rollback ([ADR 005](decisions/005-delivery-profile.md)).
 
@@ -296,6 +296,24 @@ Start with the product decision and the evidence it needs.
 Use the source kind and identity to find the business record and the delivery key to distinguish separate requests for that record. Preparation runs again on retries. Recheck permission, use the saved template version and keep inputs stable. Return a cancellation with a short, non-sensitive reason when permission ends. Keep the provider call outside the transaction.
 
 Set the business deadline according to the product. Ordinary local and remote Resend workers also bound submission from queue creation. A sufficiently old job can expire before its first send. Tracking measures the provider window from the first authorized attempt and checks the original parameters locally. See [acceptance and duplicate risk](operations/README.md#mail-acceptance-and-duplicate-risk).
+
+### Consume an event
+
+Start with the decision that must survive a crash. A mileage service adds every distinct trip segment, even when the second arrives first. A dashboard receiving complete trip totals can ignore older revisions. A workflow requiring every transition needs a source of missing history and a way to resume after a gap. Choose the [ordering rule](architecture/messaging.md#ordering-and-mixed-release-evolution) before writing the handler.
+
+1. **Prepare the worker database.** Copy the inbox schema into the service's [ordered migration history](decisions/011-postgres.md). Select the worker role and inbox verification in the migrator. Grant and check the product writes separately. Add River only for queued follow-up work.
+2. **Bind one logical effect.** Give the handler a stable consumer name. Use a fixed handler for one subscription. When a binary serves several independent subscriptions, build the selected handler with the configured identity. Give each independent effect its own durable pull consumer. Replicas of one effect share its durable and receipt history.
+3. **Decode and decide.** Decode the expected subject through the shared envelope and preserve its identity. Validate the business payload. Use the supplied transaction for the decision and every mandatory job or publication. Leave receipt election, retries and acknowledgement to the subscriber.
+4. **Plan recovery.** If the receipt alone cannot establish the result, register a check of the stored decision or required work alongside the effect. Use the same handler for [transactional redrive](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive). A check must also work when a concurrent delivery has already committed.
+
+| What the handler knows | What to return |
+| --- | --- |
+| Decision complete, including a deliberate refusal or an older snapshot | Success after saving any required consequences |
+| Payment arrived after a reservation expired | If compensation is required, save that obligation in the transaction before returning success |
+| Malformed data, unsupported contract or contradictory fact | The corresponding permanent error so the original enters quarantine |
+| Temporary dependency failure or missing predecessor | An error so the transaction rolls back. Arrange recovery if a retry alone cannot close the gap |
+
+Verify the result through the product's own records. Deliver two distinct facts in reverse order, then deliver an identical original twice. A conflicting original under the same event identity must leave the winning decision intact. Interrupt a required follow-up write and confirm that the receipt rolls back with it. For recovery, try a different consumer of the same subject before the intended one. Only the intended handler may close the case.
 
 ### Receive signed notifications
 
