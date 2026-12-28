@@ -8,16 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"example.com/backend/tests/fixtures/adoptiontest"
-	"example.com/backend/tests/fixtures/pgtest"
 )
 
-func TestMuseumAdoption(t *testing.T) {
+func copyMuseum(t *testing.T, services ...string) string {
+	t.Helper()
 	root, err := filepath.Abs("../..")
 	check(t, err)
-	dir, bin := t.TempDir(), t.TempDir()
+	dir := t.TempDir()
 	check(t, os.CopyFS(dir, os.DirFS("testdata/museum")))
 	check(t, os.CopyFS(dir+"/internal/platform", os.DirFS(root+"/internal/platform")))
 	for _, name := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "deploy/reader.sql", "deploy/valkey.conf", "dev/generate/bearer.tmpl", "dev/generate/main.go"} {
@@ -26,12 +24,17 @@ func TestMuseumAdoption(t *testing.T) {
 	write(t, dir+"/editor/api/oapi-codegen.yaml", read(t, root+"/dev/generate/bearer.yaml"))
 	rewriteProductModule(t, dir, "example.org/museum")
 	t.Setenv("PATH", filepath.Join(root, ".tools", "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
-	for _, service := range []string{"editor", "display"} {
+	for _, service := range services {
 		run(t, dir, "go", "run", "./dev/generate", "generate", "http", service+"/api")
 		run(t, dir, "go", "run", "./dev/generate", "check", "http", service+"/api")
 	}
 	assertNoTemplateReferences(t, dir)
 	adoptiontest.Product(t, dir)
+	return dir
+}
+
+func TestMuseumAdoption(t *testing.T) {
+	dir, bin := copyMuseum(t, "editor", "display"), t.TempDir()
 	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-count=1", "-race", "./internal/platform/idempotency", "./internal/platform/sharedread", "./internal/platform/valkeyview"},
 		adoptiontest.RequiredTest{Package: "example.org/museum/internal/platform/idempotency", Test: "TestJSONReceipt"},
 		adoptiontest.RequiredTest{Package: "example.org/museum/internal/platform/sharedread", Test: "TestTwoViewsOneSource"},
@@ -44,27 +47,21 @@ func TestMuseumAdoption(t *testing.T) {
 		{name: "migrate", pkg: "./cmd/migrate", reqMods: []string{"github.com/pressly/goose/v3", "github.com/riverqueue/river"}, forbidMods: []string{"github.com/nats-io/nats.go", "github.com/resend/resend-go/v4", "github.com/redis/go-redis/v9"}},
 	})
 	assertMigrationPlan(t, dir, bin+"/migrate", []string{"app", "worker"}, true)
-	db := pgtest.StartFrom(t, dir)
-	db.Provision(t, dir, "museum", "app,worker")
-	admin, err := pgx.Connect(t.Context(), db.AdminDSN("museum"))
-	check(t, err)
-	defer func() { check(t, admin.Close(t.Context())) }()
+	m := prepareMuseum(t, dir, bin)
 	migration := func(want string, ok bool) {
 		t.Helper()
-		out, err := db.Migration(t, dir, "museum").CombinedOutput()
+		out, err := m.db.Migration(t, dir, "museum").CombinedOutput()
 		if (err == nil) != ok || strings.TrimSpace(string(out)) != want {
 			t.Fatalf("migration %v %s", err, out)
 		}
 	}
 	migration("applied=0", true)
-	_, err = admin.Exec(t.Context(), "GRANT UPDATE(title) ON app.titles TO museum_worker")
-	check(t, err)
+	m.exec(t, "GRANT UPDATE(title) ON app.titles TO museum_worker")
 	migration(`migration_postconditions check=app.titles.app_privileges cause="expected true"`, false)
-	_, err = admin.Exec(t.Context(), "REVOKE UPDATE(title) ON app.titles FROM museum_worker")
-	check(t, err)
+	m.exec(t, "REVOKE UPDATE(title) ON app.titles FROM museum_worker")
 	migration("applied=0", true)
-	db.ProvisionReader(t, "museum", "cards")
-	m := startMuseum(t, dir, bin, db, admin)
+	m.db.ProvisionReader(t, "museum", "cards")
+	m.startEditors(t)
 	m.edit(t)
 	m.display(t)
 	m.cachedDisplay(t)

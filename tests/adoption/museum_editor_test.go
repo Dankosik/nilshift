@@ -36,14 +36,18 @@ const (
 
 type museumLab struct {
 	dir, bin, token, first, second string
+	auth                           identity.BearerConfig
+	unscoped                       string
 	client                         *http.Client
 	db                             *pgtest.Cluster
 	admin                          *pgx.Conn
 	gate                           *postgrestest.Gate
 }
 
-func startMuseum(t *testing.T, dir, bin string, db *pgtest.Cluster, admin *pgx.Conn) *museumLab {
+func prepareMuseum(t *testing.T, dir, bin string) *museumLab {
 	t.Helper()
+	db := pgtest.StartFrom(t, dir)
+	db.Provision(t, dir, "museum", "app,worker")
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(probe.IssueTLS(t, bin, "api")) {
 		t.Fatal("missing API roots")
@@ -52,23 +56,35 @@ func startMuseum(t *testing.T, dir, bin string, db *pgtest.Cluster, admin *pgx.C
 	t.Cleanup(client.CloseIdleConnections)
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "web", Audience: "api"}
-	source := issuer.TrustSource(t)
-	m := &museumLab{dir: dir, bin: bin, db: db, admin: admin, client: client, token: issuer.AccessToken(t, profile, "user", "titles:edit"), gate: db.Gate(t, "museum_app")}
+	m := &museumLab{
+		dir: dir, bin: bin, db: db, admin: adoptionAdmin(t, db, "museum"), client: client,
+		auth:     identity.BearerConfig{TrustSource: issuer.TrustSource(t), Profile: profile},
+		token:    issuer.AccessToken(t, profile, "user", "titles:edit"),
+		unscoped: issuer.AccessToken(t, profile, "user", "other"),
+	}
 	m.exec(t, "INSERT INTO app.editors VALUES ($1,$2,'user',$3)", museumID, issuer.URL, editorID)
 	m.exec(t, "INSERT INTO app.exhibitions VALUES ($1,$2,true)", exhibitID, museumID)
 	m.exec(t, "INSERT INTO app.titles VALUES ($1,$2,'en',1,'Gallery'),($1,$2,'fr',1,'Galerie')", museumID, exhibitID)
 	m.exec(t, "INSERT INTO app.contacts VALUES ($1,'curator@museum.test')", exhibitID)
-	auth := identity.BearerConfig{TrustSource: source, Profile: profile}
-	cfg := m.config(t, db.Config("museum_app"))
-	cfg["Identity"] = auth
+	return m
+}
+
+func (m *museumLab) editorConfig(t *testing.T, pg postgres.Config) map[string]any {
+	t.Helper()
+	cfg := m.config(t, pg)
+	cfg["Identity"] = m.auth
+	return cfg
+}
+
+func (m *museumLab) startEditors(t *testing.T) {
+	t.Helper()
+	cfg := m.editorConfig(t, m.db.Config("museum_app"))
 	m.checkBudget(t, cfg)
 	m.first = m.serve(t, "editor", cfg)
-	cfg = m.config(t, m.gate.Config)
-	cfg["Identity"] = auth
-	m.second = m.serve(t, "editor", cfg)
+	m.gate = m.db.Gate(t, "museum_app")
+	m.second = m.serve(t, "editor", m.editorConfig(t, m.gate.Config))
 	m.expect(t, m.send(t.Context(), m.first+reviewPath, "", "", ""), 401, "unauthorized")
-	m.expect(t, m.send(t.Context(), m.first+renamePath, issuer.AccessToken(t, profile, "user", "other"), "", "invalid"), 403, "forbidden")
-	return m
+	m.expect(t, m.send(t.Context(), m.first+renamePath, m.unscoped, "", "invalid"), 403, "forbidden")
 }
 
 func (m *museumLab) config(t *testing.T, pg postgres.Config) map[string]any {
@@ -123,14 +139,20 @@ func (m *museumLab) checkBudget(t *testing.T, cfg map[string]any) {
 
 func (m *museumLab) serve(t *testing.T, name string, cfg map[string]any) string {
 	t.Helper()
+	base, p := m.start(t, m.dir, name, cfg)
+	t.Cleanup(func() { stopHostProc(t, p, name, probe.Marker, m.token) })
+	return base
+}
+
+func (m *museumLab) start(t *testing.T, dir, name string, cfg map[string]any) (string, *probe.Process) {
+	t.Helper()
 	addr, ok := cfg["ListenOn"].(string)
 	if !ok {
 		t.Fatal("missing listener address")
 	}
 	base := "https://" + addr
-	p := startHostProc(t, hostProcConfig{dir: m.dir, client: m.client, readyURL: base, forbidden: []string{probe.Marker}}, m.bin+"/"+name, "-f", m.configFile(t, cfg))
-	t.Cleanup(func() { stopHostProc(t, p, name, probe.Marker, m.token) })
-	return base
+	p := startHostProc(t, hostProcConfig{dir: dir, client: m.client, readyURL: base, forbidden: []string{probe.Marker}}, m.bin+"/"+name, "-f", m.configFile(t, cfg))
+	return base, p
 }
 
 func (m *museumLab) exec(t *testing.T, query string, args ...any) {

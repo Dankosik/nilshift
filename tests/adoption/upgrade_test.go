@@ -6,12 +6,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,104 +21,62 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgerrcode"
 
-	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
 
 func TestMuseumUpgrade(t *testing.T) {
-	root, err := filepath.Abs("../..")
-	check(t, err)
-	previous, current, bin := t.TempDir(), t.TempDir(), t.TempDir()
-	check(t, os.CopyFS(previous, os.DirFS("testdata/museum")))
-	check(t, os.CopyFS(previous+"/internal/platform", os.DirFS(root+"/internal/platform")))
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "dev/generate/bearer.tmpl"} {
-		write(t, previous+"/"+file, read(t, root+"/"+file))
-	}
-	write(t, previous+"/editor/api/oapi-codegen.yaml", read(t, root+"/dev/generate/bearer.yaml"))
-	rewriteProductModule(t, previous, "example.org/museum")
-	regenerateOpenAPI(t, root, previous+"/editor")
-
-	db := pgtest.StartFrom(t, previous)
-	db.Provision(t, previous, "museum", "app,worker")
-	admin := adoptionAdmin(t, db, "museum")
-
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(probe.IssueTLS(t, bin, "api")) {
-		t.Fatal("missing API roots")
-	}
-	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}}
-	t.Cleanup(client.CloseIdleConnections)
-	issuer := bearertest.NewIssuer(t)
-	profile := identity.Profile{ClientID: "web", Audience: "api"}
-	m := &museumLab{bin: bin, admin: admin, client: client, token: issuer.AccessToken(t, profile, "user", "titles:edit")}
-	m.exec(t, "INSERT INTO app.editors VALUES ($1,$2,'user',$3)", museumID, issuer.URL, editorID)
-	m.exec(t, "INSERT INTO app.exhibitions VALUES ($1,$2,true)", exhibitID, museumID)
-	m.exec(t, "INSERT INTO app.titles VALUES ($1,$2,'en',1,'Gallery'),($1,$2,'fr',1,'Galerie')", museumID, exhibitID)
-	m.exec(t, "INSERT INTO app.contacts VALUES ($1,'curator@museum.test')", exhibitID)
-	cfg := m.config(t, db.Config("museum_app"))
-	cfg["Identity"] = identity.BearerConfig{TrustSource: issuer.TrustSource(t), Profile: profile}
-	config := m.configFile(t, cfg)
-	addr, ok := cfg["ListenOn"].(string)
-	if !ok {
-		t.Fatal("missing editor listener address")
-	}
-	base := "https://" + addr
-	startEditor := func(dir, name string) *probe.Process {
+	previous, bin := copyMuseum(t, "editor"), t.TempDir()
+	m := prepareMuseum(t, previous, bin)
+	startEditor := func(dir, name string) (string, *probe.Process) {
 		t.Helper()
 		run(t, dir, "go", "build", "-mod=readonly", "-o", bin+"/"+name, "./editor")
-		return startHostProc(t, hostProcConfig{dir: dir, client: client, readyURL: base, forbidden: []string{probe.Marker}}, bin+"/"+name, "-f", config)
+		return m.start(t, dir, name, m.editorConfig(t, m.db.Config("museum_app")))
 	}
 	key := uuid.NewV7().String()
-	rename := func() probe.HTTPResult {
+	rename := func(base string) probe.HTTPResult {
 		return m.send(t.Context(), base+renamePath, m.token, key, `{"revision":1,"title":"Glass"}`)
 	}
 
-	old := startEditor(previous, "previous-editor")
-	decision := rename()
+	previousURL, old := startEditor(previous, "previous-editor")
+	decision := rename(previousURL)
 	m.expect(t, decision, 200, "")
 	stopHostProc(t, old, "previous-editor", probe.Marker, m.token)
 	pending := m.snapshot(t, 1, "Glass")
 	var deliveryID string
 	var jobID int64
-	check(t, admin.QueryRow(t.Context(), `SELECT d.delivery_id, j.id FROM app.request_receipt r
+	check(t, m.admin.QueryRow(t.Context(), `SELECT d.delivery_id, j.id FROM app.request_receipt r
 		JOIN app.mail_deliveries d ON d.delivery_key='rename:'||(r.response->>'change')
 		JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
 		WHERE r.idempotency_key=$1 AND r.response=($2::jsonb - 'href') AND r.response->>'revision'='2'`,
 		key, decision.Body).Scan(&deliveryID, &jobID))
 
+	current := t.TempDir()
 	check(t, os.CopyFS(current, os.DirFS(previous)))
-	write(t, current+"/cmd/migrate/00008_replay.sql", []byte("-- +goose Up\nALTER TABLE app.editors ADD COLUMN can_replay boolean NOT NULL DEFAULT true;\n"))
-	recovery := current + "/editor/rename.go"
-	source := read(t, recovery)
-	predicate := []byte("WHERE e.museum=$1")
-	if bytes.Count(source, predicate) != 1 {
-		t.Fatal("expected a single editor replay predicate")
-	}
-	write(t, recovery, bytes.Replace(source, predicate, []byte("WHERE e.can_replay AND e.museum=$1"), 1))
+	check(t, os.CopyFS(current+"/cmd/migrate", os.DirFS("testdata/museum-upgrade/cmd/migrate")))
+	write(t, current+"/editor/replay.sql", read(t, "testdata/museum-upgrade/editor/replay.sql"))
 	for _, want := range []string{"applied=1", "applied=0"} {
-		out, err := db.Migration(t, current, "museum").CombinedOutput()
+		out, err := m.db.Migration(t, current, "museum").CombinedOutput()
 		if err != nil || strings.TrimSpace(string(out)) != want {
 			t.Fatalf("migration: %s %v, want %s", out, err, want)
 		}
 		var allowed bool
-		check(t, admin.QueryRow(t.Context(), "SELECT can_replay FROM app.editors").Scan(&allowed))
+		check(t, m.admin.QueryRow(t.Context(), "SELECT can_replay FROM app.editors").Scan(&allowed))
 		if !allowed || m.snapshot(t, 1, "Glass") != pending {
 			t.Fatalf("%s: expected replay access with the original decision and pending mail", want)
 		}
 	}
 
-	editor := startEditor(current, "current-editor")
+	currentURL, editor := startEditor(current, "current-editor")
 	m.exec(t, "UPDATE app.editors SET can_replay=false")
-	m.expect(t, rename(), 403, "forbidden")
+	m.expect(t, rename(currentURL), 403, "forbidden")
 	if m.snapshot(t, 1, "Glass") != pending {
 		t.Fatal("denied replay changed the decision or pending mail")
 	}
 	m.exec(t, "UPDATE app.editors SET can_replay=true")
 	replay := func() {
 		t.Helper()
-		reply := rename()
+		reply := rename(currentURL)
 		m.expect(t, reply, 200, "")
 		if !bytes.Equal(reply.Body, decision.Body) {
 			t.Fatal("new editor changed the original reply")
@@ -135,16 +90,16 @@ func TestMuseumUpgrade(t *testing.T) {
 	run(t, current, "go", "build", "-mod=readonly", "-o", bin+"/mail", "./cmd/mail")
 	provider := startAdoptedResendStub(t)
 	worker := startAdopted(t, current, bin, "mail", hostProcConfig{}, map[string]any{
-		"Postgres": db.Config("museum_worker"), "MaxWorkers": 1, "Mail": provider.config("museum@museum.test"),
+		"Postgres": m.db.Config("museum_worker"), "MaxWorkers": 1, "Mail": provider.config("museum@museum.test"),
 	})
-	pgtest.AwaitSQLWhileRunning(t, admin, worker, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS (
+	pgtest.AwaitSQLWhileRunning(t, m.admin, worker, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS (
 		SELECT FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
 		WHERE d.delivery_id=$1 AND j.id=$2 AND d.status='sent' AND j.state='completed')`, deliveryID, jobID)
 	stopHostProc(t, worker, "mail", provider.apiKey, "curator@museum.test")
 	replay()
 	stopHostProc(t, editor, "current-editor", probe.Marker, m.token)
 	var intact bool
-	check(t, admin.QueryRow(t.Context(), `SELECT (SELECT idempotency_key=$1 FROM app.request_receipt)
+	check(t, m.admin.QueryRow(t.Context(), `SELECT (SELECT idempotency_key=$1 FROM app.request_receipt)
 		AND (SELECT delivery_id=$2 AND status='sent' FROM app.mail_deliveries)
 		AND (SELECT id=$3 AND state='completed' FROM app.river_job)`, key, deliveryID, jobID).Scan(&intact))
 	if !intact {
