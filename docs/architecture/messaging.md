@@ -107,7 +107,7 @@ Expand schemas, then deploy subscribers and leaders reading both formats before 
 * **Redrive.** Lock open case, check original and reuse decoder and receipt election. Only winners apply effects. Verify identity, receipt and registered evidence (runnable pending mail or matching reservation decision) before atomic closure. Roll back on any error even in caller transactions.
 * **Discard.** Closes only manual replay. Guard permanent prohibitions in product state against live deliveries. Resolve divergent histories through [independent restore](../operations/restore.md) before replay.
 
-Provision persistent explicit-ACK pull consumers over full retained history with one matching filter, complete messages and no inactivity expiry. Pull singly. Set fleet pending limits and finite deliveries. Check deployment settings before changing durables on binding errors.
+Use durable explicit-ACK consumers with full retained history, one matching filter and no inactivity expiry. Pull one complete message at a time. Set pull expiry to cover the subscriber’s wait. Bound fleet pending messages and deliveries. If using backoff, fit steps within the delivery limit, match the first to ACK wait and budget full processing on each attempt. Check deployment settings before changing durables on binding errors.
 
 ## Capacity, retention, and lifecycle
 

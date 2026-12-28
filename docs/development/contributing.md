@@ -36,7 +36,7 @@ At the call site identify platform guarantees, product decisions and remaining i
 * Prefer stdlib, mature libraries and official SDKs. Document missing guarantees before adding glue.
 * Express invariants through names, types and falsifiable tests. No handwritten source or test comments except required tool directives.
 * Edit OpenAPI and Protobuf sources only. Regenerate cleanly twice and compare. Preserve applied migrations.
-* Keep rationale in `docs/`. Update high-level contracts, boundaries and recovery in ADRs or architecture docs. Omit source links, symbols, versions and test inventories.
+* Define each guarantee once in an ADR or architecture guide. Cover rationale, owner, conditions and recovery. Link there from other guides. Keep variable details in contracts, configuration and tool output. Omit code links, symbols, versions and test inventories. Update guarantees and boundary tests together.
 
 ### Credential flow checks
 

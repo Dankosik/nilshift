@@ -12,7 +12,7 @@ At the product root, copy the platform, parameterized build and deployment/obser
 
 When moving a service, update configuration paths, Go imports, OpenAPI mappings and Protobuf package/output settings. Resolve copied generator templates relative to contracts. Regenerate bindings from scratch twice and compare. Verify outside the workspace without local replacements. Inspect dependencies and start each binary with role-specific credentials alone.
 
-**Check each Protobuf contract explicitly in CI.** Without a directory, `check` and `check proto` search only `examples/`, `tests/integration/` and `internal/platform/`. A passing check may cover only the platform envelope.
+**Check each Protobuf contract explicitly in CI.** Default discovery can miss product contracts and check only the platform envelope.
 
 Copy `dev/generate` without repository tests. Install Buf and your template's Go plugins. Keep `buf.gen.yaml` beside `api/` and reserve `gen/` or `internal/gen/` for Go bindings. From the product root, substitute your contract path.
 
@@ -203,21 +203,12 @@ bash dev/migrations.sh check cmd/migrate/migrations
 go run ./cmd/migrate --plan
 ```
 
-| Migrator profile or check | Features to add | Snapshot order |
-| --- | --- | --- |
-| Application receipts | `receipts` | Receipt schema and application rights |
-| Browser sessions | `sessions` | Session schema, then application grant |
-| Worker inbox | `inbox` | Inbox schema and worker rights |
-| River worker only | `jobs-worker` | River installation and worker rights |
-| Application job producer | `jobs-app` | River, then application enqueue grant |
-| Mail application producer | `mail-app` | River, application enqueue, deliveries, application delivery grant |
-| Mail worker producer | `mail-worker` | River, deliveries, worker delivery grant |
-| Export application producer | `exports` | River, application enqueue, exports. Add `receipts` for the command profile. |
+Select features by writer from the tool’s usage message. Applications write receipts and sessions. Workers write inboxes. Grant enqueue and delivery creation to the producer. Export commands also need receipts.
 
-The helper adds prerequisites once per invocation (here receipts, River, queue grants). Review owner, roles, files and checks. Commit snapshots. Preserve released files and append missing steps or corrections across one sequence.
+Each invocation adds shared prerequisites once. Verify owner, roles, file order and checks against the plan. Commit [snapshots](decisions/011-postgres.md#reusing-platform-sql). Append corrections without changing released files.
 
-* **Docker.** Call `db := postgrestest.Start(t, "./cmd/migrate")` relative to the test package. It builds and inspects the migrator, provisions loopback PostgreSQL with TLS and SCRAM, runs with migrator settings alone and cleans up containers and files. Runtime logins receive passwords and access only after verification. Give pools only their own `db.App` or `db.Worker` settings. After writing run `db.Migrate(t)` on the same data.
-* **Test data.** Use the application pool for user actions. Borrow `control := db.MigratorConn(t)` for protected setup and inspection. This separate disposable-database connection uses the migrator role and closes at test cleanup. Add membership, register a device through the application, revoke membership, retry with another device and inspect committed rows through the control connection. Keep SQL in the product and give services only runtime credentials. Reserve explicit cluster provisioning and operator access for multiple databases or privileged faults such as disabling logins.
+* **Docker.** The disposable PostgreSQL fixture runs the service migrator over loopback with TLS and SCRAM, grants runtime access after verification and handles cleanup. Use one role per pool. Rerun migrations on populated data.
+* **Test data.** Use the application for user actions and the fixture’s migrator connection for setup and inspection. Grant membership, register a device, revoke access, retry with another device and check committed rows. Keep SQL in the product. Reserve explicit cluster provisioning and operator access for multiple databases or privileged faults.
 * **Deployment.** Operators provision logins and credentials, migrate separately and grant initial runtime access after verification. Provision readers separately. Verify rejection of missing and excess grants even on no-op runs.
 * **Example.** An exhibition editor atomically updates a reviewed title, records a receipt and queues mail. Visitors read only the public projection. Only workers receive sending credentials, recheck eligibility and render plain text and HTML.
 
@@ -405,7 +396,7 @@ Share one typed Protobuf contract per versioned subject. Writer, relay and reade
 1. Attach the route at assembly. Atomically enqueue typed payload, entity and occurrence time with the winning change. Let the writer allocate a fresh event ID. If the decision already has an event ID, encode with it and enqueue the original bytes. Propagate errors. Recover replies by receipt.
 2. Verify route and contract for notices. For authoritative facts store publication reference and any variable destination with the decision. Compare event ID, job ID and digest before sending or redriving original bytes. Add custom outcome checks when needed.
 3. Run a separate relay with verifier, worker count and product checks. It registers the publication queue. Match other leaders' declarations and schedules. Exclude broker credentials from APIs.
-4. [Consume each fact](#consume-an-event) transactionally. Preserve links to required follow-ups for duplicate checks.
+4. [Consume each fact](#consume-an-event) transactionally. Preserve links to required work for recovery.
 
 Before enabling writers [check the deployed delivery settings](architecture/messaging.md#verify-delivery-before-enabling-writers). Expect zero publications on rollback, one obligation after replay and one effect per consumer after redelivery. Commit proves obligation, ACK proves stream acceptance and subscriber records prove completion.
 
@@ -436,7 +427,7 @@ Choose the [ordering rule](architecture/messaging.md#ordering-and-mixed-release-
 1. Add inbox schema to [ordered migration history](decisions/011-postgres.md). Select worker role and inbox verification. Grant and check product writes separately. Add River only for queued follow-ups.
 2. Assign one stable identity and durable pull consumer per effect. Replicas share durable and receipt history. Fix one handler or select by configured identity across subscriptions.
 3. Decode expected subject through the shared envelope. Preserve identity and validate payload. Commit decision and mandatory jobs or publications in the supplied transaction. The subscriber elects the receipt winner, retries and acknowledges after commit.
-4. Register additional decision or work checks if receipts alone cannot prove success. Handle concurrent commits. Reuse the handler for [transactional redrive](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive).
+4. Live duplicates check receipts. For [transactional redrive](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive), reuse the handler and register additional checks for decisions or work that receipts alone cannot prove. Handle concurrent commits.
 
 | Observation | Return |
 | --- | --- |
@@ -455,12 +446,12 @@ Fix account, environment and subscription in trusted settings across key rotatio
 
 Use **shared intake** when the provider supplies event time and accepts HTTP 200 for recorded conflicts. Your product must support pausing pending work for review. Signature time establishes delivery freshness. Use it as event time only if the provider guarantees they coincide.
 
-Supply a verifier, minimal versioned projection and comparison rule. Migrate receipts and grants. Register webhook jobs on every maintenance leader before traffic. Intake verifies the signature and envelope on the bounded body before checking subscription.
+Supply a verifier, minimal versioned projection and comparison rule. Migrate receipts and grants. Register webhook jobs on every maintenance leader before traffic. [Verify signature and envelope](decisions/004-contracts.md#event-evolution) on the bounded body before checking subscription.
 
 | Verified event | Shared intake |
 | --- | --- |
 | Outside subscription, even with a known ID | Return 200 without a database lookup |
-| Subscribed but missing event time or compatible projection | Return a retryable failure |
+| Subscribed, but event time or compatible projection unavailable after verification | Return a retryable failure |
 | New supported event | Commit receipt and one River job together, then return 200 |
 | Same source, ID and type with identical bytes or equivalent same-version projections | Return 200 without changing the receipt or job |
 | Same source and ID, different supported type or conflicting projection | Record the variant for [operator review](operations/webhook-redrive.md) and return 200. Block pending work and preserve completed decisions |

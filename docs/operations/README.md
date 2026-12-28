@@ -104,7 +104,7 @@ Verify authoritative state before repair. Never edit jobs manually or automatica
 | Stalled jobs | In the owning database, verify the River maintenance leader is active. Check overdue queue age and retained discarded or cancelled jobs. Separate pre-dispatch failure from later uncertainty |
 | Uncertain payment | Hold dependent state. Inquire by original gateway reference before retry or settlement |
 | Missing publication | Compare retained jobs, NATS stream history and inbox receipts independently. Confirm absence within surviving history before republishing original bytes and ID |
-| Subscriber failure | Separate processing from broker errors. Allow redelivery after serialization rollback. Restore missing grants. Check receipt and durable position after lost commit reply or ACK. Retry notification can also fail. Neither diagnostic guarantees redelivery |
+| Subscriber failure | Separate processing and broker errors. Restore missing grants. After lost commit replies or ACKs check receipts and consumer position. Temporary failures, including serialization rollbacks, leave messages unacknowledged. Check ACK deadlines and delivery limits |
 | Quarantine | Monitor unresolved age. Check obligations and retained stream for missed or exhausted deliveries. Preserve bytes and coordinates. Investigate uncertainty on primary. Fix cause, authorize replay and verify subscriber decision and work before closure. Discard cannot prevent live delivery |
 
 ### Ticket reassignment recovery
@@ -158,11 +158,11 @@ Before enabling a new template for [transactional email](../building-a-service.m
 
 | Signal | River behavior |
 | --- | --- |
-| Same key in flight or temporary rate limit with positive `Retry-After` | Pending without spending attempts. Back off repeated short waits |
+| Same key in flight or temporary rate limit with positive `Retry-After` | Pending. Count the delivery attempt but preserve the River retry budget. Back off repeated short waits |
 | Known quota reset | Defer past reset and any longer provider delay with slight spread. Resend uses [UTC calendar windows](https://resend.com/docs/api-reference/usage/retrieve-usage). Successful deferral preserves budget. Wake at expiry if sooner |
 | Unknown limits, unusable throttle delay, unconfirmed submission or database failure | Count failure attempts |
 
-Throttling can outlast alerts without failed attempts. Compare refusal counts and delays to deadlines. Join read-only backlog and River jobs by job ID. Check pending and failed deliveries, expired mandatory notices and attempts missing or due at or after expiry. Escalate threatened notices immediately.
+Throttling can outlast alerts. Compare refusals and delays to deadlines. Expired notices stay hidden unless the diagnostic transaction specifies mandatory source types. Join backlog and River jobs by job ID. Check pending and failed deliveries and attempts missing or due at or after expiry. Escalate threatened notices immediately.
 
 For [invitation resends](release.md#invitation-resends) the receipt and `202` confirm queue acceptance. `Location` identifies the invitation. Creator membership loss alone leaves mail eligible. Revocation before preparation cancels that attempt without sending. The backlog omits `cancelled` rows marked `revoked`, possibly `completed` in River. With authorization check status, reason, deadline and completion by delivery ID. Escalate missing evidence or access.
 
@@ -195,7 +195,7 @@ Roll back only to verified builds enforcing mode and handling all retained oblig
 | Pending without settlement job | Inspect age since acceptance in saga view, original command, jobs and provider evidence. Missing or terminal work proves neither execution nor safe replacement |
 | Disputed payment | Block dispatch, polling decisions and targeted reconciliation. Compare dispute and fact. Ordinary review permits targeted reconciliation. Webhook disputes block only that receipt, allowing independent inquiry |
 | Uncertain dispatch | Generic execution authorizes one charge. A crash can precede sending. Hold reservation and inquire by original reference. Missing evidence, expiry and stopped jobs never authorize another charge. [Stripe test profile](stripe-test.md) separately covers unconfirmed intent creation |
-| Confirmed processing | Hold reservation, clear token and allow inquiries only. Start a fixed 15-minute window on first processing even after dispatch authorization expires. Preserve across restarts and replies. Defer without spending attempts by positive provider delay or service default sized for limits and volume. Cap at remaining time. In-flight inquiries can settle later |
+| Confirmed processing | Hold reservation, clear token and allow inquiries only. Unless already under review, first processing opens a fixed polling window even after dispatch rights expire. Review, replies and restarts preserve existing deadlines. Defer without spending attempts using a positive provider delay or rate-aware default capped at remaining time. In-flight inquiries can settle later |
 | Overdue | Saga view measures from polling deadline or dispatch deadline for uncertain or reviewed payments without polling. Without live settlement work, allow one automatic inquiry even without history. Scan one unlocked payment at a time. Size cadence for backlog and provider limits |
 
 Payments owns review. Mark before inquiry. Interrupted, inconclusive or still-processing results leave reservations held. Track payments after inquiry job cleanup. After recovery authorized operators may enqueue status-only River reconciliation by original payment ID. Verify fact, required publication and reservation independently. Escalate missing or conflicting evidence to the provider.

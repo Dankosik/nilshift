@@ -37,7 +37,7 @@ Before exposing local invitation resends, migrate and verify application and wor
 
 Fence incompatible executors including disputed payment writers. Disable restarts, revoke database access and terminate sessions. Isolate demo and test data, credentials and processes across releases. Verify provider account and settlement mode separately. Expose only signed payment intake externally. Keep local commands private.
 
-Migrate additively and verify both runtime roles. Test retained projections and job kinds including cancelled, exhausted and completed jobs. Before new deliveries exercise worker restart and leader transfer. Verify first processing retains its polling deadline independently of dispatch rights.
+Migrate additively. Verify every runtime role in the migration plan, including dedicated intake logins. Test retained projections and job kinds, including cancelled, exhausted and completed jobs. Rehearse worker restart and leader transfer before traffic. Check polling survives dispatch expiry and review cannot restart it.
 
 Test deliveries and overlapping keys through the real proxy on every replica. Verify bytes, body limits, skew, privileges, history coverage, quotas and queue age. Retain recipient comparison keys through pending sends and replay. Verify database durability and failover before promising durable acknowledgements.
 

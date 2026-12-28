@@ -31,7 +31,7 @@ Stop old runners, deploy compatible workers and reapply grants to revoke legacy 
 
 ## Decide and verify
 
-Supply trusted source and UUIDs for receipt, operation, protected evidence and applicable conflict. Use a fresh operation UUID per review. Repeat the exact request and UUID after loss or uncertainty. Exclude provider payloads, recipient data, secrets and free text from requests and telemetry.
+Supply the trusted source and UUIDs for the receipt, protected evidence and any conflict. Use a fresh operation UUID per review. After a lost or uncertain reply, replay the exact request and UUID under the same authorized database login. If it changed, reconcile first. Exclude provider payloads, recipient data, secrets and free text from requests and telemetry.
 
 * **Retry.** Await active work. Repair failure first. Revive exhausted or cancelled pending work or link one replacement for missing jobs. Repeating POST cannot restart them.
 * **Resume.** Release a reviewed block only after resolving each conflict separately. Preserve the signed projection.

@@ -45,6 +45,30 @@ run_probe() {
   if grep -q -- '--- SKIP:' "$scratch/probe.log"; then return 1; fi
 }
 
+embedded_files() {
+  GOWORK=off GOENV=off GOFLAGS="" GOOS=linux CGO_ENABLED=0 \
+    go list -mod=readonly -f '{{if .EmbedFiles}}{{.ImportPath}} {{.EmbedFiles}}{{end}}' ./...
+}
+
+docker build --network=none --output "type=local,dest=$scratch/context" -f - . <<'EOF'
+FROM scratch
+COPY . /
+EOF
+embedded_files >"$scratch/expected"
+(
+  cd "$scratch/context"
+  unexpected=$(find . ! -type d \( \
+    -name '*_test.go' -o -path '*/testdata/*' -o -path '*/fixtures/*' -o -path '*/integration/*' -o -path './internal/platform/*test/*' \
+    -o ! \( -path './go.mod' -o -path './go.sum' -o -name '*.go' -o -name '*.sql' -o -path '*/templates/*.html' -o -path '*/templates/*.txt' \) \
+    \) -print)
+  if [[ -n "$unexpected" ]]; then
+    printf 'Unexpected build inputs:\n%s\n' "$unexpected" >&2
+    exit 1
+  fi
+  embedded_files >"$scratch/actual"
+)
+diff -u "$scratch/expected" "$scratch/actual"
+
 docker build --iidfile "$scratch/standalone.id" -f build/Dockerfile .
 standalone_image=$(<"$scratch/standalone.id")
 check_image "$standalone_image"

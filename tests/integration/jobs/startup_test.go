@@ -1321,6 +1321,27 @@ func (e *telemetryEnv) testEnabledExportRealOrdersJobs(t *testing.T) {
 	}
 }
 
+func checkShutdownWarnings(t *testing.T, logs string, want int) {
+	t.Helper()
+	count := 0
+	for line := range strings.Lines(logs) {
+		var event struct {
+			Level   string `json:"level"`
+			Phase   string `json:"phase"`
+			Outcome string `json:"outcome"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Phase == "telemetry_stopped" {
+			if event.Level != "WARN" || event.Outcome != "failed" {
+				t.Fatalf("unexpected telemetry shutdown diagnostic: %+v", event)
+			}
+			count++
+		}
+	}
+	if count != want {
+		t.Fatalf("got %d telemetry shutdown warnings, want %d", count, want)
+	}
+}
+
 func (e *telemetryEnv) testCollectorOutage(t *testing.T) {
 	e.reset(t, "app.river_job, app.river_leader, app.river_queue")
 	endpoint, caFile, blocked := startBlackholeOTLPCollector(t)
@@ -1357,6 +1378,7 @@ func (e *telemetryEnv) testCollectorOutage(t *testing.T) {
 	}
 	checkAttemptLog(t, proc.Stdout(), jobID, "success", "")
 	allOut := proc.Stdout() + proc.Stderr()
+	checkShutdownWarnings(t, allOut, 1)
 	if strings.Contains(allOut, endpoint) || strings.Contains(allOut, "127.0.0.1") {
 		t.Fatalf("collector outage leaked endpoint address in worker output: %q", allOut)
 	}
@@ -1452,6 +1474,7 @@ func (e *telemetryEnv) testNormalShutdownFlushesTelemetry(t *testing.T) {
 	if !captured.collectMetrics(t).names["jobs_attempts_total"] {
 		t.Fatal("expected flushed jobs_attempts_total after graceful shutdown")
 	}
+	checkShutdownWarnings(t, proc.Stdout()+proc.Stderr(), 0)
 }
 
 func (e *telemetryEnv) testStartupCanceledAndRecovery(t *testing.T) {
