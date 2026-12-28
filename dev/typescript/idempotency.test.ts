@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { nextAction } from "./idempotency.ts";
+import { nextAction, replayTimeLeft } from "./idempotency.ts";
+
+test("recovery stays within the original window and the current guarantee", () => {
+  const saved = { firstSend: 100, deadline: 150 };
+  assert.equal(replayTimeLeft(saved, 50, 100), 50);
+  assert.equal(replayTimeLeft(saved, 500, 149), 1);
+  assert.equal(replayTimeLeft(saved, 500, 150), 0);
+  assert.equal(replayTimeLeft(saved, 50, 99), 0);
+  assert.equal(replayTimeLeft(saved, 49, 110), 0);
+  assert.equal(replayTimeLeft({ ...saved, firstSend: NaN }, 50, 110), 0);
+  assert.equal(replayTimeLeft({ ...saved, deadline: Infinity }, 50, 110), 0);
+});
 
 test("recovery requires a consistent response and a known status and code", () => {
   for (const [status, code, action] of [

@@ -4,7 +4,11 @@ const ReceiptShapeSQL = `(
     SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attnum) = ARRAY[
         'tenant_id uuid', 'principal_id uuid', 'operation text', 'idempotency_key uuid', 'comparison_version bigint',
         'intent jsonb', 'response_version bigint', 'http_status bigint', 'response jsonb', 'accepted_at timestamp with time zone']
-        AND bool_and(attnotnull AND CASE WHEN attname = 'accepted_at'
+        AND bool_and(attnotnull AND EXISTS (
+            SELECT FROM pg_catalog.pg_constraint
+            WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
+                AND contype = 'n' AND conenforced AND convalidated
+        ) AND CASE WHEN attname = 'accepted_at'
             THEN pg_get_expr(adbin, adrelid) IS NOT DISTINCT FROM 'clock_timestamp()'
             ELSE NOT atthasdef END)
     FROM pg_catalog.pg_attribute
@@ -12,13 +16,11 @@ const ReceiptShapeSQL = `(
     WHERE attrelid = 'app.request_receipt'::regclass AND attnum > 0 AND NOT attisdropped
 ) IS TRUE`
 
-const ReceiptKeySQL = `EXISTS (
+const ReceiptConstraintsSQL = `EXISTS (
     SELECT FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.request_receipt'::regclass AND contype = 'p' AND convalidated AND NOT condeferrable
         AND pg_get_constraintdef(oid) = 'PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)')
-AND (SELECT count(*) FROM pg_catalog.pg_index WHERE indrelid = 'app.request_receipt'::regclass AND indisunique) = 1`
-
-const ReceiptConstraintsSQL = ReceiptKeySQL + `
+AND (SELECT count(*) FROM pg_catalog.pg_index WHERE indrelid = 'app.request_receipt'::regclass AND indisunique) = 1
 AND ARRAY(
     SELECT pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint
     WHERE conrelid = 'app.request_receipt'::regclass AND contype = 'c' AND convalidated AND conenforced
@@ -30,13 +32,3 @@ AND ARRAY(
     $$CHECK ((operation <> ''::text))$$,
     'CHECK ((response_version > 0))'
 ]`
-
-const SaveRequiredColumnsSQL = `('app.request_receipt'::regclass, 'tenant_id', 'uuid'::regtype),
-		('app.request_receipt'::regclass, 'principal_id', 'uuid'::regtype),
-		('app.request_receipt'::regclass, 'operation', 'text'::regtype),
-		('app.request_receipt'::regclass, 'idempotency_key', 'uuid'::regtype),
-		('app.request_receipt'::regclass, 'comparison_version', 'bigint'::regtype),
-		('app.request_receipt'::regclass, 'intent', 'jsonb'::regtype),
-		('app.request_receipt'::regclass, 'response_version', 'bigint'::regtype),
-		('app.request_receipt'::regclass, 'http_status', 'bigint'::regtype),
-		('app.request_receipt'::regclass, 'response', 'jsonb'::regtype)`

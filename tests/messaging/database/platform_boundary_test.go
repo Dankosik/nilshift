@@ -214,7 +214,7 @@ func TestPublicationDecisions(t *testing.T) {
 	}
 }
 
-func TestReceiptWriterChecks(t *testing.T) {
+func TestReceiptChecks(t *testing.T) {
 	pg := pgtest.Start(t)
 	pg.Prepare(t, "calc", "app")
 	admin := connect(t, pg.AdminDSN("calc"))
@@ -226,47 +226,47 @@ func TestReceiptWriterChecks(t *testing.T) {
 	pool, err := postgres.NewPool(ctx, "calc", cfg)
 	check(t, err)
 	defer pool.Close()
-	check(t, command.CheckWriterSchema(ctx, pool))
-	check(t, command.CheckWriterAccess(ctx, pool))
+	check(t, command.CheckSchema(ctx, pool))
+	check(t, command.CheckAccess(ctx, pool))
 	_, err = pool.Exec(ctx, "SET default_transaction_read_only = on")
 	check(t, err)
 	check(t, idempotency.CheckLookupAccess(ctx, pool))
-	if !errors.Is(command.CheckWriterAccess(ctx, pool), postgres.ErrTarget) {
+	if !errors.Is(command.CheckAccess(ctx, pool), postgres.ErrTarget) {
 		t.Fatal("writer ready on a read-only session")
 	}
 	_, err = pool.Exec(ctx, "RESET default_transaction_read_only")
 	check(t, err)
-	check(t, command.CheckWriterAccess(ctx, pool))
+	check(t, command.CheckAccess(ctx, pool))
 	sql(t, admin, "REVOKE INSERT ON app.request_receipt FROM calc_app")
-	if !errors.Is(command.CheckWriterAccess(ctx, pool), postgres.ErrTarget) {
-		t.Fatal("writer ready without insert")
-	}
 	check(t, idempotency.CheckLookupAccess(ctx, pool))
+	if !errors.Is(command.CheckAccess(ctx, pool), postgres.ErrTarget) {
+		t.Fatal("writer ready without receipt insert")
+	}
 	sql(t, admin, "GRANT INSERT ON app.request_receipt TO calc_app")
-	check(t, command.CheckWriterAccess(ctx, pool))
+	check(t, command.CheckAccess(ctx, pool))
 	sql(t, admin, "REVOKE SELECT ON app.request_receipt FROM calc_app")
-	if command.CheckWriterAccess(ctx, pool) == nil {
+	if !errors.Is(command.CheckAccess(ctx, pool), postgres.ErrTarget) {
 		t.Fatal("writer ready without replay access")
 	}
 	sql(t, admin, "GRANT SELECT ON app.request_receipt TO calc_app")
-	check(t, command.CheckWriterAccess(ctx, pool))
-	sql(t, admin, `ALTER TABLE app.request_receipt ALTER COLUMN response_version DROP NOT NULL;
-		ALTER TABLE app.request_receipt ADD CONSTRAINT required_version NOT NULL response_version NOT VALID`)
-	if !errors.Is(command.CheckWriterSchema(ctx, pool), postgres.ErrTarget) {
-		t.Fatal("writer accepted an unvalidated required column")
+	check(t, command.CheckAccess(ctx, pool))
+	sql(t, admin, "ALTER TABLE app.request_receipt ALTER COLUMN response DROP NOT NULL")
+	sql(t, admin, "ALTER TABLE app.request_receipt ADD CONSTRAINT required_response NOT NULL response NOT VALID")
+	if !errors.Is(command.CheckSchema(ctx, pool), postgres.ErrTarget) {
+		t.Fatal("accepted unvalidated receipt response")
 	}
-	sql(t, admin, "ALTER TABLE app.request_receipt VALIDATE CONSTRAINT required_version")
-	check(t, command.CheckWriterSchema(ctx, pool))
+	sql(t, admin, "ALTER TABLE app.request_receipt VALIDATE CONSTRAINT required_response")
+	check(t, command.CheckSchema(ctx, pool))
 	sql(t, admin, "ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey")
-	if !errors.Is(command.CheckWriterSchema(ctx, pool), postgres.ErrTarget) {
-		t.Fatal("writer started without a conflict target")
+	if !errors.Is(command.CheckSchema(ctx, pool), postgres.ErrTarget) {
+		t.Fatal("accepted receipts without an election key")
 	}
 	sql(t, admin, `ALTER TABLE app.request_receipt ADD PRIMARY KEY
 		(tenant_id, principal_id, operation, idempotency_key) DEFERRABLE INITIALLY IMMEDIATE`)
-	if !errors.Is(command.CheckWriterSchema(ctx, pool), postgres.ErrTarget) {
-		t.Fatal("writer accepted a deferrable conflict target")
+	if !errors.Is(command.CheckSchema(ctx, pool), postgres.ErrTarget) {
+		t.Fatal("accepted deferred receipt arbitration")
 	}
-	assert(t, admin, "SELECT NOT EXISTS (SELECT FROM app.request_receipt)")
+	assert(t, admin, "SELECT NOT EXISTS(TABLE app.request_receipt)")
 }
 
 func TestReceiptReplay(t *testing.T) {

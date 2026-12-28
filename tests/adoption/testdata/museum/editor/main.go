@@ -56,9 +56,9 @@ func mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, life *pro
 	routes := api.ServerInterfaceWrapper{Handler: h, ErrorHandlerFunc: web.BindingError}
 	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()})
 	return bearerapi.Checks{
-		Schema: func(ctx context.Context) error { return command.CheckWriterSchema(ctx, pool) },
+		Schema: func(ctx context.Context) error { return command.CheckSchema(ctx, pool) },
 		Access: func(ctx context.Context) error {
-			if err := command.CheckWriterAccess(ctx, pool); err != nil {
+			if err := command.CheckAccess(ctx, pool); err != nil {
 				return err
 			}
 			return postgres.CheckAccess(ctx, pool, `SELECT
@@ -69,10 +69,7 @@ func mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, life *pro
 	}, nil
 }
 
-func problem(ctx context.Context, w http.ResponseWriter, err error) {
-	if pgproblem.Handle(ctx, w, err) {
-		return
-	}
+var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, denied), errors.Is(err, pgx.ErrNoRows):
 		web.Problem(w, http.StatusForbidden)
@@ -83,7 +80,7 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	default:
 		web.Error(w, err)
 	}
-}
+})
 
 func (h *editor) Current(w http.ResponseWriter, r *http.Request, id, locale string) {
 	actor, ok := h.policy.RequireActor(w, r)
@@ -107,12 +104,9 @@ func (h *editor) Current(w http.ResponseWriter, r *http.Request, id, locale stri
 func (h *editor) Rename(w http.ResponseWriter, r *http.Request, id, locale string, p api.RenameParams) {
 	httpcommand.RunJSON(&h.policy, w, r, p.IdempotencyKey, h.limit,
 		func(ctx context.Context, actor identity.Access, key string, body api.Title) (saved, error) {
-			if r.URL.RawQuery != "" || r.URL.ForceQuery {
-				return saved{}, web.StatusError(http.StatusBadRequest)
-			}
 			return h.rename(ctx, actor, key, intent{id, locale, body.Revision, body.Title})
 		}, func(w http.ResponseWriter, s saved) {
-			web.JSON(w, http.StatusOK, struct {
+			web.JSON(w, rename.Format.HTTPStatus, struct {
 				saved
 				Href string `json:"href"`
 			}{s, "/v1/exhibitions/" + id + "/titles/" + locale})

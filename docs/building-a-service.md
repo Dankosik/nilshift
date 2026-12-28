@@ -61,7 +61,7 @@ Use a separate operator pool for deletion. [Preview](operations/README.md#retent
    * For local gateways, attach each peer as required or optional when opening it. Both choices transfer cleanup to the process. The process may start while a required peer is down, but readiness reflects that outage. Optional dependencies can degrade individual responses without withdrawing the service. For service-only RPC, list the allowed workload identities and business methods. Each allowed workload also gets the readiness check. Delegated services grant readiness explicitly per workload. Verify the TLS material before opening a pool.
    * For a [browser application](#sign-in-with-a-browser-session), choose the account policy, public origin and provider. The browser runner protects all product routes and handles sign-in, session cookies and sign-out. Size the product body limit for product commands. Provider logout has its own limit.
    * Prepare local material before connecting. Give each resource one owner. When opening a resource directly, register cleanup immediately, then register an access check if the dependency is required. Managed HTTPS and PostgreSQL runners check required dependencies before listening and again on readiness. Always use the current check's context. The startup context ends before serving. The runner stops admission, drains handlers and waits for autonomous work before it releases clients or closes the pool. A failed drain requires process exit. Never close those clients in an outer deferred call.
-4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. Supply the product operation, the error mapping and the success writer. Only one path writes a response.
+4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. For PostgreSQL commands, use the standard problem handler with a fallback for domain errors. This keeps an uncertain commit visible even when the underlying error is a timeout. Supply the product operation and success writer. Only one path writes a response.
 
 Use canonical network targets. Write DNS names in lowercase, bracket IPv6 addresses and supply a nonzero decimal port without leading zeros. JetStream requires one TLS target such as `tls://broker.internal:4222`. For path-style S3 storage, configure the endpoint separately from the signing region and bucket. A bucket occupies one path segment and can have a numeric suffix such as `archive.2026`. The provider decides whether the name is available and valid for that storage service.
 
@@ -73,6 +73,19 @@ The standard runners coordinate startup and shutdown. When supplying your own li
 
 * **Worker startup.** Signal a successful start synchronously, exactly once, before waiting for the worker to stop. This ends the startup budget and determines how the runner reports cleanup failures. If startup fails, return the error without signalling success.
 * **RPC shutdown.** The server delivers the drain notification synchronously, even when startup aborts. Record the absolute shutdown deadline, signal dependent work to stop and return immediately. Wait for that work outside the callback. Calling back into server shutdown or waiting in the callback prevents the server from finishing the transition.
+
+### Choose the smallest server profile
+
+| What the service owns | Starting point |
+| --- | --- |
+| Loopback HTTP routes only | Local HTTP server. Choose managed local HTTP when it also owns clients or exports telemetry |
+| Public projection in PostgreSQL | HTTPS with a reader pool and a check for the projection |
+| Commands on behalf of an API caller | Bearer HTTP with an application pool. Use the protected portal profile when a separate RPC service owns the data |
+| Browser sign-in and sessions | Browser site with account lookup and current access checks |
+| A private service method | Workload-authenticated unary RPC. Choose the PostgreSQL runner when the process owns the pool |
+| A private method acting for a user | Delegated unary RPC with the owner's method permissions and current resource checks |
+
+Use the protected OpenAPI template for Bearer operations. Declare the required scopes on each operation and independently in the service policy. Check the complete operation set when registering the contract. Reuse the policy's verified actor in the typed command adapter. It already rejects unexpected query parameters, checks the operation key and enforces the body limit. Check current resource rights where the data is read or changed.
 
 ### Sign in with a browser session
 
@@ -99,11 +112,21 @@ For self-registration, supply a separate action that runs after token verificati
 
 **Verify a real login.** Use the platform's test identity provider with the mounted site and an isolated migrated database. It can complete login, pause at the callback or send a signed logout request. Check a permitted operation and a refused one, disable the provider while the site is running and verify that account blocking still applies. Test sign-out using the old cookie. Verify redirect registration and browser cookie behavior against the actual provider before release.
 
+### Choose what to observe
+
+Pass the request context through calls and structured log events. The servers already record request duration, status and trace correlation. Leave transport spans, authentication failures and pool observations to the platform. Add a business event or measurement when it answers a separate product question, such as how many reservations were declined for lack of capacity.
+
+Managed HTTP, PostgreSQL-backed RPC and worker processes can export traces and metrics to a trusted OTLP collector. Configure export once per process with the collector address, CA bundle and sampling ratio. Leave export off for local operation without a collector. The process handles the final flush within the shutdown deadline. A missing trace cannot settle whether a command committed.
+
+Choose a stable public error code for each documented outcome. That code also appears in access logs, traces and metric labels. Never derive it from a request, identifier or error message. Use the standard technical responses and reserve product-specific codes for decisions clients can act on.
+
 ### Keep credentials out of diagnostics
 
 Log a stable event name, an operation reference and a bounded outcome. The logger preserves application keys and group names verbatim. It does not mask a string named `access_token`. Give credential-bearing types a safe structured log representation and keep the typed value intact. Formatting, extracting a field or serializing an enclosing map can bypass that protection. Never pass an entire request, provider response or arbitrary error to the logger.
 
-Test the actual output with a synthetic credential and a useful field that must survive. If adopting the CodeQL checks, copy the log check and its model pack together. Local models resolve against the product module path at scan time. Adapt them when moving packages and add sources for product credentials. Verify the check with a deliberate leak in a disposable copy. The service runs independently of CodeQL. See [ADR 006](decisions/006-observability.md).
+Test the actual output with a synthetic credential and a useful field that must survive. The platform test helpers capture structured logs and record spans and metrics with the production views. Run tests that replace process-wide providers or the default logger serially. Check the response and all three signals for private values.
+
+If adopting the CodeQL checks, copy the log check and its model pack together. Local models resolve against the product module path at scan time. Adapt them when moving packages and add sources for product credentials. Verify the check with a deliberate leak in a disposable copy. The service runs independently of CodeQL. See [ADR 006](decisions/006-observability.md).
 
 ### Prepare a database for a new service
 
@@ -123,7 +146,7 @@ Register each required job dependency when assembling its handlers. Startup and 
 
 Supply product SQL for the actual projections, locks and effective column privileges. Choose the writable primary check for new commands or the primary read check for authoritative reads. Both take a boolean SQL expression. A dedicated reader also verifies the restricted role and view grants. Exercise the real projection without loading rows so a missing column cannot leave the reader ready.
 
-For standard receipts, use the command writer's schema check at startup and its access check at startup and on each probe. They cover the receipt layout, immediate uniqueness of the key, insert plan, current writability, insert grants and replay query. A process that promises only recovery during a write outage checks receipt lookup and its product reads instead. Reuse the checks supplied by the selected queue, delivery and messaging components. Share the request deadline and working pool across checks, releasing each connection before acquiring another. A successful check cannot guarantee a later commit.
+For standard receipts, use the command schema check at startup and its access check at startup and on each probe. They cover the receipt layout, constraints, immediate uniqueness of the key, insert plan, current writability, insert grants and replay query. A process that promises only recovery during a write outage checks receipt lookup and its product reads instead. Reuse the checks supplied by the selected queue, delivery and messaging components. Share the request deadline and working pool across checks, releasing each connection before acquiring another. A successful check cannot guarantee a later commit.
 
 Give a worker a check for the operations it needs. Without one, the managed worker exercises its own pool before launch. This verifies connectivity and the session profile only. A worker borrowing a pool relies on the existing owner's connection policy.
 
@@ -198,15 +221,26 @@ Use the shared PostgreSQL HTTP or RPC error adapter before mapping remaining bus
 
 Choose one write budget when assembling the service. Use it for both startup validation and execution. The request must leave positive time after reserving the response and commit, including the portal's own response reserve when present. A signed notification that enters a transaction directly uses its own commit budget.
 
-Define the operation, saved response status, intent and response format versions together. Choose equality explicitly. Use value equality only when each field already has one unambiguous representation. Keep a business record that already proves the decision as the only receipt and use the direct transaction path for its own arbitration rules.
+Choose the smallest record that proves the decision.
 
-Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, prepare the response and receipt in the transaction without writing business data. The runner elects a single writer. That writer rechecks mutable permissions and object access in the transaction, then checks whether the feature is enabled before consuming quota. Commit the receipt, quota change, business data and required work together or roll them all back.
+| Product constraint | Execution path |
+|---|---|
+| An existing business record proves the original decision, or the database generates the result during the change | Use the direct transaction path. Keep a single authoritative receipt and resolve concurrent attempts under the same key. |
+| The result is a new identifier or a predictable revision | Pass the typed JSON command a cheap candidate value. Supply the winning change and the authorized replay check. Always return the runner's result, since a replay can replace the candidate. |
+| Preparing the candidate needs a database clock or lock, or access must be checked before interpreting the original intent | Use the command runner with explicit transaction preparation and receipt decoding. Keep preparation free of business effects. |
+| A fresh decision needs a remote read | Look up and authorize the saved decision first. Release the connection before the call, reserve time for persistence and still arbitrate concurrent writes locally. |
+
+Scope each key to the tenant, caller and operation. Define the operation, saved response status, intent and response format versions together. Share the successful status with the HTTP writer. Choose equality explicitly. Use value equality only when each field already has one unambiguous representation. Preserve [readability across releases](architecture/conditional-editing.md#retention-and-release).
+
+Check shared input rules before receipt lookup. The runner elects a single writer. Only the winner decides whether the reviewed revision still matches, whether new work is enabled and whether quota remains. Protect mutable permissions and object access through commit. Commit the receipt, quota change, business data and required work together or roll them all back. An ordinary refusal leaves a fresh key unused. If a refusal must bind the key, record that decision in the product.
 
 Choose the obligation when assembling the executable. A local mail producer registers its delivery and queue access checks for startup and readiness. Supply the product's delivery identity, template and deadline. A new command must create a new delivery and job or roll back. For an independent subscriber, the producer records a publication job instead. The subscriber verifies duplicate events against its inbox before acknowledging them. Keep provider and broker calls outside the transaction and their credentials with the processes that use them.
 
 An independent mail subscriber may reuse an obligation only when the original key, source kind, source identity and versioned template match. Preserve the first deadline. A pending delivery needs evidence of runnable work. If the job is missing, parked or terminal, keep the case open for reconciliation. A finalized delivery can outlive its job. A newly authorized resend needs a new key.
 
 Replay the same way whether lookup finds the receipt or a concurrent writer wins the insert. Validate the saved response and check current access to the original object before comparing intent. Skip feature and quota checks on replay. The product defines which request fields determine intent. Keep rollout settings out of that comparison. If a choice changes deferred work, save its version and inputs at acceptance. Workers honor that choice and check the deadline and current eligibility before each attempt.
+
+Concurrent inserts can wait for a winner within the database budget. Only report `409 idempotency_in_progress` when the service has evidence that the matching operation is running. An ordinary lock timeout cannot establish that.
 
 Keep receipt lookup open when refusing new obligations. Attempt limits or server overload can still delay it. After a lost reply or `500 outcome_unknown`, neither 429 nor 503 tells the caller whether an earlier write committed. Retry only the original request under the same scoped key within a confirmed recovery window and a bounded wait. If no command committed, current admission rules apply. If the window is unknown or expired, or a restore may have lost receipts, stop and [reconcile](decisions/004-contracts.md#client-recovery).
 
@@ -329,7 +363,7 @@ Translate failures to safe categories at the adapter. Keep raw errors, URLs, cre
 
 With Node and npm available, run `just generate-typescript <openapi.yaml> <client.d.ts>` for your service and use the generated paths with `openapi-fetch`. Regenerate when the service contract changes. The generator and compiler install in a temporary directory. Go builds and ordinary Go checks remain independent of Node. Run `just check-typescript` with local Docker to verify the examples against their HTTP services.
 
-Tickets persists the caller, tenant, intent, key and original replay deadline before sending. On restart, recover a missing receipt only within that window and under the same identity. Once the resource link is known, resume by reading it. Preserve a decision to stop automatic retries across sign-ins.
+Before sending, save the caller, tenant, intent, key, first attempt time and original replay deadline together. Use the shared status and problem code classification to decide which action to consider. Check identity and the remaining recovery window again before every resend, including after a wait or restart. A longer window in a newer client cannot extend an existing deadline. Stop automatic recovery if an older snapshot lacks the timing evidence needed to verify that window. Once the resource link is known, resume by reading it. Preserve a decision to stop automatic retries across sign-ins.
 
 The product owns secure storage, authentication and the waiting budget. Supply the verified identity and access token from the same login and bind the API origin to the tenant. Keep credentials and payment tokens out of logs and persisted client state. Treat generated types as compile-time checks. Reject monetary values outside JavaScript’s safe integer range or use an exact representation end to end.
 

@@ -40,7 +40,7 @@ const (
 )
 
 func (s Service) CheckSchema(ctx context.Context) error {
-	if err := command.CheckWriterSchema(ctx, s.Pool); err != nil {
+	if err := command.CheckSchema(ctx, s.Pool); err != nil {
 		return err
 	}
 	if _, err := s.Pool.Exec(ctx, metadataSQL+" LIMIT 0", nil, nil, nil); err != nil {
@@ -86,7 +86,7 @@ func (s Service) checkAccess(ctx context.Context, query string) error {
 	if err := postgres.CheckAccess(ctx, s.Pool, query); err != nil {
 		return err
 	}
-	return command.CheckWriterAccess(ctx, s.Pool)
+	return command.CheckAccess(ctx, s.Pool)
 }
 
 type Permission uint8

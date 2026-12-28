@@ -1,18 +1,15 @@
 package handler_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"uuid"
@@ -24,25 +21,9 @@ import (
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 )
-
-type syncLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncLogBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
 
 const (
 	collection = "/v1/invitations"
@@ -457,10 +438,7 @@ func TestReadInputAndRouting(t *testing.T) {
 
 func TestOperationErrors(t *testing.T) {
 	s, st := startServer(t)
-	var logs syncLogBuffer
-	prevLog := slog.Default()
-	slog.SetDefault(service.NewLogger(&logs))
-	t.Cleanup(func() { slog.SetDefault(prevLog) })
+	logs := oteltest.CaptureLogs(t)
 	defer s.Close()
 	for i, tc := range []struct {
 		err    error

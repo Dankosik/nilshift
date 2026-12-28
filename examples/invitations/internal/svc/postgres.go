@@ -62,7 +62,7 @@ func (inv Invitations) CheckSchema(ctx context.Context) error {
 	start := time.Now()
 	err := postgres.CheckAccess(ctx, inv.DB, invitationSchemaSQL)
 	if err == nil {
-		err = command.CheckWriterSchema(ctx, inv.DB)
+		err = command.CheckSchema(ctx, inv.DB)
 	}
 	return inv.observeSchema(ctx, "schema", start, err)
 }
@@ -84,7 +84,7 @@ func (inv Invitations) CheckStoreAccess(ctx context.Context) error {
 		err = CheckInvitations(ctx, inv.DB)
 	}
 	if err == nil {
-		err = command.CheckWriterAccess(ctx, inv.DB)
+		err = command.CheckAccess(ctx, inv.DB)
 	}
 	return inv.observer().Observe(ctx, "ready", start, err)
 }

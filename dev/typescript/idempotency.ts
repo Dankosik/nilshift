@@ -2,6 +2,17 @@ export function newIdempotencyParams() {
   return { header: { "Idempotency-Key": JSON.stringify(crypto.randomUUID()) } };
 }
 
+export function replayTimeLeft(
+  { firstSend, deadline }: { firstSend: number; deadline: number },
+  windowMs: number,
+  now: number,
+) {
+  if (!Number.isSafeInteger(firstSend) || !Number.isSafeInteger(deadline) ||
+      !Number.isSafeInteger(windowMs) || !Number.isSafeInteger(now) ||
+      firstSend > now || now >= deadline || deadline - firstSend > windowMs) return 0;
+  return deadline - now;
+}
+
 type RecoveryProblem = { status: number; code: string };
 
 export function nextAction(responseStatus: number, problem?: RecoveryProblem) {

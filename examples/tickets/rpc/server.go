@@ -48,10 +48,10 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, tic
 		}
 		return tickets.CheckReassignmentAccess(ctx)
 	}
-	if err := check(ctx); err != nil {
+	if err := command.CheckSchema(ctx, tickets.Pool); err != nil {
 		return nil, err
 	}
-	if err := command.CheckWriterSchema(ctx, tickets.Pool); err != nil {
+	if err := check(ctx); err != nil {
 		return nil, err
 	}
 	return peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), func(g *grpc.Server) {

@@ -98,7 +98,7 @@ func policy(scopes ...string) *web.ActorPolicy[identity.Access] {
 }
 
 func (s *server) schema(ctx context.Context) error {
-	if err := command.CheckWriterSchema(ctx, s.db.Pool); err != nil {
+	if err := command.CheckSchema(ctx, s.db.Pool); err != nil {
 		return err
 	}
 	return s.db.CheckAccess(ctx, "schema", `SELECT EXISTS (
@@ -108,7 +108,7 @@ func (s *server) schema(ctx context.Context) error {
 }
 
 func (s *server) access(ctx context.Context) error {
-	if err := command.CheckWriterAccess(ctx, s.db.Pool); err != nil {
+	if err := command.CheckAccess(ctx, s.db.Pool); err != nil {
 		return err
 	}
 	return s.db.CheckAccess(ctx, "ready", `SELECT has_table_privilege('app.attachment_upload','SELECT')

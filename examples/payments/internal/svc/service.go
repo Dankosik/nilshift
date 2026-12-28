@@ -30,8 +30,9 @@ const (
 	readTimeout         = 450 * time.Millisecond
 	writeTimeout        = 2 * time.Second
 
-	comparisonV1 = 1
-	responseV1   = 1
+	comparisonV1       = 1
+	responseV1         = 1
+	StartPaymentStatus = http.StatusAccepted
 )
 
 var (
@@ -171,7 +172,7 @@ func (s *Service) CheckSchema(ctx context.Context) error {
 	start := time.Now()
 	err := postgres.CheckAccess(ctx, s.Pool, paymentSchemaSQL)
 	if err == nil {
-		err = command.CheckWriterSchema(ctx, s.Pool)
+		err = command.CheckSchema(ctx, s.Pool)
 	}
 	return s.db().Observe(ctx, "schema", start, err)
 }
@@ -204,7 +205,7 @@ func (s *Service) probeAccess(ctx context.Context) error {
 	if err := paymentstate.CheckCurrentAccess(ctx, s.Pool); err != nil {
 		return err
 	}
-	return command.CheckWriterAccess(ctx, s.Pool)
+	return command.CheckAccess(ctx, s.Pool)
 }
 
 func (s *Service) Ready(ctx context.Context) bool {
@@ -343,7 +344,7 @@ func (*Service) replay(ctx context.Context, db idempotency.RowQuerier, actor Act
 	return accepted, nil
 }
 
-var paymentReceipt = idempotency.JSON[storedIntent, AcceptedPayment]{ComparisonVersion: comparisonV1, ResponseVersion: responseV1, HTTPStatus: http.StatusAccepted}
+var paymentReceipt = idempotency.JSON[storedIntent, AcceptedPayment]{ComparisonVersion: comparisonV1, ResponseVersion: responseV1, HTTPStatus: StartPaymentStatus}
 
 func (req StartRequest) storedIntent() storedIntent {
 	return storedIntent{

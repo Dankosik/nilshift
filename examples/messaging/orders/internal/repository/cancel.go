@@ -16,7 +16,10 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-const CancelOperation = "cancel_draft"
+const (
+	CancelOperation = "cancel_draft"
+	CancelStatus    = http.StatusOK
+)
 
 var (
 	ErrNotFound        = errors.New("draft not found")
@@ -64,7 +67,7 @@ const cancelAuthSQL = `SELECT principal_id, product_id
 	FROM app.order_draft
 	WHERE tenant_id=$1 AND draft_id=$2`
 
-var cancelReceipt = idempotency.JSON[CancelIntent, CancelResponse]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusOK}
+var cancelReceipt = idempotency.JSON[CancelIntent, CancelResponse]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: CancelStatus}
 
 var cancelObservation = command.Observation{LogMessage: "cancel draft", Unknown: ErrUnknown, Denied: []error{ErrForbidden}, Unavailable: ErrUnavailable}
 

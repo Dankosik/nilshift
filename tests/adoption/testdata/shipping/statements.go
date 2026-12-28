@@ -16,6 +16,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
+	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
@@ -51,7 +52,7 @@ func allowed(ctx context.Context, tx pgx.Tx, a exportjob.Actor, f filter) (bool,
 }
 
 func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handler, error) {
-	if err := life.Require(func(ctx context.Context) error { return command.CheckWriterAccess(ctx, pool) }); err != nil {
+	if err := life.Require(func(ctx context.Context) error { return command.CheckAccess(ctx, pool) }); err != nil {
 		return nil, err
 	}
 	submit, err := exportjob.Attach(life, pool, statements)
@@ -76,16 +77,14 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 			return
 		}
 		scope := idempotency.Scope{TenantID: a.TenantID, PrincipalID: a.UserID, Key: key}
-		id, _, err := start.Run(r.Context(), db, scope, f, func(ctx context.Context, tx pgx.Tx) (string, error) {
+		id, _, err := start.Run(r.Context(), db, scope, f, uuid.NewV7().String(), func(ctx context.Context, tx pgx.Tx, id string) error {
 			ok, err := allowed(ctx, tx, a, f)
 			if err != nil {
-				return "", err
+				return err
 			}
 			if !ok {
-				return "", pgx.ErrNoRows
+				return pgx.ErrNoRows
 			}
-			return uuid.NewV7().String(), nil
-		}, func(ctx context.Context, tx pgx.Tx, id string) error {
 			return submit(ctx, tx, id, a, f)
 		}, func(ctx context.Context, q idempotency.RowQuerier, original filter, id string) error {
 			if original.RequestKey != key || !statements.Validate(original) {
@@ -98,10 +97,10 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 			return runs.VerifyReceipt(ctx, q, a, id, func(saved filter) bool { return saved == original })
 		})
 		if err != nil {
-			respond(w, err)
+			commandProblem(r.Context(), w, err)
 			return
 		}
-		w.WriteHeader(http.StatusAccepted)
+		w.WriteHeader(start.Format.HTTPStatus)
 		_, _ = io.WriteString(w, id)
 	})
 	mux.HandleFunc("GET /statements/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -122,6 +121,8 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 	})
 	return mux, nil
 }
+
+var commandProblem = pgproblem.WithFallback(respond)
 
 func respond(w http.ResponseWriter, err error) {
 	switch {

@@ -15,7 +15,10 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-const ReassignScope = "tickets.reassign"
+const (
+	ReassignScope  = "tickets.reassign"
+	ReassignStatus = http.StatusOK
+)
 
 var (
 	ErrVersionConflict   = errors.New("ticket revision changed")
@@ -50,7 +53,7 @@ func (r Reassignment) decision() Change {
 var reassign = command.JSON[Reassignment, Change]{
 	Operation: ReassignScope,
 	Equal:     command.EqualValues[Reassignment],
-	Format:    idempotency.JSON[Reassignment, Change]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusOK},
+	Format:    idempotency.JSON[Reassignment, Change]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: ReassignStatus},
 	Observation: command.Observation{
 		LogMessage:  "ticket reassignment",
 		Denied:      []error{ErrForbidden},
@@ -68,8 +71,7 @@ func (s Service) Reassign(ctx context.Context, actor Actor, key string, req Reas
 		return Change{}, "", ErrInvalid
 	}
 	scope := idempotency.Scope{TenantID: actor.TenantID, PrincipalID: actor.UserID, Key: key}
-	return reassign.Run(ctx, s.db(), scope, req,
-		func(context.Context, pgx.Tx) (Change, error) { return req.decision(), nil },
+	return reassign.Run(ctx, s.db(), scope, req, req.decision(),
 		func(ctx context.Context, tx pgx.Tx, change Change) error {
 			return req.apply(ctx, tx, actor, via, change)
 		},
