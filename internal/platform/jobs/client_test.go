@@ -46,6 +46,24 @@ func TestSharedPlanAndStopBudget(t *testing.T) {
 			r.SetStopBudget(time.Second, 2*time.Second)
 			r.SetStopBudget(time.Second, 2*time.Second)
 		}, ""},
+		{"invalid_reserve", func(r *jobs.Registry) {
+			r.RequireDrainReserve(-time.Second)
+		}, "invalid_drain_reserve"},
+		{"short_reserve_before_workers", func(r *jobs.Registry) {
+			r.SetStopBudget(time.Second, 2*time.Second)
+			r.RequireDrainReserve(1500 * time.Millisecond)
+			r.RequireDrainReserve(250 * time.Millisecond)
+		}, "invalid_stop_budget"},
+		{"short_reserve_after_workers", func(r *jobs.Registry) {
+			r.RequireDrainReserve(250 * time.Millisecond)
+			r.RequireDrainReserve(1500 * time.Millisecond)
+			r.SetStopBudget(time.Second, 2*time.Second)
+		}, "invalid_stop_budget"},
+		{"shared_reserve", func(r *jobs.Registry) {
+			r.RequireDrainReserve(time.Second)
+			r.SetStopBudget(time.Second, 2*time.Second)
+			r.RequireDrainReserve(time.Second)
+		}, ""},
 		{"queue_capacity", func(r *jobs.Registry) {
 			jobs.Register(r, "work", 2, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
 		}, "queue_concurrency_conflict"},

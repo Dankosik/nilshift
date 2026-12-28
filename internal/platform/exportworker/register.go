@@ -37,7 +37,7 @@ func (w Workers[T]) Register(r *jobs.Registry) error {
 	r.Require(func(ctx context.Context) error {
 		return jobs.CheckAccess(ctx, w.Pool, access)
 	})
-	r.SetStopBudget(jobs.DefaultJobTimeout+time.Second, jobs.DefaultJobTimeout+3*time.Second)
+	r.RequireDrainReserve(jobs.LocalConfirmationTimeout)
 	concurrency := cmp.Or(w.Concurrency, 2)
 	jobs.Register(r, w.Profile.Queue, concurrency, river.WorkFunc(w.Generate))
 	jobs.Register(r, w.Profile.Queue, concurrency, river.WorkFunc(w.Reconcile))

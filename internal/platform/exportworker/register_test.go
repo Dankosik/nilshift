@@ -100,6 +100,17 @@ func TestWorkersRegisterAndMaintain(t *testing.T) {
 		assertRegistryPassed(t, jobs.Run(t.Context(), pool, r))
 	})
 
+	t.Run("reserve_for_commit_confirmation", func(t *testing.T) {
+		r := jobs.NewRegistry()
+		if err := base.Register(r); err != nil {
+			t.Fatal(err)
+		}
+		r.SetStopBudget(time.Second, 1100*time.Millisecond)
+		if err := r.Validate(); !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("short confirmation reserve: %v", err)
+		}
+	})
+
 	t.Run("maintain_on_other_leader", func(t *testing.T) {
 		other := jobs.NewRegistry()
 		jobs.Register(other, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))

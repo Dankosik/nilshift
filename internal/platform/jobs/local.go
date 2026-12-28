@@ -17,6 +17,8 @@ import (
 
 var ErrAttempt = errors.New("job_attempt_inactive")
 
+const LocalConfirmationTimeout = 250 * time.Millisecond
+
 func RegisterLocal[T RoutedArgs](r *Registry, pool *pgxpool.Pool, maxWorkers int,
 	apply func(context.Context, pgx.Tx, T) error,
 	confirm func(context.Context, pgx.Tx, T) (bool, error),
@@ -77,7 +79,7 @@ func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job
 	if !errors.Is(err, postgres.ErrCommitUnknown) {
 		return err
 	}
-	proof, cancel := context.WithTimeout(context.WithoutCancel(ctx), 250*time.Millisecond)
+	proof, cancel := context.WithTimeout(context.WithoutCancel(ctx), LocalConfirmationTimeout)
 	defer cancel()
 	var confirmed bool
 	readErr := postgres.Transact(proof, pool, func(tx pgx.Tx) error {

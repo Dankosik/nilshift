@@ -27,8 +27,6 @@ const (
 	inProgressDelay          = 30 * time.Second
 	MaxPrepareAndSendTimeout = jobs.DefaultJobTimeout - persistTimeout
 	expiredReason            = "expired"
-	DefaultSoftStop          = 6 * time.Second
-	DefaultDrain             = 8 * time.Second
 )
 
 type Sender interface {

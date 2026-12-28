@@ -24,6 +24,34 @@ func (stubSender) Send(context.Context, mail.Message) (mail.Receipt, error) {
 	return mail.Receipt{Provider: "stub", MessageID: "msg-1"}, nil
 }
 
+func TestRegisterReservesTimeToRecordAcceptedMail(t *testing.T) {
+	w := &mailworker.Worker{
+		Pool: postgrestest.ClosedPool(t), Sender: stubSender{},
+		Source: mailworker.TxSource(func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
+			return mailworker.Cancel("revoked"), nil
+		}),
+	}
+	if err := w.Register(nil, 1, nil); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("nil registry: %v", err)
+	}
+	r := jobs.NewRegistry()
+	r.SetStopBudget(time.Second, 2*time.Second)
+	if err := w.Register(r, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Validate(); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("short persistence reserve: %v", err)
+	}
+	r = jobs.NewRegistry()
+	if err := w.Register(r, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.SetStopBudget(time.Second, 2500*time.Millisecond)
+	if err := r.Validate(); err != nil {
+		t.Fatalf("sufficient persistence reserve: %v", err)
+	}
+}
+
 func TestMailAccessDistinguishesClosedPoolAndDeadline(t *testing.T) {
 	pool := postgrestest.ClosedPool(t)
 	if err := mailworker.CheckAccess(t.Context(), pool); err == nil || errors.Is(err, jobs.ErrAccess) {
