@@ -36,6 +36,27 @@ func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
 	if !errors.Is(err, postgres.ErrConfig) {
 		t.Fatalf("missing role = %v", err)
 	}
+	webhookWrongUser := opts
+	webhookWrongUser.Role = pgapi.Webhook
+	if err := pgapi.RunPrepared(t.Context(), webhookWrongUser, func(*proc.Scope) (pgapi.BuildServer, error) {
+		t.Fatal("webhook role accepted app credentials")
+		return nil, nil
+	}); !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("webhook role with app user = %v, want postgres.ErrConfig", err)
+	}
+	webhookOpts := opts
+	webhookOpts.Role = pgapi.Webhook
+	webhookOpts.Postgres = fix.Config("orders", "orders_webhook")
+	if err := pgapi.RunPrepared(t.Context(), webhookOpts, func(*proc.Scope) (pgapi.BuildServer, error) {
+		return func(_ context.Context, p *pgxpool.Pool, _ *proc.Scope) (*web.Server, error) {
+			if p.Config().ConnConfig.User != "orders_webhook" {
+				t.Errorf("webhook pool user = %q", p.Config().ConnConfig.User)
+			}
+			return nil, web.ErrTrust
+		}, nil
+	}); !errors.Is(err, web.ErrTrust) {
+		t.Fatalf("webhook role startup = %v, want web.ErrTrust", err)
+	}
 	bad := opts
 	bad.Postgres.PasswordFile = ""
 	err = pgapi.RunPrepared(t.Context(), bad, func(*proc.Scope) (pgapi.BuildServer, error) {

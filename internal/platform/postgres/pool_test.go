@@ -238,18 +238,42 @@ func requireRefusal(t *testing.T, ctx context.Context, owner string, cfg postgre
 		}
 		t.Errorf("NewWorkerPool returned handle=%t, error=%v, want nil and %v", pool != nil, err, want)
 	}
+	cfg.User = owner + "_webhook"
+	if pool, err := postgres.NewWebhookPool(ctx, owner, cfg); pool != nil || !errors.Is(err, want) {
+		if pool != nil {
+			pool.Close()
+		}
+		t.Errorf("NewWebhookPool returned handle=%t, error=%v, want nil and %v", pool != nil, err, want)
+	}
 	cfg.User = owner + "_migrator"
 	requireMigrationRefusal(t, ctx, owner, cfg, want)
 }
 
 func TestConstructorsRequireTheSelectedOwnerAndRole(t *testing.T) {
 	ctx, base, _ := testConfig(t)
-	for _, user := range []string{"", "postgres", "other_app", "other_migrator", "ledger2_app", "ledger2_migrator", "ledger2_worker"} {
+	for _, user := range []string{"", "postgres", "other_app", "other_migrator", "ledger2_app", "ledger2_migrator", "ledger2_worker", "ledger2_webhook"} {
 		t.Run("user_"+user, func(t *testing.T) {
 			cfg := base
 			cfg.User = user
 			if user != "ledger2_app" {
 				requirePoolRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)
+			}
+			if user != "ledger2_webhook" {
+				if pool, err := postgres.NewWebhookPool(ctx, cfg.Database, cfg); pool != nil || !errors.Is(err, postgres.ErrConfig) {
+					if pool != nil {
+						pool.Close()
+					}
+					t.Errorf("NewWebhookPool(%q) returned handle=%t err=%v, want ErrConfig", user, pool != nil, err)
+				}
+			} else {
+				pool, err := postgres.NewWebhookPool(ctx, cfg.Database, cfg)
+				if err != nil {
+					t.Fatalf("NewWebhookPool(%q) failed: %v", user, err)
+				}
+				if pool.Config().ConnConfig.User != "ledger2_webhook" {
+					t.Errorf("webhook pool user = %q", pool.Config().ConnConfig.User)
+				}
+				pool.Close()
 			}
 			if user != "ledger2_migrator" {
 				requireMigrationRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)

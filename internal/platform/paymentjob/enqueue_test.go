@@ -1,12 +1,16 @@
 package payenqueue_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	payenqueue "example.com/backend/internal/platform/paymentjob"
+	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 func TestSpecValidation(t *testing.T) {
@@ -55,5 +59,69 @@ func TestSpecValidation(t *testing.T) {
 				t.Fatalf("got %v, want ErrInvalid", err)
 			}
 		})
+	}
+}
+
+func TestProducerValidationAndGuards(t *testing.T) {
+	if _, err := payenqueue.NewStripeProducer(""); !errors.Is(err, payenqueue.ErrInvalid) {
+		t.Fatalf("NewStripeProducer(\"\") = %v, want ErrInvalid", err)
+	}
+	generic, err := payenqueue.NewProducer()
+	if err != nil || !generic.Valid() {
+		t.Fatalf("NewProducer() = (%v, %v)", generic, err)
+	}
+	stripe, err := payenqueue.NewStripeProducer("acct_test")
+	if err != nil || !stripe.Valid() {
+		t.Fatalf("NewStripeProducer() = (%v, %v)", stripe, err)
+	}
+
+	var nilProducer *payenqueue.Producer
+	zeroProducer := &payenqueue.Producer{}
+	if nilProducer.Valid() || zeroProducer.Valid() {
+		t.Fatal("uninitialized producer reported Valid")
+	}
+
+	for _, tc := range []struct {
+		name     string
+		producer *payenqueue.Producer
+		token    string
+		want     bool
+	}{
+		{"nil_producer", nilProducer, "tok_synth_ok", false},
+		{"zero_producer", zeroProducer, "tok_synth_ok", false},
+		{"generic_valid", generic, "tok_synth_ok", true},
+		{"generic_invalid", generic, "tok\nbad", false},
+		{"stripe_test_token", stripe, payenqueue.StripeTestToken, true},
+		{"stripe_other_token", stripe, "tok_synth_ok", false},
+		{"stripe_invalid_token", stripe, "", false},
+	} {
+		t.Run("token_"+tc.name, func(t *testing.T) {
+			if got := tc.producer.AcceptsToken(tc.token); got != tc.want {
+				t.Fatalf("AcceptsToken(%q) = %t, want %t", tc.token, got, tc.want)
+			}
+		})
+	}
+
+	pool := postgrestest.ClosedPool(t)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, p := range []*payenqueue.Producer{nilProducer, zeroProducer} {
+		if err := p.CheckAccess(t.Context(), pool); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("uninitialized CheckAccess = %v, want ErrAssembly", err)
+		}
+		if _, err := p.StartTx(t.Context(), nil, payenqueue.Spec{}); !errors.Is(err, payenqueue.ErrInvalid) {
+			t.Fatalf("uninitialized StartTx = %v, want ErrInvalid", err)
+		}
+	}
+	for _, p := range []*payenqueue.Producer{generic, stripe} {
+		if err := p.CheckAccess(t.Context(), nil); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("CheckAccess(nil pool) = %v, want postgres.ErrTarget", err)
+		}
+		if err := p.CheckAccess(canceled, pool); !errors.Is(err, context.Canceled) {
+			t.Fatalf("CheckAccess(canceled) = %v, want context.Canceled", err)
+		}
+		if _, err := p.StartTx(t.Context(), nil, payenqueue.Spec{}); !errors.Is(err, payenqueue.ErrInvalid) {
+			t.Fatalf("StartTx(nil tx) = %v, want ErrInvalid", err)
+		}
 	}
 }

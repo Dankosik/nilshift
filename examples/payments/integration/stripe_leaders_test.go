@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"example.com/backend/examples/payments/events/outcome"
-	striperelay "example.com/backend/examples/payments/events/stripe/relay"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/stripenotice"
 	"example.com/backend/internal/platform/stripepay"
+	"example.com/backend/internal/platform/striperelay"
 	"example.com/backend/tests/fixtures/broker"
 )
 
@@ -34,7 +34,7 @@ func TestStripeMaintenanceLeaders(t *testing.T) {
 	publisher, err := jetstream.Open(ctx, broker.StartPayments(t).Config(broker.Publisher))
 	check(t, err)
 	t.Cleanup(publisher.Conn.Close)
-	runner := striperelay.Runner()
+	runner := striperelay.Runner(outcome.Publication())
 	relaying := runner.Register(&relay.Worker{Pool: f.worker, Verify: runner.Verify, Publish: broker.Publish(publisher)})
 	for _, leader := range []*jobs.Registry{exec, notices, relaying} {
 		done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error { return jobs.Run(ctx, f.worker, leader) })

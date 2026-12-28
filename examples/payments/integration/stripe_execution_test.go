@@ -65,9 +65,9 @@ func TestStripeProfile(t *testing.T) {
 	for mode, plan := range map[string]migrate.Options{"local": payments.StripeLocalMigrations(), "events": payments.StripeEventsMigrations()} {
 		t.Run(mode, func(t *testing.T) {
 			c := pgtest.Start(t)
-			c.Prepare(t, "paystripe", "app,worker")
+			c.Prepare(t, "paystripe", "app,worker,webhook")
 			plan.Config = c.Config("paystripe_migrator")
-			steps := 7
+			steps := 8
 			if mode == "events" {
 				steps++
 			}

@@ -4,9 +4,11 @@
     \set roles app
 \endif
 SELECT :'owner' ~ '^[a-z][a-z0-9]{0,30}$' AS valid_owner,
-       :'roles' IN ('app', 'worker', 'app,worker') AS valid_roles,
-       :'roles' IN ('app', 'app,worker') AS need_app,
-       :'roles' IN ('worker', 'app,worker') AS need_worker,
+       :'roles' IN ('app', 'worker', 'app,worker', 'app,worker,webhook') AS valid_roles,
+       :'roles' IN ('app', 'app,worker', 'app,worker,webhook') AS need_app,
+       :'roles' IN ('worker', 'app,worker', 'app,worker,webhook') AS need_worker,
+       :'roles' = 'app,worker,webhook' AS need_webhook,
+       :'owner' || '_webhook' AS webhook_role,
        :'owner' || '_worker' AS worker_role,
        :'owner' || '_app' AS app_role, :'owner' || '_migrator' AS migrator_role \gset
 \if :valid_owner
@@ -25,6 +27,9 @@ SELECT :'owner' ~ '^[a-z][a-z0-9]{0,30}$' AS valid_owner,
 \endif
 \if :need_worker
     CREATE ROLE :"worker_role" LOGIN;
+\endif
+\if :need_webhook
+    CREATE ROLE :"webhook_role" LOGIN;
 \endif
 CREATE ROLE :"migrator_role" LOGIN;
 CREATE DATABASE :"owner" ALLOW_CONNECTIONS false;
@@ -45,6 +50,10 @@ GRANT USAGE, CREATE ON SCHEMA app, migrations TO :"migrator_role";
 \if :need_worker
     GRANT USAGE ON SCHEMA app TO :"worker_role";
     ALTER ROLE :"worker_role" IN DATABASE :"owner" SET search_path = app, pg_temp;
+\endif
+\if :need_webhook
+    GRANT USAGE ON SCHEMA app TO :"webhook_role";
+    ALTER ROLE :"webhook_role" IN DATABASE :"owner" SET search_path = app, pg_temp;
 \endif
 ALTER ROLE :"migrator_role" IN DATABASE :"owner" SET search_path = app, pg_temp;
 ALTER DEFAULT PRIVILEGES FOR ROLE :"migrator_role" REVOKE EXECUTE ON ROUTINES FROM PUBLIC;

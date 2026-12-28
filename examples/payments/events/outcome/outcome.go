@@ -88,16 +88,12 @@ func Settlement() payworker.SettlementPlan {
 }
 
 func Publication() payworker.Publication {
-	return payworker.Publication{Stream: contract.Stream, Encode: Encode}
+	return payworker.Publication{Stream: contract.Stream, Encode: Encode, Verify: verify}
 }
 
-func Authorize(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) error {
-	if pub.Stream != contract.Stream || pub.Subject != string(contract.Outcome) {
+func verify(fact payworker.Outcome, pub outbox.Publication) error {
+	if pub.Subject != string(contract.Outcome) {
 		return outbox.ErrInvalid
-	}
-	fact, err := payworker.PublicationFact(ctx, pool, pub)
-	if err != nil {
-		return err
 	}
 	observed := new(v1.PaymentOutcome)
 	if proto.Unmarshal(pub.Payload, observed) != nil || pub.Entity != fact.ReservationID || pub.Revision != 1 || !pub.OccurredAt.Equal(fact.DecidedAt) || pub.CausationID != "" {

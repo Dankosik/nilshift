@@ -1,6 +1,7 @@
-package webhook
+package receiver
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -8,14 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/payments/stripe/internal/api"
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/stripepay/receiver"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/ingest"
@@ -30,7 +29,7 @@ type Config struct {
 	Stripe         stripe.Config     `yaml:"Stripe"`
 }
 
-const commitReserve = 550 * time.Millisecond
+const Path = "/webhooks/stripe"
 
 var errConfig = configerr.New("stripe_webhook")
 
@@ -39,9 +38,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	switch {
-	case time.Duration(c.TimeoutMillis)*time.Millisecond <= commitReserve:
+	case time.Duration(c.TimeoutMillis)*time.Millisecond <= postgres.DefaultWriteBudget().CommitReserve:
 		return fmt.Errorf("%w: %w", errConfig.Field("TimeoutMillis", configerr.Conflict), ingest.ErrConfig)
-	case c.Stripe.Source.Scope != paymentstate.StripeWebhookScope:
+	case c.Stripe.Source.Scope != "" && c.Stripe.Source.Scope != paymentstate.StripeWebhookScope:
 		return fmt.Errorf("%w: %w", errConfig.Field("Stripe.Source.Scope", configerr.Invalid), ingest.ErrConfig)
 	case c.Stripe.Source.LiveMode:
 		return fmt.Errorf("%w: %w", errConfig.Field("Stripe.Source.LiveMode", configerr.Unsupported), ingest.ErrConfig)
@@ -52,25 +51,28 @@ func (c Config) Validate() error {
 	return nil
 }
 
-func Main() {
-	pgapi.Command("payments-stripe-webhook", run)
+func Main(serviceName string) {
+	pgapi.Command(paymentstate.StripeOwner, func(ctx context.Context, c Config) error {
+		return run(ctx, serviceName, c)
+	})
 }
 
-func Run(ctx context.Context, c Config) error {
+func Run(ctx context.Context, serviceName string, c Config) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	return run(ctx, c)
+	return run(ctx, serviceName, c)
 }
 
-func run(ctx context.Context, c Config) error {
+func run(ctx context.Context, serviceName string, c Config) error {
 	v, tls, err := prepare(c)
 	if err != nil {
 		return err
 	}
 	return pgapi.Run(ctx, pgapi.Options{
-		Owner: paymentstate.StripeOwner, ServiceName: "payments-stripe-webhook", StartupTimeout: 10 * time.Second,
-		Postgres: c.Postgres, Telemetry: c.Telemetry, Role: pgapi.App,
+		Owner: paymentstate.StripeOwner, ServiceName: cmp.Or(serviceName, paymentstate.StripeOwner+"-webhook"),
+		StartupTimeout: 10 * time.Second, Role: pgapi.Webhook,
+		Postgres: c.Postgres, Telemetry: c.Telemetry,
 	}, func(startup context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*web.Server, error) {
 		return mount(startup, pool, c, v, tls)
 	})
@@ -92,27 +94,22 @@ func prepare(c Config) (*stripe.Verifier, web.Option, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	v, err := receiver.Prepare(c.Stripe)
+	v, err := Prepare(c.Stripe)
 	return v, tls, err
 }
 
 func mount(ctx context.Context, pool *pgxpool.Pool, c Config, v *stripe.Verifier, tls web.Option) (*web.Server, error) {
-	receive, err := receiver.New(ctx, pool, v, c.MaxBytes, commitReserve)
+	receive, err := New(ctx, pool, v, c.MaxBytes, postgres.DefaultWriteBudget().CommitReserve)
 	if err != nil {
 		return nil, err
 	}
-	mux := api.HandlerWithOptions(subscription{receive}, api.StdHTTPServerOptions{ErrorHandlerFunc: web.BindingError})
+	mux := http.NewServeMux()
+	mux.Handle("POST "+Path, receive)
 	return web.New(c.Server, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RequestURI() != api.ReceiveStripePath {
+		if r.URL.RequestURI() != Path {
 			web.Problem(w, http.StatusNotFound)
 			return
 		}
 		mux.ServeHTTP(w, r)
 	}), tls, web.WithoutProbes())
-}
-
-type subscription struct{ receive http.Handler }
-
-func (s subscription) ReceiveStripe(w http.ResponseWriter, r *http.Request) {
-	s.receive.ServeHTTP(w, r)
 }

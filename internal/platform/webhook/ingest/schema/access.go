@@ -40,9 +40,15 @@ const (
         WHERE attrelid IN ('app.webhook_events'::regclass,'app.webhook_conflicts'::regclass)
         AND attnum > 0 AND NOT attisdropped`
 
-	VerifySQL = `SELECT ` + guards + ` AND bool_and(` + grants + `)
-        FROM (VALUES ((current_database() || '_app')::regrole,false),
-                     ((current_database() || '_worker')::regrole,true)) AS roles(login,worker)` + columns
+	verifyRoles = `SELECT ` + guards + ` AND bool_and(` + grants + `)
+        FROM (VALUES ((current_database() || '_worker')::regrole,true),
+                     ((current_database() || '`
+	roleColumns       = `')::regrole,false)) AS roles(login,worker)` + columns
+	appReceiptsDenied = `NOT EXISTS (SELECT FROM (VALUES ('app.webhook_events'::regclass),('app.webhook_conflicts'::regclass)) AS receipts(rel)
+        WHERE has_any_column_privilege((current_database() || '_app')::regrole,rel,'SELECT,INSERT,UPDATE,REFERENCES')
+           OR has_table_privilege((current_database() || '_app')::regrole,rel,'DELETE,TRUNCATE,TRIGGER,MAINTAIN'))`
+	VerifySQL       = verifyRoles + "_app" + roleColumns
+	verifyDedicated = verifyRoles + "_webhook" + roleColumns
 
 	AccessSQL = enqueue.InsertAccess + ` AND ` + guards + ` AND (SELECT bool_and(` + grants + `)
         FROM (VALUES (current_user,false)) AS roles(login,worker)` + columns + `)`

@@ -33,7 +33,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	platformDirs := []string{
-		"httpclient", "stripeclient", "stripepay", "stripenotice",
+		"httpclient", "stripeclient", "stripepay", "stripenotice", "striperelay",
 		"endpoint", "event", "idempotency", "inbox/consume", "inbox/runner", "internal/httpassembly",
 		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "proc", "postgres", "paymentworker", "paymentstate", "paymentjob", "paymentschema",
 		"regfile", "service", "secretfile", "telemetry", "tlsroots", "web", "webhook/ingest", "webhook/stripe", "worker",

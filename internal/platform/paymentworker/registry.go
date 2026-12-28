@@ -5,7 +5,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
@@ -27,9 +26,8 @@ func ResolveMaxWorkers(configured int) (int, error) {
 }
 
 type Profile struct {
-	Provider                  Gateway
-	Settlement                SettlementPlan
-	AfterSettlementRecordedTx func(context.Context, pgx.Tx, Outcome) error
+	Provider   Gateway
+	Settlement SettlementPlan
 }
 
 func LocalWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*jobs.Registry, error) {
@@ -54,7 +52,6 @@ func Register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile
 	if err != nil {
 		return nil, err
 	}
-	settle.after = p.AfterSettlementRecordedTx
 	worker := &Worker{Pool: pool, Gateway: p.Provider, Recorder: settle}
 	r := jobs.NewRegistry()
 	r.Require(func(ctx context.Context) error {

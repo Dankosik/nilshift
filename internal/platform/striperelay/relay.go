@@ -1,7 +1,6 @@
-package relay
+package striperelay
 
 import (
-	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
@@ -10,15 +9,14 @@ import (
 	"example.com/backend/internal/platform/stripepay/maintenance"
 )
 
-func Runner() relay.Setup {
+func Runner(publication payworker.Publication) relay.Setup {
 	return relay.Setup{
 		Owner:       paymentstate.StripeOwner,
-		ServiceName: "payments-stripe-relay",
+		ServiceName: paymentstate.StripeOwner + "-relay",
 		CheckAccess: payworker.CheckRelayAccess,
-		Verify:      outcome.Authorize,
+		Verify:      publication.Verifier(),
 		Register: func(w *relay.Worker) *jobs.Registry {
 			r := jobs.NewRegistry()
-
 			jobs.Register(r, outbox.Queue, 1, w)
 			return maintenance.DeclareJobsAndScheduleReconciliation(r)
 		},

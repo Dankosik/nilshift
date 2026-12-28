@@ -340,6 +340,8 @@ Verify the result through the product's own records. Deliver two distinct facts 
 
 ### Receive signed notifications
 
+For a [Stripe test payment](operations/stripe-test.md), start with the dedicated payment receiver and notice worker. They supply the verifier, projection, replay comparison, intent lookup and status inquiry. The following assembly steps apply when defining a new subscription.
+
 Choose the account, environment and subscription in trusted configuration. Keep them stable through endpoint key rotation. Expose only the exact signed operation on the external listener. Give its process the verification keys and receipt permissions. Keep permission to initiate payments or send mail with the outgoing executor.
 
 Use the shared intake to read the bounded body, verify it, compare a replay and commit a receipt with one River job. Supply the verifier, a minimal versioned projection and the comparison rule. Install the receipt schema and role grants as service migrations. Register the webhook job type with every maintenance leader before admitting traffic.
@@ -357,6 +359,10 @@ Give the business fact its own unique key because different notifications can pr
 For one payment per reservation, supply the authoritative amount, currency, reservation, deadline and payment token. A missing token rejects the command before acceptance. The platform records the terminal fact and any required publication together. Add the product consequence to that transaction when it shares the database.
 
 Use the generic executor for a provider that can look up an operation by its stable payment reference. Once dispatch is authorized, retries only request status. A lost response or empty lookup leaves the reservation held. Use a provider-specific executor when authorization needs multiple stages. Keep one settlement decision across replies, inquiries and signed notifications. Use the [Stripe profile](operations/stripe-test.md) only in test mode.
+
+For Stripe, bind the payment producer to the approved account at startup and include its access check in readiness. Prepare the payment ID with the response for the idempotent command. In the winning transaction, recheck ownership and price and pass that same ID to the producer. A retry of the original request recovers the saved acceptance. Use the owner-scoped payment read for current status. Uniqueness of a reservation alone cannot recover a lost response.
+
+Define one settlement plan in the product and reuse it in the executor, reconciliation and notification processes. For a reservation in the same database, attach the local change to the recording of a new terminal fact. An error rolls back both changes and any publication. Keep network calls outside this transaction. For another service, supply the event contract and use the payment relay for that profile. The product checks what the event means for the reservation.
 
 For mail, decide whether acceptance by the provider is sufficient. [Tracking delivery to an individual recipient](operations/resend-delivery.md) ties the authorized attempt to a provider message using the send response or a matching signed event. Only the delivery event proves arrival at the recipient’s mail server. Keep permission to accept notifications separate from the ability to send. Reconcile outstanding evidence before retrying or declaring delivery.
 

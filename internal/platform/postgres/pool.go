@@ -137,6 +137,14 @@ func PreparePool(ctx context.Context, owner string, cfg Config) (func() (*pgxpoo
 	return prepareRuntimePool(ctx, owner, owner+"_app", writePrimary, cfg)
 }
 
+func NewWebhookPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
+	return openPrepared(PrepareWebhookPool(ctx, owner, cfg))
+}
+
+func PrepareWebhookPool(ctx context.Context, owner string, cfg Config) (func() (*pgxpool.Pool, error), error) {
+	return prepareRuntimePool(ctx, owner, owner+"_webhook", writePrimary, cfg)
+}
+
 func NewPrimaryReadPool(ctx context.Context, owner string, cfg Config) (*pgxpool.Pool, error) {
 	return openPrepared(prepareRuntimePool(ctx, owner, owner+"_app", readPrimary, cfg))
 }

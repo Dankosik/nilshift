@@ -178,7 +178,7 @@ func TestStripeInquiry(t *testing.T) {
 func TestStripeBinding(t *testing.T) {
 	ctx := t.Context()
 	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "paystripe", "app,worker")
+	cluster.Prepare(t, "paystripe", "app,worker,webhook")
 	opts := payments.StripeLocalMigrations()
 	opts.Config = cluster.Config("paystripe_migrator")
 	_, err := migrate.Run(ctx, opts)

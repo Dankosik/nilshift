@@ -16,7 +16,8 @@ import (
 )
 
 type SettlementPlan struct {
-	publication *Publication
+	AfterSettlementRecordedTx func(context.Context, pgx.Tx, Outcome) error
+	publication               *Publication
 }
 
 func LocalSettlement() SettlementPlan {
@@ -50,11 +51,28 @@ func (plan SettlementPlan) DeclareJobs(r *jobs.Registry) {
 type Publication struct {
 	Stream string
 	Encode func(Outcome) (event.Message, error)
+	Verify func(Outcome, outbox.Publication) error
+}
+
+func (p Publication) Verifier() func(context.Context, *pgxpool.Pool, outbox.Publication) error {
+	if !outbox.ValidStream(p.Stream) || p.Verify == nil {
+		return nil
+	}
+	return func(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) error {
+		if pub.Stream != p.Stream {
+			return outbox.ErrInvalid
+		}
+		fact, err := PublicationFact(ctx, pool, pub)
+		if err != nil {
+			return err
+		}
+		return p.Verify(fact, pub)
+	}
 }
 
 func (plan SettlementPlan) Recorder() (*SettlementRecorder, error) {
 	if plan.publication == nil {
-		return &SettlementRecorder{}, nil
+		return &SettlementRecorder{after: plan.AfterSettlementRecordedTx}, nil
 	}
 	p := *plan.publication
 	if !outbox.ValidStream(p.Stream) || p.Encode == nil {
@@ -64,7 +82,7 @@ func (plan SettlementPlan) Recorder() (*SettlementRecorder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SettlementRecorder{publish: func(ctx context.Context, tx pgx.Tx, o Outcome) error {
+	return &SettlementRecorder{after: plan.AfterSettlementRecordedTx, publish: func(ctx context.Context, tx pgx.Tx, o Outcome) error {
 		msg, err := p.Encode(o)
 		if err != nil {
 			return err
@@ -123,7 +141,7 @@ func verifyPublicationTx(ctx context.Context, tx pgx.Tx, eventID string) error {
 }
 
 func PublicationFact(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) (Outcome, error) {
-	if !strict.ValidUUID(pub.ID) {
+	if pool == nil || !strict.ValidUUID(pub.ID) {
 		return Outcome{}, outbox.ErrInvalid
 	}
 	var o Outcome

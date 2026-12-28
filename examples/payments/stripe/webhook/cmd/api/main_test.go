@@ -5,11 +5,19 @@ import (
 	"fmt"
 	"testing"
 
+	"example.com/backend/examples/payments/stripe/internal/api"
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/stripepay/receiver"
 	"example.com/backend/internal/platform/web"
 )
+
+func TestWebhookContract(t *testing.T) {
+	if receiver.Path != api.ReceiveStripePath {
+		t.Fatal("Stripe endpoint differs from the published API")
+	}
+}
 
 func TestFailureReason(t *testing.T) {
 	config := configerr.New("stripe").Field("SecretFiles", configerr.Unreadable)

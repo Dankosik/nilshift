@@ -109,7 +109,7 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		tx, err := appPool.Begin(ctx)
 		check(t, err)
 		defer func() { _ = postgres.Rollback(ctx, tx) }()
-		id, err := payenqueue.StartTx(ctx, tx, paymentSvc.Inserter, payenqueue.Spec{
+		id, err := paymentSvc.Payments.StartTx(ctx, tx, payenqueue.Spec{
 			TenantID: actor.TenantID, PrincipalID: actor.PrincipalID,
 			ReservationID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(),
 			AmountMinor: 2500, Currency: "USD", PaymentToken: "tok_rollback", PayBy: time.Now().Add(time.Hour),
