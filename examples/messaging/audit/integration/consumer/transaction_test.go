@@ -30,7 +30,7 @@ func TestAuditCanceledBeforeCommit(t *testing.T) {
 	var pid uint32
 	err := inbox.Transact(call, pool, func(tx pgx.Tx) error {
 		pid = tx.Conn().PgConn().PID()
-		if err := consumer.Handler().ApplyTx(call, tx, d); err != nil {
+		if err := consumer.Handler(logical).ApplyTx(call, tx, d); err != nil {
 			return err
 		}
 		cancel()
@@ -45,7 +45,7 @@ func TestAuditCanceledBeforeCommit(t *testing.T) {
 	if pid != next {
 		t.Fatal("cancellation lost the active session")
 	}
-	check(t, inbox.Process(ctx, pool, d, consumer.Handler()))
+	check(t, inbox.Process(ctx, pool, d, consumer.Handler(logical)))
 	expectSQL(t, admin, `SELECT (SELECT count(*)=1 FROM app.inbox) AND (SELECT count(*)=1 FROM app.audit_entry)`)
 }
 
@@ -69,7 +69,7 @@ func TestAuditCommitRejection(t *testing.T) {
 	} {
 		t.Run(code, func(t *testing.T) {
 			calls := 0
-			err := inbox.Process(ctx, pool, d, inbox.Handle(drafted.Decode, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+			err := inbox.Process(ctx, pool, d, inbox.Handle(logical, drafted.Decode, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 				calls++
 				if _, err := tx.Exec(ctx, "SELECT set_config('test.sqlstate', $1, true)", code); err != nil {
 					return err
@@ -85,6 +85,6 @@ func TestAuditCommitRejection(t *testing.T) {
 			expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox) AND NOT EXISTS(SELECT FROM app.audit_entry)`)
 		})
 	}
-	check(t, inbox.Process(ctx, pool, d, consumer.Handler()))
+	check(t, inbox.Process(ctx, pool, d, consumer.Handler(logical)))
 	expectSQL(t, admin, `SELECT (SELECT count(*)=1 FROM app.inbox) AND (SELECT count(*)=1 FROM app.audit_entry)`)
 }
