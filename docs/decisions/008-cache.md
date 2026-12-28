@@ -8,6 +8,8 @@ The service chooses the projection, access rules, key, validation, lifetime and 
 
 * **Independent permissions.** The service controls who can initiate work. Only share data that can be loaded and cached independently of the reader. The platform checks cancellation and current access for each reader before revealing a value or its absence, including on hits.
 * **Shared work.** Equivalent reads on one replica share the lookup, source read and fill under one deadline independent of any reader's cancellation, deadline or request values. Once admitted, work may finish even if every reader leaves. A miss or invalid copy permits one fill with a validated result. A failed lookup permits only a source read within the remaining budget.
+* **Identity.** Encode key components separately so separators in data cannot move a boundary. Shared results, including errors and absence, belong only to the same normalized input. Reject mismatches after the reader's access check. The service validates stored copies against the requested identity.
+* **Fallback budget.** Reject a cache lookup budget that can consume the whole shared deadline. The service sizes the remaining time for its source. Scheduling delays and slow queries can still exhaust it.
 * **Expiration.** Each fill sets a short positive TTL. Hits never extend it. Only display reads interact with the cache. Writes and receipt replays leave existing copies untouched, so a cache outage adds no work to the commit path.
 
 ## Trade-offs and reversal triggers

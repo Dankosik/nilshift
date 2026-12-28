@@ -8,7 +8,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/exportjob/schema"
-	"example.com/backend/internal/platform/jobs/enqueue"
+	"example.com/backend/internal/platform/jobs/producer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
@@ -23,14 +23,9 @@ func Attach[T any](life *proc.Scope, pool *pgxpool.Pool, p Profile[T]) (Submit[T
 	if pool == nil || !p.Valid() {
 		return nil, proc.ErrRegistration
 	}
-	client, err := enqueue.NewInserter()
+	db := postgres.Observer{Pool: pool, Message: "export producer"}
+	client, err := producer.AttachWithAccess(life, db, "export_producer_access", access)
 	if err != nil {
-		return nil, err
-	}
-	if err := life.Require(func(ctx context.Context) error {
-		observer := postgres.Observer{Pool: pool, Message: "export producer"}
-		return observer.CheckAccess(ctx, "export_producer_access", "SELECT "+enqueue.InsertAccess+" AND ("+access+")")
-	}); err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context, tx pgx.Tx, id string, actor Actor, filter T) error {

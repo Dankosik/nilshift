@@ -140,6 +140,13 @@ func TestRunUnwindsPartialStartup(t *testing.T) {
 	}
 }
 
+type ordersConfig struct {
+	pgapi.LocalConfig
+	validation error
+}
+
+func (c ordersConfig) Validate() error { return c.validation }
+
 type localSettings struct {
 	pgapi.LocalConfig
 	Limit int
@@ -150,6 +157,50 @@ func (c *localSettings) Validate() error {
 		return configerr.New("orders").Field("Limit", configerr.OutOfRange)
 	}
 	return nil
+}
+
+func TestLocalProfileValidationBeforePool(t *testing.T) {
+	profile := pgapi.Profile{Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second, Role: pgapi.App}
+	cfg := ordersConfig{
+		Profile: "local", ListenOn: "127.0.0.1:1234", TimeoutMillis: 600, MaxBytes: 4096, MaxConcurrent: 2,
+	}
+	run := func() error {
+		return pgapi.RunLocal(t.Context(), profile, cfg, func(*http.ServeMux, *pgxpool.Pool, ordersConfig, *proc.Scope) (pgapi.Checks, error) {
+			t.Fatal("invalid configuration reached mount")
+			return pgapi.Checks{}, nil
+		})
+	}
+	cfg.validation = errors.New("bad product configuration")
+	if err := run(); !errors.Is(err, cfg.validation) || !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("product settings = %v", err)
+	}
+	cfg.validation = nil
+	cfg.ListenOn = "0.0.0.0:1234"
+	if _, cause := pgapi.Failure(run()); cause != "configuration_invalid component=server field=ListenOn reason=invalid" {
+		t.Fatal(cause)
+	}
+	cfg.ListenOn = "127.0.0.1:1234"
+	profile.Writes = []postgres.WriteBudget{postgres.DefaultWriteBudget()}
+	if _, cause := pgapi.Failure(run()); cause != "configuration_invalid component=api field=TimeoutMillis reason=conflict" {
+		t.Fatal(cause)
+	}
+	cfg.TimeoutMillis++
+	if err := run(); !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("valid budget did not reach pool validation: %v", err)
+	}
+	profile.ReaderView = "cards"
+	if _, cause := pgapi.Failure(run()); cause != "configuration_invalid component=api field=ReaderView reason=conflict" {
+		t.Fatal(cause)
+	}
+	profile.Role = pgapi.Reader
+	if _, cause := pgapi.Failure(run()); cause != "configuration_invalid component=api field=Writes reason=conflict" {
+		t.Fatal(cause)
+	}
+	profile.Writes = nil
+	profile.ReaderView = ""
+	if _, cause := pgapi.Failure(run()); cause != "configuration_invalid component=api field=ReaderView reason=required" {
+		t.Fatal(cause)
+	}
 }
 
 func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
@@ -184,27 +235,31 @@ func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 	public.ListenOn = "0.0.0.0:1234"
 	badTelemetry.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
 	for _, invalid := range []localSettings{badLimit, public, badTelemetry} {
-		err := pgapi.RunLocal(t.Context(), profile, invalid, func(context.Context, *http.ServeMux, *pgxpool.Pool, localSettings, *proc.Scope) (func(context.Context) error, error) {
+		err := pgapi.RunLocal(t.Context(), profile, invalid, func(*http.ServeMux, *pgxpool.Pool, localSettings, *proc.Scope) (pgapi.Checks, error) {
 			t.Fatal("mounted with invalid settings")
-			return nil, nil
+			return pgapi.Checks{}, nil
 		})
 		if !errors.Is(err, configerr.ErrInvalid) {
 			t.Fatalf("invalid settings: %v", err)
 		}
 	}
+	allow := func(context.Context) error { return nil }
+	refuse := func(context.Context) error { return denied }
 	for _, tc := range []struct {
-		check func(context.Context) error
-		want  error
+		checks pgapi.Checks
+		want   error
 	}{
-		{nil, proc.ErrRegistration},
-		{func(context.Context) error { return denied }, denied},
+		{pgapi.Checks{Schema: allow}, configerr.ErrAssembly},
+		{pgapi.Checks{Access: allow}, configerr.ErrAssembly},
+		{pgapi.Checks{Schema: refuse, Access: allow}, denied},
+		{pgapi.Checks{Schema: allow, Access: refuse}, denied},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		err := pgapi.RunLocal(ctx, profile, cfg, func(_ context.Context, _ *http.ServeMux, _ *pgxpool.Pool, got localSettings, _ *proc.Scope) (func(context.Context) error, error) {
+		err := pgapi.RunLocal(ctx, profile, cfg, func(_ *http.ServeMux, _ *pgxpool.Pool, got localSettings, _ *proc.Scope) (pgapi.Checks, error) {
 			if got.Limit != cfg.Limit {
 				t.Fatalf("mount received limit %d", got.Limit)
 			}
-			return tc.check, nil
+			return tc.checks, nil
 		})
 		cancel()
 		if !errors.Is(err, tc.want) {

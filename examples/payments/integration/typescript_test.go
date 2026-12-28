@@ -28,7 +28,8 @@ func TestTypeScriptClient(t *testing.T) {
 	check(t, err)
 	paymentSvc, err := svc.New(openPool(t, "payments", cluster.Config("payments_app")))
 	check(t, err)
-	check(t, paymentSvc.CheckStartup(t.Context()))
+	check(t, paymentSvc.CheckSchema(t.Context()))
+	check(t, paymentSvc.CheckAccess(t.Context()))
 	actor := svc.Actor{TenantID: uuid.New().String(), PrincipalID: uuid.New().String()}
 	api, err := app.Mount(service.LocalConfig{
 		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 2,

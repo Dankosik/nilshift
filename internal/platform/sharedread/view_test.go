@@ -114,7 +114,7 @@ var errInvalidCopies = errors.New("invalid copies")
 
 type invalidCopies struct{ sharedread.Copies[int] }
 
-func (*invalidCopies) Check() error { return errInvalidCopies }
+func (*invalidCopies) Check(time.Duration) error { return errInvalidCopies }
 
 func TestCopiesConfiguration(t *testing.T) {
 	s, r := source(t, 1)
@@ -187,6 +187,64 @@ func TestAdmissionAfterCancellation(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestKeyComponents(t *testing.T) {
+	if got := sharedread.Key("local", "notes", "display", "v2", "1", "public", "ru", "42"); got != "local:notes:display:v2:1:public:ru:42" {
+		t.Fatalf("changed deployed key %q", got)
+	}
+	seen := map[string]bool{}
+	for _, parts := range [][]string{{"a:b", "c"}, {"a", "b:c"}, {"a%3Ab", "c"}, {"a b", "c"}, {"a+b", "c"}, {"a", "", "b", "c"}, {"a", "b", "c"}} {
+		key := sharedread.Key(parts...)
+		if key == "" || seen[key] {
+			t.Fatalf("ambiguous key for %q: %q", parts, key)
+		}
+		seen[key] = true
+	}
+}
+
+func TestCollidingKeys(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			s, _ := source(t, 1)
+			p := projection()
+			p.SharedKey = func(int) string { return "42" }
+			denied := errors.New("access denied")
+			p.AuthorizeDelivery = func(_ context.Context, id int) error {
+				if id == 3 {
+					return denied
+				}
+				return nil
+			}
+			release := make(chan struct{})
+			var loadErr error
+			want := result{value: 1}
+			if missing {
+				loadErr = errors.New("missing")
+				want = result{err: loadErr}
+			}
+			p.Load = func(_ context.Context, id int) (int, error) {
+				<-release
+				return id, loadErr
+			}
+			v := view(t, s, p)
+			first := read(t.Context(), v, 1)
+			synctest.Wait()
+			other := read(t.Context(), v, 2)
+			forbidden := read(t.Context(), v, 3)
+			synctest.Wait()
+			close(release)
+			if got := <-first; got != want {
+				t.Fatalf("first reader: %+v, want %+v", got, want)
+			}
+			if got := <-other; got.value != 0 || !errors.Is(got.err, sharedread.ErrConfig) {
+				t.Fatalf("different key received %+v", got)
+			}
+			if got := <-forbidden; got != (result{err: denied}) {
+				t.Fatalf("unauthorized reader received %+v", got)
+			}
+		})
+	}
 }
 
 func TestTwoViewsOneSource(t *testing.T) {

@@ -1,23 +1,31 @@
 package managedhttp_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
+
 	"example.com/backend/internal/platform/managedhttp"
+	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/tlsroots"
 )
 
 type settings struct{ managedhttp.Config }
@@ -80,16 +88,115 @@ func TestLocalFlushesMetricsAfterReleasingClients(t *testing.T) {
 	}
 }
 
+func TestPublicHTTPS(t *testing.T) {
+	if file := os.Getenv("PUBLIC_HTTPS_TEST_FILE"); file != "" {
+		os.Args = []string{"catalog"}
+		type config struct {
+			managedhttp.HTTPSConfig `yaml:",inline"`
+			Path                    string `yaml:"Path"`
+		}
+		managedhttp.MainPublicHTTPS("catalog", file, time.Second, func(mux *http.ServeMux, c config, life *proc.Scope) error {
+			var checks atomic.Int32
+			mux.HandleFunc("GET "+c.Path, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})
+			return life.Require(func(ctx context.Context) error {
+				if _, ok := ctx.Deadline(); !ok || checks.Add(1) > 1 {
+					return errors.New("unavailable")
+				}
+				return ctx.Err()
+			})
+		})
+		return
+	}
+	dir := peertest.WriteStandardPKI(t, time.Now())
+	roots, err := tlsroots.LoadFile(filepath.Join(dir, "ca.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: roots, ServerName: "server.test", MinVersion: tls.VersionTLS13,
+	}}}
+	defer client.CloseIdleConnections()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "catalog.yaml")
+	cfg := fmt.Sprintf("ListenOn: %s\nTimeoutMillis: 1000\nShutdownWaitMillis: 5000\nMaxBytes: 4096\nMaxConcurrent: 2\nTLS: {CertFile: server.pem, KeyFile: server.key}\nPath: /catalog\n", addr)
+	if err := os.WriteFile(file, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPublicHTTPS$")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "PUBLIC_HTTPS_TEST_FILE="+file)
+	var output bytes.Buffer
+	cmd.Stderr = &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("HTTPS process: %v %s", err, output.String())
+		}
+	}()
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{{"/catalog", 204}, {"/readyz", 503}, {"/livez", 200}} {
+		status, err := backoff.Retry(ctx, func() (int, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+addr+tc.path, http.NoBody)
+			if err != nil {
+				return 0, err
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				return 0, err
+			}
+			defer resp.Body.Close()
+			return resp.StatusCode, nil
+		}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)))
+		if err != nil || status != tc.status {
+			t.Fatalf("%s: status=%d err=%v", tc.path, status, err)
+		}
+	}
+}
+
 func TestHTTPSRequiresLocalMaterialBeforeMount(t *testing.T) {
 	opts := managedhttp.Options{
-		ServiceName: "schedule", StartupTimeout: time.Second,
-		Server: service.Server{ListenOn: "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 5000},
+		ServiceName: "schedule",
+		ListenOn:    "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 5000,
 	}
-	err := managedhttp.RunHTTPS(t.Context(), opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
+	err := managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
+		t.Error("mounted with zero startup timeout")
+		return nil, nil, nil
+	})
+	if diagnostic, ok := configerr.Diagnostic(err); !ok || diagnostic != "configuration_invalid component=http field=StartupTimeout reason=out_of_range" {
+		t.Fatalf("zero startup timeout: %v (%q)", err, diagnostic)
+	}
+	opts.StartupTimeout = time.Second
+	err = managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
 		t.Error("mounted before TLS")
 		return nil, nil, nil
 	})
 	if !errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("missing TLS: %v", err)
+	}
+	dir := peertest.WriteStandardPKI(t, time.Now())
+	opts.TLS.CertFile, opts.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	err = managedhttp.RunProtectedHTTPS(ctx, opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
+		return nil, nil, nil
+	})
+	if !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("missing protection: %v", err)
 	}
 }
