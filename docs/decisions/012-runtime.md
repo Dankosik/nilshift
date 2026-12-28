@@ -24,9 +24,9 @@ HTTP, unary gRPC and worker bricks provide bounded, fail-closed defaults over st
 
 ## Trade-offs and reversal triggers
 
-* Enforcing strict HTTP/1.1 TLS or synchronous admission limits favors predictable drain and memory bounds over maximum multiplexing; re-qualify protocol negotiation, stream cancellation, and drain behavior before enabling HTTP/2 or streaming RPCs.
-* Clients add no retry loop and prevent transport body recreation. Bodyless requests and protocol recovery can still repeat sends. Cancellation stops waiting but leaves effects uncertain. Owners choose retry or reconciliation. If SDKs hide required evidence, switch adapters or use direct HTTP.
-* The finite response transport rejects protocol switches because they transfer connection ownership to the caller. Arbitrary destinations, streaming responses and explicit proxies need separate policies. Identity discovery and telemetry export retain their own trust and lifecycle rules.
-* Leaving `GOMEMLIMIT` to deployment templates avoids silent GC thrashing, fixed-percentage OOMs on small containers, and blind spots around non-Go memory; introduce an explicit opt-in cgroup helper only if adopting products deploy into platforms that cannot derive `GOMEMLIMIT` alongside container memory limits.
+* HTTP/1.1 TLS and synchronous admission favor predictable drain and memory use over multiplexing. Requalify negotiation, cancellation and drain before enabling HTTP/2 or streaming RPCs.
+* Clients disable retry loops and body recreation. Bodyless requests and protocol recovery can repeat sends. Cancellation leaves remote effects uncertain. Owners choose retry or reconciliation. Replace SDKs hiding required evidence with another adapter or direct HTTP.
+* Finite responses exclude protocol switches transferring connections to callers. Define separate policies for arbitrary targets, streaming and proxies. Discovery and telemetry retain independent trust and lifecycles.
+* Derive `GOMEMLIMIT` at deployment to account for non-Go memory and prevent GC thrashing or small-container OOMs. Consider optional cgroup helpers only where deployment cannot derive `GOMEMLIMIT`.
 
 [Building a service](../building-a-service.md) · [Architecture](../architecture/README.md) · [Graceful shutdown study](../patterns/research/graceful-shutdown.md) · [Timeout budget study](../patterns/research/timeout-budget.md)

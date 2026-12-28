@@ -2,74 +2,63 @@
 
 ## Decision
 
-Keep wire contracts next to the service that owns them—**OpenAPI** specifications for external HTTP APIs and **Protobuf** schemas for unary gRPC and versioned events—and generate only derived wire bindings with standard tooling. Applications own handlers, business logic, configuration, assembly, and operation tests.
+Services own OpenAPI for external HTTP and Protobuf for unary gRPC and versioned events. Generate only bindings with standard tools. Keep handlers, logic, settings, assembly and operation tests in the application.
 
-* **HTTP.** Share one OpenAPI source across frontend and Go bindings for operations, models, RFC 9457 problems, idempotency headers and security schemes. Mount profile-specific operations as separate extensions alongside common routes.
-* **Response ownership.** Generate standard routing and parameter bindings. Typed JSON adapters enforce limits and dispatch to product success writers or error mapping. Direct handlers preserve authorization order and own checks and responses. Never rewrite a response. Final status, including implicit success on first body write, suppresses late Problem Details. Early hints still permit final errors.
-* **Parameter failures:** Protected registration supplies the same safe binding error response to every generated operation. Public bindings use that response explicitly. For optional single-value queries, check the original query before using the bound values. A malformed continuation must never look like a request for the first page.
-* **HTTP 404 and 405.** Replace router and application bodies with RFC 9457 `not_found` or `method_not_allowed` only for the exact pair `Content-Type: text/plain; charset=utf-8` and `X-Content-Type-Options: nosniff`. Preserve `Allow` on 405. Other bodies pass through. Use distinct media types for custom errors.
-* **Strict client commands:** Reject unknown keys, duplicate keys, malformed UTF-8, trailing documents, and ambiguous absence versus zero. Emit uniform RFC 9457 problem responses including on parameter-binding failures, keeping internal causes and addresses private.
-* **Signed notifications.** Assign an exact operation per subscription. Authenticate bounded original bytes and delivery time against configured source before interpreting fields. Allow only meaning-preserving additions. Reject ambiguous envelopes and withhold acknowledgement for unsafe projections of supported types. Never interchange client and notification credentials.
-* **Contract discipline:** Lint and check breaking schema changes against supported releases; reserve removed Protobuf tags and names; treat schema diffs as necessary but insufficient because they miss authorization, semantics, and latency rules.
+* **HTTP.** Share operations, models, RFC 9457 problems, idempotency headers and security schemes across frontend and Go. Mount profile extensions separately alongside common routes.
+* **Responses.** Generate routing and parameters. Typed JSON adapters enforce limits and dispatch success or errors. Direct handlers own checks and responses in the same authorization order. Never overwrite final status, including implicit success on body write. Early hints permit final errors.
+* **Input.** Reject unknown or duplicate keys, invalid UTF-8, trailing documents and ambiguity between missing fields and zero. Validate raw single-value queries before using bindings. Malformed continuations must never restart pagination. Return safe RFC 9457 problems even on binding failures. Protected registration installs this automatically. Public routes must install the same response explicitly. Hide causes and addresses.
+* **404/405.** Translate router and application errors to `not_found` or `method_not_allowed` only with exactly `Content-Type: text/plain; charset=utf-8` and `X-Content-Type-Options: nosniff`. Preserve `Allow` on 405. Distinct media types preserve custom bodies.
+* **Notifications.** Authenticate bounded original bytes and delivery time by configured source before interpretation. Require an exact operation per subscription and separate credentials. Accept only meaning-preserving additions. Reject ambiguity. Withhold acknowledgement when supported types cannot be projected safely.
+* **Evolution.** Lint and compare against supported releases. Reserve removed Protobuf names and tags. Review authorization, semantics and latency separately.
 
 ## Identity, delegation, and replay
 
-* **Strict identity separation:** Separate API Bearer access tokens, browser OIDC sessions, and workload-to-workload mTLS. Login/ID tokens grant no API access, and workload certificates grant no end-user permissions.
-* **OIDC trust.** Discover keys from the configured HTTPS issuer with explicit system or private roots. Require a secure URL for each endpoint in use. Portals require a token endpoint. Browser login needs authorization and token endpoints. Validate optional end-session endpoints and supplied access token hashes. Pin one asymmetric algorithm by default. With several, require algorithm metadata per accepted key. Require unambiguous key, single audience, expected client and bounded skew.
-* **Rotation.** Share discovery and initial fetch. Rate-limit on-demand refresh. Once due, wait for refresh before admission so replacement keys apply immediately. Outages permit known keys only within maximum trust age. Unconfirmed misses mean dependency failure. Confirmed misses after refresh reject credentials.
-* **Token times.** Require issuance and expiry as numeric seconds since the Unix epoch. Preserve fractional seconds on ordinary decimal timestamps. The supported range fits a signed nanosecond offset from the epoch. A missing not-before constraint is allowed, an explicit null is invalid.
-* **Browser BFF.** Keep short-lived PKCE and logout return state in authenticated, encrypted host-only cookies. Unauthenticated flows never write to PostgreSQL. Store only opaque session handles and subject/session bindings there. Never store OAuth access or refresh tokens in PostgreSQL. Sessions survive provider outages while Back-Channel Logout immediately revokes matches. Protect unsafe requests with Fetch Metadata and Origin validation. Reject when both are absent.
-* **Delegation.** For downstream RPC on a user's behalf exchange tokens at the discovered HTTPS endpoint for a fixed audience (RFC 8693). The issuer enforces scope reduction. Bind each mTLS peer to its authorized client identity. Never blindly forward `Authorization`, browser cookies or caller idempotency keys. Workers remain independent of sessions.
-* **Bearer APIs.** Managed registration takes methods and paths from OpenAPI. Require unique operation IDs across documents and exact policy coverage per document. Independent service declarations catch accidental permission changes. Fail startup on missing requirements, empty scopes or disagreement. Enforce all scopes before custom policy, parameter binding or body reads. Challenge missing credentials. Return standard invalid-token errors without reasons for failed verification. Owners check current access before reads, writes, replay or mismatch disclosure.
-* **API subsets.** A portal publishes only the operations it serves. Generate bindings for that subset and match its policy exactly. Check that an owner-only route stays unreachable even to an authorized portal caller.
-* **Write uncertainty.** Distinguish a local failure before dispatch from a failure after dispatch. Only a documented rejection from the authenticated owner can establish that a dispatched command had no effect. A broken connection, malformed reply or unrecognized status leaves the outcome unknown.
+* **Separate identities.** API Bearer access, browser OIDC and workload mTLS confer distinct rights. Login tokens cannot authorize APIs. Certificates cannot grant user rights.
+* **OIDC.** Discover keys via configured HTTPS issuer with explicit system or private roots. Require secure URLs where used. Portals need token endpoints. Browsers also need authorization endpoints. Validate optional end-session URLs and supplied access token hashes. Pin one asymmetric algorithm by default. When allowing several, require algorithm metadata per key. Require one unambiguous key, single audience, expected client and bounded skew.
+* **Rotation.** Share discovery and initial fetch. Rate-limit refresh and wait when due before admitting callers. During outages use known keys only within trust age. Unconfirmed misses indicate dependency failure. Confirmed misses reject credentials.
+* **Time.** Require numeric Unix seconds for issuance and expiry. Preserve decimal fractions within signed nanosecond range. Allow absent but never null not-before constraints.
+* **Delegation.** For user RPCs use RFC 8693 at the discovered HTTPS endpoint for a fixed audience with issuer-enforced scope reduction. Bind mTLS peers to authorized clients. Never blindly forward `Authorization`, cookies or idempotency keys. Workers remain session-independent.
+* **Bearer.** Register OpenAPI methods and paths with globally unique operation IDs across mounted documents. Require independent matching policies per document to detect permission drift. Fail startup on absent requirements, empty scopes or disagreements. Check every scope before custom policy, binding or body reads. Challenge missing credentials and suppress reasons in standard invalid-token responses. Owners reauthorize reads, writes, results and conflicts.
+* **Portals.** Publish, generate and authorize only served operations. Verify authorized portal users cannot reach owner-only routes.
+* **Writes.** After dispatch only documented rejection by the authenticated owner proves no effect. Disconnects, malformed replies and unknown statuses leave outcomes uncertain.
 
 ### Browser sessions and delegation failures
 
-Require session IDs in ID tokens, fresh IDs after logout and explicitly typed session-specific Back-Channel Logout tokens. Subject alone cannot identify one device. Check required API scopes at login and current local access on each protected request. Running replicas retain sessions during provider outages. New replicas need discovery and signing keys.
-
-Serialize creation and logout per issuer, client and provider session. Logout atomically removes matching sessions and records revocation even during first login. Delayed callbacks must clear revocation and attempt deadline checks before replacement. Already authorized requests continue.
-
-Synchronize clocks. Retain revocations on all replicas for the longest outstanding attempt plus inter-replica skew. Drain attempts before shortening retention. Migrate additively, drain old writers that ignore revocations, then switch login and logout together. On rollback retain expanded schema and suspend both flows until every writer enforces revocation.
-
-Each browser replica needs one active key to issue login and logout cookies. During rotation, make the new key readable on every replica before switching issuance. Keep the old key for reading until the last attempt issued with it has expired. Established sessions survive key retirement because they use separate database handles.
-
-An invalid subject token at exchange requires fresh authentication (401). A policy denial returns 403. Keycloak can report a revoked subject token as an invalid request after logout. Recognize that specific response without treating every invalid request as an authentication failure. Verify this distinction when changing providers.
+* **Browser BFF.** Keep short-lived PKCE and logout return state in authenticated encrypted host-only cookies. Unauthenticated flows never write to PostgreSQL. Store only opaque handles and subject/session bindings there. Exclude OAuth tokens. Protect unsafe requests with Fetch Metadata and Origin checks. Reject if both are missing.
+* **Access.** Require session IDs in ID tokens and fresh IDs after logout. Check required scopes at login and local access per protected request. Existing replicas serve sessions during outages. New replicas need discovery and keys.
+* **Logout.** Require explicitly typed session-specific Back-Channel Logout tokens. Subject alone cannot identify devices. Serialize creation and logout per issuer, client and provider session. Atomically revoke and remove matches even during first login. Recheck revocation and deadline before delayed callback replacement. Already authorized requests continue.
+* **Rollout.** Synchronize clocks. Retain revocations everywhere for the longest outstanding attempt plus skew. Drain attempts before shortening. Expand schema, drain incompatible writers and switch both flows together. On rollback retain expansion and suspend both until all writers enforce revocation.
+* **Cookie keys.** Issue login and logout cookies with one active key per replica. Enable reads everywhere before switching. Retain old keys through last attempt expiry. Existing sessions use independent database handles.
+* **Exchange.** Invalid subject tokens require reauthentication (401), policy denials return 403. Recognize Keycloak's specific post-logout invalid-request response for revoked tokens. Avoid generalizing to all invalid requests. Recheck when switching providers.
 
 ## Client recovery
 
-For a command without a replay key, stop after a lost response or an unknown outcome. Reconcile with the owner before deciding whether to submit a new command. Two intentional submissions with identical content can be distinct operations.
+Specify stable operation ID, one explicit OAuth or OpenID Connect scope requirement, request, response headers, success body and machine-readable failures per protected operation. Generate, register matching policy, test allowed and denied responses against contract and regenerate for drift.
 
-Assign each protected operation a stable ID and one explicit OAuth or OpenID Connect requirement with access-token scopes. Specify request, response headers, success body and machine-readable failures. Generate bindings, register matching policy and test mounted access and denial. Verify contract responses and regenerate to detect drift.
+Publish replay windows before automation. Before dispatch save key, account, tenant, parameters, preconditions and the deadline derived from first send. Recheck expiry before each replay. Preserve stops across restarts and sign-ins. Without keys reconcile lost or uncertain replies before resubmitting. Identical content can represent distinct decisions.
 
-Publish guaranteed replay windows before automation. Before first write save key, account, tenant, parameters, preconditions and deadline based on first send. Recheck that deadline before every automatic replay. Persist stop decisions across restarts and sign-ins. Read verified resource links directly even after expiry.
-
-Use HTTP status and problem code together. Titles are display text. A 5xx alone never authorizes a retry.
+Use status and problem code together. Titles are display-only. A 5xx alone never permits retry.
 
 | Observation | Client action |
 | --- | --- |
-| Lost response or `outcome_unknown` | Check the original resource if known. Within the guaranteed window, replay only the same authorized request with the original key. |
-| `idempotency_in_progress` | Wait before checking the same operation. Bound the total wait. |
-| `idempotency_payload_mismatch` | Stop and identify which intent owns the key. |
-| `version_conflict` on a conditional write | Read the current resource and resolve the edit before making a new decision. Never advance the precondition silently. |
-| `forbidden` | Stop. Revoked access may hide a successful earlier write. |
-| `internal`, an unfamiliar outcome or an uncertain replay window | Keep the request for reconciliation. Do not start a replacement operation automatically. |
+| Lost reply or `outcome_unknown` | Read verified resource links even after expiry. Replay only the original authorized request and key within guaranteed retention |
+| `idempotency_in_progress` | Recheck after a bounded wait |
+| `idempotency_payload_mismatch` | Stop and identify the original intent |
+| Conditional `version_conflict` | Reread and review before changing preconditions |
+| `forbidden` | Stop. Revocation can hide success |
+| `internal`, unknown result or uncertain window | Preserve for reconciliation. Never replace automatically |
 
 ## Asynchronous results
 
-Acceptance promises durable responsibility for request and work. For observable completion link a stable authorized resource recording one request's outcome. Reuse an existing resource if suitable, otherwise create one per run. Preserve it across retries and cleanup. Admission pauses must preserve authorized replay, reads and completion.
+Acceptance commits responsibility for work. Link an authorized, stable outcome resource per observable request. Reuse business resources where suitable. Preserve status through retries and cleanup. Pausing admission must preserve authorized replay, reads and completion.
 
-Recheck permissions on replay, read and download. Expiry preserves export success. Show authorized readers availability and expiry. Link only available, permitted downloads. Losing source access hides metadata too. Replay never regenerates files.
-
-Replaying a payment restores acceptance even after settlement. The local Payments demo shares a configured identity. Products must authenticate each caller, authorize the order and obtain the amount from a trusted source.
-
-Read the linked payment and respect polling delays within the wait budget. Stop on budget expiry or review and retain the link for reconciliation. Settlement remains possible. Payment confirmation cannot establish inventory or shipment. Keep provider evidence and raw reasons private.
+* **Exports.** Reauthorize replay, reads and downloads. Hide metadata after source revocation. Show availability and expiry. Link permitted, available files only. Expiry preserves success. Replay never regenerates files.
+* **Payments.** The demo shares an identity. Products authenticate callers, authorize orders and obtain trusted amounts. Replay returns acceptance even after settlement. Poll the linked resource at prescribed intervals until review or budget expiry. Keep links for reconciliation because settlement remains possible. Payment proves neither inventory nor shipment. Hide provider evidence and raw reasons.
 
 ## Event evolution
 
 The provider controls the format of an incoming notification. Retain the verified source, external identity and minimal versioned evidence needed to process and compare it. Check an existing identity even if the new type falls outside the subscription. A changed signature alone leaves the identity intact. Acknowledgement covers durable acceptance, a matching replay, a recorded dispute or a deliberately ignored unrelated type. It gives no assurance that a purchase succeeded or a recipient read a message.
 
-Products control the events they publish to other services.
+For product-owned events, use one Protobuf payload contract per versioned subject. Include subject, occurrence and entity IDs, timestamp, optional revision and causation and encoded payload in the shared envelope. Match delivery subject and validate domain fields. Replay original bytes intact.
 
-* **Immutable occurrences.** A versioned subject selects one Protobuf payload contract. A shared Protobuf envelope carries that subject, occurrence and entity identities, a timestamp, optional revision and causation, and the encoded payload. Consumers compare the delivered subject with the envelope and validate the domain fields. Replay preserves the complete original bytes.
-* **Reader-first evolution:** Deploy compatible decoders before enabling writers of new schemas, and keep older readers alive while retries, quarantines, or backup restores can still deliver older payloads. Introduce a new versioned subject for breaking semantic changes.
+Deploy compatible decoders before writers. Retain readers through retries, quarantine and restores. Give breaking semantic changes new versioned subjects.

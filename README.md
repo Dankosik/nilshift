@@ -4,34 +4,32 @@
 
 # Your first commit should be a feature
 
-nilshift is a Go backend framework for developers and coding agents. Copy it once, own the source and import only what each service needs. You can change any layer.
+nilshift is a Go backend framework for developers and coding agents. You own the source and can change any layer.
 
 [Create a repository](https://github.com/Dankosik/nilshift/generate) · [Build a service](docs/building-a-service.md) · [Explore the architecture](docs/architecture/README.md) · [Read the vision](docs/vision.md)
 
 ## Start with a feature
 
-For team invitations, you decide who can invite colleagues, when invitations expire and what retries return. nilshift handles HTTP, identity checks, PostgreSQL transactions and durable jobs. Save the invitation and queue its email atomically without a broker.
+Give your agent the [assembly guide](docs/building-a-service.md) and describe the first action, permissions and lost-reply recovery. For team invitations, decide who can invite colleagues, when invitations expire and what retries return. nilshift verifies identity and saves invitations with email jobs in one broker-free transaction.
 
-Put [one shared copy of the platform](docs/decisions/003-distribution.md) under your Go module path. Give your coding agent the [assembly guide](docs/building-a-service.md) and describe the first user action, permissions and recovery after a lost reply.
+Keep [one shared copy of the platform](docs/decisions/003-distribution.md) under your Go module path. Import only what each service needs.
 
-| What you need | What to use |
+| Need | Use |
 | --- | --- |
-| A stateless API | OpenAPI, standard Go HTTP handlers, health checks, and telemetry |
-| A service with durable writes | PostgreSQL, explicit migrations, and idempotency receipts or domain keys |
-| Work that must survive a restart | Transactional jobs in the same database as the business change |
-| Independent services | Authenticated gRPC calls or [durable events](docs/architecture/messaging.md) with an outbox and inbox |
+| Stateless API | OpenAPI, standard Go HTTP handlers, probes and telemetry |
+| Durable writes | PostgreSQL, migrations and receipts or domain keys |
+| Restart-safe work | Jobs committed with business data |
+| Independent services | Authenticated gRPC or [durable events](docs/architecture/messaging.md) via outbox and inbox |
 
 ## How the framework fits together
 
-Start with the **assembly layer** for common workflows, startup, readiness and shutdown. Use **individual components** directly for custom endpoints. Both use standard Go handlers, contexts, transactions and clients.
+Start with `internal/platform` assembly for standard workflows, startup, readiness and shutdown. Use components directly for custom endpoints. Both expose Go handlers, contexts, transactions and clients.
 
-The platform lives in `internal/platform`. Services in `examples` and suites in `tests` verify integration. Use `build` and `deploy` for containers, provisioning, diagnostics and observability.
+`examples` and `tests` verify integration. `build` and `deploy` cover containers, provisioning, diagnostics and observability.
 
 ## Verify the checkout
 
-Install the repository toolchain. Run `just check` without Docker or `just test-integration` with Docker and disposable dependencies.
-
-With mise shims, use `mise exec -- just test-integration` or `mise exec -- just test-integration-shard examples-other` so isolated processes outside the checkout inherit pinned tools on PATH.
+Install the toolchain. Run `just check` without Docker or `just test-integration` against disposable Docker dependencies. With mise shims, use `mise exec -- just test-integration` or `mise exec -- just test-integration-shard examples-other` to preserve pinned tools on PATH outside the checkout.
 
 ## Further reading
 

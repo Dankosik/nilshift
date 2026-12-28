@@ -4,9 +4,9 @@
 
 Architectural study · 2026-12-16
 
-**Reuse one key (`K`) per logical operation.** Bind `K` to authorized caller, terms and outcome at the effect owner for recovery by any replica. After a lost draft reply, the request may be unreceived, rolled back, running or committed. Abandonment risks loss, fresh keys risk duplicates and content matching merges independent day-pass purchases.
+**Reuse one key (`K`) per operation.** Bind caller, terms and outcome at the effect owner for authorized cross-replica recovery. A lost draft reply fits nonreceipt, rollback, ongoing work or commit. Abandonment risks loss, fresh keys duplicate purchases and content matching merges independent day passes.
 
-Sequences below are hypothetical; stateless read/calculation endpoints need no keys, while durable state-changing writes require scoped receipts.
+These hypothetical writes need scoped receipts. Stateless reads and calculations need no keys.
 
 ## Foundations and three promises
 
@@ -22,9 +22,9 @@ Sequences below are hypothetical; stateless read/calculation endpoints need no k
 
 ## Scope, fingerprint, linearization, and policy
 
-* **Client key vs. server handle:** Client persists `K` pre-send (reused on double-click/restart; fresh key for second purchase; intermediary keeps identity, `K`, and terms). Nottingham’s expired 2005 [*POST Once Exactly* §§2–3](https://datatracker.ietf.org/doc/html/draft-nottingham-http-poe-00) pre-allocates a single-use server handle; handles returned only in lost replies cannot recover them.
-* **Scope & equality:** Re-authorize every attempt; scope `K` to the business principal surviving handoff (merchant + buyer + action; credential renewal preserves scope, personal worker keys break failover). Bind `K` to a semantic [request fingerprint](https://livebook.manning.com/book/api-design-patterns/chapter-26/45) (product, date, quantity, amount, currency), ignoring trace metadata and separating missing price from explicit `0`. Never use the fingerprint alone as identity (merges distinct drafts; turns edits into new orders). Preserve omitted-field defaults across rolling upgrades; store only fields required by the promise to bound sensitive-data retention.
-* **Linearization.** A and B may both query Catalog on a miss. Only one commits under an unused scoped key ([Herlihy & Wing 1990 §1.2](https://www.cs.columbia.edu/~wing/publications/HerlihyWing90.pdf#page=2)). First arrival can lose. Committing receipts and drafts separately risks orphaning either. Local locks cannot exclude B. Stale reads never authorize writes. After A loses its reply, B replays draft 81 despite outages or price changes without extra drafts or events. [RIFL (Lee et al., SOSP 2015 §§2–4)](https://web.stanford.edu/~ouster/cgi-bin/papers/rifl.pdf#page=3) commits completion records with mutations and moves them with objects.
+* Persist `K` before sending. Reuse through double-clicks and restarts. Preserve identity, key and terms across intermediaries. New purchases need fresh keys. Nottingham’s expired 2005 [*POST Once Exactly* §§2–3](https://datatracker.ietf.org/doc/html/draft-nottingham-http-poe-00) preallocates single-use handles. Handles lost with replies cannot recover them.
+* Reauthorize each attempt. Scope `K` to merchant, buyer and action across credential renewal and failover. Personal worker keys break handoff. Bind a semantic [request fingerprint](https://livebook.manning.com/book/api-design-patterns/chapter-26/45) (product, date, quantity, amount, currency). Ignore traces, distinguish omitted price from `0` and preserve defaults across releases. Fingerprints alone merge purchases and turn edits into new orders. Minimize retained sensitive fields.
+* **Linearization.** A and B may query Catalog on misses. One commits per unused scoped key ([Herlihy & Wing 1990 §1.2](https://www.cs.columbia.edu/~wing/publications/HerlihyWing90.pdf#page=2)), possibly arriving last. Local locks miss peers, stale reads cannot authorize writes and separate commits risk orphans. B replays draft 81 after A loses its reply despite outages or price changes, adding no drafts or events. [RIFL (Lee et al., SOSP 2015 §§2–4)](https://web.stanford.edu/~ouster/cgi-bin/papers/rifl.pdf#page=3) commits and moves completion records with objects.
 
 Authorize access **before** revealing results, pending state, or conflicts ([AIP-211](https://google.aip.dev/211)). [IETF draft-09 §§2.4–2.7](https://www.ietf.org/archive/id/draft-ietf-httpapi-idempotency-key-header-09.txt) ([proposal](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/)) leaves fingerprinting optional and recommends separate mismatch vs. overlap errors; collapsing both still requires signaling whether waiting helps.
 

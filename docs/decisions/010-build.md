@@ -2,12 +2,10 @@
 
 ## Decision
 
-Use one multi-stage Dockerfile per product for all APIs, workers and migrators. Select the target main package at build time.
+Parameterize one multi-stage Dockerfile by API, worker or migrator main package. Match module Go, verify dependencies and compile offline without CGO. Run the binary directly as unprivileged non-root with no default arguments.
 
-* Match Go to the module, verify dependencies before offline compilation and disable CGO. Run unprivileged and non-root with the binary as entrypoint and no default arguments.
-* Exclude configuration, TLS certificates, secrets and fixtures from build context and images. Mount them read-only at runtime. Embed versioned SQL migrations and schema checks in the matching migrator at build time.
+Exclude settings, TLS certificates, secrets and fixtures from build context and images. Mount read-only at runtime. Embed versioned SQL and checks in the matching migrator.
 
 ## Consequences
 
-* Supply explicit flags and mounts at launch.
-* nilshift builds and smoke-tests representative commands. Image registries, SBOM generation, vulnerability scanning, cryptographic signing, third-party license notices, and deployment rollouts remain the adopting product's and infrastructure owner's responsibility ([ADR 007](007-release.md)).
+Launch with explicit flags and mounts. nilshift builds and smoke-tests representative commands. Products and infrastructure own registries, SBOMs, vulnerability scans, signing, license notices and rollout ([ADR 007](007-release.md)).

@@ -6,45 +6,43 @@
 
 ### Start from an explicit base
 
-* Keep `main` read-only during development. Always fetch `origin/main` and branch from `origin/main` or an explicit coordinator integration commit.
-* Isolate each concurrent writer on its own branch, worktree/checkout, local ports, container project, and test database (read-only agents may share a checkout).
+Keep `main` read-only during development. Fetch `origin/main` and branch there or at an explicit coordinator integration commit. Isolate branch, checkout, ports, container project and test database per writer. Read-only agents may share checkouts.
 
 ### Coordinate changes
 
-* Give each writer explicit ownership of its branch, checkout path, and changed files; assign every shared contract, generated binding, migration, or module file to a single owner.
-* Only the branch owner syncs or rebases that branch. Stage only your own paths, commit work locally, and never use `git stash` across linked worktrees (stashes are shared).
-* Check overlap against `origin/main` before validation, PR creation, and merge. Rebase private unpushed branches before first push; on published shared branches, merge the base when paths overlap to preserve history.
+* Assign each branch, path and file one owner, including shared contracts, bindings, migrations and module files.
+* Only owners sync or rebase. Stage your paths and commit locally. Never use shared `git stash` across linked worktrees.
+* Check overlap with `origin/main` before validation, PR and merge. Rebase private branches before first push. Merge overlapping base changes into published shared branches to preserve history.
 
 ### Integrate and clean up
 
-* Report commit SHA, changed paths, executed checks, and any unverified gaps.
-* Push and merge only when explicitly authorized. After a PR merges, fast-forward clean local `main` and retire the clean merged worktree and local branch.
+Report SHA, changed paths, checks and gaps. Push or merge only with explicit authorization. After merge fast-forward clean local `main` and retire the clean merged worktree and branch.
 
 ## Implementation and verification
 
 ### Design for reuse
 
-What would another product have to design, implement and test for the same guarantee? One realistic case can justify shared infrastructure.
+One realistic example can justify shared infrastructure. Ask what the next product would rebuild or retest.
 
-* **Products choose policy.** Keep domain rules, permissions, schemas, queries and failure consequences in services. Identify the distinct guarantees justifying direct Layer 1 use.
-* **The platform implements mechanisms.** Keep Layer 1 independent of Layer 2 and unrelated capabilities. Assemble repeatable workflows in Layer 2. Products choose shareable reads and concurrency limits. A shared loader enforces limits and tracks unfinished work after the first reader disconnects.
-* **Simplify first.** Reuse packages, Go primitives or mature libraries. Challenge constraints requiring heavy adapters. Preserve ordinary Go types and direct brick access. Avoid custom engines and helpers forcing callers to reconstruct workflows through configuration or callbacks ([ADR 001](../decisions/001-stdlib-foundation.md)).
-* **Retire obsolete paths.** Respect boundaries between one-shot migrations and long-running servers. Remove superseded code, configuration, tests, CI rules and docs together ([ADR 003](../decisions/003-distribution.md)).
+* Services own rules, permissions, schemas, queries and failure consequences. Explain which distinct guarantees need direct Layer 1 access.
+* Keep Layer 1 independent of Layer 2 and unrelated capabilities. Assemble repeatable workflows in Layer 2. Products select shareable reads and limits. Loaders enforce limits and track work after disconnect.
+* Reuse packages, Go primitives or mature libraries. Challenge heavy adapters. Preserve ordinary types and direct access. Avoid custom engines and configuration or callbacks that recreate workflows ([ADR 001](../decisions/001-stdlib-foundation.md)).
+* Separate one-shot migrations from servers. Retire obsolete code, configuration, tests, CI and docs together ([ADR 003](../decisions/003-distribution.md)).
 
-Review the call site. Identify the component guaranteeing behavior and decisions left to the product. Running a copied example verifies only that application. Report infrastructure another service would still rebuild. Example fixes or additional verification can stand alone.
+At the call site identify platform guarantees, product decisions and remaining infrastructure gaps. Copied examples verify only that application. Example fixes and verification can stand alone.
 
 ### Code, contracts, and documentation rules
 
-* Build directly on Go stdlib, mature libraries, and official SDKs; document concrete missing guarantees before adding thin platform glue.
-* Express invariants through clear names, types, and falsifiable tests, and architectural rationale in `docs/`; keep handwritten source and tests free of comments except required tool directives.
-* Never hand-edit generated OpenAPI or Protobuf bindings; edit the contract source, regenerate cleanly, and verify a clean second pass. Preserve applied migration history in adopting products.
-* Keep documentation strictly high-level and durable: update ADRs or architectural docs when high-level contracts, boundaries, or recovery models change, without adding links to source files, Go symbols, versions, or test inventories.
+* Prefer stdlib, mature libraries and official SDKs. Document missing guarantees before adding glue.
+* Express invariants through names, types and falsifiable tests. No handwritten source or test comments except required tool directives.
+* Edit OpenAPI and Protobuf sources only. Regenerate cleanly twice and compare. Preserve applied migrations.
+* Keep rationale in `docs/`. Update high-level contracts, boundaries and recovery in ADRs or architecture docs. Omit source links, symbols, versions and test inventories.
 
 ### Credential flow checks
 
-CI runs CodeQL clear-text logging and log injection checks. Enable the credential category only here. Model sources by Go package, type and member. Module-relative packages follow the main module. SDK paths stay fixed. Findings fail CI. Review values at source and log only safe fields.
+CI fails CodeQL clear-text logging and injection findings. Enable credential analysis only here. Model package, type and member. Local paths follow the module. SDK paths stay fixed. Select safe fields at source.
 
-Run `bash dev/codeql/check.sh` in a disposable checkout with Go, jq and CodeQL CLI bundle on PATH. Autobuild may change dependencies. Test model changes in a separate product copy with a direct leak under a neutral name and a safe event. Inspect actual JSON for formatting and container leaks static analysis may miss.
+Run `bash dev/codeql/check.sh` with Go, jq and CodeQL CLI bundle on PATH in a disposable checkout. Autobuild can change dependencies. Test model changes in another product copy with a neutral-field leak and safe event. Inspect emitted JSON for missed formatting and container leaks.
 
 ### Test design and placement
 

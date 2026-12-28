@@ -4,20 +4,20 @@
 
 ## Who decides whether a command ran?
 
-The portal authenticates the user, checks the operation's scopes and exchanges the token for the selected owner. Its public contract contains only the operations it serves. Give the portal no database login. For a write, leave enough of the inbound deadline for both the owner's commit and the portal's response. Exchange and dispatch share the time left.
+Publish only the operations the portal serves. Give it no database credentials. Authenticate users, check scopes and exchange tokens for the owner. Reserve owner commit and portal reply time before exchange and dispatch.
 
-Owners bind each client certificate identity to client ID, audience and explicit methods. Grant readiness to a service identity. At startup require nonempty delegable scopes per business method, identical across permitted workloads. Reject missing scopes before product code. Verify trust and actual database rights before traffic and on readiness. Separate export or delivery processes may need different rights.
+Owners bind certificate identities to client IDs, audiences and explicit methods. Grant readiness separately to a service identity. At startup require identical nonempty delegable scopes per method across workloads. Enforce all before product code. Verify trust and actual database rights before traffic and on readiness. Export and delivery rights may differ.
 
-Use the same command, principal, normalized key and receipt for direct and delegated calls. Check current access before disclosing a previous decision or a conflict. The product owns this authorization, the meaning of each conflict and the validation of a successful reply.
+Share command, principal, normalized key and receipt across direct and delegated calls. Products reauthorize results and conflicts, define conflict semantics and validate successes.
 
-| What the portal observes | What it can tell the caller |
+| Evidence | Conclusion |
 | --- | --- |
-| Exchange failed or the call stopped locally before dispatch | This attempt never reached the owner. Distinguish an expired credential, denied access, unavailable dependency and exhausted deadline. |
-| A trusted owner sends a single confirmation of refusal or rollback in the response trailers | This attempt did not commit. Report the corresponding technical failure. A previous attempt can still have committed. |
-| A complete, valid result or a documented business rejection | Return that decision. Interpret a precondition failure as a key mismatch only where the method promises that meaning. |
-| A lost acknowledgment, repeated or conflicting outcome trailers, unreadable receipt, invalid success reply or undocumented write failure without evidence | Keep the outcome unknown. Preserve the original key and intent. Reconcile with the same owner within the original recovery window. |
+| Exchange failure or local pre-dispatch stop | Owner never reached. Distinguish expiry, denial, outage and deadline |
+| One trusted refusal or rollback trailer | Report technical failure. Excludes commit only for this attempt |
+| Valid complete result or documented rejection | Return decision. Interpret preconditions as key mismatch only where specified |
+| Lost ACK, duplicate or conflicting trailers, unreadable receipt, invalid success or unexplained failure | Unknown. Reconcile original key and intent with the same owner within retention |
 
-Translate technical errors at transaction boundaries. Classify rollback only when possible commits always return success or explicit uncertainty. Query failures say nothing about writes. Exclude reply construction after success. A failed confirmation lookup cannot prove rollback. Report uncertainty for unconfirmable commits. Transport strips private errors, so rely on this attempt's status and evidence. Stop responding after disconnect.
+Classify errors at transaction boundaries. Infer rollback only where possible commits always report success or uncertainty. Query and reply construction failures cannot prove rollback. Report unconfirmable commits as unknown. Use this attempt's status and evidence because transport strips private errors. Stop responding on disconnect.
 
 ## When may a read be omitted?
 

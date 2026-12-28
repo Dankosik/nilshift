@@ -2,26 +2,26 @@
 
 [Release handoff](release.md) · [Independent restore](restore.md) · [Observability decision](../decisions/006-observability.md) · [Security](../../SECURITY.md)
 
-Portable observability artifacts (dashboards, alert rules, and read-only diagnostic SQL views) live outside `docs/` under `deploy/`. Environment owners operate collectors, metrics/log/trace storage, alert routing, backups, and access controls; services remain runnable without an external monitoring stack.
+Find dashboards, alerts and read-only SQL views in `deploy/` outside `docs/`. Environment owners manage collectors, signal storage, alerts, backups and access. Services run without external monitoring infrastructure.
 
 ## Safety invariants
 
-1. **Absent metrics never prove absent work.** Stopped workers, missing maintenance leaders, crash-stranded external sends, expired mandatory notifications, and missed final broker deliveries can emit zero failure counters. Verify authoritative database state before declaring queues or deliveries healthy.
-2. **Aggregate alerts never authorize mutations.** Alerts narrow where to look; never retry an email, re-charge a payment, or release a reservation from an alert alone.
-3. **Protect correlation data.** Keep raw keys, credentials, payloads, tokens, and unfiltered driver errors out of alerts, metrics, and shared logs. Restrict diagnostic database views to least-privilege read-only roles separate from application and worker credentials.
+1. **Verify durable state.** Zero failures can hide stopped workers, absent leaders, stranded sends, expired notices or lost final deliveries.
+2. **Alerts guide investigation only.** Never resend, recharge or release reservations on alerts alone.
+3. **Restrict diagnostics.** Give views dedicated least-privilege read-only roles. Exclude raw keys, credentials, payloads, tokens and driver errors from shared signals.
 
 ## Runtime and probes
 
-* **Liveness versus readiness:** Liveness confirms the process responds and bypasses request admission and drain. Readiness confirms admission is open and required dependencies (trust material, authoritative database access, required peers) can serve real operations. Optional display caches and telemetry collectors never fail readiness.
-* **Fail-closed startup:** Missing or invalid configuration, trust bundles, certificates, or required database privileges fail before opening listeners or claiming work—keep prior healthy replicas serving until the replacement passes readiness.
-* **Graceful drain:** On termination signal, immediately fail readiness and refuse new work while letting admitted in-flight work settle within a bounded drain budget, then close outbound clients, flush telemetry concurrently within budget, and close database pools last. Size supervisor termination grace periods above the process shutdown budget plus ingress withdrawal time.
-* **Trust and credential rotation.** Mounted certificates, CA bundles, passwords and API keys rotate through rolling replacements with overlapping trust roots. Verify fresh connections on every role before retiring old credentials. Drain callers of provider clients before closing trust. Restart processes after changing discovery addresses.
-* **OIDC signing keys.** Configure issuer discovery and pin the algorithm (default RS256). For algorithm changes, publish explicit algorithm metadata and temporarily allow both. Publish a distinct new key ID, verify every replica refreshed, switch signers and retire old keys after outstanding tokens expire. Cached keys can sustain readiness and delay revocation during outages until the last successful set expires.
-* **JetStream connections** reread the mounted CA bundle, client certificate and key on reconnect. Keep each file within 4 MiB and rotate the matching pair together. A local configuration failure calls for checking file access, size, PEM contents and key pairing. If the files load but the handshake fails, verify peer names and trust on both sides before assuming a broker outage.
+* **Startup.** Invalid configuration, trust, certificates or database rights block listening and intake. Keep healthy predecessors serving until replacements are ready.
+* **Probes.** Liveness checks responsiveness through drain without admission. Readiness requires open admission, usable trust, authoritative database access and required peers. Exclude optional caches and collectors.
+* **Drain.** On termination withdraw readiness and refuse work. Within budget drain admitted work, close clients, flush telemetry concurrently and close pools last. Allow supervisor grace beyond ingress withdrawal plus shutdown.
+* **Rotation.** Roll mounted certificates, roots, passwords and API keys with overlapping trust. Verify fresh connections per role before retiring credentials. Drain provider calls before closing trust. Restart after discovery address changes.
+* **OIDC.** Discover issuer keys and pin algorithm (default RS256). During algorithm changes allow both with explicit metadata. Publish distinct key IDs, verify refresh everywhere, switch signers and retire after token expiry. Cached sets may sustain readiness and delay revocation during outages until expiry.
+* **JetStream.** Reconnect reloads CA, client certificate and key (4 MiB each). Rotate pairs together. For load failures check access, size, PEM and pairing. For handshake failures check peer names and mutual trust before blaming the broker.
 
 ## Go runtime and container resources
 
-Long-running services rely on Go's native container-aware scheduler and garbage collector without in-process cgroup overrides, and emit a startup runtime log alongside optional OpenTelemetry runtime metrics so operators can verify the active envelope:
+Long-running processes use native container scheduling and GC without cgroup overrides. Verify settings in startup logs and optional OpenTelemetry metrics.
 
 * **Memory.** Keep `GOGC` at `100` unless measured GC CPU and steady headroom justify tuning. Derive `GOMEMLIMIT` from container limit `L` in deployment templates using `min(0.90 * L, L - R_fixed)`. Reserve space for binary pages, socket buffers, page tables and GC overshoot. Start around `64–128 MiB` for static pure Go and account for extra buffers or FIPS. Never pass `100%` of `limits.memory` through Kubernetes Downward API. Kubernetes uses `Mi`, Go uses `MiB`.
 * **CPU.** With CPU limits or sets, leave `GOMAXPROCS` unset for dynamic scheduling across pod resizes. Explicit values disable updates. On large nodes, pods with CPU requests alone see host CPUs. Override `GOMAXPROCS` or pin CPUs on large nodes only for measured scheduler or memory overhead. Compare `GOMAXPROCS=1` only for CPU-bound containers limited to one CPU or less with measured CFS throttling.
@@ -30,186 +30,174 @@ Long-running services rely on Go's native container-aware scheduler and garbage 
 
 ## HTTP and RPC failures
 
-Separate four failure classes before acting—each requires a different response:
-
-* **Access refusal:** Authentication or authorization denied before execution. Inspect token profile, issuer trust, scope, peer mTLS identity, or current resource membership; never loosen authorization or restart replicas to mask denials.
-* **Overload or drain:** Process admission limits reached or graceful shutdown in progress. Confirm whether replicas are draining, inspect downstream pool or peer saturation, and preserve idempotent replay paths while shedding new writes.
-* **Dependency or trust-source failure:** Required upstream peer, identity provider, or authorization store timed out or became unavailable. Separate caller budget exhaustion (check upstream latency first) from peer outage; optional preview paths may degrade explicitly while required operations fail closed.
-* **Unknown write outcome.** A connection drop or timeout after commit dispatch or during a downstream write cannot prove rollback. Correlate the operation reference across logs and authoritative primary receipts. Retry only the original request with its original key while receipt retention is guaranteed. Otherwise [reconcile the original operation](../decisions/004-contracts.md#client-recovery).
+| Failure | Response |
+| --- | --- |
+| Access denied before execution | Verify token profile, issuer, scopes, mTLS identity and membership. Never mask denial by restarting or weakening access |
+| Saturation or drain | Check drain status, pools and peers. Shed new writes while preserving replay |
+| Dependency or trust outage | Compare upstream latency with remaining time before blaming peers, identity providers or authorization stores. Explicitly degrade optional previews. Fail closed elsewhere |
+| Write interrupted after commit dispatch or during downstream call | Timeout or disconnect cannot prove rollback. Match logged reference to primary receipts. Retry unchanged request and key only under guaranteed retention. Otherwise [reconcile the original operation](../decisions/004-contracts.md#client-recovery) |
 
 ## Worker probes
 
-Choose how to observe the worker and who can reach diagnostics. Workers open no diagnostic listener by default. If a profile requires a listener, it must bind before work starts. A bind failure prevents intake. Unexpected listener loss withdraws readiness and starts a bounded shutdown. Configure the supervisor to restart a failed process.
+Restrict diagnostic access. Workers default to no listener. Required listeners must bind before intake or startup fails. Unexpected loss withdraws readiness and triggers bounded shutdown. Configure supervisor restart.
 
-Lost grants or broker connections can fail readiness while consumption continues. Check API and worker separately. Connectivity cannot prove publish rights. After repair verify readiness on the same process, trace a fresh operation to completion and reconcile backlog separately. Check exhausted attempts, deadlines and provider evidence before retrying uncertain sends or charges.
+Lost grants or broker connections may fail readiness without stopping consumption. Check API and worker independently. Verify publish rights beyond connectivity. After repair check the same process, trace new work and reconcile backlog. Check attempts, deadlines and provider evidence before retrying uncertain effects.
 
 ## Database and pool failures
 
-Never treat connection-pool exhaustion as a SQL error, and never raise pool limits above cluster connection budgets (which must cover overlapping rollout replicas, workers, dedicated listener sessions, migrations, and operator reserve):
+Budget cluster connections across overlapping replicas, workers, dedicated listeners, migrations and operator reserve. Never exceed that budget.
 
-* **Pool saturation:** Distinguish slow connection construction (TLS/network/authentication stalls) from queries holding all pool slots. Inspect active database sessions and lock blockers before adjusting limits.
-* **Operation and commit errors:** Separate statement/lock timeouts, serialization or deadlock rollbacks (confirmed non-commit), revoked privileges or non-primary targets, transport drops, and post-dispatch commit uncertainty.
-* **Lost commit replies:** Verify durable state over a fresh primary connection using the original scoped idempotency key before retrying or initiating compensating actions.
+* **Pool exhaustion.** Check sessions and blockers before resizing. Distinguish slow TLS, network or authentication from queries occupying all slots.
+* **SQL and transport.** Separate statement and lock timeouts, confirmed serialization or deadlock rollbacks, revoked privileges, wrong primary and connection loss.
+* **Uncertain commit.** Check durable state by original scoped key on a fresh primary connection before retry or compensation.
 
 ### Migration failures
 
-When a migration run fails, the migrator exits with status 1. Read the first word on stderr as the category. For example, `migration_failed stage=goose version=2 sqlstate=42703` identifies an undefined column in migration 2. Match the version to the numeric filename prefix in the same binary's offline `--plan`. Earlier migrations may already have committed.
+Exit 1 reports the category first on stderr. In `migration_failed stage=goose version=2 sqlstate=42703`, migration 2 references an undefined column. Match version to the filename prefix in that binary's offline `--plan`. Earlier changes may have committed.
 
-The stage distinguishes connection setup (`connect`), advisory lock operations (`lock`, `unlock`), queue schema updates (`river`) and service migrations (`goose`). The migrator omits the version when Goose cannot identify a failed migration and the SQLSTATE when no valid server code is available. It keeps SQL, parameter values, paths and server messages out of stderr.
+Stages identify setup (`connect`), advisory locking (`lock`, `unlock`), queue schema (`river`) and service SQL (`goose`). Output excludes SQL, values, paths and server messages. Unidentified versions and invalid or unavailable server codes are omitted. Postconditions can report SQLSTATE even on no-op runs.
 
-A session or history failure can identify the migration in progress. Its version alone cannot establish whether the changes committed. A failed postcondition query can report a SQLSTATE even on a run with no pending files.
-
-Check the recorded history and any effects of nontransactional statements before retrying. Preserve applied snapshots. If an unapplied file needs a correction, rebuild the migrator after editing it. Rerun with normal migrator credentials. Never replay the SQL as an administrator to diagnose a failure.
+A session or history error can name a version without proving commit. Inspect history and nontransactional effects. Preserve applied snapshots. Rebuild after correcting unapplied files. Retry with migrator credentials. Never replay as administrator for diagnosis.
 
 ## Optional display cache
 
-Roll out to a few replicas first. Compare successful responses and latency, refusals, database pool waits, write latency and readiness against direct reads under the same load. Include cold starts and the largest overlapping replica count. If service degrades, disable the cache and retain both admission limits. If coalescing itself causes problems, switch the display to independent bounded reads.
+Pilot under equal load against direct reads including cold starts and maximum rollout overlap. Compare success rates, latency, refusals, pool waits, writes and readiness. On regression disable cache while preserving both limits. If sharing hurts, use bounded independent reads.
 
-* **Outage and recovery.** Invalid local cache settings block startup. With valid settings a remote outage permits bounded source reads. A warm cache cannot restore readiness when the required database fails. Resume filling through ordinary misses after recovery and avoid a bulk warm-up.
-* **Configuration.** Keep the endpoint, ACL user, credential and trust files, and connection limit in service configuration. Remove transport timeout overrides before upgrading. The client sets those bounds. Restrict the display role to `GET` and `SET` on its own keys once all replicas use expiration alone.
-* **Diagnosis.** Redacted warnings identify invalid copies, permission denials and command failures. Consecutive lookup timeouts and transport errors produce one warning per client. Metrics still count every command. Compare readers, source attempts, admission refusals, cache outcomes and command durations against HTTP outcomes and actual SQL. A source refusal prevents the projection query. Per-reader access checks can still use the pool.
-* **Write recovery.** Retry an uncertain write under the original key. A receipt can confirm the write while a stale display survives. Check the primary directly. TTL starts at insertion, including when a read started before the commit and filled the cache afterwards.
-* **Format changes.** Verify compatible builds can read each other's copies in both directions. Give incompatible formats separate namespaces, read only the active format and let retired copies expire. Preserve separation on rollback.
-* **Previously shared sources.** Before reusing keys once shared by independent sources, stop all old writers and drain unfinished fills, then wait out the full remaining lifetime of their copies or use clean isolated stores. Keep immutable and database-backed readers separate, including any rollback build that still uses the shared keys.
-* **History changes.** After an [independent restore](restore.md), isolate old writers and pending fills from the new history. Use a clean namespace or a separate empty Valkey with fresh credentials. Point every serving replica there before reopening reads. Roll back the binary against that same clean history. Disable caching if the previous binary cannot use it.
+| Situation | Action |
+| --- | --- |
+| Configuration | Set endpoint, ACL user, credential and trust files and connection limit. Remove timeout overrides before upgrade. Once every replica relies on expiry, allow only `GET` and `SET` on display keys |
+| Outage | Invalid settings block startup. Remote cache failure permits bounded source reads. Warm hits cannot restore database readiness. Refill on ordinary misses |
+| Diagnosis | Check redacted warnings for invalid copies, denials and command failures. Consecutive lookup timeouts and transport errors warn once per client. Metrics count every command. Compare readers, source attempts, refusals, cache outcomes and durations to HTTP and SQL. Refused loads skip projection SQL but access checks may still query |
+| Uncertain write | Retry with original key and verify primary. Even confirmed writes can leave stale displays. TTL begins at insertion including late fills |
+| Format change | Test compatibility both ways. Isolate incompatible namespaces through rollback. Read only active format and expire old copies |
+| Previously shared keys | Before reuse stop old writers, drain fills and wait out remaining lifetime or use clean isolated stores. Separate immutable and database readers through rollback |
+| After [independent restore](restore.md) | Isolate old writers and fills. Move all replicas to a clean namespace or empty Valkey with fresh credentials before reopening. Preserve clean history on rollback or disable caching |
 
 ## Retention and cleanup
 
-1. **Upgrade workers first.** Replace or stop all workers and relays that could expire history. Block old leaders. Queue pauses leave maintenance running. Verify replacements retain finalized jobs and start without deletion rights, then apply the forward grant correction. Older workers require those rights even for readiness and cannot restart after revocation. Keep a compatible rollback build.
-2. **Separate access.** Verify applications and workers cannot delete jobs. For selective cleanup grant a dedicated database-named login with suffix `_cleanup` access in the owning database. Use a separate login for webhook recovery. River locks candidates, requiring read, delete and a column update privilege. The grant covers the whole table. Restrict its credentials to the approved procedure.
-3. **Preview under a deadline.** Approve a finalization cutoff in the past after checking [recovery windows](../architecture/messaging.md#when-can-evidence-expire), clock differences and investigation holds. Suspend cleanup if new holds could race deletion. A preview counts all eligible completed jobs for the exact queue and kind, including busy rows. The oldest eligible age measures seconds past the cutoff. The preview neither reserves rows nor authorizes deletion.
-4. **Execute one bounded batch.** Supply approved cutoff, scope, deadline and size. Retire Orders draft checks and Payments reconciliation checks. Keep settlement and publication jobs. Even empty inquiry targets can trigger provider lookup. Verify durable review state and references for automatic and addressed inquiries. Browser uses primary time and application rights to prune expired sessions then expired logout records in separate batches. Preview and deletion counts cover only sessions. Schedule even after empty previews.
-5. **Track progress.** Record duration, confirmed deletions and last successful execution. Retry selection later because even empty batches can skip locked rows. Inspect unknown commits before retry. Stop future calls and cancel active callers on schema or permission errors, unexplained gaps or pressure on latency, WAL, replicas or vacuum.
+1. **Replace workers.** Stop or replace every worker and relay capable of expiring history. Prevent old leadership. Queue pauses leave maintenance active. Verify retention and startup without deletion rights before correcting grants. Older builds need deletion even for readiness. Retain a compatible rollback build.
+2. **Separate access.** Deny application and worker deletion. Reserve the database-named `_cleanup` login for approved cleanup, separate from webhook recovery. River needs table-wide read and delete plus column update for row locks.
+3. **Preview.** Approve a past cutoff considering [recovery windows](../architecture/messaging.md#when-can-evidence-expire), clock differences and holds. Suspend cleanup if holds can race deletion. Under deadline count completed jobs per queue and kind including locked rows. Oldest age measures seconds beyond cutoff. Preview neither reserves nor approves rows.
+4. **Execute.** Review then delete one bounded batch. Orders targets draft checks, Payments reconciliation checks. Preserve settlement and publication. Check durable review state and references even for automatic inquiries. Empty targets can trigger provider lookup.
+5. **Track.** Record duration, confirmed deletions and last successful execution. Even empty batches can skip locks. Revisit later. Inspect unknown commits before retry. Cancel active and future calls on schema or permission errors, unexplained gaps or pressure on latency, WAL, replicas or vacuum.
 
-Orders and Payments fix database and eligible job type at build time. Provide separate cleanup PostgreSQL configuration with positive millisecond timeout, approved RFC 3339 finalization cutoff and batch size. Keep credentials and approvals outside application deployments. Run `preview -f <file>`, review, then `execute -f <file>`. Each call opens its own pool and exits after one operation. Inspect unknown commits before executing again.
+Orders and Payments bind database and kind at build time. Configure separate cleanup PostgreSQL access, positive millisecond timeout, RFC 3339 cutoff and batch size. Keep approvals and credentials outside deployments. Run `preview -f <file>` then, after review, `execute -f <file>`. Each opens its own pool and exits.
+
+Browser uses primary time and application rights. Prune expired sessions then logout records separately. Counts cover only sessions. Schedule even on empty previews.
 
 ### Read the signals
 
-* **Cost and progress.** When refreshing diagnostics, replace the completed-history view and reapply its reader grant in one transaction. Track completed history by queue and kind separately from due work and leader liveness. Compare retained counts and age to the service preview and confirmed batch results. Preview, cancellation and missing observations cannot advance the last successful execution.
-* **Gaps.** Identify expected obligations. Verify the bound Orders job. Compare snapshots against authoritative state and reconcile increments at source when completeness matters. For Payments verify one settlement mode covers all retained facts in release history before supplying it to diagnostics. Reconcile mixed histories by period. Current declarations cannot prove past obligations. Invitations cannot establish coverage alone. Verify original bytes, broker history and subscriber effects separately.
+* **Progress.** Replace completed-history view and reader grant atomically. Track completed counts and age per queue and kind against preview and confirmed batches, separately from due work and leadership. Preview, cancellation or missing observations never advance last success.
+* **Gaps.** Check bound Orders jobs. Compare snapshots and required increments with authoritative state. Confirm retained Payments facts share one settlement mode from release history before configuring diagnostics. Reconcile mixed modes by period. Current declarations and Invitations alone cannot prove coverage. Verify original bytes, broker history and subscriber effects separately.
 
-Rollback preserves committed deletions. Keep any build that could expire required evidence or reject a retained kind fenced and repair forward.
+Rollback preserves deletions. Fence builds that expire evidence or reject retained kinds. Repair forward.
 
-For Invitations, inspect the recorded migration history before enabling delivery tracking. Databases that installed tracking before the worker grant correction must keep the existing tracking migration plan. Use the standard tracking plan for fresh databases and those adding tracking after the correction. Both plans retain the original checksums of applied migrations. Never switch plans on an existing tracking installation.
+Check Invitations migration history before enabling tracking. Keep the existing plan if tracking predates the worker grant correction. Use the standard plan for fresh databases and new tracking after correction. Preserve checksums and never switch installed tracking plans.
 
 ## Jobs and delivery recovery
 
-For signed deliveries, distinguish [a receipt awaiting a decision](webhook-redrive.md) from [a missing notification](webhook-gaps.md). Start with the verified source and event identity. Stop both recovery paths if local history may have rolled back.
+Verify authoritative state before repair. Never edit jobs manually or automatically replay malformed records. If any database, stream or durable consumer may have diverged, stop writers and both webhook recovery paths. Follow [Independent restore](restore.md).
 
-Inspect authoritative state before authorizing any repair—never mutate queue rows manually or auto-replay malformed records:
-
-* **Stalled or exhausted local jobs:** Check maintenance leader liveness, overdue queue age, and retained discarded or cancelled rows directly in the owning database. Separate transient pre-dispatch failures from post-dispatch uncertainty.
-* **Payment uncertainty:** Hold dependent business state (such as reserved stock) and query the gateway under the original stable reference before retrying or confirming settlement.
-* **Outbox and broker delivery:** Verify retained publication jobs, retained broker stream history (using standard NATS stream inspection tooling), and subscriber inbox receipts independently. Republishing uses original immutable bytes and event identity only after confirming absence within surviving history.
-* **Subscriber retries** report processing and broker failures separately. For a serialization rollback, allow redelivery. For a permission denial, restore the intended grants. When a commit reply or broker acknowledgement is lost, check the receipt and durable consumer position before intervening. A failed retry notification can accompany a processing failure, and neither diagnostic proves that another delivery will arrive.
-* **Subscriber quarantine and redrive.** Track unresolved age. Check producer obligations and stream history for exhausted or missed deliveries. Preserve original coordinates and bytes. Fix the cause, authorize replay and require subscriber verification of decisions and work before closure. Investigate uncertainty on the primary. Discard cannot prevent later live delivery.
-* **Independent store rollback:** Whenever any database, broker stream, or durable consumer may have rolled back or diverged in time, stop writers and follow [Independent restore](restore.md).
+| Symptom | Check |
+| --- | --- |
+| Signed delivery | Verify source and event identity. Distinguish [a receipt awaiting a decision](webhook-redrive.md) from [a missing notification](webhook-gaps.md) |
+| Stalled jobs | Inspect database leadership, overdue age and discarded or cancelled jobs. Separate pre-dispatch failure from later uncertainty |
+| Uncertain payment | Hold dependent state. Inquire by original gateway reference before retry or settlement |
+| Missing publication | Compare retained jobs, NATS stream history and inbox receipts independently. Confirm absence within surviving history before republishing original bytes and ID |
+| Subscriber failure | Separate processing from broker errors. Allow redelivery after serialization rollback. Restore missing grants. Check receipt and durable position after lost commit reply or ACK. Retry notification can also fail. Neither diagnostic guarantees redelivery |
+| Quarantine | Monitor unresolved age. Check obligations and retained stream for missed or exhausted deliveries. Preserve bytes and coordinates. Investigate uncertainty on primary. Fix cause, authorize replay and verify subscriber decision and work before closure. Discard cannot prevent live delivery |
 
 ### Ticket reassignment recovery
 
-Deploy export workers supporting narrower grants before expanding schema and updating roles. Install compatible readers, switch all assignment writers including manual changes and record coverage start. Earlier authors may be unknown. Roll back with a compatible writer or close HTTP and RPC reassignment. Preserve readers for every retained receipt and history format.
+Deploy export workers supporting narrower grants before expanding schema and updating roles. Install compatible readers, switch all assignment writers including manual changes and record coverage start. Earlier authors may be unknown. On rollback retain compatible writers or close both HTTP and RPC reassignment. Preserve all retained formats.
 
-After lost replies or `500 outcome_unknown`, replay only the original tenant, employee, key, ticket, recipient and expected revision. For RPC convert quoted HTTP keys to unquoted canonical lowercase UUIDs. The example has no automatic expiry. Recovery requires current access, receipts and facts in the same deployment. Stop automatic writes on uncertain retention or continuity. After conflicts reread and obtain a new decision before changing preconditions.
+After reply loss or `500 outcome_unknown` reuse tenant, employee, key, ticket, recipient and expected revision. Convert quoted HTTP keys to unquoted lowercase canonical UUIDs for RPC. The example never auto-expires. Replay requires current access, receipts and facts in the same deployment. Version conflicts require rereading and a new decision.
 
-With authorization, check scoped receipt and intent on the primary. Match tenant, ticket and resulting revision to history. Verify actor and transition. Replay returns the original decision even after reassignment. An `op_ref` only narrows candidates. Missing rows or denied replay cannot prove rollback. On conflicting evidence suspend automatic writes and reconcile on the primary. Exclude keys, tokens and personal data from diagnostics.
+Verify authorized receipt and intent on primary against history by tenant, ticket, resulting revision, actor and transition. Replay returns the original assignment decision. An `op_ref` only locates candidates. Absence or denial cannot prove rollback. Exclude keys, tokens and personal data from diagnostics.
 
-Restore state, receipts and facts from one consistent database snapshot. Reapply subsequent deletions and reconcile any gaps before reopening writes. Recovery from lost replies and API restarts exercises retained data. It does not establish disaster recovery from backups.
+Stop automatic writes on uncertain retention, gaps or contradictions. Reconcile on primary. Restore state, receipts and facts together and reapply later deletions before reopening. Restart and lost-reply tests cannot prove backup recovery.
 
 ### Ticket export recovery
 
-Migrate legacy Tickets exports to shared storage during downtime. Drain and stop API and workers, retire the dependent diagnostics view and take a recoverable backup. Rehearse copying retained files and decisions and converting queue kinds within time and space budgets. Stay stopped throughout. After interruption verify the ledger and retry migration. After the first schema commit recover forward or restore the full pre-cutover database before running old binaries.
+Both upgrades require downtime, stopped writers and workers and a recoverable backup.
 
-Binding requests to existing shared runs also requires downtime. Stop writers and workers and verify a recoverable backup. Match each run to exactly one original owner receipt. Reconcile missing, ambiguous or incorrect links before migration. Identical filters cannot prove original associations. Check trusted history. Migration rewrites retained inputs and preserves accepted IDs. Recover forward after commit.
+* **Legacy storage.** Before moving Tickets to shared storage, drain API and workers. Retire dependent diagnostics. Rehearse file and decision transfer and queue conversion within time and space budgets. Stay stopped. After interruption verify ledger and retry migration. After first schema commit recover forward or restore the complete original database before running old binaries.
+* **Request binding.** Verify one original owner receipt per retained run. Resolve missing, ambiguous or incorrect links against trusted history. Identical filters cannot prove association. Migration rewrites inputs but preserves accepted IDs. Recover forward after commit.
 
-Install the queue projection before shared read-only export diagnostics and grants. Replace ticket-specific monitoring. Verify receipts, files and pending job links before starting workers and reopening admission. After uncertain restore stop API, workers and all maintenance leaders until queue history, runs, receipts and revocations reconcile. Admission pauses still allow publication and cleanup.
+Install queue projection before shared read-only diagnostics and grants. Replace ticket-specific monitoring. Check receipts, files and pending job links before restart. After uncertain restore stop API, workers and leaders until queue history, runs, receipts and revocations reconcile. Admission pauses permit publication and cleanup.
 
-Use the read-only export diagnostics alongside the River leader and backlog views. If the leader is absent or due work is accumulating, restore compatible workers before interpreting pending age. All Tickets workers can lead and run both generation and periodic maintenance. Leader acquisition starts a fresh scan. A missed scan leaves obligations in the database.
-
-Exports own outcomes. Investigate missing or mismatched jobs, parked jobs without release and terminal jobs without publication. River recovers interrupted attempts. Reconciliation closes stranded exports. Stopped attempts cannot publish late. Age alone cannot prove failure. Verify uncertain runs and matching jobs on the primary. Final failure requires a new user request.
-
-Track cleanup delay separately. Expiry ends download access immediately. Maintenance releases expired bytes in batches and preserves the decision and receipt. Treat premature loss as a storage incident. Do not regenerate a file under the old identity.
+| Signal | Response |
+| --- | --- |
+| Missing leader or growing due backlog | Restore compatible workers before interpreting pending age. All Tickets workers generate, maintain and can lead. Leadership starts a scan. Missed scans preserve obligations |
+| Missing, mismatched, indefinitely parked or unpublished terminal job | Inspect run and matching job on primary. Age cannot prove failure. River retries interruptions. Reconciliation closes stranded exports. Stopped attempts cannot publish. Final failure needs a new request |
+| Cleanup delay | Track separately. Expiry ends download immediately. Batch deletion retains receipt and decision. Treat early loss as a storage incident. Never regenerate under the old identity |
 
 ### Enabling provider notifications
 
-| Profile | Before enabling the endpoint | Processes and access |
+| Profile | Setup | Runtime |
 | --- | --- | --- |
-| Test Stripe | Provision a fresh `paystripe` database with separate application, worker and [webhook credentials](stripe-test.md#separate-public-intake-from-payment-commands). Apply the Stripe migration for the chosen settlement mode. As the migration owner, record the single approved test account in `app.stripe_profile`. Keep the account fixed for the life of the database. | Keep payment commands on loopback. Expose only `POST /webhooks/stripe` on the dedicated HTTPS listener. Use distinct restricted test keys for execution and read-only inquiry. Run the executor, reconciliation worker, notification worker and, in event mode, the relay. |
-| Invitations with Resend | Enable [single-recipient tracking](resend-delivery.md) on top of local mail. Configure one stable source identifying Resend, account, environment and subscription. Use the same source and versioned recipient comparison keys for intake and sending. | Mount `POST /webhooks/resend` beside the protected API. Give the API the Svix verification keys. Give the mail worker a sending key. It processes acceptance and delivery receipts without provider read access. |
+| Test Stripe | Fresh `paystripe` database, separate application, worker and [webhook credentials](stripe-test.md#separate-public-intake-from-payment-commands), matching settlement migration. Migration owner fixes one approved test account in `app.stripe_profile` permanently | Loopback commands. Dedicated HTTPS exposes only `POST /webhooks/stripe`. Separate restricted execution and inquiry keys. Run executor, reconciliation and notification workers plus relay for events |
+| Invitations | Add [single-recipient tracking](resend-delivery.md) to local mail. Share a stable Resend account, environment, subscription and versioned recipient comparison keys across intake and sender | Mount `POST /webhooks/resend` beside protected API with Svix verification keys. Mail worker sends and processes receipts without provider read access |
 
-Use the [reader-first release order](release.md#enabling-signed-deliveries). Never share demo and Stripe logins. A missing test account or a mismatch stops execution. In the Stripe test profile, the local token selects a single test method. Require a separate approval and a new design before accepting real payment credentials.
+Follow [reader-first release order](release.md#enabling-signed-deliveries). Separate demo and Stripe logins. Missing or mismatched accounts block execution. Local tokens select one test method. Require redesign and approval for live credentials.
 
-Rotate endpoint signing keys independently of recipient comparison keys. Add each new comparison key under a fresh version on all participating processes before retiring an older one. Retain the versions needed to compare outstanding deliveries and late replays. A delivery to one recipient's server proves neither a read nor delivery of a later resend.
+Rotate signing and comparison keys independently. Install fresh comparison versions everywhere before retirement. Retain versions for open deliveries and late replay. Arrival at one server proves neither reading nor subsequent resend delivery.
 
 ### Mail acceptance and duplicate risk
 
-Configure mail providers with a lowercase DNS name or a canonical destination IP. Supply the SMTP host and port separately. For Resend, use an HTTPS base URL without credentials, query or fragment. When startup reports a provider and field, check that setting at its source and keep its value out of logs.
+Configure lowercase DNS or canonical IP, separate SMTP host and port or Resend HTTPS URL without credentials, query or fragment. Check startup failures by provider and field without logging values. Size pools and provider capacity across all workers. Concurrency applies per process. Enforce shared rates separately.
 
-Mail concurrency applies per worker process. Account for all replicas when sizing database pools and planning provider capacity. Enforce shared sending quotas separately because a concurrency limit cannot bound requests per second.
+Before enabling a new template for [transactional email](../building-a-service.md#send-transactional-email) verify worker compatibility. Preserve queued templates during rollback. Bound submission by delivery deadline even without source expiry. SMTP greeting and authentication may reach transport timeout. Recheck before submission.
 
-For [transactional email](../building-a-service.md#send-transactional-email), check worker compatibility before enabling a new template version. Keep every version needed by queued work when rolling back. The delivery deadline bounds the send context even when the source supplies no additional expiry. SMTP greeting and authentication can still wait for the configured transport timeout. The client checks the context again before submitting the message.
+**What acceptance proves.** `sent` records provider or relay acceptance only. Pending, failed or cancelled deliveries may already be accepted. Attempt counts include local preparation failures but may miss post-send crashes. Verify delivery independently.
 
-`sent` means provider or SMTP relay acceptance. Recipient delivery needs independent evidence. Acceptance can precede worker reply or receipt commit, leaving pending, failed or cancelled rows. Attempts count local outcomes including preparation failures and may miss crashes after submission.
+* **Resend.** Key by delivery ID. [Resend documents a 24-hour window](https://resend.com/docs/dashboard/emails/idempotency-keys) for identical submissions. Ordinary workers stop at the earlier of product expiry or that window from creation, including queue time. [Tracked local delivery](resend-delivery.md) measures from first authorization and checks request evidence. Direct clients own retry horizons. Review expired mandatory notices after outages.
+* **SMTP.** Message-ID derives from delivery ID and sender domain. [SMTP acceptance](https://www.rfc-editor.org/rfc/rfc5321.html#section-6.1) cannot prevent duplicate copies with the same ID after reply loss. Choose transport by duplicate tolerance.
 
-Choose the transport according to the product's tolerance for duplicates.
+**Retries.** Preparation repeats. Preserve account, sender, recipient, template version, inputs and rendered content across attempts and releases. Reusing a Resend key with changed parameters causes a terminal conflict.
 
-* **Resend HTTP** keys requests by delivery ID. [Resend documents a 24-hour window](https://resend.com/docs/dashboard/emails/idempotency-keys) for identical requests to recover original acceptance. Ordinary local and remote workers stop at the earlier of product deadline or window from delivery creation, including queue time before first attempt. Review expired mandatory notices after outages. [Tracked local delivery](resend-delivery.md) starts at first authorization and checks request evidence before retry. Direct clients own retry horizons.
-* Preparation repeats. Preserve account, sender settings, recipient, template version, inputs and rendered content across retries and rollouts. In-flight same-key requests or explicit temporary rate limits with positive `Retry-After` stay pending without spending failure attempts. Repeated short waits back off. Workers wake at expiry if waits exceed the window. Parameter changes cause terminal conflicts. Unconfirmed submissions consume attempts.
-* **SMTP** derives Message-ID from the delivery ID and sender domain for correlation. If the relay accepts the message and its final reply is lost, a retry can submit a second copy with the same Message-ID. [SMTP acceptance](https://www.rfc-editor.org/rfc/rfc5321.html#section-6.1) provides no general deduplication guarantee.
+| Signal | River behavior |
+| --- | --- |
+| Same key in flight or temporary rate limit with positive `Retry-After` | Pending without spending attempts. Back off repeated short waits |
+| Known quota reset | Defer past reset and any longer provider delay with slight spread. Resend uses [UTC calendar windows](https://resend.com/docs/api-reference/usage/retrieve-usage). Successful deferral preserves budget. Wake at expiry if sooner |
+| Unknown limits, unusable throttle delay, unconfirmed submission or database failure | Count failure attempts |
 
-Check provider limit counts and requested delays against pending mail deadlines. Sustained throttling can put delivery at risk even when the queue reports no failed attempts. Unknown limits and throttling without a usable delay consume failure attempts.
+Throttling can outlast alerts without failed attempts. Compare refusal counts and delays to deadlines. Join read-only backlog and River jobs by job ID. Check pending and failed deliveries, expired mandatory notices and attempts missing or due at or after expiry. Escalate threatened notices immediately.
 
-For a known quota reset, River schedules the next attempt after both the reset and any longer provider delay, with a small spread to avoid simultaneous retries. Resend uses [UTC calendar windows](https://resend.com/docs/api-reference/usage/retrieve-usage). A successful deferral preserves the job's failure budget. If the delivery window closes first, the worker wakes to expire the delivery. Database failures still count as failures.
+For [invitation resends](release.md#invitation-resends) the receipt and `202` confirm queue acceptance. `Location` identifies the invitation. Creator membership loss alone leaves mail eligible. Revocation before preparation cancels that attempt without sending. The backlog omits `cancelled` rows marked `revoked`, possibly `completed` in River. With authorization check status, reason, deadline and completion by delivery ID. Escalate missing evidence or access.
 
-The quota alert reports recent provider refusals. It can clear while deliveries are still blocked. Compare the read-only mail backlog with the River jobs view using the matched job ID. Check pending deliveries with no runnable job or with a next attempt at or after the delivery deadline. Escalate mandatory notices at risk to their owner immediately.
+**Pause and reconcile.** Stop every relevant worker and disable restarts, including initial mail. Prepared calls may proceed. Account for active attempts and preserve jobs and deadlines for compatible restart. Keep addresses, bodies, raw jobs and provider replies out of reports.
 
-River schedules retries. Forced retries or crashes before delay recording can advance provider calls. Workers recheck expiry and eligibility. Before authorizing early retry confirm provider availability, elapsed explicit delay and original job still pending. Never bypass refusal by editing jobs or replacing deliveries.
-
-For [invitation resends](release.md#invitation-resends), the command receipt and original `202` confirm acceptance into the queue. `Location` identifies the invitation. Loss of the creator's membership alone leaves accepted mail eligible. Revoking the invitation before preparation cancels the delivery without a provider call on that attempt.
-
-Match pending and failed deliveries to queue state in the read-only backlog. Include expired mandatory notices for product source kinds. The view omits `cancelled` deliveries marked `revoked`, which River may show as `completed`. With authorization check status, reason, deadline and completion by delivery ID. Escalate missing access or evidence to the owner. Empty queues cannot prove acceptance.
-
-To pause all mail, stop all relevant workers and disable restarts. This also pauses initial emails. Already prepared calls can still proceed. Account for active attempts, preserve queued work and deadlines, then resume with compatible workers.
-
-For an uncertain result, keep addresses, message bodies, raw job data and provider replies out of incident reports.
-
-1. Reconcile the original submission and any stored provider receipt against provider or relay records. Leave eligible retries to the existing job within its attempt limit, including any provider retry delay. A missing or discarded job requires investigation.
-2. Stop further sends when permission is revoked or `send_by` expires. Each preparation checks current eligibility. A revocation after that check or a deadline after dispatch cannot recall an in-flight message. Escalate an unmet mandatory notice to its owner.
-3. If acceptance is uncertain, parameters changed or the deduplication window may have elapsed, escalate before authorizing any additional send. Preserve the original evidence. Never rotate the key, switch transports or extend the deadline to bypass a refusal.
+1. Match submissions and receipts against provider or relay records. Empty queues cannot prove acceptance. Investigate missing or discarded jobs. Leave eligible retries to existing jobs within attempt and delay limits.
+2. Forced retries or crashes before delay recording can advance calls. Verify provider availability, elapsed delay and pending job before early retry. Each preparation checks current eligibility. Stop on revocation or `send_by` expiry. Neither recalls in-flight mail. Escalate unmet mandatory notices.
+3. Preserve evidence and escalate uncertain acceptance, changed parameters or possible deduplication expiry before any additional send. Never bypass refusal by editing jobs, replacing deliveries, rotating keys, switching transports or extending deadlines.
 
 ### Payments settlement mode
 
-The release owner chooses `local` for standalone settlement or `events` when settlement must also enqueue publication. Run the matching migrator before starting workers. Check the declaration and read-only worker access on every release. Trace a payment through its fact and any required publication and reservation decision.
+Release owners choose `local` for standalone settlement or `events` for atomic publication enqueue. Run the matching migrator before workers. Verify the declaration and workers' read-only access to it every release. Trace payment through fact, required publication and reservation decision.
 
-The ordinary and Stripe profiles share a baseline. Only the isolated Stripe database receives provider bindings and execution permissions. The selected mode is part of migration history. To change it, drain outstanding work, preserve the original history and append a product migration under release authority. Keep readers for retained obligations.
+Ordinary and Stripe databases share a baseline. Only the isolated Stripe database receives provider bindings and execution rights. To change mode, drain work and append an authorized product migration. Preserve history and readers.
 
-Both ordinary and test-provider event databases commit each fact with its original publication job and permanent job/envelope binding. Applications cannot access bindings. Workers and relays share read and insert rights on facts and bindings without update or delete. Relay checks catch missing or inconsistent history, even identical bytes under another job. They cannot prove independence from a writer controlling both histories.
+Event settlement commits fact, original job and permanent job/envelope binding together. Applications cannot access bindings. Workers and relays may read and insert facts and bindings only. Checks reject replacement jobs even with identical bytes but cannot prove independence from writers controlling both histories.
 
-Before changing evidence pause relay delivery and fence all writers including inquiries and webhook workers. Install and verify binding schema first. Hold unbound obligations. Under exclusive repair authority match original jobs and bytes to immutable facts, approved destinations, provider evidence and surviving downstream receipts. Record payment times at database precision. Check full original Protobuf digest and stream separately. Preserve bytes. Bind only proven originals with unique job identity. A surviving queue digest alone cannot establish provenance. Escalate gaps to Payments.
+1. Pause relay and fence writers including inquiry and webhook workers. Install and verify binding schema. Hold unbound obligations.
+2. Under exclusive repair authority match original jobs and bytes to immutable facts, approved destinations, provider evidence and surviving downstream receipts. Preserve database time precision. Check full Protobuf digest and stream separately. Bind only proven originals with unique job identity. Queue digests alone cannot prove provenance. Escalate gaps to Payments.
+3. Verify active bindings before restart. Gaps block startup. Relay rechecks fact, contract, job and digest before sending. Hold discrepancies and preserve bytes. Retry temporary read failures within budget. Investigate broker and consumer history separately after lost ACK.
 
-Check active job bindings before restart. Gaps block relay startup. Before sending, the relay rechecks fact, contract, job and digest. Hold missing or mismatched evidence for investigation before redrive. Preserve bytes. Retry temporary read failures within job budget. Check broker and consumer history separately after lost acknowledgement.
-
-Rollback requires a build that enforces the declared mode and understands every retained obligation. After the first bound publication, keep writers that omit bindings fenced. If no compatible release is available, keep processing stopped and repair forward. Never reconnect an unchecked binary or edit the migration ledger to force a profile change.
+Roll back only to verified builds enforcing mode and handling all retained obligations. Fence writers omitting bindings after first bound publication. Otherwise stop and repair forward. Never force changes by editing migration history.
 
 ### Overdue payments
 
-Investigate pending payments without an active settlement job separately. The saga view reports their age from acceptance. Missing or terminal work alone cannot prove that a sender ran or that a replacement is safe. Inspect the original command, job history and provider evidence before recovery.
+| State | Action |
+| --- | --- |
+| Pending without settlement job | Inspect age since acceptance in saga view, original command, jobs and provider evidence. Missing or terminal work proves neither execution nor safe replacement |
+| Disputed payment | Block dispatch, polling decisions and targeted reconciliation. Compare dispute and fact. Ordinary review permits targeted reconciliation. Webhook disputes block only that receipt, allowing independent inquiry |
+| Uncertain dispatch | Generic execution authorizes one charge. A crash can precede sending. Hold reservation and inquire by original reference. Missing evidence, expiry and stopped jobs never authorize another charge. [Stripe test profile](stripe-test.md) separately covers unconfirmed intent creation |
+| Confirmed processing | Hold reservation, clear token and allow inquiries only. Start a fixed 15-minute window on first processing even after dispatch authorization expires. Preserve across restarts and replies. Defer without spending attempts by positive provider delay or service default sized for limits and volume. Cap at remaining time. In-flight inquiries can settle later |
+| Overdue | Saga view measures from polling deadline or dispatch deadline for uncertain or reviewed payments without polling. Without live settlement work, allow one automatic inquiry even without history. Scan one unlocked payment at a time. Size cadence for backlog and provider limits |
 
-A dispute about a payment blocks dispatch, polling decisions and targeted reconciliation on that payment. An ordinary review marker alone still permits targeted reconciliation. Inspect the dispute alongside the original fact. A dispute about the contents of a webhook stops that receipt only. Independent inquiry may still establish the payment outcome.
+Payments owns review. Mark before inquiry. Interrupted, inconclusive or still-processing results leave reservations held. Track payments after inquiry job cleanup. After recovery authorized operators may enqueue status-only River reconciliation by original payment ID. Verify fact, required publication and reservation independently. Escalate missing or conflicting evidence to the provider.
 
-Confirmed processing keeps the reservation held. The transition clears the payment token because only status inquiries are allowed from this point.
+Verified results commit with facts and required publication. Interrupted execution resumes by reading terminal state and exiting. Job completion alone cannot prove settlement. A late different charge opens a dispute without replacing decisions. Redeliver only original publication and event ID.
 
-The settlement worker defers its next status inquiry without spending a retry attempt. A provider adapter can specify a positive delay with each processing response. Otherwise the worker uses the service default. Choose a delay that fits provider limits and the number of payments in flight.
-
-Dispatch deadlines bound charge authorization. First confirmed processing opens a separate 15-minute polling window even after dispatch expiry. Later replies and restarts preserve it. Cap delays at remaining time. In-flight inquiries can still establish terminal results. Job completion alone cannot prove settlement.
-
-Payments owns review. The read-only saga view measures overdue time from polling deadline when present, otherwise from dispatch deadline for uncertain or reviewed payments. Overdue payments without live settlement jobs get one automatic status inquiry even without queue history. Scans take one unlocked payment at a time. Set cadence by backlog and provider limits.
-
-Mark for review before provider contact. Hold reservations on interruption or inconclusive results. After recovery an authorized Payments operator can enqueue status-only River reconciliation by original payment ID. Verify terminal fact, required publication and reservation decision separately. Escalate missing or conflicting evidence to the provider.
-
-A status inquiry can complete while the provider is still processing the payment. The payment stays under review and the reservation stays held. Use the payment record to track unresolved cases even after completed inquiry jobs have been pruned.
-
-The generic executor authorizes one charge. A crash after authorization can leave a payment uncertain even when no request reached the provider. Keep the reservation held and investigate against the original provider reference. Missing evidence, an expired deadline and a stopped job give no permission to charge again. The [Stripe test profile](stripe-test.md) has its own recovery protocol for creating an unconfirmed intent.
-
-A verified result commits with its fact and any required publication. The execution job can finish later. If interrupted, its next attempt reads the terminal payment and exits. A late observation for another charge opens a dispute and preserves any previous decision. To redeliver a notification, recover the original publication with its event identity.
-
-The schedule starts on leader acquisition. Keep compatible readers for every leader role once new jobs or review markers exist.
+Leadership starts scheduling. Keep readers compatible with all jobs and review markers on every leader.

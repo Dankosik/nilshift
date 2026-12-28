@@ -2,7 +2,7 @@
 
 ## Decision
 
-Backend delivers runnable source, buildable artifacts, contracts, schemas and operating guidance. A separate infrastructure repository provisions, deploys and operates environments. Products own release safety, packaging, dependency and license inventories, provenance, vulnerability scans and artifact verification.
+Backend ships runnable source, build artifacts, contracts, schemas and operating guidance. Separate infrastructure provisions, deploys and operates environments. Products own release safety, packaging, dependency and license inventories, provenance, scans and verification.
 
 ## Boundary of ownership
 
@@ -15,8 +15,8 @@ Backend delivers runnable source, buildable artifacts, contracts, schemas and op
 
 ## Safe application evolution
 
-* **Expand first.** Grant new roles and deploy compatible readers, including leaders and subscribers, while old processes finish. Before switching schema or payload writers verify pending obligations meet new evidence requirements. Pause affected effects on incomplete history.
-* **Test coexistence.** Retain handlers and decoders while retries, quarantine, rollback or supported restores can reintroduce old data.
-* **Rollback.** Require binaries that handle every written field, receipt and pending job. After incompatible writes pause affected paths and repair forward. Rollback cannot undo provider calls, publication or deletion. Reconcile uncertain effects before repeating.
+1. Expand grants and deploy compatible readers, leaders and subscribers while old processes finish. Verify pending evidence before switching writers. Pause affected work on gaps.
+2. Test coexistence. Retain handlers and decoders through retries, quarantine, rollback and restores.
+3. Roll back only with support for every field, receipt and job. After incompatible writes pause and repair forward. Reconcile uncertain effects before repeating. Rollback cannot undo calls, publication or deletion.
 
 [Release handoff](../operations/release.md) · [Independent restore](../operations/restore.md)

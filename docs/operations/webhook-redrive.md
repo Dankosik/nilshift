@@ -1,10 +1,10 @@
 # Recover accepted webhook deliveries
 
-Use this procedure only with intact product history. After an independent restore, stop writers, workers and imports and follow [independent restore](restore.md). A missing delivery with no receipt requires product reconciliation. Never manufacture a notification or relax signature freshness.
+Require intact history. Stop writers, workers and imports for [independent restore](restore.md). Reconcile missing receipts with the product. Never fabricate notices or weaken signature freshness.
 
 ## Find the obligation
 
-Install the webhook diagnostic views with a restricted read-only role, separately from application credentials. Watch intake volume and latency on the signed route, receipt outcomes including incompatible projections, duplicates, conflicts and unknown commits, and River attempt failures. Compare these signals with the receipt backlog even when no worker reports errors.
+Install views under a separate read-only diagnostic role. Compare backlog with signed intake volume, latency, receipt outcomes (incompatibility, duplicates, conflicts, uncertain commits) and River failures even when workers appear healthy.
 
 ```sql
 SELECT state, job_state, reason, count(*), max(age) AS oldest
@@ -15,31 +15,29 @@ GROUP BY state, job_state, reason;
 SELECT * FROM diagnostics.webhook_conflicts WHERE resolved_at IS NULL;
 ```
 
-Look up the internal receipt ID in the receipt, conflict and action views. Use its job ID and reference with product diagnostics. A missing job does not release an obligation. A completed receipt can have a separate open conflict. Escalate an absent binding to the owner of the outgoing payment or send. Resolve business disputes with that owner separately.
+Find the internal ID in receipt, conflict and action views. Correlate job ID and reference with product diagnostics. Missing jobs leave obligations open. Completed receipts can have unresolved conflicts. Escalate missing bindings and separate business disputes to the payment or send owner.
 
-When the same event arrives with different bytes, compare the evidence for that provider. Stripe treats a changed creation time alone as a duplicate when the source, event identity, type, projection version and payment intent still match. Resend also requires the same delivery time, email and delivery identifiers, and matching recipient evidence. A duplicate leaves the original receipt intact.
+For changed bytes compare provider evidence. Stripe ignores creation-time changes alone when source, event ID, type, projection version and intent match. Resend requires matching delivery time, email and delivery IDs and recipient evidence. Preserve original receipts on duplicates.
 
-Restore provider access before retrying unavailable status reads. For an unsupported projection, deploy a compatible reader first. For an unconfirmed status, obtain authoritative payment or delivery evidence. Never infer success or failure from a missing response.
+Restore provider access before retrying unavailable reads. Deploy readers for unsupported projections. Require authoritative evidence for uncertain status. Silence proves no outcome.
 
 ## Authority
 
-After additive migration, the database administrator provisions a database-named `_operator` login and applies webhook operator grants there. Enroll it in `app.webhook_operators` only for the trusted account, environment and product scope. Enrollment covers all source objects. Omit it unless the owner authorizes that entire scope.
+After additive migration the administrator provisions a database-named `_operator` login with local webhook grants. Enroll in `app.webhook_operators` only for authorized accounts, environments and product scopes covering every source object.
 
-Only the trusted maintenance runner may hold this credential. Its SQL grants permit queue changes. It enforces source and action restrictions. Never share with humans, APIs or workers. Bound pool size and operation deadlines. Require verified TLS, SCRAM, an authenticated owner and protected evidence of reviewer, object, source and authorized disposition. No provider credentials or product fact access required.
+Only the trusted runner may hold this login. Its SQL grants permit queue changes. Never distribute it to humans, APIs or workers. Enforce source and action limits, bounded pools and deadlines, verified TLS, SCRAM, owner authentication and protected reviewer, object, source and disposition evidence. No provider credentials or product facts required.
 
-When upgrading, stop old maintenance runners, deploy compatible workers and reapply the operator grants to remove legacy product permissions. Check effective privileges including inherited roles. Keep maintenance paused during rollback until runner and grants agree.
+Stop old runners, deploy compatible workers and reapply grants to revoke legacy permissions. Check inherited rights. Pause rollback maintenance until runner and grants agree.
 
 ## Decide and verify
 
-Use the shared recovery operation with the trusted source, receipt UUID, a fresh operation UUID and the UUID of the protected evidence record. Include the specific conflict UUID when resolving a case. Never put provider payloads, recipient data, secrets or free-form notes in the request or telemetry.
+Supply trusted source and UUIDs for receipt, operation, protected evidence and applicable conflict. Use a fresh operation UUID per review. Repeat the exact request and UUID after loss or uncertainty. Exclude provider payloads, recipient data, secrets and free text from requests and telemetry.
 
-* **Retry** checks a pending receipt after exhaustion, cancellation or loss of the job. A running, scheduled or otherwise active job must settle first. Repair the underlying failure before authorizing more work.
-* **Resume** permits return from a reviewed block. The original signed projection remains authoritative. Each conflicting variant needs its own decision. Outstanding conflicts prevent resumption.
-* **Close** retires a reviewed obligation without further processing, or resolves a late conflict on a completed receipt. Record the justification in the evidence record. A final business fact remains immutable. Any compensation is a separate product operation.
+* **Retry.** Await active work. Repair failure first. Revive exhausted or cancelled pending work or link one replacement for missing jobs. Repeating POST cannot restart them.
+* **Resume.** Release a reviewed block only after resolving each conflict separately. Preserve the signed projection.
+* **Close.** Document justification for retiring work or resolving a late conflict. Preserve final facts. Compensate separately.
 
-Lock the receipt, check authority, conflicts and job state, then commit audit and queue changes together. Retry revives stopped jobs or links one replacement for missing work. Conflict decisions leave other cases open. After lost replies or uncertain commits repeat the exact request and operation UUID. Use fresh UUIDs for new reviews.
-
-Audit proves only operator action. Workers verify binding, provider evidence and facts. New disputes or holds may remain hidden until execution. Maintain incident restrictions. Closing receipts skips verification and never clears disputes or holds. Verify current receipt, job, product fact and required publication separately before resuming dependencies. Repeating POST cannot restart stopped jobs.
+Lock receipt and check authority, conflicts and job state. Audit and queue changes commit together. Audit proves only operator action. Workers verify bindings, provider evidence and facts. New disputes or holds can surface then. Closure skips verification without clearing disputes or holds. Maintain restrictions until receipt, job, fact and required publication are independently verified.
 
 ## Retention and rollback
 

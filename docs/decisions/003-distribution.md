@@ -2,28 +2,23 @@
 
 ## Decision
 
-Products own nilshift from the first commit. Share **one platform copy at the repository root** through ordinary Go imports. Each binary links only what it needs.
+Products own one source copy at the repository root from first commit. Services share ordinary Go imports. Each binary links only what it uses.
 
-| Adoption scope | When it fits | Product maintains |
-| --- | --- | --- |
-| Full platform (default) | New products, including monorepos with multiple services. | Keep unused packages for later or delete them with their module dependencies. |
-| Selected packages | Standalone products prioritizing fewer dependencies and narrower CI. | Copy required packages and tests. Add others on demand. |
+* **Default.** Copy the full platform even for multiple services. Keep unused packages or delete them with their dependencies.
+* **Standalone.** To minimize dependencies and CI, copy selected packages and tests on demand.
 
-Copy only the deployment templates, schemas, and tests needed for actual operations. Preserve third-party license notices and exclude synthetic test identities, fault harnesses, and fixtures used only to verify nilshift.
+Include only necessary deployment templates, schemas and tests. Preserve license notices. Exclude synthetic identities, fault harnesses and nilshift-only fixtures.
 
 ## Independence
 
-Test new capabilities in a different product outside the workspace. Give the author only the platform, guide and brief. Exercise the operation and recovery. Identify remaining decisions. Products supply business rules and storage contracts. The platform handles recurring infrastructure.
+Verify new capabilities and recovery in a different product outside the workspace using only platform, guide and brief. Identify remaining product decisions.
 
-* Products own their module path, service boundaries, deployment topology, and any product-specific shared packages.
-* Each executable opens only configured dependencies, credentials and lifecycles. Unused packages require no infrastructure or migrations.
-* Products must build, test, and run independently of the nilshift checkout, a central SDK, or coordinated upstream releases.
+* Products own rules, storage contracts, module path, boundaries, topology and shared packages. The platform handles recurring infrastructure.
+* Build, test and run independently of nilshift, shared SDKs and coordinated releases. Open only configured dependencies and lifecycles. Unused packages need no credentials, infrastructure or migrations.
 
 ## Fix propagation
 
-* **Within one product:** Fix the shared platform package once, test affected callers, and release affected binaries.
-* **Across independent products:** Port fixes and regression tests selectively, adapting to local business rules and applied schemas.
-* **In nilshift**, develop reusable components for future products while keeping existing copies independent.
+Fix once per product, test callers and release affected binaries. Port fixes and regression tests selectively across products, respecting local rules and schemas. Evolve reusable components independently in nilshift.
 
 ## Generation and compatibility
 

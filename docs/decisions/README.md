@@ -2,18 +2,16 @@
 
 [Building a service](../building-a-service.md) · [Product vision](../vision.md) · [Architecture](../architecture/README.md) · [Technology stack](../technology.md)
 
-ADRs explain choices, ownership and when to reconsider. See code and manifests for implementation, versions and configuration.
+ADRs capture durable choices, ownership and reversal triggers. Code and manifests hold implementation and configuration.
 
-| Decision | Summary |
-| --- | --- |
-| [001 · Go stdlib foundation](001-stdlib-foundation.md) | Compose independent bricks (Layer 1) in a thin assembly layer (Layer 2) over Go stdlib, mature libraries and official SDKs. Avoid umbrella frameworks and custom engines. |
-| [003 · Source ownership](003-distribution.md) | Own one copy per product, link only used components and manage compatibility locally. |
-| [004 · Contracts and identity](004-contracts.md) | Generate standard OpenAPI HTTP and Protobuf RPC/event bindings. Separate user auth, sessions, mTLS, delegation and replay checks. |
-| [005 · Durable delivery](005-delivery-profile.md) | PostgreSQL, River, NATS JetStream and Transactional Inbox support jobs and events. Supersedes provisional ADR 002. |
-| [006 · Observability](006-observability.md) | Use outer probes, source-redacted logs, official HTTP/gRPC OpenTelemetry and optional nonblocking OTLP export. |
-| [007 · Backend handoff](007-release.md) | Separate backend and infrastructure. Expand schemas first and repair forward when rollback risks loss. |
-| [008 · Optional cache](008-cache.md) | Use Valkey through a Redis client only for non-authoritative displays that tolerate lag. |
-| [009 · Repository boundaries](009-repository.md) | Enforce import boundaries and isolate integration harnesses in portable Go. |
-| [010 · Container build](010-build.md) | Use one parameterized non-root Dockerfile per product with external configuration and secrets. |
-| [011 · PostgreSQL ownership](011-postgres.md) | Isolate service databases and runtime roles. Use native transactions and separate migration processes and roles. |
-| [012 · Service runtime](012-runtime.md) | Require strict exact-case YAML, TLS/mTLS defaults, server bricks with outer probes, cooperative signal shutdown and bounded waits. |
+* [001 · Go stdlib foundation](001-stdlib-foundation.md) combines independent bricks (Layer 1) and thin assembly (Layer 2) over stdlib, libraries and SDKs without custom engines or umbrella frameworks.
+* [003 · Source ownership](003-distribution.md) keeps one copy per product with selective linking and local compatibility.
+* [004 · Contracts and identity](004-contracts.md) separates OpenAPI HTTP and Protobuf RPC/event generation, user authentication, sessions, mTLS, delegation and replay.
+* [005 · Durable delivery](005-delivery-profile.md) uses PostgreSQL, River, NATS JetStream and transactional inboxes for jobs and events. Supersedes provisional ADR 002.
+* [006 · Observability](006-observability.md) covers outer probes, redacted logs, HTTP/gRPC OpenTelemetry and optional nonblocking OTLP.
+* [007 · Backend handoff](007-release.md) separates infrastructure, requires expansion first and favors forward repair over unsafe rollback.
+* [008 · Optional cache](008-cache.md) restricts Valkey and Redis clients to lag-tolerant displays.
+* [009 · Repository boundaries](009-repository.md) checks imports and isolates harnesses in portable Go.
+* [010 · Container build](010-build.md) uses one parameterized non-root Dockerfile and external configuration and secrets.
+* [011 · PostgreSQL ownership](011-postgres.md) isolates service databases and runtime roles, with native transactions and dedicated migration roles and processes.
+* [012 · Service runtime](012-runtime.md) requires strict exact-case YAML, TLS/mTLS defaults, outer probes, signal shutdown and bounded waits.

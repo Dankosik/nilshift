@@ -2,13 +2,12 @@
 
 ## Decision
 
-nilshift combines Go standard library primitives, mature specialist libraries, and thin adapters for official SDKs. Both layers expose ordinary Go types to business code.
+Start with Go stdlib for HTTP routing and serving, structured logs, signal cancellation and strict JSON. Use mature libraries and official SDKs for gRPC, PostgreSQL, jobs, JetStream, Redis, OpenTelemetry, generation and SaaS. Add glue only for missing guarantees.
 
-* **Selection.** Start with Go stdlib for HTTP serving and routing, structured logs, signal cancellation and strict JSON. Then use mature libraries and official SDKs for gRPC, PostgreSQL, jobs, JetStream, Redis, OpenTelemetry, OpenAPI and Protobuf generation and SaaS. Add glue only for missing production guarantees.
-* **Layer 1.** Implement TLS, timeouts, admission, outer probes, auth, standard OpenTelemetry, redaction, graceful drain, commit classification, durable delivery and SaaS adapters once in independent fail-closed bricks. Each binary pays only for imports.
-* **Layer 2.** Compose Layer 1 into consistent API, worker, relay, subscriber and migrator lifecycles, receipt-based idempotency, route policies and typed handler helpers. Services reuse this thin assembly chassis without manual wiring.
-* **Go boundaries.** Both layers expose ordinary HTTP handlers, multiplexers, middleware, structured loggers, contexts, native pools and transactions, standard HTTP clients and native gRPC servers. Services and routes may use Layer 1 directly for distinct semantics.
-* **Contracts.** Generate external HTTP bindings from OpenAPI and unary RPCs and versioned events from Protobuf. Own application assembly and business logic directly ([ADR 003](003-distribution.md), [ADR 004](004-contracts.md)).
+* **Layer 1** isolates TLS, timeouts, admission, probes, auth, telemetry, redaction, drain, commit classification, durable delivery and SaaS in independent fail-closed packages.
+* **Layer 2** composes API, worker, relay, subscriber and migration lifecycles, receipt idempotency, route policies and typed handlers consistently.
+
+Both expose ordinary HTTP handlers, multiplexers, middleware and clients, structured loggers, contexts, native pools, transactions and gRPC servers. Bypass Layer 2 for distinct semantics. Generate external HTTP bindings from OpenAPI and unary RPCs and versioned events from Protobuf. Products own assembly and business logic ([ADR 003](003-distribution.md), [ADR 004](004-contracts.md)).
 
 ## Package boundaries
 
@@ -16,11 +15,9 @@ Process registration belongs to Layer 2. Transports, drivers and transactional p
 
 ## Rejected alternatives
 
-We rejected three approaches after evaluating their costs.
-
-* **Umbrella frameworks.** The previous `go-zero` foundation and similar frameworks imposed routing, middleware, logging, signal, configuration and RPC defaults conflicting with security, reliability and native Go conventions. Workarounds cost more code, dependencies and agent effort than they saved.
-* **Custom engines.** Proprietary routers, ORMs, DI containers, full-API wrappers and mandatory handler hooks increase learning and upgrade costs and invite omissions. Favor thin assembly preserving Go types and direct access.
-* **Unassembled helpers.** Hand-wiring middleware order, auth readiness, transport timeouts, idempotency and shutdown in every service invites drift and subtle production errors.
+* The former `go-zero` foundation and similar frameworks imposed routing, middleware, logging, signal, configuration and RPC defaults conflicting with security, reliability and Go conventions. Workarounds outweighed savings in code, dependencies and agent effort.
+* Custom routers, ORMs, DI, full-API wrappers and mandatory hooks increase learning costs, omissions and upgrade work.
+* Per-service wiring invites drift in middleware order, auth readiness, timeouts, idempotency and shutdown.
 
 ## Trade-offs and reversal triggers
 

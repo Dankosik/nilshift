@@ -2,13 +2,13 @@
 
 Architectural study · 16 December 2026 · [Pattern catalog](../README.md)
 
-**Retry only when safe and spare capacity is reachable in time.** One recovered reply can delay peers. Retries prolong outages if queues outlast caller timeouts after recovery. Measure timely goodput (distinct useful completions/s before deadline) separately from accepted-write outcomes.
+**Retry only when safe and spare capacity is reachable in time.** One recovery can delay peers. Retries sustain outages when queues outlast timeouts. Track timely goodput (useful distinct completions/s before deadline) separately from accepted writes.
 
 ## Reservation flow and four decisions
 
 `Client fleet → Gateway → Orders (pending K) → Inventory (atomic stock + result K)`. Orders saves outcomes for local replay. Silence can mean unsent, queued, running or committed. Independent timeouts multiply attempts unless retries join pending work. Admission refusals cannot settle earlier attempts. Even duplicates consume receive, authentication and lookup capacity.
 
-Apply across **all attempts** for K (see [request idempotency](request-idempotency.md) for Birrell & Nelson RPC uncertainty, Saltzer/Reed/Clark E2E duplicate suppression, Featonby idempotent APIs, key binding, retention, external side effects):
+Apply to every attempt for K. See [request idempotency](request-idempotency.md) on RPC uncertainty (Birrell & Nelson), end-to-end deduplication (Saltzer/Reed/Clark), Featonby’s API rules, key binding, retention and external effects.
 
 | Evidence at Orders | Decision |
 | --- | --- |
@@ -59,9 +59,13 @@ FIFO fluid model (work continues past timeout): **`dQ/dt = F + R − C`**, wait 
 | Single owner (Orders) | Caps holds at 3/K if repeats share state. | All orders spend caps together; no fleet bound. |
 | Shared partition budget | Caps fleet retries (e.g., 100/s) + per-K cap. | Hot tenant drains pool; capacity drop erases margin; zero retries won't fix excess `F`. |
 
-Three *retry budgets*: (1) **Per-op**—travels with K counting every extra leaf call (incl. restarted inner paths; needs one owner or disjoint shares); (2) **Per-client**—[Finagle](https://twitter.github.io/finagle/guide/Clients.html#client-retries) shares across auto+app retries; [Brooker (2022)](https://brooker.co.za/blog/2022/02/28/retries.html) showed splitting fixed load across many fresh clients weakens throttling (load-independent random failures); (3) **Aggregate fleet**—common admission point or disjoint shares + burst/concurrency caps (server hints lag fleet enforcement). **Denominator:** 10 retries / 100 *first* attempts = **`1.10×`**; ≤10% of *all* attempts = `1/0.9 ≈` **`1.11×`**; success-replenished credits still fund outage bursts.
+* **Operation.** Count every extra leaf call under K, including restarted inner paths. Use one owner or disjoint shares.
+* **Client.** [Finagle](https://twitter.github.io/finagle/guide/Clients.html#client-retries) combines automatic and application retries. Splitting fixed load among fresh clients weakened throttling under independent random faults ([Brooker (2022)](https://brooker.co.za/blog/2022/02/28/retries.html)).
+* **Fleet.** Centralize admission or partition budgets. Cap bursts and concurrency. Server hints lag.
 
-**Immediate vs. backed-off & upstream admission:** In *SRE* (2016), [Forero Cuervo (ch. 21)](https://sre.google/sre-book/handling-overload/#handling-overload-errors-AVsjHJ) permits immediate retry 1 layer up from a rejecting worker in a large pool + client budgets, backend feedback, [client adaptive throttling](https://sre.google/sre-book/handling-overload/); [Ulrich (ch. 22)](https://sre.google/sre-book/addressing-cascading-failures/#retires) prescribes jittered exp backoff + per/cross-request caps for correlated overload; [Brooker](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) favors one retry layer for cheap ops. [WeChat DAGOR (Zhou et al. SoCC 2018 §§4.1–4.3)](https://arxiv.org/pdf/1806.04075#page=9) tunes admission via queue delay and returns admission level upstream, throttling *first* attempts too. Retry immediately only on isolated definitive refusal with a healthy alternate worker (not same hot partition); move admission upstream when refusals consume the bottleneck.
+Ten retries per 100 first attempts yield `1.10×`. Limiting retries to 10% of all attempts allows `1/0.9 ≈` `1.11×`. Success credits can still fund outage bursts.
+
+Retry immediately only after isolated definitive refusal with a healthy alternative outside the hot partition. In *SRE* (2016), [Forero Cuervo (ch. 21)](https://sre.google/sre-book/handling-overload/#handling-overload-errors-AVsjHJ) allows this one layer above large worker pools with client budgets, backend feedback and [client adaptive throttling](https://sre.google/sre-book/handling-overload/). For correlated overload [Ulrich (ch. 22)](https://sre.google/sre-book/addressing-cascading-failures/#retires) recommends exponential jitter and individual and aggregate caps. [Brooker](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) prefers one retry layer for cheap operations. When refusals consume scarce capacity, move admission upstream. [WeChat DAGOR (Zhou et al. SoCC 2018 §§4.1–4.3)](https://arxiv.org/pdf/1806.04075#page=9) feeds queue-delay admission levels upstream even for first attempts.
 
 ## Experiments and simulations
 

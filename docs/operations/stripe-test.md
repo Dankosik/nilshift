@@ -1,29 +1,29 @@
 # Run one payment against a Stripe test account
 
-Use one isolated reservation, fixed test card and automatic capture. Supply authenticated owner, unique reservation, immutable price, currency and deadline. Define release and dispute authority. Partial capture, customer actions, refunds and live credentials need separate agreements and settlement rules.
+Use a fixed test card and automatic capture for one unique reservation. Supply authenticated owner, immutable price, currency and deadline. Define release and dispute authority. Partial capture, customer actions, refunds and live credentials require separate agreements and rules.
 
 ## Assemble the roles
 
-Choose local or event settlement at database setup. Fix migration history, account and mode. Use separate database and credentials from ordinary payments. Run the migrator separately, record the approved account and verify grants before starting workers.
+Isolate database and credentials from ordinary payments. Fix account, history and settlement mode (local or events) at setup. Run the migrator separately, record approved account and verify grants before workers start.
 
-| Process | Authority and responsibility |
+| Process | Authority |
 | --- | --- |
-| Product API | Validate reservation and price. Accept payment and enqueue initial work in the winning transaction. Exclude provider credentials from API and queue. |
-| Executor | Use a restricted test key for account verification, intent creation, confirmation and inquiry. Persist binding before authorizing confirmation. |
-| Inquiry worker | Reconcile overdue or selected payments against original intents with a separate read-only test key. |
-| Signed endpoint | Give the dedicated receiver signing secrets and webhook login. Prepare verification before database access, bound requests and expose only signed HTTPS POST. Keep probes private. |
-| Notice worker | Notifications identify intents. Verify current status with a read-only test key and match local terms before settlement. |
-| Event relay | In event mode supply the Stripe relay with broker access and product publication contract. Check stream, original job and digest against payment fact before product content verification. Exclude Stripe credentials. |
+| API | Validate reservation and price. Accept and enqueue atomically on winning writes. No provider credentials in API or queue |
+| Executor | Restricted test key for account checks, creation, confirmation and inquiry. Persist binding before authorizing confirmation |
+| Inquiry | Separate read-only test key for overdue or targeted payments by original intent |
+| Signed receiver | Signing secrets and webhook login. Prepare verifier before database access. Bound signed HTTPS POST and keep probes private |
+| Notice worker | Read-only test key. Verify identified intent's current status and local terms before settlement |
+| Event relay | Broker access without Stripe credentials. Match stream, job and digest to fact before product contract verifies content |
 
 Configure a [thin event destination](https://docs.stripe.com/webhooks/migrate-snapshot-to-thin-events) on the test account itself. Subscribe to `v1.payment_intent.processing` and `v1.payment_intent.succeeded` at `POST /webhooks/stripe`. Reject snapshots and connected-account contexts. The receiver selects the payments subscription. Accept both signing secrets until old deliveries drain.
 
 ## Separate public intake from payment commands
 
-Provision new application, worker and webhook logins per migration plan. Isolate credentials per process. Webhook reads the fixed account, records receipts and conflicts and accesses only webhook jobs in the shared queue. Application creates payments without signed receipt access.
+Provision application, worker and webhook logins per plan. The application creates payments without access to signed receipts. The webhook login reads the fixed account, records receipts and conflicts and accesses only webhook jobs.
 
-For existing test databases match `paystripe_webhook` connection, schema usage and search path to the application login without memberships or payment grants. Drain the old public endpoint before migrating receipt permissions and restricting queue access. Preserve accepted work. Start the receiver with its own login, verify signed delivery and duplicate, then confirm worker completion of the original job. Suspend on failure. Roll back only to a compatible receiver. Preserve grants and reconcile gaps before resuming.
+For existing databases give `paystripe_webhook` application-equivalent connection, schema usage and search path without memberships or payment grants. Drain public intake before moving receipt rights and narrowing queue access. Preserve work. Verify signed delivery and duplicate under the dedicated intake login. Confirm workers finish the original job. Suspend on failure. Roll back only compatibly. Preserve grants and reconcile gaps before resuming.
 
-Match settlement mode across processes. Event mode requires a product encoder for the selected outcome. Deploy compatible readers before new jobs. Every eligible leader maintains reconciliation. Each process runs only its own queue. Verify workers can read bindings but cannot replace or remove them. Provision provider permissions separately. Account verification cannot prove restricted key scope.
+Match settlement mode everywhere. Event mode needs an outcome encoder. Deploy readers first. Every leader maintains reconciliation but each process executes only its queue. Verify binding reads without replacement or deletion. Provision provider permissions separately. Account verification cannot prove key scope.
 
 ## Respond to interruption
 

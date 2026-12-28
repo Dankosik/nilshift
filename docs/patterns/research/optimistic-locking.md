@@ -4,7 +4,7 @@
 
 Architectural study · 2026-12-16
 
-**At most one writer can atomically replace a revision.** Concurrent changes to different records can still break shared rules. Which changes could invalidate this decision, including new rows or rows only read?
+**An atomic check lets at most one writer replace a revision.** Changes elsewhere can still break shared rules. Include read-only rows and possible inserts when identifying conflicts.
 
 | Decision depends on | Target-only check catches | Authority needs |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Architectural study · 2026-12-16
 
 ## Single-record check and lost updates
 
-At a hypothetical venue, planners A and B read web allocation `40` (ceiling `60`, revision `7`) without locks. A proposes `+5 → 45`, B `+3 → 43`. Replicas share one commit order. A's atomic revision and ceiling checks commit `45` at revision `8`. B's `43` fits but assumes `40`, so `7 ≠ 8` rejects it. Only B's instructions can justify `48`.
+Two planners read `40` seats (limit `60`, revision `7`) unlocked. A proposes `+5 → 45`, B `+3 → 43`. Replicas order commits together. A atomically checks revision and ceiling, committing `45` at revision `8`. B fits but fails (`7 ≠ 8`). Only B's instructions can justify `48`.
 
 Without revision checks, B overwrites `45` with `43`, losing A's `+5`. Serializing writes misses B's prior read dependency (P4 / H4, [Berenson et al. 1995 §4.1](https://arxiv.org/pdf/cs/0701157#page=7)).
 
@@ -44,12 +44,12 @@ Web and box office share a `100`-seat pool (starting `40` each); authority check
 **Write skew** ([Berenson et al. §4.2 H5 & A5B](https://arxiv.org/pdf/cs/0701157#page=8); cycle in [Bernstein, Hadzilacos & Goodman 1987 preface](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/05/preface.pdf#page=2), [ch. 2 §§2.2–2.3 pp. 32–33](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/05/chapter2.pdf#page=8)): snapshot isolation blocks same-item conflicts, admits disjoint-item skew even inside one tx.
 
 * **Fixed pair:** Validate both revs with either write, or re-evaluate total excluding competing writes through commit (preliminary read races).
-* **Phantoms (changing set):** With `20` seats left, each planner opens a new channel for `15`—checking read rows misses inserts ([Bernstein et al. ch. 3 §3.7 pp. 64–66](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/05/chapter3.pdf#page=18)). Use an **event rev** returned with a coherent view and checked/bumped on every capacity/membership/allocation change (still test capacity for lone writers), or enforce the sum over all channels at commit. Narrow rules (one claim per performance + seat `12`) can use a shared unique key.
+* **Phantoms.** With `20` seats left, two planners each open a `15`-seat channel. Read-row checks miss inserts ([Bernstein et al. ch. 3 §3.7 pp. 64–66](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/05/chapter3.pdf#page=18)). Check total capacity at commit or return a coherent event revision, testing and advancing it on capacity, membership or allocation changes. Even lone writers need capacity checks. A unique performance/seat key suffices for exclusive seat `12`.
 * **Three non-stale failures:** **Read skew** ([Berenson et al. §4.2 A5A](https://arxiv.org/pdf/cs/0701157#page=9): mid-transfer read of `40/40→30/50` sees `90` vs. `80` → snapshot/read check); **changed external rule** (sales closed without editing allocation → order closure vs. acceptance); **partial commit** (two version-checked transfer writes where write 2 loses leaves a real shortfall → single atomic outcome).
 
 ### When another service owns the price
 
-Catalog owns prices; Orders owns drafts: Orders sees no draft and Catalog confirms `40` (rev `7`) → Orders prepares draft while Catalog publishes `45` (rev `8`) → Orders commits draft at `40` with Catalog uninvolved. Draft revs miss remote price edits; lookup proves price only at lookup time. Business picks binding: a Catalog quote honored through acceptance keeps `40`, whereas current-at-commit pricing needs Catalog participation/locking. Matching retries of accepted drafts return saved terms without re-pricing. Without cross-owner atomicity, workflows model commitments vs. unsettled state ([Helland CIDR 2007 p. 9](https://www.cidrdb.org/cidr2007/papers/cidr07p15.pdf#page=9)).
+Orders finds no draft. Catalog quotes `40` (revision `7`) then publishes `45` (revision `8`) before Orders commits at `40`. Draft revisions cannot detect remote price changes. Honor binding quotes through acceptance or involve Catalog in locking for commit-time prices. Matching retries recover saved terms. Without cross-owner atomicity, distinguish commitments from unsettled work ([Helland CIDR 2007 p. 9](https://www.cidrdb.org/cidr2007/papers/cidr07p15.pdf#page=9)).
 
 ## OCC, offline locks, and isolation
 
@@ -88,4 +88,4 @@ Catalog owns prices; Orders owns drafts: Orders sees no draft and Catalog confir
 
 ## When a simpler design suffices
 
-Atomic commands (“grant 3 seats if available”) need no prior read or revision. Disjoint channel quotas permit local decisions but strand seats until reallocation. Coarse locks suit rare cross-aggregate work (Gap PO). Consider local overlap, abort cost and delegation. Can individually valid proposals jointly break rules? After conflict, can the recipient prove the revised proposal preserves intent?
+“Grant 3 seats if available” needs no prior read or revision. Disjoint quotas permit local decisions but strand seats until reallocation. Coarse locks suit rare cross-aggregate work (Gap PO). Weigh overlap, abort cost and delegation. Can valid proposals jointly violate rules? Can recipients prove revised proposals preserve intent?

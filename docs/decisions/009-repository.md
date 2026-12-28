@@ -13,7 +13,6 @@ Use one ordinary Go module with automated boundaries and no custom meta-tooling.
 
 ## Consequences
 
-Check compiled dependencies in development and deployment. Keep minimal HTTP independent of storage and telemetry export, shared reads independent of cache and database drivers, and ordinary subscribers independent of jobs. Run an independent product with only selected configuration and grants.
+Check development and deployment binaries. Minimal HTTP excludes storage and telemetry export, shared reads exclude cache and database drivers and ordinary subscribers exclude jobs. Run a separate product with selected configuration and grants alone.
 
-* Repository-wide checks catch cross-package regressions reliably without brittle custom test-selection heuristics, while Markdown-only changes can take a fast documentation-lint path.
-* Green local and CI runs prove only the exercised synthetic boundaries; production artifacts, providers, and deployment rollouts remain the adopting product's responsibility ([ADR 007](007-release.md)).
+Repository-wide checks catch cross-package regressions without custom selection. Markdown-only changes can use documentation linting. Synthetic runs cover only exercised boundaries. Products verify production artifacts, providers and rollouts ([ADR 007](007-release.md)).

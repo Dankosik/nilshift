@@ -2,16 +2,16 @@
 
 Architectural study · 16 December 2026 · [Pattern catalog](../README.md)
 
-**What capacity survives saturation?** Eight dedicated checkout workers deliver no timely prices if background reads occupy all ten store slots. Bound occupancy and hold time to preserve capacity at every shared resource.
+**Reserve capacity at every bottleneck.** Eight checkout workers miss every deadline if background reads hold all ten store slots. Bound occupancy and hold time.
 
 ## Reference model
 
-Two workloads share a hypothetical `10`-slot authoritative store. See [production reports](#what-survived-in-production) separately.
+Two workloads share a hypothetical `10`-slot store (compare [production reports](#what-survived-in-production)).
 
-* Checkout sends `3` independent requests every `100 ms` (`30/s`). Each minute `>= 1,782/1,800` (`99%`) need correct prices in `<= 250 ms`. Return unavailable on expiry. Refusals, timeouts, lost replies and stale prices count as misses.
-* Preview sends `1/50 ms` (`20/s`) at lower priority. Drop refused or expired requests without deferral.
+* Checkout requires `>= 1,782/1,800` (`99%`) correct prices per minute within `<= 250 ms` at `3` independent requests every `100 ms` (`30/s`). Return unavailable on expiry. Count refusals, timeouts, lost replies and stale prices as misses.
+* Drop refused or expired low-priority previews (`1/50 ms`, `20/s`) without deferral.
 
-Count each checkout once toward the SLO, including early refusals, but every attempt against capacity ([Yanacek's goodput](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/)). Fast errors can hide failure behind low mean latency.
+Count logical checkouts including refusals for SLOs and attempts for capacity ([Yanacek's goodput](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/)). Fast errors skew mean latency.
 
 ## Where to reserve capacity
 
@@ -26,7 +26,7 @@ Path: `Caller → Fleet admission → Checkout (8 workers) / Preview (12 workers
 | Return path | Release slot; bounded buffers; caller checks deadline. | Slow readers fill buffers; caller timeout frees local state while remote work runs. |
 
 * **Normal load.** `50 ms` hold plus `<= 20 ms` overhead clears a batch in `70 ms` (`< 100 ms`). [Little's Law (`L = λW`, 1961)](https://fisherp.scripts.mit.edu/wordpress/wp-content/uploads/2015/11/ContentServer.pdf) gives mean occupancy of `30 × 0.05 = 1.5` for checkout and `20 × 0.05 = 1.0` for preview. Match population and interval in `L = λW`. Count waits for workers. Means cannot predict queues or percentiles.
-* **Unreserved store.** At `2 s` per preview, `20/s` needs `40` slots. A `20/s` cap admits all. During `0–450 ms`, `10` previews occupy all `10` slots for `2 s`, leaving `8` checkout workers idle and `0` free slots. Checkout starts at `500 ms`. Batches at `500–700 ms` fill `8` workers and queue. Priority cannot preempt previews. The first `13` batches (`500–1,700 ms`, deadlines `<= 1,950 ms`) miss `>= 39` requests (`> 18`/min).
+* **Unreserved.** At `2 s` per preview, `20/s` needs `40` slots. Rate limiting at `20/s` admits all. Over `0–450 ms`, `10` previews fill all slots for `2 s`, leaving `8` checkout workers idle. Checkout starts at `500 ms`. Batches at `500–700 ms` fill workers and queue. Priority cannot preempt previews. First `13` batches (`500–1,700 ms`, deadlines `<= 1,950 ms`) miss `>= 39` requests (`> 18`/min).
 * **Reserved store.** With `4` checkout and `6` preview slots, reject the 7th preview immediately. Checkout meets `30/s` within `<= 70 ms` (ceiling `4/0.05 = 80 reads/s`). Preview caps at `6/2 = 3 reads/s` (`>= 17/20` shed). One exclusive preview price lock still reduces all `4` checkout slots to `0` throughput.
 * **Pooling.** [Smith & Whitt (1981, pp. 40–41)](https://www.columbia.edu/~ww2040/ResourceSharingBobSmith1980.pdf#page=2) show lower aggregate loss and mean wait for Poisson arrivals, identical exponential service and no class deadlines. Their [p. 52 counterexample](https://www.columbia.edu/~ww2040/ResourceSharingBobSmith1980.pdf#page=14) shows rare long jobs can make pooled waits diverge while isolated waits stay bounded. Bypassing queued previews ([Brooker (2025)](https://brooker.co.za/blog/2025/03/25/two-queues.html)) cannot free `10` occupied slots.
 
@@ -44,14 +44,14 @@ Floor = usable slots minus competitors' combined max occupancy (incl. retries, h
 
 ## Scaling, failover, and recovery
 
-* **Caller scaling:** `4` replicas × `3` local previews = `12 > 10` slots → checkout floor `0`. Enforce `6` at store or apportion (`8 × 1 > 6`; `0` strands traffic); count rolling generations, fan-out, and post-timeout work. CPU autoscalers invert under wait stalls: in [Slack's Jan 2021 outage](https://slack.engineering/slacks-outage-on-january-4th-2021/) (Nolan), network delays stalled workers, CPU fell, and autoscaling removed web capacity (Slack also tracked worker use—watch offered work, refusals, active waits, completions).
+* **Scaling.** `4` replicas × `3` previews = `12 > 10`, leaving checkout `0`. Cap at `6` centrally or apportion (`8 × 1 > 6`, zero strands traffic). Include rollout overlap, fan-out and late work. Network stalls in [Slack's Jan 2021 outage](https://slack.engineering/slacks-outage-on-january-4th-2021/) (Nolan) lowered CPU, triggering scale-down. Slack also tracked worker use. Watch demand, refusals, active waits and completions.
 * **Failover:** Moving both classes to a `6`-slot survivor leaves `<= 2` preview slots (incl. active) for `4` checkout slots; halt previews until drained (immediate safety requires pre-reserved capacity). Verify failover route, cold-store capacity, and control plane; avoid exporting overload.
 
 ### A faster store can overload its neighbors
 
-Under the `6`-slot preview cap, restoring hold `2 s → 50 ms` jumps ideal preview throughput **`3 → 120 reads/s`**. Unqueued discarded previews stay at `20/s`, but deferred/synchronized clients holding `6` slots full spike CPU, bandwidth, cache, and pre-gate work—pace starts alongside occupancy. Owed backlogs drain only on spare capacity (`30 − 20 = 10/s` clears [600 items in 60 s](retry-with-backoff.md#can-the-queue-drain); `20/s` = zero progress).
+With `6` slots, recovery from `2 s → 50 ms` raises potential throughput from `3 → 120 reads/s`. Discarded previews sustain `20/s`. Pace deferred or synchronized starts to protect CPU, bandwidth, cache and pre-admission work. Only spare capacity drains backlog (`30 − 20 = 10/s` clears [600 items in 60 s](retry-with-backoff.md#can-the-queue-drain), `20/s` stalls).
 
-Short faults lock into metastable feedback ([Bronson et al., HotOS 2021](https://sigops.org/s/conferences/hotos/2021/papers/hotos21-s11-bronson.pdf); [Huang et al., OSDI 2022, pp. 75–76](https://www.usenix.org/system/files/osdi22-huang-lexiang.pdf#page=4): direct shedding in `>55%` of `22` selected incidents—recovery sample only; cache-eviction feedback in [`cache-aside.md`](cache-aside.md), dropping traffic in [`retry-with-backoff.md`](retry-with-backoff.md) / [SRE ch. 22](https://sre.google/sre-book/addressing-cascading-failures/#drop-traffic)). Ramp background traffic in steps watching timely checkouts, oldest wait/class, post-expiry reads, cache refill, and lock waits (shrinking queues can mean abandonment); revert if checkouts slip or waits grow.
+Short faults can sustain overload ([Bronson et al., HotOS 2021](https://sigops.org/s/conferences/hotos/2021/papers/hotos21-s11-bronson.pdf)). [Huang et al., OSDI 2022, pp. 75–76](https://www.usenix.org/system/files/osdi22-huang-lexiang.pdf#page=4) report direct shedding in `>55%` of `22` selected recovery cases. See [`cache-aside.md`](cache-aside.md) for eviction feedback and [`retry-with-backoff.md`](retry-with-backoff.md) / [SRE ch. 22](https://sre.google/sre-book/addressing-cascading-failures/#drop-traffic) for shedding. Ramp gradually. Track timely checkouts, oldest waits per class, expired reads, refills and locks. Shrinking queues may reflect abandonment. Reverse on slower checkouts or rising waits.
 
 ## Design trade-offs
 

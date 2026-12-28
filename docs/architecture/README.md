@@ -2,18 +2,18 @@
 
 [Building a service](../building-a-service.md) · [Product vision](../vision.md) · [Conditional editing](conditional-editing.md) · [Messaging](messaging.md) · [Technology stack](../technology.md) · [Decisions](../decisions/README.md)
 
-Copy the platform once ([ADR 003](../decisions/003-distribution.md)). Each executable imports only what it uses. Start with one binary when one database and local jobs suffice. Split services from day one if ownership, failure isolation or independent releases require a network boundary.
+Copy once ([ADR 003](../decisions/003-distribution.md)) and import per binary. Start with one database and local jobs or split immediately for ownership, isolation or independent releases.
 
 ## Four layers of ownership
 
 | Layer | Owns | Delegates |
 | --- | --- | --- |
-| Business services | Use cases, data schema, transaction boundaries, permissions, OpenAPI/Protobuf contracts, freshness rules, event meaning | Transport plumbing, pool lifecycle, scheduling mechanics, signal redaction |
-| Assembly chassis (Layer 2) | Opinionated process runners (API, worker, relay, subscriber, migrator) and cross-brick workflow orchestrators (atomic enqueue, receipt-based replay election, deduplication, transactional redrive, route policy guards) | Business rules, payload schemas, custom non-standard flows, operational remediation |
-| Standard bricks (Layer 1) | Independent fail-closed primitives over stdlib and mature libraries (HTTP and gRPC serving, auth trust, strict exact-case config, standard OTel and redacted logging, specialist database/cache/broker/SaaS clients) | Cross-brick assembly, product policy, deployment credentials |
-| Backend delivery | Contract generation, static/boundary checks, tests, container build inputs, portable observability definitions | Provisioning, hosting, secrets, backups, rollouts, paging |
+| Service | Use cases, schema, transactions, permissions, OpenAPI/Protobuf, freshness and event meaning | Transport, pools, scheduling and redaction |
+| Layer 2 | API, worker, relay, subscriber and migration runners. Atomic enqueue, receipt election, deduplication, redrive and route guards | Business policy, payloads, custom flows and repairs |
+| Layer 1 | Independent fail-closed HTTP/gRPC, trust, exact-case configuration, OTel, redaction and database/cache/broker/SaaS clients over stdlib and mature libraries | Assembly, policy and credentials |
+| Backend delivery | Generation, static and boundary checks, tests, build inputs and portable diagnostics | Provisioning, hosting, secrets, backups, rollout and paging |
 
-Layer 2 composes Layer 1. Layer 1 never imports Layer 2. Custom services and routes may call Layer 1 directly. Unused capabilities add no startup or credential requirements. Stateless HTTP needs no database, cache or broker. Local database jobs need no broker.
+Layer 2 imports Layer 1, never the reverse. Custom routes may use Layer 1 directly. Stateless HTTP starts without database, cache or broker credentials. Local jobs require no broker.
 
 ## Conceptual service layout
 
@@ -30,11 +30,11 @@ Separate generated bindings from handwritten code. Inject only required dependen
 
 ## Synchronous boundaries and partial degradation
 
-* Use OpenAPI-first HTTP REST externally and Protobuf unary gRPC over mTLS across service boundaries. Separate workload and user identities. Exchange audience-scoped tokens explicitly when acting for users ([ADR 004](../decisions/004-contracts.md)).
-* **Lookup before peer, peer outside transaction:** On idempotent writes, check authorization and existing saved decisions locally before calling downstream peers. Keep remote calls outside database transactions so peer latency never holds database locks or pool slots.
-* Reserve persistence and response time before outbound calls. Parallelize independent reads and cancel siblings on mandatory failure ([ADR 012](../decisions/012-runtime.md)).
-* Only independent displays or previews may explicitly omit optional data. Never substitute zero or stale values for prices, permissions or identities. Surface required dependency failures.
-* Liveness bypasses admission and authentication. Readiness checks open admission and required operations. Exclude optional caches and collectors. Avoid route-wide breakers blocking local replay during outages.
+* Use OpenAPI REST externally and Protobuf unary mTLS gRPC between services. Separate workloads from users through explicit audience-scoped token exchange ([ADR 004](../decisions/004-contracts.md)).
+* Authorize and check saved decisions before peer calls. Release locks and pool slots before network waits.
+* Reserve persistence and reply time. Parallelize independent reads and cancel siblings on mandatory failure ([ADR 012](../decisions/012-runtime.md)).
+* Only independent previews or displays may explicitly omit optional data. Surface required failures. Never substitute stale or zero prices, permissions or identities.
+* Liveness bypasses admission and authentication. Readiness checks admission and required operations only. Exclude optional caches and collectors. Keep local replay outside route-wide breakers.
 
 ## Data and cache boundaries
 
@@ -47,4 +47,4 @@ Separate generated bindings from handwritten code. Inject only required dependen
 
 ## Complete means usable
 
-Every adopted capability ships with explicit configuration bounds, least-privilege roles, redacted diagnostics, ordered shutdown, and a named recovery path. No specific cloud provider, Kubernetes distribution, or service mesh is required.
+Ship bounded configuration, least privilege, redacted diagnostics, ordered shutdown and explicit recovery without requiring a specific cloud, Kubernetes distribution or mesh.

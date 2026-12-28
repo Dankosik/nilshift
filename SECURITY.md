@@ -2,7 +2,7 @@
 
 [Operations](docs/operations/README.md) · [Backend handoff](docs/operations/release.md)
 
-Reference services use synthetic data and identities. No production identity provider, trust root or credential ships here. Exclude fixtures, synthetic credentials and fault controls from production builds. Restrict anonymous development to isolated loopback. Never expose it through proxies or network interfaces.
+Examples use synthetic identities and data. Supply production identity providers, trust roots and credentials separately. Exclude fixtures, synthetic credentials and fault controls from production. Keep anonymous development on isolated loopback without proxy or network exposure.
 
 ## Before accepting real traffic
 
@@ -17,11 +17,13 @@ Products and infrastructure owners manage domains, certificates, secrets, identi
 
 ## Risk acceptance and incident response
 
-Independently review workflow, build input, tool pin and scanner configuration changes. Passing checks never authorizes deployment. Record unresolved exposures with owner, mitigation and expiry in the product release decision.
+Independently review workflows, build inputs, tool pins and scanner changes. Checks never authorize deployment. Record owner, mitigation and expiry for unresolved release risks.
 
-* **Suspected leak.** Stop promotion, privately notify the owner, revoke and rotate credentials. Audit git history, logs and artifacts. File deletion leaves history exposed. Keep raw values out of tickets and reports.
-* **Published artifact advisory.** Freeze promotion, identify affected deployed digests, privately notify owners, assess reachability and ship a verified rollback or patch digest.
-* **Compromised tooling.** Isolate the builder, rotate affected access and verify again on a clean trusted runner before resuming releases.
+Stop promotion on suspected compromise.
+
+* **Leaks.** Notify owners privately. Revoke and rotate credentials. Audit logs, artifacts and git history, where deleted secrets remain. Never report raw values.
+* **Artifact advisories.** Freeze promotion, identify deployed digests, notify owners privately, assess reachability and verify rollback or patched digest before shipping.
+* **Tooling.** Isolate builders, rotate affected access and reverify on trusted clean runners before resuming.
 
 ## Reporting
 

@@ -2,19 +2,19 @@
 
 [Architecture](README.md) · [ADR 005](../decisions/005-delivery-profile.md) · [Operations](../operations/README.md) · [Independent restore](../operations/restore.md)
 
-Use the smallest delivery mechanism that enforces the required business promise. Services never import one another's internals, read each other's tables, or inherit broker dependencies they do not use.
+Choose the smallest sufficient delivery mechanism. Never import peers' internals, access their tables or link unused brokers.
 
 ## Choose one local promise at a time
 
-| Need | Mechanism | Required infrastructure |
+| Promise | Mechanism | Requires |
 | --- | --- | --- |
-| Harmless periodic poll where missed ticks do not matter | In-process post-completion timer loop | Process only |
-| Repeatable maintenance over current state | River periodic scan or an external scheduler | Existing store |
-| Durable local background task or delayed deadline | Transactional job queue (River) in the owning service's database | PostgreSQL |
-| Mandatory work for every elapsed period | Durable completion record per business key and period, with catch-up scans | PostgreSQL |
-| Required cross-service event after a write | Transactional outbox job committed with state, published by a separate relay | API: PostgreSQL; relay: PostgreSQL + JetStream |
-| Independent cross-service reaction | Durable pull subscription + transactional inbox ledger | JetStream + subscriber PostgreSQL |
-| Mandatory downstream follow-up from a consumer | Enqueue next job or outbox obligation inside the inbox effect transaction | Add River (+ relay if publishing) in the subscriber |
+| Skippable poll | Timer after completion | Process |
+| Repeatable maintenance | River scan or external scheduler | Existing store |
+| Durable or delayed work | Local transactional River job | PostgreSQL |
+| Every period | Completion per business key and period plus catch-up scan | PostgreSQL |
+| Required event | Outbox job committed with state | PostgreSQL plus JetStream for the relay |
+| Independent reaction | Durable pull and transactional inbox | JetStream and subscriber PostgreSQL |
+| Mandatory follow-up | Enqueue inside inbox transaction | Subscriber River and relay if publishing |
 
 ```mermaid
 flowchart LR
@@ -33,85 +33,81 @@ flowchart LR
 
 ## Starting a worker
 
-Give each database profile one shared description of its job kinds, queues and schedules. Each process can declare the plan before or after registering its local handlers. A matching declaration and handler describe one job. Each queue has one concurrency limit per process, and each scheduled kind has one schedule. Treat the assembled registry as immutable during execution.
+Share one plan per database profile. Register it before or after local handlers. Matching declarations and handlers describe one job. Set one concurrency limit per process queue and one schedule per periodic kind. Freeze the registry during execution.
 
-Every leader needs retained argument and alias decoders and periodic enqueue rights. Pollers need every handler for their queue. Validate the plan against River configuration before connecting. Test each potential leader on empty and restored schemas. Startup cannot detect future kinds omitted by all processes.
-
-Validate settings and prepare credentials before PostgreSQL. Under one startup deadline check application grants, assemble the registry and start River. Relays check worker role before broker connection. Never pass startup context to handlers. Register required access checks and cleanup at assembly. Borrowers release clients they open and leave pools to callers. Conflicting shutdown budgets prevent startup. Include soft stop in drain and allow separate cleanup time. On drain expiry keep dependencies open until exit.
-
-For short local changes, lock the current attempt and commit the business change and job completion together. If the commit reply is lost, release the connection before checking the completed attempt and the product's durable evidence. An inconclusive read leaves the outcome uncertain. Longer operations and external effects need their own rules for ownership and reconciliation.
+* **Leaders** need retained kind, argument and alias decoders plus periodic enqueue rights. Pollers need every handler for their queues. Check River configuration before connecting. Test potential leaders on empty and restored schemas. Startup cannot detect universally omitted future kinds.
+* **Startup.** Validate settings and prepare credentials before PostgreSQL. Under one deadline check grants, assemble and start River. Relays check worker role before connecting to brokers. Keep startup context out of handlers.
+* **Ownership.** Register access checks and cleanup at assembly. Borrowers close their clients but leave pools to callers. Reject conflicting shutdown budgets. Include soft stop in drain and budget cleanup separately. On drain expiry keep dependencies until exit.
+* **Local writes.** Lock current attempt and commit short changes with job completion. After lost replies release the connection before checking both records. Inconclusive reads preserve uncertainty. Define separate ownership and reconciliation for long or external work.
 
 ## Scheduling and downtime
 
-* **Repeatable maintenance.** River schedules live in leader memory. Share one schedule and enqueue rights across all eligible schema leaders including relays. Only assigned workers poll. Leadership changes trigger scans. Outstanding scans coalesce and ticks can disappear. Prune expired browser sessions in batches and retry locked rows next pass. Without River use an external scheduler with bounded deadline.
-* **One deadline.** Commit a delayed job with the business change. On execution check the current status, revision and deadline. Extending a draft schedules a successor in the same transaction so the old job can safely finish without expiring the draft.
-* **Every period.** The product defines the calendar and the first period owed. On each scan find due periods without a completion record, including those missed during downtime. Commit each effect or durable follow-up with a unique record for that business key and period. Bound the batch and continue on subsequent scans.
+* **Maintenance.** River keeps schedules in leader memory. Include relays in the shared plan. Only assigned workers poll. Leadership triggers fresh scans. Pending scans coalesce and ticks can vanish. Prune expired sessions in batches and revisit locked rows. External schedulers also need deadlines.
+* **Deadline.** Save delayed jobs with state. Check current status, revision and expiry at execution. Each draft extension atomically schedules a successor so stale checks can finish harmlessly.
+* **Every period.** Define calendar and first obligation. Scan missing completions in bounded batches through downtime gaps. Commit each effect or follow-up with a unique business key and period.
 
 ## Distinct identities
 
-Keep operational identities separate so retries, redeliveries, and repairs never conflate distinct facts:
-
-| Identity | Scope | Stability rule |
-| --- | --- | --- |
-| Idempotency key | One caller intent within an authorized operation | Reused across retries and uncertain commits; never reused for different intent. |
-| Business entity ID | One domain record | Stable across edits and multiple emitted events. |
-| Event ID | One accepted domain occurrence | Allocated once (UUIDv7) and preserved verbatim across retries, redeliveries, and redrives. |
-| Job ID / attempt | Queue row vs. single execution | Job ID stays stable across retries; attempt changes on every claim. |
-| Stream sequence & generation | Physical position in one broker stream generation | May change on republication, stream recreation, or restore; never used alone as business identity. |
-| Logical consumer | One subscriber's business effect | Stable across compatible releases and recovery; renaming opens a new subscription history. |
-| External provider key / ref | One remote side effect (payment, email) | Reused across safe retries and inquiries until reconciled. |
-| Trace ID / causation ID | Diagnostic correlation vs. causal link | Trace ID may change across retries (linked via span links); causation ID points to the causing event ID. |
+| Identity | Stability rule |
+| --- | --- |
+| Idempotency key | One authorized intent across retries and uncertain commits |
+| Entity ID | One record across edits and events |
+| Event ID | One UUIDv7 per occurrence through retry, redelivery and redrive |
+| Job / attempt | Stable queue row, new attempt per claim |
+| Stream generation and sequence | Physical position may change on republication, recreation or restore. Never sufficient business identity |
+| Logical consumer | One effect across compatible releases and recovery. Renaming resets subscription history |
+| Provider key or reference | One remote effect through safe retries and inquiries until reconciliation |
+| Trace / causation | Retries may link fresh traces. Causation identifies the triggering event |
 
 ## Publication policy
 
-Commit one Protobuf envelope per occurrence. Its versioned subject matches the broker subject and identifies the contract. Include event and entity IDs, occurrence time, optional revision and causal link, and original payload. Credentials and subject permissions establish publisher authority. Relays deduplicate at the broker by event ID.
+Commit one Protobuf envelope per occurrence. Its versioned subject identifies the contract and must match the broker subject. Include event and entity IDs, time, optional revision and causation and original payload. Standard routes fix destination and allocate IDs at recording. Explicitly encode existing IDs in the same format.
 
-Run the relay as a River worker with its own broker credentials. Every relay must validate the destination and contract before sending. The service decides what additional evidence is required.
+A separate River relay publishes under its own subject permissions and credentials. Deduplicate by event ID. Verify destination, contract and product evidence before sending.
 
-* **Informational events.** Invitations checks the configured route and the invitation identity in the payload. This detects a mismatched message but cannot establish that the sending decision survived a restore. Pause publication until the owner reconciles original commands and downstream effects.
-* **Authoritative events.** Orders and Payments store event ID, job ID and full serialized event digest with each decision. Verify reference and permitted stream before sending. Reject replacement jobs even with identical bytes. Payments also matches decoded outcomes against facts. Store the chosen destination for multi-stream contracts.
+* **Informational.** Invitations checks route and invitation ID. This detects mismatch but cannot prove post-restore continuity. Pause until original commands and downstream effects reconcile.
+* **Authoritative.** Orders and Payments bind event ID, job ID, full envelope digest and any variable destination to the decision. Verify permitted stream and reject replacement jobs even with identical bytes. Payments also compares decoded outcomes with recorded facts.
 
-Missing or contradictory evidence stops publication and retains jobs for investigation. Bound retries on read failure. Cancellation prevents dispatch only before sending. After lost replies retry the original job with unchanged bytes and identity. Require intended stream acknowledgement with positive sequence for success.
-
-Standard routes pair a typed contract with one destination and assign IDs at recording. For existing IDs use explicit encoding and transactional recording with the same envelope format. Decode retained payloads for comparison but send original bytes. Stop invalid or unsupported contracts. Custom verifiers must distinguish missing or contradictory evidence from storage outages.
+Stop invalid or unsupported contracts. Retain missing or contradictory evidence cases for investigation. Distinguish temporary read errors and bound retries. Cancellation prevents sending only before dispatch. Retry lost replies under original identity and bytes. Require intended stream ACK with positive sequence.
 
 ## Verify delivery before enabling writers
 
-Use the provisioning identity to inspect the effective stream and durable consumer after creation or a configuration change. Pass both to the shared delivery check with the expected stream, filter, durable name and subscriber time budget. Runtime subscribers check their own consumer settings at bind time. Publishers and subscribers need no stream administration rights.
+After provisioning or changes, inspect effective streams and durables as administrator. Run shared checks against expected stream, filter, durable name and subscriber budget. Subscribers recheck at bind. Neither runtime role needs administration.
 
-Use file-backed limits streams with publish acknowledgements and finite message sizes. Deployment rejects maxima reaching either local pull budget or broker request cap. Allow for metadata. Send the largest supported message through the actual route with full headers and subject. Configuration alone cannot prove fit, routing, permissions or compatibility of retained messages after reductions.
+Use file-backed limits streams with publish ACKs. Require a finite maximum strictly below both pull and broker request caps. Allow metadata. Set storage, retention, discard, replication and retry limits from recovery requirements.
 
-Set the storage and retention limits, discard policy, replication and retry horizons from the product's recovery promise. Test a publication under the relay identity and a committed effect under each required subscriber identity before enabling traffic. Connection readiness alone does not establish that delivery works.
+Send the largest supported payload with full subject and headers as relay. Verify commits as each required subscriber. Retest retained messages after limit reductions. Configuration and connectivity alone cannot prove delivery.
 
 ## Core delivery invariants
 
-* **Keep external calls outside database transactions.** Perform initial authorization, receipt lookup and external reads before opening the write transaction. Recheck mutable permissions in the owning database inside the transaction. Commit business state, idempotency receipt and durable job or outbox record atomically. Publish to the broker and call external providers outside SQL transactions.
-* **Immutable publication bytes.** Serialize once in the deciding transaction. Store the target stream, event ID and original envelope in the job. Always send those bytes, including after a lost acknowledgement. Protobuf reserialization can change the bytes even when fields compare equal.
-* **Publication identity.** Hash the complete original envelope. A change to the subject, occurrence time, entity, revision, causal link or payload under the same ID is a conflict. Transport headers and tracing belong to the attempt. Carry the initiating trace through job metadata and derive a fresh outgoing trace context from the active attempt. Ignore malformed tracing data.
-* **Process command separation:** Producer APIs never link broker clients or hold broker credentials; local workers run their own queues without broker access; migration DDL stays in a separate release command. Every eligible River maintenance leader in a database must recognize all retained job kinds and disable automatic deletion of finalized jobs.
-* **Transactional inbox before ACK:** Consumers insert the deduplication receipt keyed by `(logical consumer, event ID)` together with the local mutation and any mandatory follow-up job inside one database transaction, acknowledging the broker only after commit succeeds. Identical redeliveries re-acknowledge without repeating effects; conflicting content under the same event ID is quarantined without overwriting the committed winner.
-* **External effects.** Provider calls inside SQL risk charges or mail surviving rollback. Commit intent, stable provider key and job. Call outside SQL and persist the reference. Commit verified terminal outcome with follow-up events. After lost replies inquire by original reference and hold dependent state such as inventory until verification.
+* **Transaction.** Authorize, check receipts and perform external reads first. Recheck mutable permissions in SQL. Commit state, receipt and job or outbox together. Keep network calls outside.
+* **Bytes.** Store stream, ID and once-encoded envelope in the job. Always send original bytes. Reserialization can change them. Hash the entire envelope. Any changed field under one ID conflicts.
+* **Tracing.** Transport headers belong to attempts. Carry initiating trace in job metadata, ignore malformed traces and derive outgoing context from the active attempt.
+* **Isolation.** Keep APIs free of broker clients and credentials, local workers free of broker access and DDL in release commands. Disable automatic finalized-job deletion on all leaders.
+* **Inbox.** Atomically commit `(logical consumer, event ID)`, effect and required jobs before ACK. Re-acknowledge identical copies without repeating work. Quarantine conflicts and preserve winners.
+* **Providers.** To avoid effects surviving rollback, commit intent, stable key and job first. Call externally and save the reference. Commit verified outcome and follow-ups together. On reply loss hold dependent state and inquire by original reference.
 
 ## Ordering and mixed-release evolution
 
-Concurrent publishers, retries and recovery can deliver revisions in any order. Decide which facts the product needs before choosing the write.
+Concurrency, retries and recovery can reorder revisions. Choose by required facts.
 
-For a [cached display](../decisions/008-cache.md), commit the projection and receipt together. Acknowledge independently of the cache and let old copies expire. A read that must include a particular revision bypasses both sharing and caching. Verify the local projection has reached that revision or consult the owner directly. Reading the subscriber database alone cannot rule out delivery lag.
+* **Append-only.** Apply each verified occurrence once. Independent increments commute with stable IDs. Compare sums with authoritative totals or history for completeness.
+* **Latest state.** Accept complete snapshots conditionally by version. Record receipts for older arrivals without updating state. Projection compares original payload independently of occurrence ID and time. Reject contradictions at current revision or changed products on newer snapshots. Skip intermediate history and per-revision publication.
+* **Sequential.** Enforce transitions transactionally. Recover gaps from authoritative history and define what can proceed meanwhile. Serial delivery cannot repair reversed publication. Subscribers supply no gap buffer or catch-up.
 
-* **Append-only consumers** record each verified occurrence once. Independent increments commute when every occurrence has a stable identity. A sum covers the received facts only. Compare against an authoritative total or history to establish completeness.
-* **Latest-state views** accept complete snapshots without waiting for predecessors. Check version in the write. Record older receipts without changing state. Projection compares original payload independently of occurrence ID and time. Reject contradictory payloads at current revision and product changes on newer snapshots. Keep no intermediate history or per-revision publication.
-* **Sequential state machines** enforce legal transitions in the product transaction. If a missing step is essential, arrange recovery from an authoritative history and define what can progress while waiting. Serial broker delivery cannot repair reversed publication order. The shared subscriber provides no gap buffer or background catch-up.
-* **Expand-first rollouts:** Apply additive database migrations first, deploy compatible subscribers and all eligible maintenance leaders next, enable writers of new formats only after readers can handle both old and new shapes, and retire old decoders only after backlog, rollback, quarantine, and backup-restore horizons close.
+For a [cached display](../decisions/008-cache.md) commit projection and receipt together. ACK independently and let copies expire. For a required revision bypass sharing and caching. Verify subscriber progress or query the owner.
+
+Expand schemas, then deploy subscribers and leaders reading both formats before new writers. Retain decoders through backlog, rollback, quarantine and restore windows.
 
 ## Quarantine, lost final delivery, and transactional redrive
 
-* **Broker retries.** Temporary failures and uncertain commits leave the message unacknowledged. Log these outcomes separately. JetStream measures its retry interval from delivery, so slow work leaves less time before another attempt. Size the acknowledgement deadline for the entire handler budget. A lost acknowledgement can cause another delivery after commit.
-* **Quarantine.** When storage permits, capture invalid, unsupported, conflicting or exhausted deliveries. Store original subject, complete bytes and reason before terminal signalling. Repeat captures at identical consumer, stream, generation and sequence must match. Never change reasons or reopen closed cases. Sending a terminal signal cannot prove broker receipt.
-* **Lost final delivery.** After a crash or uncertain final commit, both receipt and case may be missing. Compare stream history with producer obligations, receipts and open cases. Counters and advisories cannot prove completion. Supply verified originals and historical coordinates to the affected handler. Capture checks contract and receipt and returns open case identity. Check decisions for existing receipts. Capture cannot replace originals, reopen cases or authorize replay.
-* **Transactional redrive.** Lock the open case and check the original. Reuse decoder and receipt insert. Only winners apply effects. Verify original identity, receipt and registered evidence before closing in the same transaction. Pending mail needs runnable work and reservations need matching decisions. Roll back any error even in caller-supplied transactions.
-* **Scope of a decision.** Discarding closes that case to manual replay. An ordinary delivery can still arrive. Record any permanent prohibition in the product state that guards the action. If stores have diverged, follow [independent restore](../operations/restore.md) before replay.
+* **Retry.** Log temporary failures and uncertain commits separately. Leave both unacknowledged. JetStream starts timing at delivery. Allow the full handler and commit budget. Lost ACKs can redeliver committed work.
+* **Quarantine.** When storage permits save invalid, unsupported, conflicting or exhausted deliveries before terminal signalling. Preserve subject, complete bytes and reason per consumer, stream, generation and sequence. Recapture must match and cannot reopen cases. Terminal signals cannot prove receipt.
+* **Final loss.** Crash or uncertainty may leave neither receipt nor case. Compare producer obligations, stream history, receipts and open cases. Counters and advisories cannot prove completion. Supply verified originals and historical coordinates to the affected handler. Capture checks contract and receipt and returns open case identity without authorizing replay. Verify decisions behind existing receipts.
+* **Redrive.** Lock open case, check original and reuse decoder and receipt election. Only winners apply effects. Verify identity, receipt and registered evidence (runnable pending mail or matching reservation decision) before atomic closure. Roll back on any error even in caller transactions.
+* **Discard.** Closes only manual replay. Guard permanent prohibitions in product state against live deliveries. Resolve divergent histories through [independent restore](../operations/restore.md) before replay.
 
-Provision a persistent explicit-acknowledgement pull consumer over all retained history with one matching filter, complete messages and no inactivity expiry. Pull one message at a time. Fit the largest within local byte and broker request limits. Set fleet-wide pending acknowledgement limits, finite deliveries and acknowledgement windows covering handlers and commits. Compare binding errors to deployment settings before changing durables.
+Provision persistent explicit-ACK pull consumers over full retained history with one matching filter, complete messages and no inactivity expiry. Pull singly. Set fleet pending limits and finite deliveries. Check deployment settings before changing durables on binding errors.
 
 ## Capacity, retention, and lifecycle
 
@@ -120,24 +116,24 @@ Provision a persistent explicit-acknowledgement pull consumer over all retained 
 
 ### When can evidence expire?
 
-**Add delays along each path** from its own start. Keep evidence through the latest absolute deadline, allowing for in-flight commits and clock skew. Include outages, publication retries, subscriber backlog, investigation and redrive. Each restore can revive jobs. Include last permitted restore date, recovery time, remaining delivery and subsequent restores. Unbounded paths preclude automatic age-based deletion.
+**Sum delays per path, then take the latest absolute deadline.** Include skew, in-flight commits, outages, publication retries, subscriber backlog, investigation and redrive. Each permitted restore can revive work. Include recovery time, remaining delivery and further restores. Unbounded paths preclude automatic age-based deletion.
 
-| Evidence | Before cleanup |
+| Evidence | Retain through |
 | --- | --- |
-| Request receipt | Cover the last permitted client retry, including offline clients and in-flight requests. Preserve the saved result and intent comparison through recovery. Recheck current permissions on replay. |
-| Jobs and outbox | Keep cancelled and discarded jobs. Delete completed jobs only under a product-approved cutoff. A broker acknowledgement proves acceptance. Retain the publication, binding and acknowledgement through every subscriber's recovery horizon. A digest alone cannot reconstruct the original bytes. |
-| Broker history | Allow for the slowest required subscriber, missed final deliveries, investigation and capture for repair. Check age, byte and message limits and the discard policy separately from the publication deduplication window. |
-| Inbox and quarantine | Keep the consumer's event identity and content comparison through the last possible duplicate, including lost ACKs, redrives and restores. Keep original quarantine data until resolution and any required investigation finish. |
-| Provider intent and outcome | Keep the original reference, request parameters needed for comparison and decision through reconciliation. The provider's duplicate protection may expire sooner. After an uncertain attempt, retry only within the guaranteed window with the same key and parameters. Otherwise reconcile. A restore cannot restart that window. |
+| Receipt, result and intent comparison | Last permitted retry including offline clients and in-flight requests. Reauthorize replay |
+| Jobs | Preserve cancelled and discarded jobs. Require approved cutoffs for completed work |
+| Publication, binding and ACK | Every subscriber's recovery horizon. ACK proves acceptance only. Digests cannot reconstruct bytes |
+| Stream | Slowest subscriber, missed final deliveries, investigation and capture. Check age, bytes, message count and discard independently of deduplication |
+| Inbox identity and comparison | Last duplicate including lost ACKs, redrives and restores |
+| Quarantine originals | Resolution and investigation |
+| Provider reference, parameters and decision | Reconciliation. Retry uncertainty only under identical key and parameters within guaranteed protection. Restore never renews it |
 
-**Invitation resends.** Only local mail extends Invitations with resend. Require the original creator's current read and invite rights and invitation access. Reserve one slot per new request and commit a separate delivery with receipt. Replay recovers acceptance without another slot. Workers check the invitation before preparation and preserve delivery identity through recovery.
+Only local Invitations mail supports resend. Require creator read, invite and invitation access. Commit a fresh resend slot, delivery and receipt together. Replay spends no slot. Workers recheck invitation before preparation and preserve delivery identity.
 
-**Late requests.** Only receipts link Invitations keys to creation or resend decisions. Losing receipts lets identical authorized retries create invitations or jobs again. Expire receipts only with durable uniqueness or explicit acceptance of fresh execution beyond a published window. Reject expired keys via scoped markers or verifiable expiry. After expiry or on uncertain windows stop retries and reconcile.
+Receipts alone link keys to Invitations decisions. Loss permits duplicate creation or mail. Expire only with durable uniqueness or explicit acceptance of fresh execution after a published window. Reject expired keys using scoped markers or verifiable expiry. Reconcile after expiry or on uncertainty.
 
-**Personal data.** Include receipt contents, quarantined bytes and backups in the product's access and erasure policy. If personal data must expire sooner, minimize what is stored and preserve only permitted evidence. Shorten the replay promise if the necessary evidence cannot be retained.
-
-**Reader lifetime.** Keep decoders for saved intents, replies, jobs and events until the last supported recovery path closes. An empty live queue says nothing about older formats in quarantine or backups.
+Cover receipts, quarantine and backups in access and erasure policies. Minimize personal data and shorten replay if evidence cannot be retained. Retain intent, reply, job and event decoders through final recovery, including quarantine and backups even after queues empty.
 
 ## Non-promises
 
-This architecture does not guarantee cross-store exactly-once transactions, global message ordering, exact wall-clock delayed execution, infinite retention, automatic convergence of independently restored stores, or rollback across incompatible schema writes. Timeouts end waits only—they never prove whether a commit, publish, or external provider call succeeded.
+No cross-store exactly-once, global ordering, exact scheduling, infinite retention, automatic convergence after independent restores or rollback after incompatible writes. Timeouts cannot establish commit, publication or provider outcomes.

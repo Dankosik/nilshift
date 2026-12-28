@@ -2,15 +2,15 @@
 
 [Operations overview](README.md) · [Messaging architecture](../architecture/messaging.md) · [Release handoff](release.md)
 
-Use this procedure when databases, streams or durable consumers may have diverged or rolled back independently. Databases, JetStream and providers cannot converge automatically. The incident lead coordinates cutover. Service owners verify durable state. Keep affected traffic closed for any surviving event without a verified decision, unknown external effect or unexplained gap.
+When databases, JetStream or durable consumers may have rolled back or diverged, the incident lead coordinates cutover. Histories cannot converge automatically. Service owners verify durable state including provider effects. Keep affected traffic closed through unexplained gaps, unknown effects and surviving events without verified decisions.
 
 ## Pause new exports during a rollout
 
-Apply additive migrations first. Before opening admission, verify that every worker eligible for leadership understands all retained job kinds, including completed work, and runs reconciliation. Keep a compatible reader and worker available if an older build cannot start. Fix forward without deleting history.
+Expand first. Verify every potential leader handles retained kinds including completed jobs and runs reconciliation. Keep compatible readers and workers. Repair forward without deleting history.
 
-Route to a compatible API refusing new exports. Drain old instances and account for in-flight transactions before declaring admission paused. Keep authorized replay, status, downloads, workers and cleanup running. Verify a known key resolves to the same export and a fresh key creates no obligation. Check backlog and reconciliation before reopening with an explicit new request.
+Route to an API refusing new exports. Drain accepting instances and account for in-flight transactions. Preserve authorized replay, status, downloads, workers and cleanup. Test known-key recovery and fresh-key refusal without obligations. Verify backlog and reconciliation before reopening with a new request.
 
-This pause allows writes for accepted work. A database restore requires the full fence below.
+This pause allows accepted writes. Restore requires full fencing.
 
 ## Fence before restoring
 
@@ -45,9 +45,9 @@ Restore can make a confirmed file appear expired, risking permanent deletion. Ma
 
 ### A signed delivery survives on only one side
 
-Stop replay and status reconciliation for the affected interval. Compare provider history, receipts, outstanding jobs, conflicts and facts with the last trusted timeline. Fresh signatures prove only the latest attempt. Earlier decisions may be missing.
+Stop replay and status reconciliation. Compare provider history, receipts, outstanding jobs, conflicts and facts with the last trusted timeline. Fresh signatures prove only the latest attempt.
 
-If Inventory acted on a lost event, recover original payment binding, fact, saved response and publication identity and bytes from verified history. Compare surviving receipt and reservation before resuming. Never recreate occurrences from current status. Assign an owner, record unresolved intervals and stop dispatch and publication wherever evidence is missing.
+If Inventory acted, recover original payment binding, fact, reply and publication identity and bytes from verified history. Compare surviving receipt and reservation before resuming. Never reconstruct from current status. Assign owners, record gaps and fence dispatch and publication wherever evidence is missing.
 
 ### Example when only Mail rolls back
 
@@ -65,10 +65,10 @@ Before irreversible transitions assign erasure and revocation history ownership.
 
 ## Verify and reopen
 
-1. Re-run reconciliation across all unresolved gaps, open quarantine cases, retry budgets, and uncertain external operations.
-2. Document repaired counts, confirmed versus potential loss, elapsed recovery time, and explicit owner sign-off for any remaining uncertainty.
-3. On fresh connections, replay a prior key and event, then submit a new authorized intent. Verify the original reply, durable publication and one logical effect per required subscriber. Compare send attempts and provider acceptances separately under the [original transport guarantees](README.md#mail-acceptance-and-duplicate-risk).
-4. Ramp traffic gradually within spare capacity and backlog-age bounds; immediately re-fence admission and preserve evidence on any mismatch.
+1. Reconcile gaps, open quarantine, retry budgets and uncertain external operations again.
+2. Record repairs, confirmed and potential loss, recovery time and owner sign-off on remaining uncertainty.
+3. Replay an old key and event on fresh connections, then submit new authorized intent. Verify original reply, durable publication and one effect per required subscriber. Compare send attempts and acceptances separately under [original transport guarantees](README.md#mail-acceptance-and-duplicate-risk).
+4. Ramp within spare capacity and backlog-age limits. Immediately fence and preserve evidence on mismatch.
 
 ## Qualify recovery before relying on it
 

@@ -14,17 +14,18 @@ Authenticate packages before promotion. Stop for missing scope, verification fai
 
 ## Schema and database releases
 
-* **Migrator.** Run a dedicated one-shot binary with migrator credentials. Never issue DDL from APIs or workers. Withhold initial runtime access until migrations and checks pass.
-* **History.** Lint DDL in CI. Serialize embedded migrations in one verified session holding the migration lock. Before DDL match applied versions, filenames and SQL checksums against history. Append higher versions only. Never edit history or run automatic down migrations.
-* **Postconditions and interruptions.** Check owner, runtime roles, file order and named checks offline before connecting. Verify schema, privileges and constraints even on no-op releases. Failures name the check without exposing SQL or database errors. After interruption verify session and lock release, history and actual objects before resuming the identical package.
+1. **Prepare.** Lint DDL in CI. Check owner, runtime roles, file order and postconditions offline. Use dedicated one-shot migrator credentials. APIs and workers never issue DDL. Withhold initial runtime access until verified.
+2. **Apply.** Serialize embedded migrations under one verified session lock. Match applied versions, filenames and SQL checksums before DDL. Append higher versions. Never rewrite history or automatically migrate down.
+3. **Verify.** Check schema, privileges and constraints even without changes. Report failing check names without SQL or database errors. Failed postconditions preserve commits.
 
-Version, checksum and transactional changes commit together. Nontransactional statements may survive unrecorded and repeat on retry. Inspect effects first, including concurrent index definition and validity. Repair unsafe partial changes before replay. Failed postconditions leave commits intact.
+| Interruption | Recovery |
+| --- | --- |
+| Lost session | Confirm session and lock release. Inspect history and actual objects before resuming identical package |
+| Partial execution | Version, checksum and transactional changes commit together. Nontransactional effects can repeat unrecorded. Check concurrent index definition and validity. Repair unsafe partial changes first |
+| Missing applied checksums | Stop. Restore verified backups or reconstruct under operator control from original release artifacts. Confirm versions and objects. Never trust incoming checksums for history |
+| Contention | Pause, inspect locks and blockers including idle transactions. Await release and bound retries of the same package to avoid delaying traffic. Reschedule persistent contention. Verify postconditions and traffic |
 
-Missing applied checksums stop migration. Restore verified backups or reconstruct records under operator control from original release artifacts. Confirm versions and live objects before retry. Never infer historical checksums from incoming releases.
-
-Rehearse a [rolling schema change](../decisions/011-postgres.md#rolling-schema-changes) on populated data. Hold a representative write open and verify later reads meet budgets while migration waits. Measure successful migration through commit under load separately. Lock wait limits exclude subsequent row updates.
-
-Pause rollout on contention. Inspect waiting locks and blockers including idle transactions. Let blockers finish, then bound retries of the same release. Repeated attempts can delay new requests. Reschedule persistent contention. Verify postconditions and traffic before proceeding.
+Rehearse a [rolling schema change](../decisions/011-postgres.md#rolling-schema-changes) on populated data. Hold a representative write open and verify later reads meet budgets while migration waits. Measure successful migration through commit separately under load. Lock waits exclude subsequent updates.
 
 Choose the [Payments settlement mode](README.md#payments-settlement-mode) before initialization. Inventory requires the event-producing profile, compatible maintenance leaders and a relay. Verify a reservation decision through the subscriber before reopening intake.
 
@@ -52,29 +53,23 @@ Rotate each [AES-GCM key with random nonces](https://pkg.go.dev/crypto/cipher#Ne
 
 ## Rollout, rollback, and forward repair
 
-Test new routing probes against real operations under every role with existing and fresh connections. Keep healthy predecessors serving until replacements pass. Verify failover, poolers and supervisor timing in the target environment.
+Test routing probes against real operations under every role with existing and fresh connections. Keep healthy predecessors until replacements pass. Verify failover, poolers and supervisor timing in deployment.
 
-For probe-only rollback restore compatible binary and configuration together. Preserve schema history and queued obligations. Payment workers must honor stored polling deadlines and single charge authorization.
-
-* **Expand first.** Add schema, deploy compatible readers including leaders and subscribers, verify coexistence, then enable writers. Retire schemas or decoders only after rollback, backlog, quarantine and restore windows close.
-* **Rollback cutoff.** The previous digest and configuration must handle every field, receipt, job and event written since upgrade. The first incompatible write closes rollback.
-* **Forward repair.** Once rollback is unsafe, fence or pause affected writers, preserve state and ledgers and ship a verified correction. Never edit receipts or queue history to force compatibility.
+1. Expand schemas, deploy compatible readers including leaders and subscribers, verify coexistence, then enable writers. Retain old schemas and decoders through rollback, backlog, quarantine and restore windows.
+2. Restore compatible digest and configuration together even for probe-only rollback. Preserve schema history and queued obligations. Honor stored payment polling deadlines and single charge authorization.
+3. First incompatible field, receipt, job or event closes rollback. Fence writers, preserve state and ledgers and verify forward repair. Never edit receipts or queue history to force compatibility.
 
 ### Invitation resends
 
-Only local mail (`jobs`) exposes resends, one team per process. Omitting `ResendDisabled` or setting `false` enables them. Set `true` to refuse new resends. Empty values, nulls and other non-booleans including strings block startup. Startup and readiness always require resend privileges. Readiness cannot confirm configuration.
+Local mail (`jobs`) serves one team per process. Omit `ResendDisabled` or use `false` to enable resends. Use `true` for closure. Empty, null, string or other non-boolean values block startup. Startup and readiness always require resend privileges. Readiness cannot confirm settings.
 
-1. Deploy compatible binaries with old YAML before replacing replicas with new settings. Older binaries reject even `false`.
-2. With authorized creators and free quota verify one delivery and `202` in pilot team A. Expect `403` in closed team B without receipt, quota charge, delivery or job. B's creator may reuse that key after enablement.
-3. During replacement an enabled replica may accept fresh keys or return `429 rate_limited` for exhausted quota. Closed replicas return `403` before quota checks. Neither refusal consumes key or quota. Verify all serving replicas, prevent old restarts and drain admitted requests before declaring closure.
+1. Roll compatible binaries with old YAML before updating settings. Old builds reject even `false`.
+2. Test authorized creators with available quota. Pilot A returns `202` with one delivery. Closed B returns `403` without receipt, quota, delivery or job. Retry B's unused key after enablement.
+3. Enabled replicas may still accept or return `429 rate_limited`. Closed replicas refuse before quota. Neither refusal consumes quota or keys. Verify all configurations, prevent old restarts and drain admitted requests before declaring closure.
 
-Both replicas [recover a committed request](../building-a-service.md#recover-a-write-by-key) from shared storage. Authorized same-key replay returns original `202`, IDs and `Location` for the same invitation or `422` for another. Revoked membership or invitation access returns `403` without disclosing results or mismatches even after initial receipt misses. Stop automatic retries on `403` or `422`.
+Both replicas [recover a committed request](../building-a-service.md#recover-a-write-by-key). Matching authorized replay returns original `202`, IDs and `Location`. Different invitations return `422`. Revocation of membership or access hides results and conflicts behind `403` even after initial receipt misses. Stop retries on `403` or `422`. Distinguish public `403 forbidden` internally by `resend_disabled`, `denied` or `replay_denied`.
 
-Public `403 forbidden` covers both access denial and closure. Check the operation's internal cause for `resend_disabled` versus `denied` or `replay_denied`.
-
-Closure preserves initial mail and [accepted deliveries](README.md#mail-acceptance-and-duplicate-risk). Roll back only to compatible images and settings preserving policy. Restoring both old versions reopens admission. If closure must hold or incompatible writes began, retain compatible workers and repair forward.
-
-Ship final behavior while accepting the field. Remove it from all configurations before dropping it from the strict schema. Retain receipt, template and job readers through recovery.
+Closure preserves initial mail and [accepted deliveries](README.md#mail-acceptance-and-duplicate-risk). Restoring old image and settings reopens admission. Preserve policy on rollback. Keep compatible workers and repair forward for mandatory closure or incompatible writes. Ship final behavior before removing the field from configurations, then strict schema. Retain receipt, template and job readers through recovery.
 
 ## Deployment approval boundary
 

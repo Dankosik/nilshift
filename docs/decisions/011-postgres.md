@@ -2,27 +2,27 @@
 
 ## Decision
 
-Isolate relational state per service and separate schema management strictly from request serving:
+Give each stateful service a database. Isolate roles by process.
 
-* **Database and role separation.** Give each stateful service its own database. Separate these responsibilities according to the processes it runs.
-  * *Cluster operator:* Provisions databases, schemas, logins, network rules, and backups; never used by running apps.
-  * *Migrator role:* Runs out-of-band DDL, owns created objects, and grants explicit least-privilege table/column rights; never serves user traffic.
-  * *Application role:* Connects only after migrations and postconditions pass; runs application DML without DDL, temp objects, or migration-ledger access.
-  * *Worker role:* Uses a dedicated login and pool scoped strictly to required queue and business projections.
-  * *Reader role.* Grant a dedicated source access only to its published projection. A separate reader needs no write, queue or migration access.
-  * *Trusted maintenance.* Keep reconciliation, repair and destructive cleanup permissions separate from ordinary request handling. Give each operator only the evidence and actions needed for the assigned procedure.
-* **Sessions.** Use one native pool per process, role and purpose with verified TLS and SCRAM. Verify database, login, role, schema access and search path on every physical connection. Default to writable primary. Readers needing current revocations may explicitly accept a write-disabled primary. Reject standbys because lag can hide revocation. Exercise pools at startup. Idle sessions can outlive grant changes.
-* **Native transactions and explicit uncertainty.** Bound connection, lock, statement and idle-in-transaction waits. Services define atomic boundaries on a single transaction without opening a second pool connection or making network calls inside it. Distinguish confirmed rollback from an unknown commit outcome so callers can reconcile uncertainty by idempotency key.
-* **Idempotency receipts:** Elect a single winning writer via scoped database uniqueness; under Read Committed isolation, a losing concurrent transaction reads the committed winner in a subsequent statement and compares semantic intent before replaying or rejecting.
-* **Migrations.** Embed versioned SQL and postcondition queries in a separate one-shot migrator. Never run startup DDL in APIs or workers or link migration engines into serving binaries. Lint DDL in CI. Hold an advisory lock in one verified session through applied checksum checks, queue schema updates, append-only SQL, invalid-index checks and postcondition verification even on no-op runs.
+| Role | Authority |
+| --- | --- |
+| Cluster operator | Provision databases, schemas, logins, network and backups. Never run applications |
+| Migrator | Own objects, run separate DDL and grant least table/column rights. Never serve traffic |
+| Application | DML after verified migration. No DDL, temporary objects or ledger access |
+| Worker | Dedicated login and pool for required queues and business projections |
+| Reader | Published projection only. No writes, queues or migrations |
+| Maintenance | Procedure-specific evidence and reconciliation, repair or deletion rights outside request handling |
+
+* **Sessions.** Exercise one native TLS-verified SCRAM pool per process, role and purpose at startup. Verify database, login, role, schema and search path on connection. Idle sessions can outlive grants. Default to writable primary. Current revocation reads may explicitly accept write-disabled primaries. Reject standbys because lag can hide revocation.
+* **Transactions.** Bound connection, lock, statement and idle-in-transaction waits. Use one transaction without extra connections or network calls. Separate rollback from uncertain commits. Reconcile by scoped key.
+* **Receipts.** Uniqueness elects one writer. Under Read Committed, losers read winners in a subsequent statement and compare intent before replay or refusal.
+* **Migrations.** Embed SQL and postconditions in a separate one-shot binary. Exclude migration engines and startup DDL from serving processes and workers. Lint in CI. Hold one verified session's advisory lock through checksum checks, queue updates, append-only SQL, invalid-index and postcondition checks even on no-op runs.
 
 ## Runtime storage checks
 
-The process chooses which operations must remain available. A connection check establishes the session profile when a physical connection opens. A readiness probe checks current access through the working pool. Evaluate the primary or writable requirement together with the operation's access predicate. Keep structural checks and planning of writes at startup.
+Check session profile on connection and plan writes and structural checks at startup. Readiness pairs primary or writable status with current access through the working pool. Each component verifies its required operations. Receipt writers check recording and recovery. Outage replay may require only lookup and authorization. Projection readers verify restricted grants and usable queries. Products supply projections, locks and permissions.
 
-Each component checks its own data. Receipt writers verify recording and recovery. Replay during write outages may need only lookup and current authorization. Projection readers require restricted grants and usable queries. Products supply projections, locks and permissions.
-
-For each required operation, cover the database role's access to the columns it reads, including filters and joins. Prefer reusing a simple read with a zero-row limit so the probe follows the query without depending on any user's data. Where that is impractical, check the required columns explicitly. Keep unrelated columns private and check required write and lock privileges separately. The request still decides whether the caller is authorized and handles failures after the probe.
+Probe column access including filters and joins. Prefer the actual read with a zero-row limit to avoid depending on user data. Otherwise check required columns explicitly. Keep other columns private and verify write and lock rights separately. Requests still authorize callers and handle later failures.
 
 ## Rolling schema changes
 
@@ -32,22 +32,18 @@ Expand atomically with grants in a short transaction. Preserve old reads and def
 
 ## Reusing platform SQL
 
-Choose schema and grant checks together per role. Every run, even without pending migrations, verifies runtime role existence, login, schema scope and absence of elevated privileges. Initial migrations need no prior `CONNECT` for runtime roles. Named postconditions appear in offline plans and redacted diagnostics. Products own ordered snapshots and releases.
+Run schema, grant and service checks together, even without pending SQL. Verify runtime roles exist, can log in, have correct schema scope and lack elevated privileges. Initial migration needs no runtime `CONNECT`. Name postconditions in offline plans and redacted diagnostics.
 
-Validate migration syntax with the same engine that applies it. Keep repository policy separate from parsing. A release must match the recorded prefix of applied files, including names and checksums. Missing evidence requires operator recovery before the release can proceed.
-
-Check required columns, types and data constraints. Session, inbox and mail delivery writes name columns. Their checks allow additional nullable columns and reordered fields while verifying persistence, defaults, validated constraints and conflict arbiters. Review added data because table grants cover new columns.
-
-Copy each selected schema or grant as a complete, newly numbered service migration. Alternatively append in dependency order with the repository helper, which protects released snapshots from edits and duplication and uses CI linting per service directory. Commit and embed snapshots so plan and checksum ledger share files independently of future platform releases or secondary registries. Maintain one sequence across directories or composed inputs. Install tables before grants and enable River migration before queue grants.
-
-Choose producer rights explicitly. Local mail workers read and update application deliveries. Creating subscribers also need insert rights. Run matching platform privilege and schema checks alongside service checks every time. For single-role tables share one declaration between readiness and strict release checks rejecting unlogged tables, unlisted privileges and grants to other roles or `PUBLIC`. Use custom SQL for multi-role tables, views, functions and domain invariants. Preserve existing migrations, adopt checks directly and append corrections only. Never replay creation or regenerate history.
+1. **Assemble.** Number complete schema and grant snapshots in one service sequence across inputs. Install tables before grants and enable River migration before queue grants. The optional helper appends in dependency order, prevents edits and duplicates and applies CI linting per service.
+2. **Preserve.** Commit and embed the same files for plan and ledger independent of future platform releases or secondary registries. Match applied prefix, filenames and checksums. Missing evidence requires operator recovery. Add checks and forward fixes to existing tables without replaying creation or regenerating history.
+3. **Validate.** Parse with the migration engine, separately from repository policy. Verify required columns, types and constraints. Session, inbox and mail writes name columns. Allow reordering and extra nullable columns while checking persistence, defaults, validated constraints and conflict arbiters. Review table-wide grants on new columns.
+4. **Grant.** Local mail workers read and update deliveries. Creating subscribers also insert. Share single-role declarations across readiness and strict release checks rejecting unlogged tables, unlisted privileges and grants to other roles or `PUBLIC`. Use custom SQL for multi-role tables, views, functions and domain invariants.
 
 ## Rejected alternatives and trade-offs
 
-* **Framework SQL wrappers and ORMs:** Rejected because wrapping `database/sql` hides native transaction handles required by transactional job enqueues and obscures constraint and commit classification.
-* **Automatic down migrations:** Rejected in favor of append-only expand-contract migrations and forward corrective fixes; rollback of application binaries is safe only while the predecessor still understands every written row and obligation.
-* **Shared application schemas:** Rejected because sharing tables across services couples schema releases, grants, and disaster recovery.
-* **Startup DDL and separate lock connections:** Rejected because request-serving binaries must not hold DDL rights, and a separate lock connection can drop while DDL continues executing.
-* **Revisit when:** Transactional poolers (requiring disabled prepared-statement caching and poll-only workers), cross-row serializable anomalies, or stricter queue-table privilege boundaries alter the database profile.
+* Wrapping `database/sql` in frameworks or ORMs hides native enqueue transactions and obscures constraint and commit classification.
+* Use expand-contract and forward fixes. Avoid automatic down migrations. Roll back binaries only while they understand every stored row and obligation.
+* Shared schemas couple releases, privileges and recovery. Startup DDL exposes serving roles. Separate lock sessions can disconnect during DDL.
+* Revisit for transactional poolers (disable prepared-statement caching and use polling workers), cross-row serialization anomalies or stricter queue privileges.
 
 [Operations](../operations/README.md) · [Release handoff](../operations/release.md)

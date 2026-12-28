@@ -4,7 +4,7 @@
 
 Architectural study · 2026-12-16
 
-**Subscription owners remain accountable until they prove an outcome or authorized disposition.** Diverting failures frees healthy traffic. Recover diverted work before expiry without duplicating effects or breaking order.
+**Subscribers own diverted work until proven resolution or authorized disposition.** Keep healthy traffic moving while recovering before expiry without duplicates or reordering.
 
 ## Foundations and ownership model
 
@@ -19,7 +19,7 @@ Architectural study · 2026-12-16
 | Offline dependency at final attempt | Transfer unresolved case + history; exhaustion proves neither bad input nor zero effect. |
 | Worker crash on final attempt pre-record | Error handler never runs; independent observer locates broker/authoritative copy and reconciles pre-expiry even without alerts. |
 
-Without a quarantine reply for movement 41, releasing the source risks losing the last copy. Retain it, retry and slow intake. If capture committed before reply loss or a pre-ACK crash, lookup or retry with the same case ID finds the existing case or result. After source expiry only self-contained copies work. If both copies vanish, reconcile warehouse and ledger and record irrecoverable gaps. Expiry never permits skipping.
+Lost quarantine reply for movement 41? Retain the source, slow intake and retry by case ID. A committed capture survives reply loss or pre-ACK crash. After source expiry rely on self-contained copies. If both vanish, reconcile warehouse and ledger and record irrecoverable gaps. Expiry never licenses skipping.
 
 **Keep one owner and `>= 1` discoverable durable recovery path** until resolution. Commit case and source advance together or confirm destination first and tolerate cross-store overlap. Redrive submission alone cannot prove execution.
 
@@ -45,7 +45,7 @@ Without a quarantine reply for movement 41, releasing the source risks losing th
 
 On unreadable keys, pause the smallest enclosing boundary across reassignment; on unfillable gaps, reconcile from authority before releasing dependents. Version checks ≠ dedup: a projection at cancel rev `3` drops unseen create rev `1`, whereas a ledger owing every movement cannot.
 
-**Dahan vs Bell:** [Dahan (2007](https://udidahan.com/2007/02/15/its-poison-i-tell-you-poison/), [2008)](https://learn.microsoft.com/en-us/archive/msdn-magazine/2008/july/building-scalable-systems-that-handle-failure-without-losing-data) retries deadlocks, diverts deserialization errors immediately, and drops expiring feeds; [Bell (2021)](https://developer.confluent.io/learn-more/podcasts/handling-message-errors-and-dead-letter-queues-in-apache-kafka-ft-jason-bell/) notes schema registries fail and questions storing disposable data. Resolution: divert only payloads failing reproducibly under healthy readers (slow intake on shared faults); per-item ordering needs durable waiting state; disposable feeds can expire, stock movements leave discrepancies.
+[Dahan (2007](https://udidahan.com/2007/02/15/its-poison-i-tell-you-poison/), [2008)](https://learn.microsoft.com/en-us/archive/msdn-magazine/2008/july/building-scalable-systems-that-handle-failure-without-losing-data) retries deadlocks, diverts decoding errors immediately and drops expiring feeds. [Bell (2021)](https://developer.confluent.io/learn-more/podcasts/handling-message-errors-and-dead-letter-queues-in-apache-kafka-ft-jason-bell/) questions retaining disposable data and notes registry outages. Slow intake on shared faults. Divert only reproducible failures with healthy readers. Persist ordered waits. Expired stock movements leave discrepancies.
 
 ## Safe redrive and disposition
 
@@ -75,6 +75,6 @@ Silent expiry loss and post-redrive duplicate purchases are contract/model deriv
 
 ## Progress and simpler alternatives
 
-Progress requires a reachable owner, repair/disposition path, and resolution rate `> failure rate`. Watch first-attempt failures, capture time left, oldest open case, and last contiguous success/partition—DLQ arrivals warn too late ([Yanacek](https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/)), and mass redrive recreates retry storms ([`retry-with-backoff.md`](retry-with-backoff.md) / [SRE ch. 22](https://sre.google/sre-book/addressing-cascading-failures/)).
+Progress needs reachable owners, repair or disposition and resolution rate `> failure rate`. Monitor first failures, capture time left, oldest case and contiguous progress per partition. DLQ arrivals lag ([Yanacek](https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/)). Mass redrive risks retry storms ([`retry-with-backoff.md`](retry-with-backoff.md), [SRE ch. 22](https://sre.google/sre-book/addressing-cascading-failures/)).
 
 Bound retries for reversible faults. Pause dependent successors when retention covers repair. Use transactional review flags within one store. Rebuild disposable views from authoritative history. Separate quarantine only when work matters, evidence survives and unrelated work can continue safely.

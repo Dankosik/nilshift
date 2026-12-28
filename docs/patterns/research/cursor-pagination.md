@@ -4,7 +4,7 @@
 
 Architectural study · 2026-12-16
 
-**Live keysets resume after the saved key in the next read's order.** Snapshots preserve one ordered read while the view and permissions survive. Shoppers want current prices and may stop early. Auditors need every closing offer, including later deletions. Define continuation and distinguish completion from lost state despite writes, replica lag and access changes.
+**Live keysets resume after the saved key in current order.** Shoppers can stop early at current prices. Auditors need a fixed closing view, including later deletions, while permissions hold. Distinguish completion from lost state despite writes, replica lag and access changes.
 
 | Caller question | Service contract |
 | --- | --- |
@@ -13,11 +13,11 @@ Architectural study · 2026-12-16
 | What may I still read? | Current authority to disclose each row (incl. saved replies) |
 | How long pause? | Lifetime of tokens, query state, and retained history |
 
-The catalog model below is hypothetical to illustrate keyset and snapshot trade-offs.
+Consider a hypothetical catalog.
 
 ## What the boundary means
 
-Sort by `(price ASC, offer_id ASC)` with permanent globally unique IDs. For **A 10, B 20, C 20, D 30, E 40, F 50**, page 1 returns **A B**. Filtering `> 20` loses C. Filtering `>= 20` repeats B. Use **`(20, B)`** with agreed direction, precision, collation and null order. Each row changes one thing after `A B` and joins all remaining pages.
+Sort **A 10, B 20, C 20, D 30, E 40, F 50** by `(price ASC, offer_id ASC)` with permanent globally unique IDs. After `A B`, `> 20` loses C and `>= 20` repeats B. Use `(20, B)` with agreed direction, precision, collation and null order. Each row shows all remaining pages after one change.
 
 | Change before page two | Live offset | Live keyset | Retained snapshot |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@ Sort by `(price ASC, offer_id ASC)` with permanent globally unique IDs. For **A 
 
 `Client → Stateless gateway → Query service (recheck access, fix filter/order/view R, optional Cursor owner) → P (A C E) & Q (B D F) → merge heads (emit A B; C/D may buffer unreceived) → page + next/end`. Any gateway resumes after `(20, B)` at `R` until exhausted (keeping last page for any replay window).
 
-Contracts: [Stripe v1](https://docs.stripe.com/api/pagination) takes an object ID (deleted anchor unspecified); [Relay §4.4](https://relay.dev/graphql/connections.htm#sec-Pagination-algorithm) strips prefixes only if the edge exists (literally returns `A C` if B is deleted); [Google AIP-158](https://google.aip.dev/158#backwards-compatibility) warns page limits break unpaginated callers and allows resizing without moving start cuts; [RFC 8977 §2.4](https://www.rfc-editor.org/rfc/rfc8977.html#section-2.4) & [Appendix C.3](https://www.rfc-editor.org/rfc/rfc8977.html#section-c.3) allow mixed internals (Registro.it test server uses keysets for default/unique sorts and offsets otherwise, checking search terms—switching to live offsets breaks stable enumeration).
+[Stripe v1](https://docs.stripe.com/api/pagination) uses object IDs without defining deleted anchors. [Relay §4.4](https://relay.dev/graphql/connections.htm#sec-Pagination-algorithm) strips only through existing edges, returning `A C` after deleting B. [Google AIP-158](https://google.aip.dev/158#backwards-compatibility) allows resizing at fixed boundaries but warns pagination breaks unpaginated clients. [RFC 8977 §2.4](https://www.rfc-editor.org/rfc/rfc8977.html#section-2.4) and [Appendix C.3](https://www.rfc-editor.org/rfc/rfc8977.html#section-c.3) allow mixed strategies. Registro.it tests keysets for default/unique sorts, offsets otherwise, checking search terms. Live offsets lose stable enumeration.
 
 | Strategy | Next request needs | Cost & risk |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ Geewax ([*API Design Patterns*, Jun 2021](https://www.manning.com/books/api-desi
 ## Invariants and verification
 
 * **Authority:** Bind cursor to tenant, caller scope, query, sort, direction, and view; reject mismatches; re-authorize every page (tokens never grant access). Mid-scan revocation of `D`: live browsing may omit it (disclosing per-page visibility; new grants behind cut stay unseen), whereas exact exports must abort.
-* **Retry & progress:** Repeating `(20, B)` on `R` replays `C D` after lost reply (live reads drift; mutable cursors at `D` skip to `E F` unless prior cut/reply is kept; clients checkpoint post-apply). Bounded-scan empty pages must advance past rejected rows (`C D`) while keeping hidden sort keys private. Fixed sets terminate if steps consume input/buffers within retention; live ahead-insertions can stall completion, and exhausted live partitions can regain rows so cannot be permanently skipped.
+* **Progress.** Retry `(20, B)` on `R` for `C D`. Live reads drift. Mutable cursors at `D` skip to `E F` unless the cut or reply survives. Checkpoint after applying. Empty bounded scans must pass rejected `C D` privately. Fixed sets terminate if scans drain input and buffers within retention. Live inserts ahead can prevent completion or refill exhausted partitions. Revisit them.
 * Shared history grows with churn. Private copies cost space per scan. IDs lose old prices and deletions. Session expiry and history GC run independently. Scans taking `> retention` can livelock. Extend retention or materialize exports. New revisions cannot reconstruct closing time.
 
 ### How to challenge the promise

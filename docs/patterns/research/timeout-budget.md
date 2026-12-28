@@ -4,11 +4,11 @@
 
 Architectural study · 2026-12-16
 
-**A 500 ms caller may need the last answer by 400 ms.** Plan backward from receipt. Each durable owner needs a resolution path after timeout.
+**A 500 ms response may require answers by 400 ms.** Budget backward from receipt. Resolve durable work after timeout.
 
 ## Why local timeouts fail
 
-Queueing consumes time before timers start. A child meeting the outer deadline may leave no time to validate, commit and reply. Timeouts bound waits. Deadlines fix end times. Reserves protect parent work by advancing child cutoffs.
+Queues consume time before timers start. Timeouts bound waits, deadlines fix end times and earlier child cutoffs reserve time for parent validation, commit and reply.
 
 Nygard separates connect vs. reply delay — either occupies workers fast refusal frees ([*Release It!* 2nd ed., 2018, ch. 4 pp. 11–12](https://media.pragprog.com/titles/mnee2/antipatterns.pdf#page=11)):
 
@@ -63,9 +63,9 @@ Silence cannot distinguish lost request, paused worker, or committed write with 
 **Clocks ([Kleppmann §3.2 pp. 29–32](https://www.cl.cam.ac.uk/teaching/2122/ConcDisSys/dist-sys-notes.pdf#page=29)):** Monotonic clocks are host-local; wall clocks step.
 
 * **Absolute cutoff:** Captures transit/buffering when synchronized; `8 ms` slow receiver overruns `8 ms`, fast clock drops viable work; subtracting skew prevents overrun via earlier exits.
-* **Remaining duration:** Avoids clock sync by deducting elapsed time at send and queue from receipt, but uncounted transit accumulates (`5 ms` budget vs. `13 ms` outward+buffering starts Seats at `283` -> assumes `403` vs. `400`). [Reddit Baseplate](https://www.reddit.com/r/RedditEng/comments/pwiemc/deadline_budget_propagation_for_baseplatepy/) (Chen) updates remaining time per hop and flags uncounted transit; [Amazon](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/) (Yanacek) notes requests expiring in receive buffers pre-measurement. Neither stops check-to-write pauses: enforce hard expiry at commit with a trusted clock.
+* **Remaining duration.** Deduct elapsed time at send and queueing after receipt. This avoids synchronized clocks but misses transit (`5 ms` allowed, `13 ms` including buffering, Seats starts `283` and assumes `403` instead of `400`). Chen ([Reddit Baseplate](https://www.reddit.com/r/RedditEng/comments/pwiemc/deadline_budget_propagation_for_baseplatepy/)) flags missing transit in per-hop updates. Yanacek ([Amazon](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/)) notes pre-measurement buffer expiry. Pauses after checks require trusted commit-time enforcement.
 
-**Cancellation limits:** Gateways relay disconnects, queues drop expired items, workers check pre-stage and cancel children on required-sibling failure, local timers cover lost signals ([Ulrich](https://sre.google/sre-book/addressing-cascading-failures/#cancellation-propagation-1); [gRPC](https://grpc.io/docs/guides/cancellation/)). None stops uncooperative workers or proves rollback. Uninterruptible Venue work (`180 -> 320 ms`) wastes `140 ms` if caller-private; shared cache refills need separate owner/cap/expiry — raising timeout `1 s -> 2 s` in Huang et al. ([OSDI 2022 §5.3 fig. 6](https://www.usenix.org/system/files/osdi22-huang-lexiang.pdf#page=13)) increased the disturbance needed to block recovery ([Request coalescing](request-coalescing.md#when-callers-leave); not a `2 s` rule).
+Relay disconnects, drop expired queued work, check before stages, cancel siblings on required failure and cover lost signals with timers ([Ulrich](https://sre.google/sre-book/addressing-cascading-failures/#cancellation-propagation-1), [gRPC](https://grpc.io/docs/guides/cancellation/)). Cancellation cannot stop uncooperative workers or prove rollback. Private Venue work (`180 -> 320 ms`) wastes `140 ms`. Independently own, cap and expire shared fills. Raising timeout `1 s -> 2 s` increased disruption needed to block recovery in Huang et al. ([OSDI 2022 §5.3 fig. 6](https://www.usenix.org/system/files/osdi22-huang-lexiang.pdf#page=13), [Request coalescing](request-coalescing.md#when-callers-leave)). No universal `2 s` follows.
 
 ## Tail probability and retries
 

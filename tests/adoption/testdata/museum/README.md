@@ -1,11 +1,11 @@
 # Exhibition titles
 
-The editor route resolves a globally unique exhibition to its museum. One verified identity may edit across museums, each assigning a stable local editor ID. Reserve both identities and exhibition IDs throughout recovery.
+Resolve museums from globally unique exhibition routes. One verified identity can hold stable editor IDs across museums. Reserve both identities and exhibition IDs throughout recovery.
 
-Keep exact title, language, reviewed revision and request key for 24 hours. Acceptance advances one revision and queues a notice for the current curator. Recover lost replies within that window by repeating the same decision, museum and editor, even after later edits. Read the primary before another change. Review stale drafts and use fresh keys for new decisions.
+Retain exact title, language, reviewed revision and key for 24 hours. Acceptance advances one revision and queues a notice for the current curator. Within that window recover even superseded edits under the same museum, editor, intent and key. Read the primary before further edits. Review stale drafts and rekey new decisions.
 
-Retain receipts independently of completed jobs. After uncertain database recovery, suspend automatic replay and mail until the owner reconciles receipts, obligations and provider acceptance evidence. Binary rollback cannot retract mail. Workers have 15 minutes to submit, subject to eligibility and provider duplicate protection. Notices link to the exhibition without claiming current title or final delivery.
+Keep receipts beyond job cleanup. After uncertain restore suspend automatic replay and sending until owners reconcile receipts, obligations and acceptance evidence. Rollback cannot retract mail. Submit within 15 minutes subject to eligibility and provider deduplication. Link to the exhibition without promising current title or delivery.
 
-Public readers see only published projections. Copies expire one minute after insertion. Late fills can prolong lag. Recheck publication on every response. Disable Valkey by deploying without cache support. Rotate source history ID on database restore or replacement.
+Expose published projections only. Recheck publication per response. Copies expire one minute after insertion, including late fills. Deploy without cache support to disable Valkey. Rotate history ID on database restore or replacement.
 
 Budget four sessions per web replica. Two editors and two displays consume 32 during full overlap. Two overlapping eight-connection workers, one migrator and two operator connections bring the total to 51. Each display allows one shared load and three subscribers. A title can load twice across replicas or four times during replacement. Publication checks query separately.
