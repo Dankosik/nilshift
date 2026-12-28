@@ -52,7 +52,7 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 	const mailPkg = "example.org/acme/internal/platform/mail"
 	const mailJob = "example.org/acme/internal/platform/mailjob"
 	for _, name := range deps {
-		if (name == jobs || strings.HasPrefix(name, jobs+"/")) && name != jobs+"/enqueue" {
+		if (name == jobs || strings.HasPrefix(name, jobs+"/")) && name != jobs+"/enqueue" && name != jobs+"/producer" {
 			t.Fatalf("producer API pulled in %s", name)
 		} else if (name == mailPkg || strings.HasPrefix(name, mailPkg+"/")) && name != mailPkg+"/enqueue" {
 			t.Fatalf("producer API pulled in %s", name)
@@ -60,7 +60,7 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 	}
 	const platform = "example.org/acme/internal/platform/"
 	deps.Reject(t, platform+"delegation", platform+"delegation/", platform+"peer", platform+"peer/")
-	if deps.Has(jobs+"/enqueue") != (profile != "") {
+	if deps.Has(jobs+"/enqueue") != (profile != "") || deps.Has(jobs+"/producer") != (profile != "") {
 		t.Fatal("unexpected enqueue dependency")
 	}
 	if deps.Has(mailPkg+"/enqueue") != (profile == "jobs") || deps.Has(mailJob) != (profile == "jobs") {
@@ -103,7 +103,7 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 		platform = append(platform, "jobs", "mail", "mailjob", "worker", "workerhttp")
 	case "events":
 		product = append(product, "events/cmd/api", "events/cmd/migrate", "events/api", "events/contract", "events/producer", "events/migrations")
-		platform = append(platform, "event", "outbox/record", "outbox/outboxjob", "jobs/enqueue", "jobs/migrate")
+		platform = append(platform, "event", "outbox/record", "outbox/outboxjob", "jobs/enqueue", "jobs/producer", "jobs/migrate")
 		files = append(files, "events/buf.gen.yaml", "events/migrations.go", "events/verify.sql")
 	}
 	copyInvitationSources(t, l.root, l.checkout, platform, product, files)

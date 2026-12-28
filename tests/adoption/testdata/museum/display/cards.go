@@ -53,7 +53,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, c
 	view, err := sharedread.New(source, sharedread.Projection[Key, Card]{
 		Name: "cards", Participants: 3, LoadTimeout: 1500 * time.Millisecond,
 		SharedKey: func(k Key) string {
-			return "local:museum:display:primary:" + c.History + ":public:v1:" + k.Museum + ":" + k.Exhibition + ":" + k.Locale
+			return sharedread.Key("local", "museum", "display", "primary", c.History, "public", "v1", k.Museum, k.Exhibition, k.Locale)
 		},
 		AuthorizeDelivery: func(ctx context.Context, k Key) error {
 			var published bool
