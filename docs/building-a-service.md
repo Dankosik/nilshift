@@ -32,15 +32,27 @@ Start with what must survive a successful commit. A file importer that finishes 
 | Require every transition in sequence | The product owns predecessor checks, recovery of gaps and progress after restart. Choose a [delivery contract](architecture/messaging.md#ordering-and-mixed-release-evolution) before publishing |
 | End-user sign-in | OIDC/OAuth2 Bearer verification for APIs and browser OIDC sessions for web apps, wired through the server's fail-closed auth boundary |
 | Overlapping public reads | Share bounded local loads across equivalent requests. Add Valkey only for small projections that may lag behind a commit |
-| Private attachments | Bounded HTTP bodies and [immutable object storage](architecture/attachments.md). The product owns access, confirmation and cleanup decisions in PostgreSQL |
+| Private attachments | [Bounded uploads, authorized downloads and optional cleanup](#private-files). The product owns permissions, confirmation and expiry in PostgreSQL |
 | Read a finite response from a configured provider | [Attach a managed HTTPS endpoint](#call-a-provider) and supply the provider's routes and response rules |
 | Common external SaaS (email, payments) | Thin provider adapters over official SDKs or standard protocols with explicit delivery and reconciliation rules |
 
 **Choose one settlement mode per Payments database.** Run the matching migrator and worker. The `local` profile records a payment fact. When Inventory depends on payment outcomes, choose `events` to commit the fact and publication job together and run the relay. Workers and relays check the database mode before starting River. Only the release owner can select the mode for an [existing database](operations/README.md#payments-settlement-mode).
 
-Register a decoder and a transaction-bound effect for each logical consumer. Attach a [redrive check](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive) if a receipt alone cannot establish that the business decision or required job survived. Keep the logical identity stable when changing worker counts or broker generations.
+For each independent reaction, [assemble one subscriber](#consume-an-event). Keep its logical identity stable when changing worker counts or broker generations.
 
 Exercise the selected binaries on a fresh database before release. For event delivery, follow a successful payment through to a confirmed reservation and replay the retained event. The reservation must stay confirmed with a single inbox receipt. Every potential River leader must recognize all retained job kinds and schedule payment reconciliation, including during rollback ([ADR 005](decisions/005-delivery-profile.md)).
+
+### Private files
+
+Use the [private attachment workflow](architecture/attachments.md) for small, nonempty files with a known length and SHA-256. Prepare a private bucket that has never been versioned. Keep the API available for status and replay during a storage outage. Use the storage adapter directly for workflows with different transfer or publication guarantees.
+
+1. Reserve an immutable object key, length and digest with the product record. Recover the same reservation through a unique business operation or a receipt. Keep client filenames separate from storage keys.
+2. Attach the HTTP file workflow once during API assembly. Supply the server limits, final database write budget and transfer limits. Keep admission separate so reducing the size of new files preserves previous promises.
+3. Use one authorized query to load the upload target and repeat it under lock during finalization. Ask the workflow whether the current record needs a write. Only then record acceptance. Keep the transaction out of body transfer and storage requests.
+4. Decide when to publish. Supply the authorized read query to the download handler. It repeats the query after verifying the file. A status read and a replay of a committed decision should need only PostgreSQL.
+5. If reservations expire, expose terminal keys and their next deletion time through a writable database view. Register the cleanup worker with the product's expiry transaction, preview count and permissions check. Start with [preview and recovery checks](architecture/attachments.md#cleanup-and-late-writes).
+
+Before release, lose a successful upload reply, revoke read access during transfer and let a late write arrive after deletion. Verify the original decision remains recoverable, no unauthorized bytes escape and a later pass removes the abandoned file.
 
 ### Choose what can expire
 
@@ -61,7 +73,7 @@ Use a separate operator pool for deletion. [Preview](operations/README.md#retent
    * For local gateways, attach each peer as required or optional when opening it. Both choices transfer cleanup to the process. The process may start while a required peer is down, but readiness reflects that outage. Optional dependencies can degrade individual responses without withdrawing the service. For service-only RPC, list the allowed workload identities and business methods. Each allowed workload also gets the readiness check. Delegated services grant readiness explicitly per workload. Verify the TLS material before opening a pool.
    * For a [browser application](#sign-in-with-a-browser-session), choose the account policy, public origin and provider. The browser runner protects all product routes and handles sign-in, session cookies and sign-out. Size the product body limit for product commands. Provider logout has its own limit.
    * Prepare local material before connecting. Give each resource one owner. When opening a resource directly, register cleanup immediately, then register an access check if the dependency is required. Managed HTTPS and PostgreSQL runners check required dependencies before listening and again on readiness. Always use the current check's context. The startup context ends before serving. The runner stops admission, drains handlers and waits for autonomous work before it releases clients or closes the pool. A failed drain requires process exit. Never close those clients in an outer deferred call.
-4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. Supply the product operation, the error mapping and the success writer. Only one path writes a response.
+4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. For PostgreSQL commands, use the standard problem handler with a fallback for domain errors. This keeps an uncertain commit visible even when the underlying error is a timeout. Supply the product operation and success writer. Only one path writes a response.
 
 Use canonical network targets. Write DNS names in lowercase, bracket IPv6 addresses and supply a nonzero decimal port without leading zeros. JetStream requires one TLS target such as `tls://broker.internal:4222`. For path-style S3 storage, configure the endpoint separately from the signing region and bucket. A bucket occupies one path segment and can have a numeric suffix such as `archive.2026`. The provider decides whether the name is available and valid for that storage service.
 
@@ -140,7 +152,7 @@ For example, an exhibition editor needs permission to change a reviewed title, r
 
 List the operations that must remain available on each executable. An invitation API that mounts resend needs permission to update the sending limit. A creation-only interface can omit that check. Orders keeps serving saved responses even when the primary defaults to read-only transactions, so it accepts that primary and checks receipt lookup. A standby remains ineligible. Authorization still applies to every replay.
 
-Use the release migrator to verify the whole schema and grant policy. At startup, check the subset the executable uses, including result types, validated constraints for required values and any conflict targets needed by commands. Plan complex writes without executing them. Keep historical queue scans out of recurring probes. A custom server builder owns these decisions and must connect its own startup and readiness checks. Reserve it for distinct transport contracts such as a signed receiver that exposes no health routes.
+Use the release migrator to verify the whole schema and grant policy. At startup, check the subset the executable uses, including result types, validated constraints for required values and any conflict targets needed by commands. Plan complex writes without executing them. For standard receipts, use the command schema check at startup and the writer access check for readiness. Choose the lookup check alone when readiness promises only replay. Keep historical queue scans out of recurring probes. A custom server builder owns these decisions and must connect its own startup and readiness checks. Reserve it for distinct transport contracts such as a signed receiver that exposes no health routes.
 
 Register each required job dependency when assembling its handlers. Startup and readiness run those checks together with the process resource checks. Keep optional remote availability checks on readiness when a temporary outage permits startup. Workers can bind optional diagnostics before accepting work. Use the startup context for binding and the context of each later probe for readiness checks. The runner can report ready once the job client starts or the subscriber opens its message iterator. When composing startup stages, carry the shared budget on the process context and derive a bounded context for each stage.
 
@@ -203,15 +215,26 @@ Before rollout, verify clock agreement, trailer propagation and intermediary ret
 
 Choose one write budget when assembling the service. Use it for both startup validation and execution. The request must leave positive time after reserving the response and commit, including the portal's own response reserve when present. A signed notification that enters a transaction directly uses its own commit budget.
 
-Define the operation, saved response status, intent and response format versions together. Choose equality explicitly. Use value equality only when each field already has one unambiguous representation. Keep a business record that already proves the decision as the only receipt and use the direct transaction path for its own arbitration rules.
+Choose the smallest record that proves the decision.
 
-Scope each key to the tenant, caller and operation. Check shared domain rules before receipt lookup. On a miss, prepare the response and receipt in the transaction without writing business data. The runner elects a single writer. That writer rechecks mutable permissions and object access in the transaction, then checks whether the feature is enabled before consuming quota. Commit the receipt, quota change, business data and required work together or roll them all back.
+| Product constraint | Execution path |
+|---|---|
+| An existing business record proves the original decision, or the database generates the result during the change | Use the direct transaction path. Keep a single authoritative receipt and resolve concurrent attempts under the same key. |
+| The result is a new identifier or a predictable revision | Pass the typed JSON command a cheap candidate value. Supply the winning change and the authorized replay check. Always return the runner's result, since a replay can replace the candidate. |
+| Preparing the candidate needs a database clock or lock, or access must be checked before interpreting the original intent | Use the command runner with explicit transaction preparation and receipt decoding. Keep preparation free of business effects. |
+| A fresh decision needs a remote read | Look up and authorize the saved decision first. Release the connection before the call, reserve time for persistence and still arbitrate concurrent writes locally. |
+
+Scope each key to the tenant, caller and operation. Define the operation, saved response status, intent and response format versions together. Share the successful status with the HTTP writer. Choose equality explicitly. Use value equality only when each field already has one unambiguous representation. Preserve [readability across releases](architecture/conditional-editing.md#retention-and-release).
+
+Check shared input rules before receipt lookup. The runner elects a single writer. Only the winner decides whether the reviewed revision still matches, whether new work is enabled and whether quota remains. Protect mutable permissions and object access through commit. Commit the receipt, quota change, business data and required work together or roll them all back. An ordinary refusal leaves a fresh key unused. If a refusal must bind the key, record that decision in the product.
 
 Choose the obligation when assembling the executable. A local mail producer registers its delivery and queue access checks for startup and readiness. Supply the product's delivery identity, template and deadline. A new command must create a new delivery and job or roll back. For an independent subscriber, the producer records a publication job instead. The subscriber verifies duplicate events against its inbox before acknowledging them. Keep provider and broker calls outside the transaction and their credentials with the processes that use them.
 
 An independent mail subscriber may reuse an obligation only when the original key, source kind, source identity and versioned template match. Preserve the first deadline. A pending delivery needs evidence of runnable work. If the job is missing, parked or terminal, keep the case open for reconciliation. A finalized delivery can outlive its job. A newly authorized resend needs a new key.
 
 Replay the same way whether lookup finds the receipt or a concurrent writer wins the insert. Validate the saved response and check current access to the original object before comparing intent. Skip feature and quota checks on replay. The product defines which request fields determine intent. Keep rollout settings out of that comparison. If a choice changes deferred work, save its version and inputs at acceptance. Workers honor that choice and check the deadline and current eligibility before each attempt.
+
+Concurrent inserts can wait for a winner within the database budget. Only report `409 idempotency_in_progress` when the service has evidence that the matching operation is running. An ordinary lock timeout cannot establish that.
 
 Keep receipt lookup open when refusing new obligations. Attempt limits or server overload can still delay it. After a lost reply or `500 outcome_unknown`, neither 429 nor 503 tells the caller whether an earlier write committed. Retry only the original request under the same scoped key within a confirmed recovery window and a bounded wait. If no command committed, current admission rules apply. If the window is unknown or expired, or a restore may have lost receipts, stop and [reconcile](decisions/004-contracts.md#client-recovery).
 
@@ -308,6 +331,24 @@ Use the source kind and identity to find the business record and the delivery ke
 
 Set the business deadline according to the product. Ordinary local and remote Resend workers also bound submission from queue creation. A sufficiently old job can expire before its first send. Tracking measures the provider window from the first authorized attempt and checks the original parameters locally. See [acceptance and duplicate risk](operations/README.md#mail-acceptance-and-duplicate-risk).
 
+### Consume an event
+
+Start with the decision that must survive a crash. A mileage service adds every distinct trip segment, even when the second arrives first. A dashboard receiving complete trip totals can ignore older revisions. A workflow requiring every transition needs a source of missing history and a way to resume after a gap. Choose the [ordering rule](architecture/messaging.md#ordering-and-mixed-release-evolution) before writing the handler.
+
+1. **Prepare the worker database.** Copy the inbox schema into the service's [ordered migration history](decisions/011-postgres.md). Select the worker role and inbox verification in the migrator. Grant and check the product writes separately. Add River only for queued follow-up work.
+2. **Bind one logical effect.** Give the handler a stable consumer name. Use a fixed handler for one subscription. When a binary serves several independent subscriptions, build the selected handler with the configured identity. Give each independent effect its own durable pull consumer. Replicas of one effect share its durable and receipt history.
+3. **Decode and decide.** Decode the expected subject through the shared envelope and preserve its identity. Validate the business payload. Use the supplied transaction for the decision and every mandatory job or publication. Leave receipt election, retries and acknowledgement to the subscriber.
+4. **Plan recovery.** If the receipt alone cannot establish the result, register a check of the stored decision or required work alongside the effect. Use the same handler for [transactional redrive](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive). A check must also work when a concurrent delivery has already committed.
+
+| What the handler knows | What to return |
+| --- | --- |
+| Decision complete, including a deliberate refusal or an older snapshot | Success after saving any required consequences |
+| Payment arrived after a reservation expired | If compensation is required, save that obligation in the transaction before returning success |
+| Malformed data, unsupported contract or contradictory fact | The corresponding permanent error so the original enters quarantine |
+| Temporary dependency failure or missing predecessor | An error so the transaction rolls back. Arrange recovery if a retry alone cannot close the gap |
+
+Verify the result through the product's own records. Deliver two distinct facts in reverse order, then deliver an identical original twice. A conflicting original under the same event identity must leave the winning decision intact. Interrupt a required follow-up write and confirm that the receipt rolls back with it. For recovery, try a different consumer of the same subject before the intended one. Only the intended handler may close the case.
+
 ### Receive signed notifications
 
 Choose the account, environment and subscription in trusted configuration. Keep them stable through endpoint key rotation. Expose only the exact signed operation on the external listener. Give its process the verification keys and receipt permissions. Keep permission to initiate payments or send mail with the outgoing executor.
@@ -345,7 +386,7 @@ Translate failures to safe categories at the adapter. Keep raw errors, URLs, cre
 
 With Node and npm available, run `just generate-typescript <openapi.yaml> <client.d.ts>` for your service and use the generated paths with `openapi-fetch`. Regenerate when the service contract changes. The generator and compiler install in a temporary directory. Go builds and ordinary Go checks remain independent of Node. Run `just check-typescript` with local Docker to verify the examples against their HTTP services.
 
-Tickets persists the caller, tenant, intent, key and original replay deadline before sending. On restart, recover a missing receipt only within that window and under the same identity. Once the resource link is known, resume by reading it. Preserve a decision to stop automatic retries across sign-ins.
+Before sending, save the caller, tenant, intent, key, first attempt time and original replay deadline together. Use the shared status and problem code classification to decide which action to consider. Check identity and the remaining recovery window again before every resend, including after a wait or restart. A longer window in a newer client cannot extend an existing deadline. Stop automatic recovery if an older snapshot lacks the timing evidence needed to verify that window. Once the resource link is known, resume by reading it. Preserve a decision to stop automatic retries across sign-ins.
 
 The product owns secure storage, authentication and the waiting budget. Supply the verified identity and access token from the same login and bind the API origin to the tenant. Keep credentials and payment tokens out of logs and persisted client state. Treat generated types as compile-time checks. Reject monetary values outside JavaScript’s safe integer range or use an exact representation end to end.
 

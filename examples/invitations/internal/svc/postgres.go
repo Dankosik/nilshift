@@ -7,8 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations/internal/access"
-	"example.com/backend/internal/platform/idempotency"
-	"example.com/backend/internal/platform/idempotency/schema"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
 )
 
@@ -52,10 +51,9 @@ const invitationSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 		('app.team_members'::regclass, 'account_id', 'uuid'::regtype),
 		('app.team_members'::regclass, 'active', 'boolean'::regtype),
 		('app.team_members'::regclass, 'can_invite', 'boolean'::regtype),
-		('app.team_members'::regclass, 'can_read_invitations', 'boolean'::regtype),
-		` + schema.SaveRequiredColumnsSQL + `
+		('app.team_members'::regclass, 'can_read_invitations', 'boolean'::regtype)
 	)
-	SELECT ` + schema.ReceiptShapeSQL + ` AND count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
 		WHERE NOT attisdropped AND ` + requiredColumnSQL + ` AND EXISTS (
 			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
 		)`
@@ -64,7 +62,7 @@ func (inv Invitations) CheckSchema(ctx context.Context) error {
 	start := time.Now()
 	err := postgres.CheckAccess(ctx, inv.DB, invitationSchemaSQL)
 	if err == nil {
-		err = idempotency.CheckSaveSchema(ctx, inv.DB)
+		err = command.CheckSchema(ctx, inv.DB)
 	}
 	return inv.observeSchema(ctx, "schema", start, err)
 }
@@ -75,12 +73,10 @@ func (inv Invitations) observeSchema(ctx context.Context, phase string, start ti
 
 func (inv Invitations) CheckStoreAccess(ctx context.Context) error {
 	start := time.Now()
-	err := postgres.CheckAccess(ctx, inv.DB, `SELECT `+postgres.WritableSQL+`
-		AND has_column_privilege('app.invitations', 'id', 'INSERT')
+	err := postgres.CheckAccess(ctx, inv.DB, `SELECT has_column_privilege('app.invitations', 'id', 'INSERT')
 		AND has_column_privilege('app.invitations', 'team_id', 'INSERT')
 		AND has_column_privilege('app.invitations', 'created_by', 'INSERT')
-		AND has_column_privilege('app.invitations', 'email', 'INSERT')
-		AND has_table_privilege('app.request_receipt', 'INSERT')`)
+		AND has_column_privilege('app.invitations', 'email', 'INSERT')`)
 	if err == nil {
 		err = CheckMembership(ctx, inv.DB)
 	}
@@ -88,7 +84,7 @@ func (inv Invitations) CheckStoreAccess(ctx context.Context) error {
 		err = CheckInvitations(ctx, inv.DB)
 	}
 	if err == nil {
-		err = idempotency.CheckLookupAccess(ctx, inv.DB)
+		err = command.CheckAccess(ctx, inv.DB)
 	}
 	return inv.observer().Observe(ctx, "ready", start, err)
 }

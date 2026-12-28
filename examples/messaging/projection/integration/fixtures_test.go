@@ -88,9 +88,7 @@ func worker(t *testing.T, cfg postgres.Config) (*pgxpool.Pool, inbox.Handler) {
 	pool, err := postgres.NewWorkerPool(ctx, "snapshots", cfg)
 	check(t, err)
 	t.Cleanup(pool.Close)
-	handler, err := projection.Handler(logical)
-	check(t, err)
-	return pool, handler
+	return pool, projection.Handler()
 }
 
 func inspect(t *testing.T, c *pgtest.Cluster, sql string, args ...any) {

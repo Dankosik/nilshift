@@ -24,16 +24,22 @@ type Delivery struct {
 	decode  func(event.Message) (event.Identity, mailenqueue.Spec, error)
 }
 
-func New[T any](decode func(event.Message) (event.Identity, T, error), spec func(T) mailenqueue.Spec) (Delivery, error) {
-	if decode == nil || spec == nil {
+func New[T any](consumer string, decode func(event.Message) (event.Identity, T, error), spec func(T) mailenqueue.Spec) (Delivery, error) {
+	if !inbox.ValidSubscriptionName(consumer) || decode == nil || spec == nil {
 		return Delivery{}, configerr.ErrAssembly
 	}
 	inserter, err := enqueue.NewInserter()
 	if err != nil {
 		return Delivery{}, err
 	}
-	handler := inbox.Handle(decode, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact T) error {
-		want := spec(fact)
+	intent := func(msg event.Message) (event.Identity, mailenqueue.Spec, error) {
+		id, fact, err := decode(msg)
+		if err != nil {
+			return event.Identity{}, mailenqueue.Spec{}, err
+		}
+		return id, spec(fact), nil
+	}
+	handler := inbox.HandleVerified(consumer, intent, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, want mailenqueue.Spec) error {
 		created, err := mailenqueue.RecordTx(ctx, tx, inserter, want)
 		if err != nil || created {
 			return err
@@ -48,21 +54,18 @@ func New[T any](decode func(event.Message) (event.Identity, T, error), spec func
 			slog.String("stream_generation", d.Generation),
 			slog.Uint64("sequence", d.Sequence))
 		return nil
+	}, func(ctx context.Context, tx pgx.Tx, want mailenqueue.Spec) (bool, error) {
+		err := verifyDeliveryJob(ctx, tx, want)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, inbox.ErrConflict
+		}
+		return err == nil, err
 	})
-	return Delivery{
-		handler: handler,
-		decode: func(msg event.Message) (event.Identity, mailenqueue.Spec, error) {
-			id, fact, err := decode(msg)
-			if err != nil {
-				return event.Identity{}, mailenqueue.Spec{}, err
-			}
-			return id, spec(fact), nil
-		},
-	}, nil
+	return Delivery{handler: handler, decode: intent}, nil
 }
 
 func (d Delivery) Handler() inbox.Handler {
-	return d.handler.WithRedriveCheck(d.Match)
+	return d.handler
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
@@ -86,7 +89,7 @@ func Subscriber(owner, service, stream, subject string, open func() (Delivery, e
 }
 
 func (d Delivery) Match(ctx context.Context, tx pgx.Tx, msg inbox.Delivery) (bool, error) {
-	if d.decode == nil || tx == nil {
+	if d.decode == nil || tx == nil || msg.LogicalConsumer != d.handler.Consumer() {
 		return false, configerr.ErrAssembly
 	}
 	id, spec, err := d.decode(msg.Message)

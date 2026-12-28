@@ -48,6 +48,9 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, tic
 		}
 		return tickets.CheckReassignmentAccess(ctx)
 	}
+	if err := command.CheckSchema(ctx, tickets.Pool); err != nil {
+		return nil, err
+	}
 	if err := check(ctx); err != nil {
 		return nil, err
 	}

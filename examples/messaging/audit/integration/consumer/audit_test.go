@@ -100,20 +100,20 @@ func TestAuditInbox(t *testing.T) {
 		_ = postgres.Rollback(ctx, tx)
 		dupWG.Wait()
 	}()
-	check(t, consumer.Handler().ApplyTx(ctx, tx, winner))
+	check(t, consumer.Handler(logical).ApplyTx(ctx, tx, winner))
 	expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox) AND NOT EXISTS(SELECT FROM app.audit_entry)`)
 	duplicate := winner
 	duplicate.Generation = "g2"
 	duplicate.Sequence = 2
 	result := make(chan error, 1)
-	dupWG.Go(func() { result <- inbox.Process(ctx, pool, duplicate, consumer.Handler()) })
+	dupWG.Go(func() { result <- inbox.Process(ctx, pool, duplicate, consumer.Handler(logical)) })
 	awaitWaiter(t, admin, "transactionid", 3*time.Second)
 	check(t, tx.Commit(ctx))
 	check(t, <-result)
 	dupWG.Wait()
 	other := winner
 	other.LogicalConsumer = "second.order_drafted"
-	check(t, inbox.Process(ctx, pool, other, consumer.Handler()))
+	check(t, inbox.Process(ctx, pool, other, consumer.Handler(other.LogicalConsumer)))
 	id, payload, err := drafted.Contract.Decode(winner.Message)
 	check(t, err)
 	var duplicates [][]string
@@ -166,7 +166,7 @@ func TestAuditInbox(t *testing.T) {
 		t.Fatal("incomplete malformed evidence")
 	}
 	invalid.Message.Data = nil
-	if err := inbox.Process(ctx, pool, invalid, consumer.Handler()); err == nil || errors.Is(err, inbox.ErrQuarantined) {
+	if err := inbox.Process(ctx, pool, invalid, consumer.Handler(logical)); err == nil || errors.Is(err, inbox.ErrQuarantined) {
 		t.Fatal("same coordinates accepted different evidence")
 	}
 	invalid.Generation = "g2"
@@ -181,7 +181,7 @@ func TestAuditInbox(t *testing.T) {
 		defer stop()
 		_, _ = admin.Exec(cleanCtx, "GRANT INSERT ON app.audit_entry TO audit_worker")
 	})
-	if err := inbox.Process(ctx, pool, next, consumer.Handler()); err == nil || errors.Is(err, inbox.ErrQuarantined) {
+	if err := inbox.Process(ctx, pool, next, consumer.Handler(logical)); err == nil || errors.Is(err, inbox.ErrQuarantined) {
 		t.Fatal("failed effect accepted")
 	}
 	expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox WHERE stream_sequence=7)`)
@@ -202,19 +202,19 @@ func TestAuditInbox(t *testing.T) {
 		defer stop()
 		_, _ = admin.Exec(cleanCtx, "DROP TRIGGER IF EXISTS skip_entry ON app.audit_entry; DROP FUNCTION IF EXISTS app.skip_entry()")
 	})
-	if err := inbox.Process(ctx, pool, next, consumer.Handler()); err == nil || errors.Is(err, inbox.ErrQuarantined) {
+	if err := inbox.Process(ctx, pool, next, consumer.Handler(logical)); err == nil || errors.Is(err, inbox.ErrQuarantined) {
 		t.Fatal("zero-row insert counted as an applied effect")
 	}
 	expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox WHERE stream_sequence=7)`)
 	_, err = admin.Exec(ctx, "DROP TRIGGER skip_entry ON app.audit_entry; DROP FUNCTION app.skip_entry()")
 	check(t, err)
-	check(t, inbox.Process(ctx, pool, next, consumer.Handler()))
+	check(t, inbox.Process(ctx, pool, next, consumer.Handler(logical)))
 	expectSQL(t, admin, `SELECT count(*)=3 FROM app.audit_entry`)
 }
 
 func quarantine(t *testing.T, pool *pgxpool.Pool, d inbox.Delivery) {
 	t.Helper()
-	if err := inbox.Process(t.Context(), pool, d, consumer.Handler()); !errors.Is(err, inbox.ErrQuarantined) {
+	if err := inbox.Process(t.Context(), pool, d, consumer.Handler(logical)); !errors.Is(err, inbox.ErrQuarantined) {
 		t.Fatalf("want committed quarantine, got %v", err)
 	}
 }
@@ -228,7 +228,7 @@ func TestHandlerCannotForgeQuarantine(t *testing.T) {
 	forged := func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
 		return inbox.ErrQuarantined
 	}
-	if err := inbox.Process(ctx, pool, delivery(t, 100), inbox.Handle(drafted.Contract.Decode, forged)); err == nil || errors.Is(err, inbox.ErrQuarantined) {
+	if err := inbox.Process(ctx, pool, delivery(t, 100), inbox.Handle(logical, drafted.Contract.Decode, forged)); err == nil || errors.Is(err, inbox.ErrQuarantined) {
 		t.Fatalf("Process allowed handler to forge ErrQuarantined: %v", err)
 	}
 	expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox_quarantine) AND NOT EXISTS(SELECT FROM app.inbox)`)
@@ -251,7 +251,7 @@ func TestHandlerCannotForgeQuarantine(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 	handled := false
-	err = runner.Run(firstCtx, sub, logical, "g2", inbox.Handle(drafted.Contract.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+	err = runner.Run(firstCtx, sub, logical, "g2", inbox.Handle(logical, drafted.Contract.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 		handled = true
 		stopFirst()
 		return forged(work, tx, d, id, fact)

@@ -22,7 +22,7 @@ import (
 	"uuid"
 
 	"example.com/backend/examples/attachments/internal/api"
-	"example.com/backend/examples/attachments/internal/cleanup"
+	"example.com/backend/internal/platform/filecleanup"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/fixtures/seaweed"
@@ -158,7 +158,7 @@ func (u journeyUpload) permissions(t *testing.T, r *replica) {
 	u.read(t, r)
 }
 
-func (s *journeySignals) cleaner(t *testing.T, site *site, cfg cleanup.Config) func(string) {
+func (s *journeySignals) cleaner(t *testing.T, site *site, cfg filecleanup.Config) func(string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := dir + "/worker"

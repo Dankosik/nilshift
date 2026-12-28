@@ -20,7 +20,7 @@ func Draft(id string, quantity int32) (event.Message, error) {
 }
 
 func Handler(received func() error, beforeRecord func(context.Context, pgx.Tx) error) inbox.Handler {
-	return inbox.Handle(func(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
+	return inbox.Handle("audit.order_drafted", func(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
 		if err := received(); err != nil {
 			return event.Identity{}, nil, err
 		}

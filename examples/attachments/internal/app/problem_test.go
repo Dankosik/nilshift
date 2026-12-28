@@ -2,7 +2,9 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"example.com/backend/examples/attachments/internal/api"
+	"example.com/backend/internal/platform/fileflow"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
@@ -23,7 +27,8 @@ func TestUploadProblemsReachClientAndTelemetry(t *testing.T) {
 		want api.Problem
 	}{
 		{errUploadExpired, api.Problem{Status: 410, Code: "upload_expired", Title: "Upload expired"}},
-		{errContentMismatch, api.Problem{Status: 422, Code: "content_mismatch", Title: "Content does not match the upload"}},
+		{fileflow.ErrContentMismatch, api.Problem{Status: 422, Code: "content_mismatch", Title: "Content does not match the upload"}},
+		{errors.Join(postgres.ErrCommitUnknown, context.DeadlineExceeded), api.Problem{Status: 500, Code: "outcome_unknown", Title: "Retry only the original request with the same operation key"}},
 	} {
 		t.Run(tc.want.Code, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -35,7 +40,7 @@ func TestUploadProblemsReachClientAndTelemetry(t *testing.T) {
 			mux := http.NewServeMux()
 			mux.HandleFunc("POST /uploads/{id}", func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Location", "/stale")
-				problem(r.Context(), w, tc.err)
+				fileProblem(r.Context(), w, tc.err)
 			})
 			cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 256, MaxConcurrent: 1}
 			server, err := web.New(cfg.Server(), mux)
