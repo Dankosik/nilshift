@@ -22,6 +22,7 @@ import (
 
 const (
 	examplesDir    = "examples"
+	platformDir    = "internal/platform"
 	openapiOutput  = "internal/api/api.gen.go"
 	protoOutputDir = "gen"
 )
@@ -76,39 +77,45 @@ func run(ctx context.Context, rootDir string, argv []string) error {
 		}
 	}
 	if req.includeProto {
-		if err := generateProto(ctx, resolvedRoot, stage, files); err != nil {
+		if err := generateProto(ctx, resolvedRoot, stage, req.apiDir, files); err != nil {
 			return err
 		}
 	}
-	if err := checkUnexpectedBindings(resolvedRoot, files, req.includeHTTP, req.includeProto); err != nil {
+	if err := checkUnexpectedBindings(resolvedRoot, files, req); err != nil {
 		return err
+	}
+	if !req.includeHTTP && len(files) == 0 {
+		return errors.New("no Protobuf contracts found, supply the contract api directory")
 	}
 	return applyOrCheck(resolvedRoot, req.write, files)
 }
 
 func parseArgs(argv []string) (genRequest, error) {
 	if len(argv) < 1 || len(argv) > 3 || (argv[0] != "generate" && argv[0] != "check") {
-		return genRequest{}, errors.New("usage: generate <generate|check> [http [service/api]|proto]")
+		return genRequest{}, errors.New("usage: generate <generate|check> [http|proto [service/api]]")
 	}
 	write := argv[0] == "generate"
 	if len(argv) == 1 {
 		return genRequest{write: write, includeHTTP: true, includeProto: true}, nil
 	}
-	if len(argv) == 3 {
-		dir := filepath.ToSlash(filepath.Clean(argv[2]))
-		if argv[1] != "http" || !filepath.IsLocal(dir) || path.Base(dir) != "api" {
-			return genRequest{}, errors.New("expected http and a local api directory")
-		}
-		return genRequest{write: write, includeHTTP: true, apiDir: dir}, nil
-	}
+	req := genRequest{write: write}
 	switch argv[1] {
 	case "http":
-		return genRequest{write: write, includeHTTP: true}, nil
+		req.includeHTTP = true
 	case "proto":
-		return genRequest{write: write, includeProto: true}, nil
+		req.includeProto = true
 	default:
 		return genRequest{}, fmt.Errorf("unknown surface %q: want http or proto", argv[1])
 	}
+	if len(argv) == 3 {
+		raw := filepath.ToSlash(argv[2])
+		dir := path.Clean(raw)
+		if !filepath.IsLocal(dir) || path.Base(dir) != "api" || slices.Contains(strings.Split(raw, "/"), "..") {
+			return genRequest{}, errors.New("expected a local api directory")
+		}
+		req.apiDir = dir
+	}
+	return req, nil
 }
 
 func toolEnv() []string {
@@ -305,10 +312,16 @@ func validateOpenAPIOutput(cfgBytes []byte, output string) error {
 	return nil
 }
 
-func generateProto(ctx context.Context, rootDir, stage string, out map[string][]byte) error {
-	templates, err := findNamedFiles(rootDir, "buf.gen.yaml")
-	if err != nil || len(templates) == 0 {
-		return err
+func generateProto(ctx context.Context, rootDir, stage, apiDir string, out map[string][]byte) error {
+	const template = "buf.gen.yaml"
+	templates := []string{path.Join(path.Dir(apiDir), template)}
+	if apiDir == "" {
+		found, err := findNamedFiles(rootDir, template)
+		if err != nil || len(found) == 0 {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "Discovered Protobuf templates:", strings.Join(found, ", "))
+		templates = found
 	}
 	if _, err := exec.LookPath("buf"); err != nil {
 		return errors.New("missing buf on PATH")
@@ -326,8 +339,12 @@ func generateProtoRoot(ctx context.Context, rootDir, stage, tmplRel string, out 
 		return err
 	}
 	svcRoot := path.Dir(tmplRel)
+	input := path.Join(svcRoot, "api")
+	if err := ensureNoSymlink(rootDir, input); err != nil {
+		return err
+	}
 	stageOut := filepath.Join(stage, "buf", filepath.FromSlash(svcRoot))
-	cmd := exec.CommandContext(ctx, "buf", "generate", path.Join(svcRoot, "api"), "--template", tmplRel, "--output", stageOut) //nolint:gosec // G204: fixed buf tool with repo-validated template paths
+	cmd := exec.CommandContext(ctx, "buf", "generate", "./"+input, "--disable-symlinks", "--template", tmplRel, "--output", stageOut) //nolint:gosec // G204: fixed buf tool with repo-validated template paths
 	cmd.Dir = rootDir
 	cmd.Env = toolEnv()
 	cmd.Stderr = os.Stderr
@@ -346,7 +363,7 @@ func generateProtoRoot(ctx context.Context, rootDir, stage, tmplRel string, out 
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".pb.go") {
 			return err
 		}
-		local := strings.HasPrefix(svcRoot, "internal/platform/") && path.Dir(rel) == "."
+		local := strings.HasPrefix(svcRoot, platformDir+"/") && path.Dir(rel) == "."
 		if !local && !strings.HasPrefix(rel, protoOutputDir+"/") && !strings.HasPrefix(rel, "internal/"+protoOutputDir+"/") {
 			return fmt.Errorf("unexpected binding %s from %s", rel, tmplRel)
 		}
@@ -367,9 +384,28 @@ func generateProtoRoot(ctx context.Context, rootDir, stage, tmplRel string, out 
 	return nil
 }
 
-func walkSources(rootDir string, visit fs.WalkDirFunc) error {
-	for _, dir := range []string{examplesDir, "tests/integration", "internal/platform"} {
-		base := filepath.Join(rootDir, dir)
+func walkSources(rootDir, protoAPI string, visit fs.WalkDirFunc) error {
+	roots := []string{examplesDir, "tests/integration", platformDir}
+	if protoAPI != "" {
+		base := path.Dir(protoAPI)
+		roots = []string{path.Join(base, protoOutputDir), path.Join(base, "internal", protoOutputDir)}
+		if strings.HasPrefix(base, platformDir+"/") {
+			entries, err := os.ReadDir(filepath.Join(rootDir, base))
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".pb.go") {
+					roots = append(roots, path.Join(base, entry.Name()))
+				}
+			}
+		}
+	}
+	for _, rel := range roots {
+		if err := ensureNoSymlink(rootDir, rel); err != nil {
+			return err
+		}
+		base := filepath.Join(rootDir, rel)
 		if _, err := os.Stat(base); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -382,7 +418,7 @@ func walkSources(rootDir string, visit fs.WalkDirFunc) error {
 
 func findNamedFiles(rootDir, target string) ([]string, error) {
 	var found []string
-	err := walkSources(rootDir, func(p string, d fs.DirEntry, err error) error {
+	err := walkSources(rootDir, "", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || d.Name() != target {
 			return err
 		}
@@ -397,9 +433,9 @@ func findNamedFiles(rootDir, target string) ([]string, error) {
 	return found, err
 }
 
-func checkUnexpectedBindings(rootDir string, files map[string][]byte, includeHTTP, includeProto bool) error {
+func checkUnexpectedBindings(rootDir string, files map[string][]byte, req genRequest) error {
 	openapiDir := path.Dir(openapiOutput)
-	return walkSources(rootDir, func(p string, d fs.DirEntry, err error) error {
+	return walkSources(rootDir, req.apiDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".go") {
 			return err
 		}
@@ -408,8 +444,8 @@ func checkUnexpectedBindings(rootDir string, files map[string][]byte, includeHTT
 			return err
 		}
 		relSlash := filepath.ToSlash(rel)
-		isHTTP := includeHTTP && (strings.Contains(relSlash, "/"+openapiDir+"/") || d.Name() == "api.gen.go")
-		isProto := includeProto && (strings.Contains(relSlash, "/"+protoOutputDir+"/") || strings.HasSuffix(d.Name(), ".pb.go"))
+		isHTTP := req.includeHTTP && (strings.Contains(relSlash, "/"+openapiDir+"/") || d.Name() == "api.gen.go")
+		isProto := req.includeProto && (strings.Contains(relSlash, "/"+protoOutputDir+"/") || strings.HasSuffix(d.Name(), ".pb.go"))
 		if _, ok := files[relSlash]; (isHTTP || isProto) && !ok {
 			return fmt.Errorf("review unexpected binding %s: no matching generated output", relSlash)
 		}
