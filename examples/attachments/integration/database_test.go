@@ -66,7 +66,7 @@ func reject(t *testing.T, db *pgx.Conn, code, sql string, args ...any) {
 func TestUploadSchema(t *testing.T) {
 	db := newDatabase(t)
 	db.exec(t, "GRANT SELECT(response) ON app.request_receipt TO attachments_worker")
-	if out, err := db.cluster.Migration(t, "..", "attachments").CombinedOutput(); err == nil || string(out) != "migration_postconditions check=SchemaVerifySQL[1] cause=\"expected true\"\n" {
+	if out, err := db.cluster.Migration(t, "..", "attachments").CombinedOutput(); err == nil || string(out) != "migration_postconditions check=receipts cause=\"expected true\"\n" {
 		t.Fatalf("receipt exposed to worker: %v %s", err, out)
 	}
 	db.exec(t, "REVOKE SELECT(response) ON app.request_receipt FROM attachments_worker")

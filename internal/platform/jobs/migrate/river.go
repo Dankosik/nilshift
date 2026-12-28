@@ -14,11 +14,11 @@ import (
 
 func AppProducer(owner string, base migrate.Input) migrate.Options {
 	return migrate.Options{
-		Owner:           owner,
-		Roles:           []string{"app", "worker"},
-		Base:            base,
-		River:           Apply,
-		SchemaVerifySQL: []string{VerifyWorkerWithAppEnqueueSQL},
+		Owner:  owner,
+		Roles:  []string{"app", "worker"},
+		Base:   base,
+		River:  Apply,
+		Checks: []migrate.Check{{Name: "river.app_producer", Requires: "app", SQL: VerifyWorkerWithAppEnqueueSQL}},
 	}
 }
 

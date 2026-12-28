@@ -35,7 +35,8 @@ func TestProfileComposition(t *testing.T) {
 	dispatch := mailmigrate.WorkerProducer("dispatch", input)
 	split := migrate.WithInboxVerification(migrate.WithInboxVerification(dispatch))
 	plan, err := split.Plan()
-	if err != nil || !plan.River || !slices.Equal(plan.Roles, []string{"worker"}) || len(split.SchemaVerifySQL) != 3 {
+	if err != nil || !plan.River || !slices.Equal(plan.Roles, []string{"worker"}) ||
+		!slices.Equal(plan.Checks, []string{"runtime_roles", "river.worker", "mail.worker_producer", "mail.schema", "inbox"}) {
 		t.Fatalf("split worker: %+v, %v", plan, err)
 	}
 	app := migrate.Options{Owner: "lab", Roles: []string{"app"}, Base: input}
@@ -51,8 +52,18 @@ func TestProfileComposition(t *testing.T) {
 	combined := migrate.WithSessionVerification(migrate.WithReceiptVerification(local))
 	combined.Roles[0] = "worker"
 	combined.Extra[0].VerifySQL = "SELECT false"
-	combined.SchemaVerifySQL[0] = "SELECT false"
-	if local.Roles[0] != "app" || local.Extra[0].VerifySQL != "SELECT true" || local.SchemaVerifySQL[0] == "SELECT false" {
+	combined.Checks[0].SQL = "SELECT false"
+	if local.Roles[0] != "app" || local.Extra[0].VerifySQL != "SELECT true" || local.Checks[0].SQL == "SELECT false" {
 		t.Fatal("editing one profile changed another")
+	}
+	one, err := mailmigrate.AppProducer("lab", input).Plan()
+	if err != nil || !slices.Equal(one.Checks, []string{"runtime_roles", "river.app_producer", "mail.app_producer", "mail.schema"}) {
+		t.Fatalf("single directory: %+v, %v", one, err)
+	}
+	droppedApp := mailmigrate.AppProducer("lab", input)
+	droppedApp.Roles = []string{"worker"}
+	droppedApp.Checks = droppedApp.Checks[1:]
+	if _, err := droppedApp.Plan(); !errors.Is(err, migrate.ErrSources) {
+		t.Fatalf("mail.app_producer accepted worker-only roles: %v", err)
 	}
 }

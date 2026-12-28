@@ -14,21 +14,14 @@ func TestShippingAdoption(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	check(t, err)
 	dir := t.TempDir()
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql"} {
+	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "dev/migrations.sh"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	for _, rel := range []string{"internal/platform", "tests/fixtures/probe", "tests/fixtures/pgtest"} {
 		adoptiontest.CopyTreeSkipTests(t, filepath.Join(root, rel), filepath.Join(dir, rel), map[string]bool{"testdata": true})
 	}
 	adoptiontest.CopyTreeSkip(t, "testdata/shipping", filepath.Join(dir, "shipping"), nil)
-	for name, src := range map[string]string{
-		"00001_receipt.sql": "idempotency/schema.sql",
-		"00002_river.sql":   "jobs/migrate/schema.sql",
-		"00003_enqueue.sql": "jobs/migrate/enqueue_app.sql",
-		"00004_exports.sql": "exportjob/schema.sql",
-	} {
-		write(t, filepath.Join(dir, "shipping", "migrations", name), read(t, filepath.Join(root, "internal", "platform", src)))
-	}
+	run(t, dir, "bash", "dev/migrations.sh", "add", "shipping/migrations", "receipts", "exports")
 	rewriteProduct(t, dir)
 	run(t, dir, "go", "mod", "tidy")
 	api := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./shipping"))

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -142,4 +144,122 @@ func TestMigrationPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMigrationsScriptContract(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runScript := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(t.Context(), "bash", append([]string{"dev/migrations.sh"}, args...)...)
+		cmd.Dir = root
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	listFiles := func(t *testing.T, dir string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateMigrationPolicy(data); err != nil {
+				t.Fatalf("%s failed policy: %v", e.Name(), err)
+			}
+		}
+		return names
+	}
+
+	for _, tc := range []struct {
+		name     string
+		features []string
+		want     []string
+	}{
+		{"all_app_and_worker_presets", []string{"receipts", "sessions", "inbox", "mail-app", "mail-worker", "exports"}, []string{
+			"00001_receipts.sql", "00002_sessions.sql", "00003_grant_sessions.sql", "00004_inbox.sql",
+			"00005_river.sql", "00006_enqueue_app.sql", "00007_mail.sql", "00008_mail_app.sql", "00009_mail_worker.sql", "00010_exports.sql",
+		}},
+		{"jobs_worker", []string{"jobs-worker"}, []string{"00001_river.sql"}},
+		{"jobs_app", []string{"jobs-app"}, []string{"00001_river.sql", "00002_enqueue_app.sql"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "migrations")
+			if out, err := runScript(append([]string{"add", dir + "/"}, tc.features...)...); err != nil {
+				t.Fatalf("add %v failed: %v\n%s", tc.features, err, out)
+			}
+			if got := listFiles(t, dir); !slices.Equal(got, tc.want) {
+				t.Fatalf("files = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("refuses_duplicates_and_invalid_history", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "migrations")
+		if out, err := runScript("add", dir, "receipts"); err != nil {
+			t.Fatalf("initial add failed: %v\n%s", err, out)
+		}
+		if out, err := runScript("add", dir, "receipts"); err == nil {
+			t.Fatalf("duplicate by name accepted: %s", out)
+		}
+		if err := os.Rename(filepath.Join(dir, "00001_receipts.sql"), filepath.Join(dir, "00001_custom.sql")); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runScript("add", dir, "receipts"); err == nil {
+			t.Fatalf("duplicate by content accepted: %s", out)
+		}
+		if out, err := runScript("add", dir, "unknown-feature"); err == nil {
+			t.Fatalf("unknown feature accepted: %s", out)
+		}
+		if out, err := runScript("check", t.TempDir()); err == nil {
+			t.Fatalf("empty check directory accepted: %s", out)
+		}
+		for _, bad := range []struct {
+			name  string
+			setup func(string) error
+		}{
+			{"invalid_name", func(d string) error {
+				return os.WriteFile(filepath.Join(d, "bad.sql"), []byte("-- +goose Up\nSELECT 1;\n"), 0o600)
+			}},
+			{"dotfile", func(d string) error {
+				return os.WriteFile(filepath.Join(d, ".DS_Store"), []byte("x"), 0o600)
+			}},
+			{"empty_file", func(d string) error {
+				return os.WriteFile(filepath.Join(d, "00001_empty.sql"), nil, 0o600)
+			}},
+			{"zero_version", func(d string) error {
+				return os.WriteFile(filepath.Join(d, "00000_zero.sql"), []byte("-- +goose Up\nSELECT 1;\n"), 0o600)
+			}},
+			{"duplicate_version", func(d string) error {
+				if err := os.WriteFile(filepath.Join(d, "00001_a.sql"), []byte("-- +goose Up\nSELECT 1;\n"), 0o600); err != nil {
+					return err
+				}
+				return os.WriteFile(filepath.Join(d, "00001_b.sql"), []byte("-- +goose Up\nSELECT 1;\n"), 0o600)
+			}},
+			{"symlink", func(d string) error {
+				target := filepath.Join(t.TempDir(), "real.sql")
+				if err := os.WriteFile(target, []byte("-- +goose Up\nSELECT 1;\n"), 0o600); err != nil {
+					return err
+				}
+				return os.Symlink(target, filepath.Join(d, "00001_link.sql"))
+			}},
+		} {
+			badDir := t.TempDir()
+			if err := bad.setup(badDir); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := runScript("add", badDir, "inbox"); err == nil {
+				t.Errorf("add accepted %s: %s", bad.name, out)
+			}
+			if out, err := runScript("check", badDir); err == nil {
+				t.Errorf("check accepted %s: %s", bad.name, out)
+			}
+		}
+	})
 }

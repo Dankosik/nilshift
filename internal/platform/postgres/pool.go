@@ -290,13 +290,17 @@ func NewMigrationPool(ctx context.Context, owner string, cfg Config) (*pgxpool.P
 	return pgxpool.NewWithConfig(ctx, pool)
 }
 
+func ValidOwner(owner string) bool {
+	return ownerName.MatchString(owner)
+}
+
 func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgxpool.Config, error) {
 	connectMs, ok := resolveMillis(cfg.ConnectTimeoutMillis, defaultConnectTimeoutMillis, maxConnectTimeoutMillis)
 	if !ok {
 		return nil, ErrConfig.Field("ConnectTimeoutMillis", configerr.OutOfRange)
 	}
 	switch {
-	case !ownerName.MatchString(owner):
+	case !ValidOwner(owner):
 		return nil, fmt.Errorf("invalid owner: %w", ErrConfig.Field("Owner", configerr.Invalid))
 	case cfg.Database != owner:
 		return nil, fmt.Errorf("expected Database to match owner: %w", ErrConfig.Field("Database", configerr.Conflict))

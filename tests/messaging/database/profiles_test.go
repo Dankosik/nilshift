@@ -4,6 +4,7 @@ package database_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -49,6 +50,23 @@ func TestLabReceiptUpgrade(t *testing.T) {
 	}
 	appOnly := migrate.WithReceiptVerification(migrate.Options{Owner: "lab", Roles: []string{"app"}, Base: base})
 	release(appOnly, 1, nil)
+	missing := migrate.Options{Owner: "lab", Roles: []string{"app", "worker"}, Base: base}
+	release(missing, 0, migrate.ErrPostconditions)
+	rolesOnly := migrate.Options{Owner: "lab", Roles: []string{"app"}, Base: base, Config: c.Config("lab_migrator")}
+	for _, drift := range []struct{ change, repair string }{
+		{"GRANT CREATE ON SCHEMA app TO lab_app", "REVOKE CREATE ON SCHEMA app FROM lab_app"},
+		{"ALTER ROLE lab_app NOLOGIN", "ALTER ROLE lab_app LOGIN"},
+		{"ALTER ROLE lab_app BYPASSRLS", "ALTER ROLE lab_app NOBYPASSRLS"},
+		{"GRANT TEMPORARY ON DATABASE lab TO lab_app", "REVOKE TEMPORARY ON DATABASE lab FROM lab_app"},
+		{"GRANT lab_migrator TO lab_app", "REVOKE lab_migrator FROM lab_app"},
+	} {
+		sql(t, admin, drift.change)
+		if n, err := migrate.Run(t.Context(), rolesOnly); n != 0 || !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "runtime_roles") {
+			t.Fatalf("%s got (%d, %v), want runtime_roles postcondition failure", drift.change, n, err)
+		}
+		sql(t, admin, drift.repair)
+		release(rolesOnly, 0, nil)
+	}
 	app := connect(t, c.DSN("lab_app"))
 	assert(t, app, "SELECT to_regrole('lab_worker') IS NULL AND to_regclass('app.river_job') IS NULL")
 	sql(t, app, `INSERT INTO app.request_receipt VALUES (gen_random_uuid(),gen_random_uuid(),'order',gen_random_uuid(),
@@ -65,9 +83,50 @@ func TestLabReceiptUpgrade(t *testing.T) {
 	sql(t, admin, "CREATE ROLE lab_worker LOGIN; GRANT USAGE ON SCHEMA app TO lab_worker")
 	local := migrate.WithReceiptVerification(mailmigrate.AppProducer("lab", base, migrate.Input{FS: extra}))
 	release(local, 4, nil)
+	sql(t, admin, "ALTER TABLE app.mail_deliveries ADD COLUMN optional_note text")
+	release(local, 0, nil)
+	for _, drift := range []struct{ change, repair string }{
+		{"ADD COLUMN region text NOT NULL", "DROP COLUMN region"},
+		{"ADD CONSTRAINT only_source EXCLUDE USING btree (source_id WITH =)", "DROP CONSTRAINT only_source"},
+		{"ENABLE ROW LEVEL SECURITY", "DISABLE ROW LEVEL SECURITY"},
+		{"SET UNLOGGED", "SET LOGGED"},
+		{"DROP CONSTRAINT mail_deliveries_delivery_key_key", "ADD UNIQUE (delivery_key)"},
+		{"ALTER COLUMN status SET DEFAULT 'sent'", "ALTER COLUMN status SET DEFAULT 'pending'"},
+		{"ALTER COLUMN send_by DROP NOT NULL", "ALTER COLUMN send_by SET NOT NULL"},
+		{"ALTER COLUMN template_version TYPE integer", "ALTER COLUMN template_version TYPE bigint"},
+		{"DROP CONSTRAINT mail_deliveries_status_check", "ADD CHECK (status IN ('pending','sent','cancelled','failed'))"},
+	} {
+		sql(t, admin, "ALTER TABLE app.mail_deliveries "+drift.change)
+		release(local, 0, migrate.ErrPostconditions)
+		sql(t, admin, "ALTER TABLE app.mail_deliveries "+drift.repair)
+		release(local, 0, nil)
+	}
+	sql(t, admin, "CREATE ROLE lab_reader")
+	for _, grant := range []struct{ change, repair string }{
+		{"GRANT SELECT ON app.mail_deliveries TO lab_reader", "REVOKE SELECT ON app.mail_deliveries FROM lab_reader"},
+		{"GRANT SELECT(delivery_key) ON app.mail_deliveries TO lab_reader", "REVOKE SELECT(delivery_key) ON app.mail_deliveries FROM lab_reader"},
+		{"GRANT SELECT ON app.mail_deliveries TO PUBLIC", "REVOKE SELECT ON app.mail_deliveries FROM PUBLIC"},
+		{"GRANT SELECT ON app.mail_deliveries TO lab_worker WITH GRANT OPTION", "REVOKE GRANT OPTION FOR SELECT ON app.mail_deliveries FROM lab_worker"},
+		{"GRANT INSERT(delivery_key) ON app.mail_deliveries TO lab_app WITH GRANT OPTION", "REVOKE GRANT OPTION FOR INSERT(delivery_key) ON app.mail_deliveries FROM lab_app"},
+		{"REVOKE SELECT ON app.mail_deliveries FROM lab_worker; GRANT SELECT(delivery_id,delivery_key,source_kind,source_id,template_name,template_version,send_by,status,provider_name,provider_message_id,attempt_count,last_error_code,river_job_id,created_at,finalized_at,optional_note) ON app.mail_deliveries TO lab_worker", "GRANT SELECT ON app.mail_deliveries TO lab_worker"},
+	} {
+		sql(t, admin, grant.change)
+		release(local, 0, migrate.ErrPostconditions)
+		sql(t, admin, grant.repair)
+		release(local, 0, nil)
+	}
 	sql(t, admin, "REVOKE INSERT ON app.request_receipt FROM lab_app")
 	release(local, 0, migrate.ErrPostconditions)
-	sql(t, admin, "GRANT INSERT ON app.request_receipt TO lab_app; TRUNCATE public.observed")
+	sql(t, admin, "GRANT INSERT ON app.request_receipt TO lab_app")
+	withWebhook := local
+	withWebhook.Roles = []string{"app", "worker", "webhook"}
+	release(withWebhook, 0, migrate.ErrPostconditions)
+	sql(t, admin, "CREATE ROLE lab_webhook LOGIN; GRANT USAGE ON SCHEMA app TO lab_webhook")
+	release(withWebhook, 0, nil)
+	sql(t, admin, "GRANT CREATE ON SCHEMA app TO lab_webhook")
+	release(withWebhook, 0, migrate.ErrPostconditions)
+	sql(t, admin, "REVOKE CREATE ON SCHEMA app FROM lab_webhook; TRUNCATE public.observed")
+	release(withWebhook, 0, nil)
 	release(local, 0, nil)
 	assert(t, admin, "SELECT NOT EXISTS(TABLE public.observed)")
 }

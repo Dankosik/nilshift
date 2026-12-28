@@ -32,7 +32,7 @@ func TestRetainExistingTrackingHistory(t *testing.T) {
 	previous := opts
 	previous.Extra = append([]migrate.Input(nil), opts.Extra...)
 	previous.Extra[0].FS = history
-	previous.SchemaVerifySQL = append([]string{"SELECT has_table_privilege('invitations_worker','app.river_job','DELETE')"}, opts.SchemaVerifySQL[1:]...)
+	previous.Checks = append([]migrate.Check{{Name: "legacy.cleanup", SQL: "SELECT has_table_privilege('invitations_worker','app.river_job','DELETE')"}}, opts.Checks[1:]...)
 	if n, err := migrate.Run(t.Context(), previous); err != nil || n != 9 {
 		t.Fatalf("previous tracking release: applied=%d err=%v", n, err)
 	}

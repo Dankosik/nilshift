@@ -35,7 +35,7 @@ func TestUpgradeObjects(t *testing.T) {
 		files[name] = &fstest.MapFile{Data: data}
 	}
 	old.Base = migrate.Input{FS: files}
-	old.SchemaVerifySQL = append([]string{"SELECT has_table_privilege('attachments_worker','app.river_job','DELETE')"}, old.SchemaVerifySQL[1:]...)
+	old.Checks = append([]migrate.Check{{Name: "legacy.cleanup", SQL: "SELECT has_table_privilege('attachments_worker','app.river_job','DELETE')"}}, old.Checks[1:]...)
 	old.Config = cluster.Config("attachments_migrator")
 	_, err := migrate.Run(ctx, old)
 	check(t, err)

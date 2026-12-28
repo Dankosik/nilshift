@@ -18,7 +18,7 @@ func stripeMigrations(options migrate.Options) migrate.Options {
 	options.Owner = paymentstate.StripeOwner
 	options.Roles = append(options.Roles, "webhook")
 	options.Extra = append(options.Extra, migrate.Input{FS: files}, stripeNoticeMigration())
-	options.SchemaVerifySQL = append(options.SchemaVerifySQL, `SELECT
+	options.Checks = append(options.Checks, migrate.Check{Name: "stripe", Requires: "app", SQL: `SELECT
         has_table_privilege('paystripe_worker','app.stripe_intents','SELECT')
         AND has_table_privilege('paystripe_worker','app.stripe_intents','INSERT')
         AND NOT has_any_column_privilege('paystripe_worker','app.stripe_intents','UPDATE')
@@ -38,6 +38,6 @@ func stripeMigrations(options migrate.Options) migrate.Options {
         AND bool_and(has_table_privilege(login,'app.stripe_profile','SELECT')
             AND NOT has_any_column_privilege(login,'app.stripe_profile','INSERT,UPDATE')
             AND NOT has_table_privilege(login,'app.stripe_profile','DELETE,TRUNCATE'))
-        FROM (VALUES ('paystripe_app'), ('paystripe_worker')) AS roles(login)`)
+        FROM (VALUES ('paystripe_app'), ('paystripe_worker')) AS roles(login)`})
 	return options
 }

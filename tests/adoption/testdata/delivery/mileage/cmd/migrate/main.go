@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 
+	"example.com/backend/delivery/mileage"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 
@@ -12,6 +13,11 @@ var history embed.FS
 func main() {
 	migrate.WithInboxVerification(migrate.Options{
 		Owner: "mileage", Roles: []string{"worker"},
-		Base: migrate.Input{FS: history, VerifySQL: "SELECT has_table_privilege('mileage_worker','app.trips','INSERT') AND has_table_privilege('mileage_worker','app.trips','SELECT') AND has_column_privilege('mileage_worker','app.trips','metres','UPDATE')"},
+		Base: migrate.Input{FS: history},
+		Checks: []migrate.Check{
+			migrate.TablePrivileges("worker", mileage.Trips),
+			migrate.PrimaryKey(mileage.Trips.Table, "logical_consumer", "entity"),
+			migrate.RequiredColumn(mileage.Trips.Table, "metres", "bigint"),
+		},
 	}).Main()
 }

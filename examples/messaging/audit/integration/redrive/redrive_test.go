@@ -503,7 +503,7 @@ func TestRedriveGrant(t *testing.T) {
 		t.Fatal("recovery startup missed resolution permission")
 	}
 	out, err := cluster.Migration(t, "../../../audit", "audit").CombinedOutput()
-	if err == nil || string(out) != "migration_postconditions check=SchemaVerifySQL[0] cause=\"expected true\"\n" {
+	if err == nil || string(out) != "migration_postconditions check=inbox cause=\"expected true\"\n" {
 		t.Fatalf("release check missed resolution permission: %v %s", err, out)
 	}
 	_, err = admin.Exec(ctx, "GRANT UPDATE(resolution_state) ON app.inbox_quarantine TO audit_worker")

@@ -8,12 +8,7 @@ import (
 )
 
 func main() {
-	migrate.WithReceiptVerification(migrate.Options{
-		Owner:           "invitations",
-		Roles:           []string{"app", "worker"},
-		Base:            invitations.Migrations(),
-		Extra:           []migrate.Input{{FS: events.MigrationsFS, VerifySQL: events.VerifySQL}},
-		River:           jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL},
-	}).Main()
+	producer := jobsmigrate.AppProducer("invitations", invitations.Migrations())
+	producer.Extra = []migrate.Input{{FS: events.MigrationsFS, VerifySQL: events.VerifySQL}}
+	migrate.WithReceiptVerification(producer).Main()
 }

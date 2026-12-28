@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	js "github.com/nats-io/nats.go/jetstream"
 
@@ -26,6 +28,7 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -506,12 +509,14 @@ func (e *runnerEnv) testRevokedDBGrants(t *testing.T) {
 	e.expectPending(t, p)
 
 	for _, tc := range []struct {
-		name   string
-		revoke string
-		grant  string
+		name        string
+		revoke      string
+		grant       string
+		checkAccess func(context.Context, *pgxpool.Pool) error
 	}{
-		{"service_table", "REVOKE INSERT ON app.audit_entry FROM audit_worker", "GRANT INSERT ON app.audit_entry TO audit_worker"},
-		{"inbox_quarantine", "REVOKE SELECT ON app.inbox_quarantine FROM audit_worker", "GRANT SELECT ON app.inbox_quarantine TO audit_worker"},
+		{"service_table", "REVOKE INSERT ON app.audit_entry FROM audit_worker", "GRANT INSERT ON app.audit_entry TO audit_worker", nil},
+		{"table_access", "REVOKE INSERT ON app.audit_entry FROM audit_worker", "GRANT INSERT ON app.audit_entry TO audit_worker", postgres.TableAccess{Table: "app.audit_entry", Insert: true}.CheckAccess},
+		{"inbox_quarantine", "REVOKE SELECT ON app.inbox_quarantine FROM audit_worker", "GRANT SELECT ON app.inbox_quarantine TO audit_worker", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -524,15 +529,28 @@ func (e *runnerEnv) testRevokedDBGrants(t *testing.T) {
 					t.Errorf("restore test database: %v", err)
 				}
 			})
+			spec := e.baseSpec
+			if tc.checkAccess != nil {
+				spec.CheckAccess = tc.checkAccess
+			}
 			_, pgBefore := e.pgSessions(t, ctx)
 			_, natsBefore := e.natsProxy.Stats()
-			if err := e.baseSpec.Run(ctx, e.baseCfg); !errors.Is(err, runner.ErrAccess) {
+			if err := spec.Run(ctx, e.baseCfg); !errors.Is(err, runner.ErrAccess) {
 				t.Fatalf("Run with %s revoked = %v, want runner.ErrAccess", tc.name, err)
 			}
 			e.awaitReleased(t, pgBefore+1, func(total int64) bool { return total == natsBefore })
 			e.expectPending(t, p)
 		})
 	}
+	t.Run("insufficient_privilege_from_check_access", func(t *testing.T) {
+		spec := e.baseSpec
+		spec.CheckAccess = func(context.Context, *pgxpool.Pool) error {
+			return &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}
+		}
+		if err := spec.Run(t.Context(), e.baseCfg); !errors.Is(err, runner.ErrAccess) {
+			t.Fatalf("Run with SQLSTATE 42501 = %v, want runner.ErrAccess", err)
+		}
+	})
 
 	e.recoverDelivery(t, p, 1)
 }

@@ -222,6 +222,51 @@ func TestObserverCannotTurnFailureIntoSuccess(t *testing.T) {
 	}
 }
 
+func TestTableAccessValidation(t *testing.T) {
+	ctx, cfg, _ := testConfig(t)
+	pool, err := postgres.NewPool(ctx, "ledger2", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	for _, spec := range []postgres.TableAccess{
+		{Select: true},
+		{Table: " ", Select: true},
+		{Table: " app.trips ", Select: true},
+		{Table: "app.trips"},
+		{Table: "app.trips", Update: []string{""}},
+		{Table: "app.trips", Update: []string{"metres", " "}},
+		{Table: "app.trips", Update: []string{" metres "}},
+	} {
+		if spec.Valid() {
+			t.Errorf("TableAccess(%+v).Valid() = true, want false", spec)
+		}
+		if err := spec.CheckAccess(ctx, pool); !errors.Is(err, postgres.ErrTarget) {
+			t.Errorf("TableAccess(%+v) = %v, want ErrTarget", spec, err)
+		}
+	}
+	valid := postgres.TableAccess{Table: "app.trips", Select: true}
+	if !valid.Valid() {
+		t.Fatal("valid TableAccess reported invalid")
+	}
+	if err := valid.CheckAccess(ctx, nil); !errors.Is(err, postgres.ErrTarget) {
+		t.Errorf("TableAccess with nil pool = %v, want ErrTarget", err)
+	}
+	logs := oteltest.CaptureLogs(t)
+	probe, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := valid.CheckAccess(probe, pool); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled TableAccess = %v, want context.Canceled", err)
+	}
+	var event struct {
+		Phase   string `json:"phase"`
+		Outcome string `json:"outcome"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event.Phase != "table_access" || event.Outcome != "canceled" {
+		t.Fatalf("table access log = %s, err = %v", logs.Bytes(), err)
+	}
+}
+
 func TestObservedAccessPreservesCancellation(t *testing.T) {
 	ctx, cfg, _ := testConfig(t)
 	pool, err := postgres.NewPool(ctx, "ledger2", cfg)
