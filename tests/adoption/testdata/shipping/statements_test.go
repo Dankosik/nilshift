@@ -20,6 +20,7 @@ import (
 	"example.com/backend/internal/platform/exportworker"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/jobs/producer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
@@ -29,6 +30,12 @@ import (
 
 //go:embed migrations/*.sql
 var migrations embed.FS
+
+type statementNotice struct {
+	ExportID string `json:"export_id"`
+}
+
+func (statementNotice) Kind() string { return "statement_notice" }
 
 func TestStatements(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -85,6 +92,77 @@ func TestStatements(t *testing.T) {
 	app, err := postgres.NewPool(ctx, "shipping", appConfig)
 	check(err)
 	defer app.Close()
+	t.Run("related_job", func(t *testing.T) {
+		rejected := errors.New("notice rejected")
+		noticeErr := rejected
+		notices := 0
+		var start exportjob.Start[filter]
+		resources, err := proc.Assemble(func(s *proc.Scope) error {
+			client, err := producer.Attach(s, app)
+			if err != nil {
+				return err
+			}
+			cmd := statementCommand()
+			cmd.EnqueueRelated = func(ctx context.Context, tx pgx.Tx, id string) error {
+				notices++
+				var notice statementNotice
+				if err := tx.QueryRow(ctx, "SELECT export_id FROM app.export_runs WHERE export_id=$1 AND status='pending'", id).Scan(&notice.ExportID); err != nil {
+					return err
+				}
+				if _, err := client.InsertTx(ctx, tx, notice, nil); err != nil {
+					return err
+				}
+				return noticeErr
+			}
+			db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: app})
+			start, err = exportjob.AttachCommand(s, db, cmd)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resources.Close(ctx)
+		if err := resources.CheckAccess(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		key := uuid.NewV7().String()
+		f := filter{Warehouse: "north", Day: "2026-03-01"}
+		if _, err := admin.Exec(ctx, "REVOKE INSERT(intent_version) ON app.export_runs FROM shipping_app"); err != nil {
+			t.Fatal(err)
+		}
+		if id, _, err := start(ctx, actor, key, f); err == nil || id != "" || notices != 0 {
+			t.Fatalf("failed export insert: %q %v notice attempts=%d", id, err, notices)
+		}
+		if _, err := admin.Exec(ctx, "GRANT INSERT(intent_version) ON app.export_runs TO shipping_app"); err != nil {
+			t.Fatal(err)
+		}
+
+		if id, outcome, err := start(ctx, actor, key, f); !errors.Is(err, rejected) || id != "" || outcome != "" {
+			t.Fatalf("rejected notice: %q %q %v", id, outcome, err)
+		}
+		var empty bool
+		if err := admin.QueryRow(ctx, `SELECT NOT EXISTS(TABLE app.request_receipt)
+ AND NOT EXISTS(TABLE app.export_runs) AND NOT EXISTS(TABLE app.river_job)`).Scan(&empty); err != nil || !empty {
+			t.Fatalf("partial acceptance: empty=%t err=%v", empty, err)
+		}
+
+		noticeErr = nil
+		id, outcome, err := start(ctx, actor, key, f)
+		if err != nil || outcome != idempotency.OutcomeCreated {
+			t.Fatalf("retry: %q %q %v", id, outcome, err)
+		}
+		if got, outcome, err := start(ctx, actor, key, f); err != nil || outcome != idempotency.OutcomeReplayed || got != id || notices != 2 {
+			t.Fatalf("replay: %q %q %v notice attempts=%d", got, outcome, err, notices)
+		}
+		var linked bool
+		if err := admin.QueryRow(ctx, `SELECT count(*)=2 AND count(*) FILTER (WHERE kind='generate_export')=1
+ AND count(*) FILTER (WHERE kind='statement_notice')=1 AND count(*) FILTER (WHERE args->>'export_id'=$1)=2
+ FROM app.river_job`, id).Scan(&linked); err != nil || !linked {
+			t.Fatalf("linked jobs: %t %v", linked, err)
+		}
+	})
+	exec("TRUNCATE app.request_receipt, app.export_runs, app.river_job")
 	if _, err := exportjob.Open(app, statements, nil); err == nil {
 		t.Fatal("reader without policy")
 	}
