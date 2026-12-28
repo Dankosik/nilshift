@@ -38,7 +38,7 @@ import (
 
 const stripeAccount = "acct_Execution"
 
-func assembleStripe[C any](t *testing.T, pool *pgxpool.Pool, config C, command jobs.Command[C]) (*jobs.Registry, error) {
+func assembleStripe[C jobs.Settings](t *testing.T, pool *pgxpool.Pool, config C, command jobs.Command[C]) (*jobs.Registry, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), command.StartupTimeout)
 	defer cancel()
@@ -65,9 +65,9 @@ func TestStripeProfile(t *testing.T) {
 	for mode, plan := range map[string]migrate.Options{"local": payments.StripeLocalMigrations(), "events": payments.StripeEventsMigrations()} {
 		t.Run(mode, func(t *testing.T) {
 			c := pgtest.Start(t)
-			c.Prepare(t, "paystripe", "app,worker")
+			c.Prepare(t, "paystripe", "app,worker,webhook")
 			plan.Config = c.Config("paystripe_migrator")
-			steps := 7
+			steps := 8
 			if mode == "events" {
 				steps++
 			}

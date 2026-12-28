@@ -22,6 +22,17 @@ type StartupError struct{ Primary, Cleanup error }
 func (*StartupError) Error() string     { return "startup and cleanup failed" }
 func (e *StartupError) Unwrap() []error { return []error{e.Primary, e.Cleanup} }
 
+func CheckStartup(ctx context.Context, err error) error {
+	cause := ctx.Err()
+	if err == nil {
+		return cause
+	}
+	if cause == nil || errors.Is(err, cause) {
+		return err
+	}
+	return errors.Join(err, cause)
+}
+
 func StartupResult(primary, cleanup error) error {
 	if primary == nil {
 		return cleanup

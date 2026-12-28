@@ -10,15 +10,12 @@ import (
 
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/telemetry"
 )
 
 type Config struct {
-	Postgres  postgres.Config   `yaml:"Postgres"`
-	JetStream jetstream.Config  `yaml:"JetStream"`
-	Telemetry *telemetry.Config `yaml:"Telemetry"`
+	jobs.Config `yaml:",inline"`
+	JetStream   jetstream.Config `yaml:"JetStream"`
 }
 
 type Setup struct {
@@ -54,9 +51,7 @@ func (s Setup) Registry(pool *pgxpool.Pool, publish func(context.Context, string
 func (s Setup) Command(file string) jobs.Command[Config] {
 	return jobs.Command[Config]{
 		Owner: s.Owner, ServiceName: s.ServiceName, ConfigFile: file,
-		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry: func(c *Config) *telemetry.Config { return c.Telemetry },
-		Assemble:  s.attach, FailureReason: reason,
+		Assemble: s.attach, FailureReason: reason,
 	}
 }
 

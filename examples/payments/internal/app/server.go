@@ -37,9 +37,6 @@ func (c Config) Validate() error {
 	if !strict.ValidUUID(c.PrincipalID) {
 		return ErrConfig.Field("PrincipalID", configerr.Invalid)
 	}
-	if c.Telemetry != nil {
-		return c.Telemetry.ValidateSettings()
-	}
 	return nil
 }
 
@@ -48,12 +45,12 @@ func Mount(c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) (*we
 		return nil, configerr.ErrAssembly
 	}
 	mux := http.NewServeMux()
-	register(mux, c, paymentSvc, actor)
+	register(mux, c.MaxBytes, paymentSvc, actor)
 	return web.New(web.LocalServer(c), mux, web.WithReady(paymentSvc.Ready))
 }
 
-func register(mux *http.ServeMux, c service.LocalConfig, paymentSvc *svc.Service, actor svc.Actor) {
-	api.HandlerWithOptions(&demoServer{service: paymentSvc, actor: actor, limit: c.MaxBytes}, api.StdHTTPServerOptions{
+func register(mux *http.ServeMux, limit int64, paymentSvc *svc.Service, actor svc.Actor) {
+	api.HandlerWithOptions(&demoServer{service: paymentSvc, actor: actor, limit: limit}, api.StdHTTPServerOptions{
 		BaseRouter:       mux,
 		ErrorHandlerFunc: web.BindingError,
 	})
@@ -83,7 +80,7 @@ func mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (pga
 }
 
 func (c Config) routes(mux *http.ServeMux, s *svc.Service) pgapi.Checks {
-	register(mux, c.LocalConfig.LocalConfig, s, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
+	register(mux, c.MaxBytes, s, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
 	return pgapi.Checks{Schema: s.CheckSchema, Access: s.CheckAccess}
 }
 

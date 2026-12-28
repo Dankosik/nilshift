@@ -11,9 +11,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/resendworker"
 	mailworker "example.com/backend/internal/platform/mail/worker"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/internal/platform/webhook/resendhook"
@@ -27,9 +25,7 @@ type Config struct {
 func (l Local) Main(owner, configFile string) {
 	jobs.Command[Config]{
 		Owner: owner, ConfigFile: configFile,
-		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry: func(c *Config) *telemetry.Config { return c.Telemetry },
-		Prepare:   l.prepare,
+		Prepare: l.prepare,
 	}.Main()
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/payments/internal/svc"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/postgres"
 )
 
@@ -35,6 +36,21 @@ func TestCheckAccessPreservesContextErrors(t *testing.T) {
 	}
 	if err := (&svc.Service{}).CheckAccess(t.Context()); !errors.Is(err, svc.ErrDependencyUnavailable) {
 		t.Fatalf("zero Service.CheckAccess = %v, want ErrDependencyUnavailable", err)
+	}
+	zeroProducer := &svc.Service{Pool: &pgxpool.Pool{}, Payments: &payenqueue.Producer{}}
+	if err := zeroProducer.CheckAccess(t.Context()); !errors.Is(err, svc.ErrDependencyUnavailable) {
+		t.Fatalf("zero Producer CheckAccess = %v, want ErrDependencyUnavailable", err)
+	}
+	if _, _, err := zeroProducer.StartPayment(t.Context(), svc.Actor{
+		TenantID:    "10000000-0000-4000-8000-0000000000aa",
+		PrincipalID: "20000000-0000-4000-8000-0000000000bb",
+	}, "40000000-0000-4000-8000-0000000000dd", svc.StartRequest{
+		ReservationID: "30000000-0000-4000-8000-0000000000cc",
+		AmountMinor:   1000,
+		Currency:      "USD",
+		PaymentToken:  "tok_synth_ok",
+	}); !errors.Is(err, svc.ErrDependencyUnavailable) {
+		t.Fatalf("zero Producer StartPayment = %v, want ErrDependencyUnavailable", err)
 	}
 
 	cfg, err := pgxpool.ParseConfig("postgres://payments_app@127.0.0.1:1/payments")

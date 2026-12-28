@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,13 +13,11 @@ import (
 	"example.com/backend/internal/platform/proc"
 )
 
-const BatchSize = 32
-
 func Exports(pool *pgxpool.Pool) exportworker.Workers[export.Filter] {
 	return exportworker.Workers[export.Filter]{
-		Pool:    pool,
-		Profile: export.Profile(), Concurrency: 2, BatchSize: BatchSize, Every: 15 * time.Second,
-		Snapshot: snapshot(pool),
+		Pool:     pool,
+		Profile:  export.Profile(),
+		Snapshot: exportworker.PostgresSnapshot(pool, exportworker.CSV(writeTickets)),
 		LockPermission: func(ctx context.Context, tx pgx.Tx, actor exportjob.Actor, _ export.Filter) (bool, error) {
 			return export.LockAccess(ctx, tx, actor)
 		},

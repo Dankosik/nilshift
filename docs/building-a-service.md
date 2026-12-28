@@ -23,6 +23,7 @@ Start with what must survive a successful commit. A file importer that finishes 
 | External HTTP API | OpenAPI contract + standard HTTP server bindings, hardened HTTP server brick, strict JSON decode and RFC 9457 problem responses, structured logging, optional OTLP telemetry |
 | Recover a result after a lost reply | Business uniqueness or a stored receipt in the same transaction. Define which requests are equivalent and check current read access on replay |
 | Finish work later in the same service | Enqueue a River job alongside the business change and run a worker with its own database role. Decide what to do if retries run out |
+| Generate a small downloadable report in the background | Use the [bounded export command and worker](architecture/exports.md). Choose the source snapshot, access rules, file format, byte limit and lifetime |
 | Accept a signed provider notification | Mount a separate operation with the provider verifier and transactional intake. The product binds verified objects to local owners and decides what the evidence proves |
 | Multi-service synchronous calls | Protobuf contracts, mTLS unary gRPC server and deadline-budgeted peer client. Use Layer 2 delegation for calls on a user's behalf |
 | Notify another service reliably | Store the event identity, destination and encoded bytes in the transactional outbox. Give a separate relay the JetStream publishing credentials |
@@ -63,6 +64,17 @@ Use a separate operator pool for deletion. [Preview](operations/README.md#retent
 
 ## 3. Assemble each executable in four steps
 
+Choose the narrowest process profile that owns the resources you need. Start in the corresponding platform package. Use the individual server, process and configuration packages directly when the application needs a different lifecycle.
+
+| Executable | Starting package | Product supplies |
+| --- | --- | --- |
+| Loopback HTTP or public HTTPS without PostgreSQL | `httpapi` for routes alone, `managedhttp` for extra settings, clients or public HTTPS | Routes and any required peers |
+| Local or public HTTPS API with PostgreSQL | `pgapi` | Database role, routes, write budgets and schema/access checks |
+| Authenticated PostgreSQL API or browser site | `bearerapi` or `browserapi` | Permissions or account policy and storage checks |
+| Unary RPC | `peerapi` for local calls, `pgpeer` for a database owner | Methods, permitted callers and required access |
+| River worker | `jobs` or the selected delivery adapter | Job registrations, business checks and preparation of extra clients |
+| Release migration | `postgres/migrate` | Migration sources, roles and postconditions |
+
 1. **Define wire contracts first:** Write OpenAPI schemas for external HTTP routes (for both frontend client generation and server bindings) and Protobuf schemas for inter-service RPCs and versioned events ([ADR 004](decisions/004-contracts.md)). Generate wire bindings with standard tooling and never hand-edit generated output.
 2. **Define storage and privileges.** For durable state, supply service-owned schemas, expand-first migrations and least-privilege grants ([ADR 011](decisions/011-postgres.md)). When the application queues mail, use the local mail migration profile to install River and verify both roles. The worker can complete deliveries. A subscriber that creates deliveries needs a different profile.
 3. **Choose a process runner.** The runner owns strict configuration loading, redacted diagnostics and signal handling ([ADR 012](decisions/012-runtime.md)).
@@ -98,6 +110,12 @@ An explicit directory selects one contract, regardless of the product layout. Ch
 Strict JSON decoding checks the representation. Validate required fields, ranges and combinations before starting the operation. Choose input types that distinguish omission from an explicit zero when that distinction matters.
 
 For PostgreSQL commands, compose the standard receipt and database error handler with the product's fallback once. An uncertain commit must retain its recovery instructions even when the caller has cancelled. Use the standard safe error response for unrecognized failures. The product decides when a missing or inaccessible resource warrants a denial or a concealed response.
+
+### Extend a process configuration
+
+Embed the profile settings inline in the root YAML structure. The River worker profile already supplies PostgreSQL and optional telemetry. A custom worker schema can expose those settings explicitly and omit telemetry altogether. Prepare local credentials before opening the pool. Use the ordinary assembly step when the job registrations need only the pool and validated settings.
+
+Strict decoding checks the shape of the file. The loader calls only the root validator, including one inherited from an embedded profile. Define a root validator for product rules and call the checks for any nested product settings yourself. The runners enforce their infrastructure requirements even when you override the inherited validator. Keep validation free of I/O and report invalid settings with fixed component, field and reason labels. Test a valid configuration and one rejected before clients open, including direct launch with typed settings when used.
 
 Use canonical network targets. Write DNS names in lowercase, bracket IPv6 addresses and supply a nonzero decimal port without leading zeros. JetStream requires one TLS target such as `tls://broker.internal:4222`. For path-style S3 storage, configure the endpoint separately from the signing region and bucket. A bucket occupies one path segment and can have a numeric suffix such as `archive.2026`. The provider decides whether the name is available and valid for that storage service.
 
@@ -369,7 +387,7 @@ For an event that requires a follow-up, persist the evidence linking the decisio
 
 Use the business resource as the status page when it identifies a single request. Tickets creates a [separate export](architecture/exports.md) because each run can capture a different snapshot. The receipt always identifies the original run. The export records the decision, and the queue tracks attempts. A successful export stays successful when its file expires.
 
-Start with the protected API, receipt workflow and PostgreSQL worker. Commit the receipt, export and job together. The product chooses the snapshot, size bound and access policy. Tickets reads the winning attempt's snapshot and commits the bounded file with the decision. Recheck access before publication and download. A reader who cannot download gets no file link.
+Attach the export command to the protected API and supply a business filter, its equality rule and current authorization. The command commits the receipt, export and job together. Apply admission limits only to new work. Use the export reader for owner-scoped status and download. Register the export worker with a snapshot writer and a permission check that holds the grant through publication. A reader who cannot download gets no file link.
 
 Give each attempt a limited right to publish. A newer claim supersedes the older one. Reconcile a missing or terminal job only after checking the product decision and any live claim. This works for a reproducible file. An external charge requires evidence from the provider before another attempt is safe.
 
@@ -430,6 +448,8 @@ Verify the result through the product's own records. Deliver two distinct facts 
 
 ### Receive signed notifications
 
+For a [Stripe test payment](operations/stripe-test.md), start with the dedicated payment receiver and notice worker. They supply the verifier, projection, replay comparison, intent lookup and status inquiry. The following assembly steps apply when defining a new subscription.
+
 Choose the account, environment and subscription in trusted configuration. Keep them stable through endpoint key rotation. Expose only the exact signed operation on the external listener. Give its process the verification keys and receipt permissions. Keep permission to initiate payments or send mail with the outgoing executor.
 
 Use the shared intake to read the bounded body, verify it, compare a replay and commit a receipt with one River job. Supply the verifier, a minimal versioned projection and the comparison rule. Install the receipt schema and role grants as service migrations. Register the webhook job type with every maintenance leader before admitting traffic.
@@ -447,6 +467,10 @@ Give the business fact its own unique key because different notifications can pr
 For one payment per reservation, supply the authoritative amount, currency, reservation, deadline and payment token. A missing token rejects the command before acceptance. The platform records the terminal fact and any required publication together. Add the product consequence to that transaction when it shares the database.
 
 Use the generic executor for a provider that can look up an operation by its stable payment reference. Once dispatch is authorized, retries only request status. A lost response or empty lookup leaves the reservation held. Use a provider-specific executor when authorization needs multiple stages. Keep one settlement decision across replies, inquiries and signed notifications. Use the [Stripe profile](operations/stripe-test.md) only in test mode.
+
+For Stripe, bind the payment producer to the approved account at startup and include its access check in readiness. Prepare the payment ID with the response for the idempotent command. In the winning transaction, recheck ownership and price and pass that same ID to the producer. A retry of the original request recovers the saved acceptance. Use the owner-scoped payment read for current status. Uniqueness of a reservation alone cannot recover a lost response.
+
+Define one settlement plan in the product and reuse it in the executor, reconciliation and notification processes. For a reservation in the same database, attach the local change to the recording of a new terminal fact. An error rolls back both changes and any publication. Keep network calls outside this transaction. For another service, supply the event contract and use the payment relay for that profile. The product checks what the event means for the reservation.
 
 For mail, decide whether acceptance by the provider is sufficient. [Tracking delivery to an individual recipient](operations/resend-delivery.md) ties the authorized attempt to a provider message using the send response or a matching signed event. Only the delivery event proves arrival at the recipient’s mail server. Keep permission to accept notifications separate from the ability to send. Reconcile outstanding evidence before retrying or declaring delivery.
 

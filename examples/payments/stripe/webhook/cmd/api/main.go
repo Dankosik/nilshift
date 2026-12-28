@@ -1,7 +1,7 @@
 package main
 
-import "example.com/backend/examples/payments/stripe/webhook"
+import "example.com/backend/internal/platform/stripepay/receiver"
 
 func main() {
-	webhook.Main()
+	receiver.Main("payments-stripe-webhook")
 }

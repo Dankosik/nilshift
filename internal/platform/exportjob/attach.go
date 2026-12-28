@@ -17,6 +17,18 @@ import (
 type Submit[T any] func(ctx context.Context, tx pgx.Tx, id string, actor Actor, filter T) error
 
 func Attach[T any](life *proc.Scope, pool *pgxpool.Pool, p Profile[T]) (Submit[T], error) {
+	insert, err := attach(life, pool, p)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, tx pgx.Tx, id string, actor Actor, filter T) error {
+		return insert(ctx, tx, id, actor, filter, nil)
+	}, nil
+}
+
+type insertRun[T any] func(context.Context, pgx.Tx, string, Actor, T, *request) error
+
+func attach[T any](life *proc.Scope, pool *pgxpool.Pool, p Profile[T]) (insertRun[T], error) {
 	const access = `has_table_privilege('app.export_runs','SELECT')
  AND (SELECT bool_and(has_column_privilege('app.export_runs',col,'INSERT'))
  FROM unnest(ARRAY[` + schema.ProducerInsertColumns + `]) col)`
@@ -28,11 +40,11 @@ func Attach[T any](life *proc.Scope, pool *pgxpool.Pool, p Profile[T]) (Submit[T
 	if err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, tx pgx.Tx, id string, actor Actor, filter T) error {
+	return func(ctx context.Context, tx pgx.Tx, id string, actor Actor, filter T, req *request) error {
 		if !strict.ValidUUID(id) || !strict.ValidUUID(actor.TenantID) || !strict.ValidUUID(actor.UserID) || !p.Validate(filter) {
 			return postgres.ErrTarget
 		}
-		raw, err := p.EncodeInput(filter)
+		raw, err := p.encode(filter, req)
 		if err != nil {
 			return err
 		}

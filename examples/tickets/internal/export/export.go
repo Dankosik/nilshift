@@ -13,20 +13,23 @@ import (
 
 const (
 	Queue       = "ticket_exports"
-	CSVHeader   = "ticket_id,status,title\n"
 	MaxCSVBytes = 1 << 20
 	ResultTTL   = 24 * time.Hour
 )
 
 type Filter struct {
-	Format string `json:"format"`
-	Status string `json:"status"`
+	Format  string `json:"format"`
+	Filters struct {
+		Status string `json:"status"`
+	} `json:"filters"`
 }
 
 func Profile() exportjob.Profile[Filter] {
 	return exportjob.Profile[Filter]{
-		Queue: Queue, IntentVersion: 1, MaxResultBytes: MaxCSVBytes, ResultTTL: ResultTTL,
-		Validate: func(f Filter) bool { return f.Format == "csv" && (f.Status == "closed" || f.Status == "open") },
+		Queue: Queue, IntentVersion: 2, MaxResultBytes: MaxCSVBytes, ResultTTL: ResultTTL,
+		Validate: func(f Filter) bool {
+			return f.Format == "csv" && (f.Filters.Status == "closed" || f.Filters.Status == "open")
+		},
 	}
 }
 

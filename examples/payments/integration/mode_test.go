@@ -343,11 +343,13 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 		t.Fatalf("readiness changed gateway calls, got Charge=%d Status=%d", charges, statuses)
 	}
 
+	inserter, err := enqueue.NewInserter()
+	check(t, err)
 	reconcile := func(via *pgxpool.Pool, state string) {
 		t.Helper()
 		var review int64
 		err := postgres.Transact(ctx, via, func(tx pgx.Tx) error {
-			inserted, err := paymentSvc.Inserter.InsertTx(ctx, tx, payenqueue.ReconcileArgs{PaymentID: id}, &river.InsertOpts{MaxAttempts: 1})
+			inserted, err := inserter.InsertTx(ctx, tx, payenqueue.ReconcileArgs{PaymentID: id}, &river.InsertOpts{MaxAttempts: 1})
 			if err == nil {
 				review = inserted.Job.ID
 			}

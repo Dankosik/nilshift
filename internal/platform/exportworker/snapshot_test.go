@@ -1,14 +1,34 @@
 package exportworker
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"errors"
 	"io"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"example.com/backend/internal/platform/exportjob"
 )
+
+func TestCSVCompletesBufferedRecord(t *testing.T) {
+	write := CSV(func(_ context.Context, _ pgx.Tx, _ exportjob.Actor, _ string, w *csv.Writer) error {
+		return w.Write([]string{"north", "12"})
+	})
+	var dst bytes.Buffer
+	if err := write(t.Context(), nil, exportjob.Actor{}, "", &dst); err != nil || dst.String() != "north,12\n" {
+		t.Fatalf("CSV %q, error %v", dst.String(), err)
+	}
+	r, w := io.Pipe()
+	_ = r.Close()
+	defer w.Close()
+	if err := write(t.Context(), nil, exportjob.Actor{}, "", w); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("flush error = %v", err)
+	}
+}
 
 func TestSnapshotRejectsPartialResults(t *testing.T) {
 	actor := exportjob.Actor{TenantID: "tenant", UserID: "user"}

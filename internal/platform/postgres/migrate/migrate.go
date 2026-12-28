@@ -223,7 +223,10 @@ func validRoles(roles []string, hasRiver bool) error {
 		return nil
 	}
 	if hasRiver {
-		return fmt.Errorf("invalid Roles, River requires [worker] or [app worker]: %w", ErrSources)
+		if slices.Equal(roles, []string{"app", "worker", "webhook"}) {
+			return nil
+		}
+		return fmt.Errorf("invalid Roles, River requires [worker], [app worker] or [app worker webhook]: %w", ErrSources)
 	}
 	return fmt.Errorf("invalid Roles, expected [app], [worker], or [app worker]: %w", ErrSources)
 }

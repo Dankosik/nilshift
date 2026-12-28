@@ -3,6 +3,8 @@
 package integration_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,10 +18,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	sdk "github.com/stripe/stripe-go/v87"
 
-	"example.com/backend/examples/payments/stripe/webhook"
 	payments "example.com/backend/internal/platform/paymentschema"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/stripepay/receiver"
 	"example.com/backend/internal/platform/web"
+	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/internal/platform/webhook/stripe"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -28,13 +32,13 @@ import (
 const webhookSecret = "whsec_fixture"
 
 type webhookFlow struct {
-	cluster     *pgtest.Cluster
-	db          *pgx.Conn
-	app, worker *pgxpool.Pool
-	cfg         webhook.Config
-	source      stripe.Source
-	server      *httptest.Server
-	readKey     string
+	cluster             *pgtest.Cluster
+	db                  *pgx.Conn
+	app, worker, intake *pgxpool.Pool
+	cfg                 receiver.Config
+	source              stripe.Source
+	server              *httptest.Server
+	readKey             string
 }
 
 func stripeWebhook(t *testing.T, events bool) *webhookFlow {
@@ -43,14 +47,16 @@ func stripeWebhook(t *testing.T, events bool) *webhookFlow {
 	if events {
 		opts = payments.StripeEventsMigrations()
 	}
-	return stripeWebhookWithPlan(t, opts)
+	f := stripeWebhookWithPlan(t, opts)
+	f.serveEndpoint(t)
+	return f
 }
 
 func stripeWebhookWithPlan(t *testing.T, opts migrate.Options) *webhookFlow {
 	t.Helper()
 	ctx := t.Context()
 	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "paystripe", "app,worker")
+	cluster.Prepare(t, "paystripe", strings.Join(opts.Roles, ","))
 	opts.Config = cluster.Config("paystripe_migrator")
 	_, err := migrate.Run(ctx, opts)
 	check(t, err)
@@ -69,16 +75,25 @@ func stripeWebhookWithPlan(t *testing.T, opts migrate.Options) *webhookFlow {
 	check(t, os.WriteFile(f.readKey, []byte("rk_test_reader"), 0o600))
 	_, err = f.db.Exec(ctx, "INSERT INTO app.stripe_profile (account_id) VALUES ($1)", f.source.AccountID)
 	check(t, err)
-	f.cfg = webhook.Config{
+	f.cfg = receiver.Config{
 		ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 5000,
 		TLS:    web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
 		Stripe: stripe.Config{Source: f.source, SecretFiles: []string{secret}},
 	}
-	server, err := webhook.Mount(ctx, f.app, f.cfg)
+	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	f.intake, err = postgres.NewWebhookPool(startup, "paystripe", cluster.Config("paystripe_webhook"))
+	check(t, err)
+	t.Cleanup(f.intake.Close)
+	return f
+}
+
+func (f *webhookFlow) serveEndpoint(t *testing.T) {
+	t.Helper()
+	server, err := receiver.Mount(t.Context(), f.intake, f.cfg)
 	check(t, err)
 	f.server = httptest.NewTLSServer(server)
 	t.Cleanup(f.server.Close)
-	return f
 }
 
 func stripeBody(id, status, intent string) string {
@@ -112,6 +127,14 @@ func (f *webhookFlow) post(t *testing.T, body string) {
 func TestStripeWebhookIngress(t *testing.T) {
 	f := stripeWebhook(t, false)
 	ctx := t.Context()
+	if _, err := receiver.Mount(ctx, f.app, f.cfg); err == nil {
+		t.Fatal("public endpoint accepted the API role")
+	}
+	defaultScope := f.cfg
+	defaultScope.Stripe.Source.Scope = ""
+	if _, err := receiver.Mount(ctx, f.intake, defaultScope); err != nil {
+		t.Fatalf("empty scope rejected on valid webhook role: %v", err)
+	}
 	for _, src := range []stripe.Source{
 		{AccountID: "acct_else", Scope: "payments"},
 		{AccountID: "acct_shop", Scope: "payments", LiveMode: true},
@@ -119,7 +142,7 @@ func TestStripeWebhookIngress(t *testing.T) {
 	} {
 		cfg := f.cfg
 		cfg.Stripe.Source = src
-		if _, err := webhook.Mount(ctx, f.app, cfg); err == nil {
+		if _, err := receiver.Mount(ctx, f.intake, cfg); err == nil {
 			t.Fatalf("mounted mismatched source %v", src)
 		}
 	}
@@ -162,4 +185,98 @@ func TestStripeWebhookIngress(t *testing.T) {
 	if !pending {
 		t.Fatal("missing bound notification job")
 	}
+	for _, query := range []string{
+		"INSERT INTO app.payments(payment_id) VALUES(gen_random_uuid())",
+		"UPDATE app.river_job SET kind='stripe_settle_v1' WHERE kind='webhook_v1'",
+		"INSERT INTO app.river_job(kind,queue,args,max_attempts) VALUES('stripe_settle_v1','stripe_payments','{}',1)",
+		"INSERT INTO app.river_job(kind,queue,args,max_attempts) VALUES('webhook_v1','stripe_payments','{}',1)",
+	} {
+		if _, err := f.intake.Exec(ctx, query); !postgres.IsInsufficientPrivilege(err) {
+			t.Fatalf("unexpected intake permission for %s: %v", query, err)
+		}
+	}
+	if _, err := f.app.Exec(ctx, "SELECT id FROM app.webhook_events"); !postgres.IsInsufficientPrivilege(err) {
+		t.Fatalf("API can read signed receipts: %v", err)
+	}
+	if _, err := f.intake.Exec(ctx, "UPDATE app.webhook_events SET river_job_id=river_job_id+1 WHERE provider_event_id='evt_initial'"); err == nil || !strings.Contains(err.Error(), "webhook transition denied") {
+		t.Fatalf("webhook login reassigned bound river_job_id: %v", err)
+	}
+	_, err := f.intake.Exec(ctx, "UPDATE app.webhook_events SET state='blocked', blocked_reason='conflict' WHERE provider_event_id='evt_initial'")
+	check(t, err)
+	if _, err := f.intake.Exec(ctx, "UPDATE app.webhook_events SET state='pending', blocked_reason=NULL WHERE provider_event_id='evt_initial'"); err == nil || !strings.Contains(err.Error(), "webhook transition denied") {
+		t.Fatalf("webhook login cleared blocked receipt: %v", err)
+	}
+	_, err = f.db.Exec(ctx, "INSERT INTO app.river_job(kind,queue,args,max_attempts) VALUES('stripe_settle_v1','stripe_payments','{}',1)")
+	check(t, err)
+	var hidden, visible int
+	check(t, f.intake.QueryRow(ctx, "SELECT count(*) FROM app.river_job WHERE kind='stripe_settle_v1'").Scan(&hidden))
+	check(t, f.worker.QueryRow(ctx, "SELECT count(*) FROM app.river_job WHERE kind='stripe_settle_v1'").Scan(&visible))
+	if hidden != 0 || visible != 1 {
+		t.Fatalf("RLS job visibility intake=%d worker=%d, want 0 and 1", hidden, visible)
+	}
+	v, err := receiver.Prepare(f.cfg.Stripe)
+	check(t, err)
+	opts := payments.StripeLocalMigrations()
+	opts.Config = f.cluster.Config("paystripe_migrator")
+	for _, drift := range []struct {
+		change, restore string
+		checkDedicated  bool
+	}{
+		{
+			change:  "GRANT INSERT(payment_id) ON app.payments TO paystripe_webhook",
+			restore: "REVOKE INSERT(payment_id) ON app.payments FROM paystripe_webhook",
+		},
+		{
+			change:  "GRANT TRUNCATE ON app.river_job TO paystripe_webhook",
+			restore: "REVOKE TRUNCATE ON app.river_job FROM paystripe_webhook",
+		},
+		{
+			change:  "GRANT TRIGGER ON app.stripe_profile TO paystripe_webhook",
+			restore: "REVOKE TRIGGER ON app.stripe_profile FROM paystripe_webhook",
+		},
+		{
+			change:         "GRANT SELECT ON app.webhook_events TO paystripe_app",
+			restore:        "REVOKE SELECT ON app.webhook_events FROM paystripe_app",
+			checkDedicated: true,
+		},
+		{
+			change:         "GRANT SELECT ON app.webhook_operators TO paystripe_webhook",
+			restore:        "REVOKE SELECT ON app.webhook_operators FROM paystripe_webhook",
+			checkDedicated: true,
+		},
+		{
+			change:  "ALTER POLICY webhook_jobs ON app.river_job USING (true)",
+			restore: "ALTER POLICY webhook_jobs ON app.river_job USING (kind='webhook_v1' AND queue='webhook')",
+		},
+		{
+			change:  "ALTER POLICY webhook_jobs ON app.river_job WITH CHECK (true)",
+			restore: "DROP POLICY webhook_jobs ON app.river_job; CREATE POLICY webhook_jobs ON app.river_job AS RESTRICTIVE TO paystripe_webhook USING (kind='webhook_v1' AND queue='webhook')",
+		},
+		{
+			change:  "DROP POLICY river_access ON app.river_job",
+			restore: "CREATE POLICY river_access ON app.river_job USING (true)",
+		},
+	} {
+		_, err := f.db.Exec(ctx, drift.change)
+		check(t, err)
+		if drift.checkDedicated {
+			var ok bool
+			check(t, f.db.QueryRow(ctx, schema.VerifyDedicatedRecoverySQL).Scan(&ok))
+			if ok {
+				t.Fatalf("VerifyDedicatedRecoverySQL accepted %s", drift.change)
+			}
+		}
+		if _, err := receiver.New(ctx, f.intake, v, f.cfg.MaxBytes, postgres.DefaultWriteBudget().CommitReserve); err == nil {
+			t.Fatalf("receiver accepted %s", drift.change)
+		}
+		if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
+			t.Fatalf("migration after %s: %v", drift.change, err)
+		}
+		_, err = f.db.Exec(ctx, drift.restore)
+		check(t, err)
+	}
+	_, err = migrate.Run(ctx, opts)
+	check(t, err)
+	_, err = receiver.Mount(ctx, f.intake, f.cfg)
+	check(t, err)
 }

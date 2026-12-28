@@ -87,22 +87,12 @@ func Settlement() payworker.SettlementPlan {
 }
 
 func Publication() payworker.Publication {
-	return payworker.Publication{Stream: contract.Stream, Encode: Encode}
+	return payworker.Publication{Stream: contract.Stream, Encode: Encode, Verify: verify}
 }
 
-func Authorize(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) error {
-	if pub.Stream != contract.Stream {
-		return outbox.ErrInvalid
-	}
+func verify(fact payworker.Outcome, pub outbox.Publication) error {
 	observed, err := contract.Outcome.DecodePayload(pub.Identity, pub.Payload)
-	if err != nil {
-		return outbox.ErrInvalid
-	}
-	fact, err := payworker.PublicationFact(ctx, pool, pub)
-	if err != nil {
-		return err
-	}
-	if !pub.OccurredAt.Equal(fact.DecidedAt) {
+	if err != nil || !pub.OccurredAt.Equal(fact.DecidedAt) {
 		return outbox.ErrInvalid
 	}
 	expected, err := payload(fact)

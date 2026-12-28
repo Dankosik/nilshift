@@ -24,8 +24,6 @@ import (
 	inventoryevents "example.com/backend/examples/inventory/events"
 	"example.com/backend/examples/inventory/events/subscriber"
 	"example.com/backend/examples/payments/events/outcome"
-	striperelay "example.com/backend/examples/payments/events/stripe/relay"
-	"example.com/backend/examples/payments/stripe/webhook"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
@@ -38,8 +36,12 @@ import (
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/stripenotice"
 	"example.com/backend/internal/platform/stripepay"
+	"example.com/backend/internal/platform/stripepay/receiver"
+	"example.com/backend/internal/platform/striperelay"
+	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
+	"example.com/backend/internal/platform/webhook/stripe"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
@@ -60,7 +62,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	}
 	f := stripeBeforeRecovery(t, plan)
 	plan.Config = f.cluster.Config("paystripe_migrator")
-	remaining := 2
+	remaining := 3
 	diagnostics := pgtest.DiagnosticReader(t, f.db, "payments_saga.sql")
 	spec := payenqueue.Spec{
 		PaymentID: uuid.NewV7().String(), TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(),
@@ -74,14 +76,34 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 		return err
 	}))
 	if events {
-		if striperelay.Runner().CheckAccess(ctx, f.worker) == nil {
+		if striperelay.Runner(outcome.Publication()).CheckAccess(ctx, f.worker) == nil {
 			t.Fatal("relay accepted a database without publication bindings")
 		}
 		applied, err := migrate.Run(ctx, plan)
-		if err != nil || applied != 3 {
+		if err != nil || applied != 4 {
 			t.Fatalf("events expansion applied %d migrations: %v", applied, err)
 		}
 		remaining = 0
+		f.serveEndpoint(t)
+	} else {
+		v, err := receiver.Prepare(f.cfg.Stripe)
+		check(t, err)
+		h, err := ingest.New(ctx, f.app, f.cfg.MaxBytes, postgres.DefaultWriteBudget().CommitReserve, func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {
+			n, err := v.Verify(header, body)
+			if err != nil {
+				return ingest.Notice[stripe.Notice]{}
+			}
+			return ingest.Notice[stripe.Notice]{SourceID: n.Source.ID(), EventID: n.EventID, Type: n.Type, OccurredAt: n.Created, Version: n.Version, Projection: n, Status: ingest.Supported}
+		}, stripe.Notice.Equivalent)
+		check(t, err)
+		tls, err := web.PrepareTLS(f.cfg.TLS)
+		check(t, err)
+		mux := http.NewServeMux()
+		mux.Handle("POST "+receiver.Path, h)
+		srv, err := web.New(f.cfg.Server, mux, tls, web.WithoutProbes())
+		check(t, err)
+		f.server = httptest.NewTLSServer(srv)
+		t.Cleanup(f.server.Close)
 	}
 	var creates, confirms atomic.Int32
 	transport := stripeTransport(t, func(w http.ResponseWriter, r *http.Request) {
@@ -140,10 +162,7 @@ func exerciseStripeRelease(t *testing.T, events bool) {
 	}
 	f.rejectIncompatible(t)
 	f.finishBacklog(t, publish, decision)
-	server, err := webhook.Mount(ctx, f.app, f.cfg)
-	check(t, err)
-	f.server = httptest.NewTLSServer(server)
-	t.Cleanup(f.server.Close)
+	f.serveEndpoint(t)
 	f.post(t, body)
 	var eventID string
 	var correct bool
@@ -238,7 +257,7 @@ func (f *webhookFlow) verifyInventory(t *testing.T, spec payenqueue.Spec, eventI
 	check(t, err)
 	brk := broker.StartPayments(t)
 	done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error {
-		return striperelay.Runner().Command("").Run(ctx, relay.Config{
+		return striperelay.Runner(outcome.Publication()).Command("").Run(ctx, relay.Config{
 			Postgres: f.cluster.Config("paystripe_worker"), JetStream: brk.Config(broker.Publisher),
 		})
 	})

@@ -11,12 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
 
 	"example.com/backend/examples/payments/internal/api"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
-	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres"
@@ -100,32 +98,30 @@ type storedIntent struct {
 }
 
 type Service struct {
-	Pool          *pgxpool.Pool
-	Inserter      *river.Client[pgx.Tx]
-	stripeAccount string
+	Pool     *pgxpool.Pool
+	Payments *payenqueue.Producer
 }
 
 func NewStripe(pool *pgxpool.Pool, accountID string) (*Service, error) {
-	if accountID == "" {
+	if pool == nil || accountID == "" {
 		return nil, ErrInvalid
 	}
-	s, err := New(pool)
+	p, err := payenqueue.NewStripeProducer(accountID)
 	if err != nil {
 		return nil, err
 	}
-	s.stripeAccount = accountID
-	return s, nil
+	return &Service{Pool: pool, Payments: p}, nil
 }
 
 func New(pool *pgxpool.Pool) (*Service, error) {
 	if pool == nil {
 		return nil, ErrInvalid
 	}
-	inserter, err := enqueue.NewInserter()
+	p, err := payenqueue.NewProducer()
 	if err != nil {
 		return nil, err
 	}
-	return &Service{Pool: pool, Inserter: inserter}, nil
+	return &Service{Pool: pool, Payments: p}, nil
 }
 
 func Writes() postgres.WriteBudget {
@@ -178,7 +174,7 @@ func (s *Service) CheckSchema(ctx context.Context) error {
 }
 
 func (s *Service) CheckAccess(ctx context.Context) error {
-	if s == nil || s.Pool == nil || s.Inserter == nil {
+	if s == nil || s.Pool == nil || !s.Payments.Valid() {
 		return ErrDependencyUnavailable
 	}
 	start := time.Now()
@@ -192,14 +188,7 @@ func (s *Service) CheckAccess(ctx context.Context) error {
 }
 
 func (s *Service) probeAccess(ctx context.Context) error {
-	profile := "current_database()='" + paymentstate.Owner + "'"
-	if s.stripeAccount != "" {
-		if err := paymentstate.CheckStripe(ctx, s.Pool, s.stripeAccount); err != nil {
-			return err
-		}
-		profile = "has_column_privilege('app.payments','stripe_account','INSERT')"
-	}
-	if err := postgres.CheckAccess(ctx, s.Pool, "SELECT "+profile+" AND "+payenqueue.InsertAccessSQL); err != nil {
+	if err := s.Payments.CheckAccess(ctx, s.Pool); err != nil {
 		return err
 	}
 	if err := paymentstate.CheckCurrentAccess(ctx, s.Pool); err != nil {
@@ -229,11 +218,11 @@ func (s *Service) StartPayment(parent context.Context, actor Actor, key string, 
 			if err := validateStartRequest(req); err != nil {
 				return err
 			}
-			if s.stripeAccount != "" && req.PaymentToken != payenqueue.StripeTestToken {
-				return ErrInvalid
-			}
-			if s.Pool == nil || s.Inserter == nil {
+			if s.Pool == nil || !s.Payments.Valid() {
 				return ErrDependencyUnavailable
+			}
+			if !s.Payments.AcceptsToken(req.PaymentToken) {
+				return ErrInvalid
 			}
 			return nil
 		},
@@ -275,12 +264,7 @@ func (s *Service) startPaymentTx(ctx context.Context, tx pgx.Tx, actor Actor, pa
 		PaymentToken:  req.PaymentToken,
 		PayBy:         time.Now().UTC().Add(time.Duration(payBySec) * time.Second),
 	}
-	var err error
-	if s.stripeAccount != "" {
-		_, err = payenqueue.StartStripeTx(ctx, tx, s.Inserter, spec, s.stripeAccount)
-	} else {
-		_, err = payenqueue.StartTx(ctx, tx, s.Inserter, spec)
-	}
+	_, err := s.Payments.StartTx(ctx, tx, spec)
 	switch {
 	case errors.Is(err, payenqueue.ErrReservationPaymentExists):
 		return ErrConflict

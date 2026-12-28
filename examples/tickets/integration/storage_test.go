@@ -135,7 +135,8 @@ func TestTicketStorage(t *testing.T) {
 	const insert = `
 		INSERT INTO app.export_runs
 		    (export_id,tenant_id,user_id,intent_version,input,river_job_id)
-		VALUES ($1,$2,$3,1,'{"filter":{"format":"csv","status":"closed"},"lifetime_us":86400000000}',$4)`
+		VALUES ($1,$2,$3,2,'{"filter":{"format":"csv","filters":{"status":"closed"}},"lifetime_us":86400000000,
+		"request":{"operation":"tickets.export.start","key":"019a0000-0000-7000-8000-000000000001"}}',$4)`
 	expectStorageError(t, worker, "42501", insert, id, tickettest.TenantID, tickettest.UserID, jobID)
 	expectStorageError(t, app, "23503", insert, id, tickettest.OtherTenantID, tickettest.OtherUserID, jobID)
 	_, err := app.Exec(ctx, insert, id, tickettest.TenantID, tickettest.UserID, jobID)

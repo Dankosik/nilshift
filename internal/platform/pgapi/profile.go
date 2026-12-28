@@ -34,9 +34,18 @@ func (c Config) base() Config { return c }
 
 func (c LocalConfig) local() LocalConfig { return c }
 
+func (c LocalConfig) Validate() error {
+	if err := c.LocalConfig.Validate(); err != nil {
+		return err
+	}
+	if c.Telemetry != nil {
+		return c.Telemetry.ValidateSettings()
+	}
+	return nil
+}
+
 type LocalSettings interface {
 	local() LocalConfig
-	Validate() error
 }
 
 type Profile struct {
@@ -107,8 +116,8 @@ func MainLocal[C LocalSettings](profile Profile, file string, mount Mount[C]) {
 }
 
 func RunLocal[C LocalSettings](ctx context.Context, profile Profile, c C, mount Mount[C]) error {
-	if err := c.Validate(); err != nil {
-		return configerr.Validation(err)
+	if err := service.ValidateConfig(&c); err != nil {
+		return err
 	}
 	return local(ctx, profile, c, mount)
 }

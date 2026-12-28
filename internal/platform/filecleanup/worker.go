@@ -15,15 +15,13 @@ import (
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/internal/platform/service/configerr"
-	"example.com/backend/internal/platform/telemetry"
 )
 
 type Config struct {
-	Postgres        postgres.Config   `yaml:"Postgres"`
-	S3              s3store.Config    `yaml:"S3"`
-	HistoryVerified bool              `yaml:"HistoryVerified"`
-	DeleteObjects   bool              `yaml:"DeleteObjects"`
-	Telemetry       *telemetry.Config `yaml:"Telemetry"`
+	jobs.Config     `yaml:",inline"`
+	S3              s3store.Config `yaml:"S3"`
+	HistoryVerified bool           `yaml:"HistoryVerified"`
+	DeleteObjects   bool           `yaml:"DeleteObjects"`
 }
 
 type Policy struct {

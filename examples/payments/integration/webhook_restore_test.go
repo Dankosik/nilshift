@@ -82,6 +82,7 @@ func TestStripeIndependentRestore(t *testing.T) {
 	after := f.cluster.Snapshot(t, "paystripe")
 	gap.End = time.Now()
 	f.server.Close()
+	f.intake.Close()
 	f.app.Close()
 	f.worker.Close()
 	check(t, f.db.Close(ctx))

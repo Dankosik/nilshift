@@ -419,6 +419,15 @@ func stalledPGConfig(t *testing.T) Config {
 	}
 }
 
+func TestAccessRefusalAtStartupDeadline(t *testing.T) {
+	startup, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	err := classifyStartupError(t.Context(), startup, ErrAccess)
+	if !errors.Is(err, ErrAccess) || !errors.Is(err, errStartup) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("access refused at internal deadline: %v", err)
+	}
+}
+
 func TestRunDistinguishesInternalStartupTimeoutFromParentDeadline(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	spec := validSpec()
