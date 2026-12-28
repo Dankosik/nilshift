@@ -16,7 +16,8 @@ func (Gateway) Charge(_ context.Context, req payworker.ChargeRequest) (payworker
 	return recordCall("charge", req.PaymentID)
 }
 
-func (Gateway) Status(_ context.Context, id string) (payworker.ChargeResult, bool, error) {
+func (Gateway) Status(_ context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+	id := q.PaymentID
 	result, err := recordCall("status", id)
 	if err != nil {
 		return payworker.ChargeResult{}, false, err

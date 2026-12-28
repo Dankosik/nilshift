@@ -53,6 +53,29 @@ func (ReconcileArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: Queue}
 }
 
+func RequestReconciliationTx(ctx context.Context, tx pgx.Tx, paymentID string) (int64, error) {
+	return reconcileTx(ctx, tx, ReconcileArgs{PaymentID: paymentID})
+}
+
+func ReconcileOverdueTx(ctx context.Context, tx pgx.Tx, paymentID string) (int64, error) {
+	return reconcileTx(ctx, tx, ReconcileArgs{PaymentID: paymentID, OverdueOnly: true})
+}
+
+func reconcileTx(ctx context.Context, tx pgx.Tx, args ReconcileArgs) (int64, error) {
+	if !strict.ValidUUID(args.PaymentID) || tx == nil {
+		return 0, ErrInvalid
+	}
+	client, err := enqueue.NewInserter()
+	if err != nil {
+		return 0, err
+	}
+	inserted, err := client.InsertTx(ctx, tx, args, nil)
+	if err != nil {
+		return 0, err
+	}
+	return inserted.Job.ID, nil
+}
+
 type Spec struct {
 	PaymentID     string
 	TenantID      string

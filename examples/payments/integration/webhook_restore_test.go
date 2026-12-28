@@ -20,6 +20,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/outbox/record"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payments "example.com/backend/internal/platform/paymentschema"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
@@ -153,7 +154,7 @@ func restoredPublication(t *testing.T, db *pgx.Conn, payment string) outbox.Publ
 	return pub
 }
 
-func preserveInventory(t *testing.T, f *webhookFlow, actor svc.Actor, payment svc.AcceptedPayment, pub outbox.PublishEvent) func(outbox.PublishEvent) {
+func preserveInventory(t *testing.T, f *webhookFlow, actor svc.Actor, payment payenqueue.Accepted, pub outbox.PublishEvent) func(outbox.PublishEvent) {
 	t.Helper()
 	ctx := t.Context()
 	c := f.cluster

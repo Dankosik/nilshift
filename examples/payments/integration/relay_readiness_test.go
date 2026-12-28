@@ -14,9 +14,10 @@ import (
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
-	payrelay "example.com/backend/examples/payments/events/worker"
+	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/relay"
+	"example.com/backend/internal/platform/paymentrelay"
 	payments "example.com/backend/internal/platform/paymentschema"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/broker"
@@ -43,7 +44,7 @@ func TestPaymentsRelayReadiness(t *testing.T) {
 		revoke = "REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM payments_worker"
 		grant  = "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO payments_worker"
 	)
-	r := payrelay.Relay()
+	r := paymentrelay.Runner(outcome.Publication())
 	exec(revoke)
 	if err := r.Command("").Run(ctx, relay.Config{Postgres: c.Config("payments_worker")}); !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("periodic scheduling denied before broker configuration = %v, want access failure", err)

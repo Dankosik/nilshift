@@ -58,7 +58,7 @@ func TestPaymentDecisions(t *testing.T) {
 			t.Run("settlement_survives_interrupted_job_completion", func(t *testing.T) {
 				id, jobID := seedDispatched(t, db)
 				gw := newStubGateway()
-				gw.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
+				gw.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
 					return payworker.ChargeResult{Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_1"}, true, nil
 				}
 				worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
@@ -192,7 +192,7 @@ func holdInFlightInquiry(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id stri
 	ctx := t.Context()
 	entered, release := make(chan struct{}), make(chan struct{})
 	gateway := newStubGateway()
-	gateway.statusFn = func(ctx context.Context, _ string) (payworker.ChargeResult, bool, error) {
+	gateway.statusFn = func(ctx context.Context, _ payworker.Inquiry) (payworker.ChargeResult, bool, error) {
 		close(entered)
 		select {
 		case <-ctx.Done():

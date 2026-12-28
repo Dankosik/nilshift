@@ -35,7 +35,7 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 	platformDirs := []string{
 		"httpclient", "stripeclient", "stripepay", "stripenotice", "striperelay",
 		"endpoint", "event", "idempotency", "inbox/consume", "inbox/runner", "internal/httpassembly",
-		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "proc", "postgres", "paymentworker", "paymentstate", "paymentjob", "paymentschema",
+		"jetstream", "jobs", "outbox/record", "outbox/relay", "pgapi", "proc", "postgres", "paymentworker", "paymentrelay", "paymentstate", "paymentjob", "paymentschema",
 		"regfile", "service", "secretfile", "telemetry", "tlsroots", "web", "webhook/ingest", "webhook/stripe", "worker",
 	}
 	for _, rel := range platformDirs {
@@ -71,10 +71,10 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 	)
 
 	write(t, filepath.Join(paymentDir, "testgateway", "gateway.go"), read(t, "testdata/payment_gateway.go.txt"))
-	for name, assembly := range map[string]string{"local": "payworker.LocalWorker", "events": "jobregistry.PaymentWorker"} {
+	for name, assembly := range map[string]string{"local": "payworker.LocalSettlement()", "events": "outcome.Settlement()"} {
 		imports := ""
 		if name == "events" {
-			imports = `"example.org/acme/services/payments/events/jobregistry"`
+			imports = `"example.org/acme/services/payments/events/outcome"`
 		}
 		write(t, filepath.Join(paymentDir, "testworker", name, "main.go"), []byte(fmt.Sprintf(`package main
  import (
@@ -120,8 +120,12 @@ func TestInventoryPaymentsSagaAdoption(t *testing.T) {
 			name:       "payments-relay",
 			pkg:        "./services/payments/events/cmd/relay",
 			reqMods:    []string{"github.com/riverqueue/river", "github.com/nats-io/nats.go"},
-			forbidMods: []string{"github.com/pressly/goose/v3"},
+			forbidMods: []string{"github.com/pressly/goose/v3", "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"},
 			forbidPkgs: []string{
+				"example.org/acme/internal/platform/stripepay",
+				"example.org/acme/internal/platform/striperelay",
+				"example.org/acme/internal/platform/webhook",
+				"example.org/acme/internal/platform/web",
 				"example.org/acme/services/inventory",
 			},
 		},

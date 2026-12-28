@@ -37,6 +37,17 @@ AND NOT has_any_column_privilege(current_database() || '_worker', 'app.settlemen
 AND NOT has_table_privilege(current_database() || '_worker', 'app.settlement_mode', 'DELETE,TRUNCATE')
 AND NOT has_any_column_privilege(current_database() || '_app', 'app.settlement_mode', 'SELECT,INSERT,UPDATE')
 AND NOT has_table_privilege(current_database() || '_app', 'app.settlement_mode', 'DELETE,TRUNCATE')
-AND to_regclass('app.payments_reservation_unique_idx') IS NOT NULL
+AND EXISTS (
+    SELECT FROM pg_catalog.pg_index AS i
+    WHERE i.indrelid = 'app.payments'::regclass
+      AND i.indexrelid = to_regclass('app.payments_reservation_unique_idx')
+      AND i.indisunique
+      AND i.indisvalid
+      AND i.indimmediate
+      AND i.indpred IS NULL
+      AND i.indnkeyatts = 2
+      AND pg_get_indexdef(i.indexrelid, 1, false) = 'tenant_id'
+      AND pg_get_indexdef(i.indexrelid, 2, false) = 'reservation_id'
+)
 AND to_regclass('app.payments_open_idx') IS NOT NULL
 AND to_regclass('app.payment_facts_tenant_reservation_idx') IS NOT NULL

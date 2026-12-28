@@ -21,7 +21,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
-	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
@@ -51,10 +50,10 @@ func processingUntilReview(t *testing.T, mode string) {
 	c := pgtest.Start(t)
 	c.Prepare(t, "payments", "app,worker")
 	opts := payments.EventsMigrations()
-	newWorker := jobregistry.PaymentWorker
+	newWorker := outcome.Settlement().Register
 	publications := 1
 	if mode == "local" {
-		opts, newWorker, publications = payments.LocalMigrations(), payworker.LocalWorker, 0
+		opts, newWorker, publications = payments.LocalMigrations(), payworker.LocalSettlement().Register, 0
 	}
 	opts.Config = c.Config("payments_migrator")
 	_, err := migrate.Run(ctx, opts)
@@ -77,7 +76,10 @@ func processingUntilReview(t *testing.T, mode string) {
 	proof := payworker.ChargeResult{Status: payworker.StatusProcessing, ProviderName: "stub", ProviderChargeID: "ref_processing"}
 	gw := newStubGateway()
 	gw.chargeFn = func(payworker.ChargeRequest) (payworker.ChargeResult, error) { return proof, nil }
-	gw.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
+	gw.statusFn = func(_ context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+		if q.PaymentID != id || q.AmountMinor != 100 || q.Currency != "USD" {
+			t.Errorf("poll or review lost the original terms: %+v", q)
+		}
 		status := proof
 		status.PollAfter = 45 * time.Second
 		return status, true, nil
@@ -217,7 +219,7 @@ func processingUntilReview(t *testing.T, mode string) {
 	assertSettlementSignals(t, logs.String(), reader)
 	operator := c.JobOperator(t, db)
 	pruneReviewHistory(t, db, operator, 3)
-	gw.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
+	gw.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
 		confirmed := proof
 		confirmed.Status = payworker.StatusSucceeded
 		return confirmed, true, nil
@@ -404,7 +406,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 	}
 	t.Run("unknown_status_cannot_authorize_charge", func(t *testing.T) {
 		gateway := newStubGateway()
-		gateway.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
+		gateway.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
 			return payworker.ChargeResult{
 				Status: "unknown", ProviderName: "stub", ProviderChargeID: "ref_1",
 			}, true, nil
@@ -440,7 +442,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: 1}, Args: payenqueue.Args{PaymentID: active}}
 		for _, interrupted := range []bool{false, true} {
 			work, cancel := context.WithCancel(t.Context())
-			gateway.statusFn = func(context.Context, string) (payworker.ChargeResult, bool, error) {
+			gateway.statusFn = func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
 				if interrupted {
 					cancel()
 				}
@@ -478,7 +480,8 @@ func TestPaymentsReconciliation(t *testing.T) {
 		t.Error("attempted a second charge")
 		return payworker.ChargeResult{}, errors.New("unexpected charge")
 	}
-	gw.statusFn = func(call context.Context, id string) (payworker.ChargeResult, bool, error) {
+	gw.statusFn = func(call context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+		id := q.PaymentID
 		_, calls := gw.counts(id)
 		if id == late {
 			return payworker.ChargeResult{}, false, nil
@@ -549,7 +552,7 @@ func TestPaymentsReconciliation(t *testing.T) {
 		}
 		return res, true, nil
 	}
-	registry, err := jobregistry.PaymentWorker(ctx, pool, 3, gw)
+	registry, err := outcome.Settlement().Register(ctx, pool, 3, gw)
 	check(t, err)
 	done, runErr, stop := startBackground(t, ctx, func(ctx context.Context) error {
 		return jobs.Run(ctx, pool, registry)

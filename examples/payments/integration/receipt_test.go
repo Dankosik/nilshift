@@ -20,7 +20,10 @@ import (
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payments "example.com/backend/internal/platform/paymentschema"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service"
@@ -58,7 +61,7 @@ func TestPaymentReceipt(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	var attempts [2]struct {
-		result  svc.AcceptedPayment
+		result  payenqueue.Accepted
 		outcome idempotency.Outcome
 	}
 	check(t, postgrestest.ConcurrentWrites(ctx, admin, pgx.Identifier{"app", "request_receipt"}, len(attempts), func(ctx context.Context, i int) error {
@@ -97,7 +100,7 @@ func TestPaymentReceipt(t *testing.T) {
 	var deadline time.Time
 	check(t, admin.QueryRow(ctx, "SELECT pay_by FROM app.payments").Scan(&deadline))
 	status, body, location := postPayment(t, api.URL, key, payload)
-	var accepted svc.AcceptedPayment
+	var accepted payenqueue.Accepted
 	check(t, json.Unmarshal(body, &accepted))
 	if status != http.StatusAccepted || location != "/v1/payments/"+a.result.PaymentID || accepted != a.result {
 		t.Fatalf("replayed payment = %d %q %+v", status, location, accepted)
@@ -149,7 +152,7 @@ func TestPaymentReceipt(t *testing.T) {
 	refuse := func(want error) {
 		t.Helper()
 		got, outcome, err := paymentSvc.StartPayment(ctx, actor, key, req)
-		if !errors.Is(err, want) || got != (svc.AcceptedPayment{}) || outcome != "" {
+		if !errors.Is(err, want) || got != (payenqueue.Accepted{}) || outcome != "" {
 			t.Fatalf("replay = %+v %q %v, want only %v", got, outcome, err, want)
 		}
 	}
@@ -182,4 +185,97 @@ func TestPaymentReceipt(t *testing.T) {
 		strings.Count(signals, `"op_outcome":"unknown"`) != 3 {
 		t.Fatal("expected correlated payment outcomes exactly once per creation, replay and corrupt receipt")
 	}
+
+	t.Run("producer_authorization_hooks", func(t *testing.T) {
+		db := svc.Writes().Operation(postgres.Observer{Pool: paymentSvc.Pool, Message: "payments hook test"})
+		producer, err := payenqueue.NewProducer()
+		check(t, err)
+		errClosed := errors.New("reservation_closed")
+		errDenied := errors.New("replay_denied")
+		newStart := func(key string) payenqueue.Start {
+			return payenqueue.Start{
+				Scope:       actor.StartPaymentScope(key),
+				Observation: command.Observation{LogMessage: "payment hook", Denied: []error{payenqueue.ErrForbidden, errDenied}},
+				Intent: payenqueue.Intent{
+					ReservationID: uuid.NewV7().String(),
+					OrderID:       uuid.NewV7().String(),
+					AmountMinor:   2100,
+					Currency:      "EUR",
+				},
+			}
+		}
+
+		rejectedKey := uuid.NewV7().String()
+		rejected := newStart(rejectedKey)
+		rejected.AuthorizeTx = func(context.Context, pgx.Tx) (time.Time, error) { return time.Time{}, errClosed }
+		rejected.AuthorizeReplay = func(context.Context, idempotency.RowQuerier, payenqueue.Intent) error { return nil }
+		if got, out, err := producer.Accept(ctx, db, rejected, "tok_hook_closed"); !errors.Is(err, errClosed) || got != (payenqueue.Accepted{}) || out != "" {
+			t.Fatalf("AuthorizeTx rejection = (%+v, %q, %v), want %v", got, out, err, errClosed)
+		}
+		var leaked bool
+		check(t, admin.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.payments WHERE reservation_id=$1)
+			OR EXISTS(SELECT FROM app.request_receipt WHERE idempotency_key=$2)`, rejected.Intent.ReservationID, rejectedKey).Scan(&leaked))
+		if leaked {
+			t.Fatal("AuthorizeTx error left payment or receipt committed")
+		}
+
+		zeroDeadlineKey := uuid.NewV7().String()
+		zeroDeadline := newStart(zeroDeadlineKey)
+		zeroDeadline.AuthorizeTx = func(context.Context, pgx.Tx) (time.Time, error) { return time.Time{}, nil }
+		zeroDeadline.AuthorizeReplay = func(context.Context, idempotency.RowQuerier, payenqueue.Intent) error { return nil }
+		if _, _, err := producer.Accept(ctx, db, zeroDeadline, "tok_hook_zero"); !errors.Is(err, payenqueue.ErrInvalid) {
+			t.Fatalf("zero deadline = %v, want ErrInvalid", err)
+		}
+
+		hookKey := uuid.NewV7().String()
+		hookStart := newStart(hookKey)
+		wantDeadline := time.Now().UTC().Add(42 * time.Minute).Truncate(time.Microsecond)
+		hookStart.AuthorizeTx = func(context.Context, pgx.Tx) (time.Time, error) { return wantDeadline, nil }
+		hookStart.AuthorizeReplay = func(context.Context, idempotency.RowQuerier, payenqueue.Intent) error {
+			t.Fatal("AuthorizeReplay ran on initial creation")
+			return nil
+		}
+		created, out, err := producer.Accept(ctx, db, hookStart, "tok_hook_ok")
+		check(t, err)
+		if out != idempotency.OutcomeCreated {
+			t.Fatalf("initial accept outcome = %q, want created", out)
+		}
+		var savedDeadline time.Time
+		check(t, admin.QueryRow(ctx, "SELECT pay_by FROM app.payments WHERE payment_id=$1", created.PaymentID).Scan(&savedDeadline))
+		if !savedDeadline.Equal(wantDeadline) {
+			t.Fatalf("saved pay_by = %v, want %v", savedDeadline, wantDeadline)
+		}
+
+		var observedIntent payenqueue.Intent
+		deniedReplay := hookStart
+		deniedReplay.Intent.AmountMinor = 9999
+		deniedReplay.AuthorizeTx = func(context.Context, pgx.Tx) (time.Time, error) {
+			t.Fatal("AuthorizeTx ran on replay")
+			return time.Time{}, nil
+		}
+		deniedReplay.AuthorizeReplay = func(_ context.Context, _ idempotency.RowQuerier, stored payenqueue.Intent) error {
+			observedIntent = stored
+			return errDenied
+		}
+		if got, out, err := producer.Accept(ctx, db, deniedReplay, "tok_hook_replay"); !errors.Is(err, errDenied) || got != (payenqueue.Accepted{}) || out != "" {
+			t.Fatalf("denied mismatched replay = (%+v, %q, %v), want %v before mismatch", got, out, err, errDenied)
+		}
+		if observedIntent != hookStart.Intent {
+			t.Fatalf("AuthorizeReplay received %+v, want %+v", observedIntent, hookStart.Intent)
+		}
+
+		allowedReplay := hookStart
+		allowedReplay.AuthorizeTx = deniedReplay.AuthorizeTx
+		allowedReplay.AuthorizeReplay = func(_ context.Context, _ idempotency.RowQuerier, stored payenqueue.Intent) error {
+			if stored != hookStart.Intent {
+				t.Fatalf("allowed replay received %+v, want %+v", stored, hookStart.Intent)
+			}
+			return nil
+		}
+		replayed, out, err := producer.Accept(ctx, db, allowedReplay, "tok_hook_other")
+		check(t, err)
+		if replayed != created || out != idempotency.OutcomeReplayed {
+			t.Fatalf("allowed replay = (%+v, %q), want (%+v, replayed)", replayed, out, created)
+		}
+	})
 }

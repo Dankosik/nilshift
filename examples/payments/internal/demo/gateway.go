@@ -26,7 +26,7 @@ func (Gateway) Charge(_ context.Context, req payworker.ChargeRequest) (payworker
 	}, nil
 }
 
-func (Gateway) Status(_ context.Context, _ string) (payworker.ChargeResult, bool, error) {
+func (Gateway) Status(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
 	return payworker.ChargeResult{}, false, nil
 }
 

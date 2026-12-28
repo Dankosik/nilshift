@@ -20,8 +20,8 @@ func (c WorkerConfig) Validate() error {
 	return err
 }
 
-func WorkerCommand(configFile string, open func(context.Context, *proc.Scope) (Gateway, error), assemble func(context.Context, *pgxpool.Pool, int, Gateway) (*jobs.Registry, error)) jobs.Command[WorkerConfig] {
-	if assemble == nil || open == nil {
+func WorkerCommand(configFile string, open func(context.Context, *proc.Scope) (Gateway, error), plan SettlementPlan) jobs.Command[WorkerConfig] {
+	if open == nil || !plan.valid() {
 		return jobs.Command[WorkerConfig]{}
 	}
 	return jobs.Command[WorkerConfig]{
@@ -35,7 +35,7 @@ func WorkerCommand(configFile string, open func(context.Context, *proc.Scope) (G
 			if err != nil {
 				return nil, err
 			}
-			return assemble(ctx, pool, maxWorkers, gateway)
+			return plan.Register(ctx, pool, maxWorkers, gateway)
 		},
 	}
 }

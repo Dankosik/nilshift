@@ -6,5 +6,5 @@ import (
 )
 
 func main() {
-	payworker.WorkerCommand("examples/payments/cmd/worker/worker.yaml", demo.Open, payworker.LocalWorker).Main()
+	payworker.WorkerCommand("examples/payments/cmd/worker/worker.yaml", demo.Open, payworker.LocalSettlement()).Main()
 }

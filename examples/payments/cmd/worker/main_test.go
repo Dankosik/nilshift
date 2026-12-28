@@ -23,7 +23,7 @@ func TestLoadsCheckedInConfig(t *testing.T) {
 
 func TestWorkerCommandValidatesMaxWorkers(t *testing.T) {
 	t.Parallel()
-	command := payworker.WorkerCommand("worker.yaml", demo.Open, payworker.LocalWorker)
+	command := payworker.WorkerCommand("worker.yaml", demo.Open, payworker.LocalSettlement())
 	for _, bad := range []int{-1, 11} {
 		if _, err := command.Assemble(t.Context(), nil, payworker.WorkerConfig{MaxWorkers: bad}, nil); !errors.Is(err, jobs.ErrConfig) {
 			t.Fatalf("MaxWorkers=%d got %v, want jobs.ErrConfig", bad, err)

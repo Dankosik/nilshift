@@ -1,7 +1,10 @@
 package main
 
-import "example.com/backend/examples/payments/events/worker"
+import (
+	"example.com/backend/examples/payments/events/outcome"
+	"example.com/backend/internal/platform/paymentrelay"
+)
 
 func main() {
-	worker.Relay().Command("examples/payments/events/cmd/relay/relay.yaml").Main()
+	paymentrelay.Runner(outcome.Publication()).Command("examples/payments/events/cmd/relay/relay.yaml").Main()
 }

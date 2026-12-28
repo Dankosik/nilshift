@@ -96,7 +96,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 	}
 	s := w.settlement()
 	if row.status == paymentstate.StatusUncertain || row.status == paymentstate.StatusProcessing {
-		res, exists, err := inquire(ctx, s.callTimeout, row.id, s.status)
+		res, exists, err := inquire(ctx, s.callTimeout, Inquiry{PaymentID: row.id, AmountMinor: row.amountMinor, Currency: row.currency}, s.status)
 		if err != nil || !exists {
 			res = ChargeResult{Status: StatusInsufficient}
 		}

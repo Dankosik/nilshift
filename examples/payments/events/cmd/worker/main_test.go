@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/demo"
 	"example.com/backend/internal/platform/jobs"
 	payworker "example.com/backend/internal/platform/paymentworker"
@@ -24,7 +24,7 @@ func TestLoadsCheckedInConfig(t *testing.T) {
 
 func TestWorkerCommandValidatesMaxWorkers(t *testing.T) {
 	t.Parallel()
-	command := payworker.WorkerCommand("worker.yaml", demo.Open, jobregistry.PaymentWorker)
+	command := payworker.WorkerCommand("worker.yaml", demo.Open, outcome.Settlement())
 	for _, bad := range []int{-1, 11} {
 		if _, err := command.Assemble(t.Context(), nil, payworker.WorkerConfig{MaxWorkers: bad}, nil); !errors.Is(err, jobs.ErrConfig) {
 			t.Fatalf("MaxWorkers=%d got %v, want jobs.ErrConfig", bad, err)

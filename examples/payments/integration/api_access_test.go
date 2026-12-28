@@ -17,6 +17,7 @@ import (
 
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
+	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payments "example.com/backend/internal/platform/paymentschema"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -81,7 +82,7 @@ func TestPaymentsAPIAccess(t *testing.T) {
 	start := func(key string, payload map[string]any) (string, func(string)) {
 		t.Helper()
 		status, body, location := postPayment(t, api.URL, key, payload)
-		var accepted svc.AcceptedPayment
+		var accepted payenqueue.Accepted
 		check(t, json.Unmarshal(body, &accepted, json.RejectUnknownMembers(true)))
 		if status != http.StatusAccepted || location != "/v1/payments/"+accepted.PaymentID ||
 			accepted.Status != "pending" || accepted.OrderID != payload["order_id"] || accepted.ReservationID != payload["reservation_id"] {
@@ -155,8 +156,8 @@ func TestPaymentsAPIAccess(t *testing.T) {
 	check(t, paymentSvc.CheckAccess(ctx))
 	assertPayment(t, api.URL+location, "pending", "1")
 	exec("ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey")
-	if err := paymentSvc.CheckSchema(ctx); err == nil {
-		t.Fatal("payment creation admitted without a unique receipt key")
+	if err := paymentSvc.CheckSchema(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("schema check without receipt key = %v, want postgres target rejection", err)
 	}
 	exec("ALTER TABLE app.request_receipt ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key)")
 	_, _, stop := startBackground(t, ctx, func(ctx context.Context) error { return app.Run(ctx, cfg) })
@@ -166,6 +167,37 @@ func TestPaymentsAPIAccess(t *testing.T) {
 	check(t, stop())
 	counts(2)
 	exec("GRANT SELECT (pay_by) ON app.payments TO payments_app")
+	_, err = migrate.Run(ctx, opts)
+	check(t, err)
+	for _, create := range []string{
+		"CREATE INDEX payments_reservation_unique_idx ON app.payments (tenant_id, reservation_id)",
+		"CREATE UNIQUE INDEX payments_reservation_unique_idx ON app.payments (tenant_id, reservation_id) WHERE status = 'pending'",
+		"CREATE UNIQUE INDEX payments_reservation_unique_idx ON app.payments (tenant_id, reservation_id, payment_id)",
+		"CREATE UNIQUE INDEX payments_reservation_unique_idx ON app.payments (order_id, reservation_id)",
+		"CREATE UNIQUE INDEX payments_reservation_unique_idx ON app.payments (tenant_id, order_id)",
+	} {
+		exec("DROP INDEX app.payments_reservation_unique_idx")
+		exec(create)
+		if err := paymentSvc.CheckSchema(ctx); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("schema check admitted %s: %v", create, err)
+		}
+		if _, err := migrate.Run(ctx, opts); err == nil {
+			t.Fatalf("migration verification admitted %s", create)
+		}
+	}
+	exec("DROP INDEX app.payments_reservation_unique_idx")
+	exec("ALTER TABLE app.payments ADD CONSTRAINT payments_reservation_unique_idx UNIQUE (tenant_id, reservation_id) DEFERRABLE")
+	if err := paymentSvc.CheckSchema(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("schema check admitted deferrable reservation constraint: %v", err)
+	}
+	if _, err := migrate.Run(ctx, opts); err == nil {
+		t.Fatal("migration verification admitted deferrable reservation constraint")
+	}
+	exec("ALTER TABLE app.payments DROP CONSTRAINT payments_reservation_unique_idx")
+	exec("CREATE UNIQUE INDEX payments_reservation_unique_idx ON app.payments (tenant_id, reservation_id)")
+	check(t, paymentSvc.CheckSchema(ctx))
+	_, err = migrate.Run(ctx, opts)
+	check(t, err)
 
 	failedProbe := func(cause string) {
 		t.Helper()
@@ -193,6 +225,7 @@ func TestPaymentsAPIAccess(t *testing.T) {
 
 	exec("REVOKE SELECT (last_error_code) ON app.payments FROM payments_app")
 	failedProbe("42501")
+	first(api.URL)
 	get := probe.Get(ctx, api.URL+location, 4096)
 	check(t, get.Err)
 	if get.Status != http.StatusServiceUnavailable || !bytes.Contains(get.Body, []byte(`"code":"dependency_unavailable"`)) {

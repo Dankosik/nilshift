@@ -24,8 +24,8 @@ func (w reconciler) work(ctx context.Context, job *river.Job[payenqueue.Reconcil
 	return payworker.Reconcile(ctx, w.pool, job, w.settle, w.observe, checkBindingTx)
 }
 
-func (w reconciler) observe(ctx context.Context, id string) (payworker.Observation[Binding], bool, error) {
-	binding, err := ByPayment(ctx, w.pool, w.source, id)
+func (w reconciler) observe(ctx context.Context, expected payworker.Inquiry) (payworker.Observation[Binding], bool, error) {
+	binding, err := ByPayment(ctx, w.pool, w.source, expected.PaymentID)
 	if err != nil {
 		return payworker.Observation[Binding]{}, false, err
 	}
