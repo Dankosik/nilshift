@@ -107,6 +107,12 @@ func TestTypedOccurrence(t *testing.T) {
 	if _, err := c.DecodePayload(got, []byte{255}); !errors.Is(err, event.ErrInvalid) {
 		t.Fatalf("corrupt payload returned %v", err)
 	}
+	if _, err := zeroOK.DecodePayload(got, []byte{255}); !errors.Is(err, event.ErrInvalid) {
+		t.Fatalf("corrupt payload accepted by zero-value contract: %v", err)
+	}
+	if _, err := c.DecodePayload(got, []byte{8, 5, 255}); !errors.Is(err, event.ErrInvalid) {
+		t.Fatalf("truncated trailing payload returned %v", err)
+	}
 	for _, badContract := range []event.Contract[*wrapperspb.Int64Value]{
 		{},
 		event.Proto[wrapperspb.Int64Value](subject, nil),

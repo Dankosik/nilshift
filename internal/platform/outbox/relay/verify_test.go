@@ -211,6 +211,7 @@ func TestBoundRoute(t *testing.T) {
 		{name: "wrong stream skips lookup", args: outbox.PublishEvent{Stream: "OTHER", EventID: id, Data: validMsg.Data}, row: refRow(validPub.Ref), terminal: true, want: relay.ErrMismatch, wantLookups: 0},
 		{name: "missing proof", args: validArgs, row: errRow(pgx.ErrNoRows), terminal: true, want: relay.ErrMissing, wantLookups: 1},
 		{name: "transient lookup failure", args: validArgs, row: errRow(errors.New("temporary outage")), terminal: false, want: relay.ErrRead, wantLookups: 1},
+		{name: "different event id", args: validArgs, row: refRow(outbox.PublicationRef{EventID: uuid.NewV7().String(), JobID: 9, Digest: validPub.Ref.Digest}), terminal: true, want: relay.ErrMismatch, wantLookups: 1},
 		{name: "different job id", args: validArgs, row: refRow(outbox.PublicationRef{EventID: id, JobID: 10, Digest: validPub.Ref.Digest}), terminal: true, want: relay.ErrMismatch, wantLookups: 1},
 		{name: "different digest", args: validArgs, row: refRow(outbox.PublicationRef{EventID: id, JobID: 9, Digest: otherDigest}), terminal: true, want: relay.ErrMismatch, wantLookups: 1},
 	} {
@@ -254,6 +255,7 @@ func TestSetupRegistryValidation(t *testing.T) {
 		setup relay.Setup
 	}{
 		{name: "zero workers", setup: relay.Setup{Verify: noopVerify}},
+		{name: "negative workers", setup: relay.Setup{MaxWorkers: -1, Verify: noopVerify}},
 		{name: "nil verifier", setup: relay.Setup{MaxWorkers: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
