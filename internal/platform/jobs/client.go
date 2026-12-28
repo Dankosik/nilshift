@@ -1,10 +1,12 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -109,6 +111,9 @@ func (r *Registry) checkJobBindings(ctx context.Context, pool *pgxpool.Pool) err
 	queues := make(map[string]string, len(r.kinds))
 	for kind, b := range r.kinds {
 		queues[kind] = b.queue
+		for _, alias := range b.aliases {
+			queues[alias] = b.queue
+		}
 	}
 	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
 	start := time.Now()
@@ -125,10 +130,37 @@ func (r *Registry) checkJobBindings(ctx context.Context, pool *pgxpool.Pool) err
 	return nil
 }
 
-func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration) (*river.Client[pgx.Tx], error) {
+func (r *Registry) Validate() error {
+	_, err := r.newClient(new(pgxpool.Pool))
+	return err
+}
+
+func (r *Registry) newClient(pool *pgxpool.Pool) (*river.Client[pgx.Tx], error) {
+	if r == nil || pool == nil {
+		return nil, ErrRegistry
+	}
+	if r.invalid != nil {
+		return nil, r.invalid
+	}
+	if len(r.queues) == 0 {
+		return nil, registryError("missing_queue_worker")
+	}
+	if (r.softStop != 0 || r.totalDrain != 0) && (r.softStop <= 0 || r.totalDrain <= r.softStop) {
+		return nil, registryError("invalid_stop_budget")
+	}
+	workers := river.NewWorkers()
+	for _, kind := range slices.Sorted(maps.Keys(r.kinds)) {
+		b := r.kinds[kind]
+		if _, polled := r.queues[b.queue]; polled && !b.local {
+			return nil, registryError("missing_queue_handler")
+		}
+		if err := b.add(workers); err != nil {
+			return nil, err
+		}
+	}
 	for _, check := range r.checks {
-		if check() != nil {
-			return nil, ErrRegistry
+		if err := check(); err != nil {
+			return nil, err
 		}
 	}
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
@@ -137,21 +169,21 @@ func (r *Registry) newClient(pool *pgxpool.Pool, softStop time.Duration) (*river
 		MaxAttempts:                 enqueue.MaxAttempts,
 		JobTimeout:                  DefaultJobTimeout,
 		RescueStuckJobsAfter:        time.Minute,
-		SoftStopTimeout:             softStop,
+		SoftStopTimeout:             cmp.Or(r.softStop, softStopTimeout),
 		CancelledJobRetentionPeriod: retainIndefinitely,
 		DiscardedJobRetentionPeriod: retainIndefinitely,
 		CompletedJobRetentionPeriod: retainIndefinitely,
 		ReindexerIndexNames:         []string{},
 		FetchOnlyKnownKinds:         true,
-		Workers:                     r.workers,
+		Workers:                     workers,
 		Queues:                      maps.Clone(r.queues),
 		Plugins:                     []rivertype.Plugin{enqueue.TracePlugin(), attemptMiddleware()},
 	})
 	if err != nil {
-		return nil, ErrRegistry
+		return nil, registryError("invalid_river_config")
 	}
 	if _, err := client.PeriodicJobs().AddManySafely(r.periodic); err != nil {
-		return nil, ErrRegistry
+		return nil, registryError("invalid_periodic_schedule")
 	}
 	return client, nil
 }

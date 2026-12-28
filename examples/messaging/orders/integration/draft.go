@@ -39,7 +39,7 @@ func Save(ctx context.Context, pool *pgxpool.Pool, key string) error {
 }
 
 func RegisterExpiry(registry *jobs.Registry, pool *pgxpool.Pool) {
-	jobs.Register(registry, expiry.Queue, 2, &expiryworker.Worker{Pool: pool})
+	jobs.RegisterWorker(registry, 2, &expiryworker.Worker{Pool: pool})
 }
 
 func Check(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) error {

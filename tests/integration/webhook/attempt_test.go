@@ -49,7 +49,7 @@ func (db database) attempts(t *testing.T) {
 			}
 			result := make(chan error, 1)
 			reg := jobs.NewRegistry()
-			jobs.Register(reg, ingest.Queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[ingest.Args]) error {
+			jobs.RegisterWorker(reg, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[ingest.Args]) error {
 				process := func() error {
 					r, err := ingest.LoadForAttempt(ctx, db.worker, job)
 					if err != nil {

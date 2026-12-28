@@ -261,7 +261,7 @@ func (db database) run(t *testing.T, work func(context.Context, *river.Job[inges
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	registry := jobs.NewRegistry()
-	jobs.Register(registry, ingest.Queue, 1, river.WorkFunc(work))
+	jobs.RegisterWorker(registry, 1, river.WorkFunc(work))
 	done := make(chan error, 1)
 	go func() { done <- jobs.Run(ctx, db.worker, registry) }()
 	stopped := false

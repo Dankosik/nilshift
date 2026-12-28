@@ -43,7 +43,7 @@ func (plan SettlementPlan) CheckAccess(ctx context.Context, pool *pgxpool.Pool) 
 
 func (plan SettlementPlan) DeclareJobs(r *jobs.Registry) {
 	if plan.publication != nil {
-		jobs.DeclareKind[outbox.PublishEvent](r, outbox.Queue)
+		jobs.Declare[outbox.PublishEvent](r)
 	}
 }
 

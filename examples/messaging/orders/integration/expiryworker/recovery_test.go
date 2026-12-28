@@ -73,7 +73,7 @@ func runChild(t *testing.T, cfg postgres.Config) {
 	defer stop()
 	pool := workerPool(t, cfg)
 	r := jobs.NewRegistry()
-	jobs.Register(r, "default", 2, &claimant{Worker: &expiryworker.Worker{Pool: pool}})
+	jobs.RegisterWorker(r, 2, &claimant{Worker: &expiryworker.Worker{Pool: pool}})
 	err := jobs.Run(ctx, pool, r)
 	if errors.Is(err, jobs.ErrDrainTimeout) {
 		os.Exit(42) //nolint:gocritic // exitAfterDefer: child exits immediately on drain timeout without closing stuck pool
@@ -372,7 +372,7 @@ func (l *lab) start(t *testing.T, worker river.Worker[expiry.DraftExpiryCheck]) 
 		worker = &expiryworker.Worker{Pool: pool}
 	}
 	r := jobs.NewRegistry()
-	jobs.Register(r, "default", 1, worker)
+	jobs.RegisterWorker(r, 1, worker)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- jobs.Run(ctx, pool, r) }()
