@@ -19,7 +19,7 @@ func checkValidIndexes(ctx context.Context, db *sql.DB) error {
 		WHERE n.nspname = 'app' AND NOT i.indisvalid
 	)`).Scan(&valid)
 	if err != nil {
-		return cmp.Or(ctx.Err(), fmt.Errorf("query app index validity: %w", ErrPostconditions))
+		return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("query app index validity: %w", ErrPostconditions), err))
 	}
 	if !valid {
 		return cmp.Or(ctx.Err(), fmt.Errorf("invalid index in app schema: %w", ErrPostconditions))
@@ -106,12 +106,12 @@ func verifyPostconditions(ctx context.Context, db *sql.DB, checks []Check) (err 
 func (p Check) verify(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, p.SQL, p.args...)
 	if err != nil {
-		return p.failure("query failed")
+		return withSQLState(p.failure("query failed"), err)
 	}
 	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
-		if rows.Err() != nil {
-			return p.failure("query failed")
+		if err := rows.Err(); err != nil {
+			return withSQLState(p.failure("query failed"), err)
 		}
 		return p.failure("no rows")
 	}
@@ -125,8 +125,8 @@ func (p Check) verify(ctx context.Context, tx *sql.Tx) error {
 	if rows.Next() || rows.NextResultSet() {
 		return p.failure("unexpected additional results")
 	}
-	if rows.Close() != nil || rows.Err() != nil {
-		return p.failure("read results")
+	if err := cmp.Or(rows.Close(), rows.Err()); err != nil {
+		return withSQLState(p.failure("read results"), err)
 	}
 	return nil
 }
