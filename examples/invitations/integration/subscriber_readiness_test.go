@@ -46,13 +46,16 @@ func TestEventMailSubscriberReadiness(t *testing.T) {
 	awaitCondOrDone(t, ctx, "mail subscriber ready", done, exit, func() bool { return ready(ctx) })
 	_, err = admin.Exec(ctx, `REVOKE UPDATE (provider_message_id) ON app.mail_deliveries FROM mail_worker;
 		REVOKE SELECT ON app.mail_deliveries FROM mail_worker;
-		GRANT SELECT (source_kind, source_id, template_name, template_version, delivery_key) ON app.mail_deliveries TO mail_worker`)
+		GRANT SELECT (delivery_id, delivery_key, source_kind, source_id, template_name, template_version, status)
+			ON app.mail_deliveries TO mail_worker`)
 	check(t, err)
 	if !ready(ctx) {
 		t.Fatal("subscriber requires delivery worker rights")
 	}
 	for _, privilege := range []string{
+		"SELECT (delivery_id) ON app.mail_deliveries",
 		"SELECT (delivery_key) ON app.mail_deliveries",
+		"SELECT (status) ON app.mail_deliveries",
 		"INSERT (send_by) ON app.mail_deliveries",
 		"INSERT (args) ON app.river_job",
 	} {
