@@ -27,8 +27,7 @@ func Options() bearerapi.Options {
 
 func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, _ *proc.Scope) (bearerapi.Checks, error) {
 	s := server{notes: Notes{DB: pool}, maxBytes: c.MaxBytes, reads: policy(scopeRead), writes: policy(scopeRead, "notes.write")}
-	routes := api.ServerInterfaceWrapper{Handler: &s, ErrorHandlerFunc: web.BindingError}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+	web.MustProtect(mux, api.Register(&s), map[string]web.RoutePolicy{
 		api.OperationGetNote:    s.reads.Route(),
 		api.OperationRenameNote: s.writes.Route(),
 	})

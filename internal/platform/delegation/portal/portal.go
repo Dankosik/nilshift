@@ -55,7 +55,7 @@ type Portal[C any] struct {
 	StartupTimeout time.Duration
 	Writes         budget.Write
 	NewClient      func(grpc.ClientConnInterface) C
-	Routes         func(*unary.Target[C], int64) (func(web.RegisterRoute), map[string]web.RoutePolicy)
+	Routes         func(*unary.Target[C], int64) (web.RegisterRoutes, map[string]web.RoutePolicy)
 }
 
 func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange ExchangeConfig, endpoint Endpoint) error {

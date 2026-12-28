@@ -25,11 +25,17 @@ var problemCodes = map[int]string{
 	http.StatusGatewayTimeout:        "timeout",
 }
 
+var ErrInvalidCursor = errors.New("invalid cursor")
+
 type StatusError int
 
 func (s StatusError) Error() string { return http.StatusText(int(s)) }
 
 func Error(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrInvalidCursor) {
+		WriteProblem(w, http.StatusBadRequest, "invalid_cursor", "Restart from the first page")
+		return
+	}
 	if status, ok := errors.AsType[StatusError](err); ok {
 		Problem(w, int(status))
 		return
