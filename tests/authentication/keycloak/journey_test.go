@@ -26,7 +26,7 @@ import (
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
 	"example.com/backend/internal/platform/service"
-	identitytest "example.com/backend/tests/fixtures/oidc"
+	"example.com/backend/tests/fixtures/pgtest"
 )
 
 const (
@@ -200,9 +200,9 @@ func TestKeycloak(t *testing.T) {
 	if dsn == "" {
 		t.Fatal("set KEYCLOAK_DATABASE_URL or DATABASE_URL for a disposable database")
 	}
-	pool := identitytest.Pool(t, dsn)
+	pool := pgtest.Pool(t, dsn)
 	const sql = "internal/platform/identity/browser/"
-	identitytest.Apply(t, pool, sql+"schema.sql", "examples/browser-confirm/schema/migrations/00001_browser_confirm.sql")
+	pgtest.Apply(t, pool, sql+"schema.sql", "examples/browser-confirm/schema/migrations/00001_browser_confirm.sql")
 
 	cluster := &replicaCluster{}
 

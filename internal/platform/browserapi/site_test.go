@@ -21,7 +21,10 @@ func TestBrowserPreflight(t *testing.T) {
 	fix := postgrestest.WriteFixture(t, "secret-canary")
 	opts := browserapi.Options{Owner: "staff", ServiceName: "staff-site", StartupTimeout: time.Second}
 	site := browserapi.Site{
-		Accounts:    func(*pgxpool.Pool) browser.Accounts { t.Fatal("preflight opened an account resolver"); return nil },
+		Accounts: func(*pgxpool.Pool) browser.Accounts {
+			t.Fatal("preflight opened an account resolver")
+			return browser.Accounts{}
+		},
 		CheckAccess: func(context.Context, *pgxpool.Pool) error { t.Fatal("preflight queried PostgreSQL"); return nil },
 		Mount: func(*http.ServeMux, *pgxpool.Pool, service.Server) error {
 			t.Fatal("preflight mounted a handler")

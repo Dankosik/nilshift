@@ -21,8 +21,8 @@ import (
 	"github.com/cenkalti/backoff/v7"
 
 	"example.com/backend/examples/attachments/internal/app"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/probe"
 )
 

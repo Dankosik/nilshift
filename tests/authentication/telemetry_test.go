@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/telemetry/oteltest"
-	identitytest "example.com/backend/tests/fixtures/oidc"
 )
 
 func (s authSuite) testBrowserTelemetryDistinguishesDenialOutageAndRecovery(t *testing.T) {

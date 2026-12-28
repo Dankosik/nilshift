@@ -1,4 +1,4 @@
-package identitytest
+package pgtest
 
 import (
 	"context"

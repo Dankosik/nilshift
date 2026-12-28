@@ -19,7 +19,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"example.com/backend/tests/fixtures/oidc"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/tests/fixtures/probe"
 )
 

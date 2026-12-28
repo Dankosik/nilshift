@@ -1,0 +1,190 @@
+openapi: 3.0.3
+info:
+  title: Browser sign-in and sessions
+  version: 1.0.0
+  description: Use the public HTTPS origin of the application. Browser navigation handles redirects and host-only cookies. Never send Bearer credentials with browser sessions.
+paths:
+  /auth/login:
+    get:
+      operationId: beginLogin
+      summary: Navigate to the provider to sign in
+      description: Start with no query or body. A new attempt replaces the previous pending attempt in this browser.
+      responses:
+        "302":
+          description: Continue at the provider with a temporary authorization cookie.
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+        default:
+          $ref: '#/components/responses/Problem'
+  /auth/callback:
+    get:
+      operationId: completeLogin
+      summary: Receive the provider redirect for the pending login
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+        - $ref: '#/components/parameters/State'
+        - name: iss
+          in: query
+          description: Required when the provider advertises issuer identification.
+          schema:
+            type: string
+            format: uri
+      responses:
+        "303":
+          description: Session cookie issued. Continue at the application root.
+          headers:
+            Location:
+              schema:
+                type: string
+                enum:
+                  - /
+        "403":
+          $ref: '#/components/responses/Denied'
+        default:
+          $ref: '#/components/responses/Problem'
+  /auth/session:
+    get:
+      operationId: readSession
+      summary: Read the current account without extending the idle deadline
+      security:
+        - browserSession: []
+      responses:
+        "200":
+          description: Current local account.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - accountId
+                properties:
+                  accountId:
+                    type: string
+                    format: uuid
+        "401":
+          description: Missing or invalid session. Start a new login.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "403":
+          $ref: '#/components/responses/Denied'
+        "503":
+          description: Local access could not be checked. Preserve the session and retry later.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
+  /auth/logout:
+    post:
+      operationId: logout
+      summary: End the local session and clear pending browser authorization
+      description: Submit from the same origin. Repeating without a session also succeeds. The provider session can remain active.
+      responses:
+        "204":
+          description: Local sign-out complete.
+        default:
+          $ref: '#/components/responses/Problem'
+  /auth/logout/sso:
+    post:
+      operationId: beginSSOLogout
+      summary: Submit a same-origin form to end the local session and request provider logout
+      description: Local sign-out happens first and may already have succeeded on error. A redirect does not confirm provider logout.
+      responses:
+        "303":
+          description: Continue at the provider, or at the application root if provider logout is unavailable in discovery.
+          headers:
+            Location:
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Problem'
+  /auth/signed-out:
+    get:
+      operationId: completeSSOLogout
+      summary: Receive the provider redirect for the pending sign-out
+      parameters:
+        - $ref: '#/components/parameters/State'
+      responses:
+        "303":
+          description: Continue at the application root.
+          headers:
+            Location:
+              schema:
+                type: string
+                enum:
+                  - /
+        default:
+          $ref: '#/components/responses/Problem'
+  /auth/backchannel-logout:
+    post:
+      operationId: revokeProviderSession
+      summary: Accept a provider notification for a specific session
+      description: Provider only. Send one uncompressed form field without a query string. The encoded form may contain at most 65536 bytes.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - logout_token
+              properties:
+                logout_token:
+                  type: string
+                  description: Signed logout+jwt with a session identifier.
+      responses:
+        "200":
+          description: Revocation recorded, including for a session still being established.
+        default:
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    browserSession:
+      type: apiKey
+      in: cookie
+      name: __Host-session
+  parameters:
+    State:
+      name: state
+      in: query
+      required: true
+      schema:
+        type: string
+  responses:
+    Denied:
+      description: Account or scope denied.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Problem:
+      description: Request rejected or service unavailable.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Problem:
+      type: object
+      required:
+        - status
+        - code
+        - title
+      properties:
+        status:
+          type: integer
+        code:
+          type: string
+        title:
+          type: string

@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	identitytest "example.com/backend/tests/fixtures/oidc"
+	"example.com/backend/internal/platform/identity/identitytest"
 )
 
 func TestProviderPKCEJWKSAndTokenExchange(t *testing.T) {
