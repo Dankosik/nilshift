@@ -63,4 +63,20 @@ Retain the verified source, event ID and minimal versioned evidence for processi
 
 For product-owned events, use one Protobuf payload contract per versioned subject. Include subject, occurrence and entity IDs, timestamp, optional revision and causation and encoded payload in the shared envelope. Match delivery subject and validate domain fields. Replay original bytes intact.
 
-Deploy compatible decoders before writers. Retain readers through retries, quarantine and restores. Give breaking semantic changes new versioned subjects.
+Test the committed decision in the product. Give the new reader retained events. In isolation, give both readers identical samples from the new writer with the feature off and on. Check the expected effect and broker acknowledgement. Redeliver the original bytes and require a second acknowledgement with one unchanged effect.
+
+* **Keep the subject** when ignoring the addition preserves the decision.
+* **Gate new values** when existing facts keep their meaning but older readers would decide incorrectly. Enable those values only if older readers cannot receive them, even after rollback. Disabling the feature leaves earlier obligations intact.
+* **Version the subject** if existing facts change meaning or incompatible readers cannot be excluded. Route the new subject only to compatible readers.
+
+Deploy compatible readers before writers. Retain them through retries, quarantine and restores.
+
+For example, a 1,299-cent sale earns 12 points, or 24 for double points. An older reader can acknowledge both with 12. The inbox preserves that decision on replay. Match original publications to receipts by consumer, event ID and digest. Compare the award for that sale and member. Correct only confirmed differences with an idempotent adjustment. Hold missing or conflicting evidence for review.
+
+Run the Loyalty example from the repository root with Docker running and NATS Server on the path.
+
+```sh
+go test -tags integration -race -count=1 -v ./tests/integration/loyalty
+```
+
+The incompatible case passes when it exposes the shortfall. For your service, use the actual readers and retained publications, replace the credit lookup with your durable effect and require the full expected result for every pairing you intend to support.
