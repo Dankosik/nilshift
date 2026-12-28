@@ -6,11 +6,9 @@ When databases, JetStream or durable consumers may have rolled back or diverged,
 
 ## Pause new exports during a rollout
 
-Expand first. Verify every potential leader handles retained kinds including completed jobs and runs reconciliation. Keep compatible readers and workers. Repair forward without deleting history.
+During a [rollout](release.md#rollout-rollback-and-forward-repair), route to an API refusing new exports. Drain accepting instances and account for in-flight transactions. Preserve authorized replay, status, downloads, compatible workers and cleanup. Test known-key recovery and fresh-key refusal without obligations.
 
-Route to an API refusing new exports. Drain accepting instances and account for in-flight transactions. Preserve authorized replay, status, downloads, workers and cleanup. Test known-key recovery and fresh-key refusal without obligations. Verify backlog and reconciliation before reopening with a new request.
-
-This pause allows accepted writes. Restore requires full fencing.
+Verify every potential leader handles retained kinds including completed jobs and runs reconciliation. Check backlog before reopening with a new request. This pause lets accepted work finish. Restore requires full fencing.
 
 ## Fence before restoring
 
@@ -21,7 +19,7 @@ This pause allows accepted writes. Restore requires full fencing.
 
 ## Compare evidence and reconcile
 
-Exchange restricted, sanitized owner exports. Keep payloads and credentials out of logs. Resolve each divergence conservatively.
+Exchange restricted, sanitized owner exports. Keep payloads and credentials out of logs. Check [rollback boundaries](release.md#rollout-rollback-and-forward-repair) against surviving and later history. An older backup cannot rule out a later decision or external effect.
 
 | Divergence | Recovery rule |
 | --- | --- |
@@ -57,7 +55,7 @@ Suppose Mail rolls back before consuming an event after provider acceptance. Inv
 2. After verifying acceptance, recover the inbox receipt and completed delivery together. Verify no pending job can repeat that delivery. Reconcile deliberate resends separately. Resume only proven outstanding work still eligible under the original identity.
 3. For missing references, unavailable evidence or ambiguity assign an unresolved case and fence work for manual reconciliation. Expired keys and empty lookups cannot prove failure.
 
-Local mail carries the same risk. Match creation and each legitimate resend to separate receipts, deliveries and provider evidence. Never resend to resolve uncertainty.
+Local mail carries the same risk. Match creation and each legitimate resend to separate receipts, deliveries and provider evidence. A backup taken before a worker claimed a job can show an untouched queue even after relay acceptance. Verify later history across all transports before dispatch. Never resend to resolve uncertainty.
 
 ## Reapply erasures and revocations
 

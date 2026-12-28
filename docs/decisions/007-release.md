@@ -15,8 +15,8 @@ Backend ships runnable source, build artifacts, contracts, schemas and operating
 
 ## Safe application evolution
 
-1. Expand grants and deploy compatible readers, leaders and subscribers while old processes finish. Verify pending evidence before switching writers. Pause affected work on gaps.
-2. Test coexistence. Retain handlers and decoders through retries, quarantine, rollback and restores.
-3. Roll back only with support for every field, receipt and job. After incompatible writes pause and repair forward. Reconcile uncertain effects before repeating. Rollback cannot undo calls, publication or deletion.
+Compatibility requires the correct business outcome even when both versions accept the same bytes. Products identify the first decision or external action each predecessor cannot safely honor and the evidence needed to find affected operations. Deployment owners exclude that predecessor before enabling the change.
 
-[Release handoff](../operations/release.md) · [Independent restore](../operations/restore.md)
+Once that boundary may have been crossed, keep incompatible versions out through replay and recovery. Rollback cannot undo calls, publication or deletion.
+
+[Rollout and rollback](../operations/release.md#rollout-rollback-and-forward-repair) · [Independent restore](../operations/restore.md)
