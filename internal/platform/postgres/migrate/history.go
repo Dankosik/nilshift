@@ -28,7 +28,7 @@ func verifyHistory(ctx context.Context, db *sql.DB, store database.Store, source
 		to_regclass('migrations.applied_checksums') IS NOT NULL,
 		to_regclass('`+journalTable+`') IS NOT NULL,
 		to_regclass('app.river_migration') IS NOT NULL`).Scan(&hasChecksums, &hasGoose, &hasRiverTable); err != nil {
-		return cmp.Or(ctx.Err(), fmt.Errorf("inspect migration tables: %w", ErrHistory))
+		return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("inspect migration tables: %w", ErrHistory), err))
 	}
 	if !hasRiver && hasRiverTable {
 		return cmp.Or(ctx.Err(), fmt.Errorf("found River history with River disabled: %w", ErrHistory))
@@ -37,7 +37,7 @@ func verifyHistory(ctx context.Context, db *sql.DB, store database.Store, source
 	if hasGoose {
 		applied, err = store.ListMigrations(ctx, tx)
 		if err != nil {
-			return cmp.Or(ctx.Err(), fmt.Errorf("read Goose versions: %w", ErrHistory))
+			return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("read Goose versions: %w", ErrHistory), err))
 		}
 		slices.Reverse(applied)
 		if len(applied) == 0 || applied[0].Version != 0 || !applied[0].IsApplied {
@@ -68,11 +68,11 @@ func verifyHistory(ctx context.Context, db *sql.DB, store database.Store, source
 			applied_at timestamptz NOT NULL DEFAULT now()
 		);
 		REVOKE ALL ON migrations.applied_checksums FROM PUBLIC`); err != nil {
-			return cmp.Or(ctx.Err(), fmt.Errorf("create checksum table: %w", ErrHistory))
+			return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("create checksum table: %w", ErrHistory), err))
 		}
 	}
-	if tx.Commit() != nil {
-		return cmp.Or(ctx.Err(), fmt.Errorf("commit history check: %w", ErrHistory))
+	if err := tx.Commit(); err != nil {
+		return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("commit history check: %w", ErrHistory), err))
 	}
 	return nil
 }
@@ -80,14 +80,14 @@ func verifyHistory(ctx context.Context, db *sql.DB, store database.Store, source
 func verifyChecksums(ctx context.Context, tx *sql.Tx, applied []source) error {
 	rows, err := tx.QueryContext(ctx, `SELECT version, filename, sha256 FROM migrations.applied_checksums ORDER BY version`)
 	if err != nil {
-		return fmt.Errorf("read applied checksums: %w", ErrHistory)
+		return withSQLState(fmt.Errorf("read applied checksums: %w", ErrHistory), err)
 	}
 	defer func() { _ = rows.Close() }()
 	for _, src := range applied {
 		var version int64
 		var filename, sha256 string
 		if !rows.Next() || rows.Scan(&version, &filename, &sha256) != nil || version != src.Version {
-			return fmt.Errorf("missing or invalid checksum record for %s: %w", src.Name, ErrHistory)
+			return withSQLState(fmt.Errorf("missing or invalid checksum record for %s: %w", src.Name, ErrHistory), rows.Err())
 		}
 		if src.Name != filename {
 			return fmt.Errorf("filename mismatch for %s: %w", src.Name, ErrHistory)
@@ -97,7 +97,7 @@ func verifyChecksums(ctx context.Context, tx *sql.Tx, applied []source) error {
 		}
 	}
 	if rows.Next() || rows.Err() != nil {
-		return fmt.Errorf("unexpected checksum history: %w", ErrHistory)
+		return withSQLState(fmt.Errorf("unexpected checksum history: %w", ErrHistory), rows.Err())
 	}
 	return nil
 }
@@ -134,8 +134,8 @@ func (s checksumStore) Insert(ctx context.Context, db database.DBTxConn, req dat
 	if err := s.insertVersion(ctx, tx, req, src); err != nil {
 		return err
 	}
-	if tx.Commit() != nil {
-		return cmp.Or(ctx.Err(), fmt.Errorf("commit migration history: %w", ErrHistory))
+	if err := tx.Commit(); err != nil {
+		return cmp.Or(ctx.Err(), withSQLState(fmt.Errorf("commit migration history: %w", ErrHistory), err))
 	}
 	return nil
 }
@@ -147,7 +147,7 @@ func (s checksumStore) insertVersion(ctx context.Context, tx *sql.Tx, req databa
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO migrations.applied_checksums (version, filename, sha256) VALUES ($1, $2, $3)`,
 		src.Version, src.Name, src.SHA256); err != nil {
-		return cmp.Or(ctx.Err(), fmt.Errorf("record checksum for %s: %w", src.Name, ErrHistory))
+		return cmp.Or(ctx.Err(), withSQLState(ErrHistory, err))
 	}
 	return nil
 }

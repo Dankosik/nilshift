@@ -55,7 +55,9 @@ Never treat connection-pool exhaustion as a SQL error, and never raise pool limi
 
 When a migration run fails, the migrator exits with status 1. Read the first word on stderr as the category. For example, `migration_failed stage=goose version=2 sqlstate=42703` identifies an undefined column in migration 2. Match the version to the numeric filename prefix in the same binary's offline `--plan`. Earlier migrations may already have committed.
 
-The stage distinguishes connection setup (`connect`), queue schema updates (`river`) and service migrations (`goose`). The migrator omits the version when Goose cannot identify a failed migration and the SQLSTATE when no valid server code is available. It keeps SQL, parameter values, paths and server messages out of stderr.
+The stage distinguishes connection setup (`connect`), advisory lock operations (`lock`, `unlock`), queue schema updates (`river`) and service migrations (`goose`). The migrator omits the version when Goose cannot identify a failed migration and the SQLSTATE when no valid server code is available. It keeps SQL, parameter values, paths and server messages out of stderr.
+
+A session or history failure can identify the migration in progress. Its version alone cannot establish whether the changes committed. A failed postcondition query can report a SQLSTATE even on a run with no pending files.
 
 Check the recorded history and any effects of nontransactional statements before retrying. Preserve applied snapshots. If an unapplied file needs a correction, rebuild the migrator after editing it. Rerun with normal migrator credentials. Never replay the SQL as an administrator to diagnose a failure.
 

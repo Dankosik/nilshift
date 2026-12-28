@@ -116,12 +116,38 @@ type stageError struct {
 func (e stageError) Error() string { return failureDiagnostic(e) }
 func (e stageError) Unwrap() error { return e.err }
 
-var sqlState = regexp.MustCompile(`^[0-9A-Z]{5}$`)
+var validSQLState = regexp.MustCompile(`^[0-9A-Z]{5}$`)
+
+type sqlStateError struct {
+	err  error
+	code string
+}
+
+func (e sqlStateError) Error() string { return e.err.Error() + " sqlstate=" + e.code }
+func (e sqlStateError) Unwrap() error { return e.err }
+
+func sqlState(err error) string {
+	if saved, ok := errors.AsType[sqlStateError](err); ok {
+		return saved.code
+	}
+	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil && validSQLState.MatchString(pg.Code) {
+		return pg.Code
+	}
+	return ""
+}
+
+func withSQLState(safe, cause error) error {
+	if code := sqlState(cause); code != "" {
+		return sqlStateError{safe, code}
+	}
+	return safe
+}
 
 func failureDiagnostic(err error) string {
+	message := "migration_failed"
 	switch {
 	case errors.Is(err, errSession):
-		return "migration_session"
+		message = "migration_session"
 	case errors.Is(err, postgres.ErrConfig):
 		return "postgres_config"
 	case errors.Is(err, postgres.ErrTarget):
@@ -129,16 +155,15 @@ func failureDiagnostic(err error) string {
 	case errors.Is(err, ErrSources):
 		return "migration_sources"
 	case errors.Is(err, ErrHistory):
-		return "migration_history"
+		message = "migration_history"
 	case errors.Is(err, ErrPostconditions):
+		message = ErrPostconditions.Error()
 		if failure, ok := errors.AsType[postconditionError](err); ok {
-			return fmt.Sprintf("%s check=%s cause=%q", ErrPostconditions, failure.source, failure.cause)
+			message += fmt.Sprintf(" check=%s cause=%q", failure.source, failure.cause)
 		}
-		return ErrPostconditions.Error()
 	case errors.Is(err, context.DeadlineExceeded):
-		return "migration_timeout"
+		message = "migration_timeout"
 	}
-	message := "migration_failed"
 	if failure, ok := errors.AsType[stageError](err); ok {
 		message += " stage=" + failure.stage
 		err = failure.err
@@ -147,8 +172,8 @@ func failureDiagnostic(err error) string {
 			err = partial.Err
 		}
 	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil && sqlState.MatchString(pg.Code) {
-		message += " sqlstate=" + pg.Code
+	if code := sqlState(err); code != "" {
+		message += " sqlstate=" + code
 	}
 	return message
 }
@@ -178,7 +203,7 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 		return 0, errSession
 	}
 	if err := lockSession(ctx, db, locker); err != nil {
-		return 0, stageError{"connect", err}
+		return 0, err
 	}
 	defer func() { err = errors.Join(err, unlockSession(ctx, db, locker)) }()
 
@@ -257,12 +282,12 @@ func validRoles(roles []string, hasRiver bool) error {
 func lockSession(ctx context.Context, db *sql.DB, locker lock.SessionLocker) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return err
+		return stageError{"connect", err}
 	}
 	lockErr := locker.SessionLock(ctx, conn)
 	closeErr := conn.Close()
 	if lockErr != nil || closeErr != nil {
-		return cmp.Or(ctx.Err(), errSession)
+		return stageError{"lock", cmp.Or(ctx.Err(), withSQLState(errSession, lockErr))}
 	}
 	return nil
 }
@@ -277,7 +302,7 @@ func unlockSession(ctx context.Context, db *sql.DB, locker lock.SessionLocker) e
 	unlockErr := locker.SessionUnlock(cleanup, conn)
 	closeErr := conn.Close()
 	if unlockErr != nil || closeErr != nil {
-		return cmp.Or(cleanup.Err(), errSession)
+		return stageError{"unlock", cmp.Or(cleanup.Err(), withSQLState(errSession, unlockErr))}
 	}
 	return nil
 }

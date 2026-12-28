@@ -22,7 +22,7 @@ import (
 
 var (
 	distrolessPattern = regexp.MustCompile("(?m)^FROM (gcr.io/distroless/static-[^@ ]+@sha256:[a-f0-9]{64})$")
-	migrationOutcome  = regexp.MustCompile(`^(postgres_config|postgres_target|migration_(usage|sources|timeout|history|postconditions|bundle|session)|migration_failed( stage=(connect|river|goose( version=[1-9][0-9]{0,4})?))?( sqlstate=[0-9A-Z]{5})?|applied=[0-9]+)$`)
+	migrationOutcome  = regexp.MustCompile(`^(postgres_config|postgres_target|migration_(usage|sources|bundle)|migration_(failed|timeout|history|postconditions|session)( stage=(connect|lock|unlock|river|goose( version=[1-9][0-9]{0,4})?))?( sqlstate=[0-9A-Z]{5})?|applied=[0-9]+)$`)
 )
 
 var probeCache struct {

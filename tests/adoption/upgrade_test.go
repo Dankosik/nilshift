@@ -145,7 +145,7 @@ func (l *lab) upgrade(t *testing.T) {
 	}
 	for _, trial := range []struct{ name, outcome string }{
 		{"TestDDLTimeout", "migration_failed stage=goose version=5 sqlstate=55P03"},
-		{"TestLostLock", "migration_session"},
+		{"TestLostLock", "migration_session stage=goose version=5 sqlstate=57P01"},
 	} {
 		name := trial.name
 		if !t.Run(name, func(t *testing.T) {
