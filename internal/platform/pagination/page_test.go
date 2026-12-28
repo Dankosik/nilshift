@@ -58,6 +58,17 @@ func TestContinuation(t *testing.T) {
 		if err != nil || !slices.Equal(last.Items, []int{3, 4, 5}) || last.NextToken != nil {
 			t.Fatalf("last page %v, %v", last.Items, err)
 		}
+		single := pages
+		single.DefaultSize, single.MaxSize = 1, 1
+		one, err := single.Read(t.Context(), "mine", pagination.Request{Size: new(1)}, func(_ context.Context, after *int, limit int) ([]int, error) {
+			if after != nil || limit != 2 {
+				t.Fatalf("single page after %v limit %d", after, limit)
+			}
+			return []int{9}, nil
+		})
+		if err != nil || !slices.Equal(one.Items, []int{9}) || one.NextToken != nil {
+			t.Fatalf("single page %v, %v", one.Items, err)
+		}
 		refuse := func(scope string) {
 			t.Helper()
 			_, err := pages.Read(t.Context(), scope, req, func(context.Context, *int, int) ([]int, error) {
