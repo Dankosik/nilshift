@@ -39,12 +39,20 @@ func Load[T any](file string) (T, error) {
 	if err := decodeStrictMapping(data, &cfg); err != nil {
 		return zero, err
 	}
-	if v, ok := any(&cfg).(interface{ Validate() error }); ok {
-		if err := v.Validate(); err != nil {
-			return zero, configerr.Validation(err)
-		}
+	if err := ValidateConfig(&cfg); err != nil {
+		return zero, err
 	}
 	return cfg, nil
+}
+
+func ValidateConfig[T any](cfg *T) error {
+	if cfg == nil || reflect.TypeFor[T]().Kind() != reflect.Struct {
+		return configerr.ErrAssembly
+	}
+	if v, ok := any(cfg).(interface{ Validate() error }); ok {
+		return configerr.Validation(v.Validate())
+	}
+	return nil
 }
 
 func decodeStrictMapping(data []byte, target any) error {

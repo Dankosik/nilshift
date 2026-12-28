@@ -183,16 +183,19 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 }
 
 func classifyStartupError(ctx, startup context.Context, err error) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
+	if ctx.Err() != nil {
+		return proc.CheckStartup(ctx, err)
 	}
 	if errors.Is(err, jetstream.ErrConfig) ||
 		errors.Is(err, jetstream.ErrConsumer) ||
 		errors.Is(err, jetstream.ErrUnavailable) {
 		return err
 	}
-	if startup.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return errStartup
+	}
+	if startup.Err() != nil {
+		return errors.Join(err, errStartup)
 	}
 	return err
 }

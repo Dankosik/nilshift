@@ -253,3 +253,54 @@ func TestLocalUnwindsBeforeServing(t *testing.T) {
 		})
 	}
 }
+
+func TestRequiredAndOptionalLocalReadiness(t *testing.T) {
+	live, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	status := health.NewServer()
+	status.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
+	healthpb.RegisterHealthServer(server, status)
+	go func() { _ = server.Serve(live) }()
+	t.Cleanup(func() {
+		server.Stop()
+		_ = live.Close()
+	})
+
+	dead, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := dead.Addr().String()
+	_ = dead.Close()
+
+	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:18080", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 2}
+	var required, optional *grpc.ClientConn
+	resources, err := proc.Assemble(func(life *proc.Scope) error {
+		var err error
+		required, err = peerclient.Local(life, cfg, "seats", service.Peer{Target: live.Addr().String(), TimeoutMillis: 500}, peerclient.Required)
+		if err != nil {
+			return err
+		}
+		optional, err = peerclient.Local(life, cfg, "forecast", service.Peer{Target: deadAddr, TimeoutMillis: 100}, peerclient.Optional)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	if err := resources.CheckAccess(t.Context()); err != nil {
+		t.Fatalf("healthy required peer with unavailable optional peer: %v", err)
+	}
+	status.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
+	if err := resources.CheckAccess(t.Context()); !errors.Is(err, peerclient.ErrUnavailable) {
+		t.Fatalf("unhealthy required peer: %v, want ErrUnavailable", err)
+	}
+	if err := resources.Close(t.Context()); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if required.GetState() != connectivity.Shutdown || optional.GetState() != connectivity.Shutdown {
+		t.Fatalf("connections not closed: required=%s optional=%s", required.GetState(), optional.GetState())
+	}
+}

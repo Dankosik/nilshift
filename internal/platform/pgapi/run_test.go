@@ -168,6 +168,18 @@ type ordersConfig struct {
 
 func (c ordersConfig) Validate() error { return c.validation }
 
+type localSettings struct {
+	pgapi.LocalConfig
+	Limit int
+}
+
+func (c *localSettings) Validate() error {
+	if c.Limit < 1 {
+		return configerr.New("orders").Field("Limit", configerr.OutOfRange)
+	}
+	return nil
+}
+
 func TestLocalProfileValidationBeforePool(t *testing.T) {
 	profile := pgapi.Profile{Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second, Role: pgapi.App}
 	cfg := ordersConfig{
@@ -215,11 +227,43 @@ func TestLocalProfileValidationBeforePool(t *testing.T) {
 func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	profile := pgapi.Profile{Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second, Role: pgapi.App}
-	cfg := pgapi.LocalConfig{
+	cfg := localSettings{
+		Limit:   10,
 		Profile: "local", ListenOn: "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2,
 		Postgres: postgrestest.WriteFixture(t, "app-pass-canary\n").Config("orders", "orders_app"),
 	}
 	denied := errors.New("access denied")
+	base := cfg.LocalConfig
+	if err := base.Validate(); err != nil {
+		t.Fatalf("valid local config: %v", err)
+	}
+	base.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "127.0.0.1:4318", SampleRatio: 1, CAFile: cfg.Postgres.CAFile}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("valid local telemetry: %v", err)
+	}
+	badBaseListen := cfg.LocalConfig
+	badBaseListen.ListenOn = "0.0.0.0:1234"
+	if err := badBaseListen.Validate(); !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("invalid local listen: %v", err)
+	}
+	badBaseTelemetry := cfg.LocalConfig
+	badBaseTelemetry.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := badBaseTelemetry.Validate(); !errors.Is(err, telemetry.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("invalid local telemetry: %v", err)
+	}
+	badLimit, public, badTelemetry := cfg, cfg, cfg
+	badLimit.Limit = 0
+	public.ListenOn = "0.0.0.0:1234"
+	badTelemetry.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	for _, invalid := range []localSettings{badLimit, public, badTelemetry} {
+		err := pgapi.RunLocal(t.Context(), profile, invalid, func(*http.ServeMux, *pgxpool.Pool, localSettings, *proc.Scope) (pgapi.Checks, error) {
+			t.Fatal("mounted with invalid settings")
+			return pgapi.Checks{}, nil
+		})
+		if !errors.Is(err, configerr.ErrInvalid) {
+			t.Fatalf("invalid settings: %v", err)
+		}
+	}
 	allow := func(context.Context) error { return nil }
 	refuse := func(context.Context) error { return denied }
 	for _, tc := range []struct {
@@ -232,7 +276,10 @@ func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 		{pgapi.Checks{Schema: allow, Access: refuse}, denied},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		err := pgapi.RunLocal(ctx, profile, cfg, func(*http.ServeMux, *pgxpool.Pool, pgapi.LocalConfig, *proc.Scope) (pgapi.Checks, error) {
+		err := pgapi.RunLocal(ctx, profile, cfg, func(_ *http.ServeMux, _ *pgxpool.Pool, got localSettings, _ *proc.Scope) (pgapi.Checks, error) {
+			if got.Limit != cfg.Limit {
+				t.Fatalf("mount received limit %d", got.Limit)
+			}
 			return tc.checks, nil
 		})
 		cancel()

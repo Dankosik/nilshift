@@ -11,17 +11,14 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/resend"
 	mailworker "example.com/backend/internal/platform/mail/worker"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/worker"
 )
 
 type Config struct {
-	Postgres   postgres.Config   `yaml:"Postgres"`
-	Mail       resend.Config     `yaml:"Mail"`
-	MaxWorkers int               `yaml:"MaxWorkers"`
-	Telemetry  *telemetry.Config `yaml:"Telemetry"`
+	jobs.Config `yaml:",inline"`
+	Mail        resend.Config `yaml:"Mail"`
+	MaxWorkers  int           `yaml:"MaxWorkers"`
 }
 
 type Prepared struct {
@@ -44,8 +41,6 @@ func (l Local) Main(owner, configFile string) {
 	cmd := jobs.Command[Config]{
 		Owner: owner, ConfigFile: configFile,
 		BeforeIntake: l.BeforeIntake,
-		Postgres:     func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry:    func(c *Config) *telemetry.Config { return c.Telemetry },
 	}
 	if l.valid() {
 		cmd.Prepare = l.Prepare

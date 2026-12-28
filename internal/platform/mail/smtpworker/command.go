@@ -10,16 +10,13 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail/smtp"
 	"example.com/backend/internal/platform/mail/worker"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/telemetry"
 )
 
 type Config struct {
-	Postgres   postgres.Config   `yaml:"Postgres"`
-	SMTP       smtp.Config       `yaml:"SMTP"`
-	MaxWorkers int               `yaml:"MaxWorkers"`
-	Telemetry  *telemetry.Config `yaml:"Telemetry"`
+	jobs.Config `yaml:",inline"`
+	SMTP        smtp.Config `yaml:"SMTP"`
+	MaxWorkers  int         `yaml:"MaxWorkers"`
 }
 
 type Local struct {
@@ -30,9 +27,7 @@ type Local struct {
 func (l Local) Command(owner, configFile string) jobs.Command[Config] {
 	return jobs.Command[Config]{
 		Owner: owner, ConfigFile: configFile,
-		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry: func(c *Config) *telemetry.Config { return c.Telemetry },
-		Prepare:   l.prepare,
+		Prepare: l.prepare,
 	}
 }
 

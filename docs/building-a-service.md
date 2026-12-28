@@ -64,6 +64,17 @@ Use a separate operator pool for deletion. [Preview](operations/README.md#retent
 
 ## 3. Assemble each executable in four steps
 
+Choose the narrowest process profile that owns the resources you need. Start in the corresponding platform package. Use the individual server, process and configuration packages directly when the application needs a different lifecycle.
+
+| Executable | Starting package | Product supplies |
+| --- | --- | --- |
+| Loopback HTTP or public HTTPS without PostgreSQL | `httpapi` for routes alone, `managedhttp` for extra settings, clients or public HTTPS | Routes and any required peers |
+| Local or public HTTPS API with PostgreSQL | `pgapi` | Database role, routes, write budgets and schema/access checks |
+| Authenticated PostgreSQL API or browser site | `bearerapi` or `browserapi` | Permissions or account policy and storage checks |
+| Unary RPC | `peerapi` for local calls, `pgpeer` for a database owner | Methods, permitted callers and required access |
+| River worker | `jobs` or the selected delivery adapter | Job registrations, business checks and preparation of extra clients |
+| Release migration | `postgres/migrate` | Migration sources, roles and postconditions |
+
 1. **Define wire contracts first:** Write OpenAPI schemas for external HTTP routes (for both frontend client generation and server bindings) and Protobuf schemas for inter-service RPCs and versioned events ([ADR 004](decisions/004-contracts.md)). Generate wire bindings with standard tooling and never hand-edit generated output.
 2. **Define storage and privileges.** For durable state, supply service-owned schemas, expand-first migrations and least-privilege grants ([ADR 011](decisions/011-postgres.md)). When the application queues mail, use the local mail migration profile to install River and verify both roles. The worker can complete deliveries. A subscriber that creates deliveries needs a different profile.
 3. **Choose a process runner.** The runner owns strict configuration loading, redacted diagnostics and signal handling ([ADR 012](decisions/012-runtime.md)).
@@ -99,6 +110,12 @@ An explicit directory selects one contract, regardless of the product layout. Ch
 Strict JSON decoding checks the representation. Validate required fields, ranges and combinations before starting the operation. Choose input types that distinguish omission from an explicit zero when that distinction matters.
 
 For PostgreSQL commands, compose the standard receipt and database error handler with the product's fallback once. An uncertain commit must retain its recovery instructions even when the caller has cancelled. Use the standard safe error response for unrecognized failures. The product decides when a missing or inaccessible resource warrants a denial or a concealed response.
+
+### Extend a process configuration
+
+Embed the profile settings inline in the root YAML structure. The River worker profile already supplies PostgreSQL and optional telemetry. A custom worker schema can expose those settings explicitly and omit telemetry altogether. Prepare local credentials before opening the pool. Use the ordinary assembly step when the job registrations need only the pool and validated settings.
+
+Strict decoding checks the shape of the file. The loader calls only the root validator, including one inherited from an embedded profile. Define a root validator for product rules and call the checks for any nested product settings yourself. The runners enforce their infrastructure requirements even when you override the inherited validator. Keep validation free of I/O and report invalid settings with fixed component, field and reason labels. Test a valid configuration and one rejected before clients open, including direct launch with typed settings when used.
 
 Use canonical network targets. Write DNS names in lowercase, bracket IPv6 addresses and supply a nonzero decimal port without leading zeros. JetStream requires one TLS target such as `tls://broker.internal:4222`. For path-style S3 storage, configure the endpoint separately from the signing region and bucket. A bucket occupies one path segment and can have a numeric suffix such as `archive.2026`. The provider decides whether the name is available and valid for that storage service.
 

@@ -29,9 +29,7 @@ func (m Managed) Run(ctx, startup context.Context, cancel context.CancelFunc, bu
 	if err == nil && m.CheckStartup {
 		err = resources.CheckAccess(startup)
 	}
-	if cause := startup.Err(); cause != nil && !errors.Is(err, cause) {
-		err = errors.Join(err, cause)
-	}
+	err = proc.CheckStartup(startup, err)
 	cancel()
 
 	var shutdownDeadline time.Time

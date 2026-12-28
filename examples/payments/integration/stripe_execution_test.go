@@ -38,7 +38,7 @@ import (
 
 const stripeAccount = "acct_Execution"
 
-func assembleStripe[C any](t *testing.T, pool *pgxpool.Pool, config C, command jobs.Command[C]) (*jobs.Registry, error) {
+func assembleStripe[C jobs.Settings](t *testing.T, pool *pgxpool.Pool, config C, command jobs.Command[C]) (*jobs.Registry, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), command.StartupTimeout)
 	defer cancel()

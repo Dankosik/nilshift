@@ -49,6 +49,29 @@ func TestServerResultPreservesStartupAndServePhases(t *testing.T) {
 	}
 }
 
+func TestCheckStartup(t *testing.T) {
+	refused := errors.New("refused")
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := proc.CheckStartup(t.Context(), nil); err != nil {
+		t.Fatalf("active nil: %v", err)
+	}
+	if err := proc.CheckStartup(canceled, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled nil: %v", err)
+	}
+	if err := proc.CheckStartup(t.Context(), refused); !errors.Is(err, refused) || errors.Is(err, context.Canceled) || err.Error() != refused.Error() {
+		t.Fatalf("active error: %v", err)
+	}
+	wrapped := errors.Join(refused, context.Canceled)
+	if err := proc.CheckStartup(canceled, wrapped); !errors.Is(err, refused) || !errors.Is(err, context.Canceled) || err.Error() != wrapped.Error() {
+		t.Fatalf("already canceled error: %v", err)
+	}
+	joined := proc.CheckStartup(canceled, refused)
+	if !errors.Is(joined, refused) || !errors.Is(joined, context.Canceled) {
+		t.Fatalf("canceled with refusal: %v", joined)
+	}
+}
+
 func TestResourcesFrozenAfterAssembly(t *testing.T) {
 	var saved *proc.Scope
 	var closed []int
