@@ -595,7 +595,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "dev/generate/bearer.tmpl"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
-	for _, pkg := range []string{"bearerapi", "bearerhttp", "internal/httpassembly", "internal/trustassembly", "managedhttp", "peer", "cursor", "pagination", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres", "proc", "telemetry", "web", "identity/bearer"} {
+	for _, pkg := range []string{"bearerapi", "bearerhttp", "httpclient", "internal/httpassembly", "internal/trustassembly", "managedhttp", "peer", "cursor", "pagination", "endpoint", "idempotency", "regfile", "service", "secretfile", "tlsroots", "pgapi", "postgres", "proc", "telemetry", "web", "identity/bearer"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	dst := filepath.Join(dir, bookingProductApp)
@@ -610,7 +610,7 @@ func copyBookingBase(t *testing.T, root, dir string) {
 
 func copyBookingJobs(t *testing.T, root, dir string) {
 	t.Helper()
-	for _, pkg := range []string{"httpclient", "jobs", "mail", "mailjob", "worker", "peerclient", "pgrpc", "delegation"} {
+	for _, pkg := range []string{"jobs", "mail", "mailjob", "worker", "peerclient", "pgrpc", "delegation"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	for _, pkg := range []string{"jobs", "rpc"} {
