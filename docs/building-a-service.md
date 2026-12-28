@@ -32,7 +32,7 @@ Start with what must survive a successful commit. A file importer that finishes 
 | Require every transition in sequence | The product owns predecessor checks, recovery of gaps and progress after restart. Choose a [delivery contract](architecture/messaging.md#ordering-and-mixed-release-evolution) before publishing |
 | End-user sign-in | OIDC/OAuth2 Bearer verification for APIs and browser OIDC sessions for web apps, wired through the server's fail-closed auth boundary |
 | Overlapping public reads | Share bounded local loads across equivalent requests. Add Valkey only for small projections that may lag behind a commit |
-| Private attachments | Bounded HTTP bodies and [immutable object storage](architecture/attachments.md). The product owns access, confirmation and cleanup decisions in PostgreSQL |
+| Private attachments | [Bounded uploads, authorized downloads and optional cleanup](#private-files). The product owns permissions, confirmation and expiry in PostgreSQL |
 | Read a finite response from a configured provider | [Attach a managed HTTPS endpoint](#call-a-provider) and supply the provider's routes and response rules |
 | Common external SaaS (email, payments) | Thin provider adapters over official SDKs or standard protocols with explicit delivery and reconciliation rules |
 
@@ -41,6 +41,18 @@ Start with what must survive a successful commit. A file importer that finishes 
 Register a decoder and a transaction-bound effect for each logical consumer. Attach a [redrive check](architecture/messaging.md#quarantine-lost-final-delivery-and-transactional-redrive) if a receipt alone cannot establish that the business decision or required job survived. Keep the logical identity stable when changing worker counts or broker generations.
 
 Exercise the selected binaries on a fresh database before release. For event delivery, follow a successful payment through to a confirmed reservation and replay the retained event. The reservation must stay confirmed with a single inbox receipt. Every potential River leader must recognize all retained job kinds and schedule payment reconciliation, including during rollback ([ADR 005](decisions/005-delivery-profile.md)).
+
+### Private files
+
+Use the [private attachment workflow](architecture/attachments.md) for small, nonempty files with a known length and SHA-256. Prepare a private bucket that has never been versioned. Keep the API available for status and replay during a storage outage. Use the storage adapter directly for workflows with different transfer or publication guarantees.
+
+1. Reserve an immutable object key, length and digest with the product record. Recover the same reservation through a unique business operation or a receipt. Keep client filenames separate from storage keys.
+2. Attach the HTTP file workflow once during API assembly. Supply the server limits, final database write budget and transfer limits. Keep admission separate so reducing the size of new files preserves previous promises.
+3. Use one authorized query to load the upload target and repeat it under lock during finalization. Ask the workflow whether the current record needs a write. Only then record acceptance. Keep the transaction out of body transfer and storage requests.
+4. Decide when to publish. Supply the authorized read query to the download handler. It repeats the query after verifying the file. A status read and a replay of a committed decision should need only PostgreSQL.
+5. If reservations expire, expose terminal keys and their next deletion time through a writable database view. Register the cleanup worker with the product's expiry transaction, preview count and permissions check. Start with [preview and recovery checks](architecture/attachments.md#cleanup-and-late-writes).
+
+Before release, lose a successful upload reply, revoke read access during transfer and let a late write arrive after deletion. Verify the original decision remains recoverable, no unauthorized bytes escape and a later pass removes the abandoned file.
 
 ### Choose what can expire
 

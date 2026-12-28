@@ -2,17 +2,19 @@
 
 [Building a service](../building-a-service.md) · [Recover independent histories](../operations/restore.md#when-attachment-confirmation-rolls-back)
 
-PostgreSQL owns the decision to accept, confirm or expire a file. Before any storage request, reserve a unique opaque key and an immutable expected length and SHA-256. Never reassign a key, including after deletion. A private bucket stores one object at that address. Only confirmed files are visible to staff with current ticket access.
+PostgreSQL owns the decision to accept, confirm or expire a file. Before any storage request, reserve a unique opaque key and an immutable expected length and SHA-256. Never reassign a key, including after deletion. A private bucket stores one object at that address. Products that retain revisions give each revision a separate key and keep their history in PostgreSQL.
 
 ## What a product reuses
 
 The storage adapter configures the official client, writes a single object only if absent, verifies collisions, bounds reads and deletes by key. The caller can reuse its input after the call returns. Direct SDK callers close response bodies and translate errors before logging or returning them.
 
-The HTTP upload flow loads an authorized target, checks the bounded body, and reserves time to record the decision and reply. The product supplies the final conditional database write. Recheck access, ownership, database time and current state under the row lock, even on a content mismatch. Release database connections before reading request bodies or calling storage.
+The HTTP upload flow accepts a nonempty binary body with a known expected size. It checks at startup that uploads fit the server body limit, reads can cover uploads and the request leaves time for storage before the final write and reply. A slow body can use the remaining time. Release database connections before reading request bodies or calling storage.
 
-For downloads, supply a query returning the authorized key, length and digest. The platform verifies all bytes against that binding, then repeats the query and withholds the buffer on any change. Send successful headers only after this check. A revocation after the final check takes effect on the next request.
+Load the authorized target before transfer. Recheck access, ownership, database time and current state under the row lock, even on a content mismatch. Compare the observation with that locked target. A changed binding or lost acceptance fails closed. Matching bytes require a write only if the target is still pending. The handler reports a mismatch after the final access check, so a revocation can take precedence.
 
-The product owns permissions, content policy, admission, lifetime, confirmation, cleanup schedule and recovery. The example buffers small files. Size the body and concurrency limits together using measured memory, transfer time and shutdown behavior. A digest establishes integrity only. Require appropriate scanning before publication when handling real files. Services without files need no object store or background processing.
+For downloads, supply a query returning the authorized key, length and digest. The platform verifies all bytes against that binding, then repeats the query and withholds the buffer on any change. The standard HTTP response forces a private binary download with a fixed filename. HEAD performs the same checks and omits the body. For custom responses use the authorized buffer directly and send successful headers only after verification. A revocation after the final check takes effect on the next request.
+
+The product owns permissions, content policy, admission, lifetime, confirmation, expiry and recovery. The workflow buffers small files. Size the body and concurrency limits together using measured memory, transfer time and shutdown behavior. A digest establishes integrity only. Require appropriate scanning before publication when handling real files. Services without files need no object store or background processing.
 
 ## Prepare storage
 
@@ -28,9 +30,13 @@ Save the creation key and original request until the outcome is known. Replay th
 
 A successful conditional write relies on the provider verifying the submitted checksum. It does not prove immediate readability. If the key exists, read and verify the entire existing object before accepting it. Refuse mismatches and never overwrite or delete on a failed upload. A concurrent caller may already have committed. A conflict or missing object during recovery can require a later retry.
 
-Only the author may confirm a verified upload before expiry. Committed confirmation remains recoverable after the deadline under current access. An expired upload requires a new intent. Replays of accepted bytes and confirmation use PostgreSQL even during storage outages. Preserve transfer capacity for prior promises and read capacity for all retained files when reducing admission.
+In the ticket service, only the author may confirm a verified upload before expiry. Only confirmed files are visible to staff with current ticket access. Committed confirmation remains recoverable after the deadline under current access. An expired upload requires a new intent. Replays of accepted bytes and confirmation use PostgreSQL even during storage outages. Preserve transfer capacity for prior promises and read capacity for all retained files when reducing admission.
 
 ## Cleanup and late writes
+
+Install the cleanup view and role grants before upgrading the worker. Use an updatable view with invoker rights over the product's terminal rows. Expose one unique immutable key per object and its next deletion time. Allow the worker to read both fields and update only the schedule through the view. Keep the original table and existing schedules during rollback. Product expiry must make each terminal key due in the same transaction and prevent revival. Enforce this in the database and index due work.
+
+Supply a bounded expiry operation, a preview query counting due expirations and deletion attempts, and a check of the underlying product privileges. The worker owns periodic registration, claims, retry timing and progress reports. Keep the job identity stable across releases. Jobs carry no file keys.
 
 Cleanup starts disabled. Confirm continuous ownership history outside the database before enabling either mode. A deployment setting records approval and cannot prove that a restored copy is complete. Preview counts due expirations and scheduled deletions without changing rows or contacting storage. Stop old workers and revoke their authority before changing modes.
 

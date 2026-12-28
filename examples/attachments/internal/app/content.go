@@ -8,12 +8,10 @@ import (
 
 	"example.com/backend/examples/attachments/internal/api"
 	"example.com/backend/internal/platform/fileflow"
+	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service/budget"
-	"example.com/backend/internal/platform/web"
 )
-
-const errContentMismatch = web.StatusError(http.StatusUnprocessableEntity)
 
 func (s *server) PutUploadContent(w http.ResponseWriter, r *http.Request, id api.Identifier) {
 	caller, ok := s.writes.RequireActor(w, r)
@@ -27,25 +25,29 @@ func (s *server) uploadTarget(parent context.Context, caller identity.Access, id
 	ctx, cancel := budget.OperationContext(parent, readTimeout)
 	defer cancel()
 	return s.db.Read(ctx, "upload", func(conn *pgx.Conn) (fileflow.Target, error) {
-		var target fileflow.Target
-		var state api.UploadStatusState
-		var digest []byte
-		var due bool
-		err := conn.QueryRow(ctx, `WITH locked AS (
+		return lockedTarget(ctx, conn, caller, id)
+	})
+}
+
+func lockedTarget(ctx context.Context, db idempotency.RowQuerier, caller identity.Access, id string) (fileflow.Target, error) {
+	var target fileflow.Target
+	var state api.UploadStatusState
+	var digest []byte
+	var due bool
+	err := db.QueryRow(ctx, `WITH locked AS (
  SELECT u.object_key,u.expected_size,u.expected_sha256,u.state,u.expires_at`+lockedUploadJoin+`)
  SELECT object_key,expected_size,expected_sha256,state,expires_at <= clock_timestamp()
  FROM locked`, caller.Issuer, caller.Subject, id).
-			Scan(&target.Key, &target.Size, &digest, &state, &due)
-		if err != nil {
-			return fileflow.Target{}, conceal(err)
-		}
-		if contentUploadExpired(state, due) {
-			return fileflow.Target{}, errUploadExpired
-		}
-		target.SHA256 = [32]byte(digest)
-		target.AlreadyAccepted = state == api.Verified || state == api.Confirmed
-		return target, nil
-	})
+		Scan(&target.Key, &target.Size, &digest, &state, &due)
+	if err != nil {
+		return fileflow.Target{}, conceal(err)
+	}
+	if contentUploadExpired(state, due) {
+		return fileflow.Target{}, errUploadExpired
+	}
+	target.SHA256 = [32]byte(digest)
+	target.AlreadyAccepted = state == api.Verified || state == api.Confirmed
+	return target, nil
 }
 
 func contentUploadExpired(state api.UploadStatusState, due bool) bool {
@@ -56,29 +58,17 @@ func (s *server) finishUpload(parent context.Context, caller identity.Access, id
 	ctx, cancel := s.db.OperationContext(parent)
 	defer cancel()
 	_, err := s.db.Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (struct{}, bool, error) {
-		var state api.UploadStatusState
-		var due bool
-		err := tx.QueryRow(ctx, `WITH locked AS (
- SELECT u.state,u.expires_at`+lockedUploadJoin+`)
- SELECT state,expires_at <= clock_timestamp() FROM locked`, caller.Issuer, caller.Subject, id).Scan(&state, &due)
-		switch {
-		case err != nil:
-			return struct{}{}, false, conceal(err)
-		case contentUploadExpired(state, due):
-			return struct{}{}, false, errUploadExpired
-		case !seen.ContentMatches():
-			return struct{}{}, false, errContentMismatch
-		case state == api.Verified || state == api.Confirmed:
-			return struct{}{}, false, nil
+		current, err := lockedTarget(ctx, tx, caller, id)
+		if err != nil {
+			return struct{}{}, false, err
 		}
-		object, uploaded := seen.UploadedObject()
-		if !uploaded {
-			return struct{}{}, false, fileflow.ErrBindingChanged
+		bind, err := seen.ShouldBind(current)
+		if err != nil || !bind {
+			return struct{}{}, false, err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE app.attachment_upload
  SET state='verified'
- WHERE upload_id=$1 AND state='open' AND expires_at > clock_timestamp() AND object_key=$2 AND expected_size=$3 AND expected_sha256=$4`,
-			id, object.Key, object.Size, object.SHA256[:])
+ WHERE upload_id=$1 AND state='open' AND expires_at > clock_timestamp()`, id)
 		if err != nil {
 			return struct{}{}, false, err
 		}
