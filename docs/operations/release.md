@@ -53,11 +53,22 @@ Rotate each [AES-GCM key with random nonces](https://pkg.go.dev/crypto/cipher#Ne
 
 ## Rollout, rollback, and forward repair
 
-Test routing probes against real operations under every role with existing and fresh connections. Keep healthy predecessors until replacements pass. Verify failover, poolers and supervisor timing in deployment.
+For each changed rule, name the first operation the previous build could mishandle, the expected result and the records that prove it. In isolation, run old backlog through the replacement and new work through the actual predecessor. Repeat the same request or delivery. Check the business effect even after a successful response, acknowledgement or completed job.
 
-1. Expand schemas, deploy compatible readers including leaders and subscribers, verify coexistence, then enable writers. Retain old schemas and decoders through rollback, backlog, quarantine and restore windows.
-2. Restore compatible digest and configuration together even for probe-only rollback. Preserve schema history and queued obligations. Honor stored payment polling deadlines and single charge authorization.
-3. First incompatible field, receipt, job or event closes rollback. Fence writers, preserve state and ledgers and verify forward repair. Never edit receipts or queue history to force compatibility.
+1. **Keep the new operation closed.** If deploying a writer enables it, pause affected intake first. Where versions cannot overlap, stop and drain old executors and prevent restarts before migration. Otherwise keep healthy predecessors until replacements pass.
+2. **Upgrade readers first.** Expand schemas and grants. Deploy compatible readers, workers, relays, subscribers and potential leaders. Verify backlog and recovery under each role. Test routing probes against real operations on existing and fresh connections. Check failover, poolers and supervisor timing.
+3. **Replace writers and drain old requests.** Verify the build and settings on every replica. Exclude incompatible processes from traffic, claims, leadership and restart. Only then enable the change and follow the first new decision through its final effect.
+4. **On mismatch or missing evidence**, close the affected path and fence unsafe processing. Verify fresh requests are refused without creating obligations. Preserve authorized replay and compatible processing where safe, as when [pausing exports](restore.md#pause-new-exports-during-a-rollout). Account for decisions from the last verified good state through the last possible commit or send, including completed work.
+
+| Example | When to exclude the predecessor | How to reconcile |
+| --- | --- | --- |
+| Promotional credits | The first promotional sale commits the obligation before publication. Disabling the campaign cannot make old consumers safe for that event. | Trace the sale to its original publication. Match the event ID and digest to the subscriber inbox. Check the member credit by sale ID against the terms in the event. Redelivery skips recalculation. |
+| Shipment returns | The first accepted return rules out old workers, even while its job waits. | Find the job by notice ID and the ledger by shipment ID. Verify terminal return and one offsetting debit to the original courier for an existing bonus, or no bonus if the return won. Repeating a notice cannot reopen a completed job. |
+| SMTP to Resend | Drain SMTP workers and retire relay access before migration. On failure keep senders stopped. Never fall back to SMTP. A Resend key cannot deduplicate a possible SMTP submission. | Verify complete job and relay history by delivery ID before dispatch. Preserve final receipts. Transfer only eligible mail with one untouched runnable job and no attempt evidence. Hold uncertain deliveries even with zero recorded attempts. |
+
+**Before the boundary**, restore the previous digest and configuration together only if they work with current grants, preserve admission policy and honor all retained obligations. **After it, or if crossing is uncertain**, keep incompatible builds fenced. Reconcile and repair forward. Verify corrected effects and replay before reopening.
+
+Preserve schema history, decoders and evidence through backlog, retry, rollback, quarantine and [restore](restore.md) windows. Never edit receipts or queue history to force compatibility. Honor stored payment polling deadlines and single charge authorization.
 
 ### Invitation resends
 
