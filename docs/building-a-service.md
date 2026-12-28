@@ -322,6 +322,12 @@ Before rollout, verify clock agreement, trailer propagation and intermediary ret
 
 Pass the request context directly to the update or receipt command. Both reserve time for the response and commit. For the explicit write path, create the operation context once before lookup and pass the supplied work context to SQL. Use the same transaction for every change and required enqueue. Acquiring from the pool inside the callback can exhaust a single-connection pool or commit part of the change independently.
 
+**When must permission hold?** A route check admits the caller. Check the verified caller's access to the tenant, object and action at the data owner.
+
+* **At read time.** If the statement's snapshot is sufficient, include the permission predicate in the query that reads the object. An ordinary read can finish while revocation is in progress.
+* **Through commit.** If revocation must wait for an authorized change, take a [shared lock on the membership row](operations/reader.md#membership-locks) in the winning write callback before changing business data. Use the supplied transaction. A check before entering it leaves a gap.
+* **On replay.** Decide who may see the original result today. The standard receipt command calls the same replay check on a lookup hit and after losing a concurrent insert. Use its supplied connection or transaction to check the original object before revealing a result or an intent mismatch. An ordinary read suffices for snapshot visibility. Notes requires edit permission even to recover an edit, so it checks membership before looking up its own edit record.
+
 Use the shared PostgreSQL HTTP or RPC error adapter before mapping remaining business errors. An unknown commit takes precedence over a timeout or cancellation even when both match the same error. A command without a recovery key needs independent evidence before another attempt.
 
 ### Recover a write by key
