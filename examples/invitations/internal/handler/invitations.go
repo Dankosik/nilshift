@@ -22,17 +22,17 @@ type server struct {
 	maxBytes      int64
 }
 
-func Mount(mux *http.ServeMux, s *svc.ServiceContext) {
+func Routes(s *svc.ServiceContext) web.Routes {
 	srv := &server{
 		svc:      s,
 		writes:   Policy(s, svc.CreateInvitation),
 		reads:    Policy(s, svc.GetInvitation),
 		maxBytes: min(s.MaxBytes, maxInvitationBytes),
 	}
-	web.MustProtect(mux, api.Register(srv), map[string]web.RoutePolicy{
+	return web.Routes{Register: api.Register(srv), Policies: map[string]web.RoutePolicy{
 		api.OperationCreateInvitation: srv.writes.Route(),
 		api.OperationGetInvitation:    srv.reads.Route(),
-	})
+	}}
 }
 
 func Policy(s *svc.ServiceContext, action svc.Action) *web.ActorPolicy[svc.Actor] {

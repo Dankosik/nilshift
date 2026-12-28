@@ -270,11 +270,11 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			var released int
-			err := bearerapi.Run(ctx, app.Options(), cfg, func(mux *http.ServeMux, pool *pgxpool.Pool, config app.Config, extra *proc.Scope) (bearerapi.Checks, error) {
+			err := bearerapi.Run(ctx, app.Options(), cfg, func(pool *pgxpool.Pool, config app.Config, extra *proc.Scope) (bearerapi.API, error) {
 				if err := extra.OnClose(func(context.Context) error { released++; return nil }); err != nil {
-					return bearerapi.Checks{}, err
+					return bearerapi.API{}, err
 				}
-				return app.Mount(svc.NoDelivery)(mux, pool, config, extra)
+				return app.Mount(svc.NoDelivery)(pool, config, extra)
 			})
 			mounted := tc.name == "bind"
 			if !errors.Is(err, tc.failure) || connected.Load() != mounted || (released == 1) != mounted || released > 1 {

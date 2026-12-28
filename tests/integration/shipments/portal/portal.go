@@ -29,7 +29,7 @@ type server struct {
 	maxBytes      int64
 }
 
-func routes(target *unary.Target[shipmentsv1.ShipmentServiceClient], maxBytes int64) (web.RegisterRoutes, map[string]web.RoutePolicy) {
+func routes(target *unary.Target[shipmentsv1.ShipmentServiceClient], maxBytes int64) web.Routes {
 	s := server{
 		target: target, maxBytes: min(maxBytes, 4096),
 		reads: unary.Policy("shipments.read"),
@@ -37,10 +37,10 @@ func routes(target *unary.Target[shipmentsv1.ShipmentServiceClient], maxBytes in
 			FailedPrecondition: web.IdempotencyPayloadMismatch,
 		}.Policy("shipments.read", "shipments.write"),
 	}
-	return api.Register(&s), map[string]web.RoutePolicy{
+	return web.Routes{Register: api.Register(&s), Policies: map[string]web.RoutePolicy{
 		api.OperationCreateShipment: s.writes.Route(),
 		api.OperationGetShipment:    s.reads.Route(),
-	}
+	}}
 }
 
 func (s *server) CreateShipment(w http.ResponseWriter, r *http.Request, p api.CreateShipmentParams) {

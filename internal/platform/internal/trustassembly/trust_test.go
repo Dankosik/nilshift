@@ -1,10 +1,7 @@
 package trustassembly_test
 
 import (
-	"encoding/pem"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"example.com/backend/internal/platform/identity/bearer"
@@ -15,12 +12,7 @@ import (
 
 func TestAttachedTrustClosesWithScope(t *testing.T) {
 	issuer := bearertest.NewIssuer(t)
-	caFile := filepath.Join(t.TempDir(), "issuer.pem")
-	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Certificate().Raw})
-	if err := os.WriteFile(caFile, cert, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	source := identity.TrustSource{Issuer: issuer.URL, CAFile: caFile}
+	source := issuer.TrustSource(t)
 	var trust *identity.Trust
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
 		var err error

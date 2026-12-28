@@ -12,6 +12,6 @@ import (
 func main() {
 	bearerapi.Main(bearerapi.Options{
 		Owner: "tickets", ServiceName: "tickets", StartupTimeout: 3 * time.Second,
-		PerRouteScopes: true, Writes: []postgres.WriteBudget{svc.Writes()},
+		Writes: []postgres.WriteBudget{svc.Writes()},
 	}, app.Mount)
 }

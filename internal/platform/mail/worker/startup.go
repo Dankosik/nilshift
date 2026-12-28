@@ -8,7 +8,6 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
-	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
 )
@@ -50,7 +49,7 @@ func Assemble(ctx context.Context, w *Worker, maxWorkers int, checkSource func(c
 		return CheckAccess(check, w.Pool)
 	})
 	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
-	jobs.Register(r, mailenqueue.Queue, count, w)
+	jobs.RegisterWorker(r, count, w)
 	if register != nil {
 		if err := register(ctx, r, count); err != nil {
 			return nil, err
