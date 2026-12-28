@@ -2,11 +2,11 @@
 
 Architectural study · 16 December 2026 · [Pattern catalog](../README.md)
 
-**Decide whether to dispatch after knowing which dependency is needed, before taking a scarce slot.** Share history only where it predicts the next attempt, and reserve capacity for unrelated work during detection. A breaker fails later attempts locally even with free resources—valuable when faults persist, attempts are costly, and local alternatives exist, and hardest when a peer keeps partial capacity.
+**Check the selected dependency's breaker before taking a slot.** Protect unrelated work during detection. Refuse even with free capacity when history predicts costly persistent failures and alternatives exist. Partial recovery complicates prediction.
 
 ## Reference model and states
 
-Buyer submits an order draft; matching retries recover saved drafts locally without Catalog. New drafts need Catalog quotes; tracking calls Carrier. Carrier, shared outbound slots, and breakers are hypothetical:
+Draft replays are local. New drafts need Catalog quotes. Tracking uses Carrier. Carrier, breakers and shared outbound slots are hypothetical.
 
 `Buyer → Auth/route → Draft: local lookup → hit (snapshot) | miss → Quote breaker → Shared outbound slots → Catalog`; `Track → Tracking breaker → Shared outbound slots → Carrier` (refusal → Orders picks outcome; dispatched outcome+duration → its breaker). An entrance breaker breaks replays and tracking; separate breakers still let slow quotes fill the shared pool before the first error.
 
@@ -25,7 +25,7 @@ Staged return is a choice here: [Fowler (2014)](https://martinfowler.com/bliki/C
 
 By [Little's Law (1961)](https://fisherp.scripts.mit.edu/wordpress/wp-content/uploads/2015/11/ContentServer.pdf) ([DOI](https://doi.org/10.1287/opre.9.3.383)), `100` quotes/s × `20 ms` = `2` slots. If **`5%` take `6 s` and succeed**, those `5` calls/s alone need **`30` slots** (`+ 1.9` for the other `95`), exhausting a `30`-slot pool with zero errors.
 
-Timeouts bound one wait; concurrency caps bound occupancy; breakers curb future arrivals from history. [Reserving slots for Carrier](bulkhead.md#how-much-capacity-can-be-lent) protects tracking pre-timeout (provided Orders keeps ingress/local capacity; shared network loss still hits both). [Yanacek (AWS Lambda, 2022)](https://builder.aws.com/content/3EuxuD6bWtQ6gEp9FaKQfd3Z2AM/using-dependency-isolation-to-contain-concurrency-overload) caps threads waiting on new-environment placement so idle-environment reuse continues—an **occupancy signal** before failure history exists.
+Timeouts bound waits, caps bound occupancy and breakers limit future calls. [Reserving slots for Carrier](bulkhead.md#how-much-capacity-can-be-lent) protects tracking before timeout if ingress, local capacity and network survive. [Yanacek (AWS Lambda, 2022)](https://builder.aws.com/content/3EuxuD6bWtQ6gEp9FaKQfd3Z2AM/using-dependency-isolation-to-contain-concurrency-overload) limits threads awaiting placement so idle environments remain reusable before failures register.
 
 ## Which calls should share history?
 
@@ -36,7 +36,7 @@ Timeouts bound one wait; concurrency caps bound occupancy; breakers curb future 
 | Logical peer | Operations share fate (faster trip). | Cheap reads mask broken writes; broken writes disable healthy reads. |
 | Destination host | Caller can identify & bypass bad host. | LBs hide hosts; sparser samples; rerouted load overloads survivors. |
 
-Start Orders at **peer + remote operation**. With `1/4` equal Catalog replicas failing (`25%`), a peer cutoff `>25%` ignores it, `<25%` sacrifices `75%` healthy traffic, and host ejection adds `+33%` load per survivor. [Brooker (2022)](https://brooker.co.za/blog/2022/02/16/circuit-breakers.html): clients don't know internal shards and copying maps hurts repartitioning. Stable domain keys work: [de Water (Shopify Payments, 2022)](https://shopify.engineering/building-resilient-payment-systems) splits card circuits by merchant country for local acquirers (rationale only, no measured lift).
+Scope Orders by **peer and operation**. Losing `1/4` of equal replicas (`25%`) escapes cutoffs `>25%`. Cutoffs `<25%` sacrifice `75%` healthy traffic. Ejection adds `+33%` per survivor. Clients lack shard maps and copying impedes repartitioning ([Brooker (2022)](https://brooker.co.za/blog/2022/02/16/circuit-breakers.html)). [de Water (Shopify Payments, 2022)](https://shopify.engineering/building-resilient-payment-systems) splits local acquirers by stable merchant country without reporting gains.
 
 **State ownership** ([Montesi & Weber, 2016, Figs. 2–4](https://arxiv.org/pdf/1609.05830#page=3)): local replicas disagree; shared gateways pool sparse samples but spread misclassification, couple recovery, and need state sync; servers see aggregate load post-transport. In [Meta FOQS (2021), "Enqueue"](https://engineering.fb.com/2021/02/22/production-engineering/foqs-scaling-a-distributed-priority-queue/), the shard-owning host halts enqueue on latency/errors while ACKs stay bound to their encoded shard.
 
@@ -54,7 +54,11 @@ Separate demand, dispatched attempts, unfinished calls, trials, refusals, and bu
 
 **Traffic-shape shift:** [Martel (Shopify, 2026)](https://shopify.engineering/rust) merged workers into one process, breaking fixed per-shard failure counts, and adopted a one-sided binomial test (shadow-evaluated pre-enforcement) with separate concurrency and per-shop caps (retries/pinning still violate independence).
 
-**Stop policies** (Nygard, [*Release It!*, 2nd ed. 2018, ch. 4](https://media.pragprog.com/titles/mnee2/antipatterns.pdf#page=6) & [1st ed. 2007, ch. 5 §§5.5–5.6](https://media.pragprog.com/titles/mnee/mnee-patterns.pdf#page=11): generic errors let bad input trip circuits; prefer explicit server backoff): **Discrete stop** ([Fowler](https://martinfowler.com/bliki/CircuitBreaker.html): consecutive errors—alternating fail/succeed never hits `2` despite `50%` loss—or ratio; quiet period pays for persistent faults); **Adaptive throttling** ([Cuervo, SRE ch. 21](https://sre.google/sre-book/handling-overload/); SSoT: [`retry-with-backoff.md`](retry-with-backoff.md): per-criticality demand vs acceptances with continuous recovery; counts local refusals as *demand*, never remote failures; sparse clients lack visibility); **Retry budget** ([Brooker, 2019](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/); SSoT: [`retry-with-backoff.md`](retry-with-backoff.md): caps extra attempts while keeping first attempts flowing; doesn't block first-attempt exhaustion; silent peers still need bounded waits).
+Prefer explicit server backoff. Generic errors let bad input trip circuits (Nygard, [*Release It!*, 2nd ed. 2018, ch. 4](https://media.pragprog.com/titles/mnee2/antipatterns.pdf#page=6) and [1st ed. 2007, ch. 5 §§5.5–5.6](https://media.pragprog.com/titles/mnee/mnee-patterns.pdf#page=11)).
+
+* **Stop** on consecutive errors or ratios and pause through persistent faults ([Fowler](https://martinfowler.com/bliki/CircuitBreaker.html)). Alternating failures never reach `2` consecutive despite `50%` loss.
+* **Throttle** by demand versus acceptances per criticality with continuous recovery ([Cuervo, SRE ch. 21](https://sre.google/sre-book/handling-overload/), [`retry-with-backoff.md`](retry-with-backoff.md)). Local refusals count as demand only. Sparse clients lack visibility.
+* **Budget retries** to limit extra attempts ([Brooker, 2019](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/), [`retry-with-backoff.md`](retry-with-backoff.md)). First attempts can still exhaust capacity. Bound waits for silent peers.
 
 ## Production evidence
 
@@ -66,7 +70,7 @@ Separate demand, dispatched attempts, unfinished calls, trials, refusals, and bu
 
 ## What would demonstrate isolation?
 
-**Correctness:** auth before saved result, matching [request identity](request-idempotency.md), valid freshness, 1 classification/attempt, pre-trip late replies ≠ trials, uncertain writes resolved by identity (never Catalog breaker). **Progress:** bounded concurrent trials/timeouts, eligible traffic or safe probes, returning load within warm-up capacity. In [Netflix CHAP (Basiri et al., 2017, "Concentration")](https://netflixtechblog.com/chap-chaos-automation-platform-53e6d528371f), fleet-wide fault injection diluted failure rates below trip thresholds until isolated clusters concentrated faults on few callers—inspect single controllers alongside fleet totals.
+Authorize before replay. Check [request identity](request-idempotency.md) and freshness. Classify each attempt once. Exclude late pre-trip replies from trials. Resolve uncertain writes by identity independently of Catalog. Bound trial concurrency and duration. Use eligible traffic or safe probes within warm-up capacity. [Netflix CHAP (Basiri et al., 2017, "Concentration")](https://netflixtechblog.com/chap-chaos-automation-platform-53e6d528371f) needed isolated clusters because fleet-wide injection diluted failures below thresholds. Inspect individual controllers too.
 
 | Intervention | Required evidence |
 | --- | --- |
@@ -74,6 +78,4 @@ Separate demand, dispatched attempts, unfinished calls, trials, refusals, and bu
 | Replay authorized draft; vary identity/input | Matching request returns snapshot with `0` Catalog calls or second writes; unauthorized/conflicting fail. |
 | Restore 1 replica, then full capacity under load | Aggregate trials fit spare capacity; failed trial reopens; healthy partitions work; fresh drafts recover. |
 
-**Design boundary:** The [runtime defaults in nilshift](../../decisions/012-runtime.md) avoid default route-wide circuit breakers so a downstream outage cannot block local idempotent replay; readiness covers the full routed promise, so routers ejecting unready instances can still hide local operations if readiness is scoped too broadly.
-
-**Keep it simple:** Use bounded waits and isolated capacity for slow calls or non-predictive history, retry budgets for retry storms, and server-side selective shedding when the server knows available capacity.
+The [runtime defaults in nilshift](../../decisions/012-runtime.md) preserve local replay without route-wide breakers. Broad readiness can still cause eviction. For slow or unpredictable calls bound waits and isolate capacity. Budget retries and shed selectively at capacity-aware servers.

@@ -2,71 +2,50 @@
 
 [Building a service](building-a-service.md) · [Source ownership](decisions/003-distribution.md) · [Backend handoff](decisions/007-release.md) · [Architecture](architecture/README.md)
 
-**Your first commit should be a feature.**
-
-The name nilshift captures a change in where development starts. Give a coding agent a product brief and a working foundation tonight. The goal is to have a backend ready for frontend integration and deployment review by morning.
-
-The product team owns the Go source and decides how users, permissions, data, and business rules fit together. nilshift provides reusable components for serving requests, signing users in, committing writes, running background jobs, and delivering events.
+**Your first commit should be a feature.** The name nilshift reflects where development starts. Give a coding agent a brief and working foundation tonight. Aim for frontend integration and deployment review by morning. You own the Go source and domain model.
 
 ## What we solve once
 
-Start from a real user action: an authenticated actor performs a protected write. The server authorizes the call, commits state atomically, and returns a durable reference; a permitted retry recovers a lost reply, while revoked access blocks retrieval.
+A protected write authenticates and authorizes the caller, commits atomically and returns a durable reference. Authorized retries recover lost replies. Revocation blocks retrieval.
 
-| Reuse from this repository | Design per product |
+| Shared infrastructure | Product decisions |
 | --- | --- |
-| Hardened HTTP/gRPC serving, strict config, redacted logging, and standard OTel | API endpoints, OpenAPI/Protobuf contracts, and service boundaries |
-| Identity provider integration, fail-closed auth wiring, and transport trust | Accounts, enrollment, organizations, roles, and action permissions |
-| Database pool management, transactions, and safe commit classification | Tables, queries, uniqueness rules, and replay semantics |
-| Durable jobs, transactional outbox publication, and inbox deduplication | Which business changes emit events and how consumers react |
-| Thin provider adapters over official SDKs and open protocols (transactional email via API or mandatory-TLS SMTP, payment gateway inquiry patterns) | Recipients, templates, billing rules, timing, and cancellation policies |
-
-Ten products can have ten domain models while sharing one proven operational foundation.
+| Hardened HTTP/gRPC, strict configuration, redacted logs and OTel | Endpoints, OpenAPI/Protobuf contracts and boundaries |
+| Sign-in, fail-closed authentication and transport trust | Accounts, enrollment, organizations, roles and permissions |
+| Pools, transactions and commit classification | Tables, queries, uniqueness and replay |
+| Durable jobs, transactional outbox and inbox deduplication | Events and reactions |
+| Mail API, mandatory-TLS SMTP and payment inquiries | Recipients, templates, billing, timing and cancellation |
 
 ## Two-layer platform: standard bricks + thin assembly chassis
 
-Start at the call site: business handlers must read like plain Go and contain only domain logic, transaction boundaries, and business error mapping. To let an overnight agent focus exclusively on domain rules without hand-wiring infrastructure, the platform is intentionally organized into two layers:
+Keep handlers focused on domain logic, transactions and business errors.
 
-* **Layer 1 — Independent standard bricks:** Deep, opinionated, fail-closed wrappers over Go stdlib, mature specialist libraries, and official SDKs (serving, auth, database pools, durable jobs, messaging, caching, outbound and SaaS adapters). Bricks stay decoupled from one another so each binary links only what it uses.
-* **Layer 2 — Thin assembly chassis (micro-framework):** Ready-made process runners and workflow orchestrators (API, worker, relay, subscriber, and migrator lifecycles; receipt-based idempotency; route policy and request-handling helpers) composed strictly from Layer 1 bricks so services cannot drift or miswire shutdown, readiness, or retry safety.
+* **Layer 1** provides independent fail-closed serving, auth, pools, jobs, messaging, caching and outbound adapters over Go stdlib, mature libraries and official SDKs. Avoid custom routers, ORMs, DI, loggers and protocol engines.
+* **Layer 2** alone composes those bricks into API, worker, relay, subscriber and migration lifecycles, receipt idempotency, routes and policies. Common assembly standardizes readiness, shutdown and retries. Layer 1 never imports it.
 
-A thin, transparent micro-framework built over standard Go is a strength; a proprietary all-in-one framework is a liability. Keep the boundary unmistakable:
-
-| Dimension | Our thin assembly chassis (yes) | Umbrella framework or custom engine (no) |
-| --- | --- | --- |
-| Underneath | Go stdlib, mature specialist libraries, and official SDKs only | Custom routers, ORMs, DI containers, loggers, or protocol engines |
-| Business-facing seam | Standard Go types (handlers, contexts, native transactions, loggers, HTTP clients) | Proprietary request contexts, session wrappers, or mandatory handler hooks |
-| Non-standard cases | Direct escape hatch down to Layer 1 bricks per service or route | All-or-nothing lock-in where stepping outside conventions breaks the stack |
-| Coupling & binary footprint | Layer 2 composes Layer 1; Layer 1 never imports Layer 2; unused bricks cost zero bytes | Monolithic runtime pulling database, broker, or web deps into every binary |
-| Agent clarity | Small, readable, repo-owned Go packages documented with standard package docs | Thousands of lines of reflection, magic lifecycles, or external framework quirks |
-
-* **High rigor without absurdity:** Enforce real commercial reliability, but revisit any local constraint that forces heavy workarounds around standard libraries.
+Use ordinary Go handlers, contexts, transactions, loggers and HTTP clients. Allow direct Layer 1 access per route. Keep packages small, documented and locally owned. Avoid proprietary contexts, session wrappers, mandatory hooks, extensive reflection, hidden lifecycles and framework quirks. Challenge costly workarounds while protecting guarantees.
 
 ## How backends are assembled
 
-Products copy the full platform library once ([ADR 003](decisions/003-distribution.md)) and wire only the capabilities each executable uses through ordinary Go imports ([Building a service](building-a-service.md)). Full copies remain modular at the binary level: a stateless HTTP service still builds and runs without database or broker credentials.
-
-* Keep reusable platform bricks clearly separated from synthetic test identities, fault-injection harnesses, and verification examples.
-* Treat the service assembly guide and platform packages as the primary source of truth for building products; keep examples minimal and focused on verifying the platform itself.
+Copy once ([ADR 003](decisions/003-distribution.md)). Import per executable ([Building a service](building-a-service.md)). Unused bricks cost zero bytes. Stateless HTTP needs no database or broker credentials. Build from the guide and packages. Isolate minimal verification examples, synthetic identities and fault injection.
 
 ## Two topologies, equally first-class
 
-Products frequently start either as a single service or as multiple cooperating services from day one, using the same durability and recovery semantics without rewriting business rules:
+Preserve business rules, durability and recovery in either topology.
 
-* **Single service (no broker):** Commit business state and a durable local job in one PostgreSQL transaction; a background worker executes after commit.
-* **Independent services:** Communicate synchronously over unary gRPC with mTLS and explicit user delegation, and asynchronously via transactional outbox → JetStream → transactional inbox with deduplication.
+* One service commits state and jobs together in PostgreSQL. Workers run after commit without a broker.
+* Independent services use unary mTLS gRPC with explicit user delegation or transactional outbox → JetStream → deduplicating inbox.
 
-Prefer self-hostable open source and open protocols. Where external SaaS providers are unavoidable (such as transactional email or payment gateways), ship thin adapters over official SDKs or standard protocols so switching providers leaves business rules intact after re-checking retry and confirmation semantics.
+Prefer self-hostable open source and open protocols. Isolate SaaS behind thin SDK or protocol adapters. Recheck retries and confirmation before switching providers.
 
 ## Where the backend ends
 
-Per [ADR 007](decisions/007-release.md), backend handoff delivers application code, OpenAPI/Protobuf wire contracts, schemas, role grants, broker profiles, container build inputs, health checks, dashboards, alert rules, and recovery guidance. Infrastructure owns hosting, secrets, certificates, rollout, monitoring stacks, and backups; frontend consumes the OpenAPI contract.
-
-Design the production path first and verify it locally against isolated dependencies.
+[ADR 007](decisions/007-release.md) assigns backend code, OpenAPI/Protobuf contracts, schemas, grants, broker profiles, build inputs, probes, dashboards, alerts and recovery guidance to backend teams. Frontends consume OpenAPI. Infrastructure owns hosting, secrets, certificates, rollout, monitoring and backups. Test production paths locally in isolation.
 
 ## How much is enough
 
-Handle commercial failures: bound waits, serialize concurrent writes, survive restarts, surface exhausted retries, and give operators safe next actions. On lost replies—from a database commit, broker publish, or external provider—separate confirmed failure from unknown outcome before repeating; guard against data loss, unauthorized access, and duplicate irreversible side effects.
+Bound waits, serialize competing writes, survive restarts and expose exhausted retries with safe next actions. Resolve uncertain database, broker and provider replies before retry. Prevent loss, unauthorized access and duplicate irreversible effects.
 
 ## What to build and what to remove
 
-Build reusable bricks proactively for future products, but subject every mechanism to the **overnight-agent test**: keep a brick only if an agent building a new product would otherwise have to write that technical plumbing itself or would silently miss a production failure mode. Otherwise delete code, config, tests, CI rules, and docs completely. nilshift can change between copies. Deployed products own their data, pending work, and client obligations.
+Keep infrastructure an overnight agent would otherwise rebuild or need to prevent a production failure. Build ahead for concrete cases. Remove obsolete code, configuration, tests, CI and docs together. Across nilshift revisions products own deployed data, pending work and client obligations.

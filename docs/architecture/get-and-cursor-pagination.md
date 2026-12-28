@@ -2,52 +2,43 @@
 
 [Architecture](README.md) · [Contract ownership](../decisions/004-contracts.md) · [Cursor pagination study](../patterns/research/cursor-pagination.md)
 
-An employee can page through their own reservations and open a reservation independently. Each page reflects the rows the employee may see when that page is read. A manager can open a reservation made by someone else without adding it to the manager's list or count.
+Booking lists employees' own visible reservations. Managers can open others' reservations without adding them to their list or count.
 
 ## Ownership
 
-Keep resource reads as direct HTTP handlers. The existing assembly authenticates the caller and checks the operation policy before binding protected inputs. Each entry point binds a value once. A generated handler can check the canonical form of an already bound identifier. A browser handler parses the identifier itself. Both can call the same product read.
-
-Keep input rules with the operation. Reads that all reject a body, a query string and an idempotency key may share that check when it simplifies their handlers. Each product decides when a denial hides a resource and when to return response headers such as a polling delay. Those decisions stay visible in direct handlers.
+Keep direct HTTP handlers. Authenticate and apply policy before binding protected inputs once. Generated handlers check canonical bound IDs. Browser handlers parse IDs. Both use the same product read. Share rejection of bodies, queries and idempotency keys where useful. Keep concealment and headers such as polling delays explicit.
 
 | Owner | Responsibility |
 | --- | --- |
-| Independent cursor component | Authenticate the supplied context, protect the position, enforce the product's encoded size limit on issue and resume, enforce expiry and support key rotation |
-| HTTP assembly | Apply the route policy, request budget and response conventions. Check the original query for malformed, unknown, repeated or empty values on reads with optional single-value parameters |
-| Paginated read | Validate the page request, open the continuation, request one extra visible row and prepare the next token before returning a successful page |
-| Product | Define visibility, order, filters, context, query, page size, token lifetime, transport limits and client recovery |
+| HTTP | Route policy, budget and responses. Reject malformed, unknown, repeated or empty optional single-value query parameters before using bindings |
+| Cursor | Authenticate context, protect position, enforce size at issuance and resume, check token expiry and support key rotation |
+| Paginated read | Validate bound size and token unchanged, open continuation, fetch one extra visible row and prepare next token before success |
+| Product | Visibility, filters, order, typed context, query, position extractor, default and maximum sizes, lifetime, transport limits and recovery |
 
-Only processes serving protected lists configure cursor keys. Give the HTTP API its own configuration so an RPC process can start with its existing settings and no cursor keys. Wire the capability at the API boundary to keep ordinary reads, workers and other transports independent of it. A public list can accept an open position when callers may choose any starting point and the ordering key is safe to disclose.
+Configure cursor keys only on protected list APIs. RPC, workers and ordinary reads stay independent. Public lists may accept arbitrary starts with disclosable keys. Read open revisions such as ticket history directly.
 
-Use the paginated read when a source can return the next visible rows up to a requested limit. Pass the bound optional size and token through unchanged. Supply the default and maximum size, token lifetime, typed context and a function that extracts the full position from a row. The product query receives an optional starting position and the exact fetch limit. Finish authorization and filtering in that query. Convert the returned rows to the public representation only after the read succeeds.
-
-Keep the direct read for an open revision such as ticket history. A source with its own continuation, a bounded scan that can stop before filling the page, or a retained snapshot needs its own progress rule.
+Use paginated reads for sources filling visible pages until exhausted. Authorize and filter in the query using optional start and exact limit. Convert rows only after success. Bounded scans, retained snapshots and sources with continuations own their progress rules.
 
 ## Visibility and order
 
-Booking uses one definition of “mine” for the list and the count. The caller must own the reservation, belong to the same office and currently have access to the room through an ordinary grant or management authority. A card also admits a manager who does not own the reservation. Opening a card always checks access again.
+Booking lists and counts require ownership, same-office membership and current room access by grant or management authority. Cards recheck access and waive ownership for managers.
 
-A missing membership at admission denies the operation. The page query checks the admitted office and current grants again in the same database read as the rows. If the membership disappears between admission and that read, no rows match. A revocation committed after the read begins can still race with the response. Another API instance can resume the same traversal if it reads equally current authorization data.
+Deny missing membership at admission. Recheck office and grants with page rows. Intervening revocation yields no rows. Later revocation can race replies. Resume only on replicas with equally current authorization.
 
-The product defines a total order. Booking starts with ascending reservation identifiers, which are unique and carry no promise of creation order. Where a leading value can repeat, a unique tie breaker completes the order. The query compares the full saved key using the same ordering rules as the result. It can resume after a deleted row without looking it up.
+Use one total order for results and full-key comparison. Booking sorts by unique ascending reservation IDs without implying creation order. Add unique tie breakers for repeated values.
 
-Apply visibility and filters before the page limit. Fetch one additional visible row to decide whether to offer a continuation. Save the key of the last row delivered. For example, when a page of two reads A, B and C, the caller sees A and B and resumes after B. If B is deleted and access to D is withdrawn, the next page can still return C and E. This rule assumes that the source can supply the requested visible rows until exhausted. A source with its own continuation or a separate scan limit owns its progress rule.
+Filter before limiting. For two results fetch A, B and C. Return A and B and resume after B's saved key without looking it up. Even if B disappears and D loses access, the next page can return C and E.
 
 ## Continuation and recovery
 
-Booking carries the optional page size and token in request headers. This keeps positions out of URLs. A URL alone cannot restore the position. A product requiring shareable links needs a single strict query binding that rejects malformed input before it can look like a first page.
+Booking sends optional size and token in headers. URLs alone cannot resume. Shareable links need strict single query binding that rejects malformed input before first-page fallback.
 
-Continuation depends on clients and intermediaries preserving the headers. If an intermediary drops the token, the server sees a valid first request. Before appending a continuation, the Booking client checks that the returned identifiers advance strictly from the last accepted identifier. On a repeated or backward page it keeps the previous list and offers a restart. This catches a repeated first page on an unchanged set. With changing data, even an unexpected first page can contain only later identifiers, so the order check cannot prove header delivery.
-
-The product supplies a typed context covering the operation, ordering semantics, caller, office and normalized filters. The cursor component authenticates that context and protects the position and expiry with authenticated encryption. Booking already shows the last identifier to the caller. Binding the continuation prevents a client from silently skipping the start of a different account's or office's list after a switch. The product chooses one limit that fits both request and response contracts and verifies that the largest valid position fits. Page size can change. Room grants and credentials stay outside the token so renewed credentials work and changed permissions take effect on the next read. Every request must establish its own authority.
-
-* A missing token starts a traversal. A successful response contains an array, even when empty. Absence of a continuation marks the end of that read.
-* The client advances only after applying a complete page. After a lost reply it can submit the previous token again within its retry budget. The data may have changed.
-* An expired, damaged or mismatched token has one distinct client error. On restart, replace the displayed list with the first complete page. Other input errors require correcting the request.
-* Prepare the continuation before publishing success. A failure to issue it must surface as a server error. Keep tokens, keys and private query values out of diagnostics.
-
-Distribute new read keys and compatible decoders to every serving instance before switching issuance. Retain the old readers until the last old token has expired, allowing for clock skew. Apply key usage limits across all issuers. During rollback, keep readers compatible with outstanding tokens or make the restart explicit. Disable client use before removing the route.
+* **Bind.** Authenticate operation, order, caller, office and normalized filters. Encrypt and authenticate position and expiry even though Booking exposes IDs. This prevents skips after account or office switches. Allow size changes. Exclude credentials and grants. Reauthorize each request.
+* **Issue.** Test the largest position against one limit for both contracts. Return an array even when empty. Issue continuation before success or report server error. Omission ends that read. Exclude tokens, keys and private queries from diagnostics.
+* **Resume.** Missing tokens start fresh. Apply only complete pages. On lost replies retry prior tokens within budget, allowing drift. Preserve headers end to end. Dropped tokens look like first requests. Append only strictly advancing IDs. Otherwise preserve the list and offer restart. Changing data may hide header loss even with advancing IDs.
+* **Restart.** Use one distinct error for expired, damaged or mismatched tokens. Replace the list on first complete page. Correct other input errors.
+* **Rotate.** Deploy compatible readers and keys to all serving list APIs before switching issuance. Retain old readers through expiry plus skew. Apply key limits across issuers. Preserve compatibility or require explicit restart on rollback. Disable clients before removing routes.
 
 ## Consistency limits
 
-With stable data, permissions and keys, a forward traversal that preserves the token and applies each complete page once visits every row in order. Separate pages and counts observe separate reads. New rows behind the boundary can be missed, and a row that moves across it can appear twice or disappear. An exact export needs retained values or a reproducible view with an explicit authorization and retention policy. Saving identifiers or comparing counts cannot recover deleted values.
+Stable data, permissions and keys plus preserved tokens and once-applied complete pages yield ordered coverage. Counts and pages read independently. Earlier inserts can be missed. Moving rows can vanish or repeat. Exact exports need retained values or reproducible views with authorization and retention policy. IDs and counts cannot restore deletions.

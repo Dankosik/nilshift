@@ -4,11 +4,11 @@
 
 Architectural study · 2026-12-16
 
-**A caller waiting 500 ms may need the last required answer by 400 ms.** Work backwards from caller receipt and give every durable-state owner a resolution path after the wait ends.
+**A 500 ms response may require answers by 400 ms.** Budget backward from receipt. Resolve durable work after timeout.
 
 ## Why local timeouts fail
 
-Queueing consumes lifetime before a fresh timer starts, and a child honoring only the outer deadline can reply too late for parent validation, commit, and return. A **timeout** caps wait duration; a **deadline** fixes end time; a **reserve** moves child cutoffs earlier to protect parent work.
+Queues consume time before timers start. Timeouts bound waits, deadlines fix end times and earlier child cutoffs reserve time for parent validation, commit and reply.
 
 Nygard separates connect vs. reply delay — either occupies workers fast refusal frees ([*Release It!* 2nd ed., 2018, ch. 4 pp. 11–12](https://media.pragprog.com/titles/mnee2/antipatterns.pdf#page=11)):
 
@@ -19,7 +19,7 @@ Ulrich advises propagating deadlines, rechecking per stage, and reserving transi
 
 ## Working backwards from the deadline
 
-With deadline **`D`** and elapsed **`t`** from dispatch (remaining `D − t`), a parent needing **`S`** ms post-reply waits at most **`min(local cap, D − t − S)`** (skip if `<= 0`). Children reapply including return transit; siblings share intervals, sequential stages consume them.
+With deadline `D`, elapsed dispatch time `t` and post-reply work `S` ms, reserve from `D − t`. Wait at most **`min(local cap, D − t − S)`**. Skip if `<= 0`. Children include return transit. Siblings share intervals. Sequential stages consume them.
 
 **Hypothetical booking (`D = 500 ms`):** Gateway forwards to Booking, which commits intent, calls required Fares + Seats (Seats holds until explicit release) and optional Venue, then commits. Reserve `S = 100 ms` (`15` return + `75` commit/ACK + `10` validate) sets cutoffs: ACK `485`, write `410`, required answers `400` (read-only preview skipping commit waits until `475`):
 
@@ -63,9 +63,9 @@ Silence cannot distinguish lost request, paused worker, or committed write with 
 **Clocks ([Kleppmann §3.2 pp. 29–32](https://www.cl.cam.ac.uk/teaching/2122/ConcDisSys/dist-sys-notes.pdf#page=29)):** Monotonic clocks are host-local; wall clocks step.
 
 * **Absolute cutoff:** Captures transit/buffering when synchronized; `8 ms` slow receiver overruns `8 ms`, fast clock drops viable work; subtracting skew prevents overrun via earlier exits.
-* **Remaining duration:** Avoids clock sync by deducting elapsed time at send and queue from receipt, but uncounted transit accumulates (`5 ms` budget vs. `13 ms` outward+buffering starts Seats at `283` -> assumes `403` vs. `400`). [Reddit Baseplate](https://www.reddit.com/r/RedditEng/comments/pwiemc/deadline_budget_propagation_for_baseplatepy/) (Chen) updates remaining time per hop and flags uncounted transit; [Amazon](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/) (Yanacek) notes requests expiring in receive buffers pre-measurement. Neither stops check-to-write pauses: enforce hard expiry at commit with a trusted clock.
+* **Remaining duration.** Deduct elapsed time at send and queueing after receipt. This avoids synchronized clocks but misses transit (`5 ms` allowed, `13 ms` including buffering, Seats starts `283` and assumes `403` instead of `400`). Chen ([Reddit Baseplate](https://www.reddit.com/r/RedditEng/comments/pwiemc/deadline_budget_propagation_for_baseplatepy/)) flags missing transit in per-hop updates. Yanacek ([Amazon](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/)) notes pre-measurement buffer expiry. Pauses after checks require trusted commit-time enforcement.
 
-**Cancellation limits:** Gateways relay disconnects, queues drop expired items, workers check pre-stage and cancel children on required-sibling failure, local timers cover lost signals ([Ulrich](https://sre.google/sre-book/addressing-cascading-failures/#cancellation-propagation-1); [gRPC](https://grpc.io/docs/guides/cancellation/)). None stops uncooperative workers or proves rollback. Uninterruptible Venue work (`180 -> 320 ms`) wastes `140 ms` if caller-private; shared cache refills need separate owner/cap/expiry — raising timeout `1 s -> 2 s` in Huang et al. ([OSDI 2022 §5.3 fig. 6](https://www.usenix.org/system/files/osdi22-huang-lexiang.pdf#page=13)) increased the disturbance needed to block recovery ([Request coalescing](request-coalescing.md#when-callers-leave); not a `2 s` rule).
+Relay disconnects, drop expired queued work, check before stages, cancel siblings on required failure and cover lost signals with timers ([Ulrich](https://sre.google/sre-book/addressing-cascading-failures/#cancellation-propagation-1), [gRPC](https://grpc.io/docs/guides/cancellation/)). Cancellation cannot stop uncooperative workers or prove rollback. Private Venue work (`180 -> 320 ms`) wastes `140 ms`. Independently own, cap and expire shared fills. Raising timeout `1 s -> 2 s` increased disruption needed to block recovery in Huang et al. ([OSDI 2022 §5.3 fig. 6](https://www.usenix.org/system/files/osdi22-huang-lexiang.pdf#page=13), [Request coalescing](request-coalescing.md#when-callers-leave)). No universal `2 s` follows.
 
 ## Tail probability and retries
 
@@ -97,5 +97,5 @@ Google fan-out ([Dean & Barroso 2013, pp. 76–77 Table 1](https://cs.brown.edu/
 
 * **Correctness:** Valid facts at commit, exclusive ownership, durable replay, safe release; optional omissions keep contract; irreconcilable remote effects need explicit unresolved state + recovery owner.
 * **Progress:** Capacity for work + recovery, bounded queues/retries, advancing timers, eventual store access; escalate exhausted recovery with evidence.
-* **Simplify:** Single read -> 1 bounded wait setup->reply; shallow read tree with tiny post-join work -> inherited deadline; single local write after reads -> couple effect + replay without remote holds; async caller -> persist command, return acceptance receipt.
-* **Reserve sizing:** No cited system measures joint booking/allocation/ACK/caller latency. Size `S` from measured `[last required answer -> caller receipt]` by load and class, test whether slow reads predict slow commits, and track timely goodput/s beside refusals, omissions, timeouts, post-cancel work, and late commits (success-only charts hide failures).
+* Bound a single read from setup through reply. Inherit deadlines for shallow reads with minimal follow-up. Commit a local write with replay evidence after reads without remote holds. For asynchronous requests persist commands and return receipts.
+* No cited system measures combined booking, allocation, ACK and caller latency. Size `S` from `[last required answer -> caller receipt]` by load and class. Test whether slow reads predict slow commits. Track timely goodput/s, refusals, omissions, timeouts, post-cancel work and late commits to avoid success bias.

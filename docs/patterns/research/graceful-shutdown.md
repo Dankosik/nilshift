@@ -2,7 +2,7 @@
 
 Architectural study · 16 December 2026 · [Pattern catalog](../README.md) · [Runtime defaults](../../decisions/012-runtime.md) · [Operations](../../operations/README.md)
 
-**How does a retiring replica transfer unfinished work safely?** Close admission, finish what fits in budget, and leave remaining obligations with a recoverable owner—keeping the *old* attempt safe after a successor takes over. Model: stock service retiring replica **A** while **B** starts (waiting for idle stalls under traffic; killing A cannot recall in-flight writes; lost replies/acks duplicate or drop reservations). Citations cover their own systems.
+**Close admission, finish within budget and transfer remaining obligations safely.** When stock replica B replaces A, waiting for idle can stall. Killing A cannot recall writes. Guard against old attempts, lost replies and lost acknowledgements to avoid duplicate or missing reservations. Citations describe separate systems.
 
 ## Who accepts, finishes and reclaims work
 
@@ -15,17 +15,33 @@ Architectural study · 16 December 2026 · [Pattern catalog](../README.md) · [R
 | Replicas A & B | Admission, tasks, prefetched jobs, deps | Shared-state exclusivity |
 | Stock ledger | Stock, op outcomes, owner gen | Caller receipt, settlement |
 
-**Coordinated retirement** (request **R**, leased job **J**, committed job **K**; “settled” = durable ack; queue redelivers on release/expiry): (1) **Serve:** track R, J (prefetched jobs, multi-op conns) through last dependent action. (2) **Withdraw:** confirm B ready; withdraw routes & signal A independently; stop polling/schedulers; release unstarted jobs (lost release recovers on expiry). (3) **Close admission:** atomic registration vs. closure on new & open conns (never expose false empty set); refuse immediately or admit bounded stragglers. (4) **Drain:** finish replies, renewals, commits, settlement; track child tasks spawned during drain under parent until done or transferred (active count may briefly rise). (5) **Release deps:** keep storage (checkpoints), queue (renewals), accepted sockets (replies post-listener close) until last user exits; stop telemetry producers before bounded flush (cancel ≠ stop). Force-exit recovery must tolerate missing notices, uncertain commits, lost telemetry.
+Track request **R**, leased job **J** and committed job **K**. Settlement means durable acknowledgement. Release or expiry triggers redelivery.
+
+1. Track R and J through last use, including prefetch and multi-operation connections.
+2. Verify B ready. Withdraw routes and signal A independently. Stop polling and scheduling. Release unstarted jobs. Expiry covers lost releases.
+3. Serialize registration and closure across new and open connections. Never report false emptiness. Refuse or bound stragglers.
+4. Finish replies, renewals, commits and settlement. Count children under parents until completion or transfer, even if active counts rise.
+5. Keep storage for checkpoints, queues for renewals and accepted sockets for replies after listener close until last use. Stop telemetry producers before bounded flush. Cancellation alone cannot prove exit.
+
+Forced exit must tolerate missing notices, uncertain commits and lost telemetry.
 
 ## How much time is enough?
 
-Caller timeout, queue lease, route lag, and grace run independently; longer grace can *increase* A/B overlap. Budget (`1 s` notice, immediate job stop, `3 s` request stragglers, `≤6 s` request work+reply post-admit, `≤8 s` job finish/checkpoint post-notice, `2 s` cleanup): Requests `1+3+6=10 s` (immediate cutoff → `11 s` exit, refusing stragglers); Jobs `1+8=9 s`; Exit `10+2=12 s`—holds only **under concurrent load** (ledger contention, callbacks, cancel). Local cutoffs bound route lag, never unbounded work; transport handoff ≠ caller receipt.
+Timeouts, leases, routing lag and grace run independently. Longer grace can extend overlap. With `1 s` notice and immediate job admission stop, budget concurrent work as follows.
+
+* Requests take `1+3+6=10 s` allowing `3 s` stragglers and `≤6 s` through reply. Refusing stragglers permits `11 s` exit.
+* Jobs take `1+8=9 s` allowing `≤8 s` to finish or checkpoint.
+
+Add `2 s` cleanup for `10+2=12 s`. Verify contention, callbacks and cancellation under load. Cutoffs bound routing lag only. Transport handoff cannot prove receipt.
 
 * **Routing & HTTP/2:** Outer routers can hit nodes whose inner proxy dropped endpoints; [KEP-1669 terminating endpoints](https://github.com/kubernetes/enhancements/blob/master/keps/sig-network/1669-proxy-terminating-endpoints/README.md#motivation) retains a local path during termination. HTTP/2 [RFC 9113 §6.8 (`GOAWAY`)](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8) signals shutdown, waits ≥1 RTT for racing streams, narrows last processed stream ID: higher streams move safely, unanswered streams at/below may have acted (no router convergence bound).
 
 ## Dual-writer overlap and crash survival
 
-**Trace** (J reserves 1/10 units; `12 s` grace, `5 s` lease left, no shared tx): `0 s` A closes admission with J running → `3 s` A sends write (delayed; ledger still 10) → `5 s` lease expires, B claims J → `6 s` B reserves 1, acks J (**9** left; queue may forget J) → `8 s` delayed write hits ledger (unconditional → **8**; idempotent ledger → **9**). Killing A at `4 s`, or A committing pre-ack, splits: (1) **Idempotency**—stable business ID J (not delivery ID) bound to caller+intent, atomic commit+outcome at ledger, retained across replay window ([request idempotency](request-idempotency.md): Helland, RIFL, Featonby, Saltzer/Reed/Clark E2E); (2) **Fencing distinct commands**—monotonic owner generations checked atomically at ledger, [installed before B relies on exclusivity](distributed-lock.md#can-two-correctly-fenced-writes-lose-a-change) ([distributed lock](distributed-lock.md): Kleppmann fencing, Gray & Cheriton leases, Chubby).
+J reserves one of ten units without a shared transaction. A closes admission at `0 s` with `12 s` grace, sends at `3 s` and loses its lease at `5 s`. B claims J, reserves and acknowledges at `6 s`, leaving **9**. The queue may forget J. A's delayed write at `8 s` leaves **8** unless the ledger deduplicates. Killing A at `4 s` cannot recall it.
+
+* For retries including pre-ACK crashes, commit business ID J, caller, intent and outcome atomically and retain them through replay ([request idempotency](request-idempotency.md), Helland, RIFL, Featonby, Saltzer/Reed/Clark).
+* For distinct commands atomically check monotonic ledger generations [installed before B relies on exclusivity](distributed-lock.md#can-two-correctly-fenced-writes-lose-a-change) ([distributed lock](distributed-lock.md), Kleppmann, Gray & Cheriton, Chubby).
 
 | Interruption | Advance notice | Abrupt-loss recovery |
 | --- | --- | --- |
@@ -36,7 +52,7 @@ Caller timeout, queue lease, route lag, and grace run independently; longer grac
 
 Keep obligations durable until settled/transferred; bind renewals/releases to delivery attempt; commit checkpoints with effects or make steps replay-safe; external effects (carrier booking) need external keys or reconciliation; renew only while progressing and assign exhausted-record owners.
 
-**Drain vs. crash-only:** [Kramer & Magee (1990 §§II–III props. 1–3)](https://spiral.imperial.ac.uk/server/api/core/bitstreams/bfc13db8-4d0e-46aa-9ffc-d42e66a8506f/content#page=3) separate *passive* vs. *quiescent* (bounded quiescence needs cooperating initiators & independent tx—excludes downstream waits). [Candea & Fox (*Crash-Only*, HotOS 2003 §§1–5)](https://www.usenix.org/legacy/events/hotos03/tech/full_papers/candea/candea_html/) drop clean stops to test recovery every restart (fast recovery, durable state, short idempotent work; still allows traffic holdback). [Sridharan (2019)](https://copyconstruct.medium.com/testing-in-production-the-hard-parts-3f06cefaf592) stages control-plane drains; [Forero Cuervo (SRE 2016 ch. 20)](https://sre.google/sre-book/load-balancing-datacenter/#robust_approach_lame_duck) serves racing calls. Cheap reads / durable deterministic jobs with headroom use retry/redelivery; drain when interruption wastes heavy work, breaks sessions, or triggers retry surges—keeping one recovery path for unfinished work.
+[Kramer & Magee (1990 §§II–III props. 1–3)](https://spiral.imperial.ac.uk/server/api/core/bitstreams/bfc13db8-4d0e-46aa-9ffc-d42e66a8506f/content#page=3) distinguish passive from quiescent. Bounded quiescence needs cooperating initiators and independent transactions without downstream waits. [Candea & Fox (*Crash-Only*, HotOS 2003 §§1–5)](https://www.usenix.org/legacy/events/hotos03/tech/full_papers/candea/candea_html/) test recovery every restart using fast recovery, durable state and short idempotent work. Traffic may still wait. [Sridharan (2019)](https://copyconstruct.medium.com/testing-in-production-the-hard-parts-3f06cefaf592) stages drains. [Forero Cuervo (SRE 2016 ch. 20)](https://sre.google/sre-book/load-balancing-datacenter/#robust_approach_lame_duck) serves racing calls. Retry cheap reads and redeliver deterministic durable jobs with headroom. Drain costly work, sessions and retry-prone loads. Preserve recovery for unfinished work.
 
 ## Production evidence
 
@@ -69,4 +85,4 @@ Key checks:
 | Delay *different* A command until B installs newer gen. | Ledger rejects A despite fresh ID; B updates normally. |
 | Retire unannounced; repeat with slow successor & blocked telemetry. | Recovery finds last commit; diagnostics wait bounded; controller counts only serving capacity. |
 
-**Limit:** No citation measures this full request+queue+ledger chain together; size locally from late-arrival tails, last dep use, unacked-commit recovery delay, and replay headroom (clean exit proves none).
+No source measures the full request, queue and ledger chain. Measure late arrivals, last dependency use, unacknowledged commit recovery and replay headroom locally. Clean exit proves none.

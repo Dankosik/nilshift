@@ -2,36 +2,30 @@
 
 [Architecture](../architecture/README.md) · [Decisions](../decisions/README.md) · [Technology stack](../technology.md)
 
-These architectural studies examine failure modes, invariants, and trade-offs behind common backend reliability patterns. They focus on timeless distributed-systems mechanics—independent of specific files, packages, or library versions—so teams can choose the smallest mechanism that enforces each guarantee.
+Use these questions to compare failure modes, invariants and trade-offs across implementations and library versions.
 
 ## Durability and messaging
 
-| Pattern | Core question |
-| --- | --- |
-| [Transactional Outbox](research/transactional-outbox.md) | Can a committed database write lose its publication obligation or emit phantom events on rollback? |
-| [Transactional Inbox](research/transactional-inbox.md) | Can redelivery after a lost acknowledgement repeat a committed consumer side effect? |
-| [Dead-letter handling](research/dead-letter-handling.md) | Who retains and recovers exhausted deliveries before expiry without repeating effects or hiding systemic faults? |
-| [Saga choreography](research/saga-choreography.md) | What durable evidence lets independent services confirm, hold under uncertainty, or compensate safely? |
+* [Transactional Outbox](research/transactional-outbox.md) — Can commit lose an event or rollback publish one?
+* [Transactional Inbox](research/transactional-inbox.md) — Can a lost ACK duplicate effects?
+* [Dead-letter handling](research/dead-letter-handling.md) — Who recovers work before expiry without duplicates or hidden systemic failures?
+* [Saga choreography](research/saga-choreography.md) — What justifies confirmation, holds or compensation?
 
 ## Consistency and concurrency
 
-| Pattern | Core question |
-| --- | --- |
-| [Request idempotency](research/request-idempotency.md) | Can a client retry across replicas or lost commit replies without repeating side effects or leaking conflicts? |
-| [Optimistic locking](research/optimistic-locking.md) | Are stale revisions rejected cleanly, and where do single-entity versions fail across shared constraints? |
-| [Distributed lock](research/distributed-lock.md) | When local database constraints are insufficient, how does the protected resource fence stale lease holders? |
-| [Cursor pagination](research/cursor-pagination.md) | How do clients resume deterministically across ties, deletes, and concurrent writes? |
+* [Request idempotency](research/request-idempotency.md) — Can cross-replica retries after reply loss duplicate effects or expose conflicts?
+* [Optimistic locking](research/optimistic-locking.md) — Which shared constraints can revision checks miss?
+* [Distributed lock](research/distributed-lock.md) — How can resources fence stale lease holders beyond local constraints?
+* [Cursor pagination](research/cursor-pagination.md) — How can clients resume deterministically across ties, deletions and concurrent writes?
 
 ## Resilience, caching, and lifecycle
 
-| Pattern | Core question |
-| --- | --- |
-| [Timeout budget](research/timeout-budget.md) | Does every outbound call leave enough remaining budget to persist state and reply? |
-| [Retry with backoff](research/retry-with-backoff.md) | Are retries bounded, jittered, safe to repeat, and owned at a single layer? |
-| [Circuit breaker](research/circuit-breaker.md) | Can a tripped downstream circuit accidentally block healthy local paths such as idempotent replay? |
-| [Bulkhead](research/bulkhead.md) | Which workloads stay within deadlines when a neighbor saturates a shared dependency? |
-| [Cache-aside](research/cache-aside.md) | Are staleness bounds, authorization boundaries, and cache-miss fallback load explicitly bounded? |
-| [Request coalescing](research/request-coalescing.md) | Can concurrent cache misses share work safely across caller cancellations and authorization scopes? |
-| [Graceful shutdown](research/graceful-shutdown.md) | Does draining stop admission first, keep unfinished work recoverable, and hold dependencies open until last use? |
+* [Timeout budget](research/timeout-budget.md) — Do outbound calls leave time to persist and reply?
+* [Retry with backoff](research/retry-with-backoff.md) — Does one layer bound and jitter safe retries?
+* [Circuit breaker](research/circuit-breaker.md) — Can downstream outages block local replay?
+* [Bulkhead](research/bulkhead.md) — Which deadlines survive shared saturation?
+* [Cache-aside](research/cache-aside.md) — What bounds staleness, access and fallback load?
+* [Request coalescing](research/request-coalescing.md) — Can callers share misses safely across cancellations and permission boundaries?
+* [Graceful shutdown](research/graceful-shutdown.md) — Does admission close first, keeping work recoverable and dependencies available through last use?
 
-Adopt only the patterns a service's failure model requires; prefer configuring a mature mechanism or database constraint before adding coordination infrastructure.
+Choose the smallest sufficient mechanism. Try database constraints or mature libraries before adding coordination.

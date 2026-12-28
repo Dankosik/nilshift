@@ -2,18 +2,17 @@
 
 ## Decision
 
-Organize the repository as one ordinary Go module with strict automated architectural boundaries rather than custom meta-tooling:
+Use one ordinary Go module with automated boundaries and no custom meta-tooling.
 
-* **Portable platform packages:** Shared platform packages must compile and pass standalone unit tests without Docker or test-harness imports so adopting products can copy them cleanly ([ADR 003](003-distribution.md)).
-* **Isolated examples:** Reference services demonstrate real callers, contracts, SQL migrations, and business policies without cross-importing one another.
-* **Automated boundary checks:** Enforce direct layer import isolation through linter rules, and enforce cross-example isolation, transitive dependency isolation, registered test build tags, banned module rules, and clean cross-platform compilation through pure-Go repository checks without a secondary scripting runtime.
-* **Process side-effect isolation:** Keep dependencies with process-wide side effects (such as signal-owning server runtimes, broker clients, or migration DDL runners) separated by package so producers, one-shot migrators, and stateless APIs link only what they actually use.
-* **Strict test and generation verification:** Keep Go binding generation, config validation and test verification in Go. Separate fast default tests from opt-in integration and live-provider suites. Reject silent test skips, empty package runs and incomplete test executions in CI.
-* **Optional web tooling:** Generate TypeScript declarations directly from service-owned OpenAPI specifications. A separate CI job verifies typed Fetch calls against mounted Go services. Keep Node dependencies out of the Go build, standard generation checks and runtime images.
+* Platform packages must compile and pass standalone tests without Docker or harness imports ([ADR 003](003-distribution.md)).
+* Examples demonstrate real callers, contracts, SQL migrations and policy without importing each other.
+* Lint direct layer imports. Use pure Go checks for cross-example and transitive isolation, registered test tags, banned modules and cross-platform builds.
+* Isolate signal-owning runtimes, broker clients and DDL runners by package. Producers, migrators and stateless APIs link only their dependencies.
+* Generate bindings, validate configuration and verify tests in Go. Separate fast defaults from opt-in integration and live-provider suites. CI rejects silent skips, empty runs and incomplete executions.
+* Generate optional TypeScript declarations from service OpenAPI. Separate CI verifies typed Fetch against mounted Go services. Exclude Node from Go builds, standard generation checks and runtime images.
 
 ## Consequences
 
-Check the compiled dependency graph in both development and deployment builds. In particular, keep the minimal HTTP process independent of storage and telemetry export, shared reads independent of cache and database drivers, and ordinary subscribers independent of job execution. Pair these checks with an independent product run using only its selected configuration and grants.
+Check development and deployment binaries. Minimal HTTP excludes storage and telemetry export, shared reads exclude cache and database drivers and ordinary subscribers exclude jobs. Run a separate product with selected configuration and grants alone.
 
-* Repository-wide checks catch cross-package regressions reliably without brittle custom test-selection heuristics, while Markdown-only changes can take a fast documentation-lint path.
-* Green local and CI runs prove only the exercised synthetic boundaries; production artifacts, providers, and deployment rollouts remain the adopting product's responsibility ([ADR 007](007-release.md)).
+Repository-wide checks catch cross-package regressions without custom selection. Markdown-only changes can use documentation linting. Synthetic runs cover only exercised boundaries. Products verify production artifacts, providers and rollouts ([ADR 007](007-release.md)).

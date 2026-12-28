@@ -2,30 +2,25 @@
 
 ## Decision
 
-Products own their copy of nilshift from the first commit. By default, keep **one shared platform copy at the product repository root**. Services share the source through ordinary Go imports. Each executable links only the packages it needs.
+Products own one source copy at the repository root from first commit. Services share ordinary Go imports. Each binary links only what it uses.
 
-| Adoption scope | When it fits | Product maintains |
-| --- | --- | --- |
-| Full platform library in product monorepo (default) | Standard path for every new product; multiple services share one platform copy and each binary links only what it imports. | One shared platform copy at the product root; unused packages may stay on the shelf for future services or be deleted cleanly with their module dependencies. |
-| Selected packages | Standalone single-purpose repository where minimizing module dependencies and CI scope outweighs keeping unused bricks available. | Selected packages and tests; copy additional packages only when needed. |
+* **Default.** Copy the full platform even for multiple services. Keep unused packages or delete them with their dependencies.
+* **Standalone.** To minimize dependencies and CI, copy selected packages and tests on demand.
 
-Copy only the deployment templates, schemas, and tests needed for actual operations. Preserve third-party license notices and exclude synthetic test identities, fault harnesses, and fixtures used only to verify nilshift.
+Include only necessary deployment templates, schemas and tests. Preserve license notices. Exclude synthetic identities, fault harnesses and nilshift-only fixtures.
 
 ## Independence
 
-Validate a new capability with a different product built outside the original workspace. Give the author the platform, service guide and a product brief. Keep example implementations out of the copy. Exercise the resulting operation and its recovery, then identify which decisions the author still had to make. A product should supply business rules and storage contracts. Recurring infrastructure work belongs in the platform.
+Verify new capabilities and recovery in a different product outside the workspace using only platform, guide and brief. Identify remaining product decisions.
 
-* Products own their module path, service boundaries, deployment topology, and any product-specific shared packages.
-* Each executable opens only the dependencies, credentials, and lifecycles it wires; keeping unused platform packages in the repository creates no obligation to run their infrastructure or apply their migrations.
-* Products must build, test, and run independently of the nilshift checkout, a central SDK, or coordinated upstream releases.
+* Products own rules, storage contracts, module path, boundaries, topology and shared packages. The platform handles recurring infrastructure.
+* Build, test and run independently of nilshift, shared SDKs and coordinated releases. Open only configured dependencies and lifecycles. Unused packages need no credentials, infrastructure or migrations.
 
 ## Fix propagation
 
-* **Within one product:** Fix the shared platform package once, test affected callers, and release affected binaries.
-* **Across independent products:** Port fixes and regression tests selectively, adapting to local business rules and applied schemas.
-* **In nilshift**, develop reusable components for future products while keeping existing copies independent.
+Fix once per product, test callers and release affected binaries. Port fixes and regression tests selectively across products, respecting local rules and schemas. Evolve reusable components independently in nilshift.
 
 ## Generation and compatibility
 
-* Use standard contract generators strictly for derived wire bindings (OpenAPI for HTTP, Protobuf for RPC and events); keep application assembly, configuration, handlers, and business logic editable. Custom project generators, component installers, export metadata, and auto-updaters are excluded by design.
-* **Compatibility belongs to the product.** Change or remove nilshift packages, layouts, commands, and docs directly without legacy aliases or parallel paths. Deployed products own compatibility for their own clients, stored data, and pending work ([ADR 007](007-release.md)).
+* Generate only wire bindings with standard tools (OpenAPI for HTTP, Protobuf for RPC and events). Keep assembly, configuration, handlers and business logic editable. Exclude custom project generators, installers, export metadata and auto-updaters.
+* Products own compatibility for clients, stored data and pending work ([ADR 007](007-release.md)). Change or remove nilshift packages, layouts, commands and docs without aliases or parallel paths.

@@ -2,7 +2,7 @@
 
 ## Decision
 
-The backend repository delivers runnable application source, buildable artifacts, wire contracts, schemas, and operating guidance; a separate infrastructure repository provisions, deploys, and operates the environment. Each adopting product owns release safety, packaging, dependency and license inventories, provenance, vulnerability scanning, and artifact verification.
+Backend ships runnable source, build artifacts, contracts, schemas and operating guidance. Separate infrastructure provisions, deploys and operates environments. Products own release safety, packaging, dependency and license inventories, provenance, scans and verification.
 
 ## Boundary of ownership
 
@@ -15,10 +15,8 @@ The backend repository delivers runnable application source, buildable artifacts
 
 ## Safe application evolution
 
-Grant new roles and deploy compatible readers while the previous processes can still finish their work. Before switching writers, check outstanding obligations against the new evidence requirements. Pause the affected effects if history is incomplete. Keep older handlers until no retry, quarantine or supported restore can bring their arguments back. A rollback cannot reverse a provider call, publication or deletion.
-
-* **Expand first:** Deploy compatible readers—including maintenance leaders and subscribers that may see older pending work—before enabling writers of new schemas or payload formats.
-* **Test coexistence:** Keep decoders alive while retries, quarantines, rollback windows, or backup restores can reintroduce older data.
-* **Rollback versus forward repair:** Roll back only to a binary that can still read and handle every written field, receipt, and pending job; once incompatible writes occur, pause affected writes and repair forward. Reconcile uncertain external effects before repeating them.
+1. Expand grants and deploy compatible readers, leaders and subscribers while old processes finish. Verify pending evidence before switching writers. Pause affected work on gaps.
+2. Test coexistence. Retain handlers and decoders through retries, quarantine, rollback and restores.
+3. Roll back only with support for every field, receipt and job. After incompatible writes pause and repair forward. Reconcile uncertain effects before repeating. Rollback cannot undo calls, publication or deletion.
 
 [Release handoff](../operations/release.md) · [Independent restore](../operations/restore.md)

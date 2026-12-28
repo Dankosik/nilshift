@@ -2,74 +2,74 @@
 
 [Operations overview](README.md) · [Messaging architecture](../architecture/messaging.md) · [Release handoff](release.md)
 
-Use this recovery model whenever a database, broker stream, or durable consumer may have rolled back or diverged relative to another service's history. Independently backed-up databases, JetStream streams, and external providers do not converge automatically—an incident lead coordinates cutover while each service owner verifies its own durable state. Keep affected traffic closed while any surviving event lacks a verified decision, an external side effect remains unknown, or a history gap is unexplained.
+When databases, JetStream or durable consumers may have rolled back or diverged, the incident lead coordinates cutover. Histories cannot converge automatically. Service owners verify durable state including provider effects. Keep affected traffic closed through unexplained gaps, unknown effects and surviving events without verified decisions.
 
 ## Pause new exports during a rollout
 
-Apply additive migrations first. Before opening admission, verify that every worker eligible for leadership understands all retained job kinds, including completed work, and runs reconciliation. Keep a compatible reader and worker available if an older build cannot start. Fix forward without deleting history.
+Expand first. Verify every potential leader handles retained kinds including completed jobs and runs reconciliation. Keep compatible readers and workers. Repair forward without deleting history.
 
-To pause admission, route requests to a compatible API that refuses new exports. Drain all previously accepting instances and account for their in-flight transactions before declaring the pause effective. Keep authorized receipt replay, status reads, downloads, workers and cleanup running. Confirm that a known key still resolves to the same export and a fresh key leaves no obligation. Reopen with an explicit new request after checking backlog and reconciliation.
+Route to an API refusing new exports. Drain accepting instances and account for in-flight transactions. Preserve authorized replay, status, downloads, workers and cleanup. Test known-key recovery and fresh-key refusal without obligations. Verify backlog and reconciliation before reopening with a new request.
 
-This pause allows writes for accepted work. A database restore requires the full fence below.
+This pause allows accepted writes. Restore requires full fencing.
 
 ## Fence before restoring
 
-1. **Freeze writers and dispatch.** Record incident start time, affected owners and last verified outcomes. Stop API writes, worker claims, cleanup, redrives, consumer pulls and external sends. Disable automatic restarts, revoke stale credentials and terminate active sessions so delayed transactions cannot commit.
-2. **Preserve evidence and timelines:** Retain surviving records, operator journals, and encrypted backups. Record database backup timestamps and timelines, broker stream names and generations, and consumer progress. Assign a new stream generation to every recreated or divergent stream so old sequences and advisories are never confused with new ones.
-3. **Restore affected stores in isolation.** Preserve surviving histories. Restore each affected service's full database (business state, idempotency receipts, jobs, inbox receipts, quarantine, and migration history) into isolated targets with fresh credentials. Verify applied migrations, role grants, compatible readers and any erasures since the backup before granting runtime access.
-4. **Check broker and consumers.** Keep surviving streams and cursors intact for comparison. Where replacement is necessary, provision streams and durable consumers matching the approved retention, replication, deduplication, and acknowledgement profile. Rebuild disposable caches from scratch and verify consumer positions against restored inbox state.
+1. **Freeze writers and dispatch.** Record start time, affected owners and last verified outcomes. Stop API writes, claims, cleanup, redrives, pulls and external sends. Disable restarts, revoke stale credentials and terminate sessions to prevent delayed commits.
+2. **Preserve evidence.** Retain surviving records, operator journals and encrypted backups. Record database backup times and timelines, stream names and generations and consumer progress. Assign fresh generations to recreated or divergent streams to distinguish old sequences and advisories.
+3. **Restore in isolation.** Preserve surviving histories. Restore each affected database in full (business state, receipts, jobs, inbox, quarantine and migration history) with fresh credentials. Verify migrations, grants, readers and post-backup erasures before runtime access.
+4. **Check broker and consumers.** Keep surviving streams and cursors for comparison. Match replacement streams and durable consumers to approved retention, replication, deduplication and acknowledgement settings. Rebuild disposable caches. Verify positions against restored inboxes.
 
 ## Compare evidence and reconcile
 
-Exchange restricted, sanitized owner exports (keeping raw payloads and credentials out of logs) and resolve each divergence class conservatively:
+Exchange restricted, sanitized owner exports. Keep payloads and credentials out of logs. Resolve each divergence conservatively.
 
 | Divergence | Recovery rule |
 | --- | --- |
-| Downstream event survives a lost producer decision | Restore the original intent, scoped receipt, saved reply, business decision and publication obligation from a verified later history. A delivered email cannot establish the caller's intent. Keep writes fenced if the old key could become a new command. |
-| Confirmed producer obligation missing from broker | Verify absence for the affected generation and check each subscriber. Republish only proven gaps with the original ID, destination, subject, immutable attributes and bytes. For Orders check the bound job ID and digest. A new job with identical bytes cannot replace that binding. |
-| Subscriber behind an advanced broker cursor | Inspect from a verified earlier boundary. Account for effects that survived elsewhere before replaying missing work through the same logical consumer. |
-| Broker cursor behind subscriber state | Re-consume through the same logical subscriber. Check receipts and effects. A receipt can record a decision to ignore an older snapshot. Rebuild a missing view from authoritative state if the surviving receipts would suppress required writes. |
-| Source history expired before capture | Record the exact unverified sequence range, owner, and evidence; close only on surviving proof from the producer or explicit owner disposition. |
-| External provider acknowledgement lost | Provider owner inquires under the saved provider reference while dispatch stays fenced and dependent holds (such as stock reservations) remain intact until a verified terminal outcome is recorded. |
+| Event survives producer decision | Restore intent, scoped receipt, reply, decision and publication obligation from verified later history. Delivered mail cannot prove intent. Fence writes while old keys could create new commands. |
+| Broker lacks confirmed producer obligation | Verify absence for that generation and check each subscriber. Republish only proven gaps with original ID, destination, subject, immutable attributes and bytes. Check Orders job ID and digest. Identical bytes cannot replace bound jobs. |
+| Subscriber behind cursor | Inspect from a verified earlier boundary. Account for surviving effects elsewhere before replay through the same logical consumer. |
+| Cursor behind subscriber | Re-consume through the same logical subscriber. Check receipts and effects including ignored older snapshots. Rebuild missing views from authoritative state if receipts suppress required writes. |
+| Source expired before capture | Record exact unverified range, owner and evidence. Require producer proof or explicit owner disposition for closure. |
+| Provider acknowledgement lost | Provider owner inquires by saved reference. Fence dispatch and maintain dependent holds such as reservations until recording a verified terminal outcome. |
 
-For Payments, verify the restored [settlement mode](README.md#payments-settlement-mode) against the release decision before starting any worker. Reconciliation can query status and record a proven result with its required publication. It cannot initiate a charge. Only the execution worker can [resume an eligible attempt](README.md#overdue-payments). If the fact and publication survived, trace the original event through the Inventory inbox and verify the corresponding reservation decision.
+Before starting Payments workers verify restored [settlement mode](README.md#payments-settlement-mode) against the release decision. Reconciliation can query status and record verified results with publications. Only execution workers can [resume an eligible attempt](README.md#overdue-payments). If fact and publication survived, trace the event through Inventory's inbox and verify the reservation decision.
 
 ### When attachment confirmation rolls back
 
-A restored database may show an expired deadline for a verified file that the customer already confirmed. Cleanup could permanently delete it. Matching bytes cannot establish the history of confirmation.
+Restore can make a confirmed file appear expired, risking permanent deletion. Matching bytes cannot prove confirmation.
 
-1. Isolate the bucket and database. Stop API writers, every worker and old deployments. Revoke their access, terminate sessions and account for in-flight operations. Keep queued work fenced.
-2. Record the uncertain interval, protected scope and person responsible for resolving it. Preserve all objects, including keys without a row. Reconstruct decisions and receipts from a later consistent backup, archived database history or a verified decision journal.
-3. Check both directions. Verify every confirmed key against its recorded length and SHA-256. Compare an authorized inventory against the database. Restore missing or corrupt bytes from an independent backup under isolation. A deleted object has no recoverable previous version in the live bucket.
-4. Keep unresolved scopes closed. Verify original confirmation replies and authorized downloads. Review [cleanup candidates](../architecture/attachments.md#rollout-and-rollback) against reconciled history before restoring deletion privileges. Restart only approved processes with fresh credentials.
+1. Isolate bucket and database. Stop API writers, workers and old deployments. Revoke access, terminate sessions, account for in-flight work and fence queues.
+2. Record uncertain interval, protected scope and owner. Preserve even objects without rows. Reconstruct decisions and receipts from consistent later backups, database archives or verified journals.
+3. Verify confirmed keys against recorded length and SHA-256. Compare authorized inventory against the database. Restore missing or corrupt bytes in isolation from independent backups. Live buckets retain no recoverable previous version after deletion.
+4. Keep unresolved scopes closed. Verify original replies and authorized downloads. Review [cleanup candidates](../architecture/attachments.md#rollout-and-rollback) against reconciled history before restoring deletion rights. Restart only approved processes with fresh credentials.
 
 ### A signed delivery survives on only one side
 
-Stop ordinary replay and status reconciliation across the affected interval. Compare provider history, receipts, outstanding jobs, conflicts and local facts against the last trustworthy timeline. A fresh signature proves the new delivery attempt only. It cannot establish that the restored database contains all earlier decisions.
+Stop replay and status reconciliation. Compare provider history, receipts, outstanding jobs, conflicts and facts with the last trusted timeline. Fresh signatures prove only the latest attempt.
 
-If Inventory already acted on a lost payment event, recover the original payment binding, fact, saved response and publication with the original identity and bytes from verified history. Compare them with the surviving consumer receipt and reservation before resuming. Never publish a replacement occurrence derived from the current payment status. Record an owner and the unresolved interval and keep dispatch and publication stopped wherever evidence is missing.
+If Inventory acted, recover original payment binding, fact, reply and publication identity and bytes from verified history. Compare surviving receipt and reservation before resuming. Never reconstruct from current status. Assign owners, record gaps and fence dispatch and publication wherever evidence is missing.
 
 ### Example when only Mail rolls back
 
-Suppose the provider accepted an invitation email and Mail is restored to just before it consumed the event. Invitations and JetStream still have the event. The restored database has neither the inbox receipt nor the delivery. Replaying even the original bytes can allocate a fresh delivery ID and send a second email under a different provider key.
+Suppose Mail rolls back before consuming an event after provider acceptance. Invitations and JetStream retain it. Mail loses receipt and delivery. Replaying original bytes can allocate a fresh delivery ID and send again under a new provider key.
 
-1. Keep pulls, redrive and sends stopped. Match the retained event and invitation to the original delivery ID using a later backup or verified journal. Check the [replay and retention limits](../architecture/messaging.md#when-can-evidence-expire) against the original timeline.
-2. With verified acceptance, recover the inbox receipt and completed delivery together and verify that no pending job can resend it. Resume only work proven outstanding and still eligible under the original identity.
-3. If the reference is missing, provider evidence is unavailable or the result is ambiguous, record an unresolved case with its owner. Keep affected work fenced for manual reconciliation. An expired key or empty lookup cannot establish that the original send failed.
+1. Stop pulls, redrive and sends. Match event and invitation to original delivery ID via later backup or verified journal. Check [replay and retention limits](../architecture/messaging.md#when-can-evidence-expire) on the original timeline.
+2. After verifying acceptance, recover the inbox receipt and completed delivery together. Verify no pending job can repeat that delivery. Reconcile deliberate resends separately. Resume only proven outstanding work still eligible under the original identity.
+3. For missing references, unavailable evidence or ambiguity assign an unresolved case and fence work for manual reconciliation. Expired keys and empty lookups cannot prove failure.
 
-The same risk applies to local mail after a database restore. One invitation can have multiple legitimate deliveries. Match the creation and each requested resend to its own receipt, delivery and provider evidence. Never request another send to resolve uncertainty about an earlier one.
+Local mail carries the same risk. Match creation and each legitimate resend to separate receipts, deliveries and provider evidence. Never resend to resolve uncertainty.
 
 ## Reapply erasures and revocations
 
-Before any irreversible transition, name the owner of the erasure and revocation history. Verify coverage from each supported backup through cutover using evidence independent of the restored database. Reapply decisions before granting access or resuming dispatch. Include retained deliveries, quarantine, broker snapshots, database logs, exports and backups in the scope. When evidence is incomplete, the incident lead must keep the affected paths isolated until the owner reconciles them.
+Before irreversible transitions assign erasure and revocation history ownership. Verify coverage from each supported backup through cutover independently of restored data. Include retained deliveries, quarantine, broker snapshots, database logs, exports and backups. Reapply decisions before access or dispatch. The incident lead isolates affected paths until owners reconcile incomplete evidence.
 
 ## Verify and reopen
 
-1. Re-run reconciliation across all unresolved gaps, open quarantine cases, retry budgets, and uncertain external operations.
-2. Document repaired counts, confirmed versus potential loss, elapsed recovery time, and explicit owner sign-off for any remaining uncertainty.
-3. On fresh connections, replay a prior key and event, then submit a new authorized intent. Verify the original reply, durable publication and one logical effect per required subscriber. Compare send attempts and provider acceptances separately under the [original transport guarantees](README.md#mail-acceptance-and-duplicate-risk).
-4. Ramp traffic gradually within spare capacity and backlog-age bounds; immediately re-fence admission and preserve evidence on any mismatch.
+1. Reconcile gaps, open quarantine, retry budgets and uncertain external operations again.
+2. Record repairs, confirmed and potential loss, recovery time and owner sign-off on remaining uncertainty.
+3. Replay an old key and event on fresh connections, then submit new authorized intent. Verify original reply, durable publication and one effect per required subscriber. Compare send attempts and acceptances separately under [original transport guarantees](README.md#mail-acceptance-and-duplicate-risk).
+4. Ramp within spare capacity and backlog-age limits. Immediately fence and preserve evidence on mismatch.
 
 ## Qualify recovery before relying on it
 
-Backups alone prove neither RPO nor RTO. Rehearse isolated off-host restores, broker leader loss across failure domains, lost final-delivery advisories, divergent stream generations, and interrupted external provider calls before claiming production recovery targets—and re-qualify after topology, storage, or provider changes.
+Backups alone cannot prove RPO or RTO. Before claiming production targets rehearse isolated off-host restores, cross-domain broker leader loss, lost final-delivery advisories, divergent stream generations and interrupted provider calls. Repeat after topology, storage or provider changes.

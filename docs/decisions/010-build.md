@@ -2,13 +2,10 @@
 
 ## Decision
 
-Build every Go executable in the repository—or in an adopting product—through a single multi-stage Dockerfile parameterized by the target main package.
+Parameterize one multi-stage Dockerfile by API, worker or migrator main package. Match module Go, verify dependencies and compile offline without CGO. Run the binary directly as unprivileged non-root with no default arguments.
 
-* **Hardened static runtime:** Match the builder toolchain to the module Go version, verify dependencies before offline compilation, disable CGO, run as an unprivileged non-root user, and expose the compiled binary directly as the entrypoint with empty default command arguments so callers pass explicit flags at launch.
-* **Externalized runtime inputs:** Keep configuration files, TLS certificates, secrets, and test fixtures outside the build context and container image; mount them read-only at runtime. Embed versioned SQL migrations and schema verification checks into the migrator executable at build time as part of the release code so migrations travel with the binary they match.
-* **One Dockerfile per product:** Adopting products carry the same parameterized Dockerfile across APIs, workers, and migrators without maintaining per-service container definitions.
+Exclude settings, TLS certificates, secrets and fixtures from build context and images. Mount read-only at runtime. Embed versioned SQL and checks in the matching migrator.
 
 ## Consequences
 
-* Launching any container requires explicit runtime flags and mounts rather than hidden defaults baked into images.
-* nilshift builds and smoke-tests representative commands. Image registries, SBOM generation, vulnerability scanning, cryptographic signing, third-party license notices, and deployment rollouts remain the adopting product's and infrastructure owner's responsibility ([ADR 007](007-release.md)).
+Launch with explicit flags and mounts. nilshift builds and smoke-tests representative commands. Products and infrastructure own registries, SBOMs, vulnerability scans, signing, license notices and rollout ([ADR 007](007-release.md)).

@@ -2,30 +2,27 @@
 
 ## Decision
 
-nilshift combines Go standard library primitives, mature specialist libraries, and thin adapters for official SDKs. Both layers expose ordinary Go types to business code.
+Start with Go stdlib for HTTP routing and serving, structured logs, signal cancellation and strict JSON. Use mature libraries and official SDKs for gRPC, PostgreSQL, jobs, JetStream, Redis, OpenTelemetry, generation and SaaS. Add glue only for missing guarantees.
 
-* **Selection order:** Use Go stdlib first (HTTP serving and routing, structured logging, cooperative signal cancellation, strict JSON), then mature specialist libraries and official SDKs (gRPC, PostgreSQL, durable jobs, JetStream, Redis, official OpenTelemetry instrumentation, OpenAPI and Protobuf code generators, common SaaS SDKs), and add platform glue only for concrete production invariants missing out of the box.
-* **Layer 1 — Independent standard bricks:** Encapsulate each error-prone technical capability once inside a standalone, fail-closed brick (TLS, timeouts, admission limits, outer liveness/readiness probes, fail-closed auth wiring, standard OpenTelemetry instrumentation, secret redaction, graceful drain, database commit classification, durable delivery, external SaaS adapters). Layer 1 bricks stay independent so each binary pays only for what it imports.
-* **Layer 2 — Thin assembly chassis (micro-framework):** Compose Layer 1 bricks into opinionated process runners and workflow orchestrators (API, worker, relay, subscriber, and migrator lifecycles; receipt-based idempotency; route policy and typed handler helpers) so new services get proven wiring out of the box without reassembling infrastructure or drifting across executables.
-* **Standard Go seams and escape hatches:** Keep every Layer 1 and Layer 2 business boundary on ordinary Go types—HTTP handlers and multiplexers, standard middleware signatures, structured loggers, contexts, native database pools and transactions, standard HTTP clients, and native gRPC servers. Any service or route with divergent semantics may bypass Layer 2 and call Layer 1 directly.
-* **Standard contract generation:** Use OpenAPI-first generation for external HTTP contracts and Protobuf generation for unary RPCs and versioned events, owning all application assembly and business logic directly ([ADR 003](003-distribution.md), [ADR 004](004-contracts.md)).
+* **Layer 1** isolates TLS, timeouts, admission, probes, auth, telemetry, redaction, drain, commit classification, durable delivery and SaaS in independent fail-closed packages.
+* **Layer 2** composes API, worker, relay, subscriber and migration lifecycles, receipt idempotency, route policies and typed handlers consistently.
+
+Both expose ordinary HTTP handlers, multiplexers, middleware and clients, structured loggers, contexts, native pools, transactions and gRPC servers. Bypass Layer 2 for distinct semantics. Generate external HTTP bindings from OpenAPI and unary RPCs and versioned events from Protobuf. Products own assembly and business logic ([ADR 003](003-distribution.md), [ADR 004](004-contracts.md)).
 
 ## Package boundaries
 
-Adapters that register resources with a process belong to Layer 2. A transport, database driver or transactional queue producer must remain usable without the runner. Split packages when importing a feature would otherwise pull an optional driver or a different lifecycle into the binary. A workflow with its own process can depend on the producer it serves. The producer must work inside the caller's transaction without starting that process.
+Process registration belongs to Layer 2. Transports, drivers and transactional producers must work without runners. Split packages to avoid linking optional drivers or unrelated lifecycles. A process may depend on its producer. Producers must work in caller transactions without starting that process.
 
 ## Rejected alternatives
 
-Three extremes were explicitly evaluated and rejected:
-
-* **Umbrella web/microservice framework (previous `go-zero` foundation and similar frameworks):** Framework defaults for routing, middleware, logging, global process signal hooks, configuration loading, and RPC clashed with commercial reliability and security invariants. Maintaining workarounds around disabled framework defaults cost more code, dependencies, and cognitive friction for agents than the boilerplate the framework removed, while creating conflicting conventions with native Go libraries.
-* **Proprietary Go dialect and custom engines:** Hiding standard Go libraries behind custom routers, ORMs, DI containers, full-API wrappers, or mandatory per-handler observability hooks forces agents to learn a local dialect, invites omissions in business handlers, and increases maintenance cost with every library upgrade. By contrast, a thin assembly chassis that composes standard libraries while preserving standard Go types and escape hatches is explicitly encouraged.
-* **Loose low-level helpers without reference assembly:** Expecting each service to manually compose middleware order, auth readiness checks, transport timeouts, idempotency state machines, and shutdown sequences creates drift across services and makes subtle production mistakes easy to introduce.
+* The former `go-zero` foundation and similar frameworks imposed routing, middleware, logging, signal, configuration and RPC defaults conflicting with security, reliability and Go conventions. Workarounds outweighed savings in code, dependencies and agent effort.
+* Custom routers, ORMs, DI, full-API wrappers and mandatory hooks increase learning costs, omissions and upgrade work.
+* Per-service wiring invites drift in middleware order, auth readiness, timeouts, idempotency and shutdown.
 
 ## Trade-offs and reversal triggers
 
-* Accepting off-the-shelf library idioms (exact-case YAML, standard OpenTelemetry semantic conventions, OpenAPI tooling defaults) trades bespoke formatting for vastly lower glue code and immediate familiarity for both humans and AI agents.
-* **Revisit the constraint before writing a workaround:** Whenever enforcing a nilshift rule would require non-trivial reflection, forked adapters, or banning a Go stdlib package, challenge the local rule first before adding platform glue.
-* Revisit an individual specialist library when its failure semantics, maintenance posture, or licensing no longer fit the platform's commercial invariants.
+* Standard conventions for exact-case YAML, OpenTelemetry semantics and OpenAPI tools sacrifice custom formatting for less glue and familiar workflows for developers and agents.
+* Challenge local rules requiring substantial reflection, forked adapters or stdlib bans before writing workarounds.
+* Reconsider libraries when failure semantics, maintenance or licensing conflict with commercial requirements.
 
 [Building a service](../building-a-service.md) · [Runtime defaults](012-runtime.md) · [Technology stack](../technology.md)

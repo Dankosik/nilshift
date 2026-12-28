@@ -2,7 +2,7 @@
 
 Architectural study · 16 December 2026 · [Pattern catalog](../README.md)
 
-**Can a resource reject a stale owner after lease expiry?** Only after durably storing a newer grant and checking every write against it; coordinator expiry notifies no resource, so delayed writes can overwrite successors. [Kleppmann (2016)](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html#what-are-you-using-that-lock-for) separates **efficiency** (avoiding duplicate catalog builds) from **correctness** (preventing obsolete editions replacing corrected ones), requiring resource-side checks. Scenarios are hypothetical; citations describe their own systems.
+**Resources must persist newer grants and check every write.** Lease expiry alone leaves them unaware. [Kleppmann (2016)](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html#what-are-you-using-that-lock-for) separates efficiency (avoiding duplicate builds) from correctness (protecting corrections). Examples are hypothetical unless cited.
 
 ## Roles and handoff
 
@@ -12,7 +12,10 @@ Publishers A, B build immutable editions; Catalog R owns one live pointer/market
 * **Publishers:** attach original token to every write (queues/retries preserve it—never re-stamp); halt new work if renewal fails; cannot recall sent requests.
 * **Catalog R:** stores live pointer + max accepted token/market; rejects lower tokens; commits pointer + new max atomically/durably.
 
-**Trace:** Clean handoff drains/releases `41` before B gets `42`. Delayed write: A gets `41` → commits `Spring` (`41`) → sends `Summer` (`41`) while valid (or pauses post-check) → C expires `41`, grants B `42` → B commits `Corrected Summer` (`42`) → delayed `Summer` (`41`) rejected by R (without R’s check it overwrites B; later checks still leave transit delay). **Reversed last two deliveries:** `Summer` (`41`) hits R after C grants `42` before R sees `42`; R still holds `41` and accepts `Summer`, indistinguishable from A renewing without B.
+Clean handoff drains and releases `41` before B gets `42`. Suppose A commits `Spring` and sends `Summer` under valid grant `41` or pauses after checking. C expires it and grants B `42`.
+
+* B commits `Corrected Summer` first. Only R's check stops A's delayed overwrite. Later sender checks still leave transit time.
+* A's write arrives first. Until R sees `42`, it accepts `41` as if A had renewed.
 
 ## Three different promises
 
@@ -24,7 +27,7 @@ Publishers A, B build immutable editions; Catalog R owns one live pointer/market
 
 * **Linearizability ([Herlihy & Wing 1990](https://www.cs.columbia.edu/~wing/publications/HerlihyWing90.pdf)):** Linearizable C and R still split check and write—B fits between them (and inside R if check/apply aren't atomic).
 * **Soundness:** Assumes crash/pause only (no forgery), monotonic un-reused per-market tokens, single authoritative commit order across paths/failovers; fails on forgery, cross-market reuse, bypasses, or replicas forgetting `42`.
-* **Expiry as deadline:** Needs one authority serializing expiry + writes, or R enforcing a trusted deadline with clock-drift margin + no early reassignment (or revocation); isolated R cannot promise current ownership and continued writes if only C mutates leases.
+* **Expiry deadline.** Serialize expiry and writes at one authority or enforce trusted deadlines at R with drift margins and no early reassignment unless revoked. Isolated R cannot guarantee current ownership and continued writes if only C changes leases.
 
 ## Can two correctly fenced writes lose a change?
 
@@ -37,13 +40,20 @@ Yes—when publishers edit live editions (preserving unrelated edits) and R fenc
 | 3 | Delayed `41` commits. | Summer (item gone), `41` |
 | 4 | B writes price fix (`42`) from step 2; accepted. | Fixed price, **item restored**, `42` |
 
-Fixes: (1) **Fence before reading**—B durably installs `42` at R (pointer unchanged), then reads authoritative state at/after barrier (no stale replicas; resolve lost barrier replies first); (2) **[Check revision on publish](optimistic-locking.md#what-makes-the-check-trustworthy)**—B passes expected rev (`Spring`) for atomic CAS; step 4 fails, B rereads `Summer`. Per-write fences still expose **partial multi-market updates** on mid-batch lease loss (needs per-resource confirmation + reconciliation, not atomicity). Within one grant, pair expected revisions against reordering and [request idempotency](request-idempotency.md) against duplicate retries; higher tokens prove no source freshness.
+Two fixes protect B's read.
+
+1. Install `42` durably at R without moving the pointer. Resolve uncertain installation before reading authoritative post-fence state.
+2. [Check revision on publish](optimistic-locking.md#what-makes-the-check-trustworthy) with atomic CAS against `Spring`. Step 4 fails and B rereads `Summer`.
+
+Mid-batch expiry still requires per-market confirmation and reconciliation. Within grants use revisions against reordering and [request idempotency](request-idempotency.md) against retries. Higher tokens cannot prove freshness.
 
 * **Model & Jepsen:** [Hochstein (FizzBee 2025)](https://surfingcomplexity.blog/2025/03/03/locks-leases-fencing-tokens-fizzbee/) admits lower then higher tokens while process 1 remains in critical section (entry guard vs. per-commit check; execution overlaps while commits serialize). [Jepsen etcd 3.4.3 (§§3.2, 4.1)](https://jepsen.io/analyses/etcd-3.4.3) (5 processes, 2 s leases, 5 s pauses, ~1 s external in-memory set RMW) lost **~18%** acknowledged updates; one etcd tx checking lock + updating set kept isolation. [etcd’s response](https://etcd.io/blog/2020/jepsen-343-results/) flagged a queued-waiter lease-loss bug, but fixing it leaves delayed writes open (no prod rate or Redlock metric).
 
 ## Partitions, leases, and consensus
 
-Explicit-release locks stall on crash; **leases** reclaim on silence, though C cannot tell crash/pause/partition apart (shorter leases speed recovery, falsely evict slow workers). [Gray & Cheriton (SOSP 1989 §2](https://web.stanford.edu/class/archive/cs/cs240/cs240.1076/readings/89-leases.pdf#page=2), [§5)](https://web.stanford.edu/class/archive/cs/cs240/cs240.1076/readings/89-leases.pdf#page=7): file server delays conflicting writes until caches consent or leases expire under bounded clock drift; here C controls only the next grant while R gets delayed packets post-expiry. [FLP (1985)](https://groups.csail.mit.edu/tds/papers/Lynch/jacm85.pdf): async consensus may not terminate with one crash (delayed writes need no agreement failure); [DLS (1988)](https://groups.csail.mit.edu/tds/papers/Lynch/jacm88.pdf): partial synchrony restores progress. [Raft (§§2, 5](https://raft.github.io/raft.pdf#page=2), [§5.6)](https://raft.github.io/raft.pdf#page=10) preserves grant order via fixed membership, intersecting majorities, durable votes/logs, progressing during stable majorities; leases still need timing bounds for client exclusivity.
+Crashes strand explicit locks. Leases reclaim on silence. Short leases recover faster but evict slow or partitioned holders. In [Gray & Cheriton (SOSP 1989 §2](https://web.stanford.edu/class/archive/cs/cs240/cs240.1076/readings/89-leases.pdf#page=2), [§5)](https://web.stanford.edu/class/archive/cs/cs240/cs240.1076/readings/89-leases.pdf#page=7) the file server delays conflicts until cache consent or expiry under bounded drift. Here C only orders grants. R still receives delayed writes.
+
+One crash can stall asynchronous consensus ([FLP (1985)](https://groups.csail.mit.edu/tds/papers/Lynch/jacm85.pdf)). Partial synchrony restores progress ([DLS (1988)](https://groups.csail.mit.edu/tds/papers/Lynch/jacm88.pdf)). Delayed writes need no consensus failure. [Raft (§§2, 5](https://raft.github.io/raft.pdf#page=2), [§5.6)](https://raft.github.io/raft.pdf#page=10) orders grants with fixed membership, intersecting majorities and durable votes/logs. Progress requires stable majorities. Exclusive leases still require timing bounds.
 
 | Partition | Continues | Blocked / caveat |
 | --- | --- | --- |
@@ -104,4 +114,6 @@ Inspect R’s durable history (incl. post-failover); worker errors prove nothing
 | No lost updates since read | Atomic expected-rev CAS at R ([RFC 9110 §13.1.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1)); recompute on conflict. | Needs authoritative R; former owner with fresh rev succeeds. |
 | Designated owner post-handoff | Local tenure check if R owns both; else ordered grants + confirmed fence per effect owner. | Waits on all authorities; consensus raises C availability. |
 
-**Unfenced / immovable effects:** Move effects off blind stores (write immutable editions there; flip pointer in cooperating catalog—readers follow pointer, old writers cannot mutate chosen edition; token-checking proxy forwarding unconditional writes keeps last-hop race). Irreversible immovable effects require proving old path disabled and in-flight work finished/blocked—else wait or accept overlap (dedup allows conflicting distinct commands). **Check:** does every write path enforce the same rule, and does exclusion start at expiry, confirmed handoff, or only guard stale data (if editions simply cannot regress, compare source revisions at publish)?
+Store immutable editions on blind stores and switch a pointer in a cooperating catalog. Readers follow that pointer. Old writers cannot mutate selected editions. Proxies checking tokens before unconditional writes retain the last-hop race.
+
+For immovable irreversible effects prove old paths disabled and outstanding work finished or blocked. Otherwise wait or accept overlap. Deduplication admits conflicting distinct commands. Check every write path. Must exclusion begin at expiry or confirmed handoff? If only regression matters, compare source revisions at publication.

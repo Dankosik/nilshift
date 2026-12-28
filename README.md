@@ -4,34 +4,32 @@
 
 # Your first commit should be a feature
 
-nilshift is a Go backend framework for developers and coding agents. Copy the platform into your product once, then use ordinary Go imports to choose what each service needs. You own the source and can change any layer.
+nilshift is a Go backend framework for developers and coding agents. You own the source and can change any layer.
 
 [Create a repository](https://github.com/Dankosik/nilshift/generate) · [Build a service](docs/building-a-service.md) · [Explore the architecture](docs/architecture/README.md) · [Read the vision](docs/vision.md)
 
 ## Start with a feature
 
-Suppose a team admin can invite a colleague. You decide who can send an invitation, when it expires, and what a retry should return. nilshift provides the HTTP boundary, identity checks, PostgreSQL transactions, and durable jobs. You can save the invitation and queue the email in the same transaction, without running a message broker.
+Give your agent the [assembly guide](docs/building-a-service.md) and describe the first action, permissions and lost-reply recovery. For team invitations, decide who can invite colleagues, when invitations expire and what retries return. nilshift verifies identity and saves invitations with email jobs in one broker-free transaction.
 
-Start with [one shared copy of the platform](docs/decisions/003-distribution.md) under your own Go module path. Give your coding agent the [assembly guide](docs/building-a-service.md) and a brief that describes the first user action, permissions, and expected behavior if the response is lost.
+Keep [one shared copy of the platform](docs/decisions/003-distribution.md) under your Go module path. Import only what each service needs.
 
-| What you need | What to use |
+| Need | Use |
 | --- | --- |
-| A stateless API | OpenAPI, standard Go HTTP handlers, health checks, and telemetry |
-| A service with durable writes | PostgreSQL, explicit migrations, and idempotency receipts or domain keys |
-| Work that must survive a restart | Transactional jobs in the same database as the business change |
-| Independent services | Authenticated gRPC calls or [durable events](docs/architecture/messaging.md) with an outbox and inbox |
+| Stateless API | OpenAPI, standard Go HTTP handlers, probes and telemetry |
+| Durable writes | PostgreSQL, migrations and receipts or domain keys |
+| Restart-safe work | Jobs committed with business data |
+| Independent services | Authenticated gRPC or [durable events](docs/architecture/messaging.md) via outbox and inbox |
 
 ## How the framework fits together
 
-Start with the **assembly layer** for common workflows. It connects the standard components and handles recurring work such as startup, readiness, and shutdown. When an endpoint needs different behavior, use the **individual components** directly. Both paths keep your handlers, contexts, transactions, and clients familiar to Go developers.
+Start with `internal/platform` assembly for standard workflows, startup, readiness and shutdown. Use components directly for custom endpoints. Both expose Go handlers, contexts, transactions and clients.
 
-The source lives in `internal/platform`. The services in `examples` and the suites in `tests` verify how the components work together. Use `build` and `deploy` for container builds, provisioning, diagnostics, and observability.
+`examples` and `tests` verify integration. `build` and `deploy` cover containers, provisioning, diagnostics and observability.
 
 ## Verify the checkout
 
-With the repository toolchain installed, run `just check` for the Docker-free checks. Run `just test-integration` with Docker available to exercise the backend against disposable dependencies.
-
-If you use mise shims, run integration checks with `mise exec -- just test-integration` or `mise exec -- just test-integration-shard examples-other`. This puts the project’s pinned tools on PATH before fixtures start isolated processes outside the checkout.
+Install the toolchain. Run `just check` without Docker or `just test-integration` against disposable Docker dependencies. With mise shims, use `mise exec -- just test-integration` or `mise exec -- just test-integration-shard examples-other` to preserve pinned tools on PATH outside the checkout.
 
 ## Further reading
 

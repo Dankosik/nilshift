@@ -4,7 +4,7 @@
 
 Architectural study · 2026-12-16
 
-**Commit the state change and its publication obligation in the producer’s transaction.** A relay delivers recorded events post-crash. Caller success proves only local commit (`L`); broker acceptance (`B`) and subscriber effects (`Cw`, `Cs`) carry separate evidence.
+**Commit state and publication intent together (`L`).** Relays resume after crashes. Verify broker acceptance (`B`) and subscriber effects (`Cw`, `Cs`) separately.
 
 ## Dual-write gaps and immutable snapshots
 
@@ -13,13 +13,13 @@ Architectural study · 2026-12-16
 | Commit DB, then publish | Crash pre-send | Real order, no durable publication obligation; nothing to retry. |
 | Publish to broker, then commit | Tx aborts | Phantom downstream work; rollback cannot recall the broker message. |
 
-Sending inside an open tx still puts publish first; post-commit callbacks still put DB first ([Leach](https://brandur.org/job-drain)). Even crash-free, concurrent writers reach two stores in opposite orders ([Kleppmann 2016 ch. 2 pp. 45–53](https://martin.kleppmann.com/papers/stream-processing.pdf#page=55)).
+In-transaction sends still publish first. Callbacks commit first ([Leach](https://brandur.org/job-drain)). Even without crashes, concurrent writers can reach stores in opposite orders ([Kleppmann 2016 ch. 2 pp. 45–53](https://martin.kleppmann.com/papers/stream-processing.pdf#page=55)).
 
-Commit an **immutable snapshot `E`** (stable ID, order ID, revision, destination, needed facts) with the order inside the store’s atomic boundary — reading live rows later may see cancellation and lose quantities. **Every writer — including bulk importers — must write `E` or abort** (txs cannot detect omitted writes). Caller-reply uncertainty is separate ([Request idempotency](request-idempotency.md)).
+Every writer including bulk importers must atomically save order and immutable `E` (stable ID, order ID, revision, destination and required facts) or abort. Transactions cannot detect omissions. Later reads may lose quantities after cancellation. Resolve uncertain replies separately ([Request idempotency](request-idempotency.md)).
 
 ## Relay crash (`B -> P`) and consumer handoff
 
-Local commit (**`L`**), broker durable acceptance (**`B`**, stronger than socket write), and relay progress (**`P`**) are separate decisions; broker dispatch lets subscriber commits (`Cw`, `Cs`) precede `P`. If Warehouse commits `Cw` with a lost ACK, Sales is offline, and the relay crashes between `B` and `P`:
+Local commit (`L`), durable broker acceptance (`B`, beyond socket write) and relay progress (`P`) are separate decisions. Subscribers (`Cw`, `Cs`) can commit before `P`. Suppose Warehouse commits `Cw` but loses its ACK, Sales is offline and the relay crashes between `B` and `P`.
 
 | Participant | Surviving evidence |
 | --- | --- |
@@ -35,7 +35,7 @@ Skipping `E` loses unpublished events; saving `P` pre-`B` reopens loss; empty lo
 
 [Alpern & Schneider](https://www.cs.cornell.edu/fbs/publications/DefLiveness.pdf) split [Richardson’s outbox promise](https://microservices.io/patterns/data/transactional-outbox.html): **safety** couples state + `E` atomically, hides aborts, and retains publishable copies until `B` (a stopped relay satisfies safety forever); **progress** needs recovering relays reclaiming claims + fair retries, readable storage, eventually available broker/network, and recovering subscriptions (no delivery deadline).
 
-**2PC / distributed commit:** Classic 2PC commits DB + enqueue jointly only after all participants prepare and can block holding resources on coordinator crash; replicated coordination survives coordinator crashes yet still needs every participant reachable to prepare ([Gray & Lamport §§2–4](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/tr-2003-96.pdf#page=8)). Broker outages block 2PC; outboxes keep committing within retention capacity at the cost of an unpublished window. Neither covers future consumer commits.
+Classic 2PC commits database and enqueue after all participants prepare. Coordinator crashes can block resources. Replication protects coordination but preparation still needs everyone ([Gray & Lamport §§2–4](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/tr-2003-96.pdf#page=8)). Broker outages block 2PC. Outboxes defer publication within retention capacity. Neither guarantees consumer commits.
 
 ## Polling publisher vs. CDC log relay
 
@@ -49,8 +49,10 @@ Contrast with the repo’s [independent-delivery profile](../../decisions/005-de
 | **Space** | Pending rows grow; catch-up reads/updates compete with OLTP. | Retains whole log segments incl. unrelated writes (quiet outbox fills disk). |
 | **Failover** | Winning writes + unfinished intents (losing marks replays). | Winning writes + valid cursor + log segments (cursor alone cannot rebuild expired logs). |
 
-* **Three ordering bugs:** (1) *Allocation order* ([Dudycz](https://event-driven.io/en/ordering_in_postgres_outbox/)): tx `#41` starts, `#42` commits first; high-water pollers skipping `<=42` drop `#41` (gaps also follow rollbacks; fixed delays fail on long txs -> revisit unfinished rows; waiting on all older txs stalls unrelated orders). (2) *Commit vs. publish* ([Morling](https://www.morling.dev/blog/revisiting-the-outbox-pattern/#_polling_vs_log_based_cdc)): log capture sees commit order without polling, yet breaks across streams or concurrent sends (placement timeout publishes cancel first). (3) *Effect order* (Richardson vs. [Helland CIDR 2007 §§3, 5](https://www.cidrdb.org/cidr2007/papers/cidr07p15.pdf)): per-entity publication vs. entity-migration reordering; transition consumers hold rev 2 for rev 1, latest-state replicas drop stale snapshots (ID alone misses gaps).
-* **Failover & history:** Promoting a lagging replica without `L` post-`B` creates ghost orders — expose only commits surviving promised failures; reconcile source/broker/consumers and fence stale senders after inconsistent restores. Immediate intent delete ([Morling](https://www.morling.dev/blog/revisiting-the-outbox-pattern/#_housekeeping)) moves recovery onto WAL; if logs expire, only an intent archive preserves lost transitions ([Kleppmann ch. 2 pp. 61–62](https://martin.kleppmann.com/papers/stream-processing.pdf#page=71), [ch. 3 pp. 85–88](https://martin.kleppmann.com/papers/stream-processing.pdf#page=95)). [*DBLog* alg. 1](https://arxiv.org/pdf/2010.12597#page=4) brackets snapshot chunks with log markers and omits rows changed in between so newer state wins, without restoring deleted history.
+* **Allocation.** If `#42` commits before earlier `#41`, skipping `<=42` loses work ([Dudycz](https://event-driven.io/en/ordering_in_postgres_outbox/)). Rollbacks leave gaps, long transactions defeat fixed delays and waiting on predecessors stalls unrelated orders. Revisit unfinished rows.
+* **Publication.** Log capture observes commit order without polling ([Morling](https://www.morling.dev/blog/revisiting-the-outbox-pattern/#_polling_vs_log_based_cdc)). Separate streams or concurrent sends can still publish cancellation before delayed placement.
+* **Effects.** Per-entity order can break during migration (Richardson, [Helland CIDR 2007 §§3, 5](https://www.cidrdb.org/cidr2007/papers/cidr07p15.pdf)). Hold transition 2 for 1 or discard obsolete full snapshots. IDs alone miss gaps.
+* **Failover.** Promoting replicas missing `L` after `B` creates ghost orders. Expose only failure-surviving commits. Fence stale senders and reconcile stores after divergent restores. Immediate intent deletion ([Morling](https://www.morling.dev/blog/revisiting-the-outbox-pattern/#_housekeeping)) requires WAL recovery and an intent archive beyond log expiry ([Kleppmann ch. 2 pp. 61–62](https://martin.kleppmann.com/papers/stream-processing.pdf#page=71), [ch. 3 pp. 85–88](https://martin.kleppmann.com/papers/stream-processing.pdf#page=95)). [*DBLog* alg. 1](https://arxiv.org/pdf/2010.12597#page=4) brackets snapshot chunks with log markers, skipping intervening changes so newer state wins. Deleted history stays lost.
 * **Backlog drain ([Yanacek](https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/)):** `100/h × 6h = 600` pending; at `150/h` distinct confirmations (`50/h` net) catch-up takes **`12h`** (fits `24h` if load holds and old work runs); at `100/h` backlog **never drains**. Keep `E`’s ID on ambiguity; emit new events for corrections; log gaps on expired history rather than advancing cursors blindly.
 
 | Stall signal | Owner / action | Recovery evidence |
@@ -75,6 +77,6 @@ Contrast with the repo’s [independent-delivery profile](../../decisions/005-de
 
 * **Single owner:** Finish in the original tx or enqueue one durable local job (Leach/River).
 * **Current state only:** Periodic refresh or CDC + snapshot repair (*DBLog* alg. 1).
-* **Different caller promise:** Best-effort hints when loss is harmless; wait for Warehouse or expose pending state when callers need `Cw` (a faster relay never turns `L` into `Cw`).
+* Use best-effort hints for harmless loss. If callers need `Cw`, wait for Warehouse or show pending status. A faster relay cannot turn `L` into `Cw`.
 
-Use an outbox when publication must survive caller and producer crashes, delay is acceptable, and an owner recovers stalls. Cited reports establish no transferable outage window or duplicate rate for another workload. See [ADR 005](../../decisions/005-delivery-profile.md) and [Messaging architecture](../../architecture/messaging.md) for the PostgreSQL and JetStream delivery boundary in nilshift.
+Use an outbox when publication must survive caller and producer crashes, delay is tolerable and someone owns recovery. Reported outage windows and duplicate rates cannot predict another workload. See [ADR 005](../../decisions/005-delivery-profile.md) and [Messaging architecture](../../architecture/messaging.md) for nilshift's PostgreSQL and JetStream boundary.

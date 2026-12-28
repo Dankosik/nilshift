@@ -1,29 +1,26 @@
 # nilshift
 
-nilshift is a Go backend framework for developers and coding agents. Products own a copy of the source. Design each addition so the next service can start with a user-facing feature and reuse the infrastructure for one service or many.
+nilshift is a Go backend framework for developers and coding agents. Products own the source and reuse infrastructure for one service or many. Let each service start with a user-facing feature.
 
-**Think like a maintainer.** You are responsible for the code you write and the decisions you make. Exercise independent engineering judgment. Make choices as if you will be the one maintaining, debugging, and evolving this project for years to come.
+**Think like a maintainer.** Own your decisions. Exercise independent judgment as the person maintaining, debugging and evolving this code for years.
 
-**Examples verify the platform and reveal gaps in its design.** Keep each example to the smallest realistic scenario that exercises the guarantee. When another product would have to recreate the same infrastructure, remove unnecessary work, reuse an existing solution or provide the missing mechanism in the platform. Simplify the example around that solution and keep business decisions visible.
+Use minimal realistic examples to verify guarantees and expose gaps. Eliminate unnecessary work, reuse solutions or supply missing shared infrastructure in the platform. Keep business decisions visible.
 
 ## Product principles
 
-* **Two-layer platform (standard bricks + thin assembly chassis):**
-  * **Layer 1 — Independent standard bricks:** Package each technical capability (HTTP/gRPC serving, auth, database pools, durable jobs, messaging, caching, outbound/SaaS adapters) as an opinionated, fail-closed brick over Go stdlib and mature libraries, decoupled from other bricks so unused capabilities link zero bytes and require no infrastructure or credentials.
-  * **Layer 2 — Thin assembly chassis (micro-framework):** Compose Layer 1 bricks into ready-made process lifecycles and workflow orchestrators (API/worker/migrator runners, receipt-based idempotency, transactional outbox/inbox runners, route policy guards) so services never hand-assemble infrastructure or drift.
-* **Three guardrails for the chassis:** Keep the micro-framework thin and transparent by never building custom engines (no custom routers, ORMs, DI containers, loggers, or protocol parsers), keeping every business-facing seam strictly on standard Go types (HTTP handlers and multiplexers, structured logging, contexts, native database transactions, gRPC servers, standard HTTP clients), and preserving a direct escape hatch to Layer 1 whenever a service or endpoint has non-standard semantics.
-* **Default assembly rule:** When building a new product, start at Layer 2 and drop to Layer 1 only when business semantics genuinely diverge. When evolving nilshift, move repeatable multi-brick glue into Layer 2 whenever it passes all three guardrails.
-* **Selection order:** Go stdlib, then mature libraries and official SDKs (including thin adapters for common SaaS such as email, storage, or payments), then thin platform glue only for concrete production invariants missing out of the box.
-* **High rigor without absurdity:** Protect commercial invariants (atomic transactions, idempotency, redacted diagnostics, bounded waits, graceful shutdown) without multi-hundred-line workarounds around standard libraries. When a local constraint forces heavy glue or banning a stdlib package, challenge the constraint first.
-* **Overnight-agent test.** Assume `examples/` is unavailable. Can an agent with a product brief, the service guide and the platform deliver the same guarantees without rebuilding the infrastructure? Build ahead of demand when a concrete scenario shows what work or failure the next service avoids. If a helper requires scattering proprietary calls inside business handlers or mirroring a library's full API, move the behavior to an automatic boundary or delete it.
-* **Full-platform copy, binary-level modularity:** Adopting products copy the full platform once and wire only what each executable needs ([ADR 003](docs/decisions/003-distribution.md)); Layer 1 never depends on Layer 2. Delete obsolete paths completely. nilshift makes no backward-compatibility promise to independent copies.
+* **Layer 1.** Build independent fail-closed bricks for HTTP/gRPC, auth, pools, durable jobs, messaging, caching and outbound/SaaS clients. Layer 1 never imports Layer 2. Unused bricks link zero bytes and require no infrastructure or credentials.
+* **Layer 2.** Start here. Compose runners for APIs, workers and migrators, receipt idempotency, transactional outbox/inbox and route guards. Centralize repeatable wiring to prevent drift whenever all three guardrails hold.
+* **Guardrails.** Never build custom engines such as routers, ORMs, DI containers, loggers or protocol parsers. Expose only standard Go types to business code, including HTTP handlers, multiplexers and clients, structured loggers, contexts, native transactions and gRPC servers. Always permit direct Layer 1 access. Use it only for distinct service or endpoint semantics.
+* **Selection.** Prefer Go stdlib, then mature libraries and official SDKs including thin mail, storage and payment adapters. Add minimal glue only for missing guarantees. Challenge heavy workarounds and stdlib bans while protecting atomicity, idempotency, redaction, bounded waits and graceful shutdown.
+* **Overnight-agent test.** Can an agent with a brief, guide and platform deliver the guarantees without `examples/` or rebuilding infrastructure? Build ahead when a concrete case shows what work or failure the next service avoids. Automate at boundaries or remove helpers scattering proprietary calls or mirroring library APIs.
+* **Distribution.** Copy the full platform once and wire only what each binary needs ([ADR 003](docs/decisions/003-distribution.md)). Remove obsolete paths completely. Independent copies have no compatibility guarantee.
 
 ## Where to read next
 
-* Building a new product backend → [Building a service](docs/building-a-service.md) (primary guide alongside the platform packages; examples verify the platform).
-* Choosing or replacing a library or brick → [ADR 001](docs/decisions/001-stdlib-foundation.md) and [Technology stack](docs/technology.md).
-* Designing or reviewing a capability, or changing an example → [Design for reuse](docs/development/contributing.md#design-for-reuse).
-* Changing platform packages, boundaries, or tests → [Contributing](docs/development/contributing.md).
+* New backend → [Building a service](docs/building-a-service.md) and platform packages. Examples verify them.
+* Library or brick selection → [ADR 001](docs/decisions/001-stdlib-foundation.md) and [Technology stack](docs/technology.md).
+* Capability design, review or example changes → [Design for reuse](docs/development/contributing.md#design-for-reuse).
+* Packages, boundaries or tests → [Contributing](docs/development/contributing.md).
 
 ## Engineering skills
 
@@ -31,9 +28,9 @@ Before writing or editing Go or Go tests, all agents and subagents must read and
 
 ## Repository rules
 
-* Keep only lasting rules here. Write repository materials in English; distinguish verified results from plans in the user's language.
-* Express invariants through clear names, types, and falsifiable tests, and rationale in `docs/`; keep handwritten source and tests free of comments except required tool directives.
-* Keep documentation strictly high-level and durable: record decisions, boundaries, invariants, and trade-offs. Do not link to code files, mirror implementation details, or list versions, symbols, or test inventories that live in code and manifests.
-* Keep `main` read-only during development. Isolate each writer, follow the [branch workflow](docs/development/contributing.md#branches-and-parallel-agents), and publish or merge only when authorized.
-* Use the smallest test exposing a failure, honor all automated repository gates, and before claiming readiness state what the next service reuses, still implements, and why.
-* When reviewing test strength, follow [Mutation review](docs/development/contributing.md#mutation-review). Reproduce survivors at the owning boundary before changing tests. Never optimize for a mutation percentage.
+* Keep only lasting rules here. Write repository materials in English. Distinguish results from plans in the user's language.
+* Express invariants in names, types and falsifiable tests. No handwritten source or test comments except required directives.
+* Document architectural rationale in `docs/`. Keep all documentation high-level and durable. Explain decisions, boundaries, invariants and trade-offs. Omit code links, implementation detail, versions, symbols and test inventories.
+* Keep `main` read-only during development. Isolate writers per [branch workflow](docs/development/contributing.md#branches-and-parallel-agents). Publish or merge only with authorization.
+* Use the smallest failing test. Honor every automated gate. Before claiming readiness explain what the next service reuses, still implements and why.
+* Follow [Mutation review](docs/development/contributing.md#mutation-review). Reproduce survivors at the owning boundary before changing tests. Never optimize for percentages.
