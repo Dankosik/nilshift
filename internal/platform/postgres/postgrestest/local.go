@@ -1,11 +1,15 @@
 package postgrestest
 
 import (
+	"context"
 	"encoding/json/v2"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/postgres"
 )
@@ -46,6 +50,21 @@ func Start(t *testing.T, migrator string) *Database {
 		}
 	}
 	return db
+}
+
+func (d *Database) MigratorConn(t *testing.T) *pgx.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cfg := d.cluster.Config(d.owner + "_migrator")
+	cfg.MaxConns = 1
+	pool, err := postgres.NewMigrationPool(ctx, d.owner, cfg)
+	check(t, err)
+	t.Cleanup(pool.Close)
+	conn, err := pool.Acquire(ctx)
+	check(t, err)
+	t.Cleanup(conn.Release)
+	return conn.Conn()
 }
 
 func (d *Database) Migrate(t *testing.T) string {
