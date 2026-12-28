@@ -15,7 +15,11 @@ import (
 )
 
 func Command[C any](owner string, run func(context.Context, C) error) {
-	service.RunConfigured(owner, "", run, func(err error) {
+	command(owner, "", run)
+}
+
+func command[C any](owner, file string, run func(context.Context, C) error) {
+	service.RunConfigured(owner, file, run, func(err error) {
 		proc.ReportFailure(os.Stderr, owner, err, Failure)
 	})
 }
@@ -34,13 +38,8 @@ func Failure(err error) (phase, cause string) {
 }
 
 func startupCause(err error) string {
-	switch {
-	case errors.Is(err, context.Canceled):
-		return "startup_canceled"
-	case pgconn.Timeout(err):
+	if pgconn.Timeout(err) && !errors.Is(err, context.Canceled) {
 		return "postgres_timeout"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "startup_timeout"
 	}
 	if diagnostic, ok := httpassembly.StartupCause(err); ok {
 		return diagnostic

@@ -11,6 +11,12 @@ import (
 
 func TestFailureRedactsJoinedServerErrors(t *testing.T) {
 	private := errors.New("private-canary")
+	if got := Failure(errors.Join(context.Canceled, private)); got != "startup_canceled" {
+		t.Errorf("canceled startup = %q", got)
+	}
+	if got := Failure(proc.StartupResult(context.DeadlineExceeded, errors.Join(proc.ErrCleanupTimeout, private))); got != "startup_timeout cleanup=cleanup_timeout" {
+		t.Errorf("expired startup = %q", got)
+	}
 	if got := Failure(proc.StartupResult(errors.Join(web.ErrListen, private), errors.Join(proc.ErrCleanup, private))); got != "listen_failed cleanup=cleanup_failed" {
 		t.Errorf("startup failure = %q", got)
 	}
