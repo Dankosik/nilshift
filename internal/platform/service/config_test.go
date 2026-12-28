@@ -104,6 +104,40 @@ func TestLoadKeepsValidatorCausePrivate(t *testing.T) {
 	}
 }
 
+func TestValidateConfig(t *testing.T) {
+	if err := ValidateConfig[limitConfig](nil); !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("nil struct pointer: %v", err)
+	}
+	value := 1
+	if err := ValidateConfig(&value); !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("non-struct pointer: %v", err)
+	}
+	plain := struct{ Name string }{Name: "ok"}
+	if err := ValidateConfig(&plain); err != nil {
+		t.Fatalf("plain struct: %v", err)
+	}
+	validValue := limitConfig{Limit: 1}
+	if err := ValidateConfig(&validValue); err != nil {
+		t.Fatalf("valid value validator: %v", err)
+	}
+	invalidValue := limitConfig{Limit: -1}
+	if err := ValidateConfig(&invalidValue); !errors.Is(err, configerr.ErrInvalid) || !errors.Is(err, errPrivateValidator) || strings.Contains(err.Error(), "private") {
+		t.Fatalf("invalid value validator: %v", err)
+	}
+	validPtr := ownerConfig{
+		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxConcurrent: 32, MaxBytes: 512,
+	}
+	validPtr.Peers.Rates = Peer{Target: "127.0.0.1:8081", TimeoutMillis: 500}
+	if err := ValidateConfig(&validPtr); err != nil {
+		t.Fatalf("valid pointer validator: %v", err)
+	}
+	invalidPtr := validPtr
+	invalidPtr.Peers.Rates.Target = "127.0.0.1:8080"
+	if err := ValidateConfig(&invalidPtr); !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("invalid pointer validator: %v", err)
+	}
+}
+
 func TestLoadReportsYAMLFailureWithoutInput(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "private-config.yaml")
 	for _, tc := range []struct{ input, want string }{

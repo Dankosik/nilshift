@@ -161,10 +161,29 @@ func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 		Postgres: postgrestest.WriteFixture(t, "app-pass-canary\n").Config("orders", "orders_app"),
 	}
 	denied := errors.New("access denied")
-	badLimit, public := cfg, cfg
+	base := cfg.LocalConfig
+	if err := base.Validate(); err != nil {
+		t.Fatalf("valid local config: %v", err)
+	}
+	base.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "127.0.0.1:4318", SampleRatio: 1, CAFile: cfg.Postgres.CAFile}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("valid local telemetry: %v", err)
+	}
+	badBaseListen := cfg.LocalConfig
+	badBaseListen.ListenOn = "0.0.0.0:1234"
+	if err := badBaseListen.Validate(); !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("invalid local listen: %v", err)
+	}
+	badBaseTelemetry := cfg.LocalConfig
+	badBaseTelemetry.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	if err := badBaseTelemetry.Validate(); !errors.Is(err, telemetry.ErrConfig) || !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("invalid local telemetry: %v", err)
+	}
+	badLimit, public, badTelemetry := cfg, cfg, cfg
 	badLimit.Limit = 0
 	public.ListenOn = "0.0.0.0:1234"
-	for _, invalid := range []localSettings{badLimit, public} {
+	badTelemetry.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "bad"}
+	for _, invalid := range []localSettings{badLimit, public, badTelemetry} {
 		err := pgapi.RunLocal(t.Context(), profile, invalid, func(context.Context, *http.ServeMux, *pgxpool.Pool, localSettings, *proc.Scope) (func(context.Context) error, error) {
 			t.Fatal("mounted with invalid settings")
 			return nil, nil

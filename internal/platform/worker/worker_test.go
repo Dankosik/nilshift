@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -247,6 +248,25 @@ func TestCanceledPreparationKeepsFailureAndReleasesResources(t *testing.T) {
 	if !errors.Is(err, refused) || !errors.Is(err, context.Canceled) || !closed {
 		t.Fatalf("startup = %v, closed = %v", err, closed)
 	}
+}
+
+func TestStartupTimeoutKeepsPreparationFailure(t *testing.T) {
+	refused := errors.New("invalid provider credentials")
+	err := worker.RunManaged(t.Context(), worker.Options{StartupTimeout: time.Second}, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+		return nil, refused
+	})
+	if !errors.Is(err, refused) || errors.Is(err, worker.ErrStartup) {
+		t.Fatalf("active refusal = %v, want refused without ErrStartup", err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		err := worker.RunManaged(t.Context(), worker.Options{StartupTimeout: time.Second}, func(startup context.Context, _ *proc.Scope) (worker.Assemble, error) {
+			<-startup.Done()
+			return nil, refused
+		})
+		if !errors.Is(err, refused) || !errors.Is(err, worker.ErrStartup) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timed out refusal = %v, want refused + ErrStartup", err)
+		}
+	})
 }
 
 func TestBorrowedPoolKeepsAssemblyFailureOnCancel(t *testing.T) {
