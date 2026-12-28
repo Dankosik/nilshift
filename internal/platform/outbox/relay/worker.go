@@ -12,6 +12,7 @@ import (
 	"github.com/riverqueue/river"
 	"go.opentelemetry.io/otel"
 
+	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
@@ -54,7 +55,7 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[outbox.PublishEvent]) 
 	err = w.Verify(ctx, w.Pool, pub)
 	switch {
 	case err == nil:
-	case errors.Is(err, outbox.ErrInvalid):
+	case errors.Is(err, outbox.ErrInvalid), errors.Is(err, event.ErrInvalid), errors.Is(err, event.ErrUnsupported):
 		return river.JobCancel(ErrMismatch)
 	case errors.Is(err, pgx.ErrNoRows):
 		return river.JobCancel(ErrMissing)

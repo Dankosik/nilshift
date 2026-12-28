@@ -16,6 +16,7 @@ import (
 	"example.org/museum/internal/platform/idempotency/httpcommand"
 	"example.org/museum/internal/platform/idempotency/pgproblem"
 	"example.org/museum/internal/platform/identity/bearer"
+	"example.org/museum/internal/platform/mail"
 	"example.org/museum/internal/platform/mail/enqueue"
 	"example.org/museum/internal/platform/mailjob"
 	"example.org/museum/internal/platform/postgres"
@@ -32,7 +33,7 @@ func main() {
 }
 
 type editor struct {
-	policy web.ActorPolicy[identity.Access]
+	policy *web.ActorPolicy[identity.Access]
 	limit  int64
 	db     postgres.Operation
 	notify func(context.Context, pgx.Tx, notice) error
@@ -40,21 +41,16 @@ type editor struct {
 
 func mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, life *proc.Scope) (bearerapi.Checks, error) {
 	notify, err := mailjob.Attach(life, pool, func(n notice, now time.Time) mailenqueue.Spec {
-		return mailenqueue.Spec{DeliveryKey: "rename:" + n.change, SourceKind: "exhibition", SourceID: n.exhibition, TemplateName: "renamed", TemplateVersion: 1, SendBy: now.Add(15 * time.Minute)}
+		return mailenqueue.Spec{DeliveryKey: "rename:" + n.change, SourceKind: "exhibition", SourceID: n.exhibition, Template: mail.TemplateRef{Name: "renamed", Version: 1}, SendBy: now.Add(15 * time.Minute)}
 	})
 	if err != nil {
 		return bearerapi.Checks{}, err
 	}
 	h := &editor{limit: c.MaxBytes, db: writes.Operation(postgres.Observer{Pool: pool, Message: "museum rename"}), notify: notify}
-	h.policy = web.ActorPolicy[identity.Access]{Scopes: []string{scope}, Problem: problem, Authorize: func(ctx context.Context) (identity.Access, error) {
-		actor, ok := identity.Caller(ctx)
-		if !ok || !actor.HasScope(scope) {
-			return identity.Access{}, denied
-		}
+	h.policy = identity.ActorPolicy([]string{scope}, func(_ context.Context, actor identity.Access) (identity.Access, error) {
 		return actor, nil
-	}}
-	routes := api.ServerInterfaceWrapper{Handler: h, ErrorHandlerFunc: web.BindingError}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()})
+	}, problem)
+	web.MustProtect(mux, api.Register(h), map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()})
 	return bearerapi.Checks{
 		Schema: func(ctx context.Context) error { return command.CheckSchema(ctx, pool) },
 		Access: func(ctx context.Context) error {
@@ -102,7 +98,7 @@ func (h *editor) Current(w http.ResponseWriter, r *http.Request, id, locale stri
 }
 
 func (h *editor) Rename(w http.ResponseWriter, r *http.Request, id, locale string, p api.RenameParams) {
-	httpcommand.RunJSON(&h.policy, w, r, p.IdempotencyKey, h.limit,
+	httpcommand.RunJSON(h.policy, w, r, p.IdempotencyKey, h.limit,
 		func(ctx context.Context, actor identity.Access, key string, body api.Title) (saved, error) {
 			return h.rename(ctx, actor, key, intent{id, locale, body.Revision, body.Title})
 		}, func(w http.ResponseWriter, s saved) {

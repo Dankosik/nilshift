@@ -38,6 +38,7 @@ AND NOT EXISTS (
         AND attname=col AND attnum>0 AND NOT attisdropped
     LEFT JOIN pg_catalog.pg_attrdef ON adrelid=attrelid AND adnum=attnum
     WHERE a.attnum IS NULL OR atttypid<>typ::regtype OR attnotnull<>mandatory
+        OR (col='send_by' AND a.atttypmod NOT IN (-1, 6))
         OR attidentity<>'' OR attgenerated<>''
         OR pg_get_expr(adbin,adrelid) IS DISTINCT FROM def
         OR (mandatory AND NOT EXISTS (SELECT FROM constraints WHERE contype='n' AND conkey=ARRAY[a.attnum]))

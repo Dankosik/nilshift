@@ -20,13 +20,14 @@ func TestMuseumAdoption(t *testing.T) {
 	dir, bin := t.TempDir(), t.TempDir()
 	check(t, os.CopyFS(dir, os.DirFS("testdata/museum")))
 	check(t, os.CopyFS(dir+"/internal/platform", os.DirFS(root+"/internal/platform")))
-	for _, name := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "deploy/reader.sql", "deploy/valkey.conf", "dev/generate/bearer.tmpl"} {
+	for _, name := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "deploy/reader.sql", "deploy/valkey.conf", "dev/generate/bearer.tmpl", "dev/generate/main.go"} {
 		write(t, dir+"/"+name, read(t, root+"/"+name))
 	}
 	rewriteProductModule(t, dir, "example.org/museum")
+	t.Setenv("PATH", filepath.Join(root, ".tools", "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, service := range []string{"editor", "display"} {
-		check(t, os.MkdirAll(dir+"/"+service+"/internal/api", 0o755))
-		regenerateOpenAPI(t, root, dir+"/"+service)
+		run(t, dir, "go", "run", "./dev/generate", "generate", "http", service+"/api")
+		run(t, dir, "go", "run", "./dev/generate", "check", "http", service+"/api")
 	}
 	assertNoTemplateReferences(t, dir)
 	adoptiontest.Product(t, dir)

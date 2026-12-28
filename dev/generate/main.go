@@ -37,6 +37,7 @@ type genRequest struct {
 	write        bool
 	includeHTTP  bool
 	includeProto bool
+	apiDir       string
 }
 
 func run(ctx context.Context, rootDir string, argv []string) error {
@@ -64,8 +65,14 @@ func run(ctx context.Context, rootDir string, argv []string) error {
 
 	files := map[string][]byte{}
 	if req.includeHTTP {
-		if err := generateOpenAPI(ctx, resolvedRoot, stage, files); err != nil {
+		if err := generateOpenAPI(ctx, resolvedRoot, stage, req.apiDir, files); err != nil {
 			return err
+		}
+		if req.apiDir != "" {
+			return applyOrCheck(resolvedRoot, req.write, files)
+		}
+		if !req.includeProto && len(files) == 0 {
+			return errors.New("no HTTP contracts found, supply the service api directory")
 		}
 	}
 	if req.includeProto {
@@ -80,12 +87,19 @@ func run(ctx context.Context, rootDir string, argv []string) error {
 }
 
 func parseArgs(argv []string) (genRequest, error) {
-	if len(argv) < 1 || len(argv) > 2 || (argv[0] != "generate" && argv[0] != "check") {
-		return genRequest{}, errors.New("usage: generate <generate|check> [http|proto]")
+	if len(argv) < 1 || len(argv) > 3 || (argv[0] != "generate" && argv[0] != "check") {
+		return genRequest{}, errors.New("usage: generate <generate|check> [http [service/api]|proto]")
 	}
 	write := argv[0] == "generate"
 	if len(argv) == 1 {
 		return genRequest{write: write, includeHTTP: true, includeProto: true}, nil
+	}
+	if len(argv) == 3 {
+		dir := filepath.ToSlash(filepath.Clean(argv[2]))
+		if argv[1] != "http" || !filepath.IsLocal(dir) || path.Base(dir) != "api" {
+			return genRequest{}, errors.New("expected http and a local api directory")
+		}
+		return genRequest{write: write, includeHTTP: true, apiDir: dir}, nil
 	}
 	switch argv[1] {
 	case "http":
@@ -107,10 +121,15 @@ func toolEnv() []string {
 	)
 }
 
-func generateOpenAPI(ctx context.Context, rootDir, stage string, out map[string][]byte) error {
-	configs, err := findNamedFiles(rootDir, "oapi-codegen.yaml")
-	if err != nil || len(configs) == 0 {
-		return err
+func generateOpenAPI(ctx context.Context, rootDir, stage, apiDir string, out map[string][]byte) error {
+	const config = "oapi-codegen.yaml"
+	configs := []string{path.Join(apiDir, config)}
+	if apiDir == "" {
+		found, err := findNamedFiles(rootDir, config)
+		if err != nil || len(found) == 0 {
+			return err
+		}
+		configs = found
 	}
 	if _, err := exec.LookPath("oapi-codegen"); err != nil {
 		return errors.New("missing oapi-codegen on PATH")
@@ -413,7 +432,7 @@ func applyOrCheck(rootDir string, write bool, files map[string][]byte) error {
 		return nil
 	}
 	if !write {
-		return fmt.Errorf("stale bindings, run just generate:\n%s", strings.Join(changed, "\n"))
+		return fmt.Errorf("stale bindings, regenerate with the same arguments:\n%s", strings.Join(changed, "\n"))
 	}
 	for _, rel := range changed {
 		if err := root.MkdirAll(path.Dir(rel), 0o750); err != nil {

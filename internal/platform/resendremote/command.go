@@ -13,6 +13,7 @@ import (
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/peer/rpctls"
+	"example.com/backend/internal/platform/peerclient"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
@@ -59,13 +60,11 @@ func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnI
 		if mailworker.ValidateTimeouts(timeout, sendTimeout) != nil {
 			return nil, jobs.ErrConfig.Field("Source.TimeoutMillis", configerr.Conflict)
 		}
-		conn, err := rpcclient.ConnectWorkerTLS(peer, 64<<10,
-			rpcclient.Target{Target: source.Target, TimeoutMillis: source.TimeoutMillis},
-			c.WorkloadTLS, source.ServerName)
+		conn, err := peerclient.WorkerTLS(life, 64<<10, peerclient.Destination{
+			Name: peer, ServerName: source.ServerName, TLS: c.WorkloadTLS,
+			Peer: rpcclient.Target{Target: source.Target, TimeoutMillis: source.TimeoutMillis},
+		}, peerclient.Optional)
 		if err != nil {
-			return nil, err
-		}
-		if err := life.OwnCloser(conn); err != nil {
 			return nil, err
 		}
 		remote := client(conn)

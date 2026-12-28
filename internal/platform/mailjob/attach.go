@@ -2,6 +2,7 @@ package mailjob
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,8 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 )
+
+var ErrDeliveryConflict = fmt.Errorf("mail delivery conflict: %w", postgres.ErrTarget)
 
 func Attach[T any](extra *proc.Scope, pool *pgxpool.Pool, spec func(T, time.Time) mailenqueue.Spec) (func(context.Context, pgx.Tx, T) error, error) {
 	if pool == nil || spec == nil {
@@ -28,7 +31,7 @@ func Attach[T any](extra *proc.Scope, pool *pgxpool.Pool, spec func(T, time.Time
 			return err
 		}
 		if !created {
-			return postgres.ErrTarget
+			return ErrDeliveryConflict
 		}
 		return nil
 	}, nil

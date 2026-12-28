@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/mail/template"
 	"example.com/backend/internal/platform/mail/worker"
@@ -18,7 +19,7 @@ const recipient = "desk@example.test"
 func ready(rentalID string, now time.Time) mailenqueue.Spec {
 	return mailenqueue.Spec{
 		DeliveryKey: "ready/" + rentalID, SourceKind: "rental", SourceID: rentalID,
-		TemplateName: "ready", TemplateVersion: 1, SendBy: now.Add(time.Hour),
+		Template: mail.TemplateRef{Name: "ready", Version: 1}, SendBy: now.Add(time.Hour),
 	}
 }
 

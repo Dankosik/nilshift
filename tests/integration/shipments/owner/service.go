@@ -25,6 +25,7 @@ import (
 func Options() delegatedrpc.Options {
 	return delegatedrpc.Options{
 		Name: "shipments", Writes: postgres.DefaultWriteBudget(),
+		Preflight: command.CheckSchema,
 		Peers: map[string]delegation.PeerPolicy{
 			"portal.test": {
 				ClientID: "shipments-portal", CheckHealth: true,
@@ -146,7 +147,7 @@ func (s *Server) CreateShipment(ctx context.Context, req *shipmentsv1.CreateShip
 	case errors.Is(err, idempotency.ErrMismatch):
 		return nil, status.Error(codes.FailedPrecondition, "mismatch")
 	case err != nil:
-		return nil, pgrpc.Errors{}.CommandError(ctx, err)
+		return nil, pgrpc.Errors{}.TransactionError(ctx, err)
 	}
 	return &shipmentsv1.CreateShipmentResponse{Id: id}, nil
 }
@@ -158,7 +159,7 @@ func (s *Server) GetShipment(ctx context.Context, req *shipmentsv1.GetShipmentRe
 		return nil, status.Error(codes.PermissionDenied, "forbidden")
 	}
 	if err != nil {
-		return nil, pgrpc.Errors{}.CommandError(ctx, err)
+		return nil, pgrpc.Errors{}.ReadError(ctx, err)
 	}
 	if !strict.ValidUUID(req.GetId()) {
 		return nil, status.Error(codes.InvalidArgument, "invalid_request")
@@ -169,7 +170,7 @@ func (s *Server) GetShipment(ctx context.Context, req *shipmentsv1.GetShipmentRe
 		return nil, status.Error(codes.NotFound, "not_found")
 	}
 	if err != nil {
-		return nil, pgrpc.Errors{}.CommandError(ctx, err)
+		return nil, pgrpc.Errors{}.ReadError(ctx, err)
 	}
 	return &shipmentsv1.GetShipmentResponse{Id: req.GetId(), Description: description}, nil
 }

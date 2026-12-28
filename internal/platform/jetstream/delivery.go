@@ -14,7 +14,10 @@ const (
 	PullExpiry = time.Second
 )
 
-var ErrConsumer = errors.New("jetstream_consumer")
+var (
+	ErrConsumer = errors.New("jetstream_consumer")
+	ErrStream   = errors.New("jetstream_stream")
+)
 
 type ConsumerSpec struct {
 	Stream        string
@@ -35,16 +38,40 @@ func (c *Client) Bind(ctx context.Context, spec ConsumerSpec) (js.Consumer, erro
 	if info == nil {
 		return nil, ErrConsumer
 	}
-	cfg := info.Config
-	if err := checkConsumer(cfg, spec); err != nil {
+	if err := checkConsumer(info.Config, spec); err != nil {
 		return nil, errors.Join(ErrConsumer, err)
 	}
 	return consumer, nil
 }
 
+func PullBytes(cfg js.ConsumerConfig) int {
+	const limit = 128 << 10
+	if cfg.MaxRequestMaxBytes > 0 {
+		return min(limit, cfg.MaxRequestMaxBytes)
+	}
+	return limit
+}
+
+func (spec ConsumerSpec) CheckDelivery(stream js.StreamConfig, consumer *js.ConsumerInfo) error {
+	if spec.Stream == "" || stream.Name != spec.Stream || stream.Storage != js.FileStorage ||
+		stream.Retention != js.LimitsPolicy || stream.NoAck || stream.Sealed || stream.MaxMsgSize <= 0 {
+		return ErrStream
+	}
+	if consumer == nil || consumer.Stream != spec.Stream {
+		return ErrConsumer
+	}
+	if err := checkConsumer(consumer.Config, spec); err != nil {
+		return errors.Join(ErrConsumer, err)
+	}
+	if int(stream.MaxMsgSize) >= PullBytes(consumer.Config) {
+		return ErrConsumer
+	}
+	return nil
+}
+
 func checkConsumer(cfg js.ConsumerConfig, spec ConsumerSpec) error {
 	switch {
-	case cfg.Durable != spec.Durable:
+	case spec.Durable == "" || cfg.Durable != spec.Durable:
 		return ErrConfig.Field("Durable", configerr.Conflict)
 	case cfg.MemoryStorage:
 		return ErrConfig.Field("MemoryStorage", configerr.Unsupported)

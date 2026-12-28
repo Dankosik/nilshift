@@ -16,6 +16,12 @@ Isolate relational state per service and separate schema management strictly fro
 * **Idempotency receipts:** Elect a single winning writer via scoped database uniqueness; under Read Committed isolation, a losing concurrent transaction reads the committed winner in a subsequent statement and compares semantic intent before replaying or rejecting.
 * **Out-of-band serialized migrations:** Ship versioned SQL migrations and postcondition verification queries embedded inside a separate one-shot migrator command—never run DDL during API or worker startup and never link migration engines into request-serving binaries. Lint migration DDL statically in CI, and execute migrations under a single verified database session holding an advisory lock across applied-migration checksum verification, job-queue schema updates, append-only SQL migrations, invalid-index checks, and postcondition verification (including on no-op runs).
 
+## Runtime storage checks
+
+The process chooses which operations must remain available. A connection check establishes the session profile when a physical connection opens. A readiness probe checks current access through the working pool. Evaluate the primary or writable requirement together with the operation's access predicate. Keep structural checks and planning of writes at startup.
+
+Each shared component owns the checks for its own data. A receipt writer checks both recording and recovery. A process that explicitly promises replay through a write outage may require only lookup and current authorization. A projection reader needs both its restricted grants and a usable query. Products supply their own projections, locks and permissions.
+
 ## Rolling schema changes
 
 Keep the duration of exclusive table locks independent of the number of business rows wherever possible. A queued schema change can block later reads before it acquires the lock. The default migration lock wait is shorter than the default application lock wait so a blocked migration can yield to traffic. Preserve that margin when tuning client budgets, or request the lock without waiting when the release can safely retry. A service can explicitly allow a longer wait during a maintenance window. This bounds each acquisition only. PostgreSQL normally retains the lock until transaction end.

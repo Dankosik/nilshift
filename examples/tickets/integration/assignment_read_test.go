@@ -71,7 +71,7 @@ func TestTicketReads(t *testing.T) {
 	for _, query := range []string{
 		"tenant=other", "afterRevision=", "afterRevision=0", "afterRevision=-1",
 		"afterRevision=018", "afterRevision=9223372036854775808", "afterRevision=1&afterRevision=2",
-		"afterRevision=18&tenant=other", "afterRevision=%zz",
+		"afterRevision=18&tenant=other", "afterRevision=%zz", "afterRevision=18&afterRevision=%zz",
 	} {
 		apiSend(t, site, apiRequest(t, history+"?"+query, operator, ""), 400, "invalid_request")
 	}

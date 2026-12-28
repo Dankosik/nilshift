@@ -201,7 +201,11 @@ func testSite(t *testing.T, pool *pgxpool.Pool, accounts *browser.Accounts, conf
 		Accounts:    svc.Employees,
 		CheckAccess: svc.CheckAccess,
 		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, c service.Server) error {
-			return handler.Mount(mux, svc.New(handlerPool, c.MaxBytes))
+			confirmation, err := svc.New(handlerPool, c.MaxBytes, c.TimeoutMillis)
+			if err != nil {
+				return err
+			}
+			return handler.Mount(mux, confirmation)
 		},
 	}
 	if accounts != nil {

@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
+	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -23,10 +23,7 @@ const (
 			'template_name','template_version','send_by']) AS col)`
 )
 
-var (
-	ErrInvalid   = errors.New("mail_spec_invalid")
-	templateName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-)
+var ErrInvalid = errors.New("mail_spec_invalid")
 
 type Args struct {
 	DeliveryID string    `json:"delivery_id"`
@@ -40,12 +37,11 @@ func (Args) InsertOpts() river.InsertOpts {
 }
 
 type Spec struct {
-	DeliveryKey     string
-	SourceKind      string
-	SourceID        string
-	TemplateName    string
-	TemplateVersion int64
-	SendBy          time.Time
+	DeliveryKey string
+	SourceKind  string
+	SourceID    string
+	Template    mail.TemplateRef
+	SendBy      time.Time
 }
 
 func (s Spec) Validate() error {
@@ -56,12 +52,11 @@ func (s Spec) Validate() error {
 		return fmt.Errorf("SourceKind: %w", ErrInvalid)
 	case !strict.ValidUUID(s.SourceID):
 		return fmt.Errorf("SourceID: %w", ErrInvalid)
-	case !templateName.MatchString(s.TemplateName):
-		return fmt.Errorf("TemplateName: %w", ErrInvalid)
-	case s.TemplateVersion < 1:
-		return fmt.Errorf("TemplateVersion: %w", ErrInvalid)
 	case s.SendBy.IsZero():
 		return fmt.Errorf("SendBy: %w", ErrInvalid)
+	}
+	if err := s.Template.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", err, ErrInvalid)
 	}
 	return nil
 }
@@ -79,7 +74,7 @@ func RecordTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT DO NOTHING`,
 		deliveryID, spec.DeliveryKey, spec.SourceKind, spec.SourceID,
-		spec.TemplateName, spec.TemplateVersion, spec.SendBy.UTC())
+		spec.Template.Name, spec.Template.Version, spec.SendBy.UTC())
 	if err != nil {
 		return false, err
 	}

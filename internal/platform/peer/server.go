@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -98,6 +100,7 @@ type Server struct {
 	register     func(*grpc.Server)
 	options      serverOptions
 	allowedPeers *rpctls.PeerSet
+	access       ServiceAccess
 	creds        credentials.TransportCredentials
 	started      atomic.Bool
 	slots        chan struct{}
@@ -127,12 +130,17 @@ func NewTLSServer(c service.Server, files TLS, allowedPeers []string, register f
 	return newServer(c, peers, creds, register, opts)
 }
 
-func NewServiceServer(c service.Server, files TLS, allowedPeers, methods []string, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
-	guard, err := serviceOnlyInterceptor(methods)
+func NewServiceServer(c service.Server, files TLS, access ServiceAccess, register func(*grpc.Server), opts ...ServerOption) (*Server, error) {
+	grants, err := access.freeze()
 	if err != nil {
 		return nil, err
 	}
-	return NewTLSServer(c, files, allowedPeers, register, append([]ServerOption{WithUnaryInterceptors(guard)}, opts...)...)
+	s, err := NewTLSServer(c, files, slices.Collect(maps.Keys(grants)), register, opts...)
+	if err != nil {
+		return nil, err
+	}
+	s.access = grants
+	return s, nil
 }
 
 func newServer(c service.Server, allowedPeers *rpctls.PeerSet, creds credentials.TransportCredentials, register func(*grpc.Server), serverOpts []ServerOption) (*Server, error) {
@@ -171,6 +179,24 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 		return lis, nil
 	})
+}
+
+func (s *Server) ServeOn(ctx context.Context, lis net.Listener) error {
+	if lis == nil {
+		return configerr.ErrAssembly
+	}
+	opened := false
+	err := s.serve(ctx, func() (net.Listener, error) {
+		if lis.Addr() == nil || lis.Addr().String() != s.cfg.ListenOn {
+			return nil, configerr.ErrAssembly
+		}
+		opened = true
+		return lis, nil
+	})
+	if !opened {
+		_ = lis.Close()
+	}
+	return err
 }
 
 func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) error {
@@ -252,6 +278,9 @@ func (s *Server) registerServices(g *grpc.Server) (err error) {
 		}
 	}()
 	s.register(g)
+	if s.access != nil {
+		return s.access.checkRegistration(g)
+	}
 	return nil
 }
 
@@ -260,6 +289,9 @@ func (s *Server) newGRPCServer(ctx context.Context) *grpc.Server {
 	timeout := time.Duration(c.TimeoutMillis) * time.Millisecond
 	draining := func() bool { return ctx.Err() != nil }
 	unary := []grpc.UnaryServerInterceptor{unaryServer(s.slots, draining, s.allowedPeers)}
+	if s.access != nil {
+		unary = append(unary, s.access.interceptor())
+	}
 	unary = append(unary, s.options.unary...)
 	handler := rpcotel.Server(s.options.meterProvider, s.options.tracerProvider)
 	opts := []grpc.ServerOption{

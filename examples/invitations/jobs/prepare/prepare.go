@@ -25,7 +25,7 @@ var templates = mustTemplates()
 
 func mustTemplates() *mailtemplate.Set {
 	set := mailtemplate.New()
-	if err := set.AddFS(templateFiles, intent.TemplateName, intent.TemplateVersionV1, mailtemplate.Files{
+	if err := set.AddFS(templateFiles, intent.InvitationV1(), mailtemplate.Files{
 		Subject: "templates/invitation.v1.subject.txt",
 		Text:    "templates/invitation.v1.txt",
 		HTML:    "templates/invitation.v1.html",
@@ -33,10 +33,6 @@ func mustTemplates() *mailtemplate.Set {
 		panic(err)
 	}
 	return set
-}
-
-func RenderInvitation(version int64, invitationID string) (mailtemplate.Rendered, error) {
-	return templates.Render(intent.TemplateName, version, invitationTemplateData{InvitationID: invitationID})
 }
 
 const readSource = `SELECT email, access_revoked
@@ -64,11 +60,5 @@ func Prepare(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.
 }
 
 func Render(d mailworker.Delivery, email string) (mailworker.Prepared, error) {
-	rendered, err := templates.Render(d.TemplateName, d.TemplateVersion, invitationTemplateData{
-		InvitationID: d.SourceID,
-	})
-	if err != nil {
-		return mailworker.Prepared{}, err
-	}
-	return mailworker.Ready(email, rendered), nil
+	return d.Render(templates, email, invitationTemplateData{InvitationID: d.SourceID})
 }

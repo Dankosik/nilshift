@@ -12,8 +12,9 @@ import (
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
 	"example.com/backend/internal/platform/peer"
+	"example.com/backend/internal/platform/peerapi"
 	"example.com/backend/internal/platform/pgpeer"
-	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/pgrpc"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -24,13 +25,8 @@ type Handler struct {
 
 func Options() pgpeer.Options {
 	return pgpeer.Options{
-		Name: "invitations", Open: postgres.NewReaderPool,
-		Preflight: func(ctx context.Context, pool *pgxpool.Pool) error {
-			return postgres.CheckReaderAccess(ctx, pool, "invitation_mail_source")
-		},
-		Methods: []string{
-			invitationsmailv1.InvitationsMailService_GetInvitationMailData_FullMethodName,
-		},
+		Name: "invitations", Database: pgpeer.Reader("invitation_mail_source"),
+		Methods: peerapi.Allow(invitationsmailv1.InvitationsMailService_GetInvitationMailData_FullMethodName),
 	}
 }
 
@@ -55,7 +51,7 @@ func (h *Handler) GetInvitationMailData(ctx context.Context, req *invitationsmai
 	}
 	src, err := h.inv.MailSource(ctx, id)
 	if err != nil {
-		return nil, mapError(err)
+		return nil, mapError(ctx, err)
 	}
 	if src.AccessRevoked {
 		return &invitationsmailv1.GetInvitationMailDataResponse{
@@ -70,17 +66,9 @@ func (h *Handler) GetInvitationMailData(ctx context.Context, req *invitationsmai
 	}, nil
 }
 
-func mapError(err error) error {
-	switch {
-	case errors.Is(err, svc.ErrNotFound):
+func mapError(ctx context.Context, err error) error {
+	if errors.Is(err, svc.ErrNotFound) {
 		return status.Error(codes.NotFound, "not_found")
-	case errors.Is(err, svc.ErrDependencyTimeout):
-		return status.Error(codes.DeadlineExceeded, "timeout")
-	case errors.Is(err, svc.ErrDependencyUnavailable):
-		return status.Error(codes.Unavailable, "dependency_unavailable")
-	case errors.Is(err, context.Canceled):
-		return status.Error(codes.Canceled, "canceled")
-	default:
-		return status.Error(codes.Internal, "internal")
 	}
+	return pgrpc.Errors{TimedOut: svc.ErrDependencyTimeout, Unavailable: svc.ErrDependencyUnavailable}.ReadError(ctx, err)
 }

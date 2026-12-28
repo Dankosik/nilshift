@@ -54,10 +54,7 @@ func Attach[C any](life *proc.Scope, ex *delegation.Exchanger, d Destination, ne
 	if err != nil {
 		return nil, err
 	}
-	if err := life.OwnCloser(conn); err != nil {
-		return nil, err
-	}
-	if err := life.Require(peerclient.Health(conn)); err != nil {
+	if _, err := peerclient.Attach(life, conn, peerclient.Required); err != nil {
 		return nil, err
 	}
 	return target, nil

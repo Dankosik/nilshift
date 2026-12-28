@@ -82,7 +82,8 @@ func TestReadyDeliverySendDeadline(t *testing.T) {
 		sendTimeout time.Duration
 		want        time.Time
 	}{
-		{"default_without_prepared_deadline", time.Second, time.Time{}, 0, now.Add(mail.DefaultSendTimeout)},
+		{"default_without_prepared_deadline", time.Minute, time.Time{}, 0, now.Add(mail.DefaultSendTimeout)},
+		{"delivery_only_limits_send", time.Second, time.Time{}, 0, now.Add(time.Second)},
 		{"prepared_deadline_limits_send", 4 * time.Second, now.Add(2 * time.Second), 3 * time.Second, now.Add(2 * time.Second)},
 		{"delivery_deadline_limits_send", time.Second, now.Add(2 * time.Second), 3 * time.Second, now.Add(time.Second)},
 		{"send_timeout_limits_send", 3 * time.Second, now.Add(2 * time.Second), time.Second, now.Add(time.Second)},
