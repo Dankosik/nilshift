@@ -363,4 +363,12 @@ func TestStatements(t *testing.T) {
 	if err := runs.VerifyReceipt(ctx, app, actor, uuid.NewV7().String(), func(saved filter) bool { return saved == rawFilter }); !errors.Is(err, idempotency.ErrUnresolved) {
 		t.Fatalf("missing run VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
 	}
+
+	nextProfile := statements
+	nextProfile.IntentVersion++
+	nextRuns, err := exportjob.Open(app, nextProfile, access)
+	check(err)
+	if err := nextRuns.VerifyReceipt(ctx, app, actor, rawID, func(saved filter) bool { return saved == rawFilter }); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("unsupported stored version VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	}
 }
