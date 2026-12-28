@@ -33,6 +33,8 @@ type AccountQuery struct {
 	Provision bool
 }
 
+func (AccountQuery) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
 type Accounts func(ctx context.Context, q AccountQuery) (uuid.UUID, error)
 
 type SessionSettings struct {

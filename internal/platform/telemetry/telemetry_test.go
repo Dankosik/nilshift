@@ -53,38 +53,10 @@ import (
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
-type syncLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncLogBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-func captureLogs(t testing.TB) *syncLogBuffer {
-	t.Helper()
-	buf := &syncLogBuffer{}
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(buf))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return buf
-}
-
 func saveGlobals(t *testing.T) {
 	t.Helper()
 	oteltest.IsolateGlobals(t)
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(io.Discard))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	oteltest.SetLogOutput(t, io.Discard)
 }
 
 func writeCertPEM(t *testing.T, cert *x509.Certificate) string {
@@ -208,7 +180,7 @@ func TestConfigValidation(t *testing.T) {
 
 func TestOTLPExportMarkerGate(t *testing.T) {
 	saveGlobals(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	srv, caFile, captured := newTLSCollector(t, http.StatusOK)
 	endpoint := strings.TrimPrefix(srv.URL, "https://")
@@ -350,7 +322,7 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 
 func TestOTLPExportAssignsDistinctOpaqueInstanceIDs(t *testing.T) {
 	saveGlobals(t)
-	_ = captureLogs(t)
+	_ = oteltest.CaptureLogs(t)
 
 	srv, caFile, captured := newTLSCollector(t, http.StatusOK)
 	endpoint := strings.TrimPrefix(srv.URL, "https://")
@@ -530,7 +502,7 @@ func decodeOTLPNames(t *testing.T, capture *collectorCapture) (spans map[string]
 
 func TestCollectorOutageNeverBlocksRequestsOrShutdown(t *testing.T) {
 	saveGlobals(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	_, caFile, _ := newTLSCollector(t, http.StatusServiceUnavailable)
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -608,7 +580,7 @@ func TestCollectorOutageNeverBlocksRequestsOrShutdown(t *testing.T) {
 
 func TestOTLPCollectorRestartRecovery(t *testing.T) {
 	saveGlobals(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	cert, caFile := newLoopbackCert(t)
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -686,7 +658,7 @@ func TestOTLPCollectorRestartRecovery(t *testing.T) {
 
 func TestOTLPRejectsTLS12Collector(t *testing.T) {
 	saveGlobals(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	cert, caFile := newLoopbackCert(t)
 	var hits atomic.Int32
@@ -765,7 +737,7 @@ func TestOTLPRejectsPlainHTTPFromEnvironment(t *testing.T) {
 
 func TestOTLPDoesNotFollowRedirects(t *testing.T) {
 	saveGlobals(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	cert, caFile := newLoopbackCert(t)
 	var targetHits atomic.Int32
@@ -830,7 +802,7 @@ func TestOTLPBoundsCollectorResponseSize(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			saveGlobals(t)
-			logs := captureLogs(t)
+			logs := oteltest.CaptureLogs(t)
 
 			cert, caFile := newLoopbackCert(t)
 			var traceHits, metricHits atomic.Int32
@@ -883,7 +855,7 @@ func TestOTLPBoundsCollectorResponseSize(t *testing.T) {
 
 func TestOTLPPostTLSHangRespectsExportTimeoutAndShutdown(t *testing.T) {
 	saveGlobals(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	cert, caFile := newLoopbackCert(t)
 	entered := make(chan struct{}, 16)
@@ -959,7 +931,7 @@ func TestOTLPPostTLSHangRespectsExportTimeoutAndShutdown(t *testing.T) {
 
 func TestStartFailureLeavesGlobalsUntouched(t *testing.T) {
 	saveGlobals(t)
-	_ = captureLogs(t)
+	_ = oteltest.CaptureLogs(t)
 	srv, caFile, _ := newTLSCollector(t, http.StatusOK)
 	endpoint := strings.TrimPrefix(srv.URL, "https://")
 

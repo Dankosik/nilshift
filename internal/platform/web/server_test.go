@@ -2,14 +2,12 @@ package web_test
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -38,49 +36,9 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-type syncLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncLogBuffer) Bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return bytes.Clone(b.buf.Bytes())
-}
-
-func (b *syncLogBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-func (b *syncLogBuffer) Reset() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.buf.Reset()
-}
-
-func captureLogs(t testing.TB) *syncLogBuffer {
-	t.Helper()
-	buf := &syncLogBuffer{}
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(buf))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return buf
-}
-
 func discardLogs(t testing.TB) {
 	t.Helper()
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(io.Discard))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	oteltest.SetLogOutput(t, io.Discard)
 }
 
 func config() service.LocalConfig {
@@ -335,7 +293,7 @@ func TestCallerCancellationReachesHandler(t *testing.T) {
 			}
 		})
 	})
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	w := httptest.NewRecorder()
 	serve.ServeHTTP(w, request("{}").WithContext(ctx))
 	checkProblem(t, w, 500, "internal")
@@ -490,7 +448,7 @@ func TestEmptyWriteDoesNotInventContentType(t *testing.T) {
 }
 
 func TestCommittedResponseOwnsCompletionCode(t *testing.T) {
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	serve := mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /done", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/plain")
@@ -548,7 +506,7 @@ func TestImplicitOKAfterEarlyHints(t *testing.T) {
 		t.Fatalf("implicit response replaced explicit content type: %q", got)
 	}
 	recorder.Reset()
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	server := httptest.NewTestServer(t, serve)
 	server.Start()
 	checkResponses(t, server, "GET /?hints HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{103, ""}, wantReply{200, ""})
@@ -631,7 +589,7 @@ func TestTransparentWritersPreserveUploadAndProblemCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	w := httptest.NewRecorder()
 	serve.ServeHTTP(w, request("{}"))
 	checkProblem(t, w, 500, "outcome_unknown")
@@ -666,7 +624,7 @@ func TestMountedRequestsLogOnlySafeFields(t *testing.T) {
 			}
 		})
 	})
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
 	for _, tc := range []struct {
 		method, target, wantMethod, route string
@@ -726,7 +684,7 @@ func recordSpans(t *testing.T, options ...sdktrace.TracerProviderOption) *tracet
 func TestRecordedSpansExcludeUntrustedRequestData(t *testing.T) {
 	recorder := recordSpans(t, sdktrace.WithSyncer(unavailableExporter{}))
 	const marker = "private-marker"
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	var server http.Server
 	serve := mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -940,7 +898,7 @@ func (w *writeProbe) Write(body []byte) (int, error) {
 
 func TestResetDuringJSONResponse(t *testing.T) {
 	recorder := recordSpans(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	entered := make(chan struct{})
 	c := config()
 	c.TimeoutMillis = 2000
@@ -1327,7 +1285,7 @@ func TestImplicitResponseBeforeUpload(t *testing.T) {
 
 func TestReadJSONBodyBeforeParsing(t *testing.T) {
 	const payload = "{\"label\":\"private-marker\", \"label\":\"other\"}\n"
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	recorder := recordSpans(t)
 	metrics := oteltest.RecordMetrics(t)
 	serve := mounted(t, nil, func(mux *http.ServeMux) {
@@ -1798,7 +1756,7 @@ func TestNewProtectedTrustAndHealthProbeBoundaries(t *testing.T) {
 	mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, r *http.Request) {
 		web.JSON(w, http.StatusOK, map[string]string{"id": r.PathValue("id")})
 	})
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	prepared, err := web.PrepareTLS(validFiles)
 	if err != nil {
 		t.Fatal(err)
@@ -1863,7 +1821,7 @@ func (w *flushErrWriter) FlushError() error { return w.err }
 
 func TestResponseControllerFlush(t *testing.T) {
 	_ = recordSpans(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	var flushErr atomic.Pointer[error]
 	storeErr := func(err error) {

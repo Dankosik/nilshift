@@ -27,6 +27,15 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+func TestAccountQueryLogging(t *testing.T) {
+	var out bytes.Buffer
+	service.NewLogger(&out).Info("lookup", "account", browser.AccountQuery{Subject: "private-subject"}, "outcome", "denied")
+	if strings.Contains(out.String(), "private-") || !strings.Contains(out.String(), `"outcome":"denied"`) ||
+		!strings.Contains(out.String(), `"account":"[redacted]"`) {
+		t.Fatalf("account representation: %s", out.String())
+	}
+}
+
 func TestClosedByDefault(t *testing.T) {
 	trust := bearertest.NewTrustServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("unexpected request to issuer before authentication")
