@@ -21,6 +21,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/worker"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -147,6 +148,14 @@ func TestWorkerRoles(t *testing.T) {
 		t.Fatalf("expected ErrTarget for worker with migrations usage, got %v", err)
 	}
 	badPool.Close()
+	if err := worker.Run(ctx, worker.Options{
+		Owner: "audit", ServiceName: "audit-worker", Postgres: c.Config("audit_worker"),
+	}, func(context.Context, *pgxpool.Pool) error {
+		t.Fatal("worker launched with invalid migrations access")
+		return nil
+	}); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("worker with migrations usage returned %v, want ErrTarget", err)
+	}
 	sql(t, auditAdmin, "REVOKE USAGE ON SCHEMA migrations FROM audit_worker")
 	migration(t, c.Migration(t, fixture+"/audit", "audit"), "applied=0")
 	audit := connect(t, c.DSN("audit_worker"))
@@ -165,7 +174,19 @@ func TestWorkerRoles(t *testing.T) {
 	if _, err := pgx.Connect(ctx, strings.Replace(c.DSN("audit_worker"), "/audit?", "/orders?", 1)); state(err) != pgerrcode.InsufficientPrivilege {
 		t.Fatal("worker able to connect across services")
 	}
-	openPool(t, c, "audit_worker")
+	started := false
+	check(t, worker.Run(ctx, worker.Options{
+		Owner: "audit", ServiceName: "audit-worker", Postgres: c.Config("audit_worker"),
+	}, func(_ context.Context, pool *pgxpool.Pool) error {
+		started = true
+		if pool.Stat().IdleConns() == 0 {
+			t.Fatal("worker launched with an untested pool")
+		}
+		return nil
+	}))
+	if !started {
+		t.Fatal("worker did not launch after restoring access")
+	}
 	c.Provision(t, fixture+"/projection", "snapshots", "worker")
 	projection := connect(t, c.DSN("snapshots_worker"))
 	assert(t, projection, "SELECT to_regrole('snapshots_app') IS NULL AND to_regclass('app.river_job') IS NULL AND has_column_privilege('app.projection','revision','UPDATE')")
@@ -331,6 +352,32 @@ func TestOperationSingleConnection(t *testing.T) {
 		}
 	}
 	assert(t, admin, "SELECT array_agg(id ORDER BY id) = ARRAY[1,2] FROM app.effects")
+	b := postgres.DefaultWriteBudget()
+	b.AcquireTimeout = time.Second
+	update, err := b.Bind(1500, postgres.Observer{Pool: pool})
+	check(t, err)
+	save := func(work context.Context, tx pgx.Tx) (int, error) {
+		deadline, ok := work.Deadline()
+		if !ok || time.Until(deadline) > b.Timeout-b.CommitReserve {
+			t.Fatal("update did not bound work before commit")
+		}
+		_, err := tx.Exec(work, "INSERT INTO app.effects VALUES (3)")
+		return 3, err
+	}
+	got, err := update.Update(ctx, func(work context.Context, tx pgx.Tx) (int, error) {
+		value, err := save(work, tx)
+		check(t, err)
+		return value, rejected
+	})
+	if got != 0 || !errors.Is(err, rejected) {
+		t.Fatalf("rejected update returned (%d, %v)", got, err)
+	}
+	got, err = update.Update(ctx, save)
+	check(t, err)
+	if got != 3 || pool.Stat().AcquiredConns() != 0 {
+		t.Fatalf("update returned %d with %d connections still acquired", got, pool.Stat().AcquiredConns())
+	}
+	assert(t, admin, "SELECT array_agg(id ORDER BY id) = ARRAY[1,2,3] FROM app.effects")
 }
 
 func TestPoolCheckTargetPerConnectionAndTimeouts(t *testing.T) {

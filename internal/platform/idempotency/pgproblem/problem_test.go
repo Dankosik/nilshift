@@ -30,6 +30,13 @@ func TestCommandProblems(t *testing.T) {
 	if called || w.Body.Len() != 0 {
 		t.Fatalf("nil error invoked fallback (%v) or wrote %q", called, w.Body)
 	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w = httptest.NewRecorder()
+	problem(ctx, w, custom)
+	if called || w.Body.Len() != 0 {
+		t.Fatalf("canceled caller invoked fallback (%v) or wrote %q", called, w.Body)
+	}
 	for _, tc := range []struct {
 		err          error
 		status       int

@@ -4,7 +4,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -76,6 +78,21 @@ func RequirePathOnly(w http.ResponseWriter, r *http.Request) bool {
 	if r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Idempotency-Key")) != 0 {
 		Problem(w, http.StatusBadRequest)
 		return false
+	}
+	return NoBody(w, r)
+}
+
+func RequireQuery(w http.ResponseWriter, r *http.Request, names ...string) bool {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(values) == 0 && (r.URL.RawQuery != "" || r.URL.ForceQuery) || len(r.Header.Values("Idempotency-Key")) != 0 {
+		Problem(w, http.StatusBadRequest)
+		return false
+	}
+	for name, entries := range values {
+		if !slices.Contains(names, name) || len(entries) != 1 || entries[0] == "" {
+			Problem(w, http.StatusBadRequest)
+			return false
+		}
 	}
 	return NoBody(w, r)
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -20,9 +19,7 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-var ErrInvalidCursor = errors.New("invalid reservation cursor")
-
-type List func(context.Context, svc.Staff, int, string) (ownerapi.ReservationPage, error)
+type List func(context.Context, svc.Staff, ownerapi.ListReservationsParams) (ownerapi.ReservationPage, error)
 
 type server struct {
 	svc              *svc.ServiceContext
@@ -57,23 +54,7 @@ func (s *server) ListReservations(w http.ResponseWriter, r *http.Request, p owne
 	if !ok {
 		return
 	}
-	size := 20
-	if p.PageSize != nil {
-		size = *p.PageSize
-	}
-	var token string
-	if p.PageToken != nil {
-		token = *p.PageToken
-		if strings.TrimSpace(token) == "" || strings.Contains(token, ",") {
-			web.Problem(w, http.StatusBadRequest)
-			return
-		}
-	}
-	if size < 1 || size > 100 {
-		web.Problem(w, http.StatusBadRequest)
-		return
-	}
-	page, err := s.list(r.Context(), member, size, token)
+	page, err := s.list(r.Context(), member, p)
 	if err != nil {
 		problem(r.Context(), w, err)
 		return
@@ -176,8 +157,6 @@ func writeCreated(w http.ResponseWriter, id string) {
 
 var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, ErrInvalidCursor):
-		web.WriteProblem(w, http.StatusBadRequest, "invalid_cursor", "Restart from the first page")
 	case errors.Is(err, identity.ErrInvalid):
 		web.Problem(w, http.StatusUnauthorized)
 	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, svc.ErrRoomDenied):

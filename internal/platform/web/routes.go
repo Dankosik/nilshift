@@ -19,10 +19,11 @@ func BindingError(w http.ResponseWriter, _ *http.Request, _ error) { Problem(w, 
 type (
 	RegisterRoute       = func(pattern, operation string, scopes []string, next http.HandlerFunc)
 	BindingErrorHandler = func(http.ResponseWriter, *http.Request, error)
+	RegisterRoutes      = func(RegisterRoute, BindingErrorHandler)
 )
 
 type Routes struct {
-	Register func(RegisterRoute, BindingErrorHandler)
+	Register RegisterRoutes
 	Policies map[string]RoutePolicy
 }
 
