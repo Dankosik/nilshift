@@ -28,4 +28,14 @@ After uncertain restores stop API, executors and maintenance leaders until owner
 
 Recovery needs a working queue, leader and authoritative history. Temporary job locks cannot prove loss. Maintenance tries once per pass and resumes outstanding work next time. Install the product's single expected queue projection before shared read-only export diagnostics. Monitor pending age, job conflicts and cleanup delay separately. Exclude filters and file contents.
 
+### Retrying an exhausted export
+
+Failure stays final by default. Replaying acceptance returns the original ID. Retrying only the River job after reconciliation can complete it without producing a file because generation requires a pending run.
+
+A product may explicitly approve another attempt on the same unpublished run. First fix the cause and remove incompatible workers. Verify the owner's original receipt and intent. A fresh snapshot may include changed data. If the product promises the original view, decline recovery unless the worker can still read the exact retained revision. Tickets keeps its existing final failure policy.
+
+Use a trusted maintenance caller with a deadline. Identify the owner, export, original job and reviewed attempt. The worker locks the failed run and matching discarded generation job, restores the filter and checks current permission. In that transaction the product must authorize the repair and record who approved it, the previous failure and the snapshot policy. Rejecting the repair rolls everything back. Keep external effects out of this decision.
+
+Only exhaustion qualifies. Recovery makes the same run pending and grants its job one more attempt. It preserves the input, lifetime, receipt and related jobs, including acceptance mail. Normal publication checks permission again. After an uncertain commit or conflicting retry, inspect the decision and both rows on the primary. A later exhaustion needs a new review. Never reopen a successful run after expiry or cleanup.
+
 [Ticket export recovery](../operations/README.md#ticket-export-recovery) · [Building a service](../building-a-service.md)

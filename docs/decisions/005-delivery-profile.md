@@ -15,6 +15,14 @@ Select only the required components of the self-hostable PostgreSQL, River OSS a
 * **Recovery.** Limit deliveries. Commit quarantine before terminal ACK. Redrive through inbox transactions. Use retained streams and diagnostics for operator review without custom CLI frameworks.
 * **Retention.** Before enabling writers verify every leader recognizes retained kinds and disables automatic expiry. Keep exhausted and cancelled jobs. Publications may hold the only original and ACK. Reserve deletion for trusted operators targeting one approved queue and kind. Preserve worker queue and leadership rights.
 
+## Changing local work
+
+Startup checks every retained kind and queue against the registry, including aliases. A distinct kind keeps incompatible work out of a running worker's fetches. An old worker may then refuse to restart, and an old leader can discard stuck jobs of unknown kinds on any queue. Register new kinds on every eligible leader before use. Preserve old handlers or proven compatible aliases for retained work.
+
+An ID can point to a new business instruction even when the job bytes still decode. Handle known no-ops explicitly and reject unknown instructions before committing. On a disposable database, retain old jobs and their business rows through migration. Run the candidate against that backlog and the previous worker against new writes, both live and at restart. Check the original job, attempts and committed effects together. A rejected attempt can exhaust retries while the request stays pending.
+
+Keep new writes disabled until incompatible workers have drained and cannot return through restart or rollback. After exposure, stop incompatible consumers and reconcile accepted receipts against business records even for completed jobs. For a return, check terminal status and a single reversal matching the original credit's recipient and amount, if credited. Hold ambiguous cases for review. Retry the identified job only with a compatible, replay-safe handler. Verify the repair and a second replay leave the same ledger.
+
 ## Evidence and progress
 
 Bind authoritative facts to original bytes and job in the deciding transaction. Verify binding, destination and envelope before publication or revival. Hold absent or contradictory evidence for reconciliation. Retry temporary read failures.
