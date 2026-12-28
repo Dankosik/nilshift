@@ -6,7 +6,7 @@
 
 The portal authenticates the user, checks the operation's scopes and exchanges the token for the selected owner. Its public contract contains only the operations it serves. Give the portal no database login. For a write, leave enough of the inbound deadline for both the owner's commit and the portal's response. Exchange and dispatch share the time left.
 
-The owner binds each permitted client certificate identity to a client ID, an audience and explicit methods. Grant the readiness probe to a service identity. Require a verified user for delegated business calls. Check trust and the actual database permissions for these calls before accepting traffic and on readiness. A separate export or delivery process can have different permissions.
+The owner binds each permitted client certificate identity to a client ID, an audience and explicit methods. Grant the readiness probe to a service identity. Every allowed business method requires a nonempty set of delegable user scopes at startup. The same requirements apply to every workload allowed to invoke that method. A verified token missing any required scope is refused before product code runs. Check trust and the actual database permissions for these calls before accepting traffic and on readiness. A separate export or delivery process can have different permissions.
 
 Use the same command, principal, normalized key and receipt for direct and delegated calls. Check current access before disclosing a previous decision or a conflict. The product owns this authorization, the meaning of each conflict and the validation of a successful reply.
 
@@ -17,7 +17,7 @@ Use the same command, principal, normalized key and receipt for direct and deleg
 | A complete, valid result or a documented business rejection | Return that decision. Interpret a precondition failure as a key mismatch only where the method promises that meaning. |
 | A lost acknowledgment, repeated or conflicting outcome trailers, unreadable receipt, invalid success reply or undocumented write failure without evidence | Keep the outcome unknown. Preserve the original key and intent. Reconcile with the same owner within the original recovery window. |
 
-Translate technical errors immediately at the transaction boundary. Only use the rollback classifier for an operation that returns either success or explicit uncertainty whenever commit is possible. A failure during post-commit work can never establish rollback. If the caller has disconnected, stop writing the response.
+Translate technical errors immediately at the transaction boundary. Only use the rollback classifier for an operation that returns either success or explicit uncertainty whenever commit is possible. Once the command succeeds, keep reply construction outside that classification. For example, a failed lookup while assembling the confirmation cannot establish rollback. Report uncertainty if the committed result cannot be confirmed. If the caller has disconnected, stop writing the response.
 
 ## When may a read be omitted?
 

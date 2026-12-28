@@ -3,6 +3,7 @@ package unary
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/web"
 )
 
 func TestWriteRPCProblems(t *testing.T) {
@@ -52,7 +54,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		t.Run("exchange/"+tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/op", nil)
-			WriteProblem(w, r, &CallError{Stage: exchange, cause: tc.err})
+			Policy("create").Problem(r.Context(), w, &CallError{Stage: exchange, cause: tc.err})
 			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
 		})
 	}
@@ -61,7 +63,7 @@ func TestWriteRPCProblems(t *testing.T) {
 		cancel()
 		w := httptest.NewRecorder()
 		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/op", nil)
-		WriteProblem(w, r, &CallError{Stage: exchange, cause: context.Canceled})
+		Policy("create").Problem(r.Context(), w, &CallError{Stage: exchange, cause: context.Canceled})
 		if w.Body.Len() != 0 {
 			t.Fatalf("canceled parent wrote response: %s", w.Body.String())
 		}
@@ -81,6 +83,7 @@ func TestWriteRPCProblems(t *testing.T) {
 	}{
 		{"write/invalid_arg", writeOperation, codes.InvalidArgument, none, 400, "invalid_request"},
 		{"write/denied", writeOperation, codes.PermissionDenied, none, 403, "forbidden"},
+		{"write/unspecified_already_exists", writeOperation, codes.AlreadyExists, none, 500, "outcome_unknown"},
 		{"write/unspecified_precondition", writeOperation, codes.FailedPrecondition, none, 500, "outcome_unknown"},
 		{"write/unauth_live", writeOperation, codes.Unauthenticated, none, 503, "dependency_unavailable"},
 		{"write/unauth_expired", writeOperation, codes.Unauthenticated, expired, 401, "unauthorized"},
@@ -99,6 +102,8 @@ func TestWriteRPCProblems(t *testing.T) {
 		{"read/invalid_arg", readOperation, codes.InvalidArgument, none, 400, "invalid_request"},
 		{"read/denied", readOperation, codes.PermissionDenied, none, 403, "forbidden"},
 		{"read/not_found", readOperation, codes.NotFound, none, 404, "not_found"},
+		{"read/unspecified_already_exists", readOperation, codes.AlreadyExists, none, 500, "internal"},
+		{"read/unspecified_precondition", readOperation, codes.FailedPrecondition, none, 500, "internal"},
 		{"read/unauth_live", readOperation, codes.Unauthenticated, none, 503, "dependency_unavailable"},
 		{"read/unauth_expired", readOperation, codes.Unauthenticated, expired, 401, "unauthorized"},
 		{"read/unavailable", readOperation, codes.Unavailable, none, 503, "dependency_unavailable"},
@@ -123,7 +128,7 @@ func TestWriteRPCProblems(t *testing.T) {
 			failure := tc.facts
 			failure.cause = status.Error(tc.code, tc.code.String())
 			failure.Kind = tc.op
-			WriteProblem(w, r, &failure)
+			Policy("create").Problem(r.Context(), w, &failure)
 			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
 		})
 	}
@@ -133,10 +138,40 @@ func TestWriteRPCProblems(t *testing.T) {
 			cancel()
 			w := httptest.NewRecorder()
 			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/op", nil)
-			WriteProblem(w, r, &CallError{Stage: rpc, Kind: op, cause: status.Error(codes.Canceled, "Canceled")})
+			Policy("create").Problem(r.Context(), w, &CallError{Stage: rpc, Kind: op, cause: status.Error(codes.Canceled, "Canceled")})
 			if w.Body.Len() != 0 {
 				t.Fatalf("canceled parent wrote response: %s", w.Body.String())
 			}
+		})
+	}
+	rejections := Rejections{
+		AlreadyExists:      func(w http.ResponseWriter) { web.Problem(w, http.StatusConflict) },
+		FailedPrecondition: web.IdempotencyPayloadMismatch,
+	}
+	policy := rejections.Policy("create")
+	rejections.AlreadyExists = nil
+	rejections.FailedPrecondition = nil
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantHTTP int
+		wantCode string
+	}{
+		{"rejections/already_exists", &CallError{Stage: rpc, Kind: writeOperation, cause: status.Error(codes.AlreadyExists, "conflict")}, 409, "conflict"},
+		{"rejections/failed_precondition", &CallError{Stage: rpc, Kind: writeOperation, cause: status.Error(codes.FailedPrecondition, "mismatch")}, 422, "idempotency_payload_mismatch"},
+		{"rejections/already_exists_before_dispatch", &CallError{Stage: beforeDispatch, Kind: writeOperation, cause: status.Error(codes.AlreadyExists, "conflict")}, 500, "outcome_unknown"},
+		{"rejections/failed_precondition_before_dispatch", &CallError{Stage: beforeDispatch, Kind: writeOperation, cause: status.Error(codes.FailedPrecondition, "mismatch")}, 500, "outcome_unknown"},
+		{"invalid_reply/read", &CallError{Stage: invalidReply, Kind: readOperation, cause: errors.New("invalid owner reply")}, 502, "invalid_reply"},
+		{"invalid_reply/write", &CallError{Stage: invalidReply, Kind: writeOperation, cause: errors.New("invalid owner reply")}, 500, "outcome_unknown"},
+		{"config_error", &CallError{Stage: beforeDispatch, Kind: writeOperation, cause: identity.ErrConfig}, 500, "internal"},
+		{"non_call_status_error", web.StatusError(http.StatusBadRequest), 400, "invalid_request"},
+		{"non_call_plain_error", errors.New("plain"), 500, "internal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/op", nil)
+			policy.Problem(r.Context(), w, tc.err)
+			checkProblem(t, w, tc.wantHTTP, tc.wantCode)
 		})
 	}
 }

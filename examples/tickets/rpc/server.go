@@ -38,7 +38,10 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, tic
 	if !strict.ValidUUID(cfg.TenantID) || tickets.Pool == nil || svc.Writes().ValidateTimeout(cfg.Server.TimeoutMillis) != nil {
 		return nil, errors.New("tickets RPC requires a tenant, database and sufficient write budget")
 	}
-	guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: cfg.Audience, Peers: cfg.Peers})
+	guard, err := delegation.NewServer(trust, delegation.ServerConfig{
+		Audience: cfg.Audience, Peers: cfg.Peers,
+		Scopes: map[string][]string{ticketsv1.TicketsService_Reassign_FullMethodName: {svc.ReassignScope}},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +63,7 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, tic
 
 func (h *handler) Reassign(ctx context.Context, req *ticketsv1.ReassignRequest) (*ticketsv1.ReassignResponse, error) {
 	caller, ok := delegation.Caller(ctx)
-	if !ok || !caller.Access.HasScope(svc.ReassignScope) {
+	if !ok {
 		return nil, status.Error(codes.PermissionDenied, "forbidden")
 	}
 	actor, err := h.tickets.Authorize(ctx, h.tenantID, caller.Access.Issuer, caller.Access.Subject, svc.CanReassign)

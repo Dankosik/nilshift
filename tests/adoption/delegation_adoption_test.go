@@ -17,12 +17,12 @@ func TestDelegationAdoption(t *testing.T) {
 	check(t, err)
 	dir := t.TempDir()
 
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "dev/generate/bearer.tmpl"} {
+	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "dev/generate/bearer.tmpl", "internal/platform/mail/mail.go"} {
 		write(t, dir+"/"+file, read(t, root+"/"+file))
 	}
 	for _, pkg := range []string{
 		"endpoint", "regfile", "service", "secretfile", "tlsroots", "web", "peer", "postgres", "proc", "idempotency", "httpclient", "identity/bearer", "delegation", "delegatedrpc",
-		"telemetry", "internal/httpassembly", "internal/trustassembly", "managedhttp", "bearerhttp", "peerapi", "peerclient", "pgpeer", "pgrpc",
+		"telemetry", "mail/resend", "mail/internal/reason", "internal/httpassembly", "internal/trustassembly", "managedhttp", "bearerhttp", "peerapi", "peerclient", "pgpeer", "pgrpc",
 	} {
 		check(t, os.CopyFS(dir+"/internal/platform/"+pkg, os.DirFS(root+"/internal/platform/"+pkg)))
 	}
@@ -60,6 +60,7 @@ func TestDelegationAdoption(t *testing.T) {
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/booking/rpc/portal", Test: "TestBookingPortalValidation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation", Test: "TestNewServerAndExchangerValidation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation", Test: "TestDelegationEndToEndOverMTLS"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestPortalCommand"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/peer", Test: "TestServerDrainPreservesInFlightAndRefusesNew"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/peer/rpcclient", Test: "TestClientExpiredStageBeforeDispatch"},
 	)
@@ -79,6 +80,7 @@ func TestDelegationAdoption(t *testing.T) {
 	dependencies("./internal/platform/identity/bearer").Reject(t,
 		browser, browser+"/", platform+"delegation", platform+"delegation/", platform+"peer", platform+"peer/")
 	dependencies("./internal/platform/peer", "./internal/platform/delegation", "./services/invitations/rpc/...", "./services/booking/rpc/...").Reject(t,
+		platform+"mail/resend",
 		"github.com/zeromicro/go-zero", "github.com/zeromicro/go-zero/", "k8s.io/client-go", "k8s.io/client-go/",
 		"k8s.io/api/", "k8s.io/apimachinery/", "go.etcd.io/etcd/", browser, browser+"/", "github.com/riverqueue/",
 		"github.com/nats-io/", "github.com/pressly/goose/", "example.org/acme/tests/fixtures", "example.org/acme/tests/fixtures/")

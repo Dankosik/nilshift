@@ -30,6 +30,7 @@ import (
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
@@ -67,6 +68,7 @@ func captureLogs(t testing.TB) *syncLogBuffer {
 
 func TestServerReadinessRequiresTrust(t *testing.T) {
 	guard, err := delegation.NewServer(bearertest.NewTrustServer(t, http.NotFound), delegation.ServerConfig{
+		Scopes:   map[string][]string{"/svc/Write": {"items.write"}},
 		Audience: "target-rpc", Peers: map[string]delegation.PeerPolicy{
 			"portal.test": {ClientID: "portal-api", Methods: []string{"/svc/Write"}},
 			"probe.test":  {CheckHealth: true},
@@ -126,12 +128,36 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 		}},
 	} {
 		t.Run("server/"+name, func(t *testing.T) {
+			cfg.Scopes = map[string][]string{
+				"/svc/Write": {"items.write"}, "relative": {"items.write"},
+				health.Health_Check_FullMethodName: {"items.write"},
+			}
 			if _, err := delegation.NewServer(trust, cfg); err == nil {
 				t.Fatalf("accepted invalid ServerConfig %s", name)
 			}
 		})
 	}
+	for name, scopes := range map[string]map[string][]string{
+		"missing_scopes": nil,
+		"missing_method": {"/svc/Other": {"items.write"}},
+		"empty_scopes":   {"/svc/Write": {}},
+		"invalid_scope":  {"/svc/Write": {"bad scope"}},
+		"openid_scope":   {"/svc/Write": {"openid"}},
+		"offline_scope":  {"/svc/Write": {"offline_access"}},
+	} {
+		t.Run("server/scopes/"+name, func(t *testing.T) {
+			_, err := delegation.NewServer(trust, delegation.ServerConfig{
+				Audience: "invitations-rpc",
+				Peers:    map[string]delegation.PeerPolicy{"portal.test": user},
+				Scopes:   scopes,
+			})
+			if got, _ := configerr.Diagnostic(err); got != "configuration_invalid component=identity field=Scopes reason=invalid" {
+				t.Fatalf("NewServer(%s) = %q (%v)", name, got, err)
+			}
+		})
+	}
 	if _, err := delegation.NewServer(nil, delegation.ServerConfig{
+		Scopes:   map[string][]string{"/svc/Write": {"items.write"}},
 		Audience: "invitations-rpc",
 		Peers:    map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal-api", Methods: []string{"/svc/Write"}}},
 	}); err == nil {
@@ -194,6 +220,7 @@ func TestDelegationClientIDValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := delegation.NewServer(trust, delegation.ServerConfig{
+				Scopes:   map[string][]string{"/svc/Write": {"items.write"}},
 				Audience: "invitations rpc",
 				Peers: map[string]delegation.PeerPolicy{
 					"portal.test": {ClientID: tc.clientID, Methods: []string{"/svc/Write"}},
@@ -251,7 +278,9 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 	})
 
 	methods := []string{health.Health_Check_FullMethodName}
+	scopes := map[string][]string{health.Health_Check_FullMethodName: {"items.read", "items.write"}}
 	guard, err := delegation.NewServer(serverTrust, delegation.ServerConfig{
+		Scopes:   scopes,
 		Audience: "target-rpc",
 		Peers: map[string]delegation.PeerPolicy{
 			"portal.test": {
@@ -272,6 +301,8 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 	}
 
 	methods[0] = "/svc/Other"
+	scopes[health.Health_Check_FullMethodName][1] = "items.read"
+	clear(scopes)
 	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test", "other.test", "probe.test")
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -281,12 +312,14 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 	_ = l.Close()
 
 	spans := oteltest.RecordSpans(t)
+	var portalHandled atomic.Int32
 	srv, err := peer.NewTLSServer(service.Server{
 		ListenOn: addr, TimeoutMillis: 250, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 4000,
 	}, peertest.TLSFiles(dir, "server"), guard.AllowedPeers(), func(*grpc.Server) {}, peer.WithUnaryInterceptors(
 		guard.UnaryServerInterceptor(),
 		func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 			if id, _ := peer.Identity(ctx); id == "portal.test" {
+				portalHandled.Add(1)
 				c, ok := delegation.Caller(ctx)
 				if !ok || c.Peer != "portal.test" || c.Access.ClientID != "portal-api" || c.Access.Subject != "user-1" || !c.Access.HasScope("items.write") {
 					return nil, status.Error(codes.Internal, "missing verified delegation")
@@ -327,12 +360,12 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		"scope": "items.read items.write", "iat": nowSec - 5, "exp": nowSec + 120,
 	})
 	authedCtx := bearertest.AuthenticatedContext(t, portalTrust, identity.Profile{ClientID: "web", Audience: "portal-api"}, "items.read", subjectTok)
-	creds, err := ex.Exchange(authedCtx, "items.write")
+	creds, err := ex.Exchange(authedCtx, "items.read", "items.write")
 	if err != nil {
 		t.Fatalf("exchange failed: %v", err)
 	}
-	if got, _ := gotExchangeScope.Load().(string); got != "items.write" {
-		t.Fatalf("exchange scope = %q, want %q", got, "items.write")
+	if got, _ := gotExchangeScope.Load().(string); got != "items.read items.write" {
+		t.Fatalf("exchange scope = %q, want %q", got, "items.read items.write")
 	}
 
 	dial := func(role string) *grpc.ClientConn {
@@ -369,6 +402,22 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		rawFwd := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+subjectTok))
 		if _, err := portalClient.Check(rawFwd, &health.HealthCheckRequest{}); status.Code(err) != codes.Unauthenticated {
 			t.Fatalf("forwarded subject token returned %v, want Unauthenticated", err)
+		}
+	})
+
+	t.Run("missing_method_scope", func(t *testing.T) {
+		before := portalHandled.Load()
+		for _, scope := range []string{"items.read", "items.write"} {
+			partial, err := ex.Exchange(authedCtx, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := portalClient.Check(t.Context(), &health.HealthCheckRequest{}, grpc.PerRPCCredentials(partial)); status.Code(err) != codes.PermissionDenied {
+				t.Errorf("delegated call with only %s returned %v, want PermissionDenied", scope, err)
+			}
+		}
+		if portalHandled.Load() != before {
+			t.Fatalf("missing scope reached handler (%d calls)", portalHandled.Load()-before)
 		}
 	})
 

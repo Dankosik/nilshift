@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"google.golang.org/grpc/codes"
-
 	"example.com/backend/internal/platform/bearerhttp"
 	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/delegation/unary"
@@ -32,7 +30,13 @@ type server struct {
 }
 
 func routes(target *unary.Target[shipmentsv1.ShipmentServiceClient], maxBytes int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
-	s := server{target: target, maxBytes: min(maxBytes, 4096), reads: unary.Policy("shipments.read"), writes: unary.Policy("shipments.read", "shipments.write")}
+	s := server{
+		target: target, maxBytes: min(maxBytes, 4096),
+		reads: unary.Policy("shipments.read"),
+		writes: unary.Rejections{
+			FailedPrecondition: web.IdempotencyPayloadMismatch,
+		}.Policy("shipments.read", "shipments.write"),
+	}
 	routes := api.ServerInterfaceWrapper{Handler: &s, ErrorHandlerFunc: web.BindingError}
 	return routes.Register, map[string]web.RoutePolicy{
 		api.OperationCreateShipment: s.writes.Route(),
@@ -41,31 +45,19 @@ func routes(target *unary.Target[shipmentsv1.ShipmentServiceClient], maxBytes in
 }
 
 func (s *server) CreateShipment(w http.ResponseWriter, r *http.Request, p api.CreateShipmentParams) {
-	scopes, key, ok := httpcommand.Begin(s.writes, w, r, p.IdempotencyKey)
-	if !ok {
-		return
-	}
-	var req api.CreateShipmentJSONRequestBody
-	if !web.Decode(w, r, s.maxBytes, &req) {
-		return
-	}
+	httpcommand.RunJSON(s.writes, w, r, p.IdempotencyKey, s.maxBytes, s.create, writeCreated)
+}
+
+func (s *server) create(ctx context.Context, scopes []string, key string, req api.CreateShipmentJSONRequestBody) (*shipmentsv1.CreateShipmentResponse, error) {
 	if req.Description == "" {
-		web.Problem(w, http.StatusBadRequest)
-		return
+		return nil, web.StatusError(http.StatusBadRequest)
 	}
-	reply, err := unary.Write(r.Context(), s.target, scopes, shipmentsv1.ShipmentServiceClient.CreateShipment, &shipmentsv1.CreateShipmentRequest{RequestKey: key, Description: req.Description})
-	if err != nil {
-		if unary.RPCStageCode(r.Context(), err) == codes.FailedPrecondition {
-			web.IdempotencyPayloadMismatch(w)
-			return
-		}
-		unary.WriteProblem(w, r, err)
-		return
-	}
-	if !strict.ValidUUID(reply.GetId()) {
-		web.OutcomeUnknown(w)
-		return
-	}
+	return unary.Write(ctx, s.target, scopes, shipmentsv1.ShipmentServiceClient.CreateShipment,
+		&shipmentsv1.CreateShipmentRequest{RequestKey: key, Description: req.Description},
+		func(reply *shipmentsv1.CreateShipmentResponse) bool { return strict.ValidUUID(reply.GetId()) })
+}
+
+func writeCreated(w http.ResponseWriter, reply *shipmentsv1.CreateShipmentResponse) {
 	w.Header().Set("Location", "/v1/shipments/"+reply.GetId())
 	web.JSON(w, http.StatusCreated, api.Created{ID: reply.GetId()})
 }
@@ -80,13 +72,13 @@ func (s *server) GetShipment(w http.ResponseWriter, r *http.Request, id string) 
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	reply, err := unary.Read(r.Context(), s.target, scopes, shipmentsv1.ShipmentServiceClient.GetShipment, &shipmentsv1.GetShipmentRequest{Id: id})
+	reply, err := unary.Read(r.Context(), s.target, scopes, shipmentsv1.ShipmentServiceClient.GetShipment,
+		&shipmentsv1.GetShipmentRequest{Id: id},
+		func(reply *shipmentsv1.GetShipmentResponse) bool {
+			return reply.GetId() == id && reply.GetDescription() != ""
+		})
 	if err != nil {
-		unary.WriteProblem(w, r, err)
-		return
-	}
-	if reply.GetId() != id || reply.GetDescription() == "" {
-		web.Problem(w, http.StatusBadGateway)
+		s.reads.Problem(r.Context(), w, err)
 		return
 	}
 	web.JSON(w, http.StatusOK, api.Shipment{ID: reply.GetId(), Description: reply.GetDescription()})

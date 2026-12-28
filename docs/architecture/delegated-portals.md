@@ -30,7 +30,7 @@ Use short-lived access tokens. A new exchange can fail after logout while an alr
 
 ## Preserve recovery evidence
 
-The owner checks current access before returning a stored result or a payload conflict. The portal validates a successful reply and translates only those conflicts the method defines. Treat a missing or unusable write confirmation as an unknown outcome unless the owner supplies reliable evidence of refusal. An invalid read reply is a separate failure.
+The owner checks current access before returning a stored result or a payload conflict. Supply the portal's success criteria with the typed call. Declare the meaning of an already-existing resource or a failed precondition only on operations that promise that rejection. For example, a reservation can reject a room conflict separately from a key bound to a different request. An unspecified precondition failure leaves a write uncertain. The standard command policy preserves that uncertainty through the HTTP response. A missing or unusable write confirmation also leaves the outcome unknown. An invalid read reply is a separate failure.
 
 Persist the original owner, caller, tenant, request version, parameters, key and recovery deadline before sending. Keep credentials separate. After a lost response, the same authorized caller may recover through another portal or a direct route only while the original guarantees hold. Stop automatic retries on an unknown version, uncertain receipt history, revoked access, or inconsistent response. Retain the stop decision across restarts. A previously verified resource link remains useful after the command replay window closes.
 

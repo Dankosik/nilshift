@@ -296,7 +296,7 @@ func (e *bookingDelegationEnv) startObservedRPC(t *testing.T, observe grpc.Unary
 	t.Cleanup(trust.Close)
 	e.rpcAddr, e.rpcProc = bookingFreeAddr(t), nil
 	c := bookingRPCConfig(e.dir, e.rpcAddr)
-	guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: c.Audience, Peers: c.Peers})
+	guard, err := delegation.NewServer(trust, c.Delegation())
 	check(t, err)
 	server, err := peer.NewTLSServer(c.Server, c.TLS, guard.AllowedPeers(), func(g *grpc.Server) {
 		bookingv1.RegisterBookingServiceServer(g, handler)

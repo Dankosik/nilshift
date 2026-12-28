@@ -31,6 +31,7 @@ type Options struct {
 	Name      string
 	Writes    postgres.WriteBudget
 	Peers     map[string]delegation.PeerPolicy
+	Scopes    map[string][]string
 	Preflight pgpeer.Check
 }
 
@@ -61,7 +62,7 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 		if err != nil {
 			return nil, err
 		}
-		guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: cfg.Audience, Peers: opts.Peers})
+		guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: cfg.Audience, Peers: opts.Peers, Scopes: opts.Scopes})
 		if err != nil {
 			return nil, err
 		}
