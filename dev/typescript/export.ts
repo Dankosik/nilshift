@@ -4,7 +4,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import createClient from "openapi-fetch";
 import type { components, paths } from "./tickets.js";
-import { nextAction } from "./idempotency.ts";
+import { nextAction, replayTimeLeft } from "./idempotency.ts";
 
 type Intent = {
   version: 1;
@@ -28,12 +28,6 @@ function replace(path: string, value: string | Uint8Array) {
 function uuid(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
     && value !== "00000000-0000-0000-0000-000000000000";
-}
-
-function canReplay(intent: Intent, now: number) {
-  return intent.location === undefined && Number.isSafeInteger(intent.first_send) &&
-    Number.isSafeInteger(intent.replay_until) && intent.first_send <= now &&
-    now < intent.replay_until && intent.replay_until <= intent.first_send + replayWindow;
 }
 
 async function run() {
@@ -91,7 +85,8 @@ async function run() {
   let rechecked = false;
   while (!signal.aborted && performance.now() < end) {
     const now = Date.now();
-    if (intent.decision === "awaiting" && !canReplay(intent, now)) return stop();
+    if (intent.decision === "awaiting" && (intent.location !== undefined ||
+        !replayTimeLeft({ firstSend: intent.first_send, deadline: intent.replay_until }, replayWindow, now))) return stop();
     if (intent.retry_at !== undefined) {
       if (!Number.isSafeInteger(intent.retry_at)) return stop();
       const until = intent.decision === "awaiting" ? Math.min(intent.retry_at, intent.replay_until) : intent.retry_at;

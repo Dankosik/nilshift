@@ -121,19 +121,16 @@ func TestJSONRequiresExplicitComparisonAndCompleteCallbacks(t *testing.T) {
 		PrincipalID: "20000000-0000-4000-8000-000000000001",
 		Key:         "30000000-0000-4000-8000-000000000001",
 	}
-	for _, missing := range []string{"plan", "apply", "verify"} {
-		plan := func(context.Context, pgx.Tx) (int, error) { return 7, nil }
+	for _, missing := range []string{"apply", "verify"} {
 		apply := func(context.Context, pgx.Tx, int) error { return nil }
 		verify := func(context.Context, idempotency.RowQuerier, int, int) error { return nil }
 		switch missing {
-		case "plan":
-			plan = nil
 		case "apply":
 			apply = nil
 		case "verify":
 			verify = nil
 		}
-		got, outcome, err := op.Run(t.Context(), postgres.Operation{}, scope, 3, plan, apply, verify)
+		got, outcome, err := op.Run(t.Context(), postgres.Operation{}, scope, 3, 7, apply, verify)
 		if !errors.Is(err, command.ErrInvalid) || got != 0 || outcome != "" {
 			t.Errorf("missing %s returned %d %q %v", missing, got, outcome, err)
 		}
@@ -152,7 +149,7 @@ func TestJSONClassifiesErrorsUsingObservation(t *testing.T) {
 		t.Run(tc.want, func(t *testing.T) {
 			reader := oteltest.RecordMetrics(t)
 			op := command.JSON[int, int]{Operation: "museum.rename", Observation: tc.observation}
-			got, outcome, err := op.Run(t.Context(), postgres.Operation{}, idempotency.Scope{}, 3, nil, nil, nil)
+			got, outcome, err := op.Run(t.Context(), postgres.Operation{}, idempotency.Scope{}, 3, 7, nil, nil)
 			if !errors.Is(err, command.ErrInvalid) || got != 0 || outcome != "" {
 				t.Fatalf("invalid command returned %d %q %v", got, outcome, err)
 			}
