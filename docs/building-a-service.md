@@ -388,7 +388,7 @@ Use workers for execution and real brokers for redelivery. Verify production ing
 3. **Upgrade and repeat.** Run `cluster.Migration(t, currentService, owner).CombinedOutput()` twice with the new service directory. Require success with the expected migration count, then `applied=0`. After each run verify the expanded schema and confirm that the decision and pending job are unchanged.
 4. **Replay and execute.** Retry the same key and input through the new API before and after running the new worker. Expect the original reply and a single job. Verify the business effect directly. For a delivery bonus, check one credit for the right shipment, courier and amount.
 
-Try this from a clean nilshift checkout with Go, just and local Docker. The copied museum service saves a title change before schema expansion. Its editor stays live across both migration runs. The upgraded worker must send one notice to the curator through a local HTTPS receiver.
+Try this from a clean nilshift checkout with Go, just and local Docker. The previous museum API saves a title change and stops. After migration, a separately built API enforces a new replay permission. It must refuse recovery when access is revoked and return the original decision when access is restored. The upgraded worker must send one notice to the curator through a local HTTPS receiver.
 
 ```sh
 go mod download
