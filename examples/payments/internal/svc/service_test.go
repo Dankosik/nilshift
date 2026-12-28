@@ -24,6 +24,12 @@ func TestStartRequestOmitsPaymentTokenFromLogs(t *testing.T) {
 func TestCheckAccessPreservesContextErrors(t *testing.T) {
 	t.Parallel()
 
+	if err := (*svc.Service)(nil).CheckSchema(t.Context()); !errors.Is(err, svc.ErrDependencyUnavailable) {
+		t.Fatalf("nil Service.CheckSchema = %v, want ErrDependencyUnavailable", err)
+	}
+	if err := (&svc.Service{}).CheckSchema(t.Context()); !errors.Is(err, svc.ErrDependencyUnavailable) {
+		t.Fatalf("zero Service.CheckSchema = %v, want ErrDependencyUnavailable", err)
+	}
 	if err := (*svc.Service)(nil).CheckAccess(t.Context()); !errors.Is(err, svc.ErrDependencyUnavailable) {
 		t.Fatalf("nil Service.CheckAccess = %v, want ErrDependencyUnavailable", err)
 	}

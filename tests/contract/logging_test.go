@@ -9,6 +9,7 @@ import (
 
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/mail/resend"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/service"
@@ -19,6 +20,7 @@ func TestCredentialValuesInStructuredLogs(t *testing.T) {
 	var buf bytes.Buffer
 	logger := service.NewLogger(&buf).With(slog.Any("config", browser.Config{ClientSecret: canary}))
 	logger.InfoContext(t.Context(), "processing",
+		slog.Any("mailer", resend.Config{ReplyTo: canary}),
 		slog.Any("login", identity.IDBinding{Nonce: canary, AccessToken: canary}),
 		slog.Group("payment",
 			slog.Any("spec", payenqueue.Spec{PaymentToken: canary}),
@@ -31,6 +33,7 @@ func TestCredentialValuesInStructuredLogs(t *testing.T) {
 	}
 	var record struct {
 		Config  string `json:"config"`
+		Mailer  string `json:"mailer"`
 		Login   string `json:"login"`
 		Payment struct {
 			Spec    string `json:"spec"`
@@ -41,7 +44,7 @@ func TestCredentialValuesInStructuredLogs(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
 		t.Fatal(err)
 	}
-	if record.Config != "[redacted]" || record.Login != "[redacted]" ||
+	if record.Config != "[redacted]" || record.Mailer != "[redacted]" || record.Login != "[redacted]" ||
 		record.Payment.Spec != "[redacted]" || record.Payment.Charge != "[redacted]" ||
 		record.Payment.Outcome != "accepted" {
 		t.Fatalf("unexpected credential event: %+v", record)

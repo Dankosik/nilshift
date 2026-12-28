@@ -25,6 +25,17 @@ func Local(life *proc.Scope, c service.LocalConfig, name string, target service.
 	return conn, nil
 }
 
+func RequiredLocal(life *proc.Scope, c service.LocalConfig, name string, target service.Peer) (*grpc.ClientConn, error) {
+	conn, err := Local(life, c, name, target)
+	if err != nil {
+		return nil, err
+	}
+	if err := life.Require(Health(conn)); err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
 var ErrUnavailable = errors.New("peer_unavailable")
 
 func Health(conn *grpc.ClientConn) func(context.Context) error {

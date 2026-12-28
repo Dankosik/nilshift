@@ -165,9 +165,9 @@ const paymentSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
 		)`
 
-func (s *Service) CheckStartup(ctx context.Context) error {
-	if err := s.CheckAccess(ctx); err != nil {
-		return err
+func (s *Service) CheckSchema(ctx context.Context) error {
+	if s == nil || s.Pool == nil {
+		return ErrDependencyUnavailable
 	}
 	start := time.Now()
 	err := postgres.CheckAccess(ctx, s.Pool, paymentSchemaSQL)

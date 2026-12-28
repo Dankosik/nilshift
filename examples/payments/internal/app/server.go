@@ -11,6 +11,7 @@ import (
 	"example.com/backend/examples/payments/internal/svc"
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/pgapi"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
@@ -29,9 +30,6 @@ var ErrConfig = configerr.New("payments")
 func (c Config) Validate() error {
 	if err := c.LocalConfig.Validate(); err != nil {
 		return err
-	}
-	if svc.Writes().ValidateTimeout(c.TimeoutMillis) != nil {
-		return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
 	}
 	if !strict.ValidUUID(c.TenantID) {
 		return ErrConfig.Field("TenantID", configerr.Invalid)
@@ -61,15 +59,32 @@ func register(mux *http.ServeMux, c service.LocalConfig, paymentSvc *svc.Service
 	})
 }
 
+func profile(owner string) pgapi.Profile {
+	return pgapi.Profile{
+		Owner: owner, ServiceName: owner + "-api", StartupTimeout: 10 * time.Second,
+		Role: pgapi.App, Writes: []postgres.WriteBudget{svc.Writes()},
+	}
+}
+
 func Main() {
-	pgapi.Command(paymentstate.Owner, func(ctx context.Context, c Config) error { return run(ctx, c, "") })
+	pgapi.MainLocal(profile(paymentstate.Owner), "", mount)
 }
 
 func Run(ctx context.Context, c Config) error {
-	if err := c.Validate(); err != nil {
-		return configerr.Validation(err)
+	return pgapi.RunLocal(ctx, profile(paymentstate.Owner), c, mount)
+}
+
+func mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (pgapi.Checks, error) {
+	s, err := svc.New(pool)
+	if err != nil {
+		return pgapi.Checks{}, err
 	}
-	return run(ctx, c, "")
+	return c.routes(mux, s), nil
+}
+
+func (c Config) routes(mux *http.ServeMux, s *svc.Service) pgapi.Checks {
+	register(mux, c.LocalConfig.LocalConfig, s, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
+	return pgapi.Checks{Schema: s.CheckSchema, Access: s.CheckAccess}
 }
 
 type StripeConfig struct {
@@ -77,34 +92,22 @@ type StripeConfig struct {
 	AccountID string `yaml:"AccountID"`
 }
 
-func MainStripe() {
-	pgapi.Command(paymentstate.StripeOwner, func(ctx context.Context, c StripeConfig) error {
-		if c.AccountID == "" {
-			return ErrConfig.Field("AccountID", configerr.Required)
-		}
-		return run(ctx, c.Config, c.AccountID)
-	})
+func (c StripeConfig) Validate() error {
+	if err := c.Config.Validate(); err != nil {
+		return err
+	}
+	if c.AccountID == "" {
+		return ErrConfig.Field("AccountID", configerr.Required)
+	}
+	return nil
 }
 
-func run(ctx context.Context, c Config, accountID string) error {
-	owner, newService := paymentstate.Owner, svc.New
-	if accountID != "" {
-		owner = paymentstate.StripeOwner
-		newService = func(pool *pgxpool.Pool) (*svc.Service, error) {
-			return svc.NewStripe(pool, accountID)
-		}
-	}
-	return pgapi.RunLocal(ctx, pgapi.Profile{
-		Owner: owner, ServiceName: owner + "-api", StartupTimeout: 10 * time.Second, Role: pgapi.App,
-	}, c.LocalConfig, func(startup context.Context, mux *http.ServeMux, pool *pgxpool.Pool, local pgapi.LocalConfig, _ *proc.Scope) (func(context.Context) error, error) {
-		paymentSvc, err := newService(pool)
+func MainStripe() {
+	pgapi.MainLocal(profile(paymentstate.StripeOwner), "", func(mux *http.ServeMux, pool *pgxpool.Pool, c StripeConfig, _ *proc.Scope) (pgapi.Checks, error) {
+		s, err := svc.NewStripe(pool, c.AccountID)
 		if err != nil {
-			return nil, err
+			return pgapi.Checks{}, err
 		}
-		if err := paymentSvc.CheckStartup(startup); err != nil {
-			return nil, err
-		}
-		register(mux, local.LocalConfig, paymentSvc, svc.Actor{TenantID: c.TenantID, PrincipalID: c.PrincipalID})
-		return paymentSvc.CheckAccess, nil
+		return c.routes(mux, s), nil
 	})
 }
