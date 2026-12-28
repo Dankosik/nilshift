@@ -63,11 +63,13 @@ func TestRunJSON(t *testing.T) {
 					t.Fatalf("registered refused pattern %s", pattern)
 				}
 			}()
-			web.MustProtect(mux, func(register web.RegisterRoute) { register("POST /write", "write", write.Scopes, next) }, map[string]web.RoutePolicy{"write": incomplete.Route()})
+			web.MustProtect(mux, func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("POST /write", "write", write.Scopes, next)
+			}, map[string]web.RoutePolicy{"write": incomplete.Route()})
 		})
 	}
 	mux := http.NewServeMux()
-	web.MustProtect(mux, func(register web.RegisterRoute) {
+	web.MustProtect(mux, func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /write", "write", write.Scopes, next)
 		register("POST /other", "other", write.Scopes, next)
 	}, map[string]web.RoutePolicy{"write": write.Route(), "other": other.Route()})
@@ -104,7 +106,7 @@ func TestBodylessCommand(t *testing.T) {
 	}
 	const key = "30000000-0000-4000-8000-0000000000ab"
 	mux := http.NewServeMux()
-	web.MustProtect(mux, func(handle web.RegisterRoute) {
+	web.MustProtect(mux, func(handle web.RegisterRoute, _ web.BindingErrorHandler) {
 		handle("POST /action", "action", policy.Scopes, func(w http.ResponseWriter, r *http.Request) {
 			httpcommand.RunNoBody(&policy, w, r, r.Header.Get("Idempotency-Key"), func(_ context.Context, actor int, id string) (string, error) {
 				calls++

@@ -25,6 +25,7 @@ import (
 func Options() delegatedrpc.Options {
 	return delegatedrpc.Options{
 		Name: "shipments", Writes: postgres.DefaultWriteBudget(),
+		Preflight: command.CheckSchema,
 		Peers: map[string]delegation.PeerPolicy{
 			"portal.test": {
 				ClientID: "shipments-portal", CheckHealth: true,

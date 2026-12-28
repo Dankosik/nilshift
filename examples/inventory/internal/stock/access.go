@@ -71,8 +71,7 @@ func (s Store) Ready(ctx context.Context) bool {
 
 func (s Store) checkAccess(ctx context.Context) error {
 	start := time.Now()
-	err := postgres.CheckAccess(ctx, s.DB, `SELECT `+postgres.WritableSQL+`
-		AND NOT EXISTS (`+accessProjectionSQL+`)
+	err := postgres.CheckWriteAccess(ctx, s.DB, `NOT EXISTS (`+accessProjectionSQL+`)
 		AND has_column_privilege('app.stock_item', 'available', 'UPDATE')
 		AND has_column_privilege('app.stock_reservation', 'tenant_id', 'INSERT')
 		AND has_column_privilege('app.stock_reservation', 'reservation_id', 'INSERT')

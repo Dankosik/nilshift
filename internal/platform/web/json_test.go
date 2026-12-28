@@ -53,6 +53,11 @@ func TestProblem(t *testing.T) {
 			checkProblem(t, w, status, code)
 		}
 	}
+	for _, err := range []error{web.ErrInvalidCursor, fmt.Errorf("private-marker: %w", web.ErrInvalidCursor)} {
+		w := httptest.NewRecorder()
+		web.Error(w, err)
+		checkProblem(t, w, 400, "invalid_cursor")
+	}
 	for _, err := range []error{errors.New("private-marker"), web.StatusError(http.StatusTeapot)} {
 		w := httptest.NewRecorder()
 		web.Error(w, err)

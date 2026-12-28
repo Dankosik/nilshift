@@ -144,6 +144,35 @@ func stageProtoWorkspace(t *testing.T) string {
 	return root
 }
 
+func TestProductHTTPContract(t *testing.T) {
+	installFakeTools(t, "")
+	root := t.TempDir()
+	writeWorkspaceFile(t, root, "go.mod", "module example.com/product\n")
+	product := "services/orders/api"
+	writeWorkspaceFile(t, root, product+"/openapi.yaml", "openapi: 3.0.3\n")
+	writeWorkspaceFile(t, root, product+"/oapi-codegen.yaml", "package: api\noutput: ../internal/api/api.gen.go\n")
+	check := []string{"check", "http", product}
+	before := snapshotDir(t, root)
+	if err := run(t.Context(), root, []string{"check", "http"}); err == nil {
+		t.Fatal("check succeeded without discovering any contracts")
+	}
+	if err := run(t.Context(), root, check); err == nil || !strings.Contains(err.Error(), "services/orders/internal/api/api.gen.go") {
+		t.Fatalf("expected missing product bindings, got %v", err)
+	}
+	assertSnapshotEqual(t, snapshotDir(t, root), before)
+	if err := run(t.Context(), root, []string{"generate", "http", product}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), root, check); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"missing/api", "../api", "services/orders", ""} {
+		if err := run(t.Context(), root, []string{"check", "http", invalid}); err == nil {
+			t.Errorf("accepted contract %q", invalid)
+		}
+	}
+}
+
 func TestOpenAPIDetectsStaleWithoutMutatingAndGenerates(t *testing.T) {
 	installFakeTools(t, "")
 	root, bindingPath := stageHTTPWorkspace(t)

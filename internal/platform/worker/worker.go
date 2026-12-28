@@ -225,6 +225,9 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 	if err == nil {
 		err = resources.CheckAccess(startup)
 	}
+	if err == nil && borrowed == nil && opts.CheckAccess == nil {
+		err = proc.CheckStartup(startup, p.pool.Ping(startup))
+	}
 	if err != nil {
 		if borrowed != nil {
 			return proc.CheckStartup(startup, err)
