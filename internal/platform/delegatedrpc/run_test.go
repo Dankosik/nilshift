@@ -17,6 +17,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry"
 )
 
 func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
@@ -56,6 +57,11 @@ func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
 		t.Fatalf("missing audience: %v", err)
 	}
 	cfg.Audience = "shipping"
+	cfg.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "invalid"}
+	if err := run(); !errors.Is(err, telemetry.ErrConfig) {
+		t.Fatalf("invalid telemetry must fail before database: %v", err)
+	}
+	cfg.Telemetry = nil
 	if err := run(); !errors.Is(err, postgres.ErrConfig) {
 		t.Fatalf("valid local policy must reach database validation: %v", err)
 	}

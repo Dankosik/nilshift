@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -69,6 +70,8 @@ type Access struct {
 	Scope     string
 	ExpiresAt time.Time
 }
+
+func (Access) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func ValidScope(scope string) bool {
 	for _, ch := range scope {

@@ -18,6 +18,8 @@ type Principal struct {
 	SID     string
 }
 
+func (Principal) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
 type IDBinding struct {
 	ClientID    string
 	Nonce       string

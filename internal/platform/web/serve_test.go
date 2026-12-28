@@ -2,7 +2,6 @@ package web
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -10,7 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"log/slog"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -23,24 +22,8 @@ import (
 	"time"
 
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
-
-type syncServeLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncServeLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncServeLogBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
 
 func writeTestCertPair(t *testing.T, dir, name string, notBefore, notAfter time.Time, eku []x509.ExtKeyUsage) (TLS, *x509.CertPool) {
 	t.Helper()
@@ -227,10 +210,7 @@ func TestProtectedTLSAndTransportLogBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logs := &syncServeLogBuffer{}
-	prevLogger := slog.Default()
-	slog.SetDefault(service.NewLogger(logs))
-	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+	logs := oteltest.CaptureLogs(t)
 
 	srv, err := NewWithAuth(t.Context(), service.Server{
 		ListenOn:           "127.0.0.1:8443",
@@ -412,9 +392,7 @@ func TestServePreCanceledDoesNotOpenPort(t *testing.T) {
 }
 
 func TestServeGracefulDrainAndIndependentInstances(t *testing.T) {
-	prevLogger := slog.Default()
-	slog.SetDefault(service.NewLogger(&syncServeLogBuffer{}))
-	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+	oteltest.SetLogOutput(t, io.Discard)
 
 	addrA := freeLocalAddr(t)
 	addrB := freeLocalAddr(t)
@@ -591,9 +569,7 @@ func TestListenerFailureStopsWorker(t *testing.T) {
 }
 
 func TestServeBoundReturnsErrServeOnStuckHandler(t *testing.T) {
-	prevLogger := slog.Default()
-	slog.SetDefault(service.NewLogger(&syncServeLogBuffer{}))
-	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+	oteltest.SetLogOutput(t, io.Discard)
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -654,10 +630,7 @@ func TestServeBoundReturnsErrServeOnStuckHandler(t *testing.T) {
 }
 
 func TestServeLogsProcessRuntimeOnlyAfterBind(t *testing.T) {
-	logs := &syncServeLogBuffer{}
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(logs))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	logs := oteltest.CaptureLogs(t)
 
 	occupied, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

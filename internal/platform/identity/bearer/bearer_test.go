@@ -2,7 +2,6 @@ package identity_test
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -26,38 +25,6 @@ import (
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 )
-
-type syncLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncLogBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-func (b *syncLogBuffer) Reset() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.buf.Reset()
-}
-
-func captureLogs(t testing.TB) *syncLogBuffer {
-	t.Helper()
-	buf := &syncLogBuffer{}
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(buf))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return buf
-}
 
 type bearerIssuer struct {
 	*bearertest.Issuer
@@ -537,14 +504,18 @@ func TestBearerTelemetry(t *testing.T) {
 	trust := issuer.Trust(t)
 	api := mountBearer(t, trust, "a")
 	recorder := oteltest.RecordSpans(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	var nilTrust *identity.Trust
 	slog.Info("trust_check",
+		slog.Any("access", identity.Access{Subject: "private-subject", SID: "private-session"}),
+		slog.Any("principal", identity.Principal{Subject: "private-subject", SID: "private-session"}),
 		slog.Any("trust", trust),
 		slog.Any("nil_trust", nilTrust),
 		slog.Any("source", identity.TrustSource{Issuer: issuer.URL, CAFile: "/private/ca.pem"}),
 	)
-	if !strings.Contains(logs.String(), `"trust":"[redacted]"`) ||
+	if !strings.Contains(logs.String(), `"access":"[redacted]"`) ||
+		!strings.Contains(logs.String(), `"principal":"[redacted]"`) || strings.Contains(logs.String(), "private-") ||
+		!strings.Contains(logs.String(), `"trust":"[redacted]"`) ||
 		!strings.Contains(logs.String(), `"nil_trust":"[redacted]"`) ||
 		!strings.Contains(logs.String(), `"source":"[redacted]"`) ||
 		strings.Contains(logs.String(), "/private/ca.pem") {
@@ -650,7 +621,7 @@ func TestBearerDiscoveryUnavailableTelemetry(t *testing.T) {
 	const providerBody = "private-discovery-response"
 	reader := oteltest.RecordMetrics(t)
 	recorder := oteltest.RecordSpans(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	issuer := newBearerIssuer(t)
 	var discoveryRequests atomic.Int32
 	issuer.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
