@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"math"
 	"net/http"
@@ -45,6 +46,9 @@ var (
 	}
 )
 
+//go:embed replay.sql
+var replayAccess string
+
 func (h *editor) rename(ctx context.Context, actor identity.Access, key string, i intent) (saved, error) {
 	if !i.valid() {
 		return saved{}, web.StatusError(http.StatusBadRequest)
@@ -83,9 +87,8 @@ func (h *editor) rename(ctx context.Context, actor identity.Access, key string, 
 			return idempotency.ErrUnresolved
 		}
 		var allowed bool
-		err := q.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.editors e JOIN app.titles requested USING (museum) JOIN app.titles original USING (museum)
-  WHERE e.museum=$1 AND editor=$2 AND issuer=$3 AND subject=$4 AND requested.exhibition=$5 AND requested.locale=$6
-  AND original.exhibition=$7 AND original.locale=$8)`, op.TenantID, op.PrincipalID, actor.Issuer, actor.Subject, i.Exhibition, i.Locale, old.Exhibition, old.Locale).Scan(&allowed)
+		err := q.QueryRow(ctx, replayAccess, op.TenantID, op.PrincipalID, actor.Issuer, actor.Subject,
+			i.Exhibition, i.Locale, old.Exhibition, old.Locale).Scan(&allowed)
 		if err != nil {
 			return err
 		}

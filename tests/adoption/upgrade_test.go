@@ -16,10 +16,98 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgerrcode"
+
+	"example.com/backend/tests/fixtures/pgtest"
+	"example.com/backend/tests/fixtures/probe"
 )
+
+func TestMuseumUpgrade(t *testing.T) {
+	previous, bin := copyMuseum(t, "editor"), t.TempDir()
+	m := prepareMuseum(t, previous, bin)
+	startEditor := func(dir, name string) (string, *probe.Process) {
+		t.Helper()
+		run(t, dir, "go", "build", "-mod=readonly", "-o", bin+"/"+name, "./editor")
+		return m.start(t, dir, name, m.editorConfig(t, m.db.Config("museum_app")))
+	}
+	key := uuid.NewV7().String()
+	rename := func(base string) probe.HTTPResult {
+		return m.send(t.Context(), base+renamePath, m.token, key, `{"revision":1,"title":"Glass"}`)
+	}
+
+	previousURL, old := startEditor(previous, "previous-editor")
+	decision := rename(previousURL)
+	m.expect(t, decision, 200, "")
+	stopHostProc(t, old, "previous-editor", probe.Marker, m.token)
+	pending := m.snapshot(t, 1, "Glass")
+	var deliveryID string
+	var jobID int64
+	check(t, m.admin.QueryRow(t.Context(), `SELECT d.delivery_id, j.id FROM app.request_receipt r
+		JOIN app.mail_deliveries d ON d.delivery_key='rename:'||(r.response->>'change')
+		JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
+		WHERE r.idempotency_key=$1 AND r.response=($2::jsonb - 'href') AND r.response->>'revision'='2'`,
+		key, decision.Body).Scan(&deliveryID, &jobID))
+
+	current := t.TempDir()
+	check(t, os.CopyFS(current, os.DirFS(previous)))
+	check(t, os.CopyFS(current+"/cmd/migrate", os.DirFS("testdata/museum-upgrade/cmd/migrate")))
+	write(t, current+"/editor/replay.sql", read(t, "testdata/museum-upgrade/editor/replay.sql"))
+	for _, want := range []string{"applied=1", "applied=0"} {
+		m.migrate(t, current, want)
+		var allowed bool
+		check(t, m.admin.QueryRow(t.Context(), "SELECT can_replay FROM app.editors").Scan(&allowed))
+		if !allowed || m.snapshot(t, 1, "Glass") != pending {
+			t.Fatalf("%s: expected replay access with the original decision and pending mail", want)
+		}
+	}
+
+	currentURL, editor := startEditor(current, "current-editor")
+	m.exec(t, "UPDATE app.editors SET can_replay=false")
+	m.expect(t, rename(currentURL), 403, "forbidden")
+	if m.snapshot(t, 1, "Glass") != pending {
+		t.Fatal("denied replay changed the decision or pending mail")
+	}
+	m.exec(t, "UPDATE app.editors SET can_replay=true")
+	replay := func() {
+		t.Helper()
+		reply := rename(currentURL)
+		m.expect(t, reply, 200, "")
+		if !bytes.Equal(reply.Body, decision.Body) {
+			t.Fatal("new editor changed the original reply")
+		}
+	}
+	replay()
+	if m.snapshot(t, 1, "Glass") != pending {
+		t.Fatal("replay changed the decision or pending mail")
+	}
+
+	run(t, current, "go", "build", "-mod=readonly", "-o", bin+"/mail", "./cmd/mail")
+	provider := startAdoptedResendStub(t)
+	worker := startAdopted(t, current, bin, "mail", hostProcConfig{}, map[string]any{
+		"Postgres": m.db.Config("museum_worker"), "MaxWorkers": 1, "Mail": provider.config("museum@museum.test"),
+	})
+	pgtest.AwaitSQLWhileRunning(t, m.admin, worker, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS (
+		SELECT FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
+		WHERE d.delivery_id=$1 AND j.id=$2 AND d.status='sent' AND j.state='completed')`, deliveryID, jobID)
+	stopHostProc(t, worker, "mail", provider.apiKey, "curator@museum.test")
+	replay()
+	stopHostProc(t, editor, "current-editor", probe.Marker, m.token)
+	var intact bool
+	check(t, m.admin.QueryRow(t.Context(), `SELECT (SELECT idempotency_key=$1 FROM app.request_receipt)
+		AND (SELECT delivery_id=$2 AND status='sent' FROM app.mail_deliveries)
+		AND (SELECT id=$3 AND state='completed' FROM app.river_job)`, key, deliveryID, jobID).Scan(&intact))
+	if !intact {
+		t.Fatal("replay replaced the original receipt, delivery or job")
+	}
+	message, found, count := provider.byKey(deliveryID)
+	if !found || count != 1 || message.calls != 1 || !slices.Equal(message.To, []string{"curator@museum.test"}) ||
+		!strings.Contains(message.Text, exhibitID) {
+		t.Fatal("expected one notice to the curator for the renamed exhibition")
+	}
+}
 
 func (l *lab) commit(t *testing.T) string {
 	t.Helper()
