@@ -218,10 +218,9 @@ func newBookingPortal(t *testing.T, dir, issuer, listen, target string, observed
 		},
 	}
 	cfg := bearerhttp.Config{
-		Trust:   identity.TrustSource{Issuer: issuer, CAFile: filepath.Join(dir, "oidc-ca.pem")},
-		Server:  srvCfg,
-		TLS:     web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
-		Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
+		Server:   srvCfg,
+		TLS:      web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
+		Identity: identity.BearerConfig{TrustSource: identity.TrustSource{Issuer: issuer, CAFile: filepath.Join(dir, "oidc-ca.pem")}, Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"}},
 	}
 	profile := bookingportal.Profile()
 	profile.NewClient = newClient

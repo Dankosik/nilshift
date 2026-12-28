@@ -8,7 +8,7 @@ import (
 )
 
 func DeclareJobsAndScheduleReconciliation(r *jobs.Registry) *jobs.Registry {
-	jobs.DeclareKind[payenqueue.StripeArgs](r, payenqueue.StripeQueue)
-	jobs.DeclareKind[ingest.Args](r, ingest.Queue)
+	jobs.Declare[payenqueue.StripeArgs](r)
+	jobs.Declare[ingest.Args](r)
 	return payworker.ScheduleReconciliation(r)
 }

@@ -646,11 +646,7 @@ func TestExecuteRedactsStderrAndRejectsInvalidFlagsOrNilHooks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr bytes.Buffer
-			cmd := Command[Config]{
-				Owner:      "orders",
-				ConfigFile: tc.configFile,
-				Assemble:   tc.run,
-			}
+			cmd := StandardCommand("orders", tc.configFile, tc.run)
 			code := cmd.execute(t.Context(), tc.args, &stderr)
 			gotStderr := stderr.String()
 			if code != 1 {

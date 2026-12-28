@@ -8,7 +8,6 @@ import (
 	"github.com/riverqueue/river"
 
 	"example.com/backend/internal/platform/jobs"
-	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/proc"
@@ -44,7 +43,7 @@ func WorkerCommand(plan payworker.SettlementPlan, transport http.RoundTripper) j
 					return nil, err
 				}
 				e := executor{pool: pool, source: source, client: client, record: settle}
-				jobs.Register(r, payenqueue.StripeQueue, count, river.WorkFunc(e.work))
+				jobs.RegisterWorker(r, count, river.WorkFunc(e.work))
 				return maintenance.DeclareJobsAndScheduleReconciliation(r), nil
 			}, nil
 		},
@@ -54,7 +53,7 @@ func WorkerCommand(plan payworker.SettlementPlan, transport http.RoundTripper) j
 func ReconcileCommand(plan payworker.SettlementPlan, transport http.RoundTripper) jobs.Command[ReconcileConfig] {
 	return ReaderCommand(plan, transport, nil, func(r *jobs.Registry, pool *pgxpool.Pool, reader *Reader, settle *payworker.SettlementRecorder, count int) {
 		w := reconciler{pool: pool, source: stripehook.Source{AccountID: reader.AccountID()}, reader: reader, settle: settle}
-		jobs.Register(r, payenqueue.Queue, count, river.WorkFunc(w.work))
+		jobs.RegisterWorker(r, count, river.WorkFunc(w.work))
 	})
 }
 

@@ -211,6 +211,104 @@ func TestBearerRejectsInvalidCredentialsBeforeOperation(t *testing.T) {
 	}
 }
 
+func TestBearerChecksContractScopesBeforeCustomPolicy(t *testing.T) {
+	issuer := bearertest.NewIssuer(t)
+	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
+	auth, err := identity.BearerForRoutes(issuer.Trust(t), profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noop := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	invalidScopePolicy := web.RoutePolicy{Scopes: []string{"read cancel"}, Protect: func(next http.Handler) http.Handler { return next }}
+	err = identity.Protect(http.NewServeMux(), web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+		register("POST /cancel", "cancel", []string{"read cancel"}, noop)
+	}, Policies: map[string]web.RoutePolicy{"cancel": invalidScopePolicy}})
+	if d, ok := configerr.Details(err); !ok || !errors.Is(err, identity.ErrConfig) || d.Field != "Scope" || d.Reason != string(configerr.Invalid) {
+		t.Fatalf("invalid scope = %v, want identity Scope invalid", err)
+	}
+	emptyScopePolicy := web.RoutePolicy{Scopes: []string{""}, Protect: func(next http.Handler) http.Handler { return next }}
+	err = identity.Protect(http.NewServeMux(), web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+		register("POST /cancel", "cancel", []string{""}, noop)
+	}, Policies: map[string]web.RoutePolicy{"cancel": emptyScopePolicy}})
+	if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != "missing_scopes" {
+		t.Fatalf("empty scope = %v, want routes missing_scopes", err)
+	}
+	calls := 0
+	p := web.RoutePolicy{Scopes: []string{"read", "cancel"}, Protect: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; next.ServeHTTP(w, r) })
+	}}
+	mux := http.NewServeMux()
+	err = identity.Protect(mux, web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+		register("POST /cancel", "cancel", []string{"cancel", "read"}, noop)
+	}, Policies: map[string]web.RoutePolicy{"cancel": p}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := httptest.NewRecorder()
+	mux.ServeHTTP(direct, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/cancel", http.NoBody))
+	if direct.Code != http.StatusInternalServerError || calls != 0 || !strings.Contains(direct.Body.String(), `"code":"internal"`) {
+		t.Fatalf("missing caller = %d calls=%d body=%s", direct.Code, calls, direct.Body.String())
+	}
+	for _, tc := range []struct {
+		scopes        []string
+		status, calls int
+	}{
+		{[]string{"read"}, 403, 0}, {[]string{"cancel"}, 403, 0}, {[]string{"cancel", "read"}, 204, 1},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/cancel", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+issuer.AccessToken(t, profile, "alice", tc.scopes...))
+		w := httptest.NewRecorder()
+		auth(mux).ServeHTTP(w, req)
+		if w.Code != tc.status || calls != tc.calls {
+			t.Fatalf("scopes %v: got %d and %d authorizations", tc.scopes, w.Code, calls)
+		}
+		if tc.status == http.StatusForbidden && (!strings.Contains(w.Header().Get("Content-Type"), "application/problem+json") || !strings.Contains(w.Body.String(), `"code":"forbidden"`)) {
+			t.Fatalf("scopes %v: forbidden response = %s %s", tc.scopes, w.Header().Get("Content-Type"), w.Body.String())
+		}
+	}
+}
+
+func TestAccessPolicyUsesVerifiedCaller(t *testing.T) {
+	if identity.AccessPolicy(nil, "read").Route().Protect != nil {
+		t.Fatal("nil problem handler produced usable route policy")
+	}
+	issuer := bearertest.NewIssuer(t)
+	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
+	auth, err := identity.BearerForRoutes(issuer.Trust(t), profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := identity.AccessPolicy(func(_ context.Context, w http.ResponseWriter, err error) {
+		w.Header().Set("X-Problem", "custom")
+		web.Error(w, err)
+	}, "read", "cancel")
+	policy.Scopes[0] = "tampered"
+	handler := auth(policy.Route().Protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller, ok := policy.RequireActor(w, r)
+		if !ok || caller.Subject != "alice" || caller.Issuer != issuer.URL {
+			t.Fatal("wrong actor")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	for _, tc := range []struct {
+		scopes []string
+		status int
+	}{
+		{nil, 403}, {[]string{"read"}, 403}, {[]string{"cancel", "tampered"}, 403}, {[]string{"cancel", "read"}, 204},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+issuer.AccessToken(t, profile, "alice", tc.scopes...))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Fatalf("scopes %v: got %d", tc.scopes, w.Code)
+		}
+		if tc.status == http.StatusForbidden && w.Header().Get("X-Problem") != "custom" {
+			t.Fatalf("scopes %v: custom problem handler bypassed", tc.scopes)
+		}
+	}
+}
+
 func TestBearerRouteScopesBeforeAuthorization(t *testing.T) {
 	issuer := newBearerIssuer(t)
 	auth, err := identity.BearerForRoutes(issuer.Trust(t), identity.Profile{ClientID: "web", Audience: "a"})
@@ -225,13 +323,15 @@ func TestBearerRouteScopesBeforeAuthorization(t *testing.T) {
 	}, func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) })
 	required[1] = "read"
 	mux := http.NewServeMux()
-	web.MustProtect(mux, func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+	if err := identity.Protect(mux, web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /items", "create", []string{"read", "create"}, func(w http.ResponseWriter, r *http.Request) {
 			if subject, ok := policy.RequireActor(w, r); ok && subject == "private-user" {
 				w.WriteHeader(http.StatusCreated)
 			}
 		})
-	}, map[string]web.RoutePolicy{"create": policy.Route()})
+	}, Policies: map[string]web.RoutePolicy{"create": policy.Route()}}); err != nil {
+		t.Fatal(err)
+	}
 	handler := auth(mux)
 	for _, tc := range []struct {
 		scope         string

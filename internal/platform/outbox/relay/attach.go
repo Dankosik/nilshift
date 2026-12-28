@@ -10,7 +10,6 @@ import (
 
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/proc"
 )
 
@@ -42,7 +41,7 @@ func (s Setup) Registry(pool *pgxpool.Pool, publish func(context.Context, string
 		r.Require(func(ctx context.Context) error { return s.CheckAccess(ctx, pool) })
 	}
 	w := &Worker{Pool: pool, Verify: s.Verify, Publish: publish}
-	jobs.Register(r, outbox.Queue, s.MaxWorkers, w)
+	jobs.RegisterWorker(r, s.MaxWorkers, w)
 	if s.Configure != nil {
 		s.Configure(r, w)
 	}

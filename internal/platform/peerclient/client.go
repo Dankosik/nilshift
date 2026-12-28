@@ -84,6 +84,7 @@ func Attach(life *proc.Scope, conn *grpc.ClientConn, requirement Requirement) (*
 	}
 	return conn, nil
 }
+
 var ErrUnavailable = errors.New("peer_unavailable")
 
 func health(conn *grpc.ClientConn) func(context.Context) error {

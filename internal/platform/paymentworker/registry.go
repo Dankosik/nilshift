@@ -64,19 +64,18 @@ func Register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile
 		return p.Settlement.CheckAccess(ctx, pool)
 	})
 	r.SetStopBudget(6*time.Second, 8*time.Second)
-	jobs.Register(r, payenqueue.Queue, maxWorkers, worker)
-	jobs.Register(r, payenqueue.Queue, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
+	jobs.RegisterWorker(r, maxWorkers, worker)
+	jobs.RegisterWorker(r, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
 	p.Settlement.DeclareJobs(r)
 	return DeclareJobsAndScheduleReconciliation(r), nil
 }
 
 func DeclareJobsAndScheduleReconciliation(r *jobs.Registry) *jobs.Registry {
-	jobs.DeclareKind[payenqueue.Args](r, payenqueue.Queue)
+	jobs.Declare[payenqueue.Args](r)
 	return ScheduleReconciliation(r)
 }
 
 func ScheduleReconciliation(r *jobs.Registry) *jobs.Registry {
-	jobs.DeclareKind[payenqueue.ReconcileArgs](r, payenqueue.Queue)
-	jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
+	jobs.Periodic[payenqueue.ReconcileArgs](r, time.Minute)
 	return r
 }

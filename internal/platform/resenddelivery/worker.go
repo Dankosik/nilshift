@@ -54,7 +54,7 @@ func (l Local) prepare(_ context.Context, c Config, life *proc.Scope) (jobs.Asse
 		if err != nil {
 			return nil, err
 		}
-		jobs.Register(r, ingest.Queue, prepared.WorkerCount, &subscriber{pool: pool, tracker: tracker})
+		jobs.RegisterWorker(r, prepared.WorkerCount, &subscriber{pool: pool, tracker: tracker})
 		r.Require(func(check context.Context) error {
 			return jobs.CheckAccessFor(check, pool, "webhook_ingest", "SELECT "+schema.WorkerAccessSQL)
 		})

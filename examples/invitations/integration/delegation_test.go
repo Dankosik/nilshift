@@ -189,10 +189,9 @@ func servePortalChild(t *testing.T) {
 		},
 	}
 	cfg := bearerhttp.Config{
-		Trust:   identity.TrustSource{Issuer: os.Getenv("TEST_DELEG_ISSUER"), CAFile: filepath.Join(dir, "oidc-ca.pem")},
-		Server:  srvCfg,
-		TLS:     web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
-		Profile: identity.Profile{ClientID: "frontend-web", Audience: "portal-api"},
+		Server:   srvCfg,
+		TLS:      web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
+		Identity: identity.BearerConfig{TrustSource: identity.TrustSource{Issuer: os.Getenv("TEST_DELEG_ISSUER"), CAFile: filepath.Join(dir, "oidc-ca.pem")}, Profile: identity.Profile{ClientID: "frontend-web", Audience: "portal-api"}},
 	}
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

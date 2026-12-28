@@ -1,8 +1,6 @@
 package receiver
 
 import (
-	"net/http"
-
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations/internal/access"
@@ -26,10 +24,10 @@ func Prepare(c Config, _ *proc.Scope) (bearerapi.Mount[Config], error) {
 	if err != nil {
 		return nil, err
 	}
-	return func(mux *http.ServeMux, pool *pgxpool.Pool, c Config, scope *proc.Scope) (bearerapi.Checks, error) {
-		checks, err := mailapi.Mount()(mux, pool, c.MailConfig, scope)
+	return func(pool *pgxpool.Pool, c Config, scope *proc.Scope) (bearerapi.API, error) {
+		checks, err := mailapi.Mount()(pool, c.MailConfig, scope)
 		if err != nil {
-			return bearerapi.Checks{}, err
+			return bearerapi.API{}, err
 		}
 		checks.SignedPOST = subscription.SignedPOST(pool, api.ReceiveResendEventPattern, c.MaxBytes, access.Writes().Reserve())
 		return checks, nil

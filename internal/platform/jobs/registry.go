@@ -14,7 +14,35 @@ type binding struct {
 	queue   string
 	decoder reflect.Type
 	aliases []string
+	local   bool
+	add     func(*river.Workers) error
 }
+
+type RoutedArgs interface {
+	river.JobArgs
+	river.JobArgsWithInsertOpts
+}
+
+func RegisterWorker[T RoutedArgs](r *Registry, maxWorkers int, w river.Worker[T]) {
+	var args T
+	Register(r, args.InsertOpts().Queue, maxWorkers, w)
+}
+
+func Declare[T RoutedArgs](r *Registry) {
+	var args T
+	DeclareKind[T](r, args.InsertOpts().Queue)
+}
+
+func Periodic[T RoutedArgs](r *Registry, every time.Duration) {
+	var args T
+	Declare[T](r)
+	RegisterPeriodic[T](r, args.InsertOpts().Queue, every)
+}
+
+type registryError string
+
+func (e registryError) Error() string { return ErrRegistry.Error() + " reason=" + string(e) }
+func (registryError) Unwrap() error   { return ErrRegistry }
 
 type WorkerValidator interface {
 	ValidateWorker() error
@@ -24,19 +52,28 @@ type Registry struct {
 	Connect    func(context.Context) error
 	required   []func(context.Context) error
 	Ready      func(context.Context) bool
-	workers    *river.Workers
 	periodic   []*river.PeriodicJob
 	queues     map[string]river.QueueConfig
 	kinds      map[string]binding
 	checks     []func() error
-	invalid    bool
+	invalid    error
+	budgetSet  bool
 	softStop   time.Duration
 	totalDrain time.Duration
 }
 
+func (r *Registry) fail(reason string) {
+	if r.invalid == nil {
+		r.invalid = registryError(reason)
+	}
+}
+
 func (r *Registry) Require(check func(context.Context) error) {
+	if r == nil {
+		return
+	}
 	if check == nil {
-		r.invalid = true
+		r.fail("missing_access_check")
 		return
 	}
 	r.required = append(r.required, check)
@@ -50,7 +87,7 @@ func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Dur
 	r.checks = append(r.checks, func() error {
 		local, known := r.kinds[args.Kind()]
 		if !known || queue == "" || every < time.Second || local.decoder != reflect.TypeFor[T]() || local.queue != queue {
-			return ErrRegistry
+			return registryError("invalid_periodic_binding")
 		}
 		return nil
 	})
@@ -74,6 +111,11 @@ func (r *Registry) SetStopBudget(softStop, totalDrain time.Duration) {
 	if r == nil {
 		return
 	}
+	if r.budgetSet && (r.softStop != softStop || r.totalDrain != totalDrain) {
+		r.fail("stop_budget_conflict")
+		return
+	}
+	r.budgetSet = true
 	r.softStop = softStop
 	r.totalDrain = totalDrain
 }
@@ -82,19 +124,22 @@ func Register[T river.JobArgs](r *Registry, queue string, maxWorkers int, w rive
 	if r == nil {
 		return
 	}
+	if queue == "" {
+		r.fail("missing_queue")
+		return
+	}
 	if r.queues == nil {
 		r.queues = make(map[string]river.QueueConfig)
 	}
 	if old, ok := r.queues[queue]; ok && old.MaxWorkers != maxWorkers {
-		r.invalid = true
+		r.fail("queue_concurrency_conflict")
 		return
 	}
-	registerKind(r, queue, w)
 	if isNilValue(w) {
-		r.invalid = true
-	} else if v, ok := w.(WorkerValidator); ok {
-		r.checks = append(r.checks, v.ValidateWorker)
+		r.fail("missing_worker")
+		return
 	}
+	registerKind(r, queue, w, true)
 	r.queues[queue] = river.QueueConfig{MaxWorkers: maxWorkers}
 }
 
@@ -102,24 +147,7 @@ func DeclareKind[T river.JobArgs](r *Registry, queue string) {
 	if r == nil {
 		return
 	}
-	var args T
-	if queue == "" {
-		r.invalid = true
-		return
-	}
-	if local, known := r.kinds[args.Kind()]; known {
-		if local.queue != queue || local.decoder != reflect.TypeFor[T]() || !slices.Equal(local.aliases, aliasesFor(args)) {
-			r.invalid = true
-		}
-		return
-	}
-	registerKind(r, queue, river.WorkFunc(func(context.Context, *river.Job[T]) error { return ErrRegistry }))
-	r.checks = append(r.checks, func() error {
-		if _, polled := r.queues[queue]; polled {
-			return ErrRegistry
-		}
-		return nil
-	})
+	registerKind(r, queue, river.WorkFunc(func(context.Context, *river.Job[T]) error { return ErrRegistry }), false)
 }
 
 func aliasesFor(args river.JobArgs) []string {
@@ -129,27 +157,44 @@ func aliasesFor(args river.JobArgs) []string {
 	return nil
 }
 
-func registerKind[T river.JobArgs](r *Registry, queue string, w river.Worker[T]) {
+func registerKind[T river.JobArgs](r *Registry, queue string, w river.Worker[T], local bool) {
 	var args T
+	if queue == "" {
+		r.fail("missing_queue")
+		return
+	}
+	switch any(args).(type) {
+	case river.JobArgsWithHooks, river.JobArgsWithPlugins:
+		r.fail("unsupported_job_extension")
+		return
+	}
 	if r.kinds == nil {
 		r.kinds = make(map[string]binding)
 	}
-	b := binding{queue: queue, decoder: reflect.TypeFor[T](), aliases: slices.Clone(aliasesFor(args))}
-	r.kinds[args.Kind()] = b
-	for _, alias := range b.aliases {
-		r.kinds[alias] = b
+	if old, ok := r.kinds[args.Kind()]; ok {
+		if old.queue != queue || old.decoder != reflect.TypeFor[T]() || !slices.Equal(old.aliases, aliasesFor(args)) {
+			r.fail("job_binding_conflict")
+			return
+		}
+		if !local {
+			return
+		}
+		if old.local {
+			r.fail("duplicate_worker")
+			return
+		}
 	}
-	if _, ok := any(args).(river.JobArgsWithHooks); ok {
-		r.invalid = true
-	}
-	if _, ok := any(args).(river.JobArgsWithPlugins); ok {
-		r.invalid = true
-	}
-	if r.workers == nil {
-		r.workers = river.NewWorkers()
-	}
-	if err := river.AddWorkerSafely(r.workers, w); err != nil {
-		r.invalid = true
+	r.kinds[args.Kind()] = binding{
+		queue: queue, decoder: reflect.TypeFor[T](), aliases: slices.Clone(aliasesFor(args)), local: local,
+		add: func(workers *river.Workers) error {
+			if err := river.AddWorkerSafely(workers, w); err != nil {
+				return registryError("invalid_worker_binding")
+			}
+			if v, ok := w.(WorkerValidator); ok && v.ValidateWorker() != nil {
+				return registryError("invalid_worker")
+			}
+			return nil
+		},
 	}
 }
 

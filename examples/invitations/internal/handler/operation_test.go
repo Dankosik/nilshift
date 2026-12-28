@@ -21,6 +21,7 @@ import (
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 )
@@ -127,7 +128,9 @@ func startServerWithLimit(t *testing.T, maxBytes int64) (*httptest.Server, *stub
 	}
 	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 2, MaxBytes: svcCtx.MaxBytes, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
-	handler.Mount(mux, svcCtx)
+	if err := web.Protect(mux, nil, handler.Routes(svcCtx)); err != nil {
+		t.Fatal(err)
+	}
 	server, err := web.New(web.LocalServer(cfg), mux)
 	if err != nil {
 		t.Fatal(err)
@@ -388,7 +391,9 @@ func TestInvitationBodyLimitCapturedOnMount(t *testing.T) {
 		},
 	}
 	mux := http.NewServeMux()
-	handler.Mount(mux, svcCtx)
+	if err := web.Protect(mux, nil, handler.Routes(svcCtx)); err != nil {
+		t.Fatal(err)
+	}
 	svcCtx.MaxBytes++
 
 	for _, tc := range []struct {
@@ -517,4 +522,15 @@ func TestParameterBindingErrorReturnsProblemJSON(t *testing.T) {
 	id := create(t, s, post(t, s, payload))
 	send(t, s, request(t, s, http.MethodGet, collection+"/"+id, ""), http.StatusOK, "")
 	st.expect(t, 1, 1)
+}
+
+func TestGeneratedRegisterRejectsNilHandler(t *testing.T) {
+	p := web.RoutePolicy{Scopes: []string{"invitations.get"}, Protect: func(h http.Handler) http.Handler { return h }}
+	err := web.Protect(http.NewServeMux(), nil, web.Routes{
+		Register: api.Register(nil),
+		Policies: map[string]web.RoutePolicy{api.OperationGetInvitation: p},
+	})
+	if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != "missing_routes" {
+		t.Fatalf("nil handler registration = %v, want missing_routes", err)
+	}
 }

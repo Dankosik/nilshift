@@ -162,9 +162,9 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 
 	profile := invitationportal.Profile()
 	cfg := bearerhttp.Config{
-		Server:  service.Server{ListenOn: "127.0.0.1:8443", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
-		TLS:     web.TLS{CertFile: tlsFiles.CertFile, KeyFile: tlsFiles.KeyFile},
-		Profile: identity.Profile{ClientID: "frontend-web", Audience: "portal-api"},
+		ListenOn: "127.0.0.1:8443", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000,
+		TLS:      web.TLS{CertFile: tlsFiles.CertFile, KeyFile: tlsFiles.KeyFile},
+		Identity: identity.BearerConfig{Profile: identity.Profile{ClientID: "frontend-web", Audience: "portal-api"}},
 	}
 	endpoint := delegatedportal.Endpoint{
 		Name: "invitations", ServerName: "server.test", TLS: peertest.TLSFiles(dir, "portal.test"),
@@ -172,7 +172,7 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 	}
 	dest := unary.Destination{
 		ServerName: endpoint.ServerName, TLS: endpoint.TLS, Peer: endpoint.Peer,
-		Caller: rpcclient.Caller{ListenOn: cfg.Server.ListenOn, TimeoutMillis: cfg.Server.TimeoutMillis, MaxBytes: cfg.Server.MaxBytes},
+		Caller: rpcclient.Caller{ListenOn: cfg.ListenOn, TimeoutMillis: cfg.TimeoutMillis, MaxBytes: cfg.MaxBytes},
 	}
 	target, conn, err := unary.Open(ex, dest, profile.NewClient)
 	if err != nil {
@@ -182,7 +182,7 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 
 	for _, tc := range []struct{ incoming, rpc int64 }{{650, 601}, {2000, 600}, {1000, 951}} {
 		invalid, peer := cfg, endpoint
-		invalid.Server.TimeoutMillis = tc.incoming
+		invalid.TimeoutMillis = tc.incoming
 		peer.Peer.TimeoutMillis = tc.rpc
 		err := profile.Run(t.Context(), invalid, delegatedportal.ExchangeConfig{}, peer)
 		if detail, ok := configerr.Details(err); !ok || detail.Field != "TimeoutMillis" {
@@ -190,17 +190,18 @@ func TestHandlerAndPortalValidation(t *testing.T) {
 		}
 	}
 	boundary := cfg
-	boundary.Server.TimeoutMillis = 651
+	boundary.TimeoutMillis = 651
 	if err := profile.Run(t.Context(), boundary, delegatedportal.ExchangeConfig{}, endpoint); !errors.Is(err, identity.ErrConfig) {
 		t.Fatalf("valid timeouts rejected before checking credentials: %v", err)
 	}
-	auth, err := identity.BearerForRoutes(trust, cfg.Profile)
+	auth, err := identity.BearerForRoutes(trust, cfg.Identity.Profile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	register, policies := profile.Routes(target, cfg.Server.MaxBytes)
-	web.MustProtect(mux, register, policies)
+	if err := identity.Protect(mux, profile.Routes(target, cfg.MaxBytes)); err != nil {
+		t.Fatal(err)
+	}
 	prepared, err := web.PrepareTLS(cfg.TLS)
 	if err != nil {
 		t.Fatal(err)

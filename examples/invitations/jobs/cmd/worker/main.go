@@ -8,7 +8,6 @@ import (
 	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/worker"
 	"example.com/backend/internal/platform/workerhttp"
 )
 
@@ -32,8 +31,6 @@ func main() {
 		Prepare: func(ctx context.Context, c config, life *proc.Scope) (jobs.Assemble, error) {
 			return local.Prepare(ctx, c.Config, life)
 		},
-		RunWithDiagnostics: func(ctx context.Context, c config, run func(context.Context, worker.BeforeIntake) error) error {
-			return workerhttp.RunLocal(ctx, c.Diagnostics, run)
-		},
+		RunWithDiagnostics: workerhttp.Local(func(c config) *service.LocalConfig { return c.Diagnostics }),
 	}.Main()
 }
