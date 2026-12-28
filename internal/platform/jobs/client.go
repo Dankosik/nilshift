@@ -41,9 +41,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...
 	return CheckAccessFor(ctx, pool, "jobs_access", query, args...)
 }
 
-func CheckAccessFor(ctx context.Context, pool *pgxpool.Pool, phase, query string, args ...any) error {
-	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
-	err := obs.CheckAccess(ctx, phase, query, args...)
+func mapAccessError(err error) error {
 	if postgres.IsInsufficientPrivilege(err) {
 		return accessError{err}
 	}
@@ -51,6 +49,11 @@ func CheckAccessFor(ctx context.Context, pool *pgxpool.Pool, phase, query string
 		return ErrAccess
 	}
 	return err
+}
+
+func CheckAccessFor(ctx context.Context, pool *pgxpool.Pool, phase, query string, args ...any) error {
+	obs := postgres.Observer{Pool: pool, Message: "jobs_database"}
+	return mapAccessError(obs.CheckAccess(ctx, phase, query, args...))
 }
 
 const workerAccessSQL = `has_table_privilege('app.river_job', 'SELECT')
@@ -83,7 +86,10 @@ func checkWorkerAccess(ctx context.Context, pool *pgxpool.Pool, periodic bool) e
 func (r *Registry) access(ctx context.Context, pool *pgxpool.Pool) error {
 	for _, check := range r.required {
 		if err := check(ctx); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return mapAccessError(err)
 		}
 	}
 	if err := checkWorkerAccess(ctx, pool, len(r.periodic) != 0); err != nil {

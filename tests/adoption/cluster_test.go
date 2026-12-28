@@ -256,7 +256,7 @@ func assertMigrationPlan(t *testing.T, dir, bin string, wantRoles []string, want
 	if !slices.Equal(plan.Roles, wantRoles) {
 		t.Fatalf("%s --plan roles = %v, want %v (%s)", bin, plan.Roles, wantRoles, raw)
 	}
-	if plan.River != wantRiver || len(plan.Files) == 0 {
+	if plan.River != wantRiver || len(plan.Files) == 0 || plan.Owner == "" || !slices.Contains(plan.Checks, "runtime_roles") {
 		t.Fatalf("%s --plan = %s, want river=%v and embedded files", bin, raw, wantRiver)
 	}
 }

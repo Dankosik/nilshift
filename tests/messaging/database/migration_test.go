@@ -179,7 +179,7 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 	}
 
 	initial := opts(baseFS())
-	initial.SchemaVerifySQL = []string{"SELECT current_setting('lock_timeout') = '25ms' AND current_setting('statement_timeout') = '5s'"}
+	initial.Checks = []migrate.Check{{Name: "timeouts", SQL: "SELECT current_setting('lock_timeout') = '25ms' AND current_setting('statement_timeout') = '5s'"}}
 	applied, err := migrate.Run(t.Context(), initial)
 	if applied != 2 || err != nil {
 		t.Fatalf("initial run: applied=%d err=%v, want applied=2 err=nil", applied, err)
@@ -192,7 +192,7 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 
 	custom := opts(baseFS())
 	custom.Config.LockTimeoutMillis = 150
-	custom.SchemaVerifySQL = []string{"SELECT current_setting('lock_timeout') = '150ms'"}
+	custom.Checks = []migrate.Check{{Name: "timeouts", SQL: "SELECT current_setting('lock_timeout') = '150ms'"}}
 	applied, err = migrate.Run(t.Context(), custom)
 	if applied != 0 || err != nil {
 		t.Fatalf("noop run: applied=%d err=%v, want applied=0 err=nil", applied, err)
@@ -208,17 +208,17 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 	}
 	const privateTable = "private_postcondition_canary"
 	badCheck := opts(baseFS())
-	badCheck.SchemaVerifySQL = []string{" ", "SELECT true FROM app." + privateTable}
+	badCheck.Checks = []migrate.Check{{Name: "private.query", SQL: "SELECT true FROM app." + privateTable}}
 	applied, err = migrate.Run(t.Context(), badCheck)
-	if applied != 0 || !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "SchemaVerifySQL[1]: query failed") {
-		t.Errorf("second postcondition got applied=%d err=%v, want query failure at SchemaVerifySQL[1]", applied, err)
+	if applied != 0 || !errors.Is(err, migrate.ErrPostconditions) || !strings.Contains(err.Error(), "private.query: query failed") {
+		t.Errorf("second postcondition got applied=%d err=%v, want query failure at private.query", applied, err)
 	}
 	_, hasDriverError := errors.AsType[*pgconn.PgError](err)
 	if hasDriverError || (err != nil && strings.Contains(err.Error(), privateTable)) {
 		t.Errorf("postcondition leaked a PostgreSQL error: %v", err)
 	}
 	for _, query := range []string{"SELECT true WHERE false", "SELECT true UNION ALL SELECT true", "SELECT true, true", "SELECT 'true'::text", "SELECT NULL::boolean"} {
-		badCheck.SchemaVerifySQL = []string{query}
+		badCheck.Checks = []migrate.Check{{Name: "invalid", SQL: query}}
 		if n, err := migrate.Run(t.Context(), badCheck); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 			t.Errorf("invalid predicate %q returned (%d, %v), want no changes and ErrPostconditions", query, n, err)
 		}
@@ -383,8 +383,8 @@ func TestWorkerOnlyRiver(t *testing.T) {
 		Base: migrate.Input{FS: fstest.MapFS{
 			"00001_river.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
 		}},
-		River:           jobsmigrate.Apply,
-		SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL},
+		River:  jobsmigrate.Apply,
+		Checks: []migrate.Check{{Name: "river.worker", SQL: jobsmigrate.VerifyWorkerOnlySQL}},
 	}
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("install River: applied=%d err=%v", n, err)
@@ -400,7 +400,7 @@ func TestWorkerOnlyRiver(t *testing.T) {
 	o.Extra = []migrate.Input{{FS: fstest.MapFS{
 		"00002_enqueue_app.sql": &fstest.MapFile{Data: []byte(platformSchema(t, "jobs/migrate/enqueue_app.sql"))},
 	}}}
-	o.SchemaVerifySQL = []string{jobsmigrate.VerifyWorkerWithAppEnqueueSQL}
+	o.Checks = []migrate.Check{{Name: "river.app_producer", SQL: jobsmigrate.VerifyWorkerWithAppEnqueueSQL}}
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("add producer: applied=%d err=%v", n, err)
 	}
@@ -420,13 +420,17 @@ func TestPlatformSnapshots(t *testing.T) {
 		"00003_sessions.sql":     snapshot("identity/browser/schema.sql"),
 		"00004_sessions_app.sql": snapshot("identity/browser/grant_app.sql"),
 	}
-	checks := func(extra ...string) []string {
-		return append([]string{migrate.VerifyReceiptSQL, migrate.VerifyInboxSQL, migrate.VerifySessionsSQL}, extra...)
+	checks := func(extra ...string) []migrate.Check {
+		all := []migrate.Check{{Name: "receipts", SQL: migrate.VerifyReceiptSQL}, {Name: "inbox", SQL: migrate.VerifyInboxSQL}, {Name: "sessions", SQL: migrate.VerifySessionsSQL}}
+		if len(extra) > 0 {
+			all = append(all, migrate.Check{Name: "river", SQL: extra[0]}, migrate.Check{Name: "mail", SQL: extra[1]}, migrate.Check{Name: "mail.schema", SQL: mailmigrate.VerifySchemaSQL})
+		}
+		return all
 	}
 	o := migrate.Options{
 		Owner: "service", Roles: []string{"app", "worker"}, Config: c.Config("service_migrator"),
-		Base:            migrate.Input{FS: files},
-		SchemaVerifySQL: checks(),
+		Base:   migrate.Input{FS: files},
+		Checks: checks(),
 	}
 	if n, err := migrate.Run(t.Context(), o); n != 4 || err != nil {
 		t.Fatalf("install without River: applied=%d err=%v", n, err)
@@ -445,7 +449,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	files["00005_river.sql"] = snapshot("jobs/migrate/schema.sql")
 	files["00006_mail.sql"] = snapshot("mail/enqueue/schema.sql")
 	o.River = jobsmigrate.Apply
-	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerOnlySQL, mailmigrate.VerifyMailDeliveryOnlySQL)
+	o.Checks = checks(jobsmigrate.VerifyWorkerOnlySQL, mailmigrate.VerifyMailDeliveryOnlySQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add worker: applied=%d err=%v", n, err)
 	}
@@ -455,7 +459,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	sql(t, worker, "SELECT * FROM app.mail_deliveries")
 	files["00007_enqueue_app.sql"] = snapshot("jobs/migrate/enqueue_app.sql")
 	files["00008_mail_app.sql"] = snapshot("mail/enqueue/enqueue_app.sql")
-	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, mailmigrate.VerifyMailWithAppEnqueueSQL)
+	o.Checks = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, mailmigrate.VerifyMailWithAppEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 2 || err != nil {
 		t.Fatalf("add API producer: applied=%d err=%v", n, err)
 	}
@@ -467,7 +471,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	deny(t, app, "SELECT * FROM app.mail_deliveries")
 	deny(t, app, "CREATE TABLE app.unexpected(id integer)")
 	files["00009_mail_worker.sql"] = snapshot("mail/enqueue/enqueue_worker.sql")
-	o.SchemaVerifySQL = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, mailmigrate.VerifyMailWithAppAndWorkerEnqueueSQL)
+	o.Checks = checks(jobsmigrate.VerifyWorkerWithAppEnqueueSQL, mailmigrate.VerifyMailWithAppAndWorkerEnqueueSQL)
 	if n, err := migrate.Run(t.Context(), o); n != 1 || err != nil {
 		t.Fatalf("add worker producer: applied=%d err=%v", n, err)
 	}
@@ -560,9 +564,9 @@ func TestLocalMailPrivilegesUpgrade(t *testing.T) {
 			migration(t, run(), "applied=0")
 			admin := connect(t, c.AdminDSN(owner))
 			for _, change := range []struct{ breakGrant, restore, want string }{
-				{"REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM " + owner + "_app", "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO " + owner + "_app", `migration_postconditions check=SchemaVerifySQL[0] cause="expected true"`},
-				{"REVOKE UPDATE(provider_message_id) ON app.mail_deliveries FROM " + owner + "_worker", "GRANT UPDATE(provider_message_id) ON app.mail_deliveries TO " + owner + "_worker", `migration_postconditions check=SchemaVerifySQL[1] cause="expected true"`},
-				{"GRANT INSERT(send_by) ON app.mail_deliveries TO " + owner + "_worker", "REVOKE INSERT(send_by) ON app.mail_deliveries FROM " + owner + "_worker", `migration_postconditions check=SchemaVerifySQL[1] cause="expected true"`},
+				{"REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM " + owner + "_app", "GRANT USAGE ON SEQUENCE app.river_job_id_seq TO " + owner + "_app", `migration_postconditions check=river.app_producer cause="expected true"`},
+				{"REVOKE UPDATE(provider_message_id) ON app.mail_deliveries FROM " + owner + "_worker", "GRANT UPDATE(provider_message_id) ON app.mail_deliveries TO " + owner + "_worker", `migration_postconditions check=mail.app_producer cause="expected true"`},
+				{"GRANT INSERT(send_by) ON app.mail_deliveries TO " + owner + "_worker", "REVOKE INSERT(send_by) ON app.mail_deliveries FROM " + owner + "_worker", `migration_postconditions check=mail.app_producer cause="expected true"`},
 			} {
 				sql(t, admin, change.breakGrant)
 				migration(t, run(), change.want)

@@ -127,7 +127,7 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 		return classifyStartupError(runCtx, startup, err)
 	}
 	if err := s.CheckAccess(startup, pool); err != nil {
-		return classifyStartupError(runCtx, startup, err)
+		return classifyAccessError(runCtx, startup, err)
 	}
 	client, err := jetstream.Open(startup, cfg.JetStream)
 	if err != nil {
@@ -182,6 +182,14 @@ func (s Subscriber) serve(runCtx context.Context, pool *pgxpool.Pool, cfg Config
 	return subscriber.Run(runCtx, consumer, cfg.LogicalConsumer, cfg.Generation, handler)
 }
 
+func classifyAccessError(ctx, startup context.Context, err error) error {
+	err = classifyStartupError(ctx, startup, err)
+	if errors.Is(err, postgres.ErrTarget) || postgres.IsInsufficientPrivilege(err) {
+		return ErrAccess
+	}
+	return err
+}
+
 func classifyStartupError(ctx, startup context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
@@ -202,7 +210,7 @@ func (s Subscriber) reason(err error) string {
 		return diagnostic
 	}
 	switch {
-	case errors.Is(err, ErrAccess):
+	case errors.Is(err, ErrAccess), errors.Is(err, postgres.ErrTarget), postgres.IsInsufficientPrivilege(err):
 		return ErrAccess.Error()
 	case errors.Is(err, jetstream.ErrConsumer):
 		return jetstream.ErrConsumer.Error()

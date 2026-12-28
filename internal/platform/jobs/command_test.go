@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
 	otelcodes "go.opentelemetry.io/otel/codes"
@@ -948,4 +950,65 @@ func TestStartupAndCleanupReportBothCauses(t *testing.T) {
 			t.Errorf("%v reported as %q, want %q", tc.err, got, tc.want)
 		}
 	}
+}
+
+func TestManagedCheckAccessNormalizesTableAccessErrors(t *testing.T) {
+	isolateWorkerTelemetry(t)
+	fix := postgrestest.WriteFixture(t, "secret-pass\n")
+	cfg := Config{Postgres: fix.Config("orders", "orders_worker")}
+	permErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}
+	runBoth := func(t *testing.T, ctx context.Context, check func(context.Context, *pgxpool.Pool) error) (cmdErr, runnerErr error) {
+		t.Helper()
+		cmd := Command[Config]{
+			Owner:       "orders",
+			Postgres:    func(c *Config) postgres.Config { return c.Postgres },
+			Telemetry:   NoTelemetry[Config],
+			CheckAccess: check,
+			Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
+				t.Fatal("assembled after CheckAccess failure")
+				return nil, nil
+			},
+		}
+		opts := worker.Options{
+			Owner:       "orders",
+			ServiceName: "orders-jobs",
+			Postgres:    cfg.Postgres,
+			CheckAccess: check,
+		}
+		assemble := func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error) {
+			t.Fatal("assembled after CheckAccess failure")
+			return nil, nil
+		}
+		return cmd.Run(ctx, cfg), (Runner{}).RunManaged(ctx, opts, assemble)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"target", postgres.ErrTarget},
+		{"insufficient_privilege", permErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmdErr, runnerErr := runBoth(t, t.Context(), func(context.Context, *pgxpool.Pool) error { return tc.err })
+			if !errors.Is(cmdErr, ErrAccess) {
+				t.Fatalf("Command.Run = %v, want ErrAccess", cmdErr)
+			}
+			if !errors.Is(runnerErr, ErrAccess) {
+				t.Fatalf("Runner.RunManaged = %v, want ErrAccess", runnerErr)
+			}
+		})
+	}
+	t.Run("canceled_during_check_access", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cmdErr, runnerErr := runBoth(t, ctx, func(context.Context, *pgxpool.Pool) error {
+			cancel()
+			return postgres.ErrTarget
+		})
+		if !errors.Is(cmdErr, context.Canceled) || errors.Is(cmdErr, ErrAccess) {
+			t.Fatalf("Command.Run(canceled) = %v, want context.Canceled", cmdErr)
+		}
+		if !errors.Is(runnerErr, context.Canceled) || errors.Is(runnerErr, ErrAccess) {
+			t.Fatalf("Runner.RunManaged(canceled) = %v, want context.Canceled", runnerErr)
+		}
+	})
 }

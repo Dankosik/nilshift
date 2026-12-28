@@ -191,12 +191,15 @@ func verifyPaymentsStandaloneRuntime(t *testing.T, productDir, binDir, runtimeDi
 	workerBin := filepath.Join(binDir, "payments-worker")
 
 	var plan struct {
-		Roles []string `json:"roles"`
-		River bool     `json:"river"`
-		Files []string `json:"files"`
+		Owner  string   `json:"owner"`
+		Checks []string `json:"checks"`
+		Roles  []string `json:"roles"`
+		River  bool     `json:"river"`
+		Files  []string `json:"files"`
 	}
 	planOut := strings.TrimSpace(runInDir(t, serviceDir, migrateBin, "--plan"))
 	if err := json.Unmarshal([]byte(planOut), &plan); err != nil ||
+		plan.Owner != "payments" || !slices.Contains(plan.Checks, "receipts") ||
 		!slices.Equal(plan.Roles, []string{"app", "worker"}) ||
 		!plan.River || !slices.Equal(plan.Files, []string{"00001_river.sql", "00004_local.sql"}) {
 		t.Fatalf("unexpected standalone payments-migrate --plan output: %s (err=%v)", planOut, err)

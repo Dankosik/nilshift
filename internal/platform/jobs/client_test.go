@@ -6,11 +6,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/worker"
@@ -370,4 +373,42 @@ func TestKnownKindsMatchQueueAndDecoderBeforeDatabaseAccess(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRequiredCheckNormalizesTableAccessErrors(t *testing.T) {
+	pool := postgrestest.ClosedPool(t)
+	permErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"target", postgres.ErrTarget},
+		{"insufficient_privilege", permErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := jobs.NewRegistry()
+			jobs.Register(r, "default", 1, river.WorkFunc(func(context.Context, *river.Job[args]) error { return nil }))
+			r.Require(func(context.Context) error { return tc.err })
+			err := jobs.Run(t.Context(), pool, r)
+			if !errors.Is(err, jobs.ErrAccess) || jobs.StartupReason(err) != jobs.ErrAccess.Error() {
+				t.Fatalf("Run = %v (reason=%q), want ErrAccess", err, jobs.StartupReason(err))
+			}
+			if got := jobs.StartupReason(tc.err); got != jobs.ErrAccess.Error() {
+				t.Fatalf("StartupReason(%v) = %q, want %q", tc.err, got, jobs.ErrAccess.Error())
+			}
+		})
+	}
+	t.Run("canceled_during_required_check", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		r := jobs.NewRegistry()
+		jobs.Register(r, "default", 1, river.WorkFunc(func(context.Context, *river.Job[args]) error { return nil }))
+		r.Require(func(context.Context) error {
+			cancel()
+			return postgres.ErrTarget
+		})
+		err := jobs.Run(ctx, pool, r)
+		if !errors.Is(err, context.Canceled) || errors.Is(err, jobs.ErrAccess) {
+			t.Fatalf("Run(canceled during check) = %v, want context.Canceled", err)
+		}
+	})
 }

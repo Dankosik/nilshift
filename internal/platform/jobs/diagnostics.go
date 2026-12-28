@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/worker"
@@ -41,7 +42,7 @@ func KnownStartupReason(err error) (StartupDiagnostic, bool) {
 		return StartupDiagnostic{Text: ErrRegistry.Error()}, true
 	case errors.Is(err, ErrUnknownKind):
 		return StartupDiagnostic{Text: "job_kind_unregistered, restore a worker with compatible job decoders and queue bindings before retrying"}, true
-	case errors.Is(err, ErrAccess):
+	case errors.Is(err, ErrAccess), errors.Is(err, postgres.ErrTarget), postgres.IsInsufficientPrivilege(err):
 		return StartupDiagnostic{Text: ErrAccess.Error()}, true
 	case errors.Is(err, context.Canceled):
 		return StartupDiagnostic{Text: "startup_canceled"}, true

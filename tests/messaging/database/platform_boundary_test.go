@@ -49,7 +49,7 @@ func TestPublicationDecisions(t *testing.T) {
 			"00001_inbox.sql": {Data: []byte(platformSchema(t, "inbox/consume/schema.sql"))},
 			"00002_river.sql": {Data: []byte(platformSchema(t, "jobs/migrate/schema.sql"))},
 		}},
-		River: jobsmigrate.Apply, SchemaVerifySQL: []string{jobsmigrate.VerifyWorkerOnlySQL},
+		River: jobsmigrate.Apply, Checks: []migrate.Check{{Name: "river.worker", SQL: jobsmigrate.VerifyWorkerOnlySQL}},
 	}))
 	check(t, err)
 

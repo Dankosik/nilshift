@@ -30,19 +30,21 @@ var (
 )
 
 type Options struct {
-	Owner           string
-	Roles           []string
-	Base            Input
-	Extra           []Input
-	SchemaVerifySQL []string
-	Config          postgres.Config
-	River           func(context.Context, *pgxpool.Pool) error
+	Owner  string
+	Roles  []string
+	Base   Input
+	Extra  []Input
+	Checks []Check
+	Config postgres.Config
+	River  func(context.Context, *pgxpool.Pool) error
 }
 
 type Plan struct {
-	Roles []string `json:"roles"`
-	River bool     `json:"river,omitzero"`
-	Files []string `json:"files,omitzero"`
+	Owner  string   `json:"owner"`
+	Roles  []string `json:"roles"`
+	River  bool     `json:"river,omitzero"`
+	Files  []string `json:"files,omitzero"`
+	Checks []string `json:"checks"`
 }
 
 func (o Options) Plan() (Plan, error) {
@@ -57,11 +59,16 @@ func (o Options) Plan() (Plan, error) {
 	for i, s := range sources {
 		names[i] = s.Name
 	}
-	return Plan{
+	plan := Plan{
+		Owner: o.Owner,
 		Roles: slices.Clone(o.Roles),
 		River: o.River != nil,
 		Files: names,
-	}, nil
+	}
+	for _, check := range o.verifyQueries() {
+		plan.Checks = append(plan.Checks, check.Name)
+	}
+	return plan, nil
 }
 
 func (o Options) Main() {

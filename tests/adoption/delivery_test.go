@@ -22,13 +22,13 @@ func TestIndependentDeliveryAdoption(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	check(t, err)
 	dir, bin := t.TempDir(), t.TempDir()
-	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql"} {
+	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "dev/migrations.sh"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	adoptiontest.CopyTreeSkipTests(t, root+"/internal/platform", dir+"/internal/platform", map[string]bool{"testdata": true})
 	adoptiontest.CopyTreeSkip(t, "testdata/delivery", dir+"/delivery", nil)
 	for _, name := range []string{"journal", "mileage"} {
-		write(t, dir+"/delivery/"+name+"/cmd/migrate/migrations/00001_inbox.sql", read(t, dir+"/internal/platform/inbox/consume/schema.sql"))
+		run(t, dir, "bash", "dev/migrations.sh", "add", "delivery/"+name+"/cmd/migrate/migrations", "inbox")
 	}
 	rewriteProduct(t, dir)
 	assertNoTemplateReferences(t, dir)

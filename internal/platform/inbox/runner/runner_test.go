@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
 
@@ -289,6 +291,8 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		{"worker_config", worker.ErrConfig, "configuration_invalid component=worker"},
 		{"jetstream_config", jetstream.ErrConfig, "configuration_invalid component=jetstream"},
 		{"access_error", ErrAccess, ErrAccess.Error()},
+		{"table_access", postgres.ErrTarget, ErrAccess.Error()},
+		{"insufficient_privilege", &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}, ErrAccess.Error()},
 		{"jetstream_consumer", errors.Join(jetstream.ErrConsumer, jetstream.ErrDrain), jetstream.ErrConsumer.Error()},
 		{"jetstream_consumer_field", errors.Join(jetstream.ErrConsumer, jetstream.ErrConfig.Field("FilterSubject", configerr.Conflict)), "configuration_invalid component=jetstream field=FilterSubject reason=conflict"},
 		{"jetstream_unavailable", errors.Join(jetstream.ErrUnavailable, jetstream.ErrDrain), jetstream.ErrUnavailable.Error()},

@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+die() {
+  echo "$*" >&2
+  exit 1
+}
+
+inspect_history() {
+  local file name
+  last=0
+  for file in "$dir"/*; do
+    name=${file##*/}
+    [[ -f "$file" && ! -L "$file" && -s "$file" && $name =~ ^([0-9]{5})_[a-z][a-z0-9_]*\.sql$ ]] || die "Invalid migration: $file"
+    ((10#${BASH_REMATCH[1]} > last)) || die "Zero or duplicate migration version: $name"
+    last=$((10#${BASH_REMATCH[1]}))
+  done
+}
+
+snapshot() {
+  local name=$1 source=internal/platform/$2 existing
+  [[ -s "$source" ]] || die "Missing snapshot: $source"
+  for existing in "$dir"/*; do
+    if [[ ${existing##*/} == ?????_"$name".sql ]] || cmp -s -- "$existing" "$source"; then
+      die "Already present: $existing. Keep released snapshots and append corrections separately."
+    fi
+  done
+  names+=("$name")
+  sources+=("$source")
+}
+
+add_snapshots() {
+  local receipts=false sessions=false inbox=false river=false app=false mail=false sender=false subscriber=false exports=false
+  local feature i target
+  for feature in "$@"; do
+    case "$feature" in
+      receipts) receipts=true ;;
+      sessions) sessions=true ;;
+      inbox) inbox=true ;;
+      jobs-worker) river=true ;;
+      jobs-app)
+        river=true
+        app=true
+        ;;
+      mail-app)
+        river=true
+        app=true
+        mail=true
+        sender=true
+        ;;
+      mail-worker)
+        river=true
+        mail=true
+        subscriber=true
+        ;;
+      exports)
+        river=true
+        app=true
+        exports=true
+        ;;
+      *) die "Unknown feature: $feature" ;;
+    esac
+  done
+  names=()
+  sources=()
+  if $receipts; then snapshot receipts idempotency/schema.sql; fi
+  if $sessions; then
+    snapshot sessions identity/browser/schema.sql
+    snapshot grant_sessions identity/browser/grant_app.sql
+  fi
+  if $inbox; then snapshot inbox inbox/consume/schema.sql; fi
+  if $river; then snapshot river jobs/migrate/schema.sql; fi
+  if $app; then snapshot enqueue_app jobs/migrate/enqueue_app.sql; fi
+  if $mail; then snapshot mail mail/enqueue/schema.sql; fi
+  if $sender; then snapshot mail_app mail/enqueue/enqueue_app.sql; fi
+  if $subscriber; then snapshot mail_worker mail/enqueue/enqueue_worker.sql; fi
+  if $exports; then snapshot exports exportjob/schema.sql; fi
+  ((last + ${#names[@]} <= 99999)) || die "Migration version exhausted"
+  mkdir -p -- "$dir"
+  set -C
+  for i in "${!names[@]}"; do
+    printf -v target '%s/%05d_%s.sql' "$dir" "$((last + i + 1))" "${names[i]}"
+    cat "${sources[i]}" >"$target"
+    echo "$target"
+  done
+  echo "Embed the directory, select the matching migration checks and inspect --plan before release."
+}
+
+lint_files() {
+  local f
+  in_tx=()
+  no_tx=()
+  while IFS= read -r -d '' f; do
+    if [[ $f =~ /[0-9]{5}_ ]]; then
+      goose -env=none -dir "$f" validate
+    elif [[ $f != internal/platform/* && $f != */migrations/* ]]; then
+      continue
+    fi
+    if grep -F -- '-- +goose NO TRANSACTION' "$f" >/dev/null; then
+      no_tx+=("$f")
+    elif [[ $? == 1 ]]; then
+      in_tx+=("$f")
+    else
+      exit 1
+    fi
+  done
+  if ((${#in_tx[@]} > 0)); then squawk check --include=require-table-schema "${in_tx[@]}"; fi
+  if ((${#no_tx[@]} > 0)); then squawk check --include=require-table-schema --no-assume-in-transaction "${no_tx[@]}"; fi
+}
+
+shopt -s nullglob dotglob
+case "${1:-}" in
+  add)
+    (($# >= 3)) || die "Usage: bash dev/migrations.sh add DIR FEATURE..."
+    dir=${2%/}
+    [[ -n $dir ]] || die "Invalid migration directory"
+    shift 2
+    inspect_history
+    add_snapshots "$@"
+    ;;
+  check)
+    (($# == 2)) || die "Usage: bash dev/migrations.sh check DIR"
+    dir=${2%/}
+    [[ -n $dir ]] || die "Invalid migration directory"
+    inspect_history
+    ((last)) || die "Empty migration history: $dir"
+    printf '%s\0' "$dir"/* | lint_files
+    ;;
+  lint)
+    shift
+    (($#)) || die "Expected repository roots"
+    find "$@" -name '.*' -prune -o -type f -name '*.sql' -print0 | lint_files
+    ;;
+  *)
+    die "Usage: bash dev/migrations.sh add DIR {receipts|sessions|inbox|jobs-worker|jobs-app|mail-app|mail-worker|exports}... | check DIR"
+    ;;
+esac

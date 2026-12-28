@@ -4,9 +4,9 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/delivery"
+	"example.com/backend/delivery/mileage"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inbox/runner"
@@ -21,10 +21,7 @@ func accumulate(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Ident
 func main() {
 	runner.Subscriber{
 		Owner: "mileage", ServiceName: "mileage", Stream: "SHIPMENTS", Subject: string(delivery.Move),
-		CheckAccess: func(ctx context.Context, p *pgxpool.Pool) error {
-			return inbox.CheckAccess(ctx, p, `SELECT has_table_privilege('app.trips','INSERT')
-			AND has_table_privilege('app.trips','SELECT') AND has_column_privilege('app.trips','metres','UPDATE')`)
-		},
-		Apply: runner.Fixed(inbox.Handle("mileage", delivery.Decode, accumulate)),
+		CheckAccess: mileage.Trips.CheckAccess,
+		Apply:       runner.Fixed(inbox.Handle("mileage", delivery.Decode, accumulate)),
 	}.Main("subscriber.yaml")
 }

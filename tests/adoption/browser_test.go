@@ -34,10 +34,8 @@ func TestStaffSiteAdoption(t *testing.T) {
 	}
 	check(t, os.CopyFS(dir+"/internal/platform", os.DirFS("../../internal/platform")))
 	check(t, os.CopyFS(dir, os.DirFS("testdata/staff")))
-	migrations := dir + "/cmd/migrate/migrations/"
-	templates := dir + "/internal/platform/identity/browser/"
-	write(t, migrations+"00002_sessions.sql", read(t, templates+"schema.sql"))
-	write(t, migrations+"00003_grant_sessions.sql", read(t, templates+"grant_app.sql"))
+	write(t, dir+"/dev/migrations.sh", read(t, "../../dev/migrations.sh"))
+	run(t, dir, "bash", "dev/migrations.sh", "add", "cmd/migrate/migrations", "sessions")
 	rewriteProduct(t, dir)
 	assertNoTemplateReferences(t, dir)
 	verifyAdoptedCommands(t, dir, bin, []adoptedCommandSpec{

@@ -10,7 +10,19 @@ const (
 )
 
 const mailRights = `
-SELECT bool_or(worker) AND bool_or(NOT app_enqueue OR NOT worker) AND bool_and(scoped
+SELECT bool_or(worker) AND bool_or(NOT app_enqueue OR NOT worker)
+    AND NOT EXISTS (
+        SELECT FROM pg_catalog.pg_class c, aclexplode(c.relacl)
+        WHERE c.oid = 'app.mail_deliveries'::regclass
+            AND grantee <> c.relowner AND (grantee NOT IN (SELECT login FROM rights) OR is_grantable)
+    )
+    AND NOT EXISTS (
+        SELECT FROM pg_catalog.pg_attribute a, aclexplode(a.attacl)
+        WHERE a.attrelid = 'app.mail_deliveries'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+            AND (grantee NOT IN (SELECT login FROM rights) OR is_grantable)
+    )
+    AND bool_and(scoped
+    AND has_table_privilege(login, attrelid, 'SELECT') = worker
     AND NOT has_table_privilege(login, attrelid, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
     AND NOT has_column_privilege(login, attrelid, attnum, 'REFERENCES')
     AND has_column_privilege(login, attrelid, attnum, 'SELECT') = worker

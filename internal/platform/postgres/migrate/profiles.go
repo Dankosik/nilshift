@@ -2,37 +2,53 @@ package migrate
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
+
+	"example.com/backend/internal/platform/postgres"
 )
 
+var checkName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
+
 func WithReceiptVerification(o Options) Options {
-	return o.withCheck(VerifyReceiptSQL)
+	return o.withCheck("receipts", "app", VerifyReceiptSQL)
 }
 
 func WithSessionVerification(o Options) Options {
-	return o.withCheck(VerifySessionsSQL)
+	return o.withCheck("sessions", "app", VerifySessionsSQL)
 }
 
 func WithInboxVerification(o Options) Options {
-	return o.withCheck(VerifyInboxSQL)
+	return o.withCheck("inbox", "worker", VerifyInboxSQL)
 }
 
-func (o Options) withCheck(query string) Options {
+func (o Options) withCheck(name, role, query string) Options {
 	o.Roles = slices.Clone(o.Roles)
 	o.Extra = slices.Clone(o.Extra)
-	o.SchemaVerifySQL = slices.Clone(o.SchemaVerifySQL)
-	if !slices.Contains(o.SchemaVerifySQL, query) {
-		o.SchemaVerifySQL = append(o.SchemaVerifySQL, query)
+	o.Checks = slices.Clone(o.Checks)
+	for _, check := range o.Checks {
+		if check.Name == name && check.Requires == role && check.SQL == query {
+			return o
+		}
 	}
+	o.Checks = append(o.Checks, Check{Name: name, SQL: query, Requires: role})
 	return o
 }
 
 func (o Options) validateProfile() error {
-	if !slices.Contains(o.Roles, "app") && (slices.Contains(o.SchemaVerifySQL, VerifyReceiptSQL) || slices.Contains(o.SchemaVerifySQL, VerifySessionsSQL)) {
-		return fmt.Errorf("receipts and sessions require app: %w", ErrSources)
+	if !postgres.ValidOwner(o.Owner) {
+		return fmt.Errorf("invalid owner: %w", ErrSources)
 	}
-	if !slices.Contains(o.Roles, "worker") && slices.Contains(o.SchemaVerifySQL, VerifyInboxSQL) {
-		return fmt.Errorf("inbox requires worker: %w", ErrSources)
+	seen := map[string]bool{"runtime_roles": true}
+	for i, check := range o.Checks {
+		if !checkName.MatchString(check.Name) || seen[check.Name] || strings.TrimSpace(check.SQL) == "" {
+			return fmt.Errorf("invalid or duplicate check at position %d: %w", i, ErrSources)
+		}
+		if check.Requires != "" && !slices.Contains(o.Roles, check.Requires) {
+			return fmt.Errorf("missing role for %s: %w", check.Name, ErrSources)
+		}
+		seen[check.Name] = true
 	}
 	return validRoles(o.Roles, o.River != nil)
 }

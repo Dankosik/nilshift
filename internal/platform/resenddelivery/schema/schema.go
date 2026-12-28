@@ -12,7 +12,7 @@ import (
 func AppProducer(owner string, base, mail migrate.Input, snapshots fs.FS) migrate.Options {
 	plan := mailmigrate.AppProducer(owner, base, mail)
 	plan.Extra = append(plan.Extra, migrate.Input{FS: snapshots, VerifySQL: schema.VerifyRecoverySQL})
-	plan.SchemaVerifySQL = append(plan.SchemaVerifySQL, verifySQL)
+	plan.Checks = append(plan.Checks, migrate.Check{Name: "resend", Requires: "app", SQL: verifySQL})
 	return plan
 }
 

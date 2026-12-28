@@ -169,7 +169,7 @@ func stripeBeforeRecovery(t *testing.T, plan migrate.Options) *webhookFlow {
 	base, err := fs.ReadFile(plan.Base.FS, "migrations/00001_river.sql")
 	check(t, err)
 	plan.Base.FS = fstest.MapFS{"00001_river.sql": {Data: base}}
-	plan.SchemaVerifySQL = append([]string{"SELECT has_table_privilege('paystripe_worker','app.river_job','DELETE')"}, plan.SchemaVerifySQL[1:]...)
+	plan.Checks = append([]migrate.Check{{Name: "legacy.cleanup", SQL: "SELECT has_table_privilege('paystripe_worker','app.river_job','DELETE')"}}, plan.Checks[1:]...)
 	const file = "00010_webhooks.sql"
 	last := len(plan.Extra) - 1
 	initial, err := fs.ReadFile(plan.Extra[last].FS, file)

@@ -8,7 +8,7 @@ import (
 
 func AppProducer(owner string, base migrate.Input) migrate.Options {
 	opts := jobsmigrate.AppProducer(owner, base)
-	opts.SchemaVerifySQL = append(opts.SchemaVerifySQL, verifyRuns)
+	opts.Checks = append(opts.Checks, migrate.Check{Name: "exports", Requires: "app", SQL: verifyRuns})
 	return opts
 }
 
