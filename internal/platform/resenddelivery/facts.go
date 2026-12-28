@@ -173,9 +173,20 @@ func (t Tracker) record(ctx context.Context, tx pgx.Tx, a acceptance) (bool, err
 		AND hold_reason IN ('awaiting_binding','resend_unavailable')`, a.deliveryID); err != nil {
 		return false, err
 	}
-	if !a.deliveredAt.IsZero() {
-		_, err = tx.Exec(ctx, `INSERT INTO app.mail_delivered(delivery_id,delivered_at) VALUES($1,$2)
-			ON CONFLICT DO NOTHING`, a.deliveryID, a.deliveredAt)
+	if a.deliveredAt.IsZero() {
+		return true, nil
 	}
+	tag, err := tx.Exec(ctx, `INSERT INTO app.mail_delivered(delivery_id,delivered_at) VALUES($1,$2)
+		ON CONFLICT DO NOTHING`, a.deliveryID, a.deliveredAt)
+	if err != nil || tag.RowsAffected() == 0 || t.OnDeliveredTx == nil {
+		return err == nil, err
+	}
+	fact := Delivered{DeliveryID: a.deliveryID, DeliveredAt: a.deliveredAt}
+	err = tx.QueryRow(ctx, `SELECT delivery_key,source_kind,source_id FROM app.mail_deliveries
+		WHERE delivery_id=$1`, a.deliveryID).Scan(&fact.DeliveryKey, &fact.SourceKind, &fact.SourceID)
+	if err != nil {
+		return false, err
+	}
+	err = t.OnDeliveredTx(ctx, tx, fact)
 	return err == nil, err
 }

@@ -1,6 +1,6 @@
 # Confirming Resend delivery to one recipient
 
-Use ordinary local mail when the product only needs to know that a message entered the queue or that Resend accepted it. Enable tracking when the product needs evidence of delivery to one recipient's server. Reading a message, bulk mail and SMTP fall outside this guarantee.
+Use ordinary mail when the product only needs queue or provider acceptance and can tolerate the [conservative submission window](README.md#mail-acceptance-and-duplicate-risk). Enable local tracking for recovery from signed events, local request comparison or evidence of delivery to one recipient's server. Reading a message, bulk mail and SMTP fall outside this guarantee.
 
 ## Enable tracking
 
@@ -8,7 +8,15 @@ Use ordinary local mail when the product only needs to know that a message enter
 2. Extend the product's migration history with snapshots for delivery evidence, signed receipts and operator recovery. Use the tracking profile to verify both runtime roles. Keep old migrations intact. Existing tracking installations also need an additive migration for request evidence and the worker's permission to insert it.
 3. Configure one stable source per account, environment and subscription. Install the same versioned comparison keys on the API and worker. Retain all versions needed to compare outstanding requests and late events. Rotate signing secrets independently.
 4. Prepare the subscription before opening network connections. Mount exactly one signed POST beside the protected API. Give it only verification secrets, comparison keys and application database access. A user token cannot authenticate a delivery notice.
-5. Start the tracked local worker with the product's existing source access check and transactional preparation. It processes both mail and receipt jobs. Drain the previous sender before enabling new tracked submissions. Preserve the earlier job identities and deadlines through restarts and rollbacks.
+5. Start the tracked local worker with the product's existing source access check and transactional preparation. It processes both mail and receipt jobs. Drain the previous sender before enabling new tracked submissions. Reconcile unresolved ordinary submissions before changing profiles. A first tracking authorization cannot establish when an older sender used the key. Preserve the earlier job identities and deadlines through restarts and rollbacks.
+
+## Use the result
+
+For status reads, append the optional acceptance or tracked status projection to the service migration history after the corresponding schema. When enabling tracking, replace the acceptance projection with its tracked counterpart. The application gets read access to delivery keys and status facts. Keep addresses, comparison evidence and provider identifiers private. Check projection access at startup and readiness. Authorize access to the underlying business object before looking up its specific delivery key. A missing row is distinct from a pending delivery.
+
+Show local execution, recorded acceptance, arrival at the recipient’s server and holds separately. A late event can confirm delivery after cancellation. A hold can coexist with a delivery fact. Historical delivery evidence may lack a timestamp. An absent confirmation leaves the external result unknown.
+
+For an action on first delivery, grant the worker only the required product permissions and include them in its access check. The action runs in the transaction that creates the delivery fact. A failure rolls back the effect and receipt decision together. The function can run again after rollback. Use a transactional job or outbox for external work. A late event still runs the action, so recheck current business eligibility there. Deploy the same action on every eligible worker before accepting traffic. Reconcile older facts separately when adding an action to an existing product.
 
 ## Provider permissions and trust
 

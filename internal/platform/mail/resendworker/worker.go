@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres"
@@ -33,7 +32,6 @@ type Prepared struct {
 type Local struct {
 	CheckAccess  func(context.Context, *pgxpool.Pool) error
 	PrepareTx    func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
-	RecordSentTx func(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64, receipt mail.Receipt) error
 	Register     func(context.Context, *jobs.Registry, int) error
 	BeforeIntake worker.BeforeIntake
 }
@@ -110,11 +108,11 @@ func (l Local) assemble(ctx context.Context, pool *pgxpool.Pool, sender mailwork
 		return nil, jobs.ErrRegistry
 	}
 	w := &mailworker.Worker{
-		Pool:         pool,
-		Sender:       sender,
-		Source:       mailworker.TxSource(l.PrepareTx),
-		RecordSentTx: l.RecordSentTx,
-		SendTimeout:  sendTimeout,
+		Pool:           pool,
+		Sender:         sender,
+		Source:         mailworker.TxSource(l.PrepareTx),
+		MaxDeliveryAge: resend.IdempotencyWindow,
+		SendTimeout:    sendTimeout,
 	}
 	return mailworker.Assemble(ctx, w, maxWorkers, l.CheckAccess, l.Register)
 }

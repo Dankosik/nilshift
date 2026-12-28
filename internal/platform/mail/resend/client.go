@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	ProviderName     = "resend"
-	defaultBaseURL   = "https://api.resend.com"
-	maxResponseBytes = 64 << 10
+	ProviderName      = "resend"
+	IdempotencyWindow = 24 * time.Hour
+	defaultBaseURL    = "https://api.resend.com"
+	maxResponseBytes  = 64 << 10
 )
 
 var ErrConfig = configerr.New(ProviderName)

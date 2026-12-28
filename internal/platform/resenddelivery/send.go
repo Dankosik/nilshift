@@ -11,7 +11,6 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/resend"
-	"example.com/backend/internal/platform/mail/resendworker"
 	"example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/resenddelivery/schema/privileges"
@@ -19,18 +18,28 @@ import (
 )
 
 type Tracker struct {
-	Recipients *resendhook.Recipients
+	Recipients    *resendhook.Recipients
+	OnDeliveredTx func(context.Context, pgx.Tx, Delivered) error
+}
+
+type Delivered struct {
+	DeliveryID  string
+	DeliveryKey string
+	SourceKind  string
+	SourceID    string
+	DeliveredAt time.Time
 }
 
 type Local struct {
-	CheckAccess func(context.Context, *pgxpool.Pool) error
-	PrepareTx   func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
+	CheckAccess   func(context.Context, *pgxpool.Pool) error
+	PrepareTx     func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error)
+	OnDeliveredTx func(context.Context, pgx.Tx, Delivered) error
 }
 
-func (t Tracker) outgoing(source Local, sender *resend.Client) resendworker.Local {
-	return resendworker.Local{
-		CheckAccess: source.checkAccess,
-		PrepareTx: func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
+func (t Tracker) outgoing(pool *pgxpool.Pool, source Local, sender *resend.Client) *mailworker.Worker {
+	return &mailworker.Worker{
+		Pool: pool, Sender: sender, SendTimeout: sender.Timeout(),
+		Source: mailworker.TxSource(func(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
 			prepared, err := source.PrepareTx(ctx, tx, d)
 			if err != nil || !prepared.IsReady() {
 				return prepared, err
@@ -40,7 +49,7 @@ func (t Tracker) outgoing(source Local, sender *resend.Client) resendworker.Loca
 				return mailworker.Prepared{}, mailtemplate.ErrInvalid
 			}
 			return t.authorize(ctx, tx, prepared, sender.ApplySenderDefaults(msg))
-		},
+		}),
 		RecordSentTx: t.recordResponseTx,
 	}
 }
@@ -77,16 +86,17 @@ func (t Tracker) authorize(ctx context.Context, tx pgx.Tx, prepared mailworker.P
 	}
 	var recipient, original resendhook.Witness
 	var held bool
-	var expiry, dbNow time.Time
+	var authorized, dbNow time.Time
 	start := time.Now()
-	err = tx.QueryRow(ctx, `SELECT recipient, request_witness, authorized_at+interval '24 hours', statement_timestamp(), hold_reason IS NOT NULL
-		FROM app.resend_attempts WHERE delivery_id=$1 AND source_id=$2`, msg.DeliveryID, t.Recipients.SourceID()).Scan(&recipient, &original, &expiry, &dbNow, &held)
+	err = tx.QueryRow(ctx, `SELECT recipient, request_witness, authorized_at, statement_timestamp(), hold_reason IS NOT NULL
+		FROM app.resend_attempts WHERE delivery_id=$1 AND source_id=$2`, msg.DeliveryID, t.Recipients.SourceID()).Scan(&recipient, &original, &authorized, &dbNow, &held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return mailworker.Cancel("resend_not_authorized"), nil
 	}
 	if err != nil {
 		return mailworker.Prepared{}, err
 	}
+	expiry := authorized.Add(resend.IdempotencyWindow)
 	if !expiry.After(dbNow) {
 		return mailworker.Cancel("expired"), nil
 	}

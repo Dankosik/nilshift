@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/mail/resendworker"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/peer/rpcclient"
@@ -74,6 +75,7 @@ func Command[C any](owner, configFile, peer string, client func(grpc.ClientConnI
 		return func(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*jobs.Registry, error) {
 			w := &mailworker.Worker{
 				Pool: pool, Sender: prepared.Sender, PrepareTimeout: timeout, SendTimeout: sendTimeout,
+				MaxDeliveryAge: resend.IdempotencyWindow,
 				Source: mailworker.RemoteSource(func(ctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {
 					return prepare(ctx, remote, d)
 				}),

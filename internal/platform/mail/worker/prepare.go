@@ -12,6 +12,8 @@ import (
 
 type Delivery struct {
 	ID              string
+	DeliveryKey     string
+	SourceKind      string
 	SourceID        string
 	TemplateName    string
 	TemplateVersion int64
