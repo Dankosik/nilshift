@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/types/known/wrapperspb"
+
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/outbox/record"
 )
@@ -35,5 +37,32 @@ func TestPublication(t *testing.T) {
 		if _, err := bad.Open(42); !errors.Is(err, outbox.ErrInvalid) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestRouteValidation(t *testing.T) {
+	contract := event.Proto("orders.drafted.v1", func(o event.Occurrence, p *wrapperspb.Int64Value) bool {
+		return o.Entity != "" && p.GetValue() > 0
+	})
+	route := outbox.Route[*wrapperspb.Int64Value]{Stream: "ORDERS", Contract: contract}
+	if !route.Valid() {
+		t.Fatal("rejected valid route")
+	}
+	if (outbox.Route[*wrapperspb.Int64Value]{Stream: "bad.stream", Contract: contract}).Valid() {
+		t.Fatal("accepted invalid stream")
+	}
+	if (outbox.Route[*wrapperspb.Int64Value]{Stream: "ORDERS"}).Valid() {
+		t.Fatal("accepted zero contract")
+	}
+	o := event.Occurrence{Entity: "draft-1", Revision: 1, OccurredAt: time.Now().UTC()}
+	if _, err := route.RecordTx(t.Context(), nil, nil, o, &wrapperspb.Int64Value{Value: 0}); !errors.Is(err, event.ErrInvalid) {
+		t.Fatalf("invalid payload returned %v", err)
+	}
+	if _, err := route.RecordTx(t.Context(), nil, nil, o, &wrapperspb.Int64Value{Value: 1}); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("missing transaction returned %v", err)
+	}
+	badStream := outbox.Route[*wrapperspb.Int64Value]{Stream: "bad.stream", Contract: contract}
+	if _, err := badStream.RecordTx(t.Context(), nil, nil, o, &wrapperspb.Int64Value{Value: 1}); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("invalid stream returned %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package jetstream_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -19,26 +20,41 @@ func TestDeploymentDelivery(t *testing.T) {
 	if err := spec.CheckDelivery(stream, &consumer); err != nil {
 		t.Fatal(err)
 	}
-	for name, change := range map[string]func(*js.StreamConfig, *js.ConsumerInfo){
-		"wrong stream":                 func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.Name = "OTHER" },
-		"wrong consumer stream":        func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Stream = "OTHER" },
-		"wrong filter":                 func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.FilterSubject = "parcel.returned.v1" },
-		"no confirmation":              func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.NoAck = true },
-		"sealed":                       func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.Sealed = true },
-		"memory":                       func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.Storage = js.MemoryStorage },
-		"work queue":                   func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.Retention = js.WorkQueuePolicy },
-		"unbounded":                    func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.MaxMsgSize = -1 },
-		"local limit":                  func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.MaxMsgSize = 200 << 10 },
-		"broker limit":                 func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.MaxRequestMaxBytes = 32 << 10 },
-		"no room for delivery headers": func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.MaxRequestMaxBytes = 64 << 10 },
-		"late retry": func(_ *js.StreamConfig, c *js.ConsumerInfo) {
+	if err := spec.CheckDelivery(stream, nil); !errors.Is(err, jetstream.ErrConsumer) {
+		t.Fatalf("nil consumer returned %v", err)
+	}
+	emptyStreamSpec := spec
+	emptyStreamSpec.Stream = ""
+	emptyStream := stream
+	emptyStream.Name = ""
+	if err := emptyStreamSpec.CheckDelivery(emptyStream, &consumer); !errors.Is(err, jetstream.ErrStream) {
+		t.Fatalf("empty stream spec returned %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		want   error
+		change func(*js.StreamConfig, *js.ConsumerInfo)
+	}{
+		{name: "wrong stream", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.Name = "OTHER" }},
+		{name: "wrong consumer stream", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Stream = "OTHER" }},
+		{name: "wrong filter", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.FilterSubject = "parcel.returned.v1" }},
+		{name: "no confirmation", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.NoAck = true }},
+		{name: "sealed", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.Sealed = true }},
+		{name: "memory", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.Storage = js.MemoryStorage }},
+		{name: "work queue", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.Retention = js.WorkQueuePolicy }},
+		{name: "unbounded negative", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.MaxMsgSize = -1 }},
+		{name: "unbounded zero", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.MaxMsgSize = 0 }},
+		{name: "local limit", want: jetstream.ErrConsumer, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.MaxMsgSize = 200 << 10 }},
+		{name: "broker limit", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.MaxRequestMaxBytes = 32 << 10 }},
+		{name: "no room for delivery headers", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.MaxRequestMaxBytes = 64 << 10 }},
+		{name: "late retry", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) {
 			c.Config.BackOff = []time.Duration{time.Second, time.Millisecond}
-		},
+		}},
 	} {
 		s, c := stream, consumer
-		change(&s, &c)
-		if err := spec.CheckDelivery(s, &c); err == nil {
-			t.Errorf("accepted incompatible delivery: %s", name)
+		tc.change(&s, &c)
+		if err := spec.CheckDelivery(s, &c); !errors.Is(err, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.name, err, tc.want)
 		}
 	}
 }

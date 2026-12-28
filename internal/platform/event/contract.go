@@ -32,6 +32,7 @@ func (c Contract[P]) Valid() bool {
 
 func (c Contract[P]) Encode(id string, o Occurrence, payload P) (Message, error) {
 	data, err := proto.Marshal(payload)
+	o.OccurredAt = o.OccurredAt.UTC()
 	if err != nil || data == nil || !c.Valid() || !c.validate(o, payload) {
 		return Message{}, ErrInvalid
 	}
@@ -40,6 +41,9 @@ func (c Contract[P]) Encode(id string, o Occurrence, payload P) (Message, error)
 
 func (c Contract[P]) Decode(m Message) (Identity, P, error) {
 	var zero P
+	if !c.Valid() {
+		return Identity{}, zero, ErrInvalid
+	}
 	id, data, err := c.subject.Decode(m)
 	if err != nil {
 		return Identity{}, zero, err
@@ -56,7 +60,7 @@ func (c Contract[P]) DecodePayload(id Identity, data []byte) (P, error) {
 	if !c.Valid() || id.Subject != string(c.subject) {
 		return zero, ErrInvalid
 	}
-	o := Occurrence{Entity: id.Entity, Revision: id.Revision, OccurredAt: id.OccurredAt, CausationID: id.CausationID}
+	o := Occurrence{Entity: id.Entity, Revision: id.Revision, OccurredAt: id.OccurredAt.UTC(), CausationID: id.CausationID}
 	p := c.newPayload()
 	if proto.Unmarshal(data, p) != nil || !c.validate(o, p) {
 		return zero, ErrInvalid
