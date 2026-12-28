@@ -60,7 +60,7 @@ func (s *server) createInvitation(ctx context.Context, actor svc.Actor, key stri
 
 func writeCreated(w http.ResponseWriter, created api.Created) {
 	w.Header().Set("Location", "/v1/invitations/"+created.ID)
-	web.JSON(w, http.StatusCreated, created)
+	web.JSON(w, svc.CreateStatus, created)
 }
 
 func (s *server) GetInvitation(w http.ResponseWriter, r *http.Request, id uuid.UUID) {

@@ -98,7 +98,7 @@ func (s *server) ReassignTicket(w http.ResponseWriter, r *http.Request, id api.T
 			}, nil)
 			return change, err
 		}, func(w http.ResponseWriter, change svc.Change) {
-			web.JSON(w, http.StatusOK, api.TicketAssignment{
+			web.JSON(w, svc.ReassignStatus, api.TicketAssignment{
 				TicketID: strconv.FormatInt(change.TicketID, 10), AssigneeID: change.AssigneeID, Revision: strconv.FormatInt(change.Revision, 10),
 			})
 		})
@@ -112,7 +112,7 @@ func (s *server) StartTicketExport(w http.ResponseWriter, r *http.Request, p api
 		}, func(w http.ResponseWriter, receipt api.AcceptedTicketExport) {
 			w.Header().Set("Location", exportPath+receipt.ExportID)
 			w.Header().Set("Retry-After", pollSeconds)
-			web.JSON(w, http.StatusAccepted, receipt)
+			web.JSON(w, svc.StartExportStatus, receipt)
 		})
 }
 

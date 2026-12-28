@@ -45,7 +45,7 @@ func (s *demoServer) StartPayment(w http.ResponseWriter, r *http.Request, _ api.
 	}
 	w.Header().Set("Retry-After", pollDelaySeconds)
 	w.Header().Set("Location", "/v1/payments/"+accepted.PaymentID)
-	web.JSON(w, http.StatusAccepted, accepted)
+	web.JSON(w, svc.StartPaymentStatus, accepted)
 }
 
 func (s *demoServer) GetPayment(w http.ResponseWriter, r *http.Request, id api.Identifier) {

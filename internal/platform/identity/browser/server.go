@@ -32,6 +32,8 @@ type Identity struct {
 	Subject string
 }
 
+func (Identity) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
 type Accounts struct {
 	Lookup  func(context.Context, Identity) (uuid.UUID, error)
 	OnLogin func(context.Context, Identity) error

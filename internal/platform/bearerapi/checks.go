@@ -2,16 +2,14 @@ package bearerapi
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 
-	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/pgapi"
 )
 
 type Checks struct {
-	Schema     func(context.Context) error
-	Access     func(context.Context) error
+	pgapi.Checks
 	SignedPOST func(context.Context) (pattern string, handler http.Handler, err error)
 }
 
@@ -39,18 +37,4 @@ func (c Checks) protect(ctx context.Context, bearer func(http.Handler) http.Hand
 			protected.ServeHTTP(w, r)
 		})
 	}, nil
-}
-
-func (c Checks) startup(ctx context.Context) error {
-	if c.Schema == nil || c.Access == nil {
-		return fmt.Errorf("schema and access checks required: %w", configerr.ErrAssembly)
-	}
-	if err := c.Schema(ctx); err != nil {
-		return err
-	}
-	return c.Access(ctx)
-}
-
-func (c Checks) ready(ctx context.Context) bool {
-	return c.Schema != nil && c.Access != nil && c.Access(ctx) == nil
 }

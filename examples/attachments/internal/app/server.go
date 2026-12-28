@@ -11,7 +11,7 @@ import (
 	"example.com/backend/examples/attachments/internal/api"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/fileflow"
-	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -97,6 +97,9 @@ func policy(scopes ...string) *web.ActorPolicy[identity.Access] {
 }
 
 func (s *server) schema(ctx context.Context) error {
+	if err := command.CheckSchema(ctx, s.db.Pool); err != nil {
+		return err
+	}
 	return s.db.CheckAccess(ctx, "schema", `SELECT EXISTS (
  SELECT FROM pg_catalog.pg_trigger WHERE tgrelid='app.attachment_upload'::regclass
  AND tgname='upload_transition' AND tgenabled='O'
@@ -104,12 +107,10 @@ func (s *server) schema(ctx context.Context) error {
 }
 
 func (s *server) access(ctx context.Context) error {
-	if err := idempotency.CheckLookupAccess(ctx, s.db.Pool); err != nil {
+	if err := command.CheckAccess(ctx, s.db.Pool); err != nil {
 		return err
 	}
-	return s.db.CheckAccess(ctx, "ready", `SELECT `+postgres.WritableSQL+`
- AND has_table_privilege('app.request_receipt','INSERT')
- AND has_table_privilege('app.attachment_upload','SELECT')
+	return s.db.CheckAccess(ctx, "ready", `SELECT has_table_privilege('app.attachment_upload','SELECT')
  AND (SELECT bool_and(has_column_privilege('app.attachment_upload',col,'UPDATE'))
  FROM unnest(ARRAY['state','confirmed_at']) AS col)
  AND has_column_privilege('app.account','lock_anchor','UPDATE')
