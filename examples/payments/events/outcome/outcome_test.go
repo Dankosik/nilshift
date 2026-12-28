@@ -52,7 +52,7 @@ func TestEncodeRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Encode succeeded failed: %v", err)
 		}
-		id, pb, err := contract.Outcome.DecodeProto[v1.PaymentOutcome](msg)
+		id, pb, err := contract.Outcome.Decode(msg)
 		if err != nil {
 			t.Fatalf("Parse failed: %v", err)
 		}
@@ -112,7 +112,7 @@ func TestEncodeRoundTrip(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Encode(%s) failed: %v", tc.name, err)
 				}
-				id, pb, err := contract.Outcome.DecodeProto[v1.PaymentOutcome](msg)
+				id, pb, err := contract.Outcome.Decode(msg)
 				if err != nil {
 					t.Fatalf("Parse(%s) failed: %v", tc.name, err)
 				}

@@ -9,14 +9,16 @@ import (
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
 
-	"example.com/backend/examples/messaging/orders/internal/jobregistry"
 	"example.com/backend/examples/messaging/orders/internal/relayworker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/relay"
 )
 
 func main() {
-	relayworker.Main(func(worker *relay.Worker) *jobs.Registry {
+	setup := relayworker.Relay()
+	configure := setup.Configure
+	setup.Configure = func(r *jobs.Registry, worker *relay.Worker) {
+		configure(r, worker)
 		publish := worker.Publish
 		worker.Publish = func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
 			if err := barrier(ctx, "RELAY_BEFORE_PUBLISH_FILE"); err != nil {
@@ -28,8 +30,8 @@ func main() {
 			}
 			return ack, barrier(ctx, "RELAY_PUBACK_FILE")
 		}
-		return jobregistry.Relay(worker)
-	})
+	}
+	setup.Command(relayworker.ConfigFile).Main()
 }
 
 func barrier(ctx context.Context, name string) error {

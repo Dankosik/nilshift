@@ -9,7 +9,7 @@ import (
 
 	"example.com/backend/examples/messaging/orders/internal/expiry"
 	"example.com/backend/examples/messaging/orders/internal/expiryworker"
-	"example.com/backend/examples/messaging/orders/internal/obligation"
+	"example.com/backend/examples/messaging/orders/internal/relayworker"
 	"example.com/backend/examples/messaging/orders/internal/repository"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
@@ -43,5 +43,5 @@ func RegisterExpiry(registry *jobs.Registry, pool *pgxpool.Pool) {
 }
 
 func Check(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) error {
-	return obligation.Check(ctx, pool, pub)
+	return relayworker.Relay().Verify(ctx, pool, pub)
 }

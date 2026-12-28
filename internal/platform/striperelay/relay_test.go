@@ -54,7 +54,7 @@ func TestRunnerWiresStripeRelayAndMaintenance(t *testing.T) {
 	if setup.Owner != paymentstate.StripeOwner || setup.ServiceName != paymentstate.StripeOwner+"-relay" {
 		t.Fatalf("unexpected identity owner=%q service=%q", setup.Owner, setup.ServiceName)
 	}
-	if setup.CheckAccess == nil || setup.Verify == nil || setup.Register == nil {
+	if setup.CheckAccess == nil || setup.Verify == nil || setup.MaxWorkers != 1 || setup.Configure == nil {
 		t.Fatal("valid publication produced incomplete relay setup")
 	}
 	canceled, cancel := context.WithCancel(t.Context())
@@ -82,33 +82,30 @@ func TestRunnerWiresStripeRelayAndMaintenance(t *testing.T) {
 
 	for _, tc := range []struct {
 		name     string
+		ctx      context.Context
 		conflict func(*jobs.Registry)
 		want     error
 	}{
-		{"compatible", nil, jobs.ErrStartup},
-		{"wrong_stripe_queue", func(r *jobs.Registry) {
+		{"compatible", canceled, nil, context.Canceled},
+		{"wrong_stripe_queue", t.Context(), func(r *jobs.Registry) {
 			jobs.DeclareKind[payenqueue.StripeArgs](r, payenqueue.Queue)
 		}, jobs.ErrRegistry},
-		{"wrong_webhook_queue", func(r *jobs.Registry) {
+		{"wrong_webhook_queue", t.Context(), func(r *jobs.Registry) {
 			jobs.DeclareKind[ingest.Args](r, payenqueue.StripeQueue)
 		}, jobs.ErrRegistry},
-		{"duplicate_reconciliation", func(r *jobs.Registry) {
+		{"duplicate_reconciliation", t.Context(), func(r *jobs.Registry) {
 			jobs.DeclareKind[payenqueue.ReconcileArgs](r, payenqueue.Queue)
 			jobs.RegisterPeriodic[payenqueue.ReconcileArgs](r, payenqueue.Queue, time.Minute)
 		}, jobs.ErrRegistry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := setup.Register(&relay.Worker{
-				Pool:   pool,
-				Verify: setup.Verify,
-				Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
-					return nil, errors.New("unexpected publish")
-				},
+			r := setup.Registry(pool, func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
+				return nil, errors.New("unexpected publish")
 			})
 			if tc.conflict != nil {
 				tc.conflict(r)
 			}
-			if err := jobs.Run(t.Context(), pool, r); !errors.Is(err, tc.want) {
+			if err := jobs.Run(tc.ctx, pool, r); !errors.Is(err, tc.want) {
 				t.Fatalf("jobs.Run = %v, want %v", err, tc.want)
 			}
 		})

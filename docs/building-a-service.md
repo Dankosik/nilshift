@@ -334,7 +334,7 @@ For a required local job, attach the transactional producer to the process and i
 
 Register each process's handlers first. Then apply one [shared plan for the database](architecture/messaging.md#starting-a-worker) to every worker and relay before enabling writers. Include all retained job kinds, queues and periodic schedules, even for work another process executes. Keep older arguments decodable during rollout and recovery.
 
-For a cross-service fact, assign a versioned subject to one Protobuf schema. Define the payload and its domain checks. Use the shared event envelope and enqueue its original bytes in the business transaction. Keep publishing credentials in a separate River worker. Register a verifier that permits only the intended subject and stream and validates the payload against the recorded decision when required. Reuse the standard worker lifecycle and let River own retries. A successful producer response proves local commit. Broker acceptance and subscriber effects have separate evidence.
+For a cross-service fact, follow the [publication and subscription guide](#publish-and-consume-a-business-fact). Keep local work in the service's own queue when no independent subscriber needs the fact.
 
 For an event that requires a follow-up, persist the evidence linking the decision to that follow-up. Check it when recovering a duplicate receipt. Use a conditional write for a complete snapshot. If every intermediate revision matters, the product must own gap recovery. A producer that promises an authoritative fact must verify its binding to the recorded publication before sending or redriving the original bytes.
 
@@ -343,6 +343,17 @@ Use the business resource as the status page when it identifies a single request
 Start with the protected API, receipt workflow and PostgreSQL worker. Commit the receipt, export and job together. The product chooses the snapshot, size bound and access policy. Tickets reads the winning attempt's snapshot and commits the bounded file with the decision. Recheck access before publication and download. A reader who cannot download gets no file link.
 
 Give each attempt a limited right to publish. A newer claim supersedes the older one. Reconcile a missing or terminal job only after checking the product decision and any live claim. This works for a reproducible file. An external charge requires evidence from the provider before another attempt is safe.
+
+### Publish and consume a business fact
+
+Give each versioned subject one typed Protobuf contract. Supply a pure domain check that agrees with the entity, revision and causal link in the envelope. Share it across writing, relay verification and reading. Keep the stream destination with the producer and relay so independent readers can use the contract without importing a queue.
+
+1. **Record the occurrence.** Attach the route when assembling the producer. In the winning command transaction, record the business change and enqueue the typed payload with its entity and occurrence time. The standard writer allocates a fresh event ID. When a decision already owns an event ID, encode with that ID and enqueue the original message in the same transaction. Propagate every failure so the transaction rolls back. Recover a lost reply through the command receipt.
+2. **Choose the evidence.** For an informational notice, use the route and contract check. For a fact that authorizes a downstream decision, store the returned publication reference with the decision. Supply a lookup of the recorded event ID, job ID and digest for the relay to compare. Include the selected destination in the decision if it varies. Use a custom verifier when the actual values must also match a stored outcome.
+3. **Run the relay separately.** Supply the verifier, worker count and any product access checks. The relay registers its publication queue. For a shared database, add the same retained job declarations and schedules used by the other leaders. Keep broker credentials out of the API.
+4. **Apply the fact.** Give each independent reaction its own durable subscription and stable logical identity. Pair the contract decoder with a transactional effect. The inbox records the receipt, runs the effect once for matching deliveries and acknowledges after commit. Include mandatory follow-up work in that transaction.
+
+Before releasing writers, [check the deployed delivery settings](architecture/messaging.md#verify-delivery-before-enabling-writers). Exercise a rollback, replay the accepted command and redeliver the same original. Expect no publication after rollback, one stored obligation after replay and one local effect per logical consumer. A producer commit proves acceptance of the obligation. A broker acknowledgement proves stream acceptance. Check the subscriber's business record for completion.
 
 ### Send transactional email
 
