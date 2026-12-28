@@ -55,6 +55,8 @@ Rotate each [AES-GCM key with random nonces](https://pkg.go.dev/crypto/cipher#Ne
 
 For each changed rule, identify the first decision or external action each predecessor could mishandle. Before rollout, verify you can find every affected decision in a given period, including completed work, recover its original terms and compare the expected effect with the actual outcome.
 
+A scheduled restriction can close rollback when it takes effect, even without a new write. Stop admitting affected reads early enough to finish or abort active transfers before the cutoff. At the last endpoint or proxy you control, verify that no restricted data leaves at or after the cutoff, including buffered responses.
+
 In isolation, run old backlog through the replacement and new work through the actual predecessor. Repeat the same request or delivery. Check the business effect even after a successful response, acknowledgement or completed job.
 
 1. **Keep the new operation closed.** If deploying a writer enables it, pause affected intake first. Where versions cannot overlap, stop and drain old executors and prevent restarts before migration. Otherwise keep healthy predecessors until replacements pass.
