@@ -30,11 +30,11 @@ import (
 	"example.com/backend/examples/rpc/gen/ratesv1"
 	"example.com/backend/internal/platform/delegation"
 	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/mtls"
-	identitytest "example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/probe"
 )
 

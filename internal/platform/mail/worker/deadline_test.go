@@ -51,6 +51,28 @@ func TestDeliveryAttemptExpiry(t *testing.T) {
 	}
 }
 
+func TestWorkerMaxDeliveryAge(t *testing.T) {
+	created := time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		maxAge   time.Duration
+		deadline time.Time
+		want     time.Time
+	}{
+		{"unbounded_preserves_long_deadline", 0, created.Add(48 * time.Hour), created.Add(48 * time.Hour)},
+		{"age_limits_longer_deadline", 24 * time.Hour, created.Add(48 * time.Hour), created.Add(24 * time.Hour)},
+		{"equal_window_preserved", 24 * time.Hour, created.Add(24 * time.Hour), created.Add(24 * time.Hour)},
+		{"shorter_product_deadline_preserved", 24 * time.Hour, created.Add(time.Hour), created.Add(time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &Worker{MaxDeliveryAge: tc.maxAge}
+			if got := w.sendBy(created, tc.deadline); !got.Equal(tc.want) {
+				t.Fatalf("sendBy = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestReadyDeliverySendDeadline(t *testing.T) {
 	now := time.Unix(1_000, 0)
 	for _, tc := range []struct {

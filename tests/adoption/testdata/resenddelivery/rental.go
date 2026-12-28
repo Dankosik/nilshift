@@ -30,4 +30,8 @@ var letters = resenddelivery.Local{
 			HTML: "<p>Your tool is ready for collection.</p>",
 		}), nil
 	},
+	OnDeliveredTx: func(ctx context.Context, tx pgx.Tx, fact resenddelivery.Delivered) error {
+		_, err := tx.Exec(ctx, "INSERT INTO app.pickup (rental_id, started_at) VALUES ($1, $2)", fact.SourceID, fact.DeliveredAt)
+		return err
+	},
 }

@@ -16,7 +16,7 @@ import (
 	"example.com/backend/examples/invitations/internal/api"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/tests/fixtures/oidc"
+	"example.com/backend/internal/platform/identity/identitytest"
 )
 
 func invitationIssuer(t *testing.T) (*identitytest.Provider, *identity.Trust, identity.Profile) {

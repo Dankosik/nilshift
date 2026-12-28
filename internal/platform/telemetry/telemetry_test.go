@@ -44,14 +44,20 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
-	identity "example.com/backend/internal/platform/identity/bearer"
-	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
+
+type redactedCredential struct {
+	raw string
+}
+
+func (redactedCredential) LogValue() slog.Value {
+	return slog.StringValue("[redacted]")
+}
 
 func saveGlobals(t *testing.T) {
 	t.Helper()
@@ -244,8 +250,8 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 	logCtx := correlation.WithOperationRef(spanCtx, opRef)
 	slog.InfoContext(logCtx, "telemetry_check",
 		slog.String("phase", "write"),
-		slog.Any("mailer", resend.Config{ReplyTo: emailMarker}),
-		slog.Any("login", identity.IDBinding{AccessToken: tokenMarker}),
+		slog.Any("mailer", redactedCredential{raw: emailMarker}),
+		slog.Any("login", redactedCredential{raw: tokenMarker}),
 	)
 	otel.Handle(errors.New("raw failure: " + errorMarker))
 	span.End()

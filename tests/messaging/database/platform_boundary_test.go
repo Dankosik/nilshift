@@ -24,12 +24,13 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jobs"
-	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/jobs/migrate"
+	"example.com/backend/internal/platform/jobs/producer"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -65,8 +66,19 @@ func TestPublicationDecisions(t *testing.T) {
 			sql(t, admin, "CREATE TABLE app.accepted (id int PRIMARY KEY); GRANT SELECT, INSERT ON app.accepted TO "+tc.writer)
 			writer := connect(t, pg.DSN(tc.writer))
 			pool := openPool(t, pg, tc.owner+"_worker")
-			inserter, err := jobenqueue.NewInserter()
+			writerPool := pool
+			if tc.writer != tc.owner+"_worker" {
+				writerPool = openPool(t, pg, tc.writer)
+			}
+			var inserter *river.Client[pgx.Tx]
+			resources, err := proc.Assemble(func(life *proc.Scope) error {
+				var err error
+				inserter, err = producer.Attach(life, writerPool)
+				return err
+			})
 			check(t, err)
+			defer func() { check(t, resources.Close(ctx)) }()
+			check(t, resources.CheckAccess(ctx))
 			bindings := make([]event.Subject, 0, len(tc.subjects))
 			for _, subject := range tc.subjects {
 				bindings = append(bindings, event.Subject(subject))
@@ -116,6 +128,9 @@ func TestPublicationDecisions(t *testing.T) {
 			func() {
 				sql(t, admin, "REVOKE INSERT (args) ON app.river_job FROM "+tc.writer)
 				defer sqlCleanup(t, admin, "GRANT INSERT (args) ON app.river_job TO "+tc.writer)
+				if !errors.Is(resources.CheckAccess(ctx), postgres.ErrTarget) {
+					t.Fatal("producer ready without permission to insert arguments")
+				}
 				if record() == nil {
 					t.Fatal("publication without permission committed")
 				}
@@ -124,6 +139,7 @@ func TestPublicationDecisions(t *testing.T) {
 				}
 				assertSQL(t, ctx, admin, "SELECT NOT EXISTS(TABLE app.accepted) AND NOT EXISTS(TABLE app.river_job)")
 			}()
+			check(t, resources.CheckAccess(ctx))
 			check(t, record())
 			check(t, record())
 			if tc.owner == "forwarder" {
@@ -141,9 +157,6 @@ func TestPublicationDecisions(t *testing.T) {
 			var nextSeq uint64
 			sent := map[string]published{}
 			registry := jobs.NewRegistry()
-			if tc.owner == "forwarder" {
-				jobs.DeclareKind[followUp](registry, river.QueueDefault)
-			}
 			jobs.Register(registry, outbox.Queue, 1, &relay.Worker{
 				Pool: pool,
 				Verify: func(_ context.Context, _ *pgxpool.Pool, pub outbox.Publication) error {
@@ -161,6 +174,9 @@ func TestPublicationDecisions(t *testing.T) {
 					return &js.PubAck{Stream: stream, Sequence: nextSeq}, nil
 				},
 			})
+			if tc.owner == "forwarder" {
+				jobs.DeclareKind[followUp](registry, river.QueueDefault)
+			}
 			run, stop := context.WithCancel(ctx)
 			done := make(chan error, 1)
 			go func() { done <- jobs.Run(run, pool, registry) }()

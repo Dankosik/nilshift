@@ -28,12 +28,12 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
-	"example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/probe"
 )
 

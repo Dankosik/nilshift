@@ -113,6 +113,11 @@ func TestWorkerValidation(t *testing.T) {
 			ok:   false,
 		},
 		{
+			name: "negative_delivery_age_rejected",
+			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Source: local, MaxDeliveryAge: -time.Second},
+			ok:   false,
+		},
+		{
 			name: "negative_prepare_timeout_rejected",
 			w:    &mailworker.Worker{Pool: dummyPool, Sender: stubSender{}, Source: remote, PrepareTimeout: -time.Millisecond},
 			ok:   false,

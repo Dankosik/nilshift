@@ -20,9 +20,10 @@ import (
 	bookingsite "example.com/backend/examples/booking/site"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/tests/fixtures/oidc"
+	"example.com/backend/tests/fixtures/pgtest"
 )
 
 const (
@@ -50,9 +51,9 @@ type seededBookingRows struct {
 
 func newBookingSiteEnv(t *testing.T, dsn string) *bookingSiteEnv {
 	t.Helper()
-	pool := identitytest.Pool(t, dsn)
+	pool := pgtest.Pool(t, dsn)
 	const sqlDir = "internal/platform/identity/browser/"
-	identitytest.Apply(t, pool, sqlDir+"schema.sql", "examples/booking/schema/migrations/00001_booking.sql")
+	pgtest.Apply(t, pool, sqlDir+"schema.sql", "examples/booking/schema/migrations/00001_booking.sql")
 	e := openSite(t, pool)
 	api, err := newProtectedAPI(t, pool, e.trust, nil)
 	check(t, err)
@@ -172,10 +173,18 @@ func TestBooking(t *testing.T) {
 
 	t.Run("ConcurrentLoginAndStaffVisibility", func(t *testing.T) {
 		e := newBookingSiteEnv(t, dsn)
-		a := callback(t, e.site, e.provider, "device-a")
-		b := callback(t, e.site, e.provider, "device-b")
+		denied := e.provider.Callback(t, e.site, origin, subject, "missing-scope")
+		e.provider.ChangeAccessScope(denied.URL.Query().Get("code"), "openid")
+		expect(t, e.site, denied, http.StatusForbidden)
+		var registered bool
+		check(t, e.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM customers)").Scan(&registered))
+		if registered {
+			t.Fatal("login without the product scope registered a customer")
+		}
+		a := e.provider.Callback(t, e.site, origin, subject, "device-a")
+		b := e.provider.Callback(t, e.site, origin, subject, "device-b")
 		loginA, loginB := concurrentInserts(t, e.site, e.pool, "customers", a, b)
-		first, second := sessionCookie(t, loginA), sessionCookie(t, loginB)
+		first, second := identitytest.SessionCookie(t, loginA.Result()), identitytest.SessionCookie(t, loginB.Result())
 		id := account(t, e.site, first)
 		if account(t, e.site, second) != id || first.Value == second.Value {
 			t.Fatal("concurrent first logins must create separate sessions for one customer")
@@ -253,7 +262,7 @@ func TestBooking(t *testing.T) {
 
 	t.Run("SessionSurvivalLogoutAndRelogin", func(t *testing.T) {
 		e := newBookingSiteEnv(t, dsn)
-		first := sessionCookie(t, expect(t, e.site, callback(t, e.site, e.provider, "device-a"), http.StatusSeeOther))
+		first := e.provider.Login(t, e.site, origin, subject, "device-a")
 		id := account(t, e.site, first)
 		e.seedStaffAndReservations(t, id)
 
@@ -269,7 +278,7 @@ func TestBooking(t *testing.T) {
 		logout.AddCookie(first)
 		expect(t, e.site, logout, http.StatusNoContent)
 		expect(t, e.site, get(t, operation, first), http.StatusUnauthorized)
-		again := sessionCookie(t, expect(t, e.site, callback(t, e.site, e.provider, "device-c"), http.StatusSeeOther))
+		again := e.provider.Login(t, e.site, origin, subject, "device-c")
 		if account(t, e.site, again) != id || again.Value == first.Value {
 			t.Fatal("a new login must rotate the cookie and preserve the customer")
 		}
@@ -395,6 +404,9 @@ func concurrentInserts(t *testing.T, serve http.HandlerFunc, pool *pgxpool.Pool,
 	control, err := pool.Acquire(ctx)
 	check(t, err)
 	defer control.Release()
+	check(t, pool.AcquireFunc(ctx, func(*pgxpool.Conn) error {
+		return pool.Ping(ctx)
+	}))
 	requests := [...]*http.Request{a, b}
 	results := [...]*httptest.ResponseRecorder{httptest.NewRecorder(), httptest.NewRecorder()}
 	check(t, postgrestest.ConcurrentWrites(ctx, control.Conn(), pgx.Identifier{table}, len(requests), func(ctx context.Context, i int) error {
@@ -402,30 +414,6 @@ func concurrentInserts(t *testing.T, serve http.HandlerFunc, pool *pgxpool.Pool,
 		return nil
 	}))
 	return results[0], results[1]
-}
-
-func callback(t *testing.T, serve http.HandlerFunc, p *identitytest.Provider, sid string) *http.Request {
-	t.Helper()
-	login := expect(t, serve, get(t, "/auth/login", nil), http.StatusFound)
-	r := get(t, p.Authorize(t, login.Header().Get("Location"), subject, sid), nil)
-	for _, cookie := range login.Result().Cookies() {
-		r.AddCookie(cookie)
-	}
-	return r
-}
-
-func sessionCookie(t *testing.T, callback *httptest.ResponseRecorder) *http.Cookie {
-	t.Helper()
-	if callback.Code != http.StatusSeeOther || callback.Header().Get("Location") != "/" {
-		t.Fatalf("callback returned %d, want 303 to /", callback.Code)
-	}
-	for _, cookie := range callback.Result().Cookies() {
-		if cookie.Name == identity.SessionCookie && cookie.Value != "" {
-			return cookie
-		}
-	}
-	t.Fatal("no session cookie")
-	return nil
 }
 
 func account(t *testing.T, serve http.HandlerFunc, cookie *http.Cookie) uuid.UUID {

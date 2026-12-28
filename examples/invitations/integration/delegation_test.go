@@ -44,6 +44,7 @@ import (
 	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
@@ -51,7 +52,6 @@ import (
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
-	"example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )

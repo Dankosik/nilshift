@@ -27,15 +27,17 @@ const (
 
 var ErrForbidden = errors.New("account or scope denied")
 
-type AccountQuery struct {
-	Issuer    string
-	Subject   string
-	Provision bool
+type Identity struct {
+	Issuer  string
+	Subject string
 }
 
-func (AccountQuery) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+func (Identity) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
-type Accounts func(ctx context.Context, q AccountQuery) (uuid.UUID, error)
+type Accounts struct {
+	Lookup  func(context.Context, Identity) (uuid.UUID, error)
+	OnLogin func(context.Context, Identity) error
+}
 
 type SessionSettings struct {
 	identity.Profile `yaml:",inline"`
@@ -79,7 +81,7 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 		return nil, fmt.Errorf("browser auth requires trust with an issuer: %w", configerr.ErrAssembly)
 	case pool == nil:
 		return nil, fmt.Errorf("browser auth requires a PostgreSQL pool: %w", configerr.ErrAssembly)
-	case accounts == nil:
+	case accounts.Lookup == nil:
 		return nil, fmt.Errorf("browser auth requires an account resolver: %w", configerr.ErrAssembly)
 	}
 	if err := cfg.Validate(); err != nil {

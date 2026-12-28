@@ -30,12 +30,12 @@ import (
 	bookingsvc "example.com/backend/examples/booking/internal/svc"
 	bookingschema "example.com/backend/examples/booking/schema"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
-	"example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -113,8 +113,8 @@ func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, de
 func newOffice(t *testing.T, dsn string) office {
 	t.Helper()
 	ctx := t.Context()
-	owner := identitytest.Pool(t, dsn)
-	identitytest.Apply(t, owner, "examples/booking/schema/migrations/00001_booking.sql")
+	owner := pgtest.Pool(t, dsn)
+	pgtest.Apply(t, owner, "examples/booking/schema/migrations/00001_booking.sql")
 	p, trust := issuer(t)
 	_, err := owner.Exec(ctx, `WITH people AS (
 		INSERT INTO customers (issuer, subject)

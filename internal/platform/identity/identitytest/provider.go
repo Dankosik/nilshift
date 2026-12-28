@@ -23,6 +23,8 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"golang.org/x/oauth2"
+
+	"example.com/backend/internal/platform/web"
 )
 
 const Secret = "client-secret-canary"
@@ -118,7 +120,7 @@ func newProvider(t testing.TB, basePath, endpointPrefix, clientID, audience, sco
 			}
 			return nil, errors.New("test handshake failure")
 		}
-		return nil, nil
+		return nil, nil //nolint:nilnil // TLS uses the original server configuration for this handshake.
 	}}
 	server.StartTLS()
 	p.Roots.AddCert(server.Certificate())
@@ -314,11 +316,11 @@ func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !p.disableEndSession.Load() {
 			meta["end_session_endpoint"] = origin + p.endpointPrefix + "/logout"
 		}
-		_ = json.MarshalWrite(w, meta)
+		web.JSON(w, http.StatusOK, meta)
 		return
 	}
 	if r.URL.Path == p.endpointPrefix+"/certs" && r.Method == http.MethodGet {
-		_ = json.MarshalWrite(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{p.key.Load().public}})
+		web.JSON(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{p.key.Load().public}})
 		return
 	}
 	if r.Method != http.MethodPost || r.ParseForm() != nil {
@@ -385,7 +387,7 @@ func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	p.latest = tokens
 	p.mu.Unlock()
-	_ = json.MarshalWrite(w, tokens)
+	web.JSON(w, http.StatusOK, tokens)
 }
 
 func (p *Provider) Access(t testing.TB, subject, sid, audience string) string {
@@ -459,6 +461,7 @@ func (p *Provider) sign(typ string, overrides map[string]any) (string, error) {
 }
 
 func (p *Provider) serveTokenExchange(w http.ResponseWriter, r *http.Request) {
+	const accessType = "urn:ietf:params:oauth:token-type:access_token"
 	user, pass, ok := r.BasicAuth()
 	if ok {
 		if u, err := url.QueryUnescape(user); err == nil {
@@ -480,12 +483,12 @@ func (p *Provider) serveTokenExchange(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"error":"unauthorized_client"}`))
 		return
 	}
-	if r.PostForm.Get("subject_token_type") != "urn:ietf:params:oauth:token-type:access_token" {
+	if r.PostForm.Get("subject_token_type") != accessType {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"Invalid token"}`))
 		return
 	}
-	if reqType := r.PostForm.Get("requested_token_type"); reqType != "" && reqType != "urn:ietf:params:oauth:token-type:access_token" {
+	if reqType := r.PostForm.Get("requested_token_type"); reqType != "" && reqType != accessType {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"invalid_request"}`))
 		return
@@ -529,18 +532,8 @@ func (p *Provider) serveTokenExchange(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"Invalid token"}`))
 		return
 	}
-	var auds []string
-	switch v := claims.Aud.(type) {
-	case string:
-		auds = []string{v}
-	case []any:
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				auds = append(auds, s)
-			}
-		}
-	}
-	if claims.AZP != user && !slices.Contains(auds, user) {
+	audiences, _ := claims.Aud.([]any)
+	if claims.AZP != user && claims.Aud != user && !slices.Contains(audiences, any(user)) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":"access_denied","error_description":"Client is not within the token audience"}`))
 		return
@@ -574,7 +567,7 @@ func (p *Provider) serveTokenExchange(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	_ = json.MarshalWrite(w, struct {
+	web.JSON(w, http.StatusOK, struct {
 		AccessToken     string `json:"access_token"`
 		TokenType       string `json:"token_type"`
 		IssuedTokenType string `json:"issued_token_type"`
@@ -582,7 +575,7 @@ func (p *Provider) serveTokenExchange(w http.ResponseWriter, r *http.Request) {
 	}{
 		AccessToken:     signed,
 		TokenType:       "Bearer",
-		IssuedTokenType: "urn:ietf:params:oauth:token-type:access_token",
+		IssuedTokenType: accessType,
 		ExpiresIn:       max(1, int(exExp.Sub(now).Seconds())),
 	})
 }

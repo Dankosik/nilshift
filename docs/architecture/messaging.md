@@ -84,6 +84,8 @@ Missing evidence and a proven mismatch each stop that publication and retain the
 
 Concurrent publishers, retries and recovery can deliver revisions in any order. Decide which facts the product needs before choosing the write.
 
+For a [cached display](../decisions/008-cache.md), commit the projection and receipt together. Acknowledge independently of the cache and let old copies expire. A read that must include a particular revision bypasses both sharing and caching. Verify the local projection has reached that revision or consult the owner directly. Reading the subscriber database alone cannot rule out delivery lag.
+
 * **Append-only consumers** record each verified occurrence once. Independent increments commute when every occurrence has a stable identity. A sum covers the received facts only. Compare against an authoritative total or history to establish completeness.
 * **Latest-state views** accept a self-contained snapshot without waiting for earlier revisions. Apply the version predicate in the database write. Preserve the current value on older arrivals and record their receipts. Projection compares the original business payload independently of the occurrence ID and time. It rejects a different payload at the current revision and a change of product on a newer snapshot. It retains no intermediate history and publishes no per-revision result.
 * **Sequential state machines** enforce legal transitions in the product transaction. If a missing step is essential, arrange recovery from an authoritative history and define what can progress while waiting. Serial broker delivery cannot repair reversed publication order. The shared subscriber provides no gap buffer or background catch-up.

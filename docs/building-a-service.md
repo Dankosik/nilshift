@@ -59,7 +59,7 @@ Use a separate operator pool for deletion. [Preview](operations/README.md#retent
    * For a [portal](architecture/delegated-portals.md), publish a contract containing only the selected operations. Use a protected HTTP process with managed peer connections. An owner that serves only RPC checks the permissions of those methods. A dedicated source can run with [read access to a single projection](operations/reader.md).
    * For a public HTTPS endpoint or a local API backed by PostgreSQL, choose the application or reader role explicitly. Return the access check for the operations this service needs when mounting its routes. The runner checks it before listening and again on readiness. HTTPS alone provides transport protection. Choose the authenticated profile for routes requiring a verified identity.
    * For local gateways, keep assembly local and attach each peer when it opens. The process may start while a required peer is down, but readiness must reflect that outage. For service-only RPC, list the allowed workload identities and business methods. Each allowed workload also gets the readiness check. Delegated services grant readiness explicitly per workload. Verify the TLS material before opening a pool.
-   * For a browser application, supply the public HTTPS origin, identity provider, client secret, session lifetimes, cookie keys and account policy. Size the server body limit for the provider's backchannel logout form as well as application commands. Decide explicitly whether a new identity may create an account. Test established sessions and account revocation during a login outage.
+   * For a [browser application](#sign-in-with-a-browser-session), choose the account policy, public origin and provider. The browser runner protects all product routes and handles sign-in, session cookies and sign-out. Size the product body limit for product commands. Provider logout has its own limit.
    * Prepare local material before connecting. Give each resource one owner. Register checks for required dependencies only. The runner stops admission, drains handlers and waits for autonomous work before it releases clients or closes the pool. A failed drain requires process exit. Never close those clients in an outer deferred call.
 4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. Supply the product operation, the error mapping and the success writer. Only one path writes a response.
 
@@ -81,11 +81,36 @@ The standard runners coordinate startup and shutdown. When supplying your own li
 | Loopback HTTP routes only | Local HTTP server. Choose managed local HTTP when it also owns clients or exports telemetry |
 | Public projection in PostgreSQL | HTTPS with a reader pool and a check for the projection |
 | Commands on behalf of an API caller | Bearer HTTP with an application pool. Use the protected portal profile when a separate RPC service owns the data |
-| Browser sign-in and sessions | Browser site with account resolution and current access checks |
+| Browser sign-in and sessions | Browser site with account lookup and current access checks |
 | A private service method | Workload-authenticated unary RPC. Choose the PostgreSQL runner when the process owns the pool |
 | A private method acting for a user | Delegated unary RPC with the owner's method permissions and current resource checks |
 
 Use the protected OpenAPI template for Bearer operations. Declare the required scopes on each operation and independently in the service policy. Check the complete operation set when registering the contract. Reuse the policy's verified actor in the typed command adapter. It already rejects unexpected query parameters, checks the operation key and enforces the body limit. Check current resource rights where the data is read or changed.
+
+### Sign in with a browser session
+
+Start with the browser API runner for an HTTPS application with a local PostgreSQL account. Mount an ordinary Go HTTP multiplexer behind session authentication. Use the verified account ID from the request context and check permission for the tenant, object and action. Never forward a browser cookie to a downstream service. Keep the platform's browser OpenAPI contract alongside the product contract for frontend generation. The runner already owns the authentication operations.
+
+**Choose how accounts join.** Look up the active local account by the exact issuer and subject at login and on every protected request. An employee directory needs only a lookup. A missing row, empty account ID or explicit denial means forbidden. Report storage failures as errors so clients can distinguish an outage from denial. Changing the account behind the same identity invalidates access through the old binding.
+
+For self-registration, supply a separate action that runs after token verification and before the login lookup. Make it safe to repeat and safe under concurrent first logins. Its effects can survive a failed session write or a concurrent provider logout. Keep one-time business consequences out of this step unless the product independently guarantees them. A session check never runs registration. Blocking an account denies access while the block applies. Re-enabling the same account can restore access through an unexpired session.
+
+**Configure the provider.** Register the public HTTPS origin with the callback, signed-out return and backchannel URLs from the browser contract. Require a fresh provider session identifier after logout and explicitly typed, session-specific logout notifications. Use the provider's CA roots, client ID and secret. Request an audience and one product scope together only when the product requires an access-token check at login. Configure the attempt, idle and absolute lifetimes. Share the active binary cookie key and rotation keys across replicas. Follow the [rollout and rotation rules](decisions/004-contracts.md#browser-sessions-and-delegation-failures) before changing the attempt window or retiring a key.
+
+**Prepare storage.** Copy the browser session schema and then the application grant into the product's ordered migration history. Select session verification in the release migrator alongside product checks. Run the site as the application role. Supply its product access check for startup and readiness. The runner adds session checks. Schedule [bounded cleanup](operations/README.md#retention-and-cleanup) even when no expired sessions appear in the preview.
+
+**Connect the browser.** Serve a public entry page at the origin root through the optional home handler or a separate frontend. Only an exact root read is public when the handler is supplied. Both sign-in and provider sign-out return there. Navigate to login and submit provider sign-out as a same-origin form. Use the session read to choose the signed-in view without extending the idle deadline. Ordinary protected requests refresh activity up to the absolute deadline. Keep reads free of business effects.
+
+| Browser observation | Product response |
+|---|---|
+| Session read succeeds | Show the current account |
+| Session read returns 401 | Offer sign-in |
+| Account check returns 403 | Explain the denial and offer local sign-out |
+| Session read returns 503 | Keep the session and allow retry |
+| Local sign-out succeeds | Clear private UI state. Provider sign-in may still be active |
+| Provider sign-out starts or is interrupted | Local sign-out happens first. Check the local session if uncertain. Never promise that all provider sessions ended |
+
+**Verify a real login.** Use the platform's test identity provider with the mounted site and an isolated migrated database. It can complete login, pause at the callback or send a signed logout request. Check a permitted operation and a refused one, disable the provider while the site is running and verify that account blocking still applies. Test sign-out using the old cookie. Verify redirect registration and browser cookie behavior against the actual provider before release.
 
 ### Choose what to observe
 
@@ -129,7 +154,11 @@ For a delay-tolerant display, define the public fields, validation, lifetime and
 
 Size for a cold cache across all replicas, including a rolling update. Keep the display limit below total HTTP concurrency and the pool-wide load limit below the display limit where capacity permits. The load limit covers projection queries only. Budget separately for each reader's access checks before admission and before disclosure, as well as writes, direct reads and readiness. A single connection can support one optional load with no reserve. A single HTTP slot offers no reserve either. These limits bound occupancy and cannot guarantee admission or eliminate database locks.
 
-Use one load limit per shared source, even when two views use different keys. Allow time for the cache lookup, source read and fill within one shared deadline. Keep the lookup timeout short enough for a source read during an outage. Readers may leave independently. The process owns outstanding work and the shutdown wait.
+Assemble one shared source per pool at process startup and pass it to every display using that pool. Creating a source inside each view gives each its own allowance. A requested reserve always leaves room for at least one display load. Set a separate participant limit per view. Readers may leave independently. The process owns outstanding work and the shutdown wait.
+
+Normalize equivalent inputs into one comparable key before reading. Use the platform's component encoding for the namespace and key together. Include the same identity in the stored value and validate it on read. A concurrent reader with a different typed key fails closed on a collision. A later cache hit relies on the product validator.
+
+Attach the optional cache once. Start with the standard command timeouts. The lookup must finish within a shorter budget than the shared load. Size the difference for an actual source read during an outage. A fill uses only the remaining time. Budget separately for the reader's final access check and response.
 
 Grant the display client only read and write access to its own key namespace with `GET` and `SET`. Let copies expire. A write leaves warm copies untouched, and an older read can still populate the cache after commit. Bypass both sharing and caching when a fresh revision is required. If a reader can lose access, check the current grant at delivery even when the source query also checks it.
 
@@ -237,7 +266,9 @@ Start a worker to check execution and a real broker to check redelivery. Loopbac
 
 ### Make background work recoverable
 
-Register every durable job kind with every eligible maintenance leader before a writer can enqueue it. Supply the execution queues, periodic work and admission limits. Keep older arguments decodable during rollout and recovery. A process that can become leader must maintain the schedule even when another process executes the job.
+For a required local job, attach the transactional producer to the process and its writing pool. This registers queue permissions for startup and readiness. Supply any additional product grants and insert the job in the transaction that creates the obligation. Return insertion errors to the transaction owner. Where a process must still serve replays without enqueue permissions, check those permissions on the new-write path instead.
+
+Register each process's handlers first. Then apply one [shared plan for the database](architecture/messaging.md#starting-a-worker) to every worker and relay before enabling writers. Include all retained job kinds, queues and periodic schedules, even for work another process executes. Keep older arguments decodable during rollout and recovery.
 
 For a cross-service fact, assign a versioned subject to one Protobuf schema. Define the payload and its domain checks. Use the shared event envelope and enqueue its original bytes in the business transaction. Keep publishing credentials in a separate River worker. Register a verifier that permits only the intended subject and stream and validates the payload against the recorded decision when required. Reuse the standard worker lifecycle and let River own retries. A successful producer response proves local commit. Broker acceptance and subscriber effects have separate evidence.
 
@@ -248,6 +279,23 @@ Use the business resource as the status page when it identifies a single request
 Start with the protected API, receipt workflow and PostgreSQL worker. Commit the receipt, export and job together. The product chooses the snapshot, size bound and access policy. Tickets reads the winning attempt's snapshot and commits the bounded file with the decision. Recheck access before publication and download. A reader who cannot download gets no file link.
 
 Give each attempt a limited right to publish. A newer claim supersedes the older one. Reconcile a missing or terminal job only after checking the product decision and any live claim. This works for a reproducible file. An external charge requires evidence from the provider before another attempt is safe.
+
+### Send transactional email
+
+Start with the product decision and the evidence it needs.
+
+| Requirement | Assembly |
+|---|---|
+| Queue one email with a successful command | Use the local mail producer in the winning transaction. Give a deliberate resend a new delivery key. |
+| Send from the same database | Use the local worker. Supply the source access check and transactional preparation. |
+| Send from an independent subscriber | Use the inbox mail producer and the remote worker with a generated RPC client. Check the returned identity and current eligibility. |
+| Recover lost acceptance from a signed event or confirm arrival at a recipient’s server | Use [tracked local Resend delivery](operations/resend-delivery.md). The worker handles both queues and the signed endpoint supplies verification and replay comparison. |
+| Display progress | Opt into the mail status projection for the chosen profile. Authorize the business resource and use its original delivery key. |
+| Act on delivery | Supply a local transaction function to the tracked worker. Record the business effect or its durable obligation in that transaction. |
+
+Use the source kind and identity to find the business record and the delivery key to distinguish separate requests for that record. Preparation runs again on retries. Recheck permission, use the saved template version and keep inputs stable. Return a cancellation with a short, non-sensitive reason when permission ends. Keep the provider call outside the transaction.
+
+Set the business deadline according to the product. Ordinary local and remote Resend workers also bound submission from queue creation. A sufficiently old job can expire before its first send. Tracking measures the provider window from the first authorized attempt and checks the original parameters locally. See [acceptance and duplicate risk](operations/README.md#mail-acceptance-and-duplicate-risk).
 
 ### Receive signed notifications
 
