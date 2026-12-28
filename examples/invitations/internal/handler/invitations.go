@@ -29,11 +29,7 @@ func Mount(mux *http.ServeMux, s *svc.ServiceContext) {
 		reads:    Policy(s, svc.GetInvitation),
 		maxBytes: min(s.MaxBytes, maxInvitationBytes),
 	}
-	routes := api.ServerInterfaceWrapper{
-		Handler:          srv,
-		ErrorHandlerFunc: web.BindingError,
-	}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+	web.MustProtect(mux, api.Register(srv), map[string]web.RoutePolicy{
 		api.OperationCreateInvitation: srv.writes.Route(),
 		api.OperationGetInvitation:    srv.reads.Route(),
 	})
@@ -94,9 +90,10 @@ func (s *server) GetInvitation(w http.ResponseWriter, r *http.Request, id uuid.U
 
 func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	svc.RecordSourceError(ctx, err)
-	if pgproblem.Handle(ctx, w, err) {
-		return
-	}
+	writeProblem(ctx, w, err)
+}
+
+var writeProblem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, svc.ErrResendLimited):
 		web.Problem(w, http.StatusTooManyRequests)
@@ -113,4 +110,4 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	default:
 		web.Error(w, err)
 	}
-}
+})

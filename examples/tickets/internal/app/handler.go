@@ -62,8 +62,7 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, life *proc.Scope)
 		current:  policy(svc.CanView, "tickets.read"),
 		history:  policy(svc.CanViewHistory, "tickets.history.read"),
 	}
-	routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+	web.MustProtect(mux, api.Register(s), map[string]web.RoutePolicy{
 		api.OperationGetTicket:            s.current.Route(),
 		api.OperationGetAssignmentHistory: s.history.Route(),
 		api.OperationReassignTicket:       s.reassign.Route(),
@@ -170,10 +169,7 @@ func (s *server) DownloadTicketExport(w http.ResponseWriter, r *http.Request, id
 	_, _ = w.Write(data)
 }
 
-func problem(ctx context.Context, w http.ResponseWriter, err error) {
-	if pgproblem.Handle(ctx, w, err) {
-		return
-	}
+var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, svc.ErrInvalid):
 		web.Problem(w, http.StatusBadRequest)
@@ -198,4 +194,4 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	default:
 		web.Error(w, err)
 	}
-}
+})

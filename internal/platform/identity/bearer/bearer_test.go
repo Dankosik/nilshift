@@ -258,7 +258,7 @@ func TestBearerRouteScopesBeforeAuthorization(t *testing.T) {
 	}, func(_ context.Context, w http.ResponseWriter, err error) { web.Error(w, err) })
 	required[1] = "read"
 	mux := http.NewServeMux()
-	web.MustProtect(mux, func(register web.RegisterRoute) {
+	web.MustProtect(mux, func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /items", "create", []string{"read", "create"}, func(w http.ResponseWriter, r *http.Request) {
 			if subject, ok := policy.RequireActor(w, r); ok && subject == "private-user" {
 				w.WriteHeader(http.StatusCreated)

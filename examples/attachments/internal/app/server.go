@@ -80,8 +80,7 @@ func Prepare(c Config, scope *proc.Scope) (bearerapi.Mount[Config], error) {
 			maxBytes: c.MaxBytes, newUploadBytes: c.NewUploadBytes,
 		}
 		s.upload = fileflow.Upload(files, s.uploadTarget, s.finishUpload, fileProblem)
-		routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
-		web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+		web.MustProtect(mux, api.Register(s), map[string]web.RoutePolicy{
 			api.OperationCreateUpload: s.writes.Route(), api.OperationGetUpload: s.reads.Route(),
 			api.OperationConfirmUpload:      s.writes.Route(),
 			api.OperationPutUploadContent:   s.writes.Route(),

@@ -16,7 +16,10 @@ tools:
     GOBIN="{{ tools_bin }}" go -C dev/tools install -mod=readonly google.golang.org/protobuf/cmd/protoc-gen-go google.golang.org/grpc/cmd/protoc-gen-go-grpc github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen
 
 generate *surface:
-    go run ./dev/generate generate {{ surface }}
+    go run ./dev/generate generate "$@"
+
+check-http api:
+    go run ./dev/generate check http "$1"
 
 generate-typescript spec output:
     bash dev/typescript/run.sh "$1" "$2"

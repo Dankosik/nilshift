@@ -38,8 +38,8 @@ func TestPortalRequiresTokenEndpointBeforePeerHealth(t *testing.T) {
 	p := portal.Portal[grpc.ClientConnInterface]{
 		ServiceName: "portal", StartupTimeout: 5 * time.Second, Writes: budget.DefaultWrite(),
 		NewClient: func(conn grpc.ClientConnInterface) grpc.ClientConnInterface { return conn },
-		Routes: func(*unary.Target[grpc.ClientConnInterface], int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
-			return func(register web.RegisterRoute) {
+		Routes: func(*unary.Target[grpc.ClientConnInterface], int64) (web.RegisterRoutes, map[string]web.RoutePolicy) {
+			return func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 				register("GET /items", "list", []string{"read"}, func(http.ResponseWriter, *http.Request) { t.Error("served before readiness") })
 			}, map[string]web.RoutePolicy{"list": unary.Policy("read").Route()}
 		},
@@ -76,7 +76,7 @@ func TestPortalEnforcesOwnerBudgetBeforeReadingCredentials(t *testing.T) {
 	p := portal.Portal[grpc.ClientConnInterface]{
 		Writes:    writes,
 		NewClient: func(conn grpc.ClientConnInterface) grpc.ClientConnInterface { return conn },
-		Routes: func(*unary.Target[grpc.ClientConnInterface], int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
+		Routes: func(*unary.Target[grpc.ClientConnInterface], int64) (web.RegisterRoutes, map[string]web.RoutePolicy) {
 			t.Fatal("mounted without exchange credentials")
 			return nil, nil
 		},

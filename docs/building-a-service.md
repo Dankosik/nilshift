@@ -63,6 +63,29 @@ Use a separate operator pool for deletion. [Preview](operations/README.md#retent
    * Prepare local material before connecting. Give each resource one owner. Register checks for required dependencies only. The runner stops admission, drains handlers and waits for autonomous work before it releases clients or closes the pool. A failed drain requires process exit. Never close those clients in an outer deferred call.
 4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. Supply the product operation, the error mapping and the success writer. Only one path writes a response.
 
+### Build the first HTTP operation
+
+Keep the OpenAPI contract and its generator configuration together in the service's `api` directory. Generate models and standard Go HTTP bindings. For a Bearer contract select the shared Bearer template and declare the required scopes on each operation. In a product copy, take the HTTP generation tool and selected template along with the platform. With the generator installed, run these commands from the product root, substituting your own service directory.
+
+```sh
+go run ./dev/generate generate http services/orders/api
+go run ./dev/generate check http services/orders/api
+```
+
+An explicit directory selects one contract, regardless of the product layout. Check each published contract. Repository-wide discovery covers the template's own source roots.
+
+| Operation | Start with | Supply in the product |
+| --- | --- | --- |
+| Public HTTP | Standard generated registration on the runner's multiplexer with the platform binding error handler | Public operations and input rules |
+| Bearer HTTP | Generated registration and protected route policies. Registration installs the binding error handler | Scopes and the permissions of a verified caller. Reuse the same policy for registration and the handler |
+| Read by identifier | Direct handler with the path-only check | Canonical identifier, visibility and response |
+| [List](architecture/get-and-cursor-pagination.md) | Strict query check for optional single values, or path-only check for page headers. Use the paginated read for an opaque continuation | Current visibility, filters, order, position, binding and limits |
+| Keyed command | JSON or bodyless command adapter. Both reject unexpected queries and validate the bound key | Intent, [write and recovery](#recover-a-write-by-key), success response and domain errors |
+
+Strict JSON decoding checks the representation. Validate required fields, ranges and combinations before starting the operation. Choose input types that distinguish omission from an explicit zero when that distinction matters.
+
+For PostgreSQL commands, compose the standard receipt and database error handler with the product's fallback once. An uncertain commit must retain its recovery instructions even when the caller has cancelled. Use the standard safe error response for unrecognized failures. The product decides when a missing or inaccessible resource warrants a denial or a concealed response.
+
 Use canonical network targets. Write DNS names in lowercase, bracket IPv6 addresses and supply a nonzero decimal port without leading zeros. JetStream requires one TLS target such as `tls://broker.internal:4222`. For path-style S3 storage, configure the endpoint separately from the signing region and bucket. A bucket occupies one path segment and can have a numeric suffix such as `archive.2026`. The provider decides whether the name is available and valid for that storage service.
 
 Mount configuration, credentials and trust bundles as regular files under operator control. Replace each file atomically. A length check can catch a partial write but cannot detect every in-place edit. Use the single-line secret reader for passwords and tokens. It removes one line ending and preserves surrounding spaces. Validate the provider's token format separately. Use bounded binary reads for fixed-size keys. A trust bundle selects the certificates used to verify a peer. Supply a separate certificate and private key when the service must present its own identity. [Rotate mounted material](operations/README.md) by replacing instances with overlapping trust.
