@@ -23,6 +23,7 @@ import (
 
 const (
 	CreateOperation  = "create_draft"
+	CreateStatus     = http.StatusCreated
 	draftReadTimeout = 450 * time.Millisecond
 )
 
@@ -63,7 +64,7 @@ type Store struct {
 	Inserter *river.Client[pgx.Tx]
 }
 
-var draftReceipt = idempotency.JSON[Intent, Response]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusCreated}
+var draftReceipt = idempotency.JSON[Intent, Response]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: CreateStatus}
 
 const lookupSQL = `SELECT comparison_version, intent, response_version, http_status, response, draft_id,
         intent->>'amountMinor' IS NOT NULL AND response->>'amountMinor' IS NOT NULL
@@ -74,7 +75,7 @@ func (s Store) CheckReplay(ctx context.Context) error {
 	if s.Pool == nil {
 		return ErrUnavailable
 	}
-	if _, err := s.Pool.Exec(ctx, lookupSQL+" LIMIT 0", nil, nil, nil); err != nil {
+	if err := postgres.CheckPrimaryAccess(ctx, s.Pool, "NOT EXISTS ("+lookupSQL+" LIMIT 0)", nil, nil, nil); err != nil {
 		return err
 	}
 	if err := idempotency.CheckLookupAccess(ctx, s.Pool); err != nil {

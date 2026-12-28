@@ -21,11 +21,7 @@ func Mount() bearerapi.Mount[app.MailConfig] {
 
 func registerResend(mux *http.ServeMux, service *svc.ServiceContext) {
 	policy := handler.Policy(service, svc.ResendInvitation)
-	routes := api.ServerInterfaceWrapper{
-		Handler:          server{service, policy},
-		ErrorHandlerFunc: web.BindingError,
-	}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+	web.MustProtect(mux, api.Register(server{service, policy}), map[string]web.RoutePolicy{
 		api.OperationResendInvitation: policy.Route(),
 	})
 }
@@ -45,6 +41,6 @@ func (s server) ResendInvitation(w http.ResponseWriter, r *http.Request, id uuid
 		return accepted, err
 	}, func(w http.ResponseWriter, accepted svc.ResendAccepted) {
 		w.Header().Set("Location", "/v1/invitations/"+accepted.InvitationID)
-		web.JSON(w, http.StatusAccepted, accepted)
+		web.JSON(w, svc.ResendStatus, accepted)
 	})
 }

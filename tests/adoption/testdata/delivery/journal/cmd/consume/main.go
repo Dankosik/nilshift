@@ -22,6 +22,6 @@ func main() {
 		CheckAccess: func(ctx context.Context, p *pgxpool.Pool) error {
 			return inbox.CheckAccess(ctx, p, "SELECT has_table_privilege('app.moves','INSERT')")
 		},
-		Apply: func(string) (inbox.Handler, error) { return inbox.Handle(delivery.Decode, appendMove), nil },
+		Apply: runner.Fixed(inbox.Handle("journal", delivery.Decode, appendMove)),
 	}.Main("subscriber.yaml")
 }

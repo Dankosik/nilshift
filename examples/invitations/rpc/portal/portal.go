@@ -29,7 +29,7 @@ type server struct {
 	maxBytes      int64
 }
 
-func routes(target *unary.Target[invitationsv1.InvitationsServiceClient], maxBytes int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
+func routes(target *unary.Target[invitationsv1.InvitationsServiceClient], maxBytes int64) (web.RegisterRoutes, map[string]web.RoutePolicy) {
 	s := server{
 		target: target, maxBytes: min(maxBytes, 4096),
 		reads: unary.Policy(access.GetInvitation),
@@ -37,8 +37,7 @@ func routes(target *unary.Target[invitationsv1.InvitationsServiceClient], maxByt
 			FailedPrecondition: web.IdempotencyPayloadMismatch,
 		}.Policy(access.CreateInvitation, access.GetInvitation),
 	}
-	routes := api.ServerInterfaceWrapper{Handler: &s, ErrorHandlerFunc: web.BindingError}
-	return routes.Register, map[string]web.RoutePolicy{
+	return api.Register(&s), map[string]web.RoutePolicy{
 		api.OperationCreateInvitation: s.writes.Route(),
 		api.OperationGetInvitation:    s.reads.Route(),
 	}

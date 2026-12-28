@@ -8,7 +8,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 func TestWriteBudget(t *testing.T) {
@@ -64,4 +67,20 @@ func TestOperationBudget(t *testing.T) {
 			cancel()
 		}
 	})
+}
+
+func TestBindWriteBudget(t *testing.T) {
+	b := postgres.DefaultWriteBudget()
+	b.MinimumRequest = 900 * time.Millisecond
+	if _, err := b.Bind(900, postgres.Observer{}); !errors.Is(err, budget.ErrTimeoutConflict) {
+		t.Fatalf("no time before reserved work = %v", err)
+	}
+	if _, err := b.Bind(901, postgres.Observer{}); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("valid budget without pool = %v", err)
+	}
+	pool := new(pgxpool.Pool)
+	op, err := b.Bind(901, postgres.Observer{Pool: pool, Message: "orders"})
+	if err != nil || op.Pool != pool || op.Message != "orders" || op.WriteBudget != b {
+		t.Fatalf("valid bind = (%+v, %v)", op, err)
+	}
 }

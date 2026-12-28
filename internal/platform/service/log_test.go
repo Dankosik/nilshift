@@ -18,6 +18,7 @@ import (
 
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/correlation"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
 type redactedSecret struct {
@@ -34,23 +35,6 @@ type redactedPointerSecret struct {
 
 func (*redactedPointerSecret) LogValue() slog.Value {
 	return slog.StringValue("[redacted]")
-}
-
-type syncLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncLogBuffer) Bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return bytes.Clone(b.buf.Bytes())
 }
 
 func parseJSONLines(t *testing.T, raw []byte) []map[string]any {
@@ -165,7 +149,7 @@ func TestLoggerRedactsSecretsAndCorrelatesContext(t *testing.T) {
 		ctx := trace.ContextWithSpanContext(t.Context(), sc)
 		ctx = correlation.WithOperationRef(ctx, wantRef)
 
-		var buf syncLogBuffer
+		var buf oteltest.LogBuffer
 		base := service.NewLogger(&buf)
 		withAttrs := base.With(slog.String("service", "orders"))
 		grouped := withAttrs.WithGroup("http").With(
@@ -265,10 +249,7 @@ func TestLogRuntimeEnvelope(t *testing.T) {
 	prevGOGC := debug.SetGCPercent(150)
 	t.Cleanup(func() { debug.SetGCPercent(prevGOGC) })
 
-	var buf bytes.Buffer
-	prevLogger := slog.Default()
-	slog.SetDefault(service.NewLogger(&buf))
-	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+	buf := oteltest.CaptureLogs(t)
 
 	t.Run("unlimited_omits_gomemlimit_bytes_without_mutating", func(t *testing.T) {
 		buf.Reset()

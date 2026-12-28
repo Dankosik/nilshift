@@ -13,8 +13,8 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 )
 
-func Handler() inbox.Handler {
-	return inbox.Handle(drafted.Decode, Record)
+func Handler(logical string) inbox.Handler {
+	return inbox.Handle(logical, drafted.Decode, Record)
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {

@@ -18,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/exportjob/migrate"
 	"example.com/backend/internal/platform/exportworker"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -86,6 +87,7 @@ func TestStatements(t *testing.T) {
 	check(err)
 	t.Cleanup(work.Close)
 	var handler http.Handler
+	check(command.CheckSchema(ctx, app))
 	life, err := proc.Assemble(func(s *proc.Scope) error { var err error; handler, err = routes(s, app, actor); return err })
 	check(err)
 	defer life.Close(ctx)
@@ -109,6 +111,7 @@ func TestStatements(t *testing.T) {
 	}
 	const path = "/statements/north/2026-03-01"
 	id := request("POST", path, 202)
+	request("POST", "/statements/north/2026-03-02", 422)
 	status := "/statements/" + id
 	if request("GET", status, 200) != "pending false" {
 		t.Fatal("missing pending statement")
@@ -195,6 +198,10 @@ func TestStatements(t *testing.T) {
 	}
 	request("GET", status+"/file", 404)
 	request("POST", path, 404)
+	first, next := key, uuid.NewV7().String()
+	key = next
+	request("POST", path, 404)
+	key = first
 	exec("UPDATE app.warehouse_access SET download=true")
 	exec(`UPDATE app.export_runs SET created_at=created_at-interval '1 day',snapshot_at=snapshot_at-interval '1 day',
  finalized_at=finalized_at-interval '1 day',expires_at=expires_at-interval '1 day'`)
@@ -204,8 +211,7 @@ func TestStatements(t *testing.T) {
 		t.Fatal("lost acceptance or status after cleanup")
 	}
 	request("GET", status+"/file", 410)
-	first := key
-	key = uuid.NewV7().String()
+	key = next
 	other := request("POST", path, 202)
 	if other == id {
 		t.Fatal("different requests shared a run")
@@ -213,11 +219,11 @@ func TestStatements(t *testing.T) {
 	key = first
 	for _, wrong := range []string{uuid.NewV7().String(), other} {
 		exec("UPDATE app.request_receipt SET response=to_jsonb($1::text) WHERE idempotency_key=$2", wrong, key)
-		request("POST", path, 503)
+		request("POST", path, 500)
 	}
 	exec("UPDATE app.request_receipt SET response=to_jsonb($1::text) WHERE idempotency_key=$2", id, key)
 	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{filter,day}','"2026-03-02"') WHERE export_id=$1`, id)
-	request("POST", path, 503)
+	request("POST", path, 500)
 	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{filter,day}','"2026-03-01"') WHERE export_id=$1`, id)
 	if request("POST", path, 202) != id {
 		t.Fatal("lost original acceptance")

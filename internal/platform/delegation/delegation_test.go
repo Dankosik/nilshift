@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,36 +33,15 @@ import (
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
-type syncLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncLogBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-func (b *syncLogBuffer) Reset() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.buf.Reset()
-}
-
-func captureLogs(t testing.TB) *syncLogBuffer {
-	t.Helper()
-	buf := &syncLogBuffer{}
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(buf))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return buf
+func TestCallerLogging(t *testing.T) {
+	var out bytes.Buffer
+	access := identity.Access{Subject: "private-subject", SID: "private-session"}
+	service.NewLogger(&out).Info("decision", "access", access,
+		"caller", delegation.VerifiedCaller{Peer: "private-peer", Access: access}, "outcome", "denied")
+	if strings.Contains(out.String(), "private-") || !strings.Contains(out.String(), `"outcome":"denied"`) ||
+		!strings.Contains(out.String(), `"caller":"[redacted]"`) || !strings.Contains(out.String(), `"access":"[redacted]"`) {
+		t.Fatalf("caller representation: %s", out.String())
+	}
 }
 
 func TestServerReadinessRequiresTrust(t *testing.T) {
@@ -331,7 +309,7 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- srv.Serve(t.Context()) }()
 	t.Cleanup(func() {

@@ -2,25 +2,133 @@ package pgpeer_test
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	colmetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	"google.golang.org/grpc"
+	health "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/protobuf/proto"
 
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peerapi"
 	"example.com/backend/internal/platform/pgpeer"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
+
+func exportedMetric(batch *colmetricspb.ExportMetricsServiceRequest, name string) *metricspb.Metric {
+	for _, resource := range batch.GetResourceMetrics() {
+		for _, scope := range resource.GetScopeMetrics() {
+			for _, m := range scope.GetMetrics() {
+				if m.GetName() == name {
+					return m
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func TestRPCExportsOnDrain(t *testing.T) {
+	oteltest.IsolateGlobals(t)
+	var traces, calls, poolMetrics atomic.Bool
+	collector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		switch r.URL.Path {
+		case "/v1/traces":
+			if strings.Contains(string(data), "grpc.health.v1.Health/Check") {
+				traces.Store(true)
+			}
+		case "/v1/metrics":
+			var batch colmetricspb.ExportMetricsServiceRequest
+			if err := proto.Unmarshal(data, &batch); err != nil {
+				t.Error(err)
+				return
+			}
+			if len(exportedMetric(&batch, "rpc.server.call.duration").GetHistogram().GetDataPoints()) > 0 {
+				calls.Store(true)
+			}
+			for _, point := range exportedMetric(&batch, "db_pool_connections").GetGauge().GetDataPoints() {
+				for _, attr := range point.GetAttributes() {
+					if attr.GetKey() == "db.pool.role" && attr.GetValue().GetStringValue() == "reader" {
+						poolMetrics.Store(true)
+					}
+				}
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer collector.Close()
+	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
+	ca := filepath.Join(dir, "collector.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: collector.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := lis.Addr().String()
+	if err := lis.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := pgpeer.Config{
+		Postgres: postgrestest.WriteFixture(t, "db-password").Config("schedule", "schedule_reader"),
+		RPC: peerapi.Config{
+			Server:       service.Server{ListenOn: addr, TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
+			AllowedPeers: []string{"worker.test"}, TLS: peertest.TLSFiles(dir, "server"),
+		},
+		Telemetry: &telemetry.Config{Enabled: true, Endpoint: strings.TrimPrefix(collector.URL, "https://"), CAFile: ca, SampleRatio: 1, ExportIntervalMillis: 60000},
+	}
+	opts := pgpeer.ServerOptions{Name: "schedule", Open: postgres.NewReaderPool, Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}
+	creds, err := peertest.TLSFiles(dir, "worker.test").ClientCredentials("server.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(creds), grpc.WithNoProxy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	run, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- pgpeer.RunServer(run, opts, func(context.Context, *pgxpool.Pool) error { return nil },
+			func(*grpc.Server, *pgxpool.Pool) {},
+			func(_ *proc.Scope, register func(*grpc.Server), options ...peer.ServerOption) (*peer.Server, error) {
+				return peer.NewTLSServer(cfg.RPC.Server, cfg.RPC.TLS, cfg.RPC.AllowedPeers, register, options...)
+			})
+	}()
+	_, callErr := health.NewHealthClient(conn).Check(ctx, &health.HealthCheckRequest{}, grpc.WaitForReady(true))
+	stop()
+	if err := <-done; err != nil || callErr != nil || !traces.Load() || !calls.Load() || !poolMetrics.Load() {
+		t.Fatalf("run=%v call=%v traces=%t calls=%t pool=%t", err, callErr, traces.Load(), calls.Load(), poolMetrics.Load())
+	}
+}
 
 func TestLocalMaterialBeforeDatabase(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
@@ -49,6 +157,11 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 			return pool.Ping(ctx)
 		}, func(*grpc.Server, *pgxpool.Pool) { t.Error("registered without database access") })
 	}
+	c.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "invalid"}
+	if err := run(); checked || !errors.Is(err, telemetry.ErrConfig) {
+		t.Fatalf("invalid telemetry must fail before database: %v", err)
+	}
+	c.Telemetry = nil
 	c.RPC.TLS.KeyFile = filepath.Join(dir, "private-canary")
 	err = run()
 	if _, cause := pgpeer.Failure(err); checked || cause != "configuration_invalid component=rpc field=KeyFile reason=unreadable" {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -20,9 +19,7 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-var ErrInvalidCursor = errors.New("invalid reservation cursor")
-
-type List func(context.Context, svc.Staff, int, string) (ownerapi.ReservationPage, error)
+type List func(context.Context, svc.Staff, ownerapi.ListReservationsParams) (ownerapi.ReservationPage, error)
 
 type server struct {
 	svc              *svc.ServiceContext
@@ -39,17 +36,12 @@ func Mount(mux *http.ServeMux, s *svc.ServiceContext, list List) {
 		requireReadStaff: reads.RequireActor,
 		writes:           staffPolicy(s, access.CreateScopes()),
 	}
-	routes := api.ServerInterfaceWrapper{
-		Handler:          srv,
-		ErrorHandlerFunc: web.BindingError,
-	}
 	read := reads.Route()
-	owner := ownerapi.ServerInterfaceWrapper{Handler: srv, ErrorHandlerFunc: web.BindingError}
-	web.MustProtect(mux, owner.Register, map[string]web.RoutePolicy{
+	web.MustProtect(mux, ownerapi.Register(srv), map[string]web.RoutePolicy{
 		ownerapi.OperationListReservations:  read,
 		ownerapi.OperationCountReservations: read,
 	})
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+	web.MustProtect(mux, api.Register(srv), map[string]web.RoutePolicy{
 		api.OperationGetReservation:    read,
 		api.OperationCreateReservation: srv.writes.Route(),
 	})
@@ -60,23 +52,7 @@ func (s *server) ListReservations(w http.ResponseWriter, r *http.Request, p owne
 	if !ok {
 		return
 	}
-	size := 20
-	if p.PageSize != nil {
-		size = *p.PageSize
-	}
-	var token string
-	if p.PageToken != nil {
-		token = *p.PageToken
-		if strings.TrimSpace(token) == "" || strings.Contains(token, ",") {
-			web.Problem(w, http.StatusBadRequest)
-			return
-		}
-	}
-	if size < 1 || size > 100 {
-		web.Problem(w, http.StatusBadRequest)
-		return
-	}
-	page, err := s.list(r.Context(), member, size, token)
+	page, err := s.list(r.Context(), member, p)
 	if err != nil {
 		problem(r.Context(), w, err)
 		return
@@ -177,13 +153,8 @@ func writeCreated(w http.ResponseWriter, id string) {
 	web.JSON(w, http.StatusCreated, api.Created{ID: id})
 }
 
-func problem(ctx context.Context, w http.ResponseWriter, err error) {
-	if pgproblem.Handle(ctx, w, err) {
-		return
-	}
+var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, ErrInvalidCursor):
-		web.WriteProblem(w, http.StatusBadRequest, "invalid_cursor", "Restart from the first page")
 	case errors.Is(err, identity.ErrInvalid):
 		web.Problem(w, http.StatusUnauthorized)
 	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, svc.ErrRoomDenied):
@@ -193,4 +164,4 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	default:
 		web.Error(w, err)
 	}
-}
+})

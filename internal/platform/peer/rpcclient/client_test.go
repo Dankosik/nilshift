@@ -1,13 +1,11 @@
 package rpcclient
 
 import (
-	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -16,7 +14,6 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -43,59 +40,18 @@ import (
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/service/budget"
-	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/telemetry/otelviews"
 )
 
-type syncLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncLogBuffer) Bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return bytes.Clone(b.buf.Bytes())
-}
-
-func (b *syncLogBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-func (b *syncLogBuffer) Reset() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.buf.Reset()
-}
-
-func captureLogs(t testing.TB) *syncLogBuffer {
-	t.Helper()
-	buf := &syncLogBuffer{}
-	prev := slog.Default()
-	slog.SetDefault(correlation.NewLogger(buf))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return buf
-}
-
 func discardLogs(t testing.TB) {
 	t.Helper()
-	prev := slog.Default()
-	slog.SetDefault(correlation.NewLogger(io.Discard))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	oteltest.SetLogOutput(t, io.Discard)
 }
 
 func TestClientReservesTimeForCaller(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		logs := captureLogs(t)
+		logs := oteltest.CaptureLogs(t)
 		call := callBudget("rates", 400*time.Millisecond, true)
 		for _, tc := range []struct{ parent, want time.Duration }{
 			{time.Second, 400 * time.Millisecond},
@@ -205,7 +161,7 @@ func TestClientReservedStage(t *testing.T) {
 
 func TestClientExpiredStageBeforeDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		logs := captureLogs(t)
+		logs := oteltest.CaptureLogs(t)
 		call := callBudget("invitations", time.Second, true)
 		check := func(ctx context.Context, want codes.Code, outcome string) {
 			t.Helper()
@@ -951,7 +907,7 @@ func TestClientTraceparentMetadataIsolationAndSingleSpanEnd(t *testing.T) {
 
 func TestClientSuppressesHealthyCheckLogsAndSetsTLSAuthority(t *testing.T) {
 	t.Run("health_check_log_suppression", func(t *testing.T) {
-		logs := captureLogs(t)
+		logs := oteltest.CaptureLogs(t)
 		call := callBudget("catalog", 500*time.Millisecond, true)
 
 		if err := call(t.Context(), healthpb.Health_Check_FullMethodName, nil, nil, nil, func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {

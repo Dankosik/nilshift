@@ -12,7 +12,6 @@ import (
 	"example.org/museum/editor/internal/api"
 	"example.org/museum/internal/catalog"
 	"example.org/museum/internal/platform/bearerapi"
-	"example.org/museum/internal/platform/idempotency"
 	"example.org/museum/internal/platform/idempotency/command"
 	"example.org/museum/internal/platform/idempotency/httpcommand"
 	"example.org/museum/internal/platform/idempotency/pgproblem"
@@ -33,7 +32,7 @@ func main() {
 }
 
 type editor struct {
-	policy web.ActorPolicy[identity.Access]
+	policy *web.ActorPolicy[identity.Access]
 	limit  int64
 	db     postgres.Operation
 	notify func(context.Context, pgx.Tx, notice) error
@@ -47,31 +46,25 @@ func mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, life *pro
 		return bearerapi.Checks{}, err
 	}
 	h := &editor{limit: c.MaxBytes, db: writes.Operation(postgres.Observer{Pool: pool, Message: "museum rename"}), notify: notify}
-	h.policy = web.ActorPolicy[identity.Access]{Scopes: []string{scope}, Problem: problem, Authorize: func(ctx context.Context) (identity.Access, error) {
-		actor, ok := identity.Caller(ctx)
-		if !ok || !actor.HasScope(scope) {
-			return identity.Access{}, denied
-		}
+	h.policy = identity.ActorPolicy([]string{scope}, func(_ context.Context, actor identity.Access) (identity.Access, error) {
 		return actor, nil
-	}}
-	routes := api.ServerInterfaceWrapper{Handler: h, ErrorHandlerFunc: web.BindingError}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()})
+	}, problem)
+	web.MustProtect(mux, api.Register(h), map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()})
 	return bearerapi.Checks{
-		Schema: func(ctx context.Context) error { return idempotency.CheckLookupAccess(ctx, pool) },
+		Schema: func(ctx context.Context) error { return command.CheckSchema(ctx, pool) },
 		Access: func(ctx context.Context) error {
+			if err := command.CheckAccess(ctx, pool); err != nil {
+				return err
+			}
 			return postgres.CheckAccess(ctx, pool, `SELECT
   has_table_privilege('app.titles','SELECT') AND has_table_privilege('app.editors','SELECT') AND
   has_column_privilege('app.titles','title','UPDATE') AND has_column_privilege('app.titles','revision','UPDATE') AND
-  has_function_privilege('app.lock_editor(uuid,uuid,text,text)','EXECUTE') AND
-  has_table_privilege('app.request_receipt','INSERT') AND has_table_privilege('app.request_receipt','SELECT')`)
+  has_function_privilege('app.lock_editor(uuid,uuid,text,text)','EXECUTE')`)
 		},
 	}, nil
 }
 
-func problem(ctx context.Context, w http.ResponseWriter, err error) {
-	if pgproblem.Handle(ctx, w, err) {
-		return
-	}
+var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, denied), errors.Is(err, pgx.ErrNoRows):
 		web.Problem(w, http.StatusForbidden)
@@ -82,7 +75,7 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	default:
 		web.Error(w, err)
 	}
-}
+})
 
 func (h *editor) Current(w http.ResponseWriter, r *http.Request, id, locale string) {
 	actor, ok := h.policy.RequireActor(w, r)
@@ -104,14 +97,11 @@ func (h *editor) Current(w http.ResponseWriter, r *http.Request, id, locale stri
 }
 
 func (h *editor) Rename(w http.ResponseWriter, r *http.Request, id, locale string, p api.RenameParams) {
-	httpcommand.RunJSON(&h.policy, w, r, p.IdempotencyKey, h.limit,
+	httpcommand.RunJSON(h.policy, w, r, p.IdempotencyKey, h.limit,
 		func(ctx context.Context, actor identity.Access, key string, body api.Title) (saved, error) {
-			if r.URL.RawQuery != "" || r.URL.ForceQuery {
-				return saved{}, web.StatusError(http.StatusBadRequest)
-			}
 			return h.rename(ctx, actor, key, intent{id, locale, body.Revision, body.Title})
 		}, func(w http.ResponseWriter, s saved) {
-			web.JSON(w, http.StatusOK, struct {
+			web.JSON(w, rename.Format.HTTPStatus, struct {
 				saved
 				Href string `json:"href"`
 			}{s, "/v1/exhibitions/" + id + "/titles/" + locale})

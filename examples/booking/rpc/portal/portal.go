@@ -29,7 +29,7 @@ type server struct {
 	maxBytes      int64
 }
 
-func routes(target *unary.Target[bookingv1.BookingServiceClient], maxBytes int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
+func routes(target *unary.Target[bookingv1.BookingServiceClient], maxBytes int64) (web.RegisterRoutes, map[string]web.RoutePolicy) {
 	s := server{
 		target: target, maxBytes: min(maxBytes, 4096),
 		reads: unary.Policy(access.ReadScopes()...),
@@ -38,8 +38,7 @@ func routes(target *unary.Target[bookingv1.BookingServiceClient], maxBytes int64
 			FailedPrecondition: web.IdempotencyPayloadMismatch,
 		}.Policy(access.CreateScopes()...),
 	}
-	routes := api.ServerInterfaceWrapper{Handler: &s, ErrorHandlerFunc: web.BindingError}
-	return routes.Register, map[string]web.RoutePolicy{
+	return api.Register(&s), map[string]web.RoutePolicy{
 		api.OperationCreateReservation: s.writes.Route(),
 		api.OperationGetReservation:    s.reads.Route(),
 	}

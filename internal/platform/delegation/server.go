@@ -39,6 +39,8 @@ type VerifiedCaller struct {
 	Access identity.Access
 }
 
+func (VerifiedCaller) LogValue() slog.Value { return slog.StringValue("[redacted]") }
+
 type callerKey struct{}
 
 func Caller(ctx context.Context) (VerifiedCaller, bool) {

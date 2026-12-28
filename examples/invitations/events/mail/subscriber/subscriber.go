@@ -15,7 +15,7 @@ const (
 )
 
 func New() (inboxmail.Delivery, error) {
-	return inboxmail.New(contract.DecodeCreated, func(inv contract.InvitationCreated) mailenqueue.Spec {
+	return inboxmail.New(LogicalConsumer, contract.DecodeCreated, func(inv contract.InvitationCreated) mailenqueue.Spec {
 		return intent.DeliverySpec(notice.Initial(inv.InvitationID), inv.OccurredAt)
 	})
 }
