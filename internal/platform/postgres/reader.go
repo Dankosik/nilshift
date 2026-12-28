@@ -15,7 +15,7 @@ func PrepareReaderPool(ctx context.Context, owner string, cfg Config) (func() (*
 }
 
 func CheckReaderAccess(ctx context.Context, pool *pgxpool.Pool, projection string) error {
-	return CheckAccess(ctx, pool, `SELECT current_user = current_database() || '_reader'
+	return CheckPrimaryAccess(ctx, pool, `current_user = current_database() || '_reader'
 		AND EXISTS (
 			SELECT FROM pg_catalog.pg_class
 			WHERE relnamespace = 'app'::regnamespace AND relname::text = $1 AND relkind = 'v'

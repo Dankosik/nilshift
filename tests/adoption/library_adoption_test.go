@@ -129,6 +129,8 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 	if wholeLibrary {
 		required = append(required,
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/delegation", Test: "TestNewServerAndExchangerValidation"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/filecleanup", Test: "TestOpenValidation"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/fileflow", Test: "TestUploadDecision"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/httpclient", Test: "TestRequestDestination"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/providerhttp", Test: "TestReadCompleteResponse"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/httpcommand", Test: "TestKey"},
@@ -142,6 +144,7 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/smtp", Test: "TestConfigValidationAndRedaction"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/mail/worker", Test: "TestWorkerValidation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/outbox/record", Test: "TestPublication"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/pagination", Test: "TestContinuation"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/postgres", Test: "TestCommitOutcome"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/redis", Test: "TestNewClientRejectsInvalidConfig"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/telemetry", Test: "TestConfigValidation"},
@@ -274,6 +277,8 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 	unusedPlatform := []string{
 		"internal/platform/delegation",
 		"internal/platform/event",
+		"internal/platform/filecleanup",
+		"internal/platform/fileflow",
 		"internal/platform/httpclient",
 		"internal/platform/idempotency",
 		"internal/platform/identity",
@@ -282,6 +287,7 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 		"internal/platform/jobs",
 		"internal/platform/mail",
 		"internal/platform/outbox",
+		"internal/platform/pagination",
 		"internal/platform/peer",
 		"internal/platform/postgres",
 		"internal/platform/providerhttp",

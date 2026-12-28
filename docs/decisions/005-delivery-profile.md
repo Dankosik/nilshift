@@ -24,7 +24,7 @@ Every subscription must tolerate duplicates and arbitrary delivery order. A succ
 
 Products that need every transition in sequence must choose a source of complete history, enforce the transition in the owning store and define how to close gaps. A universal buffer would make every such subscriber operate a second queue without proving that its missing facts will arrive.
 
-Register any required recovery evidence with the handler. Check it before resolving a quarantine case, even on a duplicate receipt. Independent store restores require reconciliation outside ordinary redrive.
+Bind the logical consumer to its handler. Both live delivery and recovery must agree with that binding and the identity of the original envelope. Two handlers accepting the same contract can owe different business effects. Register any required recovery evidence with the handler and check the decoded fact against durable state before resolving a quarantine case, even on a duplicate receipt. Independent store restores require reconciliation outside ordinary redrive.
 
 ## Alternatives and reversal triggers
 

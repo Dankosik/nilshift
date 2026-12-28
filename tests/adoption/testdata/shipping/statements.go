@@ -52,6 +52,9 @@ func allowed(ctx context.Context, tx pgx.Tx, a exportjob.Actor, f filter) (bool,
 }
 
 func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handler, error) {
+	if err := life.Require(func(ctx context.Context) error { return command.CheckAccess(ctx, pool) }); err != nil {
+		return nil, err
+	}
 	submit, err := exportjob.Attach(life, pool, statements)
 	if err != nil {
 		return nil, err

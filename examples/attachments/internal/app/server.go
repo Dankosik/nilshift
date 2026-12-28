@@ -34,25 +34,26 @@ type Config struct {
 }
 
 func (c Config) Validate() error {
-	if c.NewUploadBytes <= 0 || c.NewUploadBytes > min(c.MaxBytes, 1<<20) {
+	if c.NewUploadBytes <= 0 || c.NewUploadBytes > c.limits().PutBytes {
 		return bearerapi.ErrConfig.Field("NewUploadBytes", configerr.Conflict)
 	}
 	if c.UploadLifetimeSeconds <= 0 {
 		return bearerapi.ErrConfig.Field("UploadLifetimeSeconds", configerr.OutOfRange)
 	}
+	if err := c.limits().Validate(c.Server, postgres.DefaultWriteBudget().Write); err != nil {
+		return errors.Join(bearerapi.ErrConfig, err)
+	}
 	return nil
 }
 
-func uploadBudget() postgres.WriteBudget {
-	b := postgres.DefaultWriteBudget()
-	b.MinimumRequest = b.FullReserve()
-	return b
+func (c Config) limits() fileflow.Limits {
+	return fileflow.Limits{PutBytes: min(c.MaxBytes, 1<<20), ReadBytes: 1 << 20}
 }
 
 func Options() bearerapi.Options {
 	return bearerapi.Options{
 		Owner: "attachments", ServiceName: "attachments", Scope: accessScope,
-		StartupTimeout: 3 * time.Second, Writes: []postgres.WriteBudget{uploadBudget()},
+		StartupTimeout: 3 * time.Second, Writes: []postgres.WriteBudget{postgres.DefaultWriteBudget()},
 	}
 }
 
@@ -67,21 +68,21 @@ type server struct {
 }
 
 func Prepare(c Config, scope *proc.Scope) (bearerapi.Mount[Config], error) {
-	files, err := fileflow.Attach(scope, c.S3, fileflow.Limits{PutBytes: min(c.MaxBytes, 1<<20), ReadBytes: 1 << 20, BindReserve: uploadBudget().Reserve()})
+	write := postgres.DefaultWriteBudget()
+	files, err := fileflow.Attach(scope, c.S3, c.Server, write.Write, c.limits())
 	if err != nil {
 		return nil, errors.Join(bearerapi.ErrConfig, err)
 	}
 	return func(mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (bearerapi.Checks, error) {
 		s := &server{
 			files:  files,
-			db:     uploadBudget().Operation(postgres.Observer{Pool: pool, Message: "attachments postgres", MapError: mapError}),
+			db:     write.Operation(postgres.Observer{Pool: pool, Message: "attachments postgres", MapError: mapError}),
 			writes: policy(accessScope, "uploads.write"), reads: policy(accessScope),
 			acceptUploads: c.AcceptUploads, lifetime: time.Duration(c.UploadLifetimeSeconds) * time.Second,
 			maxBytes: c.MaxBytes, newUploadBytes: c.NewUploadBytes,
 		}
 		s.upload = fileflow.Upload(files, s.uploadTarget, s.finishUpload, fileProblem)
-		routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
-		web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+		web.MustProtect(mux, api.Register(s), map[string]web.RoutePolicy{
 			api.OperationCreateUpload: s.writes.Route(), api.OperationGetUpload: s.reads.Route(),
 			api.OperationConfirmUpload:      s.writes.Route(),
 			api.OperationPutUploadContent:   s.writes.Route(),

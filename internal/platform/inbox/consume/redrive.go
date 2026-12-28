@@ -44,20 +44,13 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 		return err
 	}
 	d, id := target.delivery, target.identity
+	if d.LogicalConsumer != apply.consumer {
+		return ErrConflict
+	}
 	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{Scope: "messaging", Name: "inbox.redrive", Parent: target.parent, Retry: true})
 	defer span.End()
 	if err := apply.apply(ctx, tx, d, &id); err != nil {
 		return err
-	}
-	matched, err := d.Match(ctx, tx, id)
-	if err == nil && matched && apply.verify != nil {
-		matched, err = apply.verify(ctx, tx, d)
-	}
-	if err != nil {
-		return err
-	}
-	if !matched {
-		return ErrConflict
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.inbox_quarantine
 		SET resolution_state = 'resolved_redriven'

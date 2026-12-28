@@ -208,7 +208,10 @@ const (
 	OperationGetShipment    = "getShipment"
 )
 
-func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
-	handle("POST /v1/shipments", OperationCreateShipment, []string{"shipments.read", "shipments.write"}, w.CreateShipment)
-	handle("GET /v1/shipments/{id}", OperationGetShipment, []string{"shipments.read"}, w.GetShipment)
+func Register(handler ServerInterface) func(func(string, string, []string, http.HandlerFunc), func(http.ResponseWriter, *http.Request, error)) {
+	return func(handle func(string, string, []string, http.HandlerFunc), bindingError func(http.ResponseWriter, *http.Request, error)) {
+		w := ServerInterfaceWrapper{Handler: handler, ErrorHandlerFunc: bindingError}
+		handle("POST /v1/shipments", OperationCreateShipment, []string{"shipments.read", "shipments.write"}, w.CreateShipment)
+		handle("GET /v1/shipments/{id}", OperationGetShipment, []string{"shipments.read"}, w.GetShipment)
+	}
 }

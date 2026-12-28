@@ -12,7 +12,7 @@ import (
 )
 
 func Handler() inbox.Handler {
-	return inbox.Handle(contract.DecodeCreated, record)
+	return inbox.Handle("audit", contract.DecodeCreated, record)
 }
 
 func record(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, created contract.InvitationCreated) error {

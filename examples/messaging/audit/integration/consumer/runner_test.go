@@ -26,6 +26,7 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -85,7 +86,7 @@ func newRunnerEnv(t *testing.T) *runnerEnv {
 		Stream:      drafted.Destination,
 		Subject:     drafted.Subject,
 		CheckAccess: consumer.CheckAccess,
-		Apply:       func(string) (inbox.Handler, error) { return consumer.Handler(), nil },
+		Apply:       func(string) (inbox.Handler, error) { return consumer.Handler(logical), nil },
 	}
 	return &runnerEnv{
 		broker:     b,
@@ -283,7 +284,7 @@ func (e *runnerEnv) testStopAfterFinalPull(t *testing.T) {
 		t.Fatal("expected a single delivery attempt")
 	}
 	c := &cancelAfterPull{Consumer: sub, cancel: cancel}
-	check(t, s.Run(ctx, c, logical, "g1", consumer.Handler()))
+	check(t, s.Run(ctx, c, logical, "g1", consumer.Handler(logical)))
 	if c.pulls != 1 {
 		t.Fatalf("drain should finish exactly one pull, got %d", c.pulls)
 	}
@@ -495,7 +496,7 @@ func (e *runnerEnv) testClosedClient(t *testing.T) {
 		client.Conn.Close()
 		return func() { stopped = true }, nil
 	}
-	if err := s.Run(ctx, sub, logical, "g1", consumer.Handler()); !errors.Is(err, inbox.ErrFetch) || !stopped {
+	if err := s.Run(ctx, sub, logical, "g1", consumer.Handler(logical)); !errors.Is(err, inbox.ErrFetch) || !stopped {
 		t.Fatalf("closed client: stopped=%t err=%v", stopped, err)
 	}
 }
@@ -556,6 +557,8 @@ func (e *runnerEnv) testConsumerBindError(t *testing.T) {
 	_, natsBefore = e.natsProxy.Stats()
 	if err := mismatched.Run(ctx, e.baseCfg); !errors.Is(err, jetstream.ErrConsumer) {
 		t.Fatalf("mismatched subject Run = %v, want jetstream.ErrConsumer", err)
+	} else if detail, ok := configerr.Details(err); !ok || detail.Component != "jetstream" || detail.Field != "FilterSubject" || detail.Reason != "conflict" {
+		t.Fatalf("mismatched subject diagnostic = (%+v, %t), want jetstream/FilterSubject/conflict", detail, ok)
 	}
 	e.awaitReleased(t, pgBefore+1, func(total int64) bool { return total > natsBefore })
 	e.expectPending(t, p)
@@ -703,7 +706,7 @@ func (e *runnerEnv) testStopDuringActiveHandler(t *testing.T) {
 	release := sync.OnceFunc(func() { close(releaseHandler) })
 	spec := e.baseSpec
 	spec.Apply = func(string) (inbox.Handler, error) {
-		return inbox.Handle(drafted.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+		return inbox.Handle(logical, drafted.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 			close(inHandler)
 			<-releaseHandler
 			return consumer.Record(work, tx, d, id, fact)
@@ -822,7 +825,7 @@ func (e *runnerEnv) testHandlerPanic(t *testing.T) {
 	const marker = "sensitive-handler-marker"
 	spec := e.baseSpec
 	spec.Apply = func(string) (inbox.Handler, error) {
-		return inbox.Handle(drafted.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+		return inbox.Handle(logical, drafted.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 			if err := consumer.Record(work, tx, d, id, fact); err != nil {
 				return err
 			}

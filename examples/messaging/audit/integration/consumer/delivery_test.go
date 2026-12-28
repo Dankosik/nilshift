@@ -40,19 +40,12 @@ func subscriber(t *testing.T, b *broker.Server) (*jetstream.Client, js.Consumer)
 func once(ctx context.Context, sub js.Consumer, runner *inbox.Subscriber) error {
 	runCtx, stop := context.WithTimeout(ctx, 7*time.Second)
 	defer stop()
-	handled := false
-	err := runner.Run(runCtx, sub, logical, "g1", inbox.Handle(func(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
-		handled = true
-		stop()
-		return drafted.Decode(m)
-	}, consumer.Record))
+	c := &cancelAfterPull{Consumer: sub, cancel: stop}
+	err := runner.Run(runCtx, c, logical, "g1", consumer.Handler(logical))
 	if err != nil {
 		return err
 	}
-	if !handled {
-		if runCtx.Err() != nil {
-			return runCtx.Err()
-		}
+	if c.pulls != 1 || !errors.Is(runCtx.Err(), context.Canceled) {
 		return errors.New("subscriber returned without delivering a message")
 	}
 	return nil
@@ -109,7 +102,7 @@ func TestPullOne(t *testing.T) {
 			last = ack.Sequence
 		}
 		run, stop := context.WithTimeout(ctx, 5*time.Second)
-		err = runner.Run(run, sub, logical, "g1", inbox.Handle(drafted.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+		err = runner.Run(run, sub, logical, "g1", inbox.Handle(logical, drafted.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 			info, err := sub.Info(work)
 			check(t, err)
 			if info.NumAckPending != 1 || info.NumPending != last-d.Sequence || info.AckFloor.Stream+1 != d.Sequence {
@@ -142,7 +135,7 @@ func TestPullOne(t *testing.T) {
 	check(t, err)
 	run, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
-	check(t, runner.Run(run, sub, logical, "g1", inbox.Handle(drafted.Decode, func(work context.Context, _ pgx.Tx, d inbox.Delivery, _ event.Identity, _ *v1.OrderDrafted) error {
+	check(t, runner.Run(run, sub, logical, "g1", inbox.Handle(logical, drafted.Decode, func(work context.Context, _ pgx.Tx, d inbox.Delivery, _ event.Identity, _ *v1.OrderDrafted) error {
 		if !d.Final || d.Sequence != ack.Sequence {
 			t.Fatalf("expected last attempt for sequence %d", ack.Sequence)
 		}
