@@ -2,7 +2,8 @@ package postgrestest
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
@@ -52,7 +53,13 @@ func UnsetEnv(t testing.TB) {
 
 func WriteLoopbackCA(t testing.TB, dir, name string, dnsNames ...string) (string, *x509.Certificate) {
 	t.Helper()
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	caFile, ca, _ := writeLoopbackCA(t, dir, name, dnsNames...)
+	return caFile, ca
+}
+
+func writeLoopbackCA(t testing.TB, dir, name string, dnsNames ...string) (string, *x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +72,7 @@ func WriteLoopbackCA(t testing.TB, dir, name string, dnsNames ...string) (string
 		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback, net.IPv4(192, 0, 2, 1)},
 		DNSNames:              dnsNames,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +92,7 @@ func WriteLoopbackCA(t testing.TB, dir, name string, dnsNames ...string) (string
 	if err := root.WriteFile(name, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(dir, name), ca
+	return filepath.Join(dir, name), ca, key
 }
 
 func WriteFixture(t testing.TB, password string) Fixture {

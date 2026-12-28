@@ -196,9 +196,32 @@ If adopting the CodeQL checks, copy the log check and its model pack together. L
 
 ### Prepare a database for a new service
 
-Provision logins separately from the service release. Keep a single ordered sequence of embedded migration snapshots in one service directory, splitting across extra inputs only when profiles are composed separately. Append platform SQL snapshots in dependency order instead of assembling them by hand, and validate each service migration directory with the same checks CI runs. Create tables before granting access and install the queue schema before the first queue grant. Pair each selected profile with its named checks. Every migrator run verifies the declared runtime roles automatically without requiring login connectivity before initial release. Add the product's own named checks for business tables, primary keys, required columns and access, sharing one table-access declaration between strict release checks for single-role tables and runtime probes, and using custom SQL checks for multi-role tables, views, functions or domain invariants. Run the migrator again with no pending changes and verify that a missing or extra grant still fails. Use a forward migration to correct a released database.
+**Start with the product's release command.** Keep `deploy/postgres.sql` alongside the platform copy. Give the migrator the database name, runtime roles and one embedded sequence of numbered service migrations. For an API with only business tables, select `app` and write the tables and their grants in that sequence. No platform snapshot is required. Add checks for keys, columns and access. Share a table-access declaration with readiness for single-role tables. Use custom checks for multi-role tables, views and domain invariants.
 
-Inspect the migration plan before connecting: it reports the database owner, declared runtime roles, ordered files and named postcondition checks without exposing SQL. For a service with receipts and local mail, include the receipt schema, the queue installation step, the queue producer grant, the delivery schema and the delivery producer grant. The application needs permission to enqueue a job and to create its delivery record. The mail profile verifies delivery table structure, uniqueness and both roles' grants automatically. Provision the optional reader separately.
+**Add only the selected capabilities.** Copy `dev/migrations.sh` for snapshot selection. For validation, include `.squawk.toml` and install Goose and Squawk. From the module root, request all features of a new database together. For example, an API that records receipts and queues mail for a local worker uses the mail application producer profile with receipt verification.
+
+```sh
+bash dev/migrations.sh add cmd/migrate/migrations receipts mail-app
+bash dev/migrations.sh check cmd/migrate/migrations
+go run ./cmd/migrate --plan
+```
+
+| Migrator profile or check | Features to add | Snapshot order |
+| --- | --- | --- |
+| Application receipts | `receipts` | Receipt schema and application rights |
+| Browser sessions | `sessions` | Session schema, then application grant |
+| Worker inbox | `inbox` | Inbox schema and worker rights |
+| River worker only | `jobs-worker` | River installation and worker rights |
+| Application job producer | `jobs-app` | River, then application enqueue grant |
+| Mail application producer | `mail-app` | River, application enqueue, deliveries, application delivery grant |
+| Mail worker producer | `mail-worker` | River, deliveries, worker delivery grant |
+| Export application producer | `exports` | River, application enqueue, exports. Add `receipts` for the command profile. |
+
+The script appends shared prerequisites once per invocation. In the example, receipts precede River. The migrator installs River before applying queue grants. Inspect the plan for the owner, roles, files and checks. Commit the snapshots with the product. Keep released files intact, even when updating the platform. For an existing history, append only missing steps or forward corrections. Keep one version sequence across any separately composed inputs.
+
+**Exercise the release locally.** In a product integration test with local Docker, call `db := postgrestest.Start(t, "./cmd/migrate")` with the migrator directory relative to the test package. The helper builds the command, reads its plan, provisions a fresh loopback PostgreSQL with TLS and SCRAM, and runs that same binary with only the migrator's connection settings. Runtime logins receive passwords and database access after verification succeeds. Give the application pool only `db.App` and the worker pool only `db.Worker` when declared. Call `db.Migrate(t)` after a write to rerun the same release against the same data. The test owns the container and temporary files and removes them at cleanup.
+
+**Keep deployment separate.** In a deployed environment the operator provisions logins and credentials, runs the release under the migrator role and grants initial runtime access only after checks pass. Provision the optional reader separately. Verify that missing or excess grants fail even on a run with no pending files.
 
 For example, an exhibition editor needs permission to change a reviewed title, record a receipt and enqueue a notice in one transaction. A visitor process needs only the public projection. The mail worker rechecks the recipient's eligibility and needs its own sending credentials. Keep those credentials out of both web processes. Supply both plain text and HTML when rendering the notice.
 

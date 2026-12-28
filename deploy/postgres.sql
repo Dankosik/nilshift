@@ -13,14 +13,12 @@ SELECT :'owner' ~ '^[a-z][a-z0-9]{0,30}$' AS valid_owner,
        :'owner' || '_app' AS app_role, :'owner' || '_migrator' AS migrator_role \gset
 \if :valid_owner
 \else
-    \echo Invalid service owner
-    \quit 2
+    DO $$ BEGIN RAISE EXCEPTION 'Invalid service owner'; END $$;
 \endif
 
 \if :valid_roles
 \else
-    \echo Invalid runtime role set
-    \quit 2
+    DO $$ BEGIN RAISE EXCEPTION 'Invalid runtime role set'; END $$;
 \endif
 \if :need_app
     CREATE ROLE :"app_role" LOGIN;
