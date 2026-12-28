@@ -144,7 +144,7 @@ func (l *lab) upgrade(t *testing.T) {
 		return
 	}
 	for _, trial := range []struct{ name, outcome string }{
-		{"TestDDLTimeout", "migration_failed"},
+		{"TestDDLTimeout", "migration_failed stage=goose version=5 sqlstate=55P03"},
 		{"TestLostLock", "migration_session"},
 	} {
 		name := trial.name
@@ -297,7 +297,7 @@ func (l *lab) rehearseFailures(t *testing.T, next *lab) {
 	l.migrate(t, "notes", "applied=0")
 	write(t, filepath.Join(dir, "00006_regular.sql"), []byte("-- +goose Up\nCREATE TABLE app.marker(v bigint);\nINSERT INTO app.marker SELECT 1/count(*) FROM app.note WHERE id=90;\n"))
 	rebuild()
-	l.migrate(t, "notes", "migration_failed")
+	l.migrate(t, "notes", "migration_failed stage=goose version=6 sqlstate=22012")
 	l.assertDB(t, "SELECT to_regclass('app.marker') IS NULL AND (SELECT max(version_id)=5 FROM migrations.goose_db_version) AND (SELECT max(version)=5 FROM migrations.applied_checksums)")
 	l.psql(t, "notes", "INSERT INTO app.note(space_id,id,title) VALUES(1,90,'marker');")
 	l.migrate(t, "notes", "applied=1")
@@ -306,7 +306,7 @@ func (l *lab) rehearseFailures(t *testing.T, next *lab) {
 	l.psql(t, "notes", "INSERT INTO app.marker(v) SELECT v FROM app.marker;")
 	write(t, filepath.Join(dir, "00007_duplicate.sql"), []byte("-- +goose NO TRANSACTION\n-- +goose Up\nCREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_duplicated ON app.marker (v);\n"))
 	rebuild()
-	l.migrate(t, "notes", "migration_failed")
+	l.migrate(t, "notes", "migration_failed stage=goose version=7 sqlstate=23505")
 	l.assertDB(t, `SELECT NOT indisvalid AND NOT indisready AND indislive AND indisunique
    AND pg_get_indexdef(indexrelid,1,true)='v'
    AND (SELECT relowner='notes_migrator'::regrole FROM pg_class WHERE oid=indexrelid)

@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"sync"
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -106,6 +108,16 @@ func (o Options) Main() {
 	fmt.Printf("applied=%d\n", applied) //nolint:forbidigo // CLI command result on stdout
 }
 
+type stageError struct {
+	stage string
+	err   error
+}
+
+func (e stageError) Error() string { return failureDiagnostic(e) }
+func (e stageError) Unwrap() error { return e.err }
+
+var sqlState = regexp.MustCompile(`^[0-9A-Z]{5}$`)
+
 func failureDiagnostic(err error) string {
 	switch {
 	case errors.Is(err, errSession):
@@ -125,9 +137,20 @@ func failureDiagnostic(err error) string {
 		return ErrPostconditions.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return "migration_timeout"
-	default:
-		return "migration_failed"
 	}
+	message := "migration_failed"
+	if failure, ok := errors.AsType[stageError](err); ok {
+		message += " stage=" + failure.stage
+		err = failure.err
+		if partial, ok := errors.AsType[*goose.PartialError](err); ok && failure.stage == "goose" {
+			message += fmt.Sprintf(" version=%d", partial.Failed.Source.Version)
+			err = partial.Err
+		}
+	}
+	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil && sqlState.MatchString(pg.Code) {
+		message += " sqlstate=" + pg.Code
+	}
+	return message
 }
 
 func Run(ctx context.Context, o Options) (applied int, err error) {
@@ -155,7 +178,7 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 		return 0, errSession
 	}
 	if err := lockSession(ctx, db, locker); err != nil {
-		return 0, err
+		return 0, stageError{"connect", err}
 	}
 	defer func() { err = errors.Join(err, unlockSession(ctx, db, locker)) }()
 
@@ -171,7 +194,7 @@ func Run(ctx context.Context, o Options) (applied int, err error) {
 	}
 	if o.River != nil {
 		if err := o.River(ctx, pool); err != nil {
-			return 0, err
+			return 0, stageError{"river", err}
 		}
 	}
 	applied, err = applyGoose(ctx, db, store, sources)
@@ -207,7 +230,7 @@ func applyGoose(ctx context.Context, db *sql.DB, store database.Store, sources [
 			return applied, nil
 		}
 		if err != nil {
-			return applied, err
+			return applied, stageError{"goose", err}
 		}
 		if result.Empty || result.Source == nil {
 			return applied, ErrSources

@@ -128,7 +128,7 @@ func TestWorkerRoles(t *testing.T) {
 	sql(t, owner, "GRANT TEMP ON DATABASE orders TO orders_migrator")
 	migration(t, c.Migration(t, fixture+"/orders", "orders"), "postgres_target")
 	sql(t, owner, "REVOKE TEMP ON DATABASE orders FROM orders_migrator")
-	migration(t, c.Migration(t, fixture+"/orders", "orders"), "migration_failed")
+	migration(t, c.Migration(t, fixture+"/orders", "orders"), "migration_failed stage=goose version=1 sqlstate=42704")
 	assert(t, owner, "SELECT to_regclass('app.order_draft') IS NULL")
 	c.Provision(t, fixture+"/audit", "audit", "worker")
 	auditAdmin := connect(t, c.AdminDSN("audit"))
