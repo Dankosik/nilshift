@@ -9,14 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,56 +34,15 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
 )
 
-type syncLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncLogBuffer) Bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return bytes.Clone(b.buf.Bytes())
-}
-
-func (b *syncLogBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-func (b *syncLogBuffer) Reset() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.buf.Reset()
-}
-
-func captureLogs(t testing.TB) *syncLogBuffer {
-	t.Helper()
-	buf := &syncLogBuffer{}
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(buf))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return buf
-}
-
 func discardLogs(t testing.TB) {
 	t.Helper()
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(io.Discard))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	oteltest.SetLogOutput(t, io.Discard)
 }
 
 func isolateWorkerTelemetry(t *testing.T) {
@@ -184,7 +141,7 @@ func startBlackholeCollector(t *testing.T) (endpoint, caFile string) {
 }
 
 func TestAccessDiagnosticsUseOperationPhase(t *testing.T) {
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	pool := postgrestest.ClosedPool(t)
 	const query = "SELECT 'private_query' = $1"
 	if err := CheckAccessFor(t.Context(), pool, "mail_source", query, "private_value"); err == nil {
@@ -589,7 +546,7 @@ func TestWorkerTelemetryFlushOrder(t *testing.T) {
 func TestServeTelemetryBoundedOutageShutdown(t *testing.T) {
 	t.Run("partial_init_postgres_error_bounds_blackhole_shutdown_and_preserves_error", func(t *testing.T) {
 		isolateWorkerTelemetry(t)
-		logs := captureLogs(t)
+		logs := oteltest.CaptureLogs(t)
 
 		addr, caPath, _ := writeTestPGFixture(t)
 		endpoint, collectorCA := startBlackholeCollector(t)
@@ -619,7 +576,7 @@ func TestServeTelemetryBoundedOutageShutdown(t *testing.T) {
 
 	t.Run("run_error_bounds_blackhole_shutdown_and_preserves_error", func(t *testing.T) {
 		isolateWorkerTelemetry(t)
-		logs := captureLogs(t)
+		logs := oteltest.CaptureLogs(t)
 
 		addr, caPath, passPath := writeTestPGFixture(t)
 		endpoint, collectorCA := startBlackholeCollector(t)

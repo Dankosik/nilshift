@@ -56,7 +56,7 @@ func (h *editor) rename(ctx context.Context, actor identity.Access, key string, 
 		return saved{}, err
 	}
 
-	plan := func(context.Context, pgx.Tx) (saved, error) { return saved{uuid.NewV7().String(), i.Reviewed + 1}, nil }
+	candidate := saved{Change: uuid.NewV7().String(), Revision: i.Reviewed + 1}
 	apply := func(ctx context.Context, tx pgx.Tx, s saved) error {
 		var allowed bool
 		if err := tx.QueryRow(ctx, "SELECT app.lock_editor($1,$2,$3,$4)", op.TenantID, op.PrincipalID, actor.Issuer, actor.Subject).Scan(&allowed); err != nil {
@@ -94,6 +94,6 @@ func (h *editor) rename(ctx context.Context, actor identity.Access, key string, 
 		}
 		return nil
 	}
-	result, _, err := rename.Run(ctx, h.db, op, i, plan, apply, replay)
+	result, _, err := rename.Run(ctx, h.db, op, i, candidate, apply, replay)
 	return result, err
 }

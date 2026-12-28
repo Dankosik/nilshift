@@ -79,6 +79,10 @@ test("a broken 200 body leaves the frozen command available across instances", a
   }
   const expired = JSON.stringify({ ...JSON.parse(snapshot), deadline: Date.now() - 1 });
   assert.equal((await renewed.recover(expired, "known")).action, "stop");
+  const extended = JSON.stringify({ ...JSON.parse(snapshot), deadline: Date.now() + 60_000 });
+  assert.equal((await renewed.recover(extended, "known")).action, "stop");
+  const missingStart = JSON.stringify({ ...JSON.parse(snapshot), firstSend: undefined });
+  assert.equal((await renewed.recover(missingStart, "known")).action, "stop");
   assert.equal(second.requests.length, 0);
   second.session.token = "renewed";
   second.replies.push(json(expected));
