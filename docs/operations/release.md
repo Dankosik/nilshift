@@ -53,7 +53,9 @@ Rotate each [AES-GCM key with random nonces](https://pkg.go.dev/crypto/cipher#Ne
 
 ## Rollout, rollback, and forward repair
 
-For each changed rule, name the first operation the previous build could mishandle, the expected result and the records that prove it. In isolation, run old backlog through the replacement and new work through the actual predecessor. Repeat the same request or delivery. Check the business effect even after a successful response, acknowledgement or completed job.
+For each changed rule, identify the first decision or external action each predecessor could mishandle. Before rollout, verify you can find every affected decision in a given period, including completed work, recover its original terms and compare the expected effect with the actual outcome.
+
+In isolation, run old backlog through the replacement and new work through the actual predecessor. Repeat the same request or delivery. Check the business effect even after a successful response, acknowledgement or completed job.
 
 1. **Keep the new operation closed.** If deploying a writer enables it, pause affected intake first. Where versions cannot overlap, stop and drain old executors and prevent restarts before migration. Otherwise keep healthy predecessors until replacements pass.
 2. **Upgrade readers first.** Expand schemas and grants. Deploy compatible readers, workers, relays, subscribers and potential leaders. Verify backlog and recovery under each role. Test routing probes against real operations on existing and fresh connections. Check failover, poolers and supervisor timing.
@@ -66,7 +68,12 @@ For each changed rule, name the first operation the previous build could mishand
 | Shipment returns | The first accepted return rules out old workers, even while its job waits. | Find the job by notice ID and the ledger by shipment ID. Verify terminal return and one offsetting debit to the original courier for an existing bonus, or no bonus if the return won. Repeating a notice cannot reopen a completed job. |
 | SMTP to Resend | Drain SMTP workers and retire relay access before migration. On failure keep senders stopped. Never fall back to SMTP. A Resend key cannot deduplicate a possible SMTP submission. | Verify complete job and relay history by delivery ID before dispatch. Preserve final receipts. Transfer only eligible mail with one untouched runnable job and no attempt evidence. Hold uncertain deliveries even with zero recorded attempts. |
 
-**Before the boundary**, restore the previous digest and configuration together only if they work with current grants, preserve admission policy and honor all retained obligations. **After it, or if crossing is uncertain**, keep incompatible builds fenced. Reconcile and repair forward. Verify corrected effects and replay before reopening.
+**Before rollback**, block every path that could create incompatible obligations or external effects. Keep those paths closed through rollback. Drain admitted requests, claimed jobs and in-flight calls, then check committed decisions, queued work and provider records. Account for lost replies.
+
+**Decide separately for each role.** Disabling a promotion may allow an old writer to return while promotional events still require the new consumer.
+
+* **Before the boundary**, restore the previous digest and configuration together only if they work with current grants, preserve admission policy and honor all retained obligations.
+* **If the role's boundary was crossed or you cannot rule it out**, keep that build fenced. Reconcile and repair forward. Verify corrected effects and replay before reopening.
 
 Preserve schema history, decoders and evidence through backlog, retry, rollback, quarantine and [restore](restore.md) windows. Never edit receipts or queue history to force compatibility. Honor stored payment polling deadlines and single charge authorization.
 
