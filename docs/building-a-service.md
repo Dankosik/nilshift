@@ -12,15 +12,15 @@ At the product root, copy the platform, parameterized build and deployment/obser
 
 When moving a service, update configuration paths, Go imports, OpenAPI mappings and Protobuf package/output settings. Resolve copied generator templates relative to contracts. Regenerate bindings from scratch twice and compare. Verify outside the workspace without local replacements. Inspect dependencies and start each binary with role-specific credentials alone.
 
-For Protobuf, **check each product contract explicitly in CI**. Without a directory, `check` and `check proto` search only `examples/`, `tests/integration/` and `internal/platform/`. A passing check can cover just the platform envelope.
+**Check each Protobuf contract explicitly in CI.** Without a directory, `check` and `check proto` search only `examples/`, `tests/integration/` and `internal/platform/`. A passing check may cover only the platform envelope.
 
-Copy the `dev/generate` command without the repository tests and install Buf and the Go plugins used by your template. Keep `buf.gen.yaml` beside the contract's `api/` directory and dedicate `gen/` or `internal/gen/` to its Go bindings. Run from the product root with your own path.
+Copy `dev/generate` without repository tests. Install Buf and your template's Go plugins. Keep `buf.gen.yaml` beside `api/` and reserve `gen/` or `internal/gen/` for Go bindings. From the product root, substitute your contract path.
 
 ```sh
 go run ./dev/generate check proto loyalty/events/api
 ```
 
-The check regenerates into temporary storage and leaves the product untouched. Review unexpected files before removing them. To create or refresh bindings, run `go run ./dev/generate generate proto loyalty/events/api` and repeat the check.
+Checks regenerate in temporary storage without modifying the product. Review unexpected files before removal. To create or refresh bindings run `go run ./dev/generate generate proto loyalty/events/api`, then recheck.
 
 ## 2. Select capabilities by topology
 
@@ -105,7 +105,7 @@ Check each published contract by directory. Automatic discovery covers only temp
 | Operation | Platform | Product |
 | --- | --- | --- |
 | Public | Generated routes on the runner's multiplexer | Operations, input rules and platform binding error handler |
-| Bearer | Generated registration installs binding error handling | Share one scope and authorization policy across registration and handler |
+| Bearer | Generated registration installs binding error handling | Use the same policy with all required scopes for registration and handling |
 | Read by ID | Path-only check | Canonical ID, visibility and response |
 | [List](architecture/get-and-cursor-pagination.md) | Strict optional single-value queries or path-only checks for page headers. Paginated reads handle opaque continuation | Visibility, filters, order, position, binding and limits |
 | Keyed command | JSON and bodyless adapters reject unexpected queries and validate keys | Intent, [write and recovery](#recover-a-write-by-key), success and domain errors |
@@ -181,7 +181,7 @@ Test the mounted site with an isolated migrated database and test provider (logi
 
 Pass request context through calls and logs. Platform telemetry covers latency, status, trace correlation, transport spans, auth failures and pools. Add business metrics such as capacity refusals. Use standard technical responses and fixed public codes for actionable outcomes. Codes appear in logs, traces and metrics. Never derive them from requests, IDs or errors.
 
-Managed HTTP, PostgreSQL RPC and workers export traces and metrics with one trusted OTLP address, CA bundle and sampling ratio per process. Disable locally without a collector. Flush within shutdown. Missing traces cannot prove commit status.
+Managed HTTP, PostgreSQL RPC and workers support optional OTLP export. Enable it per process with a trusted collector endpoint, CA bundle and sampling ratio. Flush traces and metrics within the shutdown deadline. Missing traces cannot prove commit status.
 
 ### Keep credentials out of diagnostics
 
@@ -353,7 +353,7 @@ For stable tenant and caller UUIDs and predictable results, use standard receipt
 
 | Intent | Decision | Effect |
 | --- | --- | --- |
-| Recover invitation or resend | Reauthorize the invitation. Compare original recipient for creation or invitation ID for resend | Replay saved 202 even under closure without spending quota or queuing mail |
+| Recover invitation or resend | Reauthorize the invitation. Compare original recipient for creation or invitation ID for resend | Replay the original response (201 for creation, 202 for resend) without consuming quota or queuing mail. Closing resends preserves replay |
 | Request another email | Fresh key for local mail's bodyless resend | Commit receipt, slot, delivery and job together |
 | Repair failed send | Reconcile provider evidence within the delivery window | Preserve delivery ID and provider key |
 | Switch reservation transport | Match customer, office, room and key. Recheck room access | Reservation records the decision. Only the winning insert queues confirmation |
@@ -402,7 +402,7 @@ Register the snapshot writer and hold access through publication. New claims sup
 
 Share one typed Protobuf contract per versioned subject. Writer, relay and reader reuse a pure domain check against envelope entity, revision and causal link. Keep destinations with producer and relay so readers need no queue import.
 
-1. Attach the route at assembly. Atomically enqueue typed payload, entity and occurrence time with the winning change. Use a fresh ID or explicitly encode an existing decision ID and enqueue original bytes. Propagate errors. Recover replies by receipt.
+1. Attach the route at assembly. Atomically enqueue typed payload, entity and occurrence time with the winning change. Let the writer allocate a fresh event ID. If the decision already has an event ID, encode with it and enqueue the original bytes. Propagate errors. Recover replies by receipt.
 2. Verify route and contract for notices. For authoritative facts store publication reference and any variable destination with the decision. Compare event ID, job ID and digest before sending or redriving original bytes. Add custom outcome checks when needed.
 3. Run a separate relay with verifier, worker count and product checks. It registers the publication queue. Match other leaders' declarations and schedules. Exclude broker credentials from APIs.
 4. [Consume each fact](#consume-an-event) transactionally. Preserve links to required follow-ups for duplicate checks.
@@ -453,21 +453,21 @@ For a [Stripe test payment](operations/stripe-test.md) use the dedicated receive
 
 Fix account, environment and subscription in trusted settings across key rotation. Expose only the signed route. Separate verification and receipt permissions from payment and sending rights.
 
-Use **shared intake** when the provider supplies event time and accepts HTTP 200 for recorded conflicts, and pending work can pause for review. Signature time proves delivery freshness. Use it as event time only if the provider guarantees equality.
+Use **shared intake** when the provider supplies event time and accepts HTTP 200 for recorded conflicts. Your product must support pausing pending work for review. Signature time establishes delivery freshness. Use it as event time only if the provider guarantees they coincide.
 
-Supply a verifier, minimal versioned projection and comparison rule. Migrate receipts and grants. Register webhook jobs on every maintenance leader before traffic. After verifying the bounded body, intake handles each case as follows.
+Supply a verifier, minimal versioned projection and comparison rule. Migrate receipts and grants. Register webhook jobs on every maintenance leader before traffic. Intake verifies the signature and envelope on the bounded body before checking subscription.
 
 | Verified event | Shared intake |
 | --- | --- |
 | Outside subscription, even with a known ID | Return 200 without a database lookup |
 | Subscribed but missing event time or compatible projection | Return a retryable failure |
 | New supported event | Commit receipt and one River job together, then return 200 |
-| Same source, ID and type | Match identical bytes or equivalent same-version projections. Return 200 without changing the receipt or job on a match |
+| Same source, ID and type with identical bytes or equivalent same-version projections | Return 200 without changing the receipt or job |
 | Same source and ID, different supported type or conflicting projection | Record the variant for [operator review](operations/webhook-redrive.md) and return 200. Block pending work and preserve completed decisions |
 
-Keep original projections readable through recovery. Only workers apply queued effects. Obtain external evidence before the runner locks the receipt and verifies the attempt. Recheck local binding. Completion or blocking commits changes, required publication, receipt decision and job completion together. For pending evidence, commit progress or a hold before retrying. Keep the receipt pending. Transaction errors take precedence. Choose final-attempt policy.
+Keep original projections readable through recovery. Operators may authorize another attempt or close a reviewed case. Only workers apply queued effects. Obtain external evidence before the runner locks the receipt and verifies the attempt. Recheck local binding. Completion or blocking commits changes, required publication, receipt decision and job completion together. For pending evidence, commit progress or a hold before retrying. Keep the receipt pending. Transaction errors take precedence. Choose final-attempt policy.
 
-For **custom intake** without event time or with different response or conflict rules, use the bounded reader and verifier directly. Own conflict evidence and review. Short local effects without network calls can commit with the receipt.
+For **custom intake** without event time or with different response, conflict or pending-work rules, use the bounded reader and verifier directly. Own conflict evidence and review. Short local effects without network calls can commit with the receipt.
 
 For example, a courier can commit a known shipment's receipt and job together, returning 202. Compare signed body digests on replay. Return 202 for identical bytes or 409 for changed bytes under the same ID, leaving the original job eligible.
 
@@ -480,7 +480,7 @@ Use a dedicated database, one payment per reservation and stable provider refere
 Choose one topology before release. Local settlement commits terminal fact and local consequences. Event settlement also commits publication binding and job. Supply the publication contract so the relay verifies facts and maintains reconciliation as River leader.
 
 * **Accept.** The producer checks table shape, receipt key and reservation uniqueness before traffic. Bind Stripe to the approved account at startup and check access on readiness. Authorize before validation or intent comparison. In the winning transaction authorize reservation, recheck ownership and price and compute dispatch deadline. Keep token and deadline outside receipts. Preserve both on authorized replay. Reservation uniqueness alone cannot recover replies.
-* **Execute.** After dispatch authorization the generic executor only checks status by reference. Supply identity, amount and currency for verification without database queries. Hold reservations on missing replies or empty lookups. Use specialized executors for multistage authorization and the [Stripe profile](operations/stripe-test.md) only in test mode.
+* **Execute.** The generic executor may submit one charge on the first authorized attempt. After dispatch authorization, retries only check status by the original payment reference. Supply identity, amount and currency for verification without database queries. Hold reservations on missing replies or empty lookups. Use specialized executors for multistage authorization and the [Stripe profile](operations/stripe-test.md) only in test mode.
 * **Settle.** Use one plan for direct replies, polling, periodic or targeted reconciliation and signed notifications. Apply consequences once per new terminal fact. Roll back changes and publication together on error. Record external obligations in PostgreSQL. Keep network calls outside transactions.
 
 | Need | Action |

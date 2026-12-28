@@ -7,8 +7,8 @@ In isolated Stripe tests and single-recipient Invitations, missing notices leave
 ## Establish continuity first
 
 1. Record owner, product, database, account, environment, subscription and half-open UTC interval from last good delivery through intake recovery. Restrict unresolved IDs, provider coverage, gaps and next checks per item.
-2. Explicitly confirm continuity per source and interval with the owner using timelines, restores, failovers, facts, jobs and dependent decisions. Local data cannot prove continuity after rollback.
-3. On gaps or divergence **stop ordinary recovery**. Notify the incident lead and follow [Independent restore](restore.md). Fence writers, execution, reconciliation, replay, redrive, publication and consumption. If Inventory acted recover original payment decision, publication ID and bytes. Restore delivery IDs and bindings before mail. Require owner verification before restart.
+2. Explicitly confirm continuity per source and interval with the owner using timelines, restores, failovers, facts, jobs and dependent decisions. Local data cannot prove continuity after rollback. A missing notification alone does not require a restore.
+3. **Stop ordinary recovery** if local history for this source and interval is unverified or divergent. Notify the incident lead and follow [Independent restore](restore.md). Fence writers, execution, reconciliation, replay, redrive, publication and consumption. If Inventory acted recover original payment decision, publication ID and bytes. Restore delivery IDs and bindings before mail. Require owner verification before restart.
 
 ## Investigate a single object
 

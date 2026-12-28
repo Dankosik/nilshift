@@ -54,7 +54,7 @@ If Inventory acted, recover original payment binding, fact, reply and publicatio
 Suppose Mail rolls back before consuming an event after provider acceptance. Invitations and JetStream retain it. Mail loses receipt and delivery. Replaying original bytes can allocate a fresh delivery ID and send again under a new provider key.
 
 1. Stop pulls, redrive and sends. Match event and invitation to original delivery ID via later backup or verified journal. Check [replay and retention limits](../architecture/messaging.md#when-can-evidence-expire) on the original timeline.
-2. After verified acceptance recover inbox receipt and completed delivery together. Exclude pending resends. Resume only proven outstanding work still eligible under the original identity.
+2. After verifying acceptance, recover the inbox receipt and completed delivery together. Verify no pending job can repeat that delivery. Reconcile deliberate resends separately. Resume only proven outstanding work still eligible under the original identity.
 3. For missing references, unavailable evidence or ambiguity assign an unresolved case and fence work for manual reconciliation. Expired keys and empty lookups cannot prove failure.
 
 Local mail carries the same risk. Match creation and each legitimate resend to separate receipts, deliveries and provider evidence. Never resend to resolve uncertainty.

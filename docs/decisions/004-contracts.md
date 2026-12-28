@@ -42,7 +42,7 @@ Use status and problem code together. Titles are display-only. A 5xx alone never
 | Observation | Client action |
 | --- | --- |
 | Lost reply or `outcome_unknown` | Read verified resource links even after expiry. Replay only the original authorized request and key within guaranteed retention |
-| `idempotency_in_progress` | Recheck after a bounded wait |
+| `idempotency_in_progress` | Recheck the same operation after a delay. Bound total wait across attempts |
 | `idempotency_payload_mismatch` | Stop and identify the original intent |
 | Conditional `version_conflict` | Reread and review before changing preconditions |
 | `forbidden` | Stop. Revocation can hide success |
@@ -57,7 +57,9 @@ Acceptance commits responsibility for work. Link an authorized, stable outcome r
 
 ## Event evolution
 
-The provider controls the format of an incoming notification. Retain the verified source, external identity and minimal versioned evidence needed to process and compare it. Check an existing identity even if the new type falls outside the subscription. A changed signature alone leaves the identity intact. Acknowledgement covers durable acceptance, a matching replay, a recorded dispute or a deliberately ignored unrelated type. It gives no assurance that a purchase succeeded or a recipient read a message.
+Providers define notification formats. After verifying the signature and envelope, shared intake ignores events outside the subscription. It returns HTTP 200 without a database lookup even for known IDs. Subscribed events lacking an event time or compatible projection receive a retryable failure.
+
+Retain the verified source, event ID and minimal versioned evidence for processing and comparison. A signature change alone leaves event identity intact. For supported events, shared intake returns 200 to acknowledge durable acceptance, a matching replay or a recorded conflict. It proves neither purchase success nor message readership.
 
 For product-owned events, use one Protobuf payload contract per versioned subject. Include subject, occurrence and entity IDs, timestamp, optional revision and causation and encoded payload in the shared envelope. Match delivery subject and validate domain fields. Replay original bytes intact.
 

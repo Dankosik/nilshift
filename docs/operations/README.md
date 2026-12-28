@@ -76,14 +76,14 @@ Pilot under equal load against direct reads including cold starts and maximum ro
 ## Retention and cleanup
 
 1. **Replace workers.** Stop or replace every worker and relay capable of expiring history. Prevent old leadership. Queue pauses leave maintenance active. Verify retention and startup without deletion rights before correcting grants. Older builds need deletion even for readiness. Retain a compatible rollback build.
-2. **Separate access.** Deny application and worker deletion. Reserve the database-named `_cleanup` login for approved cleanup, separate from webhook recovery. River needs table-wide read and delete plus column update for row locks.
+2. **Separate access.** Verify that application and worker roles cannot delete jobs. For approved cleanup, use a dedicated login named after the database with suffix `_cleanup`. Grant it table-wide read and delete on River jobs plus column update for row locks. Keep webhook recovery separate.
 3. **Preview.** Approve a past cutoff considering [recovery windows](../architecture/messaging.md#when-can-evidence-expire), clock differences and holds. Suspend cleanup if holds can race deletion. Under deadline count completed jobs per queue and kind including locked rows. Oldest age measures seconds beyond cutoff. Preview neither reserves nor approves rows.
 4. **Execute.** Review then delete one bounded batch. Orders targets draft checks, Payments reconciliation checks. Preserve settlement and publication. Check durable review state and references even for automatic inquiries. Empty targets can trigger provider lookup.
 5. **Track.** Record duration, confirmed deletions and last successful execution. Even empty batches can skip locks. Revisit later. Inspect unknown commits before retry. Cancel active and future calls on schema or permission errors, unexplained gaps or pressure on latency, WAL, replicas or vacuum.
 
 Orders and Payments bind database and kind at build time. Configure separate cleanup PostgreSQL access, positive millisecond timeout, RFC 3339 cutoff and batch size. Keep approvals and credentials outside deployments. Run `preview -f <file>` then, after review, `execute -f <file>`. Each opens its own pool and exits.
 
-Browser uses primary time and application rights. Prune expired sessions then logout records separately. Counts cover only sessions. Schedule even on empty previews.
+Browser uses the application role and primary database clock. Prune expired sessions, then expired logout records in separate batches. Counts cover only sessions. Schedule cleanup even after empty previews.
 
 ### Read the signals
 
@@ -101,7 +101,7 @@ Verify authoritative state before repair. Never edit jobs manually or automatica
 | Symptom | Check |
 | --- | --- |
 | Signed delivery | Verify source and event identity. Distinguish [a receipt awaiting a decision](webhook-redrive.md) from [a missing notification](webhook-gaps.md) |
-| Stalled jobs | Inspect database leadership, overdue age and discarded or cancelled jobs. Separate pre-dispatch failure from later uncertainty |
+| Stalled jobs | In the owning database, verify the River maintenance leader is active. Check overdue queue age and retained discarded or cancelled jobs. Separate pre-dispatch failure from later uncertainty |
 | Uncertain payment | Hold dependent state. Inquire by original gateway reference before retry or settlement |
 | Missing publication | Compare retained jobs, NATS stream history and inbox receipts independently. Confirm absence within surviving history before republishing original bytes and ID |
 | Subscriber failure | Separate processing from broker errors. Allow redelivery after serialization rollback. Restore missing grants. Check receipt and durable position after lost commit reply or ACK. Retry notification can also fail. Neither diagnostic guarantees redelivery |
@@ -180,7 +180,9 @@ Ordinary and Stripe databases share a baseline. Only the isolated Stripe databas
 
 Event settlement commits fact, original job and permanent job/envelope binding together. Applications cannot access bindings. Workers and relays may read and insert facts and bindings only. Checks reject replacement jobs even with identical bytes but cannot prove independence from writers controlling both histories.
 
-1. Pause relay and fence writers including inquiry and webhook workers. Install and verify binding schema. Hold unbound obligations.
+**Changing publication evidence in an existing `events` database** requires a coordinated pause.
+
+1. Pause the relay and fence all writers, including inquiry and webhook workers. Install and verify the binding schema. Hold unbound obligations.
 2. Under exclusive repair authority match original jobs and bytes to immutable facts, approved destinations, provider evidence and surviving downstream receipts. Preserve database time precision. Check full Protobuf digest and stream separately. Bind only proven originals with unique job identity. Queue digests alone cannot prove provenance. Escalate gaps to Payments.
 3. Verify active bindings before restart. Gaps block startup. Relay rechecks fact, contract, job and digest before sending. Hold discrepancies and preserve bytes. Retry temporary read failures within budget. Investigate broker and consumer history separately after lost ACK.
 

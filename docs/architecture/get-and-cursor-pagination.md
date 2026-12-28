@@ -11,7 +11,7 @@ Keep direct HTTP handlers. Authenticate and apply policy before binding protecte
 | Owner | Responsibility |
 | --- | --- |
 | HTTP | Route policy, budget and responses. Reject malformed, unknown, repeated or empty optional single-value query parameters before using bindings |
-| Cursor | Authenticate context, protect position, enforce size at issuance and resume, expire and rotate keys |
+| Cursor | Authenticate context, protect position, enforce size at issuance and resume, check token expiry and support key rotation |
 | Paginated read | Validate bound size and token unchanged, open continuation, fetch one extra visible row and prepare next token before success |
 | Product | Visibility, filters, order, typed context, query, position extractor, default and maximum sizes, lifetime, transport limits and recovery |
 
@@ -37,7 +37,7 @@ Booking sends optional size and token in headers. URLs alone cannot resume. Shar
 * **Issue.** Test the largest position against one limit for both contracts. Return an array even when empty. Issue continuation before success or report server error. Omission ends that read. Exclude tokens, keys and private queries from diagnostics.
 * **Resume.** Missing tokens start fresh. Apply only complete pages. On lost replies retry prior tokens within budget, allowing drift. Preserve headers end to end. Dropped tokens look like first requests. Append only strictly advancing IDs. Otherwise preserve the list and offer restart. Changing data may hide header loss even with advancing IDs.
 * **Restart.** Use one distinct error for expired, damaged or mismatched tokens. Replace the list on first complete page. Correct other input errors.
-* **Rotate.** Deploy readers and keys everywhere before issuance. Retain old readers through expiry plus skew. Apply key limits across issuers. Preserve compatibility or require explicit restart on rollback. Disable clients before removing routes.
+* **Rotate.** Deploy compatible readers and keys to all serving list APIs before switching issuance. Retain old readers through expiry plus skew. Apply key limits across issuers. Preserve compatibility or require explicit restart on rollback. Disable clients before removing routes.
 
 ## Consistency limits
 

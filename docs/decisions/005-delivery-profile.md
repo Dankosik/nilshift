@@ -19,7 +19,7 @@ Select only the required components of the self-hostable PostgreSQL, River OSS a
 
 Bind authoritative facts to original bytes and job in the deciding transaction. Verify binding, destination and envelope before publication or revival. Hold absent or contradictory evidence for reconciliation. Retry temporary read failures.
 
-Handle duplicates and reordering. Commit even ignored snapshots with receipts. Persist follow-ups or leave events open. Never ACK just to await predecessors. Sequential products need complete history, store-enforced transitions and gap repair. A universal buffer adds a queue without ensuring progress.
+Handle duplicates and reordering. When ignoring an older snapshot, commit that decision with its receipt and leave current state unchanged. Persist follow-ups or leave events open. Never ACK just to await predecessors. Sequential products need complete history, store-enforced transitions and gap repair. A universal buffer adds a queue without ensuring progress.
 
 Bind each consumer to its handler and recovery checks. Shared contracts can imply different effects. Verify binding and envelope identity on delivery and recovery. Match decoded facts against durable state before closing quarantine even on duplicates. Reconcile independent restores separately.
 

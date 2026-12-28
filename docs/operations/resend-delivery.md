@@ -4,7 +4,7 @@ Ordinary mail suffices for queue or provider acceptance within the [conservative
 
 ## Enable tracking
 
-1. Keep the transactional producer. Assign each request a distinct delivery. Define recipient, eligibility, template, inputs and expiry.
+1. Keep the transactional producer. Assign one delivery ID per new business request. Preserve it across retries. A deliberate resend gets a new ID. Define recipient, eligibility, template, inputs and expiry.
 2. Append evidence, signed receipt and recovery migrations. Verify both roles with the tracking profile. Existing installations must append request evidence and worker insert grants. Preserve history.
 3. Fix the source per account, environment and subscription. Share versioned comparison keys across API and worker through outstanding requests and late events. Rotate signing secrets independently.
 4. Prepare before connecting. Mount one signed POST beside the protected API with only verification secrets, comparison keys and application database access. User tokens cannot authenticate notifications.
@@ -24,7 +24,7 @@ Restrict the worker's [sending key](https://resend.com/docs/dashboard/api-keys/p
 
 Subscribe to [email.sent](https://resend.com/docs/webhooks/emails/sent) and [email.delivered](https://resend.com/docs/webhooks/emails/delivered) in either order. Send replies or either signed event can bind an attempt to provider email. Only delivery confirms arrival. Late acceptance cannot undo delivery or cancellation.
 
-Trust every sender capable of tagging deliveries. Signatures authenticate provider events, while senders choose tags. Require matching authorized attempt tag, source and single recipient for new bindings. Existing bindings may identify untagged notices. Review conflicts.
+Use tracking only if every sender able to set the product's delivery tags is trusted. The provider signs the event, but the sender chooses the tag. Require matching authorized attempt tag, source and single recipient for new bindings. Existing bindings may identify untagged notices. Review conflicts.
 
 ## Handle uncertainty
 
