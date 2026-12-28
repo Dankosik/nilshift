@@ -11,6 +11,7 @@ import (
 
 	"example.com/backend/examples/attachments/internal/api"
 	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/tests/fixtures/probe"
 )
 
 const file = `{"filename":"fixture.txt","size":3,"sha256":"ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="}`
@@ -29,6 +30,7 @@ func TestUploadIntent(t *testing.T) {
 		{"concurrent", r.concurrent},
 		{"lock timeout", r.lockTimeout},
 		{"revocation", r.revoke},
+		{"author grants", r.authorGrants},
 	} {
 		t.Run(tc.name, tc.run)
 		s.exec(t, "TRUNCATE app.attachment_upload,app.request_receipt")
@@ -75,6 +77,27 @@ func TestUploadIntent(t *testing.T) {
 	r.send(t, r.post(t, "author", s.second, next, large), 413, "too_large")
 	r.send(t, r.post(t, "author", s.second, next, file), 201, "")
 	s.count(t, 2)
+}
+
+func (r *replica) authorGrants(t *testing.T) {
+	ready := func(want int) {
+		t.Helper()
+		got := probe.SendWith(r.client, r.request(t, "", http.MethodGet, "/readyz", ""), 4096)
+		check(t, got.Err)
+		if got.Status != want {
+			t.Errorf("readiness returned %d, want %d", got.Status, want)
+		}
+	}
+	key := uuid.New().String()
+	r.exec(t, "REVOKE SELECT (issuer) ON app.account FROM attachments_app")
+	ready(503)
+	r.send(t, r.post(t, "author", r.ticket, key, file), 503, "dependency_unavailable")
+	r.exec(t, "GRANT SELECT (issuer) ON app.account TO attachments_app")
+	ready(200)
+	r.exec(t, "ALTER TABLE app.account ADD COLUMN email text")
+	defer r.exec(t, "ALTER TABLE app.account DROP COLUMN email")
+	ready(200)
+	r.send(t, r.post(t, "author", r.ticket, key, file), 201, "")
 }
 
 func (r *replica) receiptFormat(t *testing.T) {

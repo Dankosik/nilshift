@@ -105,17 +105,14 @@ func (s *server) access(ctx context.Context) error {
 	if err := command.CheckAccess(ctx, s.db.Pool); err != nil {
 		return err
 	}
-	return s.db.CheckAccess(ctx, "ready", `SELECT has_table_privilege('app.attachment_upload','SELECT')
+	return s.db.CheckAccess(ctx, "ready", `SELECT `+postgres.WritableSQL+`
+ AND has_table_privilege('app.attachment_upload','SELECT')
  AND (SELECT bool_and(has_column_privilege('app.attachment_upload',col,'UPDATE'))
  FROM unnest(ARRAY['state','confirmed_at']) AS col)
  AND has_column_privilege('app.account','lock_anchor','UPDATE')
  AND has_column_privilege('app.ticket_member','lock_anchor','UPDATE')
- AND NOT EXISTS (
- SELECT FROM pg_catalog.pg_attribute
- WHERE attrelid IN ('app.account'::regclass,'app.ticket_member'::regclass)
- AND attnum>0 AND NOT attisdropped AND attname<>'lock_anchor'
- AND NOT has_column_privilege(attrelid,attnum,'SELECT'))
+ AND NOT EXISTS (`+ticketSQL+` LIMIT 0)
  AND (SELECT bool_and(has_column_privilege('app.attachment_upload',col,'INSERT'))
  FROM unnest(ARRAY['tenant_id','upload_id','ticket_id','created_by','object_key','expected_size',
- 'expected_sha256','display_name','created_at','expires_at']) AS col)`)
+ 'expected_sha256','display_name','created_at','expires_at']) AS col)`, nil, nil, nil)
 }
