@@ -15,11 +15,9 @@ func Runner() relay.Setup {
 		ServiceName: "payments-stripe-relay",
 		CheckAccess: payworker.CheckRelayAccess,
 		Verify:      outcome.Authorize,
-		Register: func(w *relay.Worker) *jobs.Registry {
-			r := jobs.NewRegistry()
-
-			jobs.RegisterWorker(r, 1, w)
-			return maintenance.DeclareJobsAndScheduleReconciliation(r)
+		MaxWorkers:  1,
+		Configure: func(r *jobs.Registry, _ *relay.Worker) {
+			maintenance.DeclareJobsAndScheduleReconciliation(r)
 		},
 	}
 }

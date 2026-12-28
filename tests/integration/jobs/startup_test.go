@@ -261,11 +261,7 @@ func TestRiverStartupInterruptionAndCleanup(t *testing.T) {
 		defer release()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		cmd := relay.Setup{Owner: "orders", ServiceName: "orders-relay", Verify: func(context.Context, *pgxpool.Pool, outbox.Publication) error { return nil }, Register: func(w *relay.Worker) *jobs.Registry {
-			r := jobs.NewRegistry()
-			jobs.RegisterWorker(r, 1, w)
-			return r
-		}}.Command("")
+		cmd := relay.Setup{Owner: "orders", ServiceName: "orders-relay", MaxWorkers: 1, Verify: func(context.Context, *pgxpool.Pool, outbox.Publication) error { return nil }}.Command("")
 		err := cmd.Run(ctx, relay.Config{Postgres: c.Config("orders_worker")})
 		if !errors.Is(err, jobs.ErrStartup) || err.Error() != "job_startup_failed" {
 			t.Fatalf("relay startup under lock = %v, want job_startup_failed", err)

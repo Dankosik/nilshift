@@ -129,15 +129,18 @@ func TestMultiPeerTLSIdentifiesEachAllowedPeerAndRejectsAmbiguity(t *testing.T) 
 
 func TestServiceOnlyInterceptor(t *testing.T) {
 	const allowedMethod = "/example.v1.Service/Lookup"
-	for _, methods := range [][]string{nil, {"no-leading-slash"}, {allowedMethod, allowedMethod}} {
-		if _, err := serviceOnlyInterceptor(methods); err == nil {
+	for _, methods := range [][]string{
+		{health.Health_Check_FullMethodName},
+		{health.Health_List_FullMethodName},
+		{"no-leading-slash"},
+		{allowedMethod, allowedMethod},
+		{allowedMethod, "/example.v1.Service/Other", allowedMethod},
+	} {
+		if _, err := (ServiceAccess{"worker.test": methods}).freeze(); err == nil {
 			t.Fatalf("accepted invalid methods %v", methods)
 		}
 	}
-	interceptor, err := serviceOnlyInterceptor([]string{allowedMethod})
-	if err != nil {
-		t.Fatal(err)
-	}
+	interceptor := ServiceAccess{"worker.test": {allowedMethod}}.interceptor()
 	info := &grpc.UnaryServerInfo{FullMethod: allowedMethod}
 	called := false
 	next := func(context.Context, any) (any, error) {
@@ -162,6 +165,7 @@ func TestServiceOnlyInterceptor(t *testing.T) {
 		want   codes.Code
 	}{
 		{"missing_identity", t.Context(), allowedMethod, codes.PermissionDenied},
+		{"unknown_peer_health", context.WithValue(t.Context(), identityKey{}, "other.test"), health.Health_Check_FullMethodName, codes.PermissionDenied},
 		{"unlisted_method", authed, "/example.v1.Service/Other", codes.PermissionDenied},
 		{"authorization_header", metadata.NewIncomingContext(authed, metadata.Pairs("authorization", "Bearer token")), allowedMethod, codes.Unauthenticated},
 		{"extra_metadata", metadata.NewIncomingContext(authed, metadata.Pairs("x-extra", "1")), allowedMethod, codes.Unauthenticated},

@@ -16,11 +16,10 @@ func main() {
 }
 
 func mount(mux *http.ServeMux, c config.Config, life *proc.Scope) error {
-	rates, err := peerclient.RequiredLocal(life, c.LocalConfig, "rates", c.Peers.Rates)
+	rates, err := peerclient.Local(life, c.LocalConfig, "rates", c.Peers.Rates, peerclient.Required)
 	if err != nil {
 		return err
 	}
-
 	handler.Mount(mux, c.MaxBytes, ratesv1.NewRatesServiceClient(rates))
 	return nil
 }

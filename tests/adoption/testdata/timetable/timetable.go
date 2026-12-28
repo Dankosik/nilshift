@@ -18,15 +18,14 @@ type Config struct {
 }
 
 func Mount(mux *http.ServeMux, c Config, life *proc.Scope) error {
-	seats, err := peerclient.RequiredLocal(life, c.LocalConfig, "seats", c.Seats)
+	seats, err := peerclient.Local(life, c.LocalConfig, "seats", c.Seats, peerclient.Required)
 	if err != nil {
 		return err
 	}
-
 	schedule := pb.NewSeatsServiceClient(seats)
 	var forecast pb.ForecastServiceClient
 	if c.Forecast != nil {
-		delay, err := peerclient.Local(life, c.LocalConfig, "forecast", *c.Forecast)
+		delay, err := peerclient.Local(life, c.LocalConfig, "forecast", *c.Forecast, peerclient.Optional)
 		if err != nil {
 			return err
 		}

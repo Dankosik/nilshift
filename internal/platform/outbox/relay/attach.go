@@ -26,15 +26,37 @@ type Setup struct {
 	ServiceName string
 	CheckAccess func(context.Context, *pgxpool.Pool) error
 	Verify      Verify
-	Register    func(*Worker) *jobs.Registry
+	MaxWorkers  int
+	Configure   func(*jobs.Registry, *Worker)
+}
+
+func (s Setup) valid() bool {
+	return s.MaxWorkers >= 1 && s.Verify != nil
+}
+
+func (s Setup) Registry(pool *pgxpool.Pool, publish func(context.Context, string, *nats.Msg) (*js.PubAck, error)) *jobs.Registry {
+	r := jobs.NewRegistry()
+	if !s.valid() {
+		r.Require(nil)
+		return r
+	}
+	if s.CheckAccess != nil {
+		r.Require(func(ctx context.Context) error { return s.CheckAccess(ctx, pool) })
+	}
+	w := &Worker{Pool: pool, Verify: s.Verify, Publish: publish}
+	jobs.RegisterWorker(r, s.MaxWorkers, w)
+	if s.Configure != nil {
+		s.Configure(r, w)
+	}
+	return r
 }
 
 func (s Setup) Command(file string) jobs.Command[Config] {
 	return jobs.Command[Config]{
 		Owner: s.Owner, ServiceName: s.ServiceName, ConfigFile: file,
-		Postgres:    func(c *Config) postgres.Config { return c.Postgres },
-		Telemetry:   func(c *Config) *telemetry.Config { return c.Telemetry },
-		CheckAccess: s.CheckAccess, Assemble: s.attach, FailureReason: reason,
+		Postgres:  func(c *Config) postgres.Config { return c.Postgres },
+		Telemetry: func(c *Config) *telemetry.Config { return c.Telemetry },
+		Assemble:  s.attach, FailureReason: reason,
 	}
 }
 
@@ -55,14 +77,14 @@ func reason(err error) string {
 }
 
 func (s Setup) attach(_ context.Context, pool *pgxpool.Pool, c Config, life *proc.Scope) (*jobs.Registry, error) {
-	if s.Register == nil || s.Verify == nil {
+	if !s.valid() {
 		return nil, jobs.ErrRegistry
 	}
 	var client *jetstream.Client
-	r := s.Register(&Worker{Pool: pool, Verify: s.Verify, Publish: func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
+	r := s.Registry(pool, func(ctx context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
 		return client.JS.PublishMsg(ctx, msg, js.WithExpectStream(stream), js.WithRetryAttempts(0))
-	}})
-	if r == nil || r.Connect != nil {
+	})
+	if r.Connect != nil {
 		return nil, jobs.ErrRegistry
 	}
 	if err := life.OnClose(func(ctx context.Context) error {

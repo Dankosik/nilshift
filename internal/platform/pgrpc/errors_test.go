@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -27,6 +28,34 @@ type commitStream struct {
 func (s *commitStream) SetTrailer(md metadata.MD) error {
 	s.trailer = metadata.Join(s.trailer, md)
 	return nil
+}
+
+func TestReadFailureDoesNotAssertRollback(t *testing.T) {
+	stream := new(commitStream)
+	ctx := grpc.NewContextWithServerTransportStream(t.Context(), stream)
+	if err := (pgrpc.Errors{}).ReadError(ctx, nil); err != nil || len(stream.trailer) != 0 {
+		t.Fatalf("nil read error = %v, trailer=%v", err, stream.trailer)
+	}
+	err := pgrpc.Errors{}.ReadError(ctx, postgres.ErrAcquireTimeout)
+	if status.Code(err) != codes.Unavailable || len(stream.trailer) != 0 {
+		t.Fatalf("read failure = %v, trailer=%v", err, stream.trailer)
+	}
+
+	canceledStream := new(commitStream)
+	canceledCtx, cancel := context.WithCancel(grpc.NewContextWithServerTransportStream(t.Context(), canceledStream))
+	cancel()
+	err = pgrpc.Errors{}.ReadError(canceledCtx, postgres.ErrAcquireTimeout)
+	if status.Code(err) != codes.Canceled || len(canceledStream.trailer) != 0 {
+		t.Fatalf("canceled read = %v, trailer=%v", err, canceledStream.trailer)
+	}
+
+	expiredStream := new(commitStream)
+	expiredCtx, expire := context.WithDeadline(grpc.NewContextWithServerTransportStream(t.Context(), expiredStream), time.Now().Add(-time.Second))
+	defer expire()
+	err = pgrpc.Errors{}.ReadError(expiredCtx, postgres.ErrAcquireTimeout)
+	if status.Code(err) != codes.DeadlineExceeded || len(expiredStream.trailer) != 0 {
+		t.Fatalf("expired read = %v, trailer=%v", err, expiredStream.trailer)
+	}
 }
 
 func TestRPCErrorCommitClassification(t *testing.T) {
@@ -54,7 +83,7 @@ func TestRPCErrorCommitClassification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := new(commitStream)
 			ctx := grpc.NewContextWithServerTransportStream(t.Context(), stream)
-			err := pgrpc.Errors{}.CommandError(ctx, tc.err)
+			err := pgrpc.Errors{}.TransactionError(ctx, tc.err)
 			st := status.Convert(err)
 			if st.Code() != tc.code || st.Message() != tc.msg || peer.Uncommitted(stream.trailer) != tc.uncommitted {
 				t.Fatalf("got (%s, %q) trailer=%v, want (%s, %q) uncommitted=%t", st.Code(), st.Message(), stream.trailer, tc.code, tc.msg, tc.uncommitted)
@@ -67,11 +96,11 @@ func TestRPCErrorCanceledCallerBeforeCommit(t *testing.T) {
 	stream := new(commitStream)
 	ctx, cancel := context.WithCancel(grpc.NewContextWithServerTransportStream(t.Context(), stream))
 	cancel()
-	err := pgrpc.Errors{}.CommandError(ctx, errors.Join(postgres.ErrCommitAborted, context.Canceled))
+	err := pgrpc.Errors{}.TransactionError(ctx, errors.Join(postgres.ErrCommitAborted, context.Canceled))
 	if status.Code(err) != codes.Canceled || peer.Uncommitted(stream.trailer) {
 		t.Fatalf("caller cancellation got %v trailer=%v, want Canceled without uncommitted trailer", err, stream.trailer)
 	}
-	err = pgrpc.Errors{}.CommandError(ctx, errors.Join(postgres.ErrCommitUnknown, context.Canceled))
+	err = pgrpc.Errors{}.TransactionError(ctx, errors.Join(postgres.ErrCommitUnknown, context.Canceled))
 	if status.Code(err) != codes.Internal || peer.Uncommitted(stream.trailer) {
 		t.Fatalf("lost confirmation got %v trailer=%v", err, stream.trailer)
 	}

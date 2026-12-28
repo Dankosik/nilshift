@@ -70,10 +70,33 @@ Use a separate operator pool for deletion. [Preview](operations/README.md#retent
    * For a Bearer API, configure the issuer, trust roots, client and audience. Choose a service-wide scope only when every operation needs it. Bind each generated operation to a Bearer route policy with the contract scopes and a function that resolves the verified caller's product permissions. The policy checks the scopes before calling that function. Keep resource and tenant checks with the data owner.
    * For local or public HTTP with PostgreSQL, extend the runner's configuration with product settings, select the database role and mount routes using the supplied pool. Declare every standard write budget at assembly and reuse it for execution. Return a schema check for startup and an access check for the operations this application needs. The runner calls the checks in order and repeats only the access check on readiness. A dedicated reader names its single view instead of implementing grant checks. It still checks the shape of the projection. Any additional access check must also pass.
    * For a [portal](architecture/delegated-portals.md), publish a contract containing only the selected operations. Use a protected HTTP process with managed peer connections. An owner that serves only RPC checks the permissions of those methods. A dedicated source can run with [read access to a single projection](operations/reader.md).
-   * For local gateways, attach each peer as required or optional when opening it. Both choices transfer cleanup to the process. The process may start while a required peer is down, but readiness reflects that outage. Optional dependencies can degrade individual responses without withdrawing the service. For service-only RPC, list the allowed workload identities and business methods. Each allowed workload also gets the readiness check. Delegated services grant readiness explicitly per workload. Verify the TLS material before opening a pool.
+   * For [service-to-service RPC](#call-another-service-as-a-workload), select the workload permissions and attach each peer as required or optional when opening it. Both choices transfer cleanup to the process; local gateways may start while a required peer is down while readiness reflects that outage, and optional dependencies can degrade individual responses without withdrawing the service. For calls made on behalf of a user, use the [delegated profile](#delegate-one-unary-rpc-on-behalf-of-a-user).
    * For a [browser application](#sign-in-with-a-browser-session), choose the account policy, public origin and provider. The browser runner protects all product routes and handles sign-in, session cookies and sign-out. Size the product body limit for product commands. Provider logout has its own limit.
    * Prepare local material before connecting. Give each resource one owner. When opening a resource directly, register cleanup immediately, then register an access check if the dependency is required. Managed HTTPS and PostgreSQL runners check required dependencies before listening and again on readiness. Always use the current check's context. The startup context ends before serving. The runner stops admission, drains handlers and waits for autonomous work before it releases clients or closes the pool. A failed drain requires process exit. Never close those clients in an outer deferred call.
 4. **Connect each operation to its policy.** For a protected JSON command, register the generated route with the action's required scopes and authorization check. The policy admits the caller before parameter binding. The typed adapter uses that policy's caller, normalizes the bound operation key and strictly decodes the body within the route and server limits. For PostgreSQL commands, use the standard problem handler with a fallback for domain errors. This keeps an uncertain commit visible even when the underlying error is a timeout. Supply the product operation and success writer. Only one path writes a response.
+
+### Build the first HTTP operation
+
+Keep the OpenAPI contract and its generator configuration together in the service's `api` directory. Generate models and standard Go HTTP bindings. For a Bearer contract select the shared Bearer template and declare the required scopes on each operation. In a product copy, take the HTTP generation tool and selected template along with the platform. With the generator installed, run these commands from the product root, substituting your own service directory.
+
+```sh
+go run ./dev/generate generate http services/orders/api
+go run ./dev/generate check http services/orders/api
+```
+
+An explicit directory selects one contract, regardless of the product layout. Check each published contract. Repository-wide discovery covers the template's own source roots.
+
+| Operation | Start with | Supply in the product |
+| --- | --- | --- |
+| Public HTTP | Standard generated registration on the runner's multiplexer with the platform binding error handler | Public operations and input rules |
+| Bearer HTTP | Generated registration and protected route policies. Registration installs the binding error handler | Scopes and the permissions of a verified caller. Reuse the same policy for registration and the handler |
+| Read by identifier | Direct handler with the path-only check | Canonical identifier, visibility and response |
+| [List](architecture/get-and-cursor-pagination.md) | Strict query check for optional single values, or path-only check for page headers. Use the paginated read for an opaque continuation | Current visibility, filters, order, position, binding and limits |
+| Keyed command | JSON or bodyless command adapter. Both reject unexpected queries and validate the bound key | Intent, [write and recovery](#recover-a-write-by-key), success response and domain errors |
+
+Strict JSON decoding checks the representation. Validate required fields, ranges and combinations before starting the operation. Choose input types that distinguish omission from an explicit zero when that distinction matters.
+
+For PostgreSQL commands, compose the standard receipt and database error handler with the product's fallback once. An uncertain commit must retain its recovery instructions even when the caller has cancelled. Use the standard safe error response for unrecognized failures. The product decides when a missing or inaccessible resource warrants a denial or a concealed response.
 
 Use canonical network targets. Write DNS names in lowercase, bracket IPv6 addresses and supply a nonzero decimal port without leading zeros. JetStream requires one TLS target such as `tls://broker.internal:4222`. For path-style S3 storage, configure the endpoint separately from the signing region and bucket. A bucket occupies one path segment and can have a numeric suffix such as `archive.2026`. The provider decides whether the name is available and valid for that storage service.
 
@@ -152,11 +175,15 @@ For example, an exhibition editor needs permission to change a reviewed title, r
 
 List the operations that must remain available on each executable. An invitation API that mounts resend needs permission to update the sending limit. A creation-only interface can omit that check. Orders keeps serving saved responses even when the primary defaults to read-only transactions, so it accepts that primary and checks receipt lookup. A standby remains ineligible. Authorization still applies to every replay.
 
-Use the release migrator to verify the whole schema and grant policy. At startup, check the subset the executable uses, including result types, validated constraints for required values and any conflict targets needed by commands. Plan complex writes without executing them. For standard receipts, use the command schema check at startup and the writer access check for readiness. Choose the lookup check alone when readiness promises only replay. Keep historical queue scans out of recurring probes. A custom server builder owns these decisions and must connect its own startup and readiness checks. Reserve it for distinct transport contracts such as a signed receiver that exposes no health routes.
+Use the release migrator to verify the whole schema and grant policy. At startup, check the subset the executable uses, including result types, validated constraints for required values and any conflict targets needed by commands. Plan complex writes without executing them. Keep historical queue scans out of recurring probes. A custom server builder owns these decisions and must connect its own startup and readiness checks. Reserve it for distinct transport contracts such as a signed receiver that exposes no health routes.
 
 Register each required job dependency when assembling its handlers. Startup and readiness run those checks together with the process resource checks. Keep optional remote availability checks on readiness when a temporary outage permits startup. Workers can bind optional diagnostics before accepting work. Use the startup context for binding and the context of each later probe for readiness checks. The runner can report ready once the job client starts or the subscriber opens its message iterator. When composing startup stages, carry the shared budget on the process context and derive a bounded context for each stage.
 
-Supply product SQL for the actual projections, locks and effective column privileges. Include current writability where the profile requires writes. Reuse the checks supplied by the selected queue, delivery and messaging components. Share the request deadline and working pool across checks, releasing each connection before acquiring another. A successful check cannot guarantee a later commit.
+Supply product SQL for the actual projections, locks and effective column privileges. Choose the writable primary check for new commands or the primary read check for authoritative reads. Both take a boolean SQL expression. A dedicated reader also verifies the restricted role and view grants. Exercise the real projection without loading rows so a missing column cannot leave the reader ready.
+
+For standard receipts, use the command schema check at startup and its access check at startup and on each probe. They cover the receipt layout, constraints, immediate uniqueness of the key, insert plan, current writability, insert grants and replay query. A process that promises only recovery during a write outage checks receipt lookup and its product reads instead. Reuse the checks supplied by the selected queue, delivery and messaging components. Share the request deadline and working pool across checks, releasing each connection before acquiring another. A successful check cannot guarantee a later commit.
+
+Give a worker a check for the operations it needs. Without one, the managed worker exercises its own pool before launch. This verifies connectivity and the session profile only. A worker borrowing a pool relies on the existing owner's connection policy.
 
 ### Choose the display read path
 
@@ -195,6 +222,20 @@ To protect account lookup itself, check the budget earlier and document which re
 
 Each replica has an independent budget. New and restarted replicas can start with a full bucket. Limiting attempts cannot guarantee any caller a share of capacity. A strict shared ceiling requires a separate assessment of coordination across replicas. Services that omit attempt limits retain server admission and their business rules. The optional display cache plays no role in either decision.
 
+### Call another service as a workload
+
+Use the protected unary RPC profile for calls under the service's own authority. For example, a storefront can look up stock, checkout can also reserve stock and monitoring can check readiness. Keep tenant, object and business authorization in the owner. A workload certificate grants no user permissions.
+
+**Owner.** Register the generated services on the supplied gRPC server. List the exact client DNS identities in the deployment and grant each its generated business methods in the product. Use one common grant only when every listed client has the same rights. Every admitted workload can check readiness, including a probe with no business methods. Startup rejects unlisted peers and grants for absent or streaming methods. Registration alone grants no access. Delegated owners grant readiness separately.
+
+Choose the standalone process for a stateless owner. For PostgreSQL, supply the application write budget or choose [a dedicated reader projection](operations/reader.md). The reader checks its grants at startup. Supply a small query that exercises the required access at startup and on each readiness check. Use the same write budget in the command and at startup. Leave time for work after both the commit and response reserves.
+
+**Caller.** Attach one connection per destination and trust profile during process assembly. Use the request client when the caller owes a response and the worker client for background jobs. Keep the generated client. The process owns the connection through shutdown. Mark dependencies required only when their outage makes the process unready. A local gateway can start during an outage. A protected process that checks dependencies on startup checks required access before serving. Keep optional peers out of those checks and decide [when a read may be omitted](architecture/delegated-commands.md#when-may-a-read-be-omitted) per operation.
+
+**Identity.** A checkout process can dial an address such as `10.2.0.15:8443` while expecting the server DNS name `inventory.internal`. The owner allows the client certificate name `checkout.internal`. The short name used for telemetry carries no authority. Provision explicit CA files and certificates with exact lowercase DNS names and the appropriate client or server usage. A certificate matching two allowed identities is ambiguous. Roll the processes after replacing the files. A successful connection setup alone cannot prove remote readiness.
+
+**Verification.** Use disposable certificates with the service test server. Call the same method with an allowed client and a denied client. Also exercise the readiness-only identity. For writes, verify the [evidence of refusal or uncertain commit](architecture/delegated-commands.md#who-decides-whether-a-command-ran) over the transport. Keep the original operation key through recovery.
+
 ### Delegate one unary RPC on behalf of a user
 
 Expose the owner's HTTP operations directly when one process can own the public contract and the data. Use a [delegated portal](architecture/delegated-portals.md) when a separate service needs to act on the caller's behalf. Workload-only calls use the service RPC profile.
@@ -210,6 +251,20 @@ A read timeout returns 504. A write timeout returns 504 only with proof that the
 After a lost reply or unknown outcome, check the resource if known. Confirm the original key scope and retention window before replaying the same operation with the same user, key and parameters. If the first attempt never committed, this replay may create the resource. After an office transfer, for example, the same Booking key can create a second reservation. Stop automatic recovery and reconcile with the owner if access is denied, the scope or window is uncertain, or the owner returns an unusable success reply.
 
 Before rollout, verify clock agreement, trailer propagation and intermediary retry policies. Correlate failures by trace, stage, operation kind, public code and source of evidence. Exclude tokens, raw metadata, keys and personal data. While wire contracts and stored decisions remain compatible, roll back the portal alone. Preserve records, receipts, pending work and original keys without mass replay.
+
+### Choose the transaction boundary
+
+| What the caller needs | Start with |
+| --- | --- |
+| Current data from a single query | Read directly through the pool with the request context |
+| Atomic work with a caller-owned deadline | Use the transaction helper with session limits or the longer write limits |
+| A request that commits on success and rolls back on error | Bind the write budget to the request timeout and pool during assembly, then use the operation's update callback |
+| A saved response chosen before the business change | Use the standard receipt command and supply the winning change and replay authorization |
+| A business record that already establishes the winner | Use the explicit write path when a successful replay should roll back tentative changes |
+
+Pass the request context directly to the update or receipt command. Both reserve time for the response and commit. For the explicit write path, create the operation context once before lookup and pass the supplied work context to SQL. Use the same transaction for every change and required enqueue. Acquiring from the pool inside the callback can exhaust a single-connection pool or commit part of the change independently.
+
+Use the shared PostgreSQL HTTP or RPC error adapter before mapping remaining business errors. An unknown commit takes precedence over a timeout or cancellation even when both match the same error. A command without a recovery key needs independent evidence before another attempt.
 
 ### Recover a write by key
 
@@ -297,7 +352,7 @@ Start with the obligation. Use a delayed job for one deadline and a periodic sca
 4. **Assemble the process.** Start with the standard PostgreSQL jobs command. Use a custom configuration to prepare additional clients. Register the handlers, their queue concurrency and the access checks for product tables. Attach local diagnostics only where needed. A failed readiness probe reports a problem while the worker may still accept work.
 5. **Check every potential leader.** Share one [maintenance plan](architecture/messaging.md#starting-a-worker) across every worker and relay before enabling writers, including all retained job kinds, queues and periodic schedules. Keep older arguments decodable during rollout and recovery. Exercise leader turnover and verify both a successful local change and a rollback. Choose [what can expire](#choose-what-can-expire) separately.
 
-For a cross-service fact, assign a versioned subject to one Protobuf schema. Define the payload and its domain checks. Use the shared event envelope and enqueue its original bytes in the business transaction. Keep publishing credentials in a separate River worker. Register a verifier that permits only the intended subject and stream and validates the payload against the recorded decision when required. Reuse the standard worker lifecycle and let River own retries. A successful producer response proves local commit. Broker acceptance and subscriber effects have separate evidence.
+For a cross-service fact, follow the [publication and subscription guide](#publish-and-consume-a-business-fact). Keep local work in the service's own queue when no independent subscriber needs the fact.
 
 For an event that requires a follow-up, persist the evidence linking the decision to that follow-up. Check it when recovering a duplicate receipt. Use a conditional write for a complete snapshot. If every intermediate revision matters, the product must own gap recovery. A producer that promises an authoritative fact must verify its binding to the recorded publication before sending or redriving the original bytes.
 
@@ -306,6 +361,17 @@ Use the business resource as the status page when it identifies a single request
 Start with the protected API, receipt workflow and PostgreSQL worker. Commit the receipt, export and job together. The product chooses the snapshot, size bound and access policy. Tickets reads the winning attempt's snapshot and commits the bounded file with the decision. Recheck access before publication and download. A reader who cannot download gets no file link.
 
 Give each attempt a limited right to publish. A newer claim supersedes the older one. Reconcile a missing or terminal job only after checking the product decision and any live claim. This works for a reproducible file. An external charge requires evidence from the provider before another attempt is safe.
+
+### Publish and consume a business fact
+
+Give each versioned subject one typed Protobuf contract. Supply a pure domain check that agrees with the entity, revision and causal link in the envelope. Share it across writing, relay verification and reading. Keep the stream destination with the producer and relay so independent readers can use the contract without importing a queue.
+
+1. **Record the occurrence.** Attach the route when assembling the producer. In the winning command transaction, record the business change and enqueue the typed payload with its entity and occurrence time. The standard writer allocates a fresh event ID. When a decision already owns an event ID, encode with that ID and enqueue the original message in the same transaction. Propagate every failure so the transaction rolls back. Recover a lost reply through the command receipt.
+2. **Choose the evidence.** For an informational notice, use the route and contract check. For a fact that authorizes a downstream decision, store the returned publication reference with the decision. Supply a lookup of the recorded event ID, job ID and digest for the relay to compare. Include the selected destination in the decision if it varies. Use a custom verifier when the actual values must also match a stored outcome.
+3. **Run the relay separately.** Supply the verifier, worker count and any product access checks. The relay registers its publication queue. For a shared database, add the same retained job declarations and schedules used by the other leaders. Keep broker credentials out of the API.
+4. **Apply the fact.** Give each independent reaction its own durable subscription and stable logical identity. Pair the contract decoder with a transactional effect. The inbox records the receipt, runs the effect once for matching deliveries and acknowledges after commit. Include mandatory follow-up work in that transaction.
+
+Before releasing writers, [check the deployed delivery settings](architecture/messaging.md#verify-delivery-before-enabling-writers). Exercise a rollback, replay the accepted command and redeliver the same original. Expect no publication after rollback, one stored obligation after replay and one local effect per logical consumer. A producer commit proves acceptance of the obligation. A broker acknowledgement proves stream acceptance. Check the subscriber's business record for completion.
 
 ### Send transactional email
 
