@@ -71,6 +71,8 @@ func TestMigrationRoles(t *testing.T) {
 		{"app_and_worker", []string{"app", "worker"}, nil, baseFS, "", []string{"00001_init.sql"}},
 		{"worker_with_river", []string{"worker"}, noopRiver, riverFS, "", []string{"00001_init.sql", "00002_river.sql"}},
 		{"app_and_worker_with_river", []string{"app", "worker"}, noopRiver, riverFS, "", []string{"00001_init.sql", "00002_river.sql"}},
+		{"webhook_with_river", []string{"app", "worker", "webhook"}, noopRiver, riverFS, "", []string{"00001_init.sql", "00002_river.sql"}},
+		{"webhook_without_river", []string{"app", "worker", "webhook"}, nil, baseFS, "invalid Roles", nil},
 		{"app_only_with_river_rejected", []string{"app"}, noopRiver, riverFS, "invalid Roles", nil},
 		{"river_without_river_sql_rejected", []string{"worker"}, noopRiver, baseFS, "missing *_river.sql migration", nil},
 		{"empty_roles_rejected", nil, nil, baseFS, "invalid Roles", nil},

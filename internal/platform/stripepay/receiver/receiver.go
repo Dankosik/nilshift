@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/paymentstate"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/stripe"
 )
@@ -18,6 +19,9 @@ func paymentSource(source stripe.Source) bool {
 }
 
 func Prepare(config stripe.Config) (*stripe.Verifier, error) {
+	if config.Source.Scope == "" {
+		config.Source.Scope = paymentstate.StripeWebhookScope
+	}
 	if !paymentSource(config.Source) {
 		return nil, ingest.ErrConfig
 	}
@@ -33,6 +37,9 @@ func New(ctx context.Context, pool *pgxpool.Pool, verifier *stripe.Verifier, max
 		return nil, ingest.ErrConfig
 	}
 	if err := paymentstate.CheckStripe(ctx, pool, source.AccountID); err != nil {
+		return nil, err
+	}
+	if err := postgres.CheckAccess(ctx, pool, "SELECT current_user='paystripe_webhook' AND "+paymentstate.StripeWebhookAccessSQL); err != nil {
 		return nil, err
 	}
 	return ingest.New(ctx, pool, maxBytes, commitReserve, func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {

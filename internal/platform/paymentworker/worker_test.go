@@ -16,6 +16,7 @@ import (
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/outbox/record"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres/postgrestest"
@@ -236,6 +237,37 @@ func TestEventSettlementRequiresContract(t *testing.T) {
 		if settle, err := payworker.EventsSettlement(p).Recorder(); settle != nil || !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("invalid contract accepted: %v", err)
 		}
+	}
+}
+
+func TestPublicationVerifierGuards(t *testing.T) {
+	noop := func(payworker.Outcome, outbox.Publication) error {
+		t.Fatal("verify called before fact lookup")
+		return nil
+	}
+	for _, invalid := range []payworker.Publication{
+		{},
+		{Stream: "PAYMENTS"},
+		{Verify: noop},
+		{Stream: "bad stream", Verify: noop},
+	} {
+		if v := invalid.Verifier(); v != nil {
+			t.Fatalf("invalid publication %+v returned non-nil verifier", invalid)
+		}
+	}
+	verify := (payworker.Publication{Stream: "PAYMENTS", Verify: noop}).Verifier()
+	if verify == nil {
+		t.Fatal("valid publication returned nil verifier")
+	}
+	pool := postgrestest.ClosedPool(t)
+	if err := verify(t.Context(), pool, outbox.Publication{Stream: "OTHER", ID: "019b9523-d718-7871-9e50-8abedb47bcb7"}); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("mismatched stream returned %v, want outbox.ErrInvalid", err)
+	}
+	if err := verify(t.Context(), pool, outbox.Publication{Stream: "PAYMENTS", ID: "not-a-uuid"}); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("invalid event id returned %v, want outbox.ErrInvalid", err)
+	}
+	if err := verify(t.Context(), nil, outbox.Publication{Stream: "PAYMENTS", ID: "019b9523-d718-7871-9e50-8abedb47bcb7"}); !errors.Is(err, outbox.ErrInvalid) {
+		t.Fatalf("nil pool returned %v, want outbox.ErrInvalid", err)
 	}
 }
 

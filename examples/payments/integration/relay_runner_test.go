@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,7 +29,6 @@ import (
 	inventoryevents "example.com/backend/examples/inventory/events"
 	"example.com/backend/examples/inventory/events/subscriber"
 	"example.com/backend/examples/payments/events/outcome"
-	striperelay "example.com/backend/examples/payments/events/stripe/relay"
 	payrelay "example.com/backend/examples/payments/events/worker"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
@@ -39,6 +39,7 @@ import (
 	payments "example.com/backend/internal/platform/paymentschema"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/striperelay"
 	"example.com/backend/tests/fixtures/broker"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
@@ -499,15 +500,15 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 }
 
 func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
-	for owner, runner := range map[string]relay.Setup{"payments": payrelay.Relay(), "paystripe": striperelay.Runner()} {
+	for owner, runner := range map[string]relay.Setup{"payments": payrelay.Relay(), "paystripe": striperelay.Runner(outcome.Publication())} {
 		t.Run(owner, func(t *testing.T) {
 			ctx := t.Context()
 			cluster := pgtest.Start(t)
-			cluster.Prepare(t, owner, "app,worker")
 			opts := payments.EventsMigrations()
 			if owner == "paystripe" {
 				opts = payments.StripeEventsMigrations()
 			}
+			cluster.Prepare(t, owner, strings.Join(opts.Roles, ","))
 			opts.Config = cluster.Config(owner + "_migrator")
 			_, err := migrate.Run(ctx, opts)
 			check(t, err)

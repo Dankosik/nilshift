@@ -90,7 +90,13 @@ func exerciseRental(t *testing.T, events bool) {
 	GRANT INSERT ON app.rental_ready TO payments_worker`)
 	check(t, err)
 	failedHook := make(chan struct{})
-	profile := payworker.Profile{Provider: gateway, AfterSettlementRecordedTx: func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
+	profile := payworker.Profile{Provider: gateway}
+	publications := 0
+	if events {
+		publications = 1
+		profile.Settlement = payworker.EventsSettlement(publication)
+	}
+	profile.Settlement.AfterSettlementRecordedTx = func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
 		if o.Status != payworker.StatusSucceeded {
 			return nil
 		}
@@ -102,11 +108,6 @@ func exerciseRental(t *testing.T, events bool) {
 			return errors.New("rental unavailable")
 		}
 		return nil
-	}}
-	publications := 0
-	if events {
-		publications = 1
-		profile.Settlement = payworker.EventsSettlement(publication)
 	}
 	r, err := payworker.Register(ctx, worker, 2, profile)
 	check(t, err)

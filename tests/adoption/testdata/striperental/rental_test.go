@@ -74,7 +74,7 @@ func exercise(t *testing.T, events bool) {
 	ctx, finish := context.WithTimeout(t.Context(), 60*time.Second)
 	defer finish()
 	cluster := pgtest.Start(t)
-	cluster.Prepare(t, "paystripe", "app,worker")
+	cluster.Prepare(t, "paystripe", "app,worker,webhook")
 	plan := schema.StripeLocalMigrations()
 	var publish worker.SettlementPlan
 	if events {
@@ -90,20 +90,32 @@ func exercise(t *testing.T, events bool) {
 	const account = "acct_rental"
 	_, err = db.Exec(ctx, "INSERT INTO app.stripe_profile(account_id) VALUES($1)", account)
 	check(t, err)
+	_, err = db.Exec(ctx, `CREATE TABLE app.confirmed_rentals (
+		reservation_id uuid PRIMARY KEY, event_id uuid UNIQUE NOT NULL REFERENCES app.payment_facts(event_id));
+		GRANT INSERT ON app.confirmed_rentals TO paystripe_worker`)
+	check(t, err)
+	publish.AfterSettlementRecordedTx = func(ctx context.Context, tx pgx.Tx, o worker.Outcome) error {
+		if o.Status != worker.StatusSucceeded {
+			return errors.New("unexpected rental outcome")
+		}
+		_, err := tx.Exec(ctx, "INSERT INTO app.confirmed_rentals VALUES ($1,$2)", o.ReservationID, o.EventID)
+		return err
+	}
 	app, err := postgres.NewPool(ctx, "paystripe", cluster.Config("paystripe_app"))
 	check(t, err)
 	defer app.Close()
 	pool, err := postgres.NewWorkerPool(ctx, "paystripe", cluster.Config("paystripe_worker"))
 	check(t, err)
 	defer pool.Close()
-	client, err := enqueue.NewInserter()
+	producer, err := payment.NewStripeProducer(account)
 	check(t, err)
+	check(t, producer.CheckAccess(ctx, app))
 	order := payment.Spec{
 		PaymentID: uuid.NewV7().String(), OrderID: uuid.NewV7().String(), ReservationID: uuid.NewV7().String(),
 		TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String(), AmountMinor: 1400, Currency: "EUR", PaymentToken: payment.StripeTestToken, PayBy: time.Now().Add(time.Hour),
 	}
 	check(t, postgres.Transact(ctx, app, func(tx pgx.Tx) error {
-		_, err := payment.StartStripeTx(ctx, tx, client, order, account)
+		_, err := producer.StartTx(ctx, tx, order)
 		return err
 	}))
 	_, err = db.Exec(ctx, "UPDATE app.river_job SET max_attempts=1")
@@ -170,6 +182,8 @@ func exercise(t *testing.T, events bool) {
 	wait(`SELECT EXISTS(SELECT FROM app.stripe_dispatch d JOIN app.payments p USING(payment_id)
 		JOIN app.river_job j ON j.id=p.river_job_id WHERE d.confirm_authorized_at IS NOT NULL AND p.dispatch_count=1 AND p.status='uncertain' AND j.state='discarded')`)
 	if !events {
+		client, err := enqueue.NewInserter()
+		check(t, err)
 		check(t, postgres.Transact(ctx, app, func(tx pgx.Tx) error {
 			_, err := client.InsertTx(ctx, tx, payment.StripeArgs{PaymentID: order.PaymentID}, &river.InsertOpts{Queue: payment.StripeQueue, MaxAttempts: 1})
 			return err
@@ -182,9 +196,12 @@ func exercise(t *testing.T, events bool) {
 		return
 	}
 	const secret = "whsec_rental"
-	v, err := receiver.Prepare(stripe.Config{Source: stripe.Source{AccountID: account, Scope: "payments"}, SecretFiles: []string{key(secret)}})
+	v, err := receiver.Prepare(stripe.Config{Source: stripe.Source{AccountID: account}, SecretFiles: []string{key(secret)}})
 	check(t, err)
-	h, err := receiver.New(ctx, app, v, 4096, 550*time.Millisecond)
+	intake, err := postgres.NewWebhookPool(ctx, "paystripe", cluster.Config("paystripe_webhook"))
+	check(t, err)
+	defer intake.Close()
+	h, err := receiver.New(ctx, intake, v, 4096, postgres.DefaultWriteBudget().CommitReserve)
 	check(t, err)
 	mux := http.NewServeMux()
 	mux.Handle("POST /webhooks/stripe", http.TimeoutHandler(h, 3*time.Second, ""))
@@ -211,7 +228,8 @@ func exercise(t *testing.T, events bool) {
 	wait(`SELECT count(*)=1 AND bool_and(f.outcome='succeeded' AND f.provider_charge_id='ch_rent' AND j.queue='publish')
 		AND (SELECT count(*)=1 AND bool_and(state='completed') FROM app.webhook_events)
 		AND (SELECT count(*)=1 FROM app.river_job WHERE queue='publish')
-		FROM app.payment_facts f JOIN app.payment_publications b USING(event_id) JOIN app.river_job j ON j.id=b.job_id`)
+		FROM app.payment_facts f JOIN app.confirmed_rentals USING(event_id,reservation_id)
+		JOIN app.payment_publications b USING(event_id) JOIN app.river_job j ON j.id=b.job_id`)
 	if creates.Load() != 1 || confirms.Load() != 1 || reads.Load() != 1 {
 		t.Fatal("lost reply duplicated payment or inquiry")
 	}

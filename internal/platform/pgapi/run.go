@@ -20,8 +20,9 @@ import (
 type Role string
 
 const (
-	App    Role = "app"
-	Reader Role = "reader"
+	App     Role = "app"
+	Webhook Role = "webhook"
+	Reader  Role = "reader"
 )
 
 type Options struct {
@@ -66,6 +67,8 @@ func RunPrepared(ctx context.Context, opts Options, prepareBeforePool func(life 
 	preparePool := postgres.PreparePool
 	switch opts.Role {
 	case App:
+	case Webhook:
+		preparePool = postgres.PrepareWebhookPool
 	case Reader:
 		preparePool = postgres.PrepareReaderPool
 	default:
