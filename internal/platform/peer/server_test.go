@@ -37,6 +37,7 @@ import (
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/telemetry/otelviews"
 )
@@ -496,26 +497,11 @@ func listenLocal(t *testing.T) net.Listener {
 	return lis
 }
 
-func (s *Server) serveWithListener(ctx context.Context, lis net.Listener) error {
-	if lis == nil {
-		return errors.New("RPC server requires a listener")
-	}
-	opened := false
-	err := s.serve(ctx, func() (net.Listener, error) {
-		opened = true
-		return lis, nil
-	})
-	if !opened {
-		_ = lis.Close()
-	}
-	return err
-}
-
 func startPeerServer(t *testing.T, srv *Server, lis net.Listener) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	serveDone := make(chan error, 1)
-	go func() { serveDone <- srv.serveWithListener(ctx, lis) }()
+	go func() { serveDone <- srv.ServeOn(ctx, lis) }()
 	stop := sync.OnceFunc(func() {
 		cancel()
 		if err := <-serveDone; err != nil {
@@ -624,7 +610,7 @@ func TestValidFullMethod(t *testing.T) {
 		if ValidFullMethod(invalid) {
 			t.Errorf("ValidFullMethod(%q) = true, want false", invalid)
 		}
-		if _, err := serviceOnlyInterceptor([]string{invalid}); err == nil {
+		if _, err := (ServiceAccess{"worker.test": {invalid}}).freeze(); err == nil {
 			t.Errorf("ServiceOnlyInterceptor accepted invalid method %q", invalid)
 		}
 	}
@@ -638,16 +624,16 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 		t.Fatal("nil server accepted Serve")
 	}
 	nilLis := &failingListener{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}}
-	if err := nilServer.serveWithListener(t.Context(), nilLis); err == nil || !nilLis.closed.Load() {
-		t.Fatalf("nil server serveWithListener = %v closed=%t, want error and closed listener", err, nilLis.closed.Load())
+	if err := nilServer.ServeOn(t.Context(), nilLis); err == nil || !nilLis.closed.Load() {
+		t.Fatalf("nil server ServeOn = %v closed=%t, want error and closed listener", err, nilLis.closed.Load())
 	}
 	var zeroServer Server
 	if err := zeroServer.Serve(t.Context()); err == nil {
 		t.Fatal("zero server accepted Serve")
 	}
 	zeroLis := &failingListener{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}}
-	if err := zeroServer.serveWithListener(t.Context(), zeroLis); err == nil || !zeroLis.closed.Load() {
-		t.Fatalf("zero server serveWithListener = %v closed=%t, want error and closed listener", err, zeroLis.closed.Load())
+	if err := zeroServer.ServeOn(t.Context(), zeroLis); err == nil || !zeroLis.closed.Load() {
+		t.Fatalf("zero server ServeOn = %v closed=%t, want error and closed listener", err, zeroLis.closed.Load())
 	}
 
 	t.Run("nilStartupClosesListener", func(t *testing.T) {
@@ -659,8 +645,33 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		fl := &failingListener{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}}
-		if err := s.serveWithListener(nil, fl); err == nil || !fl.closed.Load() { //nolint:staticcheck // SA1012: intentionally exercises nil startup context guard
-			t.Fatalf("serveWithListener(nil) = %v closed=%t, want error and closed listener", err, fl.closed.Load())
+		if err := s.ServeOn(nil, fl); err == nil || !fl.closed.Load() { //nolint:staticcheck // SA1012: intentionally exercises nil startup context guard
+			t.Fatalf("ServeOn(nil) = %v closed=%t, want error and closed listener", err, fl.closed.Load())
+		}
+	})
+
+	t.Run("serveOnRejectsInvalidListener", func(t *testing.T) {
+		newSrv := func(t *testing.T) *Server {
+			t.Helper()
+			s, err := NewServer(service.LocalConfig{
+				Profile: "local", ListenOn: "127.0.0.1:8081",
+				TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
+			}, func(*grpc.Server) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		if err := newSrv(t).ServeOn(t.Context(), nil); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("ServeOn(nil listener) = %v, want ErrAssembly", err)
+		}
+		wrongAddr := &failingListener{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8082}}
+		if err := newSrv(t).ServeOn(t.Context(), wrongAddr); !errors.Is(err, configerr.ErrAssembly) || !wrongAddr.closed.Load() {
+			t.Fatalf("ServeOn(wrong addr) = %v closed=%t, want ErrAssembly and closed listener", err, wrongAddr.closed.Load())
+		}
+		nilAddr := &failingListener{}
+		if err := newSrv(t).ServeOn(t.Context(), nilAddr); !errors.Is(err, configerr.ErrAssembly) || !nilAddr.closed.Load() {
+			t.Fatalf("ServeOn(nil addr) = %v closed=%t, want ErrAssembly and closed listener", err, nilAddr.closed.Load())
 		}
 	})
 
@@ -687,16 +698,16 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fl := &failingListener{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}}
+		fl := &failingListener{addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8081}}
 		done := make(chan error, 1)
-		go func() { done <- s.serveWithListener(t.Context(), fl) }()
+		go func() { done <- s.ServeOn(t.Context(), fl) }()
 		select {
 		case err := <-done:
 			if !errors.Is(err, ErrServe) {
-				t.Fatalf("serveWithListener = %v, want ErrServe", err)
+				t.Fatalf("ServeOn = %v, want ErrServe", err)
 			}
 		case <-time.After(2 * time.Second):
-			t.Fatal("serveWithListener deadlocked on Serve error")
+			t.Fatal("ServeOn deadlocked on Serve error")
 		}
 		if !fl.closed.Load() {
 			t.Fatal("failing listener was not closed")
@@ -742,7 +753,7 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 			_ = lis.Close()
 			t.Fatal(err)
 		}
-		if err := s3.serveWithListener(midCtx, lis); !errors.Is(err, context.Canceled) {
+		if err := s3.ServeOn(midCtx, lis); !errors.Is(err, context.Canceled) {
 			t.Fatalf("Serve canceled during register = %v, want context.Canceled", err)
 		}
 		if _, err := lis.Accept(); err == nil {
@@ -792,7 +803,7 @@ func testBlockedDrain(t *testing.T, blockLog bool) {
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go func() { done <- srv.serveWithListener(ctx, lis) }()
+	go func() { done <- srv.ServeOn(ctx, lis) }()
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -854,7 +865,7 @@ func TestServerDrainPreservesInFlightAndRefusesNew(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- srv.serveWithListener(ctx, lis) }()
+	go func() { done <- srv.ServeOn(ctx, lis) }()
 	t.Cleanup(unblock)
 
 	conn, err := rpcclient.ConnectLocal("drain",
@@ -1116,9 +1127,74 @@ func TestHealthSharesRPCDeadline(t *testing.T) {
 	}
 }
 
+func TestServiceAccessChecksRegisteredUnaryMethods(t *testing.T) {
+	discardLogs(t)
+	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
+	occupied := listenLocal(t)
+	defer occupied.Close()
+	cfg := service.Server{
+		ListenOn: occupied.Addr().String(), TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000,
+	}
+	opsDesc := grpc.ServiceDesc{
+		ServiceName: "test.v1.Ops",
+		HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{
+			{
+				MethodName: "Run",
+				Handler: func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
+					return &healthpb.HealthCheckResponse{}, nil
+				},
+			},
+		},
+		Streams: []grpc.StreamDesc{
+			{
+				StreamName:    "Upload",
+				ClientStreams: true,
+				Handler:       func(any, grpc.ServerStream) error { return nil },
+			},
+			{
+				StreamName:    "Watch",
+				ServerStreams: true,
+				Handler:       func(any, grpc.ServerStream) error { return nil },
+			},
+		},
+	}
+	register := func(g *grpc.Server) {
+		g.RegisterService(&opsDesc, struct{}{})
+	}
+	for _, tc := range []struct {
+		name    string
+		methods []string
+		wantErr error
+		wantMsg string
+	}{
+		{"absent_method", []string{"/test.v1.Ops/Missing"}, configerr.ErrInvalid, "configuration_invalid component=rpc field=AllowedMethods reason=conflict"},
+		{"client_stream", []string{"/test.v1.Ops/Upload"}, configerr.ErrInvalid, "configuration_invalid component=rpc field=AllowedMethods reason=conflict"},
+		{"server_stream", []string{"/test.v1.Ops/Watch"}, configerr.ErrInvalid, "configuration_invalid component=rpc field=AllowedMethods reason=conflict"},
+		{"registered_unary", []string{"/test.v1.Ops/Run"}, ErrListen, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, err := NewServiceServer(cfg, peertest.TLSFiles(dir, "server"), ServiceAccess{"worker.test": tc.methods}, register)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = srv.Serve(t.Context())
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Serve = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantMsg != "" {
+				got, ok := configerr.Diagnostic(err)
+				if !ok || got != tc.wantMsg {
+					t.Fatalf("Diagnostic = (%q, %t), want %q", got, ok, tc.wantMsg)
+				}
+			}
+		})
+	}
+}
+
 func TestServerReadinessAndMethodContracts(t *testing.T) {
 	discardLogs(t)
-	dir := peertest.WriteStandardPKI(t, time.Now(), "quotes.test")
+	dir := peertest.WriteStandardPKI(t, time.Now(), "quotes.test", "probe.test")
 	lis := listenLocal(t)
 	addr := lis.Addr().String()
 
@@ -1127,14 +1203,14 @@ func TestServerReadinessAndMethodContracts(t *testing.T) {
 	readyB.Store(true)
 	var callsA, callsB, intercepted atomic.Int32
 
-	allowed := []string{"quotes.test"}
 	methods := []string{workRunFullMethod}
+	allowed := ServiceAccess{"quotes.test": methods, "probe.test": {}}
 	var drainDuringProbe atomic.Bool
 	run, drain := context.WithCancel(t.Context())
 	defer drain()
 	srv, err := NewServiceServer(service.Server{
 		ListenOn: addr, TimeoutMillis: 1500, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 4000,
-	}, peertest.TLSFiles(dir, "server"), allowed, methods, func(g *grpc.Server) {
+	}, peertest.TLSFiles(dir, "server"), allowed, func(g *grpc.Server) {
 		g.RegisterService(&workServiceDesc, unaryHandler[healthpb.HealthCheckRequest, healthpb.HealthCheckResponse](func(context.Context, *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
 			return &healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING}, nil
 		}))
@@ -1155,9 +1231,10 @@ func TestServerReadinessAndMethodContracts(t *testing.T) {
 		_ = lis.Close()
 		t.Fatal(err)
 	}
-	allowed[0] = "other.test"
+	delete(allowed, "quotes.test")
+	methods[0] = echoFullMethod
 	done := make(chan error, 1)
-	go func() { done <- srv.serveWithListener(run, lis) }()
+	go func() { done <- srv.ServeOn(run, lis) }()
 	t.Cleanup(func() {
 		if err := <-done; err != nil {
 			t.Error(err)
@@ -1177,6 +1254,22 @@ func TestServerReadinessAndMethodContracts(t *testing.T) {
 	waitServerReady(t, conn)
 
 	hc := healthpb.NewHealthClient(conn)
+
+	t.Run("probeOnly", func(t *testing.T) {
+		probe, err := rpcclient.ConnectWorkerTLS("probe", 4096, rpcclient.Target{Target: addr, TimeoutMillis: 1000}, peertest.TLSFiles(dir, "probe.test"), "server.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer probe.Close()
+		if !rpcclient.Ready(t.Context(), probe) {
+			t.Fatal("probe denied readiness")
+		}
+		before := intercepted.Load()
+		err = probe.Invoke(t.Context(), workRunFullMethod, &healthpb.HealthCheckRequest{}, new(healthpb.HealthCheckResponse))
+		if status.Code(err) != codes.PermissionDenied || intercepted.Load() != before {
+			t.Fatalf("probe reached protected operation: %v", err)
+		}
+	})
 
 	t.Run("readinessShortCircuitAndRecovery", func(t *testing.T) {
 		readyA.Store(false)
@@ -1556,8 +1649,8 @@ func TestServerServeContextDrainAndIndependentInstances(t *testing.T) {
 
 	doneA := make(chan error, 1)
 	doneB := make(chan error, 1)
-	go func() { doneA <- srvA.serveWithListener(ctxA, lisA) }()
-	go func() { doneB <- srvB.serveWithListener(ctxB, lisB) }()
+	go func() { doneA <- srvA.ServeOn(ctxA, lisA) }()
+	go func() { doneB <- srvB.ServeOn(ctxB, lisB) }()
 
 	connA, err := rpcclient.ConnectLocal("peer-a",
 		rpcclient.Caller{ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 4096},
@@ -1661,7 +1754,7 @@ func TestServeLogsProcessRuntimeOnlyAfterStart(t *testing.T) {
 		_ = failedLis.Close()
 		t.Fatal(err)
 	}
-	if err := failedSrv.serveWithListener(canceled, failedLis); !errors.Is(err, context.Canceled) {
+	if err := failedSrv.ServeOn(canceled, failedLis); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled serve = %v, want context.Canceled", err)
 	}
 	if strings.Contains(logs.String(), `"process_runtime"`) {

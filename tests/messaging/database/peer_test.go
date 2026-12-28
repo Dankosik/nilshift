@@ -40,7 +40,7 @@ func TestPeerPoolDrain(t *testing.T) {
 					TLS:    peertest.TLSFiles(dir, "server"), AllowedPeers: []string{"worker.test"},
 				},
 			}
-			opts := pgpeer.Options{Name: "schedule", Open: postgres.NewPool, Methods: []string{health.Health_Check_FullMethodName}}
+			opts := pgpeer.Options{Name: "schedule", Database: pgpeer.Application(postgres.DefaultWriteBudget()), Methods: peerapi.Allow()}
 			entered := make(chan *pgxpool.Pool, 1)
 			released, returned := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(released) })

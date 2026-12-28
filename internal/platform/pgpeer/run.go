@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,9 +34,22 @@ type (
 
 type Options struct {
 	Name      string
-	Open      func(context.Context, string, postgres.Config) (*pgxpool.Pool, error)
-	Methods   []string
+	Database  Database
+	Methods   peerapi.Methods
 	Preflight Check
+}
+
+type Database struct {
+	view   string
+	writes *postgres.WriteBudget
+}
+
+func Reader(view string) Database {
+	return Database{view: view}
+}
+
+func Application(writes postgres.WriteBudget) Database {
+	return Database{writes: &writes}
 }
 
 type ServerOptions struct {
@@ -47,7 +61,24 @@ type ServerOptions struct {
 }
 
 func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, register Register) error {
-	common := ServerOptions{Postgres: c.Postgres, Name: opts.Name, Open: opts.Open, Preflight: opts.Preflight, Telemetry: c.Telemetry}
+	common := ServerOptions{Postgres: c.Postgres, Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight, Telemetry: c.Telemetry}
+	if view := opts.Database.view; strings.TrimSpace(view) != "" {
+		common.Open = postgres.NewReaderPool
+		extra := opts.Preflight
+		common.Preflight = func(ctx context.Context, pool *pgxpool.Pool) error {
+			if err := postgres.CheckReaderAccess(ctx, pool, view); err != nil {
+				return err
+			}
+			if extra != nil {
+				return extra(ctx, pool)
+			}
+			return nil
+		}
+	} else if opts.Database.writes == nil {
+		return configerr.ErrAssembly
+	} else if err := opts.Database.writes.ValidateTimeout(c.RPC.Server.TimeoutMillis); err != nil {
+		return err
+	}
 	return RunServer(ctx, common, readinessCheck, register, func(_ *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
 		return peerapi.Service(c.RPC, opts.Methods, mount, serverOpts...)
 	})

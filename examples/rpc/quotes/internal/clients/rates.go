@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"example.com/backend/examples/rpc/gen/ratesv1"
 	"example.com/backend/examples/rpc/quotes/internal/logic"
+	"example.com/backend/internal/platform/peer/rpcclient"
 )
 
 type Rates struct {
@@ -16,13 +14,10 @@ type Rates struct {
 }
 
 func (r Rates) LookupRate(ctx context.Context, tier string) (int64, error) {
-	reply, err := r.Client.GetRate(ctx, &ratesv1.GetRateRequest{Tier: new(tier)})
-	if cause := ctx.Err(); cause != nil {
-		return 0, cause
-	}
+	reply, err := rpcclient.Read(ctx, r.Client.GetRate, &ratesv1.GetRateRequest{Tier: new(tier)})
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded {
-			return 0, context.DeadlineExceeded
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return 0, err
 		}
 		return 0, logic.ErrUnavailable
 	}

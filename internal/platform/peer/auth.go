@@ -2,6 +2,8 @@ package peer
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -46,26 +48,46 @@ func AllowedMetadata(md metadata.MD, allowAuthorization bool) bool {
 	return true
 }
 
-func serviceOnlyInterceptor(allowedMethods []string) (grpc.UnaryServerInterceptor, error) {
-	if len(allowedMethods) == 0 {
-		return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Required)
-	}
-	methods := make(map[string]struct{}, len(allowedMethods))
-	for _, method := range allowedMethods {
-		if !ValidFullMethod(method) {
-			return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Invalid)
+type ServiceAccess map[string][]string
+
+func (a ServiceAccess) freeze() (ServiceAccess, error) {
+	grants := make(ServiceAccess, len(a))
+	for _, name := range slices.Sorted(maps.Keys(a)) {
+		frozen := slices.Clone(a[name])
+		slices.Sort(frozen)
+		for i, method := range frozen {
+			if !ValidFullMethod(method) || strings.HasPrefix(method, "/"+health.Health_ServiceDesc.ServiceName+"/") {
+				return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Invalid)
+			}
+			if i > 0 && method == frozen[i-1] {
+				return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
+			}
 		}
-		if _, dup := methods[method]; dup {
-			return nil, rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
-		}
-		methods[method] = struct{}{}
+		grants[name] = frozen
 	}
-	methods[health.Health_Check_FullMethodName] = struct{}{}
+	return grants, nil
+}
+
+func (a ServiceAccess) checkRegistration(g *grpc.Server) error {
+	services := g.GetServiceInfo()
+	for _, methods := range a {
+		for _, method := range methods {
+			service, name, _ := strings.Cut(method[1:], "/")
+			if !slices.ContainsFunc(services[service].Methods, func(m grpc.MethodInfo) bool {
+				return m.Name == name && !m.IsClientStream && !m.IsServerStream
+			}) {
+				return rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
+			}
+		}
+	}
+	return nil
+}
+
+func (a ServiceAccess) interceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
-		if _, ok := Identity(ctx); !ok {
-			return nil, status.Error(codes.PermissionDenied, "forbidden")
-		}
-		if _, ok := methods[info.FullMethod]; !ok {
+		name, ok := Identity(ctx)
+		methods, allowed := a[name]
+		if !ok || !allowed || (info.FullMethod != health.Health_Check_FullMethodName && !slices.Contains(methods, info.FullMethod)) {
 			return nil, status.Error(codes.PermissionDenied, "forbidden")
 		}
 		md, _ := metadata.FromIncomingContext(ctx)
@@ -73,7 +95,7 @@ func serviceOnlyInterceptor(allowedMethods []string) (grpc.UnaryServerIntercepto
 			return nil, status.Error(codes.Unauthenticated, "unauthorized")
 		}
 		return handle(ctx, req)
-	}, nil
+	}
 }
 
 func authenticatePeer(ctx context.Context, allowedPeers *rpctls.PeerSet) (context.Context, error) {

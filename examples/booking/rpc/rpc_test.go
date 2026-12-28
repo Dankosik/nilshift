@@ -9,23 +9,38 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	bookingrpc "example.com/backend/examples/booking/rpc"
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
+	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/service"
 )
 
+type trailerStream struct {
+	grpc.ServerTransportStream
+	trailer metadata.MD
+}
+
+func (s *trailerStream) SetTrailer(md metadata.MD) error {
+	s.trailer = metadata.Join(s.trailer, md)
+	return nil
+}
+
 func TestBookingRPCValidation(t *testing.T) {
 	var nilHandler *bookingrpc.Handler
-	if _, err := nilHandler.CreateReservation(t.Context(), &bookingv1.CreateReservationRequest{}); status.Code(err) != codes.Unavailable {
-		t.Fatalf("nil handler create = %v, want Unavailable", err)
+	createStream := new(trailerStream)
+	if _, err := nilHandler.CreateReservation(grpc.NewContextWithServerTransportStream(t.Context(), createStream), &bookingv1.CreateReservationRequest{}); status.Code(err) != codes.Unavailable || !peer.Uncommitted(createStream.trailer) {
+		t.Fatalf("nil handler create = (%v, trailer=%v), want Unavailable with uncommitted trailer", err, createStream.trailer)
 	}
-	if _, err := nilHandler.GetReservation(t.Context(), &bookingv1.GetReservationRequest{}); status.Code(err) != codes.Unavailable {
-		t.Fatalf("nil handler get = %v, want Unavailable", err)
+	getStream := new(trailerStream)
+	if _, err := nilHandler.GetReservation(grpc.NewContextWithServerTransportStream(t.Context(), getStream), &bookingv1.GetReservationRequest{}); status.Code(err) != codes.Unavailable || len(getStream.trailer) != 0 {
+		t.Fatalf("nil handler get = (%v, trailer=%v), want Unavailable without trailer", err, getStream.trailer)
 	}
 	var zeroHandler bookingrpc.Handler
 	if _, err := zeroHandler.CreateReservation(t.Context(), &bookingv1.CreateReservationRequest{}); status.Code(err) != codes.Unavailable {
