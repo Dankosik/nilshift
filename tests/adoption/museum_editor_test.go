@@ -155,6 +155,17 @@ func (m *museumLab) start(t *testing.T, dir, name string, cfg map[string]any) (s
 	return base, p
 }
 
+func (m *museumLab) migrate(t *testing.T, dir, want string) {
+	t.Helper()
+	out, err := m.db.Migration(t, dir, "museum").CombinedOutput()
+	got := strings.TrimSpace(string(out))
+	assertLogsRedacted(t, got, probe.Marker)
+	wantSuccess := strings.HasPrefix(want, "applied=")
+	if got != want || (err == nil) != wantSuccess {
+		t.Fatalf("migration: got %q (%v), want %q", got, err, want)
+	}
+}
+
 func (m *museumLab) exec(t *testing.T, query string, args ...any) {
 	t.Helper()
 	_, err := m.admin.Exec(t.Context(), query, args...)

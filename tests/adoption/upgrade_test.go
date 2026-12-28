@@ -56,10 +56,7 @@ func TestMuseumUpgrade(t *testing.T) {
 	check(t, os.CopyFS(current+"/cmd/migrate", os.DirFS("testdata/museum-upgrade/cmd/migrate")))
 	write(t, current+"/editor/replay.sql", read(t, "testdata/museum-upgrade/editor/replay.sql"))
 	for _, want := range []string{"applied=1", "applied=0"} {
-		out, err := m.db.Migration(t, current, "museum").CombinedOutput()
-		if err != nil || strings.TrimSpace(string(out)) != want {
-			t.Fatalf("migration: %s %v, want %s", out, err, want)
-		}
+		m.migrate(t, current, want)
 		var allowed bool
 		check(t, m.admin.QueryRow(t.Context(), "SELECT can_replay FROM app.editors").Scan(&allowed))
 		if !allowed || m.snapshot(t, 1, "Glass") != pending {

@@ -5,7 +5,6 @@ package adoption_test
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"example.com/backend/tests/fixtures/adoptiontest"
@@ -48,18 +47,11 @@ func TestMuseumAdoption(t *testing.T) {
 	})
 	assertMigrationPlan(t, dir, bin+"/migrate", []string{"app", "worker"}, true)
 	m := prepareMuseum(t, dir, bin)
-	migration := func(want string, ok bool) {
-		t.Helper()
-		out, err := m.db.Migration(t, dir, "museum").CombinedOutput()
-		if (err == nil) != ok || strings.TrimSpace(string(out)) != want {
-			t.Fatalf("migration %v %s", err, out)
-		}
-	}
-	migration("applied=0", true)
+	m.migrate(t, dir, "applied=0")
 	m.exec(t, "GRANT UPDATE(title) ON app.titles TO museum_worker")
-	migration(`migration_postconditions check=app.titles.app_privileges cause="expected true"`, false)
+	m.migrate(t, dir, `migration_postconditions check=app.titles.app_privileges cause="expected true"`)
 	m.exec(t, "REVOKE UPDATE(title) ON app.titles FROM museum_worker")
-	migration("applied=0", true)
+	m.migrate(t, dir, "applied=0")
 	m.db.ProvisionReader(t, "museum", "cards")
 	m.startEditors(t)
 	m.edit(t)
