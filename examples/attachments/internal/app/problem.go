@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"example.com/backend/examples/attachments/internal/api"
+	"example.com/backend/internal/platform/fileflow"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/web"
 )
@@ -14,7 +15,7 @@ var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errUploadExpired):
 		web.WriteProblem(w, http.StatusGone, string(api.KnownProblemCodeUploadExpired), "Upload expired")
-	case errors.Is(err, errContentMismatch):
+	case errors.Is(err, fileflow.ErrContentMismatch):
 		web.WriteProblem(w, http.StatusUnprocessableEntity, string(api.KnownProblemCodeContentMismatch), "Content does not match the upload")
 	default:
 		web.Error(w, err)

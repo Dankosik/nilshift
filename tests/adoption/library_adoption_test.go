@@ -129,6 +129,8 @@ func prepareAdoptedStandalone(t *testing.T, root, name, module string, wholeLibr
 	if wholeLibrary {
 		required = append(required,
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/delegation", Test: "TestNewServerAndExchangerValidation"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/filecleanup", Test: "TestOpenValidation"},
+			adoptiontest.RequiredTest{Package: module + "/internal/platform/fileflow", Test: "TestUploadDecision"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/httpclient", Test: "TestRequestDestination"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/providerhttp", Test: "TestReadCompleteResponse"},
 			adoptiontest.RequiredTest{Package: module + "/internal/platform/idempotency/httpcommand", Test: "TestKey"},
@@ -274,6 +276,8 @@ func assertStandaloneCommandDependencies(t *testing.T, full, selected *adoptedSt
 	unusedPlatform := []string{
 		"internal/platform/delegation",
 		"internal/platform/event",
+		"internal/platform/filecleanup",
+		"internal/platform/fileflow",
 		"internal/platform/httpclient",
 		"internal/platform/idempotency",
 		"internal/platform/identity",

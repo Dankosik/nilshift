@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,37 +26,27 @@ func (s *server) DownloadAttachment(w http.ResponseWriter, r *http.Request, tick
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	ctx := r.Context()
-	body, err := s.files.ReadAuthorized(ctx, func(ctx context.Context) (s3store.Object, error) {
+	s.files.Download(w, r, func(ctx context.Context) (s3store.Object, error) {
 		return s.staffAttachment(ctx, caller, ticketID, attachmentID)
-	})
-	if err != nil {
-		switch {
-		case errors.Is(err, fileflow.ErrBindingChanged):
-			slog.ErrorContext(ctx, "attachment download", slog.String("reason", "binding_changed"))
-		case errors.Is(err, s3store.ErrNotFound):
-			slog.ErrorContext(ctx, "attachment download", slog.String("reason", "missing_object"))
-		case errors.Is(err, s3store.ErrIntegrity):
-			slog.ErrorContext(ctx, "attachment download", slog.String("reason", "integrity_failure"), slog.String("stage", "object_verification"))
-		case errors.Is(err, s3store.ErrInvalid):
-			slog.ErrorContext(ctx, "attachment download", slog.String("reason", "integrity_failure"), slog.String("stage", "reference_validation"))
-		}
-		fileProblem(ctx, w, err)
-		return
+	}, downloadProblem)
+}
+
+func downloadProblem(ctx context.Context, w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, fileflow.ErrBindingChanged):
+		slog.ErrorContext(ctx, "attachment download", slog.String("reason", "binding_changed"))
+	case errors.Is(err, s3store.ErrNotFound):
+		slog.ErrorContext(ctx, "attachment download", slog.String("reason", "missing_object"))
+	case errors.Is(err, s3store.ErrIntegrity):
+		slog.ErrorContext(ctx, "attachment download", slog.String("reason", "integrity_failure"), slog.String("stage", "object_verification"))
+	case errors.Is(err, s3store.ErrInvalid):
+		slog.ErrorContext(ctx, "attachment download", slog.String("reason", "integrity_failure"), slog.String("stage", "reference_validation"))
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	w.Header().Set("Content-Disposition", `attachment; filename="attachment.bin"`)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(body)
-	}
+	fileProblem(ctx, w, err)
 }
 
 func fileProblem(ctx context.Context, w http.ResponseWriter, err error) {
-	if errors.Is(err, fileflow.ErrStorage) || errors.Is(err, fileflow.ErrBindingChanged) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, fileflow.ErrStorage) || errors.Is(err, fileflow.ErrBindingChanged) {
 		storageProblem(w, err)
 		return
 	}
