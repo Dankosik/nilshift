@@ -65,7 +65,7 @@ func (s *ServiceContext) run(ctx context.Context) error {
 		Owner: "notes", ServiceName: "notes", StartupTimeout: 2 * time.Second, Role: pgapi.App,
 		Postgres: s.Config.Postgres, Telemetry: s.Config.Telemetry,
 	}, func(life *proc.Scope) (pgapi.BuildServer, error) {
-		cache, err := display.Attach(life, s.Config.Cache)
+		cache, err := valkeyview.Attach(life, s.Config.Cache)
 		if err != nil {
 			return nil, err
 		}

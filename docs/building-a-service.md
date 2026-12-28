@@ -131,7 +131,11 @@ For a delay-tolerant display, define the public fields, validation, lifetime and
 
 Size for a cold cache across all replicas, including a rolling update. Keep the display limit below total HTTP concurrency and the pool-wide load limit below the display limit where capacity permits. The load limit covers projection queries only. Budget separately for each reader's access checks before admission and before disclosure, as well as writes, direct reads and readiness. A single connection can support one optional load with no reserve. A single HTTP slot offers no reserve either. These limits bound occupancy and cannot guarantee admission or eliminate database locks.
 
-Use one load limit per shared source, even when two views use different keys. Allow time for the cache lookup, source read and fill within one shared deadline. Keep the lookup timeout short enough for a source read during an outage. Readers may leave independently. The process owns outstanding work and the shutdown wait.
+Assemble one shared source per pool at process startup and pass it to every display using that pool. Creating a source inside each view gives each its own allowance. A requested reserve always leaves room for at least one display load. Set a separate participant limit per view. Readers may leave independently. The process owns outstanding work and the shutdown wait.
+
+Normalize equivalent inputs into one comparable key before reading. Use the platform's component encoding for the namespace and key together. Include the same identity in the stored value and validate it on read. A concurrent reader with a different typed key fails closed on a collision. A later cache hit relies on the product validator.
+
+Attach the optional cache once. Start with the standard command timeouts. The lookup must finish within a shorter budget than the shared load. Size the difference for an actual source read during an outage. A fill uses only the remaining time. Budget separately for the reader's final access check and response.
 
 Grant the display client only read and write access to its own key namespace with `GET` and `SET`. Let copies expire. A write leaves warm copies untouched, and an older read can still populate the cache after commit. Bypass both sharing and caching when a fresh revision is required. If a reader can lose access, check the current grant at delivery even when the source query also checks it.
 
@@ -239,7 +243,9 @@ Start a worker to check execution and a real broker to check redelivery. Loopbac
 
 ### Make background work recoverable
 
-Register every durable job kind with every eligible maintenance leader before a writer can enqueue it. Supply the execution queues, periodic work and admission limits. Keep older arguments decodable during rollout and recovery. A process that can become leader must maintain the schedule even when another process executes the job.
+For a required local job, attach the transactional producer to the process and its writing pool. This registers queue permissions for startup and readiness. Supply any additional product grants and insert the job in the transaction that creates the obligation. Return insertion errors to the transaction owner. Where a process must still serve replays without enqueue permissions, check those permissions on the new-write path instead.
+
+Register each process's handlers first. Then apply one [shared plan for the database](architecture/messaging.md#starting-a-worker) to every worker and relay before enabling writers. Include all retained job kinds, queues and periodic schedules, even for work another process executes. Keep older arguments decodable during rollout and recovery.
 
 For a cross-service fact, assign a versioned subject to one Protobuf schema. Define the payload and its domain checks. Use the shared event envelope and enqueue its original bytes in the business transaction. Keep publishing credentials in a separate River worker. Register a verifier that permits only the intended subject and stream and validates the payload against the recorded decision when required. Reuse the standard worker lifecycle and let River own retries. A successful producer response proves local commit. Broker acceptance and subscriber effects have separate evidence.
 
