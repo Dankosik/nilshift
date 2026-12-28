@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json/v2"
-	"encoding/pem"
 	"net"
 	"net/http"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"go.yaml.in/yaml/v4"
 
+	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
@@ -51,25 +51,23 @@ func startMuseum(t *testing.T, dir, bin string, db *pgtest.Cluster, admin *pgx.C
 	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}}
 	t.Cleanup(client.CloseIdleConnections)
 	issuer := bearertest.NewIssuer(t)
-	write(t, bin+"/idp.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Certificate().Raw}))
-	claims := issuer.Claims("at+jwt")
-	claims["scope"] = "titles:edit"
-	m := &museumLab{dir: dir, bin: bin, db: db, admin: admin, client: client, token: issuer.Sign(t, claims), gate: db.Gate(t, "museum_app")}
+	profile := identity.Profile{ClientID: "web", Audience: "api"}
+	source := issuer.TrustSource(t)
+	m := &museumLab{dir: dir, bin: bin, db: db, admin: admin, client: client, token: issuer.AccessToken(t, profile, "user", "titles:edit"), gate: db.Gate(t, "museum_app")}
 	m.exec(t, "INSERT INTO app.editors VALUES ($1,$2,'user',$3)", museumID, issuer.URL, editorID)
 	m.exec(t, "INSERT INTO app.exhibitions VALUES ($1,$2,true)", exhibitID, museumID)
 	m.exec(t, "INSERT INTO app.titles VALUES ($1,$2,'en',1,'Gallery'),($1,$2,'fr',1,'Galerie')", museumID, exhibitID)
 	m.exec(t, "INSERT INTO app.contacts VALUES ($1,'curator@museum.test')", exhibitID)
-	identity := map[string]any{"Issuer": issuer.URL, "CAFile": bin + "/idp.crt", "ClientID": "web", "Audience": "api"}
+	auth := identity.BearerConfig{TrustSource: source, Profile: profile}
 	cfg := m.config(t, db.Config("museum_app"))
-	cfg["Identity"] = identity
+	cfg["Identity"] = auth
 	m.checkBudget(t, cfg)
 	m.first = m.serve(t, "editor", cfg)
 	cfg = m.config(t, m.gate.Config)
-	cfg["Identity"] = identity
+	cfg["Identity"] = auth
 	m.second = m.serve(t, "editor", cfg)
 	m.expect(t, m.send(t.Context(), m.first+reviewPath, "", "", ""), 401, "unauthorized")
-	claims["scope"] = "other"
-	m.expect(t, m.send(t.Context(), m.first+renamePath, issuer.Sign(t, claims), "", "invalid"), 403, "forbidden")
+	m.expect(t, m.send(t.Context(), m.first+renamePath, issuer.AccessToken(t, profile, "user", "other"), "", "invalid"), 403, "forbidden")
 	return m
 }
 

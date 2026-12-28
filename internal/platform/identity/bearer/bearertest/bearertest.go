@@ -10,8 +10,11 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json/v2"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -261,6 +264,28 @@ func (i *Issuer) SetTokenHandler(h http.HandlerFunc) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.tokenHandler = h
+}
+
+func (i *Issuer) TrustSource(t testing.TB) identity.TrustSource {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "issuer.pem")
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: i.Certificate().Raw})
+	if err := os.WriteFile(file, cert, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return identity.TrustSource{Issuer: i.URL, CAFile: file}
+}
+
+func (i *Issuer) AccessToken(t testing.TB, profile identity.Profile, subject string, scopes ...string) string {
+	t.Helper()
+	claims := i.Claims("at+jwt")
+	claims["aud"], claims["client_id"], claims["sub"] = profile.Audience, profile.ClientID, subject
+	if len(scopes) == 0 {
+		delete(claims, "scope")
+	} else {
+		claims["scope"] = strings.Join(scopes, " ")
+	}
+	return i.Sign(t, claims)
 }
 
 func (i *Issuer) Claims(typ string) map[string]any {

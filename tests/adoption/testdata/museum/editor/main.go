@@ -39,19 +39,17 @@ type editor struct {
 	notify func(context.Context, pgx.Tx, notice) error
 }
 
-func mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, life *proc.Scope) (bearerapi.Checks, error) {
+func mount(pool *pgxpool.Pool, c bearerapi.Config, life *proc.Scope) (bearerapi.API, error) {
 	notify, err := mailjob.Attach(life, pool, func(n notice, now time.Time) mailenqueue.Spec {
 		return mailenqueue.Spec{DeliveryKey: "rename:" + n.change, SourceKind: "exhibition", SourceID: n.exhibition, Template: mail.TemplateRef{Name: "renamed", Version: 1}, SendBy: now.Add(15 * time.Minute)}
 	})
 	if err != nil {
-		return bearerapi.Checks{}, err
+		return bearerapi.API{}, err
 	}
 	h := &editor{limit: c.MaxBytes, db: writes.Operation(postgres.Observer{Pool: pool, Message: "museum rename"}), notify: notify}
-	h.policy = identity.ActorPolicy([]string{scope}, func(_ context.Context, actor identity.Access) (identity.Access, error) {
-		return actor, nil
-	}, problem)
-	web.MustProtect(mux, api.Register(h), map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()})
-	return bearerapi.Checks{
+	h.policy = identity.AccessPolicy(problem, scope)
+	routes := web.Routes{Register: api.Register(h), Policies: map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()}}
+	return bearerapi.API{Routes: []web.Routes{routes},
 		Schema: func(ctx context.Context) error { return command.CheckSchema(ctx, pool) },
 		Access: func(ctx context.Context) error {
 			if err := command.CheckAccess(ctx, pool); err != nil {
