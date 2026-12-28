@@ -16,7 +16,6 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/examples/messaging/orders/integration"
-	"example.com/backend/examples/messaging/orders/internal/jobregistry"
 	"example.com/backend/examples/messaging/orders/internal/relayworker"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
@@ -52,7 +51,7 @@ func TestOrdersRestorePublicationBinding(t *testing.T) {
 		WHERE j.queue='publish' AND j.kind='publish_event'`).Scan(&original, &pub))
 	check(t, admin.QueryRow(ctx, `INSERT INTO app.river_job (args, kind, max_attempts, queue)
 		SELECT args, kind, max_attempts, queue FROM app.river_job WHERE id=$1 RETURNING id`, original).Scan(&replacement))
-	r := relayworker.Relay(jobregistry.Relay)
+	r := relayworker.Relay()
 	check(t, r.CheckAccess(ctx, worker))
 	sends := 0
 	w := relay.Worker{Pool: worker, Verify: r.Verify, Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {

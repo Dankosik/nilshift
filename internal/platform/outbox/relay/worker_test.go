@@ -81,6 +81,8 @@ func TestRelayRefusesUnconfirmedOrUnauthorizedPublication(t *testing.T) {
 		{name: "transient", refusal: errors.New("private marker"), want: relay.ErrRead, reason: "publication_read"},
 		{name: "no evidence", refusal: fmt.Errorf("private marker: %w", pgx.ErrNoRows), terminal: true, want: relay.ErrMissing, reason: "publication_missing"},
 		{name: "mismatch", refusal: outbox.ErrInvalid, terminal: true, want: relay.ErrMismatch, reason: "publication_mismatch"},
+		{name: "invalid payload", refusal: event.ErrInvalid, terminal: true, want: relay.ErrMismatch, reason: "publication_mismatch"},
+		{name: "unsupported contract", refusal: event.ErrUnsupported, terminal: true, want: relay.ErrMismatch, reason: "publication_mismatch"},
 		{name: "mismatch during cancellation", refusal: outbox.ErrInvalid, terminal: true, cancel: true, want: relay.ErrMismatch, reason: "publication_mismatch"},
 		{name: "missing", want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},
 		{name: "wrong stream", ack: &js.PubAck{Stream: "NEXT", Sequence: 1}, want: relay.ErrUnconfirmed, reason: "publication_unconfirmed"},

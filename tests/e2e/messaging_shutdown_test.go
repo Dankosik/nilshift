@@ -497,18 +497,16 @@ func TestRelayDrainTimeoutSubprocess(t *testing.T) {
 		Verify: func(context.Context, *pgxpool.Pool, outbox.Publication) error {
 			return nil
 		},
-		Register: func(w *relay.Worker) *jobs.Registry {
+		MaxWorkers: 1,
+		Configure: func(reg *jobs.Registry, w *relay.Worker) {
 			w.Publish = func(context.Context, string, *nats.Msg) (*jetstream.PubAck, error) {
 				if err := os.WriteFile(enteredFile, []byte("entered\n"), 0o600); err != nil {
 					return nil, err
 				}
 				select {}
 			}
-			reg := jobs.NewRegistry()
 			reg.SetStopBudget(150*time.Millisecond, 350*time.Millisecond)
-			jobs.Register(reg, outbox.Queue, 1, w)
 			jobs.DeclareKind[draftExpiryArgs](reg, river.QueueDefault)
-			return reg
 		},
 	}
 
