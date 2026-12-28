@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package sales.v1;
+
+option go_package = "example.com/backend/tests/integration/loyalty/internal/gen/sales/v1;salesv1";
+
+message PreviousPaid {
+  string member_id = 1;
+  int32 cents = 2;
+}
+
+message Paid {
+  string member_id = 1;
+  int32 cents = 2;
+  bool double_points = 3;
+}

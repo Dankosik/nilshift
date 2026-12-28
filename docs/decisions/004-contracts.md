@@ -72,3 +72,11 @@ Test the committed decision in the product. Give the new reader retained events.
 Deploy compatible readers before writers. Retain them through retries, quarantine and restores.
 
 For example, a 1,299-cent sale earns 12 points, or 24 for double points. An older reader can acknowledge both with 12. The inbox preserves that decision on replay. Match original publications to receipts by consumer, event ID and digest. Compare the award for that sale and member. Correct only confirmed differences with an idempotent adjustment. Hold missing or conflicting evidence for review.
+
+Run the Loyalty example from the repository root with Docker running and NATS Server on the path.
+
+```sh
+go test -tags integration -race -count=1 -v ./tests/integration/loyalty
+```
+
+The incompatible case passes when it exposes the shortfall. For your service, use the actual readers and retained publications, replace the credit lookup with your durable effect and require the full expected result for every pairing you intend to support.
