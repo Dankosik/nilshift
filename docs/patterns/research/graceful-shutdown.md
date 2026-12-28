@@ -2,7 +2,7 @@
 
 Architectural study · 16 December 2026 · [Pattern catalog](../README.md) · [Runtime defaults](../../decisions/012-runtime.md) · [Operations](../../operations/README.md)
 
-**How does a retiring replica transfer unfinished work safely?** Close admission, finish what fits in budget, and leave remaining obligations with a recoverable owner—keeping the *old* attempt safe after a successor takes over. Model: stock service retiring replica **A** while **B** starts (waiting for idle stalls under traffic; killing A cannot recall in-flight writes; lost replies/acks duplicate or drop reservations). Citations cover their own systems.
+**How can a retiring replica hand off unfinished work safely?** Close admission, finish within budget and transfer remaining obligations to a recoverable owner. Keep old attempts safe after takeover. As stock replica B replaces A, waiting for idle can stall under load. Killing A cannot recall writes. Lost replies or acknowledgements risk duplicate or missing reservations. Citations describe separate systems.
 
 ## Who accepts, finishes and reclaims work
 
@@ -15,7 +15,15 @@ Architectural study · 16 December 2026 · [Pattern catalog](../README.md) · [R
 | Replicas A & B | Admission, tasks, prefetched jobs, deps | Shared-state exclusivity |
 | Stock ledger | Stock, op outcomes, owner gen | Caller receipt, settlement |
 
-**Coordinated retirement** (request **R**, leased job **J**, committed job **K**; “settled” = durable ack; queue redelivers on release/expiry): (1) **Serve:** track R, J (prefetched jobs, multi-op conns) through last dependent action. (2) **Withdraw:** confirm B ready; withdraw routes & signal A independently; stop polling/schedulers; release unstarted jobs (lost release recovers on expiry). (3) **Close admission:** atomic registration vs. closure on new & open conns (never expose false empty set); refuse immediately or admit bounded stragglers. (4) **Drain:** finish replies, renewals, commits, settlement; track child tasks spawned during drain under parent until done or transferred (active count may briefly rise). (5) **Release deps:** keep storage (checkpoints), queue (renewals), accepted sockets (replies post-listener close) until last user exits; stop telemetry producers before bounded flush (cancel ≠ stop). Force-exit recovery must tolerate missing notices, uncertain commits, lost telemetry.
+Track request **R**, leased job **J** and committed job **K**. Settlement means durable acknowledgement. Release or expiry triggers redelivery.
+
+1. Track R and J through last use, including prefetch and multi-operation connections.
+2. Verify B ready. Withdraw routes and signal A independently. Stop polling and scheduling. Release unstarted jobs. Expiry covers lost releases.
+3. Serialize registration and closure across new and open connections. Never report false emptiness. Refuse or bound stragglers.
+4. Finish replies, renewals, commits and settlement. Count children under parents until completion or transfer, even if active counts rise.
+5. Keep storage for checkpoints, queues for renewals and accepted sockets for replies after listener close until last use. Stop telemetry producers before bounded flush. Cancellation alone cannot prove exit.
+
+Forced exit must tolerate missing notices, uncertain commits and lost telemetry.
 
 ## How much time is enough?
 
@@ -69,4 +77,4 @@ Key checks:
 | Delay *different* A command until B installs newer gen. | Ledger rejects A despite fresh ID; B updates normally. |
 | Retire unannounced; repeat with slow successor & blocked telemetry. | Recovery finds last commit; diagnostics wait bounded; controller counts only serving capacity. |
 
-**Limit:** No citation measures this full request+queue+ledger chain together; size locally from late-arrival tails, last dep use, unacked-commit recovery delay, and replay headroom (clean exit proves none).
+No source measures the full request, queue and ledger chain. Measure late arrivals, last dependency use, unacknowledged commit recovery and replay headroom locally. Clean exit proves none.

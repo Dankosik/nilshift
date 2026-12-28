@@ -4,11 +4,11 @@
 
 Architectural study · 2026-12-16
 
-**A caller waiting 500 ms may need the last required answer by 400 ms.** Work backwards from caller receipt and give every durable-state owner a resolution path after the wait ends.
+**A 500 ms caller may need the last answer by 400 ms.** Plan backward from receipt. Each durable owner needs a resolution path after timeout.
 
 ## Why local timeouts fail
 
-Queueing consumes lifetime before a fresh timer starts, and a child honoring only the outer deadline can reply too late for parent validation, commit, and return. A **timeout** caps wait duration; a **deadline** fixes end time; a **reserve** moves child cutoffs earlier to protect parent work.
+Queueing consumes time before timers start. A child meeting the outer deadline may leave no time to validate, commit and reply. Timeouts bound waits. Deadlines fix end times. Reserves protect parent work by advancing child cutoffs.
 
 Nygard separates connect vs. reply delay — either occupies workers fast refusal frees ([*Release It!* 2nd ed., 2018, ch. 4 pp. 11–12](https://media.pragprog.com/titles/mnee2/antipatterns.pdf#page=11)):
 
@@ -19,7 +19,7 @@ Ulrich advises propagating deadlines, rechecking per stage, and reserving transi
 
 ## Working backwards from the deadline
 
-With deadline **`D`** and elapsed **`t`** from dispatch (remaining `D − t`), a parent needing **`S`** ms post-reply waits at most **`min(local cap, D − t − S)`** (skip if `<= 0`). Children reapply including return transit; siblings share intervals, sequential stages consume them.
+With deadline `D`, elapsed dispatch time `t` and post-reply work `S` ms, reserve from `D − t`. Wait at most **`min(local cap, D − t − S)`**. Skip if `<= 0`. Children include return transit. Siblings share intervals. Sequential stages consume them.
 
 **Hypothetical booking (`D = 500 ms`):** Gateway forwards to Booking, which commits intent, calls required Fares + Seats (Seats holds until explicit release) and optional Venue, then commits. Reserve `S = 100 ms` (`15` return + `75` commit/ACK + `10` validate) sets cutoffs: ACK `485`, write `410`, required answers `400` (read-only preview skipping commit waits until `475`):
 
@@ -97,5 +97,5 @@ Google fan-out ([Dean & Barroso 2013, pp. 76–77 Table 1](https://cs.brown.edu/
 
 * **Correctness:** Valid facts at commit, exclusive ownership, durable replay, safe release; optional omissions keep contract; irreconcilable remote effects need explicit unresolved state + recovery owner.
 * **Progress:** Capacity for work + recovery, bounded queues/retries, advancing timers, eventual store access; escalate exhausted recovery with evidence.
-* **Simplify:** Single read -> 1 bounded wait setup->reply; shallow read tree with tiny post-join work -> inherited deadline; single local write after reads -> couple effect + replay without remote holds; async caller -> persist command, return acceptance receipt.
-* **Reserve sizing:** No cited system measures joint booking/allocation/ACK/caller latency. Size `S` from measured `[last required answer -> caller receipt]` by load and class, test whether slow reads predict slow commits, and track timely goodput/s beside refusals, omissions, timeouts, post-cancel work, and late commits (success-only charts hide failures).
+* Bound a single read from setup through reply. Inherit deadlines for shallow reads with minimal follow-up. Commit a local write with replay evidence after reads without remote holds. For asynchronous requests persist commands and return receipts.
+* No cited system measures combined booking, allocation, ACK and caller latency. Size `S` from `[last required answer -> caller receipt]` by load and class. Test whether slow reads predict slow commits. Track timely goodput/s, refusals, omissions, timeouts, post-cancel work and late commits to avoid success bias.

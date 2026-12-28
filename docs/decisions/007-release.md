@@ -2,7 +2,7 @@
 
 ## Decision
 
-The backend repository delivers runnable application source, buildable artifacts, wire contracts, schemas, and operating guidance; a separate infrastructure repository provisions, deploys, and operates the environment. Each adopting product owns release safety, packaging, dependency and license inventories, provenance, vulnerability scanning, and artifact verification.
+Backend delivers runnable source, buildable artifacts, contracts, schemas and operating guidance. A separate infrastructure repository provisions, deploys and operates environments. Products own release safety, packaging, dependency and license inventories, provenance, vulnerability scans and artifact verification.
 
 ## Boundary of ownership
 
@@ -15,10 +15,8 @@ The backend repository delivers runnable application source, buildable artifacts
 
 ## Safe application evolution
 
-Grant new roles and deploy compatible readers while the previous processes can still finish their work. Before switching writers, check outstanding obligations against the new evidence requirements. Pause the affected effects if history is incomplete. Keep older handlers until no retry, quarantine or supported restore can bring their arguments back. A rollback cannot reverse a provider call, publication or deletion.
-
-* **Expand first:** Deploy compatible readers—including maintenance leaders and subscribers that may see older pending work—before enabling writers of new schemas or payload formats.
-* **Test coexistence:** Keep decoders alive while retries, quarantines, rollback windows, or backup restores can reintroduce older data.
-* **Rollback versus forward repair:** Roll back only to a binary that can still read and handle every written field, receipt, and pending job; once incompatible writes occur, pause affected writes and repair forward. Reconcile uncertain external effects before repeating them.
+* **Expand first.** Grant new roles and deploy compatible readers, including leaders and subscribers, while old processes finish. Before switching schema or payload writers verify pending obligations meet new evidence requirements. Pause affected effects on incomplete history.
+* **Test coexistence.** Retain handlers and decoders while retries, quarantine, rollback or supported restores can reintroduce old data.
+* **Rollback.** Require binaries that handle every written field, receipt and pending job. After incompatible writes pause affected paths and repair forward. Rollback cannot undo provider calls, publication or deletion. Reconcile uncertain effects before repeating.
 
 [Release handoff](../operations/release.md) · [Independent restore](../operations/restore.md)

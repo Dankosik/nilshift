@@ -4,11 +4,11 @@
 
 Architectural study · 16 December 2026
 
-**Share a read only if every caller gets a valid answer and every required per-caller action.** The coordinator owns pending work, each caller owns its wait, and the cache decides post-group reuse. Caching reuses *completed* work; coalescing (*collapsed forwarding*) shares *pending* work—either runs alone, and tiered caches collapse across replicas.
+**Share reads only when every caller gets a valid answer and all required individual actions.** Coordinators share pending work (collapsed forwarding). Callers own their waits. Caches reuse completed work. Either mechanism works alone. Tiered caches can coalesce across replicas.
 
 ## Who owns the read?
 
-Reference model (inferred, illustrative versioned document): **origin** owns committed revisions; **service** owns auth, freshness, per-caller accounting; replica **coordinator** owns temporary groups and waiter lists (other replicas can still issue separate reads).
+Illustrative document model. The origin owns committed revisions, the service owns access, freshness and accounting, and each replica coordinates temporary groups and waiters independently.
 
 1. **Admit:** Authorize A, pick smallest reusable input, atomically join open group or create one pre-dispatch (optionally re-check external cache after creation).
 2. **Join:** Authorize B, subscribe while pending; a join racing completion gets that outcome or sees closed group and restarts within budget (never hangs on notified group).
@@ -42,7 +42,9 @@ Delivering to current waiters does not authorize caching ([RFC 9111 §§4–4.1]
 
 ## Consistency and invalidation races
 
-**Linearizability race:** Authoritative monotonic document, A requires linearizable read: (1) A starts G, origin snapshots rev `7` (reply delayed) → (2) writer commits rev `8` and succeeds (invalidation delayed) → (3) B starts post-commit, joins G by key → (4) G returns `7` to both—valid for A, **illegal for B** even with caching off. Under [Herlihy & Wing (1990 p. 469)](https://www.cs.columbia.edu/~wing/publications/HerlihyWing90.pdf#page=7), no instant in B’s interval held `7`; waiters already present when a linearizable origin read starts fit inside it, while later joiners need authoritative confirmation in their interval or a fresh read. [Bayou (Terry et al. 1994 §§3.1–3.2)](https://pages.cs.wisc.edu/~remzi/Classes/739/Papers/bayou-sessions94.pdf#page=3) session guarantees (read-your-writes `≥8`, monotonic reads `≥9`) set lower bounds without ruling out newer writes.
+**Linearizability race.** A starts G on a monotonic authoritative document. The origin snapshots revision `7` but delays its reply. A writer commits `8` before invalidation arrives. B then joins G by key. Both receive `7`. Even without caching this is valid for A and **invalid for B**.
+
+Under [Herlihy & Wing (1990 p. 469)](https://www.cs.columbia.edu/~wing/publications/HerlihyWing90.pdf#page=7), B's interval never contained `7`. Waiters present at origin read start qualify. Later joiners need authoritative confirmation within their interval or a fresh read. [Bayou (Terry et al. 1994 §§3.1–3.2)](https://pages.cs.wisc.edu/~remzi/Classes/739/Papers/bayou-sessions94.pdf#page=3) session guarantees (read-your-writes `≥8`, monotonic reads `≥9`) set floors while allowing newer writes.
 
 * **Freshness lag:** Source lag `≤100 ms` pre-dispatch + B joins `80 ms` later + release `70 ms` later = `180 ms` at admission, **`250 ms`** at release—exceeding a **`200 ms`** release bound. Closing G to newcomers never bounds existing waiters’ delay; unbounded source lag gives no finite age bound.
 * **Invalidation arrives first:** Rev `8` closes G, sets cache floor `8`, B starts H while G’s reply is in flight. Three independent decisions: (1) **group ownership**—G retires only its own ID (key-only cleanup can drop H or wake H with `7`); (2) **delivery**—A may read `7` unless revocation blocks pending disclosure (order release against withdrawal); (3) **publication**—cache compares+publishes atomically against invalidations/newer fills, H fetches `≥8` (assumes unambiguous versions surviving delete/recreate; even delaying writer ack until invalidation fails if a direct reader already saw `8` before B started).
@@ -103,4 +105,4 @@ With an existing copy, probabilistic early refresh ([Vattani et al. VLDB 2015 §
 | Expensive eligible overlap within one replica | Local coalescing (cache only if post-group reuse matters) | Cross-replica dupes; one slow fetch stalls group. |
 | Material cross-replica overlap | Route by key to common owner or shared tier | Hops, hot owner, failover/recovery (lock alone returns no value). |
 
-**Verify locally:** Compare vs. bounded independent reads at identical arrival times/capacity by eligible key and replica; measure origin attempts (incl. fallbacks), valid deliveries, waits, departures, rejections, and caller percentiles across hot bursts, unique keys, stalled origin, unshareable replies, and delayed-invalidation races.
+Compare bounded independent reads at identical arrivals and capacity per eligible key and replica. Track origin attempts including fallbacks, valid deliveries, waits, departures, rejections and caller percentiles under bursts, unique keys, stalls, unshareable replies and delayed invalidation.

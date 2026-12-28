@@ -4,7 +4,7 @@
 
 Architectural study · 2026-12-16
 
-**Autonomous participants converge without a central coordinator by committing obligations locally, acting only on authoritative evidence from the prior decision owner, and publishing durable outcomes.** For the last flight seat, releasing a hold on payment timeout lets a second buyer take it before a lost receipt arrives. Confirmed purchase = one payment + one seat; cancelled purchase = neither charge nor hold: **timeout justifies investigation; release requires evidence the payment obligation is closed**, even if waiting costs a sale.
+**Without a coordinator, participants commit obligations locally, act on the prior owner's authoritative evidence and publish durable outcomes.** A confirmed sale needs one payment and one seat. Cancellation leaves neither charge nor hold. Releasing the last seat on timeout risks resale before a lost receipt arrives. Investigate timeouts. Release only after proving the payment obligation closed, even at the cost of a sale.
 
 ## Original saga vs. independent participants
 
@@ -27,13 +27,13 @@ Orders (A) --placed--> Inventory (H1) --reserved--> Payments (P1) --charge--> Pr
   Refusal:  Provider -> Payments --refused--> Inventory (release H1 -> released) & Orders (cancel on both)
 ```
 
-Inventory checks capacity and grants exclusive hold `H1` atomically (competing last-seat placements fail pre-payment); transport delivers without authority; Orders confirms or cancels once both matching facts arrive in either order.
+Inventory atomically checks capacity and grants exclusive hold `H1`. Rivals lose before payment. Transport conveys no authority. Orders confirms or cancels on both matching facts in either order.
 
 ### Where the shop directs recovery
 
 “Stock reserved” states a committed fact; “Charge this amount” or “release requested” directs work even on pub-sub (Hohpe & Woolf, [*EIP* 2003](https://www.informit.com/store/enterprise-integration-patterns-designing-building-9780321200686) ch. 5, [Command](https://www.informit.com/articles/article.aspx?p=1398616) / [Event](https://www.informit.com/articles/article.aspx?p=1398616&seqNum=3)). Taking Orders offline post-placement splits designs: above, Payments and Inventory still settle `H1` while buyer status lags; in Orders-directed compensation, failure routes via Orders to request release, stalling release while Orders is down. Emitting `reservation confirmed` exposes Inventory completion.
 
-**Direct settlement:** One logical payment maps to one reservation; Payments emits the terminal outcome event and Inventory confirms or releases `H1` directly via its transactional inbox without Orders mediating release.
+**Direct settlement.** One payment maps to one reservation. Inventory's transactional inbox uses Payments' terminal event to confirm or release `H1` without Orders.
 
 ## What makes a release safe
 
@@ -105,4 +105,4 @@ A lost charge reply is locally indistinguishable from a lost request ([Request i
 * **Choreography:** Stable decisions, self-repairing owners, business tolerates hold cost/delay.
 * **Explicit sequence owner:** Shared deadlines or changing ordering/compensation edit multiple services together (observers still subscribe).
 
-For the last seat, ask who proves resale is safe: if nobody can and waiting is unaffordable, change the promise or provider contract — moving the timer to a coordinator changes nothing.
+Who proves the last seat safe to resell? If nobody can and waiting costs too much, change the promise or provider contract. Moving the timer cannot supply proof.

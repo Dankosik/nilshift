@@ -4,7 +4,7 @@
 
 Architectural study · 2026-12-16
 
-**Assign one idempotency key (`K`) per logical operation and reuse it on every attempt.** The effect owner binds `K` to authorized caller, terms, and outcome in a decision every replica can recover. On a lost draft-order reply, the request may be unreceived, rolled back, running, or committed: abandoning risks loss, a new key risks duplicates, and content matching merges independent day-pass purchases.
+**Reuse one key (`K`) per logical operation.** Bind `K` to authorized caller, terms and outcome at the effect owner for recovery by any replica. After a lost draft reply, the request may be unreceived, rolled back, running or committed. Abandonment risks loss, fresh keys risk duplicates and content matching merges independent day-pass purchases.
 
 Sequences below are hypothetical; stateless read/calculation endpoints need no keys, while durable state-changing writes require scoped receipts.
 
@@ -24,7 +24,7 @@ Sequences below are hypothetical; stateless read/calculation endpoints need no k
 
 * **Client key vs. server handle:** Client persists `K` pre-send (reused on double-click/restart; fresh key for second purchase; intermediary keeps identity, `K`, and terms). Nottingham’s expired 2005 [*POST Once Exactly* §§2–3](https://datatracker.ietf.org/doc/html/draft-nottingham-http-poe-00) pre-allocates a single-use server handle; handles returned only in lost replies cannot recover them.
 * **Scope & equality:** Re-authorize every attempt; scope `K` to the business principal surviving handoff (merchant + buyer + action; credential renewal preserves scope, personal worker keys break failover). Bind `K` to a semantic [request fingerprint](https://livebook.manning.com/book/api-design-patterns/chapter-26/45) (product, date, quantity, amount, currency), ignoring trace metadata and separating missing price from explicit `0`. Never use the fingerprint alone as identity (merges distinct drafts; turns edits into new orders). Preserve omitted-field defaults across rolling upgrades; store only fields required by the promise to bound sensitive-data retention.
-* **Linearization point:** Competing replicas A and B may query Catalog on a miss, but **only one commits against an unused scoped key** — the *linearization point* ([Herlihy & Wing 1990 §1.2](https://www.cs.columbia.edu/~wing/publications/HerlihyWing90.pdf#page=2); first arrival can lose). Splitting receipt and draft creates orphans; local locks cannot exclude B; stale reads never authorize writes. On A’s lost reply, B replays draft 81 even with Catalog offline or prices changed (zero extra drafts/events). [RIFL (Lee et al., SOSP 2015 §§2–4)](https://web.stanford.edu/~ouster/cgi-bin/papers/rifl.pdf#page=3) commits completion records with mutations and moves them with the object.
+* **Linearization.** A and B may both query Catalog on a miss. Only one commits under an unused scoped key ([Herlihy & Wing 1990 §1.2](https://www.cs.columbia.edu/~wing/publications/HerlihyWing90.pdf#page=2)). First arrival can lose. Committing receipts and drafts separately risks orphaning either. Local locks cannot exclude B. Stale reads never authorize writes. After A loses its reply, B replays draft 81 despite outages or price changes without extra drafts or events. [RIFL (Lee et al., SOSP 2015 §§2–4)](https://web.stanford.edu/~ouster/cgi-bin/papers/rifl.pdf#page=3) commits completion records with mutations and moves them with objects.
 
 Authorize access **before** revealing results, pending state, or conflicts ([AIP-211](https://google.aip.dev/211)). [IETF draft-09 §§2.4–2.7](https://www.ietf.org/archive/id/draft-ietf-httpapi-idempotency-key-header-09.txt) ([proposal](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/)) leaves fingerprinting optional and recommends separate mismatch vs. overlap errors; collapsing both still requires signaling whether waiting helps.
 
@@ -40,7 +40,7 @@ Authorize access **before** revealing results, pending state, or conflicts ([AIP
 
 ## When the payment provider has already acted
 
-After reservation, Payments commits intent, provider-call obligation, and separate charge ref `P` together (redelivered reservations map to that intent). If worker A’s reply disappears post-charge, local state matches a pre-send crash; replaying draft 81 settles neither because the provider owns the missing fact. Worker B queries by `P`:
+Payments atomically records reservation-linked intent, provider obligation and charge reference `P`. Redelivery resolves to that intent. A lost post-charge reply looks like a pre-send crash. Replaying draft 81 cannot settle provider state. Worker B queries by `P`.
 
 * **Confirmed success:** Close obligation once; racing callbacks converge on the same outcome/event; investigate contradictions.
 * **No answer:** Retry only within provider’s continuing dedup window for `P` (local timeouts never renew it); past expiry, hold unresolved and reconcile/escalate.
@@ -83,4 +83,4 @@ Post-erasure, old keys look fresh. Eviction alternatives retain a timestamp boun
 | **Operation identity** | Identical purchases are distinct, owner assigns ID, or original receipt matters. | Can caller keep one key/decision? Fresh keys still duplicate. |
 | **Inquiry / recon** | Attributable record exists + caller can wait; match avoids rewriting. | Locatable without lost reply? Does absence exclude future commit? |
 
-Hybrids compose: [Stripe PaymentIntent](https://docs.stripe.com/payments/payment-intents) ([API](https://docs.stripe.com/api/payment_intents)) uses a key to create once, caps one successful charge per PaymentIntent (distinct objects have distinct caps), and exposes progress via query. Unique-set additions (favorites) need no history.
+[Stripe PaymentIntent](https://docs.stripe.com/payments/payment-intents) ([API](https://docs.stripe.com/api/payment_intents)) combines keyed creation, one successful charge per distinct PaymentIntent and queryable progress. Unique-set additions such as favorites need no history.

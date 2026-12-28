@@ -2,7 +2,7 @@
 
 [Building a service](../building-a-service.md) · [Product vision](../vision.md) · [Conditional editing](conditional-editing.md) · [Messaging](messaging.md) · [Technology stack](../technology.md) · [Decisions](../decisions/README.md)
 
-Products built with nilshift copy the full platform source ([ADR 003](../decisions/003-distribution.md)) and wire only the capabilities each executable needs through ordinary Go packages. Single-service and multi-service products are equally first-class from day one: start with one binary when one database and local jobs suffice, or split services whenever data ownership, failure isolation, or independent release cadence requires an explicit network boundary.
+Copy the platform once ([ADR 003](../decisions/003-distribution.md)). Each executable imports only what it uses. Start with one binary when one database and local jobs suffice. Split services from day one if ownership, failure isolation or independent releases require a network boundary.
 
 ## Four layers of ownership
 
@@ -13,37 +13,37 @@ Products built with nilshift copy the full platform source ([ADR 003](../decisio
 | Standard bricks (Layer 1) | Independent fail-closed primitives over stdlib and mature libraries (HTTP and gRPC serving, auth trust, strict exact-case config, standard OTel and redacted logging, specialist database/cache/broker/SaaS clients) | Cross-brick assembly, product policy, deployment credentials |
 | Backend delivery | Contract generation, static/boundary checks, tests, container build inputs, portable observability definitions | Provisioning, hosting, secrets, backups, rollouts, paging |
 
-**Dependency direction:** Layer 2 composes Layer 1; Layer 1 never imports Layer 2. Any service or route with non-standard semantics can bypass Layer 2 and call Layer 1 directly. Not wiring a capability removes its startup requirements and credentials: a stateless HTTP service needs no database, cache, or broker, and a database-backed API with local jobs needs no message broker.
+Layer 2 composes Layer 1. Layer 1 never imports Layer 2. Custom services and routes may call Layer 1 directly. Unused capabilities add no startup or credential requirements. Stateless HTTP needs no database, cache or broker. Local database jobs need no broker.
 
 ## Conceptual service layout
 
-Keep generated contract bindings separated from handwritten code, inject only the dependencies a command actually uses, and keep infrastructure clients at the edges of business logic:
+Separate generated bindings from handwritten code. Inject only required dependencies and keep clients at the edges of business logic.
 
 | Concern | Responsibility |
 | --- | --- |
-| Entry point & configuration | Parse and validate strict exact-case YAML config, initialize redacted logging, wire dependencies in ordered LIFO shutdown sequence, unwind partial startup on error, run cooperative signal-driven shutdown. |
-| Transport handlers & wire types | Authenticate callers before parsing protected bodies, enforce payload bounds and strict decoding, map domain outcomes to uniform RFC 9457 problems without leaking internals or scattering manual observability hooks. |
-| Use-case logic | Enforce action and resource authorization, define transaction boundaries, apply dependency failure and partial-degradation policies. |
-| Domain rules | Encapsulate invariants that have independent meaning or multiple entry points; keep straightforward single-path rules directly in use-case logic. |
-| Storage & migrations | Own service-local tables, constraints, and least-privilege queries; execute atomic writes on a single transaction handle; apply DDL solely via an out-of-band migrator. |
-| Outbound clients & consumers | Adapt peer RPC replies and external SDK calls into verified domain values (checking presence, bounds, and response consistency); decode incoming events and invoke business rules through an inbox. |
+| Entry point & configuration | Validate strict exact-case YAML, initialize redacted logging and wire dependencies. Unwind partial startup and shut down cooperatively on signals in LIFO order. |
+| Transport handlers & wire types | Authenticate before parsing protected bodies. Bound and strictly decode payloads. Map outcomes to RFC 9457 problems without leaking internals or scattering telemetry hooks. |
+| Use-case logic | Authorize actions and resources. Define transactions, failure policy and partial degradation. |
+| Domain rules | Encapsulate independent or shared invariants. Keep simple single-path rules in use cases. |
+| Storage & migrations | Own tables, constraints and least-privilege queries. Use one transaction handle for atomic writes. Reserve DDL for a separate migrator. |
+| Outbound clients & consumers | Check presence, bounds and consistency before mapping RPC and SDK results to domain values. Decode events and apply rules through an inbox. |
 
 ## Synchronous boundaries and partial degradation
 
-* **HTTP and RPC separation:** Use OpenAPI-first REST over HTTP for external clients and Protobuf unary gRPC over mTLS for service-to-service calls across ownership boundaries. Keep workload identity distinct from end-user identity; use explicit audience-scoped token exchange when a service acts on a user's behalf ([ADR 004](../decisions/004-contracts.md)).
+* Use OpenAPI-first HTTP REST externally and Protobuf unary gRPC over mTLS across service boundaries. Separate workload and user identities. Exchange audience-scoped tokens explicitly when acting for users ([ADR 004](../decisions/004-contracts.md)).
 * **Lookup before peer, peer outside transaction:** On idempotent writes, check authorization and existing saved decisions locally before calling downstream peers. Keep remote calls outside database transactions so peer latency never holds database locks or pool slots.
-* **Deadline budgets:** Reserve completion time from the incoming request deadline for local persistence and response writing before dispatching outbound peer calls; run independent reads concurrently and cancel remaining peers when a mandatory read fails ([ADR 012](../decisions/012-runtime.md)).
-* **Explicit partial-data rules:** Only independent display or preview paths may degrade by omitting an optional peer's data explicitly (never substituting zero or stale cached values for missing prices, permissions, or identities). Required dependencies fail explicitly.
-* **Readiness matches routed promises:** Outer liveness verifies the process responds without admission or auth checks; outer readiness verifies admission is open and required dependencies can serve real operations. Keep optional caches and telemetry collectors outside readiness, and avoid route-wide circuit breakers that would block local idempotent replays during a downstream outage.
+* Reserve persistence and response time before outbound calls. Parallelize independent reads and cancel siblings on mandatory failure ([ADR 012](../decisions/012-runtime.md)).
+* Only independent displays or previews may explicitly omit optional data. Never substitute zero or stale values for prices, permissions or identities. Surface required dependency failures.
+* Liveness bypasses admission and authentication. Readiness checks open admission and required operations. Exclude optional caches and collectors. Avoid route-wide breakers blocking local replay during outages.
 
 ## Data and cache boundaries
 
-* **[Resource reads and cursor pagination](get-and-cursor-pagination.md):** Define visibility for each read and resume a live list after the last visible row delivered. Exact exports require a reproducible view.
-* **One database per service:** Services never read or write each other's tables directly or share migrations ([ADR 011](../decisions/011-postgres.md)). Cross-service reactions travel through explicit RPCs or durable events ([Messaging](messaging.md)).
-* **Atomic local state:** Commit business mutations, idempotency receipts, and local durable work in one database transaction. Classify commit failures explicitly into confirmed rollback versus unknown outcome so callers reconcile rather than repeating blindly.
-* **Optional display reads.** Only share small public projections across readers entitled to the same content. A cache entry expires relative to its insertion. Late fills and shared snapshots can outlive a commit, so confirmations use fresh direct reads ([ADR 008](../decisions/008-cache.md)).
-* **Separate capacity limits.** Bound display participants before cache access, including subscriptions left behind by canceled requests. All views using one database pool share a second limit on concurrent source reads. Release the connection and this capacity before filling the cache. Both limits still apply during outages and when caching is disabled.
-* **Shutdown.** Withdraw readiness and drain HTTP first. Skip new optional writes once draining is observed. One cleanup owner waits for detached loads and fills, closes the cache, flushes telemetry and closes PostgreSQL within one budget. If users outlast their drain or cleanup budget, exit with failure and keep their dependencies available until process exit.
+* For [resource reads and cursor pagination](get-and-cursor-pagination.md), check visibility on each read and resume after the last visible row delivered. Exact exports need reproducible views.
+* Each service owns its database and migrations. Never access peers' tables directly ([ADR 011](../decisions/011-postgres.md)). Use RPC or durable events ([Messaging](messaging.md)).
+* Commit business changes, receipts and durable work atomically. Distinguish confirmed rollback from uncertainty so callers reconcile before retry.
+* Share small public projections only among equally entitled readers. Expiry starts at insertion. Late fills and shared snapshots may outlive commits. Confirm by fresh direct read ([ADR 008](../decisions/008-cache.md)).
+* Limit display participants before cache access, including subscriptions surviving cancellation. Share a source concurrency limit across views on one pool. Release connection and capacity before filling. Both limits apply during outages and without caching.
+* Withdraw readiness and drain HTTP first. Skip new optional writes on drain. Under one budget one owner waits for detached loads and fills, closes cache, flushes telemetry and closes PostgreSQL. If users exceed drain or cleanup budgets, fail with dependencies available until exit.
 
 ## Complete means usable
 

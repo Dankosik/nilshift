@@ -4,7 +4,7 @@
 
 Architectural study · 2026-12-16
 
-**Commit the state change and its publication obligation in the producer’s transaction.** A relay delivers recorded events post-crash. Caller success proves only local commit (`L`); broker acceptance (`B`) and subscriber effects (`Cw`, `Cs`) carry separate evidence.
+**Commit state and publication obligation together.** A relay resumes delivery after crashes. Caller success proves local commit (`L`) only. Verify broker acceptance (`B`) and subscriber effects (`Cw`, `Cs`) separately.
 
 ## Dual-write gaps and immutable snapshots
 
@@ -19,7 +19,7 @@ Commit an **immutable snapshot `E`** (stable ID, order ID, revision, destination
 
 ## Relay crash (`B -> P`) and consumer handoff
 
-Local commit (**`L`**), broker durable acceptance (**`B`**, stronger than socket write), and relay progress (**`P`**) are separate decisions; broker dispatch lets subscriber commits (`Cw`, `Cs`) precede `P`. If Warehouse commits `Cw` with a lost ACK, Sales is offline, and the relay crashes between `B` and `P`:
+Local commit (`L`), durable broker acceptance (`B`, beyond socket write) and relay progress (`P`) are separate decisions. Subscribers (`Cw`, `Cs`) can commit before `P`. Suppose Warehouse commits `Cw` but loses its ACK, Sales is offline and the relay crashes between `B` and `P`.
 
 | Participant | Surviving evidence |
 | --- | --- |
@@ -75,6 +75,6 @@ Contrast with the repo’s [independent-delivery profile](../../decisions/005-de
 
 * **Single owner:** Finish in the original tx or enqueue one durable local job (Leach/River).
 * **Current state only:** Periodic refresh or CDC + snapshot repair (*DBLog* alg. 1).
-* **Different caller promise:** Best-effort hints when loss is harmless; wait for Warehouse or expose pending state when callers need `Cw` (a faster relay never turns `L` into `Cw`).
+* Use best-effort hints for harmless loss. If callers need `Cw`, wait for Warehouse or show pending status. A faster relay cannot turn `L` into `Cw`.
 
-Use an outbox when publication must survive caller and producer crashes, delay is acceptable, and an owner recovers stalls. Cited reports establish no transferable outage window or duplicate rate for another workload. See [ADR 005](../../decisions/005-delivery-profile.md) and [Messaging architecture](../../architecture/messaging.md) for the PostgreSQL and JetStream delivery boundary in nilshift.
+Use an outbox when publication must survive caller and producer crashes, delay is tolerable and someone owns recovery. Reported outage windows and duplicate rates cannot predict another workload. See [ADR 005](../../decisions/005-delivery-profile.md) and [Messaging architecture](../../architecture/messaging.md) for nilshift's PostgreSQL and JetStream boundary.

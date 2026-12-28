@@ -2,11 +2,11 @@
 
 Architectural study · 16 December 2026 · [Pattern catalog](../README.md)
 
-**Decide whether to dispatch after knowing which dependency is needed, before taking a scarce slot.** Share history only where it predicts the next attempt, and reserve capacity for unrelated work during detection. A breaker fails later attempts locally even with free resources—valuable when faults persist, attempts are costly, and local alternatives exist, and hardest when a peer keeps partial capacity.
+**Check the breaker after choosing a dependency and before taking a slot.** Share predictive history and protect unrelated work during detection. Local refusal even with free capacity helps when faults persist, calls cost dearly and alternatives exist. Partial peer capacity complicates that choice.
 
 ## Reference model and states
 
-Buyer submits an order draft; matching retries recover saved drafts locally without Catalog. New drafts need Catalog quotes; tracking calls Carrier. Carrier, shared outbound slots, and breakers are hypothetical:
+Buyers recover matching drafts locally. New drafts require Catalog quotes. Tracking calls Carrier. Carrier, shared outbound slots and breakers are hypothetical.
 
 `Buyer → Auth/route → Draft: local lookup → hit (snapshot) | miss → Quote breaker → Shared outbound slots → Catalog`; `Track → Tracking breaker → Shared outbound slots → Carrier` (refusal → Orders picks outcome; dispatched outcome+duration → its breaker). An entrance breaker breaks replays and tracking; separate breakers still let slow quotes fill the shared pool before the first error.
 
@@ -74,6 +74,6 @@ Separate demand, dispatched attempts, unfinished calls, trials, refusals, and bu
 | Replay authorized draft; vary identity/input | Matching request returns snapshot with `0` Catalog calls or second writes; unauthorized/conflicting fail. |
 | Restore 1 replica, then full capacity under load | Aggregate trials fit spare capacity; failed trial reopens; healthy partitions work; fresh drafts recover. |
 
-**Design boundary:** The [runtime defaults in nilshift](../../decisions/012-runtime.md) avoid default route-wide circuit breakers so a downstream outage cannot block local idempotent replay; readiness covers the full routed promise, so routers ejecting unready instances can still hide local operations if readiness is scoped too broadly.
+The [runtime defaults in nilshift](../../decisions/012-runtime.md) avoid route-wide breakers to preserve local replay during outages. Readiness covers routed promises. Overly broad checks can still hide local operations when routers eject unready instances.
 
-**Keep it simple:** Use bounded waits and isolated capacity for slow calls or non-predictive history, retry budgets for retry storms, and server-side selective shedding when the server knows available capacity.
+Bound waits and isolate capacity for slow calls or unreliable history. Budget retries against storms. Shed selectively where servers know capacity.

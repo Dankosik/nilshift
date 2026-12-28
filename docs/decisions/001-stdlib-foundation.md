@@ -4,28 +4,28 @@
 
 nilshift combines Go standard library primitives, mature specialist libraries, and thin adapters for official SDKs. Both layers expose ordinary Go types to business code.
 
-* **Selection order:** Use Go stdlib first (HTTP serving and routing, structured logging, cooperative signal cancellation, strict JSON), then mature specialist libraries and official SDKs (gRPC, PostgreSQL, durable jobs, JetStream, Redis, official OpenTelemetry instrumentation, OpenAPI and Protobuf code generators, common SaaS SDKs), and add platform glue only for concrete production invariants missing out of the box.
-* **Layer 1 — Independent standard bricks:** Encapsulate each error-prone technical capability once inside a standalone, fail-closed brick (TLS, timeouts, admission limits, outer liveness/readiness probes, fail-closed auth wiring, standard OpenTelemetry instrumentation, secret redaction, graceful drain, database commit classification, durable delivery, external SaaS adapters). Layer 1 bricks stay independent so each binary pays only for what it imports.
-* **Layer 2 — Thin assembly chassis (micro-framework):** Compose Layer 1 bricks into opinionated process runners and workflow orchestrators (API, worker, relay, subscriber, and migrator lifecycles; receipt-based idempotency; route policy and typed handler helpers) so new services get proven wiring out of the box without reassembling infrastructure or drifting across executables.
-* **Standard Go seams and escape hatches:** Keep every Layer 1 and Layer 2 business boundary on ordinary Go types—HTTP handlers and multiplexers, standard middleware signatures, structured loggers, contexts, native database pools and transactions, standard HTTP clients, and native gRPC servers. Any service or route with divergent semantics may bypass Layer 2 and call Layer 1 directly.
-* **Standard contract generation:** Use OpenAPI-first generation for external HTTP contracts and Protobuf generation for unary RPCs and versioned events, owning all application assembly and business logic directly ([ADR 003](003-distribution.md), [ADR 004](004-contracts.md)).
+* **Selection.** Start with Go stdlib for HTTP serving and routing, structured logs, signal cancellation and strict JSON. Then use mature libraries and official SDKs for gRPC, PostgreSQL, jobs, JetStream, Redis, OpenTelemetry, OpenAPI and Protobuf generation and SaaS. Add glue only for missing production guarantees.
+* **Layer 1.** Implement TLS, timeouts, admission, outer probes, auth, standard OpenTelemetry, redaction, graceful drain, commit classification, durable delivery and SaaS adapters once in independent fail-closed bricks. Each binary pays only for imports.
+* **Layer 2.** Compose Layer 1 into consistent API, worker, relay, subscriber and migrator lifecycles, receipt-based idempotency, route policies and typed handler helpers. Services reuse this thin assembly chassis without manual wiring.
+* **Go boundaries.** Both layers expose ordinary HTTP handlers, multiplexers, middleware, structured loggers, contexts, native pools and transactions, standard HTTP clients and native gRPC servers. Services and routes may use Layer 1 directly for distinct semantics.
+* **Contracts.** Generate external HTTP bindings from OpenAPI and unary RPCs and versioned events from Protobuf. Own application assembly and business logic directly ([ADR 003](003-distribution.md), [ADR 004](004-contracts.md)).
 
 ## Package boundaries
 
-Adapters that register resources with a process belong to Layer 2. A transport, database driver or transactional queue producer must remain usable without the runner. Split packages when importing a feature would otherwise pull an optional driver or a different lifecycle into the binary. A workflow with its own process can depend on the producer it serves. The producer must work inside the caller's transaction without starting that process.
+Process registration belongs to Layer 2. Transports, drivers and transactional producers must work without runners. Split packages to avoid linking optional drivers or unrelated lifecycles. A process may depend on its producer. Producers must work in caller transactions without starting that process.
 
 ## Rejected alternatives
 
-Three extremes were explicitly evaluated and rejected:
+We rejected three approaches after evaluating their costs.
 
-* **Umbrella web/microservice framework (previous `go-zero` foundation and similar frameworks):** Framework defaults for routing, middleware, logging, global process signal hooks, configuration loading, and RPC clashed with commercial reliability and security invariants. Maintaining workarounds around disabled framework defaults cost more code, dependencies, and cognitive friction for agents than the boilerplate the framework removed, while creating conflicting conventions with native Go libraries.
-* **Proprietary Go dialect and custom engines:** Hiding standard Go libraries behind custom routers, ORMs, DI containers, full-API wrappers, or mandatory per-handler observability hooks forces agents to learn a local dialect, invites omissions in business handlers, and increases maintenance cost with every library upgrade. By contrast, a thin assembly chassis that composes standard libraries while preserving standard Go types and escape hatches is explicitly encouraged.
-* **Loose low-level helpers without reference assembly:** Expecting each service to manually compose middleware order, auth readiness checks, transport timeouts, idempotency state machines, and shutdown sequences creates drift across services and makes subtle production mistakes easy to introduce.
+* **Umbrella frameworks.** The previous `go-zero` foundation and similar frameworks imposed routing, middleware, logging, signal, configuration and RPC defaults conflicting with security, reliability and native Go conventions. Workarounds cost more code, dependencies and agent effort than they saved.
+* **Custom engines.** Proprietary routers, ORMs, DI containers, full-API wrappers and mandatory handler hooks increase learning and upgrade costs and invite omissions. Favor thin assembly preserving Go types and direct access.
+* **Unassembled helpers.** Hand-wiring middleware order, auth readiness, transport timeouts, idempotency and shutdown in every service invites drift and subtle production errors.
 
 ## Trade-offs and reversal triggers
 
-* Accepting off-the-shelf library idioms (exact-case YAML, standard OpenTelemetry semantic conventions, OpenAPI tooling defaults) trades bespoke formatting for vastly lower glue code and immediate familiarity for both humans and AI agents.
-* **Revisit the constraint before writing a workaround:** Whenever enforcing a nilshift rule would require non-trivial reflection, forked adapters, or banning a Go stdlib package, challenge the local rule first before adding platform glue.
-* Revisit an individual specialist library when its failure semantics, maintenance posture, or licensing no longer fit the platform's commercial invariants.
+* Standard conventions for exact-case YAML, OpenTelemetry semantics and OpenAPI tools sacrifice custom formatting for less glue and familiar workflows for developers and agents.
+* Challenge local rules requiring substantial reflection, forked adapters or stdlib bans before writing workarounds.
+* Reconsider libraries when failure semantics, maintenance or licensing conflict with commercial requirements.
 
 [Building a service](../building-a-service.md) · [Runtime defaults](012-runtime.md) · [Technology stack](../technology.md)

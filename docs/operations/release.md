@@ -2,79 +2,79 @@
 
 [Operations overview](README.md) · [ADR 007](../decisions/007-release.md) · [Independent restore](restore.md)
 
-The backend owner delivers tested source, immutable container build inputs, schema migration packages, operating contracts, and portable diagnostics. The infrastructure and release owners approve artifacts, provision dependencies, manage secrets and trust roots, and execute rollouts. Passing repository checks never authorizes production deployment on its own.
+Backend owners deliver tested source, immutable build inputs, migrations, operating contracts and portable diagnostics. Infrastructure and release owners approve artifacts, provision dependencies, manage secrets and trust roots and run rollouts. Passing repository checks alone never authorizes production.
 
 ## Provenance and immutable identity
 
-Authenticate every release package before promotion and halt on missing scope, failed verification, or digest mismatches:
+Authenticate packages before promotion. Stop for missing scope, verification failures or digest mismatches.
 
-* **Provenance:** Source revision, built executable target, toolchain versions, target platform, verification run evidence, and dependency/vulnerability audit results.
-* **Immutable artifacts:** Deploy by verified platform-specific image digest—never mutable tags or unverified rebuilds. Keep configuration, secrets, and trust material external to container images, while versioned SQL migrations and schema verification checks travel embedded inside the immutable migrator binary.
-* **Licensing and notices:** Inventory every linked module, base image layer, and operated component per release; retain required license notices and corresponding source access for covered components (such as MPL-2.0 modules).
+* **Provenance.** Record revision, executable target, toolchain versions, platform, verification evidence and dependency and vulnerability audits.
+* **Artifacts.** Deploy verified platform-specific image digests. Never use mutable tags or unverified rebuilds. Externalize configuration, secrets and trust. Embed versioned SQL and schema checks in the immutable migrator.
+* **Licensing.** Inventory linked modules, base layers and operated components per release. Preserve required notices and source access for covered components such as MPL-2.0 modules.
 
 ## Schema and database releases
 
-* **Separate out-of-band migrator:** Run migrations through a dedicated one-shot migrator binary with explicit migrator credentials—never run DDL from serving APIs or workers, and withhold runtime database access on fresh installations until initial migrations and postconditions pass.
-* **Serialized append-only history:** Lint migration DDL statically in CI and execute embedded release migrations serially under one verified session holding the migration lock. Verify applied migration versions, filenames, and SQL checksums against persisted history before running any DDL, and preserve applied history immutably—append higher versions rather than editing history or running automatic down migrations.
-* **Postconditions and interruption recovery:** Inspect the offline migration plan before connecting to verify the database owner, declared runtime roles, ordered files, and named checks. Verify schema, privilege, and constraint postconditions on every release (including no-op runs); failures report the check name without exposing SQL or database errors. After an interruption, confirm the prior session and lock are clear. Check both the migration history and the actual objects before resuming the identical package.
+* **Migrator.** Run a dedicated one-shot binary with migrator credentials. Never issue DDL from APIs or workers. Withhold initial runtime access until migrations and checks pass.
+* **History.** Lint DDL in CI. Serialize embedded migrations in one verified session holding the migration lock. Before DDL match applied versions, filenames and SQL checksums against history. Append higher versions only. Never edit history or run automatic down migrations.
+* **Postconditions and interruptions.** Check owner, runtime roles, file order and named checks offline before connecting. Verify schema, privileges and constraints even on no-op releases. Failures name the check without exposing SQL or database errors. After interruption verify session and lock release, history and actual objects before resuming the identical package.
 
-The version and checksum commit together. Transactional changes share that commit. Nontransactional statements can survive without either record and will run again on retry. Inspect their effects first, including the definition and validity of any concurrent index. Repair partial changes before replay if repeating them would be unsafe. A failure during postcondition checks leaves committed migrations in place.
+Version, checksum and transactional changes commit together. Nontransactional statements may survive unrecorded and repeat on retry. Inspect effects first, including concurrent index definition and validity. Repair unsafe partial changes before replay. Failed postconditions leave commits intact.
 
-The migrator stops if an applied version lacks a checksum. For older installations or damaged history, restore the missing records from a verified backup or reconstruct them under operator control from the original release artifacts. Confirm the applied versions and live objects before retrying. Never infer historical checksums from the incoming release.
+Missing applied checksums stop migration. Restore verified backups or reconstruct records under operator control from original release artifacts. Confirm versions and live objects before retry. Never infer historical checksums from incoming releases.
 
-For a [rolling schema change](../decisions/011-postgres.md#rolling-schema-changes), rehearse on a populated copy. Hold a representative write open and check that later application reads can still finish within budget while the migrator waits. Separately measure the successful migration through commit under load. A short lock wait does not limit the time spent updating rows after acquisition.
+Rehearse a [rolling schema change](../decisions/011-postgres.md#rolling-schema-changes) on populated data. Hold a representative write open and verify later reads meet budgets while migration waits. Measure successful migration through commit under load separately. Lock wait limits exclude subsequent row updates.
 
-On contention, pause the rollout. Inspect waiting locks and blocking sessions, including idle transactions. Let blockers finish and retry the same release with a bounded retry budget. Repeated attempts can queue new requests behind the migrator. If contention persists, choose a quieter window. Confirm postconditions and application traffic before advancing.
+Pause rollout on contention. Inspect waiting locks and blockers including idle transactions. Let blockers finish, then bound retries of the same release. Repeated attempts can delay new requests. Reschedule persistent contention. Verify postconditions and traffic before proceeding.
 
 Choose the [Payments settlement mode](README.md#payments-settlement-mode) before initialization. Inventory requires the event-producing profile, compatible maintenance leaders and a relay. Verify a reservation decision through the subscriber before reopening intake.
 
-Use the consolidated Payments baseline for fresh databases. Products with an applied history must keep their original migration files and checksums and port changes through new migrations. Fence executors that can repeat an authorized charge before handing off open work. Inspect outstanding payments and preserve their original dispatch and polling deadlines.
+Use the consolidated Payments baseline only for fresh databases. Preserve applied files and checksums. Port changes in new migrations. Fence executors capable of repeating authorized charges before handoff. Inspect open payments and preserve dispatch and polling deadlines.
 
-For local invitation mail, apply the resend migration and verify application and worker grants before exposing the extra operation. Keep readers for existing creation receipts and pending deliveries. A rollback must still let callers recover accepted sends and workers finish queued mail.
+Before exposing local invitation resends, migrate and verify application and worker grants. Preserve creation receipt and pending delivery readers. Rollback must allow recovery of accepted sends and completion of queued mail.
 
 ### Enabling signed deliveries
 
-Fence incompatible executors first, including any writer that can settle a disputed payment. Disable restarts, remove their database access and end old sessions. Isolate demo and test payment data, credentials and processes across every release. Verify the provider account and settlement mode separately. Only the signed payment operation belongs on the external listener. Keep local payment commands private.
+Fence incompatible executors including disputed payment writers. Disable restarts, revoke database access and terminate sessions. Isolate demo and test data, credentials and processes across releases. Verify provider account and settlement mode separately. Expose only signed payment intake externally. Keep local commands private.
 
-Apply additive migrations and verify both runtime roles. Test readers against retained projections and job kinds, including cancelled, exhausted and completed jobs. Exercise worker restart and maintenance leadership transfer before admitting a new delivery. Check that the first processing observation keeps its original polling deadline independently of dispatch permission.
+Migrate additively and verify both runtime roles. Test retained projections and job kinds including cancelled, exhausted and completed jobs. Before new deliveries exercise worker restart and leader transfer. Verify first processing retains its polling deadline independently of dispatch rights.
 
-Verify test deliveries and overlapping endpoint keys on every replica through the actual proxy. Check byte preservation, body limits, clock skew, account privileges, history coverage, quotas and queue age. Keep recipient comparison keys available across pending sends and the replay window. Confirm the database durability and failover policy before promising acknowledgement durability.
+Test deliveries and overlapping keys through the real proxy on every replica. Verify bytes, body limits, skew, privileges, history coverage, quotas and queue age. Retain recipient comparison keys through pending sends and replay. Verify database durability and failover before promising durable acknowledgements.
 
-To roll back, stop intake with a retryable failure, drain accepted work with compatible readers and reconcile missed deliveries after reopening. Keep receipts, evidence, conflicts, job history and migration checksums. A predecessor that cannot read those formats, separate polling from dispatch or enforce provider isolation is ineligible. Leave incompatible processes fenced and repair forward.
+For rollback return retryable intake failures, drain with compatible readers and reconcile missed deliveries after reopening. Preserve receipts, evidence, conflicts, job history and migration checksums. Fence predecessors lacking format support, separate polling and dispatch, or provider isolation. Repair forward.
 
 ## Booking reservation lists
 
-1. Deploy readers for the new cursor format and keys to every API replica before issuing any new tokens. Give cursor keys only to APIs serving the list. During rotation, add the new key after the current issuing key on every replica.
-2. Put the new key first to issue tokens. Verify that ingress preserves `Page-Size` and `Page-Token` and that CORS permits both request headers for cross-origin clients. Resume a list across replicas through that path before enabling clients.
-3. To roll back the route, disable client use first, then restore a compatible binary and configuration together. If the route stays available, preserve outstanding cursors or require clients to restart the list. Pagination needs no migration or conversion of saved reservations.
+1. Before issuing new cursors deploy compatible readers and keys to every list-serving API replica and nowhere else. Append the new key after the issuer during rotation.
+2. Move the new key first for issuance. Verify ingress preserves `Page-Size` and `Page-Token` and CORS permits both. Resume across replicas through ingress before enabling clients.
+3. Disable clients before rolling back binary and configuration together. If the route stays available, preserve outstanding cursors or require restart. Saved reservations need no migration or conversion.
 
 Rotate each [AES-GCM key with random nonces](https://pkg.go.dev/crypto/cipher#NewGCMWithRandomNonce) before it reaches 2³² encryptions across all replicas combined. Include tokens issued for lost responses and retries. Keep the old read key for at least 15 minutes after the last old token was issued, plus clock skew.
 
 ## Rollout, rollback, and forward repair
 
-Before routing by a new probe, compare its result with real operations under each runtime role. Exercise both existing sessions and fresh connections. Keep healthy predecessors serving until the replacement passes. Verify failover, pooler behavior and supervisor timing in the target environment.
+Test new routing probes against real operations under every role with existing and fresh connections. Keep healthy predecessors serving until replacements pass. Verify failover, poolers and supervisor timing in the target environment.
 
-For a probe-only release, restore the compatible binary and its configuration together. Leave schema history and queued obligations intact. Restore only payment workers that honor stored polling deadlines and the single charge authorization.
+For probe-only rollback restore compatible binary and configuration together. Preserve schema history and queued obligations. Payment workers must honor stored polling deadlines and single charge authorization.
 
-* **Expand-contract order:** Apply additive schema changes first, deploy compatible readers (including maintenance leaders and subscribers) next, enable new writers only after coexistence is verified, and contract old schemas or decoders only after rollback, backlog, quarantine, and restore windows close.
-* **Rollback cutoff:** Rolling back to a prior binary digest and configuration is safe only while the predecessor can still read and process every stored field, receipt, job, and event written since upgrade. The first incompatible write closes the rollback window.
-* **Forward repair:** Once rollback is unsafe, fence or pause affected writers, preserve all durable state and ledgers, and ship a verified forward corrective release. Never edit receipts or queue history manually to force compatibility.
+* **Expand first.** Add schema, deploy compatible readers including leaders and subscribers, verify coexistence, then enable writers. Retire schemas or decoders only after rollback, backlog, quarantine and restore windows close.
+* **Rollback cutoff.** The previous digest and configuration must handle every field, receipt, job and event written since upgrade. The first incompatible write closes rollback.
+* **Forward repair.** Once rollback is unsafe, fence or pause affected writers, preserve state and ledgers and ship a verified correction. Never edit receipts or queue history to force compatibility.
 
 ### Invitation resends
 
-Only the local mail (`jobs`) API exposes resends. Each process serves one team. Omitting `ResendDisabled` or setting it to `false` keeps resends enabled. Set it to `true` to refuse new resends. Empty values, nulls, strings and other non-booleans fail startup. Even with resends closed, startup and readiness require resend privileges. Readiness alone cannot confirm the setting.
+Only local mail (`jobs`) exposes resends, one team per process. Omitting `ResendDisabled` or setting `false` enables them. Set `true` to refuse new resends. Empty values, nulls and other non-booleans including strings block startup. Startup and readiness always require resend privileges. Readiness cannot confirm configuration.
 
-1. Deploy binaries that understand the setting with the old YAML first. Older binaries reject the field even when set to `false`. Then replace replicas with the intended configuration.
-2. With authorized creators and free quota, verify one new delivery and `202` in pilot team A and `403` in closed team B. The refusal leaves no receipt, quota charge, delivery or job. After enabling B, its creator can submit the unused key again.
-3. During replacement within one team, an older enabled replica can still accept a fresh key or return `429 rate_limited` if quota is exhausted. A closed replica returns `403` before checking quota. Neither refusal consumes the key or quota. Before declaring closure, verify the setting on every serving replica, prevent old replicas from restarting and drain admitted requests.
+1. Deploy compatible binaries with old YAML before replacing replicas with new settings. Older binaries reject even `false`.
+2. With authorized creators and free quota verify one delivery and `202` in pilot team A. Expect `403` in closed team B without receipt, quota charge, delivery or job. B's creator may reuse that key after enablement.
+3. During replacement an enabled replica may accept fresh keys or return `429 rate_limited` for exhausted quota. Closed replicas return `403` before quota checks. Neither refusal consumes key or quota. Verify all serving replicas, prevent old restarts and drain admitted requests before declaring closure.
 
-Both replicas [recover a committed request](../building-a-service.md#recover-a-write-by-key) from the shared database. With current access, the same key returns the original `202`, IDs and `Location` for the same invitation or `422` for a different one. Revoked membership or access to the saved invitation gives `403` without revealing the result or mismatch, even after an initial receipt miss. Stop automatic retries on `403` or `422`.
+Both replicas [recover a committed request](../building-a-service.md#recover-a-write-by-key) from shared storage. Authorized same-key replay returns original `202`, IDs and `Location` for the same invitation or `422` for another. Revoked membership or invitation access returns `403` without disclosing results or mismatches even after initial receipt misses. Stop automatic retries on `403` or `422`.
 
 Public `403 forbidden` covers both access denial and closure. Check the operation's internal cause for `resend_disabled` versus `denied` or `replay_denied`.
 
-Closing admission leaves first emails and [accepted deliveries](README.md#mail-acceptance-and-duplicate-risk) running. Roll back only to a compatible image and configuration that preserve the required policy. Restoring the old image with the old file reopens admission. If closure must hold or incompatible writes have begun, keep compatible workers and repair forward.
+Closure preserves initial mail and [accepted deliveries](README.md#mail-acceptance-and-duplicate-risk). Roll back only to compatible images and settings preserving policy. Restoring both old versions reopens admission. If closure must hold or incompatible writes began, retain compatible workers and repair forward.
 
-To retire the setting, ship the final behavior while still accepting the field. Remove it from all configurations before dropping it from the strict schema. Retain readers for saved receipts, templates and jobs throughout recovery.
+Ship final behavior while accepting the field. Remove it from all configurations before dropping it from the strict schema. Retain receipt, template and job readers through recovery.
 
 ## Deployment approval boundary
 
@@ -88,8 +88,8 @@ Before promoting to production, the deployment owner independently verifies:
 
 ## Retiring a subscriber that buffered revisions
 
-Before switching to independent events or latest snapshots, identify readers that require every intermediate publication. Agree on the new contract with them and stop old writers, pulls and dispatch. An acknowledged delivery may still be waiting locally. Account for each waiting or disputed revision and its required publication. Complete it under the old rules or record an explicit owner decision. Keep unresolved paths fenced.
+Before switching to independent events or latest snapshots, agree on the new contract with readers needing every publication. Stop old writers, pulls and dispatch. Even acknowledged deliveries can wait locally. Account for each waiting or disputed revision and required publication. Finish under old rules or record the owner's decision. Fence unresolved paths.
 
 Use a separate database identity for a fresh snapshot consumer and establish its baseline from verified history or an authoritative snapshot. Check its state and permissions before switching traffic. Keep original receipts, publication bindings, jobs, decoders and credentials needed for controlled recovery through the last supported retry and restore. Retire obsolete streams, roles and storage only after that window closes.
 
-Template snapshots are for fresh installs. Existing products preserve applied migration checksums and append changes. Before removing quarantine metadata, archive required evidence, retire dependent diagnostic views and old writers, and verify grants for capture and resolution separately. Restore the restricted views and check the migration again with no work pending. Once new decisions can skip revisions, an older sequential reader may no longer be able to resume. Stop affected work and repair forward if rollback would lose an obligation.
+Use template snapshots only for fresh installs. Preserve applied checksums and append changes. Before removing quarantine metadata archive evidence, retire dependent views and old writers, and verify capture and resolution grants separately. Restore restricted views and recheck migration without pending work. Once decisions skip revisions, sequential readers may fail to resume. Stop affected work and repair forward if rollback risks obligations.

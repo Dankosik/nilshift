@@ -1,32 +1,32 @@
 # Bounded background exports
 
-Use the PostgreSQL export profile for one small, reproducible file per accepted run. The file represents the winning attempt's source snapshot. If the promise is an exact view at acceptance, materialize it then or retain the source version and read that version on every attempt. Large objects, external publication and irreversible effects need their own protocols.
+Use PostgreSQL exports for one small, reproducible file per run. The file reflects the winning attempt's snapshot. For exact acceptance-time views, capture data or retain and reread that version on every attempt. Large objects, external publication and irreversible effects need separate protocols.
 
 ## Choose the snapshot
 
-* **One consistent report from PostgreSQL.** Use the read-only, repeatable-read snapshot adapter. Query through the supplied transaction for the whole report, including access to the source. The first statement establishes the snapshot and supplies its timestamp. A retry takes a fresh snapshot. Publication uses a separate, short write transaction.
-* **An exact view at acceptance.** Capture the data or a stable source revision in the winning command transaction. Retain the values as well as the membership and ordering needed to reproduce the report. A timestamp or a list of mutable row identifiers alone cannot reconstruct past values.
-* **A different source.** Supply a writer that owns consistency and reports the source time. An interrupted attempt starts over. Keep irreversible effects out of the writer.
+* **Consistent report.** Query through the supplied read-only repeatable-read transaction, including source access. The first statement fixes snapshot and timestamp. Retries take new snapshots. Publish in a separate short write transaction.
+* **Acceptance-time view.** Capture data or a stable revision in the winning command transaction. Retain values, membership and order. Timestamps or mutable row IDs alone cannot recover past values.
+* **Other sources.** The writer owns consistency and reports source time. Interrupted attempts restart. Exclude irreversible effects.
 
 ## Assemble a service
 
-* Install the receipt, River, application enqueue grants and export snapshots as numbered service migrations. Use the export command migration profile to verify all four. Keep one export profile per schema.
-* Choose a queue, a structured filter, byte bound and lifetime. Each run retains its original lifetime. Validate the durable shape of the filter separately from current admission rules. The reader and worker must understand retained inputs. Migrate them before an incompatible change and account for restored backups.
-* Attach the export command with the operation name, filter equality, a write-transaction permission lock and a read-only replay authorization check. Pass the authenticated owner, idempotency key and business filter. The command allocates a run identifier, locks permissions in the winning transaction, binds the operation and key privately to the run and commits the acceptance with the work. Supply a winner-only admission check for quotas or a rollout pause.
+* Migrate receipts, River, application enqueue grants and export snapshots in sequence. Verify all four with the export command profile. Use one profile per schema.
+* Choose queue, structured filter, byte limit and lifetime. Preserve each run's lifetime. Validate stored filter shape separately from admission. Readers and workers must understand retained inputs. Migrate before incompatible changes and account for restores.
+* Configure operation name, filter equality, write permission lock and read-only replay check. Pass authenticated owner, key and business filter. The command allocates a run ID, locks permissions in the winning transaction, privately binds operation and key to run and commits acceptance with work. Apply quota or pause checks only to winners.
 * If acceptance also requires a related job, enqueue it with the new run identifier in the supplied transaction. Only the winning command does this, after inserting the export and before commit. An error rolls back both jobs, the run and the receipt. Recovery never enqueues again. The product chooses the job and its contents. Leave external delivery to the worker.
-* Authorize the original filter on replay with a read-only check on the supplied connection. Both a lookup and a concurrent loser verify the owned run and request binding before returning the original acceptance. Closed admission still allows recovery. Hold inconsistent records for reconciliation. Use the transaction-bound producer directly for a custom receipt or a different business transaction and preserve equivalent evidence.
-* Register the worker with the same profile, a snapshot writer and a permission lock. Use the CSV adapter for buffered records. Other encoders must flush and report errors before returning. Finish row iteration and check its errors. Distinguish revoked access from temporary source failure. Lock the current grant again through publication.
-* Default registration includes generation, periodic reconciliation and bounded cleanup. Tune concurrency against the worker pool and tune batch size and cadence against observed backlog. Use the same maintenance declaration on every other possible River leader, even if it executes a different queue.
-* Supply a current access policy for status and download. Lock mutable grants in the read transaction or use a product query with stronger visibility. Expose a link only when both the file and permission are available. An expired file is gone even before cleanup. Keep the successful status and receipt.
+* On replay authorize the original filter read-only on the supplied connection. Both lookup hits and insert losers verify ownership and binding before returning original acceptance even under closed admission. Hold inconsistencies for reconciliation. For custom receipts or transactions use the transaction-bound producer and preserve equivalent evidence.
+* Register the same profile, snapshot writer and permission lock. Use the buffered CSV adapter or flush other encoders and report errors before returning. Complete and check row iteration. Distinguish revocation from temporary failure. Relock grants through publication.
+* Default registration covers generation, periodic reconciliation and bounded cleanup. Size concurrency for worker pools and tune batches and cadence to measured backlog. Share maintenance declarations across all potential River leaders regardless of queue.
+* Check current access for status and download. Lock mutable grants during reads or use stronger visibility. Link only authorized, available files. Treat expired files as gone before cleanup. Preserve successful status and receipt.
 
 ## Release and recovery
 
-Install schema and grants first. Test the previous writer and new worker against the same rows before switching leaders. Retain the queue, kinds, argument shape and one schedule during a mixed rollout. Use a maintenance window when readers cannot overlap. Revert to a previous binary only while it understands all retained inputs and decisions.
+Install schema and grants first. Test previous writer and new worker on shared rows before leader changes. Preserve queue, kinds, argument shape and one schedule during overlap. Require downtime for incompatible readers. Roll back only to binaries understanding all retained inputs and decisions.
 
-A worker computes the file outside the publication transaction. It then locks the current River attempt, checks permission and commits the export decision and queue completion together. A superseded or stopped attempt loses its right to publish, even if its file is ready. After an ambiguous commit the worker checks both records on the primary.
+Compute files outside publication transactions. Lock the current River attempt, check permission and commit decision with queue completion. Stopped or superseded attempts cannot publish even finished files. Check both records on the primary after uncertain commits.
 
-After an uncertain restore, keep the export API, executors and maintenance leaders stopped until the owner reconciles jobs, runs, receipts and revocations. Closing admission alone leaves existing jobs and cleanup active. A worker can consume previously queued maintenance as soon as it starts.
+After uncertain restores stop API, executors and maintenance leaders until owners reconcile jobs, runs, receipts and revocations. Admission pauses leave jobs and cleanup active. Queued maintenance can run immediately on startup.
 
-Recovery requires a working queue, a leader and an authoritative history. A temporarily locked job does not prove execution was lost. Each maintenance pass gets one attempt. The next scheduled pass picks up outstanding work. Install the product's single expected queue projection before the shared read-only export diagnostic view. Monitor pending age, job conflicts and cleanup delay separately. Keep filters and file contents out of diagnostics.
+Recovery needs a working queue, leader and authoritative history. Temporary job locks cannot prove loss. Maintenance tries once per pass and resumes outstanding work next time. Install the product's single expected queue projection before shared read-only export diagnostics. Monitor pending age, job conflicts and cleanup delay separately. Exclude filters and file contents.
 
 [Ticket export recovery](../operations/README.md#ticket-export-recovery) · [Building a service](../building-a-service.md)

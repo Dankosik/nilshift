@@ -2,11 +2,16 @@
 
 Architectural study · 16 December 2026 · [Pattern catalog](../README.md)
 
-**Which capacity survives when one workload saturates a shared dependency?** Eight dedicated checkout workers return zero timely prices if background reads hold all ten store slots. At every shared resource end-to-end, bound competing occupancy, hold time, and residual capacity.
+**What capacity survives saturation?** Eight dedicated checkout workers deliver no timely prices if background reads occupy all ten store slots. Bound occupancy and hold time to preserve capacity at every shared resource.
 
 ## Reference model
 
-Hypothetical price service sharing a `10`-slot authoritative store (distinct from [production reports](#what-survived-in-production)): **Checkout** offers `3` independent requests every `100 ms` (`30/s`), requiring `>= 1,782/1,800` (`99%`) correct prices in `<= 250 ms`/min (return unavailability if out of time; refusal, timeout, lost reply, or stale price = miss). **Preview** offers `1/50 ms` (`20/s`), lower priority, dropped on refusal/expiry with no deferred obligation. Per [Yanacek's goodput](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/), count logical checkouts once (incl. pre-worker refusals) for SLO and all attempts for resource use—fast errors improve mean latency while checkouts fail.
+Two workloads share a hypothetical `10`-slot authoritative store. See [production reports](#what-survived-in-production) separately.
+
+* Checkout sends `3` independent requests every `100 ms` (`30/s`). Each minute `>= 1,782/1,800` (`99%`) need correct prices in `<= 250 ms`. Return unavailable on expiry. Refusals, timeouts, lost replies and stale prices count as misses.
+* Preview sends `1/50 ms` (`20/s`) at lower priority. Drop refused or expired requests without deferral.
+
+Count each checkout once toward the SLO, including early refusals, but every attempt against capacity ([Yanacek's goodput](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/)). Fast errors can hide failure behind low mean latency.
 
 ## Where to reserve capacity
 
@@ -20,10 +25,10 @@ Path: `Caller → Fleet admission → Checkout (8 workers) / Preview (12 workers
 | Store admission | Atomically claim class slot; hold until stopped. | Lock waits, I/O, cache eviction slow both classes with intact slots. |
 | Return path | Release slot; bounded buffers; caller checks deadline. | Slow readers fill buffers; caller timeout frees local state while remote work runs. |
 
-* **Normal & Little's Law:** `50 ms` hold + `<= 20 ms` overhead = `70 ms` batch clear (`< 100 ms`). By [Little's Law (`L = λW`, 1961)](https://fisherp.scripts.mit.edu/wordpress/wp-content/uploads/2015/11/ContentServer.pdf) (consistent population/interval: executing reads × hold; workers include wait), mean occupancy is Checkout `30 × 0.05 = 1.5`, Preview `20 × 0.05 = 1.0` (`L = λW` estimates mean capacity, not instantaneous queues or percentiles).
-* **Shock without store classes:** Previews slow to `2 s` (`20/s` needs `40` slots; `20/s` rate cap admits all). At `0–450 ms`, `10` previews occupy all `10` slots for `2 s` (`8` checkout workers idle, `0` slots free). Checkout's minute starts at `500 ms`: batches at `500–700 ms` fill all `8` workers + queue; wait priority cannot preempt running previews → `13` batches (`500–1,700 ms`, deadlines `<= 1,950 ms`) hit **`>= 39` misses** (`> 18`/min budget).
-* **Store reservation (`4` checkout / `6` preview):** 7th preview fails fast; checkout clears in `<= 70 ms` (ceiling `4/0.05 = 80 reads/s`; batch timing meets `30/s`); previews cap at `6/2 = 3 reads/s` (`>= 17/20` shed). **Lock hole:** one preview holding an exclusive price lock stalls all `4` checkout slots to `0` throughput.
-* **Pooling limits:** [Smith & Whitt (1981, pp. 40–41)](https://www.columbia.edu/~ww2040/ResourceSharingBobSmith1980.pdf#page=2) prove pooling cuts aggregate loss/mean wait for Poisson arrivals and identical exponential service (no class deadlines), yet their [p. 52 counterexample](https://www.columbia.edu/~ww2040/ResourceSharingBobSmith1980.pdf#page=14) shows rare long jobs make pooled wait diverge while separate servers stay bounded. [Brooker (2025)](https://brooker.co.za/blog/2025/03/25/two-queues.html) shows head-of-line blocking—bypassing waiting previews fixes dispatch, not `10` busy slots.
+* **Normal load.** `50 ms` hold plus `<= 20 ms` overhead clears a batch in `70 ms` (`< 100 ms`). [Little's Law (`L = λW`, 1961)](https://fisherp.scripts.mit.edu/wordpress/wp-content/uploads/2015/11/ContentServer.pdf) gives mean occupancy of `30 × 0.05 = 1.5` for checkout and `20 × 0.05 = 1.0` for preview. Match population and interval in `L = λW`. Count waits for workers. Means cannot predict queues or percentiles.
+* **Unreserved store.** At `2 s` per preview, `20/s` needs `40` slots. A `20/s` cap admits all. During `0–450 ms`, `10` previews occupy all `10` slots for `2 s`, leaving `8` checkout workers idle and `0` free slots. Checkout starts at `500 ms`. Batches at `500–700 ms` fill `8` workers and queue. Priority cannot preempt previews. The first `13` batches (`500–1,700 ms`, deadlines `<= 1,950 ms`) miss `>= 39` requests (`> 18`/min).
+* **Reserved store.** With `4` checkout and `6` preview slots, reject the 7th preview immediately. Checkout meets `30/s` within `<= 70 ms` (ceiling `4/0.05 = 80 reads/s`). Preview caps at `6/2 = 3 reads/s` (`>= 17/20` shed). One exclusive preview price lock still reduces all `4` checkout slots to `0` throughput.
+* **Pooling.** [Smith & Whitt (1981, pp. 40–41)](https://www.columbia.edu/~ww2040/ResourceSharingBobSmith1980.pdf#page=2) show lower aggregate loss and mean wait for Poisson arrivals, identical exponential service and no class deadlines. Their [p. 52 counterexample](https://www.columbia.edu/~ww2040/ResourceSharingBobSmith1980.pdf#page=14) shows rare long jobs can make pooled waits diverge while isolated waits stay bounded. Bypassing queued previews ([Brooker (2025)](https://brooker.co.za/blog/2025/03/25/two-queues.html)) cannot free `10` occupied slots.
 
 ## How much capacity can be lent?
 
@@ -65,7 +70,7 @@ Short faults lock into metastable feedback ([Bronson et al., HotOS 2021](https:/
 
 ## Verification and simplicity
 
-**Correctness:** trusted class, indivisible grants, 1 release/grant, no bypass. **Progress:** reachable workers, fair in-class dispatch, bounded service/return, residual capacity everywhere (checkout independent of preview; strict priority starves previews; owed work needs floor rate + backlog owner). Test under fixed checkout schedules recording logical requests, timely replies, queue age, occupancy, rejections, releases:
+Correctness requires trusted classes, indivisible grants, one release per grant and no bypass. Progress needs reachable workers, fair in-class dispatch, bounded service and return, and spare capacity throughout. Checkout runs independently. Strict priority can starve previews. Owed work needs minimum throughput and a backlog owner. Under fixed checkout schedules record logical requests, timely replies, queue age, occupancy, rejections and releases.
 
 | Perturbation | Distinguishing observation |
 | --- | --- |
@@ -74,4 +79,4 @@ Short faults lock into metastable feedback ([Bronson et al., HotOS 2021](https:/
 | Shared exclusive lock | Checkout misses with intact slot floor; growing wait locates bottleneck. |
 | Fail over to `6` slots; restore speed ± backlog | Time to `4` checkout slots; starts/s and timely replies (incl. abandoned). |
 
-**Keep it simple:** Homogeneous workloads need one bounded queue, concurrency cap, and early refusal; one store bottleneck needs only a store-wide preview cap. Use a [circuit breaker](circuit-breaker.md#why-the-first-failure-can-arrive-too-late) when history predicts futility; use a bulkhead to protect checkout **before the first slow call fails**.
+For homogeneous work bound queues and concurrency and refuse early. For one store bottleneck cap previews store-wide. Use a [circuit breaker](circuit-breaker.md#why-the-first-failure-can-arrive-too-late) when history predicts failure. A bulkhead protects checkout **before the first slow call fails**.

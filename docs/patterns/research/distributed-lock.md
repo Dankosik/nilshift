@@ -2,7 +2,7 @@
 
 Architectural study · 16 December 2026 · [Pattern catalog](../README.md)
 
-**Can a resource reject a stale owner after lease expiry?** Only after durably storing a newer grant and checking every write against it; coordinator expiry notifies no resource, so delayed writes can overwrite successors. [Kleppmann (2016)](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html#what-are-you-using-that-lock-for) separates **efficiency** (avoiding duplicate catalog builds) from **correctness** (preventing obsolete editions replacing corrected ones), requiring resource-side checks. Scenarios are hypothetical; citations describe their own systems.
+**Lease expiry alone cannot stop stale writes.** Coordinators leave resources unaware. Persist newer grants and check every write to prevent delayed overwrites. [Kleppmann (2016)](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html#what-are-you-using-that-lock-for) distinguishes avoiding duplicate builds (efficiency) from protecting corrected editions (correctness). The scenarios here are hypothetical. Citations describe separate systems.
 
 ## Roles and handoff
 
@@ -24,7 +24,7 @@ Publishers A, B build immutable editions; Catalog R owns one live pointer/market
 
 * **Linearizability ([Herlihy & Wing 1990](https://www.cs.columbia.edu/~wing/publications/HerlihyWing90.pdf)):** Linearizable C and R still split check and write—B fits between them (and inside R if check/apply aren't atomic).
 * **Soundness:** Assumes crash/pause only (no forgery), monotonic un-reused per-market tokens, single authoritative commit order across paths/failovers; fails on forgery, cross-market reuse, bypasses, or replicas forgetting `42`.
-* **Expiry as deadline:** Needs one authority serializing expiry + writes, or R enforcing a trusted deadline with clock-drift margin + no early reassignment (or revocation); isolated R cannot promise current ownership and continued writes if only C mutates leases.
+* **Expiry deadline.** Serialize expiry and writes at one authority or enforce trusted deadlines at R with drift margins and no early reassignment unless revoked. Isolated R cannot guarantee current ownership and continued writes if only C changes leases.
 
 ## Can two correctly fenced writes lose a change?
 
@@ -104,4 +104,6 @@ Inspect R’s durable history (incl. post-failover); worker errors prove nothing
 | No lost updates since read | Atomic expected-rev CAS at R ([RFC 9110 §13.1.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1)); recompute on conflict. | Needs authoritative R; former owner with fresh rev succeeds. |
 | Designated owner post-handoff | Local tenure check if R owns both; else ordered grants + confirmed fence per effect owner. | Waits on all authorities; consensus raises C availability. |
 
-**Unfenced / immovable effects:** Move effects off blind stores (write immutable editions there; flip pointer in cooperating catalog—readers follow pointer, old writers cannot mutate chosen edition; token-checking proxy forwarding unconditional writes keeps last-hop race). Irreversible immovable effects require proving old path disabled and in-flight work finished/blocked—else wait or accept overlap (dedup allows conflicting distinct commands). **Check:** does every write path enforce the same rule, and does exclusion start at expiry, confirmed handoff, or only guard stale data (if editions simply cannot regress, compare source revisions at publish)?
+Store immutable editions on blind stores and switch a pointer in a cooperating catalog. Readers follow that pointer. Old writers cannot mutate selected editions. Proxies checking tokens before unconditional writes retain the last-hop race.
+
+For immovable irreversible effects prove old paths disabled and outstanding work finished or blocked. Otherwise wait or accept overlap. Deduplication admits conflicting distinct commands. Check every write path. Must exclusion begin at expiry or confirmed handoff? If only regression matters, compare source revisions at publication.

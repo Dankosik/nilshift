@@ -4,7 +4,7 @@
 
 Architectural study · 2026-12-16
 
-**Process repeated deliveries into one local effect by making every attempt compete for the same durable receipt.** One transaction records event identity, mutates state, and persists any follow-up obligation.
+**Repeated deliveries compete for one durable receipt.** Commit event identity, one local effect and required follow-ups together.
 
 ## Missing ACKs and competing workers
 
@@ -34,7 +34,8 @@ Monitor oldest unfinished age where work is owed. Under [Alpern & Schneider](htt
 
 ## Identity, restore divergence, and external effects
 
-* **Scope & conflicts:** Key by `(logical_consumer, occurrence_id)` (replica names let siblings both win; global flags suppress peers; renaming starts fresh history; namespace `E` per producer/tenant; order IDs span placement + cancel while delivery tokens rotate). Bind the receipt to the subject and digest of the entire encoded event (excluding delivery metadata); changed payload under same `E` keeps original decision and durably quarantines conflict pre-retire (races pick first valid copy, not truth; Featonby in [Request idempotency](request-idempotency.md)). Distinct IDs for one purchase admit both unless blocked upstream.
+* **Scope.** Key by `(logical_consumer, occurrence_id)`. Replica keys admit duplicates, global flags suppress peers and renaming resets history. Namespace `E` by producer and tenant. Order IDs span placement and cancellation. Delivery tokens rotate.
+* **Conflicts.** Bind subject and full encoded event digest excluding delivery metadata. Preserve the first valid decision under `E` and durably quarantine changes before retirement. Arrival order cannot establish truth (Featonby in [Request idempotency](request-idempotency.md)). Two IDs for one purchase both pass unless blocked upstream.
 * **Retention:** Retain past outages + backlog + retries + quarantine + operator replay + restore (`7d` parked + `2d` queued = `9d`). Route expired deliveries to reconciliation (late duplicate or first arrival). Helland/RIFL migration/leases in [Request idempotency](request-idempotency.md) (timers fail on archive replays).
 * **Restore divergence** ([Kleppmann 2016 ch. 3 pp. 85–86](https://martin.kleppmann.com/papers/stream-processing.pdf#page=95); [Independent restore](../../operations/restore.md)) — one subscriber restores an older snapshot while peers/carriers keep later state:
 
@@ -45,7 +46,7 @@ Monitor oldest unfinished age where work is owed. Under [Alpern & Schneider](htt
 | State survives; receipt missing | Replay reapplies mutation. |
 | Receipt survives; state missing | Dedup suppresses required repair. |
 
-**Restore rule:** Stop old writers/dispatch; restore state, receipts, and intents to one aligned point; compare progress; replay missing history in isolation **preserving `F`’s original ID** (fresh `F` bypasses downstream dedup); reconcile published requests/carriers pre-release; escalate unrecoverable gaps.
+**Restore.** Stop writers and dispatch. Align state, receipts and intents. Compare progress and replay gaps in isolation with **`F`’s original ID** to preserve downstream deduplication. Reconcile publications and carriers before reopening. Escalate unrecoverable gaps.
 
 **External side effects:** Calling carriers pre-commit risks orphan labels; post-commit without durable obligation loses labels on crash. Save obligation + stable ref pre-call and reconcile lost replies ([Request idempotency](request-idempotency.md#when-the-payment-provider-has-already-acted)). Per Davidovič ([*SRE* ch. 24](https://sre.google/sre-book/distributed-periodic-scheduling/#resolving-partial-failures)), schedulers may accept missed launches when duplicates cost more to fix; retrying `E` is safer because the subscriber owns both effect and receipt.
 
@@ -73,4 +74,4 @@ Hohpe & Woolf ([Idempotent Receiver](https://www.enterpriseintegrationpatterns.c
 * **Ordering hazard:** Replaying `balance = 80` after `balance = 60` reverts state; revision checks supersede older full snapshots, yet seeing rev `12` cannot drop unseen increment `11`. [Monzo’s Kafka queue (2024)](https://monzo.com/blog/how-we-built-a-queue-on-top-of-kafka) runs work concurrently while holding committed offsets behind unfinished items, bounding run-ahead and isolating per-group retries.
 * **EOS boundary:** [Narkhede & Wang](https://www.confluent.io/blog/exactly-once-semantics-are-possible-heres-how-apache-kafka-does-it/) commit offsets+state+output inside stream processing; [Tyler Treat](https://bravenewgeek.com/you-cannot-have-exactly-once-delivery-redux/) rejects calling that single delivery; Kleppmann, Beresford & Svingen ([*OLEP* 2019](https://martin.kleppmann.com/papers/olep-cacm.pdf#page=4)) note stream rewind cannot roll back independent DBs.
 
-**Decision & verification:** Use an inbox when repeats change outcomes, deliveries overlap/recur independently, and no permanent row or checkpoint proves completion (cost: per-ID row, contention, history recovery). External reports rarely publish an exact lost-ACK-to-competing-replica trace, so verify both crash-before-commit and crash-after-commit-before-ACK directly on your own storage and broker profile.
+Use an inbox for independently repeated or overlapping deliveries when repeats matter and no permanent row or checkpoint proves completion. Budget per-ID storage, contention and history recovery. Lost-ACK races between replicas are rarely documented. Test crashes before commit and between commit and ACK on your storage and broker.

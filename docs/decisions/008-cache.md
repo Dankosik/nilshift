@@ -2,21 +2,21 @@
 
 ## Decision
 
-Use Valkey only for small public projections that can temporarily return an older committed revision. Authorization, pricing, inventory reservations, writes and idempotent replay stay authoritative. A read that must see a confirmed change goes directly to a sufficiently current source, bypassing both cached values and in-flight reads.
+Use Valkey only for small public projections tolerating older committed revisions. Keep authorization, pricing, reservations, writes and replay authoritative. To observe confirmed changes bypass caches and in-flight reads for a sufficiently current source.
 
-The service chooses the projection, access rules, key, validation, lifetime and load limits. The platform accounts for work shared across projections and waits for admitted loads and fills during shutdown. Local coordination requires no remote cache. The optional Redis-protocol client uses verified TLS, explicit trust roots and peer identity, scoped ACL credentials, bounded connections, fixed transport timeouts and a single attempt per command. Invalid local settings fail startup. A remote outage leaves readiness dependent on admission and required resources.
+Services define projection, access, key, validation, lifetime and load limits. The platform tracks shared work across projections and waits for admitted loads and fills at shutdown. Local coordination works alone. Optional Redis clients require verified TLS, explicit roots and peer identity, scoped ACL credentials, bounded connections, fixed timeouts and one attempt per command. Invalid settings block startup. During outages only admission and required resources govern readiness.
 
-* **Independent permissions.** The service controls who can initiate work. Only share data that can be loaded and cached independently of the reader. The platform checks cancellation and current access for each reader before revealing a value or its absence, including on hits.
-* **Shared work.** Equivalent reads on one replica share the lookup, source read and fill under one deadline independent of any reader's cancellation, deadline or request values. Once admitted, work may finish even if every reader leaves. A miss or invalid copy permits one fill with a validated result. A failed lookup permits only a source read within the remaining budget.
-* **Identity.** Encode key components separately so separators in data cannot move a boundary. Shared results, including errors and absence, belong only to the same normalized input. Reject mismatches after the reader's access check. The service validates stored copies against the requested identity.
-* **Fallback budget.** Reject a cache lookup budget that can consume the whole shared deadline. The service sizes the remaining time for its source. Scheduling delays and slow queries can still exhaust it.
-* **Expiration.** Each fill sets a short positive TTL. Hits never extend it. Only display reads interact with the cache. Writes and receipt replays leave existing copies untouched, so a cache outage adds no work to the commit path.
+* **Permissions.** Services authorize initiation. Share only reader-independent loads and copies. Check cancellation and current access per reader before disclosing even absence or hits.
+* **Shared work.** Equivalent reads per replica share lookup, source read and fill under one deadline independent of readers' cancellation, deadlines and request values. Admitted work can outlive all readers. Misses or invalid copies permit one validated fill. Failed lookups permit only a source read within remaining time.
+* **Identity.** Encode components separately to preserve boundaries despite separators. Share results, errors and absence only for identical normalized inputs. Reject mismatches after authorization. Validate stored identity in the service.
+* **Fallback.** Require lookup budgets shorter than the shared deadline. Allow time for source reads. Scheduling delays or slow queries can still exhaust it.
+* **Expiry.** Set short positive TTLs at fill. Hits never extend them. Only displays use the cache. Writes and replays leave copies intact. Outages add no commit work.
 
 ## Trade-offs and reversal triggers
 
 * Operator-supplied Redis remains a compatibility target subject to separate license and behavioral verification; never infer full parity from local Valkey checks.
 * Combining lookups saves cache commands for overlapping reads. Isolated hits pay coordination overhead. Late readers join the existing work even if another replica has populated a newer copy.
-* TTL bounds residence from insertion. An earlier snapshot may fill the cache after a commit, and a new reader can join an old load even with caching disabled. Deleting a key on commit would still permit that late fill. Once old loads finish and their copies expire, a miss against a current source restores the display.
+* TTL starts at insertion. Even deletion at commit allows late fills. Readers can join old loads without caching. Once old loads finish and copies expire, a miss against current data restores freshness.
 * Immediate withdrawal requires a current publication check at delivery or a separate authoritative path. Revisit the read protocol before promising any strict freshness bound.
 * Revisit the client choice if framework adapters gain strict TLS/retry/redaction controls, or if measured workloads require pipelining, clustering, or client-side tracking.
 

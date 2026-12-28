@@ -4,7 +4,7 @@
 
 Architectural study · 2026-12-16
 
-**An atomic version check lets ≤1 writer replace a revision.** Writers changing *different* records can each pass and jointly break a multi-record invariant. Ask: **what could another actor change that invalidates this decision?** (incl. read-only and newly inserted records).
+**At most one writer can atomically replace a revision.** Concurrent changes to different records can still break shared rules. Which changes could invalidate this decision, including new rows or rows only read?
 
 | Decision depends on | Target-only check catches | Authority needs |
 | --- | --- | --- |
@@ -17,7 +17,9 @@ Architectural study · 2026-12-16
 
 ## Single-record check and lost updates
 
-Hypothetical venue: web allocation `40` (ceiling `60`). Planners A (`+5 → 45`) and B (`+3 → 43`) read `40` (rev `7`) unlocked. A submits `45` on rev `7` → service atomically checks rev `7` + ceiling and commits `45` (rev `8`; replicas share one commit order). B submits `43` on rev `7` → rejected (`7 ≠ 8`, no change; `43` fits ceiling yet derived from `40`; only B’s instructions decide if `48` is valid). **Omitted check = lost update:** B unconditionally overwrites `45` with `43`; both succeed, losing A’s `+5` (serializing final writes omits B’s read→write dependency)—P4 / H4 ([Berenson et al. 1995 §4.1](https://arxiv.org/pdf/cs/0701157#page=7)).
+At a hypothetical venue, planners A and B read web allocation `40` (ceiling `60`, revision `7`) without locks. A proposes `+5 → 45`, B `+3 → 43`. Replicas share one commit order. A's atomic revision and ceiling checks commit `45` at revision `8`. B's `43` fits but assumes `40`, so `7 ≠ 8` rejects it. Only B's instructions can justify `48`.
+
+Without revision checks, B overwrites `45` with `43`, losing A's `+5`. Serializing writes misses B's prior read dependency (P4 / H4, [Berenson et al. 1995 §4.1](https://arxiv.org/pdf/cs/0701157#page=7)).
 
 ### What makes the check trustworthy
 
@@ -86,4 +88,4 @@ Catalog owns prices; Orders owns drafts: Orders sees no draft and Catalog confir
 
 ## When a simpler design suffices
 
-Direct atomic commands (“grant 3 seats if available”) need no read/rev; static non-overlapping channel quotas allow local decisions until reallocation (trading stranded seats); low cross-aggregate volume permits coarse locks (Gap PO). **Boundary checks** (with local overlap rate, abort cost, delegation): (1) Can two proposals each pass and jointly break a rule? (2) On conflict, can the recipient prove why the next proposal still reflects the actor’s choice?
+Atomic commands (“grant 3 seats if available”) need no prior read or revision. Disjoint channel quotas permit local decisions but strand seats until reallocation. Coarse locks suit rare cross-aggregate work (Gap PO). Consider local overlap, abort cost and delegation. Can individually valid proposals jointly break rules? After conflict, can the recipient prove the revised proposal preserves intent?

@@ -4,7 +4,7 @@
 
 Architectural study · 16 December 2026
 
-**A successful delete alone gives the next reader no finite freshness bound.** Cache loss preserves committed data, yet removes both the evidence to trust hits and the capacity absorbing reads.
+**Deletion cannot bound freshness for the next reader.** Cache loss preserves commits but removes evidence for trusting hits and capacity for absorbing reads.
 
 ## Read guarantees and model
 
@@ -22,7 +22,9 @@ Plain cache-aside provides only row 1. Refusing unverifiable reads costs availab
 
 ## Invalidation race and absence semantics
 
-Deleting pre-commit lets readers reload old state; deleting post-commit still loses to a paused miss-fill (writer succeeds before B starts): `A: lookup→miss → read(v7) → [pause] | Writer: commit(v8) → Invalidator: delete(empty) | A: [resume]→install(v7) | B: lookup→hit(v7)`.
+Pre-commit deletion permits stale reloads. After commit a paused fill can undo deletion before B starts.
+
+`A: lookup→miss → read(v7) → [pause] | Writer: commit(v8) → Invalidator: delete(empty) | A: [resume]→install(v7) | B: lookup→hit(v7)`
 
 Delete hit an empty slot leaving no marker; fill-if-empty still admits A's `v7` because store read and cache install are non-atomic. A overlapped the write (`v7` valid), but **B breaks linearizability** ([Herlihy & Wing, 1990, §§1–2](https://www.cs.columbia.edu/~wing/publications/HerlihyWing90.pdf); [Kleppmann, DDIA 2017, ch. 9](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781491903063/ch09.html)). Unrelated B fits sequential consistency ([Lamport, 1979](https://lamport.azurewebsites.net/pubs/multi.pdf)), yet the writer's next read breaks read-your-writes, post-`v8` reads break monotonic reads, and seeing a listing while its product looks absent breaks causal order ([Bailis et al., SIGMOD 2013, §2](https://www.bailis.org/papers/bolton-sigmod2013.pdf#page=2)).
 
@@ -36,7 +38,9 @@ Confirmed absence needs its own TTL and create invalidation (incl. empty searche
 
 ## Freshness bound and enforcement
 
-TTL alone gives no bound: commit at `1 s`, paused A installs `v7` at `600 s` (`30 s` TTL) → at `629 s` misses a `628 s`-old commit (sliding TTL extends indefinitely). Under one ordered history, accepted copies reflect commits older than **`L + F + T`** (plus clock skew and client delivery): **source lag `L`** (commits through `sample - L`), **fill delay `F`** (sample to install incl. pauses/retries), **reuse `T`** (install to acceptance incl. transit; non-renewing). Or stamp source completeness time and check age at every hop (soft expiry refreshes early; hard expiry fetches qualifying source or returns unavailable; copying/failed refresh never renews evidence).
+A commit at `1 s` can remain invisible at `629 s` if A installs `v7` at `600 s` with `30 s` TTL. That misses a `628 s`-old commit. Sliding TTL can extend indefinitely.
+
+In one ordered history copies reflect commits older than **`L + F + T`** plus skew and client delivery. Add source lag `L` (complete through `sample - L`), fill delay `F` (through installation including pauses and retries) and non-renewing reuse `T` (through acceptance including transit). Alternatively check source completeness timestamps at every hop. Refresh at soft expiry. At hard expiry fetch qualifying data or refuse. Copies and failed refreshes never renew evidence.
 
 * **Publication:** Durable change logs ([Kleppmann, 2015](https://martin.kleppmann.com/2015/05/27/logs-for-data-infrastructure.html)) repair lost/reordered deletes but leave reader-fill races open. Miss-fill leases (revoked on delete, checked atomically on install) reject A's late fill, yet lagging replicas still feed new readers and in-flight replies cannot be recalled. Empty-slot version markers work only while surviving eviction/expiry.
 * **Read-time:** Enforce session tickets with max written/observed revision ([Terry et al., 1994, §§3–4, 6](https://www.cs.cornell.edu/courses/cs734/2000FA/cached%20papers/SessionGuaranteesPDIS_1.html); [Kleppmann, DDIA ch. 5](https://www.oreilly.com/library/view/designing-data-intensive-applications/9781491903063/ch05.html)) on every path; advance per-replica min revision within **`D`** s of commit (stopping unchecked reads if behind; surviving eviction/reordering/delete-recreate); or run a linearizable authority check on an immutable non-reused revision ID (caching the pointer recreates the race). Convergence needs repair once writes stop: sources catch up, old fills lose permission, stale copies expire/invalidate/revalidate.
@@ -72,4 +76,4 @@ At `R` lookups/s and hit rate `H`, normal store load is `R(1 − H)`; cache loss
 | Sample hits/negatives by popularity & op | Validate against authoritative read interval (later write ≠ stale); budget probes. |
 | Drop & restore cache under load | Track offered/admitted store work, completed fills, timeouts, rejections, writes, recovery. |
 
-Use direct reads when SLOs pass, reuse is low, or authority is required (prices/quotes, inventory, payment outcomes). When concurrent duplicates dominate, coalesce in-flight reads without cached invalidation (Discord channel routing: [`request-coalescing.md`](request-coalescing.md) / [Bo Ingram](https://discord.com/blog/how-discord-stores-trillions-of-messages)).
+Read directly when SLOs hold, reuse is low or authority matters (prices, quotes, inventory, payments). For mostly concurrent duplicates coalesce pending reads without cache invalidation (Discord routing, [`request-coalescing.md`](request-coalescing.md) and [Bo Ingram](https://discord.com/blog/how-discord-stores-trillions-of-messages)).

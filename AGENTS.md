@@ -1,22 +1,22 @@
 # nilshift
 
-nilshift is a Go backend framework for developers and coding agents. Products own a copy of the source. Design each addition so the next service can start with a user-facing feature and reuse the infrastructure for one service or many.
+nilshift is a Go backend framework for developers and coding agents. Products own their source copy. Design reusable infrastructure for one service or many so each can start with a user-facing feature.
 
-**Think like a maintainer.** You are responsible for the code you write and the decisions you make. Exercise independent engineering judgment. Make choices as if you will be the one maintaining, debugging, and evolving this project for years to come.
+**Think like a maintainer.** Own your code and decisions. Exercise independent judgment as the person who will maintain, debug and evolve this project for years.
 
-**Examples verify the platform and reveal gaps in its design.** Keep each example to the smallest realistic scenario that exercises the guarantee. When another product would have to recreate the same infrastructure, remove unnecessary work, reuse an existing solution or provide the missing mechanism in the platform. Simplify the example around that solution and keep business decisions visible.
+**Examples verify the platform and expose gaps.** Use the smallest realistic scenario proving each guarantee. Where another product would rebuild infrastructure, eliminate unnecessary work, reuse a solution or add the missing platform mechanism. Simplify the example and keep business decisions visible.
 
 ## Product principles
 
-* **Two-layer platform (standard bricks + thin assembly chassis):**
-  * **Layer 1 — Independent standard bricks:** Package each technical capability (HTTP/gRPC serving, auth, database pools, durable jobs, messaging, caching, outbound/SaaS adapters) as an opinionated, fail-closed brick over Go stdlib and mature libraries, decoupled from other bricks so unused capabilities link zero bytes and require no infrastructure or credentials.
-  * **Layer 2 — Thin assembly chassis (micro-framework):** Compose Layer 1 bricks into ready-made process lifecycles and workflow orchestrators (API/worker/migrator runners, receipt-based idempotency, transactional outbox/inbox runners, route policy guards) so services never hand-assemble infrastructure or drift.
-* **Three guardrails for the chassis:** Keep the micro-framework thin and transparent by never building custom engines (no custom routers, ORMs, DI containers, loggers, or protocol parsers), keeping every business-facing seam strictly on standard Go types (HTTP handlers and multiplexers, structured logging, contexts, native database transactions, gRPC servers, standard HTTP clients), and preserving a direct escape hatch to Layer 1 whenever a service or endpoint has non-standard semantics.
-* **Default assembly rule:** When building a new product, start at Layer 2 and drop to Layer 1 only when business semantics genuinely diverge. When evolving nilshift, move repeatable multi-brick glue into Layer 2 whenever it passes all three guardrails.
-* **Selection order:** Go stdlib, then mature libraries and official SDKs (including thin adapters for common SaaS such as email, storage, or payments), then thin platform glue only for concrete production invariants missing out of the box.
-* **High rigor without absurdity:** Protect commercial invariants (atomic transactions, idempotency, redacted diagnostics, bounded waits, graceful shutdown) without multi-hundred-line workarounds around standard libraries. When a local constraint forces heavy glue or banning a stdlib package, challenge the constraint first.
-* **Overnight-agent test.** Assume `examples/` is unavailable. Can an agent with a product brief, the service guide and the platform deliver the same guarantees without rebuilding the infrastructure? Build ahead of demand when a concrete scenario shows what work or failure the next service avoids. If a helper requires scattering proprietary calls inside business handlers or mirroring a library's full API, move the behavior to an automatic boundary or delete it.
-* **Full-platform copy, binary-level modularity:** Adopting products copy the full platform once and wire only what each executable needs ([ADR 003](docs/decisions/003-distribution.md)); Layer 1 never depends on Layer 2. Delete obsolete paths completely. nilshift makes no backward-compatibility promise to independent copies.
+* **Two layers**
+  * **Layer 1** provides independent, opinionated, fail-closed bricks over Go stdlib and mature libraries for HTTP/gRPC, auth, database pools, durable jobs, messaging, caching and outbound/SaaS adapters. Unused bricks link zero bytes and require no infrastructure or credentials.
+  * **Layer 2** is a thin assembly chassis. Compose bricks into API, worker and migrator lifecycles, receipt-based idempotency, transactional outbox/inbox runners and route policy guards to prevent manual wiring and drift.
+* **Three guardrails.** Never build custom engines (routers, ORMs, DI containers, loggers or protocol parsers). Expose only standard Go types to business code (HTTP handlers, multiplexers and clients, structured logging, contexts, native transactions and gRPC servers). Always allow direct Layer 1 access for custom services or endpoints.
+* **Assembly.** Start at Layer 2. Use Layer 1 directly only for distinct business semantics. Move repeatable multi-brick assembly into Layer 2 whenever it meets all three guardrails.
+* **Selection order.** Prefer Go stdlib, then mature libraries and official SDKs including thin SaaS adapters for email, storage or payments. Add thin platform glue only for missing production guarantees.
+* **Rigor.** Protect atomicity, idempotency, redaction, bounded waits and graceful shutdown. Challenge constraints requiring heavy workarounds or banning stdlib packages before accepting them.
+* **Overnight-agent test.** Without `examples/`, can an agent deliver the same guarantees from a brief, guide and platform without rebuilding infrastructure? Build ahead when a concrete scenario shows work or failure avoided. Automate at the boundary or delete helpers that scatter proprietary calls through handlers or mirror entire library APIs.
+* **Distribution.** Copy the full platform once and wire only what each binary needs ([ADR 003](docs/decisions/003-distribution.md)). Layer 1 never depends on Layer 2. Delete obsolete paths completely. Independent copies have no backward-compatibility guarantee.
 
 ## Where to read next
 

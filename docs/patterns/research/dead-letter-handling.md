@@ -4,7 +4,7 @@
 
 Architectural study · 2026-12-16
 
-**The subscription owner stays accountable for unfinished work until it proves the outcome or an authorized disposition.** Diverting failures unblocks healthy traffic, yet creates a second delivery problem: recovering work pre-expiry without repeating effects or breaking order.
+**Subscription owners remain accountable until they prove an outcome or authorized disposition.** Diverting failures frees healthy traffic. Recover diverted work before expiry without duplicating effects or breaking order.
 
 ## Foundations and ownership model
 
@@ -19,7 +19,9 @@ Architectural study · 2026-12-16
 | Offline dependency at final attempt | Transfer unresolved case + history; exhaustion proves neither bad input nor zero effect. |
 | Worker crash on final attempt pre-record | Error handler never runs; independent observer locates broker/authoritative copy and reconciles pre-expiry even without alerts. |
 
-**Missing receipt & invariant:** Sending movement 41 to quarantine without a reply hides two histories: (1) write failed—releasing source loses the last copy (retain, retry, slow intake); (2) write committed, reply lost (or crash post-confirm pre-ACK)—lookup/repeat under same case ID so redelivery finds the open case or result. On source expiry, use self-contained quarantine copies (sequence pointers break); if both are gone, reconcile warehouse vs ledger and log irrecoverable gaps (expiry never authorizes skipping). **Invariant:** until resolution, preserve `>= 1` durable discoverable recovery path + 1 accountable owner; commit case + source advance together in one store, or confirm destination first and tolerate overlap across stores (same on redrive—submission ≠ execution).
+Without a quarantine reply for movement 41, releasing the source risks losing the last copy. Retain it, retry and slow intake. If capture committed before reply loss or a pre-ACK crash, lookup or retry with the same case ID finds the existing case or result. After source expiry only self-contained copies work. If both copies vanish, reconcile warehouse and ledger and record irrecoverable gaps. Expiry never permits skipping.
+
+**Keep one owner and `>= 1` discoverable durable recovery path** until resolution. Commit case and source advance together or confirm destination first and tolerate cross-store overlap. Redrive submission alone cannot prove execution.
 
 ## Broker contracts
 
@@ -50,7 +52,12 @@ On unreadable keys, pause the smallest enclosing boundary across reassignment; o
 Additive updates need duplicate memory ([Hohpe & Woolf, Idempotent Receiver](https://www.enterpriseintegrationpatterns.com/patterns/messaging/IdempotentReceiver.html); durable receipts in [`request-idempotency.md`](request-idempotency.md)).
 
 * **Three deadlines:** **Capture** (`12:00` expiry − `11:58` retry end → `<= 2 min` to discover/fetch/save; eviction shrinks it; pointers depend on source); **Resolution** (self-contained copies last only while evidence/keys survive; escalate pre-expiry); **Duplicate protection** (5-day case outlives 1-day receipts; retain memory across max replay/restore, else block auto-run and reconcile).
-* **Six recovery steps:** (1) **Claim** with subscription, source pos, tenant, event ID/ver, orig time, failure class, attempts, deadlines, single active owner; (2) **Protect** raw bytes/attributes encrypted with separated audited inspect/replay/discard roles, propagated deletes, opaque alert refs ([OWASP Logging](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude); [SQS SSE](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-server-side-encryption.html): unencrypted source message can stay unencrypted in encrypted DLQ); (3) **Resolve uncertainty** under same subscriber+event ID checking immutable bytes and serializing commits (investigate conflicting bytes; quantity edits need linked correction); (4) **Check external effects**—outbox ≠ supplier execution, query ref and retry only inside dedup guarantee or proven non-execution ([`request-idempotency.md`](request-idempotency.md)); (5) **Test repair small**—recheck auth/predecessors, target affected subscriber via normal checks (keep app ID past transport dedup), cap to spare capacity, count redrives across transport IDs, halt on recurrence/budget (archive ≠ closure); (6) **Verify & close** with outcome, who/why/when, dependent reconciliation, and unblocked successors.
+* **Claim** under one active owner. Record subscription, source position, tenant, event ID/version, original time, failure class, attempts and deadlines.
+* **Protect** bytes and attributes with encryption, separate audited inspection, replay and discard roles, propagated deletion and opaque alerts ([OWASP Logging](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude)). Unencrypted messages may remain so in encrypted DLQs ([SQS SSE](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-server-side-encryption.html)).
+* **Resolve** by subscriber and event ID. Check immutable bytes, serialize commits, investigate conflicts and link quantity corrections.
+* **Verify** supplier execution by reference. Outbox records alone cannot prove it. Retry only within dedup guarantees or after proven non-execution ([`request-idempotency.md`](request-idempotency.md)).
+* **Test small.** Recheck authorization and predecessors through normal subscriber checks. Preserve application IDs beyond transport dedup. Count redrives across transport IDs, use spare capacity and stop on recurrence or budget exhaustion.
+* **Close** after recording outcome, reviewer, reason and time, reconciling dependencies and unblocking successors. Archival alone cannot close cases.
 
 ## Production evidence
 
@@ -70,4 +77,4 @@ Silent expiry loss and post-redrive duplicate purchases are contract/model deriv
 
 Progress requires a reachable owner, repair/disposition path, and resolution rate `> failure rate`. Watch first-attempt failures, capture time left, oldest open case, and last contiguous success/partition—DLQ arrivals warn too late ([Yanacek](https://aws.amazon.com/builders-library/avoiding-insurmountable-queue-backlogs/)), and mass redrive recreates retry storms ([`retry-with-backoff.md`](retry-with-backoff.md) / [SRE ch. 22](https://sre.google/sre-book/addressing-cascading-failures/)).
 
-**Keep it simple:** Bounded retries for rollbackable faults; pause in place when all successors depend on the event and retention covers repair; in-transaction review flag inside one store; rebuild disposable projections from authoritative history. Separate quarantine pays off only when work matters, evidence survives, and unrelated work can proceed safely.
+Bound retries for reversible faults. Pause dependent successors when retention covers repair. Use transactional review flags within one store. Rebuild disposable views from authoritative history. Separate quarantine only when work matters, evidence survives and unrelated work can continue safely.

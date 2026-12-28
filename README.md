@@ -4,15 +4,15 @@
 
 # Your first commit should be a feature
 
-nilshift is a Go backend framework for developers and coding agents. Copy the platform into your product once, then use ordinary Go imports to choose what each service needs. You own the source and can change any layer.
+nilshift is a Go backend framework for developers and coding agents. Copy it once, own the source and import only what each service needs. You can change any layer.
 
 [Create a repository](https://github.com/Dankosik/nilshift/generate) · [Build a service](docs/building-a-service.md) · [Explore the architecture](docs/architecture/README.md) · [Read the vision](docs/vision.md)
 
 ## Start with a feature
 
-Suppose a team admin can invite a colleague. You decide who can send an invitation, when it expires, and what a retry should return. nilshift provides the HTTP boundary, identity checks, PostgreSQL transactions, and durable jobs. You can save the invitation and queue the email in the same transaction, without running a message broker.
+For team invitations, you decide who can invite colleagues, when invitations expire and what retries return. nilshift handles HTTP, identity checks, PostgreSQL transactions and durable jobs. Save the invitation and queue its email atomically without a broker.
 
-Start with [one shared copy of the platform](docs/decisions/003-distribution.md) under your own Go module path. Give your coding agent the [assembly guide](docs/building-a-service.md) and a brief that describes the first user action, permissions, and expected behavior if the response is lost.
+Put [one shared copy of the platform](docs/decisions/003-distribution.md) under your Go module path. Give your coding agent the [assembly guide](docs/building-a-service.md) and describe the first user action, permissions and recovery after a lost reply.
 
 | What you need | What to use |
 | --- | --- |
@@ -23,15 +23,15 @@ Start with [one shared copy of the platform](docs/decisions/003-distribution.md)
 
 ## How the framework fits together
 
-Start with the **assembly layer** for common workflows. It connects the standard components and handles recurring work such as startup, readiness, and shutdown. When an endpoint needs different behavior, use the **individual components** directly. Both paths keep your handlers, contexts, transactions, and clients familiar to Go developers.
+Start with the **assembly layer** for common workflows, startup, readiness and shutdown. Use **individual components** directly for custom endpoints. Both use standard Go handlers, contexts, transactions and clients.
 
-The source lives in `internal/platform`. The services in `examples` and the suites in `tests` verify how the components work together. Use `build` and `deploy` for container builds, provisioning, diagnostics, and observability.
+The platform lives in `internal/platform`. Services in `examples` and suites in `tests` verify integration. Use `build` and `deploy` for containers, provisioning, diagnostics and observability.
 
 ## Verify the checkout
 
-With the repository toolchain installed, run `just check` for the Docker-free checks. Run `just test-integration` with Docker available to exercise the backend against disposable dependencies.
+Install the repository toolchain. Run `just check` without Docker or `just test-integration` with Docker and disposable dependencies.
 
-If you use mise shims, run integration checks with `mise exec -- just test-integration` or `mise exec -- just test-integration-shard examples-other`. This puts the project’s pinned tools on PATH before fixtures start isolated processes outside the checkout.
+With mise shims, use `mise exec -- just test-integration` or `mise exec -- just test-integration-shard examples-other` so isolated processes outside the checkout inherit pinned tools on PATH.
 
 ## Further reading
 

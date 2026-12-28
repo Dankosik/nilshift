@@ -2,13 +2,12 @@
 
 ## Decision
 
-Build every Go executable in the repository—or in an adopting product—through a single multi-stage Dockerfile parameterized by the target main package.
+Use one multi-stage Dockerfile per product for all APIs, workers and migrators. Select the target main package at build time.
 
-* **Hardened static runtime:** Match the builder toolchain to the module Go version, verify dependencies before offline compilation, disable CGO, run as an unprivileged non-root user, and expose the compiled binary directly as the entrypoint with empty default command arguments so callers pass explicit flags at launch.
-* **Externalized runtime inputs:** Keep configuration files, TLS certificates, secrets, and test fixtures outside the build context and container image; mount them read-only at runtime. Embed versioned SQL migrations and schema verification checks into the migrator executable at build time as part of the release code so migrations travel with the binary they match.
-* **One Dockerfile per product:** Adopting products carry the same parameterized Dockerfile across APIs, workers, and migrators without maintaining per-service container definitions.
+* Match Go to the module, verify dependencies before offline compilation and disable CGO. Run unprivileged and non-root with the binary as entrypoint and no default arguments.
+* Exclude configuration, TLS certificates, secrets and fixtures from build context and images. Mount them read-only at runtime. Embed versioned SQL migrations and schema checks in the matching migrator at build time.
 
 ## Consequences
 
-* Launching any container requires explicit runtime flags and mounts rather than hidden defaults baked into images.
+* Supply explicit flags and mounts at launch.
 * nilshift builds and smoke-tests representative commands. Image registries, SBOM generation, vulnerability scanning, cryptographic signing, third-party license notices, and deployment rollouts remain the adopting product's and infrastructure owner's responsibility ([ADR 007](007-release.md)).

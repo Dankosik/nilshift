@@ -2,11 +2,11 @@
 
 Architectural study · 16 December 2026 · [Pattern catalog](../README.md)
 
-**A retry helps when repeating is safe and another attempt reaches spare capacity in time; it prolongs outages when extra work keeps queues longer than caller timeouts post-fault.** Both happen when one recovered reply delays peers. Measure recovery by **timely goodput** (distinct ops/s delivering useful results pre-deadline); track accepted-write outcomes separately.
+**Retry only when safe and spare capacity is reachable in time.** One recovered reply can delay peers. Retries prolong outages if queues outlast caller timeouts after recovery. Measure timely goodput (distinct useful completions/s before deadline) separately from accepted-write outcomes.
 
 ## Reservation flow and four decisions
 
-Path: `Client fleet → Gateway → Orders (pending K) → Inventory (atomic stock + result K)`. Orders saves K’s outcome for local replay. Under partial failure, silence cannot distinguish unsent, queued, running, or committed work; independent layer timeouts spawn fresh branches unless repeats join pending work; pre-admission refusals prove nothing about earlier attempts, and recognized duplicates still spend receive/auth/lookup capacity.
+`Client fleet → Gateway → Orders (pending K) → Inventory (atomic stock + result K)`. Orders saves outcomes for local replay. Silence can mean unsent, queued, running or committed. Independent timeouts multiply attempts unless retries join pending work. Admission refusals cannot settle earlier attempts. Even duplicates consume receive, authentication and lookup capacity.
 
 Apply across **all attempts** for K (see [request idempotency](request-idempotency.md) for Birrell & Nelson RPC uncertainty, Saltzer/Reed/Clark E2E duplicate suppression, Featonby idempotent APIs, key binding, retention, external side effects):
 
@@ -93,6 +93,6 @@ Selected for mechanism comparison ([Huang et al. §2 Table 1](https://www.usenix
 1. **Count ops & attempts separately:** Cohort by original arrival time through deadline (track post-deadline separately): downstream attempts/op, 1st-attempt success, timely retry recovery, unresolved writes (dividing current attempts by current fresh arrivals misassigns old retries).
 2. **Locate bottleneck:** Post-recovery, check per-partition queue age, refusal cost, work past caller expiry, pending retry timers, waves spaced by `timeout + wait`; flat fresh + rising attempts + falling goodput confirms amplification.
 3. **Test hypothesis:** Controlled replay holding fresh load, mix, fault constant—compare suppressed, bounded, unchanged retries on queue age + timely goodput recovery (growing queue with fewer retries → missing capacity/excess `F`; falling goodput on empty queue → retries rescued work).
-4. **Restore in stages:** Reserve reconciliation/repair capacity, cancel safe expired work, count deferred backlog in returning load, ramp while backlog shrinks and timely completions hold, revert last step if queue age/timeouts climb.
+4. **Restore gradually.** Reserve repair and reconciliation capacity. Cancel safe expired work. Count returning backlog. Ramp while queues shrink and timely completions hold. Revert on rising age or timeouts.
 
-**Simplicity & measurement checklist:** One-attempt budget → single call + surface outcome/uncertainty. Rare independent losses + headroom → one owner + small cap + deadline; add shared budgets when collective retries block recovery, durable deferral only if delay is acceptable and pending work has an owner. Measure partial-failure headroom, late-work/refusal costs, alternate-target health odds, and authority idempotency retention (incidents give neither universal thresholds nor timeliness guarantees).
+With one attempt, surface the result or uncertainty. For rare independent losses with headroom, use one owner, low cap and deadline. Share budgets when collective retries impede recovery. Defer durably only with tolerable delay and an owner. Measure partial-failure headroom, late work, refusal costs, alternate health and authoritative dedup retention. Incidents supply no universal thresholds or timing guarantees.
