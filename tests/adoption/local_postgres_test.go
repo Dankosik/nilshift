@@ -20,5 +20,6 @@ func TestLocalPostgresAdoption(t *testing.T) {
 	rewriteProduct(t, dir)
 	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./studio"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/studio", Test: "TestLocalDatabase"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/studio", Test: "TestLocalDatabase/membership"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/studio", Test: "TestLocalDatabase/mail"})
 }

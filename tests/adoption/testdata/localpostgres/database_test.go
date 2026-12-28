@@ -8,12 +8,44 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 )
+
+func testMembership(t *testing.T, app *pgxpool.Pool, control *pgx.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	const join = "INSERT INTO app.members (id) VALUES (7)"
+	const revoke = "DELETE FROM app.members WHERE id = 7"
+	if _, err := control.Exec(ctx, join); err != nil {
+		t.Fatal(err)
+	}
+	deny(t, app, revoke)
+	deny(t, app, "UPDATE app.members SET id = 8 WHERE id = 7")
+	deny(t, app, "TRUNCATE app.members")
+	const register = "INSERT INTO app.devices (id) SELECT $1 WHERE EXISTS (SELECT FROM app.members WHERE id = $2)"
+	if tag, err := app.Exec(ctx, register, 42, 7); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("member registration: %v, %v", tag, err)
+	}
+	if _, err := control.Exec(ctx, revoke); err != nil {
+		t.Fatal(err)
+	}
+	deny(t, app, join)
+	if tag, err := app.Exec(ctx, register, 43, 7); err != nil || tag.RowsAffected() != 0 {
+		t.Fatalf("registration after revocation: %v, %v", tag, err)
+	}
+	var ok bool
+	if err := control.QueryRow(ctx, `SELECT session_user = 'studio_migrator' AND current_user = session_user
+		AND NOT EXISTS (SELECT FROM app.members)
+		AND (SELECT array_agg(id) FROM app.devices) = ARRAY[42]::bigint[]`).Scan(&ok); err != nil || !ok {
+		t.Fatalf("unexpected role, membership or registered devices: %v", err)
+	}
+}
 
 func TestLocalDatabase(t *testing.T) {
 	db := postgrestest.Start(t, "./cmd/migrate")
@@ -24,8 +56,13 @@ func TestLocalDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer app.Close()
-	if _, err := app.Exec(ctx, "INSERT INTO app.devices VALUES (42)"); err != nil {
-		t.Fatal(err)
+	var control *pgx.Conn
+	t.Run("membership", func(t *testing.T) {
+		control = db.MigratorConn(t)
+		testMembership(t, app, control)
+	})
+	if control != nil && !control.IsClosed() {
+		t.Fatal("migrator connection outlived its test")
 	}
 	var other postgres.Config
 	t.Run("mail", func(t *testing.T) {
