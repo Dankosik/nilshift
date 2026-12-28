@@ -191,6 +191,11 @@ func TestObservePreservesDeadlineAndOuterReference(t *testing.T) {
 }
 
 func TestChecksRejectNilPool(t *testing.T) {
+	product := func(context.Context) error { return nil }
+	checks := command.WithReceipts(postgres.Observer{}, postgres.Checks{Schema: product, Access: product})
+	if !errors.Is(checks.Startup(t.Context()), postgres.ErrTarget) || checks.Ready(t.Context()) {
+		t.Fatal("product checks hid the missing receipt pool")
+	}
 	if err := command.CheckSchema(t.Context(), nil); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("CheckSchema(nil) = %v, want ErrTarget", err)
 	}

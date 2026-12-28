@@ -58,33 +58,24 @@ const invitationSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 			SELECT FROM required WHERE rel = attrelid AND col = attname AND kind = atttypid
 		)`
 
-func (inv Invitations) CheckSchema(ctx context.Context) error {
-	start := time.Now()
-	err := postgres.CheckAccess(ctx, inv.DB, invitationSchemaSQL)
-	if err == nil {
-		err = command.CheckSchema(ctx, inv.DB)
-	}
-	return inv.observeSchema(ctx, "schema", start, err)
+func (inv Invitations) Checks() postgres.Checks {
+	return command.WithReceipts(inv.observer(), postgres.Checks{Schema: inv.checkSchema, Access: inv.checkStoreAccess})
 }
 
-func (inv Invitations) observeSchema(ctx context.Context, phase string, start time.Time, err error) error {
-	return postgres.RequiredAccessError(ctx, inv.observer().Observe(ctx, phase, start, err))
+func (inv Invitations) checkSchema(ctx context.Context) error {
+	return postgres.CheckAccess(ctx, inv.DB, invitationSchemaSQL)
 }
 
-func (inv Invitations) CheckStoreAccess(ctx context.Context) error {
-	start := time.Now()
+func (inv Invitations) checkStoreAccess(ctx context.Context) error {
 	err := postgres.CheckAccess(ctx, inv.DB, `SELECT has_column_privilege('app.invitations', 'id', 'INSERT')
 		AND has_column_privilege('app.invitations', 'team_id', 'INSERT')
 		AND has_column_privilege('app.invitations', 'created_by', 'INSERT')
 		AND has_column_privilege('app.invitations', 'email', 'INSERT')`)
-	if err == nil {
-		err = CheckMembership(ctx, inv.DB)
+	if err != nil {
+		return err
 	}
-	if err == nil {
-		err = CheckInvitations(ctx, inv.DB)
+	if err := CheckMembership(ctx, inv.DB); err != nil {
+		return err
 	}
-	if err == nil {
-		err = command.CheckAccess(ctx, inv.DB)
-	}
-	return inv.observer().Observe(ctx, "ready", start, err)
+	return CheckInvitations(ctx, inv.DB)
 }

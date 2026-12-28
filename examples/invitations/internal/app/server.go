@@ -96,7 +96,7 @@ func mount(profile svc.Profile, registerResend func(*svc.ServiceContext) web.Rou
 		if err != nil {
 			return bearerapi.API{}, configerr.ErrAssembly
 		}
-		checks := bearerapi.API{Routes: []web.Routes{handler.Routes(service)}, Schema: inv.CheckSchema, Access: inv.CheckStoreAccess}
+		checks := bearerapi.API{Routes: []web.Routes{handler.Routes(service)}, Checks: inv.Checks()}
 		if registerResend != nil {
 			checks.Schema = inv.CheckSchemaWithResend
 			if err := extra.Require(inv.CheckResendAccess); err != nil {

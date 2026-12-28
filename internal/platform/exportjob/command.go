@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -47,11 +48,17 @@ func AttachCommand[T any](life *proc.Scope, db postgres.Operation, c Command[T])
 	if err != nil {
 		return nil, err
 	}
+	checks := command.WithReceipts(postgres.Observer{Pool: db.Pool}, postgres.Checks{})
+	var started atomic.Bool
 	if err := life.Require(func(ctx context.Context) error {
-		if err := command.CheckAccess(ctx, db.Pool); err != nil {
-			return postgres.RequiredAccessError(ctx, err)
+		if started.Load() {
+			return checks.Access(ctx)
 		}
-		return postgres.RequiredAccessError(ctx, command.CheckSchema(ctx, db.Pool))
+		if err := checks.Startup(ctx); err != nil {
+			return err
+		}
+		started.Store(true)
+		return nil
 	}); err != nil {
 		return nil, err
 	}

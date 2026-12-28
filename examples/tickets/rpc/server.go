@@ -16,6 +16,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/pgrpc"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/strict"
 )
@@ -45,13 +46,14 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, tic
 	if err != nil {
 		return nil, err
 	}
+	checks := command.WithReceipts(postgres.Observer{Pool: tickets.Pool}, postgres.Checks{Access: tickets.CheckReassignmentAccess})
 	check := func(ctx context.Context) error {
 		if err := guard.Ready(ctx); err != nil {
 			return err
 		}
-		return tickets.CheckReassignmentAccess(ctx)
+		return checks.Access(ctx)
 	}
-	if err := command.CheckSchema(ctx, tickets.Pool); err != nil {
+	if err := checks.Schema(ctx); err != nil {
 		return nil, err
 	}
 	if err := check(ctx); err != nil {

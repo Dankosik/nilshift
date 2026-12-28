@@ -9,7 +9,6 @@ import (
 
 	"example.com/backend/examples/tickets/internal/api"
 	"example.com/backend/examples/tickets/internal/export"
-	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
 )
@@ -40,9 +39,6 @@ const (
 )
 
 func (s Service) CheckSchema(ctx context.Context) error {
-	if err := command.CheckSchema(ctx, s.Pool); err != nil {
-		return err
-	}
 	if _, err := s.Pool.Exec(ctx, metadataSQL+" LIMIT 0", nil, nil, nil); err != nil {
 		return err
 	}
@@ -71,22 +67,14 @@ const reassignmentAccess = `SELECT has_table_privilege('app.ticket_users', 'SELE
 		                       'new_assignee_id','intermediary_peer','intermediary_client_id']) col)`
 
 func (s Service) CheckAccess(ctx context.Context) error {
-	return s.checkAccess(ctx, reassignmentAccess+`
-		AND has_table_privilege('app.export_runs', 'SELECT')
+	return postgres.CheckAccess(ctx, s.Pool, reassignmentAccess+`
 		AND has_table_privilege('app.ticket_assignment_change','SELECT')
 		AND (SELECT bool_and(has_column_privilege('app.ticket_members',col,'SELECT'))
 		     FROM unnest(ARRAY['can_export','can_view','can_view_history']) col)`)
 }
 
 func (s Service) CheckReassignmentAccess(ctx context.Context) error {
-	return s.checkAccess(ctx, reassignmentAccess)
-}
-
-func (s Service) checkAccess(ctx context.Context, query string) error {
-	if err := postgres.CheckAccess(ctx, s.Pool, query); err != nil {
-		return err
-	}
-	return command.CheckAccess(ctx, s.Pool)
+	return postgres.CheckAccess(ctx, s.Pool, reassignmentAccess)
 }
 
 type Permission uint8

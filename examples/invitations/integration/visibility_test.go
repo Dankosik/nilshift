@@ -53,7 +53,7 @@ func TestInvitationVisibilityAfterAdmission(t *testing.T) {
 	exec(`INSERT INTO app.invitation_accounts (issuer,subject,account_id)
 		VALUES ($1,'author',$2)`, provider.Issuer, actor.PrincipalID)
 	inv := svc.Invitations{DB: db.App}
-	check(t, inv.CheckStoreAccess(ctx))
+	check(t, inv.Checks().Access(ctx))
 	service, err := newServiceContext(4096, trust, profile, actor.TenantID, inv)
 	if err != nil {
 		t.Fatal(err)

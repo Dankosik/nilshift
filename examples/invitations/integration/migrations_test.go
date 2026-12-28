@@ -119,11 +119,11 @@ func TestInvitationHistory(t *testing.T) {
 		site := newSite(t)
 		inv := svc.Invitations{DB: site.App}
 		site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN response_version TYPE integer")
-		if err := inv.CheckSchema(t.Context()); !errors.Is(err, postgres.ErrTarget) {
+		if err := inv.Checks().Schema(t.Context()); !errors.Is(err, postgres.ErrTarget) {
 			t.Fatalf("schema with an integer receipt version: got %v, want target rejection", err)
 		}
 		site.exec(t, "ALTER TABLE app.request_receipt ALTER COLUMN response_version TYPE bigint")
-		check(t, inv.CheckSchema(t.Context()))
+		check(t, inv.Checks().Schema(t.Context()))
 	})
 	t.Run("receipt conflict target", func(t *testing.T) {
 		site := newSite(t)
@@ -143,10 +143,10 @@ func TestInvitationHistory(t *testing.T) {
 		db := startDB(t)
 		migrateInvitations(t, db.Cluster, 0)
 		service := svc.Invitations{DB: db.App}
-		check(t, service.CheckSchema(t.Context()))
+		check(t, service.Checks().Schema(t.Context()))
 		_, err := db.Admin.Exec(t.Context(), "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT")
 		check(t, err)
-		if !errors.Is(service.CheckSchema(t.Context()), postgres.ErrTarget) {
+		if !errors.Is(service.Checks().Schema(t.Context()), postgres.ErrTarget) {
 			t.Fatal("startup accepted an unusable receipt timestamp")
 		}
 	})

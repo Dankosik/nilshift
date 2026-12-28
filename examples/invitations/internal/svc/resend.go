@@ -97,7 +97,7 @@ const resendSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 		)`
 
 func (inv Invitations) CheckSchemaWithResend(ctx context.Context) error {
-	if err := inv.CheckSchema(ctx); err != nil {
+	if err := inv.Checks().Schema(ctx); err != nil {
 		return err
 	}
 	start := time.Now()
@@ -105,7 +105,7 @@ func (inv Invitations) CheckSchemaWithResend(ctx context.Context) error {
 	if err == nil {
 		_, err = inv.DB.Exec(ctx, "EXPLAIN "+claimResendSQL, nil)
 	}
-	return inv.observeSchema(ctx, "resend_schema", start, err)
+	return postgres.RequiredAccessError(ctx, inv.observer().Observe(ctx, "resend_schema", start, err))
 }
 
 func (inv Invitations) CheckResendAccess(ctx context.Context) error {
