@@ -128,21 +128,21 @@ func TestEffectivePullBudget(t *testing.T) {
 	spec := func(budget time.Duration) ConsumerSpec {
 		return ConsumerSpec{HandlerBudget: budget}
 	}
-	if !validLimits(cfg, spec(time.Second)) || validLimits(cfg, spec(time.Second+1)) || validLimits(cfg, spec(0)) {
+	if checkLimits(cfg, spec(time.Second)) != nil || checkLimits(cfg, spec(time.Second+1)) == nil || checkLimits(cfg, spec(0)) == nil {
 		t.Fatal("attempt does not fit the acknowledgement window")
 	}
 
 	cfg.MaxDeliver = 1
-	if validLimits(cfg, spec(time.Second)) {
+	if checkLimits(cfg, spec(time.Second)) == nil {
 		t.Fatal("backoff exceeds delivery attempts")
 	}
 	cfg.MaxDeliver = 3
 	cfg.BackOff[1] = time.Millisecond
-	if validLimits(cfg, spec(time.Second)) {
+	if checkLimits(cfg, spec(time.Second)) == nil {
 		t.Fatal("later attempt could expire during processing")
 	}
 	cfg.BackOff[0] = time.Second / 2
-	if validLimits(cfg, spec(time.Millisecond)) {
+	if checkLimits(cfg, spec(time.Millisecond)) == nil {
 		t.Fatal("acknowledgement window and backoff disagree")
 	}
 }
@@ -248,6 +248,12 @@ func TestBindValidation(t *testing.T) {
 			cfg.MaxAckPending = 16
 			cfg.MaxRequestMaxBytes = 1 << 20
 		}},
+		{"valid_boundary_limits", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) {
+			cfg.MaxDeliver = 1
+			cfg.BackOff = nil
+			cfg.MaxRequestMaxBytes = 0
+			cfg.MaxRequestExpires = PullExpiry
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := baseSpec()
@@ -265,30 +271,32 @@ func TestBindValidation(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name   string
-		modify func(*ConsumerSpec, *js.ConsumerConfig)
+		name       string
+		wantField  string
+		wantReason string
+		modify     func(*ConsumerSpec, *js.ConsumerConfig)
 	}{
-		{"durable_mismatch", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.Durable = "OTHER" }},
-		{"memory_storage", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MemoryStorage = true }},
-		{"empty_spec_subject", func(spec *ConsumerSpec, cfg *js.ConsumerConfig) { spec.Subject = ""; cfg.FilterSubject = "" }},
-		{"filter_subject_mismatch", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.FilterSubject = "orders.other.v1" }},
-		{"filter_subjects_non_empty", func(spec *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.FilterSubjects = []string{spec.Subject} }},
-		{"ack_policy_none", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.AckPolicy = js.AckNonePolicy }},
-		{"ack_policy_all", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.AckPolicy = js.AckAllPolicy }},
-		{"deliver_policy_new", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.DeliverPolicy = js.DeliverNewPolicy }},
-		{"headers_only", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.HeadersOnly = true }},
-		{"inactive_threshold_set", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.InactiveThreshold = time.Minute }},
-		{"zero_handler_budget", func(spec *ConsumerSpec, _ *js.ConsumerConfig) { spec.HandlerBudget = 0 }},
-		{"negative_handler_budget", func(spec *ConsumerSpec, _ *js.ConsumerConfig) { spec.HandlerBudget = -time.Second }},
-		{"max_deliver_zero", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxDeliver = 0; cfg.BackOff = nil }},
-		{"backoff_exceeds_max_deliver", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxDeliver = 1 }},
-		{"max_request_bytes_negative", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestMaxBytes = -1 }},
-		{"max_request_expires_below_1s", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestExpires = 500 * time.Millisecond }},
-		{"ack_wait_differs_from_first_backoff", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.AckWait = 2 * time.Second }},
-		{"backoff_entry_below_budget", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) {
+		{"durable_mismatch", "Durable", "conflict", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.Durable = "OTHER" }},
+		{"memory_storage", "MemoryStorage", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MemoryStorage = true }},
+		{"empty_spec_subject", "FilterSubject", "conflict", func(spec *ConsumerSpec, cfg *js.ConsumerConfig) { spec.Subject = ""; cfg.FilterSubject = "" }},
+		{"filter_subject_mismatch", "FilterSubject", "conflict", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.FilterSubject = "orders.other.v1" }},
+		{"filter_subjects_non_empty", "FilterSubject", "conflict", func(spec *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.FilterSubjects = []string{spec.Subject} }},
+		{"ack_policy_none", "AckPolicy", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.AckPolicy = js.AckNonePolicy }},
+		{"ack_policy_all", "AckPolicy", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.AckPolicy = js.AckAllPolicy }},
+		{"deliver_policy_new", "DeliverPolicy", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.DeliverPolicy = js.DeliverNewPolicy }},
+		{"headers_only", "HeadersOnly", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.HeadersOnly = true }},
+		{"inactive_threshold_set", "InactiveThreshold", "unsupported", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.InactiveThreshold = time.Minute }},
+		{"zero_handler_budget", "HandlerBudget", "out_of_range", func(spec *ConsumerSpec, _ *js.ConsumerConfig) { spec.HandlerBudget = 0 }},
+		{"negative_handler_budget", "HandlerBudget", "out_of_range", func(spec *ConsumerSpec, _ *js.ConsumerConfig) { spec.HandlerBudget = -time.Second }},
+		{"max_deliver_zero", "MaxDeliver", "out_of_range", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxDeliver = 0; cfg.BackOff = nil }},
+		{"backoff_exceeds_max_deliver", "BackOff", "conflict", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxDeliver = 1 }},
+		{"max_request_bytes_negative", "MaxRequestMaxBytes", "out_of_range", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestMaxBytes = -1 }},
+		{"max_request_expires_below_1s", "MaxRequestExpires", "out_of_range", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.MaxRequestExpires = 500 * time.Millisecond }},
+		{"ack_wait_differs_from_first_backoff", "BackOff", "conflict", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) { cfg.AckWait = 2 * time.Second }},
+		{"backoff_entry_below_budget", "BackOff", "out_of_range", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) {
 			cfg.BackOff = []time.Duration{time.Second, time.Second - time.Millisecond}
 		}},
-		{"ack_wait_below_budget_without_backoff", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) {
+		{"ack_wait_below_budget_without_backoff", "AckWait", "out_of_range", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) {
 			cfg.BackOff = nil
 			cfg.AckWait = time.Second - time.Millisecond
 		}},
@@ -302,6 +310,8 @@ func TestBindValidation(t *testing.T) {
 			}}}
 			if _, err := c.Bind(t.Context(), spec); !errors.Is(err, ErrConsumer) {
 				t.Fatalf("Bind(%s) = %v, want ErrConsumer", tc.name, err)
+			} else if detail, ok := configerr.Details(err); !ok || detail.Component != "jetstream" || detail.Field != tc.wantField || detail.Reason != tc.wantReason {
+				t.Fatalf("Bind(%s) diagnostic = (%+v, %t), want jetstream/%s/%s", tc.name, detail, ok, tc.wantField, tc.wantReason)
 			}
 		})
 	}

@@ -7,6 +7,10 @@ AND NOT has_table_privilege('attachments_app', 'app.attachment_upload', 'DELETE,
 AND NOT has_table_privilege('attachments_worker', 'app.attachment_upload', 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
 AND NOT has_any_column_privilege('attachments_worker', 'app.attachment_upload', 'REFERENCES')
 AND to_regclass('app.cleanup_due') IS NOT NULL
+AND has_table_privilege('attachments_worker', 'app.file_cleanup', 'SELECT')
+AND has_column_privilege('attachments_worker', 'app.file_cleanup', 'next_cleanup_at', 'UPDATE')
+AND NOT has_column_privilege('attachments_worker', 'app.file_cleanup', 'object_key', 'UPDATE')
+AND NOT has_table_privilege('attachments_worker', 'app.file_cleanup', 'DELETE,INSERT')
 AND EXISTS (
     SELECT FROM pg_catalog.pg_trigger
     WHERE tgrelid = 'app.attachment_upload'::regclass AND tgname = 'upload_transition' AND tgenabled = 'O'

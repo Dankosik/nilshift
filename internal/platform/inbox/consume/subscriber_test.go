@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -70,7 +71,7 @@ func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 	}}
 	unlimited := &js.ConsumerInfo{Config: valid.Config}
 	unlimited.Config.MaxDeliver = -1
-	apply := Handler{apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
+	apply := Handler{consumer: "orders.created", apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
 	subscriber := &Subscriber{pool: &pgxpool.Pool{}}
 
 	for _, tc := range []struct {
@@ -80,6 +81,7 @@ func TestSubscriberUsesValidatedConsumerInfo(t *testing.T) {
 		{nil, apply},
 		{&Subscriber{}, apply},
 		{subscriber, Handler{}},
+		{subscriber, Handler{consumer: "other", apply: apply.apply}},
 	} {
 		consumer := &cachedConsumer{info: valid}
 		err := tc.sub.Run(ctx, consumer, "orders.created", "g1", tc.apply)
@@ -167,7 +169,7 @@ func TestSubscriberClassifiesPullFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			consumer := &stagedConsumer{info: info, iter: tc.iter, err: tc.err}
-			apply := Handler{apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error {
+			apply := Handler{consumer: "orders.created", apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error {
 				t.Fatal("pull failure reached the delivery handler")
 				return nil
 			}}
@@ -213,25 +215,79 @@ func TestIncompleteHandlerCannotConsume(t *testing.T) {
 	}
 	for _, h := range []Handler{
 		{},
-		Handle(nil, effect), Handle(decode, nil),
-		Handle(decode, effect).WithRedriveCheck(nil),
+		Handle("c", nil, effect), Handle("c", decode, nil),
+		Handle(" ", decode, effect), HandleVerified("c", decode, effect, nil),
 	} {
-		if err := Process(t.Context(), &pgxpool.Pool{}, Delivery{Final: true}, h); !errors.Is(err, configerr.ErrAssembly) {
+		if err := Process(t.Context(), &pgxpool.Pool{}, Delivery{LogicalConsumer: "c", Final: true}, h); !errors.Is(err, configerr.ErrAssembly) {
 			t.Fatalf("incomplete handler = %v, want assembly failure before database access", err)
 		}
 		if err := h.ApplyTx(t.Context(), nil, Delivery{}); !errors.Is(err, configerr.ErrAssembly) {
 			t.Fatalf("incomplete handler in transaction = %v", err)
 		}
 	}
-	if err := Handle(decode, effect).ApplyTx(t.Context(), nil, Delivery{}); !errors.Is(err, ErrAccess) {
+	if err := Handle("c", decode, effect).ApplyTx(t.Context(), nil, Delivery{LogicalConsumer: "c"}); !errors.Is(err, ErrAccess) {
 		t.Fatalf("missing transaction = %v, want ErrAccess", err)
+	}
+	for _, name := range []string{"c ", "other"} {
+		h := Handle("c ", decode, effect)
+		if name == "other" {
+			h = Handle("c", decode, effect)
+		}
+		d := Delivery{LogicalConsumer: name, Final: true}
+		if err := Process(t.Context(), nil, d, h); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("direct delivery to %q: %v", name, err)
+		}
+		if err := h.ApplyTx(t.Context(), nil, d); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("ApplyTx to %q: %v", name, err)
+		}
+		if _, err := h.CaptureMissing(t.Context(), nil, d); !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("capture for %q: %v", name, err)
+		}
+	}
+
+	subject := event.Subject("orders.created.v1")
+	validMsg, err := subject.Encode(uuid.NewV7().String(), "order-1", 1, time.Now().UTC(), []byte("ok"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherMsg, err := event.Subject("orders.other.v1").Encode(uuid.NewV7().String(), "order-1", 1, time.Now().UTC(), []byte("ok"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	strictHandler := Handle("c", func(m event.Message) (event.Identity, []byte, error) {
+		return subject.Decode(m)
+	}, func(context.Context, pgx.Tx, Delivery, event.Identity, []byte) error {
+		t.Fatal("CaptureMissing reached effect")
+		return nil
+	})
+	for _, tc := range []struct {
+		name string
+		h    Handler
+		msg  event.Message
+		want error
+	}{
+		{"invalid_envelope", strictHandler, event.Message{Subject: string(subject), Data: []byte("bad")}, ErrInvalid},
+		{"unsupported_subject", strictHandler, otherMsg, ErrIncompatible},
+		{"substituted_identity", Handle("c", func(m event.Message) (event.Identity, []byte, error) {
+			id, payload, err := subject.Decode(m)
+			id.Digest = [32]byte{}
+			return id, payload, err
+		}, func(context.Context, pgx.Tx, Delivery, event.Identity, []byte) error { return nil }), validMsg, ErrConflict},
+		{"valid_reaches_db_check", strictHandler, validMsg, ErrAccess},
+	} {
+		t.Run("capture_missing/"+tc.name, func(t *testing.T) {
+			d := Delivery{LogicalConsumer: "c", Stream: "ORDERS", Generation: "g1", Sequence: 1, Message: tc.msg}
+			if id, err := tc.h.CaptureMissing(t.Context(), nil, d); id != uuid.Nil() || !errors.Is(err, tc.want) {
+				t.Fatalf("CaptureMissing(%s) = (%v, %v), want (nil, %v)", tc.name, id, err, tc.want)
+			}
+		})
 	}
 }
 
 func TestProcessAndTransactFailClosedOnNilDependencies(t *testing.T) {
-	noopApply := Handler{apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
+	noopApply := Handler{consumer: "orders.created", apply: func(context.Context, pgx.Tx, Delivery, *event.Identity) error { return nil }}
 	noopWork := func(pgx.Tx) error { return nil }
-	finalDelivery := Delivery{Final: true}
+	finalDelivery := Delivery{LogicalConsumer: "orders.created", Final: true}
 
 	if err := Process(t.Context(), &pgxpool.Pool{}, finalDelivery, Handler{}); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatalf("Process(nil apply) = %v, want configerr.ErrAssembly", err)

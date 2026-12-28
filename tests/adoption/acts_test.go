@@ -33,17 +33,21 @@ func TestSignedActAdoption(t *testing.T) {
 	deps := strings.Fields(run(t, dir, "go", "list", "-mod=readonly", "-deps", "./internal/platform/fileflow"))
 	adoptiontest.Paths(deps).Reject(t, "github.com/riverqueue/", "github.com/jackc/pgx/", "github.com/nats-io/")
 	db := pgtest.StartFrom(t, dir)
-	db.Prepare(t, "workshop", "app")
+	db.Prepare(t, "workshop", "app,worker")
 	ctx := t.Context()
 	migrator, err := pgx.Connect(ctx, db.DSN("workshop_migrator"))
 	check(t, err)
 	defer func() { check(t, migrator.Close(ctx)) }()
 	_, err = migrator.Exec(ctx, `
  CREATE TABLE app.act (
-    object_key text PRIMARY KEY, signed boolean NOT NULL, employee text NOT NULL, visible boolean NOT NULL
+    object_key text PRIMARY KEY, signed boolean NOT NULL, employee text NOT NULL, visible boolean NOT NULL,
+    next_cleanup_at timestamptz, CHECK (next_cleanup_at IS NULL OR NOT signed)
  );
- INSERT INTO app.act VALUES ('attachments/acts/1',false,'sam',true);
- GRANT SELECT, UPDATE(signed) ON app.act TO workshop_app;`)
+ INSERT INTO app.act VALUES ('attachments/acts/1',false,'sam',true,NULL), ('attachments/acts/abandoned',false,'sam',false,NULL);
+ CREATE VIEW app.file_cleanup WITH (security_invoker=true) AS
+ SELECT object_key,next_cleanup_at FROM app.act WHERE next_cleanup_at IS NOT NULL WITH LOCAL CHECK OPTION;
+ GRANT SELECT, UPDATE(signed) ON app.act TO workshop_app;
+ GRANT SELECT, UPDATE(next_cleanup_at) ON app.act,app.file_cleanup TO workshop_worker;`)
 	check(t, err)
 	bucket := seaweed.Start(t)
 	var lost, revoked atomic.Bool
@@ -69,8 +73,10 @@ func TestSignedActAdoption(t *testing.T) {
 		return s3store.Config{Endpoint: endpoint, CAFile: ca, AccessKeyIDFile: path + ".access", SecretAccessKeyFile: path + ".secret", Bucket: seaweed.Bucket, Region: seaweed.Region, RequestTimeoutMillis: 1500}
 	}
 	cfg := map[string]any{
-		"API": config("api", bucket.API.AccessKeyID, bucket.API.SecretAccessKey, api.Endpoint, api.CAFile),
-		"App": db.Config("workshop_app"),
+		"API":    config("api", bucket.API.AccessKeyID, bucket.API.SecretAccessKey, api.Endpoint, api.CAFile),
+		"App":    db.Config("workshop_app"),
+		"Worker": db.Config("workshop_worker"),
+		"Delete": config("worker", bucket.Worker.AccessKeyID, bucket.Worker.SecretAccessKey, bucket.Endpoint, bucket.CAFile),
 	}
 	for _, restart := range []bool{false, true} {
 		cfg["Restart"] = restart
@@ -81,7 +87,9 @@ func TestSignedActAdoption(t *testing.T) {
 		if !lost.Load() || !revoked.Load() {
 			t.Fatal("missing lost PUT or in-flight revocation")
 		}
-		_, err = migrator.Exec(ctx, "UPDATE app.act SET visible=true")
+		_, err = migrator.Exec(ctx, "UPDATE app.act SET visible=true WHERE signed")
+		check(t, err)
+		_, err = migrator.Exec(ctx, "UPDATE app.act SET next_cleanup_at=now() WHERE next_cleanup_at IS NOT NULL")
 		check(t, err)
 	}
 }

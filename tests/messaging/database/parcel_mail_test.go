@@ -136,7 +136,7 @@ func TestParcelMailOwnership(t *testing.T) {
 		pool := openPool(t, cluster, "dispatch_worker")
 		admin := connect(t, cluster.AdminDSN("dispatch"))
 		binding := event.Subject("parcel.issued.v1")
-		deliveries, err := inboxmail.New(func(msg event.Message) (event.Identity, time.Time, error) {
+		deliveries, err := inboxmail.New("dispatch", func(msg event.Message) (event.Identity, time.Time, error) {
 			id, req, err := binding.DecodeProto[pb.GetShipmentRequest](msg)
 			if err != nil || id.Entity != parcel || req.GetId() != parcel {
 				return event.Identity{}, time.Time{}, event.ErrInvalid

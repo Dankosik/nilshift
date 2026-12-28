@@ -509,13 +509,8 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 			LogicalConsumer: mailsub.LogicalConsumer, Stream: contract.Stream, Generation: "g1", Sequence: seq1,
 			Message: retainedInvitation(t, s.invAdmin, inv1, evt1, raw1), Final: true,
 		}
-		check(t, inbox.Transact(ctx, s.mailWorkerPool, func(tx pgx.Tx) error {
-			return inbox.CaptureTx(ctx, tx, d1, inbox.Missing)
-		}))
-		var case1 uuid.UUID
-		check(t, s.mailAdmin.QueryRow(ctx, `SELECT quarantine_id FROM app.inbox_quarantine
-			WHERE logical_consumer=$1 AND stream_generation='g1' AND stream_sequence=$2`,
-			mailsub.LogicalConsumer, seq1).Scan(&case1))
+		case1, err := deliveries.Handler().CaptureMissing(ctx, s.mailWorkerPool, d1)
+		check(t, err)
 
 		callsBefore := s.mailSrv.callsTotal()
 		check(t, inbox.Redrive(ctx, s.mailWorkerPool, case1, deliveries.Handler()))
