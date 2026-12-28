@@ -23,6 +23,7 @@ func TestMuseumAdoption(t *testing.T) {
 	for _, name := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "deploy/reader.sql", "deploy/valkey.conf", "dev/generate/bearer.tmpl"} {
 		write(t, dir+"/"+name, read(t, root+"/"+name))
 	}
+	write(t, dir+"/editor/api/oapi-codegen.yaml", read(t, root+"/dev/generate/bearer.yaml"))
 	rewriteProductModule(t, dir, "example.org/museum")
 	for _, service := range []string{"editor", "display"} {
 		check(t, os.MkdirAll(dir+"/"+service+"/internal/api", 0o755))

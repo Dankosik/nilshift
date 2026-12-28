@@ -190,9 +190,9 @@ func TestShipmentOwner(t *testing.T) {
 	open := func(target string) string {
 		endpoint := address(t)
 		server := bearerhttp.Config{
-			Server: service.Server{ListenOn: endpoint, TimeoutMillis: 2500, MaxConcurrent: 4, MaxBytes: 4096, ShutdownWaitMillis: 6000},
-			TLS:    web.TLS{CertFile: cfg.TLS.CertFile, KeyFile: cfg.TLS.KeyFile},
-			Trust:  cfg.Trust, Profile: identity.Profile{ClientID: "customer", Audience: clientID},
+			ListenOn: endpoint, TimeoutMillis: 2500, MaxConcurrent: 4, MaxBytes: 4096, ShutdownWaitMillis: 6000,
+			TLS:      web.TLS{CertFile: cfg.TLS.CertFile, KeyFile: cfg.TLS.KeyFile},
+			Identity: identity.BearerConfig{TrustSource: cfg.Trust, Profile: identity.Profile{ClientID: "customer", Audience: clientID}},
 		}
 		exchange := delegatedportal.ExchangeConfig{ClientID: clientID, ClientSecretFile: secretFile, Timeout: time.Second, MaxBytes: 8192}
 		ownerEndpoint := delegatedportal.Endpoint{Name: "shipments", Audience: audience, TLS: peertest.TLSFiles(dir, peerName), ServerName: "server.test", Peer: rpcclient.Target{Target: target, TimeoutMillis: 1800}}

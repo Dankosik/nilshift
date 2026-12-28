@@ -30,13 +30,12 @@ type server struct {
 	maxBytes      int64
 }
 
-func routes(target *unary.Target[invitationsv1.InvitationsServiceClient], maxBytes int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
+func routes(target *unary.Target[invitationsv1.InvitationsServiceClient], maxBytes int64) web.Routes {
 	s := server{target: target, maxBytes: min(maxBytes, 4096), reads: unary.Policy(access.GetInvitation), writes: unary.Policy(access.CreateInvitation, access.GetInvitation)}
-	routes := api.ServerInterfaceWrapper{Handler: &s, ErrorHandlerFunc: web.BindingError}
-	return routes.Register, map[string]web.RoutePolicy{
+	return web.Routes{Register: api.Register(&s), Policies: map[string]web.RoutePolicy{
 		api.OperationCreateInvitation: s.writes.Route(),
 		api.OperationGetInvitation:    s.reads.Route(),
-	}
+	}}
 }
 
 func (s *server) CreateInvitation(w http.ResponseWriter, r *http.Request, p api.CreateInvitationParams) {

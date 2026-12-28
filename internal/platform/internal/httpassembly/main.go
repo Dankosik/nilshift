@@ -12,7 +12,7 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-func Local[C any](name, defaultFile string, run func(context.Context, C) error) {
+func Command[C any](name, defaultFile string, run func(context.Context, C) error) {
 	service.RunConfigured(name, defaultFile, run, func(err error) {
 		fmt.Fprintln(os.Stderr, name, Failure(err))
 	})
@@ -35,6 +35,12 @@ func Failure(err error) string {
 }
 
 func StartupCause(err error) (string, bool) {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "startup_canceled", true
+	case errors.Is(err, context.DeadlineExceeded):
+		return "startup_timeout", true
+	}
 	if diagnostic, ok := configerr.Diagnostic(err); ok {
 		return diagnostic, true
 	}

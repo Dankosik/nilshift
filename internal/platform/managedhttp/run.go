@@ -29,7 +29,7 @@ type Settings interface {
 type Mount[C Settings] func(*http.ServeMux, C, *proc.Scope) error
 
 func MainLocal[C Settings](name, file string, mount Mount[C]) {
-	httpassembly.Local(name, file, func(ctx context.Context, c C) error {
+	httpassembly.Command(name, file, func(ctx context.Context, c C) error {
 		return local(ctx, name, c, mount)
 	})
 }

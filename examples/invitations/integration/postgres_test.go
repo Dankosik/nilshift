@@ -29,6 +29,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -223,10 +224,12 @@ func (s *invitationsDBSuite) expectTimeout(t *testing.T, budget time.Duration) {
 	initial := s.site.countNow(t)
 	s.trace.reset()
 	create := http.NewServeMux()
-	handler.Mount(create, &svc.ServiceContext{
+	if err := web.Protect(create, nil, handler.Routes(&svc.ServiceContext{
 		MaxBytes: 4096, Create: s.inv.Create,
 		Authorize: func(context.Context, svc.Action) (svc.Actor, error) { return s.actor, nil },
-	})
+	})); err != nil {
+		t.Fatal(err)
+	}
 	parent, stop := context.WithTimeout(ctx, budget)
 	defer stop()
 	req := httptest.NewRequestWithContext(parent, "POST", "/v1/invitations", strings.NewReader(`{"email":"guest@example.test"}`))

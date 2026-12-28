@@ -33,30 +33,23 @@ func main() {
 }
 
 type editor struct {
-	policy web.ActorPolicy[identity.Access]
+	policy *web.ActorPolicy[identity.Access]
 	limit  int64
 	db     postgres.Operation
 	notify func(context.Context, pgx.Tx, notice) error
 }
 
-func mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, life *proc.Scope) (bearerapi.Checks, error) {
+func mount(pool *pgxpool.Pool, c bearerapi.Config, life *proc.Scope) (bearerapi.API, error) {
 	notify, err := mailjob.Attach(life, pool, func(n notice, now time.Time) mailenqueue.Spec {
 		return mailenqueue.Spec{DeliveryKey: "rename:" + n.change, SourceKind: "exhibition", SourceID: n.exhibition, TemplateName: "renamed", TemplateVersion: 1, SendBy: now.Add(15 * time.Minute)}
 	})
 	if err != nil {
-		return bearerapi.Checks{}, err
+		return bearerapi.API{}, err
 	}
 	h := &editor{limit: c.MaxBytes, db: writes.Operation(postgres.Observer{Pool: pool, Message: "museum rename"}), notify: notify}
-	h.policy = web.ActorPolicy[identity.Access]{Scopes: []string{scope}, Problem: problem, Authorize: func(ctx context.Context) (identity.Access, error) {
-		actor, ok := identity.Caller(ctx)
-		if !ok || !actor.HasScope(scope) {
-			return identity.Access{}, denied
-		}
-		return actor, nil
-	}}
-	routes := api.ServerInterfaceWrapper{Handler: h, ErrorHandlerFunc: web.BindingError}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()})
-	return bearerapi.Checks{
+	h.policy = identity.AccessPolicy(problem, scope)
+	routes := web.Routes{Register: api.Register(h), Policies: map[string]web.RoutePolicy{api.OperationRename: h.policy.Route(), api.OperationCurrent: h.policy.Route()}}
+	return bearerapi.API{Routes: []web.Routes{routes},
 		Schema: func(ctx context.Context) error { return idempotency.CheckLookupAccess(ctx, pool) },
 		Access: func(ctx context.Context) error {
 			return postgres.CheckAccess(ctx, pool, `SELECT
@@ -104,7 +97,7 @@ func (h *editor) Current(w http.ResponseWriter, r *http.Request, id, locale stri
 }
 
 func (h *editor) Rename(w http.ResponseWriter, r *http.Request, id, locale string, p api.RenameParams) {
-	httpcommand.RunJSON(&h.policy, w, r, p.IdempotencyKey, h.limit,
+	httpcommand.RunJSON(h.policy, w, r, p.IdempotencyKey, h.limit,
 		func(ctx context.Context, actor identity.Access, key string, body api.Title) (saved, error) {
 			if r.URL.RawQuery != "" || r.URL.ForceQuery {
 				return saved{}, web.StatusError(http.StatusBadRequest)

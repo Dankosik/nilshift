@@ -9,6 +9,18 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
+type BearerConfig struct {
+	TrustSource `yaml:",inline"`
+	Profile     `yaml:",inline"`
+}
+
+func (c BearerConfig) Validate() error {
+	if err := c.TrustSource.Validate(); err != nil {
+		return err
+	}
+	return c.Profile.Validate()
+}
+
 type Profile struct {
 	ClientID string `yaml:"ClientID"`
 	Audience string `yaml:"Audience"`

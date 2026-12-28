@@ -55,22 +55,24 @@ func TestRunJSON(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			mux := http.NewServeMux()
 
-			defer func() {
-				if recover() == nil {
-					t.Fatal("registration accepted an incomplete policy")
-				}
-				if _, pattern := mux.Handler(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/write", nil)); pattern != "" {
-					t.Fatalf("registered refused pattern %s", pattern)
-				}
-			}()
-			web.MustProtect(mux, func(register web.RegisterRoute) { register("POST /write", "write", write.Scopes, next) }, map[string]web.RoutePolicy{"write": incomplete.Route()})
+			err := web.Protect(mux, nil, web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("POST /write", "write", write.Scopes, next)
+			}, Policies: map[string]web.RoutePolicy{"write": incomplete.Route()}})
+			if err == nil {
+				t.Fatal("registration accepted an incomplete policy")
+			}
+			if _, pattern := mux.Handler(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/write", nil)); pattern != "" {
+				t.Fatalf("registered refused pattern %s", pattern)
+			}
 		})
 	}
 	mux := http.NewServeMux()
-	web.MustProtect(mux, func(register web.RegisterRoute) {
+	if err := web.Protect(mux, nil, web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("POST /write", "write", write.Scopes, next)
 		register("POST /other", "other", write.Scopes, next)
-	}, map[string]web.RoutePolicy{"write": write.Route(), "other": other.Route()})
+	}, Policies: map[string]web.RoutePolicy{"write": write.Route(), "other": other.Route()}}); err != nil {
+		t.Fatal(err)
+	}
 	mux.HandleFunc("POST /missing", next)
 	for _, tc := range []struct {
 		path string
@@ -104,7 +106,7 @@ func TestBodylessCommand(t *testing.T) {
 	}
 	const key = "30000000-0000-4000-8000-0000000000ab"
 	mux := http.NewServeMux()
-	web.MustProtect(mux, func(handle web.RegisterRoute) {
+	if err := web.Protect(mux, nil, web.Routes{Register: func(handle web.RegisterRoute, _ web.BindingErrorHandler) {
 		handle("POST /action", "action", policy.Scopes, func(w http.ResponseWriter, r *http.Request) {
 			httpcommand.RunNoBody(&policy, w, r, r.Header.Get("Idempotency-Key"), func(_ context.Context, actor int, id string) (string, error) {
 				calls++
@@ -122,7 +124,9 @@ func TestBodylessCommand(t *testing.T) {
 				w.WriteHeader(http.StatusAccepted)
 			})
 		})
-	}, map[string]web.RoutePolicy{"action": policy.Route()})
+	}, Policies: map[string]web.RoutePolicy{"action": policy.Route()}}); err != nil {
+		t.Fatal(err)
+	}
 	quoted := "\"" + strings.ToUpper(key) + "\""
 	for _, tc := range []struct {
 		query, body, raw string

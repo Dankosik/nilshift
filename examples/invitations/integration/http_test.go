@@ -45,7 +45,9 @@ func mountInvitations(t *testing.T, svcCtx *svc.ServiceContext, ready func(conte
 	t.Helper()
 	cfg := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", MaxConcurrent: 2, MaxBytes: svcCtx.MaxBytes, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
-	handler.Mount(mux, svcCtx)
+	if err := web.Protect(mux, nil, handler.Routes(svcCtx)); err != nil {
+		t.Fatal(err)
+	}
 	server, err := web.New(web.LocalServer(cfg), mux, web.WithReady(ready))
 	check(t, err)
 	s := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -302,7 +302,13 @@ const (
 	OperationGetReservation    = "getReservation"
 )
 
-func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
-	handle("POST /v1/reservations", OperationCreateReservation, []string{"booking.read", "booking.write"}, w.CreateReservation)
-	handle("GET /v1/reservations/{id}", OperationGetReservation, []string{"booking.read"}, w.GetReservation)
+func Register(handler ServerInterface) func(func(string, string, []string, http.HandlerFunc), func(http.ResponseWriter, *http.Request, error)) {
+	if handler == nil {
+		return nil
+	}
+	return func(handle func(string, string, []string, http.HandlerFunc), bindingError func(http.ResponseWriter, *http.Request, error)) {
+		w := ServerInterfaceWrapper{Handler: handler, ErrorHandlerFunc: bindingError}
+		handle("POST /v1/reservations", OperationCreateReservation, []string{"booking.read", "booking.write"}, w.CreateReservation)
+		handle("GET /v1/reservations/{id}", OperationGetReservation, []string{"booking.read"}, w.GetReservation)
+	}
 }

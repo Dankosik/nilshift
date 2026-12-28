@@ -54,7 +54,7 @@ Use a separate operator pool for deletion. [Preview](operations/README.md#retent
 2. **Define storage and privileges.** For durable state, supply service-owned schemas, expand-first migrations and least-privilege grants ([ADR 011](decisions/011-postgres.md)). When the application queues mail, use the local mail migration profile to install River and verify both roles. The worker can complete deliveries. A subscriber that creates deliveries needs a different profile.
 3. **Choose a process runner.** The runner owns strict configuration loading, redacted diagnostics and signal handling ([ADR 012](decisions/012-runtime.md)).
    * For loopback HTTP, supply the service name, default configuration path and route registration. Handlers receive the configured limits. Choose the managed local runner when routes share resources such as an outbound client. Neither profile requires a database or identity provider.
-   * For a Bearer API, configure the issuer, trust roots, client and audience. Choose a service-wide scope only when every operation needs it. Bind each generated operation to a Bearer route policy with the contract scopes and a function that resolves the verified caller's product permissions. The policy checks the scopes before calling that function. Keep resource and tenant checks with the data owner.
+   * For a [Bearer API](#protect-an-api-with-bearer-tokens), choose the managed HTTPS process or its PostgreSQL counterpart. Both own identity trust and register the protected operations you return.
    * For a PostgreSQL-backed API, validate product settings and mount routes using the application pool. Supply a startup schema check and a storage access check that runs at startup and on every readiness probe. The runner owns identity trust. As you acquire each extra resource, register its cleanup immediately, then its access check. This lets the runner unwind even a partially built service.
    * For a [portal](architecture/delegated-portals.md), publish a contract containing only the selected operations. Use a protected HTTP process with managed peer connections. An owner that serves only RPC checks the permissions of those methods. A dedicated source can run with [read access to a single projection](operations/reader.md).
    * For a public HTTPS endpoint or a local API backed by PostgreSQL, choose the application or reader role explicitly. Return the access check for the operations this service needs when mounting its routes. The runner checks it before listening and again on readiness. HTTPS alone provides transport protection. Choose the authenticated profile for routes requiring a verified identity.
@@ -73,6 +73,18 @@ The standard runners coordinate startup and shutdown. When supplying your own li
 
 * **Worker startup.** Signal a successful start synchronously, exactly once, before waiting for the worker to stop. This ends the startup budget and determines how the runner reports cleanup failures. If startup fails, return the error without signalling success.
 * **RPC shutdown.** The server delivers the drain notification synchronously, even when startup aborts. Record the absolute shutdown deadline, signal dependent work to stop and return immediately. Wait for that work outside the callback. Calling back into server shutdown or waiting in the callback prevents the server from finishing the transition.
+
+### Protect an API with Bearer tokens
+
+Start with the provider's [access token profile](decisions/004-contracts.md). Configure one HTTPS issuer, explicit system roots or a private CA bundle, the client that obtains the token and the API's audience. Check a real access token from the intended client during integration. Browser login tokens and opaque tokens cannot stand in for it. The process owns discovery, [signing key rotation](operations/README.md) and readiness. A warm replica can remain ready while its cached keys are usable.
+
+Copy the Bearer generator profile and its template together. Install the profile as the standard generator configuration beside the service contract. Adjust the relative template path for nested services. Give each operation a unique identifier and an explicit `bearerAuth` requirement with nonempty scopes under an OpenID Connect or OAuth scheme. Regenerate the standard HTTP bindings.
+
+Return the generated registration and the matching policies for each document. Keep owner-only extensions separate from the contract a portal publishes. The process checks every operation against its policy and applies all required scopes before product authorization and parameter binding. On a PostgreSQL-backed Bearer API, a service-wide scope adds a check before routing, including for unknown paths.
+
+Use the verified caller directly when the data owner can check the issuer and subject in the query. Resolve a product actor when the operation needs an account or membership first. Keep current tenant and resource checks with the data owner, including on replay. Test the mounted operation with an allowed caller, a token missing one scope and a caller from another tenant.
+
+Keep signed notifications on a distinct path of a PostgreSQL-backed Bearer API. Supply a handler that verifies the provider signature before accepting the event. The process reserves that exact path outside Bearer authentication.
 
 ### Sign in with a browser session
 

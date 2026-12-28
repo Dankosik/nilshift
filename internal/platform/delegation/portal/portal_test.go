@@ -2,7 +2,6 @@ package portal_test
 
 import (
 	"encoding/json/v2"
-	"encoding/pem"
 	"errors"
 	"net/http"
 	"os"
@@ -27,10 +26,6 @@ import (
 func TestPortalRequiresTokenEndpointBeforePeerHealth(t *testing.T) {
 	iss := bearertest.NewIssuer(t)
 	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test")
-	ca := dir + "/issuer.pem"
-	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: iss.Certificate().Raw}), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	secret := dir + "/secret"
 	if err := os.WriteFile(secret, []byte("portal-secret"), 0o600); err != nil {
 		t.Fatal(err)
@@ -38,17 +33,16 @@ func TestPortalRequiresTokenEndpointBeforePeerHealth(t *testing.T) {
 	p := portal.Portal[grpc.ClientConnInterface]{
 		ServiceName: "portal", StartupTimeout: 5 * time.Second, Writes: budget.DefaultWrite(),
 		NewClient: func(conn grpc.ClientConnInterface) grpc.ClientConnInterface { return conn },
-		Routes: func(*unary.Target[grpc.ClientConnInterface], int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
-			return func(register web.RegisterRoute) {
+		Routes: func(*unary.Target[grpc.ClientConnInterface], int64) web.Routes {
+			return web.Routes{Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 				register("GET /items", "list", []string{"read"}, func(http.ResponseWriter, *http.Request) { t.Error("served before readiness") })
-			}, map[string]web.RoutePolicy{"list": unary.Policy("read").Route()}
+			}, Policies: map[string]web.RoutePolicy{"list": unary.Policy("read").Route()}}
 		},
 	}
 	cfg := bearerhttp.Config{
-		Server:  service.Server{ListenOn: "127.0.0.2:8080", TimeoutMillis: 4000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 8000},
-		TLS:     web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"},
-		Trust:   identity.TrustSource{Issuer: iss.URL, CAFile: ca},
-		Profile: identity.Profile{ClientID: "web", Audience: "portal"},
+		ListenOn: "127.0.0.2:8080", TimeoutMillis: 4000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 8000,
+		TLS:      web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"},
+		Identity: identity.BearerConfig{TrustSource: iss.TrustSource(t), Profile: identity.Profile{ClientID: "web", Audience: "portal"}},
 	}
 	exchange := portal.ExchangeConfig{
 		ClientID: "portal", ClientSecretFile: secret, Timeout: time.Second, MaxBytes: 4096,
@@ -76,14 +70,14 @@ func TestPortalEnforcesOwnerBudgetBeforeReadingCredentials(t *testing.T) {
 	p := portal.Portal[grpc.ClientConnInterface]{
 		Writes:    writes,
 		NewClient: func(conn grpc.ClientConnInterface) grpc.ClientConnInterface { return conn },
-		Routes: func(*unary.Target[grpc.ClientConnInterface], int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
+		Routes: func(*unary.Target[grpc.ClientConnInterface], int64) web.Routes {
 			t.Fatal("mounted without exchange credentials")
-			return nil, nil
+			return web.Routes{}
 		},
 	}
-	cfg := bearerhttp.Config{Server: service.Server{
+	cfg := bearerhttp.Config{
 		ListenOn: "127.0.0.1:8443", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000,
-	}}
+	}
 	for _, tc := range []struct {
 		http, rpc int64
 		field     string
@@ -96,14 +90,14 @@ func TestPortalEnforcesOwnerBudgetBeforeReadingCredentials(t *testing.T) {
 		{1000, 951, "TimeoutMillis", configerr.OutOfRange},
 	} {
 		c := cfg
-		c.Server.TimeoutMillis = tc.http
+		c.TimeoutMillis = tc.http
 		endpoint := portal.Endpoint{Peer: service.Peer{Target: "127.0.0.1:8444", TimeoutMillis: tc.rpc}}
 		err := p.Run(t.Context(), c, portal.ExchangeConfig{}, endpoint)
 		if detail, ok := configerr.Details(err); !ok || detail.Field != tc.field || detail.Reason != string(tc.reason) {
 			t.Fatalf("HTTP %dms, RPC %dms: %v, want %s %s", tc.http, tc.rpc, err, tc.field, tc.reason)
 		}
 	}
-	cfg.Server.MaxConcurrent = 0
+	cfg.MaxConcurrent = 0
 	endpoint := portal.Endpoint{Peer: service.Peer{Target: "127.0.0.1:8444", TimeoutMillis: 901}}
 	if detail, ok := configerr.Details(p.Run(t.Context(), cfg, portal.ExchangeConfig{}, endpoint)); !ok || detail.Field != "MaxConcurrent" {
 		t.Fatalf("invalid server reached credentials: %+v", detail)

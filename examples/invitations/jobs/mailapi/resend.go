@@ -19,15 +19,11 @@ func Mount() bearerapi.Mount[app.MailConfig] {
 	return app.MountWithMail(producer.Attach, registerResend)
 }
 
-func registerResend(mux *http.ServeMux, service *svc.ServiceContext) {
+func registerResend(service *svc.ServiceContext) web.Routes {
 	policy := handler.Policy(service, svc.ResendInvitation)
-	routes := api.ServerInterfaceWrapper{
-		Handler:          server{service, policy},
-		ErrorHandlerFunc: web.BindingError,
-	}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+	return web.Routes{Register: api.Register(server{service, policy}), Policies: map[string]web.RoutePolicy{
 		api.OperationResendInvitation: policy.Route(),
-	})
+	}}
 }
 
 type server struct {

@@ -41,10 +41,10 @@ type server struct {
 	current, history      *web.ActorPolicy[caller]
 }
 
-func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, life *proc.Scope) (bearerapi.Checks, error) {
+func Mount(pool *pgxpool.Pool, cfg Config, life *proc.Scope) (bearerapi.API, error) {
 	submit, err := exportjob.Attach(life, pool, export.Profile())
 	if err != nil {
-		return bearerapi.Checks{}, err
+		return bearerapi.API{}, err
 	}
 	service := svc.Service{Pool: pool, Submit: submit, Accepting: cfg.Accepting}
 	policy := func(permission svc.Permission, scopes ...string) *web.ActorPolicy[caller] {
@@ -62,16 +62,15 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, cfg Config, life *proc.Scope)
 		current:  policy(svc.CanView, "tickets.read"),
 		history:  policy(svc.CanViewHistory, "tickets.history.read"),
 	}
-	routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+	routes := web.Routes{Register: api.Register(s), Policies: map[string]web.RoutePolicy{
 		api.OperationGetTicket:            s.current.Route(),
 		api.OperationGetAssignmentHistory: s.history.Route(),
 		api.OperationReassignTicket:       s.reassign.Route(),
 		api.OperationStartTicketExport:    s.start.Route(),
 		api.OperationGetTicketExport:      s.read.Route(),
 		api.OperationDownloadTicketExport: s.download.Route(),
-	})
-	return bearerapi.Checks{Schema: service.CheckSchema, Access: service.CheckAccess}, nil
+	}}
+	return bearerapi.API{Routes: []web.Routes{routes}, Schema: service.CheckSchema, Access: service.CheckAccess}, nil
 }
 
 func positiveInt64(raw string) (int64, error) {

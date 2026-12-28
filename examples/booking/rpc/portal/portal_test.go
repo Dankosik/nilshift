@@ -28,7 +28,6 @@ import (
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
@@ -85,9 +84,9 @@ func TestBookingPortalValidation(t *testing.T) {
 	serverTLS := web.TLS{CertFile: tlsFiles.CertFile, KeyFile: tlsFiles.KeyFile}
 	profile := bookingportal.Profile()
 	cfg := bearerhttp.Config{
-		Server:  service.Server{ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000},
-		TLS:     serverTLS,
-		Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
+		ListenOn: "127.0.0.1:8444", TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 5000,
+		TLS:      serverTLS,
+		Identity: identity.BearerConfig{Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"}},
 	}
 	endpoint := delegatedportal.Endpoint{
 		Name: "booking", ServerName: "server.test", TLS: peertest.TLSFiles(dir, "portal.test"),
@@ -95,7 +94,7 @@ func TestBookingPortalValidation(t *testing.T) {
 	}
 	dest := unary.Destination{
 		ServerName: endpoint.ServerName, TLS: endpoint.TLS, Peer: endpoint.Peer,
-		Caller: rpcclient.Caller{ListenOn: cfg.Server.ListenOn, TimeoutMillis: cfg.Server.TimeoutMillis, MaxBytes: cfg.Server.MaxBytes},
+		Caller: rpcclient.Caller{ListenOn: cfg.ListenOn, TimeoutMillis: cfg.TimeoutMillis, MaxBytes: cfg.MaxBytes},
 	}
 	var (
 		rpcErr     error
@@ -130,7 +129,7 @@ func TestBookingPortalValidation(t *testing.T) {
 	defer conn.Close()
 	for _, tc := range []struct{ incoming, rpc int64 }{{650, 601}, {2000, 600}, {1000, 951}} {
 		invalid, peer := cfg, endpoint
-		invalid.Server.TimeoutMillis = tc.incoming
+		invalid.TimeoutMillis = tc.incoming
 		peer.Peer.TimeoutMillis = tc.rpc
 		err := profile.Run(t.Context(), invalid, delegatedportal.ExchangeConfig{}, peer)
 		if detail, ok := configerr.Details(err); !ok || detail.Field != "TimeoutMillis" {
@@ -138,7 +137,7 @@ func TestBookingPortalValidation(t *testing.T) {
 		}
 	}
 	boundary := cfg
-	boundary.Server.TimeoutMillis = 651
+	boundary.TimeoutMillis = 651
 	if err := profile.Run(t.Context(), boundary, delegatedportal.ExchangeConfig{}, endpoint); !errors.Is(err, identity.ErrConfig) {
 		t.Fatalf("valid timeouts rejected before checking credentials: %v", err)
 	}
@@ -150,13 +149,14 @@ func TestBookingPortalValidation(t *testing.T) {
 	if detail, ok := configerr.Details(failure); !ok || detail.Field != "ClientSecretFile" || detail.Reason != string(configerr.Invalid) || strings.Contains(failure.Error(), "private-") {
 		t.Fatalf("invalid secret or unredacted diagnostic: %v", failure)
 	}
-	auth, err := identity.BearerForRoutes(trust, cfg.Profile)
+	auth, err := identity.BearerForRoutes(trust, cfg.Identity.Profile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	register, policies := profile.Routes(target, cfg.Server.MaxBytes)
-	web.MustProtect(mux, register, policies)
+	if err := identity.Protect(mux, profile.Routes(target, cfg.MaxBytes)); err != nil {
+		t.Fatal(err)
+	}
 	prepared, err := web.PrepareTLS(cfg.TLS)
 	if err != nil {
 		t.Fatal(err)

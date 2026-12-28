@@ -85,8 +85,11 @@ func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, de
 		if err != nil {
 			return err
 		}
-		checks, err := mount(mux, pool, config, extra)
+		checks, err := mount(pool, config, extra)
 		if err != nil {
+			return err
+		}
+		if err := identity.Protect(mux, checks.Routes...); err != nil {
 			return err
 		}
 		if err := checks.Schema(ctx); err != nil {

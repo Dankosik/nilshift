@@ -1,52 +1,101 @@
 package web_test
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
 func TestProtectedRegistration(t *testing.T) {
-	mux := http.NewServeMux()
-	policies := map[string]web.RoutePolicy{
-		"read": {Scopes: []string{"files.read", "account"}, Protect: func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("X-Policy", "read")
-				next.ServeHTTP(w, r)
-			})
-		}},
+	policy := web.RoutePolicy{Scopes: []string{"files.read", "account"}, Protect: func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Policy", "read")
+			next.ServeHTTP(w, r)
+		})
+	}}
+	okHandler := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	routes := func(op string, scopes ...string) web.Routes {
+		return web.Routes{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET /files/{id}", op, scopes, okHandler)
+			},
+			Policies: map[string]web.RoutePolicy{"read": policy},
+		}
 	}
-	handler := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	if err := web.Protect(nil, nil, routes("read", "account", "files.read")); !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil mux = %v, want ErrAssembly", err)
+	}
+	nilProtect := web.RoutePolicy{Scopes: []string{"read"}, Protect: func(http.Handler) http.Handler { return nil }}
+	emptyScope := web.RoutePolicy{Scopes: []string{""}, Protect: func(h http.Handler) http.Handler { return h }}
 	for _, tc := range []struct {
-		name, operation string
-		scopes          []string
-		wantPanic       string
+		name, reason string
+		check        func(context.Context, []string) error
+		routes       []web.Routes
 	}{
-		{"missing_operation", "", nil, "missing operation ID for GET /missing_operation"},
-		{"missing_policy", "delete", nil, `missing route policy middleware for operation "delete" at GET /missing_policy`},
-		{"missing_security", "read", nil, `missing contract scopes for operation "read" at GET /missing_security`},
-		{"missing_scope", "read", []string{"account"}, `route policy scope mismatch for read GET /missing_scope: expected ["account"], configured ["files.read" "account"]`},
-		{"changed_scope", "read", []string{"files.write", "account"}, `route policy scope mismatch for read GET /changed_scope: expected ["files.write" "account"], configured ["files.read" "account"]`},
+		{"no_groups", "missing_routes", nil, nil},
+		{"nil_register", "missing_routes", nil, []web.Routes{{}}},
+		{"empty_group", "missing_policy", nil, []web.Routes{{Register: func(web.RegisterRoute, web.BindingErrorHandler) {}}}},
+		{"missing_pattern", "missing_pattern", nil, []web.Routes{{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("", "read", []string{"files.read", "account"}, okHandler)
+			},
+			Policies: map[string]web.RoutePolicy{"read": policy},
+		}}},
+		{"missing_handler", "missing_handler", nil, []web.Routes{{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET /files/{id}", "read", []string{"files.read", "account"}, nil)
+			},
+			Policies: map[string]web.RoutePolicy{"read": policy},
+		}}},
+		{"nil_protected_handler", "missing_policy", func(context.Context, []string) error { return nil }, []web.Routes{{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET /files/{id}", "read", []string{"read"}, okHandler)
+			},
+			Policies: map[string]web.RoutePolicy{"read": nilProtect},
+		}}},
+		{"missing_operation", "missing_operation", nil, []web.Routes{routes("")}},
+		{"missing_policy", "missing_policy", nil, []web.Routes{routes("delete")}},
+		{"missing_scopes", "missing_scopes", nil, []web.Routes{routes("read")}},
+		{"empty_scope_token", "missing_scopes", nil, []web.Routes{{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET /files/{id}", "read", []string{""}, okHandler)
+			},
+			Policies: map[string]web.RoutePolicy{"read": emptyScope},
+		}}},
+		{"scope_mismatch_missing", "scope_mismatch", nil, []web.Routes{routes("read", "account")}},
+		{"scope_mismatch_changed", "scope_mismatch", nil, []web.Routes{routes("read", "files.write", "account")}},
+		{"first_error_preserved", "missing_policy", nil, []web.Routes{{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET /other", "other", []string{"account", "files.read"}, okHandler)
+				register("GET /files/{id}", "read", []string{"account", "files.read"}, okHandler)
+			},
+			Policies: map[string]web.RoutePolicy{"read": policy},
+		}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := "/" + tc.name
-			defer func() {
-				if got := recover(); got != tc.wantPanic {
-					t.Errorf("registration panic = %v, want %q", got, tc.wantPanic)
-				}
+			mux := http.NewServeMux()
+			err := web.Protect(mux, tc.check, tc.routes...)
+			if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != tc.reason {
+				t.Fatalf("registration = %v, want %s", err, tc.reason)
+			}
+			for _, path := range []string{"/files/1", "/other"} {
 				if _, pattern := mux.Handler(httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)); pattern != "" {
-					t.Fatalf("registered refused pattern %s", pattern)
+					t.Errorf("registered refused pattern %s", pattern)
 				}
-			}()
-			web.MustProtect(mux, func(register web.RegisterRoute) { register("GET "+path, tc.operation, tc.scopes, handler) }, policies)
+			}
 		})
 	}
-
-	web.MustProtect(mux, func(register web.RegisterRoute) {
-		register("GET /files/{id}", "read", []string{"account", "files.read"}, handler)
-	}, policies)
+	mux := http.NewServeMux()
+	if err := web.Protect(mux, nil, routes("read", "account", "files.read")); err != nil {
+		t.Fatal(err)
+	}
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/files/1", nil))
 	if w.Code != http.StatusNoContent || w.Header().Get("X-Policy") != "read" {
@@ -55,19 +104,135 @@ func TestProtectedRegistration(t *testing.T) {
 }
 
 func TestExactOperationSet(t *testing.T) {
-	for _, names := range [][]string{nil, {"read"}, {"read", "read"}, {"read", "other"}} {
-		t.Run("reject", func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("accepted %q", names)
+	p := web.RoutePolicy{Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}
+	noop := func(http.ResponseWriter, *http.Request) {}
+	for _, tc := range []struct {
+		name, reason string
+		groups       []web.Routes
+	}{
+		{"zero_routes", "unused_policy", []web.Routes{{
+			Register: func(web.RegisterRoute, web.BindingErrorHandler) {},
+			Policies: map[string]web.RoutePolicy{"read": p, "write": p},
+		}}},
+		{"unused_policy", "unused_policy", []web.Routes{{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET /one", "read", p.Scopes, noop)
+			},
+			Policies: map[string]web.RoutePolicy{"read": p, "write": p},
+		}}},
+		{"duplicate_within_group", "duplicate_operation", []web.Routes{{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET /one", "read", p.Scopes, noop)
+				register("GET /two", "read", p.Scopes, noop)
+			},
+			Policies: map[string]web.RoutePolicy{"read": p, "write": p},
+		}}},
+		{"unlisted_second_operation", "missing_policy", []web.Routes{{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET /one", "read", p.Scopes, noop)
+				register("GET /two", "other", p.Scopes, noop)
+			},
+			Policies: map[string]web.RoutePolicy{"read": p, "write": p},
+		}}},
+		{"duplicate_across_groups", "duplicate_operation", []web.Routes{
+			{
+				Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+					register("GET /one", "read", p.Scopes, noop)
+				},
+				Policies: map[string]web.RoutePolicy{"read": p},
+			},
+			{
+				Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+					register("GET /two", "read", p.Scopes, noop)
+				},
+				Policies: map[string]web.RoutePolicy{"read": p},
+			},
+		}},
+		{"unused_policy_in_second_group", "unused_policy", []web.Routes{
+			{
+				Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+					register("GET /one", "read", p.Scopes, noop)
+				},
+				Policies: map[string]web.RoutePolicy{"read": p},
+			},
+			{
+				Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+					register("GET /two", "write", p.Scopes, noop)
+				},
+				Policies: map[string]web.RoutePolicy{"write": p, "extra": p},
+			},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			err := web.Protect(mux, nil, tc.groups...)
+			if d, ok := configerr.Details(err); !ok || d.Component != "routes" || d.Reason != tc.reason {
+				t.Fatalf("registration = %v, want %s", err, tc.reason)
+			}
+			for _, path := range []string{"/one", "/two"} {
+				if _, pattern := mux.Handler(httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)); pattern != "" {
+					t.Errorf("registered partial pattern %s on failed Protect", pattern)
 				}
-			}()
-			p := web.RoutePolicy{Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}
-			web.MustProtect(http.NewServeMux(), func(register web.RegisterRoute) {
-				for i, name := range names {
-					register([]string{"GET /one", "GET /two"}[i], name, p.Scopes, func(http.ResponseWriter, *http.Request) {})
-				}
-			}, map[string]web.RoutePolicy{"read": p, "write": p})
+			}
 		})
+	}
+}
+
+func TestProtectCheckClonesScopesAndPassesBindingError(t *testing.T) {
+	contractScopes := []string{"orders.read", "orders.write"}
+	var policyCalls int
+	var checked []string
+	var checkErr error
+	p := web.RoutePolicy{
+		Scopes: []string{"orders.write", "orders.read"},
+		Protect: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				policyCalls++
+				next.ServeHTTP(w, r)
+			})
+		},
+	}
+	mux := http.NewServeMux()
+	err := web.Protect(mux, func(_ context.Context, required []string) error {
+		checked = slices.Clone(required)
+		return checkErr
+	}, web.Routes{
+		Register: func(register web.RegisterRoute, bindingError web.BindingErrorHandler) {
+			register("POST /orders", "create", contractScopes, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("bad") != "" {
+					bindingError(w, r, errors.New("bad param"))
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+			})
+		},
+		Policies: map[string]web.RoutePolicy{"create": p},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contractScopes[0] = "tampered"
+
+	checkErr = web.StatusError(http.StatusForbidden)
+	denied := httptest.NewRecorder()
+	mux.ServeHTTP(denied, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/orders", nil))
+	if denied.Code != http.StatusForbidden || policyCalls != 0 ||
+		!strings.Contains(denied.Header().Get("Content-Type"), "application/problem+json") ||
+		!strings.Contains(denied.Body.String(), `"code":"forbidden"`) ||
+		!slices.Equal(checked, []string{"orders.read", "orders.write"}) {
+		t.Fatalf("denied = %d calls=%d scopes=%v body=%s", denied.Code, policyCalls, checked, denied.Body.String())
+	}
+
+	checkErr = nil
+	bad := httptest.NewRecorder()
+	mux.ServeHTTP(bad, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/orders?bad=1", nil))
+	if bad.Code != http.StatusBadRequest || policyCalls != 1 || !strings.Contains(bad.Body.String(), `"code":"invalid_request"`) {
+		t.Fatalf("binding error = %d calls=%d body=%s", bad.Code, policyCalls, bad.Body.String())
+	}
+
+	ok := httptest.NewRecorder()
+	mux.ServeHTTP(ok, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/orders", nil))
+	if ok.Code != http.StatusCreated || policyCalls != 2 {
+		t.Fatalf("allowed = %d calls=%d", ok.Code, policyCalls)
 	}
 }

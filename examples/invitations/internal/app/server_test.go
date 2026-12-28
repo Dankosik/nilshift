@@ -2,7 +2,6 @@ package app_test
 
 import (
 	"errors"
-	"net/http"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -85,7 +84,7 @@ func TestRequiredDelivery(t *testing.T) {
 	defer pool.Close()
 	mount := func(profile svc.Profile) error {
 		resources, err := proc.Assemble(func(extra *proc.Scope) error {
-			_, err := app.Mount(profile)(http.NewServeMux(), pool, validConfig(), extra)
+			_, err := app.Mount(profile)(pool, validConfig(), extra)
 			return err
 		})
 		return errors.Join(err, resources.Close(t.Context()))

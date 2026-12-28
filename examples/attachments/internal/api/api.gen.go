@@ -468,10 +468,16 @@ const (
 	OperationDownloadAttachment = "downloadAttachment"
 )
 
-func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
-	handle("POST /v1/tickets/{ticketID}/uploads", OperationCreateUpload, []string{"attachments.access", "uploads.write"}, w.CreateUpload)
-	handle("GET /v1/uploads/{uploadID}", OperationGetUpload, []string{"attachments.access"}, w.GetUpload)
-	handle("PUT /v1/uploads/{uploadID}/content", OperationPutUploadContent, []string{"attachments.access", "uploads.write"}, w.PutUploadContent)
-	handle("POST /v1/uploads/{uploadID}/confirm", OperationConfirmUpload, []string{"attachments.access", "uploads.write"}, w.ConfirmUpload)
-	handle("GET /v1/tickets/{ticketID}/attachments/{attachmentID}/content", OperationDownloadAttachment, []string{"attachments.access"}, w.DownloadAttachment)
+func Register(handler ServerInterface) func(func(string, string, []string, http.HandlerFunc), func(http.ResponseWriter, *http.Request, error)) {
+	if handler == nil {
+		return nil
+	}
+	return func(handle func(string, string, []string, http.HandlerFunc), bindingError func(http.ResponseWriter, *http.Request, error)) {
+		w := ServerInterfaceWrapper{Handler: handler, ErrorHandlerFunc: bindingError}
+		handle("POST /v1/tickets/{ticketID}/uploads", OperationCreateUpload, []string{"attachments.access", "uploads.write"}, w.CreateUpload)
+		handle("GET /v1/uploads/{uploadID}", OperationGetUpload, []string{"attachments.access"}, w.GetUpload)
+		handle("PUT /v1/uploads/{uploadID}/content", OperationPutUploadContent, []string{"attachments.access", "uploads.write"}, w.PutUploadContent)
+		handle("POST /v1/uploads/{uploadID}/confirm", OperationConfirmUpload, []string{"attachments.access", "uploads.write"}, w.ConfirmUpload)
+		handle("GET /v1/tickets/{ticketID}/attachments/{attachmentID}/content", OperationDownloadAttachment, []string{"attachments.access"}, w.DownloadAttachment)
+	}
 }

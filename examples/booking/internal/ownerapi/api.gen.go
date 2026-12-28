@@ -205,7 +205,13 @@ const (
 	OperationListReservations  = "listReservations"
 )
 
-func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
-	handle("GET /v1/reservations/count", OperationCountReservations, []string{"booking.read"}, w.CountReservations)
-	handle("GET /v1/reservations", OperationListReservations, []string{"booking.read"}, w.ListReservations)
+func Register(handler ServerInterface) func(func(string, string, []string, http.HandlerFunc), func(http.ResponseWriter, *http.Request, error)) {
+	if handler == nil {
+		return nil
+	}
+	return func(handle func(string, string, []string, http.HandlerFunc), bindingError func(http.ResponseWriter, *http.Request, error)) {
+		w := ServerInterfaceWrapper{Handler: handler, ErrorHandlerFunc: bindingError}
+		handle("GET /v1/reservations/count", OperationCountReservations, []string{"booking.read"}, w.CountReservations)
+		handle("GET /v1/reservations", OperationListReservations, []string{"booking.read"}, w.ListReservations)
+	}
 }

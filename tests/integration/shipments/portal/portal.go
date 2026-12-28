@@ -31,13 +31,12 @@ type server struct {
 	maxBytes      int64
 }
 
-func routes(target *unary.Target[shipmentsv1.ShipmentServiceClient], maxBytes int64) (func(web.RegisterRoute), map[string]web.RoutePolicy) {
+func routes(target *unary.Target[shipmentsv1.ShipmentServiceClient], maxBytes int64) web.Routes {
 	s := server{target: target, maxBytes: min(maxBytes, 4096), reads: unary.Policy("shipments.read"), writes: unary.Policy("shipments.read", "shipments.write")}
-	routes := api.ServerInterfaceWrapper{Handler: &s, ErrorHandlerFunc: web.BindingError}
-	return routes.Register, map[string]web.RoutePolicy{
+	return web.Routes{Register: api.Register(&s), Policies: map[string]web.RoutePolicy{
 		api.OperationCreateShipment: s.writes.Route(),
 		api.OperationGetShipment:    s.reads.Route(),
-	}
+	}}
 }
 
 func (s *server) CreateShipment(w http.ResponseWriter, r *http.Request, p api.CreateShipmentParams) {

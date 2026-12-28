@@ -7,15 +7,17 @@ import (
 	"strings"
 
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/web"
 )
 
-type Checks struct {
+type API struct {
+	Routes     []web.Routes
 	Schema     func(context.Context) error
 	Access     func(context.Context) error
 	SignedPOST func(context.Context) (pattern string, handler http.Handler, err error)
 }
 
-func (c Checks) protect(ctx context.Context, bearer func(http.Handler) http.Handler) (func(http.Handler) http.Handler, error) {
+func (c API) protect(ctx context.Context, bearer func(http.Handler) http.Handler) (func(http.Handler) http.Handler, error) {
 	if c.SignedPOST == nil {
 		return bearer, nil
 	}
@@ -41,7 +43,7 @@ func (c Checks) protect(ctx context.Context, bearer func(http.Handler) http.Hand
 	}, nil
 }
 
-func (c Checks) startup(ctx context.Context) error {
+func (c API) startup(ctx context.Context) error {
 	if c.Schema == nil || c.Access == nil {
 		return fmt.Errorf("schema and access checks required: %w", configerr.ErrAssembly)
 	}
@@ -51,6 +53,6 @@ func (c Checks) startup(ctx context.Context) error {
 	return c.Access(ctx)
 }
 
-func (c Checks) ready(ctx context.Context) bool {
+func (c API) ready(ctx context.Context) bool {
 	return c.Schema != nil && c.Access != nil && c.Access(ctx) == nil
 }

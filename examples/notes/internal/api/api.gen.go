@@ -263,7 +263,13 @@ const (
 	OperationRenameNote = "renameNote"
 )
 
-func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
-	handle("GET /v2/notes/{id}", OperationGetNote, []string{"notes.read"}, w.GetNote)
-	handle("POST /v2/notes/{id}/rename", OperationRenameNote, []string{"notes.read", "notes.write"}, w.RenameNote)
+func Register(handler ServerInterface) func(func(string, string, []string, http.HandlerFunc), func(http.ResponseWriter, *http.Request, error)) {
+	if handler == nil {
+		return nil
+	}
+	return func(handle func(string, string, []string, http.HandlerFunc), bindingError func(http.ResponseWriter, *http.Request, error)) {
+		w := ServerInterfaceWrapper{Handler: handler, ErrorHandlerFunc: bindingError}
+		handle("GET /v2/notes/{id}", OperationGetNote, []string{"notes.read"}, w.GetNote)
+		handle("POST /v2/notes/{id}/rename", OperationRenameNote, []string{"notes.read", "notes.write"}, w.RenameNote)
+	}
 }

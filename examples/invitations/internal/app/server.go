@@ -1,7 +1,6 @@
 package app
 
 import (
-	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
+	"example.com/backend/internal/platform/web"
 )
 
 type Config struct {
@@ -69,41 +69,40 @@ func Mount(profile svc.Profile) bearerapi.Mount[Config] {
 
 func MountWithMail(
 	attach func(*proc.Scope, *pgxpool.Pool) (svc.EnqueueMailTx, error),
-	registerResend func(*http.ServeMux, *svc.ServiceContext),
+	registerResend func(*svc.ServiceContext) web.Routes,
 ) bearerapi.Mount[MailConfig] {
 	if registerResend == nil {
 		return nil
 	}
-	return func(mux *http.ServeMux, pool *pgxpool.Pool, c MailConfig, extra *proc.Scope) (bearerapi.Checks, error) {
+	return func(pool *pgxpool.Pool, c MailConfig, extra *proc.Scope) (bearerapi.API, error) {
 		disabled, err := c.decodeResendDisabled()
 		if err != nil {
-			return bearerapi.Checks{}, err
+			return bearerapi.API{}, err
 		}
-		return mount(svc.WithMail(attach, disabled), registerResend)(mux, pool, c.Config, extra)
+		return mount(svc.WithMail(attach, disabled), registerResend)(pool, c.Config, extra)
 	}
 }
 
-func mount(profile svc.Profile, registerResend func(*http.ServeMux, *svc.ServiceContext)) bearerapi.Mount[Config] {
+func mount(profile svc.Profile, registerResend func(*svc.ServiceContext) web.Routes) bearerapi.Mount[Config] {
 	if profile == nil {
 		return nil
 	}
-	return func(mux *http.ServeMux, pool *pgxpool.Pool, c Config, extra *proc.Scope) (bearerapi.Checks, error) {
+	return func(pool *pgxpool.Pool, c Config, extra *proc.Scope) (bearerapi.API, error) {
 		inv, err := profile(extra, pool)
 		if err != nil {
-			return bearerapi.Checks{}, err
+			return bearerapi.API{}, err
 		}
 		service, err := svc.NewServiceContext(c.MaxBytes, c.TeamID, inv)
 		if err != nil {
-			return bearerapi.Checks{}, configerr.ErrAssembly
+			return bearerapi.API{}, configerr.ErrAssembly
 		}
-		handler.Mount(mux, service)
-		checks := bearerapi.Checks{Schema: inv.CheckSchema, Access: inv.CheckStoreAccess}
+		checks := bearerapi.API{Routes: []web.Routes{handler.Routes(service)}, Schema: inv.CheckSchema, Access: inv.CheckStoreAccess}
 		if registerResend != nil {
 			checks.Schema = inv.CheckSchemaWithResend
 			if err := extra.Require(inv.CheckResendAccess); err != nil {
-				return bearerapi.Checks{}, err
+				return bearerapi.API{}, err
 			}
-			registerResend(mux, service)
+			checks.Routes = append(checks.Routes, registerResend(service))
 		}
 		return checks, nil
 	}

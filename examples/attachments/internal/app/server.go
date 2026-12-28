@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -71,30 +70,23 @@ func Prepare(c Config, scope *proc.Scope) (bearerapi.Mount[Config], error) {
 	if err != nil {
 		return nil, errors.Join(bearerapi.ErrConfig, err)
 	}
-	return func(mux *http.ServeMux, pool *pgxpool.Pool, c Config, _ *proc.Scope) (bearerapi.Checks, error) {
+	return func(pool *pgxpool.Pool, c Config, _ *proc.Scope) (bearerapi.API, error) {
 		s := &server{
 			files:  files,
 			db:     uploadBudget().Operation(postgres.Observer{Pool: pool, Message: "attachments postgres", MapError: mapError}),
-			writes: policy(accessScope, "uploads.write"), reads: policy(accessScope),
+			writes: identity.AccessPolicy(problem, accessScope, "uploads.write"), reads: identity.AccessPolicy(problem, accessScope),
 			acceptUploads: c.AcceptUploads, lifetime: time.Duration(c.UploadLifetimeSeconds) * time.Second,
 			maxBytes: c.MaxBytes, newUploadBytes: c.NewUploadBytes,
 		}
 		s.upload = fileflow.Upload(files, s.uploadTarget, s.finishUpload, fileProblem)
-		routes := api.ServerInterfaceWrapper{Handler: s, ErrorHandlerFunc: web.BindingError}
-		web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+		routes := web.Routes{Register: api.Register(s), Policies: map[string]web.RoutePolicy{
 			api.OperationCreateUpload: s.writes.Route(), api.OperationGetUpload: s.reads.Route(),
 			api.OperationConfirmUpload:      s.writes.Route(),
 			api.OperationPutUploadContent:   s.writes.Route(),
 			api.OperationDownloadAttachment: s.reads.Route(),
-		})
-		return bearerapi.Checks{Schema: s.schema, Access: s.access}, nil
+		}}
+		return bearerapi.API{Routes: []web.Routes{routes}, Schema: s.schema, Access: s.access}, nil
 	}, nil
-}
-
-func policy(scopes ...string) *web.ActorPolicy[identity.Access] {
-	return identity.ActorPolicy(scopes, func(_ context.Context, caller identity.Access) (identity.Access, error) {
-		return caller, nil
-	}, problem)
 }
 
 func (s *server) schema(ctx context.Context) error {
