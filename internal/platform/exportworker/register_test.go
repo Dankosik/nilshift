@@ -188,6 +188,27 @@ func TestWorkersFailClosedOnInvalidConfig(t *testing.T) {
 	}
 
 	job := &river.Job[exportjob.GenerateArgs]{Args: exportjob.GenerateArgs{ExportID: "019a0000-0000-7000-8000-000000000001"}}
+	target := exportworker.ExhaustedAttempt{
+		Owner:    exportjob.Actor{TenantID: "019a0000-0000-7000-8000-000000000002", UserID: "019a0000-0000-7000-8000-000000000003"},
+		ExportID: job.Args.ExportID, JobID: 1, Attempt: 1,
+	}
+	if err := valid.RetryExhausted(t.Context(), target, nil); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("missing snapshot approval: %v", err)
+	}
+	approve := func(context.Context, pgx.Tx, string) error { return nil }
+	for _, incomplete := range []exportworker.ExhaustedAttempt{
+		{Owner: target.Owner, ExportID: target.ExportID, JobID: target.JobID},
+		{Owner: target.Owner, ExportID: target.ExportID, Attempt: target.Attempt},
+	} {
+		if err := valid.RetryExhausted(t.Context(), incomplete, approve); !errors.Is(err, postgres.ErrTarget) {
+			t.Fatalf("missing job or attempt: %v", err)
+		}
+	}
+	noAccess := valid
+	noAccess.LockPermission = nil
+	if err := noAccess.RetryExhausted(t.Context(), target, approve); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("missing permission check: %v", err)
+	}
 	for _, tc := range []struct {
 		name string
 		w    exportworker.Workers[string]

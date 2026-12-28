@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/exportworker"
@@ -54,17 +55,7 @@ func TestExportAndMail(t *testing.T) {
 		t.Run(order, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 			defer cancel()
-			sink := smtptest.Start(t, smtptest.STARTTLS, "")
-			sender, err := smtp.New(smtp.Config{Host: "127.0.0.1", Port: sink.Port, CAFile: sink.CAFile, From: "reports@example.test"})
-			check(t, err)
-			mail := &mailworker.Worker{
-				Pool: pool, Sender: sender, SendTimeout: sender.Timeout(),
-				Source: mailworker.TxSource(func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
-					return mailworker.Ready("lead@example.test", mailtemplate.Rendered{
-						Subject: "Report accepted", Text: "Queued", HTML: "<p>Queued</p>",
-					}), nil
-				}),
-			}
+			mail, sink := reportMail(t, pool)
 			active := make(chan struct{})
 			release := make(chan struct{})
 			reports := exportworker.Workers[struct{}]{
@@ -90,6 +81,7 @@ func TestExportAndMail(t *testing.T) {
 				LockPermission: func(context.Context, pgx.Tx, exportjob.Actor, struct{}) (bool, error) { return true, nil },
 			}
 			var r *jobs.Registry
+			var err error
 			if order == "mail_first" {
 				r, err = mailworker.Assemble(ctx, mail, 1, nil, func(_ context.Context, r *jobs.Registry, _ int) error {
 					return reports.Register(r)
@@ -153,6 +145,22 @@ func TestExportAndMail(t *testing.T) {
 				AND state='completed' AND attempt=1 FROM app.export_runs JOIN app.river_job ON id=river_job_id`)
 		})
 	}
+	t.Run("exhausted", func(t *testing.T) { testExhaustedReport(t, db, pool) })
+}
+
+func reportMail(t *testing.T, pool *pgxpool.Pool) (*mailworker.Worker, *smtptest.Server) {
+	t.Helper()
+	sink := smtptest.Start(t, smtptest.STARTTLS, "")
+	sender, err := smtp.New(smtp.Config{Host: "127.0.0.1", Port: sink.Port, CAFile: sink.CAFile, From: "reports@example.test"})
+	check(t, err)
+	return &mailworker.Worker{
+		Pool: pool, Sender: sender, SendTimeout: sender.Timeout(),
+		Source: mailworker.TxSource(func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
+			return mailworker.Ready("lead@example.test", mailtemplate.Rendered{
+				Subject: "Report accepted", Text: "Queued", HTML: "<p>Queued</p>",
+			}), nil
+		}),
+	}, sink
 }
 
 func queueReportAndReceipt(t *testing.T, db *pgx.Conn) {
