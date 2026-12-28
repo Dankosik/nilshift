@@ -74,6 +74,19 @@ The standard runners coordinate startup and shutdown. When supplying your own li
 * **Worker startup.** Signal a successful start synchronously, exactly once, before waiting for the worker to stop. This ends the startup budget and determines how the runner reports cleanup failures. If startup fails, return the error without signalling success.
 * **RPC shutdown.** The server delivers the drain notification synchronously, even when startup aborts. Record the absolute shutdown deadline, signal dependent work to stop and return immediately. Wait for that work outside the callback. Calling back into server shutdown or waiting in the callback prevents the server from finishing the transition.
 
+### Choose the smallest server profile
+
+| What the service owns | Starting point |
+| --- | --- |
+| Loopback HTTP routes only | Local HTTP server. Choose managed local HTTP when it also owns clients or exports telemetry |
+| Public projection in PostgreSQL | HTTPS with a reader pool and a check for the projection |
+| Commands on behalf of an API caller | Bearer HTTP with an application pool. Use the protected portal profile when a separate RPC service owns the data |
+| Browser sign-in and sessions | Browser site with account lookup and current access checks |
+| A private service method | Workload-authenticated unary RPC. Choose the PostgreSQL runner when the process owns the pool |
+| A private method acting for a user | Delegated unary RPC with the owner's method permissions and current resource checks |
+
+Use the protected OpenAPI template for Bearer operations. Declare the required scopes on each operation and independently in the service policy. Check the complete operation set when registering the contract. Reuse the policy's verified actor in the typed command adapter. It already rejects unexpected query parameters, checks the operation key and enforces the body limit. Check current resource rights where the data is read or changed.
+
 ### Sign in with a browser session
 
 Start with the browser API runner for an HTTPS application with a local PostgreSQL account. Mount an ordinary Go HTTP multiplexer behind session authentication. Use the verified account ID from the request context and check permission for the tenant, object and action. Never forward a browser cookie to a downstream service. Keep the platform's browser OpenAPI contract alongside the product contract for frontend generation. The runner already owns the authentication operations.
@@ -99,11 +112,21 @@ For self-registration, supply a separate action that runs after token verificati
 
 **Verify a real login.** Use the platform's test identity provider with the mounted site and an isolated migrated database. It can complete login, pause at the callback or send a signed logout request. Check a permitted operation and a refused one, disable the provider while the site is running and verify that account blocking still applies. Test sign-out using the old cookie. Verify redirect registration and browser cookie behavior against the actual provider before release.
 
+### Choose what to observe
+
+Pass the request context through calls and structured log events. The servers already record request duration, status and trace correlation. Leave transport spans, authentication failures and pool observations to the platform. Add a business event or measurement when it answers a separate product question, such as how many reservations were declined for lack of capacity.
+
+Managed HTTP, PostgreSQL-backed RPC and worker processes can export traces and metrics to a trusted OTLP collector. Configure export once per process with the collector address, CA bundle and sampling ratio. Leave export off for local operation without a collector. The process handles the final flush within the shutdown deadline. A missing trace cannot settle whether a command committed.
+
+Choose a stable public error code for each documented outcome. That code also appears in access logs, traces and metric labels. Never derive it from a request, identifier or error message. Use the standard technical responses and reserve product-specific codes for decisions clients can act on.
+
 ### Keep credentials out of diagnostics
 
 Log a stable event name, an operation reference and a bounded outcome. The logger preserves application keys and group names verbatim. It does not mask a string named `access_token`. Give credential-bearing types a safe structured log representation and keep the typed value intact. Formatting, extracting a field or serializing an enclosing map can bypass that protection. Never pass an entire request, provider response or arbitrary error to the logger.
 
-Test the actual output with a synthetic credential and a useful field that must survive. If adopting the CodeQL checks, copy the log check and its model pack together. Local models resolve against the product module path at scan time. Adapt them when moving packages and add sources for product credentials. Verify the check with a deliberate leak in a disposable copy. The service runs independently of CodeQL. See [ADR 006](decisions/006-observability.md).
+Test the actual output with a synthetic credential and a useful field that must survive. The platform test helpers capture structured logs and record spans and metrics with the production views. Run tests that replace process-wide providers or the default logger serially. Check the response and all three signals for private values.
+
+If adopting the CodeQL checks, copy the log check and its model pack together. Local models resolve against the product module path at scan time. Adapt them when moving packages and add sources for product credentials. Verify the check with a deliberate leak in a disposable copy. The service runs independently of CodeQL. See [ADR 006](decisions/006-observability.md).
 
 ### Prepare a database for a new service
 
