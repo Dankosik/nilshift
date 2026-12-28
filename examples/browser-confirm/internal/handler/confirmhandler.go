@@ -41,11 +41,9 @@ func (s *server) Confirm(w http.ResponseWriter, r *http.Request) {
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	op, cancel := s.service.DB.OperationContext(r.Context())
-	defer cancel()
-	result, err := s.service.DB.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (api.ConfirmResponse, bool, error) {
+	result, err := s.service.DB.Update(r.Context(), func(ctx context.Context, tx pgx.Tx) (api.ConfirmResponse, error) {
 		_, err := tx.Exec(ctx, "INSERT INTO confirmations(account_id, value) VALUES ($1, $2)", id, *req.Value)
-		return api.ConfirmResponse{AccountID: id.String(), Value: *req.Value}, true, err
+		return api.ConfirmResponse{AccountID: id.String(), Value: *req.Value}, err
 	})
 	if err == nil {
 		web.JSON(w, http.StatusOK, result)
@@ -55,7 +53,7 @@ func (s *server) Confirm(w http.ResponseWriter, r *http.Request) {
 		web.WriteProblem(w, http.StatusInternalServerError, "outcome_unknown", "Check the outcome before another confirmation")
 		return
 	}
-	kind, _ := postgres.Classify(op, err)
+	kind, _ := postgres.Classify(r.Context(), err)
 	switch kind {
 	case postgres.Canceled:
 		return

@@ -152,11 +152,15 @@ For example, an exhibition editor needs permission to change a reviewed title, r
 
 List the operations that must remain available on each executable. An invitation API that mounts resend needs permission to update the sending limit. A creation-only interface can omit that check. Orders keeps serving saved responses even when the primary defaults to read-only transactions, so it accepts that primary and checks receipt lookup. A standby remains ineligible. Authorization still applies to every replay.
 
-Use the release migrator to verify the whole schema and grant policy. At startup, check the subset the executable uses, including result types, validated constraints for required values and any conflict targets needed by commands. Plan complex writes without executing them. For standard receipts, use the command schema check at startup and the writer access check for readiness. Choose the lookup check alone when readiness promises only replay. Keep historical queue scans out of recurring probes. A custom server builder owns these decisions and must connect its own startup and readiness checks. Reserve it for distinct transport contracts such as a signed receiver that exposes no health routes.
+Use the release migrator to verify the whole schema and grant policy. At startup, check the subset the executable uses, including result types, validated constraints for required values and any conflict targets needed by commands. Plan complex writes without executing them. Keep historical queue scans out of recurring probes. A custom server builder owns these decisions and must connect its own startup and readiness checks. Reserve it for distinct transport contracts such as a signed receiver that exposes no health routes.
 
 Register each required job dependency when assembling its handlers. Startup and readiness run those checks together with the process resource checks. Keep optional remote availability checks on readiness when a temporary outage permits startup. Workers can bind optional diagnostics before accepting work. Use the startup context for binding and the context of each later probe for readiness checks. The runner can report ready once the job client starts or the subscriber opens its message iterator. When composing startup stages, carry the shared budget on the process context and derive a bounded context for each stage.
 
-Supply product SQL for the actual projections, locks and effective column privileges. Include current writability where the profile requires writes. Reuse the checks supplied by the selected queue, delivery and messaging components. Share the request deadline and working pool across checks, releasing each connection before acquiring another. A successful check cannot guarantee a later commit.
+Supply product SQL for the actual projections, locks and effective column privileges. Choose the writable primary check for new commands or the primary read check for authoritative reads. Both take a boolean SQL expression. A dedicated reader also verifies the restricted role and view grants. Exercise the real projection without loading rows so a missing column cannot leave the reader ready.
+
+For standard receipts, use the command schema check at startup and its access check at startup and on each probe. They cover the receipt layout, constraints, immediate uniqueness of the key, insert plan, current writability, insert grants and replay query. A process that promises only recovery during a write outage checks receipt lookup and its product reads instead. Reuse the checks supplied by the selected queue, delivery and messaging components. Share the request deadline and working pool across checks, releasing each connection before acquiring another. A successful check cannot guarantee a later commit.
+
+Give a worker a check for the operations it needs. Without one, the managed worker exercises its own pool before launch. This verifies connectivity and the session profile only. A worker borrowing a pool relies on the existing owner's connection policy.
 
 ### Choose the display read path
 
@@ -210,6 +214,20 @@ A read timeout returns 504. A write timeout returns 504 only with proof that the
 After a lost reply or unknown outcome, check the resource if known. Confirm the original key scope and retention window before replaying the same operation with the same user, key and parameters. If the first attempt never committed, this replay may create the resource. After an office transfer, for example, the same Booking key can create a second reservation. Stop automatic recovery and reconcile with the owner if access is denied, the scope or window is uncertain, or the owner returns an unusable success reply.
 
 Before rollout, verify clock agreement, trailer propagation and intermediary retry policies. Correlate failures by trace, stage, operation kind, public code and source of evidence. Exclude tokens, raw metadata, keys and personal data. While wire contracts and stored decisions remain compatible, roll back the portal alone. Preserve records, receipts, pending work and original keys without mass replay.
+
+### Choose the transaction boundary
+
+| What the caller needs | Start with |
+| --- | --- |
+| Current data from a single query | Read directly through the pool with the request context |
+| Atomic work with a caller-owned deadline | Use the transaction helper with session limits or the longer write limits |
+| A request that commits on success and rolls back on error | Bind the write budget to the request timeout and pool during assembly, then use the operation's update callback |
+| A saved response chosen before the business change | Use the standard receipt command and supply the winning change and replay authorization |
+| A business record that already establishes the winner | Use the explicit write path when a successful replay should roll back tentative changes |
+
+Pass the request context directly to the update or receipt command. Both reserve time for the response and commit. For the explicit write path, create the operation context once before lookup and pass the supplied work context to SQL. Use the same transaction for every change and required enqueue. Acquiring from the pool inside the callback can exhaust a single-connection pool or commit part of the change independently.
+
+Use the shared PostgreSQL HTTP or RPC error adapter before mapping remaining business errors. An unknown commit takes precedence over a timeout or cancellation even when both match the same error. A command without a recovery key needs independent evidence before another attempt.
 
 ### Recover a write by key
 

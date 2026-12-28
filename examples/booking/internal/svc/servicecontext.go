@@ -76,8 +76,7 @@ func (s Reservations) CheckSchema(ctx context.Context) error {
 
 func (s Reservations) CheckAccess(ctx context.Context) error {
 	start := time.Now()
-	err := postgres.CheckAccess(ctx, s.Pool, `SELECT `+postgres.WritableSQL+`
-		AND has_column_privilege('reservations', 'customer_id', 'INSERT')
+	err := postgres.CheckWriteAccess(ctx, s.Pool, `has_column_privilege('reservations', 'customer_id', 'INSERT')
 		AND has_column_privilege('reservations', 'office', 'INSERT')
 		AND has_column_privilege('reservations', 'request_key', 'INSERT')
 		AND has_column_privilege('reservations', 'room', 'INSERT')

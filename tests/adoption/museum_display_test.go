@@ -42,6 +42,10 @@ func (m *museumLab) display(t *testing.T) {
 		t.Fatalf("missing source history: %s", bad.Output())
 	}
 	base := m.serve(t, "display", m.readerConfig(t))
+	m.exec(t, "ALTER VIEW app.cards RENAME COLUMN title TO headline")
+	m.expect(t, m.send(ctx, base+"/readyz", "", "", ""), http.StatusServiceUnavailable, "unavailable")
+	m.exec(t, "ALTER VIEW app.cards RENAME COLUMN headline TO title")
+	m.expect(t, m.send(ctx, base+"/readyz", "", "", ""), http.StatusOK, "")
 	m.exec(t, "GRANT SELECT ON app.contacts TO museum_reader")
 	m.expect(t, m.send(ctx, base+"/readyz", "", "", ""), 503, "unavailable")
 	excess := startHostProc(t, hostProcConfig{dir: m.dir}, m.bin+"/display", "-f", m.configFile(t, m.readerConfig(t)))

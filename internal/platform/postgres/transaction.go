@@ -64,6 +64,15 @@ func (db Operation) Read[T any](ctx context.Context, phase string, query func(*p
 	return value, nil
 }
 
+func (db Operation) Update[T any](parent context.Context, save func(context.Context, pgx.Tx) (T, error)) (T, error) {
+	op, cancel := db.OperationContext(parent)
+	defer cancel()
+	return db.Write(op, nil, func(work context.Context, tx pgx.Tx) (T, bool, error) {
+		value, err := save(work, tx)
+		return value, err == nil, err
+	})
+}
+
 func (db Operation) Write[T any](op context.Context,
 	lookup func(ctx context.Context, conn *pgx.Conn) (value T, found bool, err error),
 	save func(ctx context.Context, tx pgx.Tx) (value T, shouldCommit bool, err error),
