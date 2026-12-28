@@ -60,6 +60,10 @@ type Subscriber struct {
 	BeforeIntake worker.BeforeIntake
 }
 
+func Fixed(handler inbox.Handler) func(string) (inbox.Handler, error) {
+	return func(string) (inbox.Handler, error) { return handler, nil }
+}
+
 func (s Subscriber) Main(defaultConfig string) {
 	service.Main(func(ctx context.Context, args []string, stderr io.Writer) int {
 		noticeDone := make(chan struct{})
@@ -100,6 +104,9 @@ func (s Subscriber) run(ctx context.Context, cfg Config, startupTimeout time.Dur
 	}
 	if !handler.Valid() {
 		return configerr.ErrAssembly
+	}
+	if handler.Consumer() != cfg.LogicalConsumer {
+		return ErrConfig.Field("LogicalConsumer", configerr.Conflict)
 	}
 	return worker.Run(ctx, worker.Options{
 		Owner:          s.Owner,

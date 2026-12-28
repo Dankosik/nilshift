@@ -23,6 +23,7 @@ import (
 	"github.com/aws/smithy-go"
 
 	"example.com/backend/examples/attachments/internal/cleanup"
+	"example.com/backend/internal/platform/filecleanup"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/s3store"
@@ -31,12 +32,12 @@ import (
 	"example.com/backend/tests/fixtures/seaweed"
 )
 
-func cleanupConfig(t *testing.T, db database, s *seaweed.Server) cleanup.Config {
+func cleanupConfig(t *testing.T, db database, s *seaweed.Server) filecleanup.Config {
 	t.Helper()
 	dir := t.TempDir()
 	check(t, os.WriteFile(dir+"/access", []byte(s.Worker.AccessKeyID), 0o600))
 	check(t, os.WriteFile(dir+"/secret", []byte(s.Worker.SecretAccessKey), 0o600))
-	return cleanup.Config{
+	return filecleanup.Config{
 		Postgres:        db.cluster.Config("attachments_worker"),
 		HistoryVerified: true, S3: s3store.Config{
 			Endpoint: s.Endpoint, CAFile: s.CAFile, Region: seaweed.Region, Bucket: seaweed.Bucket,
@@ -45,14 +46,14 @@ func cleanupConfig(t *testing.T, db database, s *seaweed.Server) cleanup.Config 
 	}
 }
 
-func openCleanup(t *testing.T, cfg cleanup.Config) *cleanup.Worker {
+func openCleanup(t *testing.T, cfg filecleanup.Config) *filecleanup.Worker {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	pool, err := postgres.NewWorkerPool(ctx, "attachments", cfg.Postgres)
 	check(t, err)
 	t.Cleanup(pool.Close)
-	var worker *cleanup.Worker
+	var worker *filecleanup.Worker
 	life, err := proc.Assemble(func(scope *proc.Scope) error {
 		client, err := cleanup.Open(scope, cfg)
 		worker = client
@@ -64,13 +65,13 @@ func openCleanup(t *testing.T, cfg cleanup.Config) *cleanup.Worker {
 	return worker
 }
 
-func cleanupHTTPConfig(t *testing.T, db database, server *httptest.Server) cleanup.Config {
+func cleanupHTTPConfig(t *testing.T, db database, server *httptest.Server) filecleanup.Config {
 	t.Helper()
 	dir := t.TempDir()
 	check(t, os.WriteFile(dir+"/ca", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
 	check(t, os.WriteFile(dir+"/access", []byte(rand.Text()), 0o600))
 	check(t, os.WriteFile(dir+"/secret", []byte(rand.Text()), 0o600))
-	return cleanup.Config{
+	return filecleanup.Config{
 		Postgres:        db.cluster.Config("attachments_worker"),
 		HistoryVerified: true, DeleteObjects: true,
 		S3: s3store.Config{
@@ -125,7 +126,7 @@ func TestExpiryCommitUnknown(t *testing.T) {
 	}
 }
 
-func stoppedRiver(t *testing.T, db database, s *seaweed.Server, cfg cleanup.Config, key string) {
+func stoppedRiver(t *testing.T, db database, s *seaweed.Server, cfg filecleanup.Config, key string) {
 	t.Helper()
 	bin := t.TempDir() + "/worker"
 	if out, err := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-o", bin, "../cmd/worker").CombinedOutput(); err != nil {
@@ -292,7 +293,7 @@ func TestAttachmentCleanup(t *testing.T) {
 	})
 	cfg.S3.Endpoint, cfg.S3.CAFile = proxy.Endpoint, proxy.CAFile
 	failed, err := openCleanup(t, cfg).Run(ctx, 5)
-	if !errors.Is(err, cleanup.ErrDeleteUnknown) || failed.Expired != 1 || failed.Deleted != 0 || !dropped.Load() {
+	if !errors.Is(err, filecleanup.ErrDeleteUnknown) || failed.Expired != 1 || failed.Deleted != 0 || !dropped.Load() {
 		t.Fatalf("missing uncertain deletion: %+v %v", failed, err)
 	}
 	due.expect(t, bucket, false)
@@ -363,7 +364,7 @@ func TestCleanupClaims(t *testing.T) {
 	report, err := b.Run(ctx, 2)
 	close(release)
 	check(t, <-done)
-	if !errors.Is(err, cleanup.ErrDeleteUnknown) || report.Deleted != 1 || report.Candidates != 2 || report.OldestDueSeconds < 3600 {
+	if !errors.Is(err, filecleanup.ErrDeleteUnknown) || report.Deleted != 1 || report.Candidates != 2 || report.OldestDueSeconds < 3600 {
 		t.Fatalf("failure blocked the next key: %+v %v", report, err)
 	}
 	var ok bool

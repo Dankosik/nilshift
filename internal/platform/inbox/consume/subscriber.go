@@ -64,7 +64,7 @@ func checkSubscription(consumer js.Consumer, logicalConsumer, generation string)
 }
 
 func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsumer, generation string, apply Handler) error {
-	if s == nil || s.pool == nil || !apply.Valid() {
+	if s == nil || s.pool == nil || !apply.Valid() || apply.consumer != logicalConsumer {
 		return configerr.ErrAssembly
 	}
 	info, maxDeliver, err := checkSubscription(consumer, logicalConsumer, generation)

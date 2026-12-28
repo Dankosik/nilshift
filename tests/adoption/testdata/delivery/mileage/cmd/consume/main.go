@@ -25,6 +25,6 @@ func main() {
 			return inbox.CheckAccess(ctx, p, `SELECT has_table_privilege('app.trips','INSERT')
 			AND has_table_privilege('app.trips','SELECT') AND has_column_privilege('app.trips','metres','UPDATE')`)
 		},
-		Apply: func(string) (inbox.Handler, error) { return inbox.Handle(delivery.Decode, accumulate), nil },
+		Apply: runner.Fixed(inbox.Handle("mileage", delivery.Decode, accumulate)),
 	}.Main("subscriber.yaml")
 }

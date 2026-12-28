@@ -158,15 +158,13 @@ func stockDecision(pb *v1.PaymentOutcome) (stock.Outcome, stock.Reason, error) {
 	}
 }
 
-func NewApply(sagaPrincipal uuid.UUID, authorize stock.Authorizer) (inbox.Handler, error) {
-	if authorize == nil {
-		return inbox.Handler{}, configerr.ErrAssembly
+func NewConsumerApply(logicalConsumer string) (inbox.Handler, error) {
+	sagaPrincipal := ServicePrincipal(logicalConsumer)
+	if sagaPrincipal == uuid.Nil() {
+		return inbox.Handler{}, ErrConfig.Field("LogicalConsumer", configerr.Invalid)
 	}
-	match, err := NewMatch(sagaPrincipal)
-	if err != nil {
-		return inbox.Handler{}, err
-	}
-	return inbox.Handle(Decode, func(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, _ event.Identity, fact Outcome) error {
+	authorize := AuthorizePrincipal(sagaPrincipal)
+	return inbox.HandleVerified(logicalConsumer, Decode, func(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, _ event.Identity, fact Outcome) error {
 		actor := stock.Actor{TenantID: fact.TenantID, PrincipalID: sagaPrincipal}
 		req := stock.DecisionRequest{
 			ReservationID: fact.ReservationID,
@@ -196,7 +194,9 @@ func NewApply(sagaPrincipal uuid.UUID, authorize stock.Authorizer) (inbox.Handle
 		default:
 			return err
 		}
-	}).WithRedriveCheck(match), nil
+	}, func(ctx context.Context, tx pgx.Tx, fact Outcome) (bool, error) {
+		return matchDecision(ctx, tx, sagaPrincipal, fact)
+	}), nil
 }
 
 func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Delivery) (bool, error), error) {
@@ -212,60 +212,60 @@ func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Deli
 		if err != nil {
 			return false, err
 		}
-		var (
-			orderID     uuid.UUID
-			principalID *uuid.UUID
-			requestKey  *uuid.UUID
-			outcome     *string
-			reason      *string
-			evidenceRef *string
-		)
-		err = tx.QueryRow(ctx, `SELECT r.order_id, d.principal_id, d.request_key, d.outcome, d.reason, d.evidence_ref
-			FROM app.stock_reservation r
-			LEFT JOIN app.stock_reservation_decision d
-			  ON d.tenant_id = r.tenant_id AND d.reservation_id = r.reservation_id
-			WHERE r.tenant_id = $1 AND r.reservation_id = $2`,
-			fact.TenantID, fact.ReservationID).
-			Scan(&orderID, &principalID, &requestKey, &outcome, &reason, &evidenceRef)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, inbox.ErrConflict
-		}
+		matched, err := matchDecision(ctx, tx, sagaPrincipal, fact)
 		if err != nil {
 			return false, err
 		}
-		if orderID != fact.OrderID {
-			return false, inbox.ErrConflict
-		}
-		if !found {
-			if outcome == nil {
-				return false, nil
-			}
+		if !found && matched {
 			found, err = d.Match(ctx, tx, id)
 			if err != nil {
 				return false, err
 			}
-			if !found {
-				return false, inbox.ErrConflict
-			}
 		}
-		if principalID == nil || requestKey == nil || outcome == nil || reason == nil || evidenceRef == nil {
+		if found != matched {
 			return false, inbox.ErrConflict
 		}
-		if *principalID != sagaPrincipal || *requestKey != fact.EventID ||
-			stock.Outcome(*outcome) != fact.Outcome || stock.Reason(*reason) != fact.Reason ||
-			*evidenceRef != fact.EvidenceRef {
-			return false, inbox.ErrConflict
-		}
-		return true, nil
+		return matched, nil
 	}, nil
 }
 
-func NewConsumerApply(logicalConsumer string) (inbox.Handler, error) {
-	principal := ServicePrincipal(logicalConsumer)
-	if principal == uuid.Nil() {
-		return inbox.Handler{}, ErrConfig.Field("LogicalConsumer", configerr.Invalid)
+func matchDecision(ctx context.Context, tx pgx.Tx, sagaPrincipal uuid.UUID, fact Outcome) (bool, error) {
+	var (
+		orderID     uuid.UUID
+		principalID *uuid.UUID
+		requestKey  *uuid.UUID
+		outcome     *string
+		reason      *string
+		evidenceRef *string
+	)
+	err := tx.QueryRow(ctx, `SELECT r.order_id, d.principal_id, d.request_key, d.outcome, d.reason, d.evidence_ref
+			FROM app.stock_reservation r
+			LEFT JOIN app.stock_reservation_decision d
+			  ON d.tenant_id = r.tenant_id AND d.reservation_id = r.reservation_id
+			WHERE r.tenant_id = $1 AND r.reservation_id = $2`,
+		fact.TenantID, fact.ReservationID).
+		Scan(&orderID, &principalID, &requestKey, &outcome, &reason, &evidenceRef)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, inbox.ErrConflict
 	}
-	return NewApply(principal, AuthorizePrincipal(principal))
+	if err != nil {
+		return false, err
+	}
+	if orderID != fact.OrderID {
+		return false, inbox.ErrConflict
+	}
+	if outcome == nil {
+		return false, nil
+	}
+	if principalID == nil || requestKey == nil || reason == nil || evidenceRef == nil {
+		return false, inbox.ErrConflict
+	}
+	if *principalID != sagaPrincipal || *requestKey != fact.EventID ||
+		stock.Outcome(*outcome) != fact.Outcome || stock.Reason(*reason) != fact.Reason ||
+		*evidenceRef != fact.EvidenceRef {
+		return false, inbox.ErrConflict
+	}
+	return true, nil
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
