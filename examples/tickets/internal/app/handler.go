@@ -9,10 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/tickets/internal/api"
-	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/examples/tickets/internal/svc"
 	"example.com/backend/internal/platform/bearerapi"
-	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/idempotency/httpcommand"
 	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/identity/bearer"
@@ -42,11 +40,10 @@ type server struct {
 }
 
 func Mount(pool *pgxpool.Pool, cfg Config, life *proc.Scope) (bearerapi.API, error) {
-	submit, err := exportjob.Attach(life, pool, export.Profile())
+	service, err := svc.Attach(life, pool, cfg.Accepting)
 	if err != nil {
 		return bearerapi.API{}, err
 	}
-	service := svc.Service{Pool: pool, Submit: submit, Accepting: cfg.Accepting}
 	policy := func(permission svc.Permission, scopes ...string) *web.ActorPolicy[caller] {
 		return identity.ActorPolicy(scopes, func(ctx context.Context, access identity.Access) (caller, error) {
 			actor, err := service.Authorize(ctx, cfg.TenantID, access.Issuer, access.Subject, permission)

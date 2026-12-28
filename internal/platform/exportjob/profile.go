@@ -7,7 +7,9 @@ import (
 
 	"github.com/riverqueue/river"
 
+	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const maxInputBytes = 16 << 10
@@ -26,12 +28,18 @@ func (p Profile[T]) Valid() bool {
 }
 
 type input[T any] struct {
-	Filter          T     `json:"filter"`
-	ResultTTLMicros int64 `json:"lifetime_us"`
+	Filter          T        `json:"filter"`
+	ResultTTLMicros int64    `json:"lifetime_us"`
+	Request         *request `json:"request,omitzero"`
 }
 
-func (p Profile[T]) EncodeInput(filter T) ([]byte, error) {
-	raw, err := json.Marshal(input[T]{Filter: filter, ResultTTLMicros: p.ResultTTL.Microseconds()})
+type request struct {
+	Operation string `json:"operation"`
+	Key       string `json:"key"`
+}
+
+func (p Profile[T]) encode(filter T, req *request) ([]byte, error) {
+	raw, err := json.Marshal(input[T]{Filter: filter, ResultTTLMicros: p.ResultTTL.Microseconds(), Request: req})
 	if err != nil || len(raw) > maxInputBytes {
 		return nil, postgres.ErrTarget
 	}
@@ -39,18 +47,25 @@ func (p Profile[T]) EncodeInput(filter T) ([]byte, error) {
 }
 
 func (p Profile[T]) Restore(intentVersion int64, raw []byte) (T, time.Duration, error) {
-	var zero T
+	in, err := p.decode(intentVersion, raw)
+	return in.Filter, time.Duration(in.ResultTTLMicros) * time.Microsecond, err
+}
+
+func (p Profile[T]) decode(intentVersion int64, raw []byte) (input[T], error) {
 	if !p.Valid() || intentVersion != p.IntentVersion || len(raw) > maxInputBytes {
-		return zero, 0, postgres.ErrTarget
+		return input[T]{}, postgres.ErrTarget
 	}
 	var in input[T]
 	if err := json.Unmarshal(raw, &in, json.RejectUnknownMembers(true)); err != nil {
-		return zero, 0, postgres.ErrTarget
+		return input[T]{}, postgres.ErrTarget
+	}
+	if in.Request != nil && (!strict.ValidUUID(in.Request.Key) || !idempotency.ValidOperation(in.Request.Operation)) {
+		return input[T]{}, postgres.ErrTarget
 	}
 	if in.ResultTTLMicros <= 0 || in.ResultTTLMicros > math.MaxInt64/int64(time.Microsecond) || !p.Validate(in.Filter) {
-		return zero, 0, postgres.ErrTarget
+		return input[T]{}, postgres.ErrTarget
 	}
-	return in.Filter, time.Duration(in.ResultTTLMicros) * time.Microsecond, nil
+	return in, nil
 }
 
 type GenerateArgs struct {

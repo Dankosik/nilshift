@@ -14,7 +14,7 @@ var migrationFiles embed.FS
 var verifySQL string
 
 func Migrations() migrate.Options {
-	return migrate.WithReceiptVerification(exportmigrate.AppProducer("tickets", migrate.Input{
+	return exportmigrate.CommandProducer("tickets", migrate.Input{
 		FS: migrationFiles, VerifySQL: migrate.RuntimeRolesSQL + verifySQL,
-	}))
+	})
 }

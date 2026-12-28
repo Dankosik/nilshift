@@ -16,6 +16,9 @@ import (
 const generationArgsMatch = `j.args=jsonb_build_object('export_id',e.export_id)`
 
 func (w Workers[T]) Generate(ctx context.Context, job *river.Job[exportjob.GenerateArgs]) error {
+	if w.Pool == nil || !w.Profile.Valid() || w.Snapshot == nil || w.LockPermission == nil || job == nil || job.JobRow == nil {
+		return postgres.ErrTarget
+	}
 	work, stop := postgres.WorkContext(ctx, 2*time.Second)
 	defer stop()
 	var actor exportjob.Actor

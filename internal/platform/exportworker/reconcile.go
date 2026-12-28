@@ -1,6 +1,7 @@
 package exportworker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -38,9 +39,13 @@ SET status='failed', finalized_at=clock_timestamp(), failure_code=f.reason
 FROM failures f WHERE e.export_id=f.export_id`
 
 func (w Workers[T]) Reconcile(ctx context.Context, _ *river.Job[exportjob.ReconcileArgs]) error {
+	if w.Pool == nil || !w.Profile.Valid() || w.BatchSize < 0 {
+		return postgres.ErrTarget
+	}
+	batchSize := cmp.Or(w.BatchSize, DefaultBatchSize)
 	var args exportjob.GenerateArgs
 	reconcile := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, failStopped, args.Kind(), w.Profile.Queue, w.BatchSize)
+		_, err := tx.Exec(ctx, failStopped, args.Kind(), w.Profile.Queue, batchSize)
 		return err
 	})
 	if ctx.Err() != nil {
@@ -52,7 +57,7 @@ func (w Workers[T]) Reconcile(ctx context.Context, _ *river.Job[exportjob.Reconc
 				SELECT export_id FROM app.export_runs
 				WHERE result_bytes IS NOT NULL AND expires_at<=statement_timestamp()
 				ORDER BY expires_at,export_id LIMIT $1 FOR UPDATE SKIP LOCKED
-			)`, w.BatchSize)
+			)`, batchSize)
 		return err
 	})
 

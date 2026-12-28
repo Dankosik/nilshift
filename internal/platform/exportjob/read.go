@@ -48,23 +48,28 @@ func Open[T any](pool *pgxpool.Pool, p Profile[T], policy Policy[T]) (*Runs[T], 
 
 const owned = ` FROM app.export_runs WHERE export_id=$1 AND tenant_id=$2 AND user_id=$3`
 
-func (r *Runs[T]) input(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string) (T, error) {
+func (p Profile[T]) load(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string) (input[T], error) {
+	if !strict.ValidUUID(id) || !strict.ValidUUID(actor.TenantID) || !strict.ValidUUID(actor.UserID) {
+		return input[T]{}, postgres.ErrTarget
+	}
 	var version int64
 	var raw []byte
 	if err := q.QueryRow(ctx, `SELECT intent_version,input`+owned, id, actor.TenantID, actor.UserID).Scan(&version, &raw); err != nil {
-		var zero T
-		return zero, err
+		return input[T]{}, err
 	}
-	filter, _, err := r.profile.Restore(version, raw)
-	return filter, err
+	return p.decode(version, raw)
 }
 
 func (r *Runs[T]) VerifyReceipt(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string, matches func(T) bool) error {
-	if r == nil || r.policy == nil || matches == nil || !strict.ValidUUID(id) {
+	if r == nil || r.policy == nil || q == nil || matches == nil || !strict.ValidUUID(id) {
 		return idempotency.ErrUnresolved
 	}
-	filter, err := r.input(ctx, q, actor, id)
-	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, postgres.ErrTarget) || (err == nil && !matches(filter)) {
+	return r.profile.verify(ctx, q, actor, id, func(in input[T]) bool { return matches(in.Filter) })
+}
+
+func (p Profile[T]) verify(ctx context.Context, q idempotency.RowQuerier, actor Actor, id string, matches func(input[T]) bool) error {
+	in, err := p.load(ctx, q, actor, id)
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, postgres.ErrTarget) || (err == nil && !matches(in)) {
 		return idempotency.ErrUnresolved
 	}
 	return err
@@ -75,11 +80,11 @@ func (r *Runs[T]) read(ctx context.Context, actor Actor, id string, query func(p
 		return postgres.ErrTarget
 	}
 	return postgres.Transact(ctx, r.pool, func(tx pgx.Tx) error {
-		filter, err := r.input(ctx, tx, actor, id)
+		in, err := r.profile.load(ctx, tx, actor, id)
 		if err != nil {
 			return err
 		}
-		access, err := r.policy(ctx, tx, actor, filter)
+		access, err := r.policy(ctx, tx, actor, in.Filter)
 		if err != nil {
 			return err
 		}

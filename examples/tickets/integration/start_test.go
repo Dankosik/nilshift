@@ -68,8 +68,9 @@ func checkStarts(t *testing.T, admin *pgx.Conn, want int) {
 			AND e.tenant_id=r.tenant_id AND e.user_id=r.principal_id
 		JOIN app.river_job j ON j.id=e.river_job_id
 		WHERE r.operation='tickets.export.start' AND r.response_version=1 AND r.http_status=202
-			AND r.comparison_version=1 AND e.intent_version=1 AND e.input->'filter'->>'format'='csv'
-			AND r.intent=jsonb_build_object('format','csv','filters',jsonb_build_object('status',e.input->'filter'->>'status'))
+			AND r.comparison_version=1 AND e.intent_version=2 AND e.input->'filter'->>'format'='csv'
+			AND r.intent=e.input->'filter'
+			AND e.input->'request'=jsonb_build_object('key',r.idempotency_key,'operation',r.operation)
 			AND j.kind=$1 AND j.queue=$2 AND j.args=jsonb_build_object('export_id',e.export_id)
 			AND j.state='available'`, exportjob.GenerateArgs{}.Kind(), export.Queue).Scan(&receipts, &exports, &jobs, &linked))
 	if receipts != want || exports != want || jobs != want || linked != want {
@@ -77,7 +78,7 @@ func checkStarts(t *testing.T, admin *pgx.Conn, want int) {
 	}
 }
 
-func startService(t *testing.T, cfg postgres.Config) svc.Service {
+func startService(t *testing.T, cfg postgres.Config, accepting bool) svc.Service {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -85,10 +86,10 @@ func startService(t *testing.T, cfg postgres.Config) svc.Service {
 	tickettest.Check(t, err)
 	t.Cleanup(pool.Close)
 	tickettest.Check(t, pool.Ping(ctx))
-	s := svc.Service{Pool: pool, Accepting: true}
+	var s svc.Service
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		submit, err := exportjob.Attach(life, pool, export.Profile())
-		s.Submit = submit
+		var err error
+		s, err = svc.Attach(life, pool, accepting)
 		return err
 	})
 	tickettest.Check(t, err)
@@ -99,9 +100,8 @@ func startService(t *testing.T, cfg postgres.Config) svc.Service {
 func TestStartExport(t *testing.T) {
 	cluster := tickettest.Start(t)
 	admin := tickettest.Connect(t, cluster.AdminDSN("tickets"))
-	open := startService(t, cluster.Config("tickets_app"))
-	closed := open
-	closed.Accepting = false
+	open := startService(t, cluster.Config("tickets_app"), true)
+	closed := startService(t, cluster.Config("tickets_app"), false)
 	caller := func(t *testing.T) svc.Actor {
 		t.Helper()
 		id, err := export.Resolve(t.Context(), open.Pool, tickettest.Issuer, tickettest.Subject)
@@ -122,7 +122,7 @@ func TestStartExport(t *testing.T) {
 		ctx := t.Context()
 		reader := oteltest.RecordMetrics(t)
 		resources, err := proc.Assemble(func(life *proc.Scope) error {
-			_, err := exportjob.Attach(life, open.Pool, export.Profile())
+			_, err := svc.Attach(life, open.Pool, true)
 			return err
 		})
 		tickettest.Check(t, err)
@@ -147,6 +147,24 @@ func TestStartExport(t *testing.T) {
 		if len(got) != 2 || got["ok"] != 1 || got["unavailable"] != 1 {
 			t.Fatalf("producer access metrics = %v, want one success and one refusal", got)
 		}
+		_, err = admin.Exec(ctx, "REVOKE INSERT ON app.request_receipt FROM tickets_app")
+		tickettest.Check(t, err)
+		denied := resources.CheckAccess(ctx)
+		_, err = admin.Exec(ctx, "GRANT INSERT ON app.request_receipt TO tickets_app")
+		tickettest.Check(t, err)
+		if !errors.Is(denied, postgres.ErrTarget) {
+			t.Fatalf("missing receipt write grant: %v", denied)
+		}
+		tickettest.Check(t, resources.CheckAccess(ctx))
+		_, err = admin.Exec(ctx, "REVOKE SELECT ON app.request_receipt FROM tickets_app")
+		tickettest.Check(t, err)
+		denied = resources.CheckAccess(ctx)
+		_, err = admin.Exec(ctx, "GRANT SELECT ON app.request_receipt TO tickets_app")
+		tickettest.Check(t, err)
+		if !errors.Is(denied, postgres.ErrTarget) {
+			t.Fatalf("missing receipt read grant: %v", denied)
+		}
+		tickettest.Check(t, resources.CheckAccess(ctx))
 	})
 
 	t.Run("admission", func(t *testing.T) {
@@ -207,6 +225,7 @@ func TestStartExport(t *testing.T) {
 		changed.run(ctx, closed).refused(t, svc.ErrForbidden)
 		changed.key = uuid.NewV7().String()
 		changed.run(ctx, open).refused(t, svc.ErrForbidden)
+		changed.run(ctx, closed).refused(t, svc.ErrForbidden)
 		checkStarts(t, admin, 3)
 		_, err = admin.Exec(ctx, `UPDATE app.ticket_members SET can_export=true,active=false WHERE tenant_id=$1 AND user_id=$2`, first.actor.TenantID, first.actor.UserID)
 		tickettest.Check(t, err)
@@ -216,11 +235,60 @@ func TestStartExport(t *testing.T) {
 		if first.run(ctx, open).accepted(t, idempotency.OutcomeReplayed) != id {
 			t.Fatal("restored membership lost access to the original receipt")
 		}
+		locker := tickettest.Connect(t, cluster.AdminDSN("tickets"))
+		lockMember, err := locker.Begin(ctx)
+		tickettest.Check(t, err)
+		defer func() { _ = postgres.Rollback(ctx, lockMember) }()
+		_, err = lockMember.Exec(ctx, `SELECT FROM app.ticket_members WHERE tenant_id=$1 AND user_id=$2 FOR UPDATE`,
+			first.actor.TenantID, first.actor.UserID)
+		tickettest.Check(t, err)
+		if first.run(ctx, closed).accepted(t, idempotency.OutcomeReplayed) != id {
+			t.Fatal("replay blocked on membership lock")
+		}
+		blockingCfg := cluster.Config("tickets_app")
+		blockingCfg.WriteLockTimeoutMillis = 1500
+		blocking := startService(t, blockingCfg, true)
+		fresh := first
+		fresh.key = uuid.NewV7().String()
+		blocked := make(chan startResult, 1)
+		var lockWG sync.WaitGroup
+		defer lockWG.Wait()
+		lockWG.Go(func() { blocked <- fresh.run(ctx, blocking) })
+		pgtest.AwaitSQL(t, admin, time.Second, 5*time.Millisecond, `SELECT EXISTS (
+			SELECT FROM pg_stat_activity WHERE usename='tickets_app' AND $1=ANY(pg_blocking_pids(pid)))`, locker.PgConn().PID())
+		_, err = lockMember.Exec(ctx, `UPDATE app.ticket_members SET can_export=false WHERE tenant_id=$1 AND user_id=$2`,
+			first.actor.TenantID, first.actor.UserID)
+		tickettest.Check(t, err)
+		tickettest.Check(t, lockMember.Commit(ctx))
+		(<-blocked).refused(t, svc.ErrForbidden)
+		_, err = admin.Exec(ctx, `UPDATE app.ticket_members SET can_export=true WHERE tenant_id=$1 AND user_id=$2`,
+			first.actor.TenantID, first.actor.UserID)
+		tickettest.Check(t, err)
+		checkStarts(t, admin, 3)
 		for _, foreign := range []string{tenantID, userID} {
 			_, err = admin.Exec(ctx, `UPDATE app.request_receipt SET response=jsonb_build_object('export_id',$3::text)
 				WHERE tenant_id=$1 AND principal_id=$2`, first.actor.TenantID, first.actor.UserID, foreign)
 			tickettest.Check(t, err)
-			first.run(ctx, open).refused(t, svc.ErrForbidden)
+			first.run(ctx, open).refused(t, idempotency.ErrUnresolved)
+		}
+	})
+
+	t.Run("identical_filters_do_not_identify_a_request", func(t *testing.T) {
+		reset(t)
+		ctx := t.Context()
+		id := first.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
+		other := first
+		other.key = uuid.NewV7().String()
+		second := other.run(ctx, open).accepted(t, idempotency.OutcomeCreated)
+		if second == id {
+			t.Fatal("two requests shared a run")
+		}
+		_, err := admin.Exec(ctx, `UPDATE app.request_receipt SET response=jsonb_build_object('export_id',$1::text)
+			WHERE idempotency_key=$2`, second, first.key)
+		tickettest.Check(t, err)
+		first.run(ctx, closed).refused(t, idempotency.ErrUnresolved)
+		if other.run(ctx, closed).accepted(t, idempotency.OutcomeReplayed) != second {
+			t.Fatal("unaffected receipt no longer resolves")
 		}
 	})
 
@@ -287,8 +355,7 @@ func TestStartExport(t *testing.T) {
 			if tc.timeout {
 				cfg.WriteLockTimeoutMillis = 150
 			}
-			retry := startService(t, cfg)
-			retry.Accepting = !tc.closed
+			retry := startService(t, cfg, !tc.closed)
 			var wg sync.WaitGroup
 			defer wg.Wait()
 			lock, winner := holdStart(t, admin, &wg, first, open, tc.abort)
@@ -330,7 +397,7 @@ func TestStartExport(t *testing.T) {
 		ctx := t.Context()
 		gate := cluster.Gate(t, "tickets_app")
 		gate.Config.MaxConns = 1
-		gated := startService(t, gate.Config)
+		gated := startService(t, gate.Config, true)
 		var wg sync.WaitGroup
 		defer wg.Wait()
 		defer gate.Drop()

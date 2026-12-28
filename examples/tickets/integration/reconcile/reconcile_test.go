@@ -17,6 +17,7 @@ import (
 
 	"example.com/backend/examples/tickets/internal/export"
 	"example.com/backend/examples/tickets/worker"
+	"example.com/backend/internal/platform/exportworker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
@@ -55,7 +56,7 @@ func TestTicketReconciliation(t *testing.T) {
 	pool, err := postgres.NewWorkerPool(ctx, "tickets", c.Config("tickets_worker"))
 	tickettest.Check(t, err)
 	t.Cleanup(pool.Close)
-	l := &lab{cluster: c, db: db, pool: pool, diag: pgtest.DiagnosticReader(t, db, "river_backlog.sql", "ticket_exports.sql")}
+	l := &lab{cluster: c, db: db, pool: pool, diag: pgtest.DiagnosticReader(t, db, "river_backlog.sql", "ticket_exports.sql", "export_runs.sql")}
 	t.Run("access", l.access)
 	t.Run("live_export_access", l.liveExportAccess)
 	t.Run("job_identity_and_continuation", l.continuation)
@@ -157,14 +158,14 @@ func (l *lab) blockPublication(t *testing.T) (*probe.Process, pgx.Tx) {
 	pgtest.AwaitSQLWhileRunning(t, holder, p, 15*time.Second, 10*time.Millisecond, `SELECT EXISTS (
 		SELECT FROM pg_stat_activity WHERE usename='tickets_worker' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
 	assert(t, l.diag, `SELECT job_state='running' AND attempt=max_attempts AND status='pending'
-		FROM diagnostics.ticket_exports`)
+		FROM diagnostics.export_runs`)
 	return p, tx
 }
 
 func (l *lab) drain(t *testing.T) {
 	p, tx := l.blockPublication(t)
 	l.scan(t)
-	assert(t, l.diag, `SELECT job_state='running' AND status='pending' FROM diagnostics.ticket_exports`)
+	assert(t, l.diag, `SELECT job_state='running' AND status='pending' FROM diagnostics.export_runs`)
 	tickettest.Check(t, p.Signal(syscall.SIGTERM))
 	tickettest.Check(t, tx.Commit(t.Context()))
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -187,8 +188,8 @@ func (l *lab) crash(t *testing.T) {
 	tickettest.Check(t, tx.Commit(t.Context()))
 	pgtest.AwaitSQL(t, l.diag, 40*time.Second, 100*time.Millisecond, `SELECT NOT leader_present
 		AND pending_for>interval '15 seconds' AND attempt_age>interval '15 seconds'
-		FROM diagnostics.river_leader CROSS JOIN diagnostics.ticket_exports`)
-	assert(t, l.diag, `SELECT job_state='running' AND status='pending' FROM diagnostics.ticket_exports`)
+		FROM diagnostics.river_leader CROSS JOIN diagnostics.export_runs`)
+	assert(t, l.diag, `SELECT job_state='running' AND status='pending' FROM diagnostics.export_runs`)
 	second := tickettest.StartWorker(t, l.cluster.Config("tickets_worker"))
 	pgtest.AwaitSQLWhileRunning(t, l.db, second, 2*time.Minute, 200*time.Millisecond, `SELECT EXISTS (
 		SELECT FROM app.river_job j JOIN app.export_runs e ON j.id=e.river_job_id
@@ -203,7 +204,7 @@ func (l *lab) crash(t *testing.T) {
 		FROM app.export_runs e JOIN resolved r USING(export_id)`)
 	assert(t, l.db, `SELECT count(*)=1 FROM app.river_job WHERE kind='generate_export'`)
 	assert(t, l.diag, `SELECT status='failed' AND failure_code='attempts_exhausted' AND job_state='discarded'
-		AND pending_for IS NULL FROM diagnostics.ticket_exports`)
+		AND pending_for IS NULL FROM diagnostics.export_runs`)
 }
 
 func (l *lab) liveExportAccess(t *testing.T) {
@@ -271,7 +272,7 @@ func (l *lab) access(t *testing.T) {
 			t.Fatalf("operator access %s: %v", query, err)
 		}
 	}
-	assert(t, l.diag, `SELECT NOT has_table_privilege('diagnostics.ticket_exports','UPDATE,INSERT,DELETE')`)
+	assert(t, l.diag, `SELECT NOT has_table_privilege('diagnostics.export_runs','UPDATE,INSERT,DELETE')`)
 }
 
 func (l *lab) cleanup(t *testing.T) {
@@ -300,11 +301,11 @@ func (l *lab) cleanup(t *testing.T) {
 		AND NOT to_jsonb(d) ?| array['args','intent','metadata','result_bytes','input']
 		AND to_jsonb(d)::text NOT LIKE '%'||encode($1,'hex')||'%'
 		AND to_jsonb(d)::text NOT LIKE '%private-canary%' AND to_jsonb(d)::text NOT LIKE '%closed%'
-		FROM diagnostics.ticket_exports d WHERE river_job_id=1`, []byte(tickettest.ClosedCSV))
+		FROM diagnostics.export_runs d WHERE river_job_id=1`, []byte(tickettest.ClosedCSV))
 	l.exec(t, `CREATE TEMP TABLE expired AS SELECT * FROM app.export_runs WHERE river_job_id=1`)
 	l.scan(t)
 	l.scan(t)
-	assert(t, l.diag, `SELECT cleanup_overdue IS NULL AND NOT premature_loss FROM diagnostics.ticket_exports WHERE river_job_id=1`)
+	assert(t, l.diag, `SELECT cleanup_overdue IS NULL AND NOT premature_loss FROM diagnostics.export_runs WHERE river_job_id=1`)
 	assert(t, l.db, `SELECT count(*)=2 AND bool_and(e.status='succeeded' AND e.size_bytes=$1)
 		AND bool_and(CASE WHEN river_job_id=1 THEN e.result_bytes IS NULL AND e.cleaned_at IS NOT NULL
 			ELSE e.result_bytes IS NOT DISTINCT FROM $2 END)
@@ -331,7 +332,7 @@ func (l *lab) cleanupDuringScanFailure(t *testing.T) {
 }
 
 func (l *lab) progress(t *testing.T) {
-	const n = worker.BatchSize
+	const n = exportworker.DefaultBatchSize
 	l.seed(t, 3*n+1)
 	l.exec(t, `UPDATE app.river_job SET state='retryable',attempt=1,scheduled_at=now()+interval '1 hour' WHERE id<=$1`, n)
 	l.exec(t, `UPDATE app.river_job SET state='completed',finalized_at=now() WHERE id>$1`, n)
@@ -367,7 +368,8 @@ func (l *lab) seed(t *testing.T, count int) {
 	)
 	INSERT INTO app.export_runs
 		(export_id,tenant_id,user_id,intent_version,input,river_job_id,created_at)
-	SELECT (args->>'export_id')::uuid,$2,$3,1,'{"filter":{"format":"csv","status":"closed"},"lifetime_us":86400000000}',id,now()-interval '1 day'+id*interval '1 second'
+	SELECT (args->>'export_id')::uuid,$2,$3,2,jsonb_build_object('filter','{"format":"csv","filters":{"status":"closed"}}'::jsonb,
+		'lifetime_us',86400000000,'request',jsonb_build_object('operation','tickets.export.start','key',gen_random_uuid())),id,now()-interval '1 day'+id*interval '1 second'
 	FROM jobs`, count, tickettest.TenantID, tickettest.UserID)
 }
 
@@ -396,7 +398,7 @@ func (l *lab) continuation(t *testing.T) {
 		AND count(*) FILTER(WHERE job_state='mismatch')=4
 		AND count(*) FILTER(WHERE job_conflict)=9
 		AND max(attempt_age)>=interval '2 hours'
-		FROM diagnostics.ticket_exports`)
+		FROM diagnostics.export_runs`)
 	l.scan(t)
 	assert(t, l.db, `SELECT array_agg(river_job_id ORDER BY river_job_id) FILTER (WHERE status='pending') = '{5,11,12,13}'
 		AND array_agg(river_job_id) FILTER (WHERE failure_code='attempts_exhausted') = '{8}'

@@ -59,6 +59,7 @@ func TestExportPublication(t *testing.T) {
 	t.Run("denied_at_read", l.denied)
 	t.Run("revoked_after_read", l.revoke)
 	t.Run("snapshot_changes", l.snapshot)
+	t.Run("consistent_reads", l.consistentReads)
 	t.Run("lost_commit", func(t *testing.T) { l.lostReply(t, false) })
 	t.Run("lost_rollback", func(t *testing.T) { l.lostReply(t, true) })
 	t.Run("csv_limits", l.limits)
@@ -92,7 +93,8 @@ func (l *lab) enqueue(t *testing.T, status string) *river.Job[exportjob.Generate
 		job.JobRow = res.Job
 		_, err = tx.Exec(ctx, `INSERT INTO app.export_runs
 			(export_id,tenant_id,user_id,intent_version,input,river_job_id)
-			VALUES ($1,$2,$3,1,jsonb_build_object('filter',jsonb_build_object('format','csv','status',$4::text),'lifetime_us',86400000000),$5)`, args.ExportID, tickettest.TenantID, tickettest.UserID, status, job.ID)
+			VALUES ($1,$2,$3,2,jsonb_build_object('filter',jsonb_build_object('format','csv','filters',jsonb_build_object('status',$4::text)),
+				'request',jsonb_build_object('operation','tickets.export.start','key',gen_random_uuid()),'lifetime_us',86400000000),$5)`, args.ExportID, tickettest.TenantID, tickettest.UserID, status, job.ID)
 		return err
 	}))
 	return job

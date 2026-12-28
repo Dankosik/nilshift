@@ -3,9 +3,7 @@ package svc
 import (
 	"context"
 	"errors"
-	"net/http"
 	"time"
-	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,13 +14,11 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/strict"
 )
 
-const (
-	comparisonV1      = 1
-	StartExportStatus = http.StatusAccepted
-)
+const StartExportStatus = exportjob.AcceptedStatus
 
 type Actor struct {
 	TenantID string
@@ -30,9 +26,8 @@ type Actor struct {
 }
 
 type Service struct {
-	Pool      *pgxpool.Pool
-	Submit    exportjob.Submit[export.Filter]
-	Accepting bool
+	Pool  *pgxpool.Pool
+	start exportjob.Start[export.Filter]
 }
 
 func Writes() postgres.WriteBudget {
@@ -45,88 +40,56 @@ func (s Service) db() postgres.Operation {
 	return Writes().Operation(postgres.Observer{Pool: s.Pool, Message: "tickets postgres", MapError: mapError})
 }
 
-func (s Service) StartExport(ctx context.Context, actor Actor, key string, req api.StartTicketExportRequest) (api.AcceptedTicketExport, idempotency.Outcome, error) {
-	owner := exportjob.Actor(actor)
-	return command.Run(ctx, s.db(), command.Op[api.AcceptedTicketExport]{
-		Scope:       idempotency.Scope{TenantID: actor.TenantID, PrincipalID: actor.UserID, Operation: "tickets.export.start", Key: key},
+func Attach(life *proc.Scope, pool *pgxpool.Pool, accepting bool) (Service, error) {
+	s := Service{Pool: pool}
+	start, err := exportjob.AttachCommand(life, s.db(), exportjob.Command[export.Filter]{
+		Profile: export.Profile(), Operation: "tickets.export.start", Equal: command.EqualValues[export.Filter],
 		Observation: command.Observation{LogMessage: "ticket export start", Denied: []error{ErrForbidden, ErrAdmissionClosed}, TimedOut: ErrDependencyTimeout, Unavailable: ErrDependencyUnavailable},
-		CheckBeforeLookup: func() error {
-			if !strict.ValidUUID(actor.TenantID) || !strict.ValidUUID(actor.UserID) {
-				return ErrForbidden
+		LockAccess: func(ctx context.Context, tx pgx.Tx, a exportjob.Actor, _ export.Filter) error {
+			ok, err := export.LockAccess(ctx, tx, a)
+			if err != nil {
+				return err
 			}
-			if !strict.ValidUUID(key) || !req.Format.Valid() || !req.Filters.Status.Valid() {
-				return ErrInvalid
+			if !ok {
+				return ErrForbidden
 			}
 			return nil
 		},
-		PrepareCandidateTx: func(ctx context.Context, tx pgx.Tx) (api.AcceptedTicketExport, idempotency.Receipt, error) {
-			allowed, err := export.LockAccess(ctx, tx, owner)
-			if err != nil {
-				return api.AcceptedTicketExport{}, idempotency.Receipt{}, err
+		AuthorizeReplay: func(ctx context.Context, q idempotency.RowQuerier, a exportjob.Actor, _ export.Filter) error {
+			var ok bool
+			err := q.QueryRow(ctx, `SELECT active AND can_export FROM app.ticket_members
+				WHERE tenant_id=$1 AND user_id=$2`, a.TenantID, a.UserID).Scan(&ok)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && !ok {
+				return ErrForbidden
 			}
-			if !allowed {
-				return api.AcceptedTicketExport{}, idempotency.Receipt{}, ErrForbidden
-			}
-			accepted := api.AcceptedTicketExport{ExportID: uuid.NewV7().String()}
-			receipt, err := exportReceipt.Encode(exportRequest(req), accepted)
-			return accepted, receipt, err
+			return err
 		},
-		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, accepted api.AcceptedTicketExport) error {
-			if !s.Accepting {
+		Admit: func(context.Context, pgx.Tx, exportjob.Actor, export.Filter) error {
+			if !accepting {
 				return ErrAdmissionClosed
 			}
-			if s.Submit == nil {
-				return postgres.ErrTarget
-			}
-			return s.Submit(ctx, tx, accepted.ExportID, owner, export.Filter{
-				Format: string(req.Format), Status: string(req.Filters.Status),
-			})
-		},
-		Replay: func(ctx context.Context, db idempotency.RowQuerier, saved idempotency.Receipt) (api.AcceptedTicketExport, error) {
-			return replay(ctx, db, actor, saved, req)
+			return nil
 		},
 	})
-}
-
-type exportIntent struct {
-	Filters struct {
-		Status api.TicketFiltersStatus `json:"status"`
-	} `json:"filters"`
-	Format api.StartTicketExportRequestFormat `json:"format"`
-}
-
-func exportRequest(req api.StartTicketExportRequest) exportIntent {
-	var stored exportIntent
-	stored.Format = req.Format
-	stored.Filters.Status = req.Filters.Status
-	return stored
-}
-
-var exportReceipt = idempotency.JSON[exportIntent, api.AcceptedTicketExport]{ComparisonVersion: comparisonV1, ResponseVersion: 1, HTTPStatus: StartExportStatus}
-
-func replay(ctx context.Context, db idempotency.RowQuerier, actor Actor, saved idempotency.Receipt, req api.StartTicketExportRequest) (api.AcceptedTicketExport, error) {
-	accepted, err := exportReceipt.DecodeResponse(saved)
-	if err != nil || !strict.ValidUUID(accepted.ExportID) {
-		return api.AcceptedTicketExport{}, idempotency.ErrUnresolved
-	}
-	var stored exportIntent
-	var version int
-	err = db.QueryRow(ctx, `SELECT e.intent_version, e.input->'filter'->>'format', e.input->'filter'->>'status' FROM app.export_runs e
-		JOIN app.ticket_members m USING (tenant_id, user_id)
-		WHERE e.export_id=$1 AND e.tenant_id=$2 AND e.user_id=$3 AND m.active AND m.can_export`,
-		accepted.ExportID, actor.TenantID, actor.UserID).Scan(&version, &stored.Format, &stored.Filters.Status)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return api.AcceptedTicketExport{}, ErrForbidden
-	}
 	if err != nil {
-		return api.AcceptedTicketExport{}, err
+		return Service{}, err
 	}
-	original, err := exportReceipt.DecodeIntent(saved)
-	if err != nil || version != comparisonV1 || original != stored || !original.Format.Valid() || !original.Filters.Status.Valid() {
-		return api.AcceptedTicketExport{}, idempotency.ErrUnresolved
+	s.start = start
+	return s, nil
+}
+
+func (s Service) StartExport(ctx context.Context, actor Actor, key string, req api.StartTicketExportRequest) (api.AcceptedTicketExport, idempotency.Outcome, error) {
+	if !strict.ValidUUID(actor.TenantID) || !strict.ValidUUID(actor.UserID) {
+		return api.AcceptedTicketExport{}, "", ErrForbidden
 	}
-	if original != exportRequest(req) {
-		return api.AcceptedTicketExport{}, idempotency.ErrMismatch
+	if !strict.ValidUUID(key) || !req.Format.Valid() || !req.Filters.Status.Valid() {
+		return api.AcceptedTicketExport{}, "", ErrInvalid
 	}
-	return accepted, nil
+	if s.start == nil {
+		return api.AcceptedTicketExport{}, "", postgres.ErrTarget
+	}
+	filter := export.Filter{Format: string(req.Format)}
+	filter.Filters.Status = string(req.Filters.Status)
+	id, outcome, err := s.start(ctx, exportjob.Actor(actor), key, filter)
+	return api.AcceptedTicketExport{ExportID: id}, outcome, err
 }
