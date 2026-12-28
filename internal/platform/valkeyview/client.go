@@ -29,7 +29,11 @@ type Client struct {
 	lookupFailed atomic.Bool
 }
 
-func Attach(life *proc.Scope, cfg *redis.Config, timeouts Timeouts) (*Client, error) {
+func Attach(life *proc.Scope, cfg *redis.Config) (*Client, error) {
+	return AttachWithTimeouts(life, cfg, Timeouts{Get: 120 * time.Millisecond, Write: 90 * time.Millisecond})
+}
+
+func AttachWithTimeouts(life *proc.Scope, cfg *redis.Config, timeouts Timeouts) (*Client, error) {
 	if cfg == nil {
 		return nil, nil //nolint:nilnil // An omitted cache disables remote copies.
 	}
@@ -61,12 +65,15 @@ func JSON[V any](c *Client, ttl time.Duration) sharedread.Copies[V] {
 	return copies[V]{c, ttl}
 }
 
-func (c copies[V]) Check() error {
+func (c copies[V]) Check(loadTimeout time.Duration) error {
 	if c.raw == nil {
 		return sharedread.ErrConfig
 	}
 	if c.ttl < time.Millisecond || c.ttl%time.Millisecond != 0 {
 		return errors.Join(sharedread.ErrConfig, configuration.Field("TTL", configerr.Invalid))
+	}
+	if c.timeouts.Get >= loadTimeout {
+		return errors.Join(sharedread.ErrConfig, configuration.Field("Get", configerr.Conflict))
 	}
 	return nil
 }

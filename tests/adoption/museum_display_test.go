@@ -43,13 +43,19 @@ func (m *museumLab) display(t *testing.T) {
 	}
 	base := m.serve(t, "display", m.readerConfig(t))
 	m.exec(t, "ALTER VIEW app.cards RENAME COLUMN title TO headline")
-	if got := m.send(ctx, base+"/readyz", "", "", ""); got.Status != http.StatusServiceUnavailable {
-		t.Fatalf("readiness with incompatible card projection = %d", got.Status)
-	}
+	m.expect(t, m.send(ctx, base+"/readyz", "", "", ""), http.StatusServiceUnavailable, "unavailable")
 	m.exec(t, "ALTER VIEW app.cards RENAME COLUMN headline TO title")
-	if got := m.send(ctx, base+"/readyz", "", "", ""); got.Status != http.StatusOK {
-		t.Fatalf("readiness after restoring card projection = %d", got.Status)
+	m.expect(t, m.send(ctx, base+"/readyz", "", "", ""), http.StatusOK, "")
+	m.exec(t, "GRANT SELECT ON app.contacts TO museum_reader")
+	m.expect(t, m.send(ctx, base+"/readyz", "", "", ""), 503, "unavailable")
+	excess := startHostProc(t, hostProcConfig{dir: m.dir}, m.bin+"/display", "-f", m.configFile(t, m.readerConfig(t)))
+	startup, stopStartup := context.WithTimeout(ctx, 8*time.Second)
+	defer stopStartup()
+	if excess.WaitContext(startup) == nil || !strings.Contains(excess.Output(), "phase=startup outcome=failed cause=postgres_target") {
+		t.Fatalf("reader with access to private contacts: %s", excess.Output())
 	}
+	m.exec(t, "REVOKE SELECT ON app.contacts FROM museum_reader")
+	m.expect(t, m.send(ctx, base+"/readyz", "", "", ""), 200, "")
 	url := base + cardPath
 	m.expect(t, m.send(ctx, base+reviewPath, "", "", ""), http.StatusNotFound, "not_found")
 	m.expect(t, m.send(ctx, m.first+cardPath, "", "", ""), 401, "unauthorized")

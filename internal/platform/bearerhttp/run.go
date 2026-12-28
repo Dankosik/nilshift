@@ -35,7 +35,7 @@ func Run(ctx context.Context, name string, startup time.Duration, c Config, moun
 	if err := c.Profile.Validate(); err != nil {
 		return err
 	}
-	return managedhttp.RunHTTPS(ctx, managedhttp.Options{
+	return managedhttp.RunProtectedHTTPS(ctx, managedhttp.Options{
 		ServiceName: name, StartupTimeout: startup, Server: c.Server, TLS: c.TLS, Telemetry: c.Telemetry,
 	}, func(start context.Context, mux *http.ServeMux, life *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
 		trust, err := trustassembly.AttachTrust(life, c.Trust)

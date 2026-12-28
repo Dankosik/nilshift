@@ -210,7 +210,7 @@ func attachCache(t *testing.T, cfg *redis.Config) *observedCache {
 	var cache *valkeyview.Client
 	assemble(t, func(life *proc.Scope) error {
 		var err error
-		cache, err = display.Attach(life, cfg)
+		cache, err = valkeyview.Attach(life, cfg)
 		return err
 	})
 	return &observedCache{cache.Raw(), cache}
