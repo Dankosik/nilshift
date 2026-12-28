@@ -20,7 +20,7 @@ func OutcomeUnknown() error {
 	return status.Error(codes.Internal, "outcome_unknown")
 }
 
-func (e Errors) CommandError(ctx context.Context, err error) error {
+func (e Errors) TransactionError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -31,6 +31,20 @@ func (e Errors) CommandError(ctx context.Context, err error) error {
 		return status.FromContextError(ctx.Err()).Err()
 	}
 	peer.MarkUncommitted(ctx)
+	return e.classify(ctx, err)
+}
+
+func (e Errors) ReadError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return status.FromContextError(ctx.Err()).Err()
+	}
+	return e.classify(ctx, err)
+}
+
+func (e Errors) classify(ctx context.Context, err error) error {
 	kind, _ := postgres.Classify(ctx, err)
 	aborted := errors.Is(err, postgres.ErrCommitAborted)
 	switch {

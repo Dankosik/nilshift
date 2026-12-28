@@ -108,14 +108,18 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, poo
 	}, nil
 }
 
-func (h *Handler) authorizeStaff(ctx context.Context, required []string) (svc.Staff, error) {
+func (h *Handler) authorizeStaff(ctx context.Context, required []string, write bool) (svc.Staff, error) {
 	if h == nil || h.reservations.Pool == nil {
-		peer.MarkUncommitted(ctx)
+		if write {
+			peer.MarkUncommitted(ctx)
+		}
 		return svc.Staff{}, status.Error(codes.Unavailable, "unavailable")
 	}
 	d, ok := delegation.Caller(ctx)
 	if !ok {
-		peer.MarkUncommitted(ctx)
+		if write {
+			peer.MarkUncommitted(ctx)
+		}
 		return svc.Staff{}, status.Error(codes.Internal, "internal")
 	}
 	deny := func() (svc.Staff, error) {
@@ -124,25 +128,29 @@ func (h *Handler) authorizeStaff(ctx context.Context, required []string) (svc.St
 	if !d.Access.HasAllScopes(required) {
 		return deny()
 	}
+	authError := pgrpc.Errors{}.ReadError
+	if write {
+		authError = rpcError
+	}
 	customerID, err := svc.CustomerID(ctx, h.reservations.Pool, d.Access.Issuer, d.Access.Subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return deny()
 	}
 	if err != nil {
-		return svc.Staff{}, rpcError(ctx, err)
+		return svc.Staff{}, authError(ctx, err)
 	}
 	member, err := h.reservations.OfficeStaff(ctx, customerID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return deny()
 	}
 	if err != nil {
-		return svc.Staff{}, rpcError(ctx, err)
+		return svc.Staff{}, authError(ctx, err)
 	}
 	return member, nil
 }
 
 func (h *Handler) CreateReservation(ctx context.Context, req *bookingv1.CreateReservationRequest) (*bookingv1.CreateReservationResponse, error) {
-	member, err := h.authorizeStaff(ctx, access.CreateScopes())
+	member, err := h.authorizeStaff(ctx, access.CreateScopes(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +167,7 @@ func (h *Handler) CreateReservation(ctx context.Context, req *bookingv1.CreateRe
 }
 
 func (h *Handler) GetReservation(ctx context.Context, req *bookingv1.GetReservationRequest) (*bookingv1.GetReservationResponse, error) {
-	member, err := h.authorizeStaff(ctx, access.ReadScopes())
+	member, err := h.authorizeStaff(ctx, access.ReadScopes(), false)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +181,7 @@ func (h *Handler) GetReservation(ctx context.Context, req *bookingv1.GetReservat
 		return nil, status.Error(codes.NotFound, "not_found")
 	}
 	if err != nil {
-		return nil, rpcError(ctx, err)
+		return nil, pgrpc.Errors{}.ReadError(ctx, err)
 	}
 	return &bookingv1.GetReservationResponse{Id: new(rawID), Room: new(room)}, nil
 }
@@ -189,5 +197,5 @@ func rpcError(ctx context.Context, err error) error {
 	case errors.Is(err, idempotency.ErrMismatch):
 		return status.Error(codes.FailedPrecondition, "idempotency_payload_mismatch")
 	}
-	return pgrpc.Errors{}.CommandError(ctx, err)
+	return pgrpc.Errors{}.TransactionError(ctx, err)
 }

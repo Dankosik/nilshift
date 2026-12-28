@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"google.golang.org/grpc"
-	health "google.golang.org/grpc/health/grpc_health_v1"
 
 	"example.com/backend/examples/rpc/gen/ratesv1"
 	"example.com/backend/internal/platform/delegation"
@@ -40,13 +39,13 @@ func NewServer(c service.Server, tls peer.TLS, profile Profile, rates ratesv1.Ra
 		if !profile.CheckHealth || profile.DelegatorClientID != "" {
 			return nil, errors.New("service access requires workload health checks and no delegator")
 		}
-		methods := []string{health.Health_Check_FullMethodName}
+		var methods []string
 		if profile.GetRate == ServiceOnly {
 			methods = []string{method}
 		} else if profile.GetRate != 0 {
 			return nil, errors.New("invalid rates service policy")
 		}
-		return peer.NewServiceServer(c, tls, []string{profile.ClientDNS}, methods, register)
+		return peer.NewServiceServer(c, tls, peer.ServiceAccess{profile.ClientDNS: methods}, register)
 	}
 	guard, err := delegation.NewServer(profile.Trust, delegation.ServerConfig{
 		Audience: profile.Audience,

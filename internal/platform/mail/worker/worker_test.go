@@ -13,6 +13,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/mail"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
+	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 )
@@ -242,5 +243,44 @@ func TestReasonErrorsImplementJobReason(t *testing.T) {
 	}
 	if err := mailworker.CheckAccess(t.Context(), nil); !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("CheckAccess(nil) = %v, want jobs.ErrAccess", err)
+	}
+}
+
+func TestDeliveryRender(t *testing.T) {
+	set := mailtemplate.New()
+	ref := mail.TemplateRef{Name: "order_confirmation", Version: 2}
+	if err := set.Add(ref, mailtemplate.Parts{
+		Subject: "Order {{.ID}}",
+		Text:    "Order {{.ID}}",
+		HTML:    "<p>{{.ID}}</p>",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d := mailworker.Delivery{
+		ID:         "019ff8c0-7248-795e-8260-53bec31e66a1",
+		SourceKind: "order",
+		SourceID:   "019ff8c0-7248-795e-8260-53bec31e66a2",
+		Template:   ref,
+	}
+	prepared, err := d.Render(set, "buyer@example.test", map[string]string{"ID": "A<1>"})
+	if err != nil {
+		t.Fatalf("Render() = %v", err)
+	}
+	msg, err := prepared.Message(d)
+	if err != nil {
+		t.Fatalf("Message() = %v", err)
+	}
+	if msg.DeliveryID != d.ID || msg.To != "buyer@example.test" ||
+		msg.Subject != "Order A<1>" || msg.Text != "Order A<1>" || msg.HTML != "<p>A&lt;1&gt;</p>" ||
+		msg.TemplateName != ref.Name || msg.TemplateVersion != ref.Version {
+		t.Fatalf("unexpected message: %+v", msg)
+	}
+	unknown := d
+	unknown.Template.Version = 3
+	if _, err := unknown.Render(set, "buyer@example.test", map[string]string{"ID": "A"}); !errors.Is(err, mailtemplate.ErrUnknown) {
+		t.Fatalf("unknown template returned %v, want ErrUnknown", err)
+	}
+	if _, err := d.Render(set, "buyer@example.test", map[string]string{}); !errors.Is(err, mailtemplate.ErrInvalid) {
+		t.Fatalf("missing template field returned %v, want ErrInvalid", err)
 	}
 }

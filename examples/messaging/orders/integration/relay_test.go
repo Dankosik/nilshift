@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/examples/messaging/orders/integration"
-	"example.com/backend/examples/messaging/orders/internal/jobregistry"
 	"example.com/backend/examples/messaging/orders/internal/relayworker"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/relay"
@@ -33,7 +32,7 @@ func TestOrdersRelayPublicationBindingAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close(ctx) }()
-	r := relayworker.Relay(jobregistry.Relay).Command("")
+	r := relayworker.Relay().Command("")
 	cfg := relay.Config{Postgres: c.Config("orders_worker"), JetStream: server.Config(broker.Publisher)}
 	exec := func(statement string) {
 		t.Helper()

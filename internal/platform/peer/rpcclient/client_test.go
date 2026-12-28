@@ -40,6 +40,7 @@ import (
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpctls"
 	"example.com/backend/internal/platform/service/budget"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/telemetry/otelviews"
 )
@@ -996,4 +997,54 @@ func TestClientSuppressesHealthyCheckLogsAndSetsTLSAuthority(t *testing.T) {
 			t.Fatalf("ConnectWorkerTLS :authority = %v, want [server.test]", got)
 		}
 	})
+}
+
+func TestReadClassifiesErrorsAndGuardsNilInvoke(t *testing.T) {
+	req := &healthpb.HealthCheckRequest{Service: "inventory"}
+	if reply, err := Read[healthpb.HealthCheckRequest, healthpb.HealthCheckResponse](t.Context(), nil, req); reply != nil || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil invoke = (%v, %v), want ErrAssembly", reply, err)
+	}
+
+	wantReply := &healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING}
+	gotReply, err := Read(t.Context(), func(context.Context, *healthpb.HealthCheckRequest, ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+		return wantReply, nil
+	}, req)
+	if err != nil || gotReply != wantReply {
+		t.Fatalf("success Read = (%v, %v), want (%v, nil)", gotReply, err, wantReply)
+	}
+
+	setTrailer := func(opts []grpc.CallOption, md metadata.MD) {
+		for _, opt := range opts {
+			if trailer, ok := opt.(grpc.TrailerCallOption); ok {
+				*trailer.TrailerAddr = md
+			}
+		}
+	}
+
+	if _, err := Read(t.Context(), func(_ context.Context, _ *healthpb.HealthCheckRequest, opts ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+		setTrailer(opts, metadata.Pairs("write-outcome", "uncommitted"))
+		return nil, status.Error(codes.ResourceExhausted, "busy")
+	}, req); status.Code(err) != codes.Unavailable {
+		t.Fatalf("overloaded with uncommitted trailer = %v, want Unavailable", err)
+	}
+
+	if _, err := Read(t.Context(), func(context.Context, *healthpb.HealthCheckRequest, ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+		return nil, status.Error(codes.ResourceExhausted, "too_large")
+	}, req); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("ResourceExhausted without trailer = %v, want ResourceExhausted", err)
+	}
+
+	if _, err := Read(t.Context(), func(context.Context, *healthpb.HealthCheckRequest, ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+		return nil, status.Error(codes.DeadlineExceeded, "timeout")
+	}, req); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("DeadlineExceeded status = %v, want context.DeadlineExceeded", err)
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if reply, err := Read(canceled, func(context.Context, *healthpb.HealthCheckRequest, ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+		return wantReply, nil
+	}, req); reply != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled ctx with nil invoke error = (%v, %v), want (nil, context.Canceled)", reply, err)
+	}
 }

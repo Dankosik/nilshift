@@ -3,8 +3,6 @@ package drafted
 import (
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	v1 "example.com/backend/examples/messaging/internal/gen/events/orders/v1"
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/service/strict"
@@ -15,34 +13,12 @@ const (
 	Subject     = "orders.drafted.v1"
 )
 
-var binding = event.Subject(Subject)
+var Contract = event.Proto(Subject, func(o event.Occurrence, payload *v1.OrderDrafted) bool {
+	return o.Revision == 1 && o.CausationID == "" && ValidateSnapshot(o.Entity, payload) == nil
+})
 
 func Encode(id string, at time.Time, payload *v1.OrderDrafted) (event.Message, error) {
-	if err := Validate(payload); err != nil {
-		return event.Message{}, err
-	}
-	return binding.EncodeProto(id, payload.GetDraftId(), 1, at, payload)
-}
-
-func Decode(m event.Message) (event.Identity, *v1.OrderDrafted, error) {
-	id, data, err := binding.Decode(m)
-	if err != nil {
-		return event.Identity{}, nil, err
-	}
-	p, err := DecodePayload(id, data)
-	if err != nil {
-		return event.Identity{}, nil, err
-	}
-	return id, p, nil
-}
-
-func DecodePayload(id event.Identity, data []byte) (*v1.OrderDrafted, error) {
-	payload := new(v1.OrderDrafted)
-	if id.Revision != 1 || id.CausationID != "" || proto.Unmarshal(data, payload) != nil ||
-		ValidateSnapshot(id.Entity, payload) != nil {
-		return nil, event.ErrInvalid
-	}
-	return payload, nil
+	return Contract.Encode(id, event.Occurrence{Entity: payload.GetDraftId(), Revision: 1, OccurredAt: at}, payload)
 }
 
 func ValidateSnapshot(entity string, p *v1.OrderDrafted) error {

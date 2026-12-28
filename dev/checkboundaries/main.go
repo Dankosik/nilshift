@@ -48,6 +48,7 @@ var (
 		"internal/platform/mail/resend",
 		"internal/platform/mail/resendworker",
 		"internal/platform/mail/smtp",
+		"internal/platform/mail/smtpworker",
 	}
 	servingCommands = []string{
 		"examples/notes/cmd/notes",

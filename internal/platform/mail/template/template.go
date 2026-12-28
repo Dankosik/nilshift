@@ -9,6 +9,7 @@ import (
 	texttmpl "text/template"
 	"unicode/utf8"
 
+	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -28,11 +29,6 @@ type Rendered struct {
 	HTML    string
 }
 
-type key struct {
-	name    string
-	version int64
-}
-
 type entry struct {
 	subject *texttmpl.Template
 	text    *texttmpl.Template
@@ -40,11 +36,11 @@ type entry struct {
 }
 
 type Set struct {
-	entries map[key]entry
+	entries map[mail.TemplateRef]entry
 }
 
 func New() *Set {
-	return &Set{entries: make(map[key]entry)}
+	return &Set{entries: make(map[mail.TemplateRef]entry)}
 }
 
 type Parts struct {
@@ -59,22 +55,20 @@ type Files struct {
 	HTML    string
 }
 
-func (s *Set) Add(name string, version int64, src Parts) error {
-	switch {
-	case s == nil:
+func (s *Set) Add(ref mail.TemplateRef, src Parts) error {
+	if s == nil {
 		return fmt.Errorf("nil template set: %w", ErrInvalid)
-	case name == "":
-		return fmt.Errorf("template name: %w", ErrInvalid)
-	case version < 1:
-		return fmt.Errorf("template version: %w", ErrInvalid)
+	}
+	if err := ref.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", err, ErrInvalid)
 	}
 	if s.entries == nil {
-		s.entries = make(map[key]entry)
+		s.entries = make(map[mail.TemplateRef]entry)
 	}
-	k := key{name: name, version: version}
-	if _, exists := s.entries[k]; exists {
+	if _, exists := s.entries[ref]; exists {
 		return fmt.Errorf("duplicate template: %w", ErrInvalid)
 	}
+	name := ref.Name
 	subj, err := texttmpl.New(name + ".subject").Option("missingkey=error").Parse(src.Subject)
 	if err != nil {
 		return err
@@ -87,11 +81,11 @@ func (s *Set) Add(name string, version int64, src Parts) error {
 	if err != nil {
 		return err
 	}
-	s.entries[k] = entry{subject: subj, text: txt, html: htm}
+	s.entries[ref] = entry{subject: subj, text: txt, html: htm}
 	return nil
 }
 
-func (s *Set) AddFS(fsys fs.FS, name string, version int64, paths Files) error {
+func (s *Set) AddFS(fsys fs.FS, ref mail.TemplateRef, paths Files) error {
 	if fsys == nil {
 		return fmt.Errorf("nil filesystem: %w", ErrInvalid)
 	}
@@ -107,14 +101,14 @@ func (s *Set) AddFS(fsys fs.FS, name string, version int64, paths Files) error {
 	if err != nil {
 		return err
 	}
-	return s.Add(name, version, Parts{Subject: string(subj), Text: string(txt), HTML: string(htm)})
+	return s.Add(ref, Parts{Subject: string(subj), Text: string(txt), HTML: string(htm)})
 }
 
-func (s *Set) Render(name string, version int64, data any) (Rendered, error) {
+func (s *Set) Render(ref mail.TemplateRef, data any) (Rendered, error) {
 	if s == nil || s.entries == nil {
 		return Rendered{}, ErrUnknown
 	}
-	e, ok := s.entries[key{name: name, version: version}]
+	e, ok := s.entries[ref]
 	if !ok {
 		return Rendered{}, ErrUnknown
 	}

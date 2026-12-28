@@ -41,3 +41,29 @@ func TestReceiptValid(t *testing.T) {
 		})
 	}
 }
+
+func TestTemplateRefValidate(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ref  mail.TemplateRef
+		ok   bool
+	}{
+		{name: "single_char", ref: mail.TemplateRef{Name: "a", Version: 1}, ok: true},
+		{name: "max_len_with_separators", ref: mail.TemplateRef{Name: "0_a-" + strings.Repeat("z", 60), Version: 2}, ok: true},
+		{name: "empty_name", ref: mail.TemplateRef{Name: "", Version: 1}},
+		{name: "leading_dash", ref: mail.TemplateRef{Name: "-invite", Version: 1}},
+		{name: "leading_underscore", ref: mail.TemplateRef{Name: "_invite", Version: 1}},
+		{name: "uppercase", ref: mail.TemplateRef{Name: "Invite", Version: 1}},
+		{name: "space", ref: mail.TemplateRef{Name: "bad name", Version: 1}},
+		{name: "too_long", ref: mail.TemplateRef{Name: "a" + strings.Repeat("b", 64), Version: 1}},
+		{name: "zero_version", ref: mail.TemplateRef{Name: "invite", Version: 0}},
+		{name: "negative_version", ref: mail.TemplateRef{Name: "invite", Version: -1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.ref.Validate()
+			if (err == nil) != tc.ok {
+				t.Fatalf("TemplateRef(%+v).Validate() = %v, want ok=%t", tc.ref, err, tc.ok)
+			}
+		})
+	}
+}

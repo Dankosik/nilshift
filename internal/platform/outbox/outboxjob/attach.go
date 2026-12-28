@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/proto"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/jobs/producer"
@@ -13,11 +14,11 @@ import (
 	"example.com/backend/internal/platform/proc"
 )
 
-func Attach(life *proc.Scope, pool *pgxpool.Pool, binding event.Subject, stream string) (func(context.Context, pgx.Tx, event.Message) (outbox.PublicationRef, error), error) {
+func Attach[P proto.Message](life *proc.Scope, pool *pgxpool.Pool, route outbox.Route[P]) (func(context.Context, pgx.Tx, event.Occurrence, P) (outbox.PublicationRef, error), error) {
 	if pool == nil {
 		return nil, proc.ErrRegistration
 	}
-	if !binding.Valid() || !outbox.ValidStream(stream) {
+	if !route.Valid() {
 		return nil, outbox.ErrInvalid
 	}
 	db := postgres.Observer{Pool: pool, Message: "outbox producer"}
@@ -25,10 +26,7 @@ func Attach(life *proc.Scope, pool *pgxpool.Pool, binding event.Subject, stream 
 	if err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, tx pgx.Tx, msg event.Message) (outbox.PublicationRef, error) {
-		if msg.Subject != string(binding) {
-			return outbox.PublicationRef{}, outbox.ErrInvalid
-		}
-		return outbox.RecordTx(ctx, tx, client, stream, msg)
+	return func(ctx context.Context, tx pgx.Tx, o event.Occurrence, payload P) (outbox.PublicationRef, error) {
+		return route.RecordTx(ctx, tx, client, o, payload)
 	}, nil
 }
