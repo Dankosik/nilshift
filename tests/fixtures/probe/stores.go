@@ -23,16 +23,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cenkalti/backoff/v7"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 )
 
 const (
-	PostgresImage      = "postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0"
+	PostgresImage      = postgrestest.PostgresImage
 	ValkeyImage        = "valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a"
-	HostAuthentication = "local all postgres trust\nhostssl all all 127.0.0.0/8 scram-sha-256\n"
-	PostgresStartup    = `cp /server/server.key /tmp/key
-chmod 0600 /tmp/key
-exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1,127.0.0.2 -c hba_file=/server/pg_hba.conf -c ssl=on -c ssl_cert_file=/server/server.crt -c ssl_key_file=/tmp/key -c shared_preload_libraries=pg_stat_statements -c log_min_error_statement=panic -c log_error_verbosity=terse`
+	HostAuthentication = postgrestest.HostAuthentication
+	PostgresStartup    = postgrestest.PostgresStartup
 )
 
 func IssueTLS(t *testing.T, root string, servers ...string) []byte {
@@ -104,16 +102,7 @@ func DisplayACL(passwords map[string][]byte) string {
 
 func PSQL(t *testing.T, id, database, sql string, opts ...string) string {
 	t.Helper()
-	args := []string{"exec", "-i", id, "psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", append(args, opts...)...)
-	cmd.Stdin = strings.NewReader(sql + "\n")
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("operator step failed in %s: %v", database, err)
-	}
-	return strings.TrimSpace(string(out))
+	return postgrestest.PSQL(t, id, database, sql, opts...)
 }
 
 func StopPostgres(id string) error {
@@ -135,26 +124,5 @@ func StopPostgres(id string) error {
 
 func WaitPostgres(t *testing.T, id string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
-	pending := errors.New("postgres not ready")
-	_, err := backoff.Retry(ctx, func() (struct{}, error) {
-		if exec.CommandContext(ctx, "docker", "exec", id, "pg_isready", "-U", "postgres", "-h", "127.0.0.1", "-q").Run() == nil {
-			return struct{}{}, nil
-		}
-		state, err := exec.CommandContext(ctx, "docker", "inspect", "--format", "{{.State.Running}}", id).Output()
-		if err != nil || strings.TrimSpace(string(state)) != "true" {
-			return struct{}{}, backoff.Permanent(errors.New("PostgreSQL did not accept TCP connections"))
-		}
-		return struct{}{}, pending
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(100*time.Millisecond)), backoff.WithMaxElapsedTime(0))
-	if err != nil {
-		t.Fatal("PostgreSQL did not accept TCP connections")
-	}
-	if PSQL(t, id, "postgres", "SHOW server_version_num;") != "180007" {
-		t.Fatal("expected PostgreSQL 18.7")
-	}
-	if PSQL(t, id, "postgres", "SELECT count(*)=1 AND bool_and(type='hostssl' AND auth_method='scram-sha-256') FROM pg_hba_file_rules WHERE type LIKE 'host%';") != "t" {
-		t.Fatal("expected verified password authentication over TLS")
-	}
+	postgrestest.WaitPostgres(t, id)
 }
