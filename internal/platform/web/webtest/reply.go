@@ -38,10 +38,14 @@ func LoseReply(handler http.Handler, req *http.Request) (LostReply, error) {
 		return connCtx
 	}
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
-	server.Start()
-
 	r := req.Clone(ctx)
-	r.URL.Scheme, r.URL.Host = "http", server.Listener.Addr().String()
+	if r.URL.Scheme == "https" {
+		server.StartTLS()
+	} else {
+		r.URL.Scheme = "http"
+		server.Start()
+	}
+	r.URL.Host = server.Listener.Addr().String()
 	resp, err := server.Client().Transport.RoundTrip(r)
 	server.Close()
 	if resp != nil {
