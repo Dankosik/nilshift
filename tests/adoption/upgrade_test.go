@@ -16,10 +16,88 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgerrcode"
+
+	"example.com/backend/tests/fixtures/pgtest"
 )
+
+func TestMuseumUpgrade(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	check(t, err)
+	previous, current, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	check(t, os.CopyFS(previous, os.DirFS("testdata/museum")))
+	check(t, os.CopyFS(previous+"/internal/platform", os.DirFS(root+"/internal/platform")))
+	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/postgres.sql", "dev/generate/bearer.tmpl"} {
+		write(t, previous+"/"+file, read(t, root+"/"+file))
+	}
+	write(t, previous+"/editor/api/oapi-codegen.yaml", read(t, root+"/dev/generate/bearer.yaml"))
+	rewriteProductModule(t, previous, "example.org/museum")
+	regenerateOpenAPI(t, root, previous+"/editor")
+	run(t, previous, "go", "build", "-mod=readonly", "-o", bin+"/editor", "./editor")
+
+	db := pgtest.StartFrom(t, previous)
+	db.Provision(t, previous, "museum", "app,worker")
+	admin := adoptionAdmin(t, db, "museum")
+	m := startMuseum(t, previous, bin, db, admin)
+	key := uuid.NewV7().String()
+	rename := func(base string) []byte {
+		t.Helper()
+		reply := m.send(t.Context(), base+renamePath, m.token, key, `{"revision":1,"title":"Glass"}`)
+		m.expect(t, reply, 200, "")
+		return reply.Body
+	}
+	decision := rename(m.first)
+	pending := m.snapshot(t, 1, "Glass")
+	var deliveryID string
+	var jobID int64
+	check(t, admin.QueryRow(t.Context(), `SELECT d.delivery_id, j.id FROM app.mail_deliveries d
+		JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text`).Scan(&deliveryID, &jobID))
+
+	check(t, os.CopyFS(current, os.DirFS(previous)))
+	write(t, current+"/cmd/migrate/00008_subtitle.sql", []byte("-- +goose Up\nALTER TABLE app.titles ADD COLUMN subtitle text;\n"))
+	for _, want := range []string{"applied=1", "applied=0"} {
+		out, err := db.Migration(t, current, "museum").CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("migration: %s %v, want %s", out, err, want)
+		}
+		var expanded bool
+		check(t, admin.QueryRow(t.Context(), "SELECT subtitle IS NULL FROM app.titles WHERE locale='en'").Scan(&expanded))
+		if !expanded || m.snapshot(t, 1, "Glass") != pending {
+			t.Fatalf("%s: expected the expanded title with the original decision and pending mail", want)
+		}
+	}
+	if !bytes.Equal(rename(m.second), decision) || m.snapshot(t, 1, "Glass") != pending {
+		t.Fatal("replay changed the decision or pending mail")
+	}
+
+	run(t, current, "go", "build", "-mod=readonly", "-o", bin+"/mail", "./cmd/mail")
+	provider := startAdoptedResendStub(t)
+	worker := startAdopted(t, current, bin, "mail", hostProcConfig{}, map[string]any{
+		"Postgres": db.Config("museum_worker"), "MaxWorkers": 1, "Mail": provider.config("museum@museum.test"),
+	})
+	pgtest.AwaitSQLWhileRunning(t, admin, worker, 15*time.Second, 25*time.Millisecond, `SELECT EXISTS (
+		SELECT FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
+		WHERE d.delivery_id=$1 AND j.id=$2 AND d.status='sent' AND j.state='completed')`, deliveryID, jobID)
+	stopHostProc(t, worker, "mail", provider.apiKey, "curator@museum.test")
+	if !bytes.Equal(rename(m.second), decision) {
+		t.Fatal("completed delivery changed the original reply")
+	}
+	var intact bool
+	check(t, admin.QueryRow(t.Context(), `SELECT (SELECT idempotency_key=$1 FROM app.request_receipt)
+		AND (SELECT delivery_id=$2 AND status='sent' FROM app.mail_deliveries)
+		AND (SELECT id=$3 AND state='completed' FROM app.river_job)`, key, deliveryID, jobID).Scan(&intact))
+	if !intact {
+		t.Fatal("replay replaced the original receipt, delivery or job")
+	}
+	message, found, count := provider.byKey(deliveryID)
+	if !found || count != 1 || message.calls != 1 || !slices.Equal(message.To, []string{"curator@museum.test"}) ||
+		!strings.Contains(message.Text, exhibitID) {
+		t.Fatal("expected one notice to the curator for the renamed exhibition")
+	}
+}
 
 func (l *lab) commit(t *testing.T) string {
 	t.Helper()
