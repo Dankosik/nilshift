@@ -14,6 +14,16 @@ Each executable inside the product repository imports only the platform packages
 
 When moving a service, update its default configuration paths as well as Go imports, OpenAPI import mappings and Protobuf package and output settings. Copy any selected generator templates and resolve their paths from the product's contract directory. Remove derived bindings and regenerate them from the product's contracts. A second clean generation should produce identical files. Verify the module outside the original workspace without local replacements. Check each executable's dependencies and start it with only the credentials for its role.
 
+For Protobuf, **check each product contract explicitly in CI**. Without a directory, `check` and `check proto` search only `examples/`, `tests/integration/` and `internal/platform/`. A passing check can cover just the platform envelope.
+
+Copy the `dev/generate` command without the repository tests and install Buf and the Go plugins used by your template. Keep `buf.gen.yaml` beside the contract's `api/` directory and dedicate `gen/` or `internal/gen/` to its Go bindings. Run from the product root with your own path.
+
+```sh
+go run ./dev/generate check proto loyalty/events/api
+```
+
+The check regenerates into temporary storage and leaves the product untouched. Review unexpected files before removing them. To create or refresh bindings, run `go run ./dev/generate generate proto loyalty/events/api` and repeat the check.
+
 ## 2. Select capabilities by topology
 
 Start with what must survive a successful commit. A file importer that finishes its work in one PostgreSQL transaction needs a pool and a separate migrator. It can run without an HTTP listener, queue, broker or identity provider.
