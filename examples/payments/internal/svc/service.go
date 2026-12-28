@@ -167,6 +167,9 @@ const paymentSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 		)`
 
 func (s *Service) CheckSchema(ctx context.Context) error {
+	if s == nil || s.Pool == nil {
+		return ErrDependencyUnavailable
+	}
 	start := time.Now()
 	err := postgres.CheckAccess(ctx, s.Pool, paymentSchemaSQL)
 	if err == nil {

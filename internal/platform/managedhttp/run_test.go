@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -23,10 +22,10 @@ import (
 	"example.com/backend/internal/platform/managedhttp"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/tlsroots"
 )
 
 type settings struct{ managedhttp.Config }
@@ -111,13 +110,9 @@ func TestPublicHTTPS(t *testing.T) {
 		return
 	}
 	dir := peertest.WriteStandardPKI(t, time.Now())
-	ca, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
+	roots, err := tlsroots.LoadFile(filepath.Join(dir, "ca.pem"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(ca) {
-		t.Fatal("invalid CA")
 	}
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
 		RootCAs: roots, ServerName: "server.test", MinVersion: tls.VersionTLS13,
@@ -177,7 +172,7 @@ func TestPublicHTTPS(t *testing.T) {
 func TestHTTPSRequiresLocalMaterialBeforeMount(t *testing.T) {
 	opts := managedhttp.Options{
 		ServiceName: "schedule", StartupTimeout: time.Second,
-		Server: service.Server{ListenOn: "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 5000},
+		ListenOn: "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 5000,
 	}
 	err := managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
 		t.Error("mounted before TLS")
@@ -188,7 +183,9 @@ func TestHTTPSRequiresLocalMaterialBeforeMount(t *testing.T) {
 	}
 	dir := peertest.WriteStandardPKI(t, time.Now())
 	opts.TLS.CertFile, opts.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
-	err = managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	err = managedhttp.RunProtectedHTTPS(ctx, opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
 		return nil, nil, nil
 	})
 	if !errors.Is(err, configerr.ErrAssembly) {
