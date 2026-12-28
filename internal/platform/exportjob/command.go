@@ -25,6 +25,7 @@ type Command[T any] struct {
 	LockAccess      func(context.Context, pgx.Tx, Actor, T) error
 	AuthorizeReplay func(context.Context, idempotency.RowQuerier, Actor, T) error
 	Admit           func(context.Context, pgx.Tx, Actor, T) error
+	EnqueueRelated  func(ctx context.Context, tx pgx.Tx, exportID string) error
 	Observation     command.Observation
 }
 
@@ -77,7 +78,10 @@ func AttachCommand[T any](life *proc.Scope, db postgres.Operation, c Command[T])
 					return err
 				}
 			}
-			return insert(ctx, tx, result.ID, a, f, &req)
+			if err := insert(ctx, tx, result.ID, a, f, &req); err != nil || c.EnqueueRelated == nil {
+				return err
+			}
+			return c.EnqueueRelated(ctx, tx, result.ID)
 		}, func(ctx context.Context, q idempotency.RowQuerier, original T, result acceptance) error {
 			if !strict.ValidUUID(result.ID) || !c.Profile.Validate(original) {
 				return idempotency.ErrUnresolved

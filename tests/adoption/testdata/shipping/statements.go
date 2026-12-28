@@ -48,9 +48,8 @@ func allowed(ctx context.Context, tx pgx.Tx, a exportjob.Actor, f filter) (bool,
 	return rights.Download, err
 }
 
-func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handler, error) {
-	db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool, Message: "statement"})
-	start, err := exportjob.AttachCommand(life, db, exportjob.Command[filter]{
+func statementCommand() exportjob.Command[filter] {
+	return exportjob.Command[filter]{
 		Profile: statements, Operation: "shipping.statement", Equal: command.EqualValues[filter],
 		LockAccess: func(ctx context.Context, tx pgx.Tx, a exportjob.Actor, f filter) error {
 			ok, err := allowed(ctx, tx, a, f)
@@ -64,7 +63,12 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 			return q.QueryRow(ctx, `SELECT download FROM app.warehouse_access
  WHERE tenant_id=$1 AND user_id=$2 AND warehouse=$3 AND download`, a.TenantID, a.UserID, f.Warehouse).Scan(&ok)
 		},
-	})
+	}
+}
+
+func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handler, error) {
+	db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool, Message: "statement"})
+	start, err := exportjob.AttachCommand(life, db, statementCommand())
 	if err != nil {
 		return nil, err
 	}
