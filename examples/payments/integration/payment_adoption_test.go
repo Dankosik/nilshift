@@ -201,7 +201,7 @@ func verifyPaymentsStandaloneRuntime(t *testing.T, productDir, binDir, runtimeDi
 	if err := json.Unmarshal([]byte(planOut), &plan); err != nil ||
 		plan.Owner != "payments" || !slices.Contains(plan.Checks, "receipts") ||
 		!slices.Equal(plan.Roles, []string{"app", "worker"}) ||
-		!plan.River || !slices.Equal(plan.Files, []string{"00001_river.sql", "00004_local.sql"}) {
+		!plan.River || !slices.Equal(plan.Files, []string{"00001_river.sql", "00004_local.sql", "00013_retain_jobs.sql"}) {
 		t.Fatalf("unexpected standalone payments-migrate --plan output: %s (err=%v)", planOut, err)
 	}
 
