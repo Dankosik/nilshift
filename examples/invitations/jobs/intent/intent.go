@@ -4,21 +4,20 @@ import (
 	"time"
 
 	"example.com/backend/examples/invitations/notice"
+	"example.com/backend/internal/platform/mail"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
 )
 
-const (
-	TemplateName      = "invitation"
-	TemplateVersionV1 = 1
-)
+func InvitationV1() mail.TemplateRef {
+	return mail.TemplateRef{Name: "invitation", Version: 1}
+}
 
 func DeliverySpec(mail notice.Mail, start time.Time) mailenqueue.Spec {
 	return mailenqueue.Spec{
-		DeliveryKey:     mail.DeliveryKey,
-		SourceKind:      "invitation",
-		SourceID:        mail.InvitationID,
-		TemplateName:    TemplateName,
-		TemplateVersion: TemplateVersionV1,
-		SendBy:          start.Add(24 * time.Hour),
+		DeliveryKey: mail.DeliveryKey,
+		SourceKind:  "invitation",
+		SourceID:    mail.InvitationID,
+		Template:    InvitationV1(),
+		SendBy:      start.Add(24 * time.Hour),
 	}
 }

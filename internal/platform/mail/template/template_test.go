@@ -5,34 +5,41 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"example.com/backend/internal/platform/mail"
 )
 
 func TestTemplateRenderingAndSafety(t *testing.T) {
 	set := New()
+	first := mail.TemplateRef{Name: "invite", Version: 1}
+	second := mail.TemplateRef{Name: "invite", Version: 2}
+	if err := set.Add(mail.TemplateRef{Name: "Bad Name", Version: 1}, Parts{}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("registered a name rejected at enqueue: %v", err)
+	}
 	fsys := fstest.MapFS{
 		"invite.v1.subject.txt": {Data: []byte("Invitation {{.Room}}\n")},
 		"invite.v1.txt":         {Data: []byte("Room: {{.Room}} ({{.ID}})")},
 		"invite.v1.html":        {Data: []byte("<p>Room: {{.Room}} ({{.ID}})</p>")},
 	}
-	if err := set.AddFS(fsys, "invite", 1, Files{
+	if err := set.AddFS(fsys, first, Files{
 		Subject: "invite.v1.subject.txt",
 		Text:    "invite.v1.txt",
 		HTML:    "invite.v1.html",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := set.Add("invite", 1, Parts{Subject: "dup", Text: "dup", HTML: "dup"}); !errors.Is(err, ErrInvalid) ||
+	if err := set.Add(first, Parts{Subject: "dup", Text: "dup", HTML: "dup"}); !errors.Is(err, ErrInvalid) ||
 		err.Error() != "duplicate template: mail_template_invalid" {
 		t.Fatalf("duplicate registration returned %v, want ErrInvalid", err)
 	}
-	if err := set.Add("invite", 2, Parts{
+	if err := set.Add(second, Parts{
 		Subject: "V2 {{.Room}}",
 		Text:    "V2 {{.Room}}",
 		HTML:    "<p>V2 {{.Room}}</p>",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	out, err := set.Render("invite", 1, map[string]string{
+	out, err := set.Render(first, map[string]string{
 		"Room": `<script>alert("x")</script>`,
 		"ID":   "abc",
 	})
@@ -45,22 +52,22 @@ func TestTemplateRenderingAndSafety(t *testing.T) {
 	if !strings.Contains(out.Text, `<script>alert("x")</script>`) {
 		t.Fatalf("unexpected plain text: %q", out.Text)
 	}
-	v2, err := set.Render("invite", 2, map[string]string{"Room": "R1"})
+	v2, err := set.Render(second, map[string]string{"Room": "R1"})
 	if err != nil || v2.Subject != "V2 R1" {
 		t.Fatalf("v2 render got %+v, %v", v2, err)
 	}
-	if _, err := set.Render("invite", 3, map[string]string{"Room": "R1"}); !errors.Is(err, ErrUnknown) {
+	if _, err := set.Render(mail.TemplateRef{Name: "invite", Version: 3}, nil); !errors.Is(err, ErrUnknown) {
 		t.Fatalf("unknown version returned %v, want ErrUnknown", err)
 	}
-	if _, err := set.Render("invite", 1, map[string]string{"Room": "R1"}); !errors.Is(err, ErrInvalid) ||
+	if _, err := set.Render(first, map[string]string{"Room": "R1"}); !errors.Is(err, ErrInvalid) ||
 		err.Error() != "render text: mail_template_invalid" {
 		t.Fatalf("missing key returned %v, want ErrInvalid", err)
 	}
-	if _, err := set.Render("invite", 1, map[string]string{"Room": "Bad\r\nBcc: evil@example.test", "ID": "abc"}); !errors.Is(err, ErrInvalid) ||
+	if _, err := set.Render(first, map[string]string{"Room": "Bad\r\nBcc: evil@example.test", "ID": "abc"}); !errors.Is(err, ErrInvalid) ||
 		err.Error() != "subject: mail_template_invalid" {
 		t.Fatalf("CRLF subject returned %v, want ErrInvalid", err)
 	}
-	if _, err := set.Render("invite", 2, map[string]string{"Room": "hall\x1bB"}); !errors.Is(err, ErrInvalid) {
+	if _, err := set.Render(second, map[string]string{"Room": "hall\x1bB"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("control in subject returned %v, want ErrInvalid", err)
 	}
 }
@@ -101,10 +108,11 @@ func TestRenderErrorsIdentifyOnlyTheFailedPart(t *testing.T) {
 		{"html", Parts{Subject: "Hello", Text: "Hello", HTML: "{{.Private}}"}},
 	} {
 		set := New()
-		if err := set.Add("private-name", 1, tc.src); err != nil {
+		ref := mail.TemplateRef{Name: "private-name", Version: 1}
+		if err := set.Add(ref, tc.src); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := set.Render("private-name", 1, map[string]string{}); !errors.Is(err, ErrInvalid) ||
+		if _, err := set.Render(ref, map[string]string{}); !errors.Is(err, ErrInvalid) ||
 			err.Error() != "render "+tc.part+": mail_template_invalid" {
 			t.Fatalf("render %s returned %v", tc.part, err)
 		}
