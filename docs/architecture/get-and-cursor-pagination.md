@@ -2,7 +2,7 @@
 
 [Architecture](README.md) · [Contract ownership](../decisions/004-contracts.md) · [Cursor pagination study](../patterns/research/cursor-pagination.md)
 
-**Target design.** An employee can page through their own reservations and open a reservation independently. Each page reflects the rows the employee may see when that page is read. A manager can open a reservation made by someone else without adding it to the manager's list or count.
+An employee can page through their own reservations and open a reservation independently. Each page reflects the rows the employee may see when that page is read. A manager can open a reservation made by someone else without adding it to the manager's list or count.
 
 ## Ownership
 
@@ -13,10 +13,15 @@ Keep input rules with the operation. Reads that all reject a body, a query strin
 | Owner | Responsibility |
 | --- | --- |
 | Independent cursor component | Authenticate the supplied context, protect the position, enforce the product's encoded size limit on issue and resume, enforce expiry and support key rotation |
-| Existing assembly | Apply the route policy, request budget and response conventions |
+| HTTP assembly | Apply the route policy, request budget and response conventions. Check the original query for malformed, unknown, repeated or empty values on reads with optional single-value parameters |
+| Paginated read | Validate the page request, open the continuation, request one extra visible row and prepare the next token before returning a successful page |
 | Product | Define visibility, order, filters, context, query, page size, token lifetime, transport limits and client recovery |
 
 Only processes serving protected lists configure cursor keys. Give the HTTP API its own configuration so an RPC process can start with its existing settings and no cursor keys. Wire the capability at the API boundary to keep ordinary reads, workers and other transports independent of it. A public list can accept an open position when callers may choose any starting point and the ordering key is safe to disclose.
+
+Use the paginated read when a source can return the next visible rows up to a requested limit. Pass the bound optional size and token through unchanged. Supply the default and maximum size, token lifetime, typed context and a function that extracts the full position from a row. The product query receives an optional starting position and the exact fetch limit. Finish authorization and filtering in that query. Convert the returned rows to the public representation only after the read succeeds.
+
+Keep the direct read for an open revision such as ticket history. A source with its own continuation, a bounded scan that can stop before filling the page, or a retained snapshot needs its own progress rule.
 
 ## Visibility and order
 

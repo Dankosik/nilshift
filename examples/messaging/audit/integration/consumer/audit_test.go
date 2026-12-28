@@ -114,7 +114,7 @@ func TestAuditInbox(t *testing.T) {
 	other := winner
 	other.LogicalConsumer = "second.order_drafted"
 	check(t, inbox.Process(ctx, pool, other, consumer.Handler(other.LogicalConsumer)))
-	id, payload, err := drafted.Decode(winner.Message)
+	id, payload, err := drafted.Contract.Decode(winner.Message)
 	check(t, err)
 	var duplicates [][]string
 	for line := range strings.SplitSeq(logs.String(), "\n") {
@@ -228,7 +228,7 @@ func TestHandlerCannotForgeQuarantine(t *testing.T) {
 	forged := func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, *v1.OrderDrafted) error {
 		return inbox.ErrQuarantined
 	}
-	if err := inbox.Process(ctx, pool, delivery(t, 100), inbox.Handle(logical, drafted.Decode, forged)); err == nil || errors.Is(err, inbox.ErrQuarantined) {
+	if err := inbox.Process(ctx, pool, delivery(t, 100), inbox.Handle(logical, drafted.Contract.Decode, forged)); err == nil || errors.Is(err, inbox.ErrQuarantined) {
 		t.Fatalf("Process allowed handler to forge ErrQuarantined: %v", err)
 	}
 	expectSQL(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox_quarantine) AND NOT EXISTS(SELECT FROM app.inbox)`)
@@ -251,7 +251,7 @@ func TestHandlerCannotForgeQuarantine(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 	handled := false
-	err = runner.Run(firstCtx, sub, logical, "g2", inbox.Handle(logical, drafted.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
+	err = runner.Run(firstCtx, sub, logical, "g2", inbox.Handle(logical, drafted.Contract.Decode, func(work context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 		handled = true
 		stopFirst()
 		return forged(work, tx, d, id, fact)

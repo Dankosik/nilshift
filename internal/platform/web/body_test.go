@@ -4,10 +4,40 @@ import (
 	"bufio"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"example.com/backend/internal/platform/web"
 )
+
+func TestReadWithQuery(t *testing.T) {
+	for _, target := range []string{"/?", "/?&", "/?after=%zz", "/?after=", "/?after=1&after=2", "/?after=2&extra=1", "/?other=1", "/?after=2&bad=%zz"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, target, http.NoBody)
+		if web.RequireQuery(w, r, "after") {
+			t.Fatalf("accepted %q", target)
+		}
+		checkProblem(t, w, 400, "invalid_request")
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/?after=2", http.NoBody)
+	r.Header.Set("Idempotency-Key", "00000000-0000-4000-8000-000000000001")
+	if web.RequireQuery(w, r, "after") {
+		t.Fatal("accepted idempotency key on query read")
+	}
+	checkProblem(t, w, 400, "invalid_request")
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest(http.MethodGet, "/?after=2", strings.NewReader("{}"))
+	if web.RequireQuery(w, r, "after") {
+		t.Fatal("accepted body on query read")
+	}
+	checkProblem(t, w, 400, "invalid_request")
+	for _, target := range []string{"/", "/?after=2", "/?status=open&after=1"} {
+		if !web.RequireQuery(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, target, http.NoBody), "after", "status") {
+			t.Fatalf("rejected %q", target)
+		}
+	}
+}
 
 func TestReadBinaryHTTP1(t *testing.T) {
 	const payload = "\x00\xff"

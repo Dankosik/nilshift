@@ -24,7 +24,7 @@ func Handler(received func() error, beforeRecord func(context.Context, pgx.Tx) e
 		if err := received(); err != nil {
 			return event.Identity{}, nil, err
 		}
-		return drafted.Decode(m)
+		return drafted.Contract.Decode(m)
 	}, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, fact *v1.OrderDrafted) error {
 		if err := beforeRecord(ctx, tx); err != nil {
 			return err

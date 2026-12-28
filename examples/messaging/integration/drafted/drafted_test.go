@@ -30,7 +30,7 @@ func TestOrderDrafted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, got, err := drafted.Decode(message); err != nil || !proto.Equal(got, snapshot()) {
+	if _, got, err := drafted.Contract.Decode(message); err != nil || !proto.Equal(got, snapshot()) {
 		t.Fatalf("explicit zero amount %v, error %v", got, err)
 	}
 	for name, mutate := range map[string]func(*v1.OrderDrafted){
@@ -54,7 +54,7 @@ func TestOrderDrafted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := drafted.Decode(m); !errors.Is(err, event.ErrInvalid) {
+		if _, _, err := drafted.Contract.Decode(m); !errors.Is(err, event.ErrInvalid) {
 			t.Errorf("reader accepted %s, error %v", name, err)
 		}
 	}
@@ -73,7 +73,7 @@ func TestOrderDrafted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := drafted.Decode(m); !errors.Is(err, event.ErrInvalid) {
+		if _, _, err := drafted.Contract.Decode(m); !errors.Is(err, event.ErrInvalid) {
 			t.Fatal(tc, err)
 		}
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	natsjs "github.com/nats-io/nats.go/jetstream"
 
+	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/tests/fixtures/mtls"
 )
@@ -245,8 +246,17 @@ func (s *Server) createConsumer(t testing.TB, c *jetstream.Client, stream, file 
 	if err := json.Unmarshal(data, &cfg, nanoDuration); err != nil {
 		t.Fatalf("parse consumer config %s: %v", file, err)
 	}
-	if _, err := c.JS.CreateConsumer(t.Context(), stream, cfg); err != nil {
+	consumer, err := c.JS.CreateConsumer(t.Context(), stream, cfg)
+	if err != nil {
 		t.Fatalf("create consumer %s/%s: %v", stream, file, err)
+	}
+	history, err := c.JS.Stream(t.Context(), stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := jetstream.ConsumerSpec{Stream: stream, Durable: cfg.Durable, Subject: cfg.FilterSubject, HandlerBudget: inbox.HandlerBudget}
+	if err := spec.CheckDelivery(history.CachedInfo().Config, consumer.CachedInfo()); err != nil {
+		t.Fatalf("incompatible delivery %s/%s: %v", stream, file, err)
 	}
 }
 

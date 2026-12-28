@@ -199,7 +199,7 @@ func (s *Service) probeAccess(ctx context.Context) error {
 		}
 		profile = "has_column_privilege('app.payments','stripe_account','INSERT')"
 	}
-	if err := postgres.CheckAccess(ctx, s.Pool, `SELECT `+profile+` AND `+payenqueue.InsertAccessSQL); err != nil {
+	if err := postgres.CheckAccess(ctx, s.Pool, "SELECT "+profile+" AND "+payenqueue.InsertAccessSQL); err != nil {
 		return err
 	}
 	if err := paymentstate.CheckCurrentAccess(ctx, s.Pool); err != nil {

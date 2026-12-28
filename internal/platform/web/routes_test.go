@@ -1,12 +1,25 @@
 package web_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"example.com/backend/internal/platform/web"
 )
+
+func TestProtectedBindingError(t *testing.T) {
+	mux := http.NewServeMux()
+	web.MustProtect(mux, func(register web.RegisterRoute, invalid web.BindingErrorHandler) {
+		register("GET /items/{id}", "get", []string{"read"}, func(w http.ResponseWriter, r *http.Request) {
+			invalid(w, r, errors.New("private-marker"))
+		})
+	}, map[string]web.RoutePolicy{"get": {Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}})
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/items/bad", http.NoBody))
+	checkProblem(t, w, 400, "invalid_request")
+}
 
 func TestProtectedRegistration(t *testing.T) {
 	mux := http.NewServeMux()
@@ -40,11 +53,13 @@ func TestProtectedRegistration(t *testing.T) {
 					t.Fatalf("registered refused pattern %s", pattern)
 				}
 			}()
-			web.MustProtect(mux, func(register web.RegisterRoute) { register("GET "+path, tc.operation, tc.scopes, handler) }, policies)
+			web.MustProtect(mux, func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET "+path, tc.operation, tc.scopes, handler)
+			}, policies)
 		})
 	}
 
-	web.MustProtect(mux, func(register web.RegisterRoute) {
+	web.MustProtect(mux, func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 		register("GET /files/{id}", "read", []string{"account", "files.read"}, handler)
 	}, policies)
 	w := httptest.NewRecorder()
@@ -63,7 +78,7 @@ func TestExactOperationSet(t *testing.T) {
 				}
 			}()
 			p := web.RoutePolicy{Scopes: []string{"read"}, Protect: func(h http.Handler) http.Handler { return h }}
-			web.MustProtect(http.NewServeMux(), func(register web.RegisterRoute) {
+			web.MustProtect(http.NewServeMux(), func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 				for i, name := range names {
 					register([]string{"GET /one", "GET /two"}[i], name, p.Scopes, func(http.ResponseWriter, *http.Request) {})
 				}
