@@ -174,10 +174,7 @@ func writeCreated(w http.ResponseWriter, id string) {
 	web.JSON(w, http.StatusCreated, api.Created{ID: id})
 }
 
-func problem(ctx context.Context, w http.ResponseWriter, err error) {
-	if pgproblem.Handle(ctx, w, err) {
-		return
-	}
+var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrInvalidCursor):
 		web.WriteProblem(w, http.StatusBadRequest, "invalid_cursor", "Restart from the first page")
@@ -190,4 +187,4 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	default:
 		web.Error(w, err)
 	}
-}
+})

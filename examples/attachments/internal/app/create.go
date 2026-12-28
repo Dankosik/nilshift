@@ -60,7 +60,7 @@ func (s *server) CreateUpload(w http.ResponseWriter, r *http.Request, ticket api
 		return
 	}
 	w.Header().Set("Location", uploadStatusPathV1(created.UploadID))
-	web.JSON(w, http.StatusCreated, created)
+	web.JSON(w, uploadReceipt.HTTPStatus, created)
 }
 
 func uploadStatusPathV1(id string) string {

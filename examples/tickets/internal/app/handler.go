@@ -98,7 +98,7 @@ func (s *server) ReassignTicket(w http.ResponseWriter, r *http.Request, id api.T
 			}, nil)
 			return change, err
 		}, func(w http.ResponseWriter, change svc.Change) {
-			web.JSON(w, http.StatusOK, api.TicketAssignment{
+			web.JSON(w, svc.ReassignStatus, api.TicketAssignment{
 				TicketID: strconv.FormatInt(change.TicketID, 10), AssigneeID: change.AssigneeID, Revision: strconv.FormatInt(change.Revision, 10),
 			})
 		})
@@ -112,7 +112,7 @@ func (s *server) StartTicketExport(w http.ResponseWriter, r *http.Request, p api
 		}, func(w http.ResponseWriter, receipt api.AcceptedTicketExport) {
 			w.Header().Set("Location", exportPath+receipt.ExportID)
 			w.Header().Set("Retry-After", pollSeconds)
-			web.JSON(w, http.StatusAccepted, receipt)
+			web.JSON(w, svc.StartExportStatus, receipt)
 		})
 }
 
@@ -169,10 +169,7 @@ func (s *server) DownloadTicketExport(w http.ResponseWriter, r *http.Request, id
 	_, _ = w.Write(data)
 }
 
-func problem(ctx context.Context, w http.ResponseWriter, err error) {
-	if pgproblem.Handle(ctx, w, err) {
-		return
-	}
+var problem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, svc.ErrInvalid):
 		web.Problem(w, http.StatusBadRequest)
@@ -197,4 +194,4 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	default:
 		web.Error(w, err)
 	}
-}
+})

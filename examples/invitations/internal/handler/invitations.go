@@ -60,7 +60,7 @@ func (s *server) createInvitation(ctx context.Context, actor svc.Actor, key stri
 
 func writeCreated(w http.ResponseWriter, created api.Created) {
 	w.Header().Set("Location", "/v1/invitations/"+created.ID)
-	web.JSON(w, http.StatusCreated, created)
+	web.JSON(w, svc.CreateStatus, created)
 }
 
 func (s *server) GetInvitation(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
@@ -90,9 +90,10 @@ func (s *server) GetInvitation(w http.ResponseWriter, r *http.Request, id uuid.U
 
 func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	svc.RecordSourceError(ctx, err)
-	if pgproblem.Handle(ctx, w, err) {
-		return
-	}
+	writeProblem(ctx, w, err)
+}
+
+var writeProblem = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, svc.ErrResendLimited):
 		web.Problem(w, http.StatusTooManyRequests)
@@ -109,4 +110,4 @@ func problem(ctx context.Context, w http.ResponseWriter, err error) {
 	default:
 		web.Error(w, err)
 	}
-}
+})

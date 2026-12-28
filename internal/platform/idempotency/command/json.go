@@ -26,8 +26,7 @@ func (j JSON[I, T]) Validate() error {
 	return j.Format.Validate()
 }
 
-func (j JSON[I, T]) Run(ctx context.Context, db postgres.Operation, scope idempotency.Scope, intent I,
-	prepareCandidateTx func(context.Context, pgx.Tx) (T, error),
+func (j JSON[I, T]) Run(ctx context.Context, db postgres.Operation, scope idempotency.Scope, intent I, candidate T,
 	applyWinnerTx func(context.Context, pgx.Tx, T) error,
 	authorizeAndVerifyReplay func(ctx context.Context, q idempotency.RowQuerier, savedIntent I, savedResponse T) error,
 ) (T, idempotency.Outcome, error) {
@@ -40,18 +39,14 @@ func (j JSON[I, T]) Run(ctx context.Context, db postgres.Operation, scope idempo
 		Scope:       scope,
 		Observation: j.Observation,
 		CheckBeforeLookup: func() error {
-			if prepareCandidateTx == nil || authorizeAndVerifyReplay == nil || !strict.ValidUUID(scope.Key) || !strict.ValidUUID(scope.PrincipalID) || !strict.ValidUUID(scope.TenantID) {
+			if authorizeAndVerifyReplay == nil || !strict.ValidUUID(scope.Key) || !strict.ValidUUID(scope.PrincipalID) || !strict.ValidUUID(scope.TenantID) {
 				return ErrInvalid
 			}
 			return j.Validate()
 		},
-		PrepareCandidateTx: func(ctx context.Context, tx pgx.Tx) (T, idempotency.Receipt, error) {
-			value, err := prepareCandidateTx(ctx, tx)
-			if err != nil {
-				return value, idempotency.Receipt{}, err
-			}
-			receipt, err := j.Format.Encode(intent, value)
-			return value, receipt, err
+		PrepareCandidateTx: func(context.Context, pgx.Tx) (T, idempotency.Receipt, error) {
+			receipt, err := j.Format.Encode(intent, candidate)
+			return candidate, receipt, err
 		},
 		ApplyWinnerTx: applyWinnerTx,
 		Replay: func(ctx context.Context, q idempotency.RowQuerier, saved idempotency.Receipt) (T, error) {

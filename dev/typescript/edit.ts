@@ -1,6 +1,6 @@
 import createClient from "openapi-fetch";
 import type { components, paths } from "./notes.js";
-import { newIdempotencyParams, nextAction } from "./idempotency.ts";
+import { newIdempotencyParams, nextAction, replayTimeLeft } from "./idempotency.ts";
 
 type Note = Readonly<components["schemas"]["Note"]>;
 type Receipt = components["schemas"]["RenameReceipt"];
@@ -17,6 +17,7 @@ type Rename = Omit<Session, "token"> & {
   base: Note;
   title: string;
   key: string;
+  firstSend: number;
   deadline: number;
 };
 type Outcome =
@@ -24,6 +25,7 @@ type Outcome =
   | { action: ReturnType<typeof nextAction> | "sign-in" | "stop" | "correct-input"; status?: number };
 
 const maxInt64 = 9223372036854775807n;
+const replayWindow = 30_000;
 
 function positiveDecimal(value: string, maximum = maxInt64) {
   return typeof value === "string" && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= maximum;
@@ -91,9 +93,9 @@ export function notesClient({ trustedOrigins, baseUrl, id, session }: Editor) {
     const live = activeSession();
     if (!live || command?.account !== account || command.workspace !== workspace ||
         command.id !== id || !trustedOrigins.includes(command.origin)) return { action: "stop" };
-    const { base, title, key, deadline } = command;
-    const remaining = deadline - Date.now();
-    if (!Number.isSafeInteger(deadline) || remaining <= 0) return { action: "stop" };
+    const { base, title, key } = command;
+    const remaining = replayTimeLeft(command, replayWindow, Date.now());
+    if (!remaining) return { action: "stop" };
     if (!positiveDecimal(base?.revision, maxInt64 - 1n) || !validTitle(base.title) || !validTitle(title) ||
         typeof key !== "string" || key === '"00000000-0000-0000-0000-000000000000"' ||
         !/^"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"$/i.test(key)) {
@@ -126,9 +128,10 @@ export function notesClient({ trustedOrigins, baseUrl, id, session }: Editor) {
   }
 
   function prepare(base: Note, title: string) {
+    const firstSend = Date.now();
     const command: Rename = {
       account, workspace, origin: baseUrl, id, base: { revision: base.revision, title: base.title }, title,
-      key: newIdempotencyParams().header["Idempotency-Key"], deadline: Date.now() + 30_000,
+      key: newIdempotencyParams().header["Idempotency-Key"], firstSend, deadline: firstSend + replayWindow,
     };
     let sent = false;
     function save() {

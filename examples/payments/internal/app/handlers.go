@@ -40,12 +40,12 @@ func (s *demoServer) StartPayment(w http.ResponseWriter, r *http.Request, _ api.
 		PaymentToken: *req.PaymentToken, PayBySeconds: req.PayBySeconds,
 	})
 	if err != nil {
-		writeError(w, r, err)
+		writeError(r.Context(), w, err)
 		return
 	}
 	w.Header().Set("Retry-After", pollDelaySeconds)
 	w.Header().Set("Location", "/v1/payments/"+accepted.PaymentID)
-	web.JSON(w, http.StatusAccepted, accepted)
+	web.JSON(w, svc.StartPaymentStatus, accepted)
 }
 
 func (s *demoServer) GetPayment(w http.ResponseWriter, r *http.Request, id api.Identifier) {
@@ -58,7 +58,7 @@ func (s *demoServer) GetPayment(w http.ResponseWriter, r *http.Request, id api.I
 	}
 	view, err := s.service.GetPayment(r.Context(), s.actor, id)
 	if err != nil {
-		writeError(w, r, err)
+		writeError(r.Context(), w, err)
 		return
 	}
 	if view.Status == api.PaymentStatusPending || view.Status == api.PaymentStatusProcessing {
@@ -67,10 +67,7 @@ func (s *demoServer) GetPayment(w http.ResponseWriter, r *http.Request, id api.I
 	web.JSON(w, http.StatusOK, view)
 }
 
-func writeError(w http.ResponseWriter, r *http.Request, err error) {
-	if pgproblem.Handle(r.Context(), w, err) {
-		return
-	}
+var writeError = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, svc.ErrInvalid):
 		web.Problem(w, http.StatusBadRequest)
@@ -87,4 +84,4 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	default:
 		web.Problem(w, http.StatusInternalServerError)
 	}
-}
+})
