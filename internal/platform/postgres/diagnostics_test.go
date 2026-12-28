@@ -7,11 +7,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"os"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -20,14 +18,8 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
-
-type syncLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
 
 func TestRequiredAccessError(t *testing.T) {
 	ctx := t.Context()
@@ -47,27 +39,6 @@ func TestRequiredAccessError(t *testing.T) {
 	if got := postgres.RequiredAccessError(canceled, &pgconn.PgError{Code: "42501"}); !errors.Is(got, context.Canceled) {
 		t.Fatal("cancellation lost to driver error")
 	}
-}
-
-func (b *syncLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncLogBuffer) Bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return bytes.Clone(b.buf.Bytes())
-}
-
-func captureLogs(t testing.TB) *syncLogBuffer {
-	t.Helper()
-	buf := &syncLogBuffer{}
-	prev := slog.Default()
-	slog.SetDefault(correlation.NewLogger(buf))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return buf
 }
 
 func TestSourceFailureRequiresClassification(t *testing.T) {
@@ -136,7 +107,7 @@ func TestObservePool(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	obs := postgres.Observer{Pool: pool, Message: "ledger postgres"}
 	_ = obs.Observe(ctx, "write", time.Now().Add(-time.Millisecond), &pgconn.PgError{
 		Code: "42501", Message: "secret@example.test", Detail: "SELECT secret",
@@ -187,7 +158,7 @@ func TestTechnicalOutcomeAndObserver(t *testing.T) {
 	}
 	defer pool.Close()
 
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	sentinel := errors.New("mapped_unavailable")
 	obs := postgres.Observer{
@@ -258,7 +229,7 @@ func TestObservedAccessPreservesCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	probe, cancel := context.WithCancel(ctx)
 	cancel()
 	obs := postgres.Observer{Pool: pool, Message: "database"}
@@ -275,7 +246,7 @@ func TestObservedAccessPreservesCancellation(t *testing.T) {
 }
 
 func TestObservePoolAndOperationMetrics(t *testing.T) {
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	reader := oteltest.RecordMetrics(t)
 
 	ctx, cfg, _ := testConfig(t)

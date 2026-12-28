@@ -17,14 +17,16 @@ import (
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/telemetry"
 )
 
 type Config struct {
-	Server   service.Server       `yaml:"Server"`
-	TLS      peer.TLS             `yaml:"TLS"`
-	Postgres postgres.Config      `yaml:"Postgres"`
-	Trust    identity.TrustSource `yaml:"Trust"`
-	Audience string               `yaml:"Audience"`
+	Telemetry *telemetry.Config    `yaml:"Telemetry"`
+	Server    service.Server       `yaml:"Server"`
+	TLS       peer.TLS             `yaml:"TLS"`
+	Postgres  postgres.Config      `yaml:"Postgres"`
+	Trust     identity.TrustSource `yaml:"Trust"`
+	Audience  string               `yaml:"Audience"`
 }
 
 type Options struct {
@@ -55,7 +57,7 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 		return identity.ErrConfig.Field("Methods", configerr.Required)
 	}
 	return pgpeer.RunServer(ctx, pgpeer.ServerOptions{
-		Postgres: cfg.Postgres, Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight,
+		Postgres: cfg.Postgres, Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight, Telemetry: cfg.Telemetry,
 	}, readinessCheck, register, func(life *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
 		trust, err := trustassembly.AttachTrust(life, cfg.Trust)
 		if err != nil {

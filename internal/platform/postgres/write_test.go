@@ -6,10 +6,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
-	"log/slog"
 	"math"
 	"slices"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,47 +17,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
-	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
-type syncWriteLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncWriteLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncWriteLogBuffer) Bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return bytes.Clone(b.buf.Bytes())
-}
-
-func (b *syncWriteLogBuffer) Reset() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.buf.Reset()
-}
-
-func captureWriteLogs(t testing.TB) *syncWriteLogBuffer {
-	t.Helper()
-	buf := &syncWriteLogBuffer{}
-	prev := slog.Default()
-	slog.SetDefault(correlation.NewLogger(buf))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return buf
-}
-
 func discardWriteLogs(t testing.TB) {
 	t.Helper()
-	prev := slog.Default()
-	slog.SetDefault(correlation.NewLogger(io.Discard))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	oteltest.SetLogOutput(t, io.Discard)
 }
 
 type stubTx struct {
@@ -114,7 +77,7 @@ func writeTestPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-func parsePhaseLogs(t *testing.T, buf *syncWriteLogBuffer) []string {
+func parsePhaseLogs(t *testing.T, buf *oteltest.LogBuffer) []string {
 	t.Helper()
 	raw := bytes.TrimSpace(buf.Bytes())
 	if len(raw) == 0 {
@@ -137,7 +100,7 @@ func parsePhaseLogs(t *testing.T, buf *syncWriteLogBuffer) []string {
 
 func TestWriteObserverPhasesAndErrorMapping(t *testing.T) {
 	pool := writeTestPool(t)
-	logs := captureWriteLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	sentinel := errors.New("mapped_unavailable")
 	obs := Observer{
@@ -281,7 +244,7 @@ func TestWriteIsolatesPhaseLatencyFromRollbackAndRelease(t *testing.T) {
 func TestWriteCommitPanicDoesNotEmitCommitOK(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
 	pool := writeTestPool(t)
-	logs := captureWriteLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	obs := Observer{Pool: pool, Message: "ledger postgres"}
 	rolledBack := false

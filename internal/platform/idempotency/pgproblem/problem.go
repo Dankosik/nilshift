@@ -11,6 +11,17 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
+func WithFallback(fallback func(http.ResponseWriter, error)) func(context.Context, http.ResponseWriter, error) {
+	if fallback == nil {
+		fallback = web.Error
+	}
+	return func(ctx context.Context, w http.ResponseWriter, err error) {
+		if err != nil && !Handle(ctx, w, err) {
+			fallback(w, err)
+		}
+	}
+}
+
 func Handle(ctx context.Context, w http.ResponseWriter, err error) bool {
 	if err == nil {
 		return false

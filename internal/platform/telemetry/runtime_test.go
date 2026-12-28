@@ -18,25 +18,8 @@ import (
 
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 )
-
-func collectManualMetrics(t *testing.T, reader *sdkmetric.ManualReader) map[string]metricdata.Metrics {
-	t.Helper()
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(t.Context(), &rm); err != nil {
-		t.Fatal(err)
-	}
-	out := make(map[string]metricdata.Metrics)
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if _, dup := out[m.Name]; dup {
-				t.Fatalf("duplicate metric %q across scopes", m.Name)
-			}
-			out[m.Name] = m
-		}
-	}
-	return out
-}
 
 func TestObserveRuntimeRejectsNilProvider(t *testing.T) {
 	stop, err := telemetry.ObserveRuntime(nil)
@@ -67,14 +50,14 @@ func TestObserveRuntimeAndProducerMetrics(t *testing.T) {
 	}
 	t.Cleanup(stop)
 
-	metrics := collectManualMetrics(t, reader)
+	metrics := oteltest.CollectMetrics(t, reader)
 	if _, ok := metrics["go.memory.limit"]; ok {
 		t.Fatalf("expected go.memory.limit to be omitted when unlimited, got %+v", metrics["go.memory.limit"])
 	}
 
 	const testLimit int64 = 512 << 20
 	debug.SetMemoryLimit(testLimit)
-	metrics = collectManualMetrics(t, reader)
+	metrics = oteltest.CollectMetrics(t, reader)
 
 	required := []string{
 		"go.memory.used",
@@ -202,7 +185,7 @@ func TestObserveRuntimeAndProducerMetrics(t *testing.T) {
 	}
 
 	debug.SetGCPercent(-1)
-	offMetrics := collectManualMetrics(t, reader)
+	offMetrics := oteltest.CollectMetrics(t, reader)
 	offGOGC, ok := offMetrics["go.config.gogc"].Data.(metricdata.Sum[int64])
 	if !ok || len(offGOGC.DataPoints) != 1 || offGOGC.DataPoints[0].Value != -1 {
 		t.Fatalf("go.config.gogc(off) = %+v, want -1", offMetrics["go.config.gogc"].Data)
@@ -223,7 +206,7 @@ func TestObserveRuntimeAndProducerMetrics(t *testing.T) {
 	wg.Go(stop)
 	wg.Go(stop)
 	wg.Wait()
-	afterStop := collectManualMetrics(t, reader)
+	afterStop := oteltest.CollectMetrics(t, reader)
 	if _, ok := afterStop["go.goroutine.count"]; ok {
 		t.Fatalf("expected observable runtime metrics to stop after unregister")
 	}
@@ -237,7 +220,7 @@ func TestStartExportsRuntimeMetricsOverOTLP(t *testing.T) {
 	t.Cleanup(func() { debug.SetMemoryLimit(prevLimit) })
 
 	saveGlobals(t)
-	_ = captureLogs(t)
+	_ = oteltest.CaptureLogs(t)
 	const configuredLimit int64 = 384 << 20
 	debug.SetMemoryLimit(configuredLimit)
 

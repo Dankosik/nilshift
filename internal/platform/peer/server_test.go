@@ -54,49 +54,9 @@ func TestHandlerFailureSurvivesLateCancellation(t *testing.T) {
 	}
 }
 
-type syncLogBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncLogBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncLogBuffer) Bytes() []byte {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return bytes.Clone(b.buf.Bytes())
-}
-
-func (b *syncLogBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-func (b *syncLogBuffer) Reset() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.buf.Reset()
-}
-
-func captureLogs(t testing.TB) *syncLogBuffer {
-	t.Helper()
-	buf := &syncLogBuffer{}
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(buf))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	return buf
-}
-
 func discardLogs(t testing.TB) {
 	t.Helper()
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(io.Discard))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	oteltest.SetLogOutput(t, io.Discard)
 }
 
 type captureStream struct {
@@ -132,7 +92,7 @@ func TestRuntimeRejectsInvalidSettingsBeforeStartup(t *testing.T) {
 
 func TestServerReturnsAndLogsOnlyPublicStatus(t *testing.T) {
 	const private = "private-request"
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 	serve := unaryServer(make(chan struct{}, 1), nil, nil)
 	info := &grpc.UnaryServerInfo{FullMethod: "/example.Service/Read"}
 	for _, tc := range []struct {
@@ -1685,7 +1645,7 @@ func TestServerServeContextDrainAndIndependentInstances(t *testing.T) {
 }
 
 func TestServeLogsProcessRuntimeOnlyAfterStart(t *testing.T) {
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	canceled, cancelCanceled := context.WithCancel(t.Context())
 	cancelCanceled()

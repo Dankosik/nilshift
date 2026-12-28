@@ -10,9 +10,14 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
+const (
+	CreateStatus = http.StatusCreated
+	ResendStatus = http.StatusAccepted
+)
+
 var (
-	createReceipt = idempotency.JSON[string, api.Created]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusCreated}
-	resendReceipt = idempotency.JSON[string, ResendAccepted]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: http.StatusAccepted}
+	createReceipt = idempotency.JSON[string, api.Created]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: CreateStatus}
+	resendReceipt = idempotency.JSON[string, ResendAccepted]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: ResendStatus}
 )
 
 func replay(ctx context.Context, db idempotency.RowQuerier, actor Actor, saved idempotency.Receipt, email string) (api.Created, error) {

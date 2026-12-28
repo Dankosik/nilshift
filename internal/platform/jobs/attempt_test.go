@@ -46,7 +46,7 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 	}
 
 	t.Run("success", func(t *testing.T) {
-		logs := captureLogs(t)
+		logs := oteltest.CaptureLogs(t)
 		reader := oteltest.RecordMetrics(t)
 		spans := oteltest.RecordSpans(t)
 
@@ -78,7 +78,7 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 		exhausted bool
 	}{{1, false}, {3, true}} {
 		t.Run(fmt.Sprintf("panic_recovered_and_redacted/attempt_%d", tc.attempt), func(t *testing.T) {
-			logs := captureLogs(t)
+			logs := oteltest.CaptureLogs(t)
 			oteltest.RecordMetrics(t)
 			spans := oteltest.RecordSpans(t)
 
@@ -117,7 +117,7 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 	}
 
 	t.Run("snooze_and_cancel_passthrough_with_redaction", func(t *testing.T) {
-		captureLogs(t)
+		oteltest.CaptureLogs(t)
 		oteltest.RecordMetrics(t)
 		spans := oteltest.RecordSpans(t)
 
@@ -172,7 +172,7 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 	})
 
 	t.Run("error_classification", func(t *testing.T) {
-		captureLogs(t)
+		oteltest.CaptureLogs(t)
 		oteltest.RecordMetrics(t)
 
 		canceled, stop := context.WithCancel(t.Context())

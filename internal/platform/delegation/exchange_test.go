@@ -124,7 +124,7 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	}
 
 	recorder := oteltest.RecordSpans(t)
-	logs := captureLogs(t)
+	logs := oteltest.CaptureLogs(t)
 
 	subjectRaw := p.signSubject(t, "openid invitations.get invitations.create", 120)
 	ctx := p.authenticatedContext(t, trust, subjectRaw)
@@ -370,7 +370,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	}
 	for _, tc := range statusCases {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := captureLogs(t)
+			logs := oteltest.CaptureLogs(t)
 			p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
 				if tc.status == 302 {
 					w.Header().Set("Location", p.URL+"/elsewhere")
@@ -426,7 +426,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	})
 
 	t.Run("canceled", func(t *testing.T) {
-		logs := captureLogs(t)
+		logs := oteltest.CaptureLogs(t)
 		canceled, cancel := context.WithCancel(ctx)
 		cancel()
 		if _, err := ex.Exchange(canceled, "invitations.get"); !errors.Is(err, context.Canceled) {
@@ -458,7 +458,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	})
 
 	t.Run("non_200_body_canceled", func(t *testing.T) {
-		logs := captureLogs(t)
+		logs := oteltest.CaptureLogs(t)
 		var wg sync.WaitGroup
 		defer wg.Wait()
 		headersSent := make(chan struct{})
@@ -496,7 +496,7 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	})
 
 	t.Run("jwks_outage_during_exchange_returns_unavailable", func(t *testing.T) {
-		logs := captureLogs(t)
+		logs := oteltest.CaptureLogs(t)
 		rotatedKey := bearertest.NewRSAKey(t, "k2-rotated")
 		subjectLong := p.signSubject(t, "openid invitations.get", 300)
 		longCtx := p.authenticatedContext(t, trust, subjectLong)

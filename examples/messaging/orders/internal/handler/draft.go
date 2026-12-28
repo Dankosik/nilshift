@@ -80,7 +80,7 @@ func createDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 		}
 		result, err := drafts.Create(r.Context(), req, buyer.CanOrder)
 		if err == nil {
-			web.JSON(w, http.StatusCreated, result)
+			web.JSON(w, repository.CreateStatus, result)
 			return
 		}
 		if errors.Is(err, repository.ErrForbidden) {
@@ -141,7 +141,7 @@ func cancelDraftHandler(drafts *logic.Drafts, limit int64, authorize func(*http.
 		}
 		result, _, err := drafts.Store.Cancel(r.Context(), req)
 		if err == nil {
-			web.JSON(w, http.StatusOK, result)
+			web.JSON(w, repository.CancelStatus, result)
 			return
 		}
 		if errors.Is(err, repository.ErrUnknown) {
