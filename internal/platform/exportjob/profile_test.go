@@ -23,11 +23,16 @@ func TestRestore(t *testing.T) {
 			return f.Warehouse != ""
 		},
 	}
-	const saved = `{"filter":{"warehouse":"north"},"lifetime_us":3600000000}`
-	f, ttl, err := p.Restore(1, []byte(saved))
-	if err != nil || f.Warehouse != "north" || ttl != time.Hour {
-		t.Fatalf("restore: %v %v %v", f, ttl, err)
+	for _, saved := range []string{
+		`{"filter":{"warehouse":"north"},"lifetime_us":3600000000}`,
+		`{"filter":{"warehouse":"north"},"lifetime_us":3600000000,"request":{"operation":"shipping.statement","key":"019a0000-0000-7000-8000-000000000001"}}`,
+	} {
+		f, ttl, err := p.Restore(1, []byte(saved))
+		if err != nil || f.Warehouse != "north" || ttl != time.Hour {
+			t.Fatalf("restore %s: %v %v %v", saved, f, ttl, err)
+		}
 	}
+	const saved = `{"filter":{"warehouse":"north"},"lifetime_us":3600000000}`
 	for _, tc := range []struct {
 		name        string
 		version     int64
@@ -39,6 +44,10 @@ func TestRestore(t *testing.T) {
 		{"missing_lifetime", 1, `{"filter":{"warehouse":"north"}}`, 0},
 		{"overflowing_lifetime", 1, `{"filter":{"warehouse":"north"},"lifetime_us":9223372036854775807}`, 0},
 		{"invalid_filter", 1, `{"filter":{},"lifetime_us":1}`, 1},
+		{"empty_request", 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{}}`, 0},
+		{"missing_operation", 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{"key":"019a0000-0000-7000-8000-000000000001"}}`, 0},
+		{"invalid_operation", 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{"key":"019a0000-0000-7000-8000-000000000001","operation":"BAD OP"}}`, 0},
+		{"invalid_key", 1, `{"filter":{"warehouse":"north"},"lifetime_us":1,"request":{"key":"bad","operation":"shipping.statement"}}`, 0},
 		{"unknown_member", 1, `{"filter":{"warehouse":"north","extra":true},"lifetime_us":1}`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

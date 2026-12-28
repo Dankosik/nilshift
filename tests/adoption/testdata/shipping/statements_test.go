@@ -18,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/exportjob/migrate"
 	"example.com/backend/internal/platform/exportworker"
+	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -40,7 +41,7 @@ func TestStatements(t *testing.T) {
 	}
 	cluster := pgtest.Start(t)
 	cluster.Prepare(t, "shipping", "app,worker")
-	opts := migrate.WithReceiptVerification(exportmigrate.AppProducer("shipping", migrate.Input{FS: migrations}))
+	opts := exportmigrate.CommandProducer("shipping", migrate.Input{FS: migrations})
 	opts.Config = cluster.Config("shipping_migrator")
 	_, err := migrate.Run(ctx, opts)
 	check(err)
@@ -48,6 +49,11 @@ func TestStatements(t *testing.T) {
 	check(err)
 	defer admin.Close(ctx)
 	exec := func(sql string, args ...any) { t.Helper(); _, err := admin.Exec(ctx, sql, args...); check(err) }
+	exec("REVOKE INSERT ON app.request_receipt FROM shipping_app")
+	if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Fatalf("missing receipt grant accepted: %v", err)
+	}
+	exec("GRANT INSERT ON app.request_receipt TO shipping_app")
 	exec("GRANT UPDATE(input) ON app.export_runs TO shipping_worker")
 	if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Fatalf("mutable filter accepted: %v", err)
@@ -117,7 +123,10 @@ func TestStatements(t *testing.T) {
 	request("GET", status+"/file", 409)
 	await := func(query string) { t.Helper(); pgtest.AwaitSQL(t, admin, 12*time.Second, 20*time.Millisecond, query) }
 	await(`SELECT count(*)=1 AND bool_and(r.intent_version=7 AND j.args=jsonb_build_object('export_id',r.export_id))
- FROM app.export_runs r JOIN app.river_job j ON r.river_job_id=j.id JOIN app.request_receipt c ON c.response=to_jsonb(r.export_id)`)
+ FROM app.export_runs r JOIN app.river_job j ON r.river_job_id=j.id JOIN app.request_receipt c
+ ON c.response=jsonb_build_object('export_id',r.export_id)
+ AND r.input->'request'=jsonb_build_object('operation',c.operation,'key',c.idempotency_key)
+ AND r.input->'filter'='{"warehouse":"north","day":"2026-03-01"}'::jsonb`)
 	run := func(s exportworker.Snapshot[filter]) (func(), <-chan struct{}) {
 		t.Helper()
 		registry := jobs.NewRegistry()
@@ -139,7 +148,7 @@ func TestStatements(t *testing.T) {
 		return shutdown, done
 	}
 	ready, release := make(chan struct{}), make(chan struct{})
-	compute := snapshot(work)
+	compute := exportworker.PostgresSnapshot(work, writeStatement)
 	stopFirst, stopped := run(func(ctx context.Context, actor exportjob.Actor, f filter, dst io.Writer) (time.Time, error) {
 		at, err := compute(ctx, actor, f, dst)
 		if err != nil {
@@ -200,7 +209,19 @@ func TestStatements(t *testing.T) {
 	key = next
 	request("POST", path, 404)
 	key = first
+	exec("INSERT INTO app.warehouse_access(tenant_id,user_id,warehouse,download) VALUES ($1,$2,'south',true)", actor.TenantID, actor.UserID)
+	request("POST", "/statements/south/2026-03-01", 404)
+	exec("DELETE FROM app.warehouse_access WHERE tenant_id=$1 AND user_id=$2 AND warehouse='south'", actor.TenantID, actor.UserID)
 	exec("UPDATE app.warehouse_access SET download=true")
+	lockGrant, err := admin.Begin(ctx)
+	check(err)
+	defer func() { _ = postgres.Rollback(ctx, lockGrant) }()
+	_, err = lockGrant.Exec(ctx, "SELECT FROM app.warehouse_access WHERE tenant_id=$1 AND user_id=$2 AND warehouse='north' FOR UPDATE", actor.TenantID, actor.UserID)
+	check(err)
+	if request("POST", path, 202) != id {
+		t.Fatal("replay blocked on row lock or returned a different export")
+	}
+	check(lockGrant.Rollback(ctx))
 	exec(`UPDATE app.export_runs SET created_at=created_at-interval '1 day',snapshot_at=snapshot_at-interval '1 day',
  finalized_at=finalized_at-interval '1 day',expires_at=expires_at-interval '1 day'`)
 	request("GET", status+"/file", 410)
@@ -216,14 +237,52 @@ func TestStatements(t *testing.T) {
 	}
 	key = first
 	for _, wrong := range []string{uuid.NewV7().String(), other} {
-		exec("UPDATE app.request_receipt SET response=to_jsonb($1::text) WHERE idempotency_key=$2", wrong, key)
+		exec("UPDATE app.request_receipt SET response=jsonb_build_object('export_id',$1::text) WHERE idempotency_key=$2", wrong, key)
 		request("POST", path, 500)
 	}
-	exec("UPDATE app.request_receipt SET response=to_jsonb($1::text) WHERE idempotency_key=$2", id, key)
+	exec("UPDATE app.request_receipt SET response=jsonb_build_object('export_id',$1::text) WHERE idempotency_key=$2", id, key)
+	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{request,operation}','"other.operation"') WHERE export_id=$1`, id)
+	request("POST", path, 500)
+	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{request,operation}','"shipping.statement"') WHERE export_id=$1`, id)
 	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{filter,day}','"2026-03-02"') WHERE export_id=$1`, id)
 	request("POST", path, 500)
 	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{filter,day}','"2026-03-01"') WHERE export_id=$1`, id)
+	exec(`UPDATE app.export_runs SET input=input-'request' WHERE export_id=$1`, id)
+	request("POST", path, 500)
+	exec(`UPDATE app.export_runs SET input=jsonb_set(input,'{request}',jsonb_build_object('operation','shipping.statement','key',$2::text)) WHERE export_id=$1`, id, key)
+	exec(`UPDATE app.request_receipt SET intent='{"warehouse":"","day":"bad"}' WHERE idempotency_key=$1`, key)
+	request("POST", path, 500)
+	exec(`UPDATE app.request_receipt SET intent='{"warehouse":"north","day":"2026-03-01"}' WHERE idempotency_key=$1`, key)
 	if request("POST", path, 202) != id {
 		t.Fatal("lost original acceptance")
+	}
+
+	var submit exportjob.Submit[filter]
+	rawLife, err := proc.Assemble(func(s *proc.Scope) error {
+		var err error
+		submit, err = exportjob.Attach(s, app, statements)
+		return err
+	})
+	check(err)
+	defer rawLife.Close(ctx)
+	check(rawLife.CheckAccess(ctx))
+	rawID := uuid.NewV7().String()
+	rawFilter := filter{Warehouse: "north", Day: "2026-03-01"}
+	check(postgres.Transact(ctx, app, func(tx pgx.Tx) error {
+		return submit(ctx, tx, rawID, actor, rawFilter)
+	}))
+	await(`SELECT count(*)=1 AND bool_and(NOT (input ? 'request') AND input->'filter'='{"warehouse":"north","day":"2026-03-01"}'::jsonb)
+ FROM app.export_runs WHERE export_id='` + rawID + `'`)
+	if err := runs.VerifyReceipt(ctx, app, actor, rawID, func(saved filter) bool { return saved == rawFilter }); err != nil {
+		t.Fatalf("layer 1 VerifyReceipt failed: %v", err)
+	}
+	if err := runs.VerifyReceipt(ctx, app, actor, rawID, func(saved filter) bool { return saved.Day == "2026-03-02" }); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("mismatched filter VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	}
+	if err := runs.VerifyReceipt(ctx, app, exportjob.Actor{TenantID: actor.TenantID, UserID: uuid.NewV7().String()}, rawID, func(saved filter) bool { return saved == rawFilter }); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("foreign owner VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	}
+	if err := runs.VerifyReceipt(ctx, app, actor, uuid.NewV7().String(), func(saved filter) bool { return saved == rawFilter }); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("missing run VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
 	}
 }

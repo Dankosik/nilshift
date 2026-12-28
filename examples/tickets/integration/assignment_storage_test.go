@@ -92,6 +92,23 @@ func TestAssignmentUpgrade(t *testing.T) {
 	}
 	tickettest.Check(t, writer.Commit(ctx))
 
+	extraKey := uuid.NewV7().String()
+	_, err = admin.Exec(ctx, `INSERT INTO app.request_receipt
+		(tenant_id,principal_id,operation,idempotency_key,comparison_version,intent,response_version,http_status,response)
+		SELECT tenant_id,principal_id,operation,$1,comparison_version,intent,response_version,http_status,response
+		FROM app.request_receipt WHERE idempotency_key=$2`, extraKey, first.key)
+	tickettest.Check(t, err)
+	if _, err := migrate.Run(ctx, opts); err == nil {
+		t.Fatal("migration chose between two receipts for one run")
+	}
+	var rolledBack bool
+	tickettest.Check(t, admin.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(intent_version=1 AND NOT input ? 'request')
+		FROM app.export_runs`).Scan(&rolledBack))
+	if !rolledBack {
+		t.Fatal("ambiguous migration partially rebound retained runs")
+	}
+	_, err = admin.Exec(ctx, "DELETE FROM app.request_receipt WHERE idempotency_key=$1", extraKey)
+	tickettest.Check(t, err)
 	applied, err := migrate.Run(ctx, opts)
 	if err != nil || applied == 0 {
 		t.Fatalf("expected assignment migration: applied=%d err=%v", applied, err)
@@ -117,7 +134,7 @@ func TestAssignmentUpgrade(t *testing.T) {
 	if !migrated {
 		t.Fatal("export transfer left legacy storage or lost the pending job")
 	}
-	service := startService(t, db.Config("tickets_app"))
+	service := startService(t, db.Config("tickets_app"), true)
 	checkCSV := func(id string) {
 		t.Helper()
 		csv, err := service.File(ctx, first.actor, id)

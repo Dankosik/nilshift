@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"time"
-	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,20 +18,18 @@ import (
 	"example.com/backend/internal/platform/idempotency/pgproblem"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service/strict"
 )
 
 type filter struct {
-	Warehouse  string `json:"warehouse"`
-	Day        string `json:"day"`
-	RequestKey string `json:"request_key"`
+	Warehouse string `json:"warehouse"`
+	Day       string `json:"day"`
 }
 
 var statements = exportjob.Profile[filter]{
 	Queue: "statements", IntentVersion: 7, MaxResultBytes: 512 << 10, ResultTTL: 12 * time.Hour,
 	Validate: func(f filter) bool {
 		_, err := time.Parse(time.DateOnly, f.Day)
-		return err == nil && f.Warehouse != "" && strict.ValidUUID(f.RequestKey)
+		return err == nil && f.Warehouse != ""
 	},
 }
 
@@ -52,7 +49,22 @@ func allowed(ctx context.Context, tx pgx.Tx, a exportjob.Actor, f filter) (bool,
 }
 
 func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handler, error) {
-	submit, err := exportjob.Attach(life, pool, statements)
+	db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool, Message: "statement"})
+	start, err := exportjob.AttachCommand(life, db, exportjob.Command[filter]{
+		Profile: statements, Operation: "shipping.statement", Equal: command.EqualValues[filter],
+		LockAccess: func(ctx context.Context, tx pgx.Tx, a exportjob.Actor, f filter) error {
+			ok, err := allowed(ctx, tx, a, f)
+			if err == nil && !ok {
+				return pgx.ErrNoRows
+			}
+			return err
+		},
+		AuthorizeReplay: func(ctx context.Context, q idempotency.RowQuerier, a exportjob.Actor, f filter) error {
+			var ok bool
+			return q.QueryRow(ctx, `SELECT download FROM app.warehouse_access
+ WHERE tenant_id=$1 AND user_id=$2 AND warehouse=$3 AND download`, a.TenantID, a.UserID, f.Warehouse).Scan(&ok)
+		},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -60,44 +72,20 @@ func routes(life *proc.Scope, pool *pgxpool.Pool, a exportjob.Actor) (http.Handl
 	if err != nil {
 		return nil, err
 	}
-	db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool, Message: "statement"})
-	start := command.JSON[filter, string]{
-		Operation: "shipping.statement", Equal: command.EqualValues[filter],
-		Format: idempotency.JSON[filter, string]{ComparisonVersion: 1, ResponseVersion: 1, HTTPStatus: 202},
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /statements/{warehouse}/{day}", func(w http.ResponseWriter, r *http.Request) {
 		key, err := httpcommand.Key(r.Header)
-		f := filter{Warehouse: r.PathValue("warehouse"), Day: r.PathValue("day"), RequestKey: key}
+		f := filter{Warehouse: r.PathValue("warehouse"), Day: r.PathValue("day")}
 		if err != nil || !statements.Validate(f) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		scope := idempotency.Scope{TenantID: a.TenantID, PrincipalID: a.UserID, Key: key}
-		id, _, err := start.Run(r.Context(), db, scope, f, uuid.NewV7().String(), func(ctx context.Context, tx pgx.Tx, id string) error {
-			ok, err := allowed(ctx, tx, a, f)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return pgx.ErrNoRows
-			}
-			return submit(ctx, tx, id, a, f)
-		}, func(ctx context.Context, q idempotency.RowQuerier, original filter, id string) error {
-			if original.RequestKey != key || !statements.Validate(original) {
-				return idempotency.ErrUnresolved
-			}
-			var ok bool
-			if err := q.QueryRow(ctx, `SELECT download FROM app.warehouse_access WHERE tenant_id=$1 AND user_id=$2 AND warehouse=$3 AND download`, a.TenantID, a.UserID, original.Warehouse).Scan(&ok); err != nil {
-				return err
-			}
-			return runs.VerifyReceipt(ctx, q, a, id, func(saved filter) bool { return saved == original })
-		})
+		id, _, err := start(r.Context(), a, key, f)
 		if err != nil {
 			commandProblem(r.Context(), w, err)
 			return
 		}
-		w.WriteHeader(start.Format.HTTPStatus)
+		w.WriteHeader(exportjob.AcceptedStatus)
 		_, _ = io.WriteString(w, id)
 	})
 	mux.HandleFunc("GET /statements/{id}", func(w http.ResponseWriter, r *http.Request) {

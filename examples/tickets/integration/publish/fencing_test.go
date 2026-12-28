@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -144,6 +145,32 @@ func (l *lab) revoke(t *testing.T) {
 	l.access(t, true)
 }
 
+func (l *lab) consistentReads(t *testing.T) {
+	const grant = "SELECT can_export FROM app.ticket_members WHERE tenant_id=$1 AND user_id=$2"
+	read := exportworker.PostgresSnapshot(l.pool, func(ctx context.Context, tx pgx.Tx, a exportjob.Actor, _ export.Filter, _ io.Writer) error {
+		l.access(t, false)
+		defer l.access(t, true)
+		l.assert(t, "SELECT NOT can_export FROM app.ticket_members WHERE tenant_id=$1 AND user_id=$2", a.TenantID, a.UserID)
+		var before, after, readOnly bool
+		tickettest.Check(t, tx.QueryRow(ctx, "SELECT current_setting('transaction_read_only')::boolean").Scan(&readOnly))
+		tickettest.Check(t, tx.QueryRow(ctx, grant, a.TenantID, a.UserID).Scan(&before))
+		l.exec(t, `UPDATE app.tickets SET title='mutated' WHERE tenant_id=$1 AND ticket_id=2`, a.TenantID)
+		defer l.exec(t, `UPDATE app.tickets SET title='Delivery' WHERE tenant_id=$1 AND ticket_id=2`, a.TenantID)
+		var title string
+		tickettest.Check(t, tx.QueryRow(ctx, `SELECT title FROM app.tickets WHERE tenant_id=$1 AND ticket_id=2`, a.TenantID).Scan(&title))
+		tickettest.Check(t, tx.QueryRow(ctx, grant, a.TenantID, a.UserID).Scan(&after))
+		if !readOnly || !before || !after || title != "Delivery" {
+			t.Fatalf("read-only=%v grant before=%v after=%v title=%q", readOnly, before, after, title)
+		}
+		return nil
+	})
+	at, err := read(t.Context(), exportjob.Actor{TenantID: tickettest.TenantID, UserID: tickettest.UserID}, export.Filter{}, io.Discard)
+	tickettest.Check(t, err)
+	if at.IsZero() {
+		t.Fatal("missing snapshot time")
+	}
+}
+
 func (l *lab) snapshot(t *testing.T) {
 	job := l.deliver(t, l.enqueue(t, "closed"))
 	l.exec(t, `ALTER TABLE app.tickets RENAME TO originals;
@@ -185,10 +212,13 @@ func (l *lab) lostReply(t *testing.T, rollback bool) {
 	cfg := base.Config()
 	base.Close()
 	socket := make(chan net.Conn, 1)
-	first := true
+	publishing := false
 	cfg.ConnConfig.Tracer = queryHook(func(conn *pgx.Conn, sql string) {
-		if first && sql == "commit" {
-			first = false
+		if strings.Contains(sql, "UPDATE app.export_runs") {
+			publishing = true
+		}
+		if publishing && sql == "commit" {
+			publishing = false
 			gate.Hold()
 			socket <- conn.PgConn().Conn()
 		}

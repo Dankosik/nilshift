@@ -23,6 +23,7 @@ Start with what must survive a successful commit. A file importer that finishes 
 | External HTTP API | OpenAPI contract + standard HTTP server bindings, hardened HTTP server brick, strict JSON decode and RFC 9457 problem responses, structured logging, optional OTLP telemetry |
 | Recover a result after a lost reply | Business uniqueness or a stored receipt in the same transaction. Define which requests are equivalent and check current read access on replay |
 | Finish work later in the same service | Enqueue a River job alongside the business change and run a worker with its own database role. Decide what to do if retries run out |
+| Generate a small downloadable report in the background | Use the [bounded export command and worker](architecture/exports.md). Choose the source snapshot, access rules, file format, byte limit and lifetime |
 | Accept a signed provider notification | Mount a separate operation with the provider verifier and transactional intake. The product binds verified objects to local owners and decides what the evidence proves |
 | Multi-service synchronous calls | Protobuf contracts, mTLS unary gRPC server and deadline-budgeted peer client. Use Layer 2 delegation for calls on a user's behalf |
 | Notify another service reliably | Store the event identity, destination and encoded bytes in the transactional outbox. Give a separate relay the JetStream publishing credentials |
@@ -299,7 +300,7 @@ For an event that requires a follow-up, persist the evidence linking the decisio
 
 Use the business resource as the status page when it identifies a single request. Tickets creates a [separate export](architecture/exports.md) because each run can capture a different snapshot. The receipt always identifies the original run. The export records the decision, and the queue tracks attempts. A successful export stays successful when its file expires.
 
-Start with the protected API, receipt workflow and PostgreSQL worker. Commit the receipt, export and job together. The product chooses the snapshot, size bound and access policy. Tickets reads the winning attempt's snapshot and commits the bounded file with the decision. Recheck access before publication and download. A reader who cannot download gets no file link.
+Attach the export command to the protected API and supply a business filter, its equality rule and current authorization. The command commits the receipt, export and job together. Apply admission limits only to new work. Use the export reader for owner-scoped status and download. Register the export worker with a snapshot writer and a permission check that holds the grant through publication. A reader who cannot download gets no file link.
 
 Give each attempt a limited right to publish. A newer claim supersedes the older one. Reconcile a missing or terminal job only after checking the product decision and any live claim. This works for a reproducible file. An external charge requires evidence from the provider before another attempt is safe.
 

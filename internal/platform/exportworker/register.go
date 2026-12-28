@@ -1,6 +1,7 @@
 package exportworker
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"example.com/backend/internal/platform/exportjob/schema"
 	"example.com/backend/internal/platform/jobs"
 )
+
+const DefaultBatchSize = 32
 
 type Workers[T any] struct {
 	Pool           *pgxpool.Pool
@@ -28,21 +31,22 @@ const access = `SELECT has_table_privilege('app.export_runs','SELECT')
  FROM unnest(ARRAY[` + schema.WorkerUpdateColumns + `]) col)`
 
 func (w Workers[T]) Register(r *jobs.Registry) error {
-	if r == nil || w.Pool == nil || !w.Profile.Valid() || w.Snapshot == nil || w.LockPermission == nil || w.Concurrency < 1 || w.BatchSize < 1 || w.Every < time.Second {
+	if r == nil || w.Pool == nil || !w.Profile.Valid() || w.Snapshot == nil || w.LockPermission == nil || w.Concurrency < 0 || w.BatchSize < 0 || w.Every != 0 && w.Every < time.Second {
 		return jobs.ErrRegistry
 	}
 	r.Require(func(ctx context.Context) error {
 		return jobs.CheckAccess(ctx, w.Pool, access)
 	})
 	r.SetStopBudget(jobs.DefaultJobTimeout+time.Second, jobs.DefaultJobTimeout+3*time.Second)
-	jobs.Register(r, w.Profile.Queue, w.Concurrency, river.WorkFunc(w.Generate))
-	jobs.Register(r, w.Profile.Queue, w.Concurrency, river.WorkFunc(w.Reconcile))
-	jobs.RegisterPeriodic[exportjob.ReconcileArgs](r, w.Profile.Queue, w.Every)
+	concurrency := cmp.Or(w.Concurrency, 2)
+	jobs.Register(r, w.Profile.Queue, concurrency, river.WorkFunc(w.Generate))
+	jobs.Register(r, w.Profile.Queue, concurrency, river.WorkFunc(w.Reconcile))
+	w.Maintain(r)
 	return nil
 }
 
-func Maintain(r *jobs.Registry, queue string, every time.Duration) {
-	jobs.DeclareKind[exportjob.GenerateArgs](r, queue)
-	jobs.DeclareKind[exportjob.ReconcileArgs](r, queue)
-	jobs.RegisterPeriodic[exportjob.ReconcileArgs](r, queue, every)
+func (w Workers[T]) Maintain(r *jobs.Registry) {
+	jobs.DeclareKind[exportjob.GenerateArgs](r, w.Profile.Queue)
+	jobs.DeclareKind[exportjob.ReconcileArgs](r, w.Profile.Queue)
+	jobs.RegisterPeriodic[exportjob.ReconcileArgs](r, w.Profile.Queue, cmp.Or(w.Every, 15*time.Second))
 }

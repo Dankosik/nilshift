@@ -6,6 +6,10 @@ import (
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 
+func CommandProducer(owner string, base migrate.Input) migrate.Options {
+	return migrate.WithReceiptVerification(AppProducer(owner, base))
+}
+
 func AppProducer(owner string, base migrate.Input) migrate.Options {
 	opts := jobsmigrate.AppProducer(owner, base)
 	opts.SchemaVerifySQL = append(opts.SchemaVerifySQL, verifyRuns)
