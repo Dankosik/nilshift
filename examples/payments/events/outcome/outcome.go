@@ -71,8 +71,7 @@ func Encode(o payworker.Outcome) (event.Message, error) {
 	if err != nil {
 		return event.Message{}, err
 	}
-	msg, err := contract.Outcome.EncodeProto(o.EventID, o.ReservationID, 1, o.DecidedAt, body)
-
+	msg, err := contract.Outcome.Encode(o.EventID, event.Occurrence{Entity: o.ReservationID, Revision: 1, OccurredAt: o.DecidedAt}, body)
 	if errors.Is(err, event.ErrInvalid) {
 		return event.Message{}, ErrInvalid
 	}
@@ -92,15 +91,18 @@ func Publication() payworker.Publication {
 }
 
 func Authorize(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) error {
-	if pub.Stream != contract.Stream || pub.Subject != string(contract.Outcome) {
+	if pub.Stream != contract.Stream {
+		return outbox.ErrInvalid
+	}
+	observed, err := contract.Outcome.DecodePayload(pub.Identity, pub.Payload)
+	if err != nil {
 		return outbox.ErrInvalid
 	}
 	fact, err := payworker.PublicationFact(ctx, pool, pub)
 	if err != nil {
 		return err
 	}
-	observed := new(v1.PaymentOutcome)
-	if proto.Unmarshal(pub.Payload, observed) != nil || pub.Entity != fact.ReservationID || pub.Revision != 1 || !pub.OccurredAt.Equal(fact.DecidedAt) || pub.CausationID != "" {
+	if !pub.OccurredAt.Equal(fact.DecidedAt) {
 		return outbox.ErrInvalid
 	}
 	expected, err := payload(fact)

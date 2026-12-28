@@ -16,6 +16,7 @@ import (
 	"example.org/museum/internal/platform/idempotency/httpcommand"
 	"example.org/museum/internal/platform/idempotency/pgproblem"
 	"example.org/museum/internal/platform/identity/bearer"
+	"example.org/museum/internal/platform/mail"
 	"example.org/museum/internal/platform/mail/enqueue"
 	"example.org/museum/internal/platform/mailjob"
 	"example.org/museum/internal/platform/postgres"
@@ -40,7 +41,7 @@ type editor struct {
 
 func mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, life *proc.Scope) (bearerapi.Checks, error) {
 	notify, err := mailjob.Attach(life, pool, func(n notice, now time.Time) mailenqueue.Spec {
-		return mailenqueue.Spec{DeliveryKey: "rename:" + n.change, SourceKind: "exhibition", SourceID: n.exhibition, TemplateName: "renamed", TemplateVersion: 1, SendBy: now.Add(15 * time.Minute)}
+		return mailenqueue.Spec{DeliveryKey: "rename:" + n.change, SourceKind: "exhibition", SourceID: n.exhibition, Template: mail.TemplateRef{Name: "renamed", Version: 1}, SendBy: now.Add(15 * time.Minute)}
 	})
 	if err != nil {
 		return bearerapi.Checks{}, err

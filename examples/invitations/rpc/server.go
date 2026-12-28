@@ -74,13 +74,18 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, ope
 }
 
 func (h *Handler) authorize(ctx context.Context, action svc.Action) (svc.Actor, error) {
+	write := action != svc.GetInvitation
 	if h == nil || !strict.ValidUUID(h.teamID) || h.inv.DB == nil {
-		peer.MarkUncommitted(ctx)
+		if write {
+			peer.MarkUncommitted(ctx)
+		}
 		return svc.Actor{}, status.Error(codes.Unavailable, "unavailable")
 	}
 	d, ok := delegation.Caller(ctx)
 	if !ok {
-		peer.MarkUncommitted(ctx)
+		if write {
+			peer.MarkUncommitted(ctx)
+		}
 		return svc.Actor{}, status.Error(codes.Internal, "internal")
 	}
 	caller := svc.Caller{
@@ -92,7 +97,14 @@ func (h *Handler) authorize(ctx context.Context, action svc.Action) (svc.Actor, 
 	}
 	actor, err := h.inv.AuthorizeCaller(ctx, caller, action)
 	if err != nil {
-		return svc.Actor{}, rpcError(ctx, err)
+		if write {
+			return svc.Actor{}, rpcError(ctx, err)
+		}
+		if errors.Is(err, svc.ErrForbidden) {
+			return svc.Actor{}, status.Error(codes.PermissionDenied, "forbidden")
+		}
+		svc.RecordSourceError(ctx, err)
+		return svc.Actor{}, rpcErrors.ReadError(ctx, err)
 	}
 	return actor, nil
 }
@@ -124,14 +136,17 @@ func (h *Handler) GetInvitation(ctx context.Context, req *invitationsv1.GetInvit
 		return nil, status.Error(codes.InvalidArgument, "invalid_request")
 	}
 	invitation, err := h.inv.Get(ctx, actor, id)
-	if errors.Is(err, svc.ErrForbidden) {
-		err = svc.ErrNotFound
+	if errors.Is(err, svc.ErrForbidden) || errors.Is(err, svc.ErrNotFound) {
+		return nil, status.Error(codes.NotFound, "not_found")
 	}
 	if err != nil {
-		return nil, rpcError(ctx, err)
+		svc.RecordSourceError(ctx, err)
+		return nil, rpcErrors.ReadError(ctx, err)
 	}
 	return &invitationsv1.GetInvitationResponse{Id: new(invitation.ID), Email: new(invitation.Email)}, nil
 }
+
+var rpcErrors = pgrpc.Errors{TimedOut: svc.ErrDependencyTimeout, Unavailable: svc.ErrDependencyUnavailable}
 
 func rpcError(ctx context.Context, err error) error {
 	switch {
@@ -145,5 +160,5 @@ func rpcError(ctx context.Context, err error) error {
 		return status.Error(codes.NotFound, "not_found")
 	}
 	svc.RecordSourceError(ctx, err)
-	return pgrpc.Errors{TimedOut: svc.ErrDependencyTimeout, Unavailable: svc.ErrDependencyUnavailable}.CommandError(ctx, err)
+	return rpcErrors.TransactionError(ctx, err)
 }

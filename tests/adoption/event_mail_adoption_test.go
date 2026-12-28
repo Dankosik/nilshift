@@ -35,7 +35,7 @@ func TestInvitationEventMailAdoption(t *testing.T) {
 	platform := append(invitationPlatform(),
 		"event", "outbox/record", "outbox/outboxjob", "outbox/relay",
 		"inbox/consume", "inbox/runner", "inboxmail", "jetstream", "jobs", "mail",
-		"peerapi", "pgpeer", "resendremote", "worker",
+		"peerapi", "peerclient", "pgpeer", "pgrpc", "resendremote", "worker",
 	)
 	product := []string{
 		"api", "cmd", "internal", "notice", "migrations",

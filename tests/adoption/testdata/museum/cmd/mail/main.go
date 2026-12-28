@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.org/museum/internal/platform/jobs"
+	"example.org/museum/internal/platform/mail"
 	"example.org/museum/internal/platform/mail/resendworker"
 	"example.org/museum/internal/platform/mail/template"
 	"example.org/museum/internal/platform/mail/worker"
@@ -24,7 +25,7 @@ func main() {
 }
 
 func prepare(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.Prepared, error) {
-	if d.TemplateName != "renamed" || d.TemplateVersion != 1 {
+	if d.SourceKind != "exhibition" || d.Template != (mail.TemplateRef{Name: "renamed", Version: 1}) {
 		return mailworker.Prepared{}, mailtemplate.ErrUnknown
 	}
 	var address string

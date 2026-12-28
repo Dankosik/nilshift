@@ -12,6 +12,7 @@ import (
 
 	mailsource "example.com/backend/examples/invitations/events/mail/source"
 	invmailv1 "example.com/backend/examples/invitations/rpc/gen/invitationsmailv1"
+	"example.com/backend/internal/platform/mail"
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
 	"example.com/backend/internal/platform/resendremote"
@@ -27,10 +28,9 @@ func (f stubSource) GetInvitationMailData(ctx context.Context, req *invmailv1.Ge
 func TestPrepareRemoteOutcomes(t *testing.T) {
 	const invID = "019ff8c0-7248-795e-8260-53bec31e66a1"
 	delivery := mailworker.Delivery{
-		ID:              "019ff8c0-7248-795e-8260-53bec31e66aa",
-		SourceID:        invID,
-		TemplateName:    "invitation",
-		TemplateVersion: 1,
+		ID:       "019ff8c0-7248-795e-8260-53bec31e66aa",
+		SourceID: invID,
+		Template: mail.TemplateRef{Name: "invitation", Version: 1},
 	}
 
 	got, err := mailsource.Prepare(t.Context(), stubSource(func(_ context.Context, req *invmailv1.GetInvitationMailDataRequest, _ ...grpc.CallOption) (*invmailv1.GetInvitationMailDataResponse, error) {
@@ -154,7 +154,7 @@ func TestPrepareRemoteOutcomes(t *testing.T) {
 	}
 
 	badTemplate := delivery
-	badTemplate.TemplateVersion = 99
+	badTemplate.Template.Version = 99
 	if _, err := mailsource.Prepare(t.Context(), stubSource(func(context.Context, *invmailv1.GetInvitationMailDataRequest, ...grpc.CallOption) (*invmailv1.GetInvitationMailDataResponse, error) {
 		return &invmailv1.GetInvitationMailDataResponse{
 			InvitationId:   new(invID),

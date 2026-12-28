@@ -109,5 +109,5 @@ func rpcError(ctx context.Context, err error) error {
 	case errors.Is(err, svc.ErrNotFound):
 		return status.Error(codes.NotFound, "not_found")
 	}
-	return pgrpc.Errors{TimedOut: svc.ErrDependencyTimeout, Unavailable: svc.ErrDependencyUnavailable}.CommandError(ctx, err)
+	return pgrpc.Errors{TimedOut: svc.ErrDependencyTimeout, Unavailable: svc.ErrDependencyUnavailable}.TransactionError(ctx, err)
 }
