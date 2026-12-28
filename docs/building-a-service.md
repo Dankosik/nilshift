@@ -333,6 +333,14 @@ Scope keys by tenant, caller and operation. Define intent fields, equality, succ
 
 Preserve lookup during closure. Limits or overload may delay it. After lost replies or `500 outcome_unknown`, neither 429 nor 503 settles prior writes. Bound waits and retry identical requests under the same scoped key only within confirmed retention. Fresh attempts face current admission. Stop and [reconcile](decisions/004-contracts.md#client-recovery) on uncertain or expired windows or possible receipt loss.
 
+**Changing saved formats.** Check the stored intent, response and job input separately against records from the previous writer.
+
+* Normalize equivalent requests to the original intent before comparison and storage. If omission meant weekly, explicit weekly replays the same export and daily conflicts. Workers must still produce weekly totals for old jobs.
+* Reuse the same reader if it preserves the old meaning. For example, an absent reason can mean no reason. Keep a reader for the previous format if the new one rejects or reinterprets it. Replay the original response and ID without rewriting the receipt or adding history.
+* The standard export command stores the filter as receipt intent and binds the operation and key separately in the job input. If the old filter wraps the intent and key, keep the existing command. Verify both against the owner's run before returning its ID.
+
+Treat unknown formats, corrupt records and broken bindings as `outcome_unknown`. Preserve the key for reconciliation. After access is revoked, deny both matching and conflicting retries.
+
 For gradual rollout choose one source. Otherwise omit configuration.
 
 * Strict startup YAML for infrequent changes tolerating replica disagreement ([Invitations](operations/release.md#invitation-resends)). Default new features off.
