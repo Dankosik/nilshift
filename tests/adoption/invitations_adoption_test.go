@@ -95,9 +95,6 @@ func (l *lab) copyInvitations(t *testing.T, profile string) {
 	platform := invitationPlatform()
 	product := []string{"api", "cmd", "internal", "notice", "migrations"}
 	files := []string{"migrations.go", "verify.sql"}
-	if profile != "jobs" {
-		copyTelemetryMailTypes(t, l.root, l.checkout)
-	}
 	switch profile {
 	case "jobs":
 		product = append(product, "jobs/api", "jobs/cmd", "jobs/intent", "jobs/internal", "jobs/mailapi",

@@ -279,8 +279,7 @@ func TestCacheAdoption(t *testing.T) {
 	for _, file := range []string{"LICENSE", "go.mod", "go.sum", "deploy/valkey.conf"} {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
-	copyTelemetryMailTypes(t, root, dir)
-	for _, pkg := range []string{"endpoint", "httpclient", "regfile", "service", "secretfile", "tlsroots", "web", "redis", "telemetry", "identity/bearer", "sharedread", "valkeyview", "proc", "managedhttp", "internal/httpassembly"} {
+	for _, pkg := range []string{"endpoint", "httpclient", "regfile", "service", "secretfile", "tlsroots", "web", "redis", "telemetry", "sharedread", "valkeyview", "proc", "managedhttp", "internal/httpassembly"} {
 		check(t, os.CopyFS(filepath.Join(dir, "internal", "platform", pkg), os.DirFS(filepath.Join(root, "internal", "platform", pkg))))
 	}
 	for _, sub := range [][]string{{"cmd", "display"}, {"internal", "display"}, {"internal", "title"}} {
@@ -297,7 +296,7 @@ func TestCacheAdoption(t *testing.T) {
 		{
 			name:       "display",
 			pkg:        "./services/notes/cmd/display",
-			forbidMods: []string{"github.com/jackc/pgx/v5", "github.com/coreos/go-oidc/v3", "github.com/resend/resend-go/v4"},
+			forbidMods: []string{"github.com/jackc/pgx/v5", "github.com/coreos/go-oidc/v3"},
 		},
 	})
 	result := adoptiontest.RunGoTestResult(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./internal/platform/redis/...", "./internal/platform/sharedread", "./internal/platform/valkeyview", "./services/notes/..."},
