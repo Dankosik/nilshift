@@ -2,11 +2,9 @@ package site
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"uuid"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/booking/internal/handler"
@@ -20,19 +18,15 @@ import (
 )
 
 func customers(pool *pgxpool.Pool) browser.Accounts {
-	return func(ctx context.Context, q browser.AccountQuery) (uuid.UUID, error) {
-		if q.Provision {
+	return browser.Accounts{
+		OnLogin: func(ctx context.Context, q browser.Identity) error {
 			_, err := pool.Exec(ctx, `INSERT INTO customers (issuer, subject) VALUES ($1, $2)
 				ON CONFLICT (issuer, subject) DO NOTHING`, q.Issuer, q.Subject)
-			if err != nil {
-				return uuid.Nil(), err
-			}
-		}
-		id, err := svc.CustomerID(ctx, pool, q.Issuer, q.Subject)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return uuid.Nil(), browser.ErrForbidden
-		}
-		return id, err
+			return err
+		},
+		Lookup: func(ctx context.Context, q browser.Identity) (uuid.UUID, error) {
+			return svc.CustomerID(ctx, pool, q.Issuer, q.Subject)
+		},
 	}
 }
 

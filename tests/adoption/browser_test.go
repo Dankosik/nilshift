@@ -20,9 +20,9 @@ import (
 
 	"example.com/backend/internal/platform/browserapi"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
-	"example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
@@ -108,6 +108,8 @@ func TestStaffSiteAdoption(t *testing.T) {
 		return provider.Authorize(t, res.Header.Get("Location"), subject, rand.Text()), (&http.Response{Header: res.Header}).Cookies()
 	}
 	site := start()
+	request(http.MethodPost, origin+"/", http.StatusUnauthorized)
+	request(http.MethodGet, origin+"/missing", http.StatusUnauthorized)
 	request(http.MethodGet, origin+"/badge", http.StatusUnauthorized)
 	redirect, cookies := login("unknown")
 	request(http.MethodGet, redirect, http.StatusForbidden, cookies...)
@@ -151,6 +153,10 @@ func TestStaffSiteAdoption(t *testing.T) {
 	request(http.MethodGet, origin+"/badge", http.StatusForbidden, session)
 	request(http.MethodPost, origin+"/auth/logout", http.StatusNoContent, session)
 	request(http.MethodGet, origin+"/badge", http.StatusUnauthorized, session)
+	home := request(http.MethodGet, origin+"/", http.StatusOK)
+	if !strings.Contains(string(home.Body), `href="/auth/login"`) || home.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatal("signed-out home did not offer private navigation to login")
+	}
 	stopHostProc(t, site, "staff", forbidden...)
 
 	startupFailure := func(cause string) {

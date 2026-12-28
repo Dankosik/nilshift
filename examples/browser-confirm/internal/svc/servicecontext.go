@@ -2,10 +2,8 @@ package svc
 
 import (
 	"context"
-	"errors"
 	"uuid"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/identity/browser"
@@ -36,12 +34,9 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 func Employees(pool *pgxpool.Pool) browser.Accounts {
-	return func(ctx context.Context, q browser.AccountQuery) (uuid.UUID, error) {
+	return browser.Accounts{Lookup: func(ctx context.Context, q browser.Identity) (uuid.UUID, error) {
 		var id uuid.UUID
 		err := pool.QueryRow(ctx, "SELECT account_id FROM employees WHERE issuer = $1 AND subject = $2", q.Issuer, q.Subject).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return uuid.Nil(), browser.ErrForbidden
-		}
 		return id, err
-	}
+	}}
 }

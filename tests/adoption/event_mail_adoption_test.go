@@ -18,10 +18,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/identity/identitytest"
 	outbox "example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/broker"
-	identitytest "example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )

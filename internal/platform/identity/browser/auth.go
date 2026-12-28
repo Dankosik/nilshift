@@ -13,6 +13,7 @@ import (
 	"strings"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/oauth2"
@@ -22,13 +23,14 @@ import (
 )
 
 const (
-	loginPath       = "/auth/login"
-	callbackPath    = "/auth/callback"
-	sessionPath     = "/auth/session"
-	logoutPath      = "/auth/logout"
-	logoutSSOPath   = "/auth/logout/sso"
-	signedOutPath   = "/auth/signed-out"
-	backchannelPath = "/auth/backchannel-logout"
+	BackchannelMaxBytes = 64 << 10
+	loginPath           = "/auth/login"
+	callbackPath        = "/auth/callback"
+	sessionPath         = "/auth/session"
+	logoutPath          = "/auth/logout"
+	logoutSSOPath       = "/auth/logout/sso"
+	signedOutPath       = "/auth/signed-out"
+	backchannelPath     = "/auth/backchannel-logout"
 )
 
 type authRoute struct {
@@ -126,7 +128,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, mode idleDead
 		rejectUnavailable(w, r, "session", err)
 		return uuid.Nil(), false
 	}
-	current, err := s.resolveAccount(r.Context(), AccountQuery{Issuer: s.trust.Issuer(), Subject: row.subject})
+	current, err := s.resolveAccount(r.Context(), Identity{Issuer: s.trust.Issuer(), Subject: row.subject})
 	if err != nil {
 		rejectErr(w, r, "account", err)
 		return uuid.Nil(), false
@@ -231,7 +233,14 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	account, err := s.resolveAccount(ctx, AccountQuery{Issuer: principal.Issuer, Subject: principal.Subject, Provision: true})
+	user := Identity{Issuer: principal.Issuer, Subject: principal.Subject}
+	if s.accounts.OnLogin != nil {
+		if err := s.accounts.OnLogin(ctx, user); err != nil {
+			rejectErr(w, r, "account", accountError(ctx, err))
+			return
+		}
+	}
+	account, err := s.resolveAccount(ctx, user)
 	if err != nil {
 		rejectErr(w, r, "account", err)
 		return
@@ -376,14 +385,13 @@ func (s *Server) signedOut(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) backchannel(w http.ResponseWriter, r *http.Request) {
-	const limit = 64 << 10
 	media, _, err := mime.ParseMediaType(one(r.Header.Values("Content-Type")))
 	if err != nil || media != "application/x-www-form-urlencoded" || r.URL.RawQuery != "" ||
-		r.ContentLength > limit || len(r.Header.Values("Content-Encoding")) != 0 {
+		r.ContentLength > BackchannelMaxBytes || len(r.Header.Values("Content-Encoding")) != 0 {
 		reject(w, r, "backchannel", http.StatusBadRequest)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	r.Body = http.MaxBytesReader(w, r.Body, BackchannelMaxBytes)
 	err = r.ParseForm()
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		reject(w, r, "backchannel", http.StatusRequestTimeout)
@@ -407,18 +415,22 @@ func (s *Server) backchannel(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) resolveAccount(ctx context.Context, q AccountQuery) (uuid.UUID, error) {
-	id, err := s.accounts(ctx, q)
-	if err != nil {
-		if errors.Is(err, ErrForbidden) {
-			return uuid.Nil(), ErrForbidden
-		}
-		return uuid.Nil(), dbErr(ctx)
-	}
-	if id == uuid.Nil() {
+func (s *Server) resolveAccount(ctx context.Context, user Identity) (uuid.UUID, error) {
+	id, err := s.accounts.Lookup(ctx, user)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && id == uuid.Nil()) {
 		return uuid.Nil(), ErrForbidden
 	}
+	if err != nil {
+		return uuid.Nil(), accountError(ctx, err)
+	}
 	return id, nil
+}
+
+func accountError(ctx context.Context, err error) error {
+	if errors.Is(err, ErrForbidden) {
+		return ErrForbidden
+	}
+	return dbErr(ctx)
 }
 
 func one(values []string) string {
