@@ -10,12 +10,12 @@ import (
 
 func Local(worker river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry {
 	r := jobs.NewRegistry()
-	jobs.Register(r, expiry.Queue, 2, worker)
 	Declare(r)
+	jobs.RegisterWorker(r, 2, worker)
 	return r
 }
 
 func Declare(r *jobs.Registry) {
-	jobs.DeclareKind[expiry.DraftExpiryCheck](r, expiry.Queue)
-	jobs.DeclareKind[outbox.PublishEvent](r, outbox.Queue)
+	jobs.Declare[expiry.DraftExpiryCheck](r)
+	jobs.Declare[outbox.PublishEvent](r)
 }

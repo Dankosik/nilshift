@@ -25,14 +25,14 @@ func TestSignedPostMount(t *testing.T) {
 		{"POST /notice", nil},
 		{"POST /", signed},
 	} {
-		checks := Checks{SignedPOST: func(context.Context) (string, http.Handler, error) {
+		checks := API{SignedPOST: func(context.Context) (string, http.Handler, error) {
 			return invalid.pattern, invalid.handler, nil
 		}}
 		if _, err := checks.protect(t.Context(), bearer); !errors.Is(err, ErrConfig) {
 			t.Fatalf("accepted invalid mount %q", invalid.pattern)
 		}
 	}
-	checks := Checks{SignedPOST: func(context.Context) (string, http.Handler, error) {
+	checks := API{SignedPOST: func(context.Context) (string, http.Handler, error) {
 		return "POST /notice", signed, nil
 	}}
 	protect, err := checks.protect(t.Context(), bearer)

@@ -19,6 +19,8 @@ type DraftExpiryCheck struct {
 
 func (DraftExpiryCheck) Kind() string { return "order_draft_expiry_v1" }
 
+func (DraftExpiryCheck) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: Queue} }
+
 type reasonError string
 
 func (e reasonError) Error() string     { return string(e) }
@@ -44,7 +46,7 @@ func Schedule(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], chec
 	if tx == nil || client == nil || !validCheck(check, deadline) {
 		return ErrSchedule
 	}
-	opts := &river.InsertOpts{Queue: Queue, ScheduledAt: deadline}
+	opts := &river.InsertOpts{ScheduledAt: deadline}
 	if _, err := client.InsertTx(ctx, tx, check, opts); err != nil {
 		if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
 			return context.Canceled

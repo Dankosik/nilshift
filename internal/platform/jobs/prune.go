@@ -26,6 +26,11 @@ type CompletedScope struct {
 	Kind  string
 }
 
+func CompletedScopeFor[T RoutedArgs]() CompletedScope {
+	var args T
+	return CompletedScope{Queue: args.InsertOpts().Queue, Kind: args.Kind()}
+}
+
 type PrunePreview struct {
 	EligibleCount         int64
 	OldestEligibleSeconds *float64
@@ -33,16 +38,41 @@ type PrunePreview struct {
 	NotDueCount           int64
 }
 
-func (scope CompletedScope) validate(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) error {
-	switch _, bounded := ctx.Deadline(); {
-	case !bounded:
-		return fmt.Errorf("%w: deadline required", ErrPruneConfig)
-	case pool == nil:
-		return fmt.Errorf("%w: pool required", ErrPruneConfig)
-	case strings.TrimSpace(scope.Queue) == "" || strings.TrimSpace(scope.Kind) == "":
+const maxPruneBatchSize = 10_000
+
+func (scope CompletedScope) validateScope() error {
+	if strings.TrimSpace(scope.Queue) == "" || strings.TrimSpace(scope.Kind) == "" {
 		return fmt.Errorf("%w: queue and kind required", ErrPruneConfig)
-	case cutoff.IsZero() || !cutoff.Before(time.Now()):
+	}
+	return nil
+}
+
+func validatePruneCutoff(cutoff time.Time) error {
+	if cutoff.IsZero() || !cutoff.Before(time.Now()) {
 		return fmt.Errorf("%w: past finalization cutoff required", ErrPruneConfig)
+	}
+	return nil
+}
+
+func validatePruneBatchSize(batchSize int) error {
+	if batchSize < 1 || batchSize > maxPruneBatchSize {
+		return fmt.Errorf("%w: batch size must be between 1 and 10000", ErrPruneConfig)
+	}
+	return nil
+}
+
+func (scope CompletedScope) validate(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) error {
+	if _, bounded := ctx.Deadline(); !bounded {
+		return fmt.Errorf("%w: deadline required", ErrPruneConfig)
+	}
+	if pool == nil {
+		return fmt.Errorf("%w: pool required", ErrPruneConfig)
+	}
+	if err := scope.validateScope(); err != nil {
+		return err
+	}
+	if err := validatePruneCutoff(cutoff); err != nil {
+		return err
 	}
 	return ctx.Err()
 }
@@ -84,8 +114,8 @@ func PruneCompleted(ctx context.Context, pool *pgxpool.Pool, scope CompletedScop
 	if err := scope.validate(ctx, pool, cutoff); err != nil {
 		return 0, err
 	}
-	if batchSize < 1 || batchSize > 10_000 {
-		return 0, fmt.Errorf("%w: batch size must be between 1 and 10000", ErrPruneConfig)
+	if err := validatePruneBatchSize(batchSize); err != nil {
+		return 0, err
 	}
 	client, err := enqueue.NewInserter()
 	if err != nil {

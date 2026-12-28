@@ -238,7 +238,19 @@ func logClientCall(ctx context.Context, peerName, fullMethod string, code codes.
 	)
 }
 
-func ReadError(ctx context.Context, err error, trailer metadata.MD) error {
+func Read[Q, R any](ctx context.Context, invoke func(context.Context, *Q, ...grpc.CallOption) (*R, error), req *Q) (*R, error) {
+	if invoke == nil {
+		return nil, configerr.ErrAssembly
+	}
+	var trailer metadata.MD
+	reply, err := invoke(ctx, req, grpc.Trailer(&trailer))
+	if err := readError(ctx, err, trailer); err != nil {
+		return nil, err
+	}
+	return reply, nil
+}
+
+func readError(ctx context.Context, err error, trailer metadata.MD) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

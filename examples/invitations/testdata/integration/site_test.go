@@ -128,8 +128,11 @@ func (s *site) mount(t *testing.T, pool *pgxpool.Pool) http.Handler {
 	cfg := app.Config{TeamID: team, Server: serverCfg}
 	mux := http.NewServeMux()
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
-		checks, err := mailapi.Mount()(mux, pool, app.MailConfig{Config: cfg}, extra)
+		checks, err := mailapi.Mount()(pool, app.MailConfig{Config: cfg}, extra)
 		if err != nil {
+			return err
+		}
+		if err := identity.Protect(mux, checks.Routes...); err != nil {
 			return err
 		}
 		if err := checks.Schema(ctx); err != nil {
@@ -163,10 +166,9 @@ func (s *site) createRequest(t *testing.T, address string) *http.Request {
 	if err != nil {
 		t.Fatal("encode invitation")
 	}
-	claims := s.issuer.Claims("at+jwt")
-	claims["scope"] = "invitations.create invitations.get"
+	token := s.issuer.AccessToken(t, identity.Profile{ClientID: "web", Audience: "api"}, "user", "invitations.create", "invitations.get")
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, collection, bytes.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+s.issuer.Sign(t, claims))
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Idempotency-Key", `"`+key+`"`)
 	req.Header.Set("Content-Type", "application/json")
 	return req

@@ -11,12 +11,19 @@ import (
 )
 
 type Delivery struct {
-	ID              string
-	DeliveryKey     string
-	SourceKind      string
-	SourceID        string
-	TemplateName    string
-	TemplateVersion int64
+	ID          string
+	DeliveryKey string
+	SourceKind  string
+	SourceID    string
+	Template    mail.TemplateRef
+}
+
+func (d Delivery) Render(templates *mailtemplate.Set, to string, data any) (Prepared, error) {
+	rendered, err := templates.Render(d.Template, data)
+	if err != nil {
+		return Prepared{}, err
+	}
+	return Ready(to, rendered), nil
 }
 
 type preparedKind uint8
@@ -81,8 +88,8 @@ func (p Prepared) Message(d Delivery) (mail.Message, error) {
 		Subject:         rendered.Subject,
 		Text:            rendered.Text,
 		HTML:            rendered.HTML,
-		TemplateName:    d.TemplateName,
-		TemplateVersion: d.TemplateVersion,
+		TemplateName:    d.Template.Name,
+		TemplateVersion: d.Template.Version,
 	}, nil
 }
 

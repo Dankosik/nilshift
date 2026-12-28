@@ -48,6 +48,7 @@ var (
 		"internal/platform/mail/resend",
 		"internal/platform/mail/resendworker",
 		"internal/platform/mail/smtp",
+		"internal/platform/mail/smtpworker",
 	}
 	servingCommands = []string{
 		"examples/notes/cmd/notes",
@@ -59,7 +60,7 @@ var (
 		"examples/rpc/quotes/cmd/quotes",
 		"examples/rpc/rates/cmd/rates",
 	}
-	backgroundSuffixes = []string{"/cmd/worker", "/cmd/relay", "/cmd/subscriber", "/cmd/reconcile", "-worker", "-jobs"}
+	backgroundSuffixes = []string{"/cmd/worker", "/cmd/relay", "/cmd/subscriber", "/cmd/reconcile", "/cmd/prune", "-worker", "-jobs"}
 	suiteTags          = strings.Split(suiteTagList, ",")
 	platformTags       = []string{"unix", "linux", "darwin"}
 )

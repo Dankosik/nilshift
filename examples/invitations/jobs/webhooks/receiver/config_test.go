@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,13 +77,13 @@ func TestRecipientKeyStartupDiagnostics(t *testing.T) {
 				Source: cfg, SigningSecretFiles: []string{signingPath},
 				TeamID: "7e09dc4e-7611-4bdb-8301-21980bcb6292", MaxBytes: 1024,
 			}
-			var checks bearerapi.Checks
+			var checks bearerapi.API
 			resources, apiErr := proc.Assemble(func(scope *proc.Scope) error {
 				mount, err := receiver.Prepare(api, scope)
 				if err != nil {
 					return err
 				}
-				checks, err = mount(http.NewServeMux(), pool, api, scope)
+				checks, err = mount(pool, api, scope)
 				return err
 			})
 			t.Cleanup(func() {

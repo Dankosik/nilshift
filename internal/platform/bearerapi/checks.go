@@ -6,14 +6,16 @@ import (
 	"strings"
 
 	"example.com/backend/internal/platform/pgapi"
+	"example.com/backend/internal/platform/web"
 )
 
-type Checks struct {
+type API struct {
+	Routes []web.Routes
 	pgapi.Checks
 	SignedPOST func(context.Context) (pattern string, handler http.Handler, err error)
 }
 
-func (c Checks) protect(ctx context.Context, bearer func(http.Handler) http.Handler) (func(http.Handler) http.Handler, error) {
+func (c API) protect(ctx context.Context, bearer func(http.Handler) http.Handler) (func(http.Handler) http.Handler, error) {
 	if c.SignedPOST == nil {
 		return bearer, nil
 	}

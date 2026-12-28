@@ -188,6 +188,34 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 			}
 			return nil
 		}))
+		check(t, inbox.Process(ctx, pool, d, deliveries.Handler()))
+		for i, state := range []string{"discarded", "pending", "missing"} {
+			switch state {
+			case "pending":
+				_, err = admin.Exec(ctx, `UPDATE app.river_job SET state='pending', finalized_at=NULL
+					WHERE args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)`, id)
+			case "missing":
+				_, err = admin.Exec(ctx, `DELETE FROM app.river_job
+					WHERE args->>'delivery_id'=(SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1)`, id)
+			}
+			check(t, err)
+			eventID := uuid.NewV7().String()
+			d.Message, err = contract.EncodeCreated(eventID, id, time.Now())
+			check(t, err)
+			d.Sequence = 100 + uint64(i)
+			d.Final = false
+			if err := inbox.Process(ctx, pool, d, deliveries.Handler()); err == nil || errors.Is(err, inbox.ErrQuarantined) || errors.Is(err, inbox.ErrUncertain) {
+				t.Fatalf("new event with %s job should retry: %v", state, err)
+			}
+			d.Final = true
+			if err := inbox.Process(ctx, pool, d, deliveries.Handler()); !errors.Is(err, inbox.ErrQuarantined) {
+				t.Fatalf("new event reused %s job: %v", state, err)
+			}
+			expect(t, admin, `SELECT NOT EXISTS(SELECT FROM app.inbox WHERE event_id=$1)
+				AND EXISTS(SELECT FROM app.inbox_quarantine WHERE event_id=$1 AND resolution_state='investigating')
+				AND NOT EXISTS(SELECT FROM app.river_job j JOIN app.mail_deliveries d ON j.args->>'delivery_id'=d.delivery_id::text
+					WHERE d.source_id=$2 AND j.state NOT IN ('discarded','pending'))`, eventID, id)
+		}
 	})
 
 	t.Run("pending_to_accepted_and_job_cleanup_race", func(t *testing.T) {
@@ -206,7 +234,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 		completeAndClean := func() {
 			reg := jobs.NewRegistry()
 			reg.SetStopBudget(mailworker.DefaultSoftStop, mailworker.DefaultDrain)
-			jobs.Register(reg, mailenqueue.Queue, 1, &mailworker.Worker{
+			jobs.RegisterWorker(reg, 1, &mailworker.Worker{
 				Pool: pool, Sender: resendClient, SendTimeout: 2 * time.Second,
 				Source: mailworker.TxSource(func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
 					return mailworker.Ready("race@example.test", mailtemplate.Rendered{

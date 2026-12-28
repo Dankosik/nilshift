@@ -28,7 +28,7 @@ type server struct {
 	writes           *web.ActorPolicy[svc.Staff]
 }
 
-func Mount(mux *http.ServeMux, s *svc.ServiceContext, list List) {
+func Routes(s *svc.ServiceContext, list List) []web.Routes {
 	reads := staffPolicy(s, access.ReadScopes())
 	srv := &server{
 		svc:              s,
@@ -37,14 +37,16 @@ func Mount(mux *http.ServeMux, s *svc.ServiceContext, list List) {
 		writes:           staffPolicy(s, access.CreateScopes()),
 	}
 	read := reads.Route()
-	web.MustProtect(mux, ownerapi.Register(srv), map[string]web.RoutePolicy{
-		ownerapi.OperationListReservations:  read,
-		ownerapi.OperationCountReservations: read,
-	})
-	web.MustProtect(mux, api.Register(srv), map[string]web.RoutePolicy{
-		api.OperationGetReservation:    read,
-		api.OperationCreateReservation: srv.writes.Route(),
-	})
+	return []web.Routes{
+		{Register: ownerapi.Register(srv), Policies: map[string]web.RoutePolicy{
+			ownerapi.OperationListReservations:  read,
+			ownerapi.OperationCountReservations: read,
+		}},
+		{Register: api.Register(srv), Policies: map[string]web.RoutePolicy{
+			api.OperationGetReservation:    read,
+			api.OperationCreateReservation: srv.writes.Route(),
+		}},
+	}
 }
 
 func (s *server) ListReservations(w http.ResponseWriter, r *http.Request, p ownerapi.ListReservationsParams) {

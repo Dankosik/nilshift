@@ -74,21 +74,51 @@ func RecordAuthSourceError(ctx context.Context, reason AuthSourceReason) {
 	counter.Add(ctx, 1, metric.WithAttributes(attribute.String("access.reason", string(reason))))
 }
 
+func Protect(mux *http.ServeMux, routes ...web.Routes) error {
+	for _, group := range routes {
+		for _, policy := range group.Policies {
+			for _, scope := range policy.Scopes {
+				if scope != "" && !ValidScope(scope) {
+					return ErrConfig.Field("Scope", configerr.Invalid)
+				}
+			}
+		}
+	}
+	return web.Protect(mux, func(ctx context.Context, scopes []string) error {
+		_, err := scopedCaller(ctx, scopes)
+		return err
+	}, routes...)
+}
+
+func scopedCaller(ctx context.Context, required []string) (Access, error) {
+	caller, ok := Caller(ctx)
+	if !ok {
+		return Access{}, web.StatusError(http.StatusInternalServerError)
+	}
+	if !caller.HasAllScopes(required) {
+		return Access{}, web.StatusError(http.StatusForbidden)
+	}
+	return caller, nil
+}
+
+func AccessPolicy(problem func(context.Context, http.ResponseWriter, error), scopes ...string) *web.ActorPolicy[Access] {
+	return ActorPolicy(scopes, func(_ context.Context, caller Access) (Access, error) {
+		return caller, nil
+	}, problem)
+}
+
 func ActorPolicy[A any](scopes []string, authorize func(context.Context, Access) (A, error), problem func(context.Context, http.ResponseWriter, error)) *web.ActorPolicy[A] {
 	if authorize == nil {
 		return nil
 	}
 	required := slices.Clone(scopes)
 	return &web.ActorPolicy[A]{
-		Scopes: required,
+		Scopes: slices.Clone(required),
 		Authorize: func(ctx context.Context) (A, error) {
 			var zero A
-			caller, ok := Caller(ctx)
-			if !ok {
-				return zero, web.StatusError(http.StatusInternalServerError)
-			}
-			if !caller.HasAllScopes(required) {
-				return zero, web.StatusError(http.StatusForbidden)
+			caller, err := scopedCaller(ctx, required)
+			if err != nil {
+				return zero, err
 			}
 			return authorize(ctx, caller)
 		},

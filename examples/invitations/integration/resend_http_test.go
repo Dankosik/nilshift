@@ -56,11 +56,14 @@ func (site *invitationSite) profileHandler(t *testing.T, pool *pgxpool.Pool, mou
 	check(t, err)
 	cfg := service.Server{ShutdownWaitMillis: 4050, ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, MaxBytes: 4096, TimeoutMillis: 2000}
 	mux := http.NewServeMux()
-	var checks bearerapi.Checks
+	var checks bearerapi.API
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
 		var err error
-		checks, err = mount(mux, pool, app.Config{Server: cfg, TeamID: site.team}, extra)
-		return err
+		checks, err = mount(pool, app.Config{Server: cfg, TeamID: site.team}, extra)
+		if err != nil {
+			return err
+		}
+		return identity.Protect(mux, checks.Routes...)
 	})
 	cleanupResources(t, resources.Close)
 	check(t, err)
@@ -82,10 +85,10 @@ func (site *invitationSite) serveMail(t *testing.T, disabled bool) *httptest.Ser
 
 func mailProfile(t *testing.T, disabled bool) bearerapi.Mount[app.Config] {
 	t.Helper()
-	return func(mux *http.ServeMux, pool *pgxpool.Pool, c app.Config, extra *proc.Scope) (bearerapi.Checks, error) {
+	return func(pool *pgxpool.Pool, c app.Config, extra *proc.Scope) (bearerapi.API, error) {
 		cfg := app.MailConfig{Config: c}
 		check(t, cfg.ResendDisabled.Encode(disabled))
-		return mailapi.Mount()(mux, pool, cfg, extra)
+		return mailapi.Mount()(pool, cfg, extra)
 	}
 }
 

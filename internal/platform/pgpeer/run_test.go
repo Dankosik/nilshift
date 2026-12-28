@@ -30,6 +30,7 @@ import (
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -149,7 +150,7 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 		},
 		Postgres: postgres.Config{Address: lis.Addr().String(), User: "schedule_app", Database: "schedule", CAFile: files.CAFile, PasswordFile: password, MaxConns: 2},
 	}
-	opts := pgpeer.Options{Name: "schedule", Open: postgres.NewPool, Methods: []string{"/schedule.Route/Read"}}
+	opts := pgpeer.Options{Name: "schedule", Database: pgpeer.Application(postgres.DefaultWriteBudget()), Methods: peerapi.Allow("/schedule.Route/Read")}
 	checked := false
 	run := func() error {
 		return pgpeer.Run(t.Context(), c, opts, func(ctx context.Context, pool *pgxpool.Pool) error {
@@ -168,14 +169,55 @@ func TestLocalMaterialBeforeDatabase(t *testing.T) {
 		t.Fatalf("before pool: checked=%v err=%v", checked, err)
 	}
 	c.RPC.TLS = files
-	opts.Methods = nil
+	opts.Methods = peerapi.Allow("invalid")
 	if err := run(); checked || !errors.Is(err, configerr.ErrInvalid) {
-		t.Fatalf("missing methods: %v", err)
+		t.Fatalf("invalid methods: %v", err)
 	}
-	opts.Methods = []string{"/schedule.Route/Read"}
+	opts.Methods = peerapi.Allow("/schedule.Route/Read")
+	opts.Database = pgpeer.Database{}
+	if err := run(); checked || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("zero database profile: %v", err)
+	}
+	opts.Database = pgpeer.Reader("")
+	if err := run(); checked || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("empty projection: %v", err)
+	}
+	opts.Database = pgpeer.Reader("   ")
+	if err := run(); checked || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("blank projection: %v", err)
+	}
+	opts.Database = pgpeer.Application(postgres.WriteBudget{})
+	if err := run(); checked || !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("zero write budget: %v", err)
+	}
+	opts.Database = pgpeer.Application(postgres.DefaultWriteBudget())
+	c.RPC.Server.TimeoutMillis = 600
+	if err := run(); checked || !errors.Is(err, budget.ErrTimeoutConflict) {
+		t.Fatalf("no time to write: %v", err)
+	}
+	opts.Database = pgpeer.Reader("projection")
+	if err := run(); checked || !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("reader profile must reject app user before connect: %v", err)
+	} else if _, cause := pgpeer.Failure(err); cause != "configuration_invalid component=postgres field=User reason=conflict" {
+		t.Fatalf("reader wrong user diagnostic = %q", cause)
+	}
 	if err := lis.Close(); err != nil {
 		t.Fatal(err)
 	}
+	c.Postgres.User = "schedule_reader"
+	err = run()
+	if _, cause := pgpeer.Failure(err); checked || cause != "postgres_unavailable" {
+		t.Fatalf("reader skips write budget and runs preflight against database: checked=%v reason=%s err=%v", checked, cause, err)
+	}
+	c.Postgres.User = "schedule_app"
+	opts.Database = pgpeer.Application(postgres.DefaultWriteBudget())
+	c.RPC.Server.TimeoutMillis = 601
+	preflightErr := errors.New("schema_mismatch")
+	opts.Preflight = func(context.Context, *pgxpool.Pool) error { return preflightErr }
+	if err := run(); checked || !errors.Is(err, preflightErr) {
+		t.Fatalf("application preflight: checked=%v err=%v", checked, err)
+	}
+	opts.Preflight = nil
 	err = run()
 	if _, cause := pgpeer.Failure(err); !checked || cause != "postgres_unavailable" {
 		t.Fatalf("database: checked=%v reason=%s err=%v", checked, cause, err)

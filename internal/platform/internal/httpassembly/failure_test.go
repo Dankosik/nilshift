@@ -26,4 +26,7 @@ func TestFailureRedactsJoinedServerErrors(t *testing.T) {
 	if got := Failure(errors.Join(web.ErrServe, web.ErrDrainTimeout, context.DeadlineExceeded, private)); got != "http_drain_timeout" {
 		t.Errorf("drain failure = %q", got)
 	}
+	if got := Failure(errors.Join(context.DeadlineExceeded, private)); got != "startup_timeout" {
+		t.Errorf("startup timeout = %q", got)
+	}
 }

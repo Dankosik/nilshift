@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/examples/booking/jobs/intent"
 	"example.com/backend/internal/platform/jobs"
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
@@ -27,7 +28,7 @@ var templates = mustTemplates()
 
 func mustTemplates() *mailtemplate.Set {
 	set := mailtemplate.New()
-	if err := set.AddFS(templateFiles, "booking_confirmation", 1, mailtemplate.Files{
+	if err := set.AddFS(templateFiles, intent.ConfirmationV1(), mailtemplate.Files{
 		Subject: "templates/booking_confirmation.v1.subject.txt",
 		Text:    "templates/booking_confirmation.v1.txt",
 		HTML:    "templates/booking_confirmation.v1.html",
@@ -35,14 +36,6 @@ func mustTemplates() *mailtemplate.Set {
 		panic(err)
 	}
 	return set
-}
-
-func RenderConfirmation(version int64, reservationID, office, room string) (mailtemplate.Rendered, error) {
-	return templates.Render("booking_confirmation", version, bookingTemplateData{
-		ReservationID: reservationID,
-		Office:        office,
-		Room:          room,
-	})
 }
 
 const readSource = `SELECT email, office, room, still_eligible
@@ -73,13 +66,9 @@ func Prepare(ctx context.Context, tx pgx.Tx, d mailworker.Delivery) (mailworker.
 	if email == nil || strings.TrimSpace(*email) == "" {
 		return mailworker.Retry(mailworker.ErrRecipientMissing), nil
 	}
-	rendered, err := templates.Render(d.TemplateName, d.TemplateVersion, bookingTemplateData{
+	return d.Render(templates, *email, bookingTemplateData{
 		ReservationID: d.SourceID,
 		Office:        office,
 		Room:          room,
 	})
-	if err != nil {
-		return mailworker.Prepared{}, err
-	}
-	return mailworker.Ready(*email, rendered), nil
 }

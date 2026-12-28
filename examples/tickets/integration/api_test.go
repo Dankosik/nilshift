@@ -212,8 +212,11 @@ func testInterruptedDownload(t *testing.T, site *apiFixture, token, id string) {
 	tickettest.Check(t, err)
 	mux := http.NewServeMux()
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		_, err := app.Mount(mux, pool, cfg, life)
-		return err
+		api, err := app.Mount(pool, cfg, life)
+		if err != nil {
+			return err
+		}
+		return identity.Protect(mux, api.Routes...)
 	})
 	tickettest.Check(t, err)
 	defer func() { tickettest.Check(t, resources.Close(ctx)) }()

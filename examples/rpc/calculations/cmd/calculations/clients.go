@@ -5,9 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"example.com/backend/examples/rpc/calculations/internal/logic"
@@ -41,10 +39,9 @@ type serviceContext struct {
 }
 
 func (s *serviceContext) rate(ctx context.Context, tier string) (int64, error) {
-	var trailer metadata.MD
-	r, err := s.Rates.GetRate(ctx, &ratesv1.GetRateRequest{Tier: &tier}, grpc.Trailer(&trailer))
+	r, err := rpcclient.Read(ctx, s.Rates.GetRate, &ratesv1.GetRateRequest{Tier: &tier})
 	if err != nil {
-		return 0, lookupError(ctx, err, trailer)
+		return 0, lookupError(err)
 	}
 	if r.GetTier() != tier || r.RateBps == nil {
 		return 0, logic.ErrInvalidReply
@@ -53,10 +50,9 @@ func (s *serviceContext) rate(ctx context.Context, tier string) (int64, error) {
 }
 
 func (s *serviceContext) amount(ctx context.Context, product string) (int64, error) {
-	var trailer metadata.MD
-	r, err := s.Catalog.GetOffer(ctx, &catalogv1.GetOfferRequest{ProductId: product}, grpc.Trailer(&trailer))
+	r, err := rpcclient.Read(ctx, s.Catalog.GetOffer, &catalogv1.GetOfferRequest{ProductId: product})
 	if err != nil {
-		return 0, lookupError(ctx, err, trailer)
+		return 0, lookupError(err)
 	}
 	if r.GetProductId() != product || r.AmountMinor == nil || r.GetCurrency() != "USD" || r.GetOfferRevision() < 1 {
 		return 0, logic.ErrInvalidReply
@@ -64,8 +60,7 @@ func (s *serviceContext) amount(ctx context.Context, product string) (int64, err
 	return r.GetAmountMinor(), nil
 }
 
-func lookupError(ctx context.Context, err error, trailer metadata.MD) error {
-	err = rpcclient.ReadError(ctx, err, trailer)
+func lookupError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
