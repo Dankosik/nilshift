@@ -18,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
+	"example.com/backend/internal/platform/valkeyview"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -40,7 +41,7 @@ func TestDisplayCacheFailureSignals(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
-		cache, err := display.Attach(life, &redis.Config{Address: "127.0.0.1:1", CAFile: "system", PasswordFile: pass, User: "notes_display", MaxConns: 1})
+		cache, err := valkeyview.Attach(life, &redis.Config{Address: "127.0.0.1:1", CAFile: "system", PasswordFile: pass, User: "notes_display", MaxConns: 1})
 		if err != nil {
 			return err
 		}

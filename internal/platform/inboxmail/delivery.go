@@ -66,7 +66,7 @@ func (d Delivery) Handler() inbox.Handler {
 }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return inbox.CheckAccess(ctx, pool, "SELECT "+mailenqueue.AccessSQL+`
+	return inbox.CheckAccess(ctx, pool, "SELECT "+enqueue.InsertAccess+" AND "+mailenqueue.DeliveryAccess+`
 		AND (SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'SELECT'))
 			FROM unnest(ARRAY['delivery_key','source_kind','source_id','template_name','template_version']) AS col)`)
 }

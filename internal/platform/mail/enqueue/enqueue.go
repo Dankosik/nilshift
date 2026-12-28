@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -19,8 +18,7 @@ const (
 	Kind  = "mail_send_v1"
 	Queue = "mail"
 
-	AccessSQL = enqueue.InsertAccess + `
-	AND (SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'INSERT'))
+	DeliveryAccess = `(SELECT bool_and(has_column_privilege('app.mail_deliveries', col, 'INSERT'))
 		FROM unnest(ARRAY['delivery_id','delivery_key','source_kind','source_id',
 			'template_name','template_version','send_by']) AS col)`
 )

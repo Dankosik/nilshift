@@ -180,7 +180,7 @@ func TestConfigRejectsTimeoutBelowWriteReserve(t *testing.T) {
 		TenantID:      "10000000-0000-4000-8000-0000000000aa",
 		PrincipalID:   "20000000-0000-4000-8000-0000000000bb",
 	}
-	if err := app.Run(t.Context(), cfg); !errors.Is(err, app.ErrConfig) {
+	if err := app.Run(t.Context(), cfg); !errors.Is(err, pgapi.ErrConfig) {
 		t.Fatalf("expected insufficient write budget before PostgreSQL, got %v", err)
 	}
 	cfg.TimeoutMillis = 2000

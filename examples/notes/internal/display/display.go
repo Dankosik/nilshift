@@ -3,12 +3,10 @@ package display
 import (
 	"context"
 	"errors"
-	"fmt"
+	"strconv"
 	"time"
 
 	"example.com/backend/examples/notes/internal/title"
-	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/redis"
 	"example.com/backend/internal/platform/sharedread"
 	"example.com/backend/internal/platform/valkeyview"
 )
@@ -39,16 +37,12 @@ func (v View) Get(ctx context.Context, id int64) (Note, error) {
 	return stored.Note, err
 }
 
-func Attach(life *proc.Scope, cfg *redis.Config) (*valkeyview.Client, error) {
-	return valkeyview.Attach(life, cfg, valkeyview.Timeouts{Get: 120 * time.Millisecond, Write: 90 * time.Millisecond})
-}
-
 func DatabaseKey(id int64) string {
-	return fmt.Sprintf("local:notes:display:v2:1:public:ru:%d", id)
+	return sharedread.Key("local", "notes", "display", "v2", "1", "public", "ru", strconv.FormatInt(id, 10))
 }
 
 func immutableKey(id int64) string {
-	return fmt.Sprintf("local:notes:display:immutable:v2:1:public:ru:%d", id)
+	return sharedread.Key("local", "notes", "display", "immutable", "v2", "1", "public", "ru", strconv.FormatInt(id, 10))
 }
 
 func New(source *sharedread.Source, cache *valkeyview.Client, key func(int64) string, load func(context.Context, int64) (Note, error), authorize func(context.Context, int64) error) (*View, error) {

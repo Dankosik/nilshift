@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/url"
 	"reflect"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -12,7 +14,18 @@ import (
 	"example.com/backend/internal/platform/service/configerr"
 )
 
-type Projection[K, V any] struct {
+func Key(parts ...string) string {
+	var key strings.Builder
+	for i, part := range parts {
+		if i > 0 {
+			key.WriteByte(':')
+		}
+		key.WriteString(url.QueryEscape(part))
+	}
+	return key.String()
+}
+
+type Projection[K comparable, V any] struct {
 	Name              string
 	Participants      int
 	LoadTimeout       time.Duration
@@ -31,12 +44,12 @@ const (
 )
 
 type Copies[V any] interface {
-	Check() error
+	Check(loadTimeout time.Duration) error
 	Get(context.Context, string, func(V) error) (V, Lookup)
 	Set(context.Context, string, V)
 }
 
-type View[K, V any] struct {
+type View[K comparable, V any] struct {
 	source       *Source
 	projection   Projection[K, V]
 	participants chan struct{}
@@ -44,7 +57,7 @@ type View[K, V any] struct {
 	copies       Copies[V]
 }
 
-func New[K, V any](source *Source, p Projection[K, V], copies Copies[V]) (*View[K, V], error) {
+func New[K comparable, V any](source *Source, p Projection[K, V], copies Copies[V]) (*View[K, V], error) {
 	switch {
 	case source == nil || source.slots == nil:
 		return nil, errors.Join(ErrConfig, configuration.Field("Source", configerr.Invalid))
@@ -68,7 +81,7 @@ func New[K, V any](source *Source, p Projection[K, V], copies Copies[V]) (*View[
 		return nil, errors.Join(ErrConfig, configuration.Field("ValueType", configerr.Unsupported))
 	}
 	if copies != nil {
-		if err := copies.Check(); err != nil {
+		if err := copies.Check(p.LoadTimeout); err != nil {
 			return nil, err
 		}
 	}
@@ -120,7 +133,7 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	if raw == "" {
 		return zero, ErrConfig
 	}
-	ch := v.load(raw, key) //nolint:contextcheck // Shared work has its own deadline and never inherits reader values.
+	ch := v.load(raw, key)
 	var res singleflight.Result
 	select {
 	case <-ctx.Done():
@@ -131,14 +144,17 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	if access := v.authorizeDelivery(ctx, key); access != nil {
 		return zero, access
 	}
-	if res.Err != nil {
-		return zero, res.Err
-	}
-	value, ok := res.Val.(V)
+	result, ok := res.Val.(loaded[K, V])
 	if !ok {
 		return zero, ErrUnavailable
 	}
-	return value, nil
+	if result.key != key {
+		return zero, ErrConfig
+	}
+	if res.Err != nil {
+		return zero, res.Err
+	}
+	return result.value, nil
 }
 
 func (v *View[K, V]) authorizeDelivery(ctx context.Context, key K) error {
@@ -165,42 +181,52 @@ func (v *View[K, V]) finish() {
 	v.source.users.Done()
 }
 
+type loaded[K, V any] struct {
+	key   K
+	value V
+}
+
 func (v *View[K, V]) load(raw string, key K) <-chan singleflight.Result {
-	return v.group.DoChan(raw, func() (result any, err error) {
-		p := v.projection
-		defer func() {
-			if recover() != nil {
-				slog.Error("shared read", slog.String("view", p.Name), slog.String("outcome", "panic"))
-				result, err = nil, errors.New("shared read failed")
-			}
-		}()
-		ctx, cancel := context.WithTimeout(context.Background(), p.LoadTimeout)
-		defer cancel()
-		disposition := Bypass
-		if v.copies != nil {
-			var cached V
-			cached, disposition = v.copies.Get(ctx, raw, func(value V) error {
-				return p.Validate(key, value)
-			})
-			if disposition == Hit {
-				return cached, nil
-			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-		}
-		value, err := v.read(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-		if err := p.Validate(key, value); err != nil {
-			return nil, err
-		}
-		if disposition == Refill && ctx.Err() == nil && v.source.allowsCacheWrites() {
-			v.copies.Set(ctx, raw, value)
-		}
-		return value, nil
+	return v.group.DoChan(raw, func() (any, error) {
+		value, err := v.lookup(raw, key)
+		return loaded[K, V]{key, value}, err
 	})
+}
+
+func (v *View[K, V]) lookup(raw string, key K) (result V, err error) {
+	p := v.projection
+	defer func() {
+		if recover() != nil {
+			slog.Error("shared read", slog.String("view", p.Name), slog.String("outcome", "panic"))
+			err = errors.New("shared read failed")
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), p.LoadTimeout)
+	defer cancel()
+	disposition := Bypass
+	if v.copies != nil {
+		var cached V
+		cached, disposition = v.copies.Get(ctx, raw, func(value V) error {
+			return p.Validate(key, value)
+		})
+		if disposition == Hit {
+			return cached, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+	}
+	value, err := v.read(ctx, key)
+	if err != nil {
+		return result, err
+	}
+	if err := p.Validate(key, value); err != nil {
+		return result, err
+	}
+	if disposition == Refill && ctx.Err() == nil && v.source.allowsCacheWrites() {
+		v.copies.Set(ctx, raw, value)
+	}
+	return value, nil
 }
 
 func (v *View[K, V]) read(ctx context.Context, key K) (V, error) {
