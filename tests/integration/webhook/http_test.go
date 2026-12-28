@@ -4,6 +4,8 @@ package webhook_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +25,8 @@ import (
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/internal/platform/webhook/ingest"
 	"example.com/backend/internal/platform/webhook/stripe"
+	"example.com/backend/internal/platform/webhook/svix"
+	"example.com/backend/internal/platform/webhook/svix/svixtest"
 )
 
 const (
@@ -106,6 +110,43 @@ func (db database) exec(t *testing.T, query string) {
 	t.Helper()
 	_, err := db.admin.Exec(t.Context(), query)
 	check(t, err)
+}
+
+func (db database) missingEventTime(t *testing.T) {
+	db.reset(t)
+	key := []byte("test signing key")
+	v, err := svix.New("shipments", "whsec_"+base64.StdEncoding.EncodeToString(key))
+	check(t, err)
+	h, err := ingest.New(t.Context(), db.app, limit, 100*time.Millisecond, func(headers http.Header, b []byte) ingest.Notice[string] {
+		id, err := v.Verify(headers, b)
+		var event struct {
+			Status string    `json:"status"`
+			Time   time.Time `json:"occurred_at"`
+		}
+		if err != nil || json.Unmarshal(b, &event) != nil {
+			return ingest.Notice[string]{}
+		}
+		return ingest.Notice[string]{
+			SourceID: id.SourceID, EventID: id.EventID, Type: "shipment", Status: ingest.Supported,
+			Version: 1, Projection: event.Status, OccurredAt: event.Time,
+		}
+	}, func(a, b string) bool { return a == b })
+	check(t, err)
+	s := httptest.NewServer(h)
+	defer s.Close()
+	signed := func(payload string) *http.Request {
+		t.Helper()
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.URL, strings.NewReader(payload))
+		check(t, err)
+		r.Header = svixtest.Headers(key, "event1", time.Now(), []byte(payload))
+		r.Header.Set("Content-Type", "application/json")
+		return r
+	}
+	expect(t, s, signed(`{"status":"delivered"}`), 503, "unavailable")
+	db.assert(t, empty)
+	expect(t, s, signed(`{"status":"delivered","occurred_at":"2026-03-09T13:00:28Z"}`), 200, "")
+	db.assert(t, one)
+	db.assert(t, `SELECT occurred_at='2026-03-09T13:00:28Z' FROM app.webhook_events`)
 }
 
 func (db database) matrix(t *testing.T) {

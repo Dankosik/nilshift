@@ -21,6 +21,9 @@ generate *surface:
 check-http api:
     go run ./dev/generate check http "$1"
 
+check-proto api:
+    go run ./dev/generate check proto "$1"
+
 generate-typescript spec output:
     bash dev/typescript/run.sh "$1" "$2"
 

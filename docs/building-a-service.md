@@ -14,6 +14,16 @@ Each executable inside the product repository imports only the platform packages
 
 When moving a service, update its default configuration paths as well as Go imports, OpenAPI import mappings and Protobuf package and output settings. Copy any selected generator templates and resolve their paths from the product's contract directory. Remove derived bindings and regenerate them from the product's contracts. A second clean generation should produce identical files. Verify the module outside the original workspace without local replacements. Check each executable's dependencies and start it with only the credentials for its role.
 
+For Protobuf, **check each product contract explicitly in CI**. Without a directory, `check` and `check proto` search only `examples/`, `tests/integration/` and `internal/platform/`. A passing check can cover just the platform envelope.
+
+Copy the `dev/generate` command without the repository tests and install Buf and the Go plugins used by your template. Keep `buf.gen.yaml` beside the contract's `api/` directory and dedicate `gen/` or `internal/gen/` to its Go bindings. Run from the product root with your own path.
+
+```sh
+go run ./dev/generate check proto loyalty/events/api
+```
+
+The check regenerates into temporary storage and leaves the product untouched. Review unexpected files before removing them. To create or refresh bindings, run `go run ./dev/generate generate proto loyalty/events/api` and repeat the check.
+
 ## 2. Select capabilities by topology
 
 Start with what must survive a successful commit. A file importer that finishes its work in one PostgreSQL transaction needs a pool and a separate migrator. It can run without an HTTP listener, queue, broker or identity provider.
@@ -497,15 +507,23 @@ For a [Stripe test payment](operations/stripe-test.md), start with the dedicated
 
 Choose the account, environment and subscription in trusted configuration. Keep them stable through endpoint key rotation. Expose only the exact signed operation on the external listener. Give its process the verification keys and receipt permissions. Keep permission to initiate payments or send mail with the outgoing executor.
 
-Use the shared intake to read the bounded body, verify it, compare a replay and commit a receipt with one River job. Supply the verifier, a minimal versioned projection and the comparison rule. Install the receipt schema and role grants as service migrations. Register the webhook job type with every maintenance leader before admitting traffic.
+Use the shared intake if the provider supplies the event time and accepts HTTP 200 for a recorded conflict. The product must also be able to pause pending work for review. The signature timestamp establishes delivery freshness. Use it as the event time only if the provider guarantees they coincide.
 
-After signature and envelope verification, events outside the subscription receive a successful response without consulting the database, even if an identifier matches a previous receipt. A subscribed event with an incompatible projection gets a retryable failure. Keep the original projection readable for as long as accepted work can be retried. [Operator recovery](operations/webhook-redrive.md) authorizes another worker attempt or closes a reviewed case. Only the worker applies the business effect.
+Supply the verifier, a minimal versioned projection and its comparison rule. Install the receipt schema and role grants as service migrations. Register the webhook job type with every maintenance leader before admitting traffic. The intake verifies the bounded body and commits a new receipt and one River job together. HTTP 200 acknowledges delivery. Only the worker applies the business effect.
+
+* **Replay.** Supported events with the same source, ID and type match on identical body bytes. For different bytes, the intake compares projections of the same version using your rule. A match leaves the original receipt and job alone.
+* **Conflict.** If the same source and ID carry a different supported type or a conflicting projection, the intake records the new variant for [operator review](operations/webhook-redrive.md) and returns 200. It blocks a pending receipt and leaves a completed decision intact. Keep the original projection readable through recovery.
+* **Subscription.** Verified events outside the subscription get 200 without a database lookup, even for a known ID. If the verifier identifies a subscribed event but cannot supply a compatible projection or event time, the intake returns a retryable failure.
 
 In the worker, obtain external proof before starting the transaction. The shared attempt runner locks the receipt and verifies the current job attempt. The product rechecks the local binding, applies its decision and chooses whether to complete, block or retry. Completion and blocking commit the product changes, any required publication, the receipt decision and job completion together.
 
 When evidence is still pending, the product can save progress or a hold and request a retry after commit. The runner leaves the receipt pending and reports the retry only after a successful commit. A transaction error takes precedence. The product decides what to do on the last attempt.
 
-Give the business fact its own unique key because different notifications can prove the same result. Keep jobs free of provider payloads. For a short local effect with no network calls, the product can use the body reader and verifier directly and commit its own receipt and effect in one transaction.
+If the contract lacks an event time or requires a different response or treatment of pending work, use the bounded body reader and verifier directly. The product owns conflict evidence and review on this path. For a short local effect with no network calls, commit it directly with the receipt.
+
+For example, a courier service can commit a receipt and one job together for a known shipment, then return 202. On retry, compare the signed body digest with the stored digest. Return 202 for identical bytes or 409 for changed bytes under the same ID, leaving the first delivery eligible to run.
+
+On either path, keep jobs free of provider payloads. Give the business fact its own unique key. Two event IDs can report the same delivery, so commit the delivered status and a single bonus keyed by shipment together.
 
 ### Accept and settle a payment
 
