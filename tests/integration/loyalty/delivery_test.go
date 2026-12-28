@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/tests/fixtures/pgtest"
+	"example.com/backend/tests/fixtures/probe"
 )
 
 func check(t *testing.T, err error) {
@@ -30,50 +30,40 @@ func check(t *testing.T, err error) {
 	}
 }
 
-func await(t *testing.T, what string, ready func() bool) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	for !ready() {
-		select {
-		case <-ctx.Done():
-			t.Fatalf("waiting for %s: %v", what, ctx.Err())
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
-}
-
-func salesStream(t *testing.T) (js.JetStream, js.Consumer) {
+func salesStream(t *testing.T) js.JetStream {
 	t.Helper()
 	dir := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), "nats-server", "-a", "127.0.0.1", "-p", "-1", "-js", "-sd", dir, "--ports_file_dir", dir)
-	cmd.Stderr = os.Stderr
-	check(t, cmd.Start())
-	t.Cleanup(func() { _ = cmd.Wait() })
-	file := filepath.Join(dir, fmt.Sprintf("nats-server_%d.ports", cmd.Process.Pid))
+	server := probe.StartProcess(t, probe.ProcessConfig{}, "nats-server", "-a", "127.0.0.1", "-p", "-1", "-js", "-sd", dir, "--ports_file_dir", dir)
+	file := filepath.Join(dir, fmt.Sprintf("nats-server_%d.ports", server.PID()))
 	var ports struct {
 		NATS []string `json:"nats"`
 	}
-	await(t, "NATS port", func() bool {
+	startup, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	for {
 		data, err := os.ReadFile(file)
-		return err == nil && json.Unmarshal(data, &ports) == nil && len(ports.NATS) == 1
-	})
+		if err == nil && json.Unmarshal(data, &ports) == nil && len(ports.NATS) == 1 {
+			break
+		}
+		select {
+		case <-startup.Done():
+			t.Fatalf("waiting for NATS port: %v", startup.Err())
+		case <-server.Done():
+			t.Fatalf("NATS exited: %s", server.Stderr())
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 	conn, err := nats.Connect(ports.NATS[0], nats.NoReconnect(), nats.IgnoreDiscoveredServers())
 	check(t, err)
 	t.Cleanup(conn.Close)
 	j, err := js.New(conn)
 	check(t, err)
-	stream, err := j.CreateStream(t.Context(), js.StreamConfig{Name: "SALES", Subjects: []string{subject}})
+	_, err = j.CreateStream(startup, js.StreamConfig{Name: "SALES", Subjects: []string{subject}})
 	check(t, err)
-	consumer, err := stream.CreateConsumer(t.Context(), js.ConsumerConfig{
-		Durable: "loyalty", FilterSubject: subject, AckPolicy: js.AckExplicitPolicy,
-		MaxDeliver: 3, AckWait: 3 * time.Second, MaxRequestExpires: 2 * time.Second,
-	})
-	check(t, err)
-	return j, consumer
+	return j
 }
 
-func deliveries(t *testing.T, pg *pgtest.Cluster, owner string) func(inbox.Handler, event.Message) int {
+func deliveries(t *testing.T, pg *pgtest.Cluster, j js.JetStream, owner string) func(inbox.Handler, event.Message) int {
 	t.Helper()
 	pg.Prepare(t, owner, "worker")
 	postgrestest.PSQL(t, pg.Container, owner, pgtest.ReadSQL(t, "internal/platform/inbox/consume/schema.sql")+`
@@ -86,7 +76,13 @@ func deliveries(t *testing.T, pg *pgtest.Cluster, owner string) func(inbox.Handl
 	t.Cleanup(pool.Close)
 	subscriber, err := inbox.NewSubscriber(startup, pool)
 	check(t, err)
-	j, consumer := salesStream(t)
+	consumer, err := j.CreateConsumer(t.Context(), "SALES", js.ConsumerConfig{
+		Durable: owner, FilterSubject: subject, DeliverPolicy: js.DeliverNewPolicy, AckPolicy: js.AckExplicitPolicy,
+		MaxDeliver: 3, AckWait: 3 * time.Second, MaxRequestExpires: 2 * time.Second,
+	})
+	check(t, err)
+	signals, err := j.Conn().SubscribeSync("$JS.ACK.SALES." + owner + ".>")
+	check(t, err)
 	return func(reader inbox.Handler, msg event.Message) int {
 		t.Helper()
 		id, err := event.Parse(msg)
@@ -99,15 +95,15 @@ func deliveries(t *testing.T, pg *pgtest.Cluster, owner string) func(inbox.Handl
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- subscriber.Run(ctx, consumer, "loyalty", "local", reader) }()
-		defer func() {
-			cancel()
-			check(t, <-done)
-		}()
-		await(t, "consumer ACK", func() bool {
-			info, err := consumer.Info(ctx)
-			check(t, err)
-			return info.AckFloor.Stream == pub.Sequence && info.NumAckPending == 0
-		})
+		signal, err := signals.NextMsg(5 * time.Second)
+		cancel()
+		check(t, <-done)
+		check(t, err)
+		info, err := consumer.Info(t.Context())
+		check(t, err)
+		if string(signal.Data) != "+ACK" || info.AckFloor.Stream != pub.Sequence || info.NumAckPending != 0 {
+			t.Fatalf("delivery %d: signal %q, ACK floor %d, pending %d", pub.Sequence, signal.Data, info.AckFloor.Stream, info.NumAckPending)
+		}
 		got := postgrestest.PSQL(t, pg.Container, owner, `
 			SELECT c.points FROM app.credits c JOIN app.inbox i ON i.entity_id=c.sale_id
 			WHERE i.logical_consumer='loyalty' AND i.event_id=:'event' AND i.payload_sha256=:'digest' AND i.subject=:'subject'

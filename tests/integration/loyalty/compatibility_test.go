@@ -46,25 +46,23 @@ func TestPaidCompatibility(t *testing.T) {
 
 	const campaignPoints = 24
 	pg := pgtest.Start(t)
+	j := salesStream(t)
 	t.Run("current_reader", func(t *testing.T) {
-		deliver := deliveries(t, pg, "currentreader")
+		deliver := deliveries(t, pg, j, "currentreader")
 		wantPoints(t, deliver(newReader, before), 12)
 		wantPoints(t, deliver(newReader, ordinary), 12)
 		wantPoints(t, deliver(newReader, campaign), campaignPoints)
 		wantPoints(t, deliver(newReader, campaign), campaignPoints)
 	})
-	t.Run("previous_reader_before_activation", func(t *testing.T) {
-		deliver := deliveries(t, pg, "previousreader")
+	t.Run("previous_then_upgraded", func(t *testing.T) {
+		deliver := deliveries(t, pg, j, "previousreader")
 		wantPoints(t, deliver(oldReader, ordinary), 12)
-		wantPoints(t, deliver(newReader, ordinary), 12)
-	})
-	t.Run("incompatible_campaign_survives_upgrade", func(t *testing.T) {
-		deliver := deliveries(t, pg, "mixed")
 		credited := deliver(oldReader, campaign)
 		if campaignPoints-credited != 12 {
 			t.Fatalf("expected a 12-point shortfall, credited %d of %d", credited, campaignPoints)
 		}
 		t.Logf("incompatible reader acknowledged %d of %d points", credited, campaignPoints)
+		wantPoints(t, deliver(newReader, ordinary), 12)
 		wantPoints(t, deliver(newReader, campaign), credited)
 	})
 }
