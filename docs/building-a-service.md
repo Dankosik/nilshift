@@ -381,6 +381,13 @@ HTTP reply loss preserves database acknowledgement. For uncertain commits pause 
 
 Use workers for execution and real brokers for redelivery. Verify production ingress and providers separately from local simulations.
 
+**Rehearse an upgrade on one database.** From a clean candidate checkout, unpack the previous release into an empty temporary directory (`git archive "$release" | tar -x -C "$previous"`). Keep separate trees because the cluster caches migrators by directory. Append migrations without changing released files.
+
+1. **Provision once.** With unchanged roles, pass the product root to `cluster := postgrestest.StartCluster(t, root, nil)`. Call `cluster.Provision(t, previousService, owner, roles)` with the old service directory containing `cmd/migrate`, the database owner and comma-separated runtime roles from its plan.
+2. **Leave work pending.** Run the previous writer from its own tree with `cluster.Config(owner + "_app")`. Save the request, reply, receipt and linked job ID and arguments. SQL fixtures on the old schema establish compatibility only with the supplied data.
+3. **Upgrade and repeat.** Run `cluster.Migration(t, currentService, owner).CombinedOutput()` twice with the new service directory. Require success with the expected migration count, then `applied=0`. After each run verify the expanded schema and confirm that the decision and pending job are unchanged.
+4. **Replay and execute.** Retry the same key and input through the new API before and after running the new worker. Expect the original reply and a single job. Verify the business effect directly. For a delivery bonus, check one credit for the right shipment, courier and amount.
+
 ### Make background work recoverable
 
 Reuse mail, export, webhook or publication workflows where appropriate. Otherwise use delayed jobs for deadlines or periodic scans for maintenance. Record periods owed and completed when missed ticks matter.
