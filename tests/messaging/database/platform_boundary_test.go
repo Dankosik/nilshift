@@ -22,6 +22,7 @@ import (
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/jobs"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
@@ -195,6 +196,40 @@ func TestPublicationDecisions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReceiptChecks(t *testing.T) {
+	pg := pgtest.Start(t)
+	pg.Prepare(t, "calc", "app")
+	ctx := t.Context()
+	admin := connect(t, pg.AdminDSN("calc"))
+	sql(t, admin, platformSchema(t, "idempotency", "schema.sql"))
+	app := openPool(t, pg, "calc_app")
+	check(t, command.CheckSchema(ctx, app))
+	check(t, command.CheckAccess(ctx, app))
+	sql(t, admin, "REVOKE INSERT ON app.request_receipt FROM calc_app")
+	check(t, idempotency.CheckLookupAccess(ctx, app))
+	if !errors.Is(command.CheckAccess(ctx, app), postgres.ErrTarget) {
+		t.Fatal("writer ready without receipt insert")
+	}
+	sql(t, admin, "GRANT INSERT ON app.request_receipt TO calc_app")
+	check(t, command.CheckAccess(ctx, app))
+	sql(t, admin, "ALTER TABLE app.request_receipt ALTER COLUMN response DROP NOT NULL")
+	sql(t, admin, "ALTER TABLE app.request_receipt ADD CONSTRAINT required_response NOT NULL response NOT VALID")
+	if !errors.Is(command.CheckSchema(ctx, app), postgres.ErrTarget) {
+		t.Fatal("accepted unvalidated receipt response")
+	}
+	sql(t, admin, "ALTER TABLE app.request_receipt VALIDATE CONSTRAINT required_response")
+	check(t, command.CheckSchema(ctx, app))
+	sql(t, admin, "ALTER TABLE app.request_receipt DROP CONSTRAINT request_receipt_pkey")
+	if command.CheckSchema(ctx, app) == nil {
+		t.Fatal("accepted receipts without an election key")
+	}
+	sql(t, admin, "ALTER TABLE app.request_receipt ADD PRIMARY KEY (tenant_id, principal_id, operation, idempotency_key) DEFERRABLE")
+	if command.CheckSchema(ctx, app) == nil {
+		t.Fatal("accepted deferred receipt arbitration")
+	}
+	assert(t, admin, "SELECT NOT EXISTS(TABLE app.request_receipt)")
 }
 
 func TestReceiptReplay(t *testing.T) {

@@ -66,7 +66,7 @@ func reserveHandler(store stock.Store, limit int64, authenticate Authenticate) h
 			Key:      key,
 		})
 		if err != nil {
-			writeError(w, r, err)
+			writeError(r.Context(), w, err)
 			return
 		}
 		w.Header().Set("Location", "/v1/reservations/"+res.ID.String())
@@ -121,7 +121,7 @@ func decisionHandler(
 			dec, err = store.Release(r.Context(), actor, req)
 		}
 		if err != nil {
-			writeError(w, r, err)
+			writeError(r.Context(), w, err)
 			return
 		}
 		web.JSON(w, http.StatusOK, dec)
@@ -147,7 +147,7 @@ func getHandler(
 		}
 		res, err := store.Get(r.Context(), actor, id)
 		if err != nil {
-			writeError(w, r, err)
+			writeError(r.Context(), w, err)
 			return
 		}
 		web.JSON(w, http.StatusOK, res)
@@ -181,10 +181,7 @@ func parseOperationKey(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool)
 	return key, true
 }
 
-func writeError(w http.ResponseWriter, r *http.Request, err error) {
-	if pgproblem.Handle(r.Context(), w, err) {
-		return
-	}
+var writeError = pgproblem.WithFallback(func(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, stock.ErrInvalidInput):
 		web.Problem(w, http.StatusBadRequest)
@@ -201,4 +198,4 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	default:
 		web.Problem(w, http.StatusInternalServerError)
 	}
-}
+})

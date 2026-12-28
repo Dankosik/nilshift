@@ -40,11 +40,10 @@ func Options() delegatedrpc.Options {
 func Check(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := postgres.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.dispatchers','SELECT')
 		AND has_table_privilege('app.shipments','SELECT')
-		AND has_table_privilege('app.shipments','INSERT')
-		AND has_table_privilege('app.request_receipt','INSERT')`); err != nil {
+		AND has_table_privilege('app.shipments','INSERT')`); err != nil {
 		return err
 	}
-	return idempotency.CheckLookupAccess(ctx, pool)
+	return command.CheckAccess(ctx, pool)
 }
 
 type Server struct {
@@ -107,8 +106,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, access identity.Access, key
 	}
 	scope := idempotency.Scope{TenantID: "019a0000-0000-7000-8000-000000000101", PrincipalID: user, Key: key}
 	db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool})
-	id, _, err := create.Run(ctx, db, scope, description,
-		func(context.Context, pgx.Tx) (string, error) { return uuid.New().String(), nil },
+	id, _, err := create.Run(ctx, db, scope, description, uuid.New().String(),
 		func(ctx context.Context, tx pgx.Tx, id string) error {
 			tag, err := tx.Exec(ctx, `INSERT INTO app.shipments
 				SELECT $1,id,$3 FROM app.dispatchers WHERE id=$2 AND active`, id, user, description)

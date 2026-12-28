@@ -19,7 +19,10 @@ import (
 	"example.com/backend/internal/platform/service/strict"
 )
 
-const comparisonV1 = 1
+const (
+	comparisonV1      = 1
+	StartExportStatus = http.StatusAccepted
+)
 
 type Actor struct {
 	TenantID string
@@ -99,7 +102,7 @@ func exportRequest(req api.StartTicketExportRequest) exportIntent {
 	return stored
 }
 
-var exportReceipt = idempotency.JSON[exportIntent, api.AcceptedTicketExport]{ComparisonVersion: comparisonV1, ResponseVersion: 1, HTTPStatus: http.StatusAccepted}
+var exportReceipt = idempotency.JSON[exportIntent, api.AcceptedTicketExport]{ComparisonVersion: comparisonV1, ResponseVersion: 1, HTTPStatus: StartExportStatus}
 
 func replay(ctx context.Context, db idempotency.RowQuerier, actor Actor, saved idempotency.Receipt, req api.StartTicketExportRequest) (api.AcceptedTicketExport, error) {
 	accepted, err := exportReceipt.DecodeResponse(saved)
