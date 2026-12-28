@@ -117,7 +117,16 @@ func TestLabReceiptUpgrade(t *testing.T) {
 	}
 	sql(t, admin, "REVOKE INSERT ON app.request_receipt FROM lab_app")
 	release(local, 0, migrate.ErrPostconditions)
-	sql(t, admin, "GRANT INSERT ON app.request_receipt TO lab_app; TRUNCATE public.observed")
+	sql(t, admin, "GRANT INSERT ON app.request_receipt TO lab_app")
+	withWebhook := local
+	withWebhook.Roles = []string{"app", "worker", "webhook"}
+	release(withWebhook, 0, migrate.ErrPostconditions)
+	sql(t, admin, "CREATE ROLE lab_webhook LOGIN; GRANT USAGE ON SCHEMA app TO lab_webhook")
+	release(withWebhook, 0, nil)
+	sql(t, admin, "GRANT CREATE ON SCHEMA app TO lab_webhook")
+	release(withWebhook, 0, migrate.ErrPostconditions)
+	sql(t, admin, "REVOKE CREATE ON SCHEMA app FROM lab_webhook; TRUNCATE public.observed")
+	release(withWebhook, 0, nil)
 	release(local, 0, nil)
 	assert(t, admin, "SELECT NOT EXISTS(TABLE public.observed)")
 }

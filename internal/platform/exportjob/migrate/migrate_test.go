@@ -25,7 +25,10 @@ func TestProducerRequiresRiverSnapshot(t *testing.T) {
 	cmdOpts := exportmigrate.CommandProducer("shipping", migrate.Input{FS: files})
 	cmdPlan, err := cmdOpts.Plan()
 	if err != nil || !cmdPlan.River || !slices.Equal(cmdPlan.Roles, []string{"app", "worker"}) ||
-		len(cmdOpts.SchemaVerifySQL) != len(opts.SchemaVerifySQL)+1 || !slices.Contains(cmdOpts.SchemaVerifySQL, migrate.VerifyReceiptSQL) {
-		t.Fatalf("command plan %+v verify=%d: %v", cmdPlan, len(cmdOpts.SchemaVerifySQL), err)
+		len(cmdPlan.Checks) != len(plan.Checks)+1 || !slices.Contains(cmdPlan.Checks, "receipts") ||
+		!slices.ContainsFunc(cmdOpts.Checks, func(c migrate.Check) bool {
+			return c.Name == "receipts" && c.Requires == "app" && c.SQL == migrate.VerifyReceiptSQL
+		}) {
+		t.Fatalf("command plan %+v checks=%v: %v", cmdPlan, cmdPlan.Checks, err)
 	}
 }

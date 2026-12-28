@@ -943,29 +943,31 @@ func TestManagedCheckAccessNormalizesTableAccessErrors(t *testing.T) {
 	fix := postgrestest.WriteFixture(t, "secret-pass\n")
 	cfg := Config{Postgres: fix.Config("orders", "orders_worker")}
 	permErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}
-	runBoth := func(t *testing.T, ctx context.Context, check func(context.Context, *pgxpool.Pool) error) (cmdErr, runnerErr error) {
+	runBoth := func(t *testing.T, check func(cancel context.CancelFunc) func(context.Context, *pgxpool.Pool) error) (cmdErr, runnerErr error) {
 		t.Helper()
+		cmdCtx, cmdCancel := context.WithCancel(t.Context())
+		defer cmdCancel()
 		cmd := Command[Config]{
 			Owner:       "orders",
-			Postgres:    func(c *Config) postgres.Config { return c.Postgres },
-			Telemetry:   NoTelemetry[Config],
-			CheckAccess: check,
+			CheckAccess: check(cmdCancel),
 			Assemble: func(context.Context, *pgxpool.Pool, Config, *proc.Scope) (*Registry, error) {
 				t.Fatal("assembled after CheckAccess failure")
 				return nil, nil
 			},
 		}
+		runCtx, runCancel := context.WithCancel(t.Context())
+		defer runCancel()
 		opts := worker.Options{
 			Owner:       "orders",
 			ServiceName: "orders-jobs",
 			Postgres:    cfg.Postgres,
-			CheckAccess: check,
+			CheckAccess: check(runCancel),
 		}
 		assemble := func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error) {
 			t.Fatal("assembled after CheckAccess failure")
 			return nil, nil
 		}
-		return cmd.Run(ctx, cfg), (Runner{}).RunManaged(ctx, opts, assemble)
+		return cmd.Run(cmdCtx, cfg), (Runner{}).RunManaged(runCtx, opts, assemble)
 	}
 	for _, tc := range []struct {
 		name string
@@ -975,7 +977,9 @@ func TestManagedCheckAccessNormalizesTableAccessErrors(t *testing.T) {
 		{"insufficient_privilege", permErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmdErr, runnerErr := runBoth(t, t.Context(), func(context.Context, *pgxpool.Pool) error { return tc.err })
+			cmdErr, runnerErr := runBoth(t, func(context.CancelFunc) func(context.Context, *pgxpool.Pool) error {
+				return func(context.Context, *pgxpool.Pool) error { return tc.err }
+			})
 			if !errors.Is(cmdErr, ErrAccess) {
 				t.Fatalf("Command.Run = %v, want ErrAccess", cmdErr)
 			}
@@ -985,16 +989,17 @@ func TestManagedCheckAccessNormalizesTableAccessErrors(t *testing.T) {
 		})
 	}
 	t.Run("canceled_during_check_access", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		cmdErr, runnerErr := runBoth(t, ctx, func(context.Context, *pgxpool.Pool) error {
-			cancel()
-			return postgres.ErrTarget
+		cmdErr, runnerErr := runBoth(t, func(cancel context.CancelFunc) func(context.Context, *pgxpool.Pool) error {
+			return func(context.Context, *pgxpool.Pool) error {
+				cancel()
+				return postgres.ErrTarget
+			}
 		})
-		if !errors.Is(cmdErr, context.Canceled) || errors.Is(cmdErr, ErrAccess) {
-			t.Fatalf("Command.Run(canceled) = %v, want context.Canceled", cmdErr)
+		if !errors.Is(cmdErr, context.Canceled) || !errors.Is(cmdErr, ErrAccess) {
+			t.Fatalf("Command.Run(canceled) = %v, want ErrAccess+context.Canceled", cmdErr)
 		}
-		if !errors.Is(runnerErr, context.Canceled) || errors.Is(runnerErr, ErrAccess) {
-			t.Fatalf("Runner.RunManaged(canceled) = %v, want context.Canceled", runnerErr)
+		if !errors.Is(runnerErr, context.Canceled) || !errors.Is(runnerErr, ErrAccess) {
+			t.Fatalf("Runner.RunManaged(canceled) = %v, want ErrAccess+context.Canceled", runnerErr)
 		}
 	})
 }

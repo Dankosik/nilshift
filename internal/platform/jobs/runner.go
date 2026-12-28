@@ -73,9 +73,6 @@ func (runner Runner) runManaged(ctx context.Context, opts worker.Options, prepar
 			if err == nil {
 				return nil
 			}
-			if checkCtx.Err() != nil {
-				return checkCtx.Err()
-			}
 			return mapAccessError(err)
 		}
 	}

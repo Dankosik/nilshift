@@ -54,14 +54,21 @@ func (p Check) failure(cause string) error {
 func (o Options) verifyQueries() []Check {
 	checks := []Check{{
 		Name: "runtime_roles",
-		SQL: RuntimeRolesSQL + `
-		SELECT count(*) = $1 AND bool_and(scoped AND rolcanlogin AND NOT
-			(rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
-			AND NOT has_database_privilege(login,current_database(),'CREATE,TEMPORARY')
-			AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member=login))
-		FROM rights JOIN pg_catalog.pg_roles ON oid=login
-		WHERE CASE WHEN worker THEN $2::boolean ELSE $3::boolean END`,
-		args: []any{len(o.Roles), slices.Contains(o.Roles, "worker"), slices.Contains(o.Roles, "app")},
+		SQL: `WITH declared AS (
+			SELECT to_regrole(current_database() || '_' || role) AS login
+			FROM unnest($1::text[]) AS role
+		)
+		SELECT count(*) = cardinality($1::text[]) AND bool_and(CASE WHEN login IS NULL THEN false ELSE
+			has_schema_privilege(login, 'app', 'USAGE')
+			AND NOT has_schema_privilege(login, 'app', 'CREATE')
+			AND NOT has_schema_privilege(login, 'migrations', 'USAGE,CREATE')
+			AND rolcanlogin
+			AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+			AND NOT has_database_privilege(login, current_database(), 'CREATE,TEMPORARY')
+			AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member = login)
+		END)
+		FROM declared LEFT JOIN pg_catalog.pg_roles ON oid = login`,
+		args: []any{slices.Clone(o.Roles)},
 	}}
 	add := func(source, query string) {
 		if q := strings.TrimSpace(query); q != "" {

@@ -426,6 +426,16 @@ func TestAccessRefusalAtStartupDeadline(t *testing.T) {
 	if !errors.Is(err, ErrAccess) || !errors.Is(err, errStartup) || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("access refused at internal deadline: %v", err)
 	}
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	for _, raw := range []error{postgres.ErrTarget, &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}} {
+		if got := classifyAccessError(t.Context(), startup, raw); !errors.Is(got, ErrAccess) || !errors.Is(got, errStartup) || errors.Is(got, context.DeadlineExceeded) {
+			t.Fatalf("classifyAccessError(%v) at startup deadline = %v, want ErrAccess+errStartup", raw, got)
+		}
+		if got := classifyAccessError(canceled, t.Context(), raw); !errors.Is(got, ErrAccess) || !errors.Is(got, context.Canceled) {
+			t.Fatalf("classifyAccessError(%v) on cancel = %v, want ErrAccess+Canceled", raw, got)
+		}
+	}
 }
 
 func TestRunDistinguishesInternalStartupTimeoutFromParentDeadline(t *testing.T) {
