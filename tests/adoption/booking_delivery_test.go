@@ -35,13 +35,13 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"example.com/backend/examples/booking/rpc/gen/bookingv1"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/mail/resend"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/tests/fixtures/adoptiontest"
 	"example.com/backend/tests/fixtures/mtls"
-	"example.com/backend/tests/fixtures/oidc"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )

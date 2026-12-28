@@ -4,6 +4,7 @@ package authentication_test
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json/v2"
@@ -17,9 +18,59 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/browserapi"
+	"example.com/backend/internal/platform/identity/browser"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/web"
 )
+
+func (s authSuite) testSiteBodyLimits(t *testing.T) {
+	f := s.setup(t)
+	loginAllowed := true
+	site := browserapi.Site{
+		Accounts: func(*pgxpool.Pool) browser.Accounts {
+			return browser.Accounts{
+				OnLogin: func(_ context.Context, user browser.Identity) error {
+					if !loginAllowed || user.Issuer != f.idp.Issuer || user.Subject != "employee" {
+						return browser.ErrForbidden
+					}
+					return nil
+				},
+				Lookup: func(context.Context, browser.Identity) (uuid.UUID, error) {
+					return uuid.Parse(account)
+				},
+			}
+		},
+		CheckAccess: func(context.Context, *pgxpool.Pool) error { return nil },
+		Mount: func(mux *http.ServeMux, _ *pgxpool.Pool, _ service.Server) error {
+			mux.HandleFunc("POST /data", func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.ReadAll(r.Body); err != nil {
+					web.Problem(w, http.StatusRequestEntityTooLarge)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+			return nil
+		},
+	}
+	c := service.LocalConfig{Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 2000, MaxBytes: 256, MaxConcurrent: 8}
+	api, err := site.Local(c, f.cfg, f.trust(t), f.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, api, get("/"), 401)
+	sessionCookie := f.idp.Login(t, api, origin, "employee", "device-a")
+	loginAllowed = false
+	expect(t, api, f.idp.Callback(t, api, origin, "employee", "device-b"), 403)
+	expect(t, api, post("/data", sessionCookie, strings.Repeat("x", 256)), 204)
+	expect(t, api, post("/data", sessionCookie, strings.Repeat("x", 257)), 413)
+	expect(t, api, f.idp.LogoutRequest(t, origin, "employee", "device-a"), 200)
+	expect(t, api, get(session, sessionCookie), 401)
+}
 
 func (s authSuite) testSSOReturnAndGracefulDegradationWithoutEndSession(t *testing.T) {
 	f := s.setup(t)

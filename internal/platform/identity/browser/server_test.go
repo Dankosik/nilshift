@@ -36,10 +36,10 @@ func TestClosedByDefault(t *testing.T) {
 		c.RefreshInterval = time.Second
 	})
 	pool := postgrestest.UnreachablePool(t)
-	accounts := func(context.Context, browser.AccountQuery) (uuid.UUID, error) {
+	accounts := browser.Accounts{Lookup: func(context.Context, browser.Identity) (uuid.UUID, error) {
 		t.Fatal("account lookup before authentication")
 		return uuid.Nil(), nil
-	}
+	}}
 	cookieKey := bytes.Repeat([]byte{0x42}, 32)
 	cfg := browser.Config{
 		Origin: "https://accounts.example", ClientID: "accounts", Audience: "api",
@@ -117,10 +117,10 @@ func TestClosedByDefault(t *testing.T) {
 		requirement string
 	}{
 		{"nil_trust", nil, pool, accounts, "requires trust"},
-		{"missing_dependencies", nil, nil, nil, "requires trust"},
+		{"missing_dependencies", nil, nil, browser.Accounts{}, "requires trust"},
 		{"zero_trust", &identity.Trust{}, pool, accounts, "requires trust"},
 		{"nil_pool", trust, nil, accounts, "requires a PostgreSQL pool"},
-		{"nil_accounts", trust, pool, nil, "requires an account resolver"},
+		{"nil_lookup", trust, pool, browser.Accounts{}, "requires an account resolver"},
 	} {
 		t.Run("dependencies/"+tc.name, func(t *testing.T) {
 			_, err := browser.New(cfg, tc.trust, tc.pool, tc.accounts)

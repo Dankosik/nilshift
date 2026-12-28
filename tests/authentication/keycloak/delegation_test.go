@@ -44,7 +44,7 @@ import (
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
-	identitytest "example.com/backend/tests/fixtures/oidc"
+	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
 
@@ -508,8 +508,8 @@ func TestKeycloakDelegation(t *testing.T) {
 		t.Fatal("set KEYCLOAK_DATABASE_URL or DATABASE_URL for a disposable database")
 	}
 	ctx := t.Context()
-	pool := identitytest.Pool(t, dsn)
-	identitytest.Apply(t, pool, "examples/booking/schema/migrations/00001_booking.sql")
+	pool := pgtest.Pool(t, dsn)
+	pgtest.Apply(t, pool, "examples/booking/schema/migrations/00001_booking.sql")
 	schema := pool.Config().ConnConfig.RuntimeParams["search_path"]
 
 	k := start(t, http.NotFoundHandler())

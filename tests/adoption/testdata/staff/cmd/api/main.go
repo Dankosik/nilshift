@@ -2,35 +2,34 @@ package main
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 	"uuid"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.org/acme/internal/platform/browserapi"
 	"example.org/acme/internal/platform/identity/browser"
 	"example.org/acme/internal/platform/postgres"
 	"example.org/acme/internal/platform/service"
 	"example.org/acme/internal/platform/web"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
-	site := browserapi.Site{Accounts: staff, CheckAccess: checkAccess, Mount: mount}
+	site := browserapi.Site{Home: http.HandlerFunc(home), Accounts: staff, CheckAccess: checkAccess, Mount: mount}
 	site.Main(browserapi.Options{Owner: "staff", ServiceName: "staff-site", StartupTimeout: 5 * time.Second})
 }
 
+func home(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(`<a href="/auth/login">Sign in</a>`))
+}
+
 func staff(pool *pgxpool.Pool) browser.Accounts {
-	return func(ctx context.Context, q browser.AccountQuery) (uuid.UUID, error) {
+	return browser.Accounts{Lookup: func(ctx context.Context, q browser.Identity) (uuid.UUID, error) {
 		var id uuid.UUID
 		err := pool.QueryRow(ctx, "SELECT id FROM staff WHERE issuer=$1 AND subject=$2 AND active", q.Issuer, q.Subject).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return uuid.Nil(), browser.ErrForbidden
-		}
 		return id, err
-	}
+	}}
 }
 
 func checkAccess(ctx context.Context, pool *pgxpool.Pool) error {

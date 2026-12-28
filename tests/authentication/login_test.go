@@ -19,7 +19,8 @@ import (
 
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/browser"
-	identitytest "example.com/backend/tests/fixtures/oidc"
+	"example.com/backend/internal/platform/identity/identitytest"
+	"example.com/backend/tests/fixtures/pgtest"
 )
 
 func (s authSuite) testCallbackBindsOneAttemptToOneBrowser(t *testing.T) {
@@ -418,9 +419,8 @@ func (s authSuite) testBrowserRouteReturnsWithout503OrUnavailableLogOnCanceledCo
 }
 
 func (s authSuite) testCallbackRejectsNonBearerTokenType(t *testing.T) {
-	pool := identitytest.Pool(t, s.dsn)
-	identitytest.Apply(t, pool,
-		"internal/platform/identity/browser/schema.sql",
+	pool := pgtest.Pool(t, s.dsn)
+	pgtest.Apply(t, pool, "internal/platform/identity/browser/schema.sql",
 		"examples/browser-confirm/schema/migrations/00001_browser_confirm.sql")
 	idp := identitytest.New(t, "invitations-web", "invitations-api", "invitations.write")
 	var tokenType atomic.Pointer[string]

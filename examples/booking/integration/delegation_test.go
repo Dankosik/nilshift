@@ -40,6 +40,7 @@ import (
 	"example.com/backend/internal/platform/delegation"
 	delegatedportal "example.com/backend/internal/platform/delegation/portal"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity/identitytest"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/postgres"
@@ -47,7 +48,7 @@ import (
 	"example.com/backend/internal/platform/tlsroots"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
-	"example.com/backend/tests/fixtures/oidc"
+	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
 
@@ -310,8 +311,8 @@ func newBookingDelegationEnv(t *testing.T) *bookingDelegationEnv {
 	t.Helper()
 	dsn := setupDatabase(t)
 	ctx := t.Context()
-	owner := identitytest.Pool(t, dsn)
-	identitytest.Apply(t, owner, "examples/booking/schema/migrations/00001_booking.sql")
+	owner := pgtest.Pool(t, dsn)
+	pgtest.Apply(t, owner, "examples/booking/schema/migrations/00001_booking.sql")
 
 	provider := identitytest.New(t, "booking-web", "booking-portal", "booking.read booking.write")
 	provider.EnableTokenExchange("booking-portal", bookingPortalSecret, 90*time.Second, "booking-rpc")
