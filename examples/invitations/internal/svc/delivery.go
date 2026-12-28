@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations/notice"
+	"example.com/backend/internal/platform/idempotency/command"
 	"example.com/backend/internal/platform/proc"
 )
 
@@ -62,6 +63,7 @@ func withProducer[T any](
 
 type OpenedInvitations struct {
 	service   Invitations
+	checks    command.Checks
 	resources *proc.Resources
 }
 
@@ -83,7 +85,7 @@ func (p Profile) Open(pool *pgxpool.Pool) (*OpenedInvitations, error) {
 		defer cancel()
 		return nil, errors.Join(err, resources.Close(ctx))
 	}
-	return &OpenedInvitations{service: inv, resources: resources}, nil
+	return &OpenedInvitations{service: inv, checks: inv.Checks(), resources: resources}, nil
 }
 
 func (opened *OpenedInvitations) Service() Invitations {
@@ -97,7 +99,7 @@ func (opened *OpenedInvitations) CheckStartup(ctx context.Context) error {
 	if opened == nil || opened.resources == nil {
 		return proc.ErrRegistration
 	}
-	if err := opened.service.CheckSchema(ctx); err != nil {
+	if err := opened.checks.Schema(ctx); err != nil {
 		return err
 	}
 	return opened.checkAccess(ctx)
@@ -108,7 +110,7 @@ func (opened *OpenedInvitations) Ready(ctx context.Context) bool {
 }
 
 func (opened *OpenedInvitations) checkAccess(ctx context.Context) error {
-	if err := opened.service.CheckStoreAccess(ctx); err != nil {
+	if err := opened.checks.Access(ctx); err != nil {
 		return err
 	}
 	return opened.resources.CheckAccess(ctx)

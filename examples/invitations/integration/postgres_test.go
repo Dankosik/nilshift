@@ -164,7 +164,7 @@ func newInvitationsDBSuite(t *testing.T) *invitationsDBSuite {
 	}
 	t.Cleanup(db.Close)
 	inv := svc.Invitations{DB: db}
-	if err := inv.CheckStoreAccess(t.Context()); err != nil {
+	if err := inv.Checks().Access(t.Context()); err != nil {
 		t.Fatal("application login not ready")
 	}
 	return &invitationsDBSuite{
@@ -510,10 +510,10 @@ func (s *invitationsDBSuite) testReadOnly(t *testing.T) {
 			t.Errorf("restore writable connection: %v", err)
 		}
 	}()
-	if _, err := s.db.Exec(ctx, "SET default_transaction_read_only=on"); err != nil || s.inv.CheckStoreAccess(ctx) == nil {
+	if _, err := s.db.Exec(ctx, "SET default_transaction_read_only=on"); err != nil || s.inv.Checks().Access(ctx) == nil {
 		t.Fatal("read-only session admitted a writer")
 	}
-	if _, err := s.db.Exec(ctx, "RESET default_transaction_read_only"); err != nil || s.inv.CheckStoreAccess(ctx) != nil {
+	if _, err := s.db.Exec(ctx, "RESET default_transaction_read_only"); err != nil || s.inv.Checks().Access(ctx) != nil {
 		t.Fatal("writer failed to recover")
 	}
 }
