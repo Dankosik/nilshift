@@ -14,8 +14,8 @@ func auditSubscriber() runner.Subscriber {
 		Stream:      drafted.Destination,
 		Subject:     drafted.Subject,
 		CheckAccess: consumer.CheckAccess,
-		Apply: func(string) (inbox.Handler, error) {
-			return consumer.Handler(), nil
+		Apply: func(logical string) (inbox.Handler, error) {
+			return consumer.Handler(logical), nil
 		},
 	}
 }

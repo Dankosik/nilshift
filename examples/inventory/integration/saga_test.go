@@ -982,7 +982,7 @@ func (e *sagaEnv) testSuccessWithLostChargeReply(t *testing.T) {
 		}
 	}
 
-	applyConfirmed, err := subscriber.NewApply(e.sagaPrincipal, subscriber.AuthorizePrincipal(e.sagaPrincipal))
+	applyConfirmed, err := subscriber.NewConsumerApply(subscriber.LogicalConsumer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1083,7 +1083,7 @@ func (e *sagaEnv) testStopAfterReleaseCommitBeforeAck(t *testing.T) {
 		Sequence:        md.Sequence.Stream,
 		Message:         event.Message{Subject: rawMsg.Subject(), Data: rawMsg.Data()},
 	}
-	apply, err := subscriber.NewApply(e.sagaPrincipal, subscriber.AuthorizePrincipal(e.sagaPrincipal))
+	apply, err := subscriber.NewConsumerApply(subscriber.LogicalConsumer)
 	if err != nil {
 		jsClient.Conn.Close()
 		t.Fatal(err)
@@ -1199,7 +1199,7 @@ func (e *sagaEnv) testStaleR1OutcomeAfterR2TakesUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apply, err := subscriber.NewApply(e.sagaPrincipal, subscriber.AuthorizePrincipal(e.sagaPrincipal))
+	apply, err := subscriber.NewConsumerApply(subscriber.LogicalConsumer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1369,7 +1369,7 @@ func (e *sagaEnv) testStaleR1OutcomeAfterR2TakesUnit(t *testing.T) {
 }
 
 func (e *sagaEnv) testDeliveryCommitsDuringMatch(t *testing.T) {
-	apply, err := subscriber.NewApply(e.sagaPrincipal, subscriber.AuthorizePrincipal(e.sagaPrincipal))
+	apply, err := subscriber.NewConsumerApply(subscriber.LogicalConsumer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1448,16 +1448,12 @@ func (e *sagaEnv) testInboxQuarantineRedriveMissedRelease(t *testing.T) {
 		LogicalConsumer: subscriber.LogicalConsumer, Stream: subscriber.Stream, Generation: "g1", Sequence: seq,
 		Message: event.Message{Subject: raw.Subject, Data: raw.Data},
 	}
-	if err := inbox.Transact(ctx, e.invWorkerPool, func(tx pgx.Tx) error {
-		return inbox.CaptureTx(ctx, tx, original, inbox.Missing)
-	}); err != nil {
+	apply, err := subscriber.NewConsumerApply(subscriber.LogicalConsumer)
+	if err != nil {
 		t.Fatal(err)
 	}
-	var caseID uuid.UUID
-	if err := e.invAdmin.QueryRow(ctx, `SELECT quarantine_id FROM app.inbox_quarantine
-		WHERE event_id = $1 AND failure_code = 'missing' AND logical_consumer = $2
-		AND stream_generation = 'g1' AND stream_sequence = $3`,
-		eventID, subscriber.LogicalConsumer, seq).Scan(&caseID); err != nil {
+	caseID, err := apply.CaptureMissing(ctx, e.invWorkerPool, original)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -1470,16 +1466,12 @@ func (e *sagaEnv) testInboxQuarantineRedriveMissedRelease(t *testing.T) {
 		  AND q.event_id = $2 AND q.stream_sequence = $3`,
 		subscriber.LogicalConsumer, eventID, seq, caseID)
 
-	apply, err := subscriber.NewConsumerApply(subscriber.LogicalConsumer)
-	if err != nil {
-		t.Fatal(err)
-	}
 	tx, err := e.invWorkerPool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = postgres.Rollback(ctx, tx) }()
-	receiptOnly := inbox.Handle(subscriber.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, subscriber.Outcome) error { return nil })
+	receiptOnly := inbox.Handle(subscriber.LogicalConsumer, subscriber.Decode, func(context.Context, pgx.Tx, inbox.Delivery, event.Identity, subscriber.Outcome) error { return nil })
 	if err := receiptOnly.ApplyTx(ctx, tx, original); err != nil {
 		t.Fatal(err)
 	}

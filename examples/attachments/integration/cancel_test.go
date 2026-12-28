@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/backend/examples/attachments/internal/cleanup"
+	"example.com/backend/internal/platform/filecleanup"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/seaweed"
 )
@@ -36,7 +36,7 @@ func TestCleanupCancellation(t *testing.T) {
 		t.Fatalf("short budget: %v", err)
 	}
 	report, err := w.Run(ctx, 2)
-	if report.Deleted != 0 || !errors.Is(err, cleanup.ErrDeleteUnknown) {
+	if report.Deleted != 0 || !errors.Is(err, filecleanup.ErrDeleteUnknown) {
 		t.Fatalf("cancelled DELETE: %+v %v", report, err)
 	}
 	due.expect(t, bucket, false)

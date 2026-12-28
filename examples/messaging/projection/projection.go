@@ -53,7 +53,7 @@ func decode(m event.Message) (event.Identity, snapshot, error) {
 func Subscriber() runner.Subscriber {
 	return runner.Subscriber{
 		Owner: "snapshots", ServiceName: "snapshot-subscriber", Stream: drafted.Destination,
-		Subject: "orders.*.v1", CheckAccess: checkAccess, Apply: Handler,
+		Subject: "orders.*.v1", CheckAccess: checkAccess, Apply: runner.Fixed(Handler()),
 	}
 }
 
@@ -65,8 +65,8 @@ func checkAccess(ctx context.Context, pool *pgxpool.Pool) error {
  AND has_column_privilege('app.projection','payload_sha256','UPDATE')`)
 }
 
-func Handler(string) (inbox.Handler, error) {
-	return inbox.Handle(decode, apply), nil
+func Handler() inbox.Handler {
+	return inbox.Handle("snapshots.orders", decode, apply)
 }
 
 func apply(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, payload snapshot) error {

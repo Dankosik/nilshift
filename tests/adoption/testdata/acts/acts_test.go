@@ -16,11 +16,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/filecleanup"
 	"example.com/backend/internal/platform/fileflow"
+	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/s3store"
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/budget"
 )
 
 func TestSignedAct(t *testing.T) {
@@ -35,6 +40,8 @@ func TestSignedAct(t *testing.T) {
 	var cfg struct {
 		API     s3store.Config
 		App     postgres.Config
+		Delete  s3store.Config
+		Worker  postgres.Config
 		Restart bool
 	}
 	raw, err := os.ReadFile("config.json")
@@ -43,7 +50,7 @@ func TestSignedAct(t *testing.T) {
 	var files *fileflow.Files
 	resources, err := proc.Assemble(func(scope *proc.Scope) error {
 		var err error
-		files, err = fileflow.Attach(scope, cfg.API, fileflow.Limits{PutBytes: 1024, ReadBytes: 1024, BindReserve: time.Second})
+		files, err = fileflow.Attach(scope, cfg.API, service.Server{MaxBytes: 1024, TimeoutMillis: 3500}, budget.DefaultWrite(), fileflow.Limits{PutBytes: 1024, ReadBytes: 1024})
 		return err
 	})
 	defer func() { check(resources.Close(ctx)) }()
@@ -52,19 +59,36 @@ func TestSignedAct(t *testing.T) {
 	check(err)
 	defer app.Close()
 	const key = "attachments/acts/1"
-	digest := sha256.Sum256([]byte("signed"))
+	obj := s3store.Object{Key: key, Size: 6, SHA256: sha256.Sum256([]byte("signed"))}
+	problem := func(_ context.Context, w http.ResponseWriter, err error) {
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			w.WriteHeader(http.StatusNotFound)
+		case errors.Is(err, fileflow.ErrContentMismatch):
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}
+	const visible = " FROM app.act WHERE visible AND employee=$1 AND object_key=$2 AND next_cleanup_at IS NULL"
 	upload := fileflow.Upload(files, func(ctx context.Context, actor, id string) (fileflow.Target, error) {
-		target := fileflow.Target{Key: key, Size: 6, SHA256: digest}
-		err := app.QueryRow(ctx, "SELECT signed FROM app.act WHERE visible AND employee=$1 AND object_key=$2", actor, id).Scan(&target.AlreadyAccepted)
+		target := fileflow.Target{Object: obj}
+		err := app.QueryRow(ctx, "SELECT signed"+visible, actor, id).Scan(&target.AlreadyAccepted)
 		return target, err
 	}, func(ctx context.Context, actor, id string, seen fileflow.Observation) error {
-		_, uploaded := seen.UploadedObject()
-		tag, err := app.Exec(ctx, "UPDATE app.act SET signed=true WHERE visible AND employee=$1 AND object_key=$2 AND (signed OR $3) AND $4", actor, id, uploaded, seen.ContentMatches())
-		if err == nil && tag.RowsAffected() != 1 {
-			return errors.New("act unavailable")
-		}
-		return err
-	}, func(_ context.Context, w http.ResponseWriter, _ error) { w.WriteHeader(http.StatusServiceUnavailable) })
+		return postgres.Transact(ctx, app, func(tx pgx.Tx) error {
+			current := fileflow.Target{Object: obj}
+			if err := tx.QueryRow(ctx, "SELECT signed"+visible+" FOR UPDATE", actor, id).Scan(&current.AlreadyAccepted); err != nil {
+				return err
+			}
+			bind, err := seen.ShouldBind(current)
+			if err != nil || !bind {
+				return err
+			}
+			_, err = tx.Exec(ctx, "UPDATE app.act SET signed=true WHERE object_key=$1", id)
+			return err
+		})
+	}, problem)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/act", func(w http.ResponseWriter, r *http.Request) {
 		actor, password, ok := r.BasicAuth()
@@ -76,21 +100,11 @@ func TestSignedAct(t *testing.T) {
 			upload(w, r, actor, key)
 			return
 		}
-		data, err := files.ReadAuthorized(r.Context(), func(ctx context.Context) (s3store.Object, error) {
-			v := s3store.Object{Key: key, Size: 6, SHA256: digest}
-			err := app.QueryRow(ctx, "SELECT object_key FROM app.act WHERE signed AND employee=$1 AND visible AND object_key=$2", actor, key).Scan(&v.Key)
+		files.Download(w, r, func(ctx context.Context) (s3store.Object, error) {
+			v := obj
+			err := app.QueryRow(ctx, "SELECT object_key"+visible+" AND signed", actor, key).Scan(&v.Key)
 			return v, err
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Disposition", "attachment")
-		_, _ = w.Write(data)
+		}, problem)
 	})
 	server := httptest.NewTLSServer(mux)
 	defer server.Close()
@@ -110,6 +124,7 @@ func TestSignedAct(t *testing.T) {
 		}
 	}
 	if !cfg.Restart {
+		send("PUT", "wrong!", 422, "")
 		send("PUT", "signed", 503, "")
 		send("PUT", "signed", 204, "")
 		send("GET", "", 404, "")
@@ -118,4 +133,41 @@ func TestSignedAct(t *testing.T) {
 		send("PUT", "signed", 204, "")
 		send("GET", "", 200, "signed")
 	}
+	storage, err := s3store.New(cfg.API)
+	check(err)
+	defer storage.CloseIdleConnections()
+	abandoned, err := storage.PutVerified(ctx, "attachments/acts/abandoned", []byte("draft"))
+	check(err)
+	pool, err := postgres.NewWorkerPool(ctx, "workshop", cfg.Worker)
+	check(err)
+	defer pool.Close()
+	var worker *filecleanup.Worker
+	life, err := proc.Assemble(func(scope *proc.Scope) error {
+		var err error
+		worker, err = filecleanup.Open(scope, filecleanup.Config{HistoryVerified: true, DeleteObjects: true, S3: cfg.Delete}, filecleanup.Policy{
+			CheckAccess: func(ctx context.Context, pool *pgxpool.Pool) error {
+				return jobs.CheckAccess(ctx, pool, "SELECT has_column_privilege('app.act','next_cleanup_at','UPDATE')")
+			},
+			PreviewSQL: "SELECT count(*) FROM app.act WHERE NOT signed AND NOT visible AND (next_cleanup_at IS NULL OR next_cleanup_at<=now())",
+			ExpireTx: func(ctx context.Context, tx pgx.Tx, limit int) (filecleanup.Expiry, error) {
+				tag, err := tx.Exec(ctx, `UPDATE app.act SET next_cleanup_at=now() WHERE object_key IN
+ (SELECT object_key FROM app.act WHERE NOT signed AND NOT visible AND next_cleanup_at IS NULL LIMIT $1 FOR UPDATE SKIP LOCKED)`, limit)
+				return filecleanup.Expiry{Expired: tag.RowsAffected()}, err
+			},
+		})
+		return err
+	})
+	check(err)
+	defer func() { check(life.Close(ctx)) }()
+	check(worker.Bind(ctx, pool))
+	report, err := worker.Run(ctx, 2)
+	check(err)
+	if report.Deleted != 1 || (report.Expired == 1) == cfg.Restart {
+		t.Fatalf("cleanup after restart=%v: %+v", cfg.Restart, report)
+	}
+	if _, err := storage.ReadVerified(ctx, abandoned, 1024); !errors.Is(err, s3store.ErrNotFound) {
+		t.Fatalf("abandoned file survived: %v", err)
+	}
+	_, err = storage.ReadVerified(ctx, obj, 1024)
+	check(err)
 }

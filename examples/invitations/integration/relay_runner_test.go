@@ -30,7 +30,6 @@ import (
 	"example.com/backend/examples/invitations/events/contract"
 	"example.com/backend/examples/invitations/events/producer"
 	relayworker "example.com/backend/examples/invitations/events/worker"
-	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/relay"
@@ -158,7 +157,7 @@ func TestInvitationRelayRunnerLifecycle(t *testing.T) {
 				_, err := pool.Exec(checkCtx, "SELECT event_id, invitation_id FROM app.invitation_created LIMIT 0")
 				return err
 			},
-			Apply: func(string) (inbox.Handler, error) { return audit.Handler(), nil },
+			Apply: runner.Fixed(audit.Handler()),
 		}
 		subDone, subErrFn, stopSub := startBackground(t, ctx, func(subCtx context.Context) error {
 			return auditSub.Run(subCtx, runner.Config{

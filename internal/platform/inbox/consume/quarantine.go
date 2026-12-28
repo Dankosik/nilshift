@@ -6,12 +6,17 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
-var ErrQuarantineMismatch = errors.New("inconsistent delivery at quarantine coordinates")
+var (
+	ErrQuarantineMismatch = errors.New("inconsistent delivery at quarantine coordinates")
+	ErrReceiptExists      = errors.New("inbox receipt already exists")
+)
 
 const investigating = "investigating"
 
@@ -36,6 +41,46 @@ func quarantineReason(err error) Reason {
 	default:
 		return ""
 	}
+}
+
+func (h Handler) CaptureMissing(ctx context.Context, pool *pgxpool.Pool, d Delivery) (uuid.UUID, error) {
+	if !h.accepts(d) {
+		return uuid.Nil(), configerr.ErrAssembly
+	}
+	id, err := event.Parse(d.Message)
+	if err != nil {
+		return uuid.Nil(), err
+	}
+	if err := h.validate(d.Message, id); err != nil {
+		return uuid.Nil(), err
+	}
+	var caseID uuid.UUID
+	err = Transact(ctx, pool, func(tx pgx.Tx) error {
+		found, err := d.Match(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if found {
+			return ErrReceiptExists
+		}
+		if err := CaptureTx(ctx, tx, d, Missing); err != nil {
+			return err
+		}
+		var state string
+		if err := tx.QueryRow(ctx, `SELECT quarantine_id,resolution_state FROM app.inbox_quarantine
+			WHERE logical_consumer=$1 AND stream=$2 AND stream_generation=$3 AND stream_sequence=$4`,
+			d.LogicalConsumer, d.Stream, d.Generation, d.Sequence).Scan(&caseID, &state); err != nil {
+			return err
+		}
+		if state != investigating {
+			return ErrQuarantineClosed
+		}
+		return nil
+	})
+	if err != nil {
+		return uuid.Nil(), err
+	}
+	return caseID, nil
 }
 
 func CaptureTx(ctx context.Context, tx pgx.Tx, d Delivery, reason Reason) error {
