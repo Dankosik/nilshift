@@ -36,8 +36,7 @@ func (n Notes) db() postgres.Operation {
 
 func (n Notes) Check(ctx context.Context) error {
 	start := time.Now()
-	err := postgres.CheckAccess(ctx, n.DB, `SELECT `+postgres.WritableSQL+`
-		AND has_column_privilege('app.note', 'title', 'UPDATE')
+	err := postgres.CheckWriteAccess(ctx, n.DB, `has_column_privilege('app.note', 'title', 'UPDATE')
 		AND has_column_privilege('app.note', 'revision', 'UPDATE')
 		AND has_table_privilege('app.edit', 'INSERT')
 		AND has_table_privilege('app.edit', 'SELECT')

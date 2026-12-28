@@ -839,11 +839,14 @@ const (
 	OperationDownloadTicketExport = "downloadTicketExport"
 )
 
-func (w ServerInterfaceWrapper) Register(handle func(pattern, operation string, scopes []string, next http.HandlerFunc)) {
-	handle("GET /v1/tickets/{ticketId}", OperationGetTicket, []string{"tickets.read"}, w.GetTicket)
-	handle("GET /v1/tickets/{ticketId}/assignment-history", OperationGetAssignmentHistory, []string{"tickets.history.read"}, w.GetAssignmentHistory)
-	handle("POST /v1/tickets/{ticketId}/reassign", OperationReassignTicket, []string{"tickets.reassign"}, w.ReassignTicket)
-	handle("POST /v1/ticket-exports", OperationStartTicketExport, []string{"exports.read", "exports.create"}, w.StartTicketExport)
-	handle("GET /v1/ticket-exports/{id}", OperationGetTicketExport, []string{"exports.read"}, w.GetTicketExport)
-	handle("GET /v1/ticket-exports/{id}/file", OperationDownloadTicketExport, []string{"exports.read", "exports.download"}, w.DownloadTicketExport)
+func Register(handler ServerInterface) func(func(string, string, []string, http.HandlerFunc), func(http.ResponseWriter, *http.Request, error)) {
+	return func(handle func(string, string, []string, http.HandlerFunc), bindingError func(http.ResponseWriter, *http.Request, error)) {
+		w := ServerInterfaceWrapper{Handler: handler, ErrorHandlerFunc: bindingError}
+		handle("GET /v1/tickets/{ticketId}", OperationGetTicket, []string{"tickets.read"}, w.GetTicket)
+		handle("GET /v1/tickets/{ticketId}/assignment-history", OperationGetAssignmentHistory, []string{"tickets.history.read"}, w.GetAssignmentHistory)
+		handle("POST /v1/tickets/{ticketId}/reassign", OperationReassignTicket, []string{"tickets.reassign"}, w.ReassignTicket)
+		handle("POST /v1/ticket-exports", OperationStartTicketExport, []string{"exports.read", "exports.create"}, w.StartTicketExport)
+		handle("GET /v1/ticket-exports/{id}", OperationGetTicketExport, []string{"exports.read"}, w.GetTicketExport)
+		handle("GET /v1/ticket-exports/{id}/file", OperationDownloadTicketExport, []string{"exports.read", "exports.download"}, w.DownloadTicketExport)
+	}
 }

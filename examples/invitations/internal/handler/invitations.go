@@ -29,11 +29,7 @@ func Mount(mux *http.ServeMux, s *svc.ServiceContext) {
 		reads:    Policy(s, svc.GetInvitation),
 		maxBytes: min(s.MaxBytes, maxInvitationBytes),
 	}
-	routes := api.ServerInterfaceWrapper{
-		Handler:          srv,
-		ErrorHandlerFunc: web.BindingError,
-	}
-	web.MustProtect(mux, routes.Register, map[string]web.RoutePolicy{
+	web.MustProtect(mux, api.Register(srv), map[string]web.RoutePolicy{
 		api.OperationCreateInvitation: srv.writes.Route(),
 		api.OperationGetInvitation:    srv.reads.Route(),
 	})

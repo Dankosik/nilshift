@@ -12,6 +12,14 @@ const (
 	WritableSQL            = `(` + PrimarySQL + ` AND ` + transactionWritableSQL + `)`
 )
 
+func CheckWriteAccess(ctx context.Context, pool *pgxpool.Pool, predicate string, args ...any) error {
+	return CheckAccess(ctx, pool, "SELECT "+WritableSQL+" AND ("+predicate+")", args...)
+}
+
+func CheckPrimaryAccess(ctx context.Context, pool *pgxpool.Pool, predicate string, args ...any) error {
+	return CheckAccess(ctx, pool, "SELECT "+PrimarySQL+" AND ("+predicate+")", args...)
+}
+
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
 	if pool == nil {
 		return ErrTarget
