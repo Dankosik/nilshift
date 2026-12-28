@@ -126,7 +126,9 @@ func (p *process) cleanup(ctx context.Context, resources *proc.Resources) error 
 	}
 	deadline, _ := ctx.Deadline()
 	if budget := min(telemetryShutdownTimeout, time.Until(deadline)/2); budget > 0 && p.tel != nil {
-		_ = p.tel.Shutdown(ctx, budget)
+		if shutdownErr := p.tel.Shutdown(ctx, budget); shutdownErr != nil {
+			slog.WarnContext(ctx, "worker shutdown", "phase", "telemetry_stopped", "outcome", "failed")
+		}
 	}
 	if p.stopMetrics != nil {
 		p.stopMetrics()

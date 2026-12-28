@@ -6,7 +6,7 @@
 
 ## What we solve once
 
-A protected write authenticates and authorizes the caller, commits atomically and returns a durable reference. Authorized retries recover lost replies. Revocation blocks retrieval.
+Protected writes check access and commit atomically. After a lost reply, [retry only when permitted](decisions/004-contracts.md#client-recovery) with the original key or resource ID. Otherwise reconcile first. Revocation blocks retrieval.
 
 | Shared infrastructure | Product decisions |
 | --- | --- |

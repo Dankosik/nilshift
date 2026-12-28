@@ -29,7 +29,7 @@ Start with `internal/platform` assembly for standard workflows, startup, readine
 
 ## Verify the checkout
 
-Install the toolchain. Run `just check` without Docker or `just test-integration` against disposable Docker dependencies. With mise shims, use `mise exec -- just test-integration` or `mise exec -- just test-integration-shard examples-other` to preserve pinned tools on PATH outside the checkout.
+Install the toolchain, then run `just tools` for generators. Run `just check` without Docker or `just test-integration` with disposable Docker dependencies. With mise shims, prefix integration commands with `mise exec --` to preserve pinned tools outside the checkout, e.g. `mise exec -- just test-integration-shard examples-other`.
 
 ## Further reading
 

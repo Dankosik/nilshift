@@ -9,7 +9,7 @@ Services own OpenAPI for external HTTP and Protobuf for unary gRPC and versioned
 * **Input.** Reject unknown or duplicate keys, invalid UTF-8, trailing documents and ambiguity between missing fields and zero. Validate raw single-value queries before using bindings. Malformed continuations must never restart pagination. Return safe RFC 9457 problems even on binding failures. Protected registration installs this automatically. Public routes must install the same response explicitly. Hide causes and addresses.
 * **404/405.** Translate router and application errors to `not_found` or `method_not_allowed` only with exactly `Content-Type: text/plain; charset=utf-8` and `X-Content-Type-Options: nosniff`. Preserve `Allow` on 405. Distinct media types preserve custom bodies.
 * **Notifications.** Authenticate bounded original bytes and delivery time by configured source before interpretation. Require an exact operation per subscription and separate credentials. Accept only meaning-preserving additions. Reject ambiguity. Withhold acknowledgement when supported types cannot be projected safely.
-* **Evolution.** Lint and compare against supported releases. Reserve removed Protobuf names and tags. Review authorization, semantics and latency separately.
+* **Evolution.** Repository checks verify current bindings. Products lint contracts and compare against supported releases. Reserve removed Protobuf names and tags. Review authorization, semantics and latency separately.
 
 ## Identity, delegation, and replay
 
@@ -57,7 +57,7 @@ Acceptance commits responsibility for work. Link an authorized, stable outcome r
 
 ## Event evolution
 
-Providers define notification formats. After verifying the signature and envelope, shared intake ignores events outside the subscription. It returns HTTP 200 without a database lookup even for known IDs. Subscribed events lacking an event time or compatible projection receive a retryable failure.
+Return HTTP 400 for malformed envelopes, including missing required timestamps. After signature and envelope verification, ignore events outside the subscription with HTTP 200 and no database lookup, even for known IDs. For subscribed events, return a retryable failure if projection or event time is unavailable after verification.
 
 Retain the verified source, event ID and minimal versioned evidence for processing and comparison. A signature change alone leaves event identity intact. For supported events, shared intake returns 200 to acknowledge durable acceptance, a matching replay or a recorded conflict. It proves neither purchase success nor message readership.
 

@@ -182,8 +182,8 @@ type StartPaymentRequest struct {
 	// PayBySeconds Seconds allowed for the worker to claim dispatch in the database.
 	// Omit this field or send null or zero for the 900-second default.
 	// Once authorized, the provider call may start or finish after the deadline.
-	// Routine status polling has a separate server-managed window starting
-	// when the provider first confirms processing. Neither deadline proves
+	// First confirmed processing starts a separate polling window unless
+	// review has begun. Review never restarts polling. Neither deadline proves
 	// that the payment was declined. Reconciliation may continue afterward.
 	PayBySeconds int64 `json:"pay_by_seconds"`
 

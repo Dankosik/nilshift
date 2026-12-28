@@ -9,7 +9,7 @@ Provide health probes, source-redacted structured logs and unsampled trace corre
 * **Cardinality.** Use standard views bounded by service, route template, RPC method, queue, kind and outcome codes. Before routing or without matches retain method, status and public code. Mark unmatched access logs. Exclude entity IDs, keys, raw paths, queries, client IPs, tokens and raw errors from labels, spans and access logs.
 * **Events.** Choose safe fields at source. Structured values redact credentials, verified identities and account lookups. Names impose no masking, keeping token counts visible. Formatting, extraction and containers can leak secrets. Never log raw credentials, cookies, headers or payloads.
 * **Checks.** Extend CI CodeQL credential models for product sources. Formatting, opaque arguments and unknown sources can evade injection checks. Test actual output independently.
-* **Tracing.** Propagate only W3C `traceparent`. Strip external state and baggage. Link first delivery through request, commit, enqueue, relay, broker and inbox. Start linked roots for retries, delays, fan-in and operator redrive.
+* **Tracing.** Propagate only W3C `traceparent`. Strip external state and baggage. Link first delivery through request, commit, enqueue, relay, broker and inbox. Start new traces for retries, long job delays and inbox redrives. Link valid parents when available. Short delays can keep the original trace. Products link fan-in inputs.
 * **Attempts.** Record cooperative shutdown, deferral and requested cancellation without setting span status. Mark independent failures including uncertain commits even during cancellation. Stop requests cannot establish external outcomes.
 
 ## Trade-offs and reversal triggers

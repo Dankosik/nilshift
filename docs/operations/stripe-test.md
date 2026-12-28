@@ -11,7 +11,7 @@ Isolate database and credentials from ordinary payments. Fix account, history an
 | API | Validate reservation and price. Accept and enqueue atomically on winning writes. No provider credentials in API or queue |
 | Executor | Restricted test key for account checks, creation, confirmation and inquiry. Persist binding before authorizing confirmation |
 | Inquiry | Separate read-only test key for overdue or targeted payments by original intent |
-| Signed receiver | Signing secrets and webhook login. Prepare verifier before database access. Bound signed HTTPS POST and keep probes private |
+| Signed receiver | Signing secrets and webhook login. Prepare verifier before database access. Expose only the bounded signed HTTPS POST. Provide private health checks separately |
 | Notice worker | Read-only test key. Verify identified intent's current status and local terms before settlement |
 | Event relay | Broker access without Stripe credentials. Match stream, job and digest to fact before product contract verifies content |
 
