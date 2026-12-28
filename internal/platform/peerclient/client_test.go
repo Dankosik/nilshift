@@ -32,12 +32,14 @@ func TestRequiredLocalTracksUnavailablePeer(t *testing.T) {
 		if required {
 			open = peerclient.RequiredLocal
 		}
+		var conn *grpc.ClientConn
 		resources, err := proc.Assemble(func(life *proc.Scope) error {
-			_, err := open(life, cfg, "stock", target)
-			return err
+			var openErr error
+			conn, openErr = open(life, cfg, "stock", target)
+			return openErr
 		})
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || conn == nil {
+			t.Fatalf("required=%v, conn=%v err=%v", required, conn, err)
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		err = resources.CheckAccess(ctx)

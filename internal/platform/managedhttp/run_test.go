@@ -171,10 +171,18 @@ func TestPublicHTTPS(t *testing.T) {
 
 func TestHTTPSRequiresLocalMaterialBeforeMount(t *testing.T) {
 	opts := managedhttp.Options{
-		ServiceName: "schedule", StartupTimeout: time.Second,
-		ListenOn: "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 5000,
+		ServiceName: "schedule",
+		ListenOn:    "127.0.0.1:1234", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 5000,
 	}
 	err := managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
+		t.Error("mounted with zero startup timeout")
+		return nil, nil, nil
+	})
+	if diagnostic, ok := configerr.Diagnostic(err); !ok || diagnostic != "configuration_invalid component=http field=StartupTimeout reason=out_of_range" {
+		t.Fatalf("zero startup timeout: %v (%q)", err, diagnostic)
+	}
+	opts.StartupTimeout = time.Second
+	err = managedhttp.RunProtectedHTTPS(t.Context(), opts, func(context.Context, *http.ServeMux, *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
 		t.Error("mounted before TLS")
 		return nil, nil, nil
 	})
