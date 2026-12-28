@@ -52,9 +52,19 @@ func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
 	}
 	methods[0] = "/shipping.ShipmentService/CreateShipment"
 	cfg.Server.TimeoutMillis = 1000
+	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Scopes reason=invalid" {
+		t.Fatalf("missing method policy: %s", got)
+	}
+	for _, scopes := range [][]string{nil, {}, {"bad scope"}, {"openid"}, {"offline_access"}} {
+		opts.Scopes = map[string][]string{methods[0]: scopes}
+		if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Scopes reason=invalid" {
+			t.Fatalf("method scopes %q: %s", scopes, got)
+		}
+	}
+	opts.Scopes = map[string][]string{methods[0]: {"shipping.write"}}
 	cfg.Audience = ""
-	if err := run(); !errors.Is(err, identity.ErrConfig) {
-		t.Fatalf("missing audience: %v", err)
+	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Audience reason=invalid" {
+		t.Fatalf("missing audience: %s", got)
 	}
 	cfg.Audience = "shipping"
 	cfg.Telemetry = &telemetry.Config{Enabled: true, Endpoint: "invalid"}

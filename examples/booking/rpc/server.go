@@ -41,6 +41,17 @@ type Handler struct {
 	reservations svc.Reservations
 }
 
+func (cfg ServerConfig) Delegation() delegation.ServerConfig {
+	return delegation.ServerConfig{
+		Audience: cfg.Audience,
+		Peers:    cfg.Peers,
+		Scopes: map[string][]string{
+			bookingv1.BookingService_CreateReservation_FullMethodName: access.CreateScopes(),
+			bookingv1.BookingService_GetReservation_FullMethodName:    access.ReadScopes(),
+		},
+	}
+}
+
 func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, pool *pgxpool.Pool) (func(context.Context) error, error) {
 	if err := cfg.Server.Validate(); err != nil {
 		return nil, err
@@ -48,10 +59,7 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, poo
 	if err := svc.Writes().ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
 		return nil, err
 	}
-	guard, err := delegation.NewServer(trust, delegation.ServerConfig{
-		Audience: cfg.Audience,
-		Peers:    cfg.Peers,
-	})
+	guard, err := delegation.NewServer(trust, cfg.Delegation())
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +116,7 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, poo
 	}, nil
 }
 
-func (h *Handler) authorizeStaff(ctx context.Context, required []string, write bool) (svc.Staff, error) {
+func (h *Handler) authorizeStaff(ctx context.Context, write bool) (svc.Staff, error) {
 	if h == nil || h.reservations.Pool == nil {
 		if write {
 			peer.MarkUncommitted(ctx)
@@ -124,9 +132,6 @@ func (h *Handler) authorizeStaff(ctx context.Context, required []string, write b
 	}
 	deny := func() (svc.Staff, error) {
 		return svc.Staff{}, status.Error(codes.PermissionDenied, "forbidden")
-	}
-	if !d.Access.HasAllScopes(required) {
-		return deny()
 	}
 	authError := pgrpc.Errors{}.ReadError
 	if write {
@@ -150,7 +155,7 @@ func (h *Handler) authorizeStaff(ctx context.Context, required []string, write b
 }
 
 func (h *Handler) CreateReservation(ctx context.Context, req *bookingv1.CreateReservationRequest) (*bookingv1.CreateReservationResponse, error) {
-	member, err := h.authorizeStaff(ctx, access.CreateScopes(), true)
+	member, err := h.authorizeStaff(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +172,7 @@ func (h *Handler) CreateReservation(ctx context.Context, req *bookingv1.CreateRe
 }
 
 func (h *Handler) GetReservation(ctx context.Context, req *bookingv1.GetReservationRequest) (*bookingv1.GetReservationResponse, error) {
-	member, err := h.authorizeStaff(ctx, access.ReadScopes(), false)
+	member, err := h.authorizeStaff(ctx, false)
 	if err != nil {
 		return nil, err
 	}

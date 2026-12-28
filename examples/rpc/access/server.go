@@ -49,6 +49,7 @@ func NewServer(c service.Server, tls peer.TLS, profile Profile, rates ratesv1.Ra
 	}
 	guard, err := delegation.NewServer(profile.Trust, delegation.ServerConfig{
 		Audience: profile.Audience,
+		Scopes:   map[string][]string{method: {"rates.read"}},
 		Peers: map[string]delegation.PeerPolicy{
 			profile.ClientDNS: {ClientID: profile.DelegatorClientID, Methods: []string{method}, CheckHealth: profile.CheckHealth},
 		},

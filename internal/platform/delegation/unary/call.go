@@ -33,6 +33,7 @@ const (
 	exchange       stage = "exchange"
 	beforeDispatch stage = "before_invoke"
 	rpc            stage = "rpc"
+	invalidReply   stage = "invalid_reply"
 )
 
 type ownerBudgetCheck string
@@ -57,17 +58,9 @@ func (f *CallError) Error() string {
 }
 func (f *CallError) Unwrap() error { return f.cause }
 
-func RPCStageCode(ctx context.Context, err error) codes.Code {
-	failure, ok := errors.AsType[*CallError](err)
-	if !ok || failure.Stage != rpc || errors.Is(ctx.Err(), context.Canceled) {
-		return codes.Unknown
-	}
-	return status.Code(err)
-}
-
 func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
 	evidence := "none"
-	if f.Stage != rpc {
+	if f.Stage == exchange || f.Stage == beforeDispatch {
 		evidence = "local"
 	} else if f.OwnerConfirmedUncommitted {
 		evidence = "owner"
@@ -98,16 +91,16 @@ func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
 
 type method[C, Q, R any] = func(C, context.Context, *Q, ...grpc.CallOption) (*R, error)
 
-func Read[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, invoke method[C, Q, R], req *Q) (*R, error) {
-	return call(ctx, target, scopes, invoke, req, readOperation)
+func Read[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, invoke method[C, Q, R], req *Q, valid func(*R) bool) (*R, error) {
+	return call(ctx, target, scopes, invoke, req, valid, readOperation)
 }
 
-func Write[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, invoke method[C, Q, R], req *Q) (*R, error) {
-	return call(ctx, target, scopes, invoke, req, writeOperation)
+func Write[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, invoke method[C, Q, R], req *Q, valid func(*R) bool) (*R, error) {
+	return call(ctx, target, scopes, invoke, req, valid, writeOperation)
 }
 
-func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, invoke method[C, Q, R], req *Q, kind operation) (*R, error) {
-	if !target.Valid() || invoke == nil {
+func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, invoke method[C, Q, R], req *Q, valid func(*R) bool, kind operation) (*R, error) {
+	if !target.Valid() || invoke == nil || valid == nil {
 		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: beforeDispatch, cause: identity.ErrConfig})
 	}
 	stage, cancel := rpcclient.WithReserve(ctx, budget.CallerReserve)
@@ -154,6 +147,9 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 	var trailer metadata.MD
 	reply, err := invoke(target.client, outgoing, req, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
 	if err == nil {
+		if reply == nil || !valid(reply) {
+			return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: invalidReply, cause: errors.New("invalid owner reply")})
+		}
 		return reply, nil
 	}
 	at := rpc

@@ -1,11 +1,10 @@
 package portal
 
 import (
+	"context"
 	"net/http"
 	"time"
 	"uuid"
-
-	"google.golang.org/grpc/codes"
 
 	"example.com/backend/examples/invitations/internal/access"
 	"example.com/backend/examples/invitations/internal/api"
@@ -31,7 +30,13 @@ type server struct {
 }
 
 func routes(target *unary.Target[invitationsv1.InvitationsServiceClient], maxBytes int64) web.Routes {
-	s := server{target: target, maxBytes: min(maxBytes, 4096), reads: unary.Policy(access.GetInvitation), writes: unary.Policy(access.CreateInvitation, access.GetInvitation)}
+	s := server{
+		target: target, maxBytes: min(maxBytes, 4096),
+		reads: unary.Policy(access.GetInvitation),
+		writes: unary.Rejections{
+			FailedPrecondition: web.IdempotencyPayloadMismatch,
+		}.Policy(access.CreateInvitation, access.GetInvitation),
+	}
 	return web.Routes{Register: api.Register(&s), Policies: map[string]web.RoutePolicy{
 		api.OperationCreateInvitation: s.writes.Route(),
 		api.OperationGetInvitation:    s.reads.Route(),
@@ -39,31 +44,19 @@ func routes(target *unary.Target[invitationsv1.InvitationsServiceClient], maxByt
 }
 
 func (s *server) CreateInvitation(w http.ResponseWriter, r *http.Request, p api.CreateInvitationParams) {
-	scopes, key, ok := httpcommand.Begin(s.writes, w, r, p.IdempotencyKey)
-	if !ok {
-		return
-	}
-	var req api.CreateInvitationJSONRequestBody
-	if !web.Decode(w, r, s.maxBytes, &req) {
-		return
-	}
+	httpcommand.RunJSON(s.writes, w, r, p.IdempotencyKey, s.maxBytes, s.create, writeCreated)
+}
+
+func (s *server) create(ctx context.Context, scopes []string, key string, req api.CreateInvitationJSONRequestBody) (*invitationsv1.CreateInvitationResponse, error) {
 	if req.Email == nil || !strict.ValidBareEmail(*req.Email) {
-		web.Problem(w, http.StatusBadRequest)
-		return
+		return nil, web.StatusError(http.StatusBadRequest)
 	}
-	reply, err := unary.Write(r.Context(), s.target, scopes, invitationsv1.InvitationsServiceClient.CreateInvitation, &invitationsv1.CreateInvitationRequest{IdempotencyKey: new(key), Email: req.Email})
-	if err != nil {
-		if unary.RPCStageCode(r.Context(), err) == codes.FailedPrecondition {
-			web.IdempotencyPayloadMismatch(w)
-			return
-		}
-		unary.WriteProblem(w, r, err)
-		return
-	}
-	if !strict.ValidUUID(reply.GetId()) {
-		web.OutcomeUnknown(w)
-		return
-	}
+	return unary.Write(ctx, s.target, scopes, invitationsv1.InvitationsServiceClient.CreateInvitation,
+		&invitationsv1.CreateInvitationRequest{IdempotencyKey: new(key), Email: req.Email},
+		func(reply *invitationsv1.CreateInvitationResponse) bool { return strict.ValidUUID(reply.GetId()) })
+}
+
+func writeCreated(w http.ResponseWriter, reply *invitationsv1.CreateInvitationResponse) {
 	w.Header().Set("Location", "/v1/invitations/"+reply.GetId())
 	web.JSON(w, http.StatusCreated, api.Created{ID: reply.GetId()})
 }
@@ -78,13 +71,13 @@ func (s *server) GetInvitation(w http.ResponseWriter, r *http.Request, id uuid.U
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	reply, err := unary.Read(r.Context(), s.target, scopes, invitationsv1.InvitationsServiceClient.GetInvitation, &invitationsv1.GetInvitationRequest{Id: new(raw)})
+	reply, err := unary.Read(r.Context(), s.target, scopes, invitationsv1.InvitationsServiceClient.GetInvitation,
+		&invitationsv1.GetInvitationRequest{Id: new(raw)},
+		func(reply *invitationsv1.GetInvitationResponse) bool {
+			return reply.GetId() == raw && strict.ValidBareEmail(reply.GetEmail())
+		})
 	if err != nil {
-		unary.WriteProblem(w, r, err)
-		return
-	}
-	if reply.GetId() != raw || !strict.ValidBareEmail(reply.GetEmail()) {
-		web.Problem(w, http.StatusBadGateway)
+		s.reads.Problem(r.Context(), w, err)
 		return
 	}
 	web.JSON(w, http.StatusOK, api.Invitation{ID: reply.GetId(), Email: reply.GetEmail()})

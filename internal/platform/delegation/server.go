@@ -31,6 +31,7 @@ type PeerPolicy struct {
 type ServerConfig struct {
 	Audience string
 	Peers    map[string]PeerPolicy
+	Scopes   map[string][]string
 }
 
 type VerifiedCaller struct {
@@ -49,7 +50,7 @@ func Caller(ctx context.Context) (VerifiedCaller, bool) {
 
 type frozenPeer struct {
 	profile     identity.DelegatedProfile
-	methods     []string
+	methods     map[string][]string
 	checkHealth bool
 }
 
@@ -75,10 +76,16 @@ func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 			peers[peerDNS] = frozenPeer{checkHealth: true}
 			continue
 		}
+		methods := make(map[string][]string, len(policy.Methods))
 		for _, method := range policy.Methods {
 			if !peer.ValidFullMethod(method) || (policy.CheckHealth && method == health.Health_Check_FullMethodName) {
 				return nil, identity.ErrConfig.Field("Methods", configerr.Invalid)
 			}
+			required, ok := normalizeScopes(cfg.Scopes[method])
+			if !ok {
+				return nil, identity.ErrConfig.Field("Scopes", configerr.Invalid)
+			}
+			methods[method] = required
 		}
 		profile := identity.DelegatedProfile{DelegatorClientID: policy.ClientID, Audience: cfg.Audience}
 		if err := profile.Validate(); err != nil {
@@ -88,7 +95,7 @@ func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 			return nil, identity.ErrConfig.Field("ClientID", configerr.Conflict)
 		}
 		seenClients[policy.ClientID] = struct{}{}
-		peers[peerDNS] = frozenPeer{profile: profile, methods: slices.Clone(policy.Methods), checkHealth: policy.CheckHealth}
+		peers[peerDNS] = frozenPeer{profile: profile, methods: methods, checkHealth: policy.CheckHealth}
 	}
 	if len(seenClients) == 0 {
 		return nil, identity.ErrConfig.Field("Methods", configerr.Required)
@@ -121,7 +128,8 @@ func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 			policy = s.peers[peerDNS]
 		}
 		probe := policy.checkHealth && info.FullMethod == health.Health_Check_FullMethodName
-		if !probe && !slices.Contains(policy.methods, info.FullMethod) {
+		required := policy.methods[info.FullMethod]
+		if !probe && len(required) == 0 {
 			return nil, status.Error(codes.PermissionDenied, "forbidden")
 		}
 		md, _ := metadata.FromIncomingContext(ctx)
@@ -154,6 +162,9 @@ func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 			default:
 				return nil, status.Error(codes.Unauthenticated, "unauthorized")
 			}
+		}
+		if !access.HasAllScopes(required) {
+			return nil, status.Error(codes.PermissionDenied, "forbidden")
 		}
 		verified := VerifiedCaller{
 			Peer:   peerDNS,

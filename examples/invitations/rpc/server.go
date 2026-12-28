@@ -52,6 +52,10 @@ func NewServer(ctx context.Context, cfg ServerConfig, trust *identity.Trust, ope
 	guard, err := delegation.NewServer(trust, delegation.ServerConfig{
 		Audience: cfg.Audience,
 		Peers:    cfg.Peers,
+		Scopes: map[string][]string{
+			invitationsv1.InvitationsService_CreateInvitation_FullMethodName: svc.CreateInvitation.RequiredScopes(),
+			invitationsv1.InvitationsService_GetInvitation_FullMethodName:    svc.GetInvitation.RequiredScopes(),
+		},
 	})
 	if err != nil {
 		return nil, err

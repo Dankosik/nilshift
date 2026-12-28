@@ -1,11 +1,10 @@
 package portal
 
 import (
+	"context"
 	"net/http"
 	"time"
 	"uuid"
-
-	"google.golang.org/grpc/codes"
 
 	"example.com/backend/examples/booking/internal/access"
 	"example.com/backend/examples/booking/internal/api"
@@ -31,7 +30,14 @@ type server struct {
 }
 
 func routes(target *unary.Target[bookingv1.BookingServiceClient], maxBytes int64) web.Routes {
-	s := server{target: target, maxBytes: min(maxBytes, 4096), reads: unary.Policy(access.ScopeRead), writes: unary.Policy(access.CreateScopes()...)}
+	s := server{
+		target: target, maxBytes: min(maxBytes, 4096),
+		reads: unary.Policy(access.ReadScopes()...),
+		writes: unary.Rejections{
+			AlreadyExists:      func(w http.ResponseWriter) { web.Problem(w, http.StatusConflict) },
+			FailedPrecondition: web.IdempotencyPayloadMismatch,
+		}.Policy(access.CreateScopes()...),
+	}
 	return web.Routes{Register: api.Register(&s), Policies: map[string]web.RoutePolicy{
 		api.OperationCreateReservation: s.writes.Route(),
 		api.OperationGetReservation:    s.reads.Route(),
@@ -39,34 +45,19 @@ func routes(target *unary.Target[bookingv1.BookingServiceClient], maxBytes int64
 }
 
 func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, p api.CreateReservationParams) {
-	scopes, key, ok := httpcommand.Begin(s.writes, w, r, p.IdempotencyKey)
-	if !ok {
-		return
-	}
-	var req api.CreateReservationJSONRequestBody
-	if !web.Decode(w, r, s.maxBytes, &req) {
-		return
-	}
+	httpcommand.RunJSON(s.writes, w, r, p.IdempotencyKey, s.maxBytes, s.create, writeCreated)
+}
+
+func (s *server) create(ctx context.Context, scopes []string, key string, req api.CreateReservationJSONRequestBody) (*bookingv1.CreateReservationResponse, error) {
 	if req.Room == "" {
-		web.Problem(w, http.StatusBadRequest)
-		return
+		return nil, web.StatusError(http.StatusBadRequest)
 	}
-	reply, err := unary.Write(r.Context(), s.target, scopes, bookingv1.BookingServiceClient.CreateReservation, &bookingv1.CreateReservationRequest{RequestKey: new(key), Room: new(req.Room)})
-	if err != nil {
-		switch unary.RPCStageCode(r.Context(), err) {
-		case codes.AlreadyExists:
-			web.Problem(w, http.StatusConflict)
-		case codes.FailedPrecondition:
-			web.IdempotencyPayloadMismatch(w)
-		default:
-			unary.WriteProblem(w, r, err)
-		}
-		return
-	}
-	if !strict.ValidUUID(reply.GetId()) {
-		web.OutcomeUnknown(w)
-		return
-	}
+	return unary.Write(ctx, s.target, scopes, bookingv1.BookingServiceClient.CreateReservation,
+		&bookingv1.CreateReservationRequest{RequestKey: new(key), Room: new(req.Room)},
+		func(reply *bookingv1.CreateReservationResponse) bool { return strict.ValidUUID(reply.GetId()) })
+}
+
+func writeCreated(w http.ResponseWriter, reply *bookingv1.CreateReservationResponse) {
 	w.Header().Set("Location", "/v1/reservations/"+reply.GetId())
 	web.JSON(w, http.StatusCreated, api.Created{ID: reply.GetId()})
 }
@@ -81,13 +72,13 @@ func (s *server) GetReservation(w http.ResponseWriter, r *http.Request, id uuid.
 		web.Problem(w, http.StatusBadRequest)
 		return
 	}
-	reply, err := unary.Read(r.Context(), s.target, scopes, bookingv1.BookingServiceClient.GetReservation, &bookingv1.GetReservationRequest{Id: new(raw)})
+	reply, err := unary.Read(r.Context(), s.target, scopes, bookingv1.BookingServiceClient.GetReservation,
+		&bookingv1.GetReservationRequest{Id: new(raw)},
+		func(reply *bookingv1.GetReservationResponse) bool {
+			return reply.GetId() == raw && reply.GetRoom() != ""
+		})
 	if err != nil {
-		unary.WriteProblem(w, r, err)
-		return
-	}
-	if reply.GetId() != raw || reply.GetRoom() == "" {
-		web.Problem(w, http.StatusBadGateway)
+		s.reads.Problem(r.Context(), w, err)
 		return
 	}
 	web.JSON(w, http.StatusOK, api.Reservation{ID: reply.GetId(), Room: reply.GetRoom()})

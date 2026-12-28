@@ -13,9 +13,9 @@ import (
 	"example.com/backend/internal/platform/web"
 )
 
-func writeExchangeProblem(w http.ResponseWriter, r *http.Request, err error) {
+func writeExchangeProblem(ctx context.Context, w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
+	case errors.Is(err, context.Canceled) && ctx.Err() != nil:
 		return
 	case errors.Is(err, delegation.ErrMissingSubject):
 		web.Problem(w, http.StatusInternalServerError)
@@ -33,21 +33,39 @@ func writeExchangeProblem(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-func WriteProblem(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(r.Context().Err(), context.Canceled) {
+func (rejections Rejections) problem(ctx context.Context, w http.ResponseWriter, err error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
 		return
 	}
 	f, ok := errors.AsType[*CallError](err)
-	if !ok || errors.Is(err, identity.ErrConfig) {
+	if !ok {
+		web.Error(w, err)
+		return
+	}
+	if errors.Is(f, identity.ErrConfig) {
 		web.Problem(w, http.StatusInternalServerError)
 		return
 	}
 	if f.Stage == exchange {
-		writeExchangeProblem(w, r, f)
+		writeExchangeProblem(ctx, w, f)
+		return
+	}
+	if f.Stage == invalidReply {
+		if f.Kind == readOperation {
+			web.Problem(w, http.StatusBadGateway)
+		} else {
+			web.OutcomeUnknown(w)
+		}
 		return
 	}
 	code := status.Code(f.cause)
 	switch {
+	case f.Stage == rpc && code == codes.AlreadyExists && rejections.AlreadyExists != nil:
+		rejections.AlreadyExists(w)
+		return
+	case f.Stage == rpc && code == codes.FailedPrecondition && rejections.FailedPrecondition != nil:
+		rejections.FailedPrecondition(w)
+		return
 	case code == codes.InvalidArgument:
 		web.Problem(w, http.StatusBadRequest)
 		return
