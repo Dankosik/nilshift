@@ -392,15 +392,21 @@ When identical submissions are separate actions, preserve that distinction. Comm
 
 ### Verify a write and its recovery
 
-Test the mounted route in the product module. Reuse the platform's test helpers for local identities, blocked writes and lost replies. Supply the request, permissions and expected effects. For invitation creation with local mail, give each case an isolated PostgreSQL database prepared by the product migrator. Connect over TLS as the application. Leave workers and queue cleanup off. Acceptance needs no broker or external identity provider.
+Start with an isolated, migrated database. Mount the product's routes with the application pool and run the product's startup checks. Keep a separate control connection to the same database. Leave workers and cleanup off. From the product root, find the signed request, write barrier and lost reply helpers in the platform copy.
 
-* **Check the first decision.** From a separate connection, take a consistent snapshot of all committed changes. Count every row before checking links. Filtering by the expected queue or delivery can hide an extra job. Expect one invitation, its receipt, one pending delivery and one available job targeting that delivery.
-* **Prove contention.** Prepare one database session per concurrent writer. Use a separate control connection to the same database to block writes on the intended table. Send the same command twice with one key. Both sessions must reach the lock within the short observation window. Release the lock and let the writes finish under the caller's deadline. Check both replies and verify that only one decision and its work committed.
-* **Recover a lost reply.** A missing row while a transaction is running cannot prove rollback. Within the guaranteed replay window, repeat the same authorized request with its original key. Once the first commit is visible, replay must return the same resource identity and preserve the entire snapshot, including job identities. If access lapses or the window is uncertain, stop and reconcile.
+```sh
+go doc -all ./internal/platform/identity/bearer/bearertest
+go doc -all ./internal/platform/postgres/postgrestest
+go doc -all ./internal/platform/web/webtest
+```
 
-To simulate a lost commit acknowledgement, route a dedicated connection through the proxy and pause replies when the operation reaches commit. The proxy only observes withheld bytes. Confirm the commit through a separate connection before disconnecting. Resuming traffic keeps the proxy available. Shutting it down closes all proxied sessions and waits for them to finish.
+1. **Issue a local token.** Use one test issuer and the same client and audience for its protected handler and access token. Supply the product's route groups, subject and scopes. Grant the subject access under that issuer in the database. Describe the write once with its method, target, unquoted UUID key and optional JSON. Build a fresh request for each attempt. Check that missing credentials and insufficient scopes leave no effect.
+2. **Lose the first HTTP reply.** Pass the protected handler and a fresh request to the loopback helper. It waits for one normal handler return, captures the response and requires a client disconnect. A relative target uses HTTP. An HTTPS target exercises a real loopback TLS handshake. Direct handler calls alone cannot establish TLS.
+3. **Check the decision before retrying.** Compare the captured status and resource identity with a consistent snapshot from the control connection. Count all rows before checking links. For an invitation with local mail expect one invitation, its receipt, one pending delivery and one available job targeting that delivery. Within the replay window, send the same authorized write again. Compare the response and the entire snapshot, including job identities.
+4. **Prove contention on a fresh key.** Give the concurrent HTTP helper a bounded context, the application pool, control connection, target table, handler and two fresh requests. It prepares one session per writer and uses the PostgreSQL write barrier to observe both sessions blocked on that table before release. Check both replies in request order and the committed effect. Use the underlying barrier for non-HTTP writers. When the guarantee concerns a particular row, lock that row and observe its blocking chain separately.
+5. **Revoke access.** Retry the original request with the still-valid token. Check the product's refusal, absence of saved data in the response and unchanged business effects.
 
-For a lost HTTP reply, let the handler finish once on loopback and confirm that the client saw a disconnect. The transport takes ownership of the request body. Build a fresh request with the same key and payload, then compare the replay with the response captured at the handler.
+A lost HTTP reply leaves the database acknowledgement intact. To test an uncertain commit, route a dedicated database connection through the proxy and pause replies at commit. The proxy only observes withheld bytes. Confirm the commit through a separate connection before disconnecting. A missing row while the transaction is running cannot prove rollback. Resuming traffic keeps the proxy available. Shutting it down closes all proxied sessions and waits for them to finish. If access lapses or the replay window is uncertain, stop and reconcile.
 
 Start a worker to check execution and a real broker to check redelivery. Loopback and a simulated provider exercise local recovery. Verify production ingress and provider guarantees separately.
 

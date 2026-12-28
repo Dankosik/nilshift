@@ -4,13 +4,52 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/postgres"
 )
+
+func ConcurrentHTTPWrites(ctx context.Context, pool *pgxpool.Pool, control *pgx.Conn, table pgx.Identifier, handler http.Handler, requests ...*http.Request) ([]*httptest.ResponseRecorder, error) {
+	if err := prepareWriters(ctx, pool, len(requests)); err != nil {
+		return nil, err
+	}
+	replies := make([]*httptest.ResponseRecorder, len(requests))
+	err := ConcurrentWrites(ctx, control, table, len(requests), func(writer context.Context, i int) error {
+		replies[i] = httptest.NewRecorder()
+		handler.ServeHTTP(replies[i], requests[i].WithContext(writer))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return replies, nil
+}
+
+func prepareWriters(ctx context.Context, pool *pgxpool.Pool, count int) error {
+	if limit := pool.Stat().MaxConns(); count > int(limit) {
+		return fmt.Errorf("need %d writer connections, pool allows %d", count, limit)
+	}
+	held := make([]*pgxpool.Conn, 0, count)
+	defer func() {
+		for _, conn := range held {
+			conn.Release()
+		}
+	}()
+	for i := range count {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			return errors.Join(fmt.Errorf("prepare writer %d (%s)", i, barrierFailure(ctx, err)), ctx.Err())
+		}
+		held = append(held, conn)
+	}
+	return nil
+}
 
 func ConcurrentWrites(parent context.Context, control *pgx.Conn, table pgx.Identifier, count int, write func(context.Context, int) error) error {
 	if count < 1 {

@@ -20,6 +20,9 @@ func TestLoseReply(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /orders", func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if r.TLS != nil {
+			t.Error("unexpected TLS on HTTP request")
+		}
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil || !net.ParseIP(host).IsLoopback() {
 			t.Error("expected a loopback connection")
@@ -59,6 +62,19 @@ func TestLoseReply(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || calls.Load() != 2 || resp.StatusCode != http.StatusCreated || resp.Header.Get("Location") != "/orders/1" || string(body) != "created" {
 		t.Fatal("expected the explicit retry to receive the response")
+	}
+}
+
+func TestLoseHTTPSReply(t *testing.T) {
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://shop.test/orders", nil)
+	lost, err := webtest.LoseReply(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || !r.TLS.HandshakeComplete || r.Host != "shop.test" {
+			t.Error("expected TLS and original request host")
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}), req)
+	if err != nil || lost.StatusCode != http.StatusAccepted {
+		t.Fatalf("lost response = %d, err = %v", lost.StatusCode, err)
 	}
 }
 
