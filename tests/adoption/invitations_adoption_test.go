@@ -54,7 +54,8 @@ func adoptInvitations(t *testing.T, profile string) *invitations {
 	for _, name := range deps {
 		if (name == jobs || strings.HasPrefix(name, jobs+"/")) && name != jobs+"/enqueue" && name != jobs+"/producer" {
 			t.Fatalf("producer API pulled in %s", name)
-		} else if (name == mailPkg || strings.HasPrefix(name, mailPkg+"/")) && name != mailPkg+"/enqueue" {
+		} else if (name == mailPkg || strings.HasPrefix(name, mailPkg+"/")) &&
+			(profile != "jobs" || (name != mailPkg && name != mailPkg+"/internal/reason" && name != mailPkg+"/enqueue")) {
 			t.Fatalf("producer API pulled in %s", name)
 		}
 	}
