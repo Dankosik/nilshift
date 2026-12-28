@@ -22,6 +22,8 @@ The process chooses which operations must remain available. A connection check e
 
 Each shared component owns the checks for its own data. A receipt writer checks both recording and recovery. A process that explicitly promises replay through a write outage may require only lookup and current authorization. A projection reader needs both its restricted grants and a usable query. Products supply their own projections, locks and permissions.
 
+For each required operation, cover the database role's access to the columns it reads, including filters and joins. Prefer reusing a simple read with a zero-row limit so the probe follows the query without depending on any user's data. Where that is impractical, check the required columns explicitly. Keep unrelated columns private and check required write and lock privileges separately. The request still decides whether the caller is authorized and handles failures after the probe.
+
 ## Rolling schema changes
 
 Keep the duration of exclusive table locks independent of the number of business rows wherever possible. A queued schema change can block later reads before it acquires the lock. The default migration lock wait is shorter than the default application lock wait so a blocked migration can yield to traffic. Preserve that margin when tuning client budgets, or request the lock without waiting when the release can safely retry. A service can explicitly allow a longer wait during a maintenance window. This bounds each acquisition only. PostgreSQL normally retains the lock until transaction end.
