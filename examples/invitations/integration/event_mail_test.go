@@ -42,7 +42,6 @@ import (
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
-	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/mail/resend"
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
@@ -533,7 +532,7 @@ func (s *eventMailSuite) testHappyPathMatchAndUnlockedPrepare(t *testing.T) {
 	happyDelID := s.deliveryIDFor(t, happyID)
 	var prepareSawUnlocked atomic.Bool
 	reg := jobs.NewRegistry()
-	jobs.Register(reg, mailenqueue.Queue, 1, &mailworker.Worker{
+	jobs.RegisterWorker(reg, 1, &mailworker.Worker{
 		Pool:   s.mailWorkerPool,
 		Sender: s.resendClient,
 		Source: mailworker.RemoteSource(func(pctx context.Context, d mailworker.Delivery) (mailworker.Prepared, error) {

@@ -3,7 +3,6 @@ package portal
 import (
 	"context"
 	"errors"
-	"net/http"
 	"time"
 
 	"google.golang.org/grpc"
@@ -55,20 +54,20 @@ type Portal[C any] struct {
 	StartupTimeout time.Duration
 	Writes         budget.Write
 	NewClient      func(grpc.ClientConnInterface) C
-	Routes         func(*unary.Target[C], int64) (web.RegisterRoutes, map[string]web.RoutePolicy)
+	Routes         func(*unary.Target[C], int64) web.Routes
 }
 
 func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange ExchangeConfig, endpoint Endpoint) error {
 	if p.Routes == nil || p.NewClient == nil {
 		return configerr.ErrAssembly
 	}
-	if err := c.Server.Validate(); err != nil {
+	if err := c.Validate(); err != nil {
 		return err
 	}
 	if err := p.Writes.ValidateTimeout(endpoint.Peer.TimeoutMillis); err != nil {
 		return err
 	}
-	caller := c.Server.Caller()
+	caller := c.Caller()
 	if err := endpoint.Peer.ValidateCaller(caller); err != nil {
 		return err
 	}
@@ -83,20 +82,18 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange Exchan
 		ServerName:     endpoint.ServerName,
 		MinWriteBudget: p.Writes.Reserve(),
 	}
-	return bearerhttp.Run(ctx, p.ServiceName, p.StartupTimeout, c, func(start context.Context, mux *http.ServeMux, life *proc.Scope, trust *identity.Trust) error {
+	return bearerhttp.Run(ctx, p.ServiceName, p.StartupTimeout, c, func(start context.Context, life *proc.Scope, trust *identity.Trust) ([]web.Routes, error) {
 		ex, err := delegation.NewExchanger(start, trust, exchangeConfig)
 		if errors.Is(err, identity.ErrUnavailable) {
-			return web.ErrTrust
+			return nil, web.ErrTrust
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		owner, err := unary.Attach(life, ex, destination, p.NewClient)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		register, policies := p.Routes(owner, c.Server.MaxBytes)
-		web.MustProtect(mux, register, policies)
-		return nil
+		return []web.Routes{p.Routes(owner, c.MaxBytes)}, nil
 	})
 }

@@ -35,16 +35,17 @@ import (
 func callerContext(t *testing.T, scope string) context.Context {
 	t.Helper()
 	issuer := bearertest.NewIssuer(t)
-	claims := issuer.Claims("at+jwt")
-	claims["scope"] = scope
-	return bearertest.AuthenticatedContext(t, issuer.Trust(t), identity.Profile{ClientID: "web", Audience: "api"}, scope, issuer.Sign(t, claims))
+	profile := identity.Profile{ClientID: "web", Audience: "api"}
+	return bearertest.AuthenticatedContext(t, issuer.Trust(t), profile, scope, issuer.AccessToken(t, profile, "user", scope))
 }
 
 func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 	reader := callerContext(t, "booking.read")
 	mountCount := func(s *svc.ServiceContext) *http.ServeMux {
 		mux := http.NewServeMux()
-		handler.Mount(mux, s, nil)
+		if err := identity.Protect(mux, handler.Routes(s, nil)...); err != nil {
+			t.Fatal(err)
+		}
 		return mux
 	}
 	for _, tc := range []struct {
@@ -121,9 +122,11 @@ func TestCountHandlerFailsClosedAndSkips503OnCancel(t *testing.T) {
 	})
 	t.Run("customer-unavailable", func(t *testing.T) {
 		mux := http.NewServeMux()
-		handler.Mount(mux, &svc.ServiceContext{
+		if err := identity.Protect(mux, handler.Routes(&svc.ServiceContext{
 			Customer: func(context.Context) (uuid.UUID, error) { return uuid.Nil(), pgconn.ErrConnClosed },
-		}, nil)
+		}, nil)...); err != nil {
+			t.Fatal(err)
+		}
 		server, err := web.New(
 			service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 1, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096},
 			mux,
@@ -213,7 +216,7 @@ func TestNewProtectedAPIFailsClosedOnInvalidInputs(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			_, err = register(http.NewServeMux(), db, config, extra)
+			_, err = register(db, config, extra)
 			return err
 		})
 		return errors.Join(err, resources.Close(t.Context()))
@@ -262,13 +265,15 @@ func TestCreateReservationHandlerFailsClosedWithoutCaller(t *testing.T) {
 
 	customerCalls := 0
 	mux := http.NewServeMux()
-	handler.Mount(mux, &svc.ServiceContext{
+	if err := identity.Protect(mux, handler.Routes(&svc.ServiceContext{
 		MaxBytes: 4096,
 		Customer: func(context.Context) (uuid.UUID, error) {
 			customerCalls++
 			return uuid.Nil(), pgx.ErrNoRows
 		},
-	}, nil)
+	}, nil)...); err != nil {
+		t.Fatal(err)
+	}
 	server, err := web.New(
 		service.Server{ListenOn: "127.0.0.1:8080", MaxConcurrent: 4, TimeoutMillis: 1000, ShutdownWaitMillis: 5000, MaxBytes: 4096},
 		mux,

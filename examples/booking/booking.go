@@ -2,7 +2,6 @@ package booking
 
 import (
 	"context"
-	"net/http"
 	"slices"
 	"uuid"
 
@@ -60,13 +59,13 @@ func Prepare(delivery *Delivery) bearerapi.Prepare[Config] {
 		if err != nil {
 			return nil, err
 		}
-		return func(mux *http.ServeMux, pool *pgxpool.Pool, c Config, extra *proc.Scope) (bearerapi.Checks, error) {
+		return func(pool *pgxpool.Pool, c Config, extra *proc.Scope) (bearerapi.API, error) {
 			reservations, err := svc.NewReservations(extra, pool, delivery)
 			if err != nil {
-				return bearerapi.Checks{}, err
+				return bearerapi.API{}, err
 			}
 			list := pages.Reservations{Store: reservations, Cursors: codec}
-			handler.Mount(mux, &svc.ServiceContext{
+			routes := handler.Routes(&svc.ServiceContext{
 				Reservations: reservations,
 				MaxBytes:     c.MaxBytes,
 				Customer: func(ctx context.Context) (uuid.UUID, error) {
@@ -77,7 +76,7 @@ func Prepare(delivery *Delivery) bearerapi.Prepare[Config] {
 					return svc.CustomerID(ctx, pool, caller.Issuer, caller.Subject)
 				},
 			}, list.List)
-			return bearerapi.Checks{Schema: reservations.CheckSchema, Access: reservations.CheckAccess}, nil
+			return bearerapi.API{Routes: routes, Schema: reservations.CheckSchema, Access: reservations.CheckAccess}, nil
 		}, nil
 	}
 }

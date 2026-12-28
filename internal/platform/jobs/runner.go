@@ -121,17 +121,7 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 	if err := startup.Err(); err != nil {
 		return nil, err
 	}
-	if r == nil || r.invalid || len(r.queues) == 0 || pool == nil {
-		return nil, ErrRegistry
-	}
-	softStop, totalDrain := softStopTimeout, drainTimeout
-	if r.softStop != 0 || r.totalDrain != 0 {
-		if r.softStop <= 0 || r.totalDrain <= r.softStop {
-			return nil, ErrRegistry
-		}
-		softStop, totalDrain = r.softStop, r.totalDrain
-	}
-	client, err := r.newClient(pool, softStop)
+	client, err := r.newClient(pool)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +148,7 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 			}
 		}
 		process := riverProcess{
-			client: client, pool: pool, totalDrain: totalDrain, signal: signal,
+			client: client, pool: pool, totalDrain: cmp.Or(r.totalDrain, drainTimeout), signal: signal,
 			ready: func(probe context.Context) bool {
 				return r.access(probe, pool) == nil && (r.Ready == nil || r.Ready(probe)) &&
 					(runner.Ready == nil || runner.Ready(probe))

@@ -21,17 +21,13 @@ var ErrConfig = pgapi.ErrConfig
 
 type Config struct {
 	pgapi.Config `yaml:",inline"`
-	Identity     struct {
-		identity.TrustSource `yaml:",inline"`
-		identity.Profile     `yaml:",inline"`
-	} `yaml:"Identity"`
+	Identity     identity.BearerConfig `yaml:"Identity"`
 }
 
 type Options struct {
 	Owner          string
 	ServiceName    string
 	Scope          string
-	PerRouteScopes bool
 	StartupTimeout time.Duration
 	Writes         []postgres.WriteBudget
 }
@@ -43,7 +39,7 @@ type Settings interface {
 
 func (c Config) base() Config { return c }
 
-type Mount[C Settings] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (Checks, error)
+type Mount[C Settings] func(*pgxpool.Pool, C, *proc.Scope) (API, error)
 
 type Prepare[C Settings] func(config C, life *proc.Scope) (Mount[C], error)
 
@@ -57,9 +53,7 @@ func MainPrepared[C Settings](opts Options, prepareBeforePool Prepare[C]) {
 
 func (opts Options) validate(c Config) error {
 	switch {
-	case opts.PerRouteScopes && opts.Scope != "":
-		return ErrConfig.Field("Scope", configerr.Conflict)
-	case !opts.PerRouteScopes && !identity.ValidScope(opts.Scope):
+	case opts.Scope != "" && !identity.ValidScope(opts.Scope):
 		return ErrConfig.Field("Scope", configerr.Invalid)
 	case !telemetry.ValidServiceName(opts.ServiceName):
 		return ErrConfig.Field("ServiceName", configerr.Invalid)
@@ -76,18 +70,11 @@ func (opts Options) validate(c Config) error {
 	if err := web.ValidateHTTPS(c.Server); err != nil {
 		return err
 	}
-	if err := c.Identity.TrustSource.Validate(); err != nil {
-		return err
-	}
-	if err := c.Identity.Profile.Validate(); err != nil {
-		return err
-	}
-
-	return nil
+	return c.Identity.Validate()
 }
 
 func (opts Options) authenticate(trust *identity.Trust, profile identity.Profile) (func(http.Handler) http.Handler, error) {
-	if opts.PerRouteScopes {
+	if opts.Scope == "" {
 		return identity.BearerForRoutes(trust, profile)
 	}
 	return identity.Bearer(trust, profile, opts.Scope)
@@ -143,19 +130,22 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 		}
 		return func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
 			mux := http.NewServeMux()
-			checks, err := mount(mux, pool, c, life)
+			api, err := mount(pool, c, life)
 			if err != nil {
 				return nil, err
 			}
-			if err := checks.Startup(startup); err != nil {
+			if err := identity.Protect(mux, api.Routes...); err != nil {
 				return nil, err
 			}
-			protected, err := checks.protect(startup, auth)
+			if err := api.Startup(startup); err != nil {
+				return nil, err
+			}
+			protected, err := api.protect(startup, auth)
 			if err != nil {
 				return nil, err
 			}
 			return web.NewWithAuth(startup, base.Server, mux, protected,
-				func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, tls, web.WithReady(checks.Ready))
+				func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, tls, web.WithReady(api.Ready))
 		}, nil
 	})
 }

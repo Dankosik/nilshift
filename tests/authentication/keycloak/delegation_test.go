@@ -149,10 +149,9 @@ func serveKCPortal(t *testing.T) {
 		},
 	}
 	cfg := bearerhttp.Config{
-		Trust:   identity.TrustSource{Issuer: os.Getenv("TEST_KC_ISSUER"), CAFile: filepath.Join(dir, "oidc-ca.pem")},
-		Server:  srvCfg,
-		TLS:     web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
-		Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"},
+		Server:   srvCfg,
+		TLS:      web.TLS{CertFile: filepath.Join(dir, "server.pem"), KeyFile: filepath.Join(dir, "server.key")},
+		Identity: identity.BearerConfig{TrustSource: identity.TrustSource{Issuer: os.Getenv("TEST_KC_ISSUER"), CAFile: filepath.Join(dir, "oidc-ca.pem")}, Profile: identity.Profile{ClientID: "booking-web", Audience: "booking-portal"}},
 	}
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

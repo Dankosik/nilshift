@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
@@ -26,6 +27,45 @@ func (args) Kind() string { return "test_work_v1" }
 type otherArgs struct{}
 
 func (otherArgs) Kind() string { return "test_other_work_v1" }
+
+func TestSharedPlanAndStopBudget(t *testing.T) {
+	pool := postgrestest.ClosedPool(t)
+	for _, tc := range []struct {
+		name      string
+		configure func(*jobs.Registry)
+		want      string
+	}{
+		{"plan_before_worker", func(r *jobs.Registry) {
+			jobs.DeclareKind[args](r, "work")
+		}, ""},
+		{"conflicting_stop", func(r *jobs.Registry) {
+			r.SetStopBudget(time.Second, 2*time.Second)
+			r.SetStopBudget(time.Second, 3*time.Second)
+		}, "stop_budget_conflict"},
+		{"same_stop", func(r *jobs.Registry) {
+			r.SetStopBudget(time.Second, 2*time.Second)
+			r.SetStopBudget(time.Second, 2*time.Second)
+		}, ""},
+		{"queue_capacity", func(r *jobs.Registry) {
+			jobs.Register(r, "work", 2, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
+		}, "queue_concurrency_conflict"},
+		{"incomplete", func(r *jobs.Registry) {
+			jobs.DeclareKind[otherArgs](r, "work")
+		}, "missing_queue_handler"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := jobs.NewRegistry()
+			tc.configure(r)
+			jobs.Register(r, "work", 1, river.WorkFunc(func(context.Context, *river.Job[args]) error { return nil }))
+			err := jobs.Run(t.Context(), pool, r)
+			if tc.want == "" {
+				assertRegistryPassedToStartup(t, err)
+			} else if !errors.Is(err, jobs.ErrRegistry) || jobs.StartupReason(err) != "job_registry_invalid reason="+tc.want {
+				t.Fatalf("unexpected startup result %v (%s)", err, jobs.StartupReason(err))
+			}
+		})
+	}
+}
 
 type argsWithAlias struct{}
 
@@ -159,7 +199,6 @@ func TestWorkerRejectsUnsupportedExtensionsAndNilWorkers(t *testing.T) {
 }
 
 func TestPeriodicRegistration(t *testing.T) {
-	pool := postgrestest.ClosedPool(t)
 	for _, tc := range []struct {
 		name      string
 		configure func(*jobs.Registry)
@@ -194,11 +233,9 @@ func TestPeriodicRegistration(t *testing.T) {
 			var r jobs.Registry
 			jobs.Register(&r, "work", 1, river.WorkFunc(func(context.Context, *river.Job[args]) error { return nil }))
 			tc.configure(&r)
-			err := jobs.Run(t.Context(), pool, &r)
-			if tc.valid {
-				assertRegistryPassedToStartup(t, err)
-			} else if !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("Run = %v, want ErrRegistry", err)
+			err := r.Validate()
+			if tc.valid && err != nil || !tc.valid && !errors.Is(err, jobs.ErrRegistry) {
+				t.Fatalf("periodic registry valid=%t, got %v", tc.valid, err)
 			}
 		})
 	}
@@ -340,7 +377,6 @@ type alternateArgs struct{}
 func (alternateArgs) Kind() string { return "test_work_v1" }
 
 func TestKnownKindsMatchQueueAndDecoderBeforeDatabaseAccess(t *testing.T) {
-	pool := postgrestest.ClosedPool(t)
 	for _, tc := range []struct {
 		name     string
 		complete func(*jobs.Registry)
@@ -365,11 +401,76 @@ func TestKnownKindsMatchQueueAndDecoderBeforeDatabaseAccess(t *testing.T) {
 			r := jobs.NewRegistry()
 			jobs.Register(r, "work", 1, river.WorkFunc(func(context.Context, *river.Job[args]) error { return nil }))
 			tc.complete(r)
-			err := jobs.Run(t.Context(), pool, r)
-			if tc.valid {
-				assertRegistryPassedToStartup(t, err)
-			} else if !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("registry returned %v", err)
+			err := r.Validate()
+			if tc.valid && err != nil || !tc.valid && !errors.Is(err, jobs.ErrRegistry) {
+				t.Fatalf("registry valid=%t, got %v", tc.valid, err)
+			}
+		})
+	}
+}
+
+type routedArgs struct{}
+
+func (routedArgs) Kind() string                 { return "test_routed_v1" }
+func (routedArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: "routed"} }
+
+type remoteRoutedArgs struct{}
+
+func (remoteRoutedArgs) Kind() string                 { return "test_remote_routed_v1" }
+func (remoteRoutedArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{Queue: "remote"} }
+
+type unroutedArgs struct{}
+
+func (unroutedArgs) Kind() string                 { return "test_unrouted_v1" }
+func (unroutedArgs) InsertOpts() river.InsertOpts { return river.InsertOpts{} }
+
+func TestRoutedRegistrationLocalWorkerAndValidateReuse(t *testing.T) {
+	pool := new(pgxpool.Pool)
+	apply := func(context.Context, pgx.Tx, routedArgs) error { return nil }
+	confirm := func(context.Context, pgx.Tx, routedArgs) (bool, error) { return true, nil }
+
+	var nilReg *jobs.Registry
+	jobs.RegisterLocal(nilReg, pool, 1, apply, confirm)
+	if err := nilReg.Validate(); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("nil Validate = %v, want ErrRegistry", err)
+	}
+
+	r := jobs.NewRegistry()
+	jobs.Periodic[routedArgs](r, time.Minute)
+	jobs.Declare[remoteRoutedArgs](r)
+	jobs.RegisterLocal(r, pool, 2, apply, confirm)
+	for range 2 {
+		if err := r.Validate(); err != nil {
+			t.Fatalf("routed plan Validate = %v", err)
+		}
+	}
+	if scope := jobs.CompletedScopeFor[routedArgs](); scope != (jobs.CompletedScope{Queue: "routed", Kind: "test_routed_v1"}) {
+		t.Fatalf("CompletedScopeFor = %+v", scope)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		configure func(*jobs.Registry)
+		want      string
+	}{
+		{"nil_pool", func(r *jobs.Registry) { jobs.RegisterLocal(r, nil, 1, apply, confirm) }, "invalid_local_worker"},
+		{"nil_apply", func(r *jobs.Registry) { jobs.RegisterLocal[routedArgs](r, pool, 1, nil, confirm) }, "invalid_local_worker"},
+		{"nil_confirm", func(r *jobs.Registry) { jobs.RegisterLocal[routedArgs](r, pool, 1, apply, nil) }, "invalid_local_worker"},
+		{"missing_routed_queue", func(r *jobs.Registry) {
+			jobs.RegisterWorker(r, 1, river.WorkFunc(func(context.Context, *river.Job[unroutedArgs]) error { return nil }))
+		}, "missing_queue"},
+		{"first_error_preserved", func(r *jobs.Registry) {
+			r.SetStopBudget(time.Second, 2*time.Second)
+			r.SetStopBudget(time.Second, 3*time.Second)
+			jobs.Register[args](r, "work", 1, nil)
+		}, "stop_budget_conflict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := jobs.NewRegistry()
+			tc.configure(reg)
+			err := reg.Validate()
+			if !errors.Is(err, jobs.ErrRegistry) || jobs.StartupReason(err) != "job_registry_invalid reason="+tc.want {
+				t.Fatalf("Validate = %v (%s), want reason=%s", err, jobs.StartupReason(err), tc.want)
 			}
 		})
 	}

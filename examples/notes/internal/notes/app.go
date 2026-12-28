@@ -2,7 +2,6 @@ package notes
 
 import (
 	"context"
-	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,13 +24,14 @@ func Options() bearerapi.Options {
 	}
 }
 
-func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c bearerapi.Config, _ *proc.Scope) (bearerapi.Checks, error) {
+func Mount(pool *pgxpool.Pool, c bearerapi.Config, _ *proc.Scope) (bearerapi.API, error) {
 	s := server{notes: Notes{DB: pool}, maxBytes: c.MaxBytes, reads: policy(scopeRead), writes: policy(scopeRead, "notes.write")}
-	web.MustProtect(mux, api.Register(&s), map[string]web.RoutePolicy{
+	routes := web.Routes{Register: api.Register(&s), Policies: map[string]web.RoutePolicy{
 		api.OperationGetNote:    s.reads.Route(),
 		api.OperationRenameNote: s.writes.Route(),
-	})
-	return bearerapi.Checks{
+	}}
+	return bearerapi.API{
+		Routes: []web.Routes{routes},
 		Schema: func(ctx context.Context) error { return postgres.CheckAccess(ctx, pool, schema.VerifySQL) },
 		Access: s.notes.Check,
 	}, nil
