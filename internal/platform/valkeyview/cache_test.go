@@ -21,6 +21,7 @@ import (
 
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/sharedread"
 	"example.com/backend/internal/platform/valkeyview"
 )
@@ -306,15 +307,20 @@ func TestCodecPanic(t *testing.T) {
 func TestLookupLeavesTimeForSource(t *testing.T) {
 	f := setup(t)
 	p := projection()
+	want := configerr.Detail{Component: "valkeyview", Field: "Get", Reason: "conflict"}
 	for _, timeout := range []time.Duration{80 * time.Millisecond, 120 * time.Millisecond} {
 		p.LoadTimeout = timeout
 		v, err := sharedread.New(f.source, p, valkeyview.JSON[card](f.client, time.Second))
-		if v != nil || !errors.Is(err, sharedread.ErrConfig) {
+		if detail, ok := configerr.Details(err); v != nil || !ok || detail != want || !errors.Is(err, sharedread.ErrConfig) {
 			t.Fatalf("load budget %s leaves no time for source: %v", timeout, err)
 		}
 	}
 	if _, err := sharedread.New(f.source, p, valkeyview.JSON[card](nil, 0)); err != nil {
 		t.Fatal(err)
+	}
+	p.LoadTimeout = 121 * time.Millisecond
+	if _, err := sharedread.New(f.source, p, valkeyview.JSON[card](f.client, time.Second)); err != nil {
+		t.Fatalf("load budget above lookup timeout rejected: %v", err)
 	}
 }
 

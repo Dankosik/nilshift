@@ -25,7 +25,7 @@ func Key(parts ...string) string {
 	return key.String()
 }
 
-type Projection[K, V any] struct {
+type Projection[K comparable, V any] struct {
 	Name              string
 	Participants      int
 	LoadTimeout       time.Duration
