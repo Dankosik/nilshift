@@ -31,7 +31,6 @@ import (
 	"example.com/backend/examples/inventory/events/subscriber"
 	"example.com/backend/examples/inventory/internal/stock"
 	v1 "example.com/backend/examples/payments/events/gen/events/payments/v1"
-	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/maintenance"
 	"example.com/backend/internal/platform/event"
@@ -120,7 +119,8 @@ func (g *sagaGateway) Charge(_ context.Context, req payworker.ChargeRequest) (pa
 	return res, nil
 }
 
-func (g *sagaGateway) Status(_ context.Context, key string) (payworker.ChargeResult, bool, error) {
+func (g *sagaGateway) Status(_ context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+	key := q.PaymentID
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.statuses[key]++
@@ -329,7 +329,7 @@ func newSagaEnv(t *testing.T) *sagaEnv {
 func (e *sagaEnv) startPaymentsWorker(t *testing.T, parent context.Context) func() {
 	t.Helper()
 	runCtx, cancel := context.WithCancel(parent)
-	r, err := jobregistry.PaymentWorker(runCtx, e.payWorkerPool, 2, e.gw)
+	r, err := outcome.Settlement().Register(runCtx, e.payWorkerPool, 2, e.gw)
 	if err != nil {
 		cancel()
 		t.Fatal(err)

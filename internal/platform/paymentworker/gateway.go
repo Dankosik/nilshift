@@ -42,9 +42,15 @@ type ChargeResult struct {
 	PollAfter        time.Duration
 }
 
+type Inquiry struct {
+	PaymentID   string
+	AmountMinor int64
+	Currency    string
+}
+
 type Gateway interface {
 	Charge(ctx context.Context, req ChargeRequest) (ChargeResult, error)
-	Status(ctx context.Context, paymentID string) (res ChargeResult, found bool, err error)
+	Status(ctx context.Context, expected Inquiry) (res ChargeResult, found bool, err error)
 }
 
 func ValidProviderName(name string) bool {

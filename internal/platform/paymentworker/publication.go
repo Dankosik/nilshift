@@ -12,6 +12,7 @@ import (
 	"example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/paymentstate"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -26,6 +27,10 @@ func LocalSettlement() SettlementPlan {
 
 func EventsSettlement(publication Publication) SettlementPlan {
 	return SettlementPlan{publication: &publication}
+}
+
+func (plan SettlementPlan) valid() bool {
+	return plan.publication == nil || (outbox.ValidStream(plan.publication.Stream) && plan.publication.Encode != nil)
 }
 
 func (plan SettlementPlan) CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
@@ -141,8 +146,11 @@ func verifyPublicationTx(ctx context.Context, tx pgx.Tx, eventID string) error {
 }
 
 func PublicationFact(ctx context.Context, pool *pgxpool.Pool, pub outbox.Publication) (Outcome, error) {
-	if pool == nil || !strict.ValidUUID(pub.ID) {
+	if !strict.ValidUUID(pub.ID) {
 		return Outcome{}, outbox.ErrInvalid
+	}
+	if pool == nil {
+		return Outcome{}, postgres.ErrTarget
 	}
 	var o Outcome
 	var recordedJobID int64

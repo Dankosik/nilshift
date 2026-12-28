@@ -44,7 +44,7 @@ func (g rentalGateway) Charge(ctx context.Context, req payworker.ChargeRequest) 
 	}
 }
 
-func (rentalGateway) Status(context.Context, string) (payworker.ChargeResult, bool, error) {
+func (rentalGateway) Status(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error) {
 	return payworker.ChargeResult{Status: payworker.StatusInsufficient}, true, nil
 }
 
@@ -90,13 +90,13 @@ func exerciseRental(t *testing.T, events bool) {
 	GRANT INSERT ON app.rental_ready TO payments_worker`)
 	check(t, err)
 	failedHook := make(chan struct{})
-	profile := payworker.Profile{Provider: gateway}
+	plan := payworker.LocalSettlement()
 	publications := 0
 	if events {
 		publications = 1
-		profile.Settlement = payworker.EventsSettlement(publication)
+		plan = payworker.EventsSettlement(publication)
 	}
-	profile.Settlement.AfterSettlementRecordedTx = func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
+	plan.AfterSettlementRecordedTx = func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
 		if o.Status != payworker.StatusSucceeded {
 			return nil
 		}
@@ -109,7 +109,7 @@ func exerciseRental(t *testing.T, events bool) {
 		}
 		return nil
 	}
-	r, err := payworker.Register(ctx, worker, 2, profile)
+	r, err := plan.Register(ctx, worker, 2, gateway)
 	check(t, err)
 	start := func(reg *jobs.Registry) func() {
 		run, cancel := context.WithCancel(ctx)
@@ -178,7 +178,7 @@ func exerciseRental(t *testing.T, events bool) {
 		return
 	}
 	stop()
-	next, err := payworker.EventsWorker(ctx, worker, 1, gateway, publication)
+	next, err := plan.Register(ctx, worker, 1, gateway)
 	check(t, err)
 	stopNext := start(next)
 	defer stopNext()

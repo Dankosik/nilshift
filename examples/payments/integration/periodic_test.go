@@ -12,13 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/examples/payments/events/jobregistry"
-	payrelay "example.com/backend/examples/payments/events/worker"
+	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/demo"
 	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
+	"example.com/backend/internal/platform/paymentrelay"
 	payments "example.com/backend/internal/platform/paymentschema"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/broker"
@@ -71,8 +71,8 @@ func TestPeriodicMaintenanceAcrossPaymentLeaders(t *testing.T) {
 	publisher, err := jetstream.Open(ctx, broker.StartPayments(t).Config(broker.Publisher))
 	check(t, err)
 	t.Cleanup(publisher.Conn.Close)
-	relay := payrelay.Relay().Registry(pool, broker.Publish(publisher))
-	worker, err := jobregistry.PaymentWorker(ctx, pool, 1, demo.Gateway{})
+	relay := paymentrelay.Runner(outcome.Publication()).Registry(pool, broker.Publish(publisher))
+	worker, err := outcome.Settlement().Register(ctx, pool, 1, demo.Gateway{})
 	check(t, err)
 	stopPayment := start(worker, `SELECT EXISTS (SELECT FROM app.river_job WHERE kind='payment_reconcile_v1' AND state='completed')
 		AND EXISTS (SELECT FROM app.river_job WHERE kind='publish_event')`)

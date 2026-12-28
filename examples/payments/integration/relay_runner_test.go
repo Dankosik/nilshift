@@ -29,13 +29,13 @@ import (
 	inventoryevents "example.com/backend/examples/inventory/events"
 	"example.com/backend/examples/inventory/events/subscriber"
 	"example.com/backend/examples/payments/events/outcome"
-	payrelay "example.com/backend/examples/payments/events/worker"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
 	jobenqueue "example.com/backend/internal/platform/jobs/enqueue"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
+	"example.com/backend/internal/platform/paymentrelay"
 	payments "example.com/backend/internal/platform/paymentschema"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres/migrate"
@@ -252,7 +252,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 				Postgres:  cluster.Config("payments_worker"),
 				JetStream: brk.Config(broker.Publisher),
 			}
-			if err := payrelay.Relay().Command("").Run(subCtx, downCfg); !errors.Is(err, jetstream.ErrUnavailable) {
+			if err := paymentrelay.Runner(outcome.Publication()).Command("").Run(subCtx, downCfg); !errors.Is(err, jetstream.ErrUnavailable) {
 				t.Fatalf("Run during broker outage = %v, want jetstream.ErrUnavailable", err)
 			}
 			var untouched bool
@@ -268,7 +268,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 				JetStream: brk.Config(broker.Publisher),
 			}
 			relayDone, relayErr, stopRelay := startBackground(t, subCtx, func(runCtx context.Context) error {
-				return payrelay.Relay().Command("").Run(runCtx, runCfg)
+				return paymentrelay.Runner(outcome.Publication()).Command("").Run(runCtx, runCfg)
 			})
 			awaitSQLOrDone(t, subCtx, payAdmin, relayDone, relayErr, 20*time.Second, 25*time.Millisecond,
 				`SELECT state='completed' AND metadata->'publication'->>'stream'='PAYMENTS' FROM app.river_job WHERE id=$1`, jobID)
@@ -299,7 +299,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 			var sends atomic.Int32
 			var payloadMismatch atomic.Bool
 			relayDone, relayErr, stopRelay := startBackground(t, subCtx, func(runCtx context.Context) error {
-				return broker.RunRelay(runCtx, payWorkerPool, payrelay.Relay(), nil, func(workCtx context.Context, dst string, m *nats.Msg) (*js.PubAck, error) {
+				return broker.RunRelay(runCtx, payWorkerPool, paymentrelay.Runner(outcome.Publication()), nil, func(workCtx context.Context, dst string, m *nats.Msg) (*js.PubAck, error) {
 					if dst != original.Stream || m.Subject != wantMsg.Subject || m.Header.Get(js.MsgIDHeader) != eventID || !bytes.Equal(m.Data, wantMsg.Data) {
 						payloadMismatch.Store(true)
 						return nil, outbox.ErrInvalid
@@ -382,7 +382,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 			var firstSeq uint64
 			firstCtx, interruptFirst := context.WithCancel(subCtx)
 			defer interruptFirst()
-			check(t, broker.RunRelay(firstCtx, payWorkerPool, payrelay.Relay(), nil, func(workCtx context.Context, dst string, m *nats.Msg) (*js.PubAck, error) {
+			check(t, broker.RunRelay(firstCtx, payWorkerPool, paymentrelay.Runner(outcome.Publication()), nil, func(workCtx context.Context, dst string, m *nats.Msg) (*js.PubAck, error) {
 				ack, err := broker.Publish(pubClient)(workCtx, dst, m)
 				if err != nil {
 					return nil, err
@@ -430,7 +430,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 				JetStream: brk.Config(broker.Publisher),
 			}
 			relayDone, relayErr, stopRelay := startBackground(t, subCtx, func(runCtx context.Context) error {
-				return payrelay.Relay().Command("").Run(runCtx, runCfg)
+				return paymentrelay.Runner(outcome.Publication()).Command("").Run(runCtx, runCfg)
 			})
 			awaitSQLOrDone(t, subCtx, payAdmin, relayDone, relayErr, 20*time.Second, 25*time.Millisecond,
 				`SELECT state='completed' AND (metadata->'publication'->>'sequence')::bigint > $2
@@ -500,7 +500,7 @@ func TestPaymentsRelayLifecycleAndRecovery(t *testing.T) {
 }
 
 func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
-	for owner, runner := range map[string]relay.Setup{"payments": payrelay.Relay(), "paystripe": striperelay.Runner(outcome.Publication())} {
+	for owner, runner := range map[string]relay.Setup{"payments": paymentrelay.Runner(outcome.Publication()), "paystripe": striperelay.Runner(outcome.Publication())} {
 		t.Run(owner, func(t *testing.T) {
 			ctx := t.Context()
 			cluster := pgtest.Start(t)
@@ -588,7 +588,10 @@ func TestPublishOnlyBoundPaymentFacts(t *testing.T) {
 			digest := sha256.Sum256(pub.Data)
 			_, err = admin.Exec(ctx, `UPDATE app.payment_publications SET binding_digest=$1`, digest[:])
 			check(t, err)
-			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET provider_charge_id='another'`)
+			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET decided_at=decided_at + interval '1 second'`)
+			check(t, err)
+			attempt(jobID, pub, relay.ErrMismatch)
+			_, err = admin.Exec(ctx, `UPDATE app.payment_facts SET decided_at=decided_at - interval '1 second', provider_charge_id='another'`)
 			check(t, err)
 			attempt(jobID, pub, relay.ErrMismatch)
 			_, err = admin.Exec(ctx, `DELETE FROM app.payment_publications`)

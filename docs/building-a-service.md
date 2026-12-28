@@ -466,15 +466,31 @@ When evidence is still pending, the product can save progress or a hold and requ
 
 Give the business fact its own unique key because different notifications can prove the same result. Keep jobs free of provider payloads. For a short local effect with no network calls, the product can use the body reader and verifier directly and commit its own receipt and effect in one transaction.
 
+### Accept and settle a payment
+
+The standard payment assembly covers one payment per reservation in a dedicated payments database where the provider can identify an operation by a stable payment reference. Products that need another charge on the same reservation after a confirmed decline, recurring subscriptions, partial payments or refunds need a different obligation model.
+
+Choose one settlement topology per database before release:
+
+* **Local settlement** commits the terminal payment fact and any same-database product consequence together.
+* **Event settlement** commits the fact, its publication binding and the publication job together. Supply the event publication contract to the payment relay for that profile so the relay verifies each publication against the recorded fact and maintains the reconciliation schedule whenever it becomes the River leader.
+
+Accept payments through the payment producer so startup checks verify the table shape, receipt key and reservation uniqueness before traffic arrives. For Stripe, bind the producer to the approved account at startup and include its access check in readiness. Keep payment tokens and dispatch deadlines out of stored receipts. Enforce caller authorization before input validation and before comparing a replayed intent. Authorize the payable reservation, recheck ownership and price and compute the dispatch deadline inside the winning transaction; on replay, recheck current access while preserving the original token and deadline. Uniqueness of a reservation alone cannot recover a lost response.
+
+Define one settlement plan in the product and reuse it across the executor, reconciliation and signed notification processes. Attach any same-database business consequence to the recording of a new terminal fact on that shared plan so direct replies, polling, periodic or targeted reconciliation and signed notifications apply it once alongside the payment fact. An error rolls back both changes and any publication. Keep network calls out of that transaction and record external follow-ups in PostgreSQL instead.
+
+Use the generic executor for providers that look up status by payment reference. Once dispatch is authorized, retries only request status, and status inquiries carry the expected payment identity, amount and currency so the adapter can verify terms without querying the database. A lost response or empty lookup leaves the reservation held. Use a provider-specific executor when authorization needs multiple stages, and use the [Stripe profile](operations/stripe-test.md) only in test mode.
+
+Keep four caller and operator actions distinct:
+
+| Need | Action |
+| --- | --- |
+| Lost the acceptance reply | Repeat the original idempotent command with the same key and intent |
+| Check whether the payment settled | Read the owner payment state without exposing internal provider evidence |
+| Provider recovered after an outage or uncertain result | Request targeted reconciliation for that specific payment identifier; never start a second charge |
+| Downstream consumer missed confirmation | Recover the original immutable publication with its event identity |
+
 ### Call a provider
-
-For one payment per reservation, supply the authoritative amount, currency, reservation, deadline and payment token. A missing token rejects the command before acceptance. The platform records the terminal fact and any required publication together. Add the product consequence to that transaction when it shares the database.
-
-Use the generic executor for a provider that can look up an operation by its stable payment reference. Once dispatch is authorized, retries only request status. A lost response or empty lookup leaves the reservation held. Use a provider-specific executor when authorization needs multiple stages. Keep one settlement decision across replies, inquiries and signed notifications. Use the [Stripe profile](operations/stripe-test.md) only in test mode.
-
-For Stripe, bind the payment producer to the approved account at startup and include its access check in readiness. Prepare the payment ID with the response for the idempotent command. In the winning transaction, recheck ownership and price and pass that same ID to the producer. A retry of the original request recovers the saved acceptance. Use the owner-scoped payment read for current status. Uniqueness of a reservation alone cannot recover a lost response.
-
-Define one settlement plan in the product and reuse it in the executor, reconciliation and notification processes. For a reservation in the same database, attach the local change to the recording of a new terminal fact. An error rolls back both changes and any publication. Keep network calls outside this transaction. For another service, supply the event contract and use the payment relay for that profile. The product checks what the event means for the reservation.
 
 For mail, decide whether acceptance by the provider is sufficient. [Tracking delivery to an individual recipient](operations/resend-delivery.md) ties the authorized attempt to a provider message using the send response or a matching signed event. Only the delivery event proves arrival at the recipient’s mail server. Keep permission to accept notifications separate from the ability to send. Reconcile outstanding evidence before retrying or declaring delivery.
 

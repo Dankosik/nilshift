@@ -1,11 +1,14 @@
 package svc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -13,6 +16,7 @@ import (
 	"example.com/backend/examples/payments/internal/svc"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service"
 )
 
 func TestStartRequestOmitsPaymentTokenFromLogs(t *testing.T) {
@@ -38,6 +42,9 @@ func TestCheckAccessPreservesContextErrors(t *testing.T) {
 		t.Fatalf("zero Service.CheckAccess = %v, want ErrDependencyUnavailable", err)
 	}
 	zeroProducer := &svc.Service{Pool: &pgxpool.Pool{}, Payments: &payenqueue.Producer{}}
+	if err := zeroProducer.CheckSchema(t.Context()); !errors.Is(err, svc.ErrDependencyUnavailable) {
+		t.Fatalf("zero Producer CheckSchema = %v, want ErrDependencyUnavailable", err)
+	}
 	if err := zeroProducer.CheckAccess(t.Context()); !errors.Is(err, svc.ErrDependencyUnavailable) {
 		t.Fatalf("zero Producer CheckAccess = %v, want ErrDependencyUnavailable", err)
 	}
@@ -51,6 +58,17 @@ func TestCheckAccessPreservesContextErrors(t *testing.T) {
 		PaymentToken:  "tok_synth_ok",
 	}); !errors.Is(err, svc.ErrDependencyUnavailable) {
 		t.Fatalf("zero Producer StartPayment = %v, want ErrDependencyUnavailable", err)
+	}
+	if _, _, err := (*svc.Service)(nil).StartPayment(t.Context(), svc.Actor{}, "", svc.StartRequest{PayBySeconds: -1}); !errors.Is(err, svc.ErrDependencyUnavailable) {
+		t.Fatalf("nil Service.StartPayment = %v, want ErrDependencyUnavailable", err)
+	}
+	for _, badActor := range []svc.Actor{
+		{TenantID: "bad", PrincipalID: uuid.NewV7().String()},
+		{TenantID: uuid.NewV7().String(), PrincipalID: "bad"},
+	} {
+		if _, _, err := (&svc.Service{}).StartPayment(t.Context(), badActor, "bad", svc.StartRequest{PayBySeconds: -1}); !errors.Is(err, svc.ErrForbidden) {
+			t.Fatalf("StartPayment(%+v, bad pay_by) = %v, want ErrForbidden", badActor, err)
+		}
 	}
 
 	cfg, err := pgxpool.ParseConfig("postgres://payments_app@127.0.0.1:1/payments")
@@ -113,4 +131,39 @@ func TestCheckAccessPreservesContextErrors(t *testing.T) {
 			t.Fatalf("canceled profile check = %v, want context.Canceled", err)
 		}
 	})
+}
+
+func TestStartPaymentObservesPayByAndUnavailableZeroService(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(service.NewLogger(&logs))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	actor := svc.Actor{TenantID: uuid.NewV7().String(), PrincipalID: uuid.NewV7().String()}
+	key := uuid.NewV7().String()
+	validReq := svc.StartRequest{
+		ReservationID: uuid.NewV7().String(),
+		OrderID:       uuid.NewV7().String(),
+		AmountMinor:   1500,
+		Currency:      "USD",
+		PaymentToken:  "tok_synth_ok",
+	}
+	for _, badSeconds := range []int64{-1, 86401} {
+		logs.Reset()
+		req := validReq
+		req.PayBySeconds = badSeconds
+		if _, _, err := (&svc.Service{}).StartPayment(t.Context(), actor, key, req); !errors.Is(err, svc.ErrInvalid) {
+			t.Fatalf("StartPayment(pay_by=%d) = %v, want ErrInvalid", badSeconds, err)
+		}
+		if !strings.Contains(logs.String(), `"msg":"payment start"`) || !strings.Contains(logs.String(), `"op_outcome":"failed"`) {
+			t.Fatalf("missing observed failure log for pay_by=%d: %s", badSeconds, logs.String())
+		}
+	}
+	logs.Reset()
+	if _, _, err := (&svc.Service{}).StartPayment(t.Context(), actor, key, validReq); !errors.Is(err, svc.ErrDependencyUnavailable) {
+		t.Fatalf("zero Service.StartPayment(valid) = %v, want ErrDependencyUnavailable", err)
+	}
+	if !strings.Contains(logs.String(), `"msg":"payment start"`) || !strings.Contains(logs.String(), `"op_outcome":"unavailable"`) {
+		t.Fatalf("missing observed unavailable log for zero Service: %s", logs.String())
+	}
 }

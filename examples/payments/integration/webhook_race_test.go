@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -15,7 +16,6 @@ import (
 
 	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/internal/platform/jobs"
-	"example.com/backend/internal/platform/jobs/enqueue"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payworker "example.com/backend/internal/platform/paymentworker"
 	"example.com/backend/internal/platform/postgres"
@@ -96,18 +96,17 @@ func TestStripeReconciliationRechecksBinding(t *testing.T) {
 	transport, started, resume := heldInquiry(t)
 	f.reconcile(t, payworker.LocalSettlement(), transport)
 	id := f.payment(t, "pi_order")
-	client, err := enqueue.NewInserter()
-	check(t, err)
 	var jobID int64
 	check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
-		res, err := client.InsertTx(ctx, tx, payenqueue.ReconcileArgs{PaymentID: id}, nil)
-		if err == nil {
-			jobID = res.Job.ID
+		if _, err := payenqueue.RequestReconciliationTx(ctx, tx, ""); !errors.Is(err, payenqueue.ErrInvalid) {
+			return errors.New("empty payment ID scheduled a scan")
 		}
+		var err error
+		jobID, err = payenqueue.RequestReconciliationTx(ctx, tx, id)
 		return err
 	}))
 	started()
-	_, err = f.db.Exec(ctx, "UPDATE app.stripe_intents SET intent_id='pi_repaired' WHERE payment_id=$1", id)
+	_, err := f.db.Exec(ctx, "UPDATE app.stripe_intents SET intent_id='pi_repaired' WHERE payment_id=$1", id)
 	check(t, err)
 	resume()
 	pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond, "SELECT finalized_at IS NOT NULL FROM app.river_job WHERE id=$1", jobID)
@@ -138,10 +137,17 @@ func TestStripeNoticeSettlement(t *testing.T) {
 					f.reset(t)
 					incoming, started, release := heldInquiry(t)
 					background, checking, finish := heldInquiry(t)
-					f.serve(t, publish, incoming)
-					f.reconcile(t, publish, background)
-					client, err := enqueue.NewInserter()
+					_, err := f.db.Exec(ctx, `CREATE TABLE IF NOT EXISTS app.pickups (
+						event_id uuid PRIMARY KEY REFERENCES app.payment_facts(event_id), reservation_id uuid NOT NULL);
+						GRANT INSERT ON app.pickups TO paystripe_worker`)
 					check(t, err)
+					plan := publish
+					plan.AfterSettlementRecordedTx = func(ctx context.Context, tx pgx.Tx, o payworker.Outcome) error {
+						_, err := tx.Exec(ctx, "INSERT INTO app.pickups VALUES ($1,$2)", o.EventID, o.ReservationID)
+						return err
+					}
+					f.serve(t, plan, incoming)
+					f.reconcile(t, plan, background)
 					id := f.payment(t, "pi_order")
 					_, err = f.db.Exec(ctx, `UPDATE app.payments SET status='processing',provider_name='stripe',provider_charge_id='ch_full',
 						poll_until=now()+interval '1 minute' WHERE payment_id=$1`, id)
@@ -152,12 +158,9 @@ func TestStripeNoticeSettlement(t *testing.T) {
 					check(t, f.db.QueryRow(ctx, `SELECT j.id FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
 						WHERE e.state='pending' AND j.kind='webhook_v1' AND j.attempt<=1`).Scan(&jobID))
 					check(t, postgres.Transact(ctx, f.worker, func(tx pgx.Tx) error {
-						res, err := client.InsertTx(ctx, tx, payenqueue.ReconcileArgs{PaymentID: id}, nil)
-						if err != nil {
-							return err
-						}
-						reconcileID = res.Job.ID
-						return nil
+						var err error
+						reconcileID, err = payenqueue.RequestReconciliationTx(ctx, tx, id)
+						return err
 					}))
 					started()
 					checking()
@@ -182,6 +185,7 @@ func TestStripeNoticeSettlement(t *testing.T) {
 						FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id)
 						AND (SELECT count(*)=2 FROM app.river_job WHERE kind='webhook_v1')
 						AND (SELECT count(*)=$4 FROM app.river_job WHERE queue='publish')
+						AND EXISTS(SELECT FROM app.pickups WHERE event_id=fact.event_id AND reservation_id=p.reservation_id)
 						AND (SELECT count(*)=1 FROM app.payment_facts) AND p.dispatch_count=1 AND p.river_job_id=12345
 						AND p.status='succeeded' AND fact.evidence_source='provider_inquiry' AND fact.provider_charge_id='ch_full'
 						FROM app.payments p JOIN app.payment_facts fact USING(payment_id) WHERE p.payment_id=$1`, id, jobID, expected, map[bool]int{false: 0, true: 1}[events]).Scan(&valid))

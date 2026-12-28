@@ -25,21 +25,8 @@ func ResolveMaxWorkers(configured int) (int, error) {
 	return cmp.Or(configured, defaultMaxWorkers), nil
 }
 
-type Profile struct {
-	Provider   Gateway
-	Settlement SettlementPlan
-}
-
-func LocalWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*jobs.Registry, error) {
-	return Register(ctx, pool, maxWorkers, Profile{Provider: gateway})
-}
-
-func EventsWorker(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway, publication Publication) (*jobs.Registry, error) {
-	return Register(ctx, pool, maxWorkers, Profile{Provider: gateway, Settlement: EventsSettlement(publication)})
-}
-
-func Register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile) (*jobs.Registry, error) {
-	if maxWorkers < 1 || p.Provider == nil {
+func (plan SettlementPlan) Register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, gateway Gateway) (*jobs.Registry, error) {
+	if maxWorkers < 1 || gateway == nil || !plan.valid() {
 		return nil, jobs.ErrRegistry
 	}
 	if pool == nil {
@@ -48,22 +35,22 @@ func Register(ctx context.Context, pool *pgxpool.Pool, maxWorkers int, p Profile
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	settle, err := p.Settlement.Recorder()
+	settle, err := plan.Recorder()
 	if err != nil {
 		return nil, err
 	}
-	worker := &Worker{Pool: pool, Gateway: p.Provider, Recorder: settle}
+	worker := &Worker{Pool: pool, Gateway: gateway, Recorder: settle}
 	r := jobs.NewRegistry()
 	r.Require(func(ctx context.Context) error {
 		if err := jobs.CheckAccessFor(ctx, pool, "payments_database", "SELECT current_database()='"+paymentstate.Owner+"'"); err != nil {
 			return err
 		}
-		return p.Settlement.CheckAccess(ctx, pool)
+		return plan.CheckAccess(ctx, pool)
 	})
 	r.SetStopBudget(6*time.Second, 8*time.Second)
 	jobs.RegisterWorker(r, maxWorkers, worker)
 	jobs.RegisterWorker(r, maxWorkers, river.WorkFunc(worker.settlement().reconcile))
-	p.Settlement.DeclareJobs(r)
+	plan.DeclareJobs(r)
 	return DeclareJobsAndScheduleReconciliation(r), nil
 }
 

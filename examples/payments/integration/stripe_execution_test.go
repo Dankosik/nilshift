@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/examples/payments/events/jobregistry"
 	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/demo"
 	"example.com/backend/examples/payments/internal/svc"
@@ -290,9 +289,9 @@ func verifySeparateDatabase(t *testing.T, c *pgtest.Cluster, spec payenqueue.Spe
 
 func checkDemoAdmission(t *testing.T, pool *pgxpool.Pool, mode string, allowed bool) {
 	t.Helper()
-	assemble := payworker.LocalWorker
+	assemble := payworker.LocalSettlement().Register
 	if mode == "events" {
-		assemble = jobregistry.PaymentWorker
+		assemble = outcome.Settlement().Register
 	}
 	registry, err := assemble(t.Context(), pool, 1, demo.Gateway{})
 	check(t, err)

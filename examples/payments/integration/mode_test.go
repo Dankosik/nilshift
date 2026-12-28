@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/demo"
 	"example.com/backend/examples/payments/internal/svc"
@@ -217,9 +217,9 @@ func verifyMismatchedWorker(t *testing.T, pool *pgxpool.Pool, mode, id string) {
 		return demo.Gateway{}.Charge(t.Context(), req)
 	}
 	gw.statusFn = demo.Gateway{}.Status
-	wrong := jobregistry.PaymentWorker
+	wrong := outcome.Settlement().Register
 	if mode == "events" {
-		wrong = payworker.LocalWorker
+		wrong = payworker.LocalSettlement().Register
 	}
 	mismatch, err := wrong(t.Context(), pool, 1, gw)
 	check(t, err)
@@ -260,14 +260,14 @@ func verifyWorkerRecovery(t *testing.T, db *pgx.Conn, appPool, pool *pgxpool.Poo
 		}
 		return demo.Gateway{}.Charge(ctx, req)
 	}
-	gw.statusFn = func(_ context.Context, key string) (payworker.ChargeResult, bool, error) {
+	gw.statusFn = func(_ context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
 		return payworker.ChargeResult{
-			Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_" + key,
-		}, key == id, nil
+			Status: payworker.StatusSucceeded, ProviderName: "stub", ProviderChargeID: "ref_" + q.PaymentID,
+		}, q.PaymentID == id, nil
 	}
-	matching := payworker.LocalWorker
+	matching := payworker.LocalSettlement().Register
 	if mode == "events" {
-		matching = jobregistry.PaymentWorker
+		matching = outcome.Settlement().Register
 	}
 	r, err := matching(ctx, pool, 1, gw)
 	check(t, err)

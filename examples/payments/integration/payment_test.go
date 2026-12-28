@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"example.com/backend/examples/payments/events/jobregistry"
+	"example.com/backend/examples/payments/events/outcome"
 	"example.com/backend/examples/payments/internal/api"
 	"example.com/backend/examples/payments/internal/app"
 	"example.com/backend/examples/payments/internal/svc"
@@ -40,7 +40,7 @@ import (
 type stubGateway struct {
 	mu          sync.Mutex
 	chargeFn    func(payworker.ChargeRequest) (payworker.ChargeResult, error)
-	statusFn    func(context.Context, string) (payworker.ChargeResult, bool, error)
+	statusFn    func(context.Context, payworker.Inquiry) (payworker.ChargeResult, bool, error)
 	chargeCalls map[string]int
 	statusCalls map[string]int
 }
@@ -60,12 +60,12 @@ func (g *stubGateway) Charge(_ context.Context, req payworker.ChargeRequest) (pa
 	return fn(req)
 }
 
-func (g *stubGateway) Status(ctx context.Context, key string) (payworker.ChargeResult, bool, error) {
+func (g *stubGateway) Status(ctx context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
 	g.mu.Lock()
-	g.statusCalls[key]++
+	g.statusCalls[q.PaymentID]++
 	fn := g.statusFn
 	g.mu.Unlock()
-	return fn(ctx, key)
+	return fn(ctx, q)
 }
 
 func (g *stubGateway) counts(key string) (charges, statuses int) {
@@ -239,10 +239,10 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 			}, nil
 		}
 	}
-	gw.statusFn = func(_ context.Context, key string) (payworker.ChargeResult, bool, error) {
+	gw.statusFn = func(_ context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
 		gwMu.Lock()
 		defer gwMu.Unlock()
-		if res, ok := settledAtGW[key]; ok {
+		if res, ok := settledAtGW[q.PaymentID]; ok {
 			return res, true, nil
 		}
 		return payworker.ChargeResult{}, false, nil
@@ -258,7 +258,7 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 	if st2 != http.StatusAccepted {
 		t.Fatalf("second POST = %d %s", st2, body2)
 	}
-	var p2 svc.AcceptedPayment
+	var p2 payenqueue.Accepted
 	check(t, json.Unmarshal(body2, &p2))
 	tag, err := admin.Exec(ctx, `UPDATE app.river_job SET max_attempts=2 WHERE kind='payment_settle_v1' AND args->>'payment_id'=$1`, p2.PaymentID)
 	check(t, err)
@@ -266,7 +266,7 @@ func TestPaymentsInquiryBeforeRetryAndIdempotency(t *testing.T) {
 		t.Fatal("expected one initial job for the interrupted payment")
 	}
 
-	r, err := jobregistry.PaymentWorker(ctx, workerPool, 2, gw)
+	r, err := outcome.Settlement().Register(ctx, workerPool, 2, gw)
 	check(t, err)
 	done, runErr, stopWorker := startBackground(t, ctx, func(runCtx context.Context) error {
 		return jobs.Run(runCtx, workerPool, r)

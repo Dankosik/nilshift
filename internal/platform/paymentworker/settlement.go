@@ -20,7 +20,7 @@ const (
 type settlement struct {
 	pool        *pgxpool.Pool
 	record      *SettlementRecorder
-	status      func(context.Context, string) (ChargeResult, bool, error)
+	status      func(context.Context, Inquiry) (ChargeResult, bool, error)
 	callTimeout time.Duration
 }
 
@@ -31,10 +31,10 @@ func (w *Worker) settlement() settlement {
 	}
 }
 
-func inquire[T any](ctx context.Context, timeout time.Duration, paymentID string, status func(context.Context, string) (T, bool, error)) (T, bool, error) {
+func inquire[T any](ctx context.Context, timeout time.Duration, expected Inquiry, status func(context.Context, Inquiry) (T, bool, error)) (T, bool, error) {
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return status(callCtx, paymentID)
+	return status(callCtx, expected)
 }
 
 type settlementWrite struct {

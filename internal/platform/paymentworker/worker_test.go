@@ -19,7 +19,9 @@ import (
 	"example.com/backend/internal/platform/outbox/record"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	payworker "example.com/backend/internal/platform/paymentworker"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 )
 
@@ -76,8 +78,17 @@ func TestWorkerConfigBeforeStartup(t *testing.T) {
 	if _, err := service.Load[payworker.WorkerConfig](file); err != nil {
 		t.Fatalf("default concurrency rejected: %v", err)
 	}
-	if cmd := payworker.WorkerCommand(file, nil, nil); cmd.Assemble != nil {
-		t.Fatal("missing registry builder produced a runnable command")
+	if cmd := payworker.WorkerCommand(file, nil, payworker.LocalSettlement()); cmd.Assemble != nil {
+		t.Fatal("missing gateway factory produced a runnable command")
+	}
+	open := func(context.Context, *proc.Scope) (payworker.Gateway, error) { return testGateway{}, nil }
+	for _, invalid := range []payworker.Publication{
+		{Stream: "PAYMENTS"},
+		{Stream: "PAYMENTS.*", Encode: func(payworker.Outcome) (event.Message, error) { return event.Message{}, nil }},
+	} {
+		if cmd := payworker.WorkerCommand(file, open, payworker.EventsSettlement(invalid)); cmd.Assemble != nil {
+			t.Fatalf("invalid event settlement plan %+v produced a runnable command", invalid)
+		}
 	}
 }
 
@@ -85,12 +96,19 @@ func TestWorkerAssemblyRejectsInvalidInputsBeforeAccess(t *testing.T) {
 	pool := postgrestest.ClosedPool(t)
 	for _, invalid := range []payworker.Publication{
 		{Stream: "PAYMENTS"},
+		{Stream: "PAYMENTS.*", Encode: func(payworker.Outcome) (event.Message, error) {
+			t.Fatal("publication encoded with invalid stream")
+			return event.Message{}, nil
+		}},
 		{Encode: func(payworker.Outcome) (event.Message, error) {
 			t.Fatal("publication encoded without a stream")
 			return event.Message{}, nil
 		}},
 	} {
-		if r, err := payworker.EventsWorker(t.Context(), pool, 1, testGateway{}, invalid); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+		if r, err := payworker.EventsSettlement(invalid).Register(t.Context(), nil, 1, testGateway{}); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("invalid publication with nil pool returned registry=%v, err=%v", r, err)
+		}
+		if r, err := payworker.EventsSettlement(invalid).Register(t.Context(), pool, 1, testGateway{}); r != nil || !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("invalid publication returned registry=%v, err=%v", r, err)
 		}
 	}
@@ -101,13 +119,13 @@ func TestWorkerAssemblyRejectsInvalidInputsBeforeAccess(t *testing.T) {
 		{0, testGateway{}},
 		{1, nil},
 	} {
-		if r, err := payworker.LocalWorker(t.Context(), pool, tc.workers, tc.gateway); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+		if r, err := payworker.LocalSettlement().Register(t.Context(), pool, tc.workers, tc.gateway); r != nil || !errors.Is(err, jobs.ErrRegistry) {
 			t.Errorf("local worker: %v, want invalid registry", err)
 		}
-		if r, err := payworker.EventsWorker(t.Context(), pool, tc.workers, tc.gateway, payworker.Publication{Stream: "PAYMENTS", Encode: func(payworker.Outcome) (event.Message, error) {
+		if r, err := payworker.EventsSettlement(payworker.Publication{Stream: "PAYMENTS", Encode: func(payworker.Outcome) (event.Message, error) {
 			t.Fatal("publication initialized with invalid worker settings")
 			return event.Message{}, nil
-		}}); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+		}}).Register(t.Context(), pool, tc.workers, tc.gateway); r != nil || !errors.Is(err, jobs.ErrRegistry) {
 			t.Errorf("events worker: %v, want invalid registry", err)
 		}
 	}
@@ -119,10 +137,15 @@ func TestEventWorkerDefersAccessUntilStartup(t *testing.T) {
 		t.Fatal("assembly attempted to encode a payment")
 		return event.Message{}, nil
 	}}
-	if r, err := payworker.EventsWorker(t.Context(), nil, 1, testGateway{}, publication); r != nil || !errors.Is(err, jobs.ErrAccess) {
+	if r, err := payworker.EventsSettlement(publication).Register(t.Context(), nil, 1, testGateway{}); r != nil || !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("nil pool returned registry=%v, err=%v", r, err)
 	}
-	r, err := payworker.EventsWorker(t.Context(), pool, 1, testGateway{}, publication)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if r, err := payworker.LocalSettlement().Register(canceled, pool, 1, testGateway{}); r != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Register returned registry=%v, err=%v", r, err)
+	}
+	r, err := payworker.EventsSettlement(publication).Register(t.Context(), pool, 1, testGateway{})
 	if r == nil || err != nil {
 		t.Fatalf("valid inputs returned registry=%v, err=%v", r, err)
 	}
@@ -238,6 +261,9 @@ func TestEventSettlementRequiresContract(t *testing.T) {
 			t.Fatalf("invalid contract accepted: %v", err)
 		}
 	}
+	if _, err := payworker.PublicationFact(t.Context(), nil, outbox.Publication{ID: "019b9523-d718-7871-9e50-8abedb47bcb7"}); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("PublicationFact(nil pool) = %v, want postgres.ErrTarget", err)
+	}
 }
 
 func TestPublicationVerifierGuards(t *testing.T) {
@@ -266,8 +292,8 @@ func TestPublicationVerifierGuards(t *testing.T) {
 	if err := verify(t.Context(), pool, outbox.Publication{Stream: "PAYMENTS", ID: "not-a-uuid"}); !errors.Is(err, outbox.ErrInvalid) {
 		t.Fatalf("invalid event id returned %v, want outbox.ErrInvalid", err)
 	}
-	if err := verify(t.Context(), nil, outbox.Publication{Stream: "PAYMENTS", ID: "019b9523-d718-7871-9e50-8abedb47bcb7"}); !errors.Is(err, outbox.ErrInvalid) {
-		t.Fatalf("nil pool returned %v, want outbox.ErrInvalid", err)
+	if err := verify(t.Context(), nil, outbox.Publication{Stream: "PAYMENTS", ID: "019b9523-d718-7871-9e50-8abedb47bcb7"}); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("nil pool returned %v, want postgres.ErrTarget", err)
 	}
 }
 
