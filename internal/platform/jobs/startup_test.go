@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -38,34 +39,59 @@ type startupProbe struct{}
 func (startupProbe) Kind() string { return "startup_probe" }
 
 func TestBlockedRiverStartupRetainsBothCauses(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configure func(*Registry)
+		want      time.Duration
+	}{
+		{"ordinary", func(*Registry) {}, 3 * time.Second},
+		{"full_attempt", func(r *Registry) { r.RequireDrainReserve(time.Second) }, 13 * time.Second},
+		{"process_override", func(r *Registry) {
+			r.SetStopBudget(time.Second, 4*time.Second)
+			r.RequireDrainReserve(time.Second)
+		}, 4 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := NewRegistry()
+				tc.configure(r)
+				start := time.Now()
+				blockRiverStartup(t, r)
+				if got := time.Since(start); got != tc.want {
+					t.Fatalf("drain took %v, want %v", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func blockRiverStartup(t *testing.T, r *Registry) {
+	t.Helper()
 	cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/orders")
 	if err != nil {
 		t.Fatal(err)
 	}
-	synctest.Test(t, func(t *testing.T) {
-		startup, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		release := make(chan struct{})
-		cfg.ConnConfig.Tracer = blockedAcquire{cancel: cancel, release: release}
-		pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer pool.Close()
-		defer close(release)
-		r := NewRegistry()
-		Register(r, "default", 1, river.WorkFunc(func(context.Context, *river.Job[startupProbe]) error { return nil }))
-		client, err := r.newClient(pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		process := riverProcess{client: client, pool: pool, totalDrain: drainTimeout, signal: worker.NewReadiness(t.Context())}
-		err = process.serve(t.Context(), startup, func() { t.Fatal("admitted before startup completed") })
-		var output bytes.Buffer
-		worker.ReportFailure(&output, "orders", err, StartupReason)
-		if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrDrainTimeout) ||
-			output.String() != "orders failed startup_canceled cleanup=job_drain_timeout\n" {
-			t.Fatalf("error %v, report %q", err, output.String())
-		}
-	})
+	startup, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := make(chan struct{})
+	cfg.ConnConfig.Tracer = blockedAcquire{cancel: cancel, release: release}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	defer close(release)
+	Register(r, "default", 1, river.WorkFunc(func(context.Context, *river.Job[startupProbe]) error { return nil }))
+	process, err := r.newProcess(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	process.signal = worker.NewReadiness(t.Context())
+	err = process.serve(t.Context(), startup, func() { t.Fatal("admitted before startup completed") })
+	var output bytes.Buffer
+	worker.ReportFailure(&output, "orders", err, StartupReason)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrDrainTimeout) ||
+		output.String() != "orders failed startup_canceled cleanup=job_drain_timeout\n" {
+		t.Fatalf("error %v, report %q", err, output.String())
+	}
 }

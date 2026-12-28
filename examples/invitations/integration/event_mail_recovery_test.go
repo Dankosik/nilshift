@@ -232,16 +232,15 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 		resendClient := newResendClient(t, mailSrv.config("Invitations <no-reply@example.test>"))
 
 		completeAndClean := func() {
-			reg := jobs.NewRegistry()
-			reg.SetStopBudget(mailworker.DefaultSoftStop, mailworker.DefaultDrain)
-			jobs.RegisterWorker(reg, 1, &mailworker.Worker{
+			reg, err := mailworker.Assemble(ctx, &mailworker.Worker{
 				Pool: pool, Sender: resendClient, SendTimeout: 2 * time.Second,
 				Source: mailworker.TxSource(func(context.Context, pgx.Tx, mailworker.Delivery) (mailworker.Prepared, error) {
 					return mailworker.Ready("race@example.test", mailtemplate.Rendered{
 						Subject: "Invitation", Text: "Hello", HTML: "<p>Hello</p>",
 					}), nil
 				}),
-			})
+			}, 1, nil, nil)
+			check(t, err)
 			done, errFn, stopRun := startBackground(t, ctx, func(runCtx context.Context) error {
 				return jobs.Run(runCtx, pool, reg)
 			})
@@ -249,7 +248,7 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 				FROM app.mail_deliveries d JOIN app.river_job j ON j.args @> jsonb_build_object('delivery_id', d.delivery_id::text)
 				WHERE d.source_id=$1`, invID)
 			check(t, stopRun())
-			_, err := admin.Exec(ctx, `DELETE FROM app.river_job
+			_, err = admin.Exec(ctx, `DELETE FROM app.river_job
 				WHERE queue=$1 AND state='completed'
 				  AND args @> jsonb_build_object('delivery_id', (SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$2))`,
 				mailenqueue.Queue, invID)

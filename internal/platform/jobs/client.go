@@ -1,7 +1,6 @@
 package jobs
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -9,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
@@ -137,11 +135,11 @@ func (r *Registry) checkJobBindings(ctx context.Context, pool *pgxpool.Pool) err
 }
 
 func (r *Registry) Validate() error {
-	_, err := r.newClient(new(pgxpool.Pool))
+	_, err := r.newProcess(new(pgxpool.Pool))
 	return err
 }
 
-func (r *Registry) newClient(pool *pgxpool.Pool) (*river.Client[pgx.Tx], error) {
+func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
 	if r == nil || pool == nil {
 		return nil, ErrRegistry
 	}
@@ -151,7 +149,8 @@ func (r *Registry) newClient(pool *pgxpool.Pool) (*river.Client[pgx.Tx], error) 
 	if len(r.queues) == 0 {
 		return nil, registryError("missing_queue_worker")
 	}
-	if (r.softStop != 0 || r.totalDrain != 0) && (r.softStop <= 0 || r.totalDrain <= r.softStop) {
+	softStop, totalDrain := r.stopBudget()
+	if softStop <= 0 || totalDrain <= softStop || totalDrain-softStop < r.drainReserve {
 		return nil, registryError("invalid_stop_budget")
 	}
 	workers := river.NewWorkers()
@@ -175,7 +174,7 @@ func (r *Registry) newClient(pool *pgxpool.Pool) (*river.Client[pgx.Tx], error) 
 		MaxAttempts:                 enqueue.MaxAttempts,
 		JobTimeout:                  DefaultJobTimeout,
 		RescueStuckJobsAfter:        time.Minute,
-		SoftStopTimeout:             cmp.Or(r.softStop, softStopTimeout),
+		SoftStopTimeout:             softStop,
 		CancelledJobRetentionPeriod: retainIndefinitely,
 		DiscardedJobRetentionPeriod: retainIndefinitely,
 		CompletedJobRetentionPeriod: retainIndefinitely,
@@ -191,5 +190,5 @@ func (r *Registry) newClient(pool *pgxpool.Pool) (*river.Client[pgx.Tx], error) 
 	if _, err := client.PeriodicJobs().AddManySafely(r.periodic); err != nil {
 		return nil, registryError("invalid_periodic_schedule")
 	}
-	return client, nil
+	return &riverProcess{client: client, pool: pool, totalDrain: totalDrain}, nil
 }

@@ -29,17 +29,38 @@ func Run(ctx context.Context, w *Worker, maxWorkers int, checkSource func(contex
 }
 
 func Assemble(ctx context.Context, w *Worker, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error, register func(context.Context, *jobs.Registry, int) error) (*jobs.Registry, error) {
-	count, err := ResolveWorkerCount(maxWorkers)
+	r := jobs.NewRegistry()
+	count, err := w.register(r, maxWorkers, checkSource)
 	if err != nil {
-		return nil, err
-	}
-	if err := w.ValidateWorker(); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	r := jobs.NewRegistry()
+	if register != nil {
+		if err := register(ctx, r, count); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+func (w *Worker) Register(r *jobs.Registry, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error) error {
+	_, err := w.register(r, maxWorkers, checkSource)
+	return err
+}
+
+func (w *Worker) register(r *jobs.Registry, maxWorkers int, checkSource func(context.Context, *pgxpool.Pool) error) (int, error) {
+	if r == nil {
+		return 0, jobs.ErrRegistry
+	}
+	count, err := ResolveWorkerCount(maxWorkers)
+	if err != nil {
+		return 0, err
+	}
+	if err := w.ValidateWorker(); err != nil {
+		return 0, err
+	}
 	r.Require(func(check context.Context) error {
 		if checkSource != nil {
 			if err := checkSource(check, w.Pool); err != nil {
@@ -48,12 +69,7 @@ func Assemble(ctx context.Context, w *Worker, maxWorkers int, checkSource func(c
 		}
 		return CheckAccess(check, w.Pool)
 	})
-	r.SetStopBudget(DefaultSoftStop, DefaultDrain)
+	r.RequireDrainReserve(persistTimeout)
 	jobs.RegisterWorker(r, count, w)
-	if register != nil {
-		if err := register(ctx, r, count); err != nil {
-			return nil, err
-		}
-	}
-	return r, nil
+	return count, nil
 }

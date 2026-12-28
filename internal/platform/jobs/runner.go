@@ -1,7 +1,6 @@
 package jobs
 
 import (
-	"cmp"
 	"context"
 	"time"
 
@@ -118,7 +117,7 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 	if err := startup.Err(); err != nil {
 		return nil, err
 	}
-	client, err := r.newClient(pool)
+	process, err := r.newProcess(pool)
 	if err != nil {
 		return nil, err
 	}
@@ -144,12 +143,10 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 				return err
 			}
 		}
-		process := riverProcess{
-			client: client, pool: pool, totalDrain: cmp.Or(r.totalDrain, drainTimeout), signal: signal,
-			ready: func(probe context.Context) bool {
-				return r.access(probe, pool) == nil && (r.Ready == nil || r.Ready(probe)) &&
-					(runner.Ready == nil || runner.Ready(probe))
-			},
+		process.signal = signal
+		process.ready = func(probe context.Context) bool {
+			return r.access(probe, pool) == nil && (r.Ready == nil || r.Ready(probe)) &&
+				(runner.Ready == nil || runner.Ready(probe))
 		}
 		return process.serve(ctx, startup, started)
 	}, nil
