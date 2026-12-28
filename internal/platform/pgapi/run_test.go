@@ -140,6 +140,57 @@ func TestRunUnwindsPartialStartup(t *testing.T) {
 	}
 }
 
+type ordersConfig struct {
+	pgapi.LocalConfig
+	validation error
+}
+
+func (c ordersConfig) Validate() error { return c.validation }
+
+func TestLocalProfileValidationBeforePool(t *testing.T) {
+	profile := pgapi.Profile{Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second, Role: pgapi.App}
+	cfg := ordersConfig{
+		Profile: "local", ListenOn: "127.0.0.1:1234", TimeoutMillis: 600, MaxBytes: 4096, MaxConcurrent: 2,
+	}
+	run := func() error {
+		return pgapi.RunLocal(t.Context(), profile, cfg, func(*http.ServeMux, *pgxpool.Pool, ordersConfig, *proc.Scope) (pgapi.Checks, error) {
+			t.Fatal("invalid configuration reached mount")
+			return pgapi.Checks{}, nil
+		})
+	}
+	cfg.validation = errors.New("bad product configuration")
+	if err := run(); !errors.Is(err, cfg.validation) || !errors.Is(err, configerr.ErrInvalid) {
+		t.Fatalf("product settings = %v", err)
+	}
+	cfg.validation = nil
+	cfg.ListenOn = "0.0.0.0:1234"
+	if _, cause := pgapi.Failure(run()); cause != "configuration_invalid component=server field=ListenOn reason=invalid" {
+		t.Fatal(cause)
+	}
+	cfg.ListenOn = "127.0.0.1:1234"
+	profile.Writes = []postgres.WriteBudget{postgres.DefaultWriteBudget()}
+	if _, cause := pgapi.Failure(run()); cause != "configuration_invalid component=api field=TimeoutMillis reason=conflict" {
+		t.Fatal(cause)
+	}
+	cfg.TimeoutMillis++
+	if err := run(); !errors.Is(err, postgres.ErrConfig) {
+		t.Fatalf("valid budget did not reach pool validation: %v", err)
+	}
+	profile.ReaderView = "cards"
+	if _, cause := pgapi.Failure(run()); cause != "configuration_invalid component=api field=ReaderView reason=conflict" {
+		t.Fatal(cause)
+	}
+	profile.Role = pgapi.Reader
+	if _, cause := pgapi.Failure(run()); cause != "configuration_invalid component=api field=Writes reason=conflict" {
+		t.Fatal(cause)
+	}
+	profile.Writes = nil
+	profile.ReaderView = ""
+	if _, cause := pgapi.Failure(run()); cause != "configuration_invalid component=api field=ReaderView reason=required" {
+		t.Fatal(cause)
+	}
+}
+
 func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 	oteltest.IsolateGlobals(t)
 	profile := pgapi.Profile{Owner: "orders", ServiceName: "orders-api", StartupTimeout: time.Second, Role: pgapi.App}
@@ -148,16 +199,20 @@ func TestLocalProfileRequiresAccessBeforeServing(t *testing.T) {
 		Postgres: postgrestest.WriteFixture(t, "app-pass-canary\n").Config("orders", "orders_app"),
 	}
 	denied := errors.New("access denied")
+	allow := func(context.Context) error { return nil }
+	refuse := func(context.Context) error { return denied }
 	for _, tc := range []struct {
-		check func(context.Context) error
-		want  error
+		checks pgapi.Checks
+		want   error
 	}{
-		{nil, proc.ErrRegistration},
-		{func(context.Context) error { return denied }, denied},
+		{pgapi.Checks{Schema: allow}, configerr.ErrAssembly},
+		{pgapi.Checks{Access: allow}, configerr.ErrAssembly},
+		{pgapi.Checks{Schema: refuse, Access: allow}, denied},
+		{pgapi.Checks{Schema: allow, Access: refuse}, denied},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		err := pgapi.RunLocal(ctx, profile, cfg, func(context.Context, *http.ServeMux, *pgxpool.Pool, pgapi.LocalConfig, *proc.Scope) (func(context.Context) error, error) {
-			return tc.check, nil
+		err := pgapi.RunLocal(ctx, profile, cfg, func(*http.ServeMux, *pgxpool.Pool, pgapi.LocalConfig, *proc.Scope) (pgapi.Checks, error) {
+			return tc.checks, nil
 		})
 		cancel()
 		if !errors.Is(err, tc.want) {

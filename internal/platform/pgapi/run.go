@@ -25,9 +25,12 @@ const (
 )
 
 type Options struct {
-	Profile
-	Postgres  postgres.Config
-	Telemetry *telemetry.Config
+	Owner          string
+	ServiceName    string
+	StartupTimeout time.Duration
+	Role           Role
+	Postgres       postgres.Config
+	Telemetry      *telemetry.Config
 }
 
 type BuildServer func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error)

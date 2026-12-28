@@ -2,7 +2,6 @@ package bearerapi
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
@@ -13,13 +12,12 @@ import (
 	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
-	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/web"
 )
 
-var ErrConfig = configerr.New("api")
+var ErrConfig = pgapi.ErrConfig
 
 type Config struct {
 	pgapi.Config `yaml:",inline"`
@@ -66,13 +64,8 @@ func (opts Options) validate(c Config) error {
 	case c.TLS.KeyFile == "":
 		return web.ErrConfig.Field("KeyFile", configerr.Required)
 	}
-	for _, writes := range opts.Writes {
-		if err := writes.ValidateTimeout(c.TimeoutMillis); err != nil {
-			if errors.Is(err, budget.ErrTimeoutConflict) {
-				return ErrConfig.Field("TimeoutMillis", configerr.Conflict)
-			}
-			return errors.Join(ErrConfig, err)
-		}
+	if err := pgapi.ValidateWrites(c.TimeoutMillis, opts.Writes); err != nil {
+		return err
 	}
 	if err := web.ValidateHTTPS(c.Server); err != nil {
 		return err
@@ -144,7 +137,7 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 			if err := identity.Protect(mux, api.Routes...); err != nil {
 				return nil, err
 			}
-			if err := api.startup(startup); err != nil {
+			if err := api.Startup(startup); err != nil {
 				return nil, err
 			}
 			protected, err := api.protect(startup, auth)
@@ -152,7 +145,7 @@ func runPrepared[C Settings](ctx context.Context, opts Options, c C, prepareBefo
 				return nil, err
 			}
 			return web.NewWithAuth(startup, base.Server, mux, protected,
-				func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, tls, web.WithReady(api.ready))
+				func(ctx context.Context) bool { return trust.Ready(ctx) == nil }, tls, web.WithReady(api.Ready))
 		}, nil
 	})
 }

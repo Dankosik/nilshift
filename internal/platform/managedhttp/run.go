@@ -26,7 +26,7 @@ type Settings interface {
 	Validate() error
 }
 
-type Mount[C Settings] func(*http.ServeMux, C, *proc.Scope) error
+type Mount[C any] func(*http.ServeMux, C, *proc.Scope) error
 
 func MainLocal[C Settings](name, file string, mount Mount[C]) {
 	httpassembly.Command(name, file, func(ctx context.Context, c C) error {
@@ -49,21 +49,58 @@ func local[C Settings](ctx context.Context, name string, c C, mount Mount[C]) er
 	if err := base.Validate(); err != nil {
 		return err
 	}
-	return run(ctx, name, 0, base.Telemetry, func(_ context.Context, life *proc.Scope) (*web.Server, error) {
+	return run(ctx, name, 0, base.Telemetry, mount.build(c, web.LocalServer(base.LocalConfig)))
+}
+
+func (mount Mount[C]) build(c C, server service.Server, options ...web.Option) func(context.Context, *proc.Scope) (*web.Server, error) {
+	return func(_ context.Context, life *proc.Scope) (*web.Server, error) {
 		mux := http.NewServeMux()
 		if err := mount(mux, c, life); err != nil {
 			return nil, err
 		}
-		return web.New(web.LocalServer(base.LocalConfig), mux)
+		return web.New(server, mux, options...)
+	}
+}
+
+type HTTPSConfig struct {
+	service.Server `yaml:",inline"`
+	TLS            web.TLS           `yaml:"TLS"`
+	Telemetry      *telemetry.Config `yaml:"Telemetry"`
+}
+
+func (c HTTPSConfig) https() HTTPSConfig { return c }
+
+func (c HTTPSConfig) prepare(timeout time.Duration) (web.Option, error) {
+	if timeout <= 0 {
+		return nil, web.ErrConfig.Field("StartupTimeout", configerr.OutOfRange)
+	}
+	if err := web.ValidateHTTPS(c.Server); err != nil {
+		return nil, err
+	}
+	return web.PrepareTLS(c.TLS)
+}
+
+func MainPublicHTTPS[C interface {
+	https() HTTPSConfig
+	Validate() error
+}](name, file string, startupTimeout time.Duration, mount Mount[C]) {
+	httpassembly.Command(name, file, func(ctx context.Context, c C) error {
+		if mount == nil {
+			return configerr.ErrAssembly
+		}
+		base := c.https()
+		secure, err := base.prepare(startupTimeout)
+		if err != nil {
+			return err
+		}
+		return run(ctx, name, startupTimeout, base.Telemetry, mount.build(c, base.Server, secure))
 	})
 }
 
 type Options struct {
+	HTTPSConfig
 	ServiceName    string
 	StartupTimeout time.Duration
-	Telemetry      *telemetry.Config
-	Server         service.Server
-	TLS            web.TLS
 }
 
 type ProtectedMount func(
@@ -72,17 +109,11 @@ type ProtectedMount func(
 	life *proc.Scope,
 ) (middleware func(http.Handler) http.Handler, trustReady func(context.Context) bool, err error)
 
-func RunHTTPS(ctx context.Context, opts Options, mount ProtectedMount) error {
+func RunProtectedHTTPS(ctx context.Context, opts Options, mount ProtectedMount) error {
 	if mount == nil {
 		return configerr.ErrAssembly
 	}
-	if opts.StartupTimeout <= 0 {
-		return web.ErrConfig.Field("StartupTimeout", configerr.OutOfRange)
-	}
-	if err := web.ValidateHTTPS(opts.Server); err != nil {
-		return err
-	}
-	secure, err := web.PrepareTLS(opts.TLS)
+	secure, err := opts.prepare(opts.StartupTimeout)
 	if err != nil {
 		return err
 	}

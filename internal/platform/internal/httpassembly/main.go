@@ -35,10 +35,10 @@ func Failure(err error) string {
 }
 
 func StartupCause(err error) (string, bool) {
-	switch {
-	case errors.Is(err, context.Canceled):
+	if errors.Is(err, context.Canceled) {
 		return "startup_canceled", true
-	case errors.Is(err, context.DeadlineExceeded):
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
 		return "startup_timeout", true
 	}
 	if diagnostic, ok := configerr.Diagnostic(err); ok {

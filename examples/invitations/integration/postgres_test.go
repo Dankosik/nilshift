@@ -26,7 +26,9 @@ import (
 	"example.com/backend/examples/invitations/internal/handler"
 	"example.com/backend/examples/invitations/internal/svc"
 	"example.com/backend/internal/platform/idempotency"
+	"example.com/backend/internal/platform/pgapi"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
@@ -381,6 +383,60 @@ func TestMailSourceReader(t *testing.T) {
 	before = logs.String()
 	check(t, inv.CheckMailSource(ctx))
 	assertPoolDiagnostic(t, strings.TrimPrefix(logs.String(), before), "ready", "ok", "none", 8, 0)
+
+	oteltest.IsolateGlobals(t)
+	profile := pgapi.Profile{
+		Owner: "invitations", ServiceName: "invitations-reader", StartupTimeout: 5 * time.Second,
+		Role: pgapi.Reader, ReaderView: "invitation_mail_source",
+	}
+	cfg := pgapi.LocalConfig{
+		Profile: "local", ListenOn: freeAddress(t), TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 4,
+		Postgres: cluster.Config("invitations_reader"),
+	}
+	denied := errors.New("extra access denied")
+	var blocked atomic.Bool
+	blocked.Store(true)
+	mount := func(_ *http.ServeMux, p *pgxpool.Pool, _ pgapi.LocalConfig, _ *proc.Scope) (pgapi.Checks, error) {
+		return pgapi.Checks{
+			Schema: (svc.Invitations{DB: p}).CheckMailSource,
+			Access: func(context.Context) error {
+				if blocked.Load() {
+					return denied
+				}
+				return nil
+			},
+		}, nil
+	}
+	startCtx, stopStart := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopStart()
+	if err := pgapi.RunLocal(startCtx, profile, cfg, mount); !errors.Is(err, denied) {
+		t.Fatalf("reader startup with failing extra access = %v, want %v", err, denied)
+	}
+	blocked.Store(false)
+	readerCtx, cancelReader := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancelReader()
+	serveCtx, stopServe := context.WithCancel(readerCtx)
+	defer stopServe()
+	done := make(chan error, 1)
+	go func() { done <- pgapi.RunLocal(serveCtx, profile, cfg, mount) }()
+	base := "http://" + cfg.ListenOn
+	if _, err := backoff.Retry(readerCtx, func() (struct{}, error) {
+		got := probe.Get(readerCtx, base+"/readyz", 4096)
+		if got.Err != nil || got.Status != http.StatusOK {
+			return struct{}{}, errors.New("not ready")
+		}
+		return struct{}{}, nil
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)), backoff.WithMaxElapsedTime(5*time.Second)); err != nil {
+		stopServe()
+		t.Fatalf("reader never became ready: %v (serve=%v)", err, <-done)
+	}
+	blocked.Store(true)
+	if got := probe.Get(readerCtx, base+"/readyz", 4096); got.Err != nil || got.Status != http.StatusServiceUnavailable {
+		stopServe()
+		t.Fatalf("reader readyz with failing extra access = %d, %v (serve=%v)", got.Status, got.Err, <-done)
+	}
+	stopServe()
+	check(t, <-done)
 }
 
 func (s *invitationsDBSuite) testAcquire(t *testing.T) {
