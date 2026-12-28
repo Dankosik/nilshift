@@ -7,11 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/outbox/record"
 )
+
+type stubTx struct{ pgx.Tx }
 
 func TestPublication(t *testing.T) {
 	const id = "019ff8c0-7248-795e-8260-53bec31e66a1"
@@ -62,7 +66,7 @@ func TestRouteValidation(t *testing.T) {
 		t.Fatalf("missing transaction returned %v", err)
 	}
 	badStream := outbox.Route[*wrapperspb.Int64Value]{Stream: "bad.stream", Contract: contract}
-	if _, err := badStream.RecordTx(t.Context(), nil, nil, o, &wrapperspb.Int64Value{Value: 1}); !errors.Is(err, outbox.ErrInvalid) {
+	if _, err := badStream.RecordTx(t.Context(), stubTx{}, new(river.Client[pgx.Tx]), o, &wrapperspb.Int64Value{Value: 1}); !errors.Is(err, outbox.ErrInvalid) {
 		t.Fatalf("invalid stream returned %v", err)
 	}
 }

@@ -11,6 +11,11 @@ import (
 )
 
 func TestDeploymentDelivery(t *testing.T) {
+	if jetstream.PullBytes(js.ConsumerConfig{}) != 128<<10 ||
+		jetstream.PullBytes(js.ConsumerConfig{MaxRequestMaxBytes: 32 << 10}) != 32<<10 ||
+		jetstream.PullBytes(js.ConsumerConfig{MaxRequestMaxBytes: 256 << 10}) != 128<<10 {
+		t.Fatal("PullBytes did not enforce the smaller of local and broker limits")
+	}
 	spec := jetstream.ConsumerSpec{Stream: "PARCELS", Durable: "LEDGER", Subject: "parcel.shipped.v1", HandlerBudget: time.Second}
 	stream := js.StreamConfig{Name: "PARCELS", Subjects: []string{"parcel.shipped.v1"}, Storage: js.FileStorage, Retention: js.LimitsPolicy, MaxMsgSize: 64 << 10}
 	consumer := js.ConsumerInfo{Stream: "PARCELS", Config: js.ConsumerConfig{
@@ -19,6 +24,13 @@ func TestDeploymentDelivery(t *testing.T) {
 	}}
 	if err := spec.CheckDelivery(stream, &consumer); err != nil {
 		t.Fatal(err)
+	}
+	maxBoundaryStream := stream
+	maxBoundaryStream.MaxMsgSize = (128 << 10) - 1
+	maxBoundaryConsumer := consumer
+	maxBoundaryConsumer.Config.MaxRequestMaxBytes = 256 << 10
+	if err := spec.CheckDelivery(maxBoundaryStream, &maxBoundaryConsumer); err != nil {
+		t.Fatalf("rejected message size strictly under local cap: %v", err)
 	}
 	if err := spec.CheckDelivery(stream, nil); !errors.Is(err, jetstream.ErrConsumer) {
 		t.Fatalf("nil consumer returned %v", err)
@@ -29,6 +41,13 @@ func TestDeploymentDelivery(t *testing.T) {
 	emptyStream.Name = ""
 	if err := emptyStreamSpec.CheckDelivery(emptyStream, &consumer); !errors.Is(err, jetstream.ErrStream) {
 		t.Fatalf("empty stream spec returned %v", err)
+	}
+	emptyDurableSpec := spec
+	emptyDurableSpec.Durable = ""
+	ephemeral := consumer
+	ephemeral.Config.Durable = ""
+	if err := emptyDurableSpec.CheckDelivery(stream, &ephemeral); !errors.Is(err, jetstream.ErrConsumer) {
+		t.Fatalf("empty durable spec returned %v", err)
 	}
 	for _, tc := range []struct {
 		name   string
@@ -45,6 +64,10 @@ func TestDeploymentDelivery(t *testing.T) {
 		{name: "unbounded negative", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.MaxMsgSize = -1 }},
 		{name: "unbounded zero", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.MaxMsgSize = 0 }},
 		{name: "local limit", want: jetstream.ErrConsumer, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.MaxMsgSize = 200 << 10 }},
+		{name: "local cap below broker limit", want: jetstream.ErrConsumer, change: func(s *js.StreamConfig, c *js.ConsumerInfo) {
+			s.MaxMsgSize = 128 << 10
+			c.Config.MaxRequestMaxBytes = 256 << 10
+		}},
 		{name: "broker limit", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.MaxRequestMaxBytes = 32 << 10 }},
 		{name: "no room for delivery headers", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.MaxRequestMaxBytes = 64 << 10 }},
 		{name: "late retry", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) {

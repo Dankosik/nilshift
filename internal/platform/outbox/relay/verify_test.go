@@ -257,7 +257,16 @@ func TestSetupRegistryValidation(t *testing.T) {
 		{name: "nil verifier", setup: relay.Setup{MaxWorkers: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reg := tc.setup.Registry(pool, noopPublish)
+			called := false
+			setup := tc.setup
+			setup.Configure = func(_ *jobs.Registry, w *relay.Worker) {
+				called = true
+				w.Verify = noopVerify
+			}
+			reg := setup.Registry(pool, noopPublish)
+			if called {
+				t.Fatal("Configure ran on invalid Setup")
+			}
 			if err := jobs.Run(t.Context(), pool, reg); !errors.Is(err, jobs.ErrRegistry) {
 				t.Fatalf("accepted invalid setup: %v", err)
 			}

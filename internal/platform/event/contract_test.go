@@ -39,11 +39,12 @@ func TestOccurrenceUsesWireTime(t *testing.T) {
 
 func TestTypedOccurrence(t *testing.T) {
 	const subject event.Subject = "meter.reading.v1"
+	cause := uuid.NewV7().String()
 	c := event.Proto(subject, func(o event.Occurrence, p *wrapperspb.Int64Value) bool {
-		return o.Entity == "meter" && o.Revision == 7 && p.GetValue() > 0
+		return o.Entity == "meter" && o.Revision == 7 && o.CausationID == cause && p.GetValue() > 0
 	})
 	id := uuid.NewV7().String()
-	o := event.Occurrence{Entity: "meter", Revision: 7, OccurredAt: time.Now().UTC(), CausationID: uuid.NewV7().String()}
+	o := event.Occurrence{Entity: "meter", Revision: 7, OccurredAt: time.Now().UTC(), CausationID: cause}
 	m, err := c.Encode(id, o, &wrapperspb.Int64Value{Value: 5})
 	if err != nil {
 		t.Fatal(err)
@@ -57,12 +58,37 @@ func TestTypedOccurrence(t *testing.T) {
 			t.Fatalf("wrote invalid payload: %v", err)
 		}
 	}
+	zeroOK := event.Proto(subject, func(_ event.Occurrence, p *wrapperspb.Int64Value) bool {
+		if p == nil {
+			t.Error("validate called with nil payload")
+		}
+		return p.GetValue() >= 0
+	})
+	if _, err := zeroOK.Encode(id, o, &wrapperspb.Int64Value{}); err != nil {
+		t.Fatalf("rejected non-nil empty payload: %v", err)
+	}
+	if _, err := zeroOK.Encode(id, o, nil); !errors.Is(err, event.ErrInvalid) {
+		t.Fatalf("accepted nil payload: %v", err)
+	}
+	textContract := event.Proto(subject, func(_ event.Occurrence, _ *wrapperspb.StringValue) bool {
+		return true
+	})
+	if _, err := textContract.Encode(id, o, &wrapperspb.StringValue{Value: "\xff"}); !errors.Is(err, event.ErrInvalid) {
+		t.Fatalf("accepted unmarshalable payload: %v", err)
+	}
 	bad, err := subject.EncodeProto(id, "meter", 7, o.OccurredAt, &wrapperspb.Int64Value{Value: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := c.Decode(bad); !errors.Is(err, event.ErrInvalid) {
 		t.Fatalf("read invalid payload: %v", err)
+	}
+	uncaused, err := subject.EncodeProto(id, "meter", 7, o.OccurredAt, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Decode(uncaused); !errors.Is(err, event.ErrInvalid) {
+		t.Fatalf("read uncaused payload: %v", err)
 	}
 	other, err := event.Subject("meter.other.v1").EncodeProto(id, "meter", 7, o.OccurredAt, body)
 	if err != nil {
@@ -81,14 +107,22 @@ func TestTypedOccurrence(t *testing.T) {
 	if _, err := c.DecodePayload(got, []byte{255}); !errors.Is(err, event.ErrInvalid) {
 		t.Fatalf("corrupt payload returned %v", err)
 	}
-	var zero event.Contract[*wrapperspb.Int64Value]
-	if _, err := zero.Encode(id, o, body); !errors.Is(err, event.ErrInvalid) {
-		t.Fatal("empty contract accepted", err)
-	}
-	if _, _, err := zero.Decode(m); !errors.Is(err, event.ErrInvalid) {
-		t.Fatal("empty contract decoded", err)
-	}
-	if _, err := zero.DecodePayload(got, otherData); !errors.Is(err, event.ErrInvalid) {
-		t.Fatal("empty contract decoded payload", err)
+	for _, badContract := range []event.Contract[*wrapperspb.Int64Value]{
+		{},
+		event.Proto[wrapperspb.Int64Value](subject, nil),
+		event.Proto("meter.*", func(event.Occurrence, *wrapperspb.Int64Value) bool { return true }),
+	} {
+		if badContract.Valid() {
+			t.Fatal("invalid contract reported valid")
+		}
+		if _, err := badContract.Encode(id, o, body); !errors.Is(err, event.ErrInvalid) {
+			t.Fatalf("invalid contract encoded: %v", err)
+		}
+		if _, _, err := badContract.Decode(m); !errors.Is(err, event.ErrInvalid) {
+			t.Fatalf("invalid contract decoded: %v", err)
+		}
+		if _, err := badContract.DecodePayload(got, otherData); !errors.Is(err, event.ErrInvalid) {
+			t.Fatalf("invalid contract decoded payload: %v", err)
+		}
 	}
 }

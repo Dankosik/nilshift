@@ -31,8 +31,16 @@ type Setup struct {
 	Configure   func(*jobs.Registry, *Worker)
 }
 
+func (s Setup) valid() bool {
+	return s.MaxWorkers >= 1 && s.Verify != nil
+}
+
 func (s Setup) Registry(pool *pgxpool.Pool, publish func(context.Context, string, *nats.Msg) (*js.PubAck, error)) *jobs.Registry {
 	r := jobs.NewRegistry()
+	if !s.valid() {
+		r.Require(nil)
+		return r
+	}
 	if s.CheckAccess != nil {
 		r.Require(func(ctx context.Context) error { return s.CheckAccess(ctx, pool) })
 	}
@@ -70,7 +78,7 @@ func reason(err error) string {
 }
 
 func (s Setup) attach(_ context.Context, pool *pgxpool.Pool, c Config, life *proc.Scope) (*jobs.Registry, error) {
-	if s.MaxWorkers < 1 || s.Verify == nil {
+	if !s.valid() {
 		return nil, jobs.ErrRegistry
 	}
 	var client *jetstream.Client
