@@ -316,6 +316,23 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 	}
 }
 
+func TestEmptyGooseVersion(t *testing.T) {
+	c := pgtest.Start(t)
+	c.Prepare(t, "ledger", "app")
+	const body = "-- +goose Up\n-- reserved version\n"
+	o := migrate.Options{
+		Owner: "ledger", Roles: []string{"app"}, Config: c.Config("ledger_migrator"),
+		Base: migrate.Input{FS: fstest.MapFS{"00001_reserved.sql": &fstest.MapFile{Data: []byte(body)}}},
+	}
+	for _, want := range []int{1, 0} {
+		if n, err := migrate.Run(t.Context(), o); err != nil || n != want {
+			t.Fatalf("reserved version: applied=%d err=%v, want %d", n, err, want)
+		}
+	}
+	assertSQL(t, t.Context(), connect(t, c.AdminDSN("ledger")),
+		"SELECT count(*)=1 FROM migrations.applied_checksums WHERE version=1 AND sha256=$1", sha256Hex([]byte(body)))
+}
+
 func TestInterruptedChecksumCommit(t *testing.T) {
 	c := pgtest.Start(t)
 	for _, tc := range []struct {
@@ -480,6 +497,10 @@ func TestPlatformSnapshots(t *testing.T) {
 	deny(t, worker, "UPDATE app.mail_deliveries SET source_id=gen_random_uuid()")
 	deny(t, worker, "ALTER TABLE app.mail_deliveries DROP COLUMN source_id")
 	admin := connect(t, c.AdminDSN("service"))
+	sql(t, admin, "CREATE ROLE service_diagnostics; GRANT SELECT (event_id) ON app.inbox TO service_diagnostics")
+	if n, err := migrate.Run(t.Context(), o); n != 0 || err != nil {
+		t.Fatalf("diagnostic column grant: applied=%d err=%v", n, err)
+	}
 	plan, err := o.Plan()
 	check(t, err)
 	assertSQL(t, t.Context(), admin, "SELECT array_agg(filename ORDER BY version)=$1 FROM migrations.applied_checksums", plan.Files)
@@ -506,6 +527,15 @@ func TestPlatformSnapshots(t *testing.T) {
 		{"ALTER TABLE app.mail_deliveries ALTER COLUMN source_kind DROP NOT NULL", "ALTER TABLE app.mail_deliveries ALTER COLUMN source_kind SET NOT NULL"},
 		{"ALTER TABLE app.mail_deliveries ALTER COLUMN river_job_id TYPE text", "ALTER TABLE app.mail_deliveries ALTER COLUMN river_job_id TYPE bigint USING river_job_id::bigint"},
 		{"ALTER TABLE app.identity_sessions ALTER COLUMN sid DROP NOT NULL", "ALTER TABLE app.identity_sessions ALTER COLUMN sid SET NOT NULL"},
+		{"ALTER TABLE app.identity_sessions ALTER COLUMN sid DROP NOT NULL, ADD CONSTRAINT required_sid NOT NULL sid NOT VALID", "ALTER TABLE app.identity_sessions VALIDATE CONSTRAINT required_sid"},
+		{"ALTER TABLE app.identity_session_revocations ALTER COLUMN expires_at DROP NOT NULL, ADD CONSTRAINT required_expiry NOT NULL expires_at NOT VALID", "ALTER TABLE app.identity_session_revocations VALIDATE CONSTRAINT required_expiry"},
+		{"ALTER TABLE app.inbox SET UNLOGGED", "ALTER TABLE app.inbox SET LOGGED"},
+		{"GRANT SELECT ON app.inbox TO service_diagnostics", "REVOKE SELECT ON app.inbox FROM service_diagnostics"},
+		{"GRANT SELECT ON app.inbox_quarantine TO PUBLIC", "REVOKE SELECT ON app.inbox_quarantine FROM PUBLIC"},
+		{"GRANT UPDATE (subject) ON app.inbox TO service_diagnostics", "REVOKE UPDATE (subject) ON app.inbox FROM service_diagnostics"},
+		{"ALTER TABLE app.inbox_quarantine SET UNLOGGED", "ALTER TABLE app.inbox_quarantine SET LOGGED"},
+		{"ALTER TABLE app.inbox ALTER COLUMN entity_id DROP NOT NULL, ADD CONSTRAINT required_entity NOT NULL entity_id NOT VALID", "ALTER TABLE app.inbox VALIDATE CONSTRAINT required_entity"},
+		{"ALTER TABLE app.inbox_quarantine ALTER COLUMN subject DROP NOT NULL, ADD CONSTRAINT required_subject NOT NULL subject NOT VALID", "ALTER TABLE app.inbox_quarantine VALIDATE CONSTRAINT required_subject"},
 		{"ALTER TABLE app.identity_session_revocations ALTER COLUMN expires_at DROP NOT NULL", "ALTER TABLE app.identity_session_revocations ALTER COLUMN expires_at SET NOT NULL"},
 		{"ALTER TABLE app.inbox RENAME COLUMN entity_id TO source", "ALTER TABLE app.inbox RENAME COLUMN source TO entity_id"},
 		{"ALTER TABLE app.request_receipt ALTER COLUMN accepted_at DROP DEFAULT", "ALTER TABLE app.request_receipt ALTER COLUMN accepted_at SET DEFAULT clock_timestamp()"},
@@ -527,6 +557,7 @@ func TestPlatformSnapshots(t *testing.T) {
 	}
 	sql(t, admin, "ALTER TABLE app.identity_sessions ADD COLUMN device_label text")
 	sql(t, admin, "ALTER TABLE app.identity_session_revocations ADD COLUMN reason text")
+	sql(t, admin, "ALTER TABLE app.inbox_quarantine ADD COLUMN operator_note text")
 	if n, err := migrate.Run(t.Context(), o); n != 0 || err != nil {
 		t.Fatalf("repeat: applied=%d err=%v", n, err)
 	}

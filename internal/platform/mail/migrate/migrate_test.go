@@ -36,7 +36,7 @@ func TestProfileComposition(t *testing.T) {
 	split := migrate.WithInboxVerification(migrate.WithInboxVerification(dispatch))
 	plan, err := split.Plan()
 	if err != nil || !plan.River || !slices.Equal(plan.Roles, []string{"worker"}) ||
-		!slices.Equal(plan.Checks, []string{"runtime_roles", "river.worker", "mail.worker_producer", "mail.schema", "inbox"}) {
+		!slices.Equal(plan.Checks, []string{"app_indexes", "runtime_roles", "river.worker", "mail.worker_producer", "mail.schema", "inbox"}) {
 		t.Fatalf("split worker: %+v, %v", plan, err)
 	}
 	app := migrate.Options{Owner: "lab", Roles: []string{"app"}, Base: input}
@@ -57,7 +57,7 @@ func TestProfileComposition(t *testing.T) {
 		t.Fatal("editing one profile changed another")
 	}
 	one, err := mailmigrate.AppProducer("lab", input).Plan()
-	if err != nil || !slices.Equal(one.Checks, []string{"runtime_roles", "river.app_producer", "mail.app_producer", "mail.schema"}) {
+	if err != nil || !slices.Equal(one.Checks, []string{"app_indexes", "runtime_roles", "river.app_producer", "mail.app_producer", "mail.schema"}) {
 		t.Fatalf("single directory: %+v, %v", one, err)
 	}
 	droppedApp := mailmigrate.AppProducer("lab", input)

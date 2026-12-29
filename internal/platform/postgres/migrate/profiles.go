@@ -40,7 +40,7 @@ func (o Options) validateProfile() error {
 	if !postgres.ValidOwner(o.Owner) {
 		return fmt.Errorf("invalid owner: %w", ErrSources)
 	}
-	seen := map[string]bool{"runtime_roles": true}
+	seen := map[string]bool{indexCheckName: true, "runtime_roles": true}
 	for i, check := range o.Checks {
 		if !checkName.MatchString(check.Name) || seen[check.Name] || strings.TrimSpace(check.SQL) == "" {
 			return fmt.Errorf("invalid or duplicate check at position %d: %w", i, ErrSources)
