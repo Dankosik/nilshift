@@ -229,7 +229,10 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 		err = resources.CheckAccess(startup)
 	}
 	if err == nil && borrowed == nil && opts.CheckAccess == nil {
-		err = proc.CheckStartup(startup, p.pool.Ping(startup))
+		err = p.pool.Ping(startup)
+		if err == nil {
+			err = startup.Err()
+		}
 	}
 	if err != nil {
 		if borrowed != nil {
@@ -249,17 +252,18 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 }
 
 func classifyStartupError(parent, startup context.Context, err error) error {
+	timedOut := startup.Err() == context.DeadlineExceeded
 	if parent.Err() != nil {
 		return proc.CheckStartup(parent, err)
 	}
-	if errors.Is(startup.Err(), context.DeadlineExceeded) && errors.Is(err, context.DeadlineExceeded) {
+	if timedOut && errors.Is(err, context.DeadlineExceeded) {
 		return ErrStartupTimeout
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return ErrStartup
 	}
-	if startup.Err() != nil {
-		return errors.Join(err, ErrStartup)
+	if timedOut {
+		return errors.Join(err, ErrStartupTimeout)
 	}
 	return err
 }

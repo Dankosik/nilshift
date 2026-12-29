@@ -155,8 +155,8 @@ func TestRunLifecycleAndDrainTimeoutLeakGuard(t *testing.T) {
 			t.Fatal("run entered despite stalled postgres")
 			return nil
 		})
-		if !errors.Is(err, worker.ErrStartup) || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("internal startup timeout = %v, want ErrStartup", err)
+		if !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("internal startup timeout = %v, want ErrStartupTimeout", err)
 		}
 
 		parent, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
@@ -166,7 +166,7 @@ func TestRunLifecycleAndDrainTimeoutLeakGuard(t *testing.T) {
 			t.Fatal("run entered despite parent deadline")
 			return nil
 		})
-		if !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, worker.ErrStartupTimeout) {
 			t.Fatalf("parent deadline = %v, want context.DeadlineExceeded", err)
 		}
 	})
@@ -249,7 +249,7 @@ func TestCanceledPreparationKeepsFailureAndReleasesResources(t *testing.T) {
 }
 
 func TestStartupTimeoutKeepsPreparationFailure(t *testing.T) {
-	refused := errors.New("invalid provider credentials")
+	refused := postgres.ErrTarget
 	err := worker.RunManaged(t.Context(), worker.Options{StartupTimeout: time.Second}, func(context.Context, *proc.Scope) (worker.Assemble, error) {
 		return nil, refused
 	})
@@ -261,8 +261,8 @@ func TestStartupTimeoutKeepsPreparationFailure(t *testing.T) {
 			<-startup.Done()
 			return nil, refused
 		})
-		if !errors.Is(err, refused) || !errors.Is(err, worker.ErrStartup) || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("timed out refusal = %v, want refused + ErrStartup", err)
+		if !errors.Is(err, refused) || !errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timed out refusal = %v, want refused + ErrStartupTimeout", err)
 		}
 	})
 }
