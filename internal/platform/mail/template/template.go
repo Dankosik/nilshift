@@ -68,20 +68,19 @@ func (s *Set) Add(ref mail.TemplateRef, src Parts) error {
 	if _, exists := s.entries[ref]; exists {
 		return fmt.Errorf("duplicate template: %w", ErrInvalid)
 	}
-	name := ref.Name
-	subj, err := texttmpl.New(name + ".subject").Option("missingkey=error").Parse(src.Subject)
+	subject, err := texttmpl.New(ref.Name + ".subject").Option("missingkey=error").Parse(src.Subject)
 	if err != nil {
 		return err
 	}
-	txt, err := texttmpl.New(name + ".text").Option("missingkey=error").Parse(src.Text)
+	text, err := texttmpl.New(ref.Name + ".text").Option("missingkey=error").Parse(src.Text)
 	if err != nil {
 		return err
 	}
-	htm, err := htmltmpl.New(name + ".html").Option("missingkey=error").Parse(src.HTML)
+	html, err := htmltmpl.New(ref.Name + ".html").Option("missingkey=error").Parse(src.HTML)
 	if err != nil {
 		return err
 	}
-	s.entries[ref] = entry{subject: subj, text: txt, html: htm}
+	s.entries[ref] = entry{subject: subject, text: text, html: html}
 	return nil
 }
 
@@ -89,59 +88,59 @@ func (s *Set) AddFS(fsys fs.FS, ref mail.TemplateRef, paths Files) error {
 	if fsys == nil {
 		return fmt.Errorf("nil filesystem: %w", ErrInvalid)
 	}
-	subj, err := fs.ReadFile(fsys, paths.Subject)
+	subject, err := fs.ReadFile(fsys, paths.Subject)
 	if err != nil {
 		return err
 	}
-	txt, err := fs.ReadFile(fsys, paths.Text)
+	text, err := fs.ReadFile(fsys, paths.Text)
 	if err != nil {
 		return err
 	}
-	htm, err := fs.ReadFile(fsys, paths.HTML)
+	html, err := fs.ReadFile(fsys, paths.HTML)
 	if err != nil {
 		return err
 	}
-	return s.Add(ref, Parts{Subject: string(subj), Text: string(txt), HTML: string(htm)})
+	return s.Add(ref, Parts{Subject: string(subject), Text: string(text), HTML: string(html)})
 }
 
 func (s *Set) Render(ref mail.TemplateRef, data any) (Rendered, error) {
-	if s == nil || s.entries == nil {
+	if s == nil {
 		return Rendered{}, ErrUnknown
 	}
 	e, ok := s.entries[ref]
 	if !ok {
 		return Rendered{}, ErrUnknown
 	}
-	var subjBuf, textBuf, htmlBuf strings.Builder
-	if err := e.subject.Execute(&subjBuf, data); err != nil {
+	var subject, text, html strings.Builder
+	if err := e.subject.Execute(&subject, data); err != nil {
 		return Rendered{}, fmt.Errorf("render subject: %w", ErrInvalid)
 	}
-	if err := e.text.Execute(&textBuf, data); err != nil {
+	if err := e.text.Execute(&text, data); err != nil {
 		return Rendered{}, fmt.Errorf("render text: %w", ErrInvalid)
 	}
-	if err := e.html.Execute(&htmlBuf, data); err != nil {
+	if err := e.html.Execute(&html, data); err != nil {
 		return Rendered{}, fmt.Errorf("render html: %w", ErrInvalid)
 	}
 	return Rendered{
-		Subject: subjBuf.String(),
-		Text:    textBuf.String(),
-		HTML:    htmlBuf.String(),
+		Subject: subject.String(),
+		Text:    text.String(),
+		HTML:    html.String(),
 	}.Normalize()
 }
 
 func (r Rendered) Normalize() (Rendered, error) {
-	subject := strings.TrimSpace(r.Subject)
-	text := strings.TrimSpace(r.Text)
-	html := strings.TrimSpace(r.HTML)
+	r.Subject = strings.TrimSpace(r.Subject)
+	r.Text = strings.TrimSpace(r.Text)
+	r.HTML = strings.TrimSpace(r.HTML)
 	switch {
-	case !strict.CleanBounded(subject, MaxSubjectBytes):
+	case !strict.CleanBounded(r.Subject, MaxSubjectBytes):
 		return Rendered{}, fmt.Errorf("subject: %w", ErrInvalid)
-	case text == "" || !utf8.ValidString(text):
+	case r.Text == "" || !utf8.ValidString(r.Text):
 		return Rendered{}, fmt.Errorf("text: %w", ErrInvalid)
-	case html == "" || !utf8.ValidString(html):
+	case r.HTML == "" || !utf8.ValidString(r.HTML):
 		return Rendered{}, fmt.Errorf("html: %w", ErrInvalid)
-	case len(text)+len(html) > MaxBodyBytes:
+	case len(r.Text)+len(r.HTML) > MaxBodyBytes:
 		return Rendered{}, fmt.Errorf("body size: %w", ErrInvalid)
 	}
-	return Rendered{Subject: subject, Text: text, HTML: html}, nil
+	return r, nil
 }

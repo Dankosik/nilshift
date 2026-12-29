@@ -12,7 +12,7 @@ import (
 	"net/textproto"
 	"strings"
 	"time"
-	"unicode/utf8"
+	"unicode"
 
 	gomail "github.com/wneessen/go-mail"
 	"golang.org/x/net/idna"
@@ -89,9 +89,9 @@ func New(cfg Config) (*Client, error) {
 	if !endpoint.ValidTargetHost(cfg.Host) {
 		return nil, ErrConfig.Field("Host", configerr.Invalid)
 	}
-	defaultPort := defaultSTARTTLSPort
+	defaultPort, policy := defaultSTARTTLSPort, gomail.TLSMandatory
 	if cfg.ImplicitTLS {
-		defaultPort = defaultImplicitPort
+		defaultPort, policy = defaultImplicitPort, gomail.TLSOpportunistic
 	}
 	port := cmp.Or(cfg.Port, defaultPort)
 	if port < 1 || port > 65535 {
@@ -132,13 +132,9 @@ func New(cfg Config) (*Client, error) {
 		gomail.WithTimeout(timeout),
 		gomail.WithDialContextFunc(dialSMTP(tlsConfig, cfg.ImplicitTLS)),
 		gomail.WithTLSConfig(tlsConfig),
+		gomail.WithTLSPolicy(policy),
 		gomail.WithoutNoop(),
 		gomail.WithoutRset(),
-	}
-	if cfg.ImplicitTLS {
-		opts = append(opts, gomail.WithTLSPolicy(gomail.TLSOpportunistic))
-	} else {
-		opts = append(opts, gomail.WithTLSPolicy(gomail.TLSMandatory))
 	}
 	if cfg.Username != "" {
 		pass, err := secretfile.Read(cfg.PasswordFile)
@@ -177,9 +173,8 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 	if c == nil || c.client == nil {
 		return mail.Receipt{}, mail.ErrPermanent
 	}
-	m, msgID, err := c.buildMIME(msg)
-	receipt := mail.Receipt{Provider: providerName, MessageID: msgID}
-	if err != nil || !receipt.Valid() {
+	m, receipt := c.buildMIME(msg)
+	if m == nil {
 		return mail.Receipt{}, mail.ErrPermanent
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, c.timeout)
@@ -217,7 +212,7 @@ func parseFrom(raw string) *netmail.Address {
 		return nil
 	}
 	local, domain, _ := strings.CutLast(from.Address, "@")
-	if utf8.RuneCountInString(domain) != len(domain) {
+	if hasNonASCII(domain) {
 		ascii, err := idna.Lookup.ToASCII(domain)
 		if err != nil || ascii == "" {
 			return nil
@@ -227,10 +222,14 @@ func parseFrom(raw string) *netmail.Address {
 	return from
 }
 
+func hasNonASCII(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII })
+}
+
 func requiresSMTPUTF8(m *gomail.Msg) bool {
 	for _, field := range []gomail.AddrHeader{gomail.HeaderFrom, gomail.HeaderTo, gomail.HeaderReplyTo} {
 		for _, addr := range m.GetAddrHeader(field) {
-			if utf8.RuneCountInString(addr.Address) != len(addr.Address) {
+			if hasNonASCII(addr.Address) {
 				return true
 			}
 		}
@@ -238,22 +237,27 @@ func requiresSMTPUTF8(m *gomail.Msg) bool {
 	return false
 }
 
-func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, string, error) {
-	if !msg.ValidDeliveryHeaders() || utf8.RuneCountInString(msg.DeliveryID) != len(msg.DeliveryID) {
-		return nil, "", mail.ErrPermanent
+func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, mail.Receipt) {
+	if !msg.ValidDeliveryHeaders() || hasNonASCII(msg.DeliveryID) {
+		return nil, mail.Receipt{}
 	}
 	from := c.from
 	if msg.From != "" {
 		from = parseFrom(msg.From)
 	}
 	if from == nil {
-		return nil, "", mail.ErrPermanent
+		return nil, mail.Receipt{}
+	}
+	_, domain, _ := strings.CutLast(from.Address, "@")
+	receipt := mail.Receipt{Provider: providerName, MessageID: msg.DeliveryID + "@" + domain}
+	if !receipt.Valid() || !strict.ValidBareEmail(receipt.MessageID) {
+		return nil, mail.Receipt{}
 	}
 	replyTo := c.replyTo
 	if msg.ReplyTo != "" {
 		replyTo = mail.ParseSender(msg.ReplyTo)
 		if replyTo == nil {
-			return nil, "", mail.ErrPermanent
+			return nil, mail.Receipt{}
 		}
 	}
 	m := gomail.NewMsg()
@@ -262,20 +266,15 @@ func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, string, error) {
 	if replyTo != nil {
 		m.ReplyToMailAddress(replyTo)
 	}
-	_, domain, _ := strings.CutLast(from.Address, "@")
-	msgID := msg.DeliveryID + "@" + domain
-	if !strict.ValidBareEmail(msgID) {
-		return nil, "", mail.ErrPermanent
-	}
 	m.Subject(msg.Subject)
 	m.SetDate()
-	m.SetMessageIDWithValue(msgID)
+	m.SetMessageIDWithValue(receipt.MessageID)
 	m.SetGenHeader(mail.EntityRefHeader, msg.DeliveryID)
 	m.SetBodyString(gomail.TypeTextPlain, msg.Text)
 	if msg.HTML != "" {
 		m.AddAlternativeString(gomail.TypeTextHTML, msg.HTML)
 	}
-	return m, msgID, nil
+	return m, receipt
 }
 
 func classifyError(ctx context.Context, err error) error {

@@ -42,7 +42,7 @@ func New[T any](consumer string, decode func(event.Message) (event.Identity, T, 
 		}
 		return id, spec(fact), nil
 	}
-	handler := inbox.HandleVerified(consumer, intent, func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, want mailenqueue.Spec) error {
+	record := func(ctx context.Context, tx pgx.Tx, d inbox.Delivery, id event.Identity, want mailenqueue.Spec) error {
 		created, err := mailenqueue.RecordTx(ctx, tx, inserter, want)
 		if err != nil || created {
 			return err
@@ -61,7 +61,8 @@ func New[T any](consumer string, decode func(event.Message) (event.Identity, T, 
 			slog.String("stream_generation", d.Generation),
 			slog.Uint64("sequence", d.Sequence))
 		return err
-	}, func(ctx context.Context, tx pgx.Tx, want mailenqueue.Spec) (bool, error) {
+	}
+	verify := func(ctx context.Context, tx pgx.Tx, want mailenqueue.Spec) (bool, error) {
 		err := verifyDeliveryJob(ctx, tx, want)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, inbox.ErrConflict
@@ -70,8 +71,11 @@ func New[T any](consumer string, decode func(event.Message) (event.Identity, T, 
 			return false, errors.Join(inbox.ErrUncertain, err)
 		}
 		return err == nil, err
-	})
-	return Delivery{handler: handler, decode: intent}, nil
+	}
+	return Delivery{
+		handler: inbox.HandleVerified(consumer, intent, record, verify),
+		decode:  intent,
+	}, nil
 }
 
 func (d Delivery) Handler() inbox.Handler {
@@ -117,11 +121,8 @@ func (d Delivery) Match(ctx context.Context, tx pgx.Tx, msg inbox.Delivery) (boo
 		}
 		return false, nil
 	}
-	if err != nil {
-		if !errors.Is(err, errNoRunnableJob) {
-			return false, err
-		}
-		err = errors.Join(inbox.ErrUncertain, err)
+	if err != nil && !errors.Is(err, errNoRunnableJob) {
+		return false, err
 	}
 	if !found {
 		matched, matchErr := msg.Match(ctx, tx, id)
@@ -129,36 +130,35 @@ func (d Delivery) Match(ctx context.Context, tx pgx.Tx, msg inbox.Delivery) (boo
 			return false, matchErr
 		}
 	}
-	return err == nil, err
-}
-
-const (
-	deliveryIdentitySQL = `d.source_kind=@source_kind AND d.source_id::text=@source_id AND d.template_name=@template_name AND d.template_version=@template_version`
-	deliveryKeySQL      = ` FROM app.mail_deliveries d WHERE d.delivery_key=@delivery_key`
-)
-
-func deliveryArgs(spec mailenqueue.Spec) pgx.StrictNamedArgs {
-	return pgx.StrictNamedArgs{
-		"delivery_key":     spec.DeliveryKey,
-		"source_kind":      spec.SourceKind,
-		"source_id":        spec.SourceID,
-		"template_name":    spec.Template.Name,
-		"template_version": spec.Template.Version,
+	if err != nil {
+		return false, errors.Join(inbox.ErrUncertain, err)
 	}
+	return true, nil
 }
 
 func verifyDeliveryJob(ctx context.Context, tx pgx.Tx, spec mailenqueue.Spec) error {
-	const query = "SELECT " + deliveryIdentitySQL + `, d.status <> 'pending' OR (
+	const query = `SELECT
+		d.source_kind=@source_kind AND d.source_id::text=@source_id
+			AND d.template_name=@template_name AND d.template_version=@template_version,
+		d.status <> 'pending' OR (
 			SELECT CASE
 				WHEN bool_or(j.state IN (` + enqueue.RunnableStatesSQL + `)) THEN true
 				WHEN bool_and(j.state IN ('completed','cancelled','discarded')) THEN false
 			END
 			FROM app.river_job j
 			WHERE j.kind=@kind AND j.queue=@queue AND j.args @> jsonb_build_object('delivery_id', d.delivery_id::text)
-		)` + deliveryKeySQL
-	args := deliveryArgs(spec)
-	args["kind"] = mailenqueue.Kind
-	args["queue"] = mailenqueue.Queue
+		)
+		FROM app.mail_deliveries d
+		WHERE d.delivery_key=@delivery_key`
+	args := pgx.StrictNamedArgs{
+		"delivery_key":     spec.DeliveryKey,
+		"source_kind":      spec.SourceKind,
+		"source_id":        spec.SourceID,
+		"template_name":    spec.Template.Name,
+		"template_version": spec.Template.Version,
+		"kind":             mailenqueue.Kind,
+		"queue":            mailenqueue.Queue,
+	}
 	var same bool
 	var accounted *bool
 	err := tx.QueryRow(ctx, query, args).Scan(&same, &accounted)
