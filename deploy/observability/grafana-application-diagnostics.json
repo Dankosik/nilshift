@@ -414,7 +414,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Unary gRPC server non-OK calls. Separates PERMISSION_DENIED/UNAUTHENTICATED (access refusal), RESOURCE_EXHAUSTED (admission overload, uncommitted), and UNAVAILABLE/DEADLINE_EXCEEDED/INTERNAL (drain, source outage, or dependency failure).",
+      "description": "Unary gRPC server non-OK calls. RESOURCE_EXHAUSTED can mean a message size limit or admission overload. Use explicit outcome evidence to assess writes.",
       "fieldConfig": {
         "defaults": {
           "unit": "ops"
@@ -456,7 +456,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Outbound unary RPC failures by peer, method, and gRPC status code (UNAVAILABLE, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED, PERMISSION_DENIED, CANCELLED). Inspect sanitized rpc client WARN logs for pre-dial budget_exhausted rejections.",
+      "description": "Outbound unary RPC failures by peer, method and gRPC status. Check caller budgets and message sizes before attributing failures to the peer.",
       "fieldConfig": {
         "defaults": {
           "unit": "ops"

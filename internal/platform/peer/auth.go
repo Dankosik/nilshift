@@ -68,14 +68,10 @@ func (a ServiceAccess) freeze() (ServiceAccess, error) {
 	return grants, nil
 }
 
-func (a ServiceAccess) checkRegistration(g *grpc.Server) error {
-	services := g.GetServiceInfo()
+func (a ServiceAccess) checkRegistration(unaryMethods map[string]bool) error {
 	for _, methods := range a {
 		for _, method := range methods {
-			service, name, _ := strings.Cut(method[1:], "/")
-			if !slices.ContainsFunc(services[service].Methods, func(m grpc.MethodInfo) bool {
-				return m.Name == name && !m.IsClientStream && !m.IsServerStream
-			}) {
+			if !unaryMethods[method] {
 				return rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
 			}
 		}

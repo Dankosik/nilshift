@@ -126,12 +126,15 @@ func TestServiceEnforcesPerPeerGrants(t *testing.T) {
 		TLS:          peertest.TLSFiles(dir, "server"),
 		AllowedPeers: []string{"writer.test", "reader.test", "probe.test"},
 	}
+	var methods [2]string
 	policy := func(peerDNS string) ([]string, bool) {
 		switch peerDNS {
 		case "writer.test":
-			return []string{readMethod, writeMethod}, true
+			methods = [2]string{writeMethod, readMethod}
+			return methods[:], true
 		case "reader.test":
-			return []string{readMethod}, true
+			methods[0] = readMethod
+			return methods[:1], true
 		case "probe.test":
 			return nil, true
 		default:

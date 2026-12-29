@@ -849,7 +849,7 @@ func (e *bookingDelegationEnv) testReadinessAndShutdownLogs(t *testing.T) {
 			t.Errorf("missing booking diagnostic %+v", want)
 		}
 	}
-	if !strings.Contains(rpcLogs, `"msg":"rpc"`) || !strings.Contains(rpcLogs, `"code":"PermissionDenied"`) {
+	if !strings.Contains(rpcLogs, `"msg":"rpc"`) || !strings.Contains(rpcLogs, `"handler_code":"PermissionDenied"`) {
 		t.Fatalf("missing expected RPC denial logs in booking RPC logs:\n%s", rpcLogs)
 	}
 }
