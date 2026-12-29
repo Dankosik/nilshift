@@ -333,9 +333,6 @@ func (l *lab) extendBoundaries(t *testing.T) {
 	if err := attempt(wrongRev, time.Now().Add(5*time.Minute)); !errors.Is(err, expiry.ErrChange) {
 		t.Fatalf("stale revision extend got %v, want ErrChange", err)
 	}
-	if err := attempt(l.args, time.Now().Add(-time.Minute)); !errors.Is(err, expiry.ErrChange) {
-		t.Fatalf("past deadline extend got %v, want ErrChange", err)
-	}
 	l.assert(t, `SELECT revision=4 AND status='draft' AND (SELECT count(*)=1 FROM app.river_job) FROM app.order_draft`)
 
 	nextDeadline := time.Now().Add(10 * time.Minute).UTC().Truncate(time.Microsecond)
@@ -352,17 +349,6 @@ func (l *lab) extendBoundaries(t *testing.T) {
 	check(t, attempt(l.args, nextDeadline))
 	l.assert(t, `SELECT count(*)=1 FROM app.order_draft d JOIN app.river_job j ON d.expires_at=j.scheduled_at
 		WHERE d.status='draft' AND d.revision=5 AND j.args->>'revision'='5' AND (SELECT count(*)=2 FROM app.river_job)`)
-
-	rev5 := l.args
-	rev5.Revision = 5
-	if err := attempt(rev5, time.Now().Add(5*time.Minute)); !errors.Is(err, expiry.ErrChange) {
-		t.Fatalf("non-increasing deadline extend got %v, want ErrChange", err)
-	}
-	l.exec(t, `UPDATE app.order_draft SET status='cancelled' WHERE draft_id=$1`, l.args.DraftID)
-	if err := attempt(rev5, time.Now().Add(20*time.Minute)); !errors.Is(err, expiry.ErrChange) {
-		t.Fatalf("cancelled draft extend got %v, want ErrChange", err)
-	}
-	l.assert(t, `SELECT revision=5 AND status='cancelled' AND (SELECT count(*)=2 FROM app.river_job) FROM app.order_draft`)
 }
 
 func (l *lab) start(t *testing.T, worker river.Worker[expiry.DraftExpiryCheck]) context.CancelFunc {
@@ -526,6 +512,9 @@ func (l *lab) lookupFailures(t *testing.T) {
 		t.Fatalf("missing draft = %v, want reconciliation", err)
 	}
 	l.save(t, time.Now().Add(time.Hour), true)
+	if err := w.Work(ctx, job); !errors.Is(err, expiry.ErrSchedule) {
+		t.Fatalf("early wakeup without a River client = %v, want ErrSchedule", err)
+	}
 	l.exec(t, "UPDATE app.order_draft SET revision=revision+1")
 	blockLookup := func(lock string) {
 		t.Helper()

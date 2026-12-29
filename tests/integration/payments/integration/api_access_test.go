@@ -240,6 +240,9 @@ func TestPaymentsAPIAccess(t *testing.T) {
 	counts(3)
 
 	exec("REVOKE SELECT (last_error_code) ON app.payments FROM payments_app")
+	if err := paymentSvc.CheckAccess(ctx); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("access check without payment review access = %v, want postgres target rejection", err)
+	}
 	failedProbe("42501")
 	first(api.URL)
 	get := probe.Get(ctx, api.URL+location, 4096)
