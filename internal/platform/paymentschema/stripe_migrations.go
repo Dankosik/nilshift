@@ -34,4 +34,4 @@ SELECT EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.oid='app.stripe_profile
             AND has_column_privilege(login,attrelid,attnum,'UPDATE') = (attname IN ('confirm_authorized_at','stop_reason')))
         FROM rights CROSS JOIN pg_catalog.pg_attribute
         WHERE attrelid='app.stripe_dispatch'::regclass AND attnum > 0 AND NOT attisdropped)
-FROM rights`
+FROM rights WHERE login <> 'paystripe_webhook'::regrole`
