@@ -217,6 +217,16 @@ func TestClientExpiredStageBeforeDispatch(t *testing.T) {
 	})
 }
 
+func checkCallerReserve(t *testing.T, conn *grpc.ClientConn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), budget.CallerReserve)
+	defer cancel()
+	_, err := healthpb.NewHealthClient(conn).Check(ctx, &healthpb.HealthCheckRequest{})
+	if status.Code(err) != codes.DeadlineExceeded || !StoppedBeforeDispatch(err) {
+		t.Fatalf("only the caller reserve remains: got %v, want refusal before dispatch", err)
+	}
+}
+
 func TestClientHealthLimitsAndCancellation(t *testing.T) {
 	logs := oteltest.CaptureLogs(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -273,6 +283,7 @@ func TestClientHealthLimitsAndCancellation(t *testing.T) {
 		t.Errorf("non-serving readiness log = %s, want alias peer, gRPC OK, and not_serving", logs.String())
 	}
 	probe.Resume()
+	checkCallerReserve(t, conn)
 
 	client := healthpb.NewHealthClient(conn)
 	req := &healthpb.HealthCheckRequest{Service: strings.Repeat("x", 253)}
@@ -1127,6 +1138,7 @@ func TestClientSuppressesHealthyCheckLogsAndSetsTLSAuthority(t *testing.T) {
 		if got := <-authorities; !slices.Equal(got, []string{"server.test"}) {
 			t.Fatalf("ConnectTLS :authority = %v, want [server.test]", got)
 		}
+		checkCallerReserve(t, connTLS)
 
 		connWorker, err := ConnectWorkerTLS("rates", 4096, target, clientFiles, "server.test")
 		if err != nil {

@@ -51,11 +51,25 @@ func exportedMetric(batch *colmetricspb.ExportMetricsServiceRequest, name string
 	return nil
 }
 
-func TestRPCExportsOnDrain(t *testing.T) {
+func collectorConfig(t *testing.T, handler http.HandlerFunc) *telemetry.Config {
+	t.Helper()
 	oteltest.IsolateGlobals(t)
+	collector := httptest.NewTLSServer(handler)
+	t.Cleanup(collector.Close)
+	ca := filepath.Join(t.TempDir(), "collector.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: collector.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return &telemetry.Config{
+		Enabled: true, Endpoint: strings.TrimPrefix(collector.URL, "https://"),
+		CAFile: ca, SampleRatio: 1, ExportIntervalMillis: 60000,
+	}
+}
+
+func TestRPCExportsOnDrain(t *testing.T) {
 	var exports atomic.Int32
 	var traces, calls, poolMetrics atomic.Bool
-	collector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	collector := collectorConfig(t, func(w http.ResponseWriter, r *http.Request) {
 		exports.Add(1)
 		data, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -84,13 +98,8 @@ func TestRPCExportsOnDrain(t *testing.T) {
 			}
 		}
 		w.WriteHeader(http.StatusOK)
-	}))
-	defer collector.Close()
+	})
 	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
-	ca := filepath.Join(dir, "collector.pem")
-	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: collector.Certificate().Raw}), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +114,7 @@ func TestRPCExportsOnDrain(t *testing.T) {
 			Server:       service.Server{ListenOn: addr, TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
 			AllowedPeers: []string{"worker.test"}, TLS: peertest.TLSFiles(dir, "server"),
 		},
-		Telemetry: &telemetry.Config{Enabled: true, Endpoint: strings.TrimPrefix(collector.URL, "https://"), CAFile: ca, SampleRatio: 1, ExportIntervalMillis: 60000},
+		Telemetry: collector,
 	}
 	opts := pgpeer.ServerOptions{Name: "schedule", Open: postgres.NewReaderPool, Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}
 	creds, err := peertest.TLSFiles(dir, "worker.test").ClientCredentials("server.test")
@@ -135,10 +144,49 @@ func TestRPCExportsOnDrain(t *testing.T) {
 	run, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- runServer(run, opts) }()
-	_, callErr := health.NewHealthClient(conn).Check(ctx, &health.HealthCheckRequest{}, grpc.WaitForReady(true))
+	reply, callErr := health.NewHealthClient(conn).Check(ctx, &health.HealthCheckRequest{}, grpc.WaitForReady(true))
 	stop()
-	if err := <-done; err != nil || callErr != nil || !traces.Load() || !calls.Load() || !poolMetrics.Load() {
-		t.Fatalf("run=%v call=%v traces=%t calls=%t pool=%t", err, callErr, traces.Load(), calls.Load(), poolMetrics.Load())
+	if err := <-done; err != nil || callErr != nil || reply.GetStatus() != health.HealthCheckResponse_SERVING {
+		t.Fatalf("run=%v health=%v call=%v", err, reply, callErr)
+	}
+	if !traces.Load() || !calls.Load() || !poolMetrics.Load() {
+		t.Fatalf("traces=%t calls=%t pool=%t", traces.Load(), calls.Load(), poolMetrics.Load())
+	}
+}
+
+func TestCollectorTimeoutLeavesTimeToClosePool(t *testing.T) {
+	logs := oteltest.CaptureLogs(t)
+	var received atomic.Bool
+	collector := collectorConfig(t, func(_ http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+		}
+		received.Store(true)
+		<-r.Context().Done()
+	})
+	dir := peertest.WriteStandardPKI(t, time.Now(), "worker.test")
+	cfg := pgpeer.Config{
+		Telemetry: collector,
+		Postgres:  postgrestest.WriteFixture(t, "db-password").Config("schedule", "schedule_app"),
+		RPC: peerapi.Config{
+			Server:       service.Server{ListenOn: "127.0.0.1:8801", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
+			AllowedPeers: []string{"worker.test"}, TLS: peertest.TLSFiles(dir, "server"),
+		},
+	}
+	opts := pgpeer.Options{Name: "schedule", Database: pgpeer.Application(postgres.DefaultWriteBudget()), Methods: peerapi.Allow()}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var pool *pgxpool.Pool
+	err := pgpeer.Run(ctx, cfg, opts, func(_ context.Context, p *pgxpool.Pool) error {
+		pool = p
+		t.Cleanup(p.Close)
+		return postgres.ErrTarget
+	}, func(*grpc.Server, *pgxpool.Pool) { t.Error("registered after failed readiness") })
+	if !errors.Is(err, postgres.ErrTarget) || errors.Is(err, proc.ErrCleanupTimeout) || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
+		t.Fatalf("startup failure must preserve its cause and close the pool: %v", err)
+	}
+	if !received.Load() || !strings.Contains(logs.String(), "telemetry_stopped") {
+		t.Fatalf("missing collector failure: %s", logs.String())
 	}
 }
 

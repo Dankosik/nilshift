@@ -865,6 +865,9 @@ func testBlockedDrain(t *testing.T, method string, blockLog, closeListener bool)
 	call := make(chan error, 1)
 	go func() {
 		call <- conn.Invoke(t.Context(), method, &healthpb.HealthCheckRequest{}, new(healthpb.HealthCheckResponse), grpc.WaitForReady(true))
+		if closeListener {
+			unblock()
+		}
 	}()
 	select {
 	case <-entered:
