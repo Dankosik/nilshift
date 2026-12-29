@@ -14,7 +14,7 @@ Give each stateful service a database. Isolate roles by process.
 | Maintenance | Procedure-specific evidence and reconciliation, repair or deletion rights outside request handling |
 
 * **Sessions.** Exercise one native TLS-verified SCRAM pool per process, role and purpose at startup. Verify database, login, role, schema and search path on connection. Idle sessions can outlive grants. Default to writable primary. Current revocation reads may explicitly accept write-disabled primaries. Reject standbys because lag can hide revocation.
-* **Transactions.** Bound connection, lock, statement and idle-in-transaction waits. Use one transaction without extra connections or network calls. Separate rollback from uncertain commits. Reconcile by scoped key.
+* **Transactions.** Bound connection, lock, statement and idle-in-transaction waits. Use one transaction without extra connections or network calls. A confirmed constraint rejection at commit establishes rollback. A lost commit reply leaves the outcome uncertain. Reconcile by scoped key. Preserve completed business decisions when a local deadline expires afterward.
 * **Receipts.** Uniqueness elects one writer. Under Read Committed, losers read winners in a subsequent statement and compare intent before replay or refusal.
 * **Migrations.** Embed SQL and postconditions in a separate one-shot binary. Exclude migration engines and startup DDL from serving processes and workers. Lint in CI. Hold one verified session's advisory lock through checksum checks, queue updates, append-only SQL, invalid-index and postcondition checks even on no-op runs.
 
@@ -25,6 +25,8 @@ Check session profile on connection and plan writes and structural checks at sta
 Probe column access including filters and joins. Prefer the actual read with a zero-row limit to avoid depending on user data. Otherwise check required columns explicitly. Keep other columns private and verify write and lock rights separately. Requests still authorize callers and handle later failures.
 
 ## Rolling schema changes
+
+Keep the verified migration session until the owner closes it. Do not rotate it on age or inactivity. A lost session ends the run because its advisory lock cannot be transferred. Migration sessions inherit the server's idle-in-transaction limit unless the operator sets one explicitly.
 
 Keep exclusive table locks independent of row count where possible. Queued changes can block later reads before acquisition. Default migration waits are shorter than application waits to yield to traffic. Preserve that margin or request locks without waiting if retries are safe. Allow longer waits explicitly during maintenance. Limits apply per acquisition. PostgreSQL normally holds locks until transaction end.
 

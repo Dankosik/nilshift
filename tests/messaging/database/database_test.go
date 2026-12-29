@@ -402,6 +402,26 @@ func TestOperationSingleConnection(t *testing.T) {
 		}
 	}
 	assert(t, admin, "SELECT array_agg(id ORDER BY id) = ARRAY[1,2] FROM app.effects")
+	t.Run("canceled_lookup_miss_preserves_session", func(t *testing.T) {
+		attempt, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var before, after int32
+		_, err := db.Write(attempt, func(work context.Context, conn *pgx.Conn) (int, bool, error) {
+			check(t, conn.QueryRow(work, "SELECT pg_backend_pid()").Scan(&before))
+			cancel()
+			return 0, false, nil
+		}, func(context.Context, pgx.Tx) (int, bool, error) {
+			t.Fatal("save called after cancellation")
+			return 0, false, nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("write after canceled lookup = %v, want context.Canceled", err)
+		}
+		check(t, pool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&after))
+		if before != after {
+			t.Fatalf("canceled lookup replaced backend %d with %d", before, after)
+		}
+	})
 	b := postgres.DefaultWriteBudget()
 	b.AcquireTimeout = time.Second
 	update, err := b.Bind(1500, postgres.Observer{Pool: pool})
@@ -570,6 +590,7 @@ func TestPoolPrimaryWriteRequirements(t *testing.T) {
 	}
 	cfg := c.Config("orders_migrator")
 	cfg.MaxConns = 1
+	cfg.IdleInTxTimeoutMillis = 3500
 	migrator, err := postgres.NewMigrationPool(ctx, "orders", cfg)
 	check(t, err)
 	defer migrator.Close()
@@ -580,6 +601,11 @@ func TestPoolPrimaryWriteRequirements(t *testing.T) {
 	check(t, app.Ping(ctx))
 	check(t, worker.Ping(ctx))
 	check(t, migrator.Ping(ctx))
+	var idle string
+	check(t, migrator.QueryRow(ctx, "SHOW idle_in_transaction_session_timeout").Scan(&idle))
+	if idle != "3500ms" {
+		t.Fatalf("migrator idle transaction timeout = %q, want 3500ms", idle)
+	}
 	migrator.Reset()
 	if err := migrator.Ping(ctx); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("replacement migrator session got %T, want ErrTarget", err)

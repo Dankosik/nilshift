@@ -158,6 +158,12 @@ func trackedWorkerConfig(t *testing.T, s *dispatchSuite, source resendhook.Sourc
 
 func TestResendWebhook(t *testing.T) {
 	f := newWebhookFlow(t)
+	t.Run("receipt_access", func(t *testing.T) {
+		f.exec(t, "REVOKE INSERT (provider_event_id) ON app.webhook_events FROM invitations_app")
+		f.send(t, f.request(t, "GET", "/readyz", ""), 503, "unavailable")
+		f.exec(t, "GRANT INSERT (provider_event_id) ON app.webhook_events TO invitations_app")
+		f.send(t, f.request(t, "GET", "/readyz", ""), 200, "")
+	})
 	t.Run("HTTP", f.testHTTP)
 	dir := t.TempDir()
 	cfg := f.trackedConfig(t)

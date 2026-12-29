@@ -313,7 +313,7 @@ tests:
         alertname: BackendRPCClientFailure
         exp_alerts: []
 
-  - name: postgres_pool_acquire_saturation_vs_operation_error
+  - name: postgres_pool_acquire_cancellation_vs_operation_error
     interval: 1m
     input_series:
       - series: 'db_pool_acquire_canceled_total{job="invitations", instance="a1", db_pool_role="app"}'
@@ -328,11 +328,11 @@ tests:
         exp_alerts:
           - exp_labels:
               job: invitations
-              signal_class: capacity
+              signal_class: availability
               tuning_required: product
             exp_annotations:
-              summary: "PostgreSQL pool acquire saturation in invitations"
-              description: "Callers in invitations timed out or canceled while waiting for a PostgreSQL pool slot (distinct from SQL operation errors). Inspect db_pool_connections by instance and db_pool_role (acquired vs constructing vs max) and empty-pool wait rate. Tune threshold and for-duration to your product traffic."
+              summary: "PostgreSQL connection acquisition canceled or timed out in invitations"
+              description: "Check caller cancellations and connection setup times. Compare acquired, constructing and maximum connections by instance and role before diagnosing pool saturation. Tune threshold and for-duration to your product traffic."
               runbook_section: "docs/operations/README.md#database-and-pool-failures"
       - eval_time: 3m
         alertname: BackendDBOperationErrors
@@ -346,7 +346,7 @@ tests:
               tuning_required: product
             exp_annotations:
               summary: "PostgreSQL operation error in payments-api (write/timeout/57014)"
-              description: "PostgreSQL operations in payments-api failed at phase write with outcome timeout and cause 57014 (distinct from pool acquire wait saturation). Check SQLSTATE cause, primary writability, and grants. Tune threshold and for-duration to your product traffic."
+              description: "PostgreSQL operations in payments-api failed at phase write with outcome timeout and cause 57014 (distinct from connection acquisition failures). Check SQLSTATE cause, primary writability, and grants. Tune threshold and for-duration to your product traffic."
               runbook_section: "docs/operations/README.md#database-and-pool-failures"
       - eval_time: 11m
         alertname: BackendDBPoolAcquireRejected

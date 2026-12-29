@@ -21,7 +21,6 @@ import (
 )
 
 func TestRunnerRejectsInvalidPublication(t *testing.T) {
-	t.Parallel()
 	pool := postgrestest.ClosedPool(t)
 	noopPublish := func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 		return nil, errors.New("unexpected publish")
@@ -53,7 +52,6 @@ func TestRunnerRejectsInvalidPublication(t *testing.T) {
 }
 
 func TestRunnerWiresPaymentRelayAndMaintenance(t *testing.T) {
-	t.Parallel()
 	pool := postgrestest.ClosedPool(t)
 	setup := paymentrelay.Runner(payworker.Publication{
 		Stream: "PAYMENTS",
@@ -103,7 +101,6 @@ func TestRunnerWiresPaymentRelayAndMaintenance(t *testing.T) {
 		}, jobs.ErrRegistry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			r := setup.Registry(pool, func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
 				return nil, errors.New("unexpected publish")
 			})

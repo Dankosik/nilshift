@@ -88,7 +88,10 @@ func TestCommitOutcome(t *testing.T) {
 		{"lost_reply", io.ErrUnexpectedEOF, postgres.ErrCommitUnknown},
 		{"unknown_statement", &pgconn.PgError{Code: "40003"}, postgres.ErrCommitUnknown},
 		{"unknown_transaction", &pgconn.PgError{Code: "08007"}, postgres.ErrCommitUnknown},
-		{"unrecognized_constraint", &pgconn.PgError{Code: "23514"}, postgres.ErrCommitUnknown},
+		{"foreign_key", &pgconn.PgError{Code: "23503"}, postgres.ErrCommitAborted},
+		{"unique", &pgconn.PgError{Code: "23505"}, postgres.ErrCommitAborted},
+		{"check", &pgconn.PgError{Code: "23514"}, postgres.ErrCommitAborted},
+		{"unrecognized", &pgconn.PgError{Code: "P0001"}, postgres.ErrCommitUnknown},
 		{"typed_nil_pg_error", (*pgconn.PgError)(nil), postgres.ErrCommitUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
