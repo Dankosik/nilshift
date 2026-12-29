@@ -48,8 +48,8 @@ func (w Workers[T]) Reconcile(ctx context.Context, _ *river.Job[exportjob.Reconc
 		_, err := tx.Exec(ctx, failStopped, args.Kind(), w.Profile.Queue, batchSize)
 		return err
 	})
-	if ctx.Err() != nil {
-		return reconcile
+	if err := ctx.Err(); err != nil {
+		return cmp.Or(reconcile, err)
 	}
 	cleanup := postgres.Transact(ctx, w.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE app.export_runs SET result_bytes=NULL,cleaned_at=clock_timestamp()
