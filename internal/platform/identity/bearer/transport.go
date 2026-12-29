@@ -4,14 +4,18 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"net"
 	"net/http"
 	"time"
 
 	"example.com/backend/internal/platform/httpclient"
 )
 
-func newTrustTransport(roots *x509.CertPool) *http.Transport {
+func newTrustTransport(roots *x509.CertPool, timeout time.Duration) *http.Transport {
 	return &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
+		TLSHandshakeTimeout: timeout,
 		TLSClientConfig:     &tls.Config{RootCAs: roots.Clone(), MinVersion: tls.VersionTLS13},
 		Proxy:               nil,
 		MaxIdleConnsPerHost: 8,
@@ -28,6 +32,9 @@ type trustTransport struct {
 
 func (t trustTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if t.ctx == nil || t.ctx.Err() != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
 		return nil, ErrUnavailable
 	}
 	resp, err := t.base.RoundTrip(r)
@@ -44,8 +51,11 @@ func (t trustTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-func (t *Trust) boundedClient() *http.Client {
-	return t.httpClient(t.cfg.Timeout, t.cfg.MaxBytes)
+func fetchError(ctx context.Context, err error) error {
+	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() || ctx.Err() == context.DeadlineExceeded {
+		return errSourceTimeout
+	}
+	return ErrUnavailable
 }
 
 func (t *Trust) Client(timeout time.Duration) *http.Client {

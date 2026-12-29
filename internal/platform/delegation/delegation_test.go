@@ -472,7 +472,7 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		checkSourceFailure(t, "source_unavailable")
 	})
 
-	t.Run("receiver_jwks_timeout", func(t *testing.T) {
+	t.Run("receiver_deadline_then_jwks_timeout", func(t *testing.T) {
 		reader := oteltest.RecordMetrics(t)
 		t.Cleanup(func() { iss.SetCertsHandler(nil) })
 		iss.Clock.Add(5)
@@ -485,7 +485,17 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		logs.Reset()
 		var timeoutTrailer metadata.MD
 		if _, err := portalClient.Check(unknownCtx, &health.HealthCheckRequest{}, grpc.Trailer(&timeoutTrailer)); status.Code(err) != codes.DeadlineExceeded || !peer.Uncommitted(timeoutTrailer) {
-			t.Fatalf("receiver JWKS timeout returned %v trailer=%v, want DeadlineExceeded+uncommitted", err, timeoutTrailer)
+			t.Fatalf("receiver deadline returned %v trailer=%v, want DeadlineExceeded+uncommitted", err, timeoutTrailer)
+		}
+		if _, ok := oteltest.CollectMetrics(t, reader)["auth_source_errors_total"]; ok {
+			t.Error("receiver deadline reported a source failure")
+		}
+		if err := serverTrust.Ready(t.Context()); err != nil {
+			t.Fatalf("warm keys unavailable after refresh timeout: %v", err)
+		}
+		var unavailableTrailer metadata.MD
+		if _, err := portalClient.Check(unknownCtx, &health.HealthCheckRequest{}, grpc.Trailer(&unavailableTrailer)); status.Code(err) != codes.Unavailable || !peer.Uncommitted(unavailableTrailer) {
+			t.Fatalf("JWKS timeout returned %v trailer=%v, want Unavailable+uncommitted", err, unavailableTrailer)
 		}
 		var timeoutCount int64
 		for _, dp := range oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "auth_source_errors_total") {

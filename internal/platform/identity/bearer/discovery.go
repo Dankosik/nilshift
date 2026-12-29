@@ -2,8 +2,12 @@ package identity
 
 import (
 	"context"
+	"net/url"
+	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+
+	"example.com/backend/internal/platform/service/strict"
 )
 
 type Endpoints struct {
@@ -32,12 +36,24 @@ func (t *Trust) metadata(ctx context.Context) (Endpoints, error) {
 	return ep, nil
 }
 
+func validOAuthEndpoint(raw string) bool {
+	base, query, _ := strings.Cut(raw, "?")
+	if strings.HasSuffix(base, "//") || !validHTTPSURL(strings.TrimSuffix(base, "/")) {
+		return false
+	}
+	if !strict.CleanText(query) || strings.ContainsAny(query, " #") {
+		return false
+	}
+	_, err := url.ParseQuery(query)
+	return err == nil
+}
+
 func (t *Trust) TokenEndpoint(ctx context.Context) (string, error) {
 	ep, err := t.metadata(ctx)
 	if err != nil {
 		return "", err
 	}
-	if !validHTTPSURL(ep.TokenURL) {
+	if !validOAuthEndpoint(ep.TokenURL) {
 		return "", ErrUnavailable
 	}
 	return ep.TokenURL, nil
@@ -48,7 +64,7 @@ func (t *Trust) Endpoints(ctx context.Context) (Endpoints, error) {
 	if err != nil {
 		return Endpoints{}, err
 	}
-	if !validHTTPSURL(ep.AuthURL) || !validHTTPSURL(ep.TokenURL) ||
+	if !validOAuthEndpoint(ep.AuthURL) || !validOAuthEndpoint(ep.TokenURL) ||
 		(ep.EndSessionURL != "" && !validHTTPSURL(ep.EndSessionURL)) {
 		return Endpoints{}, ErrUnavailable
 	}
@@ -56,9 +72,11 @@ func (t *Trust) Endpoints(ctx context.Context) (Endpoints, error) {
 }
 
 func (t *Trust) fetchDiscovery(ctx context.Context) (Endpoints, error) {
-	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, t.boundedClient()), t.cfg.Issuer)
+	ctx, cancel := context.WithTimeout(ctx, t.cfg.Timeout)
+	defer cancel()
+	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, t.httpClient(0, t.cfg.MaxBytes)), t.cfg.Issuer)
 	if err != nil {
-		return Endpoints{}, ErrUnavailable
+		return Endpoints{}, fetchError(ctx, err)
 	}
 	var endpoints Endpoints
 	if err := provider.Claims(&endpoints); err != nil || !validHTTPSURL(endpoints.JWKSURL) {

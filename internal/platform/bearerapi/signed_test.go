@@ -24,6 +24,9 @@ func TestSignedPostMount(t *testing.T) {
 		{"GET /notice", signed},
 		{"POST /notice", nil},
 		{"POST /", signed},
+		{"POST /notify/caf%C3%A9", signed},
+		{"POST /notify/café", signed},
+		{"POST /notify//event", signed},
 	} {
 		checks := API{SignedPOST: func(context.Context) (string, http.Handler, error) {
 			return invalid.pattern, invalid.handler, nil
