@@ -17,6 +17,11 @@ func TestIndependentCapabilities(t *testing.T) {
 	}{
 		{"internal/platform/web", platform + "proc", false},
 		{"internal/platform/peer/rpcclient", platform + "pgapi", false},
+		{"internal/platform/delegation", platform + "proc", false},
+		{"internal/platform/delegation/portal", platform + "proc", true},
+		{"internal/platform/mail/enqueue", platform + "jobs", false},
+		{"internal/platform/stripeclient", platform + "paymentworker", false},
+		{"internal/platform/webhook/resendhook", platform + "webhook/ingest", false},
 		{"internal/platform/postgres", platform + "worker", false},
 		{"internal/platform/jobs/enqueue", platform + "jobs", false},
 		{"internal/platform/jobs/enqueue", platform + "jobs/producer", false},
