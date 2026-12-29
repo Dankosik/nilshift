@@ -70,7 +70,8 @@ func (c *Client) recordCommand(ctx context.Context, command string, elapsed time
 	}
 	if command == "get" {
 		outage := signal.outcome == cacheTimeout || (signal.outcome == cacheError && signal.cause == "")
-		if c.lookupOutage.Swap(outage) && outage {
+		previous := c.lookupOutage.Swap(outage)
+		if previous && outage {
 			return
 		}
 	}

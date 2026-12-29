@@ -32,11 +32,9 @@ type cacheHook struct {
 	mu         sync.Mutex
 	values     map[string]string
 	cmds       []string
-	getErr     error
-	onGetCtx   func(context.Context) error
-	onWriteCtx func(context.Context)
-	lastTTL    time.Duration
-	setCalls   atomic.Int32
+	beforeGet  func(context.Context) error
+	beforeSet  func(context.Context)
+	expiration []any
 }
 
 func (*cacheHook) DialHook(goredis.DialHook) goredis.DialHook {
@@ -51,73 +49,60 @@ func (*cacheHook) ProcessPipelineHook(next goredis.ProcessPipelineHook) goredis.
 
 func (h *cacheHook) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
 	return func(ctx context.Context, cmd goredis.Cmder) error {
-		if cmd.Name() == "ping" {
+		var err error
+		switch cmd.Name() {
+		case "ping":
 			return next(ctx, cmd)
+		case "get":
+			if h.beforeGet != nil {
+				err = h.beforeGet(ctx)
+			}
+		case "set":
+			if h.beforeSet != nil {
+				h.beforeSet(ctx)
+			}
+		default:
+			return errors.New("unexpected command")
 		}
-		h.mu.Lock()
-		onGetCtx := h.onGetCtx
-		h.mu.Unlock()
-		if c, ok := cmd.(*goredis.StringCmd); ok && onGetCtx != nil {
-			err := onGetCtx(ctx)
-			c.SetErr(err)
-			return err
-		}
-		if cmd.Name() == "set" && h.onWriteCtx != nil {
-			h.onWriteCtx(ctx)
-		}
+
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.cmds = append(h.cmds, cmd.Name())
+		if err != nil {
+			return err
+		}
+		key, _ := cmd.Args()[1].(string)
 		switch c := cmd.(type) {
 		case *goredis.StringCmd:
-			if h.getErr != nil {
-				c.SetErr(h.getErr)
-				return h.getErr
-			}
-			key, _ := c.Args()[1].(string)
 			val, ok := h.values[key]
 			if !ok {
-				c.SetErr(goredis.Nil)
 				return goredis.Nil
 			}
 			c.SetVal(val)
-			return nil
 		case *goredis.StatusCmd:
-			h.setCalls.Add(1)
-			key, _ := c.Args()[1].(string)
 			switch v := c.Args()[2].(type) {
 			case []byte:
 				h.values[key] = string(v)
 			case string:
 				h.values[key] = v
 			}
-			if len(c.Args()) >= 5 {
-				unit, _ := c.Args()[3].(string)
-				if n, ok := c.Args()[4].(int64); ok {
-					switch unit {
-					case "ex":
-						h.lastTTL = time.Duration(n) * time.Second
-					case "px":
-						h.lastTTL = time.Duration(n) * time.Millisecond
-					}
-				}
-			}
+			h.expiration = c.Args()[3:]
 			c.SetVal("OK")
-			return nil
 		default:
-			err := errors.New("unexpected command")
-			cmd.SetErr(err)
-			return err
+			return errors.New("unexpected command type")
 		}
+		return nil
 	}
 }
 
-func (h *cacheHook) takeCmds() []string {
+func (h *cacheHook) requireCommands(t *testing.T, want ...string) {
+	t.Helper()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	out := h.cmds
+	if !slices.Equal(h.cmds, want) {
+		t.Fatalf("cache commands %v, want %v", h.cmds, want)
+	}
 	h.cmds = nil
-	return out
 }
 
 type card struct {
@@ -185,10 +170,9 @@ func TestSharedLookup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := setup(t)
 		p := projection()
-		var gets, loads atomic.Int32
+		var loads atomic.Int32
 		release := make(chan struct{})
-		f.hook.onGetCtx = func(context.Context) error {
-			gets.Add(1)
+		f.hook.beforeGet = func(context.Context) error {
 			<-release
 			return goredis.Nil
 		}
@@ -221,9 +205,11 @@ func TestSharedLookup(t *testing.T) {
 			t.Error("canceled reader stuck in GET")
 		}
 		close(release)
-		if got := <-done; got != (card{42, "shared"}) || gets.Load() != 1 || loads.Load() != 1 || f.hook.setCalls.Load() != 1 {
-			t.Errorf("got %+v after %d GET, %d loads, %d SET", got, gets.Load(), loads.Load(), f.hook.setCalls.Load())
+		synctest.Wait()
+		if got := <-done; got != (card{42, "shared"}) || loads.Load() != 1 {
+			t.Errorf("got %+v after %d loads", got, loads.Load())
 		}
+		f.hook.requireCommands(t, "get", "set")
 	})
 }
 
@@ -250,13 +236,14 @@ func TestCacheAside(t *testing.T) {
 	require := func(ctx context.Context, want card, target error, commands ...string) {
 		t.Helper()
 		got, err := v.Get(ctx, 42)
-		if steps := h.takeCmds(); got != want || !errors.Is(err, target) || !slices.Equal(steps, commands) {
-			t.Fatalf("got %+v (%v), commands %v, want %+v (%v), %v", got, err, steps, want, target, commands)
+		if got != want || !errors.Is(err, target) {
+			t.Fatalf("got %+v (%v), want %+v (%v)", got, err, want, target)
 		}
+		h.requireCommands(t, commands...)
 	}
 	require(t.Context(), want, nil, "get", "set")
-	if h.lastTTL != 2*time.Second {
-		t.Fatalf("ttl %v", h.lastTTL)
+	if !slices.Equal(h.expiration, []any{"ex", int64(2)}) && !slices.Equal(h.expiration, []any{"px", int64(2000)}) {
+		t.Fatalf("expected two-second expiration, got %v", h.expiration)
 	}
 	require(t.Context(), card{}, denied, "get")
 	grants = 100
@@ -303,8 +290,9 @@ func TestCodecFailures(t *testing.T) {
 		}
 	}
 	valkeyview.JSON[time.Duration](f.client, time.Second).Set(t.Context(), "3", time.Minute)
-	if strings.Contains(logs.String(), "private-") || strings.Count(logs.String(), `"cause":"codec"`) != 3 || f.hook.setCalls.Load() != 0 {
-		t.Fatal("expected redacted diagnostics and no write")
+	f.hook.requireCommands(t, "get", "get")
+	if strings.Contains(logs.String(), "private-") || strings.Count(logs.String(), `"cause":"codec"`) != 3 {
+		t.Fatal("expected redacted codec diagnostics")
 	}
 	points := oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, reader), "valkey_command_duration_seconds")
 	var gets, sets uint64
@@ -356,19 +344,20 @@ func TestCommandDeadlines(t *testing.T) {
 			}
 			return card{id, "final"}, nil
 		}
-		f.hook.onGetCtx = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+		f.hook.beforeGet = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 		v := f.view(t, p)
 		start := time.Now()
 		if _, err := v.Get(t.Context(), 1); !errors.Is(err, context.DeadlineExceeded) ||
 			time.Since(start) != 450*time.Millisecond || remaining != 330*time.Millisecond {
 			t.Fatalf("GET and source took %v, source budget %v, error %v", time.Since(start), remaining, err)
 		}
-		f.hook.onGetCtx = nil
-		if got, err := v.Get(t.Context(), 2); err != nil || got != (card{2, "final"}) || f.hook.setCalls.Load() != 0 {
-			t.Fatal("expired fill changed a successful read or attempted SET")
+		f.hook.requireCommands(t, "get")
+		f.hook.beforeGet = nil
+		if got, err := v.Get(t.Context(), 2); err != nil || got != (card{2, "final"}) {
+			t.Fatalf("expired fill changed a successful read: %+v, %v", got, err)
 		}
-		f.hook.takeCmds()
-		f.hook.onWriteCtx = func(ctx context.Context) {
+		f.hook.requireCommands(t, "get")
+		f.hook.beforeSet = func(ctx context.Context) {
 			deadline, ok := ctx.Deadline()
 			if !ok || time.Until(deadline) != 90*time.Millisecond {
 				t.Error("cache write did not respect its budget")
@@ -378,10 +367,26 @@ func TestCommandDeadlines(t *testing.T) {
 		if got, err := v.Get(t.Context(), 3); err != nil || got != (card{3, "local"}) {
 			t.Fatalf("refill: %+v, %v", got, err)
 		}
-		if got := f.hook.takeCmds(); !slices.Equal(got, []string{"get", "set"}) {
-			t.Fatalf("commands: %v", got)
-		}
+		f.hook.requireCommands(t, "get", "set")
 	})
+}
+
+func TestSetRequiresLiveContextAndClient(t *testing.T) {
+	f := setup(t)
+	copies := valkeyview.JSON[card](f.client, time.Second)
+	value := card{42, "draft"}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	copies.Set(ctx, "42", value)
+	f.hook.requireCommands(t)
+
+	copies.Set(t.Context(), "42", value)
+	f.hook.requireCommands(t, "set")
+
+	f.resources.Stop()
+	copies.Set(t.Context(), "42", value)
+	f.hook.requireCommands(t)
 }
 
 func TestCloseDetached(t *testing.T) {
@@ -405,7 +410,7 @@ func TestCloseDetached(t *testing.T) {
 					}
 					return card{id, "source"}, nil
 				}
-				f.hook.onWriteCtx = func(ctx context.Context) {
+				f.hook.beforeSet = func(ctx context.Context) {
 					deadline, ok := ctx.Deadline()
 					if !ok || time.Until(deadline) != 50*time.Millisecond || ctx.Value(requestKey{}) != nil {
 						t.Error("SET did not share the clean load budget")
@@ -455,11 +460,10 @@ func TestCloseDetached(t *testing.T) {
 				if err := <-closed; err != nil || !errors.Is(f.client.Raw().Ping(t.Context()).Err(), goredis.ErrClosed) {
 					t.Fatal("cache not closed after drain")
 				}
-				if stage == "during_load" && f.hook.setCalls.Load() != 0 {
-					t.Fatal("new SET after stopping")
-				}
-				if stage == "during_set" && f.hook.setCalls.Load() != 1 {
-					t.Fatal("in-progress SET lost")
+				if stage == "during_set" {
+					f.hook.requireCommands(t, "get", "set")
+				} else {
+					f.hook.requireCommands(t, "get")
 				}
 			})
 		})
@@ -479,13 +483,18 @@ func TestLookupOutageWarnings(t *testing.T) {
 	trust := &tls.CertificateVerificationError{Err: errors.New("private-certificate")}
 	reply := serverError{errors.New("WRONGTYPE private-key")}
 	for i, failure := range []error{os.ErrDeadlineExceeded, errors.New("private-marker"), trust, os.ErrDeadlineExceeded, reply, os.ErrDeadlineExceeded, nil, os.ErrDeadlineExceeded} {
-		f.hook.getErr = failure
+		f.hook.beforeGet = func(context.Context) error { return failure }
 		if got, err := v.Get(t.Context(), i); err != nil || got != (card{i, "local"}) {
 			t.Fatalf("read %d: %+v, %v", i, got, err)
 		}
+		if failure == nil {
+			f.hook.requireCommands(t, "get", "set")
+		} else {
+			f.hook.requireCommands(t, "get")
+		}
 	}
-	if strings.Contains(logs.String(), "private-") || f.hook.setCalls.Load() != 1 {
-		t.Fatal("expected redacted warnings and one fill on recovery")
+	if strings.Contains(logs.String(), "private-") {
+		t.Fatal("expected redacted warnings")
 	}
 	var causes []string
 	for line := range strings.Lines(logs.String()) {
@@ -521,7 +530,7 @@ func TestCacheWarningCauses(t *testing.T) {
 		t.Run(strings.TrimSuffix(tc.outcome+"/"+tc.cause, "/"), func(t *testing.T) {
 			logs.Reset()
 			f := setup(t)
-			f.hook.getErr = tc.err
+			f.hook.beforeGet = func(context.Context) error { return tc.err }
 			view := f.view(t, projection())
 			if note, err := view.Get(t.Context(), 1); err != nil || note.Title != "local" {
 				t.Fatalf("cache failure changed display: note=%+v err=%v", note, err)

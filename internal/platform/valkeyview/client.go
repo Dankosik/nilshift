@@ -115,15 +115,6 @@ func getResult[V any](data []byte, err error, validate func(V) error) (value V, 
 	return decoded, sharedread.Hit, cacheSignal{outcome: "hit"}
 }
 
-func (c *Client) writable(ctx context.Context) bool {
-	select {
-	case <-c.stopping:
-		return false
-	default:
-		return ctx.Err() == nil
-	}
-}
-
 func (c copies[V]) Set(parent context.Context, key string, value V) {
 	ctx, cancel := context.WithTimeout(parent, c.client.timeouts.Write)
 	defer cancel()
@@ -137,8 +128,12 @@ func (c copies[V]) Set(parent context.Context, key string, value V) {
 		warn(parent, "set", cacheSignal{outcome: cacheError, cause: "codec"})
 		return
 	}
-	if !c.client.writable(ctx) {
+	select {
+	case <-c.client.stopping:
 		return
+	case <-ctx.Done():
+		return
+	default:
 	}
 
 	start := time.Now()
