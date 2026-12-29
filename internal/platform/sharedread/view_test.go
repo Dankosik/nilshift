@@ -75,6 +75,11 @@ func TestConfiguration(t *testing.T) {
 	if !errors.Is(err, sharedread.ErrConfig) {
 		t.Fatal("empty capacity accepted")
 	}
+	for _, src := range []*sharedread.Source{new(sharedread.Source), nil} {
+		if v, err := sharedread.New(src, projection(), nil); v != nil || !errors.Is(err, sharedread.ErrConfig) {
+			t.Fatalf("uninitialized source (nil=%t): created view=%t, error=%v", src == nil, v != nil, err)
+		}
+	}
 	for _, bad := range []func(*sharedread.Projection[int, int]){
 		func(p *sharedread.Projection[int, int]) { p.Name = "" },
 		func(p *sharedread.Projection[int, int]) { p.Participants = 0 },
@@ -163,21 +168,21 @@ func TestAdmissionAfterCancellation(t *testing.T) {
 			synctest.Wait()
 			cancel()
 			if got := <-early; got != (result{0, context.Canceled}) {
-				t.Fatalf("leader %+v", got)
+				t.Errorf("leader returned %d, %v, want 0, canceled", got.value, got.err)
 			}
 			live := read(t.Context(), v, 11)
 			synctest.Wait()
-			for i := range 7 {
+			for n := 3; n <= p.Participants+1; n++ {
 				reader, stop := context.WithCancel(t.Context())
 				done := read(reader, v, 11)
 				synctest.Wait()
 				stop()
 				want := context.Canceled
-				if i == 6 {
+				if n > p.Participants {
 					want = sharedread.ErrUnavailable
 				}
 				if got := <-done; got != (result{0, want}) {
-					t.Fatalf("reader %d: %+v", i+3, got)
+					t.Errorf("reader %d returned %d, %v, want 0, %v", n, got.value, got.err, want)
 				}
 			}
 			close(release)
