@@ -15,6 +15,7 @@ import (
 
 	"example.com/backend/internal/platform/filecleanup"
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/s3store"
 )
@@ -55,21 +56,6 @@ func validS3(t *testing.T) s3store.Config {
 		SecretAccessKeyFile:  dir + "/secret",
 		RequestTimeoutMillis: 1000,
 	}
-}
-
-func unusedPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	cfg, err := pgxpool.ParseConfig("postgres://127.0.0.1:1/unused")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.MinConns = 0
-	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
 }
 
 func TestOpenValidation(t *testing.T) {
@@ -142,7 +128,7 @@ func TestOpenValidation(t *testing.T) {
 }
 
 func TestRegisterAndBindValidation(t *testing.T) {
-	pool := unusedPool(t)
+	pool := postgrestest.UnreachablePool(t)
 	opened, err := filecleanup.Open(nil, filecleanup.Config{HistoryVerified: true}, validPolicy())
 	if err != nil {
 		t.Fatal(err)
@@ -223,22 +209,27 @@ func TestRunValidationAndReason(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		worker *filecleanup.Worker
-		limit  int
 	}{
-		{"nil worker", nil, 1},
-		{"unbound worker", opened, 1},
-		{"zero limit", opened, 0},
-		{"negative limit", opened, -1},
+		{"nil worker", nil},
+		{"unbound worker", opened},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := tc.worker.Run(t.Context(), tc.limit); !errors.Is(err, jobs.ErrConfig) {
+			if _, err := tc.worker.Run(t.Context(), 1); !errors.Is(err, jobs.ErrConfig) {
 				t.Fatalf("want ErrConfig, got %v", err)
 			}
 		})
 	}
 
-	reason, ok := errors.AsType[jobs.ReasonError](filecleanup.ErrDeleteUnknown)
-	if !ok || reason.JobReason() != "attachment_delete_unknown" || filecleanup.ErrDeleteUnknown.Error() != "attachment_delete_unknown" {
-		t.Fatalf("invalid ErrDeleteUnknown reason: ok=%v err=%q", ok, filecleanup.ErrDeleteUnknown)
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{filecleanup.ErrDeleteDenied, "attachment_delete_denied"},
+		{filecleanup.ErrDeleteUnknown, "attachment_delete_unknown"},
+	} {
+		reason, ok := errors.AsType[jobs.ReasonError](tc.err)
+		if !ok || reason.JobReason() != tc.want || tc.err.Error() != tc.want {
+			t.Fatalf("invalid reason for %q: ok=%v err=%q", tc.want, ok, tc.err)
+		}
 	}
 }

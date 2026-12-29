@@ -1,7 +1,6 @@
 package s3store_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -187,14 +186,17 @@ func TestBudgets(t *testing.T) {
 			switch name {
 			case "caller":
 				var stop context.CancelFunc
-				ctx, stop = context.WithTimeout(parent, 250*time.Millisecond)
+				ctx, stop = context.WithTimeout(parent, 80*time.Millisecond)
 				defer stop()
 			case "store":
-				cfg.RequestTimeoutMillis = 250
+				cfg.RequestTimeoutMillis = 80
 			case "cancel":
 				want = context.Canceled
 			}
 			store := openStore(t, cfg)
+			if name == "store" && store.RequestTimeout() != 80*time.Millisecond {
+				t.Fatalf("RequestTimeout = %v, want 80ms", store.RequestTimeout())
+			}
 			if body, err := store.ReadVerified(ctx, reference(), 3); body != nil || !errors.Is(err, want) {
 				t.Fatalf("want %v, got %v", want, err)
 			}
@@ -203,10 +205,7 @@ func TestBudgets(t *testing.T) {
 }
 
 func TestSafeFailures(t *testing.T) {
-	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	logs := oteltest.CaptureLogs(t)
 	exporter := tracetest.NewInMemoryExporter()
 	oteltest.RecordSpans(t, sdktrace.WithSyncer(exporter))
 	ctx, span := otel.Tracer("test").Start(t.Context(), "caller")
@@ -236,15 +235,32 @@ func TestSafeFailures(t *testing.T) {
 	}
 	span.End()
 	spans := exporter.GetSpans()
-	if !strings.Contains(logs.String(), "s3 put") || len(spans) != 1 || len(spans[0].Events) != 3 {
+	out := logs.String()
+	if !strings.Contains(out, "s3 put") || len(spans) != 1 || len(spans[0].Events) != 3 {
 		t.Fatal("missing caller logs or trace events")
 	}
+	var diag strings.Builder
+	diag.WriteString(out)
 	for _, v := range []any{putErr, readErr, deleteErr, cfg, store, obj, spans} {
-		_, _ = fmt.Fprintf(&logs, "%v %+v %#v", v, v, v)
+		_, _ = fmt.Fprintf(&diag, "%v %+v %#v", v, v, v)
 	}
 	for _, marker := range []string{cfg.Endpoint, strings.TrimPrefix(cfg.Endpoint, "https://"), cfg.Bucket, "accessCanary", "secretCanary", "bodyCanary", "keyCanary", hex.EncodeToString(obj.SHA256[:]), base64.StdEncoding.EncodeToString(obj.SHA256[:])} {
-		if strings.Contains(logs.String(), marker) {
+		if strings.Contains(diag.String(), marker) {
 			t.Fatal("sensitive marker in diagnostics")
 		}
+	}
+}
+
+func TestZeroStoreRejectsOperations(t *testing.T) {
+	var nilStore *s3store.Store
+	nilStore.CloseIdleConnections()
+	if _, err := nilStore.PutVerified(t.Context(), "key", []byte("abc")); !errors.Is(err, s3store.ErrConfig) {
+		t.Fatalf("nil PutVerified = %v, want ErrConfig", err)
+	}
+	if _, err := nilStore.ReadVerified(t.Context(), reference(), 10); !errors.Is(err, s3store.ErrConfig) {
+		t.Fatalf("nil ReadVerified = %v, want ErrConfig", err)
+	}
+	if err := nilStore.Delete(t.Context(), "key"); !errors.Is(err, s3store.ErrConfig) {
+		t.Fatalf("nil Delete = %v, want ErrConfig", err)
 	}
 }
