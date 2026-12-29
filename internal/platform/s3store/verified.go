@@ -57,18 +57,27 @@ func (s *Store) PutVerified(ctx context.Context, key string, body []byte) (Objec
 	obj := Object{Key: key, Size: int64(len(body)), SHA256: sha256.Sum256(body)}
 	digest := base64.StdEncoding.EncodeToString(obj.SHA256[:])
 	out, err := s.sdk.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: &s.bucket, Key: &key, ContentLength: &obj.Size, Body: bytes.NewReader(bytes.Clone(body)),
-		IfNoneMatch: aws.String("*"), ChecksumSHA256: &digest,
+		Bucket:         &s.bucket,
+		Key:            &key,
+		IfNoneMatch:    aws.String("*"),
+		ContentLength:  &obj.Size,
+		ChecksumSHA256: &digest,
+		Body:           bytes.NewReader(bytes.Clone(body)),
 	})
-	if err != nil {
-		if api, ok := errors.AsType[smithy.APIError](err); !ok || api.ErrorCode() != "PreconditionFailed" {
-			return Object{}, fmt.Errorf("s3 put: %w", Classify(ctx, err))
+	if err == nil {
+		wrongChecksum := out.ChecksumSHA256 != nil && *out.ChecksumSHA256 != digest
+		if aws.ToString(out.VersionId) != "" || wrongChecksum {
+			return Object{}, fmt.Errorf("s3 put: %w", ErrIntegrity)
 		}
-		if _, err := s.readAndVerify(ctx, obj); err != nil {
-			return Object{}, fmt.Errorf("s3 put verification: %w", err)
-		}
-	} else if aws.ToString(out.VersionId) != "" || out.ChecksumSHA256 != nil && *out.ChecksumSHA256 != digest {
-		return Object{}, fmt.Errorf("s3 put: %w", ErrIntegrity)
+		return obj, nil
+	}
+
+	api, ok := errors.AsType[smithy.APIError](err)
+	if !ok || api.ErrorCode() != "PreconditionFailed" {
+		return Object{}, fmt.Errorf("s3 put: %w", Classify(ctx, err))
+	}
+	if _, err := s.readAndVerify(ctx, obj); err != nil {
+		return Object{}, fmt.Errorf("s3 put verification: %w", err)
 	}
 	return obj, nil
 }
@@ -95,7 +104,8 @@ func (s *Store) readAndVerify(ctx context.Context, obj Object) ([]byte, error) {
 		return nil, Classify(ctx, err)
 	}
 	defer func() { _ = out.Body.Close() }()
-	if aws.ToString(out.VersionId) != "" || out.ContentLength != nil && *out.ContentLength != obj.Size {
+	wrongLength := out.ContentLength != nil && *out.ContentLength != obj.Size
+	if aws.ToString(out.VersionId) != "" || wrongLength {
 		return nil, ErrIntegrity
 	}
 	body, err := io.ReadAll(io.LimitReader(out.Body, obj.Size+1))
@@ -137,8 +147,8 @@ func Classify(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if cause := ctx.Err(); cause != nil {
+		return cause
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return context.DeadlineExceeded
