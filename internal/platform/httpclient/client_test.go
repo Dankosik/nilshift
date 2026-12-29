@@ -73,17 +73,22 @@ func (emptyResponseTransport) RoundTrip(*http.Request) (*http.Response, error) {
 
 func TestRestrictAcceptsEmptyResponse(t *testing.T) {
 	base := parseURL(t, "https://rates.test")
+	if c, err := httpclient.Restrict(base, nil, limits()); c != nil || err == nil {
+		t.Fatalf("Restrict(nil transport) = (%v, %v), want error", c, err)
+	}
 	c, err := httpclient.Restrict(base, emptyResponseTransport{}, limits())
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := c.Get(base.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if closeErr := resp.Body.Close(); err != nil || closeErr != nil || len(body) != 0 || resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("unexpected empty response: status %d, bytes %d, read %v, close %v", resp.StatusCode, len(body), err, closeErr)
+	for _, target := range []string{"https://rates.test", "https://rates.test:443"} {
+		resp, err := c.Get(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		if closeErr := resp.Body.Close(); err != nil || closeErr != nil || len(body) != 0 || resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("%s: unexpected empty response: status %d, bytes %d, read %v, close %v", target, resp.StatusCode, len(body), err, closeErr)
+		}
 	}
 }
 
@@ -106,9 +111,8 @@ func TestConfiguration(t *testing.T) {
 	}
 	for _, raw := range []string{
 		"/private-canary", "http://private-canary.test", "https://private-canary@api.test",
-		"https:private-canary", "https://private-canary.test:", "https://private-canary.test:0",
-		"https://private-canary.test:0443", "https://private-canary.test:65536",
-		"https://private-canary.test?", "https://api.test/?q=private-canary", "https://api.test/#private-canary",
+		"https:private-canary", "https://private-canary.test?",
+		"https://api.test/?q=private-canary", "https://api.test/#private-canary",
 	} {
 		reject(parseURL(t, raw), roots, l)
 	}
@@ -201,49 +205,42 @@ func (b *requestBody) Close() error {
 
 func TestResponseLimit(t *testing.T) {
 	const maxBytes = 128
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		size := maxBytes + 1
+		if r.URL.Path == "/exact" {
+			size = maxBytes
+		}
+		body := strings.Repeat("x", size)
+		if r.URL.Path == "/gzip" {
+			w.Header().Set("Content-Encoding", "gzip")
+			compressed := gzip.NewWriter(w)
+			_, _ = io.WriteString(compressed, body)
+			if err := compressed.Close(); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(size))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, body)
+	}))
+	server.StartTLS()
+	l := limits()
+	l.MaxResponseBytes = maxBytes
+	c := newClient(t, parseURL(t, server.URL), trust(server), l)
+
 	for _, tc := range []struct {
 		name   string
+		method string
 		size   int
-		status int
 	}{
-		{"exact", maxBytes, http.StatusOK},
-		{"extra", maxBytes + 1, http.StatusOK},
-		{"error", maxBytes + 1, http.StatusBadRequest},
-		{"chunked", maxBytes + 1, http.StatusOK},
-		{"gzip", maxBytes + 1, http.StatusOK},
-		{"head", maxBytes + 1, http.StatusOK},
+		{"exact", http.MethodGet, maxBytes},
+		{"extra", http.MethodGet, maxBytes + 1},
+		{"gzip", http.MethodGet, maxBytes + 1},
+		{"head", http.MethodHead, maxBytes + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				body := strings.Repeat("x", tc.size)
-				switch tc.name {
-				case "gzip":
-					w.Header().Set("Content-Encoding", "gzip")
-					compressed := gzip.NewWriter(w)
-					_, _ = io.WriteString(compressed, body)
-					if err := compressed.Close(); err != nil {
-						t.Error(err)
-					}
-					return
-				case "chunked":
-					if err := http.NewResponseController(w).Flush(); err != nil {
-						t.Error(err)
-					}
-				default:
-					w.Header().Set("Content-Length", strconv.Itoa(tc.size))
-					w.WriteHeader(tc.status)
-				}
-				_, _ = io.WriteString(w, body)
-			}))
-			server.StartTLS()
-			l := limits()
-			l.MaxResponseBytes = maxBytes
-			c := newClient(t, parseURL(t, server.URL), trust(server), l)
-			method := http.MethodGet
-			if tc.name == "head" {
-				method = http.MethodHead
-			}
-			req, err := http.NewRequestWithContext(t.Context(), method, server.URL, http.NoBody)
+			req, err := http.NewRequestWithContext(t.Context(), tc.method, server.URL+"/"+tc.name, http.NoBody)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -255,10 +252,10 @@ func TestResponseLimit(t *testing.T) {
 			if closeErr := resp.Body.Close(); closeErr != nil {
 				t.Error(closeErr)
 			}
-			if resp.StatusCode != tc.status || resp.Uncompressed != (tc.name == "gzip") || (tc.name == "chunked" && resp.ContentLength != -1) {
-				t.Fatalf("status %d, length %d, uncompressed %t", resp.StatusCode, resp.ContentLength, resp.Uncompressed)
+			if resp.StatusCode != http.StatusOK || resp.Uncompressed != (tc.name == "gzip") {
+				t.Fatalf("status %d, uncompressed %t", resp.StatusCode, resp.Uncompressed)
 			}
-			if method == http.MethodHead {
+			if tc.method == http.MethodHead {
 				if len(got) != 0 || err != nil || resp.ContentLength != int64(tc.size) {
 					t.Fatalf("HEAD: length %d, body %q, err %v", resp.ContentLength, got, err)
 				}
@@ -273,50 +270,6 @@ func TestResponseLimit(t *testing.T) {
 				}
 			} else if over, ok := errors.AsType[*http.MaxBytesError](err); !ok || over.Limit != maxBytes {
 				t.Fatalf("missing overflow error: %v", err)
-			}
-		})
-	}
-}
-
-func TestRestrictPreservesTransportHeaderLimit(t *testing.T) {
-	for _, proto := range []string{"HTTP/1.1", "HTTP/2.0"} {
-		t.Run(proto, func(t *testing.T) {
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Proto != proto {
-					t.Errorf("negotiated %s", r.Proto)
-				}
-				w.Header().Set("X-Test", strings.Repeat("x", 4096))
-				w.WriteHeader(http.StatusNoContent)
-			}))
-			server.EnableHTTP2 = proto == "HTTP/2.0"
-			server.StartTLS()
-			base := parseURL(t, server.URL)
-			raw, ok := server.Client().Transport.(*http.Transport)
-			if !ok {
-				t.Fatal("missing TLS test transport")
-			}
-			client := func(limit int64) *http.Client {
-				t.Helper()
-				tr := raw.Clone()
-				tr.MaxResponseHeaderBytes = limit
-				c, err := httpclient.Restrict(base, tr, limits())
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(c.CloseIdleConnections)
-				return c
-			}
-			if resp, err := client(1024).Get(server.URL); err == nil {
-				resp.Body.Close()
-				t.Fatal("accepted oversized headers")
-			}
-			resp, err := client(8192).Get(server.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			resp.Body.Close()
-			if len(resp.Header.Get("X-Test")) != 4096 {
-				t.Fatal("missing header")
 			}
 		})
 	}

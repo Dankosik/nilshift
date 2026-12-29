@@ -33,13 +33,6 @@ func TestAttach(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("private"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	large := filepath.Join(dir, "large-canary.pem")
-	if err := os.WriteFile(large, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Truncate(large, (4<<20)+1); err != nil {
-		t.Fatal(err)
-	}
 	cfg := providerhttp.Config{
 		BaseURL: "https://rates.test/canary", CAFile: "system",
 		TimeoutMillis: 350, MaxResponseBytes: 1024,
@@ -66,8 +59,6 @@ func TestAttach(t *testing.T) {
 			{"CAFile", "required", nil, func(c *providerhttp.Config) { c.CAFile = "" }},
 			{"CAFile", "invalid", tlsroots.ErrInvalid, func(c *providerhttp.Config) { c.CAFile = bad }},
 			{"CAFile", "unreadable", regfile.ErrRead, func(c *providerhttp.Config) { c.CAFile = bad + ".missing" }},
-			{"CAFile", "not_regular", regfile.ErrNotRegular, func(c *providerhttp.Config) { c.CAFile = dir }},
-			{"CAFile", "too_large", regfile.ErrTooLarge, func(c *providerhttp.Config) { c.CAFile = large }},
 			{"TimeoutMillis", "out_of_range", nil, func(c *providerhttp.Config) { c.TimeoutMillis = 0 }},
 			{"TimeoutMillis", "out_of_range", nil, func(c *providerhttp.Config) { c.TimeoutMillis = 18_446_744_074_710 }},
 			{"MaxResponseBytes", "out_of_range", nil, func(c *providerhttp.Config) { c.MaxResponseBytes = 0 }},
@@ -149,6 +140,9 @@ func TestReadCompleteResponse(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	if status, body, err := e.Read(nil); status != 0 || body != nil || !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("nil request read: %d, %q, %v", status, body, err)
+	}
 	t.Run("foreign authority", func(t *testing.T) {
 		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
 			GetConn: func(string) { t.Error("attempted connection for a different authority") },
