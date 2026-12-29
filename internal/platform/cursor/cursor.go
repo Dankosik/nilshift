@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-const formatVersion = 1
+const (
+	KeySize       = 32
+	formatVersion = 1
+)
 
 var tokenEncoding = base64.RawURLEncoding.Strict()
 
@@ -32,7 +35,7 @@ func New[P, C any](maxTokenLength int, keys ...[]byte) (*Codec[P, C], error) {
 	}
 	c := &Codec[P, C]{maxTokenLength: maxTokenLength}
 	for _, key := range keys {
-		if len(key) != 32 || [32]byte(key) == [32]byte{} {
+		if len(key) != KeySize || [KeySize]byte(key) == [KeySize]byte{} {
 			return nil, ErrConfig
 		}
 		block, err := aes.NewCipher(key)

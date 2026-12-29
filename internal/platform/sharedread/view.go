@@ -69,7 +69,7 @@ func (v *View[K, V]) Get(ctx context.Context, key K) (V, error) {
 	}()
 
 	count(ctx, v.projection.Name, "reader")
-	sharedKey := v.projection.SharedKey(key)
+	sharedKey := Key(v.projection.KeyParts(key)...)
 	if sharedKey == "" {
 		return zero, ErrConfig
 	}

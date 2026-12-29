@@ -142,8 +142,9 @@ func setup(t *testing.T) fixture {
 
 func projection() sharedread.Projection[int, card] {
 	return sharedread.Projection[int, card]{
-		Name: "cards", Participants: 2, LoadTimeout: 450 * time.Millisecond, SharedKey: strconv.Itoa,
-		Load: func(_ context.Context, id int) (card, error) { return card{id, "local"}, nil },
+		Name: "cards", Participants: 2, LoadTimeout: 450 * time.Millisecond,
+		KeyParts: func(id int) []string { return []string{strconv.Itoa(id)} },
+		Load:     func(_ context.Context, id int) (card, error) { return card{id, "local"}, nil },
 		Validate: func(id int, c card) error {
 			if c.ID != id || c.Title == "" {
 				return errors.New("bad card")
@@ -167,6 +168,8 @@ func TestCacheAside(t *testing.T) {
 	f := setup(t)
 	h := f.hook
 	p := projection()
+	p.KeyParts = func(id int) []string { return []string{"a:b", "", "c%", strconv.Itoa(id)} }
+	const key = "a%3Ab::c%25:42"
 	var loads atomic.Int32
 	p.Load = func(_ context.Context, id int) (card, error) {
 		loads.Add(1)
@@ -192,6 +195,9 @@ func TestCacheAside(t *testing.T) {
 		h.requireCommands(t, commands...)
 	}
 	require(t.Context(), want, nil, "get", "set")
+	if h.values[key] == "" {
+		t.Fatalf("no cached card at %q", key)
+	}
 	if !slices.Equal(h.expiration, []any{"ex", int64(2)}) && !slices.Equal(h.expiration, []any{"px", int64(2000)}) {
 		t.Fatalf("expected two-second expiration, got %v", h.expiration)
 	}
@@ -202,20 +208,20 @@ func TestCacheAside(t *testing.T) {
 		t.Fatal("warm reads accessed source")
 	}
 	for _, bad := range []string{"corrupt", `{"id":42,"title":"other","extra":1}`, `{"id":99,"title":"other"}`} {
-		h.values["42"] = bad
+		h.values[key] = bad
 		require(t.Context(), want, nil, "get", "set")
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	require(canceled, card{}, context.Canceled)
 	copies := valkeyview.JSON[card](f.client, time.Second)
-	copies.Set(canceled, "42", want)
+	copies.Set(canceled, key, want)
 	h.requireCommands(t)
 	f.resources.Stop()
-	copies.Set(t.Context(), "42", want)
+	copies.Set(t.Context(), key, want)
 	h.requireCommands(t)
 	require(t.Context(), want, nil, "get")
-	delete(h.values, "42")
+	delete(h.values, key)
 	require(t.Context(), want, nil, "get")
 }
 
@@ -229,7 +235,7 @@ func TestCodecFailures(t *testing.T) {
 	f := setup(t)
 	logs := oteltest.CaptureLogs(t)
 	v, err := sharedread.New(f.source, sharedread.Projection[int, brokenCodec]{
-		Name: "prices", Participants: 1, LoadTimeout: time.Second, SharedKey: strconv.Itoa, AuthorizeDelivery: projection().AuthorizeDelivery,
+		Name: "prices", Participants: 1, LoadTimeout: time.Second, KeyParts: projection().KeyParts, AuthorizeDelivery: projection().AuthorizeDelivery,
 		Load:     func(_ context.Context, id int) (brokenCodec, error) { return brokenCodec(id), nil },
 		Validate: func(int, brokenCodec) error { return nil },
 	}, valkeyview.JSON[brokenCodec](f.client, time.Second))

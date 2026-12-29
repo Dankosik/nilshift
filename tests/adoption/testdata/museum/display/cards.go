@@ -47,15 +47,15 @@ type (
 
 const cardSQL = `SELECT title FROM app.cards WHERE museum=$1 AND exhibition=$2 AND locale=$3`
 
-func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, copies sharedread.Copies[Card]) (pgapi.Checks, error) {
+func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, copies sharedread.Copies[Card]) (postgres.Checks, error) {
 	source, err := pgview.Attach(life, pool, 3)
 	if err != nil {
-		return pgapi.Checks{}, err
+		return postgres.Checks{}, err
 	}
 	view, err := sharedread.New(source, sharedread.Projection[Key, Card]{
 		Name: "cards", Participants: 3, LoadTimeout: 1500 * time.Millisecond,
-		SharedKey: func(k Key) string {
-			return sharedread.Key("local", "museum", "display", "primary", c.History, "public", "v1", k.Museum, k.Exhibition, k.Locale)
+		KeyParts: func(k Key) []string {
+			return []string{"local", "museum", "display", "primary", c.History, "public", "v1", k.Museum, k.Exhibition, k.Locale}
 		},
 		AuthorizeDelivery: func(ctx context.Context, k Key) error {
 			var published bool
@@ -81,10 +81,10 @@ func Mount(mux *http.ServeMux, pool *pgxpool.Pool, c Config, life *proc.Scope, c
 		},
 	}, copies)
 	if err != nil {
-		return pgapi.Checks{}, err
+		return postgres.Checks{}, err
 	}
 	api.HandlerWithOptions(handler{view}, api.StdHTTPServerOptions{BaseRouter: mux, ErrorHandlerFunc: web.BindingError})
-	return pgapi.Checks{
+	return postgres.Checks{
 		Schema: func(ctx context.Context) error {
 			return postgres.CheckAccess(ctx, pool, `SELECT pg_typeof((NULL::app.cards).museum) = 'uuid'::regtype
 				AND pg_typeof((NULL::app.cards).exhibition) = 'uuid'::regtype

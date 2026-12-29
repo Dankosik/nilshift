@@ -74,7 +74,7 @@ func TestReserveLimitsConcurrentLoads(t *testing.T) {
 			release := make(chan struct{})
 			view, err := sharedread.New(source, sharedread.Projection[int, int]{
 				Name: "cards", Participants: 3, LoadTimeout: time.Second,
-				SharedKey:         strconv.Itoa,
+				KeyParts:          func(id int) []string { return []string{strconv.Itoa(id)} },
 				AuthorizeDelivery: func(context.Context, int) error { return nil },
 				Load: func(_ context.Context, id int) (int, error) {
 					<-release
