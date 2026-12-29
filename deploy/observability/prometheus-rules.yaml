@@ -162,7 +162,7 @@ groups:
             primary/privilege probe. Tune for-duration to exclude expected rollout drain.
           runbook_section: "docs/operations/README.md#runtime-and-probes"
 
-      - alert: BackendRPCOverload
+      - alert: BackendRPCResourceExhausted
         expr: >-
           (sum by (job, rpc_method) (increase(rpc_server_call_duration_seconds_count{rpc_status_code="RESOURCE_EXHAUSTED"}[5m])) > 0)
           or
@@ -172,15 +172,14 @@ groups:
           signal_class: capacity
           tuning_required: product
         annotations:
-          summary: "RPC admission overload in {{ $labels.job }} {{ $labels.rpc_method }}"
+          summary: "RPC resource limit in {{ $labels.job }} {{ $labels.rpc_method }}"
           description: >-
-            {{ $labels.job }} rejected unary RPC calls on {{ $labels.rpc_method }} with
-            RESOURCE_EXHAUSTED (concurrency limit reached before handler entry,
-            write-outcome=uncommitted), distinct from PERMISSION_DENIED and UNAVAILABLE.
-            Tune threshold and for-duration to your product traffic.
+            {{ $labels.job }} reported RESOURCE_EXHAUSTED on {{ $labels.rpc_method }}. Check admission
+            capacity and request and reply size limits. A handler can finish before its reply exceeds the
+            limit. Verify the write outcome separately.
           runbook_section: "docs/operations/README.md#http-and-rpc-failures"
 
-      - alert: BackendRPCClientDependencyFailure
+      - alert: BackendRPCClientFailure
         expr: >-
           (sum by (job, rpc_peer, rpc_status_code) (increase(rpc_client_call_duration_seconds_count{rpc_status_code=~"UNAVAILABLE|DEADLINE_EXCEEDED|RESOURCE_EXHAUSTED"}[5m])) > 0)
           or
@@ -193,9 +192,9 @@ groups:
           summary: "Outbound RPC failure from {{ $labels.job }} to {{ $labels.rpc_peer }} ({{ $labels.rpc_status_code }})"
           description: >-
             Outbound RPC calls from {{ $labels.job }} to peer {{ $labels.rpc_peer }} reported
-            {{ $labels.rpc_status_code }}. Inspect sanitized rpc client logs to distinguish
-            caller budget_exhausted warnings from peer UNAVAILABLE, DEADLINE_EXCEEDED, or
-            RESOURCE_EXHAUSTED responses. Tune threshold and for-duration to your product traffic.
+            {{ $labels.rpc_status_code }}. Check both endpoints, message sizes and caller budgets. The
+            local_deadline_expired field records whether the local deadline had expired when the call
+            returned.
           runbook_section: "docs/operations/README.md#http-and-rpc-failures"
 
       - alert: BackendDBPoolAcquireRejected
@@ -249,9 +248,8 @@ groups:
         annotations:
           summary: "Go GC CPU limiter triggered in {{ $labels.job }} ({{ $labels.instance }})"
           description: >-
-            The Go GC CPU limiter tripped in {{ $labels.job }} instance {{ $labels.instance }},
-            meaning GC hit its CPU cap trying to defend GOMEMLIMIT and is allowing heap growth
-            toward OOMKill. Compare live heap, Go-managed memory, GOMEMLIMIT, and container RSS.
+            The Go GC CPU limiter tripped in {{ $labels.job }} instance {{ $labels.instance }}. Check GC
+            CPU share, allocations, live heap, memory limits and container RSS to identify the cause.
           runbook_section: "docs/operations/README.md#go-runtime-and-container-resources"
 
       - alert: BackendGoMemoryNearLimit
