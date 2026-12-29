@@ -570,26 +570,33 @@ func TestImplicitOKAfterEarlyHints(t *testing.T) {
 	t.Fatalf("missing final 200 in span: %v", spans[0].Attributes())
 }
 
-func TestExplicitAbortBeforeResponse(t *testing.T) {
+func TestExplicitAbortDoesNotRecordCompletedResponse(t *testing.T) {
 	recorder := recordSpans(t)
 	reader := oteltest.RecordMetrics(t)
 	server := httptest.NewTestServer(t, mounted(t, nil, func(mux *http.ServeMux) {
-		mux.HandleFunc("GET /abort", func(http.ResponseWriter, *http.Request) {
+		mux.HandleFunc("GET /abort", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.RawQuery == "committed" {
+				w.WriteHeader(http.StatusOK)
+			}
 			panic(http.ErrAbortHandler)
 		})
 	}))
 	server.Start()
-	conn := connect(t, server)
-	defer conn.Close()
-	send(t, conn, "GET /abort HTTP/1.1\r\nHost: local\r\n\r\n")
-	if b, err := bufio.NewReader(conn).ReadByte(); !errors.Is(err, io.EOF) {
-		t.Fatalf("abort wrote a response or failed to close: byte=%q err=%v", b, err)
-	}
-	if spans := recorder.Ended(); len(spans) != 1 || spans[0].Status().Description == "panic" {
-		t.Fatal("expected an abort span without a handler panic")
-	}
-	if _, ok := oteltest.CollectMetrics(t, reader)["http.server.request.duration"]; ok {
-		t.Fatal("recorded an HTTP response for an abort before headers")
+	for _, path := range []string{"/abort", "/abort?committed"} {
+		recorder.Reset()
+		conn := connect(t, server)
+		send(t, conn, "GET "+path+" HTTP/1.1\r\nHost: local\r\n\r\n")
+		b, err := bufio.NewReader(conn).ReadByte()
+		_ = conn.Close()
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("%s: abort wrote a response or failed to close: byte=%q err=%v", path, b, err)
+		}
+		if spans := recorder.Ended(); len(spans) != 1 || spans[0].Status().Description == "panic" {
+			t.Fatalf("%s: expected an abort span without a handler panic", path)
+		}
+		if _, ok := oteltest.CollectMetrics(t, reader)["http.server.request.duration"]; ok {
+			t.Fatalf("%s: recorded a completed response for an explicit abort", path)
+		}
 	}
 	checkResponses(t, server, "GET /readyz HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{200, ""})
 }

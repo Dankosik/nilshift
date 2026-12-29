@@ -306,7 +306,7 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		if r.MultipartForm != nil && r.MultipartForm != orig.MultipartForm {
 			_ = r.MultipartForm.RemoveAll()
 		}
-		if rw.status == 0 {
+		if explicitAbort {
 			panic(http.ErrAbortHandler)
 		}
 	}()
