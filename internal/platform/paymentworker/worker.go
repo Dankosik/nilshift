@@ -112,7 +112,7 @@ func (s settlement) poll(ctx context.Context, expected Inquiry, jobID int64) err
 	if err != nil || !found {
 		result = ChargeResult{Status: StatusInsufficient}
 	}
-	return s.persist(ctx, expected.PaymentID, result, providerWrite(InquiryAttempt, &jobID))
+	return s.persist(ctx, providerWrite(expected.PaymentID, result, InquiryAttempt, &jobID))
 }
 
 func (w *Worker) dispatch(ctx context.Context, req ChargeRequest, jobID int64) error {
@@ -125,9 +125,7 @@ func (w *Worker) dispatch(ctx context.Context, req ChargeRequest, jobID int64) e
 	}
 	s := w.settlement()
 	if decline != "" {
-		result := ChargeResult{Status: StatusDeclined, DeclineCode: decline}
-		write := settlementWrite{evidenceSource: EvidencePreSendRejected, jobID: &jobID}
-		return s.persist(ctx, req.PaymentID, result, write)
+		return s.persist(ctx, preSendRejection(req.PaymentID, jobID, decline))
 	}
 	callCtx, cancel := context.WithTimeout(ctx, s.callTimeout)
 	result, err := w.Gateway.Charge(callCtx, req)
@@ -138,7 +136,7 @@ func (w *Worker) dispatch(ctx context.Context, req ChargeRequest, jobID int64) e
 	if err != nil {
 		result = ChargeResult{Status: StatusInsufficient}
 	}
-	return s.persist(ctx, req.PaymentID, result, providerWrite(DirectAttempt, &jobID))
+	return s.persist(ctx, providerWrite(req.PaymentID, result, DirectAttempt, &jobID))
 }
 
 func (w *Worker) loadRow(ctx context.Context, id string) (paymentRow, error) {

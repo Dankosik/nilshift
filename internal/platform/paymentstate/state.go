@@ -1,7 +1,5 @@
 package paymentstate
 
-const Owner = "payments"
-
 type Status string
 
 const (
@@ -16,11 +14,18 @@ func (s Status) IsFinal() bool {
 	return s == StatusSucceeded || s == StatusDeclined
 }
 
-const ReviewCode = "payment_review"
+const (
+	Owner            = "payments"
+	ReviewCode       = "payment_review"
+	SettlementLocal  = "local"
+	SettlementEvents = "events"
+)
 
 const ReservationUniqueIndex = "payments_reservation_unique_idx"
 
-const ReservationUniquenessSQL = `EXISTS (
+const AcceptanceChecksSQL = initialPaymentDefaultsSQL + " AND " + reservationUniquenessSQL
+
+const reservationUniquenessSQL = `EXISTS (
 	SELECT FROM pg_catalog.pg_index i
 	WHERE i.indrelid = 'app.payments'::regclass
 		AND i.indexrelid = to_regclass('app.` + ReservationUniqueIndex + `')
@@ -30,7 +35,7 @@ const ReservationUniquenessSQL = `EXISTS (
 		AND pg_get_indexdef(i.indexrelid, 2, false) = 'reservation_id'
 )`
 
-const InitialPaymentDefaultsSQL = `(SELECT count(*)=4
+const initialPaymentDefaultsSQL = `(SELECT count(*)=4
 	FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
 	WHERE a.attrelid='app.payments'::regclass AND NOT a.attisdropped
 	AND pg_get_expr(d.adbin,d.adrelid) = CASE a.attname
@@ -50,8 +55,3 @@ const (
 
 const OverdueWithoutActiveJobSQL = `COALESCE(p.poll_until,p.pay_by) <= now()
 	AND NOT EXISTS (SELECT FROM app.river_job j WHERE j.id=p.river_job_id AND ` + UnfinishedJobSQL + `)`
-
-const (
-	SettlementLocal  = "local"
-	SettlementEvents = "events"
-)

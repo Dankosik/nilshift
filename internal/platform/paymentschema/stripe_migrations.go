@@ -1,24 +1,24 @@
 package paymentschema
 
 import (
-	"io/fs"
-
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres/migrate"
+	"example.com/backend/internal/platform/webhook/ingest/schema"
 )
 
 func StripeLocalMigrations() migrate.Options  { return stripeMigrations(LocalMigrations()) }
 func StripeEventsMigrations() migrate.Options { return stripeMigrations(EventsMigrations()) }
 
-func stripeMigrations(options migrate.Options) migrate.Options {
-	files, err := fs.Sub(profiles, "profiles/stripebase")
-	if err != nil {
-		return migrate.Options{}
-	}
-	options.Owner = paymentstate.StripeOwner
-	options.Roles = append(options.Roles, "webhook")
-	options.Extra = append(options.Extra, migrate.Input{FS: files}, stripeNoticeMigration())
-	options.Checks = append(options.Checks, migrate.Check{Name: "stripe", Requires: "app", SQL: `SELECT
+func stripeMigrations(opts migrate.Options) migrate.Options {
+	const verifyWebhook = "SELECT (" + schema.VerifyDedicatedRecoverySQL + ") AND " + paymentstate.StripeWebhookAccessSQL
+	opts.Owner = paymentstate.StripeOwner
+	opts.Roles = append(opts.Roles, "webhook")
+	opts.Extra = append(opts.Extra, profile("stripebase", ""), profile("stripe", verifyWebhook))
+	opts.Checks = append(opts.Checks, migrate.Check{Name: "stripe", Requires: "app", SQL: verifyStripe})
+	return opts
+}
+
+const verifyStripe = `SELECT
         (SELECT count(*) = 2 FROM pg_catalog.pg_class c
             WHERE c.oid IN ('app.stripe_intents'::regclass, 'app.stripe_dispatch'::regclass)
                 AND ` + migrate.WorkerTableSQL + `)
@@ -45,6 +45,4 @@ func stripeMigrations(options migrate.Options) migrate.Options {
         AND bool_and(has_table_privilege(login,'app.stripe_profile','SELECT')
             AND NOT has_any_column_privilege(login,'app.stripe_profile','INSERT,UPDATE')
             AND NOT has_table_privilege(login,'app.stripe_profile','DELETE,TRUNCATE'))
-        FROM (VALUES ('paystripe_app'), ('paystripe_worker')) AS roles(login)`})
-	return options
-}
+        FROM (VALUES ('paystripe_app'), ('paystripe_worker')) AS roles(login)`

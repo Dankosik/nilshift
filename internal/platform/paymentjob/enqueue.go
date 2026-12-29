@@ -94,19 +94,13 @@ func (s Spec) Validate() error {
 	if s.PaymentID != "" && !strict.ValidUUID(s.PaymentID) {
 		return ErrInvalid
 	}
-	if !strict.ValidUUID(s.TenantID) || !strict.ValidUUID(s.PrincipalID) || !strict.ValidUUID(s.ReservationID) {
+	if !strict.ValidUUID(s.TenantID) || !strict.ValidUUID(s.PrincipalID) {
 		return ErrInvalid
 	}
-	if !strict.ValidUUID(s.OrderID) {
+	if !strict.ValidUUID(s.ReservationID) || !strict.ValidUUID(s.OrderID) {
 		return ErrInvalid
 	}
-	if s.AmountMinor <= 0 || !ValidCurrency(s.Currency) {
-		return ErrInvalid
-	}
-	if !ValidPaymentToken(s.PaymentToken) {
-		return ErrInvalid
-	}
-	if s.PayBy.IsZero() {
+	if !validAmount(s.AmountMinor, s.Currency) || !ValidPaymentToken(s.PaymentToken) || s.PayBy.IsZero() {
 		return ErrInvalid
 	}
 	return nil
@@ -171,6 +165,10 @@ func startTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], spec 
 		return "", err
 	}
 	return paymentID, nil
+}
+
+func validAmount(minor int64, currency string) bool {
+	return minor > 0 && ValidCurrency(currency)
 }
 
 func ValidCurrency(s string) bool {

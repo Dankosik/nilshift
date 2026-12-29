@@ -53,6 +53,41 @@ func TestPaymentDecisions(t *testing.T) {
 			t.Run("missing_recorder", func(t *testing.T) {
 				assertIncompleteSettlement(t, db, pool, nil, jobs.ErrRegistry)
 			})
+			t.Run("changed_decline_code", func(t *testing.T) {
+				id, _ := seedDispatched(t, db)
+				decline := func(code string) payworker.Decision {
+					t.Helper()
+					result := payworker.ChargeResult{
+						Status: payworker.StatusDeclined, ProviderName: "stub", ProviderChargeID: "ref_1", DeclineCode: code,
+					}
+					var decision payworker.Decision
+					check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+						var err error
+						decision, err = payworker.ApplyInquiryTx(ctx, tx, id, result, onSettled)
+						return err
+					}))
+					return decision
+				}
+				first := decline("insufficient_funds")
+				if first.Kind != payworker.DecisionApplied || first.EventID == "" {
+					t.Fatalf("initial decline = %+v", first)
+				}
+				if same := decline("insufficient_funds"); same.Kind != payworker.DecisionAlreadyApplied || same.EventID != first.EventID {
+					t.Fatalf("repeated decline = %+v, want original event %s", same, first.EventID)
+				}
+				if changed := decline("expired_card"); changed.Kind != payworker.DecisionConflict || changed.EventID != first.EventID {
+					t.Fatalf("changed decline = %+v, want conflict with event %s", changed, first.EventID)
+				}
+				var preserved bool
+				check(t, db.QueryRow(ctx, `SELECT p.decline_code='insufficient_funds' AND f.decline_code=p.decline_code
+					AND d.decline_code='expired_card' AND d.outcome_event_id=f.event_id
+					FROM app.payments p JOIN app.payment_facts f USING (payment_id)
+					JOIN app.payment_disputes d USING (payment_id)
+					WHERE p.payment_id=$1 AND p.outcome_event_id=$2 AND f.event_id=$2`, id, first.EventID).Scan(&preserved))
+				if !preserved {
+					t.Fatal("conflicting decline did not preserve the original payment and fact")
+				}
+			})
 			t.Run("dispute_during_targeted_claim", func(t *testing.T) {
 				id, _ := seedDispatched(t, db)
 				tx, err := pool.Begin(ctx)

@@ -29,6 +29,11 @@ type Intent struct {
 	Currency      string `json:"currency"`
 }
 
+func (i Intent) valid() bool {
+	return strict.ValidUUID(i.ReservationID) && (i.OrderID == "" || strict.ValidUUID(i.OrderID)) &&
+		validAmount(i.AmountMinor, i.Currency)
+}
+
 func (i Intent) matchesPayment(payment Intent) bool {
 	return i.ReservationID == payment.ReservationID &&
 		(i.OrderID == "" || i.OrderID == payment.OrderID) &&
@@ -73,19 +78,7 @@ func (p *Producer) Accept(ctx context.Context, db postgres.Operation, start Star
 			}
 			return nil
 		},
-		PrepareCandidateTx: func(context.Context, pgx.Tx) (Accepted, idempotency.Receipt, error) {
-			if intent.OrderID == "" {
-				return Accepted{}, idempotency.Receipt{}, ErrInvalid
-			}
-			a := Accepted{
-				PaymentID:     uuid.NewV7().String(),
-				ReservationID: intent.ReservationID,
-				OrderID:       intent.OrderID,
-				Status:        paymentstate.StatusPending,
-			}
-			saved, err := receipt.Encode(intent, a)
-			return a, saved, err
-		},
+		PrepareCandidateTx: intent.prepare,
 		ApplyWinnerTx: func(ctx context.Context, tx pgx.Tx, a Accepted) error {
 			deadline, err := start.AuthorizeTx(ctx, tx)
 			if err != nil {
@@ -113,18 +106,27 @@ func (p *Producer) validateStart(start Start, token string) error {
 	if !strict.ValidUUID(scope.TenantID) || !strict.ValidUUID(scope.PrincipalID) {
 		return ErrForbidden
 	}
-	if !strict.ValidUUID(scope.Key) || !strict.ValidUUID(intent.ReservationID) ||
-		intent.OrderID != "" && !strict.ValidUUID(intent.OrderID) ||
-		intent.AmountMinor <= 0 || !ValidCurrency(intent.Currency) {
-		return ErrInvalid
-	}
-	if !ValidPaymentToken(token) || p != nil && p.stripeAccount != "" && token != StripeTestToken {
+	if !strict.ValidUUID(scope.Key) || !intent.valid() || !p.validToken(token) {
 		return ErrInvalid
 	}
 	if start.CheckInput != nil {
 		return start.CheckInput()
 	}
 	return nil
+}
+
+func (i Intent) prepare(context.Context, pgx.Tx) (Accepted, idempotency.Receipt, error) {
+	if i.OrderID == "" {
+		return Accepted{}, idempotency.Receipt{}, ErrInvalid
+	}
+	a := Accepted{
+		PaymentID:     uuid.NewV7().String(),
+		ReservationID: i.ReservationID,
+		OrderID:       i.OrderID,
+		Status:        paymentstate.StatusPending,
+	}
+	saved, err := receipt.Encode(i, a)
+	return a, saved, err
 }
 
 func (s Start) replay(ctx context.Context, db idempotency.RowQuerier, saved idempotency.Receipt) (Accepted, error) {
@@ -149,7 +151,7 @@ func (s Start) replay(ctx context.Context, db idempotency.RowQuerier, saved idem
 	}
 	original, err := receipt.DecodeIntent(saved)
 	if err != nil || original.ReservationID != accepted.ReservationID || original.OrderID != accepted.OrderID ||
-		original.AmountMinor <= 0 || !ValidCurrency(original.Currency) || !original.matchesPayment(payment) {
+		!validAmount(original.AmountMinor, original.Currency) || !original.matchesPayment(payment) {
 		return Accepted{}, idempotency.ErrUnresolved
 	}
 	if original != s.Intent {

@@ -29,19 +29,23 @@ func EventsMigrations() migrate.Options {
 	return migrationOptions(paymentstate.SettlementEvents)
 }
 
-func migrationOptions(expectedMode string) migrate.Options {
-	files, err := fs.Sub(profiles, "profiles/"+expectedMode)
+func profile(name, verify string) migrate.Input {
+	files, err := fs.Sub(profiles, "profiles/"+name)
 	if err != nil {
-		return migrate.Options{}
+		return migrate.Input{}
 	}
+	return migrate.Input{FS: files, VerifySQL: verify}
+}
+
+func migrationOptions(expectedMode string) migrate.Options {
 	verifyMode := "SELECT (SELECT mode FROM app.settlement_mode) = '" + expectedMode + "'"
 	if expectedMode == paymentstate.SettlementEvents {
 		verifyMode += " AND (" + verifyPublications + ")"
 	}
 	opts := jobsmigrate.AppProducer(paymentstate.Owner, migrate.Input{
 		FS:        migrationFiles,
-		VerifySQL: verifySQL + " AND " + paymentstate.InitialPaymentDefaultsSQL + " AND " + paymentstate.ReservationUniquenessSQL,
+		VerifySQL: verifySQL + " AND " + paymentstate.AcceptanceChecksSQL,
 	})
-	opts.Extra = []migrate.Input{{FS: files, VerifySQL: verifyMode}}
+	opts.Extra = []migrate.Input{profile(expectedMode, verifyMode)}
 	return migrate.WithReceiptVerification(opts)
 }

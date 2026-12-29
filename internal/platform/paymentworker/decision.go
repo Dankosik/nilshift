@@ -1,16 +1,14 @@
 package payworker
 
 import (
-	"context"
 	"time"
-	"uuid"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 
-	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/paymentstate"
-	"example.com/backend/internal/platform/service/strict"
 )
+
+const defaultProcessingPollInterval = 30 * time.Second
 
 type DecisionKind string
 
@@ -32,92 +30,19 @@ type Decision struct {
 	pollUntil          time.Time
 }
 
-func ApplyInquiryTx(ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult, record *SettlementRecorder) (Decision, error) {
-	return applyTx(ctx, tx, paymentID, result, providerWrite(InquiryAttempt, nil), record)
-}
-
-func RejectBeforeDispatchTx(ctx context.Context, tx pgx.Tx, paymentID string, jobID int64, code string, record *SettlementRecorder) error {
-	if jobID <= 0 || !strict.CleanBounded(code, MaxDeclineCodeBytes) {
-		return ErrRejected
-	}
-	_, err := applyTx(ctx, tx, paymentID, ChargeResult{Status: StatusDeclined, DeclineCode: code},
-		settlementWrite{evidenceSource: EvidencePreSendRejected, jobID: &jobID}, record)
-	return err
-}
-
-func ApplyProviderResultForJobTx(
-	ctx context.Context, tx pgx.Tx, paymentID string, result ChargeResult,
-	record *SettlementRecorder, jobID int64, attempt ProviderAttempt,
-) (Decision, error) {
-	if jobID <= 0 || (attempt != DirectAttempt && attempt != InquiryAttempt) {
-		return Decision{}, ErrRejected
-	}
-	return applyTx(ctx, tx, paymentID, result, providerWrite(attempt, &jobID), record)
-}
-
 type lockedPayment struct {
 	dispatchSnapshot
-	provider, chargeID, declineCode, eventID string
-}
-
-func lockPayment(ctx context.Context, tx pgx.Tx, id string) (lockedPayment, error) {
-	var p lockedPayment
-	err := tx.QueryRow(ctx, `SELECT status, dispatch_count, last_error_code IS NOT DISTINCT FROM $2,
-		COALESCE(provider_name,''), COALESCE(provider_charge_id,''), COALESCE(decline_code,''), COALESCE(outcome_event_id::text,'')
-		FROM app.payments WHERE payment_id=$1 FOR UPDATE`, id, paymentstate.ReviewCode).Scan(
-		&p.status, &p.dispatchCount, &p.underReview, &p.provider, &p.chargeID, &p.declineCode, &p.eventID)
-	return p, err
-}
-
-func hasDisputeTx(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
-	var disputed bool
-	err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM app.payment_disputes WHERE payment_id=$1)", id).Scan(&disputed)
-	return disputed, err
-}
-
-func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, record *SettlementRecorder) (Decision, error) {
-	if tx == nil || record == nil {
-		return Decision{}, jobs.ErrRegistry
-	}
-	p, err := lockPayment(ctx, tx, id)
-	if err != nil {
-		return Decision{}, err
-	}
-	if p.underReview {
-		disputed, err := hasDisputeTx(ctx, tx, id)
-		if err != nil {
-			return Decision{}, err
-		}
-		if disputed {
-			return Decision{Kind: DecisionBlocked}, nil
-		}
-	}
-	decision := Decision{Kind: p.decide(res, write.evidenceSource), EventID: p.eventID}
-	switch decision.Kind {
-	case DecisionConflict:
-		err = disputeTx(ctx, tx, id, res, write, p.eventID)
-	case DecisionInsufficient:
-		decision.insufficientReason = insufficientReason(res)
-		err = p.recordInsufficientTx(ctx, tx, id, write, decision.insufficientReason)
-	case DecisionReady:
-		if res.Status == StatusProcessing {
-			decision.pollAfter = res.PollAfter
-			decision.pollUntil, err = processingTx(ctx, tx, id, res, write)
-		} else {
-			decision.EventID, err = finalizeTx(ctx, tx, id, res, write, record)
-		}
-		if err == nil {
-			decision.Kind = DecisionApplied
-		}
-	default:
-	}
-	if err != nil {
-		return Decision{}, err
-	}
-	return decision, nil
+	provider    string
+	chargeID    string
+	declineCode string
+	eventID     string
+	disputed    bool
 }
 
 func (p lockedPayment) decide(res ChargeResult, source string) DecisionKind {
+	if p.disputed {
+		return DecisionBlocked
+	}
 	hasOutcome := p.eventID != ""
 	if source == EvidencePreSendRejected {
 		if !p.beforeFirstDispatch() || p.underReview || hasOutcome {
@@ -131,110 +56,47 @@ func (p lockedPayment) decide(res ChargeResult, source string) DecisionKind {
 		}
 		return DecisionInsufficient
 	}
-	if res.Status == StatusConflict {
-		return DecisionConflict
-	}
 	sameCharge := p.provider == res.ProviderName && p.chargeID == res.ProviderChargeID
-	if !sameCharge && (hasOutcome || p.status == paymentstate.StatusProcessing) {
+	switch {
+	case res.Status == StatusConflict:
+		return DecisionConflict
+	case !sameCharge && (hasOutcome || p.status == paymentstate.StatusProcessing):
+		return DecisionConflict
+	case !hasOutcome:
+		return DecisionReady
+	case res.Status == StatusProcessing:
+		return DecisionStale
+	case p.status == paymentstate.Status(res.Status) && p.declineCode == res.DeclineCode:
+		return DecisionAlreadyApplied
+	default:
 		return DecisionConflict
 	}
-	if !hasOutcome {
-		return DecisionReady
-	}
-	if res.Status == StatusProcessing {
-		return DecisionStale
-	}
-	if p.status == paymentstate.Status(res.Status) && p.declineCode == res.DeclineCode {
-		return DecisionAlreadyApplied
-	}
-	return DecisionConflict
 }
 
-func (p lockedPayment) recordInsufficientTx(ctx context.Context, tx pgx.Tx, id string, write settlementWrite, reason reasonError) error {
-	if write.jobID != nil && !p.underReview {
-		_, err := tx.Exec(ctx, `UPDATE app.payments SET inquiry_count=inquiry_count+$2,
-			last_error_code=$3, river_job_id=$4 WHERE payment_id=$1`,
-			id, write.inquiryIncrement, string(reason), write.jobID)
-		return err
-	}
-	if write.inquiryIncrement == 0 {
+func (decision Decision) JobResult() error {
+	switch decision.Kind {
+	case DecisionConflict, DecisionBlocked:
+		return river.JobCancel(ErrInvalidReply)
+	case DecisionInsufficient:
+		return decision.insufficientReason
+	case DecisionApplied:
+		remaining := time.Until(decision.pollUntil)
+		if remaining <= 0 {
+			return nil
+		}
+		delay := decision.pollAfter
+		if delay <= 0 {
+			delay = defaultProcessingPollInterval
+		}
+		return river.JobSnooze(min(delay, remaining))
+	default:
 		return nil
 	}
-	_, err := tx.Exec(ctx, "UPDATE app.payments SET inquiry_count=inquiry_count+$2 WHERE payment_id=$1", id, write.inquiryIncrement)
-	return err
 }
 
-func disputeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, eventID string) error {
-	_, err := tx.Exec(ctx, `INSERT INTO app.payment_disputes
-		(payment_id, outcome_event_id, observed_status, provider_name, provider_charge_id, decline_code, evidence_source)
-		VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (payment_id) DO NOTHING`,
-		id, nullableText(eventID), string(res.Status), res.ProviderName, nullableText(res.ProviderChargeID),
-		nullableText(res.DeclineCode), write.evidenceSource)
-	if err != nil || eventID != "" {
-		return err
+func insufficientReason(res ChargeResult) reasonError {
+	if res.Status == StatusInsufficient {
+		return ErrUnconfirmed
 	}
-	_, err = tx.Exec(ctx, `UPDATE app.payments SET last_error_code=$2, inquiry_count=inquiry_count+$3
-		WHERE payment_id=$1`, id, paymentstate.ReviewCode, write.inquiryIncrement)
-	return err
-}
-
-func processingTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite) (time.Time, error) {
-	var deadline, dbNow time.Time
-	var underReview bool
-	err := tx.QueryRow(ctx, `UPDATE app.payments
-		SET status = 'processing', payment_token = NULL, inquiry_count = inquiry_count + @inquiry_increment,
-			provider_name = @provider_name, provider_charge_id = @provider_charge_id,
-			poll_until = CASE
-				WHEN last_error_code = @review THEN poll_until
-				WHEN status = 'processing' THEN COALESCE(poll_until, pay_by)
-				ELSE clock_timestamp() + interval '15 minutes'
-			END,
-			last_error_code = CASE WHEN last_error_code = @review THEN last_error_code END,
-			river_job_id = CASE WHEN last_error_code = @review THEN river_job_id ELSE COALESCE(@river_job_id, river_job_id) END
-		WHERE payment_id = @payment_id
-		RETURNING COALESCE(poll_until, pay_by), clock_timestamp(), last_error_code IS NOT DISTINCT FROM @review`, pgx.StrictNamedArgs{
-		"payment_id":         id,
-		"provider_name":      res.ProviderName,
-		"provider_charge_id": res.ProviderChargeID,
-		"river_job_id":       write.jobID,
-		"inquiry_increment":  write.inquiryIncrement,
-		"review":             paymentstate.ReviewCode,
-	}).Scan(&deadline, &dbNow, &underReview)
-	if err != nil || write.jobID == nil || underReview {
-		return time.Time{}, err
-	}
-	return time.Now().Add(deadline.Sub(dbNow)), nil
-}
-
-func finalizeTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write settlementWrite, record *SettlementRecorder) (string, error) {
-	o := Outcome{
-		EventID: uuid.NewV7().String(), PaymentID: id, Status: res.Status, ProviderName: res.ProviderName,
-		ProviderChargeID: res.ProviderChargeID, DeclineCode: res.DeclineCode, EvidenceSource: write.evidenceSource,
-	}
-	err := tx.QueryRow(ctx, `UPDATE app.payments
-		SET status = @status, payment_token = NULL, provider_name = @provider_name,
-			inquiry_count = inquiry_count + @inquiry_increment,
-			provider_charge_id = @provider_charge_id, decline_code = @decline_code,
-			evidence_source = @evidence_source, outcome_event_id = @outcome_event_id,
-			last_error_code = NULL, river_job_id = COALESCE(@river_job_id, river_job_id), finalized_at = decision.at
-		FROM (SELECT clock_timestamp() AS at) decision
-		WHERE payment_id = @payment_id
-		RETURNING tenant_id::text, reservation_id::text, order_id::text, decision.at`, pgx.StrictNamedArgs{
-		"status":             string(o.Status),
-		"inquiry_increment":  write.inquiryIncrement,
-		"provider_name":      nullableText(o.ProviderName),
-		"provider_charge_id": nullableText(o.ProviderChargeID),
-		"decline_code":       nullableText(o.DeclineCode),
-		"evidence_source":    o.EvidenceSource,
-		"outcome_event_id":   o.EventID,
-		"river_job_id":       write.jobID,
-		"payment_id":         o.PaymentID,
-	}).Scan(&o.TenantID, &o.ReservationID, &o.OrderID, &o.DecidedAt)
-	if err != nil {
-		return "", err
-	}
-	if err := record.RecordTx(ctx, tx, o); err != nil {
-		return "", err
-	}
-	return o.EventID, nil
+	return ErrInvalidReply
 }
