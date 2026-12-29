@@ -24,6 +24,7 @@ type authState struct {
 	State                     string   `json:"s"`
 	Verifier                  string   `json:"v,omitempty"`
 	Nonce                     string   `json:"n,omitempty"`
+	Session                   string   `json:"session,omitempty"`
 	Flow                      authFlow `json:"out,omitempty"`
 	ExpiresAtUnixNano         int64    `json:"exp"`
 	PreviousSessionCookieHash []byte   `json:"prev,omitempty"`
@@ -46,8 +47,16 @@ func (s *Server) sealState(w http.ResponseWriter, st authState) error {
 }
 
 func (s *Server) openState(r *http.Request, state string, flow authFlow) (authState, bool) {
+	st, ok := s.readState(r)
+	if !ok || state == "" || st.Flow != flow || subtle.ConstantTimeCompare([]byte(state), []byte(st.State)) != 1 {
+		return authState{}, false
+	}
+	return st, true
+}
+
+func (s *Server) readState(r *http.Request) (authState, bool) {
 	cookies := r.CookiesNamed(authCookie)
-	if len(cookies) != 1 || cookies[0].Value == "" || state == "" {
+	if len(cookies) != 1 || cookies[0].Value == "" {
 		return authState{}, false
 	}
 	ct, err := base64.RawURLEncoding.DecodeString(cookies[0].Value)
@@ -61,11 +70,10 @@ func (s *Server) openState(r *http.Request, state string, flow authFlow) (authSt
 		}
 	}
 	var st authState
-	if plain == nil || json.Unmarshal(plain, &st) != nil {
+	if plain == nil || json.Unmarshal(plain, &st) != nil || st.State == "" || st.expired(s.trust.Now()) {
 		return authState{}, false
 	}
-	if st.Flow != flow || st.expired(s.trust.Now()) ||
-		subtle.ConstantTimeCompare([]byte(state), []byte(st.State)) != 1 {
+	if st.Flow == loginFlow && st.Session == "" {
 		return authState{}, false
 	}
 	return st, true

@@ -32,11 +32,11 @@ func (c Config) loadSessionConfig() (browser.Config, error) {
 	src := c.Identity
 	secret, err := secretfile.Read(src.ClientSecretFile)
 	if err != nil {
-		return browser.Config{}, identity.ErrConfig.Field("ClientSecretFile", configerr.FileReason(err, secretfile.ErrInvalid))
+		return browser.Config{}, identity.ErrConfig.File("ClientSecretFile", err, secretfile.ErrInvalid)
 	}
-	key, reason := cookieKey(src.CookieKeyFile)
-	if reason != "" {
-		return browser.Config{}, identity.ErrConfig.Field("CookieKeyFile", reason)
+	key, err := cookieKey(src.CookieKeyFile)
+	if err != nil {
+		return browser.Config{}, identity.ErrConfig.File("CookieKeyFile", err, configerr.ErrInvalid)
 	}
 	cfg := browser.Config{
 		SessionSettings: src.SessionSettings,
@@ -44,22 +44,19 @@ func (c Config) loadSessionConfig() (browser.Config, error) {
 		CookieKey:       key,
 	}
 	for _, path := range src.PreviousCookieKeyFiles {
-		previous, reason := cookieKey(path)
-		if reason != "" {
-			return browser.Config{}, identity.ErrConfig.Field("PreviousCookieKeyFiles", reason)
+		previous, err := cookieKey(path)
+		if err != nil {
+			return browser.Config{}, identity.ErrConfig.File("PreviousCookieKeyFiles", err, configerr.ErrInvalid)
 		}
 		cfg.PreviousCookieKeys = append(cfg.PreviousCookieKeys, previous)
 	}
 	return cfg, cfg.Validate()
 }
 
-func cookieKey(path string) ([]byte, configerr.Reason) {
+func cookieKey(path string) ([]byte, error) {
 	key, err := regfile.Read(path, browser.CookieKeyBytes)
-	if err != nil {
-		return nil, configerr.FileReason(err, regfile.ErrTooLarge)
+	if err == nil && len(key) != browser.CookieKeyBytes {
+		return nil, configerr.ErrInvalid
 	}
-	if len(key) != browser.CookieKeyBytes {
-		return nil, configerr.Invalid
-	}
-	return key, ""
+	return key, err
 }
