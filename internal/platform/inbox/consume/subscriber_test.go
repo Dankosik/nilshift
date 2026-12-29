@@ -335,4 +335,10 @@ func TestProcessAndTransactFailClosedOnNilDependencies(t *testing.T) {
 	if err := Transact(t.Context(), nil, noopWork); !errors.Is(err, ErrAccess) {
 		t.Fatalf("Transact(nil pool) = %v, want ErrAccess", err)
 	}
+	if err := RedriveTx(t.Context(), nil, uuid.Nil(), noopApply); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("RedriveTx(nil uuid) = %v, want ErrInvalid", err)
+	}
+	if err := RedriveTx(t.Context(), nil, uuid.NewV7(), noopApply); !errors.Is(err, ErrAccess) {
+		t.Fatalf("RedriveTx(nil tx) = %v, want ErrAccess", err)
+	}
 }
