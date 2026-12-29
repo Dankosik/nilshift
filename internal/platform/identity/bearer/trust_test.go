@@ -764,6 +764,32 @@ func TestClientPreservesRequestCancellation(t *testing.T) {
 	}
 }
 
+func TestTokenResponseUsesCallerBudget(t *testing.T) {
+	issuer := bearertest.NewIssuer(t)
+	trust := issuer.Trust(t, func(c *identity.Config) { c.Timeout = 200 * time.Millisecond })
+	issuer.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(400 * time.Millisecond):
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer.TokenURL, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := trust.Client(0).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatal(resp.StatusCode)
+	}
+}
+
 func TestTrustBoundsTLSHandshake(t *testing.T) {
 	iss := bearertest.NewIssuer(t)
 	trust := iss.Trust(t, func(c *identity.Config) { c.Timeout = 200 * time.Millisecond })
