@@ -272,6 +272,7 @@ func TestInvitationDispatch(t *testing.T) {
 	t.Run("remotePrepareAfterPoolWait", s.testRemotePrepareAfterPoolWait)
 	t.Run("nonFiniteSendBy", s.testNonFiniteSendBy)
 	t.Run("retryAfterSurvivesAttemptWriteFailure", s.testRetryAfterWriteFailure)
+	t.Run("senderCancellation", s.testSenderCancellation)
 }
 
 func (s *dispatchSuite) testDefaultMailConcurrency(t *testing.T) {
@@ -307,6 +308,32 @@ func (s *dispatchSuite) claimMail(t *testing.T, id string) *river.Job[mailenqueu
 		WHERE args->>'delivery_id'=$1 RETURNING id, kind, queue, attempt, attempted_at, args`, id).
 		Scan(&job.ID, &job.Kind, &job.Queue, &job.Attempt, &job.AttemptedAt, &job.EncodedArgs))
 	return job
+}
+
+func (s *dispatchSuite) testSenderCancellation(t *testing.T) {
+	id := s.createInvitation(t, uuid.New().String(), "cancel@example.test")
+	job := s.claimMail(t, id)
+	sender := heldSend{started: make(chan struct{}, 1), release: make(chan struct{}), failure: context.Canceled}
+	w := mailworker.Worker{Pool: s.pool, Sender: sender, Source: mailworker.TxSource(prepare.Prepare)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- w.Work(ctx, job) }()
+	select {
+	case <-sender.started:
+		cancel()
+	case err := <-done:
+		t.Fatalf("ended before sending: %v", err)
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cooperative stop: %v", err)
+	}
+	s.assertSQL(t, "SELECT attempt_count=0 AND last_error_code IS NULL FROM app.mail_deliveries WHERE delivery_id=$1", id)
+	close(sender.release)
+	if err := w.Work(t.Context(), job); !errors.Is(err, mail.ErrRetryable) {
+		t.Fatalf("independent sender cancellation: %v", err)
+	}
+	s.assertSQL(t, "SELECT attempt_count=1 AND last_error_code='mail_retryable' FROM app.mail_deliveries WHERE delivery_id=$1", id)
 }
 
 func (s *dispatchSuite) testSupersededRefusal(t *testing.T) {
