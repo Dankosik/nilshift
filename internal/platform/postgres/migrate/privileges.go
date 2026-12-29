@@ -39,6 +39,9 @@ const ValidatedNotNullSQL = `EXISTS (
     WHERE conrelid = attrelid AND conkey = ARRAY[attnum]
         AND contype = 'n' AND convalidated AND conenforced)`
 
+const sessionColumnSQL = ValidatedNotNullSQL + `
+            AND (atttypid <> 'timestamptz'::regtype OR atttypmod IN (-1, 6))`
+
 const VerifySessionsSQL = RuntimeRolesSQL + `
 SELECT EXISTS (
     SELECT FROM pg_catalog.pg_class c WHERE c.oid = 'app.identity_sessions'::regclass
@@ -52,7 +55,7 @@ AND EXISTS (
         AND pg_get_constraintdef(oid) = 'PRIMARY KEY (issuer, client_id, sid)')
 AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLATE "C") = ARRAY[
         'client_id text','expires_at timestamp with time zone','issuer text','sid text']
-        AND bool_and(` + ValidatedNotNullSQL + `)
+        AND bool_and(` + sessionColumnSQL + `)
     FROM pg_catalog.pg_attribute
     WHERE attrelid = 'app.identity_session_revocations'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
 AND EXISTS (
@@ -69,7 +72,7 @@ AND EXISTS (
 AND (SELECT array_agg(attname || ' ' || atttypid::regtype ORDER BY attname COLLATE "C") = ARRAY[
         'absolute_until timestamp with time zone','account_id uuid','client_id text','cookie_hash bytea',
         'idle_until timestamp with time zone','issuer text','sid text','subject text']
-        AND bool_and(` + ValidatedNotNullSQL + `)
+        AND bool_and(` + sessionColumnSQL + `)
     FROM pg_catalog.pg_attribute
     WHERE attrelid = 'app.identity_sessions'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull)
 AND bool_or(NOT worker) AND bool_and(scoped
