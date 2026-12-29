@@ -11,6 +11,7 @@ import (
 func Local(worker river.Worker[expiry.DraftExpiryCheck]) *jobs.Registry {
 	r := jobs.NewRegistry()
 	Declare(r)
+	r.RequireAttemptGuard()
 	jobs.RegisterWorker(r, 2, worker)
 	return r
 }

@@ -6,15 +6,29 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
+
+func TestQueueNamesMatchRiver(t *testing.T) {
+	for _, name := range []string{"", "reports_daily", "v2-reports", "a|b", "reports.daily", "a__b", "Reports", strings.Repeat("x", 64), strings.Repeat("x", 65)} {
+		_, err := river.NewClient(riverpgxv5.New(new(pgxpool.Pool)), &river.Config{
+			Workers: river.NewWorkers(), Queues: map[string]river.QueueConfig{name: {MaxWorkers: 1}},
+		})
+		if ValidQueue(name) != (err == nil) {
+			t.Errorf("queue %q: producer and River disagree, River error = %v", name, err)
+		}
+	}
+}
 
 func BenchmarkTraceMetadata(b *testing.B) {
 	parent := correlation.ParseTraceparent("00-f0c9980aca0b4915bf7dccba125d65b2-ab426f9f223a4044-01")

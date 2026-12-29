@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"log/slog"
+	"regexp"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,12 @@ import (
 )
 
 const MaxAttempts = 10
+
+var queueName = regexp.MustCompile(`^[a-z0-9]+([_|-][a-z0-9]+)*$`)
+
+func ValidQueue(name string) bool {
+	return len(name) <= 64 && queueName.MatchString(name)
+}
 
 const RunnableStatesSQL = "'" + string(rivertype.JobStateAvailable) + "','" + string(rivertype.JobStateRunning) +
 	"','" + string(rivertype.JobStateScheduled) + "','" + string(rivertype.JobStateRetryable) + "'"

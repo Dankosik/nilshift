@@ -74,6 +74,8 @@ func TestWorkersRegisterAndMaintain(t *testing.T) {
 	}{
 		{"nil_pool", func(w *exportworker.Workers[string]) { w.Pool = nil }},
 		{"invalid_profile", func(w *exportworker.Workers[string]) { w.Profile = exportjob.Profile[string]{} }},
+		{"missing_intent_version", func(w *exportworker.Workers[string]) { w.Profile.IntentVersion = 0 }},
+		{"missing_result_limit", func(w *exportworker.Workers[string]) { w.Profile.MaxResultBytes = 0 }},
 		{"nil_snapshot", func(w *exportworker.Workers[string]) { w.Snapshot = nil }},
 		{"nil_postgres_snapshot", func(w *exportworker.Workers[string]) {
 			w.Snapshot = exportworker.PostgresSnapshot[string](pool, exportworker.CSV[string](nil))
@@ -116,6 +118,15 @@ func TestWorkersRegisterAndMaintain(t *testing.T) {
 		jobs.Register(other, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
 		exportworker.Workers[string]{Profile: profile}.Maintain(other)
 		assertRegistryPassed(t, jobs.Run(t.Context(), pool, other))
+
+		malformed := jobs.NewRegistry()
+		jobs.Register(malformed, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
+		badQueue := profile
+		badQueue.Queue = "reports.daily"
+		exportworker.Workers[string]{Profile: badQueue}.Maintain(malformed)
+		if err := malformed.Validate(); !errors.Is(err, jobs.ErrRegistry) {
+			t.Fatalf("malformed maintenance queue: %v", err)
+		}
 
 		wrongGen := jobs.NewRegistry()
 		jobs.Register(wrongGen, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))

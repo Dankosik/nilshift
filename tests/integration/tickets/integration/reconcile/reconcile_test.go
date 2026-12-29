@@ -58,6 +58,7 @@ func TestTicketReconciliation(t *testing.T) {
 	t.Cleanup(pool.Close)
 	l := &lab{cluster: c, db: db, pool: pool, diag: pgtest.DiagnosticReader(t, db, "river_backlog.sql", "ticket_exports.sql", "export_runs.sql")}
 	t.Run("access", l.access)
+	t.Run("cancel_after_scan", l.cancelAfterScan)
 	t.Run("live_export_access", l.liveExportAccess)
 	t.Run("job_identity_and_continuation", l.continuation)
 	t.Run("progress_past_locks_and_retries", l.progress)
@@ -67,6 +68,34 @@ func TestTicketReconciliation(t *testing.T) {
 	t.Run("cleanup_during_scan_failure", l.cleanupDuringScanFailure)
 	t.Run("drain_during_publication", l.drain)
 	t.Run("last_attempt_crash", l.crash)
+}
+
+type cancelAfterCommit func()
+
+func (cancelAfterCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (cancel cancelAfterCommit) TraceQueryEnd(_ context.Context, _ *pgx.Conn, end pgx.TraceQueryEndData) {
+	if end.CommandTag.String() == "COMMIT" {
+		cancel()
+	}
+}
+
+func (l *lab) cancelAfterScan(t *testing.T) {
+	l.seed(t, 1)
+	l.exec(t, "DELETE FROM app.river_job")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg := l.pool.Config()
+	cfg.ConnConfig.Tracer = cancelAfterCommit(cancel)
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	tickettest.Check(t, err)
+	defer pool.Close()
+	if err := worker.Exports(pool).Reconcile(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted before cleanup: %v", err)
+	}
+	assert(t, l.db, "SELECT failure_code='execution_lost' FROM app.export_runs")
 }
 
 func (l *lab) interrupt(t *testing.T, cleanup bool) {
@@ -264,6 +293,12 @@ func (l *lab) access(t *testing.T) {
 	l.exec(t, "GRANT UPDATE(cleaned_at) ON app.export_runs TO tickets_worker")
 	if !errors.Is(err, jobs.ErrAccess) {
 		t.Fatalf("missing cleanup grant: %v", err)
+	}
+	l.exec(t, "ALTER TABLE app.river_job DISABLE TRIGGER job_attempt_guard")
+	err = jobs.Run(ctx, l.pool, registry)
+	l.exec(t, "ALTER TABLE app.river_job ENABLE TRIGGER job_attempt_guard")
+	if !errors.Is(err, jobs.ErrAccess) {
+		t.Fatalf("disabled attempt guard: %v", err)
 	}
 	assert(t, l.db, `SELECT state='available' AND attempt=0 FROM app.river_job`)
 	assert(t, l.diag, `SELECT oldest_due IS NOT NULL AND job_count=1 FROM diagnostics.river_backlog`)

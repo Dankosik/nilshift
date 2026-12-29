@@ -22,6 +22,75 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
+func testSupersededReport(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	queueReportAndReceipt(t, db)
+	_, err := db.Exec(ctx, "DELETE FROM app.river_job WHERE kind='mail_send_v1'; UPDATE app.river_job SET state='available', scheduled_at=now()")
+	check(t, err)
+	var target exportworker.ExhaustedAttempt
+	check(t, db.QueryRow(ctx, "SELECT export_id,tenant_id,user_id,river_job_id FROM app.export_runs").
+		Scan(&target.ExportID, &target.Owner.TenantID, &target.Owner.UserID, &target.JobID))
+	target.Attempt = 1
+	reports := exportworker.Workers[struct{}]{
+		Pool: pool, Concurrency: 1,
+		Profile: exportjob.Profile[struct{}]{
+			Queue: "exports", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: time.Hour,
+			Validate: func(struct{}) bool { return true },
+		},
+		LockPermission: func(context.Context, pgx.Tx, exportjob.Actor, struct{}) (bool, error) { return true, nil },
+	}
+	start := func(data string) (chan struct{}, func()) {
+		t.Helper()
+		active, release := make(chan struct{}), make(chan struct{})
+		w := reports
+		w.Snapshot = exportworker.PostgresSnapshot(pool, func(ctx context.Context, _ pgx.Tx, _ exportjob.Actor, _ struct{}, dst io.Writer) error {
+			close(active)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+			}
+			_, err := io.WriteString(dst, data)
+			return err
+		})
+		r := jobs.NewRegistry()
+		check(t, w.Register(r))
+		run, stop := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() {
+			defer close(done)
+			done <- jobs.Run(run, pool, r)
+		}()
+		shutdown := func() { stop(); check(t, <-done) }
+		t.Cleanup(shutdown)
+		select {
+		case <-active:
+		case err := <-done:
+			t.Fatalf("worker stopped before snapshot: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		return release, shutdown
+	}
+	first, stopFirst := start("old")
+	_, err = db.Exec(ctx, "UPDATE app.river_job SET state='discarded',finalized_at=now() WHERE id=$1", target.JobID)
+	check(t, err)
+	check(t, reports.Reconcile(ctx, nil))
+	check(t, reports.RetryExhausted(ctx, target, func(context.Context, pgx.Tx, struct{}) error { return nil }))
+	second, _ := start("new")
+	close(first)
+	stopFirst()
+	var state string
+	check(t, db.QueryRow(ctx, "SELECT state FROM app.river_job WHERE id=$1", target.JobID).Scan(&state))
+	close(second)
+	if state != "running" {
+		t.Fatalf("old worker changed the approved attempt to %s", state)
+	}
+	pgtest.AwaitSQL(t, db, 5*time.Second, 20*time.Millisecond, `SELECT status='succeeded' AND result_bytes=convert_to('new','UTF8')
+		AND state='completed' AND attempt=2 FROM app.export_runs JOIN app.river_job ON id=river_job_id`)
+}
+
 func testExhaustedReport(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
