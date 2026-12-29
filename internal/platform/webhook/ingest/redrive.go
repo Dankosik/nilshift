@@ -167,8 +167,10 @@ func (r Review) checkPriorJob(ctx context.Context, tx pgx.Tx, id int64) (replace
 	var state rivertype.JobState
 	var remaining int
 	var matches bool
-	err = tx.QueryRow(ctx, `SELECT state,max_attempts-attempt,kind=$2 AND queue=$3 AND args=jsonb_build_object('receipt_id',$4::text)
-        FROM app.river_job WHERE id=$1 FOR UPDATE`, id, Kind, Queue, r.ReceiptID).Scan(&state, &remaining, &matches)
+	err = tx.QueryRow(ctx, `SELECT state, max_attempts-attempt, `+jobMatch+`
+        FROM app.river_job WHERE id=@job FOR UPDATE`, pgx.StrictNamedArgs{
+		"job": id, "kind": Kind, "queue": Queue, "receipt": r.ReceiptID,
+	}).Scan(&state, &remaining, &matches)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var other bool
 		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.river_job WHERE kind=$1 AND args->>'receipt_id'=$2

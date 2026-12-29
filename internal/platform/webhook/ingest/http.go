@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -100,9 +99,7 @@ func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitR
 
 		fingerprint := sha256.Sum256(body)
 		incoming := delivery[T]{Notice: n, hash: fingerprint[:], equivalent: equivalent}
-		result, err := db.Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (string, bool, error) {
-			return incoming.register(ctx, tx, client)
-		})
+		result, err := incoming.register(ctx, db, client)
 		switch {
 		case errors.Is(err, postgres.ErrCommitUnknown):
 			outcome = "outcome_unknown"

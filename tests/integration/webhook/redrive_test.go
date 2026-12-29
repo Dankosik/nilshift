@@ -66,6 +66,21 @@ func TestRedrive(t *testing.T) {
 	if _, err := ingest.Redrive(ctx, operator, "stripe:test:acct_b:probe", command); !errors.Is(err, ingest.ErrReview) {
 		t.Fatalf("wrong source: %v", err)
 	}
+	t.Run("incompatible_job", func(t *testing.T) {
+		db.exec(t, `UPDATE app.river_job SET state='available', finalized_at=NULL, args=args || '{"version":2}'::jsonb`)
+		defer db.exec(t, "UPDATE app.river_job SET state='cancelled', finalized_at=now(), args=args-'version'")
+		stop := db.run(t, func(ctx context.Context, job *river.Job[ingest.Args]) error {
+			_, err := ingest.LoadForAttempt(ctx, db.worker, job)
+			return err
+		})
+		pgtest.AwaitSQL(t, db.admin, 10*time.Second, 20*time.Millisecond, "SELECT finalized_at IS NOT NULL FROM app.river_job")
+		stop()
+		db.assert(t, "SELECT state='cancelled' FROM app.river_job")
+		if _, err := ingest.Redrive(ctx, operator, scope, command); !errors.Is(err, ingest.ErrReview) {
+			t.Fatalf("retry with incompatible arguments: %v", err)
+		}
+		db.assert(t, "SELECT NOT EXISTS(TABLE app.webhook_actions)")
+	})
 	for _, want := range []string{"retried", "replaced"} {
 		t.Run(want, func(t *testing.T) {
 			if want == "replaced" {
