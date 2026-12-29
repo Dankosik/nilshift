@@ -129,6 +129,7 @@ func (s authSuite) testLocalLogoutSurvivesUnavailableProviderAndStoreRecovery(t 
 	c := f.login(t, "device-a")
 	checkSession(t, peer, c)
 	f.exec(t, "ALTER TABLE identity_sessions RENAME TO inaccessible")
+	expect(t, f.api, post(logout, nil, ""), http.StatusNoContent)
 	expect(t, f.api, post(logout, c, ""), 503)
 	expect(t, f.api, get("/readyz"), 503)
 	f.exec(t, "ALTER TABLE inaccessible RENAME TO identity_sessions")

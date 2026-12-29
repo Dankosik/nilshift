@@ -17,12 +17,9 @@ import (
 )
 
 const (
-	attemptIssuer  = "urn:nilshift:browser-login"
-	pruneBatch     = 1000
-	sessionExpiry  = `LEAST(idle_until, absolute_until)`
-	expiredSession = sessionExpiry + ` <= statement_timestamp()`
-	activeSession  = `idle_until > clock_timestamp() AND absolute_until > clock_timestamp()`
-	readyQuery     = `SELECT ` + postgres.WritableSQL + `
+	attemptIssuer = "urn:nilshift:browser-login"
+	activeSession = `idle_until > clock_timestamp() AND absolute_until > clock_timestamp()`
+	readyQuery    = `SELECT ` + postgres.WritableSQL + `
 		AND has_table_privilege('identity_sessions', 'SELECT')
 		AND has_table_privilege('identity_sessions', 'INSERT')
 		AND has_table_privilege('identity_sessions', 'UPDATE')
@@ -52,6 +49,9 @@ type sessionRow struct {
 }
 
 func cookieHash(cookie string) []byte {
+	if cookie == "" {
+		return nil
+	}
 	sum := sha256.Sum256([]byte(cookie))
 	return sum[:]
 }
@@ -61,9 +61,9 @@ func sidLock(issuer, clientID, sid string) int64 {
 	return int64(binary.BigEndian.Uint64(sum[:8])) //nolint:gosec // G115: bit-preserving advisory lock key
 }
 
-func (s *Server) createSession(ctx context.Context, attempt authState, account uuid.UUID, principal identity.Principal) (string, error) {
+func (s *Server) createSession(ctx context.Context, attempt *authState, account uuid.UUID, principal identity.Principal) error {
 	hash := cookieHash(attempt.Session)
-	err := s.withSID(ctx, principal, func(tx pgx.Tx) error {
+	return s.withSID(ctx, principal, func(tx pgx.Tx) error {
 		fresh, err := s.consumeAttempt(ctx, tx, attempt, hash)
 		if err != nil {
 			return err
@@ -94,10 +94,6 @@ func (s *Server) createSession(ctx context.Context, attempt authState, account u
 		}
 		return nil
 	})
-	if err != nil {
-		return "", err
-	}
-	return attempt.Session, nil
 }
 
 func (s *Server) loadSession(ctx context.Context, cookie string, mode idleDeadlineMode) (sessionRow, error) {
@@ -125,7 +121,7 @@ func (s *Server) loadSession(ctx context.Context, cookie string, mode idleDeadli
 	return row, nil
 }
 
-func (s *Server) consumeAttempt(ctx context.Context, tx pgx.Tx, attempt authState, hash []byte) (bool, error) {
+func (s *Server) consumeAttempt(ctx context.Context, tx pgx.Tx, attempt *authState, hash []byte) (bool, error) {
 	remaining := time.Unix(0, attempt.ExpiresAtUnixNano).Sub(s.trust.Now())
 	tag, err := tx.Exec(ctx, `INSERT INTO identity_session_revocations (issuer, client_id, sid, expires_at)
 		VALUES ($1, $2, $3, statement_timestamp()+$4::interval+$5::interval)
@@ -133,33 +129,20 @@ func (s *Server) consumeAttempt(ctx context.Context, tx pgx.Tx, attempt authStat
 	return tag.RowsAffected() == 1, err
 }
 
-func (s *Server) cancelLogin(ctx context.Context, attempt authState, cookie string) error {
-	hash := cookieHash(attempt.Session)
-	var current []byte
-	if cookie != "" {
-		current = cookieHash(cookie)
-	}
-	err := postgres.TransactWithWriteTimeouts(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := s.consumeAttempt(ctx, tx, attempt, hash); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `DELETE FROM identity_sessions WHERE issuer=$1 AND client_id=$2 AND cookie_hash IN ($3, $4)`,
-			s.trust.Issuer(), s.settings.ClientID, hash, current)
-		return err
-	})
-	if err != nil {
-		return writeErr(ctx, err)
-	}
-	return nil
-}
-
-func (s *Server) deleteSession(ctx context.Context, cookie string) error {
-	if cookie == "" {
+func (s *Server) clearSessions(ctx context.Context, pending *authState, currentCookie string) error {
+	if pending == nil && currentCookie == "" {
 		return nil
 	}
 	err := postgres.TransactWithWriteTimeouts(ctx, s.pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `DELETE FROM identity_sessions WHERE cookie_hash=$1 AND issuer=$2 AND client_id=$3`,
-			cookieHash(cookie), s.trust.Issuer(), s.settings.ClientID)
+		var pendingHash []byte
+		if pending != nil {
+			pendingHash = cookieHash(pending.Session)
+			if _, err := s.consumeAttempt(ctx, tx, pending, pendingHash); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM identity_sessions WHERE issuer=$1 AND client_id=$2 AND cookie_hash IN ($3, $4)`,
+			s.trust.Issuer(), s.settings.ClientID, pendingHash, cookieHash(currentCookie))
 		return err
 	})
 	if err != nil {
@@ -218,65 +201,4 @@ func dbErr(ctx context.Context) error {
 		return ctxErr
 	}
 	return identity.ErrUnavailable
-}
-
-func PreviewExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (eligible int64, oldestSeconds *float64, err error) {
-	if pool == nil {
-		return 0, nil, identity.ErrUnavailable
-	}
-	const query = `SELECT count(*),
-			extract(epoch FROM statement_timestamp() - min(` + sessionExpiry + `))::float8
-		FROM identity_sessions WHERE ` + expiredSession + `
-		HAVING ` + postgres.PrimarySQL
-	if err := pool.QueryRow(ctx, query).Scan(&eligible, &oldestSeconds); err != nil {
-		return 0, nil, dbErr(ctx)
-	}
-	return eligible, oldestSeconds, nil
-}
-
-func PruneExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (confirmed int64, err error) {
-	const sessions = `WITH batch AS (
-			SELECT cookie_hash FROM identity_sessions
-			WHERE ` + expiredSession + `
-			LIMIT $1
-			FOR UPDATE SKIP LOCKED
-		)
-		DELETE FROM identity_sessions USING batch
-		WHERE identity_sessions.cookie_hash=batch.cookie_hash`
-	const revocations = `WITH batch AS (
-			SELECT issuer, client_id, sid FROM identity_session_revocations
-			WHERE expires_at <= statement_timestamp()
-			LIMIT $1 FOR UPDATE SKIP LOCKED
-		)
-		DELETE FROM identity_session_revocations r USING batch b
-		WHERE (r.issuer, r.client_id, r.sid) = (b.issuer, b.client_id, b.sid)`
-	confirmed, err = pruneExpired(ctx, pool, sessions)
-	if err == nil {
-		_, err = pruneExpired(ctx, pool, revocations)
-	}
-	return confirmed, err
-}
-
-func pruneExpired(ctx context.Context, pool *pgxpool.Pool, query string) (confirmed int64, err error) {
-	for {
-		if err := ctx.Err(); err != nil {
-			return confirmed, err
-		}
-		var removed int64
-		err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
-			tag, err := tx.Exec(ctx, query, pruneBatch)
-			removed = tag.RowsAffected()
-			return err
-		})
-		if errors.Is(err, postgres.ErrCommitUnknown) {
-			return confirmed, postgres.ErrCommitUnknown
-		}
-		if err != nil {
-			return confirmed, dbErr(ctx)
-		}
-		confirmed += removed
-		if removed < pruneBatch {
-			return confirmed, nil
-		}
-	}
 }

@@ -50,7 +50,10 @@ func (c Config) loadSessionConfig() (browser.Config, error) {
 		}
 		cfg.PreviousCookieKeys = append(cfg.PreviousCookieKeys, previous)
 	}
-	return cfg, cfg.Validate()
+	if err := cfg.Validate(); err != nil {
+		return browser.Config{}, err
+	}
+	return cfg, nil
 }
 
 func cookieKey(path string) ([]byte, error) {

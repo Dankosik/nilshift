@@ -95,10 +95,14 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 		return nil, err
 	}
 	return &Server{
-		settings: cfg.SessionSettings,
-		trust:    trust, pool: pool, accounts: accounts,
-		clientSecret: cfg.ClientSecret, aeads: aeads, client: trust.Client(0),
-		aad: []byte(trust.Issuer() + "\x00" + cfg.ClientID + "\x00" + cfg.Origin),
+		settings:     cfg.SessionSettings,
+		trust:        trust,
+		pool:         pool,
+		accounts:     accounts,
+		clientSecret: cfg.ClientSecret,
+		aeads:        aeads,
+		aad:          []byte(trust.Issuer() + "\x00" + cfg.ClientID + "\x00" + cfg.Origin),
+		client:       trust.Client(0),
 	}, nil
 }
 

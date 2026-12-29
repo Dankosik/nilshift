@@ -5,9 +5,17 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/postgres"
+)
+
+const (
+	pruneBatch     = 1000
+	sessionExpiry  = `LEAST(idle_until, absolute_until)`
+	expiredSession = sessionExpiry + ` <= statement_timestamp()`
 )
 
 type SessionCleanupResult struct {
@@ -61,4 +69,65 @@ func RunSessionCleanup(ctx context.Context, pool *pgxpool.Pool, mode string, bud
 		result.Outcome = "canceled"
 	}
 	return result, err
+}
+
+func PreviewExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (eligible int64, oldestSeconds *float64, err error) {
+	if pool == nil {
+		return 0, nil, identity.ErrUnavailable
+	}
+	const query = `SELECT count(*),
+			extract(epoch FROM statement_timestamp() - min(` + sessionExpiry + `))::float8
+		FROM identity_sessions WHERE ` + expiredSession + `
+		HAVING ` + postgres.PrimarySQL
+	if err := pool.QueryRow(ctx, query).Scan(&eligible, &oldestSeconds); err != nil {
+		return 0, nil, dbErr(ctx)
+	}
+	return eligible, oldestSeconds, nil
+}
+
+func PruneExpiredSessions(ctx context.Context, pool *pgxpool.Pool) (confirmed int64, err error) {
+	const sessions = `WITH batch AS (
+			SELECT cookie_hash FROM identity_sessions
+			WHERE ` + expiredSession + `
+			LIMIT $1
+			FOR UPDATE SKIP LOCKED
+		)
+		DELETE FROM identity_sessions USING batch
+		WHERE identity_sessions.cookie_hash=batch.cookie_hash`
+	const revocations = `WITH batch AS (
+			SELECT issuer, client_id, sid FROM identity_session_revocations
+			WHERE expires_at <= statement_timestamp()
+			LIMIT $1 FOR UPDATE SKIP LOCKED
+		)
+		DELETE FROM identity_session_revocations r USING batch b
+		WHERE (r.issuer, r.client_id, r.sid) = (b.issuer, b.client_id, b.sid)`
+	confirmed, err = pruneExpired(ctx, pool, sessions)
+	if err == nil {
+		_, err = pruneExpired(ctx, pool, revocations)
+	}
+	return confirmed, err
+}
+
+func pruneExpired(ctx context.Context, pool *pgxpool.Pool, query string) (confirmed int64, err error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return confirmed, err
+		}
+		var removed int64
+		err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, query, pruneBatch)
+			removed = tag.RowsAffected()
+			return err
+		})
+		if errors.Is(err, postgres.ErrCommitUnknown) {
+			return confirmed, postgres.ErrCommitUnknown
+		}
+		if err != nil {
+			return confirmed, dbErr(ctx)
+		}
+		confirmed += removed
+		if removed < pruneBatch {
+			return confirmed, nil
+		}
+	}
 }
