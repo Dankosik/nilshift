@@ -17,10 +17,12 @@ import (
 	"go.opentelemetry.io/otel/codes"
 
 	"example.com/backend/internal/platform/event"
+	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/outbox/record"
 	"example.com/backend/internal/platform/outbox/relay"
 	"example.com/backend/internal/platform/postgres/postgrestest"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
@@ -173,5 +175,28 @@ func TestIncompleteRelayRefusedBeforeStartup(t *testing.T) {
 	})
 	if err := registry.Validate(); !errors.Is(err, jobs.ErrRegistry) || jobs.StartupReason(err) != "job_registry_invalid reason=invalid_worker" {
 		t.Errorf("incomplete relay accepted at startup: %v", err)
+	}
+}
+
+func TestRelayCommandFailureReason(t *testing.T) {
+	cmd := (relay.Setup{Owner: "orders", ServiceName: "orders-relay"}).Command("orders-relay.yaml")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "drain_timeout", err: jobs.ErrDrainTimeout, want: jobs.ErrDrainTimeout.Error()},
+		{name: "cleanup_jetstream_drain", err: errors.Join(proc.ErrCleanup, jetstream.ErrDrain), want: jetstream.ErrDrain.Error()},
+		{name: "cleanup_other", err: proc.ErrCleanup, want: proc.ErrCleanup.Error()},
+		{name: "jetstream_permission", err: jetstream.ErrPermission, want: jetstream.ErrPermission.Error()},
+		{name: "jetstream_unavailable", err: jetstream.ErrUnavailable, want: jetstream.ErrUnavailable.Error()},
+		{name: "jetstream_drain", err: jetstream.ErrDrain, want: jetstream.ErrDrain.Error()},
+		{name: "unknown", err: errors.New("private-secret-marker"), want: jobs.ErrStartup.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cmd.FailureReason(tc.err); got != tc.want {
+				t.Fatalf("FailureReason(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+		})
 	}
 }
