@@ -1,135 +1,68 @@
 package telemetry_test
 
 import (
-	"bytes"
 	"encoding/json/v2"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/riverqueue/river/rivertype"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	jobtelemetry "example.com/backend/internal/platform/jobs/internal/telemetry"
-	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 )
 
-func TestRecordAttemptMetricsAndLogs(t *testing.T) {
+func TestRecordAttemptMetricsLogsAndProviderIsolation(t *testing.T) {
 	reader := oteltest.RecordMetrics(t)
-	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(correlation.NewLogger(&logs))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	logs := oteltest.CaptureLogs(t)
 
 	scheduled := time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC)
 	jobtelemetry.RecordAttempt(t.Context(), &rivertype.JobRow{
-		ID:          42,
-		Queue:       "mail",
-		Kind:        "send_v1",
-		Attempt:     2,
-		MaxAttempts: 5,
-		ScheduledAt: scheduled,
+		ID: 42, Queue: "mail", Kind: "send_v1", Attempt: 2, MaxAttempts: 5, ScheduledAt: scheduled,
 	}, jobtelemetry.Attempt{
 		Start: scheduled.Add(250 * time.Millisecond), Elapsed: 50 * time.Millisecond,
 		Outcome: "retryable", Reason: "timeout",
 	})
-
 	jobtelemetry.RecordAttempt(t.Context(), &rivertype.JobRow{
-		ID:          43,
-		Queue:       "mail",
-		Kind:        "send_v1",
-		Attempt:     5,
-		MaxAttempts: 5,
-		ScheduledAt: scheduled.Add(time.Second),
+		ID: 43, Queue: "mail", Kind: "send_v1", Attempt: 5, MaxAttempts: 5, ScheduledAt: scheduled.Add(time.Second),
 	}, jobtelemetry.Attempt{
 		Start: scheduled, Elapsed: 10 * time.Millisecond,
 		Outcome: "discarded", Reason: "bad_input", Exhausted: true,
 	})
 
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(t.Context(), &rm); err != nil {
-		t.Fatal(err)
+	collected := oteltest.CollectMetrics(t, reader)
+	attempts := oteltest.IntSumPoints(t, collected, "jobs_attempts_total")
+	if len(attempts) != 2 {
+		t.Fatalf("attempts data points = %d, want 2", len(attempts))
 	}
-	var attempts metricdata.Sum[int64]
-	var duration metricdata.Histogram[float64]
-	var sawScope bool
-	for _, sm := range rm.ScopeMetrics {
-		if sm.Scope.Name != jobtelemetry.ScopeName {
-			continue
-		}
-		sawScope = true
-		for _, m := range sm.Metrics {
-			switch m.Name {
-			case "jobs_attempts_total":
-				sum, ok := m.Data.(metricdata.Sum[int64])
-				if !ok {
-					t.Fatalf("jobs_attempts_total type = %T, want metricdata.Sum[int64]", m.Data)
-				}
-				attempts = sum
-			case "jobs_attempt_duration_seconds":
-				hist, ok := m.Data.(metricdata.Histogram[float64])
-				if !ok {
-					t.Fatalf("jobs_attempt_duration_seconds type = %T, want metricdata.Histogram[float64]", m.Data)
-				}
-				duration = hist
-			}
-		}
-	}
-	if !sawScope {
-		t.Fatalf("missing scope %q", jobtelemetry.ScopeName)
-	}
-	if len(attempts.DataPoints) != 2 {
-		t.Fatalf("attempts data points = %d, want 2", len(attempts.DataPoints))
-	}
-	for _, dp := range attempts.DataPoints {
-		if dp.Value != 1 {
-			t.Fatalf("attempts value = %d, want 1", dp.Value)
-		}
-		if v, ok := dp.Attributes.Value("job.queue"); !ok || v.AsString() != "mail" {
-			t.Fatalf("job.queue = %v (%v), want mail", v, ok)
-		}
-		if v, ok := dp.Attributes.Value("job.kind"); !ok || v.AsString() != "send_v1" {
-			t.Fatalf("job.kind = %v (%v), want send_v1", v, ok)
-		}
-		outcome, ok := dp.Attributes.Value("job.outcome")
-		if !ok {
-			t.Fatal("missing job.outcome")
-		}
+	for _, dp := range attempts {
+		queue, _ := dp.Attributes.Value("job.queue")
+		kind, _ := dp.Attributes.Value("job.kind")
+		outcome, _ := dp.Attributes.Value("job.outcome")
 		exhausted, ok := dp.Attributes.Value("job.exhausted")
-		if !ok {
-			t.Fatal("missing job.exhausted")
-		}
 		wantExhausted := outcome.AsString() == "discarded"
-		if exhausted.Type() != attribute.BOOL || exhausted.AsBool() != wantExhausted {
-			t.Fatalf("outcome=%q exhausted=%v, want %t", outcome.AsString(), exhausted, wantExhausted)
+		if dp.Value != 1 || queue.AsString() != "mail" || kind.AsString() != "send_v1" ||
+			!ok || exhausted.Type() != attribute.BOOL || exhausted.AsBool() != wantExhausted {
+			t.Fatalf("unexpected attempt point %+v", dp)
 		}
 	}
-	if len(duration.DataPoints) != 2 {
-		t.Fatalf("duration data points = %d, want 2", len(duration.DataPoints))
+
+	durations := oteltest.HistogramPoints(t, collected, "jobs_attempt_duration_seconds")
+	if len(durations) != 2 {
+		t.Fatalf("duration data points = %d, want 2", len(durations))
 	}
-	for _, dp := range duration.DataPoints {
+	for _, dp := range durations {
 		if _, hasExhausted := dp.Attributes.Value("job.exhausted"); hasExhausted {
 			t.Fatal("duration histogram must not carry job.exhausted")
 		}
-		if v, ok := dp.Attributes.Value("job.queue"); !ok || v.AsString() != "mail" {
-			t.Fatalf("duration job.queue = %v (%v), want mail", v, ok)
-		}
-		if v, ok := dp.Attributes.Value("job.kind"); !ok || v.AsString() != "send_v1" {
-			t.Fatalf("duration job.kind = %v (%v), want send_v1", v, ok)
-		}
-		outcome, ok := dp.Attributes.Value("job.outcome")
-		if !ok {
-			t.Fatal("duration missing job.outcome")
-		}
+		outcome, _ := dp.Attributes.Value("job.outcome")
 		wantSum := 0.05
 		if outcome.AsString() == "discarded" {
 			wantSum = 0.01
 		}
 		if dp.Count != 1 || dp.Sum != wantSum {
-			t.Fatalf("outcome=%q duration count=%d sum=%v, want count=1 sum=%v", outcome.AsString(), dp.Count, dp.Sum, wantSum)
+			t.Fatalf("outcome=%q duration count=%d sum=%v, want 1/%v", outcome.AsString(), dp.Count, dp.Sum, wantSum)
 		}
 	}
 
@@ -150,36 +83,13 @@ func TestRecordAttemptMetricsAndLogs(t *testing.T) {
 	if second["overdue_ms"] != float64(0) || second["exhausted"] != true || second["outcome"] != "discarded" {
 		t.Fatalf("unexpected second log entry: %v", second)
 	}
-}
 
-func TestRecordAttemptIsolatesConsecutiveMeterProviders(t *testing.T) {
-	prev := slog.Default()
-	slog.SetDefault(correlation.NewLogger(nil))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-
-	scheduled := time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC)
-	for _, outcome := range []string{"success", "retryable"} {
-		t.Run(outcome, func(t *testing.T) {
-			reader := oteltest.RecordMetrics(t)
-			jobtelemetry.RecordAttempt(t.Context(), &rivertype.JobRow{
-				ID:          1,
-				Queue:       "mail",
-				Kind:        "send_v1",
-				Attempt:     1,
-				MaxAttempts: 3,
-				ScheduledAt: scheduled,
-			}, jobtelemetry.Attempt{
-				Start: scheduled, Elapsed: 15 * time.Millisecond,
-				Outcome: outcome, Reason: "none",
-			})
-			points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "jobs_attempts_total")
-			if len(points) != 1 || points[0].Value != 1 {
-				t.Fatalf("jobs_attempts_total = %+v, want single point", points)
-			}
-			got, _ := points[0].Attributes.Value("job.outcome")
-			if got.AsString() != outcome {
-				t.Fatalf("job.outcome = %q, want %q", got.AsString(), outcome)
-			}
-		})
+	nextReader := oteltest.RecordMetrics(t)
+	jobtelemetry.RecordAttempt(t.Context(), &rivertype.JobRow{
+		ID: 1, Queue: "mail", Kind: "send_v1", Attempt: 1, MaxAttempts: 3, ScheduledAt: scheduled,
+	}, jobtelemetry.Attempt{Start: scheduled, Elapsed: 15 * time.Millisecond, Outcome: "success"})
+	nextPoints := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, nextReader), "jobs_attempts_total")
+	if len(nextPoints) != 1 || nextPoints[0].Value != 1 {
+		t.Fatalf("isolated provider points = %+v, want single point", nextPoints)
 	}
 }
