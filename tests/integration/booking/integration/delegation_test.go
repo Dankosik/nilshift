@@ -297,9 +297,9 @@ func (e *bookingDelegationEnv) startObservedRPC(t *testing.T, observe grpc.Unary
 	c := bookingRPCConfig(e.dir, e.rpcAddr)
 	guard, err := delegation.NewServer(trust, c.Delegation())
 	check(t, err)
-	server, err := peer.NewTLSServer(c.Server, c.TLS, guard.AllowedPeers(), func(g *grpc.Server) {
+	server, err := guard.NewTLSServer(c.Server, c.TLS, func(g *grpc.Server) {
 		bookingv1.RegisterBookingServiceServer(g, handler)
-	}, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor(), observe), peer.WithReadiness(func(ctx context.Context) bool {
+	}, peer.WithUnaryInterceptors(observe), peer.WithReadiness(func(ctx context.Context) bool {
 		return trust.Ready(ctx) == nil && reservations.CheckAccess(ctx) == nil
 	}))
 	check(t, err)

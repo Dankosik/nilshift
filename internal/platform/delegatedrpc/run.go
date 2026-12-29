@@ -47,8 +47,7 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 	if err := opts.Writes.ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
 		return err
 	}
-	methods, err := opts.requiredMethods()
-	if err != nil {
+	if err := opts.validateProbes(); err != nil {
 		return err
 	}
 	build := func(life *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
@@ -56,11 +55,7 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 		if err != nil {
 			return nil, err
 		}
-		serverOpts = append(serverOpts,
-			peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()),
-			peer.WithRequiredUnaryMethods(methods...),
-		)
-		return peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), mount, serverOpts...)
+		return guard.NewTLSServer(cfg.Server, cfg.TLS, mount, serverOpts...)
 	}
 	return pgpeer.RunServer(ctx, pgpeer.ServerOptions{
 		Name:      opts.Name,
@@ -71,20 +66,18 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 	}, readinessCheck, register, build)
 }
 
-func (opts Options) requiredMethods() ([]string, error) {
-	var methods []string
+func (opts Options) validateProbes() error {
 	hasProbe := false
 	for _, policy := range opts.Peers {
 		if slices.Contains(policy.Methods, health.Health_Check_FullMethodName) {
-			return nil, identity.ErrConfig.Field("Methods", configerr.Conflict)
+			return identity.ErrConfig.Field("Methods", configerr.Conflict)
 		}
 		hasProbe = hasProbe || policy.CheckHealth
-		methods = append(methods, policy.Methods...)
 	}
 	if !hasProbe {
-		return nil, identity.ErrConfig.Field("Methods", configerr.Required)
+		return identity.ErrConfig.Field("Methods", configerr.Required)
 	}
-	return methods, nil
+	return nil
 }
 
 func attachGuard(life *proc.Scope, cfg Config, opts Options) (*delegation.Server, error) {

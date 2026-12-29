@@ -63,6 +63,41 @@ func TestServerReadinessRequiresTrust(t *testing.T) {
 	}
 }
 
+func TestDelegatedOwnerRequiresGrantedMethodsBeforeListen(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test")
+	trust := bearertest.NewIssuer(t).Trust(t)
+	cfg := service.Server{ListenOn: listener.Addr().String(), TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000}
+	for _, method := range []string{"/svc/Unknown", health.Health_Check_FullMethodName} {
+		methods := []string{method}
+		guard, err := delegation.NewServer(trust, delegation.ServerConfig{
+			Audience: "target-rpc",
+			Peers:    map[string]delegation.PeerPolicy{"portal.test": {ClientID: "portal", Methods: methods}},
+			Scopes:   map[string][]string{method: {"items.read"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		methods[0] = "/svc/Changed"
+		server, err := guard.NewTLSServer(cfg, peertest.TLSFiles(dir, "server"), func(*grpc.Server) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = server.Serve(t.Context())
+		if method == health.Health_Check_FullMethodName {
+			if !errors.Is(err, peer.ErrListen) {
+				t.Fatalf("registered method did not reach occupied listener: %v", err)
+			}
+		} else if d, ok := configerr.Details(err); !ok || d.Field != "AllowedMethods" {
+			t.Fatalf("missing method did not fail before listen: %v", err)
+		}
+	}
+}
+
 func TestNewServerAndExchangerValidation(t *testing.T) {
 	trust := bearertest.NewIssuer(t).Trust(t)
 

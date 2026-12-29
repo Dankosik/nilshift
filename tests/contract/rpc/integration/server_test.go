@@ -136,7 +136,7 @@ func newRatesServer(c service.Server, tls peer.TLS, profile accessProfile, svc r
 	if err != nil {
 		return nil, err
 	}
-	return peer.NewTLSServer(c, tls, guard.AllowedPeers(), register, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
+	return guard.NewTLSServer(c, tls, register, peer.WithReadiness(func(ctx context.Context) bool {
 		return guard.Ready(ctx) == nil
 	}))
 }
