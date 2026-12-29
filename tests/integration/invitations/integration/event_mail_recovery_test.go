@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -15,31 +14,19 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/event"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inboxmail"
-	"example.com/backend/internal/platform/jetstream"
 	"example.com/backend/internal/platform/jobs"
 	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
-	"example.com/backend/internal/platform/mail/resend"
 	mailtemplate "example.com/backend/internal/platform/mail/template"
 	mailworker "example.com/backend/internal/platform/mail/worker"
-	"example.com/backend/internal/platform/peer"
-	"example.com/backend/internal/platform/peer/rpcclient"
-	"example.com/backend/internal/platform/peerapi"
-	"example.com/backend/internal/platform/pgpeer"
-	"example.com/backend/internal/platform/service"
 	"example.com/backend/tests/fixtures/broker"
-	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 	"example.com/backend/tests/integration/invitations/events/contract"
 	mailsub "example.com/backend/tests/integration/invitations/events/mail/subscriber"
-	"example.com/backend/tests/integration/invitations/events/producer"
-	relayworker "example.com/backend/tests/integration/invitations/events/worker"
-	invmailv1 "example.com/backend/tests/integration/invitations/rpc/gen/invitationsmailv1"
 )
 
 type queryRowHookTx struct {
@@ -59,7 +46,7 @@ func TestMailRestoreAfterProviderAcceptance(t *testing.T) {
 	_, err := s.mailAdmin.Exec(ctx, "UPDATE app.river_job SET max_attempts=1 WHERE queue='mail'")
 	check(t, err)
 	s.mailSrv.queue(delivery, stubMailAction{dropAfterAccept: true})
-	s.runMailWorkerUntil(t, `SELECT d.status='pending' AND d.attempt_count=1 AND d.provider_message_id IS NULL
+	s.runMailWorkerUntil(t, 2, `SELECT d.status='pending' AND d.attempt_count=1 AND d.provider_message_id IS NULL
 		AND j.state='discarded' FROM app.mail_deliveries d JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
 		WHERE d.delivery_id=$1`, delivery)
 	s.fenceRuntime(t)
@@ -139,7 +126,7 @@ func TestMailRestoreAfterProviderAcceptance(t *testing.T) {
 	expect(t, s.mailAdmin, reconciled, eventID, delivery, deadline, accepted.ID)
 	nextID, _, nextSeq := s.publishInvitation(t, uuid.New().String(), "mail-canary@example.test")
 	s.consumeThrough(t, nextSeq)
-	s.runMailWorkerUntil(t, "SELECT status='sent' FROM app.mail_deliveries WHERE source_id=$1", nextID)
+	s.runMailWorkerUntil(t, 2, "SELECT status='sent' FROM app.mail_deliveries WHERE source_id=$1", nextID)
 	nextDelivery := s.deliveryIDFor(t, nextID)
 	if _, ok := s.mailSrv.byKey(nextDelivery); !ok || nextDelivery == delivery ||
 		s.mailSrv.callsTotal() != 2 || s.mailSrv.callsFor(delivery) != 1 {
@@ -393,143 +380,18 @@ func TestMailMatchReadCommittedAndConflictAdmission(t *testing.T) {
 	})
 }
 
-type eventMailRecoverySuite struct {
-	cluster        *pgtest.Cluster
-	brokerSrv      *broker.Server
-	mailSrv        *resendStub
-	invAdmin       *pgx.Conn
-	mailAdmin      *pgx.Conn
-	invAppPool     *pgxpool.Pool
-	invWorkerPool  *pgxpool.Pool
-	mailWorkerPool *pgxpool.Pool
-	publisher      *jetstream.Client
-	certDir        string
-	sourceClient   invmailv1.InvitationsMailServiceClient
-	resendClient   *resend.Client
-	enqueueEvent   func(context.Context, pgx.Tx, string) error
-	teamID         string
-	creatorID      string
-}
-
-func newEventMailRecoverySuite(t *testing.T) *eventMailRecoverySuite {
-	t.Helper()
-	cluster := pgtest.Start(t)
-	provisionDelivery(t, cluster, "../events")
-	cluster.ProvisionReader(t, "invitations", "invitation_mail_source")
-	provisionMailDB(t, cluster)
-
-	invAdmin := connectConn(t, cluster.AdminDSN("invitations"))
-	mailAdmin := connectConn(t, cluster.AdminDSN("mail"))
-	invAppPool := openPool(t, "invitations", cluster.Config("invitations_app"))
-	invWorkerPool := openWorkerPool(t, "invitations", cluster.Config("invitations_worker"))
-	mailWorkerPool := openWorkerPool(t, "mail", cluster.Config("mail_worker"))
-
-	brokerSrv := broker.StartInvitations(t)
-	certDir := t.TempDir()
-	check(t, mtls.WriteServer(certDir, "invitations-mail.test", time.Now(), "mail-worker.test"))
-	rpcAddr := freeAddress(t)
-	sourceBin := buildBinary(t, certDir, "mail-source", "../events/cmd/mail-source")
-
-	sourceCfgPath := writeJSONFile(t, certDir, "mail-source.yaml", pgpeer.Config{
-		Postgres: cluster.Config("invitations_reader"),
-		RPC: peerapi.Config{
-			Server: service.Server{ListenOn: rpcAddr, TimeoutMillis: 2000, MaxBytes: 64 << 10, MaxConcurrent: 8, ShutdownWaitMillis: 5000},
-			TLS: peer.TLS{
-				CAFile:   filepath.Join(certDir, "ca.pem"),
-				CertFile: filepath.Join(certDir, "server.pem"),
-				KeyFile:  filepath.Join(certDir, "server.key"),
-			},
-			AllowedPeers: []string{"mail-worker.test"},
-		},
-	})
-	sourceProc := probe.StartProcess(t, probe.ProcessConfig{WaitDelay: 6 * time.Second}, sourceBin, "-f", sourceCfgPath)
-
-	workerConn, err := rpcclient.ConnectWorkerTLS("invitations", 64<<10,
-		rpcclient.Target{Target: rpcAddr, TimeoutMillis: 1500},
-		peer.TLS{
-			CAFile:   filepath.Join(certDir, "ca.pem"),
-			CertFile: filepath.Join(certDir, "mail-worker.test.pem"),
-			KeyFile:  filepath.Join(certDir, "mail-worker.test.key"),
-		},
-		"invitations-mail.test",
-	)
-	check(t, err)
-	t.Cleanup(func() { _ = workerConn.Close() })
-	readyCtx, readyCancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer readyCancel()
-	awaitCondOrDone(t, readyCtx, "mail RPC ready", sourceProc.Done(), sourceProc.Wait, func() bool {
-		return rpcclient.Ready(readyCtx, workerConn)
-	})
-
-	mailSrv := startResendStub(t)
-	resendClient := newResendClient(t, mailSrv.config("Invitations <no-reply@example.test>"))
-	enqueueEvent := openProducer(t, invAppPool, producer.Attach)
-
-	return &eventMailRecoverySuite{
-		cluster:        cluster,
-		brokerSrv:      brokerSrv,
-		mailSrv:        mailSrv,
-		invAdmin:       invAdmin,
-		mailAdmin:      mailAdmin,
-		invAppPool:     invAppPool,
-		invWorkerPool:  invWorkerPool,
-		mailWorkerPool: mailWorkerPool,
-		publisher:      connect(t, brokerSrv, broker.Publisher),
-		certDir:        certDir,
-		sourceClient:   invmailv1.NewInvitationsMailServiceClient(workerConn),
-		resendClient:   resendClient,
-		enqueueEvent:   enqueueEvent,
-		teamID:         uuid.NewV7().String(),
-		creatorID:      uuid.NewV7().String(),
-	}
-}
-
-func (s *eventMailRecoverySuite) createAndPublish(t *testing.T, recipient string) (string, string, uint64) {
-	t.Helper()
-	ctx := t.Context()
-	invID := uuid.NewV7().String()
-	check(t, pgx.BeginFunc(ctx, s.invAppPool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO app.invitations (team_id, id, created_by, email) VALUES ($1,$2,$3,$4)`,
-			s.teamID, invID, s.creatorID, recipient); err != nil {
-			return err
-		}
-		return s.enqueueEvent(ctx, tx, invID)
-	}))
-	_, eventID := invitationJob(t, s.invAdmin, invID)
-	done, errFn, stopRun := startBackground(t, ctx, func(runCtx context.Context) error {
-		return broker.RunRelay(runCtx, s.invWorkerPool, relayworker.Relay(), nil, broker.Publish(s.publisher))
-	})
-	awaitSQLOrDone(t, ctx, s.invAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, `SELECT state='completed'
-		AND (metadata->'publication'->>'sequence')::bigint > 0 FROM app.river_job WHERE args->>'event_id'=$1`, eventID)
-	check(t, stopRun())
-	var seq uint64
-	check(t, s.invAdmin.QueryRow(ctx, `SELECT (metadata->'publication'->>'sequence')::bigint
-		FROM app.river_job WHERE args->>'event_id'=$1`, eventID).Scan(&seq))
-	return invID, eventID, seq
-}
-
-func (s *eventMailRecoverySuite) runMailWorkerUntil(t *testing.T, cond string, args ...any) {
-	t.Helper()
-	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return runRemoteMail(runCtx, s.mailWorkerPool, s.resendClient, s.sourceClient, 1)
-	})
-	awaitSQLOrDone(t, t.Context(), s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
-	check(t, stopRun())
-}
-
 func TestEventMailQuarantineRedrive(t *testing.T) {
-	s := newEventMailRecoverySuite(t)
+	s := newEventMailSuite(t)
 	ctx := t.Context()
 	deliveries, err := mailsub.New()
 	check(t, err)
 
-	recClient := connect(t, s.brokerSrv, broker.Recovery)
-	invStream, err := recClient.JS.Stream(ctx, contract.Stream)
+	invStream, err := s.recovery.JS.Stream(ctx, contract.Stream)
 	check(t, err)
 
 	t.Run("quarantine_redrive_delivers_once_and_refuses_repeat", func(t *testing.T) {
 		const firstEmail = "lost-final@example.test"
-		inv1, evt1, seq1 := s.createAndPublish(t, firstEmail)
+		inv1, evt1, seq1 := s.publishInvitation(t, uuid.New().String(), firstEmail)
 		raw1, err := invStream.GetMsg(ctx, seq1)
 		check(t, err)
 		d1 := inbox.Delivery{
@@ -546,9 +408,8 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 			AND (SELECT count(*)=1 FROM app.mail_deliveries WHERE source_id=$3 AND status='pending' AND attempt_count=0)
 			AND (SELECT count(*)=1 FROM app.river_job WHERE queue='mail' AND state='available')`, evt1, case1, inv1)
 
-		s.runMailWorkerUntil(t, `SELECT status='sent' AND attempt_count=1 FROM app.mail_deliveries WHERE source_id=$1`, inv1)
-		var del1 string
-		check(t, s.mailAdmin.QueryRow(ctx, "SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1", inv1).Scan(&del1))
+		s.runMailWorkerUntil(t, 1, `SELECT status='sent' AND attempt_count=1 FROM app.mail_deliveries WHERE source_id=$1`, inv1)
+		del1 := s.deliveryIDFor(t, inv1)
 		if sent, ok := s.mailSrv.byKey(del1); !ok || len(sent.To) != 1 || sent.To[0] != firstEmail || s.mailSrv.callsTotal() != callsBefore+1 {
 			t.Fatalf("unexpected delivered email after redrive: ok=%v msg=%+v calls=%d", ok, sent, s.mailSrv.callsTotal())
 		}
@@ -564,7 +425,7 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 
 	t.Run("concurrent_delivery_vs_redrive_and_duplicate_guard", func(t *testing.T) {
 		const secondEmail = "race-advisory@example.test"
-		inv2, evt2, seq2 := s.createAndPublish(t, secondEmail)
+		inv2, evt2, seq2 := s.publishInvitation(t, uuid.New().String(), secondEmail)
 		raw2, err := invStream.GetMsg(ctx, seq2)
 		check(t, err)
 		deliv2 := inbox.Delivery{
@@ -601,14 +462,13 @@ func TestEventMailQuarantineRedrive(t *testing.T) {
 			AND (SELECT count(*)=1 FROM app.river_job WHERE queue='mail' AND args @> jsonb_build_object('delivery_id', (SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$3)))`,
 			evt2, case2, inv2)
 
-		var del2 string
-		check(t, s.mailAdmin.QueryRow(ctx, "SELECT delivery_id::text FROM app.mail_deliveries WHERE source_id=$1", inv2).Scan(&del2))
+		del2 := s.deliveryIDFor(t, inv2)
 		_, err = s.mailAdmin.Exec(ctx, `UPDATE app.river_job SET max_attempts=1
 			WHERE queue='mail' AND args @> jsonb_build_object('delivery_id', $1::text)`, del2)
 		check(t, err)
 		callsBeforeDrop := s.mailSrv.callsTotal()
 		s.mailSrv.queue(del2, stubMailAction{dropAfterAccept: true})
-		s.runMailWorkerUntil(t, `SELECT d.status='pending' AND d.attempt_count=1 AND d.last_error_code='mail_retryable'
+		s.runMailWorkerUntil(t, 1, `SELECT d.status='pending' AND d.attempt_count=1 AND d.last_error_code='mail_retryable'
 			AND j.state='discarded' AND j.attempt=1 FROM app.mail_deliveries d
 			JOIN app.river_job j ON j.args @> jsonb_build_object('delivery_id', d.delivery_id::text)
 			WHERE d.delivery_id=$1`, del2)
