@@ -264,6 +264,7 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		}
 	}
 	r := orig.WithContext(context.WithValue(ctx, routeCaptureKey{}, &obsReq.Pattern))
+	defer preserveMultipartForm(orig, r)
 	labeler, _ := otelhttp.LabelerFromContext(ctx)
 	rw := &response{
 		ResponseWriter: w,
@@ -276,10 +277,16 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		if obsReq.Pattern == "" {
 			obsReq.Pattern = r.Pattern
 		}
+		if obsReq.Method == http.MethodConnect && rw.status == http.StatusTemporaryRedirect && strings.HasPrefix(obsReq.Pattern, "/") {
+			obsReq.Pattern = ""
+		}
 		interrupted := ctx.Err()
 		abort := rw.finalize(interrupted, panicked)
 		rw.recordObservation(obsReq, time.Since(start), interrupted, panicked, abort)
 		if abort {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
 			panic(http.ErrAbortHandler)
 		}
 	}()
@@ -492,10 +499,13 @@ func (w *response) finalize(interrupted error, panicked bool) (abort bool) {
 	if w.status != 0 {
 		return panicked
 	}
-	if panicked || interrupted != nil {
+	switch {
+	case panicked:
 		resetHeaders(w.Header())
 		Problem(w, http.StatusInternalServerError)
-	} else {
+	case interrupted != nil:
+		interruptedRequest(w, interrupted)
+	default:
 		w.WriteHeader(http.StatusOK)
 	}
 	return false

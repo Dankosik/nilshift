@@ -103,7 +103,9 @@ func configureServer(server *http.Server, c service.Server) {
 		r.Header.Del("Traceparent")
 		r.Header.Del("Tracestate")
 		r.Header.Del("Baggage")
-		router.ServeHTTP(w, r.WithContext(ctx))
+		req := r.WithContext(ctx)
+		defer preserveMultipartForm(r, req)
+		router.ServeHTTP(w, req)
 		if hasHTTP1Body(r) && w.Header().Get("Connection") == "close" {
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
 		}

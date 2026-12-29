@@ -38,8 +38,8 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		return nil, false
 	}
 	rejectInterrupted := func() ([]byte, bool) {
-		resetHeaders(w.Header())
-		return reject(http.StatusInternalServerError)
+		interruptedRequest(w, r.Context().Err())
+		return nil, false
 	}
 	switch {
 	case limit <= 0:
@@ -72,6 +72,12 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		return rejectInterrupted()
 	}
 	return body, true
+}
+
+func preserveMultipartForm(original, handled *http.Request) {
+	if handled.MultipartForm != nil {
+		original.MultipartForm = handled.MultipartForm
+	}
 }
 
 func RequirePathOnly(w http.ResponseWriter, r *http.Request) bool {
