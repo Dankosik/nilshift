@@ -33,6 +33,7 @@ func TestCSVCompletesBufferedRecord(t *testing.T) {
 
 func TestSnapshotRejectsPartialResults(t *testing.T) {
 	actor := exportjob.Actor{TenantID: "tenant", UserID: "user"}
+	run := generation[string]{owner: actor, filter: "filter"}
 	for _, tc := range []struct {
 		name, data, failure string
 		extra, revoked      bool
@@ -62,16 +63,16 @@ func TestSnapshotRejectsPartialResults(t *testing.T) {
 				}
 				return time.Now(), nil
 			}
-			got, err := capture(t.Context(), 4, snapshot, actor, "filter")
+			got, err := run.capture(t.Context(), snapshot, 4)
 			if err != nil || string(got.data) != tc.data || got.failure != tc.failure || (got.at == nil) != (tc.failure != "") {
 				t.Fatalf("result %+v, %v", got, err)
 			}
 		})
 	}
 	interrupted := errors.New("source interrupted")
-	_, err := capture(t.Context(), 4, func(context.Context, exportjob.Actor, string, io.Writer) (time.Time, error) {
+	_, err := run.capture(t.Context(), func(context.Context, exportjob.Actor, string, io.Writer) (time.Time, error) {
 		return time.Time{}, interrupted
-	}, actor, "filter")
+	}, 4)
 	if !errors.Is(err, interrupted) {
 		t.Fatalf("lost interruption: %v", err)
 	}
@@ -91,7 +92,7 @@ func TestSnapshotRequiresTimeAndData(t *testing.T) {
 				_, err := io.WriteString(dst, tc.data)
 				return tc.at, err
 			}
-			got, err := capture(t.Context(), 16, snapshot, exportjob.Actor{}, "")
+			got, err := generation[string]{}.capture(t.Context(), snapshot, 16)
 			if !errors.Is(err, postgres.ErrTarget) || got.data != nil || got.at != nil || got.failure != "" {
 				t.Fatalf("incomplete snapshot = %+v, %v", got, err)
 			}
