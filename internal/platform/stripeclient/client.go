@@ -15,7 +15,6 @@ import (
 
 	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/secretfile"
-	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/tlsroots"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
@@ -37,11 +36,11 @@ func (Key) GoString() string     { return "stripeclient.Key{[redacted]}" }
 func (Key) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func LoadReadKey(source stripehook.Source, file string) (Key, error) {
-	return loadKey(source, file, func(reason configerr.Reason) error { return stripehook.ErrConfig.Field("ReadKeyFile", reason) })
+	return loadKey(source, file, func(err error) error { return stripehook.ErrConfig.File("ReadKeyFile", err, secretfile.ErrInvalid) })
 }
 
 func LoadWriteKey(source stripehook.Source, file string) (Key, error) {
-	key, err := loadKey(source, file, func(reason configerr.Reason) error { return stripehook.ErrConfig.Field("WriteKeyFile", reason) })
+	key, err := loadKey(source, file, func(err error) error { return stripehook.ErrConfig.File("WriteKeyFile", err, secretfile.ErrInvalid) })
 	if err != nil {
 		return Key{}, err
 	}
@@ -49,17 +48,17 @@ func LoadWriteKey(source stripehook.Source, file string) (Key, error) {
 	return key, nil
 }
 
-func loadKey(source stripehook.Source, keyFile string, keyError func(configerr.Reason) error) (Key, error) {
+func loadKey(source stripehook.Source, keyFile string, keyError func(error) error) (Key, error) {
 	if source.LiveMode || !stripehook.ValidAccountID(source.AccountID) {
 		return Key{}, ErrAccount
 	}
 	key, err := secretfile.Read(keyFile)
 	if err != nil {
-		return Key{}, keyError(configerr.FileReason(err, secretfile.ErrInvalid))
+		return Key{}, keyError(err)
 	}
 	token, ok := strings.CutPrefix(key, "rk_test_")
 	if !ok || token == "" || !strict.CleanText(token) || strings.ContainsFunc(token, unicode.IsSpace) {
-		return Key{}, keyError(configerr.Invalid)
+		return Key{}, keyError(secretfile.ErrInvalid)
 	}
 	return Key{accountID: source.AccountID, value: key}, nil
 }

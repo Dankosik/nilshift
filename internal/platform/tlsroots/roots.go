@@ -1,6 +1,7 @@
 package tlsroots
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -20,6 +21,9 @@ func Load(source string) (*x509.CertPool, error) {
 		roots, err := x509.SystemCertPool()
 		if err != nil || roots == nil {
 			return nil, errors.New("system CA certificates cannot be read")
+		}
+		if roots.Equal(x509.NewCertPool()) {
+			return nil, ErrInvalid
 		}
 		return roots, nil
 	}
@@ -46,20 +50,34 @@ func ReadCertificates(path string) ([]*x509.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseCertificates(pemBytes)
+}
+
+func ParseCertificates(data []byte) ([]*x509.Certificate, error) {
+	boundaries := 0
+	for line := range bytes.Lines(data) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] != '-' {
+			continue
+		}
+		label := bytes.TrimLeft(line, "-")
+		if bytes.HasPrefix(label, []byte("BEGIN ")) || bytes.HasPrefix(label, []byte("END ")) {
+			boundaries++
+		}
+	}
 	var certs []*x509.Certificate
-	for block, rest := pem.Decode(pemBytes); block != nil; block, rest = pem.Decode(rest) {
+	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
+		boundaries -= 2
 		if block.Type != "CERTIFICATE" {
 			continue
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
+		if err != nil || len(block.Headers) != 0 {
 			return nil, ErrInvalid
 		}
-		if len(block.Headers) == 0 {
-			certs = append(certs, cert)
-		}
+		certs = append(certs, cert)
 	}
-	if len(certs) == 0 {
+	if len(certs) == 0 || boundaries != 0 {
 		return nil, ErrInvalid
 	}
 	return certs, nil

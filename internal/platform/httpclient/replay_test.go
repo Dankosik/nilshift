@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,7 +17,56 @@ import (
 
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
+
+	"example.com/backend/internal/platform/httpclient"
 )
+
+func TestHTTP2StalledUploadReleasesWriter(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	server := httptest.NewTestServer(t, nil)
+	server.EnableHTTP2 = true
+	server.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){
+		"h2": func(_ *http.Server, conn *tls.Conn, _ http.Handler) {
+			if _, err := io.CopyN(io.Discard, conn, int64(len(http2.ClientPreface))); err != nil {
+				t.Error(err)
+				return
+			}
+			framer := http2.NewFramer(conn, conn)
+			if err := framer.WriteSettings(http2.Setting{ID: http2.SettingInitialWindowSize, Val: 1 << 26}); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := framer.WriteWindowUpdate(0, 1<<26); err != nil {
+				t.Error(err)
+				return
+			}
+			<-release
+		},
+	}
+	server.StartTLS()
+	c := newClient(t, parseURL(t, server.URL), trust(server), httpclient.Limits{Timeout: time.Second, MaxResponseBytes: 1024})
+	wrote := make(chan error, 1)
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) { wrote <- info.Err },
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(strings.Repeat("x", 16<<20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := c.Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatal("stalled upload succeeded")
+	}
+	select {
+	case err := <-wrote:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("expected a socket write timeout, got %v", err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("HTTP/2 writer remained blocked after request cancellation")
+	}
+}
 
 func TestHTTP1LostResponse(t *testing.T) {
 	for _, tc := range []struct {

@@ -45,6 +45,7 @@ func New(baseURL url.URL, roots *x509.CertPool, limits Limits) (*http.Client, er
 		DialContext:           (&net.Dialer{Timeout: limits.Timeout}).DialContext,
 		TLSClientConfig:       &tls.Config{RootCAs: roots.Clone(), MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2:     true,
+		HTTP2:                 &http.HTTP2Config{WriteByteTimeout: limits.Timeout},
 		TLSHandshakeTimeout:   min(limits.Timeout, 5*time.Second),
 		ResponseHeaderTimeout: limits.Timeout,
 		IdleConnTimeout:       time.Minute,
@@ -105,10 +106,14 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusSwitchingProtocols {
-		_ = resp.Body.Close()
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		return nil, errors.New("unexpected HTTP protocol switch")
 	}
-	resp.Body = http.MaxBytesReader(nil, resp.Body, t.maxBytes)
+	if resp.Body != nil {
+		resp.Body = http.MaxBytesReader(nil, resp.Body, t.maxBytes)
+	}
 	return resp, nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -127,6 +128,49 @@ func TestLoadFileTreatsSystemAsAFileName(t *testing.T) {
 	got, err := tlsroots.LoadFile("system")
 	if err != nil || !got.Equal(want) {
 		t.Fatalf("expected only the explicitly supplied certificate, got error %v", err)
+	}
+}
+
+func TestLoadFileRejectsDamagedRotation(t *testing.T) {
+	_, good := testCertPEM(t, 1, true)
+	path := filepath.Join(t.TempDir(), "roots.pem")
+	for _, bad := range []string{
+		"-----BEGIN CERTIFICATE-----\nbroken!\n-----END CERTIFICATE-----\n",
+		"-----BEGIN CERTIFICATE-----\nAQID\n",
+		"-----BEGIN CERTIFICATE----\nAQID\n-----END CERTIFICATE-----\n",
+		"-----BEGIN CERTIFICATE----\nAQID\n-----END CERTIFICATE----\n",
+		"  -----BEGIN CERTIFICATE-----\nAQID\n  -----END CERTIFICATE-----\n",
+	} {
+		if err := os.WriteFile(path, bytes.Join([][]byte{good, []byte(bad), good}, nil), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if pool, err := tlsroots.LoadFile(path); pool != nil || !errors.Is(err, tlsroots.ErrInvalid) {
+			t.Errorf("accepted partial trust with %q: %v", bad, err)
+		}
+	}
+	if err := os.WriteFile(path, append(good, "-----BEGIN CERTIF"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pool, err := tlsroots.LoadFile(path); pool != nil || !errors.Is(err, tlsroots.ErrInvalid) {
+		t.Errorf("accepted truncated PEM boundary: %v", err)
+	}
+}
+
+func TestEmptySystemTrust(t *testing.T) {
+	if os.Getenv("TEST_EMPTY_SYSTEM_TRUST") == "1" {
+		if pool, err := tlsroots.Load(tlsroots.System); pool != nil || err == nil {
+			t.Fatalf("empty system trust accepted: %v", err)
+		}
+		return
+	}
+	file := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestEmptySystemTrust$")
+	cmd.Env = append(os.Environ(), "TEST_EMPTY_SYSTEM_TRUST=1", "SSL_CERT_FILE="+file, "SSL_CERT_DIR="+t.TempDir())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("system pool check: %v\n%s", err, out)
 	}
 }
 

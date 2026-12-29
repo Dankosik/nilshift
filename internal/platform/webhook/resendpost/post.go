@@ -29,7 +29,7 @@ func Prepare(source resendhook.Source, signingSecretFiles []string) (*Subscripti
 	for i, path := range signingSecretFiles {
 		secrets[i], err = secretfile.Read(path)
 		if err != nil {
-			return nil, errAPIConfig.Field("SigningSecretFiles", configerr.FileReason(err, secretfile.ErrInvalid))
+			return nil, errAPIConfig.File("SigningSecretFiles", err, secretfile.ErrInvalid)
 		}
 	}
 	endpoint, err := resendhook.New(recipients, secrets...)

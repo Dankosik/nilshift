@@ -60,11 +60,11 @@ func (Client) GoString() string { return "resend.Client{[redacted]}" }
 func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Client, error) {
-	baseURL, err := httpclient.ParseBaseURL(cmp.Or(cfg.BaseURL, defaultBaseURL))
+	raw := strings.TrimRight(cmp.Or(cfg.BaseURL, defaultBaseURL), "/") + "/"
+	baseURL, err := httpclient.ParseBaseURL(raw)
 	if err != nil {
 		return nil, ErrConfig.Field("BaseURL", configerr.Invalid)
 	}
-	baseURL.Path = strings.TrimRight(baseURL.Path, "/") + "/"
 	if mail.ParseSender(cfg.From) == nil {
 		return nil, ErrConfig.Field("From", configerr.Invalid)
 	}
@@ -77,14 +77,14 @@ func New(cfg Config) (*Client, error) {
 	}
 	apiKey, err := secretfile.Read(cfg.APIKeyFile)
 	if err != nil {
-		return nil, ErrConfig.Field("APIKeyFile", configerr.FileReason(err, secretfile.ErrInvalid))
+		return nil, ErrConfig.File("APIKeyFile", err, secretfile.ErrInvalid)
 	}
 	if !strict.CleanText(apiKey) {
 		return nil, ErrConfig.Field("APIKeyFile", configerr.Invalid)
 	}
 	roots, err := tlsroots.Load(cmp.Or(cfg.CAFile, tlsroots.System))
 	if err != nil {
-		return nil, ErrConfig.Field("CAFile", configerr.FileReason(err, tlsroots.ErrInvalid))
+		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
 	httpClient, err := httpclient.New(*baseURL, roots, httpclient.Limits{
 		Timeout:          timeout,
