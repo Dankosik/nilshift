@@ -19,6 +19,7 @@ func TestJobReasonCodes(t *testing.T) {
 		{reason.ErrRenderFailed, "mail_render_failed"},
 		{reason.ErrRecipientMissing, "mail_recipient_missing"},
 		{reason.ErrSourceUnavailable, "mail_source_unavailable"},
+		{reason.ErrSMTPAuth, "mail_smtp_auth"},
 		{0, ""},
 		{255, ""},
 	} {

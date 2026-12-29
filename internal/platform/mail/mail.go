@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	EntityRefHeader = "X-Entity-Ref-ID"
-	DeliveryIDTag   = "delivery_id"
+	EntityRefHeader   = "X-Entity-Ref-ID"
+	DeliveryIDTag     = "delivery_id"
+	MaxMessageIDBytes = 256
 )
 
 var templateName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -67,7 +68,7 @@ type Receipt struct {
 }
 
 func (r Receipt) Valid() bool {
-	return strict.CleanBounded(r.Provider, 64) && strict.CleanBounded(r.MessageID, 256)
+	return strict.CleanBounded(r.Provider, 64) && strict.CleanBounded(r.MessageID, MaxMessageIDBytes)
 }
 
 func ValidResendEmailID(id string) bool {

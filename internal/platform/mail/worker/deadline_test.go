@@ -2,10 +2,52 @@ package mailworker
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/riverqueue/river"
+
 	"example.com/backend/internal/platform/mail"
+	mailenqueue "example.com/backend/internal/platform/mail/enqueue"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 )
+
+func TestFailedDeferralKeepsLocalDeadline(t *testing.T) {
+	w := Worker{Pool: postgrestest.ClosedPool(t)}
+	now := time.Now()
+	source := now.Add(30 * time.Second)
+	row := readyDelivery{
+		prepared:    Prepared{}.LimitSendDeadline(source),
+		localSendBy: now.Add(time.Minute),
+	}
+	for _, limit := range []*mail.RateLimitError{
+		{Kind: mail.RequestRate, RetryAfter: time.Hour},
+		{Kind: mail.DailyQuota, QuotaResetAt: now.Add(time.Hour)},
+	} {
+		job := &river.Job[mailenqueue.Args]{}
+		err := w.handleSendError(t.Context(), job, &row, limit)
+		if err == nil || !w.NextRetry(job).Equal(source) {
+			t.Fatalf("failed deferral: %v, retry %v, want %v", err, w.NextRetry(job), source)
+		}
+	}
+}
+
+func TestQuotaDelayUsesRemainingDatabaseWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		limit := &mail.RateLimitError{QuotaResetAt: now.Add(15 * time.Second)}
+		for _, offset := range []time.Duration{-2 * time.Minute, 0, 2 * time.Minute} {
+			dbNow := now.Add(offset)
+			deadline := now.Add(time.Minute)
+			if delay := quotaDelay(deadline, dbNow, dbNow.Add(30*time.Second), limit); delay < 15*time.Second || delay >= 30*time.Second {
+				t.Fatalf("database offset %v: retry after %v outside eligible window", offset, delay)
+			}
+			if delay := quotaDelay(deadline, dbNow, dbNow.Add(10*time.Second), limit); delay != 10*time.Second {
+				t.Fatalf("database offset %v: expiry after %v", offset, delay)
+			}
+		}
+	})
+}
 
 func TestQuotaWakeHonorsProviderAndDeliveryWindow(t *testing.T) {
 	now := time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC)

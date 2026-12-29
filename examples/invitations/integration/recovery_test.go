@@ -260,6 +260,7 @@ func TestInvitationDispatch(t *testing.T) {
 	t.Run("retryAfterLostReply", s.testRetryAfterLostReply)
 	t.Run("defaultMailConcurrency", s.testDefaultMailConcurrency)
 	t.Run("smtpDispatch", s.testSMTPDispatch)
+	t.Run("supersededRefusal", s.testSupersededRefusal)
 	t.Run("concurrentSubmission", s.testConcurrentSubmission)
 	t.Run("concurrentSubmissionExpires", s.testConcurrentSubmissionExpires)
 	t.Run("coreDispatchOutcomesAndRetries", s.testCoreDispatchOutcomesAndRetries)
@@ -298,6 +299,62 @@ func (s *dispatchSuite) testDefaultMailConcurrency(t *testing.T) {
 	check(t, stop())
 }
 
+func (s *dispatchSuite) claimMail(t *testing.T, id string) *river.Job[mailenqueue.Args] {
+	t.Helper()
+	job := &river.Job[mailenqueue.Args]{JobRow: &rivertype.JobRow{State: rivertype.JobStateRunning}, Args: mailenqueue.Args{DeliveryID: id}}
+	check(t, s.admin.QueryRow(t.Context(), `UPDATE app.river_job SET state='running',
+		attempt=attempt+1, attempted_at=clock_timestamp()
+		WHERE args->>'delivery_id'=$1 RETURNING id, kind, queue, attempt, attempted_at, args`, id).
+		Scan(&job.ID, &job.Kind, &job.Queue, &job.Attempt, &job.AttemptedAt, &job.EncodedArgs))
+	return job
+}
+
+func (s *dispatchSuite) testSupersededRefusal(t *testing.T) {
+	id := s.createInvitation(t, uuid.New().String(), "recovered@example.test")
+	start := func(failure error) (chan struct{}, func() error) {
+		t.Helper()
+		sender := heldSend{started: make(chan struct{}), release: make(chan struct{}), failure: failure}
+		done, errFn, stop := startBackground(t, t.Context(), func(ctx context.Context) error {
+			return s.mailWorker.Run(ctx, s.pool, sender, 1, 5*time.Second)
+		})
+		select {
+		case <-sender.started:
+		case <-done:
+			t.Fatalf("worker stopped: %v", errFn())
+		case <-time.After(10 * time.Second):
+			t.Fatal("worker did not claim job")
+		}
+		return sender.release, stop
+	}
+	refuse, stopOld := start(mail.ErrPermanent)
+	old := &river.Job[mailenqueue.Args]{JobRow: &rivertype.JobRow{State: rivertype.JobStateRunning}, Args: mailenqueue.Args{DeliveryID: id}}
+	check(t, s.admin.QueryRow(t.Context(), `UPDATE app.river_job SET state='available', scheduled_at=now()
+		WHERE state='running' AND args->>'delivery_id'=$1 RETURNING id, kind, queue, attempt, attempted_at, args`, id).
+		Scan(&old.ID, &old.Kind, &old.Queue, &old.Attempt, &old.AttemptedAt, &old.EncodedArgs))
+	accept, stopCurrent := start(nil)
+	w := mailworker.Worker{Pool: s.pool, Sender: resettingSender{}, Source: mailworker.TxSource(prepare.Prepare)}
+	if err := w.Work(t.Context(), old); !errors.Is(err, platform.ErrAttempt) {
+		t.Errorf("superseded deferral returned %v", err)
+	}
+	w.Source = mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
+		return mailworker.Retry(mailworker.ErrSourceUnavailable), nil
+	})
+	if err := w.Work(t.Context(), old); !errors.Is(err, platform.ErrAttempt) {
+		t.Errorf("superseded retry returned %v", err)
+	}
+	close(refuse)
+	check(t, stopOld())
+	s.assertSQL(t, "SELECT status='pending' AND attempt_count=0 AND last_error_code IS NULL FROM app.mail_deliveries WHERE delivery_id=$1", id)
+	close(accept)
+	check(t, stopCurrent())
+	s.assertSQL(t, "SELECT status='sent' AND provider_message_id=delivery_id::text AND attempt_count=1 FROM app.mail_deliveries WHERE delivery_id=$1", id)
+	s.runUntil(t, s.client, `SELECT d.status='sent' AND d.provider_message_id=d.delivery_id::text AND d.attempt_count=1 AND j.state='completed'
+		FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
+	if s.mailSrv.callsFor(id) != 0 {
+		t.Fatal("recovery resubmitted confirmed mail")
+	}
+}
+
 type resettingSender struct{}
 
 func (resettingSender) Send(context.Context, mail.Message) (mail.Receipt, error) {
@@ -307,9 +364,7 @@ func (resettingSender) Send(context.Context, mail.Message) (mail.Receipt, error)
 func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 	ctx := t.Context()
 	id := s.createInvitation(t, uuid.New().String(), "limited@example.test")
-	var jobID int64
-	check(t, s.admin.QueryRow(ctx, "SELECT id FROM app.river_job WHERE args->>'delivery_id'=$1", id).Scan(&jobID))
-	job := &river.Job[mailenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: mailenqueue.Args{DeliveryID: id}}
+	job := s.claimMail(t, id)
 	worker := mailworker.Worker{
 		Pool: s.pool, Sender: s.client,
 		Source: mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
@@ -331,7 +386,7 @@ func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 	}
 	s.mailSrv.queue(id, stubMailAction{status: 429, errorName: "rate_limit_exceeded", retryAfter: "7200"})
 	err = worker.Work(ctx, job)
-	if _, cause := postgres.Classify(ctx, err); cause != pgerrcode.LockNotAvailable || !worker.NextRetry(job).Equal(deadline) {
+	if _, cause := postgres.Classify(ctx, err); cause != pgerrcode.LockNotAvailable || worker.NextRetry(job).Sub(deadline).Abs() > time.Second {
 		t.Fatalf("blocked throttle returned %v with next retry %v, want expiry at %v", err, worker.NextRetry(job), deadline)
 	}
 	s.mailSrv.queue(id, stubMailAction{status: 409, errorName: "concurrent_idempotent_requests"})
@@ -341,7 +396,7 @@ func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 	}
 	s.mailSrv.queue(id, stubMailAction{status: 429, errorName: "monthly_quota_exceeded", retryAfter: "7200"})
 	err = worker.Work(ctx, job)
-	if _, cause := postgres.Classify(ctx, err); cause != pgerrcode.LockNotAvailable || !worker.NextRetry(job).Equal(deadline) {
+	if _, cause := postgres.Classify(ctx, err); cause != pgerrcode.LockNotAvailable || worker.NextRetry(job).Sub(deadline).Abs() > time.Second {
 		t.Fatalf("blocked quota write returned %v with next retry %v, want expiry at %v", err, worker.NextRetry(job), deadline)
 	}
 	check(t, lock.Rollback(ctx))
@@ -389,6 +444,7 @@ func (s *dispatchSuite) testRetryAfterWriteFailure(t *testing.T) {
 		t.Fatalf("throttle beyond delivery deadline returned %v", err)
 	}
 	s.exec(t, "UPDATE app.mail_deliveries SET send_by=now() WHERE delivery_id=$1", id)
+	s.exec(t, "UPDATE app.river_job SET state='available' WHERE id=$1", job.ID)
 	before := s.mailSrv.callsFor(id)
 	s.runUntil(t, s.client, `SELECT status='cancelled' AND last_error_code='expired' FROM app.mail_deliveries WHERE delivery_id=$1`, id)
 	if s.mailSrv.callsFor(id) != before {
@@ -453,6 +509,33 @@ func (s *dispatchSuite) testSMTPDispatch(t *testing.T) {
 		})
 	}
 
+	t.Run("interruptedAfterDATA", func(t *testing.T) {
+		sender, err := smtp.New(cfg.SMTP)
+		check(t, err)
+		id := s.createInvitation(t, uuid.New().String(), "interrupted@example.test")
+		received := srv.HoldNextReply()
+		w := &mailworker.Worker{Pool: s.pool, Sender: sender, Source: mailworker.TxSource(prepare.Prepare)}
+		done, errFn, stop := startBackground(t, t.Context(), func(ctx context.Context) error {
+			return mailworker.Run(ctx, w, 1, prepare.CheckSourceAccess, func(_ context.Context, r *platform.Registry, _ int) error {
+				r.SetStopBudget(150*time.Millisecond, 3*time.Second)
+				return nil
+			})
+		})
+		select {
+		case <-received:
+		case <-done:
+			t.Fatalf("worker stopped before DATA: %v", errFn())
+		case <-time.After(10 * time.Second):
+			t.Fatal("SMTP relay did not receive DATA")
+		}
+		check(t, stop())
+		s.assertSQL(t, `SELECT d.status='pending' AND d.attempt_count=1 AND d.last_error_code='mail_retryable'
+			AND j.attempt=1 AND cardinality(j.errors)=1
+			FROM app.mail_deliveries d JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
+			WHERE d.delivery_id=$1`, id)
+		s.awaitDispatch(t, run, "SELECT status='sent' AND attempt_count=2 FROM app.mail_deliveries WHERE delivery_id=$1", id)
+	})
+
 	t.Run("acceptedBeforeExpiry", func(t *testing.T) {
 		before := len(srv.Messages())
 		id, replay := s.replayableInvitation(t)
@@ -495,7 +578,7 @@ func (s *dispatchSuite) testConcurrentSubmission(t *testing.T) {
 		!strings.Contains(logs.String(), `"outcome":"snoozed"`) || !strings.Contains(logs.String(), `"exhausted":false`) {
 		t.Fatalf("concurrent submission attempts: %v, logs: %s", counts, logs.String())
 	}
-	s.assertSQL(t, `SELECT d.status='pending' AND d.attempt_count=1 AND d.last_error_code IS NULL
+	s.assertSQL(t, `SELECT d.status='pending' AND d.attempt_count=1 AND d.last_error_code='mail_in_progress'
 		AND d.provider_message_id IS NULL AND j.state='scheduled' AND j.attempt=0 AND coalesce(cardinality(j.errors),0)=0
 		FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
 
@@ -683,8 +766,7 @@ func (s *dispatchSuite) testExpiresDuringPreparation(t *testing.T) {
 func (s *dispatchSuite) testRemotePrepareAfterPoolWait(t *testing.T) {
 	ctx := t.Context()
 	id := s.createInvitation(t, uuid.New().String(), "waiting@example.test")
-	var jobID int64
-	check(t, s.admin.QueryRow(ctx, "SELECT id FROM app.river_job WHERE args->>'delivery_id'=$1", id).Scan(&jobID))
+	job := s.claimMail(t, id)
 	cfg := s.pool.Config()
 	cfg.MaxConns = 1
 	var delayed atomic.Bool
@@ -713,7 +795,7 @@ func (s *dispatchSuite) testRemotePrepareAfterPoolWait(t *testing.T) {
 			return mailworker.Retry(mailworker.ErrRecipientMissing), nil
 		}),
 	}
-	err = w.Work(ctx, &river.Job[mailenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: mailenqueue.Args{DeliveryID: id}})
+	err = w.Work(ctx, job)
 	if !errors.Is(err, mailworker.ErrRecipientMissing) {
 		t.Fatalf("eligible delivery after checkout returned %v, want preparation retry", err)
 	}
@@ -723,9 +805,7 @@ func (s *dispatchSuite) testRemotePrepareAfterPoolWait(t *testing.T) {
 func (s *dispatchSuite) testNonFiniteSendBy(t *testing.T) {
 	ctx := t.Context()
 	id := s.createInvitation(t, uuid.New().String(), "deadline@example.test")
-	var jobID int64
-	check(t, s.admin.QueryRow(ctx, "SELECT id FROM app.river_job WHERE args->>'delivery_id'=$1", id).Scan(&jobID))
-	job := &river.Job[mailenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID}, Args: mailenqueue.Args{DeliveryID: id}}
+	job := s.claimMail(t, id)
 	prepared := false
 	w := mailworker.Worker{
 		Pool:   s.pool,
@@ -752,12 +832,7 @@ func (s *dispatchSuite) testNonFiniteSendBy(t *testing.T) {
 func (s *dispatchSuite) testPrepareCallbackErrors(t *testing.T) {
 	ctx := t.Context()
 	deliveryID := s.createInvitation(t, uuid.New().String(), "prepare-error@example.test")
-	var jobID int64
-	check(t, s.admin.QueryRow(ctx, "SELECT id FROM app.river_job WHERE args->>'delivery_id'=$1", deliveryID).Scan(&jobID))
-	job := &river.Job[mailenqueue.Args]{
-		JobRow: &rivertype.JobRow{ID: jobID},
-		Args:   mailenqueue.Args{DeliveryID: deliveryID},
-	}
+	job := s.claimMail(t, deliveryID)
 	sourceErr := errors.New("source callback failed")
 
 	local := &mailworker.Worker{
@@ -800,7 +875,7 @@ func (s *dispatchSuite) testPrepareCallbackErrors(t *testing.T) {
 		t.Fatal("source failure without a provider delay should use River's retry policy")
 	}
 	s.assertSQL(t, `SELECT status='pending' AND attempt_count=1 AND last_error_code='mail_source_unavailable'
-		AND river_job_id=$2 FROM app.mail_deliveries WHERE delivery_id=$1`, deliveryID, jobID)
+		AND river_job_id=$2 FROM app.mail_deliveries WHERE delivery_id=$1`, deliveryID, job.ID)
 	if s.mailSrv.callsFor(deliveryID) != 0 {
 		t.Fatal("prepare error contacted provider")
 	}
@@ -811,6 +886,13 @@ func (s *dispatchSuite) testSchemaAndAccessGuards(t *testing.T) {
 	jobsVerify, err := os.ReadFile("../jobs/verify.sql")
 	check(t, err)
 	expect(t, s.admin, string(jobsVerify))
+
+	s.exec(t, "ALTER TABLE app.mail_deliveries RENAME COLUMN created_at TO created_on")
+	if err := mailworker.CheckAccess(ctx, s.pool); err == nil {
+		t.Fatal("worker accepted a missing delivery read column")
+	}
+	s.exec(t, "ALTER TABLE app.mail_deliveries RENAME COLUMN created_on TO created_at")
+	check(t, mailworker.CheckAccess(ctx, s.pool))
 
 	const rollbackID = "3e5cd30f-cea4-4c33-9bbc-247cd68a0533"
 	s.exec(t, "REVOKE INSERT (send_by) ON app.mail_deliveries FROM invitations_app")

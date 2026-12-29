@@ -304,6 +304,15 @@ func TestDeliveryRender(t *testing.T) {
 		t.Fatalf("unexpected message: %+v", msg)
 	}
 	unknown := d
+	for _, reply := range []string{"Support <help@example.test>", `"customer support"@example.test`} {
+		withReply, err := prepared.WithReplyTo(reply).Message(d)
+		if err != nil || withReply.ReplyTo != reply {
+			t.Fatalf("valid reply mailbox: %v, got %q", err, withReply.ReplyTo)
+		}
+	}
+	if _, err := prepared.WithReplyTo("bad\r\naddress").Message(d); !errors.Is(err, mailworker.ErrRenderFailed) {
+		t.Fatalf("invalid reply mailbox: %v", err)
+	}
 	unknown.Template.Version = 3
 	if _, err := unknown.Render(set, "buyer@example.test", map[string]string{"ID": "A"}); !errors.Is(err, mailtemplate.ErrUnknown) {
 		t.Fatalf("unknown template returned %v, want ErrUnknown", err)

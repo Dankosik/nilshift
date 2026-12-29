@@ -74,7 +74,7 @@ func Retry(err error) Prepared {
 func (p Prepared) IsReady() bool { return p.kind == preparedReady }
 
 func (p Prepared) Message(d Delivery) (mail.Message, error) {
-	if !strict.ValidBareEmail(p.to) || (p.replyTo != "" && !strict.ValidBareEmail(p.replyTo)) {
+	if !strict.ValidBareEmail(p.to) || (p.replyTo != "" && mail.ParseSender(p.replyTo) == nil) {
 		return mail.Message{}, ErrRenderFailed
 	}
 	rendered, err := p.rendered.Normalize()
