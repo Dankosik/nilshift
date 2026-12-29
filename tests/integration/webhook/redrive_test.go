@@ -136,10 +136,12 @@ func TestRedrive(t *testing.T) {
 		review.Action = ingest.Resume
 		check(t, db.admin.QueryRow(ctx, "SELECT id FROM app.webhook_conflicts WHERE resolved_at IS NULL").Scan(&review.ConflictID))
 		expect(t, s, request(ctx, s, strings.Replace(body, "pi_123", "pi_resume", 1)), 200, "")
-		got, err := ingest.Redrive(ctx, operator, scope, review)
-		check(t, err)
-		if got != "conflict" {
-			t.Fatalf("new conflict missed during review: %s", got)
+		for range 2 {
+			got, err := ingest.Redrive(ctx, operator, scope, review)
+			check(t, err)
+			if got != "conflict" {
+				t.Fatalf("new conflict missed during review: %s", got)
+			}
 		}
 		db.assert(t, `SELECT e.state='blocked' AND j.state='cancelled' FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id`)
 		for _, action := range []ingest.Action{ingest.Resume, ingest.Close} {
