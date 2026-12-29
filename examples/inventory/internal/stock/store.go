@@ -196,22 +196,6 @@ func (s Store) Get(parent context.Context, actor Actor, reservationID uuid.UUID)
 }
 
 func mapStockError(ctx context.Context, err error) postgres.Result {
-	kind, outcome, cause := postgres.TechnicalOutcome(ctx, err)
-	switch kind {
-	case postgres.Canceled:
-		return postgres.Result{Outcome: outcome, Cause: cause, Err: context.Canceled}
-	case postgres.Timeout:
-		mapped := ErrDependencyTimeout
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			mapped = errors.Join(ErrDependencyTimeout, context.DeadlineExceeded)
-		}
-		return postgres.Result{Outcome: outcome, Cause: cause, Err: mapped}
-	case postgres.Unavailable:
-		return postgres.Result{Outcome: outcome, Cause: cause, Err: ErrDependencyUnavailable}
-	case postgres.Target:
-		return postgres.Result{Outcome: outcome, Cause: cause, Err: postgres.ErrTarget}
-	default:
-	}
 	switch {
 	case errors.Is(err, idempotency.ErrUnresolved):
 		return postgres.Result{Outcome: "outcome_unknown", Cause: "unresolved", Err: idempotency.ErrUnresolved}
@@ -229,6 +213,21 @@ func mapStockError(ctx context.Context, err error) postgres.Result {
 		return postgres.Result{Outcome: "conflict", Cause: "already_confirmed", Err: ErrAlreadyConfirmed}
 	case errors.Is(err, ErrAlreadyReleased):
 		return postgres.Result{Outcome: "conflict", Cause: "already_released", Err: ErrAlreadyReleased}
+	}
+	kind, outcome, cause := postgres.TechnicalOutcome(ctx, err)
+	switch kind {
+	case postgres.Canceled:
+		return postgres.Result{Outcome: outcome, Cause: cause, Err: context.Canceled}
+	case postgres.Timeout:
+		mapped := ErrDependencyTimeout
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			mapped = errors.Join(ErrDependencyTimeout, context.DeadlineExceeded)
+		}
+		return postgres.Result{Outcome: outcome, Cause: cause, Err: mapped}
+	case postgres.Unavailable:
+		return postgres.Result{Outcome: outcome, Cause: cause, Err: ErrDependencyUnavailable}
+	case postgres.Target:
+		return postgres.Result{Outcome: outcome, Cause: cause, Err: postgres.ErrTarget}
 	default:
 		return postgres.Result{Outcome: "failed", Cause: cause, Err: errQuery}
 	}

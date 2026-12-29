@@ -43,10 +43,39 @@ func TestResendDeliveryAccess(t *testing.T) {
 	s := newDispatchSuite(t)
 	s.assertSQL(t, "SELECT to_regclass('app.resend_attempts') IS NULL")
 	opts := trackDeliveries(t, s)
+	s.exec(t, "ALTER TABLE app.mail_delivered SET UNLOGGED")
+	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("unlogged delivery evidence accepted: %v", err)
+	}
+	s.exec(t, "ALTER TABLE app.mail_delivered SET LOGGED")
+	s.exec(t, "CREATE ROLE invitations_operator; GRANT SELECT ON app.resend_attempts TO invitations_operator")
+	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("operator read of delivery attempts accepted: %v", err)
+	}
+	s.exec(t, "REVOKE SELECT ON app.resend_attempts FROM invitations_operator")
+	s.exec(t, "ALTER TABLE app.resend_attempts ALTER COLUMN authorized_at DROP NOT NULL, ADD CONSTRAINT required_authorized NOT NULL authorized_at NOT VALID")
+	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("unvalidated authorization timestamp accepted: %v", err)
+	}
+	s.exec(t, "ALTER TABLE app.resend_attempts VALIDATE CONSTRAINT required_authorized")
+	s.exec(t, "ALTER TABLE app.resend_attempts ALTER COLUMN authorized_at DROP DEFAULT")
+	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("missing authorization timestamp default accepted: %v", err)
+	}
+	s.exec(t, "ALTER TABLE app.resend_attempts ALTER COLUMN authorized_at SET DEFAULT clock_timestamp() + interval '1 day'")
+	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("extended authorization window accepted: %v", err)
+	}
+	s.exec(t, "ALTER TABLE app.resend_attempts ALTER COLUMN authorized_at SET DEFAULT clock_timestamp()")
 	s.exec(t, "REVOKE INSERT ON app.mail_delivered FROM invitations_worker")
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
 		t.Fatalf("missing delivery grant accepted: %v", err)
 	}
+	s.exec(t, "GRANT INSERT(delivery_id, delivered_at) ON app.mail_delivered TO invitations_worker")
+	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("worker requires table insert access: %v", err)
+	}
+	s.exec(t, "REVOKE INSERT(delivery_id, delivered_at) ON app.mail_delivered FROM invitations_worker")
 	s.exec(t, "GRANT INSERT ON app.mail_delivered TO invitations_worker")
 	s.exec(t, "GRANT SELECT ON app.resend_attempts TO invitations_app")
 	if _, err := migrate.Run(t.Context(), opts); !errors.Is(err, migrate.ErrPostconditions) {
@@ -178,8 +207,9 @@ func TestResendDeliveryFacts(t *testing.T) {
 		applyNotice(t, s.dispatchSuite, tracker, n, delivery.Applied)
 		applyNotice(t, s.dispatchSuite, withEffect, n, delivery.AlreadyApplied)
 	})
-	for _, conflict := range []bool{false, true} {
-		t.Run(fmt.Sprintf("early evidence with conflicting reply %t", conflict), func(t *testing.T) {
+	for _, response := range []string{"matching", "conflicting", "lost"} {
+		t.Run("early evidence with "+response+" reply", func(t *testing.T) {
+			conflict := response == "conflicting"
 			var other, otherEmail string
 			if conflict {
 				other, otherEmail = lostReply(t, s, uuid.New().String())
@@ -187,7 +217,8 @@ func TestResendDeliveryFacts(t *testing.T) {
 			}
 			id := s.createInvitation(t, uuid.New().String(), trackedRecipient)
 			accepted, release := make(chan string, 1), make(chan string, 1)
-			s.mailSrv.queue(id, stubMailAction{accepted: accepted, release: release})
+			s.exec(t, `UPDATE app.river_job SET max_attempts=1 WHERE args->>'delivery_id'=$1`, id)
+			s.mailSrv.queue(id, stubMailAction{accepted: accepted, release: release, dropAfterAccept: response == "lost"})
 			cfg := s.cfg
 			cfg.Mail.RequestTimeoutMillis = 7000
 			cfg.MaxWorkers = 1
@@ -213,8 +244,11 @@ func TestResendDeliveryFacts(t *testing.T) {
 			}
 			release <- reply
 			awaitSQLOrDone(t, t.Context(), s.admin, done, runErr, 15*time.Second, 15*time.Millisecond,
-				`SELECT state='completed' FROM app.river_job WHERE args->>'delivery_id'=$1`, id)
+				`SELECT finalized_at IS NOT NULL FROM app.river_job WHERE args->>'delivery_id'=$1`, id)
 			check(t, stop())
+			s.assertSQL(t, `SELECT j.state='completed' AND d.attempt_count=1 AND d.river_job_id IS NOT DISTINCT FROM j.id
+				AND d.status='sent' AND d.last_error_code IS NULL FROM app.mail_deliveries d
+				JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text WHERE d.delivery_id=$1`, id)
 			if conflict {
 				s.assertSQL(t, `SELECT hold_reason IS NOT DISTINCT FROM 'tag_conflict' AND email_id=$2
 					FROM app.resend_attempts JOIN app.resend_bindings USING(delivery_id)
@@ -289,7 +323,9 @@ func TestResendDeliveryFacts(t *testing.T) {
 		s.mailSrv.queue(a, stubMailAction{accepted: make(chan string, 1), release: release})
 		s.runUntil(t, `SELECT status='cancelled' FROM app.mail_deliveries WHERE delivery_id=$1`, a)
 		s.assertSQL(t, `SELECT hold_reason='send_conflict' AND provider_message_id IS NULL
-			FROM app.resend_attempts JOIN app.mail_deliveries USING(delivery_id) WHERE delivery_id=$1`, a)
+			AND d.attempt_count=1 AND d.river_job_id IS NOT DISTINCT FROM j.id
+			FROM app.resend_attempts JOIN app.mail_deliveries d USING(delivery_id)
+			JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text WHERE d.delivery_id=$1`, a)
 		s.assertSQL(t, `SELECT hold_reason IS NOT DISTINCT FROM 'tag_conflict' AND email_id=$2
 			FROM app.resend_attempts JOIN app.resend_bindings USING(delivery_id)
 			JOIN app.mail_delivered USING(delivery_id) WHERE delivery_id=$1`, b, emailID)
@@ -357,6 +393,17 @@ func TestResendDeliveryFacts(t *testing.T) {
 		applyNotice(t, s.dispatchSuite, tracker, signedDelivery(t, tracker, id, emailID, trackedRecipient), delivery.Applied)
 		s.assertSQL(t, `SELECT status='cancelled' AND last_error_code='revoked' AND provider_message_id=$2
 			FROM app.mail_deliveries JOIN app.mail_delivered USING(delivery_id) WHERE delivery_id=$1`, id, emailID)
+	})
+	t.Run("quota wake respects first authorization", func(t *testing.T) {
+		id := s.createInvitation(t, uuid.New().String(), trackedRecipient)
+		s.exec(t, `UPDATE app.mail_deliveries SET send_by=now()+interval '48 hours' WHERE delivery_id=$1`, id)
+		s.mailSrv.queue(id, stubMailAction{status: 429, errorName: "monthly_quota_exceeded", retryAfter: "259200"})
+		s.runUntil(t, `SELECT state='scheduled' FROM app.river_job WHERE args->>'delivery_id'=$1`, id)
+		s.assertSQL(t, `SELECT d.status='pending' AND j.attempt=0 AND
+			j.scheduled_at BETWEEN a.authorized_at+interval '24 hours'-interval '2 seconds'
+			AND a.authorized_at+interval '24 hours'+interval '2 seconds'
+			FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
+			JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
 	})
 	t.Run("deadline and idempotency window", func(t *testing.T) {
 		id := s.createInvitation(t, uuid.New().String(), trackedRecipient)

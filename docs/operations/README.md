@@ -45,6 +45,8 @@ Restrict diagnostic access. Workers default to no listener. Required listeners m
 
 Lost grants or broker connections may fail readiness without stopping consumption. Check API and worker independently. Verify publish rights beyond connectivity. After repair check the same process, trace new work and reconcile backlog. Check attempts, deadlines and provider evidence before retrying uncertain effects.
 
+A broker permission refusal withdraws subscriber and relay readiness for that connection. Restore the grant and reconnect or restart the worker. Verify actual delivery after reconnect. A connected client alone cannot prove authorization.
+
 ## Database and pool failures
 
 Budget cluster connections across overlapping replicas, workers, dedicated listeners, migrations and operator reserve. Never exceed that budget.
@@ -57,7 +59,7 @@ Budget cluster connections across overlapping replicas, workers, dedicated liste
 
 Exit 1 reports the category first on stderr. In `migration_failed stage=goose version=2 sqlstate=42703`, migration 2 references an undefined column. Match version to the filename prefix in that binary's offline `--plan`. Earlier changes may have committed.
 
-Stages identify setup (`connect`), advisory locking (`lock`, `unlock`), queue schema (`river`) and service SQL (`goose`). Output excludes SQL, values, paths and server messages. Unidentified versions and invalid or unavailable server codes are omitted. Postconditions can report SQLSTATE even on no-op runs.
+Stages identify setup (`connect`), advisory locking (`lock`, `unlock`), queue schema (`river`) and service SQL (`goose`). Output excludes SQL, values, paths and server messages. Unidentified versions and invalid or unavailable server codes are omitted. Postconditions can report SQLSTATE even on no-op runs. If session cleanup also fails, `cleanup=migration_session` accompanies the original failure. Confirm lock release before retrying.
 
 A session or history error can name a version without proving commit. Inspect history and nontransactional effects. Preserve applied snapshots. Rebuild after correcting unapplied files. Retry with migrator credentials. Never replay as administrator for diagnosis.
 
@@ -69,7 +71,7 @@ Pilot under equal load against direct reads including cold starts and maximum ro
 | --- | --- |
 | Configuration | Set endpoint, ACL user, credential and trust files and connection limit. Remove timeout overrides before upgrade. Once every replica relies on expiry, allow only `GET` and `SET` on display keys |
 | Outage | Invalid settings block startup. Remote cache failure permits bounded source reads. Warm hits cannot restore database readiness. Refill on ordinary misses |
-| Diagnosis | Check redacted warnings for invalid copies, denials and command failures. Consecutive lookup timeouts and transport errors warn once per client. Metrics count every command. Compare readers, source attempts, refusals, cache outcomes and durations to HTTP and SQL. Refused loads skip projection SQL but access checks may still query |
+| Diagnosis | Check redacted warnings for invalid copies, denials, certificate verification failures and server errors. Consecutive lookup timeouts and transport errors warn once per client. Command metrics exclude local encoding failures before dispatch. Compare readers, source attempts, refusals, cache outcomes and durations to HTTP and SQL. Refused loads skip projection SQL but access checks may still query |
 | Uncertain write | Retry with original key and verify primary. Even confirmed writes can leave stale displays. TTL begins at insertion including late fills |
 | Format change | Test compatibility both ways. Isolate incompatible namespaces through rollback. Read only active format and expire old copies |
 | Previously shared keys | Before reuse stop old writers, drain fills and wait out remaining lifetime or use clean isolated stores. Separate immutable and database readers through rollback |
@@ -156,7 +158,7 @@ Before enabling a new template for [transactional email](../building-a-service.m
 * **Resend.** Key by delivery ID. [Resend documents a 24-hour window](https://resend.com/docs/dashboard/emails/idempotency-keys) for identical submissions. Ordinary workers stop at the earlier of product expiry or that window from creation, including queue time. [Tracked local delivery](resend-delivery.md) measures from first authorization and checks request evidence. Direct clients own retry horizons. Review expired mandatory notices after outages.
 * **SMTP.** Message-ID derives from delivery ID and sender domain. [SMTP acceptance](https://www.rfc-editor.org/rfc/rfc5321.html#section-6.1) cannot prevent duplicate copies with the same ID after reply loss. Choose transport by duplicate tolerance.
 
-**Retries.** Preparation repeats. Preserve account, sender, recipient, template version, inputs and rendered content across attempts and releases. Reusing a Resend key with changed parameters causes a terminal conflict.
+**Retries.** Preparation repeats. Preserve account, sender, recipient, template version, inputs and rendered content across attempts and releases. A parameter mismatch reported by the Resend SDK for the same key is terminal. A conflict with no recognized cause or an unusable email ID leaves submission unconfirmed.
 
 | Signal | River behavior |
 | --- | --- |
@@ -164,7 +166,7 @@ Before enabling a new template for [transactional email](../building-a-service.m
 | Known quota reset | Defer past reset and any longer provider delay with slight spread. Resend uses [UTC calendar windows](https://resend.com/docs/api-reference/usage/retrieve-usage). Successful deferral preserves budget. Wake at expiry if sooner |
 | Unknown limits, unusable throttle delay, unconfirmed submission or database failure | Count failure attempts |
 
-Throttling can outlast alerts. Compare refusals and delays to deadlines. Expired notices stay hidden unless the diagnostic transaction specifies mandatory source types. Join backlog and River jobs by job ID. Check pending and failed deliveries and attempts missing or due at or after expiry. Escalate threatened notices immediately.
+If a quota response crosses a UTC reset, the worker can retry in the new period after any longer provider delay. Throttling can outlast alerts. Compare refusals and delays to deadlines. Expired notices stay hidden unless the diagnostic transaction specifies mandatory source types. Join backlog and River jobs by job ID. Check pending and failed deliveries and attempts missing or due at or after expiry. Escalate threatened notices immediately.
 
 For [invitation resends](release.md#invitation-resends) the receipt and `202` confirm queue acceptance. `Location` identifies the invitation. Creator membership loss alone leaves mail eligible. Revocation before preparation cancels that attempt without sending. The backlog omits `cancelled` rows marked `revoked`, possibly `completed` in River. With authorization check status, reason, deadline and completion by delivery ID. Escalate missing evidence or access.
 
@@ -202,7 +204,7 @@ Roll back only to verified builds enforcing mode and handling all retained oblig
 
 Payments owns review. Mark before inquiry. Interrupted, inconclusive or still-processing results leave reservations held. Track payments after inquiry job cleanup. After recovery authorized operators may enqueue status-only River reconciliation by original payment ID. Verify fact, required publication and reservation independently. Escalate missing or conflicting evidence to the provider.
 
-During worker shutdown, interrupted execution and targeted inquiries retain their retry budget. Resume by the original reference. An interrupted automatic scan still leaves the selected payment marked for review. A late empty lookup cannot undo a recorded outcome or fail its settlement job.
+A late empty lookup cannot undo a recorded outcome or fail its settlement job.
 
 Verified results commit with facts and required publication. Interrupted execution resumes by reading terminal state and exiting. Job completion alone cannot prove settlement. A late different charge opens a dispute without replacing decisions. Redeliver only original publication and event ID.
 

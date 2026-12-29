@@ -29,9 +29,11 @@ Match settlement mode everywhere. Event mode needs an outcome encoder. Deploy re
 
 ## Respond to interruption
 
-Use distinct stable identities for creation and confirmation. Retry lost creation replies only for the same unconfirmed creation within original deadline and deduplication window. Once confirmation is authorized, only read intent even after pre-send crashes. Hold reservations for review on missing results or required customer action.
+Use distinct stable identities for creation and confirmation. Claim dispatch in the database before the original payment deadline. An authorized call may start or finish later. Retry a lost creation reply only for the same unconfirmed creation and bound the request by the remaining provider deduplication window. Once confirmation is authorized, only read intent even after pre-send crashes. Hold reservations for review on missing results or required customer action.
 
-Expiry before the first creation attempt and an explicit amount rejection during creation can settle as pre-send declines while dispatch remains unauthorized. Expiry with an existing intent or an uncertain earlier creation goes to review. A timeout alone never proves rejection.
+Stop repeating a creation request when Stripe rejects its parameters. Check the original terms and account permissions before recovery. A rejection cannot resolve an earlier lost reply or authorize release. Require matching intent identity and terms before recording a customer action. After worker shutdown, resume interrupted execution and targeted inquiries under their original limits. An interrupted automatic review still requires operator follow-up.
+
+Expiry before the first creation attempt settles as a pre-send decline. Expiry with an existing intent or an uncertain earlier creation goes to review.
 
 Share one settlement plan across direct replies, inquiries, notice workers and operator-assisted resolution. Conflicting charges hold reservations before settlement. After settlement preserve fact and publication for investigation. Duplicates leave committed effects intact. Retain receipt, binding, job and decision history through replay and restore. Investigate inconclusive inquiries under review against the original intent before requesting another.
 

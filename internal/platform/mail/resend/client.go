@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	resendapi "github.com/resend/resend-go/v4"
 
@@ -123,7 +124,7 @@ func (c *Client) ApplySenderDefaults(msg mail.Message) mail.Message {
 }
 
 func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, error) {
-	if c == nil || c.sdk == nil || !msg.ValidDeliveryHeaders() {
+	if c == nil || c.sdk == nil || !msg.ValidDeliveryHeaders() || !utf8.ValidString(msg.Text) || !utf8.ValidString(msg.HTML) {
 		return mail.Receipt{}, mail.ErrPermanent
 	}
 	if (msg.From != "" && mail.ParseSender(msg.From) == nil) || (msg.ReplyTo != "" && mail.ParseSender(msg.ReplyTo) == nil) {
@@ -148,24 +149,31 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 		Headers: map[string]string{mail.EntityRefHeader: msg.DeliveryID},
 		Tags:    tags,
 	}
+	started := time.Now()
 	sent, err := c.sdk.Emails.SendWithOptions(ctx, params, &resendapi.SendEmailOptions{IdempotencyKey: msg.DeliveryID})
 	if err != nil {
-		return mail.Receipt{}, classifyError(ctx, err)
+		return mail.Receipt{}, classifyError(ctx, err, started)
 	}
-	receipt := mail.Receipt{Provider: ProviderName, MessageID: sent.Id}
-	if !receipt.Valid() {
+	if !mail.ValidResendEmailID(sent.Id) {
 		return mail.Receipt{}, mail.ErrRetryable
 	}
-	return receipt, nil
+	return mail.Receipt{Provider: ProviderName, MessageID: sent.Id}, nil
 }
 
-func classifyError(ctx context.Context, err error) error {
+func classifyError(ctx context.Context, err error, started time.Time) error {
 	if rl, ok := errors.AsType[*resendapi.RateLimitError](err); ok {
-		return providerLimit(ctx, rl)
+		return providerLimit(ctx, rl, started)
 	}
 	if apiErr, ok := errors.AsType[*resendapi.ResendError](err); ok {
-		if apiErr.StatusCode == http.StatusConflict && apiErr.Name == "concurrent_idempotent_requests" {
-			return mail.ErrInProgress
+		if apiErr.StatusCode == http.StatusConflict {
+			switch apiErr.Name {
+			case "concurrent_idempotent_requests":
+				return mail.ErrInProgress
+			case "invalid_idempotent_request":
+				return mail.ErrPermanent
+			default:
+				return mail.ErrRetryable
+			}
 		}
 		if apiErr.StatusCode == http.StatusRequestTimeout {
 			return mail.ErrRetryable

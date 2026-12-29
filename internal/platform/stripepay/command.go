@@ -30,12 +30,16 @@ func WorkerCommand(plan payworker.SettlementPlan, transport http.RoundTripper) j
 			if err != nil {
 				return nil, err
 			}
+			open, err := key.Prepare(c.AccountID, transport)
+			if err != nil {
+				return nil, err
+			}
 			return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
 				r, settle, err := Settlement(ctx, pool, c.AccountID, plan, checkExecution)
 				if err != nil {
 					return nil, err
 				}
-				client, err := key.Open(ctx, c.AccountID, transport)
+				client, err := open(ctx)
 				if err != nil {
 					return nil, err
 				}
@@ -70,15 +74,20 @@ func ReaderCommand(plan payworker.SettlementPlan, transport http.RoundTripper, c
 			if err != nil {
 				return nil, err
 			}
+			open, err := key.Prepare(c.AccountID, transport)
+			if err != nil {
+				return nil, err
+			}
 			return func(ctx context.Context, pool *pgxpool.Pool, life *proc.Scope) (*jobs.Registry, error) {
 				r, settle, err := Settlement(ctx, pool, c.AccountID, plan, check)
 				if err != nil {
 					return nil, err
 				}
-				reader, err := openReader(ctx, key, c.AccountID, transport)
+				client, err := open(ctx)
 				if err != nil {
 					return nil, err
 				}
+				reader := &Reader{client: client, accountID: c.AccountID}
 				if err := life.OwnClose(reader.CloseIdleConnections); err != nil {
 					return nil, err
 				}

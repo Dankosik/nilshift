@@ -3,6 +3,7 @@ package valkeyview_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/sharedread"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/valkeyview"
 )
 
@@ -280,7 +282,8 @@ type brokenCodec int
 func (*brokenCodec) UnmarshalJSON([]byte) error  { panic("private-decoder") }
 func (brokenCodec) MarshalJSON() ([]byte, error) { panic("private-encoder") }
 
-func TestCodecPanic(t *testing.T) {
+func TestCodecFailures(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
 	f := setup(t)
 	var logs bytes.Buffer
 	defer slog.SetDefault(slog.Default())
@@ -299,8 +302,23 @@ func TestCodecPanic(t *testing.T) {
 			t.Fatal("codec panic lost the source value")
 		}
 	}
-	if strings.Contains(logs.String(), "private-") || strings.Count(logs.String(), `"cause":"codec"`) != 2 || f.hook.setCalls.Load() != 0 {
+	valkeyview.JSON[time.Duration](f.client, time.Second).Set(t.Context(), "3", time.Minute)
+	if strings.Contains(logs.String(), "private-") || strings.Count(logs.String(), `"cause":"codec"`) != 3 || f.hook.setCalls.Load() != 0 {
 		t.Fatal("expected redacted diagnostics and no write")
+	}
+	points := oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, reader), "valkey_command_duration_seconds")
+	var gets, sets uint64
+	for _, point := range points {
+		cmd, _ := point.Attributes.Value("cache.command")
+		switch cmd.AsString() {
+		case "get":
+			gets += point.Count
+		case "set":
+			sets += point.Count
+		}
+	}
+	if gets != 2 || sets != 0 {
+		t.Fatalf("recorded %d GETs and %d SETs for two reads and no writes", gets, sets)
 	}
 }
 
@@ -448,20 +466,39 @@ func TestCloseDetached(t *testing.T) {
 	}
 }
 
+type serverError struct{ error }
+
+func (serverError) RedisError() {}
+
 func TestLookupOutageWarnings(t *testing.T) {
 	var logs bytes.Buffer
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(service.NewLogger(&logs))
 	f := setup(t)
 	v := f.view(t, projection())
-	for i, failure := range []error{os.ErrDeadlineExceeded, errors.New("private-marker"), nil, os.ErrDeadlineExceeded} {
+	trust := &tls.CertificateVerificationError{Err: errors.New("private-certificate")}
+	reply := serverError{errors.New("WRONGTYPE private-key")}
+	for i, failure := range []error{os.ErrDeadlineExceeded, errors.New("private-marker"), trust, os.ErrDeadlineExceeded, reply, os.ErrDeadlineExceeded, nil, os.ErrDeadlineExceeded} {
 		f.hook.getErr = failure
 		if got, err := v.Get(t.Context(), i); err != nil || got != (card{i, "local"}) {
 			t.Fatalf("read %d: %+v, %v", i, got, err)
 		}
 	}
-	if strings.Count(logs.String(), `"msg":"valkey"`) != 2 || strings.Count(logs.String(), `"cause":"net_timeout"`) != 2 || f.hook.setCalls.Load() != 1 {
-		t.Fatal("expected one warning per outage and a single fill on recovery")
+	if strings.Contains(logs.String(), "private-") || f.hook.setCalls.Load() != 1 {
+		t.Fatal("expected redacted warnings and one fill on recovery")
+	}
+	var causes []string
+	for line := range strings.Lines(logs.String()) {
+		var event struct {
+			Cause string `json:"cause"`
+		}
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		causes = append(causes, event.Cause)
+	}
+	if !slices.Equal(causes, []string{"net_timeout", "trust", "net_timeout", "server", "net_timeout", "net_timeout"}) {
+		t.Fatalf("warning causes %q", causes)
 	}
 }
 

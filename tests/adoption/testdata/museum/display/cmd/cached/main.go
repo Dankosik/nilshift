@@ -10,6 +10,7 @@ import (
 	"example.org/museum/internal/platform/redis"
 	"example.org/museum/internal/platform/valkeyview"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9/logging"
 )
 
 type config struct {
@@ -18,6 +19,7 @@ type config struct {
 }
 
 func main() {
+	logging.Disable()
 	pgapi.MainPublicHTTPS(display.Profile, func(mux *http.ServeMux, pool *pgxpool.Pool, c config, life *proc.Scope) (pgapi.Checks, error) {
 		client, err := valkeyview.AttachWithTimeouts(life, &c.Cache, valkeyview.Timeouts{Get: 200 * time.Millisecond, Write: 200 * time.Millisecond})
 		if err != nil {

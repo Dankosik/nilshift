@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/correlation"
@@ -24,8 +26,10 @@ func Redrive(ctx context.Context, pool *pgxpool.Pool, quarantineID uuid.UUID, ap
 	if err := CheckRedriveAccess(ctx, pool); err != nil {
 		return err
 	}
-	return Transact(ctx, pool, func(tx pgx.Tx) error {
-		return RedriveTx(ctx, tx, quarantineID, apply)
+	return traceRedrive(ctx, func(ctx context.Context) error {
+		return Transact(ctx, pool, func(tx pgx.Tx) error {
+			return redriveTx(ctx, tx, quarantineID, apply)
+		})
 	})
 }
 
@@ -33,6 +37,32 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 	if !apply.Valid() {
 		return configerr.ErrAssembly
 	}
+	return traceRedrive(ctx, func(ctx context.Context) error {
+		return redriveTx(ctx, tx, quarantineID, apply)
+	})
+}
+
+func traceRedrive(ctx context.Context, work func(context.Context) error) error {
+	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{Scope: "messaging", Name: "inbox.redrive", Retry: true})
+	failed := true
+	defer func() {
+		if failed {
+			span.SetStatus(codes.Error, "inbox_redrive_failed")
+		}
+		span.End()
+	}()
+	err := work(ctx)
+	failed = err != nil
+	if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
+		_, failed = errors.AsType[interface {
+			error
+			Unwrap() []error
+		}](err)
+	}
+	return err
+}
+
+func redriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Handler) error {
 	if quarantineID == uuid.Nil() {
 		return ErrInvalid
 	}
@@ -47,8 +77,9 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 	if d.LogicalConsumer != apply.consumer {
 		return ErrConflict
 	}
-	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{Scope: "messaging", Name: "inbox.redrive", Parent: target.parent, Retry: true})
-	defer span.End()
+	if parent := correlation.ParseTraceparent(target.parent); parent.IsValid() {
+		trace.SpanFromContext(ctx).AddLink(trace.Link{SpanContext: parent})
+	}
 	if err := apply.apply(ctx, tx, d, &id); err != nil {
 		return err
 	}

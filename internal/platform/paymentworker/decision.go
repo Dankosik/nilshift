@@ -105,6 +105,8 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 		if write.jobID != nil && !p.underReview {
 			_, err = tx.Exec(ctx, `UPDATE app.payments SET inquiry_count=inquiry_count+$2,
 				last_error_code=$3, river_job_id=$4 WHERE payment_id=$1`, id, write.inquiryIncrement, string(decision.insufficientReason), write.jobID)
+		} else if write.inquiryIncrement != 0 {
+			_, err = tx.Exec(ctx, "UPDATE app.payments SET inquiry_count=inquiry_count+$2 WHERE payment_id=$1", id, write.inquiryIncrement)
 		}
 	case DecisionReady:
 		if res.Status == StatusProcessing {
@@ -126,8 +128,7 @@ func applyTx(ctx context.Context, tx pgx.Tx, id string, res ChargeResult, write 
 
 func (p lockedPayment) decide(res ChargeResult, write settlementWrite) DecisionKind {
 	if write.evidenceSource == EvidencePreSendRejected {
-		if p.dispatchCount != 0 || p.underReview || p.eventID != "" ||
-			(p.status != paymentstate.StatusPending && p.status != paymentstate.StatusUncertain) {
+		if !p.beforeFirstDispatch() || p.underReview || p.eventID != "" {
 			return DecisionStale
 		}
 		return DecisionReady

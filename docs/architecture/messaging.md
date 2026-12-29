@@ -74,6 +74,8 @@ Stop invalid or unsupported contracts. Retain missing or contradictory evidence 
 
 After provisioning or changes, inspect effective streams and durables as administrator. Run shared checks against expected stream, filter, durable name and subscriber budget. Subscribers recheck at bind. Neither runtime role needs administration.
 
+Stop subscribers before changing delivery limits, filters or payload delivery settings. Bind them again before resuming traffic. Running subscribers retain the pull size and retry limit from startup.
+
 Use file-backed limits streams with publish ACKs. Require a finite maximum strictly below both pull and broker request caps. Allow metadata. Set storage, retention, discard, replication and retry limits from recovery requirements.
 
 Send the largest supported payload with full subject and headers as relay. Verify commits as each required subscriber. Retest retained messages after limit reductions. Configuration and connectivity alone cannot prove delivery.

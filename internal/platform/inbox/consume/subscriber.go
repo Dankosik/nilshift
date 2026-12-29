@@ -50,7 +50,7 @@ func checkSubscription(consumer js.Consumer, logicalConsumer, generation string)
 	if consumer == nil {
 		return nil, 0, configerr.ErrAssembly
 	}
-	info, maxDeliver = jetstream.CheckedPullInfo(consumer)
+	info, maxDeliver = jetstream.CheckedPullInfo(consumer, HandlerBudget)
 	if info == nil {
 		return nil, 0, ErrConfig.Field("Consumer", configerr.Invalid)
 	}
@@ -141,6 +141,7 @@ func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, att
 	switch {
 	case err == nil:
 		if ackErr := msg.DoubleAck(ctx); ackErr != nil {
+			span.SetStatus(codes.Error, "inbox_ack_uncertain")
 			observeDelivery(ctx, "ack", "uncertain")
 			log.ErrorContext(ctx, "inbox_ack_uncertain", brokerCause(ackErr))
 			return nil
@@ -148,14 +149,20 @@ func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, att
 		log.InfoContext(ctx, "inbox_acknowledged")
 		observeDelivery(ctx, "ack", "success")
 	case errors.Is(err, ErrUncertain):
+		span.SetStatus(codes.Error, "inbox_uncertain")
 		log.ErrorContext(ctx, "inbox_uncertain", processingCause(ctx, err))
 	case errors.Is(err, ErrQuarantined):
 		if termErr := msg.Term(); termErr != nil {
+			span.SetStatus(codes.Error, "inbox_term_uncertain")
 			log.ErrorContext(ctx, "inbox_term_uncertain", brokerCause(termErr))
 			return nil
 		}
 		log.InfoContext(ctx, "inbox_term_sent")
+	case d.Final:
+		span.SetStatus(codes.Error, "inbox_final_capture_failed")
+		log.ErrorContext(ctx, "inbox_final_capture_failed", processingCause(ctx, err))
 	default:
+		span.SetStatus(codes.Error, "inbox_retry")
 		log.InfoContext(ctx, "inbox_retry", processingCause(ctx, err))
 	}
 	return nil

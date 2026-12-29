@@ -1,7 +1,6 @@
 package stripeclient
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -22,8 +21,9 @@ import (
 )
 
 var (
-	ErrAmountRejected = errors.New("payment amount rejected by Stripe")
 	ErrAccount        = errors.New("unexpected Stripe account")
+	ErrAccess         = errors.New("access to Stripe denied")
+	ErrInvalidRequest = errors.New("invalid Stripe request")
 	ErrUnavailable    = errors.New("unable to query Stripe")
 )
 
@@ -91,6 +91,14 @@ func transportClient(transport http.RoundTripper) (*http.Client, error) {
 }
 
 func (k Key) Open(ctx context.Context, accountID string, transport http.RoundTripper) (*Client, error) {
+	open, err := k.Prepare(accountID, transport)
+	if err != nil {
+		return nil, err
+	}
+	return open(ctx)
+}
+
+func (k Key) Prepare(accountID string, transport http.RoundTripper) (func(context.Context) (*Client, error), error) {
 	if k.value == "" || k.accountID != accountID {
 		return nil, ErrAccount
 	}
@@ -104,16 +112,21 @@ func (k Key) Open(ctx context.Context, accountID string, transport http.RoundTri
 		MaxNetworkRetries: new(int64),
 	})
 	client := stripe.NewClient(k.value, stripe.WithBackends(backends))
-	if err := verifyAccount(ctx, client, accountID); err != nil {
-		h.CloseIdleConnections()
-		return nil, err
-	}
-	return &Client{sdk: client, http: h, write: k.write}, nil
+	return func(ctx context.Context) (*Client, error) {
+		if err := verifyAccount(ctx, client, accountID); err != nil {
+			h.CloseIdleConnections()
+			return nil, err
+		}
+		return &Client{sdk: client, http: h, write: k.write}, nil
+	}, nil
 }
 
 func verifyAccount(ctx context.Context, client *stripe.Client, accountID string) error {
 	account, err := client.V1Accounts.Retrieve(ctx, nil)
-	if err != nil || account.LastResponse.StatusCode != http.StatusOK {
+	if err != nil {
+		return requestError(ctx, err)
+	}
+	if account.LastResponse == nil || account.LastResponse.StatusCode != http.StatusOK {
 		return ErrUnavailable
 	}
 	var identity struct {
@@ -135,8 +148,36 @@ func (c *Client) Retrieve(ctx context.Context, intentID string) (*stripe.Payment
 		return nil, ErrAccount
 	}
 	intent, err := c.sdk.V1PaymentIntents.Retrieve(ctx, intentID, nil)
-	if err != nil || intent.LastResponse.StatusCode != http.StatusOK {
-		return nil, cmp.Or(ctx.Err(), ErrUnavailable)
+	return intentResponse(ctx, intent, err)
+}
+
+func requestError(ctx context.Context, err error) error {
+	if ctx.Err() != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx))) {
+		return ctx.Err()
+	}
+	return ErrUnavailable
+}
+
+func writeResponse(ctx context.Context, intent *stripe.PaymentIntent, err error) (*stripe.PaymentIntent, error) {
+	if api, ok := errors.AsType[*stripe.Error](err); ok && api.LastResponse != nil {
+		switch api.HTTPStatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return nil, ErrAccess
+		case http.StatusBadRequest:
+			if api.Type == stripe.ErrorTypeInvalidRequest && api.LastResponse.Header.Get("Stripe-Should-Retry") != "true" {
+				return nil, ErrInvalidRequest
+			}
+		}
+	}
+	return intentResponse(ctx, intent, err)
+}
+
+func intentResponse(ctx context.Context, intent *stripe.PaymentIntent, err error) (*stripe.PaymentIntent, error) {
+	if err != nil {
+		return nil, requestError(ctx, err)
+	}
+	if intent.LastResponse == nil || intent.LastResponse.StatusCode != http.StatusOK {
+		return nil, ErrUnavailable
 	}
 	return intent, nil
 }
@@ -160,14 +201,7 @@ func (c *Client) Create(ctx context.Context, paymentID string, amount int64, cur
 	}
 	params.SetIdempotencyKey("create:" + paymentID)
 	intent, err := c.sdk.V1PaymentIntents.Create(ctx, params)
-	if err != nil {
-		if failure, ok := errors.AsType[*stripe.Error](err); ok && failure.HTTPStatusCode == http.StatusBadRequest &&
-			(failure.Code == stripe.ErrorCodeAmountTooLarge || failure.Code == stripe.ErrorCodeAmountTooSmall) {
-			return nil, ErrAmountRejected
-		}
-		return nil, cmp.Or(ctx.Err(), ErrUnavailable)
-	}
-	return intent, nil
+	return writeResponse(ctx, intent, err)
 }
 
 func MatchesCreateTerms(intent *stripe.PaymentIntent, amount int64, currency string) bool {
@@ -182,8 +216,5 @@ func (c *Client) Confirm(ctx context.Context, paymentID, intentID string) (*stri
 	params := &stripe.PaymentIntentConfirmParams{PaymentMethod: new("pm_card_visa")}
 	params.SetIdempotencyKey("confirm:" + paymentID)
 	intent, err := c.sdk.V1PaymentIntents.Confirm(ctx, intentID, params)
-	if err != nil {
-		return nil, cmp.Or(ctx.Err(), ErrUnavailable)
-	}
-	return intent, nil
+	return writeResponse(ctx, intent, err)
 }

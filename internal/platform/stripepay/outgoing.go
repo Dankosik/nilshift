@@ -51,6 +51,7 @@ type dispatch struct {
 	paymentID string
 	intentID  string
 	terms     creationTerms
+	createBy  time.Time
 	action    step
 }
 
@@ -71,20 +72,13 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 	}
 	current := initial
 	if initial.action == create {
-		err = e.createAndBindIntent(ctx, initial.paymentID, initial.terms)
-		switch {
-		case errors.Is(err, stripeclient.ErrAmountRejected):
-			persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), payworker.PersistTimeout)
-			defer cancel()
-			return postgres.Transact(persist, e.pool, func(tx pgx.Tx) error {
-				return payworker.RejectBeforeDispatchTx(persist, tx, initial.paymentID, job.ID, "amount_rejected", e.record)
-			})
-		case errors.Is(err, ErrBindingConflict):
-			return e.persist(ctx, job, providerObservation{
-				attempt: payworker.DirectAttempt,
-				result:  payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"},
-			})
-		case err != nil:
+		if err := e.createAndBindIntent(ctx, initial); err != nil {
+			if errors.Is(err, ErrBindingConflict) {
+				return e.persist(ctx, job, providerObservation{
+					attempt: payworker.DirectAttempt,
+					result:  payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stripe"},
+				})
+			}
 			return err
 		}
 		current, err = e.claim(ctx, job, &initial.terms)
@@ -104,25 +98,19 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 	default:
 		return nil
 	}
-	if errors.Is(err, context.Canceled) {
-		return err
-	}
-	if err != nil {
-		return e.persist(ctx, job, providerObservation{
-			attempt: attempt,
-			result:  payworker.ChargeResult{Status: payworker.StatusInsufficient},
-		})
+	if err != nil && !errors.Is(err, stripeclient.ErrUnavailable) {
+		return providerError(err)
 	}
 	binding := Binding{
 		PaymentID: current.paymentID, AccountID: e.source.AccountID, IntentID: current.intentID,
 		AmountMinor: current.terms.amountMinor, Currency: current.terms.currency,
 	}
-	result := observe(binding, intent)
+	result, requiresAction := observe(binding, intent)
 	return e.persist(ctx, job, providerObservation{
 		binding:        binding,
 		attempt:        attempt,
 		result:         result,
-		requiresAction: result.Status == payworker.StatusInsufficient && intent.Status == stripe.PaymentIntentStatusRequiresAction,
+		requiresAction: requiresAction,
 	})
 }
 
@@ -200,16 +188,20 @@ func (d *dispatch) authorizeTx(ctx context.Context, tx pgx.Tx, jobID int64, stat
 }
 
 func (d *dispatch) authorizeCreateTx(ctx context.Context, tx pgx.Tx, jobID int64) error {
-	tag, err := tx.Exec(ctx, `UPDATE app.payments SET status='uncertain',
+	var cutoff, dbNow time.Time
+	start := time.Now()
+	err := tx.QueryRow(ctx, `UPDATE app.payments SET status='uncertain',
                 uncertain_since=COALESCE(uncertain_since,clock_timestamp()),river_job_id=$2 WHERE payment_id=$1
                 AND pay_by>clock_timestamp() AND dispatch_count=0 AND
-                (uncertain_since IS NULL OR uncertain_since+`+createWindowSQL+`>clock_timestamp())`, d.paymentID, jobID)
+                (uncertain_since IS NULL OR uncertain_since+`+createWindowSQL+`>clock_timestamp())
+                RETURNING uncertain_since+`+createWindowSQL+`,clock_timestamp()`, d.paymentID, jobID).Scan(&cutoff, &dbNow)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errExpired
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
-		return errExpired
-	}
+	d.createBy = start.Add(cutoff.Sub(dbNow))
 	d.action = create
 	return nil
 }
@@ -247,22 +239,37 @@ func stopTx(ctx context.Context, tx pgx.Tx, id, reason string) error {
 	return err
 }
 
-func (e executor) createAndBindIntent(ctx context.Context, paymentID string, terms creationTerms) error {
-	intent, err := e.client.Create(ctx, paymentID, terms.amountMinor, terms.currency)
-	if errors.Is(err, stripeclient.ErrAmountRejected) || errors.Is(err, context.Canceled) {
-		return err
-	}
-	if err != nil {
+func providerError(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, stripeclient.ErrAccess):
+		return payworker.ErrProviderAccess
+	case errors.Is(err, stripeclient.ErrInvalidRequest):
+		return payworker.ErrRejected
+	default:
 		return payworker.ErrUnconfirmed
 	}
-	if err := validateCreateReply(terms, intent); err != nil {
+}
+
+func (e executor) createAndBindIntent(ctx context.Context, d dispatch) error {
+	call, cancel := context.WithDeadline(ctx, d.createBy)
+	intent, err := e.client.Create(call, d.paymentID, d.terms.amountMinor, d.terms.currency)
+	cancel()
+	if errors.Is(err, stripeclient.ErrInvalidRequest) {
+		return river.JobCancel(payworker.ErrRejected)
+	}
+	if err != nil {
+		return providerError(err)
+	}
+	if err := validateCreateReply(d.terms, intent); err != nil {
 		return err
 	}
 	return postgres.Transact(ctx, e.pool, func(tx pgx.Tx) error {
-		if err := BindTx(ctx, tx, e.source, paymentID, intent.ID); err != nil {
+		if err := BindTx(ctx, tx, e.source, d.paymentID, intent.ID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "INSERT INTO app.stripe_dispatch(payment_id) VALUES($1) ON CONFLICT DO NOTHING", paymentID)
+		_, err := tx.Exec(ctx, "INSERT INTO app.stripe_dispatch(payment_id) VALUES($1) ON CONFLICT DO NOTHING", d.paymentID)
 		return err
 	})
 }

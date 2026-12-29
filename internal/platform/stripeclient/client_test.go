@@ -18,14 +18,82 @@ import (
 	"example.com/backend/internal/platform/webhook/stripe"
 )
 
+func testTransport(t *testing.T, handler http.HandlerFunc) *http.Transport {
+	t.Helper()
+	server := httptest.NewTestServer(t, handler)
+	server.StartTLS()
+	raw, ok := server.Client().Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("missing TLS test transport")
+	}
+	base := raw.Clone()
+	base.TLSClientConfig.ServerName = "example.com"
+	base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	t.Cleanup(base.CloseIdleConnections)
+	return base
+}
+
+func TestStripeWriteResponses(t *testing.T) {
+	source := stripe.Source{AccountID: "acct_shop"}
+	file := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(file, []byte("rk_test_writer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, err := stripeclient.LoadWriteKey(source, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		status int
+		retry  bool
+		want   error
+	}{
+		{"redirect", http.StatusFound, false, stripeclient.ErrUnavailable},
+		{"permission", http.StatusForbidden, false, stripeclient.ErrAccess},
+		{"invalid", http.StatusBadRequest, false, stripeclient.ErrInvalidRequest},
+		{"retryable", http.StatusBadRequest, true, stripeclient.ErrUnavailable},
+		{"rate_limit", http.StatusTooManyRequests, false, stripeclient.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := testTransport(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/account" {
+					_, _ = fmt.Fprint(w, `{"object":"account","id":"acct_shop"}`)
+					return
+				}
+				if tc.status == http.StatusFound {
+					w.Header().Set("Location", "/other")
+				}
+				if tc.retry {
+					w.Header().Set("Stripe-Should-Retry", "true")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"private_provider_details"}}`)
+			})
+			client, err := key.Open(t.Context(), source.AccountID, transport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.CloseIdleConnections)
+			id := uuid.NewV7().String()
+			if intent, err := client.Create(t.Context(), id, 100, "USD"); intent != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
+				t.Errorf("unexpected create result for %s", tc.name)
+			}
+			if intent, err := client.Confirm(t.Context(), id, "pi_order"); intent != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "private_provider_details") {
+				t.Errorf("unexpected confirm result for %s", tc.name)
+			}
+		})
+	}
+}
+
 func TestScopedTestKeys(t *testing.T) {
 	ctx := t.Context()
 	id := uuid.NewV7().String()
 	otherID := uuid.NewV7().String()
-	rejected := uuid.NewV7().String()
-	unrelated := uuid.NewV7().String()
 	var calls atomic.Int32
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	base := testTransport(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "api.stripe.com" || r.TLS == nil {
 			t.Error("unexpected SDK origin")
 		}
@@ -35,16 +103,6 @@ func TestScopedTestKeys(t *testing.T) {
 		case "GET /v1/payment_intents/pi_order":
 			_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_order"}`)
 		case "POST /v1/payment_intents":
-			switch r.Header.Get("Idempotency-Key") {
-			case "create:" + rejected:
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","code":"amount_too_large","param":"amount"}}`)
-				return
-			case "create:" + unrelated:
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","code":"currency_not_supported","param":"currency"}}`)
-				return
-			}
 			amount := r.FormValue("amount")
 			paymentID := id
 			if amount == "1201" {
@@ -72,17 +130,7 @@ func TestScopedTestKeys(t *testing.T) {
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
-	}))
-	server.StartTLS()
-	raw, ok := server.Client().Transport.(*http.Transport)
-	if !ok {
-		t.Fatal("missing TLS test transport")
-	}
-	base := raw.Clone()
-	base.TLSClientConfig.ServerName = "example.com"
-	base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
-	}
+	})
 	file := filepath.Join(t.TempDir(), "key")
 	source := stripe.Source{AccountID: "acct_shop"}
 	for _, writer := range []bool{false, true} {
@@ -109,6 +157,19 @@ func TestScopedTestKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(client.CloseIdleConnections)
+		if writer {
+			cancelled, cancel := context.WithCancelCause(ctx)
+			cancel(errors.New("worker stopped"))
+			if _, err := key.Open(cancelled, source.AccountID, base); !errors.Is(err, context.Canceled) {
+				t.Errorf("account cancellation: %v", err)
+			}
+			if _, err := client.Create(cancelled, id, 1200, "USD"); !errors.Is(err, context.Canceled) {
+				t.Errorf("create cancellation: %v", err)
+			}
+			if _, err := client.Confirm(cancelled, id, "pi_order"); !errors.Is(err, context.Canceled) {
+				t.Errorf("confirm cancellation: %v", err)
+			}
+		}
 		if _, err := client.Retrieve(ctx, "pi_order"); err != nil {
 			t.Fatal(err)
 		}
@@ -116,20 +177,6 @@ func TestScopedTestKeys(t *testing.T) {
 			t.Fatalf("create: %v", err)
 		}
 		if writer {
-			if _, err := client.Create(ctx, rejected, 999_999_999_999, "USD"); !errors.Is(err, stripeclient.ErrAmountRejected) {
-				t.Errorf("amount refusal: %v", err)
-			}
-			if _, err := client.Create(ctx, unrelated, 1200, "USD"); !errors.Is(err, stripeclient.ErrUnavailable) {
-				t.Errorf("unrelated refusal released payment: %v", err)
-			}
-			stopping, cancel := context.WithCancel(ctx)
-			cancel()
-			if _, err := client.Create(stopping, id, 1200, "USD"); !errors.Is(err, context.Canceled) {
-				t.Errorf("interrupted create: %v", err)
-			}
-			if _, err := client.Confirm(stopping, id, "pi_order"); !errors.Is(err, context.Canceled) {
-				t.Errorf("interrupted confirm: %v", err)
-			}
 			intent, err := client.Create(ctx, otherID, 1201, "USD")
 			if err != nil || intent == nil || intent.ID != "pi_order" {
 				t.Fatalf("create failed to return provider response: %v", err)
