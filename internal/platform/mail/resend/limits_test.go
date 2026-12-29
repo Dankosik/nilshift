@@ -1,11 +1,48 @@
 package resend
 
 import (
+	"errors"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	resendapi "github.com/resend/resend-go/v4"
 
 	"example.com/backend/internal/platform/mail"
 )
+
+type delayedQuotaResponse string
+
+func (name delayedQuotaResponse) RoundTrip(req *http.Request) (*http.Response, error) {
+	_ = req.Body.Close()
+	time.Sleep(2 * time.Second)
+	return &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{"Content-Type": {"application/json"}, "Retry-After": {"15"}},
+		Body:       io.NopCloser(strings.NewReader(`{"name":"` + string(name) + `"}`)),
+	}, nil
+}
+
+func TestQuotaReplyCrossesReset(t *testing.T) {
+	for _, name := range []string{"daily_quota_exceeded", "monthly_quota_exceeded"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reset := time.Date(2000, time.February, 1, 0, 0, 0, 0, time.UTC)
+				time.Sleep(time.Until(reset) - time.Second)
+				httpClient := &http.Client{Transport: delayedQuotaResponse(name)}
+				c := Client{sdk: resendapi.NewCustomClient(httpClient, "test"), from: "sender@example.test"}
+				_, err := c.Send(t.Context(), mail.Message{DeliveryID: "one", To: "user@example.test", Subject: "Test", Text: "Hello"})
+				limit, ok := errors.AsType[*mail.RateLimitError](err)
+				if !ok || !limit.QuotaResetAt.Equal(reset) || limit.RetryAfter != 15*time.Second {
+					t.Fatalf("quota reply %v, limit %+v, want reset at %v and 15s delay", err, limit, reset)
+				}
+			})
+		})
+	}
+}
 
 func TestQuotaResetUsesUTCCalendar(t *testing.T) {
 	for _, tc := range []struct {

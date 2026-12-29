@@ -16,6 +16,8 @@ Append status projections after their schemas. Replace acceptance projections wh
 
 Distinguish missing rows, pending work, acceptance, server delivery and holds. Delivery may arrive after cancellation, lack a historical timestamp or coexist with a hold. Missing confirmation means unknown outcome.
 
+The sender records its attempt and job even when a signed event confirms acceptance first. A lost reply after that confirmation does not require another send. Review conflicting replies even when delivery is already confirmed.
+
 Deploy identical first-delivery actions on all eligible workers before traffic. Grant and verify only required rights. Recheck eligibility even on late events. Commit actions with facts and receipt decisions. Rollback permits rerun. Queue external work transactionally or use an outbox. Reconcile older facts separately.
 
 ## Provider permissions and trust
