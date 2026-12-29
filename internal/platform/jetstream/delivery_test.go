@@ -26,7 +26,7 @@ func TestDeploymentDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	maxBoundaryStream := stream
-	maxBoundaryStream.MaxMsgSize = (128 << 10) - 1
+	maxBoundaryStream.MaxMsgSize = 120 << 10
 	maxBoundaryConsumer := consumer
 	maxBoundaryConsumer.Config.MaxRequestMaxBytes = 256 << 10
 	if err := spec.CheckDelivery(maxBoundaryStream, &maxBoundaryConsumer); err != nil {
@@ -55,6 +55,19 @@ func TestDeploymentDelivery(t *testing.T) {
 		change func(*js.StreamConfig, *js.ConsumerInfo)
 	}{
 		{name: "wrong stream", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.Name = "OTHER" }},
+		{name: "subject rewrite", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) {
+			s.SubjectTransform = &js.SubjectTransformConfig{Source: spec.Subject, Destination: "parcel.normalized.v1"}
+		}},
+		{name: "push delivery", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.DeliverSubject = "delivery.ledger" }},
+		{name: "priority group", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) {
+			c.Config.PriorityPolicy = js.PriorityPolicyOverflow
+			c.Config.PriorityGroups = []string{"required"}
+		}},
+		{name: "unlimited pending", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.MaxAckPending = -1 }},
+		{name: "no room for subject", want: jetstream.ErrConsumer, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.MaxMsgSize = (128 << 10) - 1 }},
+		{name: "no room for ACK reply", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) {
+			c.Config.MaxRequestMaxBytes = (64 << 10) + len(spec.Subject)
+		}},
 		{name: "wrong consumer stream", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Stream = "OTHER" }},
 		{name: "wrong filter", want: jetstream.ErrConsumer, change: func(_ *js.StreamConfig, c *js.ConsumerInfo) { c.Config.FilterSubject = "parcel.returned.v1" }},
 		{name: "no confirmation", want: jetstream.ErrStream, change: func(s *js.StreamConfig, _ *js.ConsumerInfo) { s.NoAck = true }},

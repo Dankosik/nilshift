@@ -99,6 +99,9 @@ func (s *Subscriber) Run(ctx context.Context, consumer js.Consumer, logicalConsu
 			if ctx.Err() != nil {
 				return nil
 			}
+			if errors.Is(err, js.ErrConsumerDeleted) {
+				return jetstream.ErrConsumer
+			}
 			return ErrFetch
 		}
 		md, mdErr := msg.Metadata()

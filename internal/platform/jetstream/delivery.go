@@ -69,7 +69,7 @@ func PullBytes(cfg js.ConsumerConfig) int {
 
 func (spec ConsumerSpec) CheckDelivery(stream js.StreamConfig, consumer *js.ConsumerInfo) error {
 	if spec.Stream == "" || stream.Name != spec.Stream || stream.Storage != js.FileStorage ||
-		stream.Retention != js.LimitsPolicy || stream.NoAck || stream.Sealed || stream.MaxMsgSize <= 0 {
+		stream.Retention != js.LimitsPolicy || stream.NoAck || stream.Sealed || stream.MaxMsgSize <= 0 || stream.SubjectTransform != nil {
 		return ErrStream
 	}
 	if consumer == nil || consumer.Stream != spec.Stream {
@@ -78,7 +78,7 @@ func (spec ConsumerSpec) CheckDelivery(stream js.StreamConfig, consumer *js.Cons
 	if err := checkConsumer(consumer.Config, spec); err != nil {
 		return errors.Join(ErrConsumer, err)
 	}
-	if int(stream.MaxMsgSize) >= PullBytes(consumer.Config) {
+	if int(stream.MaxMsgSize) >= PullBytes(consumer.Config)-len(spec.Subject) {
 		return ErrConsumer
 	}
 	return nil
@@ -125,6 +125,12 @@ func checkPullProfile(cfg js.ConsumerConfig, handlerBudget time.Duration) (uint6
 		return 0, ErrConfig.Field("DeliverPolicy", configerr.Unsupported)
 	case cfg.HeadersOnly:
 		return 0, ErrConfig.Field("HeadersOnly", configerr.Unsupported)
+	case cfg.DeliverSubject != "":
+		return 0, ErrConfig.Field("DeliverSubject", configerr.Unsupported)
+	case len(cfg.PriorityGroups) > 0:
+		return 0, ErrConfig.Field("PriorityGroups", configerr.Unsupported)
+	case cfg.MaxAckPending < 0:
+		return 0, ErrConfig.Field("MaxAckPending", configerr.OutOfRange)
 	case cfg.InactiveThreshold != 0:
 		return 0, ErrConfig.Field("InactiveThreshold", configerr.Unsupported)
 	case limit < 1:
