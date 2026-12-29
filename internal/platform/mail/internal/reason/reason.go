@@ -11,6 +11,7 @@ const (
 	ErrSourceUnavailable
 	ErrDailyQuota
 	ErrMonthlyQuota
+	ErrSMTPAuth
 )
 
 func (e Error) Error() string {
@@ -31,8 +32,14 @@ func (e Error) Error() string {
 		return "mail_daily_quota_exceeded"
 	case ErrMonthlyQuota:
 		return "mail_monthly_quota_exceeded"
+	case ErrSMTPAuth:
+		return "mail_smtp_auth"
 	}
 	return ""
 }
 
 func (e Error) JobReason() string { return e.Error() }
+
+func (e Error) Is(target error) bool {
+	return e == ErrSMTPAuth && target == ErrRetryable
+}

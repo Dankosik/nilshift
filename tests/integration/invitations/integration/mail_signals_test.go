@@ -266,7 +266,7 @@ func TestInvitationMailDiagnosticSignalsAndRecovery(t *testing.T) {
 			counts[jobAttemptKey{queue: "mail", kind: "mail_send_v1", outcome: "failed", exhausted: "true"}] != 0 {
 			t.Fatalf("unexpected throttle signals: %v", counts)
 		}
-		expect(t, admin, `SELECT d.status='pending' AND d.attempt_count=1 AND d.last_error_code IS NULL
+		expect(t, admin, `SELECT d.status='pending' AND d.attempt_count=1 AND d.last_error_code='mail_rate_limited'
 			AND j.state='scheduled' AND j.attempt=0 AND coalesce(cardinality(j.errors),0)=0
 			AND j.scheduled_at >= j.attempted_at + interval '2 hours'
 			FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)

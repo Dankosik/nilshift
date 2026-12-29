@@ -28,6 +28,8 @@ const (
 	ImplicitTLS
 	PlaintextOnly
 	CloseAfterAcceptance
+	ImplicitTLSUTF8
+	ImplicitTLSAuth
 )
 
 type Server struct {
@@ -53,7 +55,7 @@ func Start(t *testing.T, mode Mode, rcptCode string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode == ImplicitTLS || mode == CloseAfterAcceptance {
+	if mode == ImplicitTLS || mode == CloseAfterAcceptance || mode == ImplicitTLSUTF8 || mode == ImplicitTLSAuth {
 		ln = tls.NewListener(ln, tlsCfg)
 	}
 	var workers sync.WaitGroup
@@ -118,9 +120,23 @@ func (s *Server) serve(conn net.Conn, mode Mode, tlsCfg *tls.Config) {
 		reply := "250 OK"
 		switch strings.ToUpper(command) {
 		case "EHLO":
-			reply = "250-localhost\r\n250 SIZE 1048576"
-			if mode == STARTTLS {
+			switch mode {
+			case STARTTLS:
 				reply = "250-localhost\r\n250 STARTTLS"
+			case ImplicitTLSUTF8:
+				reply = "250-localhost\r\n250 SMTPUTF8"
+			case ImplicitTLSAuth:
+				reply = "250-localhost\r\n250 AUTH PLAIN"
+			case ImplicitTLS, CloseAfterAcceptance, PlaintextOnly:
+				reply = "250-localhost\r\n250 SIZE 1048576"
+			}
+		case "AUTH":
+			reply = "535 5.7.8 invalid credentials canary"
+		case "MAIL":
+			if mode == ImplicitTLSAuth {
+				reply = "530 5.7.0 authentication required canary"
+			} else if mode == ImplicitTLSUTF8 && !strings.Contains(line, " SMTPUTF8") {
+				reply = "550 SMTPUTF8 required"
 			}
 		case "STARTTLS":
 			if mode != STARTTLS || wire.PrintfLine("220 Ready to start TLS") != nil {

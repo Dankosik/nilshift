@@ -7,14 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	netmail "net/mail"
+	"net/textproto"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	gomail "github.com/wneessen/go-mail"
+	"golang.org/x/net/idna"
 
 	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/mail"
+	"example.com/backend/internal/platform/mail/internal/reason"
 	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
@@ -25,6 +30,7 @@ const (
 	providerName        = "smtp"
 	defaultSTARTTLSPort = 587
 	defaultImplicitPort = 465
+	ErrAuthentication   = reason.ErrSMTPAuth
 )
 
 var ErrConfig = configerr.New(providerName)
@@ -51,6 +57,26 @@ type Client struct {
 	client        *gomail.Client
 	from, replyTo *netmail.Address
 	timeout       time.Duration
+}
+
+type bindSocketKey struct{}
+
+func dialSMTP(config *tls.Config, implicit bool) gomail.DialContextFunc {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		bind, ok := ctx.Value(bindSocketKey{}).(func(net.Conn))
+		if !ok {
+			return nil, ErrConfig
+		}
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		bind(conn)
+		if implicit {
+			return tls.Client(conn, config), nil
+		}
+		return conn, nil
+	}
 }
 
 func (Client) String() string { return "[redacted]" }
@@ -80,8 +106,12 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Username != "" && !strict.CleanText(cfg.Username) {
 		return nil, ErrConfig.Field("Username", configerr.Invalid)
 	}
-	from := mail.ParseSender(cfg.From)
+	from := parseFrom(cfg.From)
 	if from == nil {
+		return nil, ErrConfig.Field("From", configerr.Invalid)
+	}
+	_, domain, _ := strings.CutLast(from.Address, "@")
+	if strict.CanonicalUUIDLen+1+len(domain) > mail.MaxMessageIDBytes {
 		return nil, ErrConfig.Field("From", configerr.Invalid)
 	}
 	replyTo := mail.ParseSender(cfg.ReplyTo)
@@ -96,19 +126,17 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, ErrConfig.File("CAFile", err, tlsroots.ErrInvalid)
 	}
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: cfg.Host, RootCAs: roots}
 	opts := []gomail.Option{
 		gomail.WithPort(port),
 		gomail.WithTimeout(timeout),
+		gomail.WithDialContextFunc(dialSMTP(tlsConfig, cfg.ImplicitTLS)),
+		gomail.WithTLSConfig(tlsConfig),
 		gomail.WithoutNoop(),
 		gomail.WithoutRset(),
-		gomail.WithTLSConfig(&tls.Config{
-			MinVersion: tls.VersionTLS12,
-			ServerName: cfg.Host,
-			RootCAs:    roots,
-		}),
 	}
 	if cfg.ImplicitTLS {
-		opts = append(opts, gomail.WithSSL())
+		opts = append(opts, gomail.WithTLSPolicy(gomail.TLSOpportunistic))
 	} else {
 		opts = append(opts, gomail.WithTLSPolicy(gomail.TLSMandatory))
 	}
@@ -156,15 +184,26 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	session, err := c.client.DialToSMTPClientWithContext(sendCtx)
+	var stop func() bool
+	dialCtx := context.WithValue(sendCtx, bindSocketKey{}, func(conn net.Conn) {
+		stop = context.AfterFunc(sendCtx, func() { _ = conn.Close() })
+	})
+	session, err := c.client.DialToSMTPClientWithContext(dialCtx)
+	if stop != nil {
+		defer stop()
+	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return mail.Receipt{}, ctx.Err()
+		}
 		return mail.Receipt{}, classifyError(ctx, err)
 	}
-	stop := context.AfterFunc(sendCtx, func() { _ = session.Text.Close() })
-	defer stop()
 	defer func() { _ = c.client.CloseWithSMTPClient(session) }()
 	if err := sendCtx.Err(); err != nil {
 		return mail.Receipt{}, classifyError(ctx, err)
+	}
+	if supported, _ := session.Extension("SMTPUTF8"); !supported && requiresSMTPUTF8(m) {
+		return mail.Receipt{}, mail.ErrPermanent
 	}
 	if err := c.client.SendWithSMTPClient(session, m); err != nil {
 		return mail.Receipt{}, classifyError(ctx, err)
@@ -172,13 +211,40 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 	return receipt, nil
 }
 
+func parseFrom(raw string) *netmail.Address {
+	from := mail.ParseSender(raw)
+	if from == nil {
+		return nil
+	}
+	local, domain, _ := strings.CutLast(from.Address, "@")
+	if utf8.RuneCountInString(domain) != len(domain) {
+		ascii, err := idna.Lookup.ToASCII(domain)
+		if err != nil || ascii == "" {
+			return nil
+		}
+		from.Address = local + "@" + ascii
+	}
+	return from
+}
+
+func requiresSMTPUTF8(m *gomail.Msg) bool {
+	for _, field := range []gomail.AddrHeader{gomail.HeaderFrom, gomail.HeaderTo, gomail.HeaderReplyTo} {
+		for _, addr := range m.GetAddrHeader(field) {
+			if utf8.RuneCountInString(addr.Address) != len(addr.Address) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, string, error) {
-	if !msg.ValidDeliveryHeaders() || strings.ContainsAny(msg.DeliveryID, " <>@") {
+	if !msg.ValidDeliveryHeaders() || utf8.RuneCountInString(msg.DeliveryID) != len(msg.DeliveryID) {
 		return nil, "", mail.ErrPermanent
 	}
 	from := c.from
 	if msg.From != "" {
-		from = mail.ParseSender(msg.From)
+		from = parseFrom(msg.From)
 	}
 	if from == nil {
 		return nil, "", mail.ErrPermanent
@@ -198,6 +264,9 @@ func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, string, error) {
 	}
 	_, domain, _ := strings.CutLast(from.Address, "@")
 	msgID := msg.DeliveryID + "@" + domain
+	if !strict.ValidBareEmail(msgID) {
+		return nil, "", mail.ErrPermanent
+	}
 	m.Subject(msg.Subject)
 	m.SetDate()
 	m.SetMessageIDWithValue(msgID)
@@ -210,9 +279,18 @@ func (c *Client) buildMIME(msg mail.Message) (*gomail.Msg, string, error) {
 }
 
 func classifyError(ctx context.Context, err error) error {
+	if reply, ok := errors.AsType[*textproto.Error](err); ok && reply.Code == 535 {
+		return ErrAuthentication
+	}
 	if sendErr, ok := errors.AsType[*gomail.SendError](err); ok {
+		if sendErr.ErrorCode() == 530 {
+			return ErrAuthentication
+		}
 		if !sendErr.IsTemp() && sendErr.ErrorCode() >= 500 && sendErr.ErrorCode() < 600 {
 			return mail.ErrPermanent
+		}
+		if sendErr.Reason == gomail.ErrSMTPDataClose && ctx.Err() == context.Canceled {
+			return errors.Join(mail.ErrRetryable, context.Canceled)
 		}
 	}
 	if ctx.Err() == context.Canceled {

@@ -36,6 +36,18 @@ func RegisterLocal[T RoutedArgs](r *Registry, pool *pgxpool.Pool, maxWorkers int
 	}))
 }
 
+func LockAttempt(ctx context.Context, tx pgx.Tx, job *rivertype.JobRow, state rivertype.JobState) error {
+	var id int64
+	err := tx.QueryRow(ctx, `SELECT id FROM app.river_job
+		WHERE id=$1 AND kind=$2 AND queue=$3 AND attempt=$4 AND attempted_at=$5
+			AND state=$6 AND args=$7::jsonb FOR UPDATE`,
+		job.ID, job.Kind, job.Queue, job.Attempt, job.AttemptedAt, state, job.EncodedArgs).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrAttempt
+	}
+	return err
+}
+
 func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job *river.Job[T],
 	apply func(context.Context, pgx.Tx, T) error,
 	confirm func(context.Context, pgx.Tx, T) (bool, error),
@@ -47,19 +59,8 @@ func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job
 		job.Kind != job.Args.Kind() && !slices.Contains(aliasesFor(job.Args), job.Kind) {
 		return ErrAttempt
 	}
-	check := func(ctx context.Context, tx pgx.Tx, state rivertype.JobState) error {
-		var id int64
-		err := tx.QueryRow(ctx, `SELECT id FROM app.river_job
-			WHERE id=$1 AND kind=$2 AND queue=$3 AND attempt=$4 AND attempted_at=$5
-				AND state=$6 AND args=$7::jsonb FOR UPDATE`,
-			job.ID, job.Kind, job.Queue, job.Attempt, job.AttemptedAt, state, job.EncodedArgs).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrAttempt
-		}
-		return err
-	}
 	err := postgres.TransactWithWriteTimeouts(ctx, pool, func(tx pgx.Tx) error {
-		if err := check(ctx, tx, rivertype.JobStateRunning); err != nil {
+		if err := LockAttempt(ctx, tx, job.JobRow, rivertype.JobStateRunning); err != nil {
 			return err
 		}
 		if err := apply(ctx, tx, job.Args); err != nil {
@@ -84,7 +85,7 @@ func CompleteLocal[T river.JobArgs](ctx context.Context, pool *pgxpool.Pool, job
 	defer cancel()
 	var confirmed bool
 	readErr := postgres.Transact(proof, pool, func(tx pgx.Tx) error {
-		if err := check(proof, tx, rivertype.JobStateCompleted); err != nil {
+		if err := LockAttempt(proof, tx, job.JobRow, rivertype.JobStateCompleted); err != nil {
 			return err
 		}
 		var err error
