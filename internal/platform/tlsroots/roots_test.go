@@ -81,6 +81,11 @@ func TestLoadFileAcceptsPEMBundles(t *testing.T) {
 	if err := os.WriteFile(large, append(bytes.Clone(pem1), padded...), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	mixed := filepath.Join(dir, "mixed.pem")
+	other := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: ca1.RawSubjectPublicKeyInfo})
+	if err := os.WriteFile(mixed, append(other, pem1...), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	wantSingle := x509.NewCertPool()
 	wantSingle.AddCert(ca1)
@@ -99,6 +104,7 @@ func TestLoadFileAcceptsPEMBundles(t *testing.T) {
 		{"bundle", bundle, wantBundle},
 		{"self_signed", selfSigned, wantLeaf},
 		{"long_bundle", large, wantBundle},
+		{"unrelated_pem", mixed, wantSingle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := tlsroots.LoadFile(tc.path)
@@ -139,6 +145,7 @@ func TestLoadFileRejectsDamagedRotation(t *testing.T) {
 		"-----BEGIN CERTIFICATE-----\nAQID\n",
 		"-----BEGIN CERTIFICATE----\nAQID\n-----END CERTIFICATE-----\n",
 		"-----BEGIN CERTIFICATE----\nAQID\n-----END CERTIFICATE----\n",
+		"-----BEGIN\tCERTIFICATE-----\nAQID\n-----END\tCERTIFICATE-----\n",
 		"  -----BEGIN CERTIFICATE-----\nAQID\n  -----END CERTIFICATE-----\n",
 	} {
 		if err := os.WriteFile(path, bytes.Join([][]byte{good, []byte(bad), good}, nil), 0o600); err != nil {
@@ -148,11 +155,13 @@ func TestLoadFileRejectsDamagedRotation(t *testing.T) {
 			t.Errorf("accepted partial trust with %q: %v", bad, err)
 		}
 	}
-	if err := os.WriteFile(path, append(good, "-----BEGIN CERTIF"...), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if pool, err := tlsroots.LoadFile(path); pool != nil || !errors.Is(err, tlsroots.ErrInvalid) {
-		t.Errorf("accepted truncated PEM boundary: %v", err)
+	for _, tail := range []string{"-----BEGIN", "-----BEGIN CERTIF"} {
+		if err := os.WriteFile(path, append(good, tail...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if pool, err := tlsroots.LoadFile(path); pool != nil || !errors.Is(err, tlsroots.ErrInvalid) {
+			t.Errorf("accepted truncated PEM boundary %q: %v", tail, err)
+		}
 	}
 }
 

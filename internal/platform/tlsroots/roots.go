@@ -53,18 +53,23 @@ func ReadCertificates(path string) ([]*x509.Certificate, error) {
 	return ParseCertificates(pemBytes)
 }
 
-func ParseCertificates(data []byte) ([]*x509.Certificate, error) {
+func pemBoundaryCount(data []byte) int {
 	boundaries := 0
 	for line := range bytes.Lines(data) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 || line[0] != '-' {
 			continue
 		}
-		label := bytes.TrimLeft(line, "-")
-		if bytes.HasPrefix(label, []byte("BEGIN ")) || bytes.HasPrefix(label, []byte("END ")) {
+		fields := bytes.Fields(bytes.TrimLeft(line, "-"))
+		if len(fields) > 0 && (string(fields[0]) == "BEGIN" || string(fields[0]) == "END") {
 			boundaries++
 		}
 	}
+	return boundaries
+}
+
+func ParseCertificates(data []byte) ([]*x509.Certificate, error) {
+	boundaries := pemBoundaryCount(data)
 	var certs []*x509.Certificate
 	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
 		boundaries -= 2
