@@ -22,12 +22,12 @@ type outcome struct {
 	failure string
 }
 
-type bounded struct {
+type snapshotBuffer struct {
 	data     []byte
 	overflow bool
 }
 
-func (b *bounded) Write(p []byte) (int, error) {
+func (b *snapshotBuffer) Write(p []byte) (int, error) {
 	if b.overflow || len(p) > cap(b.data)-len(b.data) {
 		b.overflow = true
 		return 0, io.ErrShortWrite
@@ -36,9 +36,9 @@ func (b *bounded) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func capture[T any](ctx context.Context, limit int, snapshot Snapshot[T], actor exportjob.Actor, filter T) (outcome, error) {
-	dst := bounded{data: make([]byte, 0, limit)}
-	at, err := snapshot(ctx, actor, filter, &dst)
+func (g generation[T]) capture(ctx context.Context, snapshot Snapshot[T], limit int) (outcome, error) {
+	dst := snapshotBuffer{data: make([]byte, 0, limit)}
+	at, err := snapshot(ctx, g.owner, g.filter, &dst)
 	switch {
 	case errors.Is(err, ErrAccessRevoked):
 		return outcome{failure: accessRevokedCode}, nil

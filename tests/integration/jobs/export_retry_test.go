@@ -115,7 +115,7 @@ func testExhaustedReport(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool) {
 	reports := exportworker.Workers[struct{}]{
 		Pool: pool, Every: time.Second,
 		Profile: exportjob.Profile[struct{}]{
-			Queue: "exports", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: time.Hour,
+			Queue: "exports", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: 2 * time.Hour,
 			Validate: func(struct{}) bool { return true },
 		},
 		LockPermission: func(ctx context.Context, tx pgx.Tx, a exportjob.Actor, _ struct{}) (bool, error) {

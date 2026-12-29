@@ -59,41 +59,55 @@ func AttachCommand[T any](life *proc.Scope, db postgres.Operation, c Command[T])
 		if !c.Profile.Validate(filter) {
 			return "", "", command.ErrInvalid
 		}
-		req := request{Operation: c.Operation, Key: key}
-		applyWinner := func(ctx context.Context, tx pgx.Tx, result acceptance) error {
-			if err := c.LockAccess(ctx, tx, actor, filter); err != nil {
-				return err
-			}
-			if c.Admit != nil {
-				if err := c.Admit(ctx, tx, actor, filter); err != nil {
-					return err
-				}
-			}
-			if err := insert(ctx, tx, result.ID, actor, filter, &req); err != nil {
-				return err
-			}
-			if c.EnqueueRelated != nil {
-				return c.EnqueueRelated(ctx, tx, result.ID)
-			}
-			return nil
+		s := submission[T]{
+			command: &c, insert: insert, actor: actor, filter: filter,
+			binding: request{Operation: c.Operation, Key: key},
 		}
-		verifyReplay := func(ctx context.Context, q idempotency.RowQuerier, original T, result acceptance) error {
-			if !strict.ValidUUID(result.ID) || !c.Profile.Validate(original) {
-				return idempotency.ErrUnresolved
-			}
-			if err := c.AuthorizeReplay(ctx, q, actor, original); err != nil {
-				return err
-			}
-			return c.Profile.verify(ctx, q, actor, result.ID, func(in input[T]) bool {
-				return in.Request != nil && *in.Request == req && c.Equal(in.Filter, original)
-			})
-		}
-
 		scope := idempotency.Scope{TenantID: actor.TenantID, PrincipalID: actor.UserID, Key: key}
 		candidate := acceptance{ID: uuid.NewV7().String()}
-		result, outcome, err := op.Run(ctx, db, scope, filter, candidate, applyWinner, verifyReplay)
+		result, outcome, err := op.Run(ctx, db, scope, filter, candidate, s.applyWinner, s.verifyReplay)
 		return result.ID, outcome, err
 	}, nil
+}
+
+type submission[T any] struct {
+	command *Command[T]
+	insert  insertRun[T]
+	actor   Actor
+	filter  T
+	binding request
+}
+
+func (s *submission[T]) applyWinner(ctx context.Context, tx pgx.Tx, result acceptance) error {
+	c := s.command
+	if err := c.LockAccess(ctx, tx, s.actor, s.filter); err != nil {
+		return err
+	}
+	if c.Admit != nil {
+		if err := c.Admit(ctx, tx, s.actor, s.filter); err != nil {
+			return err
+		}
+	}
+	if err := s.insert(ctx, tx, result.ID, s.actor, s.filter, &s.binding); err != nil {
+		return err
+	}
+	if c.EnqueueRelated != nil {
+		return c.EnqueueRelated(ctx, tx, result.ID)
+	}
+	return nil
+}
+
+func (s *submission[T]) verifyReplay(ctx context.Context, q idempotency.RowQuerier, original T, result acceptance) error {
+	c := s.command
+	if !strict.ValidUUID(result.ID) || !c.Profile.Validate(original) {
+		return idempotency.ErrUnresolved
+	}
+	if err := c.AuthorizeReplay(ctx, q, s.actor, original); err != nil {
+		return err
+	}
+	return c.Profile.verify(ctx, q, s.actor, result.ID, func(in input[T]) bool {
+		return in.Request != nil && *in.Request == s.binding && c.Equal(in.Filter, original)
+	})
 }
 
 func requireReceipts(life *proc.Scope, pool *pgxpool.Pool) error {
