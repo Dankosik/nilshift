@@ -58,6 +58,7 @@ type CallError struct {
 func (f *CallError) Error() string {
 	return fmt.Sprintf("delegated %s failed at %s: %v", f.Kind, f.Stage, f.cause)
 }
+
 func (f *CallError) Unwrap() error { return f.cause }
 
 func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
@@ -109,45 +110,26 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 	if !target.Valid() || invoke == nil || valid == nil {
 		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: beforeDispatch, cause: identity.ErrConfig})
 	}
-	stage, cancel := rpcclient.WithReserve(ctx, budget.CallerReserve)
+	stageCtx, cancel := rpcclient.WithReserve(ctx, budget.CallerReserve)
 	defer cancel()
-	checkWriteBudget := func(check ownerBudgetCheck) error {
-		end, ok := stage.Deadline()
-		if !ok || kind != writeOperation || target.minWriteBudget <= 0 {
-			return nil
-		}
-		if err := stage.Err(); err != nil {
-			return target.reportFailure(ctx, &CallError{Kind: kind, Stage: beforeDispatch, cause: status.FromContextError(err).Err()})
-		}
-		remaining := time.Until(end)
-		if remaining <= target.minWriteBudget {
-			failure := &CallError{
-				Kind: kind, Stage: beforeDispatch, cause: status.Error(codes.DeadlineExceeded, "deadline exceeded"),
-			}
-			if remaining > 0 {
-				failure.insufficientOwnerBudget = check
-			}
-			return target.reportFailure(ctx, failure)
-		}
-		return nil
-	}
-	if err := checkWriteBudget(beforeExchange); err != nil {
-		return nil, err
+
+	if failure := target.checkWriteBudget(stageCtx, kind, beforeExchange); failure != nil {
+		return nil, target.reportFailure(ctx, failure)
 	}
 	ex := target.exchanger
-	creds, err := ex.Exchange(stage, scopes...)
+	creds, err := ex.Exchange(stageCtx, scopes...)
 	if err != nil {
 		return nil, target.reportFailure(ctx, &CallError{
 			Kind: kind, Stage: exchange, Expired: errors.Is(err, identity.ErrExpired), cause: err,
 		})
 	}
-	outgoing := metadata.NewOutgoingContext(stage, nil)
+
 	if ex.Expired(creds.Access) {
 		return nil, target.reportFailure(ctx, &CallError{
 			Kind: kind, Stage: beforeDispatch, Expired: true, cause: status.Error(codes.Unauthenticated, "expired"),
 		})
 	}
-	if err := stage.Err(); err != nil {
+	if err := stageCtx.Err(); err != nil {
 		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: beforeDispatch, cause: status.FromContextError(err).Err()})
 	}
 	if msg, ok := any(req).(proto.Message); kind == writeOperation && ok && proto.Size(msg) > target.maxBytes {
@@ -155,28 +137,51 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 			Kind: kind, Stage: beforeDispatch, cause: status.Error(codes.ResourceExhausted, "request too large"),
 		})
 	}
-	if err := checkWriteBudget(afterExchange); err != nil {
-		return nil, err
+	if failure := target.checkWriteBudget(stageCtx, kind, afterExchange); failure != nil {
+		return nil, target.reportFailure(ctx, failure)
 	}
+
+	outgoing := metadata.NewOutgoingContext(stageCtx, nil)
 	var trailer metadata.MD
 	reply, err := invoke(target.client, outgoing, req, grpc.PerRPCCredentials(creds), grpc.Trailer(&trailer))
-	if err == nil {
-		if reply == nil || !valid(reply) {
-			return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: invalidReply, cause: errors.New("invalid owner reply")})
+	if err != nil {
+		dispatchStage := rpc
+		if rpcclient.StoppedBeforeDispatch(err) {
+			dispatchStage = beforeDispatch
 		}
-		return reply, nil
+		st, hasStatus := status.FromError(err)
+		code := st.Code()
+		return nil, target.reportFailure(ctx, &CallError{
+			Kind: kind, Stage: dispatchStage,
+			OwnerConfirmedUncommitted: peer.Uncommitted(trailer),
+			Expired:                   ex.Expired(creds.Access),
+			cause:                     status.Error(code, code.String()),
+			syntheticStatus:           !hasStatus,
+		})
 	}
-	at := rpc
-	if rpcclient.StoppedBeforeDispatch(err) {
-		at = beforeDispatch
+	if reply == nil || !valid(reply) {
+		return nil, target.reportFailure(ctx, &CallError{Kind: kind, Stage: invalidReply, cause: errors.New("invalid owner reply")})
 	}
-	st, hasStatus := status.FromError(err)
-	code := st.Code()
-	return nil, target.reportFailure(ctx, &CallError{
-		Kind: kind, Stage: at,
-		OwnerConfirmedUncommitted: peer.Uncommitted(trailer),
-		Expired:                   ex.Expired(creds.Access),
-		cause:                     status.Error(code, code.String()),
-		syntheticStatus:           !hasStatus,
-	})
+	return reply, nil
+}
+
+func (t *Target[C]) checkWriteBudget(ctx context.Context, kind operation, check ownerBudgetCheck) *CallError {
+	end, ok := ctx.Deadline()
+	if !ok || kind != writeOperation || t.minWriteBudget <= 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return &CallError{Kind: kind, Stage: beforeDispatch, cause: status.FromContextError(err).Err()}
+	}
+	remaining := time.Until(end)
+	if remaining > t.minWriteBudget {
+		return nil
+	}
+	failure := &CallError{
+		Kind: kind, Stage: beforeDispatch, cause: status.Error(codes.DeadlineExceeded, "deadline exceeded"),
+	}
+	if remaining > 0 {
+		failure.insufficientOwnerBudget = check
+	}
+	return failure
 }

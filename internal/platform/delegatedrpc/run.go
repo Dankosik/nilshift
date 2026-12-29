@@ -47,12 +47,14 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 	if err := opts.Writes.ValidateTimeout(cfg.Server.TimeoutMillis); err != nil {
 		return err
 	}
+	var requiredMethods []string
 	hasProbe := false
 	for _, policy := range opts.Peers {
 		if slices.Contains(policy.Methods, health.Health_Check_FullMethodName) {
 			return identity.ErrConfig.Field("Methods", configerr.Conflict)
 		}
 		hasProbe = hasProbe || policy.CheckHealth
+		requiredMethods = append(requiredMethods, policy.Methods...)
 	}
 	if !hasProbe {
 		return identity.ErrConfig.Field("Methods", configerr.Required)
@@ -64,7 +66,11 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 		if err != nil {
 			return nil, err
 		}
-		guard, err := delegation.NewServer(trust, delegation.ServerConfig{Audience: cfg.Audience, Peers: opts.Peers, Scopes: opts.Scopes})
+		guard, err := delegation.NewServer(trust, delegation.ServerConfig{
+			Audience: cfg.Audience,
+			Peers:    opts.Peers,
+			Scopes:   opts.Scopes,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -77,11 +83,10 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 		}); err != nil {
 			return nil, err
 		}
-		var methods []string
-		for _, policy := range opts.Peers {
-			methods = append(methods, policy.Methods...)
-		}
-		serverOpts = append(serverOpts, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithRequiredUnaryMethods(methods...))
+		serverOpts = append(serverOpts,
+			peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()),
+			peer.WithRequiredUnaryMethods(requiredMethods...),
+		)
 		return peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), mount, serverOpts...)
 	})
 }

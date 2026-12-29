@@ -20,7 +20,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"example.com/backend/internal/platform/delegation"
-	identity "example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -117,10 +117,11 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	const clientID = "portal:api"
 	const secret = "private-secret+1/2=3"
 	const escapedSecret = "private-secret%2B1%2F2%3D3"
-	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
+	cfg := delegation.ExchangerConfig{
 		ClientID: clientID, ClientSecret: secret, Timeout: time.Second, MaxBytes: 8192,
 		Name: "invitations", Audience: "invitations-rpc",
-	})
+	}
+	ex, err := delegation.NewExchanger(t.Context(), trust, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 			r.PostForm.Get("requested_token_type") != "urn:ietf:params:oauth:token-type:access_token" ||
 			r.PostForm.Get("audience") != "invitations-rpc" ||
 			r.PostForm.Get("scope") != "invitations.create invitations.get" {
-			t.Errorf("unexpected exchange form: %v", r.PostForm)
+			t.Error("unexpected exchange form")
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -176,7 +177,10 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	}
 	md, err := tok.GetRequestMetadata(t.Context())
 	if err != nil || md["authorization"] != "Bearer "+exchangedRaw || !tok.RequireTransportSecurity() {
-		t.Fatalf("unexpected request metadata: %v, %v", md, err)
+		t.Fatalf("unexpected request metadata or transport security: %v", err)
+	}
+	if strings.Contains(fmt.Sprintf("%v %+v %#v", cfg, cfg, cfg), secret) {
+		t.Fatal("ExchangerConfig formatting exposed client secret")
 	}
 	if formatted := fmt.Sprintf("%v %+v %#v", ex, ex, ex); strings.Contains(formatted, secret) || strings.Contains(formatted, escapedSecret) {
 		t.Fatal("Exchanger formatting exposed client secret")
@@ -191,10 +195,7 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	slog.Info("exchanger_check",
 		slog.Any("ex", ex),
 		slog.Any("nil_ex", nilEx),
-		slog.Any("cfg", delegation.ExchangerConfig{
-			ClientID: clientID, ClientSecret: secret, Timeout: time.Second, MaxBytes: 8192,
-			Name: "invitations", Audience: "invitations-rpc",
-		}),
+		slog.Any("cfg", cfg),
 		slog.Any("delegated", tok),
 	)
 	if !strings.Contains(logs.String(), `"ex":"[redacted]"`) ||
@@ -219,7 +220,7 @@ func TestExchangerSuccessLocalGuardsAndRedaction(t *testing.T) {
 	observed := logs.String() + fmt.Sprint(spans)
 	for _, sensitive := range []string{secret, escapedSecret, subjectRaw, exchangedRaw, "private-user", "private-sid"} {
 		if strings.Contains(observed, sensitive) {
-			t.Fatalf("sensitive value %q leaked into telemetry", sensitive)
+			t.Fatal("sensitive value leaked into telemetry")
 		}
 	}
 
@@ -308,13 +309,19 @@ func TestExchangerAcceptsMaxInt64ResponseLimit(t *testing.T) {
 }
 
 func TestExchangerDiscardsCredentialsWhenValidationIsCanceled(t *testing.T) {
+	t.Run("key_lookup", func(t *testing.T) { testCanceledValidation(t, 1) })
+	t.Run("claim_checks", func(t *testing.T) { testCanceledValidation(t, 2) })
+}
+
+func testCanceledValidation(t *testing.T, cancelAtRead int32) {
+	t.Helper()
 	p := newExchangeProvider(t)
 	var cancelExchange context.CancelFunc
 	var responseStarted atomic.Bool
 	var clockReadsAfterResponse atomic.Int32
 	trust := p.Trust(t, func(c *identity.Config) {
 		c.Now = func() time.Time {
-			if responseStarted.Load() && clockReadsAfterResponse.Add(1) == 2 {
+			if responseStarted.Load() && clockReadsAfterResponse.Add(1) == cancelAtRead {
 				cancelExchange()
 			}
 			return time.Unix(p.Clock.Load(), 0)
@@ -405,25 +412,29 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	ctx := p.authenticatedContext(t, trust, subjectRaw)
 
 	const validIssuedType = "urn:ietf:params:oauth:token-type:access_token"
-	baseExchanged := func(overrides map[string]any) string {
+	replyWithClaims := func(overrides map[string]any) map[string]string {
 		claims := map[string]any{"scope": "invitations.get"}
 		maps.Copy(claims, overrides)
-		return p.signExchanged(t, claims)
+		return map[string]string{
+			"access_token": p.signExchanged(t, claims), "token_type": "Bearer", "issued_token_type": validIssuedType,
+		}
 	}
-	badReplies := map[string]map[string]any{
-		"wrong_token_type":          {"access_token": baseExchanged(nil), "token_type": "MAC", "issued_token_type": validIssuedType},
-		"missing_issued_type":       {"access_token": baseExchanged(nil), "token_type": "Bearer"},
-		"refresh_returned":          {"access_token": baseExchanged(nil), "token_type": "Bearer", "issued_token_type": validIssuedType, "refresh_token": "r"},
-		"id_token_returned":         {"access_token": baseExchanged(nil), "token_type": "Bearer", "issued_token_type": validIssuedType, "id_token": "i"},
-		"wrong_issued_type":         {"access_token": baseExchanged(nil), "token_type": "Bearer", "issued_token_type": "urn:ietf:params:oauth:token-type:id_token"},
-		"changed_subject":           {"access_token": baseExchanged(map[string]any{"sub": "other-user"}), "token_type": "Bearer", "issued_token_type": validIssuedType},
-		"changed_sid":               {"access_token": baseExchanged(map[string]any{"sid": "other-sid"}), "token_type": "Bearer", "issued_token_type": validIssuedType},
-		"extended_exp":              {"access_token": baseExchanged(map[string]any{"exp": p.Clock.Load() + 61}), "token_type": "Bearer", "issued_token_type": validIssuedType},
-		"widened_scope":             {"access_token": baseExchanged(map[string]any{"scope": "invitations.get extra.scope"}), "token_type": "Bearer", "issued_token_type": validIssuedType},
-		"unrequested_subject_scope": {"access_token": baseExchanged(map[string]any{"scope": "invitations.get invitations.create"}), "token_type": "Bearer", "issued_token_type": validIssuedType},
-		"returned_openid_scope":     {"access_token": baseExchanged(map[string]any{"scope": "invitations.get openid"}), "token_type": "Bearer", "issued_token_type": validIssuedType},
-		"missing_req_scope":         {"access_token": baseExchanged(map[string]any{"scope": "invitations.create"}), "token_type": "Bearer", "issued_token_type": validIssuedType},
-		"missing_azp":               {"access_token": baseExchanged(map[string]any{"azp": nil}), "token_type": "Bearer", "issued_token_type": validIssuedType},
+	token := replyWithClaims(nil)["access_token"]
+	badReplies := map[string]map[string]string{
+		"wrong_token_type":    {"access_token": token, "token_type": "MAC", "issued_token_type": validIssuedType},
+		"missing_issued_type": {"access_token": token, "token_type": "Bearer"},
+		"refresh_returned":    {"access_token": token, "token_type": "Bearer", "issued_token_type": validIssuedType, "refresh_token": "r"},
+		"id_token_returned":   {"access_token": token, "token_type": "Bearer", "issued_token_type": validIssuedType, "id_token": "i"},
+		"wrong_issued_type":   {"access_token": token, "token_type": "Bearer", "issued_token_type": "urn:ietf:params:oauth:token-type:id_token"},
+
+		"changed_subject":           replyWithClaims(map[string]any{"sub": "other-user"}),
+		"changed_sid":               replyWithClaims(map[string]any{"sid": "other-sid"}),
+		"extended_exp":              replyWithClaims(map[string]any{"exp": p.Clock.Load() + 61}),
+		"widened_scope":             replyWithClaims(map[string]any{"scope": "invitations.get extra.scope"}),
+		"unrequested_subject_scope": replyWithClaims(map[string]any{"scope": "invitations.get invitations.create"}),
+		"returned_openid_scope":     replyWithClaims(map[string]any{"scope": "invitations.get openid"}),
+		"missing_req_scope":         replyWithClaims(map[string]any{"scope": "invitations.create"}),
+		"missing_azp":               replyWithClaims(map[string]any{"azp": nil}),
 	}
 	for name, payload := range badReplies {
 		t.Run(name, func(t *testing.T) {

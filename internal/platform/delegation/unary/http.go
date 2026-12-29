@@ -47,69 +47,67 @@ func (rejections Rejections) problem(ctx context.Context, w http.ResponseWriter,
 		web.Error(w, err)
 		return
 	}
-	if errors.Is(f, identity.ErrConfig) {
+	switch {
+	case errors.Is(f, identity.ErrConfig):
 		web.Problem(w, http.StatusInternalServerError)
-		return
-	}
-	if f.Stage == exchange {
+	case f.Stage == exchange:
 		writeExchangeProblem(ctx, w, f)
-		return
+	case f.Stage == invalidReply && f.Kind == readOperation:
+		web.Problem(w, http.StatusBadGateway)
+	case f.Stage == invalidReply:
+		web.OutcomeUnknown(w)
+	default:
+		rejections.writeRPCProblem(w, f)
 	}
-	if f.Stage == invalidReply {
-		if f.Kind == readOperation {
-			web.Problem(w, http.StatusBadGateway)
-		} else {
-			web.OutcomeUnknown(w)
-		}
-		return
-	}
+}
+
+func (rejections Rejections) writeRPCProblem(w http.ResponseWriter, f *CallError) {
 	code := status.Code(f.cause)
 	switch {
 	case f.Stage == rpc && code == codes.AlreadyExists && rejections.AlreadyExists != nil:
 		rejections.AlreadyExists(w)
-		return
 	case f.Stage == rpc && code == codes.FailedPrecondition && rejections.FailedPrecondition != nil:
 		rejections.FailedPrecondition(w)
-		return
 	case code == codes.InvalidArgument:
 		web.Problem(w, http.StatusBadRequest)
-		return
 	case code == codes.PermissionDenied:
 		web.Problem(w, http.StatusForbidden)
-		return
 	case code == codes.Unauthenticated && f.subjectExpired:
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		web.Problem(w, http.StatusUnauthorized)
-		return
 	case code == codes.Unauthenticated:
 		web.DependencyUnavailable(w)
-		return
 	case f.Kind == readOperation && code == codes.NotFound:
 		web.Problem(w, http.StatusNotFound)
-		return
+	case f.Kind == readOperation || f.Stage == beforeDispatch || f.OwnerConfirmedUncommitted:
+		writeTransportProblem(w, f, code)
+	default:
+		web.OutcomeUnknown(w)
 	}
-	if f.Kind == readOperation || f.Stage == beforeDispatch || f.OwnerConfirmedUncommitted {
+}
+
+func writeTransportProblem(w http.ResponseWriter, f *CallError, code codes.Code) {
+	switch code {
+	case codes.DeadlineExceeded:
+		web.Problem(w, http.StatusGatewayTimeout)
+	case codes.ResourceExhausted:
 		switch {
-		case code == codes.DeadlineExceeded:
-			web.Problem(w, http.StatusGatewayTimeout)
-			return
-		case code == codes.ResourceExhausted && f.Stage == beforeDispatch && f.Kind == writeOperation && !f.OwnerConfirmedUncommitted:
-			web.Problem(w, http.StatusRequestEntityTooLarge)
-			return
-		case code == codes.ResourceExhausted && !f.OwnerConfirmedUncommitted:
-			web.Problem(w, http.StatusBadGateway)
-			return
-		case code == codes.Unavailable || code == codes.ResourceExhausted:
+		case f.OwnerConfirmedUncommitted:
 			web.DependencyUnavailable(w)
-			return
-		case code == codes.Internal || code == codes.Canceled:
+		case f.Stage == beforeDispatch && f.Kind == writeOperation:
+			web.Problem(w, http.StatusRequestEntityTooLarge)
+		default:
+			web.Problem(w, http.StatusBadGateway)
+		}
+	case codes.Unavailable:
+		web.DependencyUnavailable(w)
+	case codes.Internal, codes.Canceled:
+		web.Problem(w, http.StatusInternalServerError)
+	default:
+		if f.Kind == readOperation {
 			web.Problem(w, http.StatusInternalServerError)
-			return
+		} else {
+			web.OutcomeUnknown(w)
 		}
 	}
-	if f.Kind == readOperation {
-		web.Problem(w, http.StatusInternalServerError)
-		return
-	}
-	web.OutcomeUnknown(w)
 }

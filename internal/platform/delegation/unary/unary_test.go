@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -163,7 +162,6 @@ func setup(t *testing.T, owner func(context.Context, string) error) *fixture {
 		t.Fatal(err)
 	}
 	f.dest = destination(dir, listener.Addr().String())
-	_ = listener.Close()
 	server, err := peer.NewTLSServer(service.Server{ListenOn: f.dest.Peer.Target, TimeoutMillis: 3000, MaxConcurrent: 8, MaxBytes: 4096, ShutdownWaitMillis: 6000},
 		peertest.TLSFiles(dir, "server"), guard.AllowedPeers(), func(*grpc.Server) {}, peer.WithUnaryInterceptors(
 			func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
@@ -184,31 +182,17 @@ func setup(t *testing.T, owner func(context.Context, string) error) *fixture {
 			},
 		))
 	if err != nil {
+		_ = listener.Close()
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(t.Context()) }()
+	go func() { done <- server.ServeOn(t.Context(), listener) }()
 	t.Cleanup(func() {
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", f.dest.Peer.Target)
-		if err == nil {
-			_ = conn.Close()
-			return f
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("RPC listener did not start: %v", err)
-		case <-ticker.C:
-		}
-	}
+	return f
 }
 
 func tokenReply(w http.ResponseWriter, raw string) {
@@ -456,17 +440,14 @@ func TestWriteDelivery(t *testing.T) {
 type logWriter func(string)
 
 func (fn logWriter) Write(p []byte) (int, error) { fn(string(p)); return len(p), nil }
+
 func capture(t *testing.T, fn logWriter) {
 	t.Helper()
-	prev := slog.Default()
-	slog.SetDefault(service.NewLogger(fn))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	oteltest.SetLogOutput(t, fn)
 }
 
 func TestDiagnosticsAndMetadata(t *testing.T) {
-	var logs strings.Builder
-	var mu sync.Mutex
-	capture(t, func(line string) { mu.Lock(); defer mu.Unlock(); logs.WriteString(line) })
+	logs := oteltest.CaptureLogs(t)
 	spans := oteltest.RecordSpans(t)
 	got := make(chan metadata.MD, 1)
 	f := setup(t, func(ctx context.Context, name string) error {
@@ -487,9 +468,7 @@ func TestDiagnosticsAndMetadata(t *testing.T) {
 	if !slices.Equal(md.Get("authorization"), []string{"Bearer " + f.delegated}) || !peer.AllowedMetadata(md, true) || len(md.Get("tracestate")) != 0 || len(md.Get("traceparent")) != 1 || !strings.Contains(md.Get("traceparent")[0], span.SpanContext().TraceID().String()) {
 		t.Fatal("wrong delegated credentials, trace context or unexpected metadata")
 	}
-	mu.Lock()
 	diagnostics := logs.String()
-	mu.Unlock()
 	for _, field := range []string{`"msg":"delegated RPC failure"`, `"stage":"rpc"`, `"kind":"write"`, `"grpc_code":"Unavailable"`, `"evidence":"owner"`} {
 		if !strings.Contains(diagnostics, field) {
 			t.Errorf("missing log field %s", field)

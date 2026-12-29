@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -81,11 +79,6 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 		t.Fatalf("zero server interceptor = %v, want PermissionDenied", err)
 	}
 
-	var zeroEx delegation.Exchanger
-	if _, err := zeroEx.Exchange(t.Context(), "invitations.get"); !errors.Is(err, identity.ErrUnavailable) {
-		t.Fatalf("zero exchanger = %v, want ErrUnavailable", err)
-	}
-
 	user := delegation.PeerPolicy{ClientID: "portal-api", Methods: []string{"/svc/Write"}}
 	for name, cfg := range map[string]delegation.ServerConfig{
 		"empty_peers":       {},
@@ -151,34 +144,6 @@ func TestNewServerAndExchangerValidation(t *testing.T) {
 				t.Fatalf("accepted invalid ExchangerConfig %s", name)
 			}
 		})
-	}
-	const exchangerSecret = "portal-secret"
-	exCfg := delegation.ExchangerConfig{
-		ClientID: "portal-api", ClientSecret: exchangerSecret, Timeout: time.Second, MaxBytes: 4096,
-		Name: "inv", Audience: "invitations-rpc",
-	}
-	if strings.Contains(fmt.Sprintf("%v %+v %#v", exCfg, exCfg, exCfg), exchangerSecret) {
-		t.Fatal("ExchangerConfig leaked secret in formatting")
-	}
-	ex, err := delegation.NewExchanger(t.Context(), trust, exCfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(fmt.Sprintf("%v %+v %#v", ex, ex, ex), exchangerSecret) {
-		t.Fatal("Exchanger leaked secret in formatting")
-	}
-	var logBuf bytes.Buffer
-	var nilEx *delegation.Exchanger
-	service.NewLogger(&logBuf).Info("delegation_redaction",
-		slog.Any("ex", ex),
-		slog.Any("nil_ex", nilEx),
-		slog.Any("cfg", exCfg),
-	)
-	if !strings.Contains(logBuf.String(), `"ex":"[redacted]"`) ||
-		!strings.Contains(logBuf.String(), `"nil_ex":"[redacted]"`) ||
-		!strings.Contains(logBuf.String(), `"cfg":"[redacted]"`) ||
-		strings.Contains(logBuf.String(), exchangerSecret) {
-		t.Fatalf("delegation slog redaction failed: %s", logBuf.String())
 	}
 }
 
@@ -298,7 +263,6 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := l.Addr().String()
-	_ = l.Close()
 
 	spans := oteltest.RecordSpans(t)
 	var portalHandled atomic.Int32
@@ -331,11 +295,12 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		},
 	))
 	if err != nil {
+		_ = l.Close()
 		t.Fatal(err)
 	}
 	logs := oteltest.CaptureLogs(t)
 	serveDone := make(chan error, 1)
-	go func() { serveDone <- srv.Serve(t.Context()) }()
+	go func() { serveDone <- srv.ServeOn(t.Context(), l) }()
 	t.Cleanup(func() {
 		if err := <-serveDone; err != nil {
 			t.Error(err)
