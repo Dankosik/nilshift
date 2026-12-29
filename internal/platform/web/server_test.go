@@ -73,10 +73,42 @@ func mountConfig(t *testing.T, c service.LocalConfig, ready func(context.Context
 	return server
 }
 
+func testTransport(t *testing.T, c service.LocalConfig, handler http.Handler) *httptest.Server {
+	t.Helper()
+	server := httptest.NewTestServer(t, handler)
+	server.Config = web.TransportServerForTest(c.Server(), handler)
+	return server
+}
+
 func get(h http.Handler, path string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, http.NoBody))
 	return w
+}
+
+type httpReply struct {
+	status       int
+	header       http.Header
+	body         []byte
+	uncompressed bool
+}
+
+func getHTTP(t *testing.T, server *httptest.Server, path string) httpReply {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return httpReply{resp.StatusCode, resp.Header, body, resp.Uncompressed}
 }
 
 func TestUninitializedServer(t *testing.T) {
@@ -474,21 +506,19 @@ func TestEmptyWriteDoesNotInventContentType(t *testing.T) {
 	serve := mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /empty", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(nil) })
 		mux.HandleFunc("GET /text", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
+		mux.Handle("GET /gzip", compressed(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "ok")
+		})))
 	})
-	srv := httptest.NewServer(serve)
-	defer srv.Close()
-	for path, want := range map[string]string{"/empty": "", "/text": "text/plain; charset=utf-8"} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, http.NoBody)
-		if err != nil {
-			t.Fatal(err)
+	srv := httptest.NewTestServer(t, serve)
+	srv.Start()
+	for path, want := range map[string]string{"/empty": "", "/text": "text/plain; charset=utf-8", "/gzip": ""} {
+		resp := getHTTP(t, srv, path)
+		if path == "/gzip" && (!resp.uncompressed || string(resp.body) != "ok") {
+			t.Error("client did not receive the compressed text")
 		}
-		resp, err := srv.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if got := resp.Header.Get("Content-Type"); resp.StatusCode != http.StatusOK || got != want {
-			t.Errorf("%s status=%d type=%q, want 200 %q", path, resp.StatusCode, got, want)
+		if got := resp.header.Get("Content-Type"); resp.status != http.StatusOK || got != want {
+			t.Errorf("%s status=%d type=%q, want 200 %q", path, resp.status, got, want)
 		}
 	}
 }
@@ -514,9 +544,12 @@ func TestCommittedResponseOwnsCompletionCode(t *testing.T) {
 	}
 	checkCompletion(t, logs.Bytes(), "GET", "/done", http.StatusAccepted, "", false)
 	logs.Reset()
-	w = get(serve, "/stream")
-	if w.Code != http.StatusOK || w.Body.String() != "first second" || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
-		t.Fatalf("late timeout changed implicit response: %d %v %q", w.Code, w.Header(), w.Body.String())
+	server := httptest.NewTestServer(t, serve)
+	server.Start()
+	resp := getHTTP(t, server, "/stream")
+	server.Close()
+	if resp.status != http.StatusOK || string(resp.body) != "first second" || resp.header.Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("late timeout changed implicit response: %d %v %q", resp.status, resp.header, resp.body)
 	}
 	checkCompletion(t, logs.Bytes(), "GET", "/stream", http.StatusOK, "", false)
 }
@@ -545,16 +578,16 @@ func TestImplicitOKAfterEarlyHints(t *testing.T) {
 			_, _ = io.WriteString(w, "ready")
 		})
 	})
-	if got := get(serve, "/").Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+	server := httptest.NewTestServer(t, serve)
+	server.Start()
+	if got := getHTTP(t, server, "/").header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
 		t.Fatalf("ordinary implicit response lost content type: %q", got)
 	}
-	if got := get(serve, "/?explicit").Result().Header.Get("Content-Type"); got != "application/octet-stream" {
+	if got := getHTTP(t, server, "/?explicit").header.Get("Content-Type"); got != "application/octet-stream" {
 		t.Fatalf("implicit response replaced explicit content type: %q", got)
 	}
 	recorder.Reset()
 	logs := oteltest.CaptureLogs(t)
-	server := httptest.NewTestServer(t, serve)
-	server.Start()
 	checkResponses(t, server, "GET /?hints HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{103, ""}, wantReply{200, ""})
 	server.Close()
 	checkCompletion(t, logs.Bytes(), "GET", "/{$}", 200, "", false)
@@ -751,7 +784,7 @@ func TestRecordedSpansExcludeUntrustedRequestData(t *testing.T) {
 	recorder := recordSpans(t, sdktrace.WithSyncer(unavailableExporter{}))
 	const marker = "private-marker"
 	logs := oteltest.CaptureLogs(t)
-	var server http.Server
+	var server *http.Server
 	serve := mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("q") != marker || r.Header.Get("Authorization") != marker || r.Host != marker {
@@ -762,8 +795,7 @@ func TestRecordedSpansExcludeUntrustedRequestData(t *testing.T) {
 			web.JSON(w, 200, map[string]string{"email": marker})
 		})
 	})
-	server.Handler = serve
-	web.ConfigureServerForTest(&server, config().Server())
+	server = web.TransportServerForTest(config().Server(), serve)
 	for _, tc := range []struct {
 		target, method string
 		status         int
@@ -1049,11 +1081,10 @@ func TestResetDuringJSONResponse(t *testing.T) {
 		})
 	})
 	var probe writeProbe
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := testTransport(t, c, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		probe.ResponseWriter = w
 		serve.ServeHTTP(&probe, r)
 	}))
-	web.ConfigureServerForTest(server.Config, c.Server())
 	server.Start()
 	conn, ok := connect(t, server).(*net.TCPConn)
 	if !ok {
@@ -1111,8 +1142,7 @@ func TestDisconnectDuringBodyRead(t *testing.T) {
 			}
 		})
 	})
-	server := httptest.NewTestServer(t, serve)
-	web.ConfigureServerForTest(server.Config, c.Server())
+	server := testTransport(t, c, serve)
 	server.Start()
 	conn := connect(t, server)
 	defer conn.Close()
@@ -1163,7 +1193,7 @@ func TestUploadAfterAccessCheck(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			releaseOnce := sync.OnceFunc(func() { close(release) })
 			var operations atomic.Int32
-			server := httptest.NewTestServer(t, mountConfig(t, c, nil, func(mux *http.ServeMux) {
+			server := testTransport(t, c, mountConfig(t, c, nil, func(mux *http.ServeMux) {
 				mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, r *http.Request) {
 					close(entered)
 					select {
@@ -1183,7 +1213,6 @@ func TestUploadAfterAccessCheck(t *testing.T) {
 					}
 				})
 			}))
-			web.ConfigureServerForTest(server.Config, c.Server())
 			server.Start()
 			t.Cleanup(releaseOnce)
 			conn := connect(t, server)
@@ -1217,8 +1246,7 @@ func TestParentReadDeadline(t *testing.T) {
 			}
 		})
 	})
-	server := httptest.NewTestServer(t, api)
-	web.ConfigureServerForTest(server.Config, c.Server())
+	server := testTransport(t, c, api)
 	serve := server.Config.Handler
 	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 150*time.Millisecond)
@@ -1261,8 +1289,7 @@ func TestSlowUploadStopsBeforeWriteDeadline(t *testing.T) {
 			}
 		})
 	})
-	server := httptest.NewTestServer(t, serve)
-	web.ConfigureServerForTest(server.Config, config().Server())
+	server := testTransport(t, config(), serve)
 	if server.Config.ReadHeaderTimeout <= 0 || server.Config.ReadTimeout <= 0 || server.Config.WriteTimeout <= server.Config.ReadTimeout ||
 		server.Config.IdleTimeout <= 0 || server.Config.IdleTimeout > time.Minute {
 		t.Fatal("expected a bounded idle interval and time to write after a stalled upload")
@@ -1286,32 +1313,56 @@ type gzipResponse struct {
 
 func (w gzipResponse) Write(p []byte) (int, error) { return w.body.Write(p) }
 
+func compressed(t *testing.T, next http.Handler) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		body := gzip.NewWriter(w)
+		next.ServeHTTP(gzipResponse{w, body}, r)
+		if err := body.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 func TestProblemFallbackPreservesCompression(t *testing.T) {
-	server := httptest.NewTestServer(t, mounted(t, nil, func(mux *http.ServeMux) {
-		mux.HandleFunc("GET /", func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Encoding", "gzip")
-			body := gzip.NewWriter(w)
-			web.WriteProblem(gzipResponse{w, body}, 422, "invalid", "truncated \xc3")
-			if err := body.Close(); err != nil {
-				t.Error(err)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		web.WriteProblem(w, 422, "invalid", "truncated \xc3")
+	})
+	mux.HandleFunc("POST /restricted", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("unexpected POST")
+	})
+	api := func(handler http.Handler) *web.Server {
+		t.Helper()
+		s, err := web.New(web.LocalServer(config()), handler)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for placement, handler := range map[string]http.Handler{
+		"inside":  api(compressed(t, mux)),
+		"outside": compressed(t, api(mux)),
+	} {
+		t.Run(placement, func(t *testing.T) {
+			server := httptest.NewTestServer(t, handler)
+			server.Start()
+			resp := getHTTP(t, server, "/")
+			if !resp.uncompressed {
+				t.Fatal("problem fallback lost compression")
+			}
+			checkProblemParts(t, resp.status, resp.header, resp.body, 500, "internal")
+			missing := getHTTP(t, server, "/missing")
+			checkProblemParts(t, missing.status, missing.header, missing.body, 404, "not_found")
+			restricted := getHTTP(t, server, "/restricted")
+			checkProblemParts(t, restricted.status, restricted.header, restricted.body, 405, "method_not_allowed")
+			checkAllow(t, restricted.header, "POST")
+			if placement == "outside" && (!missing.uncompressed || !restricted.uncompressed) {
+				t.Error("lost the outer writer's content encoding")
 			}
 		})
-	}))
-	server.Start()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, http.NoBody)
-	if err != nil {
-		t.Fatal(err)
 	}
-	resp, err := server.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil || !resp.Uncompressed {
-		t.Fatalf("client could not decompress problem: %v", err)
-	}
-	checkProblemParts(t, resp.StatusCode, resp.Header, raw, 500, "internal")
 }
 
 func TestHandlerPlainTextErrorNormalization(t *testing.T) {
@@ -1380,8 +1431,7 @@ func TestAllowAndMethodNotAllowedContracts(t *testing.T) {
 		t.Errorf("GET returned %d %q", w.Code, w.Body)
 	}
 
-	server := httptest.NewTestServer(t, serve)
-	web.ConfigureServerForTest(server.Config, config().Server())
+	server := testTransport(t, config(), serve)
 	server.Start()
 	for _, tc := range []struct {
 		method, body string
@@ -1430,7 +1480,7 @@ func TestRejectedUploadReleasesConnection(t *testing.T) {
 	c.TimeoutMillis = 2000
 	var watchAddr atomic.Pointer[string]
 	closed := make(chan struct{})
-	server := httptest.NewTestServer(t, mountConfig(t, c, nil, func(mux *http.ServeMux) {
+	server := testTransport(t, c, mountConfig(t, c, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /protected", func(w http.ResponseWriter, r *http.Request) {
 			switch r.Header.Get("Authorization") {
 			case "":
@@ -1445,7 +1495,6 @@ func TestRejectedUploadReleasesConnection(t *testing.T) {
 			}
 		})
 	}))
-	web.ConfigureServerForTest(server.Config, c.Server())
 	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
 		if state == http.StateClosed {
 			if target := watchAddr.Load(); target != nil && conn.RemoteAddr().String() == *target && watchAddr.CompareAndSwap(target, nil) {
@@ -1482,12 +1531,11 @@ func TestRejectedUploadReleasesConnection(t *testing.T) {
 func TestImplicitResponseBeforeUpload(t *testing.T) {
 	c := config()
 	c.TimeoutMillis = 2000
-	server := httptest.NewTestServer(t, mountConfig(t, c, nil, func(mux *http.ServeMux) {
+	server := testTransport(t, c, mountConfig(t, c, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, "ready")
 		})
 	}))
-	web.ConfigureServerForTest(server.Config, c.Server())
 	server.Start()
 	conn := connect(t, server)
 	defer conn.Close()
@@ -1606,8 +1654,7 @@ func testMultipartCleanup(t *testing.T, abort bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewTestServer(t, handler)
-	web.ConfigureServerForTest(server.Config, c.Server())
+	server := testTransport(t, c, handler)
 	server.Start()
 	const body = "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nabc\r\n--part--\r\n"
 	wire := fmt.Sprintf("POST /upload HTTP/1.1\r\nHost: local\r\nContent-Type: multipart/form-data; boundary=part\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
@@ -1632,7 +1679,7 @@ func TestReadJSONBodyOnHTTP1(t *testing.T) {
 	const payload = " \n{\"z\": \"private-marker\", \"a\": 1}\r\n"
 	exact := payload + strings.Repeat(" ", int(c.MaxBytes)-len(payload))
 	var accepted atomic.Int32
-	server := httptest.NewTestServer(t, mountConfig(t, c, nil, func(mux *http.ServeMux) {
+	server := testTransport(t, c, mountConfig(t, c, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, r *http.Request) {
 			body, ok := web.ReadJSONBody(w, r, c.MaxBytes)
 			if !ok {
@@ -1648,7 +1695,6 @@ func TestReadJSONBodyOnHTTP1(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		})
 	}))
-	web.ConfigureServerForTest(server.Config, c.Server())
 	server.Start()
 
 	const start = "POST / HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\n"
@@ -1706,7 +1752,7 @@ func TestReadJSONBodyOnHTTP1(t *testing.T) {
 }
 
 func TestRejectionAfterUploadKeepsConnection(t *testing.T) {
-	server := httptest.NewTestServer(t, mounted(t, nil, func(mux *http.ServeMux) {
+	server := testTransport(t, config(), mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusEarlyHints)
 			if web.Decode(w, r, config().MaxBytes, &input{}) {
@@ -1714,7 +1760,6 @@ func TestRejectionAfterUploadKeepsConnection(t *testing.T) {
 			}
 		})
 	}))
-	web.ConfigureServerForTest(server.Config, config().Server())
 	server.Start()
 	conn := connect(t, server)
 	defer conn.Close()
@@ -1809,8 +1854,7 @@ func TestHTTPTraceparentPropagationBoundaries(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		})
 	})
-	configured := http.Server{Handler: serve}
-	web.ConfigureServerForTest(&configured, config().Server())
+	configured := web.TransportServerForTest(config().Server(), serve)
 
 	const incomingTrace = "4bf92f3577b34da6a3ce929d0e0e4736"
 	newReq := func() *http.Request {
@@ -1824,11 +1868,11 @@ func TestHTTPTraceparentPropagationBoundaries(t *testing.T) {
 	w := httptest.NewRecorder()
 	configured.Handler.ServeHTTP(w, newReq())
 	if !gotSC.IsValid() || gotSC.TraceID().String() == incomingTrace || gotSC.TraceState().Len() != 0 || gotBaggage != "" {
-		t.Fatalf("configureServer trusted incoming trace headers: sc=%+v baggage=%q", gotSC, gotBaggage)
+		t.Fatalf("transport trusted incoming trace headers: sc=%+v baggage=%q", gotSC, gotBaggage)
 	}
 	if tp := w.Header().Get("Traceparent"); !strings.HasPrefix(tp, "00-"+gotSC.TraceID().String()+"-") ||
 		len(w.Header().Values("Tracestate")) != 0 || len(w.Header().Values("Baggage")) != 0 {
-		t.Fatalf("configureServer response headers = %v", w.Header())
+		t.Fatalf("transport response headers = %v", w.Header())
 	}
 
 	recorder.Reset()
@@ -1921,8 +1965,7 @@ func TestErrorHeaderBoundaries(t *testing.T) {
 		}
 	}
 
-	server := httptest.NewTestServer(t, serve)
-	web.ConfigureServerForTest(server.Config, c.Server())
+	server := testTransport(t, c, serve)
 	server.Start()
 	h := checkResponses(t, server, "POST /timeout HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{", wantReply{http.StatusRequestTimeout, "request_timeout"})
 	if h.Get("Traceparent") == "" {
@@ -2230,8 +2273,7 @@ func TestResponseControllerFlush(t *testing.T) {
 				}
 			})
 		})
-		server := httptest.NewTestServer(t, streamServe)
-		web.ConfigureServerForTest(server.Config, c.Server())
+		server := testTransport(t, c, streamServe)
 		server.Start()
 		t.Cleanup(releaseOnce)
 
