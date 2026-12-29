@@ -233,7 +233,7 @@ func (l *lab) upgrade(t *testing.T) {
 	}
 	for _, trial := range []struct{ name, outcome string }{
 		{"TestDDLTimeout", "migration_failed stage=goose version=5 sqlstate=55P03"},
-		{"TestLostLock", "migration_session stage=goose version=5 sqlstate=57P01"},
+		{"TestLostLock", "migration_session stage=goose version=5 sqlstate=57P01 cleanup=migration_session"},
 	} {
 		name := trial.name
 		if !t.Run(name, func(t *testing.T) {
@@ -401,7 +401,7 @@ func (l *lab) rehearseFailures(t *testing.T, next *lab) {
    AND NOT EXISTS(SELECT FROM pg_constraint WHERE conindid=indexrelid)
    AND (SELECT max(version_id)=6 FROM migrations.goose_db_version)
    FROM pg_index WHERE indexrelid='app.idx_duplicated'::regclass AND indrelid='app.marker'::regclass`)
-	l.migrate(t, "notes", "migration_postconditions")
+	l.migrate(t, "notes", `migration_postconditions check=app_indexes cause="invalid index in app schema"`)
 	l.psql(t, "notes", "DROP INDEX CONCURRENTLY app.idx_duplicated;")
 	l.psql(t, "notes", "DELETE FROM app.marker WHERE ctid=(SELECT ctid FROM app.marker LIMIT 1);")
 	l.migrate(t, "notes", "applied=1")
