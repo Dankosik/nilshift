@@ -40,8 +40,15 @@ type followUp struct{ EventID string }
 
 func (followUp) Kind() string { return "follow_up_v1" }
 
-func TestPublicationDecisions(t *testing.T) {
+func TestPlatformBoundaries(t *testing.T) {
 	pg := pgtest.Start(t)
+	t.Run("publication_decisions", func(t *testing.T) { testPublicationDecisions(t, pg) })
+	t.Run("receipt_checks", func(t *testing.T) { testReceiptChecks(t, pg) })
+	t.Run("receipt_replay", func(t *testing.T) { testReceiptReplay(t, pg) })
+	t.Run("peer_pool_drain", func(t *testing.T) { testPeerPoolDrain(t, pg) })
+}
+
+func testPublicationDecisions(t *testing.T, pg *pgtest.Cluster) {
 	pg.Provision(t, fixture+"/orders", "orders", "app,worker")
 	pg.Prepare(t, "forwarder", "worker")
 	_, err := migrate.Run(t.Context(), migrate.WithInboxVerification(migrate.Options{
@@ -217,16 +224,15 @@ func TestPublicationDecisions(t *testing.T) {
 	}
 }
 
-func TestReceiptChecks(t *testing.T) {
-	pg := pgtest.Start(t)
-	pg.Prepare(t, "calc", "app")
-	admin := connect(t, pg.AdminDSN("calc"))
+func testReceiptChecks(t *testing.T, pg *pgtest.Cluster) {
+	pg.Prepare(t, "calcchecks", "app")
+	admin := connect(t, pg.AdminDSN("calcchecks"))
 	sql(t, admin, platformSchema(t, "idempotency", "schema.sql"))
-	cfg := pg.Config("calc_app")
+	cfg := pg.Config("calcchecks_app")
 	cfg.MaxConns = 1
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
-	pool, err := postgres.NewPool(ctx, "calc", cfg)
+	pool, err := postgres.NewPool(ctx, "calcchecks", cfg)
 	check(t, err)
 	defer pool.Close()
 	check(t, command.CheckSchema(ctx, pool))
@@ -240,18 +246,18 @@ func TestReceiptChecks(t *testing.T) {
 	_, err = pool.Exec(ctx, "RESET default_transaction_read_only")
 	check(t, err)
 	check(t, command.CheckAccess(ctx, pool))
-	sql(t, admin, "REVOKE INSERT ON app.request_receipt FROM calc_app")
+	sql(t, admin, "REVOKE INSERT ON app.request_receipt FROM calcchecks_app")
 	check(t, idempotency.CheckLookupAccess(ctx, pool))
 	if !errors.Is(command.CheckAccess(ctx, pool), postgres.ErrTarget) {
 		t.Fatal("writer ready without receipt insert")
 	}
-	sql(t, admin, "GRANT INSERT ON app.request_receipt TO calc_app")
+	sql(t, admin, "GRANT INSERT ON app.request_receipt TO calcchecks_app")
 	check(t, command.CheckAccess(ctx, pool))
-	sql(t, admin, "REVOKE SELECT ON app.request_receipt FROM calc_app")
+	sql(t, admin, "REVOKE SELECT ON app.request_receipt FROM calcchecks_app")
 	if !errors.Is(command.CheckAccess(ctx, pool), postgres.ErrTarget) {
 		t.Fatal("writer ready without replay access")
 	}
-	sql(t, admin, "GRANT SELECT ON app.request_receipt TO calc_app")
+	sql(t, admin, "GRANT SELECT ON app.request_receipt TO calcchecks_app")
 	check(t, command.CheckAccess(ctx, pool))
 	sql(t, admin, "ALTER TABLE app.request_receipt SET UNLOGGED")
 	if !errors.Is(command.CheckSchema(ctx, pool), postgres.ErrTarget) {
@@ -262,7 +268,7 @@ func TestReceiptChecks(t *testing.T) {
 	sql(t, admin, `ALTER TABLE app.request_receipt RENAME TO original_receipt;
 		CREATE TABLE app.request_receipt (LIKE app.original_receipt INCLUDING ALL) PARTITION BY LIST (tenant_id);
 		CREATE UNLOGGED TABLE app.volatile_receipts PARTITION OF app.request_receipt DEFAULT;
-		GRANT SELECT, INSERT ON app.request_receipt TO calc_app`)
+		GRANT SELECT, INSERT ON app.request_receipt TO calcchecks_app`)
 	if !errors.Is(command.CheckSchema(ctx, pool), postgres.ErrTarget) {
 		t.Fatal("accepted a permanent parent with unlogged receipt storage")
 	}
@@ -287,28 +293,27 @@ func TestReceiptChecks(t *testing.T) {
 	assert(t, admin, "SELECT NOT EXISTS(TABLE app.request_receipt)")
 }
 
-func TestReceiptReplay(t *testing.T) {
-	pg := pgtest.Start(t)
-	pg.Prepare(t, "calc", "app")
+func testReceiptReplay(t *testing.T, pg *pgtest.Cluster) {
+	pg.Prepare(t, "calcreplay", "app")
 	ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
 	defer stop()
-	observer := connect(t, pg.AdminDSN("calc"))
+	observer := connect(t, pg.AdminDSN("calcreplay"))
 	sql(t, observer, platformSchema(t, "idempotency", "schema.sql"))
-	sql(t, observer, `CREATE TABLE app.effects (quantity integer NOT NULL); GRANT INSERT ON app.effects TO calc_app`)
-	gate := pg.Gate(t, "calc_app")
+	sql(t, observer, `CREATE TABLE app.effects (quantity integer NOT NULL); GRANT INSERT ON app.effects TO calcreplay_app`)
+	gate := pg.Gate(t, "calcreplay_app")
 	defer gate.Drop()
-	writer, err := postgres.NewPool(ctx, "calc", gate.Config)
+	writer, err := postgres.NewPool(ctx, "calcreplay", gate.Config)
 	check(t, err)
 	t.Cleanup(writer.Close)
-	peer, err := pgxpool.New(ctx, pg.DSN("calc_app"))
+	peer, err := pgxpool.New(ctx, pg.DSN("calcreplay_app"))
 	check(t, err)
 	t.Cleanup(peer.Close)
 	check(t, idempotency.CheckLookupAccess(ctx, peer))
 	func() {
-		sql(t, observer, `REVOKE SELECT ON app.request_receipt FROM calc_app;
+		sql(t, observer, `REVOKE SELECT ON app.request_receipt FROM calcreplay_app;
 			GRANT SELECT (tenant_id, principal_id, idempotency_key, comparison_version,
-				intent, response_version, http_status, response, accepted_at) ON app.request_receipt TO calc_app`)
-		defer sqlCleanup(t, observer, "GRANT SELECT ON app.request_receipt TO calc_app")
+				intent, response_version, http_status, response, accepted_at) ON app.request_receipt TO calcreplay_app`)
+		defer sqlCleanup(t, observer, "GRANT SELECT ON app.request_receipt TO calcreplay_app")
 		check(t, peer.Ping(ctx))
 		if idempotency.CheckLookupAccess(ctx, peer) == nil {
 			t.Fatal("replay admitted without access to the operation column")
@@ -413,7 +418,7 @@ func TestReceiptReplay(t *testing.T) {
 	if got := <-changed; got.err != nil || got.inserted || !accepted(got.saved) {
 		t.Fatalf("conflicting retry got %+v", got)
 	}
-	restarted := openPool(t, pg, "calc_app")
+	restarted := openPool(t, pg, "calcreplay_app")
 	got, err := idempotency.Lookup(ctx, restarted, scope)
 	check(t, err)
 	if !accepted(got) {
@@ -441,7 +446,7 @@ func TestReceiptReplay(t *testing.T) {
 		t.Run("query_exec_mode/"+tc.name, func(t *testing.T) {
 			subCtx, subStop := context.WithTimeout(t.Context(), 15*time.Second)
 			defer subStop()
-			cfg, err := pgx.ParseConfig(pg.DSN("calc_app"))
+			cfg, err := pgx.ParseConfig(pg.DSN("calcreplay_app"))
 			check(t, err)
 			cfg.DefaultQueryExecMode = tc.mode
 			conn, err := pgx.ConnectConfig(subCtx, cfg)
