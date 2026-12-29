@@ -154,24 +154,3 @@ func TestAssignmentUpgrade(t *testing.T) {
 	checkCSV(pending)
 	checkObligations(t, admin, 2)
 }
-
-func TestExportRoles(t *testing.T) {
-	db := tickettest.Start(t)
-	for _, role := range []string{"tickets_app", "tickets_worker"} {
-		conn := tickettest.Connect(t, db.DSN(role))
-		for _, sql := range []string{
-			"SELECT assignee_id,revision FROM app.tickets",
-			"UPDATE app.tickets SET revision=2",
-			"SELECT can_reassign FROM app.ticket_members",
-			"SELECT * FROM app.ticket_assignment_change",
-			"INSERT INTO app.ticket_assignment_change DEFAULT VALUES",
-		} {
-			expectStorageError(t, conn, "42501", sql)
-		}
-		var n int
-		tickettest.Check(t, conn.QueryRow(t.Context(), "SELECT count(can_export) FROM app.ticket_members").Scan(&n))
-		if n == 0 {
-			t.Fatal("no export memberships")
-		}
-	}
-}

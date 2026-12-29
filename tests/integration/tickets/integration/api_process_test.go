@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +34,12 @@ import (
 	"example.com/backend/tests/integration/tickets/internal/export"
 )
 
+func TestMain(m *testing.M) {
+	code := m.Run()
+	tickettest.Cleanup()
+	os.Exit(code)
+}
+
 type apiFixture struct {
 	Admin    *pgx.Conn
 	Client   *http.Client
@@ -55,7 +60,7 @@ func newAPI(t *testing.T, db *pgtest.Cluster) *apiFixture {
 	cfg.TLS.CertFile, cfg.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
 	site := &apiFixture{
 		Admin:  tickettest.Connect(t, db.AdminDSN("tickets")),
-		Config: cfg, CAFile: dir + "/ca.pem", binary: dir + "/api",
+		Config: cfg, CAFile: dir + "/ca.pem", binary: tickettest.Build(t, "example.com/backend/tests/integration/tickets/cmd/api"),
 	}
 	roots, err := tlsroots.LoadFile(site.CAFile)
 	tickettest.Check(t, err)
@@ -66,10 +71,6 @@ func newAPI(t *testing.T, db *pgtest.Cluster) *apiFixture {
 	}
 	t.Cleanup(site.Client.CloseIdleConnections)
 	site.useIssuer(t, tickettest.Issuer)
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", site.binary, "../cmd/api")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build Tickets API: %v\n%s", err, out)
-	}
 	return site
 }
 

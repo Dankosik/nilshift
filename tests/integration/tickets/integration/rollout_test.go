@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/exportjob"
@@ -21,14 +24,14 @@ import (
 	"example.com/backend/tests/integration/tickets/internal/export"
 )
 
-func TestTicketExportRollout(t *testing.T) {
+func testTicketExportRollout(t *testing.T, db *pgtest.Cluster) {
+	t.Helper()
 	const (
 		readyKey   = `"019a0000-0000-7000-8000-000000000001"`
 		pendingKey = `"019a0000-0000-7000-8000-000000000002"`
 		racingKey  = `"019a0000-0000-7000-8000-000000000003"`
 		newKey     = `"019a0000-0000-7000-8000-000000000004"`
 	)
-	db := tickettest.Start(t)
 	site := newAPI(t, db)
 	admin := site.Admin
 	worker := tickettest.StartWorker(t, db.Config("tickets_worker"))
@@ -157,16 +160,21 @@ func drainWithReplay(t *testing.T, site *apiFixture, process *probe.Process, old
 			WHERE winner.relation='app.export_runs'::regclass AND NOT winner.granted
 				AND waiter.locktype='transactionid' AND NOT waiter.granted)`)
 	tickettest.Check(t, process.Signal(syscall.SIGTERM))
-	for {
+	pendingReady := errors.New("API still ready during drain")
+	_, err = backoff.Retry(ctx, func() (struct{}, error) {
 		r := probe.SendWith(site.Client, apiRequest(t, old+"/readyz", "", "").WithContext(ctx), 4096)
-		tickettest.Check(t, r.Err)
+		if r.Err != nil {
+			return struct{}{}, backoff.Permanent(r.Err)
+		}
 		if r.Status == http.StatusServiceUnavailable {
-			break
+			return struct{}{}, nil
 		}
 		if r.Status != http.StatusOK {
-			t.Fatalf("unexpected readiness during drain: %d", r.Status)
+			return struct{}{}, backoff.Permanent(fmt.Errorf("unexpected readiness during drain: %d", r.Status))
 		}
-	}
+		return struct{}{}, pendingReady
+	}, backoff.WithBackOff(backoff.NewConstantBackOff(15*time.Millisecond)), backoff.WithMaxElapsedTime(0))
+	tickettest.Check(t, err)
 	tickettest.Check(t, tx.Rollback(ctx))
 	winner, second := <-first, <-replay
 	apiCheck(t, winner, http.StatusAccepted, "")

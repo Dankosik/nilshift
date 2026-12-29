@@ -4,22 +4,59 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"example.com/backend/internal/platform/exportjob"
+	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/tickettest"
+	"example.com/backend/tests/integration/tickets"
 	"example.com/backend/tests/integration/tickets/internal/export"
 )
 
-func TestTicketMigrations(t *testing.T) {
+func TestTickets(t *testing.T) {
 	db := pgtest.Start(t)
 	db.Provision(t, "..", "tickets", "app,worker")
 	admin := tickettest.Connect(t, db.AdminDSN("tickets"))
+	resetRuns := func(t *testing.T) {
+		t.Helper()
+		_, err := admin.Exec(t.Context(), `TRUNCATE app.request_receipt, app.export_runs, app.river_job`)
+		tickettest.Check(t, err)
+	}
+	t.Run("migrations", func(t *testing.T) {
+		testTicketMigrations(t, db, admin)
+	})
+	t.Run("command_checks", func(t *testing.T) {
+		testTicketCommandChecks(t, db)
+	})
+	tickettest.SeedExports(t, admin)
+	t.Run("storage_and_roles", func(t *testing.T) {
+		testTicketStorage(t, db)
+		resetRuns(t)
+	})
+	t.Run("start", func(t *testing.T) {
+		testStartExport(t, db)
+		resetRuns(t)
+	})
+	t.Run("api", func(t *testing.T) {
+		testTicketExportAPI(t, db)
+		_, err := admin.Exec(t.Context(), `TRUNCATE app.request_receipt, app.export_runs, app.river_job, app.tickets, app.ticket_members, app.ticket_users CASCADE`)
+		tickettest.Check(t, err)
+		tickettest.SeedExports(t, admin)
+	})
+	t.Run("rollout", func(t *testing.T) {
+		testTicketExportRollout(t, db)
+	})
+}
+
+func testTicketMigrations(t *testing.T, db *pgtest.Cluster, admin *pgx.Conn) {
+	t.Helper()
 	var empty bool
 	if err := admin.QueryRow(t.Context(), `
 		SELECT NOT EXISTS (TABLE app.ticket_users)
@@ -31,7 +68,9 @@ func TestTicketMigrations(t *testing.T) {
 	if err != nil || !bytes.Contains(out, []byte("applied=0")) {
 		t.Fatalf("repeat migration: %s (%v)", out, err)
 	}
-	for _, drift := range []struct{ change, restore string }{
+	opts := tickets.Migrations()
+	opts.Config = db.Config("tickets_migrator")
+	for i, drift := range []struct{ change, restore string }{
 		{"ALTER TABLE app.river_job SET UNLOGGED", "ALTER TABLE app.river_job SET LOGGED"},
 		{"ALTER TABLE app.export_runs SET UNLOGGED", "ALTER TABLE app.export_runs SET LOGGED"},
 		{
@@ -65,20 +104,29 @@ func TestTicketMigrations(t *testing.T) {
 	} {
 		_, err = admin.Exec(t.Context(), drift.change)
 		tickettest.Check(t, err)
-		out, err = db.Migration(t, "..", "tickets").CombinedOutput()
-		if err == nil || !bytes.Contains(out, []byte("migration_postconditions")) {
-			t.Fatalf("expected refusal after %s: %s (%v)", drift.change, out, err)
+		t.Cleanup(func() {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+			defer cancel()
+			_, _ = admin.Exec(cleanCtx, drift.restore)
+		})
+		if i == 0 {
+			out, err = db.Migration(t, "..", "tickets").CombinedOutput()
+			if err == nil || !bytes.Contains(out, []byte("migration_postconditions")) {
+				t.Fatalf("expected refusal after %s: %s (%v)", drift.change, out, err)
+			}
+		} else if _, err := migrate.Run(t.Context(), opts); err == nil {
+			t.Fatalf("expected refusal after %s", drift.change)
 		}
 		_, err = admin.Exec(t.Context(), drift.restore)
 		tickettest.Check(t, err)
-		if out, err = db.Migration(t, "..", "tickets").CombinedOutput(); err != nil {
-			t.Fatalf("after restoring access: %s (%v)", out, err)
+		if applied, err := migrate.Run(t.Context(), opts); err != nil || applied != 0 {
+			t.Fatalf("after restoring access: applied=%d err=%v", applied, err)
 		}
 	}
 }
 
-func TestTicketStorage(t *testing.T) {
-	db := tickettest.Start(t)
+func testTicketStorage(t *testing.T, db *pgtest.Cluster) {
+	t.Helper()
 	ctx := t.Context()
 	app := tickettest.Connect(t, db.DSN("tickets_app"))
 	worker := tickettest.Connect(t, db.DSN("tickets_worker"))
@@ -186,6 +234,22 @@ func TestTicketStorage(t *testing.T) {
 		periodic.Kind(), export.Queue, periodic).Scan(&queued))
 	if !queued {
 		t.Fatal("worker did not enqueue periodic reconciliation")
+	}
+	for _, conn := range []*pgx.Conn{app, worker} {
+		for _, sql := range []string{
+			"SELECT assignee_id,revision FROM app.tickets",
+			"UPDATE app.tickets SET revision=2",
+			"SELECT can_reassign FROM app.ticket_members",
+			"SELECT * FROM app.ticket_assignment_change",
+			"INSERT INTO app.ticket_assignment_change DEFAULT VALUES",
+		} {
+			expectStorageError(t, conn, "42501", sql)
+		}
+		var n int
+		tickettest.Check(t, conn.QueryRow(ctx, "SELECT count(can_export) FROM app.ticket_members").Scan(&n))
+		if n == 0 {
+			t.Fatal("no export memberships")
+		}
 	}
 }
 

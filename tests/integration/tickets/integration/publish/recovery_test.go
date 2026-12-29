@@ -100,12 +100,11 @@ func (f queryHook) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q pgx.Tr
 
 func (queryHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (l *lab) traced(t *testing.T, hook queryHook) *pgxpool.Pool {
+func (l *lab) slowPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	config := l.pool.Config()
 	config.ConnConfig.RuntimeParams["lock_timeout"] = "4s"
 	config.ConnConfig.RuntimeParams["statement_timeout"] = "5s"
-	config.ConnConfig.Tracer = hook
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
 	tickettest.Check(t, err)
 	t.Cleanup(pool.Close)

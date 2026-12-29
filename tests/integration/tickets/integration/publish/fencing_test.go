@@ -196,7 +196,7 @@ func (l *lab) snapshot(t *testing.T) {
 			FROM app.originals;
 		GRANT SELECT ON app.tickets TO tickets_worker;
 		SELECT pg_advisory_lock(902)`)
-	done := l.async(t, worker.Exports(l.traced(t, func(*pgx.Conn, string) {})), job)
+	done := l.async(t, worker.Exports(l.slowPool(t)), job)
 	pgtest.AwaitSQL(t, l.admin, 5*time.Second, 10*time.Millisecond,
 		`SELECT EXISTS(SELECT FROM pg_stat_activity WHERE usename='tickets_worker' AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`)
 	l.assert(t, `SELECT status='pending' FROM app.export_runs WHERE river_job_id=$1 FOR UPDATE NOWAIT`, job.ID)

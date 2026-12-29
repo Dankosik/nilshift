@@ -97,8 +97,8 @@ func startService(t *testing.T, cfg postgres.Config, accepting bool) svc.Service
 	return s
 }
 
-func TestStartExport(t *testing.T) {
-	cluster := tickettest.Start(t)
+func testStartExport(t *testing.T, cluster *pgtest.Cluster) {
+	t.Helper()
 	admin := tickettest.Connect(t, cluster.AdminDSN("tickets"))
 	open := startService(t, cluster.Config("tickets_app"), true)
 	closed := startService(t, cluster.Config("tickets_app"), false)
@@ -369,6 +369,11 @@ func holdStart(t *testing.T, admin *pgx.Conn, wg *sync.WaitGroup, input startInp
 		CREATE CONSTRAINT TRIGGER pause_export AFTER INSERT ON app.export_runs
 		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.pause_export('`+decision+`')`)
 	tickettest.Check(t, err)
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer cancel()
+		_, _ = admin.Exec(cleanCtx, "DROP TRIGGER IF EXISTS pause_export ON app.export_runs; DROP FUNCTION IF EXISTS app.pause_export()")
+	})
 	lock, err := admin.Begin(ctx)
 	tickettest.Check(t, err)
 	t.Cleanup(func() { _ = postgres.Rollback(ctx, lock) })

@@ -5,6 +5,7 @@ package reconcile_test
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -46,6 +47,12 @@ func assert(t *testing.T, db *pgx.Conn, query string, args ...any) {
 	if !ok {
 		t.Fatalf("condition failed: %s", query)
 	}
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	tickettest.Cleanup()
+	os.Exit(code)
 }
 
 func TestTicketReconciliation(t *testing.T) {
