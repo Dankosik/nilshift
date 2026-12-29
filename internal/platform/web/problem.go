@@ -114,8 +114,8 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 	if status == http.StatusRequestTimeout {
 		resetHeaders(w.Header())
 	}
-	if rw != nil {
-		rw.setErrorCode(code)
+	if rw != nil && rw.code == "" {
+		rw.code = code
 	}
 	w.Header().Del("Location")
 	w.Header().Del("Content-Length")

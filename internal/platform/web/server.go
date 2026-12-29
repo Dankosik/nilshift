@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -18,7 +19,6 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/propagation"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
@@ -196,7 +196,7 @@ func finishServer(cfg service.Server, handler http.Handler, o options) *Server {
 		shutdownDelay: shutdownDelay,
 	}
 	otelOpts := []otelhttp.Option{
-		otelhttp.WithPropagators(propagation.TraceContext{}),
+		otelhttp.WithPropagators(correlation.TraceparentOnly{}),
 		otelhttp.WithRouteTracking(),
 	}
 	if o.meterProvider != nil {
@@ -234,6 +234,7 @@ type requestKey struct{}
 
 type requestState struct {
 	original, routed *http.Request
+	abort            bool
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -254,8 +255,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if tp := r.Header.Get("Traceparent"); tp != "" {
 		obsReq.Header = http.Header{"Traceparent": {tp}}
 	}
-	ctx := context.WithValue(r.Context(), requestKey{}, &requestState{original: r})
+	state := &requestState{original: r}
+	ctx := context.WithValue(r.Context(), requestKey{}, state)
 	s.otel.ServeHTTP(w, obsReq.WithContext(ctx))
+	if state.abort {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
@@ -274,10 +279,8 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 		}
 	}
 	r := orig.WithContext(ctx)
-	labeler, _ := otelhttp.LabelerFromContext(ctx)
 	rw := &response{
 		ResponseWriter: w,
-		labeler:        labeler,
 		traceparent:    correlation.Traceparent(ctx),
 		unreadBody:     hasHTTP1Body(r),
 	}
@@ -294,15 +297,18 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 			obsReq.Pattern = ""
 		}
 		interrupted := ctx.Err()
-		abort := explicitAbort || rw.finalize(interrupted, panicked)
-		rw.recordObservation(obsReq, time.Since(start), interrupted, panicked, abort)
-		if abort {
-			if r.MultipartForm != nil && r.MultipartForm != orig.MultipartForm {
-				_ = r.MultipartForm.RemoveAll()
-			}
+		state.abort = explicitAbort || rw.finalize(interrupted, panicked)
+		rw.recordObservation(obsReq, time.Since(start), interrupted, panicked, state.abort)
+		if !state.abort {
+			orig.MultipartForm = r.MultipartForm
+			return
+		}
+		if r.MultipartForm != nil && r.MultipartForm != orig.MultipartForm {
+			_ = r.MultipartForm.RemoveAll()
+		}
+		if rw.status == 0 {
 			panic(http.ErrAbortHandler)
 		}
-		orig.MultipartForm = r.MultipartForm
 	}()
 
 	if live {
@@ -388,7 +394,6 @@ func logMethod(method string) string {
 
 type response struct {
 	http.ResponseWriter
-	labeler     *otelhttp.Labeler
 	status      int
 	code        string
 	traceparent string
@@ -411,16 +416,6 @@ func observedResponse(w http.ResponseWriter) *response {
 		default:
 			return nil
 		}
-	}
-}
-
-func (w *response) setErrorCode(code string) {
-	if w.status != 0 || w.code != "" || code == "" {
-		return
-	}
-	w.code = code
-	if w.labeler != nil {
-		w.labeler.Add(semconv.ErrorTypeKey.String(code))
 	}
 }
 
@@ -532,11 +527,16 @@ func (w *response) recordObservation(obsReq *http.Request, elapsed time.Duration
 	if idx := strings.IndexByte(obsReq.Pattern, '/'); idx >= 0 {
 		route = obsReq.Pattern[idx:]
 	}
-	if w.code != "" {
-		span.SetAttributes(semconv.ErrorTypeKey.String(w.code))
-	}
+	errorType := w.code
 	if abort && panicked {
 		span.SetStatus(codes.Error, "panic")
+		errorType = cmp.Or(errorType, "panic")
+	}
+	if errorType != "" {
+		attr := semconv.ErrorTypeKey.String(errorType)
+		span.SetAttributes(attr)
+		labeler, _ := otelhttp.LabelerFromContext(ctx)
+		labeler.Add(attr)
 	}
 
 	attrs := make([]slog.Attr, 0, 8)

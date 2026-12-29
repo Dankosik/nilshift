@@ -572,6 +572,7 @@ func TestImplicitOKAfterEarlyHints(t *testing.T) {
 
 func TestExplicitAbortBeforeResponse(t *testing.T) {
 	recorder := recordSpans(t)
+	reader := oteltest.RecordMetrics(t)
 	server := httptest.NewTestServer(t, mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /abort", func(http.ResponseWriter, *http.Request) {
 			panic(http.ErrAbortHandler)
@@ -587,12 +588,17 @@ func TestExplicitAbortBeforeResponse(t *testing.T) {
 	if spans := recorder.Ended(); len(spans) != 1 || spans[0].Status().Description == "panic" {
 		t.Fatal("expected an abort span without a handler panic")
 	}
+	if _, ok := oteltest.CollectMetrics(t, reader)["http.server.request.duration"]; ok {
+		t.Fatal("recorded an HTTP response for an abort before headers")
+	}
 	checkResponses(t, server, "GET /readyz HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{200, ""})
 }
 
 func TestPanicAfterCommitAbortsWithoutAppendingProblem(t *testing.T) {
 	for _, prefix := range []string{"", "partial"} {
 		t.Run("committed"+prefix, func(t *testing.T) {
+			recorder := recordSpans(t)
+			reader := oteltest.RecordMetrics(t)
 			serve := mounted(t, nil, func(mux *http.ServeMux) {
 				mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 					if prefix == "" {
@@ -608,6 +614,18 @@ func TestPanicAfterCommitAbortsWithoutAppendingProblem(t *testing.T) {
 				got, ok := recover().(error)
 				if !ok || !errors.Is(got, http.ErrAbortHandler) || w.Body.String() != prefix {
 					t.Fatal("committed response was not safely aborted")
+				}
+				spans := recorder.Ended()
+				if len(spans) != 1 || spans[0].Status().Code != codes.Error ||
+					!slices.Contains(spans[0].Attributes(), attribute.Int("http.response.status_code", 200)) {
+					t.Errorf("expected a failed span with the committed status, got %v", spans)
+				}
+				points := oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, reader), "http.server.request.duration")
+				if len(points) != 1 || points[0].Count != 1 ||
+					!slices.Contains(points[0].Attributes.ToSlice(), attribute.String("http.route", "/{$}")) ||
+					!slices.Contains(points[0].Attributes.ToSlice(), attribute.Int("http.response.status_code", 200)) ||
+					!slices.Contains(points[0].Attributes.ToSlice(), attribute.String("error.type", "panic")) {
+					t.Errorf("expected one observation of the interrupted response, got %v", points)
 				}
 			}()
 			serve.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
