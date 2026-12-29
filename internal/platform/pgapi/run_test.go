@@ -144,7 +144,7 @@ func TestRequiredCheckPanicUnwindsStartup(t *testing.T) {
 			Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2,
 		}), http.NewServeMux())
 	})
-	if err != proc.ErrAssembly || released != 1 || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
+	if !errors.Is(err, proc.ErrAssembly) || err.Error() != "assembly_failed" || released != 1 || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
 		t.Fatalf("check panic: err=%v released=%d pool=%p", err, released, pool)
 	}
 }
