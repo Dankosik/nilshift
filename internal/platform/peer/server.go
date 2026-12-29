@@ -190,7 +190,7 @@ func (s *Server) ServeOn(ctx context.Context, lis net.Listener) error {
 	}
 	opened := false
 	err := s.serve(ctx, func() (net.Listener, error) {
-		if lis.Addr() == nil || lis.Addr().String() != s.cfg.ListenOn {
+		if lis.Addr() == nil || lis.Addr().String() != s.cfg.ListenOn && !dualStackBind(lis, s.cfg.ListenOn) {
 			return nil, configerr.ErrAssembly
 		}
 		opened = true

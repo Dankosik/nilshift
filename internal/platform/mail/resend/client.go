@@ -60,11 +60,11 @@ func (Client) GoString() string { return "resend.Client{[redacted]}" }
 func (*Client) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func New(cfg Config) (*Client, error) {
-	baseURL, err := httpclient.ParseBaseURL(cmp.Or(cfg.BaseURL, defaultBaseURL))
+	raw := strings.TrimRight(cmp.Or(cfg.BaseURL, defaultBaseURL), "/") + "/"
+	baseURL, err := httpclient.ParseBaseURL(raw)
 	if err != nil {
 		return nil, ErrConfig.Field("BaseURL", configerr.Invalid)
 	}
-	baseURL.Path = strings.TrimRight(baseURL.Path, "/") + "/"
 	if mail.ParseSender(cfg.From) == nil {
 		return nil, ErrConfig.Field("From", configerr.Invalid)
 	}

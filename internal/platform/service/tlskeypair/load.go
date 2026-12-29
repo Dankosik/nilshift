@@ -2,10 +2,10 @@ package tlskeypair
 
 import (
 	"crypto/tls"
-	"crypto/x509"
 
 	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/tlsroots"
 )
 
 func Load(certFile, keyFile string, component configerr.ComponentError) (tls.Certificate, error) {
@@ -22,10 +22,8 @@ func Load(certFile, keyFile string, component configerr.ComponentError) (tls.Cer
 	if err != nil {
 		return tls.Certificate{}, component.Field("CertFile/KeyFile", configerr.Invalid)
 	}
-	for _, der := range pair.Certificate[1:] {
-		if _, err := x509.ParseCertificate(der); err != nil {
-			return tls.Certificate{}, component.Field("CertFile", configerr.Invalid)
-		}
+	if _, err := tlsroots.ParseCertificates(cert); err != nil {
+		return tls.Certificate{}, component.Field("CertFile", configerr.Invalid)
 	}
 	return pair, nil
 }

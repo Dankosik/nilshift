@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,8 +77,14 @@ func TestLoadFileAcceptsPEMBundles(t *testing.T) {
 		t.Fatal(err)
 	}
 	large := filepath.Join(dir, "large.pem")
-	padded := append(bytes.Repeat([]byte("# comment\n"), 110000), pem2...)
+	padded := append(bytes.Repeat([]byte("# comment\n"), 110000), []byte("-----\n- next root\n")...)
+	padded = append(padded, pem2...)
 	if err := os.WriteFile(large, append(bytes.Clone(pem1), padded...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mixed := filepath.Join(dir, "mixed.pem")
+	other := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: ca1.RawSubjectPublicKeyInfo})
+	if err := os.WriteFile(mixed, append(other, pem1...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -98,6 +105,7 @@ func TestLoadFileAcceptsPEMBundles(t *testing.T) {
 		{"bundle", bundle, wantBundle},
 		{"self_signed", selfSigned, wantLeaf},
 		{"long_bundle", large, wantBundle},
+		{"unrelated_pem", mixed, wantSingle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := tlsroots.LoadFile(tc.path)
@@ -127,6 +135,52 @@ func TestLoadFileTreatsSystemAsAFileName(t *testing.T) {
 	got, err := tlsroots.LoadFile("system")
 	if err != nil || !got.Equal(want) {
 		t.Fatalf("expected only the explicitly supplied certificate, got error %v", err)
+	}
+}
+
+func TestLoadFileRejectsDamagedRotation(t *testing.T) {
+	_, good := testCertPEM(t, 1, true)
+	path := filepath.Join(t.TempDir(), "roots.pem")
+	for _, bad := range []string{
+		"-----BEGIN CERTIFICATE-----\nbroken!\n-----END CERTIFICATE-----\n",
+		"-----BEGIN CERTIFICATE-----\nAQID\n",
+		"-----BEGIN CERTIFICATE----\nAQID\n-----END CERTIFICATE-----\n",
+		"-----BEGIN CERTIFICATE----\nAQID\n-----END CERTIFICATE----\n",
+		"-----BEGIN\tCERTIFICATE-----\nAQID\n-----END\tCERTIFICATE-----\n",
+		"  -----BEGIN CERTIFICATE-----\nAQID\n  -----END CERTIFICATE-----\n",
+	} {
+		if err := os.WriteFile(path, bytes.Join([][]byte{good, []byte(bad), good}, nil), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if pool, err := tlsroots.LoadFile(path); pool != nil || !errors.Is(err, tlsroots.ErrInvalid) {
+			t.Errorf("accepted partial trust with %q: %v", bad, err)
+		}
+	}
+	for _, tail := range []string{"-----BEGIN", "-----BEGIN CERTIF"} {
+		if err := os.WriteFile(path, append(good, tail...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if pool, err := tlsroots.LoadFile(path); pool != nil || !errors.Is(err, tlsroots.ErrInvalid) {
+			t.Errorf("accepted truncated PEM boundary %q: %v", tail, err)
+		}
+	}
+}
+
+func TestEmptySystemTrust(t *testing.T) {
+	if os.Getenv("TEST_EMPTY_SYSTEM_TRUST") == "1" {
+		if pool, err := tlsroots.Load(tlsroots.System); pool != nil || err == nil {
+			t.Fatalf("empty system trust accepted: %v", err)
+		}
+		return
+	}
+	file := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestEmptySystemTrust$")
+	cmd.Env = append(os.Environ(), "TEST_EMPTY_SYSTEM_TRUST=1", "SSL_CERT_FILE="+file, "SSL_CERT_DIR="+t.TempDir())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("system pool check: %v\n%s", err, out)
 	}
 }
 

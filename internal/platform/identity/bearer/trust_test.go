@@ -973,7 +973,7 @@ func TestOpenTrustDistinguishesConfigFromProviderOutageAndSupportsSystemCA(t *te
 				t.Fatalf("OpenTrust(%s) = (%v, %v), want nil and ErrConfig", name, trust, err)
 			}
 			if !errors.Is(err, tc.cause) {
-				t.Fatalf("OpenTrust(%s) lost the file error: %v", name, err)
+				t.Fatalf("OpenTrust(%s) lost %v: %v", name, tc.cause, err)
 			}
 			if !strings.Contains(err.Error(), "CA file") {
 				t.Fatalf("OpenTrust(%s) did not identify the configured CA file: %v", name, err)

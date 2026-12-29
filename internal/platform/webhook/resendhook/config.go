@@ -24,7 +24,9 @@ func (c Source) Open() (*Recipients, error) {
 	return NewRecipients(c.SourceID, keys)
 }
 
-type recipientKeyFileError struct{ cause error }
+type recipientKeyFileError struct {
+	cause error
+}
 
 func (e recipientKeyFileError) Error() string { return e.cause.Error() }
 

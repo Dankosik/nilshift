@@ -73,6 +73,10 @@ func TestLoadReportsFirstFailureAndReadsReplacedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkFailure("configuration_invalid component=transport field=CertFile reason=invalid")
+	if err := os.WriteFile(certFile, append(bundle, []byte("-----BEGIN CERTIFICATE-----\nbroken!\n-----END CERTIFICATE-----\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkFailure("configuration_invalid component=transport field=CertFile reason=invalid")
 	if err := os.Truncate(keyFile, (4<<20)+1); err != nil {
 		t.Fatal(err)
 	}
