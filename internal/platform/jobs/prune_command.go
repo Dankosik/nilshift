@@ -60,13 +60,18 @@ func pruneReason(err error) string {
 }
 
 func (c PruneCommand) Run(ctx context.Context, args []string) (err error) {
-	if len(args) == 0 || (args[0] != "preview" && args[0] != "execute") || !worker.ValidIdentity(c.Owner, c.Owner+"-cleanup") {
+	name := c.Owner + "-cleanup"
+	if len(args) == 0 || !worker.ValidIdentity(c.Owner, name) {
+		return ErrPruneConfig
+	}
+	execute := args[0] == "execute"
+	if !execute && args[0] != "preview" {
 		return ErrPruneConfig
 	}
 	if err := c.Scope.validateScope(); err != nil {
 		return err
 	}
-	cfg, err := service.LoadConfig[pruneConfig](ctx, c.Owner+"-cleanup", "", args[1:])
+	cfg, err := service.LoadConfig[pruneConfig](ctx, name, "", args[1:])
 	if err != nil {
 		if errors.Is(err, configerr.ErrInvalid) {
 			return fmt.Errorf("%w: %w", ErrPruneConfig, err)
@@ -81,11 +86,12 @@ func (c PruneCommand) Run(ctx context.Context, args []string) (err error) {
 	if err := validatePruneCutoff(cutoff); err != nil {
 		return err
 	}
-	if args[0] == "execute" {
+	if execute {
 		if err := validatePruneBatchSize(cfg.BatchSize); err != nil {
 			return err
 		}
 	}
+
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutMillis)*time.Millisecond)
 	defer cancel()
@@ -98,29 +104,30 @@ func (c PruneCommand) Run(ctx context.Context, args []string) (err error) {
 		defer stop()
 		err = errors.Join(err, postgres.ClosePool(closeCtx, pool))
 	}()
+
 	log := slog.Default().With("database", c.Owner, "queue", c.Scope.Queue, "kind", c.Scope.Kind, "cutoff", cutoff.UTC())
-	if args[0] == "preview" {
-		data, err := PreviewCompleted(ctx, pool, c.Scope, cutoff)
+	if execute {
+		count, err := PruneCompleted(ctx, pool, c.Scope, cutoff, cfg.BatchSize)
 		if err != nil {
 			return err
 		}
-		attrs := []any{
-			"eligible_count", data.EligibleCount,
-			"held_count", data.NonCompletedCount,
-			"not_due_count", data.NotDueCount,
-			"duration_seconds", time.Since(start).Seconds(),
-		}
-		if data.OldestEligibleSeconds != nil {
-			attrs = append(attrs, "oldest_eligible_seconds", *data.OldestEligibleSeconds)
-		}
-		log.InfoContext(ctx, "job cleanup preview", attrs...)
+		log.InfoContext(ctx, "job cleanup", "deleted_count", count, "last_success_at", time.Now().UTC(),
+			"duration_seconds", time.Since(start).Seconds())
 		return nil
 	}
-	count, err := PruneCompleted(ctx, pool, c.Scope, cutoff, cfg.BatchSize)
+
+	preview, err := PreviewCompleted(ctx, pool, c.Scope, cutoff)
 	if err != nil {
 		return err
 	}
-	log.InfoContext(ctx, "job cleanup", "deleted_count", count, "last_success_at", time.Now().UTC(),
-		"duration_seconds", time.Since(start).Seconds())
+	if preview.OldestEligibleSeconds != nil {
+		log = log.With("oldest_eligible_seconds", *preview.OldestEligibleSeconds)
+	}
+	log.InfoContext(ctx, "job cleanup preview",
+		"eligible_count", preview.EligibleCount,
+		"held_count", preview.NonCompletedCount,
+		"not_due_count", preview.NotDueCount,
+		"duration_seconds", time.Since(start).Seconds(),
+	)
 	return nil
 }

@@ -191,12 +191,11 @@ func (r *Registry) newProcess(ctx context.Context, pool *pgxpool.Pool) (*riverPr
 			return nil, err
 		}
 	}
-	for _, check := range r.checks {
-		if err := check(ctx); err != nil {
-			return nil, err
-		}
+	periodic, err := r.periodicJobs(ctx)
+	if err != nil {
+		return nil, err
 	}
-	plugins := []rivertype.Plugin{enqueue.TracePlugin(), attemptMiddleware()}
+	plugins := []rivertype.Plugin{enqueue.TracePlugin(), river.WorkerMiddlewareFunc(observeAttempt)}
 	if r.guardAttempts {
 		plugins = append(plugins, river.WorkerMiddlewareFunc(guardAttempt))
 	}
@@ -219,7 +218,7 @@ func (r *Registry) newProcess(ctx context.Context, pool *pgxpool.Pool) (*riverPr
 	if err != nil {
 		return nil, registryError("invalid_river_config")
 	}
-	if _, err := client.PeriodicJobs().AddManySafely(r.periodic); err != nil {
+	if _, err := client.PeriodicJobs().AddManySafely(periodic); err != nil {
 		return nil, registryError("invalid_periodic_schedule")
 	}
 	return &riverProcess{client: client, pool: pool, totalDrain: totalDrain}, nil

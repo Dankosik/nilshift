@@ -86,8 +86,9 @@ func blockRiverStartup(t *testing.T, r *Registry) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	process.signal = worker.NewReadiness(t.Context())
-	err = process.serve(t.Context(), startup, func() { t.Fatal("admitted before startup completed") })
+	signal := worker.NewReadiness(t.Context())
+	started := func() { t.Fatal("admitted before startup completed") }
+	err = process.serve(t.Context(), startup, started, signal, nil)
 	var output bytes.Buffer
 	worker.ReportFailure(&output, "orders", err, StartupReason)
 	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrDrainTimeout) ||
