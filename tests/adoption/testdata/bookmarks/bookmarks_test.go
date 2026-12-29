@@ -171,7 +171,7 @@ func bookmarks(pool *pgxpool.Pool) web.Routes {
 		Policies: map[string]web.RoutePolicy{"save": policy.Route()},
 		Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 			register("POST /bookmarks", "save", []string{"save"}, func(w http.ResponseWriter, r *http.Request) {
-				httpcommand.RunJSON(policy, w, r, r.Header.Get("Idempotency-Key"), 1024, save,
+				httpcommand.RunJSON(policy, w, r, 1024, save,
 					func(w http.ResponseWriter, id string) { web.JSON(w, http.StatusCreated, id) })
 			})
 		},

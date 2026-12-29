@@ -63,8 +63,8 @@ func delivery(id string, now time.Time) mailenqueue.Spec {
 	}
 }
 
-func (s *server) CreateInvitation(w http.ResponseWriter, r *http.Request, p api.CreateInvitationParams) {
-	httpcommand.RunJSON(s.policy, w, r, p.IdempotencyKey, s.limit, s.invite, func(w http.ResponseWriter, created api.Created) {
+func (s *server) CreateInvitation(w http.ResponseWriter, r *http.Request, _ api.CreateInvitationParams) {
+	httpcommand.RunJSON(s.policy, w, r, s.limit, s.invite, func(w http.ResponseWriter, created api.Created) {
 		web.JSON(w, http.StatusCreated, created)
 	})
 }

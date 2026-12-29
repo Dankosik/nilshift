@@ -368,7 +368,7 @@ func TestPortalCommand(t *testing.T) {
 	if err := web.Protect(mux, nil, web.Routes{
 		Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
 			register("POST /items", "create", []string{"create"}, func(w http.ResponseWriter, r *http.Request) {
-				httpcommand.RunJSON(policy, w, r, r.Header.Get("Idempotency-Key"), 128, create,
+				httpcommand.RunJSON(policy, w, r, 128, create,
 					func(w http.ResponseWriter, _ *health.HealthCheckResponse) { w.WriteHeader(http.StatusCreated) })
 			})
 		},
