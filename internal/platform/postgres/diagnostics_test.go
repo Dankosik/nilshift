@@ -41,11 +41,45 @@ func TestRequiredAccessError(t *testing.T) {
 	}
 }
 
-func TestSourceFailureRequiresClassification(t *testing.T) {
+func TestSourceFailureClassification(t *testing.T) {
+	timedOut := errors.New("source_timeout")
+	unavailable := errors.New("source_unavailable")
+	if got := postgres.SourceFailure(t.Context(), nil, timedOut, unavailable); got != nil {
+		t.Fatalf("nil error returned %v", got)
+	}
 	for _, cause := range []error{context.DeadlineExceeded, errors.New("private failure")} {
 		if got := postgres.SourceFailure(t.Context(), cause, nil, nil); !errors.Is(got, postgres.ErrTarget) {
 			t.Errorf("missing source classification returned %v", got)
 		}
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := postgres.SourceFailure(canceled, pgconn.ErrConnClosed, timedOut, unavailable); !errors.Is(got, context.Canceled) {
+		t.Fatalf("canceled = %v, want context.Canceled", got)
+	}
+	deadlineErr := postgres.SourceFailure(t.Context(), context.DeadlineExceeded, timedOut, unavailable)
+	if !errors.Is(deadlineErr, timedOut) || !errors.Is(deadlineErr, context.DeadlineExceeded) {
+		t.Fatalf("deadline = %v, want timedOut+DeadlineExceeded", deadlineErr)
+	}
+	if kind, cause := postgres.Classify(t.Context(), deadlineErr); kind != postgres.Timeout || cause != "deadline" {
+		t.Fatalf("Classify(deadlineErr) = (%v, %q)", kind, cause)
+	}
+	stmtTimeout := postgres.SourceFailure(t.Context(), &pgconn.PgError{Code: "57014"}, timedOut, unavailable)
+	if !errors.Is(stmtTimeout, timedOut) || errors.Is(stmtTimeout, context.DeadlineExceeded) {
+		t.Fatalf("statement timeout = %v, want timedOut without DeadlineExceeded", stmtTimeout)
+	}
+	if kind, cause := postgres.Classify(t.Context(), stmtTimeout); kind != postgres.Timeout || cause != "57014" {
+		t.Fatalf("Classify(stmtTimeout) = (%v, %q)", kind, cause)
+	}
+	connErr := postgres.SourceFailure(t.Context(), pgconn.ErrConnClosed, timedOut, unavailable)
+	if !errors.Is(connErr, unavailable) {
+		t.Fatalf("connErr = %v, want unavailable", connErr)
+	}
+	if kind, cause := postgres.Classify(t.Context(), connErr); kind != postgres.Unavailable || cause != postgres.CauseConnection {
+		t.Fatalf("Classify(connErr) = (%v, %q)", kind, cause)
+	}
+	if got := postgres.SourceFailure(t.Context(), errors.New("other"), timedOut, unavailable); !errors.Is(got, unavailable) {
+		t.Fatalf("other = %v, want unavailable", got)
 	}
 }
 
@@ -100,32 +134,6 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-func TestObservePool(t *testing.T) {
-	ctx, cfg, _ := testConfig(t)
-	pool, err := postgres.NewPool(ctx, "ledger2", cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	logs := oteltest.CaptureLogs(t)
-	obs := postgres.Observer{Pool: pool, Message: "ledger postgres"}
-	_ = obs.Observe(ctx, "write", time.Now().Add(-time.Millisecond), &pgconn.PgError{
-		Code: "42501", Message: "secret@example.test", Detail: "SELECT secret",
-	})
-	var event map[string]any
-	if json.Unmarshal(logs.Bytes(), &event) != nil || bytes.Contains(logs.Bytes(), []byte("secret")) || bytes.Contains(logs.Bytes(), []byte("pgxTestCanary")) {
-		t.Fatal("diagnostic malformed or leaked sensitive data")
-	}
-	if event["phase"] != "write" || event["outcome"] != "unavailable" || event["cause"] != "42501" || event["max"] != float64(1) {
-		t.Fatal("incorrect phase, result or pool capacity")
-	}
-	for _, key := range []string{"acquired", "idle", "constructing", "canceled_acquires", "empty_wait_ms"} {
-		if event[key] != float64(0) {
-			t.Errorf("missing or nonzero %s on a fresh pool", key)
-		}
-	}
-}
-
 func TestTechnicalOutcomeAndObserver(t *testing.T) {
 	if errors.Is(postgres.ErrAcquireTimeout, context.DeadlineExceeded) {
 		t.Fatal("ErrAcquireTimeout matched context.DeadlineExceeded")
@@ -159,6 +167,23 @@ func TestTechnicalOutcomeAndObserver(t *testing.T) {
 	defer pool.Close()
 
 	logs := oteltest.CaptureLogs(t)
+	rawObs := postgres.Observer{Pool: pool, Message: "ledger postgres"}
+	_ = rawObs.Observe(ctx, "write", time.Now().Add(-time.Millisecond), &pgconn.PgError{
+		Code: "42501", Message: "secret@example.test", Detail: "SELECT secret",
+	})
+	var first map[string]any
+	if json.Unmarshal(logs.Bytes(), &first) != nil || bytes.Contains(logs.Bytes(), []byte("secret")) || bytes.Contains(logs.Bytes(), []byte("pgxTestCanary")) {
+		t.Fatal("diagnostic malformed or leaked sensitive data")
+	}
+	if first["phase"] != "write" || first["outcome"] != "unavailable" || first["cause"] != "42501" || first["max"] != float64(1) {
+		t.Fatal("incorrect phase, result or pool capacity")
+	}
+	for _, key := range []string{"acquired", "idle", "constructing", "canceled_acquires", "empty_wait_ms"} {
+		if first[key] != float64(0) {
+			t.Errorf("missing or nonzero %s on a fresh pool", key)
+		}
+	}
+	logs.Reset()
 
 	sentinel := errors.New("mapped_unavailable")
 	obs := postgres.Observer{
@@ -268,25 +293,10 @@ func TestTableAccessValidation(t *testing.T) {
 	if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event.Phase != "table_access" || event.Outcome != "canceled" {
 		t.Fatalf("table access log = %s, err = %v", logs.Bytes(), err)
 	}
-}
-
-func TestObservedAccessPreservesCancellation(t *testing.T) {
-	ctx, cfg, _ := testConfig(t)
-	pool, err := postgres.NewPool(ctx, "ledger2", cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	logs := oteltest.CaptureLogs(t)
-	probe, cancel := context.WithCancel(ctx)
-	cancel()
+	logs.Reset()
 	obs := postgres.Observer{Pool: pool, Message: "database"}
 	if err := obs.CheckAccess(probe, "startup_access", "SELECT $1::bool", true); !errors.Is(err, context.Canceled) {
 		t.Fatalf("access error = %v", err)
-	}
-	var event struct {
-		Phase   string `json:"phase"`
-		Outcome string `json:"outcome"`
 	}
 	if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event.Phase != "startup_access" || event.Outcome != "canceled" {
 		t.Fatalf("access log = %s, error = %v", logs.Bytes(), err)
@@ -411,28 +421,14 @@ func TestObservePoolAndOperationMetrics(t *testing.T) {
 			t.Fatalf("unregistered ObservePool still emitted %d points", len(g.DataPoints))
 		}
 	}
-}
 
-func TestObserveIsolatesConsecutiveMeterProviders(t *testing.T) {
-	for _, tc := range []struct {
-		outcome string
-		err     error
-	}{
-		{"ok", nil},
-		{"outcome_unknown", pgconn.ErrConnClosed},
-	} {
-		t.Run(tc.outcome, func(t *testing.T) {
-			reader := oteltest.RecordMetrics(t)
-			tx := transaction{commit: func(context.Context) error { return tc.err }}
-			_ = postgres.Commit(t.Context(), tx)
-			points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "db_commit_outcomes_total")
-			if len(points) != 1 || points[0].Value != 1 {
-				t.Fatalf("db_commit_outcomes_total = %+v, want single point", points)
-			}
-			got, _ := points[0].Attributes.Value("db.outcome")
-			if got.AsString() != tc.outcome {
-				t.Fatalf("db.outcome = %q, want %q", got.AsString(), tc.outcome)
-			}
-		})
+	nextReader := oteltest.RecordMetrics(t)
+	_ = postgres.Commit(t.Context(), transaction{commit: func(context.Context) error { return nil }})
+	nextPoints := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, nextReader), "db_commit_outcomes_total")
+	if len(nextPoints) != 1 || nextPoints[0].Value != 1 {
+		t.Fatalf("next provider db_commit_outcomes_total = %+v, want single point", nextPoints)
+	}
+	if got, _ := nextPoints[0].Attributes.Value("db.outcome"); got.AsString() != "ok" {
+		t.Fatalf("next provider db.outcome = %q, want ok", got.AsString())
 	}
 }

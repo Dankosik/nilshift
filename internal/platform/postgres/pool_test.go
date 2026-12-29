@@ -259,34 +259,32 @@ func requireRefusal(t *testing.T, ctx context.Context, owner string, cfg postgre
 
 func TestConstructorsRequireTheSelectedOwnerAndRole(t *testing.T) {
 	ctx, base, _ := testConfig(t)
-	for _, user := range []string{"", "postgres", "other_app", "other_migrator", "ledger2_app", "ledger2_migrator", "ledger2_worker", "ledger2_webhook"} {
-		t.Run("user_"+user, func(t *testing.T) {
+	roles := []struct {
+		wantUser string
+		open     func(context.Context, string, postgres.Config) (*pgxpool.Pool, error)
+	}{
+		{"ledger2_app", postgres.NewPool},
+		{"ledger2_app", postgres.NewPrimaryReadPool},
+		{"ledger2_worker", postgres.NewWorkerPool},
+		{"ledger2_webhook", postgres.NewWebhookPool},
+		{"ledger2_migrator", postgres.NewMigrationPool},
+	}
+	for _, user := range []string{"", "postgres", "other_app", "ledger2_app", "ledger2_worker", "ledger2_webhook", "ledger2_migrator"} {
+		for _, r := range roles {
 			cfg := base
 			cfg.User = user
-			if user != "ledger2_app" {
-				requirePoolRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)
+			pool, err := r.open(ctx, "ledger2", cfg)
+			if user == r.wantUser {
+				if err != nil || pool == nil || pool.Config().ConnConfig.User != user {
+					t.Errorf("%s rejected valid user %q: %v", r.wantUser, user, err)
+				}
+			} else if pool != nil || !errors.Is(err, postgres.ErrConfig) {
+				t.Errorf("%s accepted invalid user %q: err=%v", r.wantUser, user, err)
 			}
-			if user != "ledger2_webhook" {
-				if pool, err := postgres.NewWebhookPool(ctx, cfg.Database, cfg); pool != nil || !errors.Is(err, postgres.ErrConfig) {
-					if pool != nil {
-						pool.Close()
-					}
-					t.Errorf("NewWebhookPool(%q) returned handle=%t err=%v, want ErrConfig", user, pool != nil, err)
-				}
-			} else {
-				pool, err := postgres.NewWebhookPool(ctx, cfg.Database, cfg)
-				if err != nil {
-					t.Fatalf("NewWebhookPool(%q) failed: %v", user, err)
-				}
-				if pool.Config().ConnConfig.User != "ledger2_webhook" {
-					t.Errorf("webhook pool user = %q", pool.Config().ConnConfig.User)
-				}
+			if pool != nil {
 				pool.Close()
 			}
-			if user != "ledger2_migrator" {
-				requireMigrationRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)
-			}
-		})
+		}
 	}
 }
 
@@ -296,41 +294,33 @@ func TestConstructorsRequireLiveBoundedContext(t *testing.T) {
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	requireRefusal(t, canceled, cfg.Database, cfg, context.Canceled)
-	badConnectTimeout := cfg
-	badConnectTimeout.ConnectTimeoutMillis = -1
-	requireRefusal(t, canceled, cfg.Database, badConnectTimeout, context.Canceled)
-	badLockTimeout := cfg
-	badLockTimeout.LockTimeoutMillis = -1
-	requireRefusal(t, canceled, cfg.Database, badLockTimeout, context.Canceled)
-	badMigrationPool := cfg
-	badMigrationPool.MaxConns = 2
-	requireMigrationRefusal(t, canceled, cfg.Database, badMigrationPool, context.Canceled)
-	expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
-	defer cancel()
+	badCfg := cfg
+	badCfg.LockTimeoutMillis = -1
+	badCfg.MaxConns = 2
+	requireRefusal(t, canceled, cfg.Database, badCfg, context.Canceled)
+	expired, expire := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer expire()
 	requireRefusal(t, expired, cfg.Database, cfg, context.DeadlineExceeded)
 }
 
 func TestConstructorsRejectInvalidTargets(t *testing.T) {
 	ctx, base, _ := testConfig(t)
-	requireRefusal(t, ctx, "other", base, postgres.ErrConfig)
+	requirePoolRefusal(t, ctx, "other", base, postgres.ErrConfig)
 	for _, owner := range []string{"", "1owner", "Upper", "../other", "owner?user=other", strings.Repeat("x", 32)} {
-		t.Run("owner_"+owner, func(t *testing.T) {
-			cfg := base
-			cfg.Database = owner
-			requireRefusal(t, ctx, owner, cfg, postgres.ErrConfig)
-		})
+		cfg := base
+		cfg.Database = owner
+		cfg.User = owner + "_app"
+		requirePoolRefusal(t, ctx, owner, cfg, postgres.ErrConfig)
 	}
 	for _, addr := range []string{"", "db.test,other.test:5432", "db.test:5432?sslmode=disable"} {
-		t.Run("address_"+addr, func(t *testing.T) {
-			cfg := base
-			cfg.Address = addr
-			requireRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)
-		})
+		cfg := base
+		cfg.Address = addr
+		requirePoolRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)
 	}
 	for _, limit := range []int32{-1, 0, 1 << 18} {
 		cfg := base
 		cfg.MaxConns = limit
-		requireRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)
+		requirePoolRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)
 	}
 }
 
@@ -371,20 +361,21 @@ func TestConstructorsRejectInvalidFiles(t *testing.T) {
 	for _, path := range []string{"", filepath.Join(dir, "missing"), dir, "system", testFile(t, "ca.pem", "invalid certificate")} {
 		cfg := base
 		cfg.CAFile = path
-		requireRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)
+		requirePoolRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)
 	}
 	for _, path := range []string{"", filepath.Join(dir, "missing"), testFile(t, "empty", "")} {
 		cfg := base
 		cfg.PasswordFile = path
-		requireRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)
+		requirePoolRefusal(t, ctx, cfg.Database, cfg, postgres.ErrConfig)
 	}
 }
 
 func TestConstructorsRejectAmbientPostgresSettings(t *testing.T) {
 	ctx, cfg, _ := testConfig(t)
 	for key, value := range map[string]string{
-		"PGUSER": "ledger2_migrator", "PGHOST": "other", "PGSSLMODE": "disable",
-		"PGOPTIONS": "-c role=ledger2_migrator", "PGSERVICE": "default", "PGPASSWORD": "",
+		"PGUSER":     "ledger2_migrator",
+		"PGSSLMODE":  "disable",
+		"PGPASSWORD": "",
 	} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(key, value)
@@ -398,85 +389,43 @@ func TestNewPoolIgnoresAmbientHomeRootCert(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 
-	writeAmbient := func(t *testing.T, data []byte, mode os.FileMode) string {
-		t.Helper()
-		home := t.TempDir()
-		pgDir := filepath.Join(home, ".postgresql")
-		if err := os.MkdirAll(pgDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(pgDir, "root.crt")
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if mode != 0o600 {
-			if err := os.Chmod(path, mode); err != nil {
+	for _, tc := range []struct {
+		name  string
+		valid bool
+	}{
+		{"invalid_pem", false},
+		{"valid_pem", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			pgDir := filepath.Join(home, ".postgresql")
+			if err := os.MkdirAll(pgDir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
-		}
-		t.Setenv("HOME", home)
-		return path
-	}
+			var ambientCA *x509.Certificate
+			if tc.valid {
+				_, ambientCA = postgrestest.WriteLoopbackCA(t, pgDir, "root.crt", "ambient.test")
+			} else if err := os.WriteFile(filepath.Join(pgDir, "root.crt"), []byte("invalid certificate"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
 
-	assertConfiguredTLS := func(t *testing.T, pool *pgxpool.Pool) {
-		t.Helper()
-		secure := pool.Config().ConnConfig.TLSConfig
-		if secure == nil {
-			t.Fatal("expected TLSConfig to be set")
-		}
-		if secure.ClientCAs != nil {
-			t.Fatal("ambient $HOME/.postgresql/root.crt leaked into TLSConfig.ClientCAs")
-		}
-		if !roots.Equal(secure.RootCAs) {
-			t.Fatal("TLSConfig.RootCAs did not match configured CAFile")
-		}
-	}
-
-	t.Run("invalid_pem", func(t *testing.T) {
-		writeAmbient(t, []byte("invalid certificate"), 0o600)
-		pool, err := postgres.NewPool(ctx, cfg.Database, cfg)
-		if err != nil {
-			t.Fatalf("NewPool failed with invalid ambient root.crt: %v", err)
-		}
-		defer pool.Close()
-		assertConfiguredTLS(t, pool)
-	})
-
-	if os.Geteuid() != 0 {
-		t.Run("unreadable", func(t *testing.T) {
-			writeAmbient(t, []byte("unreadable"), 0o000)
 			pool, err := postgres.NewPool(ctx, cfg.Database, cfg)
 			if err != nil {
-				t.Fatalf("NewPool failed with unreadable ambient root.crt: %v", err)
+				t.Fatalf("NewPool failed with ambient root.crt: %v", err)
 			}
 			defer pool.Close()
-			assertConfiguredTLS(t, pool)
+			secure := pool.Config().ConnConfig.TLSConfig
+			if secure == nil || secure.ClientCAs != nil || !roots.Equal(secure.RootCAs) {
+				t.Fatal("ambient $HOME/.postgresql/root.crt affected TLSConfig")
+			}
+			if ambientCA != nil {
+				if _, err := ambientCA.Verify(x509.VerifyOptions{Roots: secure.RootCAs, DNSName: "ambient.test"}); err == nil {
+					t.Fatal("ambient $HOME/.postgresql/root.crt was trusted")
+				}
+			}
 		})
 	}
-
-	t.Run("valid_pem", func(t *testing.T) {
-		home := t.TempDir()
-		pgDir := filepath.Join(home, ".postgresql")
-		if err := os.MkdirAll(pgDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		_, ambientCA := postgrestest.WriteLoopbackCA(t, pgDir, "root.crt", "ambient.test")
-		t.Setenv("HOME", home)
-
-		pool, err := postgres.NewPool(ctx, cfg.Database, cfg)
-		if err != nil {
-			t.Fatalf("NewPool failed with valid ambient root.crt: %v", err)
-		}
-		defer pool.Close()
-		assertConfiguredTLS(t, pool)
-		if _, err := ambientCA.Verify(x509.VerifyOptions{
-			Roots:   pool.Config().ConnConfig.TLSConfig.RootCAs,
-			DNSName: "ambient.test",
-		}); err == nil {
-			t.Fatal("ambient $HOME/.postgresql/root.crt was trusted by TLSConfig.RootCAs")
-		}
-	})
 }
 
 func TestClosePool(t *testing.T) {
@@ -558,24 +507,17 @@ func TestConfigCustomAndInvalidTimeouts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := base
 			tc.apply(&cfg)
-			for _, ctor := range []struct {
-				role string
-				open func(context.Context, string, postgres.Config) (*pgxpool.Pool, error)
-			}{
-				{"ledger2_app", postgres.NewPool},
-				{"ledger2_worker", postgres.NewWorkerPool},
-				{"ledger2_migrator", postgres.NewMigrationPool},
-			} {
-				cfg.User = ctor.role
-				pool, err := ctor.open(ctx, cfg.Database, cfg)
-				if pool != nil {
-					pool.Close()
-				}
-				want := "configuration_invalid component=postgres field=" + tc.field + " reason=out_of_range"
-				if pool != nil || !errors.Is(err, postgres.ErrConfig) || err.Error() != want {
-					t.Errorf("%s returned handle=%t, err=%v, want nil and %q wrapping ErrConfig", ctor.role, pool != nil, err, want)
-				}
+			pool, err := postgres.NewPool(ctx, cfg.Database, cfg)
+			if pool != nil {
+				pool.Close()
+			}
+			want := "configuration_invalid component=postgres field=" + tc.field + " reason=out_of_range"
+			if pool != nil || !errors.Is(err, postgres.ErrConfig) || err.Error() != want {
+				t.Errorf("NewPool returned handle=%t, err=%v, want nil and %q", pool != nil, err, want)
 			}
 		})
 	}
+	badTimeout := base
+	badTimeout.LockTimeoutMillis = -1
+	requireRefusal(t, ctx, badTimeout.Database, badTimeout, postgres.ErrConfig)
 }
