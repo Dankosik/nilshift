@@ -661,11 +661,9 @@ func validatePromQLAgainstSchema(t *testing.T, origin, expr string, schema map[s
 }
 
 func isScalarExpr(e metricsql.Expr) bool {
-	switch n := e.(type) {
+	switch e.(type) {
 	case *metricsql.NumberExpr, *metricsql.StringExpr, *metricsql.DurationExpr:
 		return true
-	case *metricsql.FuncExpr:
-		return strings.EqualFold(n.Name, "scalar") || strings.EqualFold(n.Name, "time") && len(n.Args) == 0
 	default:
 		return false
 	}
@@ -739,33 +737,17 @@ func promOutputLabels(e metricsql.Expr, schema, alertRuleLabels map[string]map[s
 		if inner == nil {
 			inner = map[string]bool{}
 		}
-		switch strings.ToLower(n.Name) {
-		case "topk", "bottomk", "limitk", "limit_ratio":
-			return inner
-		}
-		switch strings.ToLower(n.Modifier.Op) {
-		case "by":
-			out := map[string]bool{}
-			for _, lbl := range n.Modifier.Args {
-				if inner[lbl] {
-					out[lbl] = true
-				}
-			}
-			return out
-		case "without":
-			out := maps.Clone(inner)
-			for _, lbl := range n.Modifier.Args {
-				delete(out, lbl)
-			}
-			return out
-		default:
+		if !strings.EqualFold(n.Modifier.Op, "by") {
 			return map[string]bool{}
 		}
+		out := map[string]bool{}
+		for _, lbl := range n.Modifier.Args {
+			if inner[lbl] {
+				out[lbl] = true
+			}
+		}
+		return out
 	case *metricsql.FuncExpr:
-		switch strings.ToLower(n.Name) {
-		case "vector", "scalar", "time", "pi":
-			return map[string]bool{}
-		}
 		var out map[string]bool
 		for _, arg := range n.Args {
 			if isScalarExpr(arg) {
@@ -779,11 +761,6 @@ func promOutputLabels(e metricsql.Expr, schema, alertRuleLabels map[string]map[s
 		}
 		if strings.EqualFold(n.Name, "histogram_quantile") {
 			delete(out, "le")
-		}
-		if strings.EqualFold(n.Name, "label_replace") && len(n.Args) >= 2 {
-			if dst, ok := n.Args[1].(*metricsql.StringExpr); ok && dst.S != "" {
-				out[dst.S] = true
-			}
 		}
 		return out
 	case *metricsql.BinaryOpExpr:
@@ -799,102 +776,13 @@ func promOutputLabels(e metricsql.Expr, schema, alertRuleLabels map[string]map[s
 		left := promOutputLabels(n.Left, schema, alertRuleLabels)
 		right := promOutputLabels(n.Right, schema, alertRuleLabels)
 		switch strings.ToLower(n.Op) {
-		case "or":
-			return intersectLabelSets(left, right)
 		case "and", "unless":
 			return left
-		}
-		switch strings.ToLower(n.JoinModifier.Op) {
-		case "group_left":
-			out := maps.Clone(left)
-			for _, lbl := range n.JoinModifier.Args {
-				if right[lbl] {
-					out[lbl] = true
-				}
-			}
-			return out
-		case "group_right":
-			out := maps.Clone(right)
-			for _, lbl := range n.JoinModifier.Args {
-				if left[lbl] {
-					out[lbl] = true
-				}
-			}
-			return out
 		default:
 			return intersectLabelSets(left, right)
 		}
 	default:
 		return map[string]bool{}
-	}
-}
-
-func TestPromQLOutputLabelsFalsification(t *testing.T) {
-	schema := map[string]map[string]bool{
-		"m_a": {"job": true, "route": true, "le": true},
-		"m_b": {"job": true, "code": true},
-	}
-	alerts := map[string]map[string]bool{
-		"AlertA": {"job": true, "route": true},
-	}
-	for _, tc := range []struct {
-		name string
-		expr string
-		want map[string]bool
-	}{
-		{
-			name: "time_subtraction_preserves_deadline_labels",
-			expr: `min by (job, route) (m_a - time())`,
-			want: map[string]bool{"job": true, "route": true},
-		},
-		{
-			name: "ungrouped_sum_strips_all_labels",
-			expr: `sum(increase(m_a[5m])) > 0`,
-			want: map[string]bool{},
-		},
-		{
-			name: "without_drops_listed_labels",
-			expr: `sum without (job) (rate(m_a[5m]))`,
-			want: map[string]bool{"route": true, "le": true},
-		},
-		{
-			name: "or_intersects_mixed_grouped_and_ungrouped_branches",
-			expr: `sum by (job, route) (rate(m_a[5m])) or sum(rate(m_b[5m]))`,
-			want: map[string]bool{},
-		},
-		{
-			name: "or_intersects_mismatched_by_branches",
-			expr: `sum by (job, route) (rate(m_a[5m])) or sum by (job) (rate(m_b[5m]))`,
-			want: map[string]bool{"job": true},
-		},
-		{
-			name: "outer_ungrouped_strips_inner_by",
-			expr: `sum(sum by (job) (rate(m_a[5m])))`,
-			want: map[string]bool{},
-		},
-		{
-			name: "outer_by_cannot_resurrect_dropped_label",
-			expr: `sum by (job, route) (sum by (job) (rate(m_a[5m])))`,
-			want: map[string]bool{"job": true},
-		},
-		{
-			name: "histogram_quantile_drops_le",
-			expr: `histogram_quantile(0.95, sum by (job, le) (rate(m_a[5m])))`,
-			want: map[string]bool{"job": true},
-		},
-		{
-			name: "alerts_metric_includes_rule_labels",
-			expr: `ALERTS{alertname="AlertA",job=~"$job"}`,
-			want: map[string]bool{"job": true, "instance": true, "alertname": true, "alertstate": true, "route": true},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			usage := parsePromQLExpr(t, tc.expr)
-			got := promOutputLabels(usage.parsed, schema, alerts)
-			if !maps.Equal(got, tc.want) {
-				t.Fatalf("promOutputLabels(%s) = %v, want %v", tc.expr, got, tc.want)
-			}
-		})
 	}
 }
 

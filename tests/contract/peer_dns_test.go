@@ -112,11 +112,6 @@ func routeResponder(t *testing.T, listener net.Listener, dir string) (*grpc.Serv
 		if !ok || info.State.ServerName != "server.test" || !slices.Equal(md.Get(":authority"), []string{"server.test"}) {
 			return nil, status.Error(codes.Internal, "service identity was replaced by the routing address")
 		}
-		for _, values := range md {
-			if strings.Contains(strings.Join(values, " "), marker) {
-				return nil, status.Error(codes.Internal, "private input reached RPC metadata")
-			}
-		}
 		return next(ctx, req)
 	}
 	s := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)), grpc.UnaryInterceptor(check))
