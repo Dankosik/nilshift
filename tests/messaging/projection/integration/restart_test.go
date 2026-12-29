@@ -79,25 +79,6 @@ func eventually(t *testing.T, condition func() bool) {
 	}
 }
 
-func TestSnapshotAccess(t *testing.T) {
-	cluster := db(t)
-	out, err := cluster.Migration(t, "..", "snapshots").CombinedOutput()
-	if err != nil || string(out) != "applied=0\n" {
-		t.Fatalf("repeat migration %q: %v", out, err)
-	}
-	inspect(t, cluster, "SELECT to_regclass('app.river_job') IS NULL")
-	admin := connectAdmin(t, cluster)
-	_, err = admin.Exec(t.Context(), "REVOKE UPDATE (revision) ON app.projection FROM snapshots_worker")
-	check(t, err)
-	if err := cluster.Migration(t, "..", "snapshots").Run(); err == nil {
-		t.Fatal("missing snapshot grant accepted")
-	}
-	cfg := runner.Config{Postgres: cluster.Config("snapshots_worker"), Generation: "test", LogicalConsumer: logical, Durable: "PROJECTION_ORDERS"}
-	if err := projection.Subscriber().Run(t.Context(), cfg); !errors.Is(err, inbox.ErrAccess) {
-		t.Fatalf("startup without grant = %v", err)
-	}
-}
-
 func TestSnapshotAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	if config := os.Getenv("PROJECTION_SUBSCRIBER"); config != "" {
@@ -107,6 +88,26 @@ func TestSnapshotAfterRestart(t *testing.T) {
 		return
 	}
 	cluster := db(t)
+	t.Run("access", func(t *testing.T) {
+		out, err := cluster.Migration(t, "..", "snapshots").CombinedOutput()
+		if err != nil || string(out) != "applied=0\n" {
+			t.Fatalf("repeat migration %q: %v", out, err)
+		}
+		inspect(t, cluster, "SELECT to_regclass('app.river_job') IS NULL")
+		admin := connectAdmin(t, cluster)
+		_, err = admin.Exec(ctx, "REVOKE UPDATE (revision) ON app.projection FROM snapshots_worker")
+		check(t, err)
+		t.Cleanup(func() {
+			_, _ = admin.Exec(context.WithoutCancel(ctx), "GRANT UPDATE (revision) ON app.projection TO snapshots_worker")
+		})
+		if err := cluster.Migration(t, "..", "snapshots").Run(); err == nil {
+			t.Fatal("missing snapshot grant accepted")
+		}
+		cfg := runner.Config{Postgres: cluster.Config("snapshots_worker"), Generation: "test", LogicalConsumer: logical, Durable: "PROJECTION_ORDERS"}
+		if err := projection.Subscriber().Run(ctx, cfg); !errors.Is(err, inbox.ErrAccess) {
+			t.Fatalf("startup without grant = %v", err)
+		}
+	})
 	server := broker.StartProjection(t)
 	producer := connect(t, server.Config(broker.Publisher))
 	stream, err := connect(t, server.Config(broker.Recovery)).JS.Stream(ctx, "ORDERS")

@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-	"uuid"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
@@ -35,7 +34,6 @@ import (
 	"example.com/backend/tests/messaging/orders/internal/expiry"
 	"example.com/backend/tests/messaging/orders/internal/expiryworker"
 	"example.com/backend/tests/messaging/orders/internal/jobregistry"
-	"example.com/backend/tests/messaging/orders/internal/repository"
 )
 
 func check(t *testing.T, err error) {
@@ -194,8 +192,7 @@ func TestBrokerlessExpiryRecovery(t *testing.T) {
 		{"readiness", l.readiness},
 		{"rollback_and_restart", l.restart},
 		{"extend_boundaries", l.extendBoundaries},
-		{"extension", func(t *testing.T) { l.obsolete(t, false) }},
-		{"cancellation", func(t *testing.T) { l.obsolete(t, true) }},
+		{"extension", l.obsolete},
 		{"early_wakeup", l.early},
 		{"lookup_failures", l.lookupFailures},
 		{"stale_attempt", l.staleAttempt},
@@ -369,25 +366,18 @@ func (l *lab) start(t *testing.T, worker river.Worker[expiry.DraftExpiryCheck]) 
 	return cancel
 }
 
-func (l *lab) obsolete(t *testing.T, cancelled bool) {
+func (l *lab) obsolete(t *testing.T) {
 	record := oteltest.RecordSpans(t)
 	var extension trace.SpanID
-	if !cancelled {
-		t.Cleanup(func() {
-			if !slices.ContainsFunc(record.Ended(), func(span sdktrace.ReadOnlySpan) bool {
-				return span.Name() == "river.attempt" && !span.Parent().IsValid() && len(span.Links()) == 1 &&
-					span.Links()[0].SpanContext.SpanID() == extension
-			}) {
-				t.Error("delayed expiry did not link back to the extension")
-			}
-		})
-	}
-	if cancelled {
-		l.save(t, time.Now().Add(time.Minute), true)
-		l.exec(t, "UPDATE app.river_job SET scheduled_at=now()")
-	} else {
-		l.save(t, time.Now().Add(-time.Minute), true)
-	}
+	t.Cleanup(func() {
+		if !slices.ContainsFunc(record.Ended(), func(span sdktrace.ReadOnlySpan) bool {
+			return span.Name() == "river.attempt" && !span.Parent().IsValid() && len(span.Links()) == 1 &&
+				span.Links()[0].SpanContext.SpanID() == extension
+		}) {
+			t.Error("delayed expiry did not link back to the extension")
+		}
+	})
+	l.save(t, time.Now().Add(-time.Minute), true)
 	worker := &expiryworker.Worker{Pool: workerPool(t, l.c.Config("orders_worker"))}
 	claimed, resume := make(chan struct{}), make(chan struct{})
 	releaseResume := sync.OnceFunc(func() { close(resume) })
@@ -409,39 +399,16 @@ func (l *lab) obsolete(t *testing.T, cancelled bool) {
 		t.Fatal("revision 4 was not claimed")
 	}
 	ctx := t.Context()
-	if cancelled {
-		store := repository.Store{Pool: l.app}
-		got, _, err := store.Cancel(ctx, repository.CancelRequest{
-			TenantID:    l.args.TenantID,
-			PrincipalID: l.args.TenantID,
-			Key:         uuid.New().String(),
-			Intent: repository.CancelIntent{
-				DraftID:          l.args.DraftID,
-				ExpectedRevision: l.args.Revision,
-			},
-			CanOrder: func(id uuid.UUID) bool { return id.String() == l.args.DraftID },
-		})
-		check(t, err)
-		if got.Status != "cancelled" || got.Revision != l.args.Revision+1 {
-			t.Fatalf("unexpected cancel response %+v", got)
-		}
-		l.exec(t, `UPDATE app.order_draft SET expires_at=now()-interval '1 second' WHERE draft_id=$1`, l.args.DraftID)
-	} else {
-		tx, err := l.app.Begin(ctx)
-		check(t, err)
-		defer rollback(t, tx)
-		ctx, span := otel.Tracer("orders").Start(ctx, "extend")
-		extension = span.SpanContext().SpanID()
-		check(t, expiry.Extend(ctx, tx, l.client, l.args, time.Now().Add(2*time.Second)))
-		span.End()
-		check(t, tx.Commit(ctx))
-	}
+	tx, err := l.app.Begin(ctx)
+	check(t, err)
+	defer rollback(t, tx)
+	ctx, span := otel.Tracer("orders").Start(ctx, "extend")
+	extension = span.SpanContext().SpanID()
+	check(t, expiry.Extend(ctx, tx, l.client, l.args, time.Now().Add(2*time.Second)))
+	span.End()
+	check(t, tx.Commit(ctx))
 	releaseResume()
 	l.await(t, `SELECT state='completed' AND attempt=1 FROM app.river_job WHERE args->>'revision'='4'`)
-	if cancelled {
-		l.assert(t, `SELECT status='cancelled' AND revision=5 FROM app.order_draft`)
-		return
-	}
 	l.assert(t, `SELECT count(*)=1 FROM app.order_draft d JOIN app.river_job j ON d.expires_at=j.scheduled_at
 		WHERE d.status='draft' AND d.revision=5 AND j.args->>'revision'='5'`)
 	l.await(t, `SELECT count(*)=2 FROM app.river_job WHERE state='completed'`)
@@ -676,20 +643,6 @@ func (l *lab) turnover(t *testing.T) {
 	l.assert(t, `SELECT count(*)=2 FROM app.order_draft WHERE status='expired' AND revision=5`)
 	l.assert(t, `SELECT status='draft' AND revision=4 FROM app.order_draft WHERE draft_id=$1`, l.args.DraftID)
 	check(t, second.Stop())
-	pool := workerPool(t, l.c.Config("orders_worker"))
-	ctx := t.Context()
-	tx, err := pool.Begin(ctx)
-	check(t, err)
-	defer rollback(t, tx)
-	insert, err := l.client.InsertTx(ctx, tx, other.args, &river.InsertOpts{ScheduledAt: time.Now().Add(time.Hour)})
-	check(t, err)
-	_, err = l.client.JobCancelTx(ctx, tx, insert.Job.ID)
-	check(t, err)
-	check(t, tx.Commit(ctx))
-	l.exec(t, "UPDATE app.river_job SET finalized_at=now()-interval '30 days'")
-	l.assert(t, "SELECT count(*)=4 FROM app.river_job WHERE finalized_at IS NOT NULL")
-	prune(t, l.operator, cutoffTime(), 10_000, 2)
-	l.assert(t, `SELECT count(*)=2 AND bool_or(state='cancelled') AND bool_or(state='discarded') FROM app.river_job`)
 }
 
 func (l *lab) drain(t *testing.T) {

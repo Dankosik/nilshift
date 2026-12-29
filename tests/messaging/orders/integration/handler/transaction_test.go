@@ -50,18 +50,9 @@ func (d *draftTrace) TraceQueryEnd(_ context.Context, conn *pgx.Conn, q pgx.Trac
 	}
 }
 
-func TestOrdersCommitLoss(t *testing.T) {
-	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../..", "orders", "app,worker")
+func testOrdersCommitLoss(t *testing.T, cluster *pgtest.Cluster, observer *pgx.Conn, _ *controlledCatalog, _ string) {
 	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
-	observer, err := pgx.Connect(ctx, cluster.AdminDSN("orders"))
-	check(t, err)
-	t.Cleanup(func() {
-		cleanCtx, stopClean := cleanupContext(t)
-		defer stopClean()
-		_ = observer.Close(cleanCtx)
-	})
 	client, err := enqueue.NewInserter()
 	check(t, err)
 	store := func(cfg postgres.Config, trace *draftTrace) repository.Store {
