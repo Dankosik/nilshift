@@ -31,8 +31,8 @@ type server struct {
 	policy  *web.ActorPolicy[svc.Actor]
 }
 
-func (s server) ResendInvitation(w http.ResponseWriter, r *http.Request, id uuid.UUID, params api.ResendInvitationParams) {
-	httpcommand.RunNoBody(s.policy, w, r, params.IdempotencyKey, func(ctx context.Context, actor svc.Actor, key string) (svc.ResendAccepted, error) {
+func (s server) ResendInvitation(w http.ResponseWriter, r *http.Request, id uuid.UUID, _ api.ResendInvitationParams) {
+	httpcommand.RunNoBody(s.policy, w, r, func(ctx context.Context, actor svc.Actor, key string) (svc.ResendAccepted, error) {
 		rawID := r.PathValue("id")
 		if id == uuid.Nil() || id.String() != rawID {
 			return svc.ResendAccepted{}, web.StatusError(http.StatusBadRequest)

@@ -139,8 +139,8 @@ func (s *server) getReservation(w http.ResponseWriter, r *http.Request, member s
 	web.JSON(w, http.StatusOK, api.Reservation{ID: id.String(), Room: room})
 }
 
-func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, p api.CreateReservationParams) {
-	httpcommand.RunJSON(s.writes, w, r, p.IdempotencyKey, s.svc.MaxBytes, s.createReservation, writeCreated)
+func (s *server) CreateReservation(w http.ResponseWriter, r *http.Request, _ api.CreateReservationParams) {
+	httpcommand.RunJSON(s.writes, w, r, s.svc.MaxBytes, s.createReservation, writeCreated)
 }
 
 func (s *server) createReservation(ctx context.Context, member svc.Staff, key string, req api.CreateReservationJSONRequestBody) (string, error) {

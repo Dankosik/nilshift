@@ -46,7 +46,7 @@ func TestRunJSON(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 	next := func(w http.ResponseWriter, r *http.Request) {
-		httpcommand.RunJSON(&write, w, r, `"`+strings.ToUpper(key)+`"`, 64, op, success)
+		httpcommand.RunJSON(&write, w, r, 64, op, success)
 	}
 	for name, incomplete := range map[string]web.ActorPolicy[string]{
 		"missing_authorize": {Scopes: write.Scopes, Problem: write.Problem},
@@ -85,6 +85,7 @@ func TestRunJSON(t *testing.T) {
 	} {
 		data := strings.NewReader(`{"name":"item"}`)
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, data)
+		r.Header.Set("Idempotency-Key", `"`+strings.ToUpper(key)+`"`)
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
@@ -108,7 +109,7 @@ func TestBodylessCommand(t *testing.T) {
 	mux := http.NewServeMux()
 	if err := web.Protect(mux, nil, web.Routes{Register: func(handle web.RegisterRoute, _ web.BindingErrorHandler) {
 		handle("POST /action", "action", policy.Scopes, func(w http.ResponseWriter, r *http.Request) {
-			httpcommand.RunNoBody(&policy, w, r, r.Header.Get("Idempotency-Key"), func(_ context.Context, actor int, id string) (string, error) {
+			httpcommand.RunNoBody(&policy, w, r, func(_ context.Context, actor int, id string) (string, error) {
 				calls++
 				if actor != 9 || id != key {
 					t.Fatalf("actor=%d key=%q", actor, id)
@@ -127,15 +128,25 @@ func TestBodylessCommand(t *testing.T) {
 	}, Policies: map[string]web.RoutePolicy{"action": policy.Route()}}); err != nil {
 		t.Fatal(err)
 	}
-	quoted := "\"" + strings.ToUpper(key) + "\""
+	quoted := `"` + strings.ToUpper(key) + `"`
 	for _, tc := range []struct {
-		query, body, raw string
-		status           int
+		query, body string
+		keys        []string
+		status      int
 	}{
-		{"?", "", "", 400}, {"?", "", quoted, 400}, {"?q=x", "", quoted, 400}, {"", "{}", quoted, 400}, {"", "", key, 400}, {"", "", quoted, 403}, {"", "", quoted, 202},
+		{status: 400},
+		{keys: []string{key}, status: 400},
+		{keys: []string{quoted, `"40000000-0000-4000-8000-000000000001"`}, status: 400},
+		{query: "?", keys: []string{quoted}, status: 400},
+		{query: "?q=x", keys: []string{quoted}, status: 400},
+		{body: "{}", keys: []string{quoted}, status: 400},
+		{keys: []string{quoted}, status: 403},
+		{keys: []string{quoted}, status: 202},
 	} {
-		req := httptest.NewRequestWithContext(t.Context(), "POST", "/action"+tc.query, strings.NewReader(tc.body))
-		req.Header.Set("Idempotency-Key", tc.raw)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/action"+tc.query, strings.NewReader(tc.body))
+		for _, raw := range tc.keys {
+			req.Header.Add("Idempotency-Key", raw)
+		}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
 		if w.Code != tc.status {

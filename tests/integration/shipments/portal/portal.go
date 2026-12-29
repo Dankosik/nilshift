@@ -43,8 +43,8 @@ func routes(target *unary.Target[shipmentsv1.ShipmentServiceClient], maxBytes in
 	}}
 }
 
-func (s *server) CreateShipment(w http.ResponseWriter, r *http.Request, p api.CreateShipmentParams) {
-	httpcommand.RunJSON(s.writes, w, r, p.IdempotencyKey, s.maxBytes, s.create, writeCreated)
+func (s *server) CreateShipment(w http.ResponseWriter, r *http.Request, _ api.CreateShipmentParams) {
+	httpcommand.RunJSON(s.writes, w, r, s.maxBytes, s.create, writeCreated)
 }
 
 func (s *server) create(ctx context.Context, scopes []string, key string, req api.CreateShipmentJSONRequestBody) (*shipmentsv1.CreateShipmentResponse, error) {

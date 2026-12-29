@@ -35,8 +35,8 @@ type intent struct {
 	} `json:"file"`
 }
 
-func (s *server) CreateUpload(w http.ResponseWriter, r *http.Request, ticket api.Identifier, p api.CreateUploadParams) {
-	caller, key, ok := httpcommand.Begin(s.writes, w, r, p.IdempotencyKey)
+func (s *server) CreateUpload(w http.ResponseWriter, r *http.Request, ticket api.Identifier, _ api.CreateUploadParams) {
+	caller, key, ok := httpcommand.Begin(s.writes, w, r)
 	if !ok {
 		return
 	}
