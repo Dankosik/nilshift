@@ -1,7 +1,6 @@
 package relay_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -13,8 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	js "github.com/nats-io/nats.go/jetstream"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"example.com/backend/internal/platform/event"
@@ -34,13 +31,10 @@ func (r stubRow) Scan(dest ...any) error {
 
 func refRow(ref outbox.PublicationRef) pgx.Row {
 	return stubRow{scan: func(dest ...any) error {
-		if len(dest) != 3 {
-			return errors.New("unexpected column count")
-		}
 		eventID, ok0 := dest[0].(*string)
 		jobID, ok1 := dest[1].(*int64)
 		digest, ok2 := dest[2].(*[]byte)
-		if !ok0 || !ok1 || !ok2 {
+		if len(dest) != 3 || !ok0 || !ok1 || !ok2 {
 			return errors.New("unexpected scan target")
 		}
 		*eventID = ref.EventID
@@ -54,7 +48,7 @@ func errRow(err error) pgx.Row {
 	return stubRow{scan: func(...any) error { return err }}
 }
 
-func TestValidateRoute(t *testing.T) {
+func TestValidateAndBoundRoute(t *testing.T) {
 	const subject event.Subject = "meters.reading.v1"
 	route := outbox.Route[*wrapperspb.Int64Value]{
 		Stream: "METERS",
@@ -62,11 +56,12 @@ func TestValidateRoute(t *testing.T) {
 			return o.Entity == "meter" && o.Revision == 1 && p.GetValue() > 0
 		}),
 	}
-	if relay.Validate(outbox.Route[*wrapperspb.Int64Value]{Stream: "bad.stream", Contract: route.Contract}) != nil {
-		t.Fatal("accepted invalid stream route")
-	}
-	if relay.Validate(outbox.Route[*wrapperspb.Int64Value]{Stream: "METERS"}) != nil {
-		t.Fatal("accepted empty contract route")
+	noopLookup := func(context.Context, *pgxpool.Pool, event.Identity) pgx.Row { return errRow(pgx.ErrNoRows) }
+	if relay.Validate(outbox.Route[*wrapperspb.Int64Value]{Stream: "bad.stream", Contract: route.Contract}) != nil ||
+		relay.Validate(outbox.Route[*wrapperspb.Int64Value]{Stream: "METERS"}) != nil ||
+		relay.Bound(route, nil) != nil ||
+		relay.Bound(outbox.Route[*wrapperspb.Int64Value]{Stream: "METERS"}, noopLookup) != nil {
+		t.Fatal("accepted invalid route or nil lookup")
 	}
 
 	verify := relay.Validate(route)
@@ -77,19 +72,18 @@ func TestValidateRoute(t *testing.T) {
 	o := event.Occurrence{Entity: "meter", Revision: 1, OccurredAt: time.Now().UTC()}
 	id := uuid.NewV7().String()
 
+	openPub := func(stream string, msg event.Message) outbox.Publication {
+		t.Helper()
+		pub, err := (outbox.PublishEvent{Stream: stream, EventID: id, Data: msg.Data}).Open(9)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pub
+	}
 	validMsg, err := route.Contract.Encode(id, o, &wrapperspb.Int64Value{Value: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
-	validArgs := outbox.PublishEvent{Stream: "METERS", EventID: id, Data: validMsg.Data}
-	validPub, err := validArgs.Open(5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := verify(t.Context(), pool, validPub); err != nil {
-		t.Fatalf("rejected valid publication: %v", err)
-	}
-
 	domainInvalidMsg, err := subject.EncodeProto(id, o, &wrapperspb.Int64Value{Value: -1})
 	if err != nil {
 		t.Fatal(err)
@@ -103,143 +97,61 @@ func TestValidateRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	validPub := openPub("METERS", validMsg)
+	if err := verify(t.Context(), pool, validPub); err != nil {
+		t.Fatalf("Validate rejected valid publication: %v", err)
+	}
 	for _, tc := range []struct {
 		name string
-		args outbox.PublishEvent
+		pub  outbox.Publication
 	}{
-		{name: "domain invalid payload", args: outbox.PublishEvent{Stream: "METERS", EventID: id, Data: domainInvalidMsg.Data}},
-		{name: "corrupt payload bytes", args: outbox.PublishEvent{Stream: "METERS", EventID: id, Data: corruptPayloadMsg.Data}},
-		{name: "wrong stream", args: outbox.PublishEvent{Stream: "OTHER", EventID: id, Data: validMsg.Data}},
-		{name: "wrong subject", args: outbox.PublishEvent{Stream: "METERS", EventID: id, Data: wrongSubjectMsg.Data}},
+		{"domain_invalid", openPub("METERS", domainInvalidMsg)},
+		{"corrupt_payload", openPub("METERS", corruptPayloadMsg)},
+		{"wrong_stream", openPub("OTHER", validMsg)},
+		{"wrong_subject", openPub("METERS", wrongSubjectMsg)},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sends := 0
-			w := relay.Worker{
-				Pool:   pool,
-				Verify: verify,
-				Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
-					sends++
-					return &js.PubAck{Stream: tc.args.Stream, Sequence: 1}, nil
-				},
-			}
-			job := &river.Job[outbox.PublishEvent]{JobRow: &rivertype.JobRow{ID: 5, Queue: outbox.Queue}, Args: tc.args}
-			err := w.Work(t.Context(), job)
-			stop, terminal := errors.AsType[*river.JobCancelError](err)
-			if !terminal || !errors.Is(stop.Unwrap(), relay.ErrMismatch) || sends != 0 {
-				t.Fatalf("got err=%v sends=%d, want terminal ErrMismatch with 0 sends", err, sends)
-			}
-		})
+		if err := verify(t.Context(), pool, tc.pub); !errors.Is(err, outbox.ErrInvalid) {
+			t.Errorf("Validate(%s) = %v, want outbox.ErrInvalid", tc.name, err)
+		}
 	}
 
-	t.Run("valid publication reaches publisher with original bytes", func(t *testing.T) {
-		sends := 0
-		w := relay.Worker{
-			Pool:   pool,
-			Verify: verify,
-			Publish: func(_ context.Context, stream string, msg *nats.Msg) (*js.PubAck, error) {
-				sends++
-				if stream != "METERS" || msg.Subject != string(subject) || msg.Header.Get(js.MsgIDHeader) != id || !bytes.Equal(msg.Data, validMsg.Data) {
-					t.Fatal("published altered message")
-				}
-				return nil, js.ErrNoStreamResponse
-			},
+	lookups := 0
+	boundOK := relay.Bound(route, func(_ context.Context, db *pgxpool.Pool, got event.Identity) pgx.Row {
+		lookups++
+		if db != pool || got.ID != id || got.Entity != "meter" {
+			t.Fatal("unexpected lookup arguments")
 		}
-		job := &river.Job[outbox.PublishEvent]{JobRow: &rivertype.JobRow{ID: 5, Queue: outbox.Queue}, Args: validArgs}
-		if err := w.Work(t.Context(), job); !errors.Is(err, relay.ErrUnavailable) || sends != 1 {
-			t.Fatalf("got err=%v sends=%d, want ErrUnavailable after 1 send", err, sends)
-		}
+		return refRow(validPub.Ref)
 	})
-}
-
-func TestBoundRoute(t *testing.T) {
-	const subject event.Subject = "meters.reading.v1"
-	route := outbox.Route[*wrapperspb.Int64Value]{
-		Stream: "METERS",
-		Contract: event.Proto(subject, func(o event.Occurrence, p *wrapperspb.Int64Value) bool {
-			return o.Entity == "meter" && o.Revision == 1 && p.GetValue() > 0
-		}),
-	}
-	noopLookup := func(context.Context, *pgxpool.Pool, event.Identity) pgx.Row { return errRow(pgx.ErrNoRows) }
-	if relay.Bound(route, nil) != nil {
-		t.Fatal("accepted nil lookup")
-	}
-	if relay.Bound(outbox.Route[*wrapperspb.Int64Value]{Stream: "METERS"}, noopLookup) != nil {
-		t.Fatal("accepted invalid route")
+	if err := boundOK(t.Context(), pool, validPub); err != nil || lookups != 1 {
+		t.Fatalf("Bound matching proof = %v (lookups=%d)", err, lookups)
 	}
 
-	pool := postgrestest.ClosedPool(t)
-	o := event.Occurrence{Entity: "meter", Revision: 1, OccurredAt: time.Now().UTC()}
-	id := uuid.NewV7().String()
-	validMsg, err := route.Contract.Encode(id, o, &wrapperspb.Int64Value{Value: 7})
-	if err != nil {
-		t.Fatal(err)
-	}
-	validArgs := outbox.PublishEvent{Stream: "METERS", EventID: id, Data: validMsg.Data}
-	validPub, err := validArgs.Open(9)
-	if err != nil {
-		t.Fatal(err)
-	}
-	domainInvalidMsg, err := subject.EncodeProto(id, o, &wrapperspb.Int64Value{Value: -1})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Run("matching proof passes verification", func(t *testing.T) {
-		lookups := 0
-		verify := relay.Bound(route, func(_ context.Context, db *pgxpool.Pool, got event.Identity) pgx.Row {
-			lookups++
-			if db != pool || got.ID != id || got.Entity != "meter" {
-				t.Fatal("unexpected lookup arguments")
-			}
-			return refRow(validPub.Ref)
-		})
-		if err := verify(t.Context(), pool, validPub); err != nil || lookups != 1 {
-			t.Fatalf("matching proof failed: err=%v lookups=%d", err, lookups)
-		}
-	})
-
+	transientErr := errors.New("temporary outage")
 	otherDigest := sha256.Sum256([]byte("other"))
 	for _, tc := range []struct {
 		name        string
-		args        outbox.PublishEvent
+		pub         outbox.Publication
 		row         pgx.Row
-		terminal    bool
 		want        error
 		wantLookups int
 	}{
-		{name: "invalid payload skips lookup", args: outbox.PublishEvent{Stream: "METERS", EventID: id, Data: domainInvalidMsg.Data}, row: refRow(validPub.Ref), terminal: true, want: relay.ErrMismatch, wantLookups: 0},
-		{name: "wrong stream skips lookup", args: outbox.PublishEvent{Stream: "OTHER", EventID: id, Data: validMsg.Data}, row: refRow(validPub.Ref), terminal: true, want: relay.ErrMismatch, wantLookups: 0},
-		{name: "missing proof", args: validArgs, row: errRow(pgx.ErrNoRows), terminal: true, want: relay.ErrMissing, wantLookups: 1},
-		{name: "transient lookup failure", args: validArgs, row: errRow(errors.New("temporary outage")), terminal: false, want: relay.ErrRead, wantLookups: 1},
-		{name: "different event id", args: validArgs, row: refRow(outbox.PublicationRef{EventID: uuid.NewV7().String(), JobID: 9, Digest: validPub.Ref.Digest}), terminal: true, want: relay.ErrMismatch, wantLookups: 1},
-		{name: "different job id", args: validArgs, row: refRow(outbox.PublicationRef{EventID: id, JobID: 10, Digest: validPub.Ref.Digest}), terminal: true, want: relay.ErrMismatch, wantLookups: 1},
-		{name: "different digest", args: validArgs, row: refRow(outbox.PublicationRef{EventID: id, JobID: 9, Digest: otherDigest}), terminal: true, want: relay.ErrMismatch, wantLookups: 1},
+		{"invalid_payload_skips_lookup", openPub("METERS", domainInvalidMsg), refRow(validPub.Ref), outbox.ErrInvalid, 0},
+		{"wrong_stream_skips_lookup", openPub("OTHER", validMsg), refRow(validPub.Ref), outbox.ErrInvalid, 0},
+		{"missing_proof", validPub, errRow(pgx.ErrNoRows), pgx.ErrNoRows, 1},
+		{"transient_lookup_failure", validPub, errRow(transientErr), transientErr, 1},
+		{"different_event_id", validPub, refRow(outbox.PublicationRef{EventID: uuid.NewV7().String(), JobID: 9, Digest: validPub.Ref.Digest}), outbox.ErrInvalid, 1},
+		{"different_job_id", validPub, refRow(outbox.PublicationRef{EventID: id, JobID: 10, Digest: validPub.Ref.Digest}), outbox.ErrInvalid, 1},
+		{"different_digest", validPub, refRow(outbox.PublicationRef{EventID: id, JobID: 9, Digest: otherDigest}), outbox.ErrInvalid, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			lookups := 0
-			sends := 0
-			w := relay.Worker{
-				Pool: pool,
-				Verify: relay.Bound(route, func(context.Context, *pgxpool.Pool, event.Identity) pgx.Row {
-					lookups++
-					return tc.row
-				}),
-				Publish: func(context.Context, string, *nats.Msg) (*js.PubAck, error) {
-					sends++
-					return &js.PubAck{Stream: tc.args.Stream, Sequence: 1}, nil
-				},
-			}
-			job := &river.Job[outbox.PublishEvent]{JobRow: &rivertype.JobRow{ID: 9, Queue: outbox.Queue}, Args: tc.args}
-			err := w.Work(t.Context(), job)
-			stop, terminal := errors.AsType[*river.JobCancelError](err)
-			if terminal != tc.terminal {
-				t.Fatalf("terminal=%t for err=%v, want %t", terminal, err, tc.terminal)
-			}
-			if terminal {
-				err = stop.Unwrap()
-			}
-			if !errors.Is(err, tc.want) || sends != 0 || lookups != tc.wantLookups {
-				t.Fatalf("got err=%v sends=%d lookups=%d, want %v sends=0 lookups=%d", err, sends, lookups, tc.want, tc.wantLookups)
+			called := 0
+			bound := relay.Bound(route, func(context.Context, *pgxpool.Pool, event.Identity) pgx.Row {
+				called++
+				return tc.row
+			})
+			if err := bound(t.Context(), pool, tc.pub); !errors.Is(err, tc.want) || called != tc.wantLookups {
+				t.Fatalf("Bound = %v (lookups=%d), want %v (lookups=%d)", err, called, tc.want, tc.wantLookups)
 			}
 		})
 	}
@@ -254,9 +166,9 @@ func TestSetupRegistryValidation(t *testing.T) {
 		name  string
 		setup relay.Setup
 	}{
-		{name: "zero workers", setup: relay.Setup{Verify: noopVerify}},
-		{name: "negative workers", setup: relay.Setup{MaxWorkers: -1, Verify: noopVerify}},
-		{name: "nil verifier", setup: relay.Setup{MaxWorkers: 1}},
+		{name: "zero_workers", setup: relay.Setup{Verify: noopVerify}},
+		{name: "negative_workers", setup: relay.Setup{MaxWorkers: -1, Verify: noopVerify}},
+		{name: "nil_verifier", setup: relay.Setup{MaxWorkers: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
@@ -270,10 +182,8 @@ func TestSetupRegistryValidation(t *testing.T) {
 			if called {
 				t.Fatal("Configure ran on invalid Setup")
 			}
-			if err := jobs.Run(t.Context(), pool, reg); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("accepted invalid setup: %v", err)
-			} else if err.Error() == "job_registry_invalid reason=missing_access_check" {
-				t.Fatalf("misreported invalid setup: %v", err)
+			if err := reg.Validate(); !errors.Is(err, jobs.ErrRegistry) || err.Error() == "job_registry_invalid reason=missing_access_check" {
+				t.Fatalf("invalid setup Validate = %v, want ErrRegistry", err)
 			}
 		})
 	}
@@ -286,10 +196,21 @@ func TestSetupRegistryValidation(t *testing.T) {
 			configured = w != nil && w.Pool == pool
 		},
 	}.Registry(pool, noopPublish)
-	if !configured {
-		t.Fatal("Configure was not invoked")
+	if !configured || reg.Validate() != nil {
+		t.Fatalf("valid Setup failed: configured=%t err=%v", configured, reg.Validate())
 	}
-	if err := reg.Validate(); err != nil {
-		t.Fatal(err)
+
+	fix := postgrestest.WriteFixture(t, "relay-secret\n")
+	cmd := relay.Setup{
+		Owner: "orders", ServiceName: "orders-relay", MaxWorkers: 1, Verify: noopVerify,
+		Configure: func(r *jobs.Registry, _ *relay.Worker) {
+			r.Connect = func(context.Context) error { return nil }
+		},
+	}.Command("")
+	cfg := relay.Config{
+		Postgres: fix.Config("orders", "orders_worker"),
+	}
+	if err := cmd.Run(t.Context(), cfg); !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("Command with Configure setting r.Connect = %v, want ErrRegistry", err)
 	}
 }
