@@ -1,13 +1,8 @@
 package service
 
 import (
-	"context"
-	"errors"
-	"flag"
-	"io"
 	"math"
 	"net/netip"
-	"strings"
 	"time"
 
 	"example.com/backend/internal/platform/endpoint"
@@ -18,7 +13,7 @@ import (
 const (
 	minTimeoutMillis      = 100
 	maxLocalTimeoutMillis = 2000
-	shutdownReserve       = 2 * time.Second
+	shutdownReserveMillis = 2000
 	maxDurationMillis     = math.MaxInt64 / int64(time.Millisecond)
 )
 
@@ -26,51 +21,6 @@ var (
 	errServer = configerr.New("server")
 	errPeer   = configerr.New("peer")
 )
-
-func ParseConfigFlag(name, defaultFile string, args []string) (string, error) {
-	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	file := defaultFile
-	var count int
-	flags.Func("f", "configuration file", func(value string) error {
-		count++
-		file = value
-		return nil
-	})
-	if err := ParseFlags(flags, args); err != nil {
-		return "", err
-	}
-	if count > 1 {
-		return "", errConfigInput.Field("-f", configerr.Conflict)
-	}
-	if strings.TrimSpace(file) == "" {
-		return "", errConfigInput.Field("-f", configerr.Required)
-	}
-	return file, nil
-}
-
-func ParseFlags(flags *flag.FlagSet, args []string) error {
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errConfigInput.WithReason("invalid_flags")
-	}
-	return nil
-}
-
-func LocalStartupReason(err, listenErr error) string {
-	if errors.Is(err, listenErr) {
-		return "listen_failed"
-	}
-	if reason, ok := configerr.Diagnostic(err); ok {
-		return reason
-	}
-	if errors.Is(err, context.Canceled) {
-		return "startup_canceled"
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "startup_timeout"
-	}
-	return "startup or shutdown failed"
-}
 
 type LocalConfig struct {
 	Profile       string `yaml:"Profile"`
@@ -90,9 +40,11 @@ type Server struct {
 
 func (c LocalConfig) Server() Server {
 	return Server{
-		ListenOn: c.ListenOn, TimeoutMillis: c.TimeoutMillis,
-		MaxBytes: c.MaxBytes, MaxConcurrent: c.MaxConcurrent,
-		ShutdownWaitMillis: 4000,
+		ListenOn:           c.ListenOn,
+		TimeoutMillis:      c.TimeoutMillis,
+		MaxBytes:           c.MaxBytes,
+		MaxConcurrent:      c.MaxConcurrent,
+		ShutdownWaitMillis: maxLocalTimeoutMillis + shutdownReserveMillis,
 	}
 }
 
@@ -136,10 +88,10 @@ func (c Server) Validate() error {
 }
 
 func (c Server) validate() (netip.AddrPort, error) {
-	if c.ShutdownWaitMillis < shutdownReserve.Milliseconds() || c.ShutdownWaitMillis > maxDurationMillis {
+	if c.ShutdownWaitMillis < shutdownReserveMillis || c.ShutdownWaitMillis > maxDurationMillis {
 		return netip.AddrPort{}, errServer.Field("ShutdownWaitMillis", configerr.OutOfRange)
 	}
-	listen, err := c.Caller().validate(c.ShutdownWaitMillis-shutdownReserve.Milliseconds(), configerr.Conflict)
+	listen, err := c.Caller().validate(c.ShutdownWaitMillis-shutdownReserveMillis, configerr.Conflict)
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
@@ -194,7 +146,7 @@ func (p Peer) validateLocalTarget(listenOn string, timeoutMillis int64) error {
 }
 
 func (p Peer) ValidateCaller(c Caller) error {
-	listen, err := c.validate(maxDurationMillis-shutdownReserve.Milliseconds(), configerr.OutOfRange)
+	listen, err := c.validate(maxDurationMillis-shutdownReserveMillis, configerr.OutOfRange)
 	if err != nil {
 		return err
 	}

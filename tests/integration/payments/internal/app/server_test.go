@@ -190,10 +190,10 @@ func TestConfigRejectsTimeoutBelowWriteReserve(t *testing.T) {
 }
 
 func TestLoadConfigLoadsCheckedInYAML(t *testing.T) {
-	if _, err := service.ParseConfigFlag("payments-api", "", []string{"-f", "ignored.yaml", "-f", "../../cmd/api/api.yaml"}); !errors.Is(err, configerr.ErrInvalid) {
+	if _, err := service.LoadConfig[app.Config](t.Context(), "", []string{"-f", "ignored.yaml", "-f", "../../cmd/api/api.yaml"}); !errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("duplicate file flag returned %v", err)
 	}
-	c, err := service.Load[app.Config]("../../cmd/api/api.yaml")
+	c, err := service.LoadConfig[app.Config](t.Context(), "", []string{"-f", "../../cmd/api/api.yaml"})
 	if err != nil {
 		t.Fatalf("LoadConfig(api.yaml) failed: %v", err)
 	}

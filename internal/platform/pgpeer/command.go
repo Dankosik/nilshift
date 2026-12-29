@@ -3,7 +3,6 @@ package pgpeer
 import (
 	"context"
 	"errors"
-	"os"
 
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/postgres"
@@ -19,8 +18,8 @@ func Main(file string, opts Options, readinessCheck Check, register Register) {
 }
 
 func MainConfig[C any](file, name string, run func(context.Context, C) error) {
-	service.RunConfigured(name, file, run, func(err error) {
-		proc.ReportFailure(os.Stderr, name, err, Failure)
+	service.RunConfigured(name, file, run, func(err error) string {
+		return proc.FormatFailure(err, Failure)
 	})
 }
 

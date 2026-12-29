@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 )
 
 type StartupError struct{ Primary, Cleanup error }
@@ -49,12 +48,12 @@ func ShutdownCause(err, drainTimeout error) error {
 	return nil
 }
 
-func ReportFailure(w io.Writer, name string, err error, classify func(error) (phase, cause string)) {
+func FormatFailure(err error, classify func(error) (phase, cause string)) string {
 	phase, cause := classify(err)
 	cleanup := ""
 	if failure, ok := errors.AsType[*StartupError](err); ok {
 		_, secondary := classify(failure.Cleanup)
 		cleanup = " cleanup=" + secondary
 	}
-	_, _ = fmt.Fprintf(w, "%s phase=%s outcome=failed cause=%s%s\n", name, phase, cause, cleanup)
+	return fmt.Sprintf("phase=%s outcome=failed cause=%s%s", phase, cause, cleanup)
 }

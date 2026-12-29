@@ -66,7 +66,7 @@ func (c PruneCommand) Run(ctx context.Context, args []string) (err error) {
 	if err := c.Scope.validateScope(); err != nil {
 		return err
 	}
-	cfg, err := service.LoadConfig[pruneConfig](ctx, c.Owner+"-cleanup", "", args[1:])
+	cfg, err := service.LoadConfig[pruneConfig](ctx, "", args[1:])
 	if err != nil {
 		if errors.Is(err, configerr.ErrInvalid) {
 			return fmt.Errorf("%w: %w", ErrPruneConfig, err)

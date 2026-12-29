@@ -3,7 +3,6 @@ package pgapi
 import (
 	"context"
 	"errors"
-	"os"
 
 	"example.com/backend/internal/platform/internal/httpassembly"
 	"example.com/backend/internal/platform/postgres"
@@ -17,8 +16,8 @@ func Command[C any](owner string, run func(context.Context, C) error) {
 }
 
 func command[C any](owner, file string, run func(context.Context, C) error) {
-	service.RunConfigured(owner, file, run, func(err error) {
-		proc.ReportFailure(os.Stderr, owner, err, Failure)
+	service.RunConfigured(owner, file, run, func(err error) string {
+		return proc.FormatFailure(err, Failure)
 	})
 }
 

@@ -47,10 +47,10 @@ func TestLoadConfigDeadlineDuringValidation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 		defer cancel()
-		if got, err := LoadConfig[slowConfig](ctx, "api", file, nil); !errors.Is(err, context.DeadlineExceeded) || got.Limit != 0 {
+		if got, err := LoadConfig[slowConfig](ctx, file, nil); !errors.Is(err, context.DeadlineExceeded) || got.Limit != 0 {
 			t.Fatalf("expired load returned %+v, %v", got, err)
 		}
-		if got, err := LoadConfig[slowConfig](t.Context(), "api", file, nil); err != nil || got.Limit != 7 {
+		if got, err := LoadConfig[slowConfig](t.Context(), file, nil); err != nil || got.Limit != 7 {
 			t.Fatalf("live load returned %+v, %v", got, err)
 		}
 	})
@@ -540,7 +540,7 @@ func TestParseConfigFlag(t *testing.T) {
 		{"help_flag", "etc/app.yaml", []string{"-h"}, "", invalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ParseConfigFlag("sample", tc.defaultFile, tc.args)
+			got, err := parseConfigFlag(tc.defaultFile, tc.args)
 			if got != tc.want || (err == nil) != (tc.diagnostic == "") {
 				t.Fatalf("ParseConfigFlag(%q, %q) = (%q, %v), want (%q, %q)", tc.defaultFile, tc.args, got, err, tc.want, tc.diagnostic)
 			}

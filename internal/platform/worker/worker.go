@@ -298,8 +298,8 @@ func CommandLabel(serviceName, fallback string) string {
 	return strings.ReplaceAll(serviceName, "-", " ")
 }
 
-func LoadConfig[C any](ctx context.Context, serviceName, defaultFile string, args []string) (C, error) {
-	cfg, err := service.LoadConfig[C](ctx, serviceName, defaultFile, args)
+func LoadConfig[C any](ctx context.Context, defaultFile string, args []string) (C, error) {
+	cfg, err := service.LoadConfig[C](ctx, defaultFile, args)
 	return cfg, ConfigError(err)
 }
 

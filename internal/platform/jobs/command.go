@@ -76,7 +76,7 @@ func (c Command[C]) serve(ctx context.Context, args []string) error {
 	ctx = worker.WithStartupBudget(ctx, c.StartupTimeout)
 	startup, cancel := worker.StartupContext(ctx)
 	defer cancel()
-	cfg, err := worker.LoadConfig[C](startup, c.serviceName(), c.ConfigFile, args)
+	cfg, err := worker.LoadConfig[C](startup, c.ConfigFile, args)
 	if err != nil {
 		return err
 	}

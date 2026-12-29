@@ -34,7 +34,7 @@ func isolateTelemetry(t *testing.T) {
 }
 
 func TestLoadConfigRejectsWrongTypeAsAssembly(t *testing.T) {
-	cfg, err := worker.LoadConfig[*struct{}](t.Context(), "orders", "worker.yaml", nil)
+	cfg, err := worker.LoadConfig[*struct{}](t.Context(), "worker.yaml", nil)
 	if cfg != nil || !errors.Is(err, configerr.ErrAssembly) || errors.Is(err, configerr.ErrInvalid) {
 		t.Fatalf("invalid worker settings type: got %v, %v", cfg, err)
 	}
