@@ -1,6 +1,8 @@
 package receiver
 
 import (
+	"context"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/examples/invitations/internal/access"
@@ -9,6 +11,7 @@ import (
 	"example.com/backend/examples/invitations/jobs/webhooks/internal/api"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/internal/platform/webhook/resendhook"
 	"example.com/backend/internal/platform/webhook/resendpost"
 )
@@ -27,6 +30,9 @@ func Prepare(c Config, _ *proc.Scope) (bearerapi.Mount[Config], error) {
 	return func(pool *pgxpool.Pool, c Config, scope *proc.Scope) (bearerapi.API, error) {
 		checks, err := mailapi.Mount()(pool, c.MailConfig, scope)
 		if err != nil {
+			return bearerapi.API{}, err
+		}
+		if err := scope.Require(func(ctx context.Context) error { return schema.CheckAccess(ctx, pool) }); err != nil {
 			return bearerapi.API{}, err
 		}
 		checks.SignedPOST = subscription.SignedPOST(pool, api.ReceiveResendEventPattern, c.MaxBytes, access.Writes().Reserve())

@@ -34,7 +34,7 @@ Stop old runners, deploy compatible workers and reapply grants to revoke legacy 
 Supply the trusted source and UUIDs for the receipt, protected evidence and any conflict. Use a fresh operation UUID per review. After a lost or uncertain reply, replay the exact request and UUID under the same authorized database login. If it changed, reconcile first. Exclude provider payloads, recipient data, secrets and free text from requests and telemetry.
 
 * **Retry.** Await active work. Repair failure first. Revive exhausted or cancelled pending work or link one replacement for missing jobs. Repeating POST cannot restart them.
-* **Resume.** Release a reviewed block only after resolving each conflict separately. Preserve the signed projection.
+* **Resume.** Release a reviewed block only after resolving each conflict separately. Preserve the signed projection. If the prior job completed, follow the replacement job in the audit record. A late report from the prior worker must stay with the original job. The replacement gets the remaining attempts or one attempt if exhausted.
 * **Close.** Document justification for retiring work or resolving a late conflict. Preserve final facts. Compensate separately.
 
 Lock receipt and check authority, conflicts and job state. Audit and queue changes commit together. Audit proves only operator action. Workers verify bindings, provider evidence and facts. New disputes or holds can surface then. Closure skips verification without clearing disputes or holds. Maintain restrictions until receipt, job, fact and required publication are independently verified.

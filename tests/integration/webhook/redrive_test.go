@@ -199,6 +199,47 @@ func TestRedrive(t *testing.T) {
                   WHERE receipt_id=$1 AND resolved_at IS NULL) FROM app.webhook_events WHERE id=$1`, id)
 		})
 	}
+	t.Run("resume_completed", func(t *testing.T) {
+		for _, tc := range []struct{ limit, remaining int }{{3, 2}, {1, 1}} {
+			event := "evt_" + uuid.NewV7().String()
+			expect(t, s, request(ctx, s, strings.Replace(body, "evt_probe", event, 1)), 200, "")
+			var receipt string
+			var prior int64
+			check(t, db.admin.QueryRow(ctx, `UPDATE app.river_job j SET max_attempts=$2
+                FROM app.webhook_events e WHERE e.provider_event_id=$1 AND j.id=e.river_job_id
+                RETURNING e.id,j.id`, event, tc.limit).Scan(&receipt, &prior))
+			stop := db.run(t, func(ctx context.Context, job *river.Job[ingest.Args]) error {
+				if _, err := ingest.LoadForAttempt(ctx, db.worker, job); err != nil {
+					return err
+				}
+				return ingest.RunAttempt(ctx, db.worker, job, func(pgx.Tx) (ingest.Decision, error) {
+					if job.ID == prior {
+						return ingest.Blocked("review", ""), nil
+					}
+					return ingest.Completed("applied", ""), nil
+				})
+			})
+			pgtest.AwaitSQL(t, db.admin, 10*time.Second, 20*time.Millisecond,
+				"SELECT state='blocked' FROM app.webhook_events WHERE id=$1", receipt)
+			review := retry(receipt)
+			review.Action = ingest.Resume
+			for range 2 {
+				got, err := ingest.Redrive(ctx, operator, scope, review)
+				check(t, err)
+				if got != "replaced" {
+					t.Fatalf("completed job resumed in place: %s", got)
+				}
+			}
+			pgtest.AwaitSQL(t, db.admin, 10*time.Second, 20*time.Millisecond,
+				"SELECT state='completed' FROM app.webhook_events WHERE id=$1", receipt)
+			stop()
+			db.assert(t, `SELECT j.id<>$2 AND j.state='completed' AND j.max_attempts=$3
+                AND (SELECT state='completed' AND attempt=1 FROM app.river_job WHERE id=$2)
+                FROM app.webhook_events e JOIN app.river_job j ON j.id=e.river_job_id
+                JOIN app.webhook_actions a ON a.river_job_id=j.id WHERE a.operation_id=$1`,
+				review.OperationID, prior, tc.remaining)
+		}
+	})
 	t.Run("retention", func(t *testing.T) {
 		complete := strings.Replace(body, "evt_probe", "evt_replaced", 1)
 		pending := strings.Replace(body, "evt_probe", "evt_pending", 1)

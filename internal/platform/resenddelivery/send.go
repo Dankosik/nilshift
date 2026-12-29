@@ -117,8 +117,8 @@ func (t Tracker) authorize(ctx context.Context, tx pgx.Tx, prepared mailworker.P
 }
 
 func (t Tracker) recordResponseTx(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64, r mail.Receipt) error {
-	if r.Provider != resend.ProviderName || !resendhook.ValidEmailID(r.MessageID) {
-		return cancelPendingForSendConflictTx(ctx, tx, deliveryID)
+	if r.Provider != resend.ProviderName || !mail.ValidResendEmailID(r.MessageID) {
+		return cancelPendingForSendConflictTx(ctx, tx, deliveryID, jobID)
 	}
 	d, attempt, err := t.lockAttempt(ctx, tx, deliveryID, r.MessageID)
 	if err != nil {
@@ -130,14 +130,18 @@ func (t Tracker) recordResponseTx(ctx context.Context, tx pgx.Tx, deliveryID str
 			return err
 		}
 	}
-	return cancelPendingForSendConflictTx(ctx, tx, deliveryID)
+	return cancelPendingForSendConflictTx(ctx, tx, deliveryID, jobID)
 }
 
-func cancelPendingForSendConflictTx(ctx context.Context, tx pgx.Tx, deliveryID string) error {
+func cancelPendingForSendConflictTx(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64) error {
 	if err := hold(ctx, tx, deliveryID, reasonSendConflict); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries SET status='cancelled',last_error_code='`+reasonSendConflict+`',finalized_at=now()
-		WHERE delivery_id=$1 AND status='pending'`, deliveryID)
+	_, err := tx.Exec(ctx, `UPDATE app.mail_deliveries SET
+		attempt_count=attempt_count+1, river_job_id=$2,
+		status=CASE WHEN status='pending' THEN 'cancelled' ELSE status END,
+		last_error_code=CASE WHEN status='pending' THEN $3 ELSE last_error_code END,
+		finalized_at=CASE WHEN status='pending' THEN now() ELSE finalized_at END
+		WHERE delivery_id=$1`, deliveryID, jobID, reasonSendConflict)
 	return err
 }

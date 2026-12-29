@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/internal/platform/jobs/enqueue"
@@ -84,7 +85,7 @@ func (r Review) record(ctx context.Context, tx pgx.Tx, sourceID string) (string,
 	if !r.permitted(state) {
 		return "", ErrReview
 	}
-	missing, err := r.checkPriorJob(ctx, tx, jobID)
+	replacementAttempts, err := r.checkPriorJob(ctx, tx, jobID)
 	if err != nil {
 		return "", err
 	}
@@ -104,7 +105,7 @@ func (r Review) record(ctx context.Context, tx pgx.Tx, sourceID string) (string,
 			tag, err = tx.Exec(ctx, `UPDATE app.webhook_events SET state='completed', blocked_reason=NULL,
                 outcome='operator_closed', completed_at=clock_timestamp() WHERE id=$1`, r.ReceiptID)
 		} else {
-			decision, jobID, err = r.retryOrReplaceTx(ctx, tx, jobID, missing)
+			decision, jobID, err = r.retryOrReplaceTx(ctx, tx, jobID, replacementAttempts)
 			if err != nil {
 				return "", err
 			}
@@ -143,36 +144,37 @@ func (r Review) replay(ctx context.Context, db pgx.Tx) (string, error) {
 	return decision, nil
 }
 
-func (r Review) checkPriorJob(ctx context.Context, tx pgx.Tx, id int64) (missing bool, err error) {
+func (r Review) checkPriorJob(ctx context.Context, tx pgx.Tx, id int64) (replacementAttempts int, err error) {
 	var state rivertype.JobState
+	var remaining int
 	var matches bool
-	err = tx.QueryRow(ctx, `SELECT state,kind=$2 AND queue=$3 AND args=jsonb_build_object('receipt_id',$4::text)
-        FROM app.river_job WHERE id=$1 FOR UPDATE`, id, Kind, Queue, r.ReceiptID).Scan(&state, &matches)
+	err = tx.QueryRow(ctx, `SELECT state,max_attempts-attempt,kind=$2 AND queue=$3 AND args=jsonb_build_object('receipt_id',$4::text)
+        FROM app.river_job WHERE id=$1 FOR UPDATE`, id, Kind, Queue, r.ReceiptID).Scan(&state, &remaining, &matches)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var other bool
 		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.river_job WHERE kind=$1 AND args->>'receipt_id'=$2
             AND state NOT IN ('cancelled','discarded','completed'))`, Kind, r.ReceiptID).Scan(&other)
 		if other {
-			return false, ErrActive
+			return 0, ErrActive
 		}
-		return true, err
+		return enqueue.MaxAttempts, err
 	}
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	if !matches {
-		return false, ErrReview
+		return 0, ErrReview
 	}
 	switch state {
 	case rivertype.JobStateCancelled, rivertype.JobStateDiscarded:
-		return false, nil
+		return 0, nil
 	case rivertype.JobStateCompleted:
 		if r.Action == Retry {
-			return false, ErrReview
+			return 0, ErrReview
 		}
-		return false, nil
+		return max(1, remaining), nil
 	default:
-		return false, ErrActive
+		return 0, ErrActive
 	}
 }
 
@@ -197,13 +199,13 @@ func (r Review) resolve(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return open, err
 }
 
-func (r Review) retryOrReplaceTx(ctx context.Context, tx pgx.Tx, priorID int64, missing bool) (decision string, jobID int64, err error) {
+func (r Review) retryOrReplaceTx(ctx context.Context, tx pgx.Tx, priorID int64, replacementAttempts int) (decision string, jobID int64, err error) {
 	client, err := enqueue.NewInserter()
 	if err != nil {
 		return "", 0, err
 	}
-	if missing {
-		result, err := client.InsertTx(ctx, tx, Args{ReceiptID: r.ReceiptID}, nil)
+	if replacementAttempts > 0 {
+		result, err := client.InsertTx(ctx, tx, Args{ReceiptID: r.ReceiptID}, &river.InsertOpts{MaxAttempts: replacementAttempts})
 		if err != nil {
 			return "", 0, err
 		}
