@@ -65,14 +65,9 @@ func (runner Runner) RunManaged(ctx context.Context, opts worker.Options, assemb
 }
 
 func (runner Runner) runManaged(ctx context.Context, opts worker.Options, prepare func(context.Context, *proc.Scope) (Assemble, error)) error {
-	if opts.CheckAccess != nil {
-		check := opts.CheckAccess
+	if check := opts.CheckAccess; check != nil {
 		opts.CheckAccess = func(checkCtx context.Context, pool *pgxpool.Pool) error {
-			err := check(checkCtx, pool)
-			if err == nil {
-				return nil
-			}
-			return mapAccessError(err)
+			return mapAccessError(check(checkCtx, pool))
 		}
 	}
 	return worker.RunManaged(ctx, opts, func(startup context.Context, life *proc.Scope) (worker.Assemble, error) {
@@ -83,9 +78,7 @@ func (runner Runner) runManaged(ctx context.Context, opts worker.Options, prepar
 		if assemble == nil {
 			return nil, ErrRegistry
 		}
-		return func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
-			return runner.prepareRegistry(startup, pool, life, opts.CheckAccess, assemble)
-		}, nil
+		return runner.assembleWorker(assemble, opts.CheckAccess), nil
 	})
 }
 
@@ -96,21 +89,24 @@ func (runner Runner) RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemb
 	if pool == nil || assemble == nil {
 		return ErrRegistry
 	}
-	return worker.RunWithPool(ctx, pool, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
-		return runner.prepareRegistry(startup, pool, life, nil, assemble)
-	})
+	return worker.RunWithPool(ctx, pool, runner.assembleWorker(assemble, nil))
 }
 
-func (runner Runner) prepareRegistry(startup context.Context, pool *pgxpool.Pool, life *proc.Scope, check func(context.Context, *pgxpool.Pool) error, assemble Assemble) (worker.Launch, error) {
-	r, err := assemble(startup, pool, life)
-	if err != nil {
-		return nil, err
+func (runner Runner) assembleWorker(assemble Assemble, check func(context.Context, *pgxpool.Pool) error) worker.Assemble {
+	return func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
+		r, err := assemble(startup, pool, life)
+		if err != nil {
+			return nil, err
+		}
+		managed := runner
+		managed.Ready = func(ctx context.Context) bool {
+			if check != nil && check(ctx, pool) != nil {
+				return false
+			}
+			return life.CheckAccess(ctx) == nil && (runner.Ready == nil || runner.Ready(ctx))
+		}
+		return managed.prepare(startup, pool, r)
 	}
-	managed := runner
-	managed.Ready = func(ctx context.Context) bool {
-		return (check == nil || check(ctx, pool) == nil) && life.CheckAccess(ctx) == nil && (runner.Ready == nil || runner.Ready(ctx))
-	}
-	return managed.prepare(startup, pool, r)
 }
 
 func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Registry) (worker.Launch, error) {
@@ -143,12 +139,12 @@ func (runner Runner) prepare(startup context.Context, pool *pgxpool.Pool, r *Reg
 				return err
 			}
 		}
-		process.signal = signal
-		process.ready = func(probe context.Context) bool {
-			return r.access(probe, pool) == nil && (r.Ready == nil || r.Ready(probe)) &&
+		ready := func(probe context.Context) bool {
+			return r.access(probe, pool) == nil &&
+				(r.Ready == nil || r.Ready(probe)) &&
 				(runner.Ready == nil || runner.Ready(probe))
 		}
-		return process.serve(ctx, startup, started)
+		return process.serve(ctx, startup, started, signal, ready)
 	}, nil
 }
 
@@ -156,15 +152,13 @@ type riverProcess struct {
 	client     *river.Client[pgx.Tx]
 	pool       *pgxpool.Pool
 	totalDrain time.Duration
-	signal     *worker.Readiness
-	ready      func(context.Context) bool
 }
 
-func (p riverProcess) serve(ctx, startup context.Context, notify func()) error {
+func (p riverProcess) serve(ctx, startup context.Context, started func(), signal *worker.Readiness, ready func(context.Context) bool) error {
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
 	shutdown := func(pending <-chan error, cause error) error {
-		readinessDrained := p.signal.Close()
+		readinessDrained := signal.Close()
 		cancel()
 		return p.drain(pending, readinessDrained, cause)
 	}
@@ -178,7 +172,7 @@ func (p riverProcess) serve(ctx, startup context.Context, notify func()) error {
 	select {
 	case err := <-startResult:
 		if err != nil {
-			p.signal.Close()
+			signal.Close()
 			return startupError(startup, err)
 		}
 	case <-startup.Done():
@@ -187,10 +181,10 @@ func (p riverProcess) serve(ctx, startup context.Context, notify func()) error {
 	if err := startup.Err(); err != nil {
 		return shutdown(nil, err)
 	}
-	notify()
+	started()
 	stopped := p.client.Stopped()
-	p.signal.Start(func(probe context.Context) bool {
-		return running(stopped) && p.ready(probe) && running(stopped)
+	signal.Start(func(probe context.Context) bool {
+		return running(stopped) && ready(probe) && running(stopped)
 	})
 	select {
 	case <-stopped:

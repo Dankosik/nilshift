@@ -248,6 +248,17 @@ func TestCanceledPreparationKeepsFailureAndReleasesResources(t *testing.T) {
 	}
 }
 
+func TestDependencyInterruptionIsNotWorkerCancellation(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		err := worker.RunManaged(t.Context(), worker.Options{}, func(context.Context, *proc.Scope) (worker.Assemble, error) {
+			return nil, cause
+		})
+		if !errors.Is(err, worker.ErrStartup) || errors.Is(err, worker.ErrStartupTimeout) || errors.Is(err, cause) {
+			t.Errorf("dependency returned %v while startup was active, got %v", cause, err)
+		}
+	}
+}
+
 func TestStartupTimeoutKeepsPreparationFailure(t *testing.T) {
 	refused := postgres.ErrTarget
 	err := worker.RunManaged(t.Context(), worker.Options{StartupTimeout: time.Second}, func(context.Context, *proc.Scope) (worker.Assemble, error) {
@@ -309,6 +320,27 @@ func TestBorrowedPoolKeepsAssemblyFailureOnCancel(t *testing.T) {
 	})
 	if !errors.Is(err, refused) || !errors.Is(err, context.Canceled) || postgrestest.IsClosedPool(t.Context(), pool) {
 		t.Fatalf("borrowed pool startup = %v", err)
+	}
+}
+
+func TestStartupAccessPanicRefusesLaunchAndClosesResources(t *testing.T) {
+	pool := postgrestest.UnreachablePool(t)
+	var closed bool
+	err := worker.RunWithPool(t.Context(), pool, func(_ context.Context, _ *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
+		if err := life.OwnClose(func() { closed = true }); err != nil {
+			return nil, err
+		}
+		if err := life.Require(func(context.Context) error { panic("access check failed") }); err != nil {
+			return nil, err
+		}
+		return func(context.Context, func()) error {
+			t.Fatal("worker launched after access check panic")
+			return nil
+		}, nil
+	})
+	poolClosed := postgrestest.IsClosedPool(t.Context(), pool)
+	if !errors.Is(err, proc.ErrAssembly) || !closed || poolClosed {
+		t.Fatalf("startup = %v, resources closed = %t, borrowed pool closed = %t", err, closed, poolClosed)
 	}
 }
 
@@ -462,6 +494,9 @@ func TestManagedCleanupFailurePreservesLaunchPhase(t *testing.T) {
 			}
 			if !errors.Is(err, launchErr) || !errors.Is(err, closeErr) || !errors.Is(err, proc.ErrCleanup) {
 				t.Fatalf("expected launch and cleanup errors, got %v", err)
+			}
+			if errors.Is(err, worker.ErrStartupTimeout) {
+				t.Fatalf("launch failure reported as a startup timeout: %v", err)
 			}
 			failure, startup := errors.AsType[*proc.StartupError](err)
 			if startup == tc.started || startup && (!errors.Is(failure.Primary, launchErr) || !errors.Is(failure.Cleanup, closeErr)) {

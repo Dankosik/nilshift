@@ -26,6 +26,7 @@ import (
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/identitytest"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -649,6 +650,7 @@ func TestInvitationWinner(t *testing.T) {
 			check(t, err)
 			t.Cleanup(pool.Close)
 			other := site.mount(t, pool, site.team)
+			check(t, postgrestest.PrepareWriters(t.Context(), pool, 2))
 			logs := captureLogs(t)
 			k := `"` + uuid.New().String() + `"`
 			attempt := func(api *replica, body string) *http.Request {

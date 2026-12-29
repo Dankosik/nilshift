@@ -16,7 +16,7 @@ import (
 )
 
 func ConcurrentHTTPWrites(ctx context.Context, pool *pgxpool.Pool, control *pgx.Conn, table pgx.Identifier, handler http.Handler, requests ...*http.Request) ([]*httptest.ResponseRecorder, error) {
-	if err := prepareWriters(ctx, pool, len(requests)); err != nil {
+	if err := PrepareWriters(ctx, pool, len(requests)); err != nil {
 		return nil, err
 	}
 	replies := make([]*httptest.ResponseRecorder, len(requests))
@@ -31,7 +31,7 @@ func ConcurrentHTTPWrites(ctx context.Context, pool *pgxpool.Pool, control *pgx.
 	return replies, nil
 }
 
-func prepareWriters(ctx context.Context, pool *pgxpool.Pool, count int) error {
+func PrepareWriters(ctx context.Context, pool *pgxpool.Pool, count int) error {
 	if limit := pool.Stat().MaxConns(); count > int(limit) {
 		return fmt.Errorf("need %d writer connections, pool allows %d", count, limit)
 	}

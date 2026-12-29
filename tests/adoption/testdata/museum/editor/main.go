@@ -95,8 +95,8 @@ func (h *editor) Current(w http.ResponseWriter, r *http.Request, id, locale stri
 	web.JSON(w, http.StatusOK, title)
 }
 
-func (h *editor) Rename(w http.ResponseWriter, r *http.Request, id, locale string, p api.RenameParams) {
-	httpcommand.RunJSON(h.policy, w, r, p.IdempotencyKey, h.limit,
+func (h *editor) Rename(w http.ResponseWriter, r *http.Request, id, locale string, _ api.RenameParams) {
+	httpcommand.RunJSON(h.policy, w, r, h.limit,
 		func(ctx context.Context, actor identity.Access, key string, body api.Title) (saved, error) {
 			return h.rename(ctx, actor, key, intent{id, locale, body.Revision, body.Title})
 		}, func(w http.ResponseWriter, s saved) {

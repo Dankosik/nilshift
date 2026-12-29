@@ -43,7 +43,7 @@ func (SubjectToken) MarshalText() ([]byte, error) {
 func (t SubjectToken) Raw() string { return t.raw }
 
 func Caller(ctx context.Context) (Access, bool) {
-	subj, ok := ctx.Value(subjectKey{}).(SubjectToken)
+	subj, ok := SubjectTokenFromContext(ctx)
 	return subj.Access, ok
 }
 
@@ -165,32 +165,18 @@ func bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) htt
 			slog.LogAttrs(ctx, slog.LevelInfo, "bearer authentication", slog.String("outcome", auth.outcome))
 			trace.SpanFromContext(ctx).AddEvent("bearer authentication", trace.WithAttributes(attribute.String("outcome", auth.outcome)))
 			w.Header().Set("Cache-Control", "no-store")
-			if auth.status == http.StatusOK {
-				ctx = context.WithValue(ctx, subjectKey{}, auth.subject)
-				req := r.WithContext(ctx)
-				defer func() {
-					r.MultipartForm = req.MultipartForm
-					if r.Pattern == "" && req.Pattern != "" {
-						r.Pattern = req.Pattern
-					}
-				}()
-				next.ServeHTTP(w, req)
+			if auth.status != http.StatusOK {
+				auth.reject(w, r)
 				return
 			}
-			web.CloseUnread(w, r)
-			switch auth.status {
-			case http.StatusUnauthorized:
-				challenge := "Bearer"
-				if auth.invalidToken {
-					challenge = `Bearer error="invalid_token"`
+			req := r.WithContext(context.WithValue(ctx, subjectKey{}, auth.subject))
+			defer func() {
+				r.MultipartForm = req.MultipartForm
+				if r.Pattern == "" && req.Pattern != "" {
+					r.Pattern = req.Pattern
 				}
-				w.Header().Set("WWW-Authenticate", challenge)
-			case http.StatusServiceUnavailable:
-				RecordAuthSourceError(ctx, AuthSourceReason(auth.outcome))
-				web.DependencyUnavailable(w)
-				return
-			}
-			web.Problem(w, auth.status)
+			}()
+			next.ServeHTTP(w, req)
 		})
 	}, nil
 }
@@ -224,6 +210,23 @@ type bearerAuth struct {
 	subject      SubjectToken
 	outcome      string
 	status       int
+}
+
+func (auth bearerAuth) reject(w http.ResponseWriter, r *http.Request) {
+	web.CloseUnread(w, r)
+	switch auth.status {
+	case http.StatusUnauthorized:
+		challenge := "Bearer"
+		if auth.invalidToken {
+			challenge = `Bearer error="invalid_token"`
+		}
+		w.Header().Set("WWW-Authenticate", challenge)
+	case http.StatusServiceUnavailable:
+		RecordAuthSourceError(r.Context(), AuthSourceReason(auth.outcome))
+		web.DependencyUnavailable(w)
+		return
+	}
+	web.Problem(w, auth.status)
 }
 
 func authenticateBearer(r *http.Request, trust *Trust, profile Profile, scope string) (auth bearerAuth, respond bool) {

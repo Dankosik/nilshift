@@ -69,18 +69,36 @@ func (o ServerOptions) checkReader(ctx context.Context, pool *pgxpool.Pool) erro
 }
 
 func Run(ctx context.Context, c Config, opts Options, readinessCheck Check, register Register) error {
-	common := ServerOptions{Postgres: c.Postgres, Name: opts.Name, Open: postgres.NewPool, Preflight: opts.Preflight, Telemetry: c.Telemetry}
-	if view := opts.Database.view; strings.TrimSpace(view) != "" {
+	common := ServerOptions{
+		Name:      opts.Name,
+		Postgres:  c.Postgres,
+		Telemetry: c.Telemetry,
+		Preflight: opts.Preflight,
+	}
+	db := opts.Database
+	switch {
+	case strings.TrimSpace(db.view) != "":
 		common.Open = postgres.NewReaderPool
-		common.readerView = view
-	} else if opts.Database.writes == nil {
+		common.readerView = db.view
+	case db.writes != nil:
+		if err := db.writes.ValidateTimeout(c.RPC.Server.TimeoutMillis); err != nil {
+			return err
+		}
+		common.Open = postgres.NewPool
+	default:
 		return configerr.ErrAssembly
-	} else if err := opts.Database.writes.ValidateTimeout(c.RPC.Server.TimeoutMillis); err != nil {
-		return err
 	}
 	return RunServer(ctx, common, readinessCheck, register, func(_ *proc.Scope, mount func(*grpc.Server), serverOpts ...peer.ServerOption) (*peer.Server, error) {
 		return peerapi.Service(c.RPC, opts.Methods, mount, serverOpts...)
 	})
+}
+
+type process struct {
+	resources        *proc.Resources
+	pool             *pgxpool.Pool
+	tel              *telemetry.Handle
+	stopMetrics      func()
+	shutdownDeadline time.Time
 }
 
 func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, register Register, build BuildServer) error {
@@ -89,71 +107,75 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 	}
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	var (
-		pool             *pgxpool.Pool
-		tel              *telemetry.Handle
-		stopMetrics      func()
-		resources        *proc.Resources
-		server           *peer.Server
-		shutdownDeadline time.Time
-		err              error
-	)
-	mount := func(g *grpc.Server) { register(g, pool) }
+
+	var p process
+	mount := func(g *grpc.Server) { register(g, p.pool) }
 	ready := peer.WithReadiness(func(ctx context.Context) bool {
-		return resources.CheckAccess(ctx) == nil && opts.checkReader(ctx, pool) == nil && readinessCheck(ctx, pool) == nil
+		return p.resources.CheckAccess(ctx) == nil &&
+			opts.checkReader(ctx, p.pool) == nil &&
+			readinessCheck(ctx, p.pool) == nil
 	})
 	drain := peer.WithDrainSignal(func(end time.Time) {
-		shutdownDeadline = end
-		resources.Stop()
+		p.shutdownDeadline = end
+		p.resources.Stop()
 	})
-	resources, err = proc.Assemble(func(life *proc.Scope) error {
+
+	var server *peer.Server
+	var err error
+	p.resources, err = proc.Assemble(func(life *proc.Scope) error {
 		if err := startup.Err(); err != nil {
 			return err
 		}
-		var err error
-		server, err = build(life, mount, ready, drain)
-		if err != nil {
+		var buildErr error
+		server, buildErr = build(life, mount, ready, drain)
+		if buildErr != nil {
+			return buildErr
+		}
+		if err := p.open(startup, opts); err != nil {
 			return err
 		}
-		if opts.Telemetry != nil && opts.Telemetry.Enabled {
-			tel, err = telemetry.Start(startup, opts.Name, *opts.Telemetry)
-			if err != nil {
-				return err
-			}
-		}
-		pool, err = opts.Open(startup, opts.Name, opts.Postgres)
-		if err != nil {
-			return err
-		}
-		if pool == nil {
-			return configerr.ErrAssembly
-		}
-		if tel != nil {
-			stopMetrics = postgres.ObservePool(pool, poolRole(pool))
-		}
-		if err := opts.checkReader(startup, pool); err != nil {
-			return err
-		}
-		if opts.Preflight != nil {
-			if err := opts.Preflight(startup, pool); err != nil {
-				return err
-			}
-		}
-		return readinessCheck(startup, pool)
+		return readinessCheck(startup, p.pool)
 	})
 	if err == nil {
-		err = resources.CheckStartupAccess(startup)
+		err = p.resources.CheckStartupAccess(startup)
 	}
 	err = proc.CheckStartup(startup, err)
 	cancel()
+
 	if err == nil {
 		err = server.Serve(ctx)
 		if errors.Is(err, peer.ErrDrainTimeout) {
 			return err
 		}
 	}
-	release := cleanup(ctx, shutdownDeadline, resources, pool, tel, stopMetrics)
-	return proc.ServerResult(err, release, peer.ErrServe)
+	return proc.ServerResult(err, p.cleanup(ctx), peer.ErrServe)
+}
+
+func (p *process) open(ctx context.Context, opts ServerOptions) error {
+	var err error
+	if opts.Telemetry != nil && opts.Telemetry.Enabled {
+		p.tel, err = telemetry.Start(ctx, opts.Name, *opts.Telemetry)
+		if err != nil {
+			return err
+		}
+	}
+	p.pool, err = opts.Open(ctx, opts.Name, opts.Postgres)
+	if err != nil {
+		return err
+	}
+	if p.pool == nil {
+		return configerr.ErrAssembly
+	}
+	if p.tel != nil {
+		p.stopMetrics = postgres.ObservePool(p.pool, poolRole(p.pool))
+	}
+	if err := opts.checkReader(ctx, p.pool); err != nil {
+		return err
+	}
+	if opts.Preflight != nil {
+		return opts.Preflight(ctx, p.pool)
+	}
+	return nil
 }
 
 func poolRole(pool *pgxpool.Pool) string {
@@ -170,24 +192,24 @@ func poolRole(pool *pgxpool.Pool) string {
 	}
 }
 
-func cleanup(ctx context.Context, shutdownDeadline time.Time, resources *proc.Resources, pool *pgxpool.Pool, tel *telemetry.Handle, stopMetrics func()) error {
-	cleanup, done := proc.CleanupContext(ctx, shutdownDeadline, time.Second)
+func (p *process) cleanup(ctx context.Context) error {
+	cleanup, done := proc.CleanupContext(ctx, p.shutdownDeadline, time.Second)
 	defer done()
-	release := resources.Close(cleanup)
+	release := p.resources.Close(cleanup)
 	if !proc.CanReleaseDependencies(release) {
 		return release
 	}
 	end, _ := cleanup.Deadline()
-	if tel != nil {
-		if shutdownErr := tel.Shutdown(cleanup, time.Until(end)/2); shutdownErr != nil {
+	if p.tel != nil {
+		if shutdownErr := p.tel.Shutdown(cleanup, time.Until(end)/2); shutdownErr != nil {
 			slog.WarnContext(cleanup, "RPC shutdown", "phase", "telemetry_stopped", "outcome", "failed")
 		}
-		if stopMetrics != nil {
-			stopMetrics()
+		if p.stopMetrics != nil {
+			p.stopMetrics()
 		}
 	}
-	if pool != nil && (time.Until(end) <= 0 || postgres.ClosePool(cleanup, pool) != nil) {
-		slog.ErrorContext(ctx, "RPC shutdown", "phase", "postgres_close_timeout", "acquired", pool.Stat().AcquiredConns())
+	if p.pool != nil && (time.Until(end) <= 0 || postgres.ClosePool(cleanup, p.pool) != nil) {
+		slog.ErrorContext(ctx, "RPC shutdown", "phase", "postgres_close_timeout", "acquired", p.pool.Stat().AcquiredConns())
 		release = errors.Join(release, proc.ErrCleanupTimeout)
 	}
 	return release

@@ -1,6 +1,6 @@
 package web
 
 var (
-	ConfigureServerForTest   = configureServer
+	TransportServerForTest   = transportServer
 	WriteTestCertPairForTest = writeTestCertPair
 )

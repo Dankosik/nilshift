@@ -85,14 +85,12 @@ func (db Operation) Write[T any](op context.Context,
 		return zero, err
 	}
 	if lookup != nil {
-		defer conn.Release()
 		start := time.Now()
-		value, found, err := lookup(work, conn.Conn())
-		if err != nil || found {
-			conn.Release()
-			phase := "replay"
-			if !found {
-				phase = "lookup"
+		value, found, err := lookupForWrite(work, conn, lookup)
+		if found || err != nil {
+			phase := "lookup"
+			if found {
+				phase = "replay"
 			}
 			if err := db.Observe(work, phase, start, err); err != nil {
 				return zero, err
@@ -101,6 +99,24 @@ func (db Operation) Write[T any](op context.Context,
 		}
 	}
 	return write(op, work, conn, connectionWriteOptions(conn), db.Observer, save)
+}
+
+func lookupForWrite[T any](ctx context.Context, conn *pgxpool.Conn,
+	lookup func(context.Context, *pgx.Conn) (T, bool, error),
+) (T, bool, error) {
+	miss := false
+	defer func() {
+		if !miss {
+			conn.Release()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		var zero T
+		return zero, false, err
+	}
+	value, found, err := lookup(ctx, conn.Conn())
+	miss = !found && err == nil
+	return value, found, err
 }
 
 var defaultWriteOptions = writeOptions(defaultWriteLockTimeoutMs, defaultWriteStatementMs)
@@ -120,7 +136,6 @@ func write[T any](op, work context.Context, conn writeConn,
 	save func(context.Context, pgx.Tx) (T, bool, error),
 ) (result T, err error) {
 	var tx pgx.Tx
-	var committed bool
 	phase, start := "begin", time.Now()
 	defer func() {
 		phaseElapsed := time.Since(start)
@@ -128,24 +143,16 @@ func write[T any](op, work context.Context, conn writeConn,
 		if phase == commitPhase || work.Err() == nil {
 			ctx = context.WithoutCancel(op)
 		}
-		var cleanup error
-		var rollbackElapsed time.Duration
-		rollback := tx != nil && !committed
-		if rollback {
-			rollbackStart := time.Now()
-			cleanup = Rollback(op, tx)
-			rollbackElapsed = time.Since(rollbackStart)
-		}
-		conn.Release()
-		if committed || (err != nil && phase == commitPhase) {
+		rollbackElapsed, rollbackErr := releaseWrite(op, conn, tx)
+		if phase == commitPhase {
 			_, outcome, cause := TechnicalOutcome(ctx, err)
 			obs.emit(ctx, commitPhase, phaseElapsed, outcome, cause)
 		} else if err != nil {
 			err = obs.observe(ctx, phase, phaseElapsed, err)
 		}
-		if rollback && !errors.Is(cleanup, pgx.ErrTxClosed) {
+		if tx != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
 			ctx := context.WithoutCancel(op)
-			_, outcome, cause := TechnicalOutcome(ctx, cleanup)
+			_, outcome, cause := TechnicalOutcome(ctx, rollbackErr)
 			obs.emit(ctx, "rollback", rollbackElapsed, outcome, cause)
 		}
 	}()
@@ -169,23 +176,33 @@ func write[T any](op, work context.Context, conn writeConn,
 	if err := work.Err(); err != nil {
 		return result, err
 	}
-	phase, start = commitPhase, time.Now()
-	if err := Commit(op, tx); err != nil {
+	start = time.Now()
+	err = Commit(op, tx)
+	phase = commitPhase
+	if err != nil {
 		return result, err
 	}
-	committed = true
+	tx = nil
 	return value, nil
+}
+
+func releaseWrite(ctx context.Context, conn writeConn, tx pgx.Tx) (time.Duration, error) {
+	defer conn.Release()
+	if tx == nil {
+		return 0, nil
+	}
+	start := time.Now()
+	err := Rollback(ctx, tx)
+	return time.Since(start), err
 }
 
 func Transact(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) error {
 	if pool == nil {
 		return ErrTarget
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	return transact(ctx, tx, work)
+	return pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		return transact(ctx, conn, pgx.TxOptions{}, work)
+	})
 }
 
 func TransactWithWriteTimeouts(ctx context.Context, pool *pgxpool.Pool, work func(pgx.Tx) error) error {
@@ -193,15 +210,15 @@ func TransactWithWriteTimeouts(ctx context.Context, pool *pgxpool.Pool, work fun
 		return ErrTarget
 	}
 	return pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
-		tx, err := conn.BeginTx(ctx, connectionWriteOptions(conn))
-		if err != nil {
-			return err
-		}
-		return transact(ctx, tx, work)
+		return transact(ctx, conn, connectionWriteOptions(conn), work)
 	})
 }
 
-func transact(ctx context.Context, tx pgx.Tx, work func(pgx.Tx) error) error {
+func transact(ctx context.Context, conn *pgxpool.Conn, opts pgx.TxOptions, work func(pgx.Tx) error) error {
+	tx, err := conn.BeginTx(ctx, opts)
+	if err != nil {
+		return err
+	}
 	defer func() { _ = Rollback(ctx, tx) }()
 	if err := work(tx); err != nil {
 		return err
@@ -226,7 +243,7 @@ func commit(ctx context.Context, tx pgx.Tx) error {
 	if errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err) {
 		return commitError{outcome: ErrCommitAborted, cause: err}
 	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil &&
+	if pg, _ := errors.AsType[*pgconn.PgError](err); pg != nil &&
 		(pg.Code == pgerrcode.SerializationFailure || pg.Code == pgerrcode.DeadlockDetected || pgerrcode.IsIntegrityConstraintViolation(pg.Code)) {
 		return commitError{outcome: ErrCommitAborted, cause: err}
 	}

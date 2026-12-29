@@ -27,26 +27,29 @@ func RunLocal(ctx context.Context, cfg *service.LocalConfig, run func(context.Co
 	if cfg == nil {
 		return run(ctx, nil)
 	}
-	if err := cfg.Validate(); err != nil {
+	local := *cfg
+	if err := local.Validate(); err != nil {
 		return worker.ConfigError(err)
 	}
+	serverConfig := web.LocalServer(local)
 	life, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	var done <-chan error
-	err := run(life, func(startup context.Context, ready func(context.Context) bool) error {
+	bind := func(startup context.Context, ready func(context.Context) bool) error {
 		if ready == nil || done != nil {
 			return configerr.ErrAssembly
 		}
-		server, err := web.New(web.LocalServer(*cfg), http.NotFoundHandler(), web.WithReady(ready))
+		server, err := web.New(serverConfig, http.NotFoundHandler(), web.WithReady(ready))
 		if err != nil {
 			return worker.ConfigError(err)
 		}
 		_, done, err = server.Start(life, startup, stop)
 		return err
-	})
-	stop(nil)
-	if done != nil {
-		err = errors.Join(err, <-done)
 	}
-	return err
+	err := run(life, bind)
+	if done == nil {
+		return err
+	}
+	stop(nil)
+	return errors.Join(err, <-done)
 }

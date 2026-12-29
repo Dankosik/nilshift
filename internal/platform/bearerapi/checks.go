@@ -17,11 +17,11 @@ type API struct {
 	SignedPOST func(context.Context) (pattern string, handler http.Handler, err error)
 }
 
-func (c API) protect(ctx context.Context, bearer func(http.Handler) http.Handler) (func(http.Handler) http.Handler, error) {
-	if c.SignedPOST == nil {
+func (api API) withSignedPOST(ctx context.Context, bearer func(http.Handler) http.Handler) (func(http.Handler) http.Handler, error) {
+	if api.SignedPOST == nil {
 		return bearer, nil
 	}
-	pattern, signed, err := c.SignedPOST(ctx)
+	pattern, signed, err := api.SignedPOST(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -32,8 +32,8 @@ func (c API) protect(ctx context.Context, bearer func(http.Handler) http.Handler
 	}
 	notices := http.NewServeMux()
 	notices.Handle(pattern, signed)
-	return func(api http.Handler) http.Handler {
-		protected := bearer(api)
+	return func(next http.Handler) http.Handler {
+		protected := bearer(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == target && r.URL.EscapedPath() == target {
 				notices.ServeHTTP(w, r)

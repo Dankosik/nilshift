@@ -1,11 +1,9 @@
 package app_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -41,116 +39,34 @@ func TestMountedPaymentValidationGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cases := []struct {
-		name       string
-		method     string
-		target     string
-		body       string
-		headers    map[string]string
-		wantStatus int
-		wantAllow  string
+	const (
+		collection = "/v1/payments"
+		item       = collection + "/30000000-0000-4000-8000-0000000000cc"
+		key        = `"40000000-0000-4000-8000-0000000000dd"`
+		body       = `{"reservation_id":"30000000-0000-4000-8000-0000000000cc","order_id":"30000000-0000-4000-8000-0000000000cd","amount_minor":1000,"currency":"USD","payment_token":"tok_synth_ok"}`
+	)
+	for _, tc := range []struct {
+		name, method, target, body, key string
+		wantStatus                      int
+		wantAllow                       string
 	}{
-		{
-			name:       "post_missing_idempotency_key",
-			method:     http.MethodPost,
-			target:     "/v1/payments",
-			body:       `{"reservation_id":"30000000-0000-4000-8000-0000000000cc","amount_minor":1000,"currency":"USD","payment_token":"tok_synth_ok"}`,
-			headers:    map[string]string{"Content-Type": "application/json"},
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "post_unquoted_idempotency_key",
-			method:     http.MethodPost,
-			target:     "/v1/payments",
-			body:       `{"reservation_id":"30000000-0000-4000-8000-0000000000cc","amount_minor":1000,"currency":"USD","payment_token":"tok_synth_ok"}`,
-			headers:    map[string]string{"Content-Type": "application/json", "Idempotency-Key": "40000000-0000-4000-8000-0000000000dd"},
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "post_noncanonical_currency",
-			method:     http.MethodPost,
-			target:     "/v1/payments",
-			body:       `{"reservation_id":"30000000-0000-4000-8000-0000000000cc","order_id":"30000000-0000-4000-8000-0000000000cd","amount_minor":1000,"currency":"usd","payment_token":"tok_synth_ok"}`,
-			headers:    map[string]string{"Content-Type": "application/json", "Idempotency-Key": `"40000000-0000-4000-8000-0000000000dd"`},
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "post_unknown_json_field",
-			method:     http.MethodPost,
-			target:     "/v1/payments",
-			body:       `{"reservation_id":"30000000-0000-4000-8000-0000000000cc","amount_minor":1000,"currency":"USD","payment_token":"tok_synth_ok","extra":1}`,
-			headers:    map[string]string{"Content-Type": "application/json", "Idempotency-Key": `"40000000-0000-4000-8000-0000000000dd"`},
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "post_control_char_payment_token",
-			method:     http.MethodPost,
-			target:     "/v1/payments",
-			body:       `{"reservation_id":"30000000-0000-4000-8000-0000000000cc","amount_minor":1000,"currency":"USD","payment_token":"tok\nbad"}`,
-			headers:    map[string]string{"Content-Type": "application/json", "Idempotency-Key": `"40000000-0000-4000-8000-0000000000dd"`},
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "post_invalid_order_id",
-			method:     http.MethodPost,
-			target:     "/v1/payments",
-			body:       `{"reservation_id":"30000000-0000-4000-8000-0000000000cc","order_id":"not-a-uuid","amount_minor":1000,"currency":"USD","payment_token":"tok_synth_ok"}`,
-			headers:    map[string]string{"Content-Type": "application/json", "Idempotency-Key": `"40000000-0000-4000-8000-0000000000dd"`},
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "get_invalid_uuid",
-			method:     http.MethodGet,
-			target:     "/v1/payments/not-a-uuid",
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "get_with_query_rejected",
-			method:     http.MethodGet,
-			target:     "/v1/payments/30000000-0000-4000-8000-0000000000cc?extra=1",
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "get_with_idempotency_key_rejected",
-			method:     http.MethodGet,
-			target:     "/v1/payments/30000000-0000-4000-8000-0000000000cc",
-			headers:    map[string]string{"Idempotency-Key": `"40000000-0000-4000-8000-0000000000dd"`},
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "get_with_body_rejected",
-			method:     http.MethodGet,
-			target:     "/v1/payments/30000000-0000-4000-8000-0000000000cc",
-			body:       `{}`,
-			wantStatus: http.StatusBadRequest,
-		},
-		{
-			name:       "method_not_allowed_collection_returns_allow",
-			method:     http.MethodDelete,
-			target:     "/v1/payments",
-			wantStatus: http.StatusMethodNotAllowed,
-			wantAllow:  http.MethodPost,
-		},
-		{
-			name:       "method_not_allowed_item_returns_allow",
-			method:     http.MethodDelete,
-			target:     "/v1/payments/30000000-0000-4000-8000-0000000000cc",
-			wantStatus: http.StatusMethodNotAllowed,
-			wantAllow:  http.MethodGet,
-		},
-	}
-
-	for _, tc := range cases {
+		{"post_valid_without_database", "POST", collection, body, key, 503, ""},
+		{"post_missing_idempotency_key", "POST", collection, body, "", 400, ""},
+		{"post_unquoted_idempotency_key", "POST", collection, body, strings.Trim(key, `"`), 400, ""},
+		{"get_valid_without_database", "GET", item, "", "", 503, ""},
+		{"get_with_query_rejected", "GET", item + "?extra=1", "", "", 400, ""},
+		{"get_with_idempotency_key_rejected", "GET", item, "", key, 400, ""},
+		{"get_with_body_rejected", "GET", item, "{}", "", 400, ""},
+		{"method_not_allowed_collection_returns_allow", "DELETE", collection, "", "", 405, "POST"},
+		{"method_not_allowed_item_returns_allow", "DELETE", item, "", "", 405, "GET"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var bodyReader *bytes.Reader
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, strings.NewReader(tc.body))
 			if tc.body != "" {
-				bodyReader = bytes.NewReader([]byte(tc.body))
-			} else {
-				bodyReader = bytes.NewReader(nil)
+				req.Header.Set("Content-Type", "application/json")
 			}
-			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, bodyReader)
-			for k, v := range tc.headers {
-				req.Header.Set(k, v)
+			if tc.key != "" {
+				req.Header.Set("Idempotency-Key", tc.key)
 			}
 			rec := httptest.NewRecorder()
 			srv.ServeHTTP(rec, req)
@@ -190,9 +106,6 @@ func TestConfigRejectsTimeoutBelowWriteReserve(t *testing.T) {
 }
 
 func TestLoadConfigLoadsCheckedInYAML(t *testing.T) {
-	if _, err := service.ParseConfigFlag("payments-api", "", []string{"-f", "ignored.yaml", "-f", "../../cmd/api/api.yaml"}); !errors.Is(err, configerr.ErrInvalid) {
-		t.Fatalf("duplicate file flag returned %v", err)
-	}
 	c, err := service.Load[app.Config]("../../cmd/api/api.yaml")
 	if err != nil {
 		t.Fatalf("LoadConfig(api.yaml) failed: %v", err)

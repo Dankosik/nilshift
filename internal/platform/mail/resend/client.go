@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -130,14 +128,6 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 	if (msg.From != "" && mail.ParseSender(msg.From) == nil) || (msg.ReplyTo != "" && mail.ParseSender(msg.ReplyTo) == nil) {
 		return mail.Receipt{}, mail.ErrPermanent
 	}
-	tags := []resendapi.Tag{{Name: mail.DeliveryIDTag, Value: msg.DeliveryID}}
-	if msg.TemplateName != "" {
-		tpl := msg.TemplateName
-		if msg.TemplateVersion > 0 {
-			tpl = fmt.Sprintf("%s_v%d", msg.TemplateName, msg.TemplateVersion)
-		}
-		tags = append(tags, resendapi.Tag{Name: "template", Value: tpl})
-	}
 	msg = c.ApplySenderDefaults(msg)
 	params := &resendapi.SendEmailRequest{
 		From:    msg.From,
@@ -147,7 +137,7 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 		Text:    msg.Text,
 		Html:    msg.HTML,
 		Headers: map[string]string{mail.EntityRefHeader: msg.DeliveryID},
-		Tags:    tags,
+		Tags:    messageTags(msg),
 	}
 	started := time.Now()
 	sent, err := c.sdk.Emails.SendWithOptions(ctx, params, &resendapi.SendEmailOptions{IdempotencyKey: msg.DeliveryID})
@@ -160,28 +150,24 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 	return mail.Receipt{Provider: ProviderName, MessageID: sent.Id}, nil
 }
 
+func messageTags(msg mail.Message) []resendapi.Tag {
+	tags := []resendapi.Tag{{Name: mail.DeliveryIDTag, Value: msg.DeliveryID}}
+	if msg.TemplateName == "" {
+		return tags
+	}
+	name := msg.TemplateName
+	if msg.TemplateVersion > 0 {
+		name = fmt.Sprintf("%s_v%d", name, msg.TemplateVersion)
+	}
+	return append(tags, resendapi.Tag{Name: "template", Value: name})
+}
+
 func classifyError(ctx context.Context, err error, started time.Time) error {
 	if rl, ok := errors.AsType[*resendapi.RateLimitError](err); ok {
 		return providerLimit(ctx, rl, started)
 	}
 	if apiErr, ok := errors.AsType[*resendapi.ResendError](err); ok {
-		if apiErr.StatusCode == http.StatusConflict {
-			switch apiErr.Name {
-			case "concurrent_idempotent_requests":
-				return mail.ErrInProgress
-			case "invalid_idempotent_request":
-				return mail.ErrPermanent
-			default:
-				return mail.ErrRetryable
-			}
-		}
-		if apiErr.StatusCode == http.StatusRequestTimeout {
-			return mail.ErrRetryable
-		}
-		if apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError {
-			return mail.ErrPermanent
-		}
-		return mail.ErrRetryable
+		return classifyAPIError(apiErr)
 	}
 	if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
 		return context.Canceled
@@ -189,20 +175,21 @@ func classifyError(ctx context.Context, err error, started time.Time) error {
 	return mail.ErrRetryable
 }
 
-func parseRetryAfter(raw string) time.Duration {
-	raw = strings.Trim(raw, " \t")
-	if raw == "" {
-		return 0
-	}
-	if strings.Trim(raw, "0123456789") == "" {
-		secs, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil || secs > math.MaxInt64/uint64(time.Second) {
-			return math.MaxInt64
+func classifyAPIError(err *resendapi.ResendError) error {
+	switch err.StatusCode {
+	case http.StatusConflict:
+		switch err.Name {
+		case "concurrent_idempotent_requests":
+			return mail.ErrInProgress
+		case "invalid_idempotent_request":
+			return mail.ErrPermanent
 		}
-		return time.Duration(secs) * time.Second
+	case http.StatusRequestTimeout:
+		return mail.ErrRetryable
+	default:
+		if err.StatusCode >= http.StatusBadRequest && err.StatusCode < http.StatusInternalServerError {
+			return mail.ErrPermanent
+		}
 	}
-	if when, err := http.ParseTime(raw); err == nil {
-		return max(0, time.Until(when))
-	}
-	return 0
+	return mail.ErrRetryable
 }

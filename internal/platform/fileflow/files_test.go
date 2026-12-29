@@ -183,14 +183,9 @@ func TestReadAfterAccessChange(t *testing.T) {
 	}
 }
 
-func TestUploadDecision(t *testing.T) {
-	if bind, err := (fileflow.Observation{}).ShouldBind(fileflow.Target{}); bind || !errors.Is(err, fileflow.ErrBindingChanged) {
-		t.Fatalf("zero observation: bind=%v err=%v", bind, err)
-	}
-	var storageCalls atomic.Int32
-	files := attach(t, func(w http.ResponseWriter, _ *http.Request) {
-		storageCalls.Add(1)
-		w.WriteHeader(http.StatusOK)
+func TestUploadValidation(t *testing.T) {
+	files := attach(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("invalid upload reached storage")
 	})
 	obj := s3store.Object{Key: "acts/key-canary", Size: 3, SHA256: sha256.Sum256([]byte("abc"))}
 	loadOK := func(context.Context, string, string) (fileflow.Target, error) {
@@ -230,45 +225,57 @@ func TestUploadDecision(t *testing.T) {
 		req.Header.Set("Content-Type", "application/octet-stream")
 		w := httptest.NewRecorder()
 		upload(w, req, "owner", "a")
-		if !errors.Is(gotErr, fileflow.ErrStorage) || !errors.Is(gotErr, s3store.ErrInvalid) || w.Code != http.StatusServiceUnavailable || storageCalls.Load() != 0 {
-			t.Fatalf("invalid target %+v: err=%v code=%d calls=%d", invalid, gotErr, w.Code, storageCalls.Load())
+		if !errors.Is(gotErr, fileflow.ErrStorage) || !errors.Is(gotErr, s3store.ErrInvalid) || w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("invalid target %+v: err=%v code=%d", invalid, gotErr, w.Code)
 		}
 	}
+}
+
+func TestUploadDecision(t *testing.T) {
+	if bind, err := (fileflow.Observation{}).ShouldBind(fileflow.Target{}); bind || !errors.Is(err, fileflow.ErrBindingChanged) {
+		t.Fatalf("zero observation: bind=%v err=%v", bind, err)
+	}
+	var puts atomic.Int32
+	files := attach(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			t.Errorf("unexpected storage method %s", r.Method)
+		}
+		puts.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	obj := s3store.Object{Key: "acts/key-canary", Size: 3, SHA256: sha256.Sum256([]byte("abc"))}
+	pending := fileflow.Target{Object: obj}
+	accepted := fileflow.Target{Object: obj, AlreadyAccepted: true}
+	otherKey, otherSize, otherDigest := accepted, pending, accepted
+	otherKey.Key = "acts/other"
+	otherSize.Size++
+	otherDigest.SHA256[0]++
 	for _, tc := range []struct {
-		name                    string
-		accepted, current, bind bool
-		code                    int
+		name            string
+		target, current fileflow.Target
+		body            string
+		puts            int32
+		bind            bool
+		code            int
 	}{
-		{"fresh", false, false, true, 204},
-		{"concurrent", false, true, false, 204},
-		{"replay", true, true, false, 204},
-		{"lost acceptance", true, false, false, 409},
-		{"changed key", true, true, false, 409},
-		{"changed size", false, false, false, 409},
-		{"changed digest", false, true, false, 409},
-		{"mismatch", false, false, false, 422},
+		{"fresh", pending, pending, "abc", 1, true, 204},
+		{"concurrent", pending, accepted, "abc", 1, false, 204},
+		{"replay", accepted, accepted, "abc", 0, false, 204},
+		{"lost acceptance", accepted, pending, "abc", 0, false, 409},
+		{"changed key", accepted, otherKey, "abc", 0, false, 409},
+		{"changed size", pending, otherSize, "abc", 1, false, 409},
+		{"changed digest", pending, otherDigest, "abc", 1, false, 409},
+		{"mismatch", pending, pending, "xyz", 0, false, 422},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			target := fileflow.Target{Object: obj, AlreadyAccepted: tc.accepted}
-			current := fileflow.Target{Object: obj, AlreadyAccepted: tc.current}
-			body := "abc"
-			switch tc.name {
-			case "changed key":
-				current.Key = "acts/other"
-			case "changed size":
-				current.Size++
-			case "changed digest":
-				current.SHA256[0]++
-			case "mismatch":
-				body = "xyz"
-			}
+			before := puts.Load()
 			var checked, bind bool
 			upload := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
-				return target, nil
+				return tc.target, nil
 			}, func(_ context.Context, _, _ string, seen fileflow.Observation) error {
 				var log strings.Builder
-				slog.New(slog.NewJSONHandler(&log, nil)).Info("upload", "target", target, "seen", seen)
-				if strings.Contains(fmt.Sprintf("%+v %#v %s", target, seen, log.String()), "key-canary") {
+				slog.New(slog.NewJSONHandler(&log, nil)).Info("upload", "target", tc.target, "seen", seen)
+				if strings.Contains(fmt.Sprintf("%+v %#v %s", tc.target, seen, log.String()), "key-canary") {
 					t.Fatal("object key in diagnostics")
 				}
 				if !strings.Contains(log.String(), `"target":"[redacted]"`) || !strings.Contains(log.String(), `"seen":"[redacted]"`) {
@@ -276,7 +283,7 @@ func TestUploadDecision(t *testing.T) {
 				}
 				checked = true
 				var err error
-				bind, err = seen.ShouldBind(current)
+				bind, err = seen.ShouldBind(tc.current)
 				return err
 			}, func(_ context.Context, w http.ResponseWriter, err error) {
 				switch {
@@ -288,12 +295,12 @@ func TestUploadDecision(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
-			req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body))
+			req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/octet-stream")
 			w := httptest.NewRecorder()
 			upload(w, req, "owner", "a")
-			if !checked || bind != tc.bind || w.Code != tc.code {
-				t.Fatalf("checked=%v bind=%v status=%d", checked, bind, w.Code)
+			if got := puts.Load() - before; got != tc.puts || !checked || bind != tc.bind || w.Code != tc.code {
+				t.Fatalf("puts=%d checked=%v bind=%v status=%d", got, checked, bind, w.Code)
 			}
 		})
 	}

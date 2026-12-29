@@ -127,7 +127,15 @@ func TestLostReply(t *testing.T) {
 	if strings.Contains(send(changed, 403), saved.id) {
 		t.Fatal("revoked target disclosed")
 	}
+	exec("UPDATE app.request_receipt SET comparison_version=2")
+	if strings.Contains(send(invite, 403), saved.id) {
+		t.Fatal("unknown comparison version disclosed a revoked invitation")
+	}
 	exec("UPDATE app.invitations SET access_revoked=false")
+	if !strings.Contains(send(invite, 500), `"outcome_unknown"`) {
+		t.Fatal("unknown comparison version was not reported to the authorized caller")
+	}
+	exec("UPDATE app.request_receipt SET comparison_version=1")
 	exec("UPDATE app.team_members SET active=false")
 	if strings.Contains(send(invite, 403), saved.id) {
 		t.Fatal("revoked caller received invitation")
@@ -150,9 +158,12 @@ func TestLostReply(t *testing.T) {
 		outcome, _ := point.Attributes.Value("db.outcome")
 		outcomes[phase.AsString()+"/"+outcome.AsString()] += point.Value
 	}
-	for _, want := range []string{"authorize/denied", "replay/denied", "replay/mismatch", "write/unavailable"} {
-		if outcomes[want] != 1 {
-			t.Errorf("expected one %s, got %v", want, outcomes)
+	for phase, want := range map[string]int64{
+		"authorize/denied": 1, "replay/denied": 2, "replay/outcome_unknown": 1,
+		"replay/mismatch": 1, "write/unavailable": 1,
+	} {
+		if outcomes[phase] != want {
+			t.Errorf("expected %d %s, got %v", want, phase, outcomes)
 		}
 	}
 }

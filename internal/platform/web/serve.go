@@ -85,19 +85,24 @@ func (redactedTransportLog) Write(p []byte) (int, error) {
 
 type transportContextKey struct{}
 
-func configureServer(server *http.Server, c service.Server) {
+func transportServer(c service.Server, next http.Handler) *http.Server {
 	t := timeouts(c)
-	server.ErrorLog = log.New(redactedTransportLog{}, "", 0)
-	server.ReadHeaderTimeout = t.readHeader
-	server.ReadTimeout = t.request
-	server.WriteTimeout = t.write
-	server.IdleTimeout = 30 * time.Second
-	server.MaxHeaderBytes = 16 << 10
-	server.MaxHeaderValueCount = 100
-	server.DisableGeneralOptionsHandler = true
-	router := server.Handler
-	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), t.request)
+	return &http.Server{
+		Handler:                      transportHandler(next, t.request),
+		ErrorLog:                     log.New(redactedTransportLog{}, "", 0),
+		ReadHeaderTimeout:            t.readHeader,
+		ReadTimeout:                  t.request,
+		WriteTimeout:                 t.write,
+		IdleTimeout:                  30 * time.Second,
+		MaxHeaderBytes:               16 << 10,
+		MaxHeaderValueCount:          100,
+		DisableGeneralOptionsHandler: true,
+	}
+}
+
+func transportHandler(next http.Handler, timeout time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		if r.ContentLength != 0 {
 			ctx = context.WithValue(ctx, transportContextKey{}, r.Context())
@@ -108,7 +113,7 @@ func configureServer(server *http.Server, c service.Server) {
 		r.Header.Del("Tracestate")
 		r.Header.Del("Baggage")
 		req := r.WithContext(ctx)
-		router.ServeHTTP(w, req)
+		next.ServeHTTP(w, req)
 		r.MultipartForm = req.MultipartForm
 		if hasHTTP1Body(r) && w.Header().Get("Connection") == "close" {
 			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
@@ -117,11 +122,7 @@ func configureServer(server *http.Server, c service.Server) {
 }
 
 func (s *Server) httpServer() *http.Server {
-	server := &http.Server{
-		Handler:           s,
-		ReadHeaderTimeout: timeouts(s.config).readHeader,
-	}
-	configureServer(server, s.config)
+	server := transportServer(s.config, s)
 	if s.identity != nil {
 		server.Protocols = new(http.Protocols)
 		server.Protocols.SetHTTP1(true)

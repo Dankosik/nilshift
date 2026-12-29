@@ -36,7 +36,8 @@ func Run[T any](parent context.Context, db postgres.Operation, op Op[T]) (T, ide
 		if err := op.CheckBeforeLookup(); err != nil {
 			return zero, "", err
 		}
-		if op.PrepareCandidateTx == nil || op.ApplyWinnerTx == nil || op.Replay == nil || !idempotency.ValidOperation(op.Scope.Operation) {
+		if !idempotency.ValidOperation(op.Scope.Operation) ||
+			op.PrepareCandidateTx == nil || op.ApplyWinnerTx == nil || op.Replay == nil {
 			return zero, "", ErrInvalid
 		}
 		return op.execute(ctx, db)
@@ -48,7 +49,8 @@ func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempote
 		value   T
 		outcome idempotency.Outcome
 	}
-	lookup := func(ctx context.Context, conn *pgx.Conn) (result, bool, error) {
+
+	lookup := func(ctx context.Context, conn *pgx.Conn) (res result, found bool, err error) {
 		saved, err := idempotency.Lookup(ctx, conn, op.Scope)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return result{}, false, nil
@@ -59,31 +61,35 @@ func (op Op[T]) execute(ctx context.Context, db postgres.Operation) (T, idempote
 		value, err := op.Replay(ctx, conn, saved)
 		return result{value: value, outcome: idempotency.OutcomeReplayed}, true, err
 	}
+
 	var effectFailed bool
-	got, err := db.Write(ctx, lookup, func(ctx context.Context, tx pgx.Tx) (result, bool, error) {
-		value, candidateReceipt, err := op.PrepareCandidateTx(ctx, tx)
+	save := func(ctx context.Context, tx pgx.Tx) (res result, commit bool, err error) {
+		candidate, receipt, err := op.PrepareCandidateTx(ctx, tx)
 		if err != nil {
 			return result{}, false, err
 		}
-		saved, inserted, err := idempotency.SaveTx(ctx, tx, op.Scope, candidateReceipt)
+		saved, inserted, err := idempotency.SaveTx(ctx, tx, op.Scope, receipt)
 		if err != nil {
 			return result{}, false, err
 		}
-		if !inserted {
-			start := time.Now()
-			winner, err := op.Replay(ctx, tx, saved)
-			if err != nil {
+		if inserted {
+			if err := op.ApplyWinnerTx(ctx, tx, candidate); err != nil {
+				effectFailed = errors.Is(err, ErrEffectFailed)
 				return result{}, false, err
 			}
-			_ = db.Observe(ctx, "replay", start, nil)
-			return result{value: winner, outcome: idempotency.OutcomeReplayedRace}, false, nil
+			return result{value: candidate, outcome: idempotency.OutcomeCreated}, true, nil
 		}
-		if err := op.ApplyWinnerTx(ctx, tx, value); err != nil {
-			effectFailed = errors.Is(err, ErrEffectFailed)
+
+		start := time.Now()
+		winner, err := op.Replay(ctx, tx, saved)
+		if err != nil {
 			return result{}, false, err
 		}
-		return result{value: value, outcome: idempotency.OutcomeCreated}, true, nil
-	})
+		_ = db.Observe(ctx, "replay", start, nil)
+		return result{value: winner, outcome: idempotency.OutcomeReplayedRace}, false, nil
+	}
+
+	got, err := db.Write(ctx, lookup, save)
 	if effectFailed {
 		got.outcome = idempotency.OutcomeAborted
 	}

@@ -52,6 +52,7 @@ func TestStripeWriteResponses(t *testing.T) {
 		want   error
 	}{
 		{"redirect", http.StatusFound, false, stripeclient.ErrUnavailable},
+		{"authentication", http.StatusUnauthorized, false, stripeclient.ErrAccess},
 		{"permission", http.StatusForbidden, false, stripeclient.ErrAccess},
 		{"invalid", http.StatusBadRequest, false, stripeclient.ErrInvalidRequest},
 		{"retryable", http.StatusBadRequest, true, stripeclient.ErrUnavailable},

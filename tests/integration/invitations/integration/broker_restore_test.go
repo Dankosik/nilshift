@@ -114,7 +114,7 @@ func TestRestoreExpiredInvitationPublication(t *testing.T) {
 	expect(t, s.mailAdmin, `SELECT count(*)=1 AND bool_and(event_id=$1 AND stream_generation=$2 AND stream_sequence=$3
 		AND logical_consumer=$4) AND NOT EXISTS(TABLE app.inbox_quarantine) FROM app.inbox`,
 		eventID, s.generation, ack.Sequence, mailsub.LogicalConsumer)
-	s.runMailWorkerUntil(t, "SELECT status='sent' FROM app.mail_deliveries WHERE source_id=$1", id)
+	s.runMailWorkerUntil(t, 2, "SELECT status='sent' FROM app.mail_deliveries WHERE source_id=$1", id)
 	if _, ok := s.mailSrv.byKey(s.deliveryIDFor(t, id)); !ok || s.mailSrv.callsTotal() != 1 {
 		t.Fatal("restored publication did not produce one accepted delivery")
 	}

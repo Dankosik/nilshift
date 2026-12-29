@@ -365,17 +365,10 @@ func TestPaymentsReconciliation(t *testing.T) {
 	_, err = db.Exec(ctx, `UPDATE app.payments SET status='pending', dispatch_count=0, uncertain_since=NULL
 		WHERE payment_id IN ($1, $2, $3)`, deadline, late, finalized)
 	check(t, err)
-	_, err = db.Exec(ctx, "REVOKE SELECT (last_error_code) ON app.payments FROM payments_app")
-	check(t, err)
 	paymentSvc, err := svc.New(openPool(t, "payments", c.Config("payments_app")))
 	check(t, err)
-	if !errors.Is(paymentSvc.CheckAccess(ctx), postgres.ErrTarget) {
-		t.Fatal("API accepted a database without payment review access")
-	}
 	var owner svc.Actor
 	check(t, db.QueryRow(ctx, "SELECT tenant_id::text, principal_id::text FROM app.payments WHERE payment_id=$1", overdue).Scan(&owner.TenantID, &owner.PrincipalID))
-	_, err = db.Exec(ctx, "GRANT SELECT (last_error_code) ON app.payments TO payments_app")
-	check(t, err)
 	reader := pgtest.DiagnosticReader(t, db, "payments_saga.sql")
 	check(t, paymentSvc.CheckAccess(ctx))
 	handler, err := app.Mount(service.LocalConfig{

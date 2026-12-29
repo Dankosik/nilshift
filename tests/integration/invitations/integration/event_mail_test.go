@@ -302,10 +302,10 @@ func runRemoteMail(ctx context.Context, pool *pgxpool.Pool, sender *resend.Clien
 	}, count, nil, nil)
 }
 
-func (s *eventMailSuite) runMailWorkerUntil(t *testing.T, cond string, args ...any) {
+func (s *eventMailSuite) runMailWorkerUntil(t *testing.T, workers int, cond string, args ...any) {
 	t.Helper()
 	done, errFn, stopRun := startBackground(t, t.Context(), func(runCtx context.Context) error {
-		return runRemoteMail(runCtx, s.mailWorkerPool, s.resendClient, s.sourceClient, 2)
+		return runRemoteMail(runCtx, s.mailWorkerPool, s.resendClient, s.sourceClient, workers)
 	})
 	awaitSQLOrDone(t, t.Context(), s.mailAdmin, done, errFn, 15*time.Second, 25*time.Millisecond, cond, args...)
 	check(t, stopRun())
@@ -765,7 +765,7 @@ func (s *eventMailSuite) testRevokedAndMissingInvitations(t *testing.T) {
 		t.Fatalf("revoked RPC reply leaked email or wrong status: %+v", revokedReply)
 	}
 	callsBeforeRevokedPre := s.mailSrv.callsTotal()
-	s.runMailWorkerUntil(t, `SELECT d.status='cancelled' AND d.last_error_code='revoked'
+	s.runMailWorkerUntil(t, 2, `SELECT d.status='cancelled' AND d.last_error_code='revoked'
 		AND d.attempt_count=0 AND d.finalized_at IS NOT NULL
 		AND j.state='completed'
 		FROM app.mail_deliveries d JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
@@ -783,7 +783,7 @@ func (s *eventMailSuite) testRevokedAndMissingInvitations(t *testing.T) {
 	s.runSubscriberUntil(t, `SELECT EXISTS(SELECT FROM app.mail_deliveries WHERE source_id=$1 AND status='pending')`, missingInvID)
 	missingDelID := s.deliveryIDFor(t, missingInvID)
 	callsBeforeMissing := s.mailSrv.callsTotal()
-	s.runMailWorkerUntil(t, `SELECT d.status='cancelled' AND d.last_error_code='not_found'
+	s.runMailWorkerUntil(t, 2, `SELECT d.status='cancelled' AND d.last_error_code='not_found'
 		AND d.attempt_count=0 AND d.finalized_at IS NOT NULL
 		AND j.state='completed'
 		FROM app.mail_deliveries d JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text

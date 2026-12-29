@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/exportjob"
+	"example.com/backend/internal/platform/postgres"
 )
 
 func TestCSVCompletesBufferedRecord(t *testing.T) {
@@ -73,5 +74,27 @@ func TestSnapshotRejectsPartialResults(t *testing.T) {
 	}, actor, "filter")
 	if !errors.Is(err, interrupted) {
 		t.Fatalf("lost interruption: %v", err)
+	}
+}
+
+func TestSnapshotRequiresTimeAndData(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		data string
+	}{
+		{name: "missing_time", data: "row\n"},
+		{name: "empty_file", at: time.Now()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := func(_ context.Context, _ exportjob.Actor, _ string, dst io.Writer) (time.Time, error) {
+				_, err := io.WriteString(dst, tc.data)
+				return tc.at, err
+			}
+			got, err := capture(t.Context(), 16, snapshot, exportjob.Actor{}, "")
+			if !errors.Is(err, postgres.ErrTarget) || got.data != nil || got.at != nil || got.failure != "" {
+				t.Fatalf("incomplete snapshot = %+v, %v", got, err)
+			}
+		})
 	}
 }

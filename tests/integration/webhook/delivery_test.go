@@ -116,6 +116,13 @@ func (db database) concurrent(t *testing.T) {
 	check(t, err)
 	t.Cleanup(pool.Close)
 	s := mounted(t, pool, "acct_a")
+	firstConn, err := pool.Acquire(startup)
+	check(t, err)
+	secondConn, err := pool.Acquire(startup)
+	firstConn.Release()
+	check(t, err)
+	secondConn.Release()
+
 	db.holdCommit(t)
 	firstCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
