@@ -19,8 +19,10 @@ import (
 
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/providerhttp"
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/tlsroots"
 )
 
 var rates = configerr.New("rates")
@@ -29,6 +31,13 @@ func TestAttach(t *testing.T) {
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "canary.pem")
 	if err := os.WriteFile(bad, []byte("private"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	large := filepath.Join(dir, "large-canary.pem")
+	if err := os.WriteFile(large, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(large, (4<<20)+1); err != nil {
 		t.Fatal(err)
 	}
 	cfg := providerhttp.Config{
@@ -50,23 +59,28 @@ func TestAttach(t *testing.T) {
 		}
 		for _, tc := range []struct {
 			field, reason string
+			cause         error
 			change        func(*providerhttp.Config)
 		}{
-			{"BaseURL", "invalid", func(c *providerhttp.Config) { c.BaseURL += "#" }},
-			{"CAFile", "required", func(c *providerhttp.Config) { c.CAFile = "" }},
-			{"CAFile", "invalid", func(c *providerhttp.Config) { c.CAFile = bad }},
-			{"CAFile", "unreadable", func(c *providerhttp.Config) { c.CAFile = bad + ".missing" }},
-			{"TimeoutMillis", "out_of_range", func(c *providerhttp.Config) { c.TimeoutMillis = 0 }},
-			{"TimeoutMillis", "out_of_range", func(c *providerhttp.Config) { c.TimeoutMillis = 18_446_744_074_710 }},
-			{"MaxResponseBytes", "out_of_range", func(c *providerhttp.Config) { c.MaxResponseBytes = 0 }},
+			{"BaseURL", "invalid", nil, func(c *providerhttp.Config) { c.BaseURL += "#" }},
+			{"CAFile", "required", nil, func(c *providerhttp.Config) { c.CAFile = "" }},
+			{"CAFile", "invalid", tlsroots.ErrInvalid, func(c *providerhttp.Config) { c.CAFile = bad }},
+			{"CAFile", "unreadable", regfile.ErrRead, func(c *providerhttp.Config) { c.CAFile = bad + ".missing" }},
+			{"CAFile", "not_regular", regfile.ErrNotRegular, func(c *providerhttp.Config) { c.CAFile = dir }},
+			{"CAFile", "too_large", regfile.ErrTooLarge, func(c *providerhttp.Config) { c.CAFile = large }},
+			{"TimeoutMillis", "out_of_range", nil, func(c *providerhttp.Config) { c.TimeoutMillis = 0 }},
+			{"TimeoutMillis", "out_of_range", nil, func(c *providerhttp.Config) { c.TimeoutMillis = 18_446_744_074_710 }},
+			{"MaxResponseBytes", "out_of_range", nil, func(c *providerhttp.Config) { c.MaxResponseBytes = 0 }},
 		} {
 			invalid := cfg
 			tc.change(&invalid)
 			got, err := providerhttp.Attach(life, invalid, rates)
 			d, ok := configerr.Details(err)
-			if got != nil || !errors.Is(err, rates) || !ok || d.Field != tc.field || d.Reason != tc.reason ||
-				strings.Contains(err.Error(), "canary") || strings.Contains(err.Error(), dir) {
+			if got != nil || !errors.Is(err, rates) || !ok || d.Field != tc.field || d.Reason != tc.reason || err.Error() != d.String() {
 				t.Errorf("expected safe %s %s, got %v, %v", tc.field, tc.reason, got, err)
+			}
+			if tc.cause != nil && !errors.Is(err, tc.cause) {
+				t.Errorf("expected cause %v for %s %s, got %v", tc.cause, tc.field, tc.reason, err)
 			}
 		}
 		return nil

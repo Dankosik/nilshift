@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -28,5 +29,12 @@ func TestFailureRedactsJoinedServerErrors(t *testing.T) {
 	}
 	if got := Failure(errors.Join(context.DeadlineExceeded, private)); got != "startup_timeout" {
 		t.Errorf("startup timeout = %q", got)
+	}
+	config := configerr.New("provider").Field("CAFile", configerr.Invalid)
+	if got := Failure(proc.StartupResult(errors.Join(context.Canceled, config, private), proc.ErrCleanup)); got != "configuration_invalid component=provider field=CAFile reason=invalid cleanup=cleanup_failed" {
+		t.Errorf("canceled configuration failure = %q", got)
+	}
+	if got := Failure(errors.Join(context.DeadlineExceeded, proc.ErrAssembly, private)); got != "assembly_failed" {
+		t.Errorf("assembly failure at deadline = %q", got)
 	}
 }

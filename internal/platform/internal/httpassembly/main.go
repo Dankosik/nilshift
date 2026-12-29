@@ -35,12 +35,6 @@ func Failure(err error) string {
 }
 
 func StartupCause(err error) (string, bool) {
-	if errors.Is(err, context.Canceled) {
-		return "startup_canceled", true
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "startup_timeout", true
-	}
 	if diagnostic, ok := configerr.Diagnostic(err); ok {
 		return diagnostic, true
 	}
@@ -48,6 +42,12 @@ func StartupCause(err error) (string, bool) {
 		if errors.Is(err, cause) {
 			return cause.Error(), true
 		}
+	}
+	if errors.Is(err, context.Canceled) {
+		return "startup_canceled", true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "startup_timeout", true
 	}
 	return "", false
 }

@@ -38,14 +38,14 @@ func Failure(err error) (phase, cause string) {
 }
 
 func startupCause(err error) string {
+	if errors.Is(err, postgres.ErrTarget) {
+		return postgres.ErrTarget.Error()
+	}
 	if pgconn.Timeout(err) && !errors.Is(err, context.Canceled) {
 		return "postgres_timeout"
 	}
 	if diagnostic, ok := httpassembly.StartupCause(err); ok {
 		return diagnostic
-	}
-	if errors.Is(err, postgres.ErrTarget) {
-		return postgres.ErrTarget.Error()
 	}
 	switch kind, _ := postgres.Classify(context.Background(), err); kind {
 	case postgres.Timeout:
