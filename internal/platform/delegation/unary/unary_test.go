@@ -395,6 +395,36 @@ func TestWriteDelivery(t *testing.T) {
 	}
 }
 
+func TestWriteSendLimit(t *testing.T) {
+	f := setup(t, func(_ context.Context, name string) error {
+		if name == "owner_exhausted" {
+			return status.Error(codes.ResourceExhausted, "owner exhausted")
+		}
+		return nil
+	})
+	f.dest.Caller.MaxBytes = 256
+	var invoked int
+	target := f.open(t, func(context.Context) { invoked++ })
+	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
+	write := func(name string) (*health.HealthCheckResponse, error) {
+		return unary.Write(r.Context(), target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{Service: name}, serving)
+	}
+
+	if reply, err := write(strings.Repeat("x", 253)); err != nil || !serving(reply) || invoked != 1 || f.calls.Load() != 1 {
+		t.Fatalf("at limit: reply=%v err=%v invoked=%d owner calls=%d", reply, err, invoked, f.calls.Load())
+	}
+	if reply, err := write(strings.Repeat("x", 254)); reply != nil || status.Code(err) != codes.ResourceExhausted || invoked != 1 || f.calls.Load() != 1 {
+		t.Fatalf("over limit: reply=%v err=%v invoked=%d owner calls=%d", reply, err, invoked, f.calls.Load())
+	} else {
+		checkProblem(t, r, err, 502, "invalid_reply")
+	}
+	if reply, err := write("owner_exhausted"); reply != nil || status.Code(err) != codes.ResourceExhausted || invoked != 2 || f.calls.Load() != 2 {
+		t.Fatalf("owner exhausted: reply=%v err=%v invoked=%d owner calls=%d", reply, err, invoked, f.calls.Load())
+	} else {
+		checkProblem(t, r, err, 500, "outcome_unknown")
+	}
+}
+
 type logWriter func(string)
 
 func (fn logWriter) Write(p []byte) (int, error) { fn(string(p)); return len(p), nil }
@@ -588,14 +618,13 @@ func TestRefusalsBeforeClient(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("expired", func(t *testing.T) {
-		capture(t, func(line string) {
-			if strings.Contains(line, `"msg":"delegation exchange"`) && strings.Contains(line, `"outcome":"accepted"`) {
-				f.iss.Clock.Add(30)
-			}
+	t.Run("delegated_expired", func(t *testing.T) {
+		f.iss.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
+			f.iss.Clock.Add(30)
+			tokenReply(w, f.delegated)
 		})
 		err := invoke(f.ctx, target, "create", "before_invoke")
-		checkProblem(t, r, err, 401, "unauthorized")
+		checkProblem(t, r, err, 503, "dependency_unavailable")
 	})
 }
 
@@ -627,14 +656,29 @@ func TestReceiverAndExpirySnapshot(t *testing.T) {
 	}
 	f.dest.ServerName = "server.test"
 	liveErr := call(target, "unauthorized")
-	expiredErr := call(f.open(t, func(context.Context) { f.iss.Clock.Add(61) }), "late")
-	failure, ok := errors.AsType[*unary.CallError](expiredErr)
-	if !ok || failure.Stage != "rpc" || !failure.Expired || status.Code(expiredErr) != codes.Unauthenticated || f.received.Load() != 4 || f.calls.Load() != 3 {
-		t.Fatalf("receiver did not reject stale token, err=%v received=%d calls=%d", expiredErr, f.received.Load(), f.calls.Load())
-	}
 	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
 	checkProblem(t, r, liveErr, 503, "dependency_unavailable")
-	checkProblem(t, r, expiredErr, 401, "unauthorized")
+
+	start := f.iss.Clock.Load()
+	t.Run("delegated_expiry_at_owner", func(t *testing.T) {
+		received, calls := f.received.Load(), f.calls.Load()
+		err := call(f.open(t, func(context.Context) { f.iss.Clock.Store(start + 61) }), "late")
+		failure, ok := errors.AsType[*unary.CallError](err)
+		if !ok || failure.Stage != "rpc" || status.Code(err) != codes.Unauthenticated || f.received.Load() != received+1 || f.calls.Load() != calls {
+			t.Fatalf("receiver did not reject stale token, err=%v received=%d calls=%d", err, f.received.Load(), f.calls.Load())
+		}
+		checkProblem(t, r, err, 503, "dependency_unavailable")
+	})
+	t.Run("subject_expiry_at_owner", func(t *testing.T) {
+		f.iss.Clock.Store(start)
+		received, calls := f.received.Load(), f.calls.Load()
+		err := call(f.open(t, func(context.Context) { f.iss.Clock.Store(start + 601) }), "late")
+		failure, ok := errors.AsType[*unary.CallError](err)
+		if !ok || failure.Stage != "rpc" || !failure.Expired || status.Code(err) != codes.Unauthenticated || f.received.Load() != received+1 || f.calls.Load() != calls {
+			t.Fatalf("receiver did not reject stale token, err=%v received=%d calls=%d", err, f.received.Load(), f.calls.Load())
+		}
+		checkProblem(t, r, err, 401, "unauthorized")
+	})
 }
 
 func TestMountedCancellation(t *testing.T) {

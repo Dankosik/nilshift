@@ -307,6 +307,7 @@ func TestExchangeRejectsOversizeHeadersWithoutWaitingForBody(t *testing.T) {
 }
 
 func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
 	p := newExchangeProvider(t)
 	trust := p.trust(t)
 	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
@@ -360,8 +361,12 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 		outcome string
 	}{
 		{"invalid_grant", 400, `{"error":"invalid_grant"}`, identity.ErrInvalid, "invalid_grant"},
+		{"trailing_invalid_grant", 400, `{"error":"invalid_grant"}{}`, delegation.ErrInvalidReply, "invalid_reply"},
+		{"duplicate_error", 400, `{"error":"invalid_grant","error":"invalid_scope"}`, delegation.ErrInvalidReply, "invalid_reply"},
 		{"provider_invalid_token", 400, `{"error":"invalid_request","error_description":"Invalid token"}`, identity.ErrInvalid, "invalid_grant"},
 		{"access_denied", 403, `{"error":"access_denied","error_description":"Client is not within the token audience"}`, delegation.ErrExchangeDenied, "rejected"},
+		{"malformed_denial", 403, `{"error":"access_denied",`, delegation.ErrInvalidReply, "invalid_reply"},
+		{"missing_error", 403, `{}`, delegation.ErrInvalidReply, "invalid_reply"},
 		{"unauthorized_client_401", 401, `{"error":"unauthorized_client"}`, identity.ErrUnavailable, "unavailable"},
 		{"audience_not_found", 400, `{"error":"invalid_client","error_description":"Audience not found"}`, identity.ErrUnavailable, "unavailable"},
 		{"provider_503", 503, `{"error":"temporarily_unavailable"}`, identity.ErrUnavailable, "unavailable"},
@@ -401,6 +406,29 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("chunked_oauth_error_limit", func(t *testing.T) {
+		const valid = `{"error":"invalid_grant"}`
+		for _, tc := range []struct {
+			name   string
+			suffix string
+			want   error
+		}{
+			{"at_limit", "", identity.ErrInvalid},
+			{"oversize", "x", delegation.ErrInvalidReply},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = http.NewResponseController(w).Flush()
+					_, _ = fmt.Fprint(w, valid, strings.Repeat(" ", 4096-len(valid)), tc.suffix)
+				})
+				if _, err := ex.Exchange(ctx, "invitations.get"); !errors.Is(err, tc.want) {
+					t.Fatalf("exchange error = %v, want %v", err, tc.want)
+				}
+			})
+		}
+	})
 
 	t.Run("oversize", func(t *testing.T) {
 		p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
@@ -496,6 +524,10 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	})
 
 	t.Run("jwks_outage_during_exchange_returns_unavailable", func(t *testing.T) {
+		const metricName = "auth_source_errors_total"
+		if _, ok := oteltest.CollectMetrics(t, reader)[metricName]; ok {
+			t.Fatal("token reply failures recorded a verification source error")
+		}
 		logs := oteltest.CaptureLogs(t)
 		rotatedKey := bearertest.NewRSAKey(t, "k2-rotated")
 		subjectLong := p.signSubject(t, "openid invitations.get", 300)
@@ -529,6 +561,11 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 		}
 		if !strings.Contains(logs.String(), `"outcome":"unavailable"`) || strings.Contains(logs.String(), `"invalid_reply"`) {
 			t.Fatalf("unexpected exchange logs during JWKS outage: %s", logs.String())
+		}
+		points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), metricName)
+		wantLabels := attribute.NewSet(attribute.String("access.reason", "source_unavailable"))
+		if len(points) != 1 || points[0].Value != 2 || !points[0].Attributes.Equals(&wantLabels) {
+			t.Fatalf("%s = %+v, want two source_unavailable observations", metricName, points)
 		}
 	})
 }

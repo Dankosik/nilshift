@@ -198,6 +198,7 @@ func (e *Exchanger) Exchange(ctx context.Context, scopes ...string) (Credentials
 			e.recordExchange(ctx, "timeout")
 			return Credentials{}, context.DeadlineExceeded
 		case errors.Is(err, identity.ErrUnavailable):
+			identity.RecordAuthSourceError(ctx, identity.AuthSourceFailure(err))
 			e.recordExchange(ctx, "unavailable")
 			return Credentials{}, identity.ErrUnavailable
 		default:
@@ -237,26 +238,32 @@ func (e *Exchanger) requestExchange(ctx, callCtx context.Context, subjectRaw str
 		return "", e.transportError(ctx, callCtx)
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	maxBytes := e.maxBytes
 	if resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, min(e.maxBytes, 4<<10)))
-		if readErr != nil || ctx.Err() != nil || callCtx.Err() != nil {
-			return "", e.transportError(ctx, callCtx)
+		maxBytes = min(maxBytes, 4<<10)
+	}
+	checkBody := resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden
+	readBytes := maxBytes
+	if checkBody {
+		if resp.ContentLength > maxBytes {
+			e.recordExchange(ctx, "invalid_reply")
+			return "", ErrInvalidReply
 		}
-		outcome, err := classifyExchangeStatus(resp.StatusCode, body)
-		e.recordExchange(ctx, outcome)
-		return "", err
+		readBytes++
 	}
-	if resp.ContentLength > e.maxBytes {
-		e.recordExchange(ctx, "invalid_reply")
-		return "", ErrInvalidReply
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, e.maxBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, readBytes))
 	if err != nil || ctx.Err() != nil || callCtx.Err() != nil {
 		return "", e.transportError(ctx, callCtx)
 	}
-	if int64(len(body)) > e.maxBytes {
+	if checkBody && int64(len(body)) > maxBytes {
 		e.recordExchange(ctx, "invalid_reply")
 		return "", ErrInvalidReply
+	}
+	if resp.StatusCode != http.StatusOK {
+		outcome, err := classifyExchangeStatus(resp.StatusCode, body)
+		e.recordExchange(ctx, outcome)
+		return "", err
 	}
 	rawToken, ok := parseExchangeReply(body)
 	if !ok {
@@ -325,7 +332,9 @@ func classifyExchangeStatus(status int, body []byte) (string, error) {
 		return "unavailable", identity.ErrUnavailable
 	}
 	var parsed exchangeError
-	_ = jsonv2.Unmarshal(body, &parsed)
+	if err := jsonv2.Unmarshal(body, &parsed); err != nil || parsed.Error == "" {
+		return "invalid_reply", ErrInvalidReply
+	}
 	if parsed.Error == "invalid_client" || parsed.Error == "unauthorized_client" {
 		return "unavailable", identity.ErrUnavailable
 	}

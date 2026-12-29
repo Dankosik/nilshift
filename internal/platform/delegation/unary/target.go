@@ -25,6 +25,7 @@ type Target[C any] struct {
 	exchanger      *delegation.Exchanger
 	client         C
 	minWriteBudget time.Duration
+	maxSendBytes   int64
 }
 
 func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.ClientConnInterface) C) (*Target[C], *grpc.ClientConn, error) {
@@ -46,7 +47,7 @@ func Open[C any](ex *delegation.Exchanger, d Destination, newClient func(grpc.Cl
 		_ = conn.Close()
 		return nil, nil, errors.New("missing delegated RPC client")
 	}
-	return &Target[C]{exchanger: ex, client: client, minWriteBudget: d.MinWriteBudget}, conn, nil
+	return &Target[C]{exchanger: ex, client: client, minWriteBudget: d.MinWriteBudget, maxSendBytes: d.Caller.MaxBytes}, conn, nil
 }
 
 func Attach[C any](life *proc.Scope, ex *delegation.Exchanger, d Destination, newClient func(grpc.ClientConnInterface) C) (*Target[C], error) {
