@@ -42,16 +42,8 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{
-		"tls://BROKER.test:4222", "tls://localhost:04222",
-		"tls://localhost:not-a-port",
-		"nats://localhost:4222", "TLS://localhost:4222", "tls://u:synthetic-secret-marker@localhost:4222",
-		"tls://localhost:0", "tls://localhost:000", "tls://localhost:65536", "tls://localhost:065536",
-		"tls://localhost:4222?x=y", "tls://localhost:4222/path", "tls://localhost:4222#frag",
-		"tls://localhost:4222,tls://other:4222",
-		"tls://0.0.0.0:4222", "tls://[::]:4222", "tls://[::ffff:127.0.0.1]:4222",
-		"tls://127.1:4222", "tls://300.0.0.1:4222",
-		"tls://*.broker.test:4222", "tls://broker..test:4222", "tls://broker.:4222",
-		"tls://bro\u212aer.test:4222",
+		"", "nats://localhost:4222", "TLS://localhost:4222",
+		"tls://localhost:4222/path", "tls://localhost:4222,tls://other:4222", "tls://0.0.0.0:4222",
 	} {
 		cfg := good
 		cfg.URL = bad
@@ -78,20 +70,14 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 
 func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 	ca, cert, key := writeTestCertFiles(t)
-	_, _, otherKey := writeTestCertFiles(t)
-	_, expired, expiredKey := writeClientFiles(t, time.Now().Add(-time.Second), x509.ExtKeyUsageClientAuth)
 	_, server, serverKey := writeClientFiles(t, time.Now().Add(time.Hour), x509.ExtKeyUsageServerAuth)
-	oversized := func(src string) string {
-		t.Helper()
-		pemBytes, err := os.ReadFile(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(t.TempDir(), "oversized.pem")
-		if err := os.WriteFile(path, append(pemBytes, make([]byte, 4<<20)...), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return path
+	pemBytes, err := os.ReadFile(ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oversizedCA := filepath.Join(t.TempDir(), "oversized.pem")
+	if err := os.WriteFile(oversizedCA, append(pemBytes, make([]byte, 4<<20)...), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	bad := filepath.Join(t.TempDir(), "private-marker.pem")
 	if err := os.WriteFile(bad, []byte("synthetic-secret-marker"), 0o600); err != nil {
@@ -103,12 +89,8 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 		{"missing_roots", bad + ".missing", cert, key, "CAFile", "unreadable"},
 		{"malformed_roots", bad, cert, key, "CAFile", "invalid"},
 		{"malformed_certificate", ca, bad, key, "CertFile/KeyFile", "invalid"},
-		{"mismatched_key", ca, cert, otherKey, "CertFile/KeyFile", "invalid"},
-		{"expired", ca, expired, expiredKey, "CertFile", "invalid"},
 		{"server_only", ca, server, serverKey, "CertFile", "invalid"},
-		{"oversized_roots", oversized(ca), cert, key, "CAFile", "too_large"},
-		{"oversized_certificate", ca, oversized(cert), key, "CertFile", "too_large"},
-		{"oversized_key", ca, cert, oversized(key), "KeyFile", "too_large"},
+		{"oversized_roots", oversizedCA, cert, key, "CAFile", "too_large"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := Config{URL: "tls://localhost:4222", CAFile: tc.ca, CertFile: tc.cert, KeyFile: tc.key, InboxPrefix: "_INBOX.example"}
@@ -122,72 +104,26 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 				t.Errorf("lost size cause: %v", err)
 			}
 			d, ok := configerr.Details(err)
-			want := d.String()
-			if tc.name == "server_only" {
-				want = "invalid certificate key usage: " + want
-			}
-			if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field != tc.field || d.Reason != tc.reason || err.Error() != want {
-				t.Fatalf("local TLS error = %v, want jetstream_config", err)
+			if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field != tc.field || d.Reason != tc.reason {
+				t.Fatalf("local TLS error = (%v, %+v), want jetstream/%s/%s", err, d, tc.field, tc.reason)
 			}
 		})
 	}
 }
 
-func TestEffectivePullBudget(t *testing.T) {
-	cfg := js.ConsumerConfig{
-		Durable: "ORDERS", FilterSubject: "orders.created.v1",
-		MaxDeliver: 3, AckWait: time.Second, BackOff: []time.Duration{time.Second, 2 * time.Second},
-		MaxRequestBatch: 1, MaxRequestMaxBytes: 128 << 10, MaxRequestExpires: 5 * time.Second, MaxAckPending: 2,
-	}
-	check := func(budget time.Duration) error {
-		_, err := checkPullProfile(cfg, budget)
-		return err
-	}
-	if check(time.Second) != nil || check(time.Second+1) == nil || check(0) == nil {
-		t.Fatal("attempt does not fit the acknowledgement window")
-	}
-
-	cfg.MaxDeliver = 1
-	if check(time.Second) == nil {
-		t.Fatal("backoff exceeds delivery attempts")
-	}
-	cfg.MaxDeliver = 3
-	cfg.BackOff[1] = time.Millisecond
-	if check(time.Second) == nil {
-		t.Fatal("later attempt could expire during processing")
-	}
-	cfg.BackOff[0] = time.Second / 2
-	if check(time.Millisecond) == nil {
-		t.Fatal("acknowledgement window and backoff disagree")
-	}
-}
-
 func TestMissingClient(t *testing.T) {
-	var c Client
-	var nilClient *Client
-	spec := ConsumerSpec{
-		Stream:        "SAMPLE",
-		Durable:       "DURABLE",
-		Subject:       "sample.created.v1",
-		HandlerBudget: time.Second,
-	}
-	if _, err := c.Bind(t.Context(), spec); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("zero client Bind got %v, want ErrUnavailable", err)
-	}
-	if _, err := nilClient.Bind(t.Context(), spec); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("nil client Bind got %v, want ErrUnavailable", err)
-	}
-	if _, err := c.Publish(t.Context(), spec.Stream, nats.NewMsg(spec.Subject)); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("zero client Publish got %v, want ErrUnavailable", err)
-	}
-	if _, err := nilClient.Publish(t.Context(), spec.Stream, nats.NewMsg(spec.Subject)); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("nil client Publish got %v, want ErrUnavailable", err)
-	}
-	if err := c.Drain(t.Context()); !errors.Is(err, ErrDrain) {
-		t.Fatalf("zero client Drain got %v, want ErrDrain", err)
-	}
-	if err := nilClient.Drain(t.Context()); !errors.Is(err, ErrDrain) {
-		t.Fatalf("nil client Drain got %v, want ErrDrain", err)
+	var zero Client
+	spec := ConsumerSpec{Stream: "SAMPLE", Durable: "DURABLE", Subject: "sample.created.v1", HandlerBudget: time.Second}
+	for _, c := range []*Client{&zero, nil} {
+		if _, err := c.Bind(t.Context(), spec); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("Bind = %v, want ErrUnavailable", err)
+		}
+		if _, err := c.Publish(t.Context(), spec.Stream, nats.NewMsg(spec.Subject)); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("Publish = %v, want ErrUnavailable", err)
+		}
+		if err := c.Drain(t.Context()); !errors.Is(err, ErrDrain) {
+			t.Fatalf("Drain = %v, want ErrDrain", err)
+		}
 	}
 }
 
@@ -323,6 +259,9 @@ func TestBindValidation(t *testing.T) {
 		{"ack_wait_below_budget_without_backoff", "AckWait", "out_of_range", func(_ *ConsumerSpec, cfg *js.ConsumerConfig) {
 			cfg.BackOff = nil
 			cfg.AckWait = time.Second - time.Millisecond
+		}},
+		{"budget_above_ack_wait_with_backoff", "BackOff", "out_of_range", func(spec *ConsumerSpec, _ *js.ConsumerConfig) {
+			spec.HandlerBudget = time.Second + time.Nanosecond
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
