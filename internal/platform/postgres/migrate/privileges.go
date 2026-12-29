@@ -1,6 +1,9 @@
 package migrate
 
-import "example.com/backend/internal/platform/idempotency/schema"
+import (
+	"example.com/backend/internal/platform/idempotency/schema"
+	"example.com/backend/internal/platform/postgres"
+)
 
 const RuntimeRolesSQL = `WITH roles AS (
     SELECT to_regrole(current_database() || '_app') AS login, false AS worker
@@ -13,10 +16,7 @@ const RuntimeRolesSQL = `WITH roles AS (
 )
 `
 
-const ownedTableSQL = `c.relkind = 'r' AND c.relpersistence = 'p' AND NOT c.relrowsecurity
-    AND c.relowner = (current_database() || '_migrator')::regrole`
-
-const appOnlyTable = ownedTableSQL + `
+const appOnlyTable = postgres.OwnedTableSQL + `
     AND NOT EXISTS (SELECT FROM aclexplode(c.relacl)
         WHERE grantee <> c.relowner AND (grantee <> (current_database() || '_app')::regrole OR is_grantable))
     AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute, aclexplode(attacl)
@@ -86,7 +86,7 @@ AND bool_or(NOT worker) AND bool_and(scoped
          AND has_table_privilege(login, relation, 'UPDATE') END)
 FROM rights CROSS JOIN (VALUES ('app.identity_sessions'), ('app.identity_session_revocations')) AS tables(relation)`
 
-const WorkerTableSQL = ownedTableSQL + `
+const WorkerTableSQL = postgres.OwnedTableSQL + `
     AND NOT EXISTS (SELECT FROM aclexplode(c.relacl)
         WHERE grantee <> c.relowner AND (grantee <> (current_database() || '_worker')::regrole OR is_grantable))
     AND NOT EXISTS (SELECT FROM pg_catalog.pg_attribute, aclexplode(attacl)

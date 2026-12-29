@@ -41,6 +41,20 @@ func TestRedrive(t *testing.T) {
 	check(t, err)
 	check(t, postgres.CheckAccess(ctx, migrator, schema.VerifyRecoverySQL))
 	operator := db.cluster.WebhookOperator(t, db.admin, scope)
+	check(t, postgres.CheckAccess(ctx, migrator, schema.VerifyRecoverySQL))
+	for _, drift := range []struct{ grant, revoke string }{
+		{"GRANT MAINTAIN ON app.webhook_events TO hooks_worker", "REVOKE MAINTAIN ON app.webhook_events FROM hooks_worker"},
+		{"GRANT REFERENCES(id) ON app.webhook_events TO hooks_app", "REVOKE REFERENCES(id) ON app.webhook_events FROM hooks_app"},
+		{"GRANT SELECT ON app.webhook_events TO PUBLIC", "REVOKE SELECT ON app.webhook_events FROM PUBLIC"},
+		{"GRANT SELECT(projection) ON app.webhook_events TO hooks_operator", "REVOKE SELECT(projection) ON app.webhook_events FROM hooks_operator"},
+	} {
+		db.exec(t, drift.grant)
+		if err := postgres.CheckAccess(ctx, migrator, schema.VerifyRecoverySQL); !errors.Is(err, postgres.ErrTarget) {
+			t.Errorf("verification after %s returned %v", drift.grant, err)
+		}
+		db.exec(t, drift.revoke)
+		check(t, postgres.CheckAccess(ctx, migrator, schema.VerifyRecoverySQL))
+	}
 	check(t, postgres.CheckAccess(ctx, operator, `SELECT NOT has_column_privilege('app.webhook_events','projection','SELECT')
         AND NOT has_column_privilege('app.webhook_conflicts','projection','SELECT')
         AND NOT has_column_privilege('app.webhook_events','reference','UPDATE')`))

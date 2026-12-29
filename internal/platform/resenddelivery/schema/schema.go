@@ -4,6 +4,7 @@ import (
 	"io/fs"
 
 	"example.com/backend/internal/platform/mail/migrate"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/resenddelivery/schema/privileges"
 	"example.com/backend/internal/platform/webhook/ingest/schema"
@@ -18,9 +19,10 @@ func AppProducer(owner string, base, mail migrate.Input, snapshots fs.FS) migrat
 
 const verifySQL = migrate.RuntimeRolesSQL + `
 SELECT bool_or(worker) AND bool_or(NOT worker)
-    AND (SELECT count(*) = 3 FROM pg_catalog.pg_class c
+    AND (WITH rights AS (SELECT (current_database() || '_worker')::regrole AS login)
+        SELECT count(*) = 3 FROM pg_catalog.pg_class c
         WHERE c.oid IN ('app.resend_attempts'::regclass, 'app.resend_bindings'::regclass, 'app.mail_delivered'::regclass)
-            AND ` + migrate.WorkerTableSQL + `)
+            AND ` + postgres.RestrictedTableSQL + `)
     AND EXISTS (
         SELECT FROM pg_catalog.pg_attribute a
         JOIN pg_catalog.pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum

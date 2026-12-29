@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -198,6 +199,9 @@ func stripeBeforeRecovery(t *testing.T, plan migrate.Options) *webhookFlow {
 	})
 	const mode = "00005_events.sql"
 	if data, err := fs.ReadFile(plan.Extra[0].FS, mode); err == nil {
+		plan.Checks = slices.DeleteFunc(plan.Checks, func(check migrate.Check) bool {
+			return check.Name == "app.payment_publications.worker_privileges"
+		})
 		plan.Extra = append([]migrate.Input(nil), plan.Extra...)
 		plan.Extra[0] = migrate.Input{FS: fstest.MapFS{mode: &fstest.MapFile{Data: data}}}
 	}

@@ -11,6 +11,7 @@ import (
 	"example.com/backend/internal/platform/paymentstate"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/webhook/ingest"
+	"example.com/backend/internal/platform/webhook/ingest/schema"
 	"example.com/backend/internal/platform/webhook/stripe"
 )
 
@@ -39,7 +40,8 @@ func New(ctx context.Context, pool *pgxpool.Pool, verifier *stripe.Verifier, max
 	if err := paymentstate.CheckStripe(ctx, pool, source.AccountID); err != nil {
 		return nil, err
 	}
-	if err := postgres.CheckAccess(ctx, pool, "SELECT current_user='paystripe_webhook' AND "+paymentstate.StripeWebhookAccessSQL); err != nil {
+	const verify = "SELECT current_user='paystripe_webhook' AND " + schema.AppReceiptsDeniedSQL + " AND " + paymentstate.StripeWebhookAccessSQL
+	if err := postgres.CheckAccess(ctx, pool, verify); err != nil {
 		return nil, err
 	}
 	return ingest.New(ctx, pool, maxBytes, commitReserve, func(header http.Header, body []byte) ingest.Notice[stripe.Notice] {

@@ -6,6 +6,7 @@ import (
 
 	"example.com/backend/internal/platform/jobs/migrate"
 	"example.com/backend/internal/platform/paymentstate"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 )
 
@@ -43,9 +44,17 @@ func migrationOptions(expectedMode string) migrate.Options {
 		verifyMode += " AND (" + verifyPublications + ")"
 	}
 	opts := jobsmigrate.AppProducer(paymentstate.Owner, migrate.Input{
-		FS:        migrationFiles,
-		VerifySQL: verifySQL + " AND " + paymentstate.AcceptanceChecksSQL,
+		FS: migrationFiles,
+		VerifySQL: migrate.RuntimeRolesSQL + verifySQL + " AND " + paymentstate.AcceptanceChecksSQL +
+			` AND EXISTS (SELECT FROM pg_class c WHERE c.oid='app.payments'::regclass AND ` + postgres.RestrictedTableSQL + ")",
 	})
 	opts.Extra = []migrate.Input{profile(expectedMode, verifyMode)}
+	opts.Checks = append(opts.Checks,
+		migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.payment_facts", Select: true, Insert: true}),
+		migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.payment_disputes", Select: true, Insert: true}),
+		migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.settlement_mode", Select: true}))
+	if expectedMode == paymentstate.SettlementEvents {
+		opts.Checks = append(opts.Checks, migrate.TablePrivileges("worker", postgres.TableAccess{Table: "app.payment_publications", Select: true, Insert: true}))
+	}
 	return migrate.WithReceiptVerification(opts)
 }

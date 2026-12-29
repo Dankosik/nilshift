@@ -73,6 +73,7 @@ func testTicketMigrations(t *testing.T, db *pgtest.Cluster, admin *pgx.Conn) {
 	for i, drift := range []struct{ change, restore string }{
 		{"ALTER TABLE app.river_job SET UNLOGGED", "ALTER TABLE app.river_job SET LOGGED"},
 		{"ALTER TABLE app.export_runs SET UNLOGGED", "ALTER TABLE app.export_runs SET LOGGED"},
+		{"GRANT SELECT ON app.export_runs TO PUBLIC", "REVOKE SELECT ON app.export_runs FROM PUBLIC"},
 		{
 			"ALTER TABLE app.export_runs ALTER COLUMN status DROP NOT NULL, ADD CONSTRAINT required_status NOT NULL status NOT VALID",
 			"ALTER TABLE app.export_runs VALIDATE CONSTRAINT required_status",

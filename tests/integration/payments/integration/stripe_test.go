@@ -185,6 +185,13 @@ func TestStripeBinding(t *testing.T) {
 	_, err := migrate.Run(ctx, opts)
 	check(t, err)
 	db := connectAdmin(t, ctx, cluster.AdminDSN("paystripe"))
+	_, err = db.Exec(ctx, "GRANT REFERENCES(account_id) ON app.stripe_profile TO paystripe_app")
+	check(t, err)
+	if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
+		t.Errorf("extra profile privileges accepted: %v", err)
+	}
+	_, err = db.Exec(ctx, "REVOKE REFERENCES(account_id) ON app.stripe_profile FROM paystripe_app")
+	check(t, err)
 	_, err = db.Exec(ctx, "ALTER TABLE app.stripe_dispatch SET UNLOGGED")
 	check(t, err)
 	if _, err := migrate.Run(ctx, opts); !errors.Is(err, migrate.ErrPostconditions) {
