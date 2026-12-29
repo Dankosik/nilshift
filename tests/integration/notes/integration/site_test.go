@@ -7,10 +7,12 @@ import (
 	"crypto/tls"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -25,6 +27,42 @@ import (
 	"example.com/backend/tests/fixtures/pgtest"
 	"example.com/backend/tests/fixtures/probe"
 )
+
+var notesBin string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "notes-bin-*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	notesBin = filepath.Join(dir, "notes")
+	if out, err := exec.CommandContext(context.Background(), "go", "build", "-mod=readonly", "-o", notesBin, "../cmd/notes").CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "build Notes: %v\n%s\n", err, out)
+		_ = os.RemoveAll(dir)
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func TestNotes(t *testing.T) {
+	s := newSite(t)
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"protected", s.protected},
+		{"prior_receipt", s.priorReceipt},
+		{"edit_revocation", s.editRevocation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.reset(t)
+			tc.run(t)
+		})
+	}
+}
 
 type site struct {
 	cluster     *pgtest.Cluster
@@ -50,10 +88,7 @@ func check(t *testing.T, err error) {
 func newSite(t *testing.T) *site {
 	t.Helper()
 	dir := t.TempDir()
-	s := &site{bin: dir + "/notes", caFile: dir + "/api/ca.crt"}
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", s.bin, "../cmd/notes").CombinedOutput(); err != nil {
-		t.Fatalf("build Notes: %v\n%s", err, out)
-	}
+	s := &site{bin: notesBin, caFile: dir + "/api/ca.crt"}
 	s.cluster = pgtest.Start(t)
 	s.cluster.Provision(t, "..", "notes", "app")
 	var err error
@@ -81,14 +116,29 @@ func newSite(t *testing.T) *site {
 	check(t, err)
 	s.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}}
 	t.Cleanup(s.client.CloseIdleConnections)
-	s.exec(t, `INSERT INTO app.space_member(issuer,subject,space_id,actor,can_read,can_edit) VALUES
- ($1,'alice',1,7,true,true), ($1,'bob',1,8,true,true), ($1,'reader',1,9,true,false), ($1,'eve',2,7,true,true)`, s.issuer.Issuer)
+	s.reset(t)
 	return s
+}
+
+func (s *site) reset(t *testing.T) {
+	t.Helper()
+	s.exec(t, `TRUNCATE app.edit, app.note RESTART IDENTITY CASCADE`)
+	s.exec(t, `INSERT INTO app.space_member(issuer,subject,space_id,actor,can_read,can_edit) VALUES
+ ($1,'alice',1,7,true,true), ($1,'bob',1,8,true,true), ($1,'reader',1,9,true,false), ($1,'eve',2,7,true,true)
+ ON CONFLICT (issuer, subject) DO UPDATE SET can_read=EXCLUDED.can_read, can_edit=EXCLUDED.can_edit`, s.issuer.Issuer)
 }
 
 func (s *site) exec(t *testing.T, query string, args ...any) {
 	t.Helper()
 	_, err := s.admin.Exec(t.Context(), query, args...)
+	check(t, err)
+}
+
+func (s *site) cleanupExec(t *testing.T, query string, args ...any) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+	defer cancel()
+	_, err := s.admin.Exec(ctx, query, args...)
 	check(t, err)
 }
 
