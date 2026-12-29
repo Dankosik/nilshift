@@ -7,10 +7,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/internal/platform/jobs"
+	"example.com/backend/internal/platform/jobs/attempt"
 	"example.com/backend/internal/platform/mail"
 	"example.com/backend/internal/platform/mail/enqueue"
 	"example.com/backend/internal/platform/mail/internal/reason"
@@ -44,8 +44,7 @@ func (row deliveryRow) finishTx(ctx context.Context, tx pgx.Tx, job *river.Job[m
 	if row.status == "pending" {
 		return cancelTx(ctx, tx, job, expiredReason)
 	}
-	_, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)
-	return err
+	return attempt.CompleteTx(ctx, tx, job)
 }
 
 type rowQuerier interface {
@@ -104,8 +103,7 @@ func cancelTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args], 
 	if err := jobs.LockAttempt(ctx, tx, job.JobRow, rivertype.JobStateRunning); err != nil {
 		return err
 	}
-	_, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)
-	return err
+	return attempt.CompleteTx(ctx, tx, job)
 }
 
 func failTx(ctx context.Context, tx pgx.Tx, job *river.Job[mailenqueue.Args], code reason.Error) error {

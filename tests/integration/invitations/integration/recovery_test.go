@@ -172,6 +172,7 @@ func TestInvitationDispatch(t *testing.T) {
 	s := newDispatchSuite(t)
 	t.Run("schemaAndAccessGuards", s.testSchemaAndAccessGuards)
 	t.Run("supersededSnooze", s.testSupersededSnooze)
+	t.Run("supersededAcceptance", s.testSupersededAcceptance)
 	t.Run("defaultMailConcurrency", s.testDefaultMailConcurrency)
 	t.Run("smtpDispatch", s.testSMTPDispatch)
 	t.Run("supersededRefusal", s.testSupersededRefusal)
@@ -187,6 +188,27 @@ func TestInvitationDispatch(t *testing.T) {
 	t.Run("nonFiniteSendBy", s.testNonFiniteSendBy)
 	t.Run("retryAfterSurvivesAttemptWriteFailure", s.testRetryAfterWriteFailure)
 	t.Run("senderCancellation", s.testSenderCancellation)
+}
+
+func (s *dispatchSuite) testSupersededAcceptance(t *testing.T) {
+	id := s.createInvitation(t, uuid.New().String(), "late@example.test")
+	sender := heldSend{started: make(chan struct{}), release: make(chan struct{})}
+	done, result, stop := startBackground(t, t.Context(), func(ctx context.Context) error {
+		return s.mailWorker.Run(ctx, s.pool, sender, 1, 5*time.Second)
+	})
+	select {
+	case <-sender.started:
+	case <-done:
+		t.Fatalf("mail worker exited: %v", result())
+	case <-time.After(10 * time.Second):
+		t.Fatal("mail worker did not claim job")
+	}
+	s.exec(t, "UPDATE app.river_job SET attempt=attempt+1, attempted_at=clock_timestamp() WHERE args->>'delivery_id'=$1", id)
+	close(sender.release)
+	check(t, stop())
+	s.assertSQL(t, `SELECT d.status='sent' AND d.provider_message_id=d.delivery_id::text AND d.attempt_count=1
+		AND j.state='running' AND j.attempt=2 FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
+		WHERE d.delivery_id=$1`, id)
 }
 
 func (s *dispatchSuite) testSupersededSnooze(t *testing.T) {
