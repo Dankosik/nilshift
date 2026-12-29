@@ -83,14 +83,10 @@ func (p Portal[C]) Run(ctx context.Context, c bearerhttp.Config, exchange Exchan
 		MinWriteBudget: p.Writes.Reserve(),
 	}
 	return bearerhttp.Run(ctx, p.ServiceName, p.StartupTimeout, c, func(start context.Context, life *proc.Scope, trust *identity.Trust) ([]web.Routes, error) {
-		ex, err := delegation.NewExchanger(start, trust, exchangeConfig)
+		owner, err := unary.Attach(start, life, trust, exchangeConfig, destination, p.NewClient)
 		if errors.Is(err, identity.ErrUnavailable) {
 			return nil, web.ErrTrust
 		}
-		if err != nil {
-			return nil, err
-		}
-		owner, err := unary.Attach(life, ex, destination, p.NewClient)
 		if err != nil {
 			return nil, err
 		}

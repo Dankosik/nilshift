@@ -323,6 +323,22 @@ func TestReplyValidation(t *testing.T) {
 	checkProblem(t, r, err, 500, "outcome_unknown")
 }
 
+func TestPortalRejectsNonDelegablePolicies(t *testing.T) {
+	for _, scope := range []string{"openid", "offline_access"} {
+		scopes := []string{"read", scope}
+		mux := http.NewServeMux()
+		err := identity.Protect(mux, web.Routes{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET /items", "items", scopes, func(http.ResponseWriter, *http.Request) {})
+			},
+			Policies: map[string]web.RoutePolicy{"items": unary.Policy(scopes...).Route()},
+		})
+		if err == nil {
+			t.Errorf("registered non-delegable scope %q", scope)
+		}
+	}
+}
+
 func TestPortalCommand(t *testing.T) {
 	f := setup(t, func(_ context.Context, name string) error {
 		switch name {
