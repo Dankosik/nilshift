@@ -28,21 +28,16 @@ func Listener(address string) (netip.AddrPort, error) {
 	return ap, nil
 }
 
-func parsePort(raw string) (uint16, bool) {
-	n, err := strconv.ParseUint(raw, 10, 16)
-	if err != nil || n == 0 || raw[0] == '0' {
-		return 0, false
-	}
-	return uint16(n), true
-}
-
 func Target(address string) (string, uint16, error) {
 	host, rawPort, err := net.SplitHostPort(address)
-	port, ok := parsePort(rawPort)
-	if err != nil || !ok || !ValidTargetHost(host) || net.JoinHostPort(host, rawPort) != address {
+	if err != nil || !ValidTargetHost(host) {
 		return "", 0, errTarget
 	}
-	return host, port, nil
+	port, err := strconv.ParseUint(rawPort, 10, 16)
+	if err != nil || port == 0 || net.JoinHostPort(host, strconv.FormatUint(port, 10)) != address {
+		return "", 0, errTarget
+	}
+	return host, uint16(port), nil
 }
 
 func SameTarget(listen netip.AddrPort, host string, port uint16) bool {

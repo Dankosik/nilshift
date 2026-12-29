@@ -73,7 +73,7 @@ func (emptyResponseTransport) RoundTrip(*http.Request) (*http.Response, error) {
 
 func TestRestrictAcceptsEmptyResponse(t *testing.T) {
 	base := parseURL(t, "https://rates.test")
-	c, err := httpclient.Restrict(base, emptyResponseTransport{}, time.Second, 8)
+	c, err := httpclient.Restrict(base, emptyResponseTransport{}, limits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestRestrictPreservesTransportHeaderLimit(t *testing.T) {
 				t.Helper()
 				tr := raw.Clone()
 				tr.MaxResponseHeaderBytes = limit
-				c, err := httpclient.Restrict(base, tr, limits().Timeout, limits().MaxResponseBytes)
+				c, err := httpclient.Restrict(base, tr, limits())
 				if err != nil {
 					t.Fatal(err)
 				}

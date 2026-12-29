@@ -72,22 +72,16 @@ type Client struct {
 }
 
 func transportClient(transport http.RoundTripper) (*http.Client, error) {
-	const (
-		timeout          = 5 * time.Second
-		maxResponseBytes = 1 << 20
-	)
 	origin := url.URL{Scheme: "https", Host: "api.stripe.com"}
+	limits := httpclient.Limits{Timeout: 5 * time.Second, MaxResponseBytes: 1 << 20}
 	if transport != nil {
-		return httpclient.Restrict(origin, transport, timeout, maxResponseBytes)
+		return httpclient.Restrict(origin, transport, limits)
 	}
 	roots, err := tlsroots.Load(tlsroots.System)
 	if err != nil {
 		return nil, err
 	}
-	return httpclient.New(origin, roots, httpclient.Limits{
-		Timeout:          timeout,
-		MaxResponseBytes: maxResponseBytes,
-	})
+	return httpclient.New(origin, roots, limits)
 }
 
 func (k Key) Open(ctx context.Context, accountID string, transport http.RoundTripper) (*Client, error) {

@@ -175,7 +175,10 @@ func newCollectorClient(host string, roots *x509.CertPool) (*http.Client, error)
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     30 * time.Second,
 	}
-	return httpclient.Restrict(url.URL{Scheme: "https", Host: host}, transport, exportTimeout, maxCollectorResponse)
+	return httpclient.Restrict(url.URL{Scheme: "https", Host: host}, transport, httpclient.Limits{
+		Timeout:          exportTimeout,
+		MaxResponseBytes: maxCollectorResponse,
+	})
 }
 
 func (h *Handle) startExport(ctx context.Context, serviceName string, cfg Config) error {
