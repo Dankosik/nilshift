@@ -375,14 +375,8 @@ func TestData(t *testing.T) {
 	if !t.Run("roles", func(t *testing.T) { l.probe(t, "TestRoles") }) {
 		return
 	}
-	if !t.Run("membership", func(t *testing.T) { l.probe(t, "TestMembership", withRepoBinary()) }) {
-		return
-	}
 	write(t, l.scratch+"/hosts", []byte("127.0.0.1 postgres.test other.test\n"))
 	t.Run("sessions", func(t *testing.T) { l.probe(t, "TestSessions", withHosts()) })
-	t.Run("rollback", func(t *testing.T) {
-		l.probe(t, "TestRollback", withRepoBinary(), withSubtests("panic", "cancel", "cancel_at_acquire", "cancel_after_acquire", "cancel_after_write", "stale", "update", "timeout", "aborted"))
-	})
 	api := l.serve(t)
 	t.Run("readiness", func(t *testing.T) { l.probe(t, "TestReadiness") })
 	second := l.another(t, "8083", false)

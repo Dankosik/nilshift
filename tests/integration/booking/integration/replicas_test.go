@@ -239,7 +239,7 @@ func newReservationSet(t *testing.T) reservationSet {
 			pool, err := postgres.NewPool(ctx, "booking", cluster.Config("booking_app"))
 			check(t, err)
 			t.Cleanup(pool.Close)
-			server, err := newProtectedAPI(t, pool, trust, nil, keys...)
+			server, err := newProtectedAPI(t, pool, trust, keys...)
 			check(t, err)
 			return server
 		},

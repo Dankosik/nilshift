@@ -47,7 +47,9 @@ func TestDelegationAdoption(t *testing.T) {
 
 	adoptiontest.RunGoTest(t, dir, []string{"-mod=readonly", "-race", "-count=1", "./..."},
 		adoptiontest.RequiredTest{Package: "example.org/acme/services/booking/rpc", Test: "TestBookingRPCValidation"},
-		adoptiontest.RequiredTest{Package: "example.org/acme/services/booking/rpc/portal", Test: "TestBookingPortalValidation"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestReplyValidation"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestRefusalsBeforeClient"},
+		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestWriteRPCProblems"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation", Test: "TestNewServerAndExchangerValidation"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation", Test: "TestDelegationEndToEndOverMTLS"},
 		adoptiontest.RequiredTest{Package: "example.org/acme/internal/platform/delegation/unary", Test: "TestPortalCommand"},

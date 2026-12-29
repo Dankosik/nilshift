@@ -6,10 +6,13 @@ import (
 	"testing"
 	"uuid"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres/migrate"
 	delivery "example.com/backend/internal/platform/resenddelivery"
 	"example.com/backend/tests/integration/invitations/internal/svc"
+	"example.com/backend/tests/integration/invitations/jobs/producer"
 	"example.com/backend/tests/integration/invitations/jobs/webhooks"
 )
 
@@ -95,4 +98,15 @@ func TestMailIndependentRestore(t *testing.T) {
 	expect(t, db, `SELECT (SELECT count(*)=2 FROM app.mail_deliveries)
 		AND (SELECT count(*)=2 AND bool_and(state='completed') FROM app.river_job)
 		AND count(*)=2 AND count(delivered_at)=2 FROM app.mail_delivered`)
+}
+
+func resendService(t *testing.T, pool *pgxpool.Pool, actor svc.Actor) *svc.ServiceContext {
+	t.Helper()
+	opened, err := svc.WithMail(producer.Attach).Open(pool)
+	check(t, err)
+	cleanupResources(t, opened.Close)
+	check(t, pool.Ping(t.Context()))
+	service, err := svc.NewServiceContext(4096, actor.TenantID, opened.Service())
+	check(t, err)
+	return service
 }

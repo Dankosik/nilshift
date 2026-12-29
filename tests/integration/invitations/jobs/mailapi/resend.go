@@ -15,7 +15,7 @@ import (
 	"example.com/backend/tests/integration/invitations/jobs/producer"
 )
 
-func Mount() bearerapi.Mount[app.MailConfig] {
+func Mount() bearerapi.Mount[app.Config] {
 	return app.MountWithMail(producer.Attach, registerResend)
 }
 

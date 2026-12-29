@@ -68,11 +68,6 @@ func TestInvitationObligations(t *testing.T) {
 				t.Fatal("authorized replay replaced the accepted decision or its obligation")
 			}
 			if profile == "jobs" {
-				var settings map[string]any
-				unmarshalStrictYAML(t, read(t, i.scratch+"/invitations_app/service.yaml"), &settings)
-				if _, exists := settings["ResendDisabled"]; exists {
-					t.Fatal("expected the copied jobs API to run with the legacy configuration")
-				}
 				i.runDispatch(t)
 			}
 			stop(t, replacement)

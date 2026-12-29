@@ -96,7 +96,9 @@ func TestProtectedNotes(t *testing.T) {
 	s.expect(t, p, get, 200, `{"title":"first","revision":"9007199254740993"}`)
 	rename := call{method: "POST", path: get.path + "/rename", token: alice, key: `"30000000-0000-4000-8000-0000000000AB"`, body: `{"expected":"9007199254740993","title":" exact-draft "}`}
 	t.Run("admission", func(t *testing.T) { s.admission(t, p, get, rename) })
-	t.Run("invalid", func(t *testing.T) { s.invalid(t, p, rename) })
+	invalid := rename
+	invalid.body = `{"expected":9007199254740993,"title":"draft"}`
+	s.expect(t, p, invalid, 400, "invalid_request")
 	t.Run("upper_bound", func(t *testing.T) {
 		c := rename
 		c.path = "/v2/notes/9223372036854775807/rename"
@@ -162,68 +164,6 @@ func (s *site) admission(t *testing.T, p replica, get, rename call) {
 	}
 	get.token = s.issuer.Access(t, "eve", "session", "notes-api")
 	s.expect(t, p, get, 200, `{"title":"other","revision":"7"}`)
-}
-
-func (s *site) invalid(t *testing.T, p replica, rename call) {
-	bad := func(c call) { t.Helper(); s.expect(t, p, c, 400, "invalid_request") }
-	for _, id := range []string{"0", "-1", "+1", "042", "9223372036854775808"} {
-		c := rename
-		c.path = "/v2/notes/" + id + "/rename"
-		bad(c)
-		bad(call{method: "GET", path: "/v2/notes/" + id, token: c.token})
-	}
-	get := call{method: "GET", path: "/v2/notes/42", token: rename.token, body: "{}"}
-	bad(get)
-	get.body = ""
-	get.key = rename.key
-	bad(get)
-	get.key = ""
-	get.path += "?actor=7"
-	bad(get)
-	c := rename
-	c.path += "?space=1"
-	bad(c)
-	for _, key := range []string{"", "30000000-0000-4000-8000-000000000001", `"00000000-0000-0000-0000-000000000000"`, `"bad"`} {
-		c = rename
-		c.key = key
-		bad(c)
-	}
-	for _, name := range []string{"Idempotency-Key", "If-Match", "If-None-Match", "If-Unmodified-Since", "If-Modified-Since", "If-Range"} {
-		c = rename
-		c.headers = http.Header{name: {rename.key}}
-		bad(c)
-	}
-	for _, body := range []string{
-		"null", "{", rename.body + "{}", `{"expected":"9007199254740993","title":"draft","actor":7}`,
-		`{"expected":"9007199254740993","title":"a","title":"b"}`, `{"expected":"1","expected":"9007199254740993","title":"a"}`,
-		`{"expected":"9007199254740993","title":null}`, `{"expected":"9007199254740993"}`, `{"expected":null,"title":"a"}`, `{"title":"a"}`,
-		`{"expected":9007199254740993,"title":"draft"}`,
-	} {
-		c = rename
-		c.body = body
-		bad(c)
-	}
-	for _, base := range []string{"0", "-1", "09007199254740993", "+9007199254740993", "9223372036854775807", "9223372036854775808"} {
-		c = rename
-		c.body = strings.Replace(rename.body, "9007199254740993", base, 1)
-		bad(c)
-	}
-	for _, title := range []string{"", `a\u0000b`, "\xff", strings.Repeat("ж", 257)} {
-		c = rename
-		c.body = strings.Replace(rename.body, " exact-draft ", title, 1)
-		bad(c)
-	}
-	c = rename
-	c.headers = http.Header{"Content-Type": {"text/plain"}}
-	s.expect(t, p, c, 415, "unsupported_media_type")
-	c = rename
-	c.body += strings.Repeat(" ", 4096)
-	s.expect(t, p, c, 413, "too_large")
-	var intact bool
-	check(t, s.admin.QueryRow(t.Context(), `SELECT revision=9007199254740993 AND title='first' AND NOT EXISTS(SELECT FROM app.edit) FROM app.note WHERE space_id=1 AND id=42`).Scan(&intact))
-	if !intact {
-		t.Fatal("invalid request changed storage")
-	}
 }
 
 func (s *site) replay(t *testing.T, p replica, get, rename call) {

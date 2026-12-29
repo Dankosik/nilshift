@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"uuid"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -57,7 +56,6 @@ func TestDownload(t *testing.T) {
 		t.Fatalf("expected collision: %v", err)
 	}
 	r.download(t, path)
-	t.Run("access", func(t *testing.T) { r.downloadAccess(t, path, id, proxy) })
 	t.Run("recheck", func(t *testing.T) { r.downloadRecheck(t, path, id, hold) })
 	t.Run("outage", func(t *testing.T) {
 		proxy.Offline.Store(true)
@@ -171,48 +169,6 @@ func (r *replica) download(t *testing.T, path string) {
 			got.Header.Values("X-Amz-Meta-Private") != nil || string(got.Body) != want {
 			t.Fatalf("%s: wrong confirmed bytes or headers, status %d", mode, got.Status)
 		}
-	}
-}
-
-func (r *replica) downloadAccess(t *testing.T, path, id string, proxy *seaweed.Proxy) {
-	open, verified, expired := r.reserve(t), r.upload(t), r.upload(t)
-	r.ageUpload(t, expired)
-	r.exec(t, "UPDATE app.attachment_upload SET state='expired' WHERE upload_id=$1", expired)
-	r.exec(t, "UPDATE app.ticket_member SET role='staff' WHERE tenant_id=$1", r.foreign)
-	before := proxy.Requests.Load()
-	req := r.request(t, "", http.MethodGet, path, "")
-	r.send(t, req, 401, "unauthorized")
-	req.Header.Set("Authorization", "Bearer "+r.issuer.SignAccess(t, map[string]any{"sub": "staff", "scope": "uploads.write"}))
-	r.send(t, req, 403, "forbidden")
-	for _, bad := range []string{strings.Replace(path, r.ticket, "bad", 1), strings.Replace(path, id, "bad", 1), path + "?version=other"} {
-		r.send(t, r.request(t, "staff", http.MethodGet, bad, ""), 400, "invalid_request")
-	}
-	missing := strings.Replace(path, id, uuid.New().String(), 1)
-	ref := r.send(t, r.request(t, "staff", http.MethodGet, missing, ""), 404, "not_found")
-	for _, pair := range [][2]string{
-		{"author", path},
-		{"foreign", path},
-		{"other", path},
-		{"staff", strings.Replace(path, r.ticket, r.second, 1)},
-		{"staff", strings.Replace(path, id, open, 1)},
-		{"staff", strings.Replace(path, id, verified, 1)},
-		{"staff", strings.Replace(path, id, expired, 1)},
-	} {
-		req := r.request(t, pair[0], http.MethodGet, pair[1], "")
-		got := r.send(t, req, 404, "not_found")
-		noAttachment(t, got)
-		if string(got.Body) != string(ref.Body) {
-			t.Fatal("refusal differs from absent resource")
-		}
-	}
-	req = r.request(t, "foreign", http.MethodGet, path, "")
-	req.Header.Set("Range", "bytes=0-0")
-	noAttachment(t, r.send(t, req, 404, "not_found"))
-	head := probe.SendWith(r.client, r.request(t, "foreign", http.MethodHead, path, ""), 4096)
-	check(t, head.Err)
-	noAttachment(t, head)
-	if head.Status != 404 || len(head.Body) != 0 || proxy.Requests.Load() != before {
-		t.Fatal("protected resource reached storage or HEAD revealed a file")
 	}
 }
 

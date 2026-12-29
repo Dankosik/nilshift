@@ -68,7 +68,7 @@ func TestRunValidatesBeforeOpeningPostgres(t *testing.T) {
 		t.Fatal("attached mail before validating routes")
 		return nil, proc.ErrRegistration
 	}
-	if err := bearerapi.Run(t.Context(), app.Options(), app.MailConfig{Config: validConfig()}, app.MountWithMail(attach, nil)); !errors.Is(err, configerr.ErrAssembly) {
+	if err := bearerapi.Run(t.Context(), app.Options(), validConfig(), app.MountWithMail(attach, nil)); !errors.Is(err, configerr.ErrAssembly) {
 		t.Fatal("missing resend registration did not prevent startup")
 	}
 	if err := bearerapi.Run(t.Context(), app.Options(), validConfig(), app.Mount(svc.NoDelivery)); !errors.Is(err, postgres.ErrConfig) {

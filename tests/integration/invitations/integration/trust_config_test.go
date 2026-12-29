@@ -108,10 +108,7 @@ func TestInvitationTrustConfigAndLifecycle(t *testing.T) {
 		}
 	})
 
-	apiCfgPath := writeJSONFile(t, t.TempDir(), "invitations.yaml", struct {
-		app.Config
-		ResendDisabled bool
-	}{Config: validAPICfg, ResendDisabled: true})
+	apiCfgPath := writeJSONFile(t, t.TempDir(), "invitations.yaml", validAPICfg)
 	execSQL := func(sql string) {
 		t.Helper()
 		_, err := admin.Exec(ctx, sql)
@@ -247,16 +244,8 @@ func TestInvitationTrustConfigAndLifecycle(t *testing.T) {
 	if deliveryID == "" {
 		t.Fatal("missing enqueued mail delivery")
 	}
-	resend, err := http.NewRequestWithContext(ctx, http.MethodPost, apiBase+"/v1/invitations/"+created.ID+"/resends", http.NoBody)
-	check(t, err)
-	resend.Header.Set("Authorization", "Bearer "+validTok)
-	resend.Header.Set("Idempotency-Key", req.Header.Get("Idempotency-Key"))
-	resp, err = client.Do(resend)
-	check(t, err)
-	checkResponse(t, resp, http.StatusForbidden, "forbidden").hides(t, created.ID)
 	expect(t, admin, `SELECT (SELECT count(*) FROM app.request_receipt)=1
-		AND (SELECT count(*) FROM app.mail_deliveries)=1 AND (SELECT count(*) FROM app.river_job)=1
-		AND NOT EXISTS (SELECT FROM app.invitation_resends)`)
+		AND (SELECT count(*) FROM app.mail_deliveries)=1 AND (SELECT count(*) FROM app.river_job)=1`)
 
 	if err := apiProc.Stop(); err != nil {
 		t.Fatalf("invitations API did not stop cleanly: %v\n%s", err, apiProc.Output())

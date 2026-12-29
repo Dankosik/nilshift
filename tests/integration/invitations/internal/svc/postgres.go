@@ -13,10 +13,10 @@ import (
 const readTimeout = 450 * time.Millisecond
 
 type Invitations struct {
-	DB                 *pgxpool.Pool
-	newResendsDisabled bool
-	enqueueDeliveryTx  EnqueueTx
-	enqueueMailTx      EnqueueMailTx
+	DB *pgxpool.Pool
+
+	enqueueDeliveryTx EnqueueTx
+	enqueueMailTx     EnqueueMailTx
 }
 
 func (inv Invitations) observer() postgres.Observer {

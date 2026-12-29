@@ -170,3 +170,23 @@ func (r *replica) send(t *testing.T, req *http.Request, status int, code string)
 	}
 	return res
 }
+
+func (r *replica) pending(t *testing.T, req *http.Request) <-chan probe.HTTPResult {
+	t.Helper()
+	ch := make(chan probe.HTTPResult, 1)
+	go func() { defer close(ch); ch <- probe.SendWith(r.client, req, 4096) }()
+	t.Cleanup(func() { <-ch })
+	return ch
+}
+
+const file = `{"filename":"fixture.txt","size":3,"sha256":"ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="}`
+
+func (s *site) count(t *testing.T, want int) {
+	t.Helper()
+	var uploads, receipts int
+	check(t, s.admin.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM app.attachment_upload),
+	(SELECT count(*) FROM app.request_receipt)`).Scan(&uploads, &receipts))
+	if uploads != want || receipts != want {
+		t.Fatalf("uploads=%d receipts=%d want %d", uploads, receipts, want)
+	}
+}

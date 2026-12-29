@@ -106,7 +106,7 @@ func openInvitations(t *testing.T, pool *pgxpool.Pool, mail bool, hook svc.Enque
 				}
 				return hook(ctx, tx, mail.InvitationID)
 			}, nil
-		}, false)
+		})
 	}
 	opened, err := profile.Open(pool)
 	check(t, err)
@@ -580,17 +580,31 @@ func TestInvitationReadiness(t *testing.T) {
 }
 
 func TestInvitationRollback(t *testing.T) {
-	site := newSite(t)
-	api := site.mount(t, site.App, site.team)
-	api.beforeCommit = func() error { return errors.New("required follow-up failed") }
-	send(t, api.Server, site.post(t, api, payload), 500, "internal")
+	site := newMailSite(t)
+	first := site.mount(t, site.App, site.team)
+	second := site.mount(t, site.App, site.team)
+	reader := oteltest.RecordMetrics(t)
+	site.exec(t, "REVOKE INSERT (args) ON app.river_job FROM invitations_app")
+	send(t, first.Server, site.post(t, first, payload), 503, "dependency_unavailable")
 	site.count(t, 0)
-	replacement := site.mount(t, site.App, site.team)
-	id := create(t, replacement.Server, site.post(t, replacement, payload))
-	if got := create(t, api.Server, site.post(t, api, payload)); got != id || api.writes.Load() != 1 {
+	site.exec(t, "GRANT INSERT (args) ON app.river_job TO invitations_app")
+	id := create(t, second.Server, site.post(t, second, payload))
+	if got := create(t, first.Server, site.post(t, first, payload)); got != id {
 		t.Fatal("retry after rollback did not recover the replacement decision")
 	}
 	site.count(t, 1)
+	outcomes := map[string]int64{}
+	for _, p := range oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "idempotency_outcomes_total") {
+		op, _ := p.Attributes.Value("operation")
+		outcome, _ := p.Attributes.Value("op_outcome")
+		if op.AsString() != "invitations.create" {
+			t.Fatalf("unexpected operation %q", op.AsString())
+		}
+		outcomes[outcome.AsString()] += p.Value
+	}
+	if !maps.Equal(outcomes, map[string]int64{"aborted": 1, "created": 1, "replayed": 1}) {
+		t.Fatalf("idempotency outcomes after failed enqueue, retry and replay = %v", outcomes)
+	}
 }
 
 type holdWriter struct {

@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.yaml.in/yaml/v4"
 
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/postgres"
@@ -28,30 +27,6 @@ func (c Config) Validate() error {
 	return nil
 }
 
-type MailConfig struct {
-	Config         `yaml:",inline"`
-	ResendDisabled yaml.Node `yaml:"ResendDisabled,omitempty"`
-}
-
-func (c MailConfig) Validate() error {
-	if err := c.Config.Validate(); err != nil {
-		return err
-	}
-	_, err := c.decodeResendDisabled()
-	return err
-}
-
-func (c MailConfig) decodeResendDisabled() (bool, error) {
-	if c.ResendDisabled.IsZero() {
-		return false, nil
-	}
-	var disabled bool
-	if c.ResendDisabled.ShortTag() != "!!bool" || c.ResendDisabled.Decode(&disabled) != nil {
-		return false, bearerapi.ErrConfig.Field("ResendDisabled", configerr.Invalid)
-	}
-	return disabled, nil
-}
-
 func Options() bearerapi.Options {
 	return bearerapi.Options{
 		Owner: "invitations", ServiceName: "invitations", StartupTimeout: 3 * time.Second,
@@ -70,17 +45,11 @@ func Mount(profile svc.Profile) bearerapi.Mount[Config] {
 func MountWithMail(
 	attach func(*proc.Scope, *pgxpool.Pool) (svc.EnqueueMailTx, error),
 	registerResend func(*svc.ServiceContext) web.Routes,
-) bearerapi.Mount[MailConfig] {
+) bearerapi.Mount[Config] {
 	if registerResend == nil {
 		return nil
 	}
-	return func(pool *pgxpool.Pool, c MailConfig, extra *proc.Scope) (bearerapi.API, error) {
-		disabled, err := c.decodeResendDisabled()
-		if err != nil {
-			return bearerapi.API{}, err
-		}
-		return mount(svc.WithMail(attach, disabled), registerResend)(pool, c.Config, extra)
-	}
+	return mount(svc.WithMail(attach), registerResend)
 }
 
 func mount(profile svc.Profile, registerResend func(*svc.ServiceContext) web.Routes) bearerapi.Mount[Config] {

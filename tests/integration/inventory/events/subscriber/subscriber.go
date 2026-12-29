@@ -2,21 +2,16 @@ package subscriber
 
 import (
 	"context"
-	"crypto/sha256"
-	"errors"
-	"strings"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/event"
-	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/service/strict"
-	"example.com/backend/tests/integration/inventory/internal/stock"
 	v1 "example.com/backend/tests/integration/payments/events/gen/events/payments/v1"
 )
 
@@ -24,72 +19,32 @@ const (
 	Stream                      = "PAYMENTS"
 	LogicalConsumer             = "inventory.payment_outcome"
 	DefaultDurable              = "INVENTORY_PAYMENT_OUTCOME"
+	subscriberID                = "5398f6be-e70f-8df7-b275-fa47a31f9364"
 	maxProviderNameOutcomeBytes = 64
 	maxDeclineCodeBytes         = 128
 	maxProviderChargeIDBytes    = 256
 
-	AccessSQL = `SELECT ` + postgres.WritableSQL + `
-		AND has_column_privilege('app.stock_item', 'tenant_id', 'SELECT')
-		AND has_column_privilege('app.stock_item', 'sku', 'SELECT')
-		AND has_column_privilege('app.stock_item', 'available', 'SELECT')
-		AND has_column_privilege('app.stock_item', 'available', 'UPDATE')
-		AND has_column_privilege('app.stock_reservation', 'tenant_id', 'SELECT')
-		AND has_column_privilege('app.stock_reservation', 'reservation_id', 'SELECT')
-		AND has_column_privilege('app.stock_reservation', 'order_id', 'SELECT')
-		AND has_column_privilege('app.stock_reservation', 'sku', 'SELECT')
-		AND has_column_privilege('app.stock_reservation', 'quantity', 'SELECT')
-		AND has_column_privilege('app.stock_reservation', 'created_at', 'SELECT')
-		AND has_column_privilege('app.stock_reservation_decision', 'tenant_id', 'SELECT')
-		AND has_column_privilege('app.stock_reservation_decision', 'reservation_id', 'SELECT')
-		AND has_column_privilege('app.stock_reservation_decision', 'principal_id', 'SELECT')
-		AND has_column_privilege('app.stock_reservation_decision', 'request_key', 'SELECT')
-		AND has_column_privilege('app.stock_reservation_decision', 'outcome', 'SELECT')
-		AND has_column_privilege('app.stock_reservation_decision', 'reason', 'SELECT')
-		AND has_column_privilege('app.stock_reservation_decision', 'evidence_ref', 'SELECT')
-		AND has_column_privilege('app.stock_reservation_decision', 'decided_at', 'SELECT')
-		AND ` + stock.DecisionInsertAccessSQL
+	accessSQL = `SELECT ` + postgres.WritableSQL + `
+		AND has_column_privilege('app.stock_item','available','UPDATE')
+		AND (SELECT bool_and(has_column_privilege('app.stock_item',col,'SELECT'))
+		     FROM unnest(ARRAY['tenant_id','sku','available']) col)
+		AND (SELECT bool_and(has_column_privilege('app.stock_reservation',col,'SELECT'))
+		     FROM unnest(ARRAY['tenant_id','reservation_id','order_id','sku','quantity']) col)
+		AND (SELECT bool_and(has_column_privilege('app.stock_reservation_decision',col,'SELECT')
+		     AND has_column_privilege('app.stock_reservation_decision',col,'INSERT'))
+		     FROM unnest(ARRAY['tenant_id','reservation_id','principal_id','request_key','outcome','reason','evidence_ref']) col)`
 )
 
-var (
-	PaymentOutcome = event.Subject("payments.outcome.v1")
-
-	ErrConfig = inbox.ErrConfig
-	ErrAccess = inbox.ErrAccess
-)
+var PaymentOutcome = event.Subject("payments.outcome.v1")
 
 type Outcome struct {
 	EventID       uuid.UUID
 	TenantID      uuid.UUID
-	PaymentID     uuid.UUID
 	ReservationID uuid.UUID
 	OrderID       uuid.UUID
-	Outcome       stock.Outcome
-	Reason        stock.Reason
+	Outcome       string
+	Reason        string
 	EvidenceRef   string
-}
-
-func ServicePrincipal(logicalConsumer string) uuid.UUID {
-	if strings.TrimSpace(logicalConsumer) == "" {
-		return uuid.Nil()
-	}
-	sum := sha256.Sum256([]byte("urn:example:inventory:subscriber:" + logicalConsumer))
-	var id uuid.UUID
-	copy(id[:], sum[:16])
-	id[6] = (id[6] & 0x0f) | 0x80
-	id[8] = (id[8] & 0x3f) | 0x80
-	return id
-}
-
-func AuthorizePrincipal(principal uuid.UUID) stock.Authorizer {
-	return func(_ context.Context, _ idempotency.RowQuerier, actor stock.Actor, action stock.Action, _ stock.Reservation) error {
-		if principal == uuid.Nil() || !actor.Valid() || actor.PrincipalID != principal {
-			return stock.ErrForbidden
-		}
-		if action != stock.ActionConfirm && action != stock.ActionRelease {
-			return stock.ErrForbidden
-		}
-		return nil
-	}
 }
 
 func Decode(msg event.Message) (event.Identity, Outcome, error) {
@@ -118,7 +73,6 @@ func Decode(msg event.Message) (event.Identity, Outcome, error) {
 	return id, Outcome{
 		EventID:       eventID,
 		TenantID:      tenantID,
-		PaymentID:     paymentID,
 		ReservationID: reservationID,
 		OrderID:       orderID,
 		Outcome:       outcome,
@@ -127,14 +81,14 @@ func Decode(msg event.Message) (event.Identity, Outcome, error) {
 	}, nil
 }
 
-func stockDecision(pb *v1.PaymentOutcome) (stock.Outcome, stock.Reason, error) {
+func stockDecision(pb *v1.PaymentOutcome) (string, string, error) {
 	evidence := pb.GetEvidenceSource()
 	switch pb.GetStatus() {
 	case v1.PaymentOutcomeStatus_PAYMENT_OUTCOME_STATUS_SUCCEEDED:
 		if !isProviderEvidence(evidence) || !validProviderProof(pb) || pb.GetDeclineCode() != "" {
 			return "", "", inbox.ErrInvalid
 		}
-		return stock.OutcomeConfirmed, stock.ReasonPaymentSettled, nil
+		return "confirmed", "payment_settled", nil
 	case v1.PaymentOutcomeStatus_PAYMENT_OUTCOME_STATUS_DECLINED:
 		if !strict.CleanBounded(pb.GetDeclineCode(), maxDeclineCodeBytes) {
 			return "", "", inbox.ErrInvalid
@@ -144,12 +98,12 @@ func stockDecision(pb *v1.PaymentOutcome) (stock.Outcome, stock.Reason, error) {
 			if !validProviderProof(pb) {
 				return "", "", inbox.ErrInvalid
 			}
-			return stock.OutcomeReleased, stock.ReasonPaymentDeclined, nil
+			return "released", "payment_declined", nil
 		case evidence == "pre_send_rejected" || evidence == "operator_asserted":
 			if pb.GetProviderName() != "" || pb.GetProviderChargeId() != "" {
 				return "", "", inbox.ErrInvalid
 			}
-			return stock.OutcomeReleased, stock.ReasonCancelledBeforePayment, nil
+			return "released", "cancelled_before_payment", nil
 		default:
 			return "", "", inbox.ErrInvalid
 		}
@@ -159,124 +113,68 @@ func stockDecision(pb *v1.PaymentOutcome) (stock.Outcome, stock.Reason, error) {
 }
 
 func NewConsumerApply(logicalConsumer string) (inbox.Handler, error) {
-	sagaPrincipal := ServicePrincipal(logicalConsumer)
-	if sagaPrincipal == uuid.Nil() {
-		return inbox.Handler{}, ErrConfig.Field("LogicalConsumer", configerr.Invalid)
+	if logicalConsumer != LogicalConsumer {
+		return inbox.Handler{}, inbox.ErrConfig.Field("LogicalConsumer", configerr.Conflict)
 	}
-	authorize := AuthorizePrincipal(sagaPrincipal)
 	return inbox.HandleVerified(logicalConsumer, Decode, func(ctx context.Context, tx pgx.Tx, _ inbox.Delivery, _ event.Identity, fact Outcome) error {
-		actor := stock.Actor{TenantID: fact.TenantID, PrincipalID: sagaPrincipal}
-		req := stock.DecisionRequest{
-			ReservationID: fact.ReservationID,
-			OrderID:       fact.OrderID,
-			Key:           fact.EventID,
-			Reason:        fact.Reason,
-			EvidenceRef:   fact.EvidenceRef,
-		}
-		var err error
-		if fact.Outcome == stock.OutcomeConfirmed {
-			_, _, err = stock.ConfirmTx(ctx, tx, actor, req, authorize)
-		} else {
-			_, _, err = stock.ReleaseTx(ctx, tx, actor, req, authorize)
-		}
-		if err == nil {
-			return nil
-		}
-		switch {
-		case errors.Is(err, stock.ErrAlreadyConfirmed),
-			errors.Is(err, stock.ErrAlreadyReleased),
-			errors.Is(err, stock.ErrNotFound),
-			errors.Is(err, stock.ErrForbidden),
-			errors.Is(err, idempotency.ErrMismatch):
-			return inbox.ErrConflict
-		case errors.Is(err, stock.ErrInvalidInput):
-			return inbox.ErrInvalid
-		default:
+		tag, err := tx.Exec(ctx, `INSERT INTO app.stock_reservation_decision
+			(tenant_id,reservation_id,principal_id,request_key,outcome,reason,evidence_ref)
+			SELECT tenant_id,reservation_id,$4,$5,$6,$7,$8 FROM app.stock_reservation
+			WHERE tenant_id=$1 AND reservation_id=$2 AND order_id=$3 ON CONFLICT DO NOTHING`,
+			fact.TenantID, fact.ReservationID, fact.OrderID, subscriberID, fact.EventID, fact.Outcome, fact.Reason, fact.EvidenceRef)
+		if err != nil {
 			return err
 		}
-	}, func(ctx context.Context, tx pgx.Tx, fact Outcome) (bool, error) {
-		return matchDecision(ctx, tx, sagaPrincipal, fact)
-	}), nil
-}
-
-func NewMatch(sagaPrincipal uuid.UUID) (func(context.Context, pgx.Tx, inbox.Delivery) (bool, error), error) {
-	if sagaPrincipal == uuid.Nil() {
-		return nil, ErrConfig.Field("SagaPrincipal", configerr.Required)
-	}
-	return func(ctx context.Context, tx pgx.Tx, d inbox.Delivery) (bool, error) {
-		id, fact, err := Decode(d.Message)
-		if err != nil {
-			return false, err
+		if tag.RowsAffected() != 1 {
+			ok, err := matchDecision(ctx, tx, fact)
+			if err == nil && !ok {
+				return inbox.ErrConflict
+			}
+			return err
 		}
-		found, err := d.Match(ctx, tx, id)
-		if err != nil {
-			return false, err
-		}
-		matched, err := matchDecision(ctx, tx, sagaPrincipal, fact)
-		if err != nil {
-			return false, err
-		}
-		if !found && matched {
-			found, err = d.Match(ctx, tx, id)
-			if err != nil {
-				return false, err
+		if fact.Outcome == "released" {
+			tag, err = tx.Exec(ctx, `UPDATE app.stock_item i SET available=i.available+r.quantity
+				FROM app.stock_reservation r WHERE r.tenant_id=$1 AND r.reservation_id=$2
+				AND i.tenant_id=r.tenant_id AND i.sku=r.sku`, fact.TenantID, fact.ReservationID)
+			if err == nil && tag.RowsAffected() != 1 {
+				return inbox.ErrConflict
 			}
 		}
-		if found != matched {
-			return false, inbox.ErrConflict
-		}
-		return matched, nil
-	}, nil
+		return err
+	}, matchDecision), nil
 }
 
-func matchDecision(ctx context.Context, tx pgx.Tx, sagaPrincipal uuid.UUID, fact Outcome) (bool, error) {
-	var (
-		orderID     uuid.UUID
-		principalID *uuid.UUID
-		requestKey  *uuid.UUID
-		outcome     *string
-		reason      *string
-		evidenceRef *string
-	)
-	err := tx.QueryRow(ctx, `SELECT r.order_id, d.principal_id, d.request_key, d.outcome, d.reason, d.evidence_ref
-			FROM app.stock_reservation r
-			LEFT JOIN app.stock_reservation_decision d
-			  ON d.tenant_id = r.tenant_id AND d.reservation_id = r.reservation_id
-			WHERE r.tenant_id = $1 AND r.reservation_id = $2`,
-		fact.TenantID, fact.ReservationID).
-		Scan(&orderID, &principalID, &requestKey, &outcome, &reason, &evidenceRef)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, inbox.ErrConflict
-	}
+func Verify(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
+	id, fact, err := Decode(d.Message)
 	if err != nil {
-		return false, err
-	}
-	if orderID != fact.OrderID {
-		return false, inbox.ErrConflict
-	}
-	if outcome == nil {
-		return false, nil
-	}
-	if principalID == nil || requestKey == nil || reason == nil || evidenceRef == nil {
-		return false, inbox.ErrConflict
-	}
-	if *principalID != sagaPrincipal || *requestKey != fact.EventID ||
-		stock.Outcome(*outcome) != fact.Outcome || stock.Reason(*reason) != fact.Reason ||
-		*evidenceRef != fact.EvidenceRef {
-		return false, inbox.ErrConflict
-	}
-	return true, nil
-}
-
-func CheckAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	if err := inbox.CheckInboxAccess(ctx, pool); err != nil {
 		return err
 	}
-	return CheckStockAccess(ctx, pool)
+	found, err := d.Match(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if !found || d.LogicalConsumer != LogicalConsumer {
+		return inbox.ErrConflict
+	}
+	matched, err := matchDecision(ctx, tx, fact)
+	if err == nil && !matched {
+		return inbox.ErrConflict
+	}
+	return err
+}
+
+func matchDecision(ctx context.Context, tx pgx.Tx, fact Outcome) (bool, error) {
+	var matched bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM app.stock_reservation r JOIN app.stock_reservation_decision d USING (tenant_id,reservation_id)
+		WHERE r.tenant_id=$1 AND r.reservation_id=$2 AND r.order_id=$3 AND d.principal_id=$4
+		AND d.request_key=$5 AND d.outcome=$6 AND d.reason=$7 AND d.evidence_ref=$8)`,
+		fact.TenantID, fact.ReservationID, fact.OrderID, subscriberID, fact.EventID, fact.Outcome, fact.Reason, fact.EvidenceRef).Scan(&matched)
+	return matched, err
 }
 
 func CheckStockAccess(ctx context.Context, pool *pgxpool.Pool) error {
-	return inbox.CheckAccess(ctx, pool, AccessSQL)
+	return inbox.CheckAccess(ctx, pool, accessSQL)
 }
 
 func isProviderEvidence(s string) bool {

@@ -178,19 +178,13 @@ func preserveInventory(t *testing.T, f *webhookFlow, actor svc.Actor, payment pa
 	d.Message, err = broker.Message(pub)
 	check(t, err)
 	check(t, inbox.Process(ctx, pool, d, apply))
-	match, err := subscriber.NewMatch(subscriber.ServicePrincipal(subscriber.LogicalConsumer))
-	check(t, err)
 	return func(candidate outbox.PublishEvent) {
 		t.Helper()
 		msg, err := broker.Message(candidate)
 		check(t, err)
 		d.Message = msg
 		check(t, inbox.Transact(ctx, pool, func(tx pgx.Tx) error {
-			found, err := match(ctx, tx, d)
-			if err == nil && !found {
-				return errors.New("missing surviving Inventory receipt or reservation decision")
-			}
-			return err
+			return subscriber.Verify(ctx, tx, d)
 		}))
 	}
 }

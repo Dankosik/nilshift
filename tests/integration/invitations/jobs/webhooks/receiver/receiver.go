@@ -14,7 +14,7 @@ import (
 )
 
 type Config struct {
-	app.MailConfig     `yaml:",inline"`
+	app.Config         `yaml:",inline"`
 	Source             resendhook.Source `yaml:"Source"`
 	SigningSecretFiles []string          `yaml:"SigningSecretFiles"`
 }
@@ -25,7 +25,7 @@ func Prepare(c Config, _ *proc.Scope) (bearerapi.Mount[Config], error) {
 		return nil, err
 	}
 	return func(pool *pgxpool.Pool, c Config, scope *proc.Scope) (bearerapi.API, error) {
-		checks, err := mailapi.Mount()(pool, c.MailConfig, scope)
+		checks, err := mailapi.Mount()(pool, c.Config, scope)
 		if err != nil {
 			return bearerapi.API{}, err
 		}

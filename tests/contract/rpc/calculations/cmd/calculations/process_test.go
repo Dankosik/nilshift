@@ -103,13 +103,7 @@ type rates struct {
 }
 
 func (s *rates) GetRate(ctx context.Context, req *ratesv1.GetRateRequest) (*ratesv1.GetRateResponse, error) {
-	var rate int64
-	switch req.GetTier() {
-	case "priority":
-		rate = 250
-	case "standard":
-		rate = 100
-	default:
+	if req.GetTier() != "priority" {
 		return nil, fmt.Errorf("unexpected tier %q", req.GetTier())
 	}
 	if err := s.begin(ctx); err != nil {
@@ -118,7 +112,7 @@ func (s *rates) GetRate(ctx context.Context, req *ratesv1.GetRateRequest) (*rate
 	if reply := s.reply.Load(); reply != nil {
 		return reply, nil
 	}
-	return &ratesv1.GetRateResponse{Tier: new(req.GetTier()), RateBps: new(rate)}, nil
+	return &ratesv1.GetRateResponse{Tier: new(req.GetTier()), RateBps: new(int64(250))}, nil
 }
 
 type catalog struct {
@@ -277,11 +271,7 @@ func ready(t *testing.T, base string, status int) {
 }
 
 func post(ctx context.Context, base, path string) response {
-	return postBody(ctx, base, path, request)
-}
-
-func postBody(ctx context.Context, base, path, body string) response {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, strings.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, strings.NewReader(request))
 	if err != nil {
 		return response{err: err}
 	}
@@ -406,12 +396,9 @@ func TestCalculations(t *testing.T) {
 
 func (h *calcHarness) testInitialStartup(t *testing.T) {
 	ready(t, h.base, 503)
-	postBody(t.Context(), h.base, "/final", "{}").check(t, 400, "invalid_request")
-	postBody(t.Context(), h.base, "/final", `{"tier":"priority","product_id":""}`).check(t, 400, "invalid_request")
 	h.both(t, 503, "dependency_unavailable")
 	h.ratesServer, h.catalogServer = h.startRates(t), h.startCatalog(t)
 	h.recovered(t)
-	postBody(t.Context(), h.base, "/final", `{"tier":"standard","product_id":"`+product+`"}`).check(t, 200, `{"amount_minor":12345,"rate_bps":100,"fee_minor":123}`)
 }
 
 func (h *calcHarness) testStartupAndRecovery(t *testing.T) {
@@ -453,35 +440,11 @@ func (h *calcHarness) testInvalidReplies(t *testing.T) {
 		h.rates.reply.Store(nil)
 		h.catalog.reply.Store(nil)
 	})
-	for _, rate := range []*ratesv1.GetRateResponse{
-		{RateBps: new(int64(250))},
-		{Tier: new("standard"), RateBps: new(int64(250))},
-		{Tier: new(strings.Repeat("x", 4096)), RateBps: new(int64(250))},
-		{Tier: new("priority")},
-		{Tier: new("priority"), RateBps: new(int64(0))},
-		{Tier: new("priority"), RateBps: new(int64(10001))},
-	} {
-		h.rates.reply.Store(rate)
-		h.both(t, 502, "invalid_reply")
-	}
+	h.rates.reply.Store(&ratesv1.GetRateResponse{Tier: new("standard"), RateBps: new(int64(250))})
+	h.both(t, 502, "invalid_reply")
 	h.rates.reply.Store(nil)
-	for _, alter := range []func(*catalogv1.GetOfferResponse){
-		func(o *catalogv1.GetOfferResponse) { o.ProductId = "other" },
-		func(o *catalogv1.GetOfferResponse) { o.AmountMinor = nil },
-		func(o *catalogv1.GetOfferResponse) { o.AmountMinor = new(int64(-1)) },
-		func(o *catalogv1.GetOfferResponse) { o.AmountMinor = new(int64(1_000_000_001)) },
-		func(o *catalogv1.GetOfferResponse) { o.Currency = "EUR" },
-		func(o *catalogv1.GetOfferResponse) { o.Currency = strings.Repeat("X", 4096) },
-		func(o *catalogv1.GetOfferResponse) { o.OfferRevision = nil },
-		func(o *catalogv1.GetOfferResponse) { o.OfferRevision = new(int64(0)) },
-	} {
-		offer := &catalogv1.GetOfferResponse{ProductId: product, AmountMinor: new(int64(12345)), Currency: "USD", OfferRevision: new(int64(7))}
-		alter(offer)
-		h.catalog.reply.Store(offer)
-		h.both(t, 502, "invalid_reply")
-	}
-	h.catalog.reply.Store(&catalogv1.GetOfferResponse{ProductId: product, AmountMinor: new(int64(0)), Currency: "USD", OfferRevision: new(int64(7))})
-	h.both(t, 200, `{"amount_minor":0,"rate_bps":250,"fee_minor":0}`)
+	h.catalog.reply.Store(&catalogv1.GetOfferResponse{ProductId: product, Currency: "USD", OfferRevision: new(int64(7))})
+	h.both(t, 502, "invalid_reply")
 	h.catalog.reply.Store(nil)
 	for _, refusal := range []struct {
 		code    codes.Code

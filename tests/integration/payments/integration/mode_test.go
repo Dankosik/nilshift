@@ -8,7 +8,9 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,9 +43,14 @@ func TestPaymentsSettlementMode(t *testing.T) {
 	local := filepath.Join(bin, "local")
 	events := filepath.Join(bin, "events")
 	relay := filepath.Join(bin, "relay")
-	runInDir(t, ".", "go", "build", "-o", local, "../cmd/worker")
-	runInDir(t, ".", "go", "build", "-o", events, "../events/cmd/worker")
-	runInDir(t, ".", "go", "build", "-o", relay, "../events/cmd/relay")
+	for _, target := range []struct{ binary, pkg string }{
+		{local, "../cmd/worker"}, {events, "../events/cmd/worker"}, {relay, "../events/cmd/relay"},
+	} {
+		if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", target.binary, target.pkg).CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v: %s", target.pkg, err, output)
+		}
+	}
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "PG") })
 
 	for _, tc := range []struct {
 		name             string
@@ -92,7 +99,7 @@ func TestPaymentsSettlementMode(t *testing.T) {
 			cfg := filepath.Join(t.TempDir(), "worker.yaml")
 			check(t, os.WriteFile(cfg, raw, 0o600))
 			start := func(binary string) *probe.Process {
-				return probe.StartProcess(t, probe.ProcessConfig{Env: cleanPGEnv(os.Environ())}, binary, "-f", cfg)
+				return probe.StartProcess(t, probe.ProcessConfig{Env: env}, binary, "-f", cfg)
 			}
 			refuse := func(binary, reason string) {
 				t.Helper()

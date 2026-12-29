@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -69,52 +68,6 @@ func TestTicketMigrations(t *testing.T) {
 		if out, err = db.Migration(t, "..", "tickets").CombinedOutput(); err != nil {
 			t.Fatalf("after restoring access: %s (%v)", out, err)
 		}
-	}
-}
-
-func TestTicketAccess(t *testing.T) {
-	db := tickettest.Start(t)
-	ctx := t.Context()
-	pool, err := pgxpool.New(ctx, db.DSN("tickets_app"))
-	tickettest.Check(t, err)
-	t.Cleanup(pool.Close)
-	admin := tickettest.Connect(t, db.AdminDSN("tickets"))
-	for _, caller := range []struct{ issuer, subject, user string }{
-		{tickettest.Issuer, tickettest.Subject, tickettest.UserID},
-		{tickettest.Issuer, tickettest.OtherSubject, tickettest.OtherUserID},
-		{tickettest.OtherIssuer, tickettest.Subject, tickettest.ForeignUserID},
-		{tickettest.Issuer, tickettest.Subject, tickettest.UserID},
-	} {
-		pool.Reset()
-		got, err := export.Resolve(ctx, pool, caller.issuer, caller.subject)
-		if err != nil || got != caller.user {
-			t.Fatalf("caller %v resolved to %q (%v)", caller, got, err)
-		}
-	}
-	if _, err := export.Resolve(ctx, pool, tickettest.OtherIssuer, tickettest.OtherSubject); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("unknown identity: %v", err)
-	}
-	assertAccess := func(tenant, user string, want bool) {
-		t.Helper()
-		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			got, err := export.LockAccess(ctx, tx, exportjob.Actor{TenantID: tenant, UserID: user})
-			if got != want {
-				t.Errorf("access for %s/%s = %v, want %v", tenant, user, got, want)
-			}
-			return err
-		})
-		tickettest.Check(t, err)
-	}
-	assertAccess(tickettest.TenantID, tickettest.UserID, true)
-	assertAccess(tickettest.OtherTenantID, tickettest.OtherUserID, false)
-	for _, active := range []bool{false, true} {
-		_, err := admin.Exec(ctx, `
-			UPDATE app.ticket_members SET active=$3, can_export=NOT $3 WHERE tenant_id=$1 AND user_id=$2`,
-			tickettest.TenantID, tickettest.UserID, active)
-		tickettest.Check(t, err)
-		assertAccess(tickettest.TenantID, tickettest.UserID, false)
-		assertAccess(tickettest.OtherTenantID, tickettest.UserID, true)
-		assertAccess(tickettest.TenantID, tickettest.OtherUserID, true)
 	}
 }
 

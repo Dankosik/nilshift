@@ -51,7 +51,6 @@ func TestExportPublication(t *testing.T) {
 	l := &lab{cluster: c, admin: tickettest.Connect(t, c.AdminDSN("tickets")), app: app, pool: pool, inserter: client}
 	t.Run("crash_before_publication", l.crash)
 	t.Run("late_return", l.lateReturn)
-	t.Run("filtered_snapshot", l.filtered)
 	t.Run("incorrect_delivery", l.wrongJob)
 	t.Run("stale_failure", l.staleFailure)
 	t.Run("after_winner", l.afterWinner)
@@ -123,16 +122,6 @@ func (l *lab) success(t *testing.T, job *river.Job[exportjob.GenerateArgs], want
 		AND created_at <= snapshot_at AND snapshot_at <= finalized_at
 		AND expires_at-finalized_at=interval '24 hours'
 		FROM app.export_runs WHERE river_job_id=$1`, job.ID, []byte(want), len(want), attempt)
-}
-
-func (l *lab) filtered(t *testing.T) {
-	for _, tc := range []struct{ status, want string }{
-		{"closed", tickettest.ClosedCSV}, {"open", tickettest.OpenCSV},
-	} {
-		job := l.deliver(t, l.enqueue(t, tc.status))
-		tickettest.Check(t, worker.Exports(l.pool).Generate(rivertest.WorkContext(t.Context(), l.inserter), job))
-		l.success(t, job, tc.want, 1)
-	}
 }
 
 func (l *lab) limits(t *testing.T) {

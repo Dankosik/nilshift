@@ -65,7 +65,7 @@ func newWebhookFlow(t *testing.T) *webhookFlow {
 	cfg.TLS.CertFile, cfg.TLS.KeyFile = dir+"/server.pem", dir+"/server.key"
 	cfg.Identity.ClientID, cfg.Identity.Audience = "team-web", "team-api"
 	cfg.Identity.Issuer, cfg.Identity.CAFile = site.issuer.Issuer, dir+"/issuer.pem"
-	check(t, cfg.ResendDisabled.Encode(false))
+
 	raw, err := yaml.Marshal(cfg)
 	check(t, err)
 	check(t, os.WriteFile(dir+"/api.yaml", raw, 0o600))

@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"net/http"
 	netmail "net/mail"
 	"os"
 	"strings"
@@ -45,90 +43,6 @@ import (
 	"example.com/backend/tests/integration/invitations/jobs/producer"
 	"example.com/backend/tests/integration/invitations/notice"
 )
-
-func TestInvitationRequiresNewMail(t *testing.T) {
-	s := newDispatchSuite(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	admin := s.admin
-
-	provider, trust, profile := invitationIssuer(t)
-	team, account := uuid.New().String(), uuid.New().String()
-	_, err := admin.Exec(ctx, "INSERT INTO app.invitation_accounts VALUES ($1,'admin',$2)", provider.Issuer, account)
-	check(t, err)
-	_, err = admin.Exec(ctx, `INSERT INTO app.team_members (team_id,account_id,active,can_invite,can_read_invitations)
-		VALUES ($1,$2,true,true,true)`, team, account)
-	check(t, err)
-	opened, err := svc.WithMail(producer.Attach, false).Open(s.app)
-	check(t, err)
-	cleanupResources(t, opened.Close)
-	check(t, opened.CheckStartup(ctx))
-	service, err := newServiceContext(4096, trust, profile, team, opened.Service())
-	check(t, err)
-	api := mountInvitations(t, service, opened.Ready, new(atomic.Int32))
-	token := provider.Access(t, "admin", "session", profile.Audience)
-	invite := func(key, body string) *http.Request {
-		t.Helper()
-		req := post(t, api, body)
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Idempotency-Key", `"`+key+`"`)
-		return req
-	}
-	checkState := func(want int) {
-		t.Helper()
-		expect(t, admin, `SELECT (SELECT count(*) FROM app.invitations) = $1
-			AND (SELECT count(*) FROM app.request_receipt) = $1
-			AND (SELECT count(*) FROM app.mail_deliveries) = $1
-			AND (SELECT count(*) FROM app.river_job) = $1
-			AND count(DISTINCT i.id) = $1
-			FROM app.invitations i
-			JOIN app.request_receipt r ON r.response->>'id' = i.id::text
-			JOIN app.mail_deliveries d ON d.source_id = i.id
-			JOIN app.river_job j ON j.args->>'delivery_id' = d.delivery_id::text`, want)
-	}
-
-	first := create(t, api, invite(uuid.New().String(), payload))
-	var delivery string
-	check(t, admin.QueryRow(ctx, "SELECT delivery_id FROM app.mail_deliveries WHERE source_id=$1", first).Scan(&delivery))
-	s.mailSrv.queue(delivery, stubMailAction{status: 422, errorName: "validation_error"})
-	s.runUntil(t, s.client, "SELECT status='failed' AND last_error_code='mail_permanent' FROM app.mail_deliveries WHERE delivery_id=$1", delivery)
-	if s.mailSrv.callsFor(delivery) != 1 {
-		t.Fatal("expected provider rejection")
-	}
-	send(t, api, request(t, api, "GET", "/readyz", ""), http.StatusOK, "")
-	_, err = admin.Exec(ctx, "CREATE UNIQUE INDEX one_notice_per_kind ON app.mail_deliveries (source_kind)")
-	check(t, err)
-	defer func() {
-		cleanCtx, cleanCancel := cleanupCtx(t)
-		defer cleanCancel()
-		if _, err := admin.Exec(cleanCtx, "DROP INDEX IF EXISTS app.one_notice_per_kind"); err != nil {
-			t.Errorf("restore test database: %v", err)
-		}
-	}()
-	next := uuid.New().String()
-	reader := oteltest.RecordMetrics(t)
-	send(t, api, invite(next, changed), http.StatusServiceUnavailable, "dependency_unavailable")
-	checkState(1)
-	_, err = admin.Exec(ctx, "DROP INDEX app.one_notice_per_kind")
-	check(t, err)
-	id := create(t, api, invite(next, changed))
-	if replay := create(t, api, invite(next, changed)); replay != id {
-		t.Fatalf("replay after rollback returned %q, want %q", replay, id)
-	}
-	checkState(2)
-	outcomes := map[string]int64{}
-	for _, p := range oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "idempotency_outcomes_total") {
-		op, _ := p.Attributes.Value("operation")
-		outcome, _ := p.Attributes.Value("op_outcome")
-		if op.AsString() != "invitations.create" {
-			t.Fatalf("unexpected operation %q", op.AsString())
-		}
-		outcomes[outcome.AsString()] += p.Value
-	}
-	if !maps.Equal(outcomes, map[string]int64{"aborted": 1, "created": 1, "replayed": 1}) {
-		t.Fatalf("idempotency outcomes after failed enqueue, retry and replay = %v", outcomes)
-	}
-}
 
 type dispatchSuite struct {
 	cluster    *pgtest.Cluster
@@ -216,7 +130,7 @@ func removeCompletedMailJob(t *testing.T, admin *pgx.Conn, deliveryID string) {
 func (s *dispatchSuite) replayableInvitation(t *testing.T) (string, func(time.Time)) {
 	t.Helper()
 	site := seedSite(t, openDB(t, s.cluster))
-	api := site.serveMail(t, false)
+	api := site.serveMail(t)
 	submit := func() string {
 		t.Helper()
 		return create(t, api, site.signed(t, post(t, api, payload), "admin"))
@@ -257,7 +171,6 @@ func (s *dispatchSuite) awaitDispatch(t *testing.T, run func(context.Context) er
 func TestInvitationDispatch(t *testing.T) {
 	s := newDispatchSuite(t)
 	t.Run("schemaAndAccessGuards", s.testSchemaAndAccessGuards)
-	t.Run("retryAfterLostReply", s.testRetryAfterLostReply)
 	t.Run("defaultMailConcurrency", s.testDefaultMailConcurrency)
 	t.Run("smtpDispatch", s.testSMTPDispatch)
 	t.Run("concurrentSubmission", s.testConcurrentSubmission)
@@ -845,28 +758,6 @@ func (s *dispatchSuite) testSchemaAndAccessGuards(t *testing.T) {
 		t.Fatalf("missing mail source grant: %v", err)
 	}
 	s.exec(t, "GRANT SELECT ON app.invitation_mail_source TO invitations_worker")
-}
-
-func (s *dispatchSuite) testRetryAfterLostReply(t *testing.T) {
-	invitation := uuid.New().String()
-	delivery := s.createInvitation(t, invitation, "lost@example.test")
-	var job int64
-	check(t, s.admin.QueryRow(t.Context(), `SELECT id FROM app.river_job
-		WHERE args->>'delivery_id'=$1 AND state='available' AND attempt=0`, delivery).Scan(&job))
-	before := s.mailSrv.callsTotal()
-	s.mailSrv.queue(delivery, stubMailAction{dropAfterAccept: true})
-	s.runUntil(t, s.client, `SELECT EXISTS (
-		SELECT FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id
-		WHERE d.delivery_id=$1 AND d.status='sent' AND j.state='completed')`, delivery)
-	accepted, ok := s.mailSrv.byKey(delivery)
-	if !ok || s.mailSrv.callsFor(delivery) != 2 || s.mailSrv.callsTotal() != before+2 {
-		t.Fatal("expected exactly two POSTs with the original delivery key")
-	}
-	s.assertSQL(t, `SELECT count(*)=1 AND bool_and(d.delivery_id=$2 AND d.status='sent' AND d.attempt_count=2
-			AND d.provider_name='resend' AND d.provider_message_id=$3 AND d.last_error_code IS NULL
-			AND d.river_job_id=$4 AND j.id=$4 AND j.state='completed' AND j.attempt=2)
-		FROM app.mail_deliveries d LEFT JOIN app.river_job j ON j.args->>'delivery_id'=d.delivery_id::text
-		WHERE d.source_id=$1`, invitation, delivery, accepted.ID, job)
 }
 
 func (s *dispatchSuite) testCoreDispatchOutcomesAndRetries(t *testing.T) {

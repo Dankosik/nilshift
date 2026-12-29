@@ -18,9 +18,6 @@ func TestSharedIntakeBudget(t *testing.T) {
 	c.TLS.CertFile, c.TLS.KeyFile = "server.pem", "server.key"
 	c.Identity.Issuer, c.Identity.CAFile = "https://127.0.0.1:9443/realms/test", "issuer.crt"
 	c.Identity.ClientID, c.Identity.Audience = "team-web", "team-api"
-	if err := c.ResendDisabled.Encode(false); err != nil {
-		t.Fatal(err)
-	}
 	if err := bearerapi.RunPrepared(t.Context(), app.Options(), c, receiver.Prepare); !errors.Is(err, bearerapi.ErrConfig) {
 		t.Fatalf("no time for ingestion: %v", err)
 	}

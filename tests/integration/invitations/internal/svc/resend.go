@@ -20,8 +20,6 @@ type ResendAccepted struct {
 	RequestID    string `json:"request_id"`
 }
 
-var errResendDisabled = errors.New("invitation resend disabled")
-
 func (inv Invitations) resend(parent context.Context, actor Actor, key, invitationID string) (ResendAccepted, idempotency.Outcome, error) {
 	return command.Run(parent, inv.db(), command.Op[ResendAccepted]{
 		Scope:       actor.InvitationScope(ResendInvitation, key),
@@ -41,9 +39,6 @@ func (inv Invitations) resend(parent context.Context, actor Actor, key, invitati
 			id := accepted.InvitationID
 			if err := authorizeResend(ctx, tx, actor, id); err != nil {
 				return err
-			}
-			if inv.newResendsDisabled {
-				return errResendDisabled
 			}
 			if err := claimResendSlot(ctx, tx, id); err != nil {
 				return err

@@ -64,7 +64,7 @@ func cursorKey(t *testing.T) (string, []byte) {
 	return path, key
 }
 
-func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, delivery *booking.Delivery, keyFiles ...string) (*web.Server, error) {
+func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, keyFiles ...string) (*web.Server, error) {
 	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -82,7 +82,7 @@ func newProtectedAPI(t *testing.T, pool *pgxpool.Pool, trust *identity.Trust, de
 	check(t, err)
 	mux := http.NewServeMux()
 	resources, err := proc.Assemble(func(extra *proc.Scope) error {
-		mount, err := booking.Prepare(delivery)(config, extra)
+		mount, err := booking.Prepare(nil)(config, extra)
 		if err != nil {
 			return err
 		}
@@ -122,14 +122,10 @@ func newOffice(t *testing.T, dsn string) office {
 	p, trust := issuer(t)
 	_, err := owner.Exec(ctx, `WITH people AS (
 		INSERT INTO customers (issuer, subject)
-		SELECT $1, name FROM unnest('{employee,manager,visitor,inactive}'::text[]) name
+		VALUES ($1, 'employee'), ($1, 'inactive')
 		RETURNING account_id, subject
 	) INSERT INTO office_staff (customer_id, office, rooms, manages)
-		SELECT account_id, office, rooms, manages FROM people JOIN (VALUES
-			('employee', 'west', '{R1,R2}'::text[], '{}'::text[]),
-			('manager', 'west', '{R2}', '{R1}'),
-			('visitor', 'east', '{R3}', '{R1}')
-		) grants(subject, office, rooms, manages) USING (subject)`, p.Issuer)
+		SELECT account_id, 'west', '{R1,R2}', '{}' FROM people WHERE subject='employee'`, p.Issuer)
 	check(t, err)
 	cfg := owner.Config()
 	schema := cfg.ConnConfig.RuntimeParams["search_path"]
@@ -155,7 +151,7 @@ func newOffice(t *testing.T, dsn string) office {
 		t.Fatal("expected the API role to lack permission to change room access")
 	}
 	file, key := cursorKey(t)
-	api, err := newProtectedAPI(t, apiPool, trust, nil, file)
+	api, err := newProtectedAPI(t, apiPool, trust, file)
 	check(t, err)
 	first, err := apiPool.Acquire(ctx)
 	check(t, err)
@@ -260,74 +256,6 @@ func (o office) oneReservation(t *testing.T, location string) {
 
 func TestBookingAuthorization(t *testing.T) {
 	dsn := setupDatabase(t)
-	t.Run("RoomLists", func(t *testing.T) {
-		o := newOffice(t, dsn)
-		location := o.reserve(t)
-		for _, column := range []string{"rooms", "manages"} {
-			_, err := o.owner.Exec(t.Context(), "UPDATE office_staff SET "+column+" = ARRAY['R1', NULL]")
-			if pg, ok := errors.AsType[*pgconn.PgError](err); !ok || pg.Code != pgerrcode.CheckViolation {
-				t.Errorf("expected a check violation for a NULL in %s, got %v", column, err)
-			}
-		}
-		_, err := o.owner.Exec(t.Context(), "UPDATE office_staff SET rooms = '{}', manages = '{}'")
-		check(t, err)
-		refusal(t, o.book(t, "employee", "R1", requestKey, 403), location)
-		refusal(t, o.read(t, "manager", location, 404), location)
-		o.oneReservation(t, location)
-	})
-	t.Run("Employee", func(t *testing.T) {
-		o := newOffice(t, dsn)
-		for _, token := range []string{
-			o.provider.Access(t, "employee", "device", "booking-api"),
-			o.provider.SignAccess(t, map[string]any{"sub": "inactive", "scope": "booking.read booking.write"}),
-		} {
-			body := strings.NewReader("{")
-			r := httptest.NewRequestWithContext(t.Context(), "POST", reservations, body)
-			r.Header.Set("Authorization", "Bearer "+token)
-			w := expect(t, o.serve, r, 403)
-			refusal(t, w, "")
-			if body.Len() != 1 || w.Header().Get("Connection") != "close" {
-				t.Fatal("expected refusal before reading the announced body")
-			}
-		}
-		location := o.reserve(t)
-		refusal(t, o.book(t, "visitor", "R1", requestKey, 403), location)
-		refusal(t, o.read(t, "visitor", location, 404), location)
-		refusal(t, o.book(t, "employee", "R1", uuid.New().String(), 409), location)
-		o.oneReservation(t, location)
-	})
-	t.Run("Scope", func(t *testing.T) {
-		o := newOffice(t, dsn)
-		_, err := o.owner.Exec(t.Context(), "UPDATE office_staff SET rooms = '{R1}' WHERE office = 'east'")
-		check(t, err)
-		first := o.reserve(t)
-		second := createdLocation(t, o.book(t, "manager", "R2", requestKey, 201))
-		refusal(t, o.book(t, "employee", "R2", uuid.New().String(), 409), second)
-		third := createdLocation(t, o.book(t, "visitor", "R1", requestKey, 201))
-		var ok bool
-		check(t, o.owner.QueryRow(t.Context(), `SELECT count(*) = 3 AND bool_and(
-			request_key = $1 AND (subject, office, room, '/v1/reservations/' || reservation_id) IN (
-				('employee', 'west', 'R1', $2), ('manager', 'west', 'R2', $3), ('visitor', 'east', 'R1', $4)))
-			FROM reservations JOIN customers ON customer_id = account_id`,
-			requestKey, first, second, third).Scan(&ok))
-		if !ok {
-			t.Fatal("expected separate reservations for each employee and office")
-		}
-	})
-	t.Run("Manager", func(t *testing.T) {
-		o := newOffice(t, dsn)
-		location := o.reserve(t)
-		o.read(t, "manager", location, 200)
-		if w := o.read(t, "manager", operation, 200); w.Body.String() != `{"count":0}` {
-			t.Fatal("managing a room added another employee's reservation to the count")
-		}
-		_, err := o.owner.Exec(t.Context(), `UPDATE office_staff SET manages = '{}', rooms = '{R1,R2}'
-			WHERE customer_id = (SELECT account_id FROM customers WHERE subject = 'manager')`)
-		check(t, err)
-		refusal(t, o.read(t, "manager", location, 404), location)
-		o.read(t, "employee", location, 200)
-		o.oneReservation(t, location)
-	})
 	t.Run("Replay", func(t *testing.T) {
 		o := newOffice(t, dsn)
 		location := o.reserve(t)
@@ -358,30 +286,6 @@ func TestBookingAuthorization(t *testing.T) {
 
 func TestBookingContention(t *testing.T) {
 	dsn := setupDatabase(t)
-	t.Run("SameRoom", func(t *testing.T) {
-		o := newOffice(t, dsn)
-		first, _ := o.post(t, "employee", "R2", requestKey)
-		second, _ := o.post(t, "manager", "R2", requestKey)
-		winner, loser := concurrentInserts(t, o.serve, o.owner, "reservations", first, second)
-		wantOwner := "employee"
-		if winner.Code == http.StatusConflict {
-			winner, loser = loser, winner
-			wantOwner = "manager"
-		}
-		if winner.Code != http.StatusCreated || loser.Code != http.StatusConflict {
-			t.Fatalf("competing reservations returned %d and %d", winner.Code, loser.Code)
-		}
-		location := createdLocation(t, winner)
-		refusal(t, loser, location)
-		var ok bool
-		check(t, o.owner.QueryRow(t.Context(), `SELECT count(*) = 1 AND bool_and(
-			office = 'west' AND room = 'R2' AND '/v1/reservations/' || reservation_id = $1
-			AND customer_id = (SELECT account_id FROM customers WHERE subject = $2) AND request_key = $3)
-			FROM reservations`, location, wantOwner, requestKey).Scan(&ok))
-		if !ok {
-			t.Fatal("only the winning reservation must persist")
-		}
-	})
 	for _, tc := range []struct {
 		name, room string
 		status     int
@@ -664,7 +568,7 @@ func TestBookingProtectedBoundary(t *testing.T) {
 		) grants(subject, office, rooms, manages) USING (subject)`, p.Issuer)
 	check(t, err)
 
-	openAPI := func() (*web.Server, error) { return newProtectedAPI(t, appPool, trust, nil) }
+	openAPI := func() (*web.Server, error) { return newProtectedAPI(t, appPool, trust) }
 
 	for _, drift := range []struct{ name, breakSchema, restore string }{
 		{

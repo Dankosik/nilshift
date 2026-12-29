@@ -146,7 +146,7 @@ func TestMailDiagnosticsLostDuringDispatch(t *testing.T) {
 
 func TestLocalMailReadiness(t *testing.T) {
 	site := newMailSite(t)
-	api := site.serveMail(t, false)
+	api := site.serveMail(t)
 	provider := startResendStub(t)
 	dir := t.TempDir()
 	bin := buildBinary(t, dir, "local-mail", "../jobs/cmd/worker")

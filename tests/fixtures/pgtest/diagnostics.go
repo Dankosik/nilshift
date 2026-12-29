@@ -52,5 +52,10 @@ func DiagnosticReader(t *testing.T, admin *pgx.Conn, files ...string) *pgx.Conn 
 		defer cancel()
 		_ = conn.Close(cleanCtx)
 	})
+	var access bool
+	check(t, conn.QueryRow(ctx, "SELECT has_schema_privilege('app','USAGE')").Scan(&access))
+	if access {
+		t.Fatal("diagnostics reader can access the application schema")
+	}
 	return conn
 }

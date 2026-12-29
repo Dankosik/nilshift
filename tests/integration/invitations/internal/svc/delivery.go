@@ -30,9 +30,8 @@ func WithDelivery(attach func(*proc.Scope, *pgxpool.Pool) (EnqueueTx, error)) Pr
 	})
 }
 
-func WithMail(attach func(*proc.Scope, *pgxpool.Pool) (EnqueueMailTx, error), newResendsDisabled bool) Profile {
+func WithMail(attach func(*proc.Scope, *pgxpool.Pool) (EnqueueMailTx, error)) Profile {
 	return withProducer(attach, func(inv *Invitations, enqueue EnqueueMailTx) {
-		inv.newResendsDisabled = newResendsDisabled
 		inv.enqueueMailTx = enqueue
 		inv.enqueueDeliveryTx = func(ctx context.Context, tx pgx.Tx, id string) error {
 			return enqueue(ctx, tx, notice.Initial(id))

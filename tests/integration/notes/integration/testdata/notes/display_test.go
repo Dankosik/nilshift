@@ -224,7 +224,7 @@ func newDisplayCache(t *testing.T) *observedCache {
 	})
 }
 
-func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
+func openNotesDatabase(t *testing.T, ctx context.Context) (*pgxpool.Pool, *pgx.Conn) {
 	t.Helper()
 	writer, err := postgres.NewPool(ctx, "notes", postgres.Config{
 		Address: "127.0.0.1:5432", Database: "notes", User: "notes_app", MaxConns: 1,
@@ -250,6 +250,12 @@ func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
 		defer stop()
 		_ = observer.Close(cleanCtx)
 	})
+	return writer, observer
+}
+
+func setupPreviewEnv(t *testing.T, ctx context.Context) *previewEnv {
+	t.Helper()
+	writer, observer := openNotesDatabase(t, ctx)
 	if _, err := observer.Exec(ctx, `INSERT INTO app.note(space_id,id,title) SELECT 1,id,'before' FROM generate_series(140,149) id`); err != nil {
 		t.Fatal("could not seed display cases")
 	}

@@ -3,7 +3,6 @@
 package booking_test
 
 import (
-	"context"
 	"encoding/json/v2"
 	"io"
 	"net/http"
@@ -13,12 +12,8 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/identitytest"
-	"example.com/backend/internal/platform/postgres/postgrestest"
 )
 
 const operation = "/v1/reservations/count"
@@ -105,25 +100,6 @@ func issuer(t *testing.T) (*identitytest.Provider, *identity.Trust) {
 	check(t, err)
 	t.Cleanup(trust.Close)
 	return p, trust
-}
-
-func concurrentInserts(t *testing.T, serve http.HandlerFunc, pool *pgxpool.Pool, table string, a, b *http.Request) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	control, err := pool.Acquire(ctx)
-	check(t, err)
-	defer control.Release()
-	check(t, pool.AcquireFunc(ctx, func(*pgxpool.Conn) error {
-		return pool.Ping(ctx)
-	}))
-	requests := [...]*http.Request{a, b}
-	results := [...]*httptest.ResponseRecorder{httptest.NewRecorder(), httptest.NewRecorder()}
-	check(t, postgrestest.ConcurrentWrites(ctx, control.Conn(), pgx.Identifier{table}, len(requests), func(ctx context.Context, i int) error {
-		serve(results[i], requests[i].WithContext(ctx))
-		return nil
-	}))
-	return results[0], results[1]
 }
 
 func get(t *testing.T, path string, cookie *http.Cookie) *http.Request {
