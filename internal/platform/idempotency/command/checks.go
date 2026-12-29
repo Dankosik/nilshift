@@ -33,7 +33,11 @@ func WithReceipts(db postgres.Observer, product postgres.Checks) postgres.Checks
 }
 
 func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
-	err := postgres.CheckAccess(ctx, pool, "SELECT "+schema.ReceiptShapeSQL+" AND "+schema.ReceiptConstraintsSQL)
+	const query = `SELECT EXISTS (
+		SELECT FROM pg_catalog.pg_class
+		WHERE oid = 'app.request_receipt'::regclass AND relkind = 'r' AND relpersistence = 'p'
+	) AND ` + schema.ReceiptShapeSQL + ` AND ` + schema.ReceiptConstraintsSQL
+	err := postgres.CheckAccess(ctx, pool, query)
 	if err == nil {
 		err = idempotency.CheckSaveSchema(ctx, pool)
 	}

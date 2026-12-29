@@ -7,7 +7,6 @@ import (
 
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/postgres"
-	"example.com/backend/internal/platform/service/strict"
 )
 
 type JSON[I, T any] struct {
@@ -39,7 +38,7 @@ func (j JSON[I, T]) Run(ctx context.Context, db postgres.Operation, scope idempo
 		Scope:       scope,
 		Observation: j.Observation,
 		CheckBeforeLookup: func() error {
-			if authorizeAndVerifyReplay == nil || !strict.ValidUUID(scope.Key) || !strict.ValidUUID(scope.PrincipalID) || !strict.ValidUUID(scope.TenantID) {
+			if authorizeAndVerifyReplay == nil {
 				return ErrInvalid
 			}
 			return j.Validate()

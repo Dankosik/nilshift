@@ -222,7 +222,7 @@ Check only operations each binary promises. Invitation creation can omit resend-
 | Startup | Schema before access. Verify result types, validated constraints and conflict targets. Plan complex writes without execution |
 | Startup and readiness | Actual projections, locks and effective column rights. Use boolean SQL with writable primary checks for commands or primary read checks for authoritative reads. Skip historical queue scans |
 | Dedicated reader | Use the HTTP profile that declares one view. Direct server builders cannot select the reader role. The profile verifies restricted grants. Exercise the projection without rows and supply any additional access checks |
-| Receipts | Wrap access and optional schema checks once per pool. Startup verifies layout, constraints, immediate uniqueness and insert plan. Both phases check writability, insert grants and replay query. Export commands already cover shared pools |
+| Receipts | Wrap access and optional schema checks once per pool. Startup requires an ordinary, logged table and verifies layout, constraints, immediate uniqueness and insert plan. Both phases check writability, insert grants and replay query. Export commands already cover shared pools |
 | Recovery | Business records proving outcomes need no receipts. For write outages require only lookup, necessary reads and current authorization |
 
 Reuse queue, delivery and messaging checks. Share probe deadline and pool, releasing connections before reacquiring. Probes cannot guarantee commits. Custom transports such as signed receivers without health routes own both checks.
@@ -315,7 +315,7 @@ Share one budget across startup and execution. Leave work time after commit, res
 | Database time, locks or authorization before intent decoding | Explicit effect-free preparation and receipt decoding |
 | Remote read for new decisions | Authorize stored results first. Release connection before calling, reserve persistence time and arbitrate locally |
 
-Scope keys by tenant, caller and operation. Define intent fields, equality, success status and format versions together for [readability across releases](architecture/conditional-editing.md#retention-and-release). Share status with the HTTP writer. Use value equality only for canonical fields. Exclude rollout settings.
+Scope keys by tenant, caller and operation. Standard receipt commands require canonical lowercase, nonzero UUIDs for the tenant, caller and key. Define intent fields, equality, success status and format versions together for [readability across releases](architecture/conditional-editing.md#retention-and-release). Share status with the HTTP writer. Use value equality only for canonical fields. Exclude rollout settings.
 
 1. Validate common input before lookup. Concurrent inserts may wait within budget. Require evidence of matching execution for `409 idempotency_in_progress`. Lock timeout alone proves nothing.
 2. On hits and lost insert races validate response and current access before comparing intent. Skip feature and quota checks.

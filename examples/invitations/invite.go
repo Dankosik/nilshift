@@ -45,14 +45,9 @@ func (s *server) invite(ctx context.Context, account, key string, body api.Creat
 		return api.Created{}, forbidden
 	}
 	created, _, err := command.Run(ctx, s.db, command.Op[api.Created]{
-		Scope:       idempotency.Scope{TenantID: s.team, PrincipalID: account, Operation: "invitations.create", Key: key},
-		Observation: command.Observation{Denied: []error{forbidden}},
-		CheckBeforeLookup: func() error {
-			if !strict.ValidUUID(s.team) || !strict.ValidUUID(account) || !strict.ValidUUID(key) {
-				return command.ErrInvalid
-			}
-			return createReceipt.Validate()
-		},
+		Scope:             idempotency.Scope{TenantID: s.team, PrincipalID: account, Operation: "invitations.create", Key: key},
+		Observation:       command.Observation{Denied: []error{forbidden}},
+		CheckBeforeLookup: createReceipt.Validate,
 		PrepareCandidateTx: func(context.Context, pgx.Tx) (api.Created, idempotency.Receipt, error) {
 			inv := api.Created{ID: uuid.New().String()}
 			receipt, err := createReceipt.Encode(email, inv)
