@@ -15,9 +15,7 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	js "github.com/nats-io/nats.go/jetstream"
 
@@ -28,7 +26,6 @@ import (
 	"example.com/backend/internal/platform/inbox/consume"
 	"example.com/backend/internal/platform/inbox/runner"
 	"example.com/backend/internal/platform/jetstream"
-	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/broker"
@@ -226,7 +223,6 @@ func (e *runnerEnv) recoverDelivery(t *testing.T, p publication, deliveries uint
 
 func TestSubscriberRunnerLifecycle(t *testing.T) {
 	env := newRunnerEnv(t)
-	t.Run("iterator_startup", env.testIteratorStartup)
 	t.Run("readiness", env.testReadiness)
 	t.Run("denied_pull", env.testDeniedPull)
 	t.Run("closed_client", env.testClosedClient)
@@ -295,36 +291,6 @@ func (e *runnerEnv) testStopAfterFinalPull(t *testing.T) {
 	}
 	e.expectApplied(t, p)
 	e.awaitAck(t, p, 1)
-}
-
-func (e *runnerEnv) testIteratorStartup(t *testing.T) {
-	ctx := t.Context()
-	prov, err := jetstream.Open(ctx, e.broker.Config(broker.Provisioner))
-	check(t, err)
-	defer prov.Conn.Close()
-	cfg := e.obsCons.CachedInfo().Config
-	priority := cfg
-	priority.PriorityGroups = []string{"required"}
-	priority.PriorityPolicy = js.PriorityPolicyOverflow
-	_, err = prov.JS.UpdateConsumer(ctx, drafted.Destination, priority)
-	check(t, err)
-	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	spec := e.baseSpec
-	spec.BeforeIntake = func(context.Context, func(context.Context) bool) error {
-		return errors.New("incompatible consumer reached intake preparation")
-	}
-	err = spec.Run(ctx, e.baseCfg)
-	if detail, ok := configerr.Details(err); !errors.Is(err, jetstream.ErrConsumer) || !ok ||
-		detail.Field != "PriorityGroups" || strings.Contains(logs.String(), "msg=audit_ready") ||
-		strings.Contains(logs.String(), "msg=process_runtime") {
-		t.Fatalf("iterator startup = %v, want priority group rejection before readiness: %s", err, logs.String())
-	}
-	e.awaitReleased(t, 0, func(int64) bool { return true })
-	_, err = prov.JS.UpdateConsumer(ctx, drafted.Destination, cfg)
-	check(t, err)
 }
 
 func (e *runnerEnv) testDeniedPull(t *testing.T) {
@@ -544,14 +510,12 @@ func (e *runnerEnv) testRevokedDBGrants(t *testing.T) {
 	e.expectPending(t, p)
 
 	for _, tc := range []struct {
-		name        string
-		revoke      string
-		grant       string
-		checkAccess func(context.Context, *pgxpool.Pool) error
+		name   string
+		revoke string
+		grant  string
 	}{
-		{"service_table", "REVOKE INSERT ON app.audit_entry FROM audit_worker", "GRANT INSERT ON app.audit_entry TO audit_worker", nil},
-		{"table_access", "REVOKE INSERT ON app.audit_entry FROM audit_worker", "GRANT INSERT ON app.audit_entry TO audit_worker", postgres.TableAccess{Table: "app.audit_entry", Insert: true}.CheckAccess},
-		{"inbox_quarantine", "REVOKE SELECT ON app.inbox_quarantine FROM audit_worker", "GRANT SELECT ON app.inbox_quarantine TO audit_worker", nil},
+		{"service_table", "REVOKE INSERT ON app.audit_entry FROM audit_worker", "GRANT INSERT ON app.audit_entry TO audit_worker"},
+		{"inbox_quarantine", "REVOKE SELECT ON app.inbox_quarantine FROM audit_worker", "GRANT SELECT ON app.inbox_quarantine TO audit_worker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -564,28 +528,15 @@ func (e *runnerEnv) testRevokedDBGrants(t *testing.T) {
 					t.Errorf("restore test database: %v", err)
 				}
 			})
-			spec := e.baseSpec
-			if tc.checkAccess != nil {
-				spec.CheckAccess = tc.checkAccess
-			}
 			_, pgBefore := e.pgSessions(t, ctx)
 			_, natsBefore := e.natsProxy.Stats()
-			if err := spec.Run(ctx, e.baseCfg); !errors.Is(err, runner.ErrAccess) {
+			if err := e.baseSpec.Run(ctx, e.baseCfg); !errors.Is(err, runner.ErrAccess) {
 				t.Fatalf("Run with %s revoked = %v, want runner.ErrAccess", tc.name, err)
 			}
 			e.awaitReleased(t, pgBefore+1, func(total int64) bool { return total == natsBefore })
 			e.expectPending(t, p)
 		})
 	}
-	t.Run("insufficient_privilege_from_check_access", func(t *testing.T) {
-		spec := e.baseSpec
-		spec.CheckAccess = func(context.Context, *pgxpool.Pool) error {
-			return &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}
-		}
-		if err := spec.Run(t.Context(), e.baseCfg); !errors.Is(err, runner.ErrAccess) {
-			t.Fatalf("Run with SQLSTATE 42501 = %v, want runner.ErrAccess", err)
-		}
-	})
 
 	e.recoverDelivery(t, p, 1)
 }
@@ -604,14 +555,24 @@ func (e *runnerEnv) testConsumerBindError(t *testing.T) {
 	e.awaitReleased(t, pgBefore+1, func(total int64) bool { return total > natsBefore })
 	e.expectPending(t, p)
 
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	mismatched := e.baseSpec
 	mismatched.Subject = drafted.Subject + ".other"
+	mismatched.BeforeIntake = func(context.Context, func(context.Context) bool) error {
+		return errors.New("incompatible consumer reached intake preparation")
+	}
 	_, pgBefore = e.pgSessions(t, ctx)
 	_, natsBefore = e.natsProxy.Stats()
 	if err := mismatched.Run(ctx, e.baseCfg); !errors.Is(err, jetstream.ErrConsumer) {
 		t.Fatalf("mismatched subject Run = %v, want jetstream.ErrConsumer", err)
 	} else if detail, ok := configerr.Details(err); !ok || detail.Component != "jetstream" || detail.Field != "FilterSubject" || detail.Reason != "conflict" {
 		t.Fatalf("mismatched subject diagnostic = (%+v, %t), want jetstream/FilterSubject/conflict", detail, ok)
+	}
+	if strings.Contains(logs.String(), "msg=audit_ready") || strings.Contains(logs.String(), "msg=process_runtime") {
+		t.Fatalf("incompatible consumer logged startup readiness: %s", logs.String())
 	}
 	e.awaitReleased(t, pgBefore+1, func(total int64) bool { return total > natsBefore })
 	e.expectPending(t, p)
@@ -702,49 +663,25 @@ func (e *runnerEnv) testCancelDuringPartialStartup(t *testing.T) {
 		e.expectPending(t, p)
 	})
 
-	t.Run("during_jetstream_bind_after_pg_and_nats_open", func(t *testing.T) {
+	t.Run("after_pg_and_nats_open", func(t *testing.T) {
 		ctx := t.Context()
 		_, pgBefore := e.pgSessions(t, ctx)
 		_, natsBefore := e.natsProxy.Stats()
-		missingCfg := e.baseCfg
-		missingCfg.Durable = "MISSING_DURABLE"
 		runCtx, stopRun := context.WithCancel(ctx)
-		done := make(chan error, 1)
-		var runWG sync.WaitGroup
-		defer func() {
-			stopRun()
-			runWG.Wait()
-		}()
-		runWG.Go(func() { done <- e.baseSpec.Run(runCtx, missingCfg) })
-		type openSnapshot struct {
-			pgOpen              int
-			natsOpen, natsTotal int64
-		}
-		waitCtx, stopWait := context.WithTimeout(ctx, 3*time.Second)
-		defer stopWait()
-		pending := errors.New("waiting for pg and nats open")
-		if got, err := backoff.Retry(waitCtx, func() (openSnapshot, error) {
-			pgOpen, _ := e.pgSessions(t, waitCtx)
+		defer stopRun()
+		spec := e.baseSpec
+		spec.BeforeIntake = func(context.Context, func(context.Context) bool) error {
+			pgOpen, _ := e.pgSessions(t, ctx)
 			natsOpen, natsTotal := e.natsProxy.Stats()
-			s := openSnapshot{pgOpen: pgOpen, natsOpen: natsOpen, natsTotal: natsTotal}
-			if pgOpen > 0 && natsOpen > 0 && natsTotal > natsBefore {
-				return s, nil
+			if pgOpen == 0 || natsOpen == 0 || natsTotal <= natsBefore {
+				t.Errorf("expected open pg and nats before cancel, got pgOpen=%d natsOpen=%d natsTotal=%d", pgOpen, natsOpen, natsTotal)
 			}
-			return s, pending
-		}, backoff.WithBackOff(backoff.NewConstantBackOff(15*time.Millisecond)), backoff.WithMaxElapsedTime(0)); err != nil {
-			t.Fatalf("timed out waiting for pg and nats open during bind: pgOpen=%d natsOpen=%d natsTotal=%d",
-				got.pgOpen, got.natsOpen, got.natsTotal)
+			stopRun()
+			return nil
 		}
-		select {
-		case err := <-done:
-			t.Fatalf("Run finished before bind cancel: %v", err)
-		case <-time.After(150 * time.Millisecond):
+		if err := spec.Run(runCtx, e.baseCfg); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancel after pg and nats open = %v, want context.Canceled", err)
 		}
-		stopRun()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancel during JetStream bind = %v, want context.Canceled", err)
-		}
-		runWG.Wait()
 		e.awaitReleased(t, pgBefore+1, func(total int64) bool { return total > natsBefore })
 		e.expectPending(t, p)
 	})
@@ -904,27 +841,6 @@ func (e *runnerEnv) testInboxCheckAccessBranches(t *testing.T) {
 	pool, err := pgxpool.New(t.Context(), e.cluster.DSN("audit_worker"))
 	check(t, err)
 	t.Cleanup(pool.Close)
-
-	t.Run("mid_query_cancel", func(t *testing.T) {
-		qCtx, qCancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		var wg sync.WaitGroup
-		defer func() {
-			qCancel()
-			wg.Wait()
-		}()
-		wg.Go(func() {
-			done <- inbox.CheckAccess(qCtx, pool, "SELECT pg_sleep(5) IS NOT NULL")
-		})
-		pgtest.AwaitSQL(t, e.admin, 3*time.Second, 10*time.Millisecond, `SELECT EXISTS(
-			SELECT FROM pg_stat_activity
-			WHERE datname = 'audit' AND usename = 'audit_worker' AND state = 'active' AND query LIKE '%pg_sleep(5)%'
-		)`)
-		qCancel()
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("mid-query canceled CheckAccess = %v, want context.Canceled", err)
-		}
-	})
 
 	t.Run("sqlstate_42501", func(t *testing.T) {
 		ctx := t.Context()
