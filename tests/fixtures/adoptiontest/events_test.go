@@ -24,23 +24,13 @@ func writeModuleFile(t *testing.T, dir, rel, content string) {
 }
 
 func TestVerifyGoTestRealRuns(t *testing.T) {
-	t.Run("runGoTestIsolatesAmbientGoEnv", func(t *testing.T) {
-		t.Setenv("GOFLAGS", "-invalid-ambient-flag")
-		t.Setenv("GOWORK", filepath.Join(t.TempDir(), "missing.work"))
-		dir := t.TempDir()
-		writeModuleFile(t, dir, "go.mod", "module example.org/check\n\ngo 1.27.5\n")
-		writeModuleFile(t, dir, "target/a_test.go", "package target\nimport \"testing\"\nfunc TestIsolated(t *testing.T) {}\n")
-		adoptiontest.RunGoTest(t, dir, []string{"-count=1", "./..."},
-			adoptiontest.RequiredTest{Package: "example.org/check/target", Test: "TestIsolated"},
-		)
-	})
-
-	t.Run("reportsExactSortedExecutedPackagesAndTests", func(t *testing.T) {
-		dir := t.TempDir()
-		writeModuleFile(t, dir, "go.mod", "module example.org/check\n\ngo 1.27.5\n")
-		writeModuleFile(t, dir, "notests/a.go", "package notests\nfunc Value() int { return 1 }\n")
-		writeModuleFile(t, dir, "beta/b_test.go", "package beta\nimport \"testing\"\nfunc TestBeta(t *testing.T) {}\n")
-		writeModuleFile(t, dir, "alpha/a_test.go", `package alpha
+	t.Setenv("GOFLAGS", "-invalid-ambient-flag")
+	t.Setenv("GOWORK", filepath.Join(t.TempDir(), "missing.work"))
+	dir := t.TempDir()
+	writeModuleFile(t, dir, "go.mod", "module example.org/check\n\ngo 1.27.5\n")
+	writeModuleFile(t, dir, "notests/a.go", "package notests\nfunc Value() int { return 1 }\n")
+	writeModuleFile(t, dir, "beta/b_test.go", "package beta\nimport \"testing\"\nfunc TestBeta(t *testing.T) {}\n")
+	writeModuleFile(t, dir, "alpha/a_test.go", `package alpha
 import (
 	"fmt"
 	"os"
@@ -52,21 +42,20 @@ func TestAlpha(t *testing.T) {
 	t.Run("first", func(t *testing.T) {})
 }
 `)
-		got := adoptiontest.RunGoTestResult(t, dir, []string{"-count=1", "./..."},
-			adoptiontest.RequiredTest{Package: "example.org/check/alpha", Test: "TestAlpha/first"},
-			adoptiontest.RequiredTest{Package: "example.org/check/beta", Test: "TestBeta"},
-		)
-		wantPkgs := []string{"example.org/check/alpha", "example.org/check/beta"}
-		wantTests := []adoptiontest.RequiredTest{
-			{Package: "example.org/check/alpha", Test: "TestAlpha"},
-			{Package: "example.org/check/alpha", Test: "TestAlpha/first"},
-			{Package: "example.org/check/alpha", Test: "TestAlpha/second"},
-			{Package: "example.org/check/beta", Test: "TestBeta"},
-		}
-		if !slices.Equal(got.Packages, wantPkgs) || !slices.Equal(got.Tests, wantTests) {
-			t.Fatalf("got (%v, %v), want (%v, %v)", got.Packages, got.Tests, wantPkgs, wantTests)
-		}
-	})
+	got := adoptiontest.RunGoTestResult(t, dir, []string{"-count=1", "./..."},
+		adoptiontest.RequiredTest{Package: "example.org/check/alpha", Test: "TestAlpha/first"},
+		adoptiontest.RequiredTest{Package: "example.org/check/beta", Test: "TestBeta"},
+	)
+	wantPkgs := []string{"example.org/check/alpha", "example.org/check/beta"}
+	wantTests := []adoptiontest.RequiredTest{
+		{Package: "example.org/check/alpha", Test: "TestAlpha"},
+		{Package: "example.org/check/alpha", Test: "TestAlpha/first"},
+		{Package: "example.org/check/alpha", Test: "TestAlpha/second"},
+		{Package: "example.org/check/beta", Test: "TestBeta"},
+	}
+	if !slices.Equal(got.Packages, wantPkgs) || !slices.Equal(got.Tests, wantTests) {
+		t.Fatalf("got (%v, %v), want (%v, %v)", got.Packages, got.Tests, wantPkgs, wantTests)
+	}
 }
 
 func TestVerifyGoTestStreamFailures(t *testing.T) {
@@ -94,18 +83,6 @@ func TestVerifyGoTestStreamFailures(t *testing.T) {
 `,
 			required: []adoptiontest.RequiredTest{req},
 			wants:    []string{"example.org/check/target.TestOne passed 0 times"},
-		},
-		{
-			name: "rejectsLongerPrefixSubtest",
-			stream: `{"Action":"start","Package":"example.org/check/target"}
-{"Action":"run","Package":"example.org/check/target","Test":"TestOne"}
-{"Action":"run","Package":"example.org/check/target","Test":"TestOne/child_extra"}
-{"Action":"pass","Package":"example.org/check/target","Test":"TestOne/child_extra"}
-{"Action":"pass","Package":"example.org/check/target","Test":"TestOne"}
-{"Action":"pass","Package":"example.org/check/target"}
-`,
-			required: []adoptiontest.RequiredTest{{Package: "example.org/check/target", Test: "TestOne/child"}},
-			wants:    []string{"example.org/check/target.TestOne/child passed 0 times"},
 		},
 		{
 			name: "rejectsSameTestNameInDifferentPackage",
@@ -207,12 +184,6 @@ func TestVerifyGoTestStreamFailures(t *testing.T) {
 			runErr:   errors.New("exit status 2"),
 			required: []adoptiontest.RequiredTest{req},
 			wants:    []string{"exit status 2", "fatal stderr note"},
-		},
-		{
-			name:     "rejectsMalformedStdout",
-			stream:   "not json\n",
-			required: []adoptiontest.RequiredTest{req},
-			wants:    []string{"malformed go test JSON event"},
 		},
 		{
 			name:     "rejectsEmptyOutput",

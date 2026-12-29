@@ -49,9 +49,8 @@ var repoRoot = sync.OnceValues(func() (string, error) {
 })
 
 type Server struct {
-	MonitorURL string
-	dir        string
-	address    string
+	dir     string
+	address string
 
 	mu     sync.Mutex
 	cmd    *exec.Cmd
@@ -136,9 +135,6 @@ func StartPayments(t testing.TB) *Server {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
-		}
-		if file == "nats.conf" {
-			data = append(data, "\nhttp: \"127.0.0.1:-1\"\n"...)
 		}
 		if err := os.WriteFile(path, []byte(names.Replace(string(data))), 0o600); err != nil {
 			t.Fatal(err)
@@ -296,8 +292,7 @@ func (s *Server) Restart(t testing.TB) {
 
 	path := filepath.Join(s.dir, fmt.Sprintf("nats-server_%d.ports", cmd.Process.Pid))
 	type natsPorts struct {
-		Nats       []string `json:"nats"`
-		Monitoring []string `json:"monitoring"`
+		Nats []string `json:"nats"`
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
@@ -331,9 +326,6 @@ func (s *Server) Restart(t testing.TB) {
 		t.Fatalf("broker did not report a port: %v %s", err, stderrBytes)
 	}
 	s.address = ports.Nats[0]
-	if len(ports.Monitoring) == 1 {
-		s.MonitorURL = ports.Monitoring[0]
-	}
 }
 
 func (s *Server) Pause(t testing.TB) {
