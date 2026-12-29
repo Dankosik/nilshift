@@ -523,19 +523,21 @@ func TestSendCancellation(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		wantErr error
+		cause   error
 	}{
-		{"cancel_after_acceptance", context.Canceled},
-		{"timeout_after_acceptance", mail.ErrRetryable},
+		{"cancel_after_acceptance", context.Canceled, nil},
+		{"remote_cancel", context.Canceled, errors.New("remote stop")},
+		{"timeout_after_acceptance", mail.ErrRetryable, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
 			var accepted atomic.Int32
 			cfg, _ := newTestServer(t, func(_ http.ResponseWriter, r *http.Request) {
 				checkPost(t, r, sample)
 				accepted.Add(1)
 				if errors.Is(tc.wantErr, context.Canceled) {
-					cancel()
+					cancel(tc.cause)
 				}
 				<-r.Context().Done()
 			})

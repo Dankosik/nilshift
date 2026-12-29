@@ -16,6 +16,7 @@ import (
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/s3store"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/ctxerr"
 )
 
 type Config struct {
@@ -196,8 +197,8 @@ func databaseFailure(ctx context.Context, err error) error {
 	if errors.Is(err, postgres.ErrCommitUnknown) {
 		return postgres.ErrCommitUnknown
 	}
-	if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
-		return cause
+	if ctxerr.Only(ctx, err) {
+		return ctx.Err()
 	}
 	return errDatabase
 }

@@ -224,6 +224,8 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 			{"dependency_canceled", t.Context(), context.Canceled, "job_failed", "failed", otelcodes.Error},
 			{"interrupted_publish", canceled, testReasonError("publication_unconfirmed"), "publication_unconfirmed", "failed", otelcodes.Error},
 			{"remote_cancel_context", remoteCtx, fmt.Errorf("wait: %w", remoteCtx.Err()), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
+			{"parallel_remote_stop", remoteCtx, errors.Join(remoteCtx.Err(), context.Cause(remoteCtx)), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
+			{"remote_stop_with_job_cancel", remoteCtx, errors.Join(context.Cause(remoteCtx), river.JobCancel(errors.New(secret))), "job_failed", "cancelled", otelcodes.Error},
 			{"remote_cancel_wrapped_cause", remoteCtx, fmt.Errorf("wait: %w", context.Cause(remoteCtx)), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
 			{"remote_cancel_with_commit_loss", remoteCtx, errors.Join(context.Cause(remoteCtx), postgres.ErrCommitUnknown), "job_commit_unknown", "cancelled", otelcodes.Error},
 			{"remote_cancel_with_other_failure", remoteCtx, errors.Join(context.Canceled, errors.New(secret)), "job_failed", "cancelled", otelcodes.Error},

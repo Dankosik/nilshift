@@ -307,6 +307,26 @@ func (s *dispatchSuite) testSenderCancellation(t *testing.T) {
 		t.Fatalf("independent sender cancellation: %v", err)
 	}
 	s.assertSQL(t, "SELECT attempt_count=1 AND last_error_code='mail_retryable' FROM app.mail_deliveries WHERE delivery_id=$1", id)
+	remoteCtx, stop := context.WithCancel(t.Context())
+	defer stop()
+	w.Source = mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
+		stop()
+		return mailworker.Prepared{}, errors.Join(context.Canceled, mailworker.ErrRecipientMissing)
+	})
+	if err := w.Work(remoteCtx, job); !errors.Is(err, mailworker.ErrRecipientMissing) {
+		t.Fatalf("mixed remote failure lost its reason: %v", err)
+	}
+	s.assertSQL(t, "SELECT attempt_count=2 AND last_error_code=$2 FROM app.mail_deliveries WHERE delivery_id=$1", id, mailworker.ErrRecipientMissing.Error())
+	renderCtx, cancelRender := context.WithCancel(t.Context())
+	defer cancelRender()
+	w.Source = mailworker.RemoteSource(func(context.Context, mailworker.Delivery) (mailworker.Prepared, error) {
+		cancelRender()
+		return mailworker.Ready("invalid", mailtemplate.Rendered{}), nil
+	})
+	if err := w.Work(renderCtx, job); !errors.Is(err, mailworker.ErrRenderFailed) {
+		t.Fatalf("lost rendering failure: %v", err)
+	}
+	s.assertSQL(t, "SELECT status='failed' AND attempt_count=3 AND last_error_code=$2 FROM app.mail_deliveries WHERE delivery_id=$1", id, mailworker.ErrRenderFailed.Error())
 }
 
 func (s *dispatchSuite) testSupersededRefusal(t *testing.T) {

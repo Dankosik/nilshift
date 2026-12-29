@@ -14,6 +14,7 @@ import (
 
 	"example.com/backend/internal/platform/httpclient"
 	"example.com/backend/internal/platform/secretfile"
+	"example.com/backend/internal/platform/service/ctxerr"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/tlsroots"
 	stripehook "example.com/backend/internal/platform/webhook/stripe"
@@ -139,8 +140,8 @@ func (c *Client) CloseIdleConnections() {
 }
 
 func requestError(ctx context.Context, err error) error {
-	if ctxErr := ctx.Err(); ctxErr != nil && (errors.Is(err, ctxErr) || errors.Is(err, context.Cause(ctx))) {
-		return ctxErr
+	if ctxerr.Only(ctx, err) {
+		return ctx.Err()
 	}
 	return ErrUnavailable
 }

@@ -33,13 +33,15 @@ const (
 )
 
 type Server struct {
-	Port     int
-	CAFile   string
-	rcptCode string
-	mu       sync.Mutex
-	received []string
-	dropNext bool
-	holdNext chan struct{}
+	Port        int
+	CAFile      string
+	rcptCode    string
+	mu          sync.Mutex
+	received    []string
+	dropNext    bool
+	holdNext    chan struct{}
+	holdCommand string
+	requested   chan struct{}
 }
 
 func Start(t *testing.T, mode Mode, rcptCode string) *Server {
@@ -85,6 +87,14 @@ func Start(t *testing.T, mode Mode, rcptCode string) *Server {
 	return s
 }
 
+func (s *Server) HoldCommand(command string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holdCommand = command
+	s.requested = make(chan struct{})
+	return s.requested
+}
+
 func (s *Server) HoldNextReply() <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -118,7 +128,17 @@ func (s *Server) serve(conn net.Conn, mode Mode, tlsCfg *tls.Config) {
 		}
 		command, _, _ := strings.Cut(line, " ")
 		reply := "250 OK"
-		switch strings.ToUpper(command) {
+		command = strings.ToUpper(command)
+		s.mu.Lock()
+		if s.requested != nil && command == s.holdCommand {
+			close(s.requested)
+			s.requested = nil
+			s.mu.Unlock()
+			_, _ = wire.ReadLine()
+			return
+		}
+		s.mu.Unlock()
+		switch command {
 		case "EHLO":
 			switch mode {
 			case STARTTLS:

@@ -18,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/jobs/enqueue"
 	jobtelemetry "example.com/backend/internal/platform/jobs/internal/telemetry"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/service/ctxerr"
 	"example.com/backend/internal/platform/telemetry/correlation"
 )
 
@@ -184,6 +185,13 @@ func isControlSignal(err, target error) bool {
 	return false
 }
 
+func remoteStop(err error) bool {
+	if cancel, ok := errors.AsType[*river.JobCancelError](err); ok {
+		return isControlSignal(cancel, rivertype.ErrJobCancelledRemotely)
+	}
+	return errors.Is(err, context.Canceled)
+}
+
 func classifyFailure(ctx context.Context, err error) attemptResult {
 	remote := isControlSignal(context.Cause(ctx), rivertype.ErrJobCancelledRemotely)
 	snooze, _ := errors.AsType[*river.JobSnoozeError](err)
@@ -195,12 +203,9 @@ func classifyFailure(ctx context.Context, err error) attemptResult {
 	reason := safeReason(err)
 	if reason == nil {
 		switch {
-		case remote && (isControlSignal(err, rivertype.ErrJobCancelledRemotely) || validSnooze):
+		case remote && (ctxerr.All(err, remoteStop) || validSnooze):
 			return cancelledAttempt(errRemoteCancel)
-		case cancel == nil && Interrupted(ctx, err):
-			if remote {
-				return cancelledAttempt(errRemoteCancel)
-			}
+		case cancel == nil && ctxerr.Canceled(ctx, err):
 			return attemptResult{outcome: outcomeInterrupted, reason: context.Canceled.Error(), err: context.Canceled}
 		default:
 			reason = failureReason(ctx, err)
@@ -210,22 +215,6 @@ func classifyFailure(ctx context.Context, err error) attemptResult {
 		return cancelledAttempt(reason)
 	}
 	return attemptWithError(outcomeFailed, reason)
-}
-
-func Interrupted(ctx context.Context, err error) bool {
-	if ctx.Err() != context.Canceled {
-		return false
-	}
-	if joined, multi := errors.AsType[joinedError](err); multi {
-		causes := joined.Unwrap()
-		for _, cause := range causes {
-			if !Interrupted(ctx, cause) {
-				return false
-			}
-		}
-		return len(causes) != 0
-	}
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(ctx))
 }
 
 func failureReason(ctx context.Context, err error) error {

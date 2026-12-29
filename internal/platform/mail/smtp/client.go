@@ -22,6 +22,7 @@ import (
 	"example.com/backend/internal/platform/mail/internal/reason"
 	"example.com/backend/internal/platform/secretfile"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/ctxerr"
 	"example.com/backend/internal/platform/service/strict"
 	"example.com/backend/internal/platform/tlsroots"
 )
@@ -187,7 +188,7 @@ func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, erro
 		defer stop()
 	}
 	if err != nil {
-		if ctx.Err() != nil {
+		if _, replied := errors.AsType[*textproto.Error](err); !replied && ctx.Err() != nil {
 			return mail.Receipt{}, ctx.Err()
 		}
 		return mail.Receipt{}, classifyError(ctx, err)
@@ -295,8 +296,11 @@ func classifyError(ctx context.Context, err error) error {
 		if sendErr.Reason == gomail.ErrSMTPDataClose && ctx.Err() == context.Canceled {
 			return errors.Join(mail.ErrRetryable, context.Canceled)
 		}
+		if ctx.Err() == context.Canceled && sendErr.ErrorCode() == 0 {
+			return context.Canceled
+		}
 	}
-	if ctx.Err() == context.Canceled {
+	if ctxerr.Canceled(ctx, err) {
 		return context.Canceled
 	}
 	return mail.ErrRetryable
