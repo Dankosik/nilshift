@@ -20,29 +20,24 @@ import (
 
 const (
 	BackchannelMaxBytes = 64 << 10
-	loginPath           = "/auth/login"
 	callbackPath        = "/auth/callback"
-	sessionPath         = "/auth/session"
-	logoutPath          = "/auth/logout"
-	logoutSSOPath       = "/auth/logout/sso"
 	signedOutPath       = "/auth/signed-out"
-	backchannelPath     = "/auth/backchannel-logout"
 )
 
 type authRoute struct {
-	method, path  string
-	requireOrigin bool
-	handle        func(*Server, http.ResponseWriter, *http.Request)
+	method, path   string
+	providerReturn bool
+	handle         func(*Server, http.ResponseWriter, *http.Request)
 }
 
 var authRoutes = []authRoute{
-	{method: http.MethodGet, path: loginPath, handle: (*Server).login},
-	{method: http.MethodGet, path: callbackPath, requireOrigin: true, handle: (*Server).callback},
-	{method: http.MethodGet, path: sessionPath, handle: (*Server).sessionView},
-	{method: http.MethodPost, path: logoutPath, handle: (*Server).logout},
-	{method: http.MethodPost, path: logoutSSOPath, handle: (*Server).logoutSSO},
-	{method: http.MethodGet, path: signedOutPath, requireOrigin: true, handle: (*Server).signedOut},
-	{method: http.MethodPost, path: backchannelPath, handle: (*Server).backchannel},
+	{method: http.MethodGet, path: "/auth/login", handle: (*Server).login},
+	{method: http.MethodGet, path: callbackPath, providerReturn: true, handle: (*Server).callback},
+	{method: http.MethodGet, path: "/auth/session", handle: (*Server).sessionView},
+	{method: http.MethodPost, path: "/auth/logout", handle: (*Server).logout},
+	{method: http.MethodPost, path: "/auth/logout/sso", handle: (*Server).logoutSSO},
+	{method: http.MethodGet, path: signedOutPath, providerReturn: true, handle: (*Server).signedOut},
+	{method: http.MethodPost, path: "/auth/backchannel-logout", handle: (*Server).backchannel},
 }
 
 type accountKey struct{}
@@ -63,38 +58,43 @@ func (s *Server) Handler(protected http.Handler) http.Handler {
 			reject(w, r, "server", http.StatusServiceUnavailable)
 			return
 		}
-		if spec, matched, valid := matchAuthRoute(r, s.settings.Origin); matched {
-			if !valid {
-				reject(w, r, "route", http.StatusBadRequest)
-				return
-			}
-			r.Pattern = spec.method + " " + spec.path
-			spec.handle(s, w, r)
+		if s.serveAuthRoute(w, r) {
 			return
 		}
-		if account, ok := s.authorize(w, r, extendIdleDeadline); ok {
-			req := r.WithContext(context.WithValue(r.Context(), accountKey{}, account))
-			defer func() {
-				r.MultipartForm = req.MultipartForm
-				if r.Pattern == "" && req.Pattern != "" {
-					r.Pattern = req.Pattern
-				}
-			}()
-			protected.ServeHTTP(w, req)
+		account, ok := s.authorize(w, r, extendIdleDeadline)
+		if !ok {
+			return
 		}
+		req := r.WithContext(context.WithValue(r.Context(), accountKey{}, account))
+		defer func() {
+			r.MultipartForm = req.MultipartForm
+			if r.Pattern == "" {
+				r.Pattern = req.Pattern
+			}
+		}()
+		protected.ServeHTTP(w, req)
 	})
 }
 
-func matchAuthRoute(r *http.Request, origin string) (spec authRoute, matched, valid bool) {
+func (s *Server) serveAuthRoute(w http.ResponseWriter, r *http.Request) bool {
 	clean := path.Clean(r.URL.Path)
-	for _, spec := range authRoutes {
-		if r.Method == spec.method && clean == spec.path {
-			ok := r.URL.EscapedPath() == spec.path &&
-				(!spec.requireOrigin || ("https://"+r.Host == origin && (r.URL.Scheme == "" || r.URL.Scheme == "https")))
-			return spec, true, ok
+	for _, route := range authRoutes {
+		if r.Method != route.method || clean != route.path {
+			continue
 		}
+		if r.URL.EscapedPath() != route.path || (route.providerReturn && !s.atOrigin(r)) {
+			reject(w, r, "route", http.StatusBadRequest)
+			return true
+		}
+		r.Pattern = route.method + " " + route.path
+		route.handle(s, w, r)
+		return true
 	}
-	return authRoute{}, false, false
+	return false
+}
+
+func (s *Server) atOrigin(r *http.Request) bool {
+	return "https://"+r.Host == s.settings.Origin && (r.URL.Scheme == "" || r.URL.Scheme == "https")
 }
 
 func (s *Server) sessionView(w http.ResponseWriter, r *http.Request) {
@@ -143,14 +143,16 @@ func (s *Server) checkCSRF(w http.ResponseWriter, r *http.Request, action string
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
 	}
-	sfs, orig := r.Header.Values("Sec-Fetch-Site"), r.Header.Values("Origin")
-	if len(sfs) > 1 || len(orig) > 1 || (len(sfs) == 0 && len(orig) == 0) ||
-		(len(orig) == 1 && orig[0] != s.settings.Origin) ||
-		(len(sfs) == 1 && sfs[0] != "same-origin" && sfs[0] != "none") {
-		reject(w, r, action, http.StatusForbidden)
-		return false
+	origins := r.Header.Values("Origin")
+	sites := r.Header.Values("Sec-Fetch-Site")
+	site := one(sites)
+	originOK := len(origins) == 0 || one(origins) == s.settings.Origin
+	siteOK := len(sites) == 0 || site == "same-origin" || site == "none"
+	if (len(origins) > 0 || len(sites) > 0) && originOK && siteOK {
+		return true
 	}
-	return true
+	reject(w, r, action, http.StatusForbidden)
+	return false
 }
 
 func (s *Server) resolveAccount(ctx context.Context, user Identity) (uuid.UUID, error) {
@@ -220,14 +222,13 @@ func reject(w http.ResponseWriter, r *http.Request, action string, code int) {
 	case http.StatusServiceUnavailable:
 		record(r.Context(), action, "unavailable")
 		web.DependencyUnavailable(w)
+		return
 	case http.StatusRequestTimeout:
 		record(r.Context(), action, "timeout")
-		web.Problem(w, code)
 	case http.StatusBadGateway:
 		record(r.Context(), action, "invalid_reply")
-		web.Problem(w, code)
 	default:
 		record(r.Context(), action, "denied")
-		web.Problem(w, code)
 	}
+	web.Problem(w, code)
 }

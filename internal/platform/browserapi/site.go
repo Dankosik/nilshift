@@ -52,8 +52,12 @@ func (s Site) run(ctx context.Context, opts Options, c Config) error {
 		return err
 	}
 	return pgapi.RunPrepared(ctx, pgapi.Options{
-		Owner: opts.Owner, ServiceName: opts.ServiceName, StartupTimeout: opts.StartupTimeout,
-		Role: pgapi.App, Postgres: c.Postgres, Telemetry: c.Telemetry,
+		Owner:          opts.Owner,
+		ServiceName:    opts.ServiceName,
+		StartupTimeout: opts.StartupTimeout,
+		Role:           pgapi.App,
+		Postgres:       c.Postgres,
+		Telemetry:      c.Telemetry,
 	}, func(life *proc.Scope) (pgapi.BuildServer, error) {
 		trust, err := trustassembly.AttachTrust(life, c.Identity.TrustSource)
 		if err != nil {
@@ -76,10 +80,12 @@ func (s Site) Local(c service.LocalConfig, cfg browser.Config, trust *identity.T
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	checkAccess := s.access(pool)
-	return s.server(web.LocalServer(c), cfg, trust, pool, web.WithReady(func(ctx context.Context) bool {
-		return checkAccess(ctx) == nil
-	}))
+	server, err := s.server(web.LocalServer(c), cfg, trust, pool)
+	if err != nil {
+		return nil, err
+	}
+	server.AddReadinessCheck(s.access(pool))
+	return server, nil
 }
 
 func (s Site) access(pool *pgxpool.Pool) func(context.Context) error {

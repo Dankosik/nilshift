@@ -251,6 +251,12 @@ func TestClosedByDefault(t *testing.T) {
 		want   int
 	}{
 		{
+			name:   "head_does_not_start_login",
+			method: http.MethodHead,
+			target: "https://accounts.example/auth/login",
+			want:   http.StatusUnauthorized,
+		},
+		{
 			name:   "callback_wrong_host",
 			method: http.MethodGet,
 			target: "https://evil.example/auth/callback",

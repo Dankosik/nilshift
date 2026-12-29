@@ -48,7 +48,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oauthCfg := s.oauthConfig(ep)
-	location := oauthCfg.AuthCodeURL(attempt.State, oauth2.S256ChallengeOption(attempt.Verifier), oauth2.SetAuthURLParam("nonce", attempt.Nonce))
+	location := oauthCfg.AuthCodeURL(attempt.State,
+		oauth2.S256ChallengeOption(attempt.Verifier),
+		oauth2.SetAuthURLParam("nonce", attempt.Nonce),
+	)
 	w.Header().Set("Location", location)
 	w.WriteHeader(http.StatusFound)
 	record(r.Context(), "login", "started")
@@ -81,21 +84,8 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		reject(w, r, "callback", http.StatusBadRequest)
 		return
 	}
-	exchangeCtx, cancel := context.WithTimeoutCause(ctx, s.settings.TokenTimeout, errTokenTimeout)
-	defer cancel()
-	oauthCfg := s.oauthConfig(ep)
-	token, err := oauthCfg.Exchange(context.WithValue(exchangeCtx, oauth2.HTTPClient, s.client), authorizationCode, oauth2.VerifierOption(attempt.Verifier))
-	if err != nil {
-		if e, ok := errors.AsType[*oauth2.RetrieveError](err); ok && e.ErrorCode == "invalid_grant" {
-			reject(w, r, "exchange", http.StatusBadRequest)
-			return
-		}
-		if errors.Is(context.Cause(exchangeCtx), errTokenTimeout) {
-			record(ctx, "exchange", "timeout")
-			web.DependencyUnavailable(w)
-			return
-		}
-		rejectUnavailable(w, r, "exchange", err)
+	token := s.exchangeCode(w, r, ep, authorizationCode, attempt.Verifier)
+	if token == nil {
 		return
 	}
 	principal, ok := s.verifyCallbackTokens(w, r, token, attempt.Nonce)
@@ -125,6 +115,26 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	record(ctx, "callback", "accepted")
 }
 
+func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request, ep identity.Endpoints, code, verifier string) *oauth2.Token {
+	ctx, cancel := context.WithTimeoutCause(r.Context(), s.settings.TokenTimeout, errTokenTimeout)
+	defer cancel()
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, s.client)
+	cfg := s.oauthConfig(ep)
+	token, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(verifier))
+	if err == nil {
+		return token
+	}
+	if e, ok := errors.AsType[*oauth2.RetrieveError](err); ok && e.ErrorCode == "invalid_grant" {
+		reject(w, r, "exchange", http.StatusBadRequest)
+	} else if errors.Is(context.Cause(ctx), errTokenTimeout) {
+		record(r.Context(), "exchange", "timeout")
+		web.DependencyUnavailable(w)
+	} else {
+		rejectUnavailable(w, r, "exchange", err)
+	}
+	return nil
+}
+
 func (s *Server) verifyCallbackTokens(w http.ResponseWriter, r *http.Request, token *oauth2.Token, nonce string) (identity.Principal, bool) {
 	ctx := r.Context()
 	idToken, _ := token.Extra("id_token").(string)
@@ -144,21 +154,22 @@ func (s *Server) verifyCallbackTokens(w http.ResponseWriter, r *http.Request, to
 		rejectErr(w, r, "id_token", err)
 		return identity.Principal{}, false
 	}
-	if s.settings.Scope != "" {
-		access, err := s.trust.Access(ctx, token.AccessToken, s.settings.Profile)
-		if err != nil {
-			identity.RecordAuthSourceError(ctx, identity.AuthSourceFailure(err))
-			rejectErr(w, r, "access_token", err)
-			return identity.Principal{}, false
-		}
-		if principal.Issuer != access.Issuer || principal.Subject != access.Subject || (access.SID != "" && access.SID != principal.SID) {
-			reject(w, r, "callback", http.StatusBadRequest)
-			return identity.Principal{}, false
-		}
-		if !access.HasScope(s.settings.Scope) {
-			reject(w, r, "scope", http.StatusForbidden)
-			return identity.Principal{}, false
-		}
+	if s.settings.Scope == "" {
+		return principal, true
+	}
+	access, err := s.trust.Access(ctx, token.AccessToken, s.settings.Profile)
+	if err != nil {
+		identity.RecordAuthSourceError(ctx, identity.AuthSourceFailure(err))
+		rejectErr(w, r, "access_token", err)
+		return identity.Principal{}, false
+	}
+	if principal.Issuer != access.Issuer || principal.Subject != access.Subject || (access.SID != "" && access.SID != principal.SID) {
+		reject(w, r, "callback", http.StatusBadRequest)
+		return identity.Principal{}, false
+	}
+	if !access.HasScope(s.settings.Scope) {
+		reject(w, r, "scope", http.StatusForbidden)
+		return identity.Principal{}, false
 	}
 	return principal, true
 }
