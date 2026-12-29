@@ -404,7 +404,7 @@ func (k *realm) other(t *testing.T, browser *browserDriver, signedIn bool) *pair
 	return &pair{Access: token.AccessToken, Refresh: token.RefreshToken}
 }
 
-func (k *realm) refresh(t *testing.T, client string, token *pair, valid bool) *pair {
+func (k *realm) refresh(t *testing.T, client string, token *pair, valid bool) {
 	t.Helper()
 	cfg := oauth2.Config{
 		ClientID:     client,
@@ -423,8 +423,7 @@ func (k *realm) refresh(t *testing.T, client string, token *pair, valid bool) *p
 		if refreshed.AccessToken == "" || refreshed.RefreshToken == "" || refreshed.RefreshToken == token.Refresh {
 			t.Fatal("expected refresh rotation")
 		}
-		idToken, _ := refreshed.Extra("id_token").(string)
-		return &pair{Access: refreshed.AccessToken, Refresh: refreshed.RefreshToken, ID: idToken}
+		return
 	}
 	if err == nil {
 		t.Fatal("expected invalid_grant, HTTP 200")
@@ -436,5 +435,4 @@ func (k *realm) refresh(t *testing.T, client string, token *pair, valid bool) *p
 		}
 		t.Fatalf("expected invalid_grant (%T)", err)
 	}
-	return &pair{Error: rErr.ErrorCode}
 }

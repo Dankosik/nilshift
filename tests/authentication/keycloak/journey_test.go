@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +18,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	identity "example.com/backend/internal/platform/identity/bearer"
@@ -89,6 +87,7 @@ func (c *replicaCluster) mount(t *testing.T, k *realm, db *pgxpool.Pool, key []b
 	trust, err := identity.NewTrust(identity.Config{
 		Issuer: k.URL + "/realms/p15", Roots: k.roots, MaxAge: snapshotAge,
 		RefreshInterval: snapshotInterval, Timeout: 1800 * time.Millisecond, MaxBytes: 1 << 18,
+		ClockSkew: time.Second,
 	})
 	if err != nil {
 		pool.Close()
@@ -200,35 +199,42 @@ func TestKeycloak(t *testing.T) {
 	if dsn == "" {
 		t.Fatal("set KEYCLOAK_DATABASE_URL or DATABASE_URL for a disposable database")
 	}
-	pool := pgtest.Pool(t, dsn)
-	const sql = "internal/platform/identity/browser/"
-	pgtest.Apply(t, pool, sql+"schema.sql", "tests/authentication/confirm/schema/migrations/00001_browser_confirm.sql")
 
 	cluster := &replicaCluster{}
-
-	env := &journeyEnv{pool: pool, cluster: cluster}
+	env := &journeyEnv{cluster: cluster}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", env.serveMux)
 
 	k := start(t, mux)
-	t.Cleanup(cluster.closeAll)
 	env.k = k
-	env.subject = k.provision(t)
-	env.account = uuid.New()
-	_, err := pool.Exec(t.Context(), "INSERT INTO employees(account_id,issuer,subject) VALUES($1,$2,$3)", env.account, k.URL+"/realms/p15", env.subject)
-	check(t, err)
-	env.key = make([]byte, 32)
-	_, err = rand.Read(env.key)
-	check(t, err)
 
-	cluster.setSlot(0, cluster.mount(t, k, pool, env.key))
-	cluster.setSlot(1, cluster.mount(t, k, pool, env.key))
-	env.browser = openBrowser(t, k, env.account.String())
+	t.Run("BrowserJourney", func(t *testing.T) {
+		pool := pgtest.Pool(t, dsn)
+		const sql = "internal/platform/identity/browser/"
+		pgtest.Apply(t, pool, sql+"schema.sql", "tests/authentication/confirm/schema/migrations/00001_browser_confirm.sql")
+		env.pool = pool
+		t.Cleanup(cluster.closeAll)
+		env.subject = k.provision(t)
+		env.account = uuid.New()
+		_, err := pool.Exec(t.Context(), "INSERT INTO employees(account_id,issuer,subject) VALUES($1,$2,$3)", env.account, k.URL+"/realms/p15", env.subject)
+		check(t, err)
+		env.key = make([]byte, 32)
+		_, err = rand.Read(env.key)
+		check(t, err)
 
-	first, local, other := env.testLoginAndRestart(t)
-	env.testLocalAndSSOLogout(t, first, local, other)
-	fresh, logoutToken, expires := env.testBackchannelRevocation(t)
-	k.rotation(t, env.browser, cluster.all(), fresh, logoutToken, expires)
+		cluster.setSlot(0, cluster.mount(t, k, pool, env.key))
+		cluster.setSlot(1, cluster.mount(t, k, pool, env.key))
+		env.browser = openBrowser(t, k, env.account.String())
+
+		first, local, other := env.testLoginAndRestart(t)
+		env.testLocalAndSSOLogout(t, first, local, other)
+		fresh, logoutToken, expires := env.testBackchannelRevocation(t)
+		k.rotation(t, env.browser, cluster.all(), fresh, logoutToken, expires)
+	})
+
+	t.Run("Delegation", func(t *testing.T) {
+		runDelegation(t, k, dsn)
+	})
 }
 
 func (e *journeyEnv) serveMux(w http.ResponseWriter, r *http.Request) {
@@ -324,18 +330,9 @@ func (e *journeyEnv) testLocalAndSSOLogout(t *testing.T, first string, local, ot
 	r0.bearer(t, current.Access, 204)
 
 	waitUntil(t, e.access(t, current).ExpiresAt.Add(r0.trust.ClockSkew()))
-	pollCtx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	pending := errors.New("waiting for access token expiry")
-	_, err := backoff.Retry(pollCtx, func() (struct{}, error) {
-		if r0.bearerCode(t, current.Access) == http.StatusUnauthorized && r0.bearerCode(t, local.Access) == http.StatusUnauthorized {
-			return struct{}{}, nil
-		}
-		return struct{}{}, pending
-	}, backoff.WithBackOff(backoff.NewConstantBackOff(20*time.Millisecond)), backoff.WithMaxElapsedTime(0))
-	if err != nil {
-		t.Fatal("expired access token still accepted after expiry")
-	}
+	pollUntil(t, 3*time.Second, "access token expiry", func(context.Context) bool {
+		return r0.bearerCode(t, current.Access) == http.StatusUnauthorized && r0.bearerCode(t, local.Access) == http.StatusUnauthorized
+	})
 }
 
 func (e *journeyEnv) testBackchannelRevocation(t *testing.T) (*pair, string, time.Time) {
