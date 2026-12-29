@@ -11,6 +11,8 @@ import (
 )
 
 type lockedAttempt struct {
+	deliveryID     string
+	sourceID       string
 	recipient      resendhook.Witness
 	provider       string
 	receiptEmailID string
@@ -19,9 +21,8 @@ type lockedAttempt struct {
 	delivered      bool
 }
 
-func (t Tracker) lockAttempt(ctx context.Context, tx pgx.Tx, deliveryID, emailID string) (Decision, lockedAttempt, error) {
+func (t Tracker) lockAttempt(ctx context.Context, tx pgx.Tx, deliveryID, emailID string) (lockedAttempt, string, error) {
 	var candidates []string
-	var attempt lockedAttempt
 	source := t.Recipients.SourceID()
 	err := tx.QueryRow(ctx, `SELECT ARRAY(
 		SELECT d.delivery_id::text FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
@@ -30,34 +31,32 @@ func (t Tracker) lockAttempt(ctx context.Context, tx pgx.Tx, deliveryID, emailID
 			NULLIF($3::text,'')::uuid)
 		ORDER BY d.delivery_id FOR UPDATE OF d)`, source, emailID, deliveryID).Scan(&candidates)
 	if err != nil {
-		return Decision{}, attempt, err
+		return lockedAttempt{}, "", err
 	}
 	if len(candidates) == 0 {
-		return Decision{Outcome: Blocked, Reason: ReasonNoAuthorizedAttempt}, attempt, nil
+		return lockedAttempt{}, ReasonNoAuthorizedAttempt, nil
 	}
 	if len(candidates) > 1 {
 		for _, id := range candidates {
 			if err := hold(ctx, tx, id, reasonTagConflict); err != nil {
-				return Decision{}, attempt, err
+				return lockedAttempt{}, "", err
 			}
 		}
-		return Decision{Outcome: Blocked, Reason: reasonTagConflict}, attempt, nil
+		return lockedAttempt{}, reasonTagConflict, nil
 	}
-	id := candidates[0]
-	err = tx.QueryRow(ctx, `SELECT a.recipient,coalesce(d.provider_name,''),coalesce(d.provider_message_id,''),coalesce(a.hold_reason,''),
-		coalesce(b.email_id,''), EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1)
+	attempt := lockedAttempt{deliveryID: candidates[0], sourceID: source}
+	err = tx.QueryRow(ctx, `SELECT a.recipient, coalesce(d.provider_name,''), coalesce(d.provider_message_id,''),
+		coalesce(a.hold_reason,''), coalesce(b.email_id,''), EXISTS(SELECT FROM app.mail_delivered WHERE delivery_id=$1)
 		FROM app.mail_deliveries d JOIN app.resend_attempts a USING(delivery_id)
 		LEFT JOIN app.resend_bindings b USING(delivery_id)
-		WHERE delivery_id=$1 AND a.source_id=$2`, id, source).Scan(
-		&attempt.recipient, &attempt.provider, &attempt.receiptEmailID, &attempt.holdReason, &attempt.boundEmailID, &attempt.delivered)
-	if err != nil {
-		return Decision{}, attempt, err
-	}
-	return Decision{Outcome: ready, DeliveryID: id}, attempt, nil
+		WHERE delivery_id=$1 AND a.source_id=$2`, attempt.deliveryID, source).Scan(
+		&attempt.recipient, &attempt.provider, &attempt.receiptEmailID,
+		&attempt.holdReason, &attempt.boundEmailID, &attempt.delivered)
+	return attempt, "", err
 }
 
-func (t Tracker) recordAcceptance(ctx context.Context, tx pgx.Tx, deliveryID, emailID string, jobID *int64) (bool, error) {
-	bound, err := bind(ctx, tx, deliveryID, t.Recipients.SourceID(), emailID)
+func (a lockedAttempt) recordAcceptance(ctx context.Context, tx pgx.Tx, emailID string, jobID *int64) (bool, error) {
+	bound, err := a.bind(ctx, tx, emailID)
 	if err != nil || !bound {
 		return false, err
 	}
@@ -68,18 +67,18 @@ func (t Tracker) recordAcceptance(ctx context.Context, tx pgx.Tx, deliveryID, em
 		attempt_count=attempt_count + CASE WHEN $4::bigint IS NULL THEN 0 ELSE 1 END,
 		river_job_id=coalesce($4,river_job_id)
 		WHERE delivery_id=$1 AND (provider_message_id IS NULL OR provider_message_id=$2)`,
-		deliveryID, emailID, resend.ProviderName, jobID)
+		a.deliveryID, emailID, resend.ProviderName, jobID)
 	if err != nil {
 		return false, err
 	}
 	_, err = tx.Exec(ctx, `UPDATE app.resend_attempts SET hold_reason=NULL WHERE delivery_id=$1
-		AND hold_reason IN ('awaiting_binding','resend_unavailable')`, deliveryID)
+		AND hold_reason IN ('awaiting_binding','resend_unavailable')`, a.deliveryID)
 	return err == nil, err
 }
 
-func bind(ctx context.Context, tx pgx.Tx, id, source, emailID string) (bool, error) {
+func (a lockedAttempt) bind(ctx context.Context, tx pgx.Tx, emailID string) (bool, error) {
 	tag, err := tx.Exec(ctx, `INSERT INTO app.resend_bindings (delivery_id,source_id,email_id)
-		VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, id, source, emailID)
+		VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, a.deliveryID, a.sourceID, emailID)
 	if err != nil {
 		return false, err
 	}
@@ -89,14 +88,14 @@ func bind(ctx context.Context, tx pgx.Tx, id, source, emailID string) (bool, err
 	var owner string
 	err = tx.QueryRow(ctx, `SELECT d.delivery_id::text FROM app.resend_bindings b
 		JOIN app.mail_deliveries d USING(delivery_id)
-		WHERE b.source_id=$1 AND b.email_id=$2 FOR UPDATE OF d`, source, emailID).Scan(&owner)
+		WHERE b.source_id=$1 AND b.email_id=$2 FOR UPDATE OF d`, a.sourceID, emailID).Scan(&owner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if owner == id {
+	if owner == a.deliveryID {
 		return true, nil
 	}
 	return false, hold(ctx, tx, owner, reasonTagConflict)
@@ -104,6 +103,6 @@ func bind(ctx context.Context, tx pgx.Tx, id, source, emailID string) (bool, err
 
 func hold(ctx context.Context, tx pgx.Tx, id, reason string) error {
 	_, err := tx.Exec(ctx, `UPDATE app.resend_attempts SET hold_reason=$2
-		WHERE delivery_id=$1 AND hold_reason IS DISTINCT FROM '`+reasonSendConflict+`'`, id, reason)
+		WHERE delivery_id=$1 AND hold_reason IS DISTINCT FROM $3`, id, reason, reasonSendConflict)
 	return err
 }

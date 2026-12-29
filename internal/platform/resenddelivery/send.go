@@ -117,15 +117,15 @@ func (t Tracker) authorize(ctx context.Context, tx pgx.Tx, prepared mailworker.P
 }
 
 func (t Tracker) recordResponseTx(ctx context.Context, tx pgx.Tx, deliveryID string, jobID int64, r mail.Receipt) error {
-	d, attempt, err := t.lockAttempt(ctx, tx, deliveryID, r.MessageID)
+	attempt, blockedReason, err := t.lockAttempt(ctx, tx, deliveryID, r.MessageID)
 	if err != nil {
 		return err
 	}
-	if d.Outcome != ready || d.DeliveryID != deliveryID ||
+	if blockedReason != "" || attempt.deliveryID != deliveryID ||
 		(attempt.receiptEmailID != "" && attempt.receiptEmailID != r.MessageID) {
 		return cancelPendingForSendConflictTx(ctx, tx, deliveryID, jobID)
 	}
-	bound, err := t.recordAcceptance(ctx, tx, deliveryID, r.MessageID, &jobID)
+	bound, err := attempt.recordAcceptance(ctx, tx, r.MessageID, &jobID)
 	if err != nil || bound {
 		return err
 	}

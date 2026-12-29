@@ -134,8 +134,13 @@ func TestResendSentAfterLostReply(t *testing.T) {
 		AND NOT EXISTS (SELECT FROM app.mail_delivered WHERE delivery_id=$1)
 		FROM app.mail_deliveries JOIN app.resend_bindings b USING(delivery_id) WHERE delivery_id=$1`, id, msg.ID)
 	f.sent(t, "msg_sent", id, msg.ID)
+	f.sent(t, "msg_sent_again", id, msg.ID)
+	f.awaitDispatch(t, run, `SELECT state IN ('completed','blocked') FROM app.webhook_events WHERE provider_event_id='msg_sent_again'`)
+	f.assertSQL(t, `SELECT outcome='already_applied' AND reference=$1::uuid::text
+		AND NOT EXISTS (SELECT FROM app.mail_delivered WHERE delivery_id=$1)
+		FROM app.webhook_events WHERE provider_event_id='msg_sent_again'`, id)
 	f.delivered(t, "msg_delivered", id, msg.ID, trackedRecipient)
-	f.awaitDispatch(t, run, `SELECT count(*)=2 FROM app.webhook_events WHERE state='completed'`)
+	f.awaitDispatch(t, run, `SELECT count(*)=3 FROM app.webhook_events WHERE state='completed'`)
 	f.assertSQL(t, `SELECT delivered_at='2026-03-04T18:35:12.123Z' FROM app.mail_delivered WHERE delivery_id=$1`, id)
 	if f.mailSrv.callsTotal() != 1 {
 		t.Fatal("webhook contacted the provider")

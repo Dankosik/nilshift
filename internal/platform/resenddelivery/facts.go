@@ -15,7 +15,6 @@ import (
 type Outcome string
 
 const (
-	ready          Outcome = "ready"
 	Applied        Outcome = "applied"
 	AlreadyApplied Outcome = "already_applied"
 	Blocked        Outcome = "blocked"
@@ -40,69 +39,73 @@ const (
 )
 
 func (t Tracker) ApplyTx(ctx context.Context, tx pgx.Tx, event resendhook.Notice) (Decision, error) {
-	d, err := t.assess(ctx, tx, event)
-	if err != nil || d.Outcome != ready {
-		return d, err
+	if !t.validNotice(event) {
+		return Decision{Outcome: Blocked, Reason: ReasonInvalidSourceOrProjection}, nil
 	}
-	bound, err := t.recordAcceptance(ctx, tx, d.DeliveryID, event.Delivery.EmailID, nil)
+	n := event.Delivery
+	attempt, blockedReason, err := t.lockAttempt(ctx, tx, n.DeliveryID, n.EmailID)
+	if err != nil {
+		return Decision{}, err
+	}
+	if blockedReason != "" {
+		return Decision{Outcome: Blocked, Reason: blockedReason}, nil
+	}
+	if reason := t.conflict(attempt, n); reason != "" {
+		return attempt.block(ctx, tx, reason)
+	}
+	accepted := attempt.boundEmailID != "" && attempt.receiptEmailID != ""
+	if attempt.delivered || (event.Type == resendhook.Sent && accepted) {
+		return Decision{Outcome: AlreadyApplied, DeliveryID: attempt.deliveryID}, nil
+	}
+
+	bound, err := attempt.recordAcceptance(ctx, tx, n.EmailID, nil)
 	if err != nil {
 		return Decision{}, err
 	}
 	if !bound {
-		d.Outcome, d.Reason = Blocked, reasonTagConflict
-		return d, hold(ctx, tx, d.DeliveryID, d.Reason)
+		return attempt.block(ctx, tx, reasonTagConflict)
 	}
 	if event.Type == resendhook.Delivered {
-		if err := t.recordDelivery(ctx, tx, d.DeliveryID, event.Delivery.OccurredAt); err != nil {
+		if err := t.recordDelivery(ctx, tx, attempt.deliveryID, n.OccurredAt); err != nil {
 			return Decision{}, err
 		}
 	}
-	d.Outcome = Applied
-	return d, nil
+	return Decision{Outcome: Applied, DeliveryID: attempt.deliveryID}, nil
 }
 
-func (t Tracker) assess(ctx context.Context, tx pgx.Tx, event resendhook.Notice) (Decision, error) {
+func (t Tracker) validNotice(event resendhook.Notice) bool {
 	n := event.Delivery
-	if t.Recipients == nil || event.SourceID == "" || event.SourceID != t.Recipients.SourceID() ||
-		(event.Type != resendhook.Sent && event.Type != resendhook.Delivered) ||
-		n.OccurredAt.IsZero() || !mail.ValidResendEmailID(n.EmailID) || len(n.Recipient) == 0 ||
-		(n.DeliveryID != "" && !strict.ValidUUID(n.DeliveryID)) {
-		return Decision{Outcome: Blocked, Reason: ReasonInvalidSourceOrProjection}, nil
-	}
-	d, attempt, err := t.lockAttempt(ctx, tx, n.DeliveryID, n.EmailID)
-	if err != nil || d.Outcome != ready {
-		return d, err
-	}
-	decision, writeHold := t.assessAttempt(d.DeliveryID, event, attempt)
-	if writeHold {
-		return decision, hold(ctx, tx, d.DeliveryID, decision.Reason)
-	}
-	return decision, nil
+	return t.Recipients != nil && event.SourceID != "" && event.SourceID == t.Recipients.SourceID() &&
+		resendhook.SupportsEventType(event.Type) && !n.OccurredAt.IsZero() &&
+		mail.ValidResendEmailID(n.EmailID) && len(n.Recipient) > 0 &&
+		(n.DeliveryID == "" || strict.ValidUUID(n.DeliveryID))
 }
 
-func (t Tracker) assessAttempt(id string, event resendhook.Notice, attempt lockedAttempt) (Decision, bool) {
+func (t Tracker) conflict(attempt lockedAttempt, n resendhook.Delivery) string {
 	switch attempt.holdReason {
 	case reasonSendConflict, reasonTagConflict, reasonEmailConflict, reasonRecipientConflict:
-		return Decision{Outcome: Blocked, DeliveryID: id, Reason: attempt.holdReason}, false
+		return attempt.holdReason
 	}
-
-	n := event.Delivery
-	var conflict string
 	switch {
-	case n.DeliveryID != "" && n.DeliveryID != id:
-		conflict = reasonTagConflict
+	case n.DeliveryID != "" && n.DeliveryID != attempt.deliveryID:
+		return reasonTagConflict
 	case !t.Recipients.Match(attempt.recipient, n.Recipient):
-		conflict = reasonRecipientConflict
+		return reasonRecipientConflict
 	case attempt.provider != "" && attempt.provider != resend.ProviderName,
 		attempt.receiptEmailID != "" && attempt.receiptEmailID != n.EmailID,
 		attempt.boundEmailID != "" && attempt.boundEmailID != n.EmailID:
-		conflict = reasonEmailConflict
-	case attempt.delivered || (event.Type == resendhook.Sent && attempt.boundEmailID != "" && attempt.receiptEmailID != ""):
-		return Decision{Outcome: AlreadyApplied, DeliveryID: id}, false
+		return reasonEmailConflict
 	default:
-		return Decision{Outcome: ready, DeliveryID: id}, false
+		return ""
 	}
-	return Decision{Outcome: Blocked, DeliveryID: id, Reason: conflict}, true
+}
+
+func (a lockedAttempt) block(ctx context.Context, tx pgx.Tx, reason string) (Decision, error) {
+	var err error
+	if reason != a.holdReason {
+		err = hold(ctx, tx, a.deliveryID, reason)
+	}
+	return Decision{Outcome: Blocked, DeliveryID: a.deliveryID, Reason: reason}, err
 }
 
 func (t Tracker) recordDelivery(ctx context.Context, tx pgx.Tx, deliveryID string, deliveredAt time.Time) error {

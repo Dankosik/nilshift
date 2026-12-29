@@ -121,11 +121,14 @@ func (c *Client) ApplySenderDefaults(msg mail.Message) mail.Message {
 	return msg
 }
 
+func validMessage(msg mail.Message) bool {
+	return msg.ValidDeliveryHeaders() && utf8.ValidString(msg.Text) && utf8.ValidString(msg.HTML) &&
+		(msg.From == "" || mail.ParseSender(msg.From) != nil) &&
+		(msg.ReplyTo == "" || mail.ParseSender(msg.ReplyTo) != nil)
+}
+
 func (c *Client) Send(ctx context.Context, msg mail.Message) (mail.Receipt, error) {
-	if c == nil || c.sdk == nil || !msg.ValidDeliveryHeaders() || !utf8.ValidString(msg.Text) || !utf8.ValidString(msg.HTML) {
-		return mail.Receipt{}, mail.ErrPermanent
-	}
-	if (msg.From != "" && mail.ParseSender(msg.From) == nil) || (msg.ReplyTo != "" && mail.ParseSender(msg.ReplyTo) == nil) {
+	if c == nil || c.sdk == nil || !validMessage(msg) {
 		return mail.Receipt{}, mail.ErrPermanent
 	}
 	msg = c.ApplySenderDefaults(msg)
@@ -176,20 +179,19 @@ func classifyError(ctx context.Context, err error, started time.Time) error {
 }
 
 func classifyAPIError(err *resendapi.ResendError) error {
-	switch err.StatusCode {
-	case http.StatusConflict:
-		switch err.Name {
-		case "concurrent_idempotent_requests":
-			return mail.ErrInProgress
-		case "invalid_idempotent_request":
-			return mail.ErrPermanent
-		}
-	case http.StatusRequestTimeout:
+	status := err.StatusCode
+	if status < http.StatusBadRequest || status >= http.StatusInternalServerError || status == http.StatusRequestTimeout {
 		return mail.ErrRetryable
-	default:
-		if err.StatusCode >= http.StatusBadRequest && err.StatusCode < http.StatusInternalServerError {
-			return mail.ErrPermanent
-		}
 	}
-	return mail.ErrRetryable
+	if status != http.StatusConflict {
+		return mail.ErrPermanent
+	}
+	switch err.Name {
+	case "concurrent_idempotent_requests":
+		return mail.ErrInProgress
+	case "invalid_idempotent_request":
+		return mail.ErrPermanent
+	default:
+		return mail.ErrRetryable
+	}
 }
