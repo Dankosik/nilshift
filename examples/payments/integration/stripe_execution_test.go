@@ -104,7 +104,7 @@ func TestStripeWriteFailures(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"private_denial"}}`))
 		case "GET /v1/payment_intents/pi_order":
-			stripeReply(w, "succeeded", "ch_order")
+			_, _ = w.Write([]byte(`{"object":"payment_intent","id":"pi_order","amount":1200,"currency":"usd","livemode":false,"status":"requires_payment_method"}`))
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
@@ -130,10 +130,10 @@ func TestStripeWriteFailures(t *testing.T) {
 	check(t, stop())
 	var correct bool
 	check(t, f.db.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(CASE p.payment_id
-		WHEN $1 THEN j.state='cancelled' AND j.errors[1]->>'error'='JobCancelError: payment_rejected' AND p.status='uncertain'
+		WHEN $1 THEN j.state='cancelled' AND j.errors[1]->>'error' IS NOT DISTINCT FROM 'JobCancelError: payment_rejected' AND p.status='uncertain'
 			AND p.dispatch_count=0 AND p.outcome_event_id IS NULL
-		WHEN $2 THEN j.state='completed' AND j.errors[1]->>'error'='payment_provider_access' AND p.status='succeeded'
-			AND p.dispatch_count=1 AND p.evidence_source='provider_inquiry'
+		WHEN $2 THEN j.state='discarded' AND j.errors[1]->>'error' IS NOT DISTINCT FROM 'payment_provider_access'
+			AND p.dispatch_count=1 AND p.inquiry_count=1 AND p.status='uncertain' AND p.outcome_event_id IS NULL
 		ELSE false END)
 		FROM app.payments p JOIN app.river_job j ON j.id=p.river_job_id`, invalid, denied).Scan(&correct))
 	if !correct || invalidCreates.Load() != 1 || confirms.Load() != 1 {

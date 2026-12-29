@@ -114,6 +114,26 @@ func TestPaymentDecisions(t *testing.T) {
 					t.Fatalf("settled=%t charges=%d inquiries=%d", settled, charges, inquiries)
 				}
 			})
+			t.Run("review_during_failed_inquiry", func(t *testing.T) {
+				id, jobID := seedDispatched(t, db)
+				gw := newStubGateway()
+				gw.statusFn = func(ctx context.Context, q payworker.Inquiry) (payworker.ChargeResult, bool, error) {
+					_, err := db.Exec(ctx, "UPDATE app.payments SET last_error_code='payment_review' WHERE payment_id=$1", q.PaymentID)
+					check(t, err)
+					return payworker.ChargeResult{}, false, errors.New("provider unavailable")
+				}
+				worker := payworker.Worker{Pool: pool, Gateway: gw, Recorder: onSettled}
+				job := &river.Job[payenqueue.Args]{JobRow: &rivertype.JobRow{ID: jobID + 1}, Args: payenqueue.Args{PaymentID: id}}
+				if err := worker.Work(ctx, job); !errors.Is(err, payworker.ErrUnconfirmed) {
+					t.Fatalf("failed inquiry returned %v", err)
+				}
+				var recorded bool
+				check(t, db.QueryRow(ctx, `SELECT inquiry_count=1 AND last_error_code='payment_review' AND river_job_id=$2
+					FROM app.payments WHERE payment_id=$1`, id, jobID).Scan(&recorded))
+				if !recorded {
+					t.Fatal("late inquiry lost its count or displaced the review")
+				}
+			})
 			for _, winner := range []string{payworker.EvidenceProviderDirect, payworker.EvidenceProviderInquiry} {
 				t.Run(winner, func(t *testing.T) {
 					id, jobID := seedDispatched(t, db)
