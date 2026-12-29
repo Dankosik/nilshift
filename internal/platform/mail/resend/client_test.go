@@ -216,8 +216,8 @@ func TestSendSuccessHeadersTagsAndErrors(t *testing.T) {
 			"subject":   func(m *mail.Message) { m.Subject = "Hello\r\nBcc: other@example.test" },
 			"recipient": func(m *mail.Message) { m.To = "invalid" },
 			"delivery":  func(m *mail.Message) { m.DeliveryID = "" },
-			"text":      func(m *mail.Message) { m.Text = "Caf\xe9" },
-			"html":      func(m *mail.Message) { m.HTML = "<p>Caf\xe9</p>" },
+			"text":      func(m *mail.Message) { m.Text = "Hello\xff" },
+			"html":      func(m *mail.Message) { m.HTML = "<p>Hello\xff</p>" },
 			"from":      func(m *mail.Message) { m.From = "broken" },
 			"reply_to":  func(m *mail.Message) { m.ReplyTo = "user@example.test\r\n" },
 		} {
