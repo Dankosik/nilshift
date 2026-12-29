@@ -344,7 +344,6 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 	})
 	t.Run("queryStartupDeadline", func(t *testing.T) {
 		gate := db.Cluster.Gate(t, "invitations_app")
-		defer gate.Drop()
 		startup, stop := context.WithTimeout(t.Context(), 5*time.Second)
 		defer stop()
 		pool, err := postgres.NewPool(startup, "invitations", gate.Config)
@@ -353,6 +352,7 @@ func TestRunClosesPoolOnBindFailure(t *testing.T) {
 		conn, err := pool.Acquire(startup)
 		check(t, err)
 		defer conn.Release()
+		defer gate.Drop()
 		gate.Hold()
 		ctx, cancel := context.WithTimeout(startup, 500*time.Millisecond)
 		defer cancel()
