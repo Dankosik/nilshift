@@ -151,12 +151,30 @@ func (e *Exchanger) Exchange(ctx context.Context, scopes ...string) (Credentials
 		return Credentials{}, err
 	}
 
+	creds, err := e.exchange(ctx, subject, delegatedScopes)
+	switch {
+	case err == nil:
+		e.recordExchange(ctx, "accepted")
+	case errors.Is(err, context.Canceled):
+		return Credentials{}, context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		e.recordExchange(ctx, "timeout")
+	case errors.Is(err, identity.ErrInvalid):
+		e.recordExchange(ctx, "invalid_grant")
+	case errors.Is(err, ErrExchangeDenied):
+		e.recordExchange(ctx, "rejected")
+	case errors.Is(err, ErrInvalidReply):
+		e.recordExchange(ctx, "invalid_reply")
+	default:
+		e.recordExchange(ctx, "unavailable")
+	}
+	return creds, err
+}
+
+func (e *Exchanger) exchange(ctx context.Context, subject identity.SubjectToken, scopes []string) (Credentials, error) {
 	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
-	if err := e.checkDeadline(ctx, callCtx); err != nil {
-		return Credentials{}, err
-	}
-	rawToken, err := e.requestExchange(ctx, callCtx, subject.Raw(), delegatedScopes)
+	rawToken, err := e.requestExchange(ctx, callCtx, subject.Raw(), scopes)
 	if err != nil {
 		return Credentials{}, err
 	}
@@ -165,20 +183,16 @@ func (e *Exchanger) Exchange(ctx context.Context, scopes ...string) (Credentials
 	case errors.Is(err, context.Canceled):
 		return Credentials{}, context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
-		e.recordExchange(ctx, "timeout")
 		return Credentials{}, context.DeadlineExceeded
 	case errors.Is(err, identity.ErrUnavailable):
 		identity.RecordAuthSourceError(ctx, identity.AuthSourceFailure(err))
-		e.recordExchange(ctx, "unavailable")
 		return Credentials{}, identity.ErrUnavailable
-	case err != nil || !consistentDelegation(subject.Access, access, delegatedScopes):
-		e.recordExchange(ctx, "invalid_reply")
+	case err != nil || !consistentDelegation(subject.Access, access, scopes):
 		return Credentials{}, ErrInvalidReply
 	}
-	if err := e.checkDeadline(ctx, callCtx); err != nil {
+	if err := exchangeContextErr(ctx, callCtx); err != nil {
 		return Credentials{}, err
 	}
-	e.recordExchange(ctx, "accepted")
 	return Credentials{Access: access, raw: rawToken}, nil
 }
 
@@ -228,19 +242,21 @@ func normalizeScopes(in []string) ([]string, bool) {
 	return scopes, true
 }
 
-func (e *Exchanger) requestExchange(ctx, callCtx context.Context, subjectRaw string, delegatedScopes []string) (string, error) {
+func (e *Exchanger) requestExchange(parent, ctx context.Context, subjectRaw string, scopes []string) (string, error) {
+	if err := exchangeContextErr(parent, ctx); err != nil {
+		return "", err
+	}
 	form := url.Values{
 		"grant_type":           {tokenExchangeGrant},
 		"subject_token":        {subjectRaw},
 		"subject_token_type":   {accessTokenType},
 		"requested_token_type": {accessTokenType},
 		"audience":             {e.profile.Audience},
-		"scope":                {strings.Join(delegatedScopes, " ")},
+		"scope":                {strings.Join(scopes, " ")},
 	}
 
-	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, e.tokenURL, strings.NewReader(form.Encode()))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, e.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		e.recordExchange(ctx, "unavailable")
 		return "", identity.ErrUnavailable
 	}
 	httpReq.SetBasicAuth(e.escapedClientID, e.escapedClientSecret)
@@ -251,36 +267,23 @@ func (e *Exchanger) requestExchange(ctx, callCtx context.Context, subjectRaw str
 	if err == nil {
 		defer func() { _ = resp.Body.Close() }()
 	}
-	if stop := e.checkDeadline(ctx, callCtx); stop != nil {
+	if stop := exchangeContextErr(parent, ctx); stop != nil {
 		return "", stop
 	}
 	if err != nil {
-		e.recordExchange(ctx, "unavailable")
 		return "", identity.ErrUnavailable
 	}
 	body, err := readExchangeBody(resp, e.maxBytes)
-	if stop := e.checkDeadline(ctx, callCtx); stop != nil {
+	if stop := exchangeContextErr(parent, ctx); stop != nil {
 		return "", stop
 	}
-	if errors.Is(err, ErrInvalidReply) {
-		e.recordExchange(ctx, "invalid_reply")
-		return "", ErrInvalidReply
-	}
 	if err != nil {
-		e.recordExchange(ctx, "unavailable")
-		return "", identity.ErrUnavailable
-	}
-	if resp.StatusCode != http.StatusOK {
-		outcome, err := classifyExchangeStatus(resp.StatusCode, body)
-		e.recordExchange(ctx, outcome)
 		return "", err
 	}
-	rawToken, ok := parseExchangeReply(body)
-	if !ok {
-		e.recordExchange(ctx, "invalid_reply")
-		return "", ErrInvalidReply
+	if resp.StatusCode != http.StatusOK {
+		return "", classifyExchangeStatus(resp.StatusCode, body)
 	}
-	return rawToken, nil
+	return parseExchangeReply(body)
 }
 
 func readExchangeBody(resp *http.Response, limit int64) ([]byte, error) {
@@ -305,13 +308,11 @@ func readExchangeBody(resp *http.Response, limit int64) ([]byte, error) {
 	return body, nil
 }
 
-func (e *Exchanger) checkDeadline(parent, call context.Context) error {
-	if errors.Is(parent.Err(), context.Canceled) {
-		return context.Canceled
+func exchangeContextErr(parent, call context.Context) error {
+	if err := parent.Err(); err != nil {
+		return err
 	}
-	deadline, ok := call.Deadline()
-	if errors.Is(parent.Err(), context.DeadlineExceeded) || ok && time.Until(deadline) <= 0 {
-		e.recordExchange(parent, "timeout")
+	if deadline, ok := call.Deadline(); ok && time.Until(deadline) <= 0 {
 		return context.DeadlineExceeded
 	}
 	return nil
@@ -325,7 +326,7 @@ type exchangeResponse struct {
 	IDToken         string `json:"id_token"`
 }
 
-func parseExchangeReply(body []byte) (string, bool) {
+func parseExchangeReply(body []byte) (string, error) {
 	var parsed exchangeResponse
 	if err := json.Unmarshal(body, &parsed); err != nil ||
 		!strings.EqualFold(parsed.TokenType, "Bearer") ||
@@ -333,9 +334,9 @@ func parseExchangeReply(body []byte) (string, bool) {
 		parsed.RefreshToken != "" ||
 		parsed.IDToken != "" ||
 		parsed.IssuedTokenType != accessTokenType {
-		return "", false
+		return "", ErrInvalidReply
 	}
-	return parsed.AccessToken, true
+	return parsed.AccessToken, nil
 }
 
 type exchangeError struct {
@@ -343,20 +344,20 @@ type exchangeError struct {
 	ErrorDescription string `json:"error_description"`
 }
 
-func classifyExchangeStatus(status int, body []byte) (string, error) {
+func classifyExchangeStatus(status int, body []byte) error {
 	var parsed exchangeError
 	if err := json.Unmarshal(body, &parsed); err != nil || parsed.Error == "" {
-		return "invalid_reply", ErrInvalidReply
+		return ErrInvalidReply
 	}
 	switch parsed.Error {
 	case "invalid_client", "unauthorized_client", "unsupported_grant_type":
-		return "unavailable", identity.ErrUnavailable
+		return identity.ErrUnavailable
 	}
 	if status == http.StatusBadRequest && (parsed.Error == "invalid_grant" ||
 		(parsed.Error == "invalid_request" && strings.EqualFold(parsed.ErrorDescription, "Invalid token"))) {
-		return "invalid_grant", identity.ErrInvalid
+		return identity.ErrInvalid
 	}
-	return "rejected", ErrExchangeDenied
+	return ErrExchangeDenied
 }
 
 func (e *Exchanger) recordExchange(ctx context.Context, outcome string) {

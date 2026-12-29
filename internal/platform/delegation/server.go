@@ -64,38 +64,22 @@ func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 		return nil, identity.ErrConfig.Field("Peers", configerr.Required)
 	}
 	peers := make(map[string]frozenPeer, len(cfg.Peers))
-	seenClients := make(map[string]struct{})
+	seenClients := make(map[string]bool)
 	for peerDNS, policy := range cfg.Peers {
 		if !endpoint.ValidDNSName(peerDNS) {
 			return nil, identity.ErrConfig.Field("Peers", configerr.Invalid)
 		}
-		if len(policy.Methods) == 0 {
-			if !policy.CheckHealth || policy.ClientID != "" {
-				return nil, identity.ErrConfig.Field("Methods", configerr.Conflict)
-			}
-			peers[peerDNS] = frozenPeer{checkHealth: true}
-			continue
-		}
-		methods := make(map[string][]string, len(policy.Methods))
-		for _, method := range policy.Methods {
-			if !peer.ValidFullMethod(method) || (policy.CheckHealth && method == health.Health_Check_FullMethodName) {
-				return nil, identity.ErrConfig.Field("Methods", configerr.Invalid)
-			}
-			required, ok := normalizeScopes(cfg.Scopes[method])
-			if !ok {
-				return nil, identity.ErrConfig.Field("Scopes", configerr.Invalid)
-			}
-			methods[method] = required
-		}
-		profile := identity.DelegatedProfile{DelegatorClientID: policy.ClientID, Audience: cfg.Audience}
-		if err := profile.Validate(); err != nil {
+		frozen, err := cfg.freezePeer(policy)
+		if err != nil {
 			return nil, err
 		}
-		if _, exists := seenClients[policy.ClientID]; exists {
-			return nil, identity.ErrConfig.Field("ClientID", configerr.Conflict)
+		if id := frozen.profile.DelegatorClientID; id != "" {
+			if seenClients[id] {
+				return nil, identity.ErrConfig.Field("ClientID", configerr.Conflict)
+			}
+			seenClients[id] = true
 		}
-		seenClients[policy.ClientID] = struct{}{}
-		peers[peerDNS] = frozenPeer{profile: profile, methods: methods, checkHealth: policy.CheckHealth}
+		peers[peerDNS] = frozen
 	}
 	if len(seenClients) == 0 {
 		return nil, identity.ErrConfig.Field("Methods", configerr.Required)
@@ -104,6 +88,32 @@ func NewServer(trust *identity.Trust, cfg ServerConfig) (*Server, error) {
 		return nil, fmt.Errorf("delegation requires an initialized trust source: %w", configerr.ErrAssembly)
 	}
 	return &Server{trust: trust, peers: peers}, nil
+}
+
+func (cfg ServerConfig) freezePeer(policy PeerPolicy) (frozenPeer, error) {
+	if len(policy.Methods) == 0 {
+		if !policy.CheckHealth || policy.ClientID != "" {
+			return frozenPeer{}, identity.ErrConfig.Field("Methods", configerr.Conflict)
+		}
+		return frozenPeer{checkHealth: true}, nil
+	}
+
+	methods := make(map[string][]string, len(policy.Methods))
+	for _, method := range policy.Methods {
+		if !peer.ValidFullMethod(method) || (policy.CheckHealth && method == health.Health_Check_FullMethodName) {
+			return frozenPeer{}, identity.ErrConfig.Field("Methods", configerr.Invalid)
+		}
+		required, ok := normalizeScopes(cfg.Scopes[method])
+		if !ok {
+			return frozenPeer{}, identity.ErrConfig.Field("Scopes", configerr.Invalid)
+		}
+		methods[method] = required
+	}
+	profile := identity.DelegatedProfile{DelegatorClientID: policy.ClientID, Audience: cfg.Audience}
+	if err := profile.Validate(); err != nil {
+		return frozenPeer{}, err
+	}
+	return frozenPeer{profile: profile, methods: methods, checkHealth: policy.CheckHealth}, nil
 }
 
 func (s *Server) Ready(ctx context.Context) error {
