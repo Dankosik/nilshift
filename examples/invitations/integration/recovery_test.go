@@ -257,6 +257,7 @@ func (s *dispatchSuite) awaitDispatch(t *testing.T, run func(context.Context) er
 func TestInvitationDispatch(t *testing.T) {
 	s := newDispatchSuite(t)
 	t.Run("schemaAndAccessGuards", s.testSchemaAndAccessGuards)
+	t.Run("supersededSnooze", s.testSupersededSnooze)
 	t.Run("retryAfterLostReply", s.testRetryAfterLostReply)
 	t.Run("defaultMailConcurrency", s.testDefaultMailConcurrency)
 	t.Run("smtpDispatch", s.testSMTPDispatch)
@@ -273,6 +274,43 @@ func TestInvitationDispatch(t *testing.T) {
 	t.Run("nonFiniteSendBy", s.testNonFiniteSendBy)
 	t.Run("retryAfterSurvivesAttemptWriteFailure", s.testRetryAfterWriteFailure)
 	t.Run("senderCancellation", s.testSenderCancellation)
+}
+
+func (s *dispatchSuite) testSupersededSnooze(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	id := s.createInvitation(t, uuid.New().String(), "recovered@example.test")
+	s.mailSrv.queue(id, stubMailAction{status: 429, errorName: "rate_limit_exceeded", retryAfter: "120"})
+	hold := func() func() {
+		t.Helper()
+		returned, release := make(chan struct{}), make(chan struct{})
+		sender := &singleSend{client: s.client, stop: func() {
+			close(returned)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}}
+		done, result, stop := startBackground(t, ctx, func(run context.Context) error {
+			return s.mailWorker.Run(run, s.pool, sender, 1, s.client.Timeout())
+		})
+		select {
+		case <-returned:
+		case <-done:
+			t.Fatalf("mail worker exited before sending: %v", result())
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		return func() { close(release); check(t, stop()) }
+	}
+	first := hold()
+	s.exec(t, "UPDATE app.river_job SET state='available' WHERE args->>'delivery_id'=$1", id)
+	second := hold()
+	first()
+	s.assertSQL(t, "SELECT state='running' AND attempt=2 FROM app.river_job WHERE args->>'delivery_id'=$1", id)
+	second()
+	s.assertSQL(t, `SELECT j.state='completed' AND j.attempt=2 AND d.status='sent'
+		FROM app.river_job j JOIN app.mail_deliveries d ON d.river_job_id=j.id WHERE d.delivery_id=$1`, id)
 }
 
 func (s *dispatchSuite) testDefaultMailConcurrency(t *testing.T) {

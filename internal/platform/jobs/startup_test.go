@@ -82,7 +82,7 @@ func blockRiverStartup(t *testing.T, r *Registry) {
 	defer pool.Close()
 	defer close(release)
 	Register(r, "default", 1, river.WorkFunc(func(context.Context, *river.Job[startupProbe]) error { return nil }))
-	process, err := r.newProcess(pool)
+	process, err := r.newProcess(startup, pool)
 	if err != nil {
 		t.Fatal(err)
 	}

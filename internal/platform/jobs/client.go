@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -32,10 +33,11 @@ const (
 	retainIndefinitely time.Duration = -1
 )
 
-type accessError struct{ cause error }
+type databaseError struct{ category, cause error }
 
-func (accessError) Error() string     { return ErrAccess.Error() }
-func (e accessError) Unwrap() []error { return []error{ErrAccess, e.cause} }
+func (e databaseError) Error() string    { return e.category.Error() }
+func (e databaseError) GoString() string { return e.Error() }
+func (e databaseError) Unwrap() []error  { return []error{e.category, e.cause} }
 
 func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) error {
 	return CheckAccessFor(ctx, pool, "jobs_access", query, args...)
@@ -43,7 +45,7 @@ func CheckAccess(ctx context.Context, pool *pgxpool.Pool, query string, args ...
 
 func mapAccessError(err error) error {
 	if postgres.IsInsufficientPrivilege(err) {
-		return accessError{err}
+		return databaseError{ErrAccess, err}
 	}
 	if errors.Is(err, postgres.ErrTarget) {
 		return ErrAccess
@@ -112,9 +114,9 @@ func startupError(ctx context.Context, err error) error {
 		return ctxErr
 	}
 	if postgres.IsInsufficientPrivilege(err) {
-		return accessError{err}
+		return databaseError{ErrAccess, err}
 	}
-	return ErrStartup
+	return databaseError{ErrStartup, err}
 }
 
 func (r *Registry) checkJobBindings(ctx context.Context, pool *pgxpool.Pool) error {
@@ -141,11 +143,31 @@ func (r *Registry) checkJobBindings(ctx context.Context, pool *pgxpool.Pool) err
 }
 
 func (r *Registry) Validate() error {
-	_, err := r.newProcess(new(pgxpool.Pool))
+	_, err := r.newProcess(context.Background(), new(pgxpool.Pool))
 	return err
 }
 
-func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
+func validatePeriodicInsert(ctx context.Context, args river.JobArgs, opts *river.InsertOpts) error {
+	validated := errors.New("stop before insert")
+	stop := river.HookInsertBeginFunc(func(_ context.Context, job *rivertype.JobInsertParams) error {
+		if job.MaxAttempts < 1 || job.MaxAttempts > math.MaxInt16 {
+			return registryError("invalid_periodic_options")
+		}
+		return validated
+	})
+	client, err := river.NewClient(riverpgxv5.New(nil), &river.Config{
+		MaxAttempts: enqueue.MaxAttempts, Plugins: []rivertype.Plugin{stop},
+	})
+	if err != nil {
+		return registryError("invalid_river_config")
+	}
+	if _, err := client.InsertTx(ctx, nil, args, opts); !errors.Is(err, validated) {
+		return registryError("invalid_periodic_options")
+	}
+	return nil
+}
+
+func (r *Registry) newProcess(ctx context.Context, pool *pgxpool.Pool) (*riverProcess, error) {
 	if r == nil || pool == nil {
 		return nil, ErrRegistry
 	}
@@ -170,7 +192,7 @@ func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
 		}
 	}
 	for _, check := range r.checks {
-		if err := check(); err != nil {
+		if err := check(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -180,7 +202,7 @@ func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
 	}
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Schema:                      "app",
-		Logger:                      slog.New(slog.DiscardHandler),
+		Logger:                      slog.New(riverErrors{}),
 		MaxAttempts:                 enqueue.MaxAttempts,
 		JobTimeout:                  DefaultJobTimeout,
 		RescueStuckJobsAfter:        time.Minute,
@@ -201,4 +223,19 @@ func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
 		return nil, registryError("invalid_periodic_schedule")
 	}
 	return &riverProcess{client: client, pool: pool, totalDrain: totalDrain}, nil
+}
+
+type riverErrors struct{}
+
+func (riverErrors) Enabled(_ context.Context, level slog.Level) bool { return level >= slog.LevelError }
+func (h riverErrors) WithAttrs([]slog.Attr) slog.Handler             { return h }
+func (h riverErrors) WithGroup(string) slog.Handler                  { return h }
+
+func (riverErrors) Handle(ctx context.Context, record slog.Record) error {
+	operation := "unknown"
+	if source := record.Source(); source != nil {
+		operation = source.Function
+	}
+	slog.ErrorContext(ctx, "river internal error", "operation", operation)
+	return nil
 }
