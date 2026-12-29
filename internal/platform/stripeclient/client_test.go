@@ -22,6 +22,8 @@ func TestScopedTestKeys(t *testing.T) {
 	ctx := t.Context()
 	id := uuid.NewV7().String()
 	otherID := uuid.NewV7().String()
+	rejected := uuid.NewV7().String()
+	unrelated := uuid.NewV7().String()
 	var calls atomic.Int32
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "api.stripe.com" || r.TLS == nil {
@@ -33,6 +35,16 @@ func TestScopedTestKeys(t *testing.T) {
 		case "GET /v1/payment_intents/pi_order":
 			_, _ = fmt.Fprint(w, `{"object":"payment_intent","id":"pi_order"}`)
 		case "POST /v1/payment_intents":
+			switch r.Header.Get("Idempotency-Key") {
+			case "create:" + rejected:
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","code":"amount_too_large","param":"amount"}}`)
+				return
+			case "create:" + unrelated:
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","code":"currency_not_supported","param":"currency"}}`)
+				return
+			}
 			amount := r.FormValue("amount")
 			paymentID := id
 			if amount == "1201" {
@@ -104,6 +116,12 @@ func TestScopedTestKeys(t *testing.T) {
 			t.Fatalf("create: %v", err)
 		}
 		if writer {
+			if _, err := client.Create(ctx, rejected, 999_999_999_999, "USD"); !errors.Is(err, stripeclient.ErrAmountRejected) {
+				t.Errorf("amount refusal: %v", err)
+			}
+			if _, err := client.Create(ctx, unrelated, 1200, "USD"); !errors.Is(err, stripeclient.ErrUnavailable) {
+				t.Errorf("unrelated refusal released payment: %v", err)
+			}
 			stopping, cancel := context.WithCancel(ctx)
 			cancel()
 			if _, err := client.Create(stopping, id, 1200, "USD"); !errors.Is(err, context.Canceled) {

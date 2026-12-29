@@ -514,7 +514,7 @@ func stripeCompetition(t *testing.T, app, worker *pgxpool.Pool, admin *pgx.Conn,
 	}
 	spec.AmountMinor = 1
 	assertUnsent(start(), "amount_rejected")
-	spec.AmountMinor = 2500
+	spec.AmountMinor = 999_999_999_999
 	spec.PayBy = time.Now().Add(-time.Hour)
 	assertUnsent(start(), "expired_before_dispatch")
 	exec("UPDATE app.river_job SET state='available' WHERE args->>'payment_id' IN ($1,$2)", lateFailure, lateAction)
