@@ -150,16 +150,12 @@ func (e *Exchanger) Exchange(ctx context.Context, scopes ...string) (Credentials
 	if err != nil {
 		return Credentials{}, err
 	}
-	if err := ctx.Err(); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			e.recordExchange(ctx, "timeout")
-		}
-		return Credentials{}, err
-	}
 
 	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
-
+	if err := e.checkDeadline(ctx, callCtx); err != nil {
+		return Credentials{}, err
+	}
 	rawToken, err := e.requestExchange(ctx, callCtx, subject.Raw(), delegatedScopes)
 	if err != nil {
 		return Credentials{}, err
@@ -178,8 +174,9 @@ func (e *Exchanger) Exchange(ctx context.Context, scopes ...string) (Credentials
 	case err != nil || !consistentDelegation(subject.Access, access, delegatedScopes):
 		e.recordExchange(ctx, "invalid_reply")
 		return Credentials{}, ErrInvalidReply
-	case ctx.Err() != nil || callCtx.Err() != nil:
-		return Credentials{}, e.transportError(ctx, callCtx)
+	}
+	if err := e.checkDeadline(ctx, callCtx); err != nil {
+		return Credentials{}, err
 	}
 	e.recordExchange(ctx, "accepted")
 	return Credentials{Access: access, raw: rawToken}, nil
@@ -251,23 +248,27 @@ func (e *Exchanger) requestExchange(ctx, callCtx context.Context, subjectRaw str
 	httpReq.Header.Set("Accept", "application/json")
 
 	resp, err := e.client.Do(httpReq)
-	if err != nil {
-		return "", e.transportError(ctx, callCtx)
+	if err == nil {
+		defer func() { _ = resp.Body.Close() }()
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if ctx.Err() != nil || callCtx.Err() != nil {
-		return "", e.transportError(ctx, callCtx)
+	if stop := e.checkDeadline(ctx, callCtx); stop != nil {
+		return "", stop
+	}
+	if err != nil {
+		e.recordExchange(ctx, "unavailable")
+		return "", identity.ErrUnavailable
 	}
 	body, err := readExchangeBody(resp, e.maxBytes)
-	if ctx.Err() != nil || callCtx.Err() != nil {
-		return "", e.transportError(ctx, callCtx)
+	if stop := e.checkDeadline(ctx, callCtx); stop != nil {
+		return "", stop
 	}
 	if errors.Is(err, ErrInvalidReply) {
 		e.recordExchange(ctx, "invalid_reply")
 		return "", ErrInvalidReply
 	}
 	if err != nil {
-		return "", e.transportError(ctx, callCtx)
+		e.recordExchange(ctx, "unavailable")
+		return "", identity.ErrUnavailable
 	}
 	if resp.StatusCode != http.StatusOK {
 		outcome, err := classifyExchangeStatus(resp.StatusCode, body)
@@ -304,16 +305,16 @@ func readExchangeBody(resp *http.Response, limit int64) ([]byte, error) {
 	return body, nil
 }
 
-func (e *Exchanger) transportError(parent, call context.Context) error {
+func (e *Exchanger) checkDeadline(parent, call context.Context) error {
 	if errors.Is(parent.Err(), context.Canceled) {
 		return context.Canceled
 	}
-	if errors.Is(parent.Err(), context.DeadlineExceeded) || errors.Is(call.Err(), context.DeadlineExceeded) {
+	deadline, ok := call.Deadline()
+	if errors.Is(parent.Err(), context.DeadlineExceeded) || ok && time.Until(deadline) <= 0 {
 		e.recordExchange(parent, "timeout")
 		return context.DeadlineExceeded
 	}
-	e.recordExchange(parent, "unavailable")
-	return identity.ErrUnavailable
+	return nil
 }
 
 type exchangeResponse struct {

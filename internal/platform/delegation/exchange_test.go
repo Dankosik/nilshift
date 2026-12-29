@@ -321,28 +321,36 @@ func TestExchangerAcceptsMaxInt64ResponseLimit(t *testing.T) {
 }
 
 func TestExchangerDiscardsCredentialsWhenValidationIsCanceled(t *testing.T) {
-	t.Run("key_lookup", func(t *testing.T) { testCanceledValidation(t, 1) })
-	t.Run("claim_checks", func(t *testing.T) { testCanceledValidation(t, 2) })
+	t.Run("key_lookup", func(t *testing.T) { testCanceledValidation(t, 1, context.Canceled) })
+	t.Run("claim_checks", func(t *testing.T) { testCanceledValidation(t, 2, context.Canceled) })
+	t.Run("exchange_deadline", func(t *testing.T) { testCanceledValidation(t, 2, context.DeadlineExceeded) })
 }
 
-func testCanceledValidation(t *testing.T, cancelAtRead int32) {
+func testCanceledValidation(t *testing.T, interruptAtRead int32, want error) {
 	t.Helper()
+	const exchangeTimeout = time.Second
 	p := newExchangeProvider(t)
-	var cancelExchange context.CancelFunc
+	var cancelCaller context.CancelFunc
 	var responseStarted atomic.Bool
 	var clockReadsAfterResponse atomic.Int32
 	trust := p.Trust(t, func(c *identity.Config) {
 		c.Now = func() time.Time {
-			if responseStarted.Load() && clockReadsAfterResponse.Add(1) == cancelAtRead {
-				cancelExchange()
+			if responseStarted.Load() && clockReadsAfterResponse.Add(1) == interruptAtRead {
+				if errors.Is(want, context.Canceled) {
+					cancelCaller()
+				} else {
+					validation, stop := context.WithTimeout(t.Context(), exchangeTimeout)
+					defer stop()
+					<-validation.Done()
+				}
 			}
 			return time.Unix(p.Clock.Load(), 0)
 		}
 	})
-	ex := newTestExchanger(t, trust, time.Second)
+	ex := newTestExchanger(t, trust, exchangeTimeout)
 	subject := p.authenticatedContext(t, trust, p.signSubject(t, "invitations.get", 60))
 	ctx, cancel := context.WithCancel(subject)
-	cancelExchange = cancel
+	cancelCaller = cancel
 	defer cancel()
 	raw := p.signExchanged(t, map[string]any{"scope": "invitations.get"})
 	p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
@@ -352,8 +360,11 @@ func testCanceledValidation(t *testing.T, cancelAtRead int32) {
 		})
 	})
 	creds, err := ex.Exchange(ctx, "invitations.get")
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("exchange during canceled validation = %v, caller = %v", err, ctx.Err())
+	if !errors.Is(err, want) || clockReadsAfterResponse.Load() < interruptAtRead {
+		t.Fatalf("exchange during validation = %v after %d clock reads, want %v", err, clockReadsAfterResponse.Load(), want)
+	}
+	if errors.Is(want, context.DeadlineExceeded) && ctx.Err() != nil {
+		t.Fatalf("exchange deadline canceled caller: %v", ctx.Err())
 	}
 	if md, err := creds.GetRequestMetadata(ctx); md != nil || !errors.Is(err, identity.ErrInvalid) {
 		t.Fatal("canceled exchange returned usable credentials")
@@ -472,6 +483,9 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 			p.SetTokenHandler(func(w http.ResponseWriter, _ *http.Request) {
 				if tc.status == 302 {
 					w.Header().Set("Location", p.URL+"/elsewhere")
+				}
+				if tc.name == "at_limit_forbidden" {
+					w.Header().Set("Content-Length", "4096")
 				}
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
