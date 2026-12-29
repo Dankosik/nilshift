@@ -41,7 +41,7 @@ func (h Handler) CaptureMissing(ctx context.Context, pool *pgxpool.Pool, d Deliv
 	if err := h.validate(d.clone().Message, id); err != nil {
 		return uuid.Nil(), err
 	}
-	var caseID uuid.UUID
+	var captured quarantineCase
 	err = Transact(ctx, pool, func(tx pgx.Tx) error {
 		found, err := d.Match(ctx, tx, id)
 		if err != nil {
@@ -50,16 +50,11 @@ func (h Handler) CaptureMissing(ctx context.Context, pool *pgxpool.Pool, d Deliv
 		if found {
 			return ErrReceiptExists
 		}
-		if err := CaptureTx(ctx, tx, d, Missing); err != nil {
+		captured, err = d.captureTx(ctx, tx, id.ID, Missing)
+		if err != nil {
 			return err
 		}
-		var state string
-		if err := tx.QueryRow(ctx, `SELECT quarantine_id,resolution_state FROM app.inbox_quarantine
-			WHERE logical_consumer=$1 AND stream=$2 AND stream_generation=$3 AND stream_sequence=$4`,
-			d.LogicalConsumer, d.Stream, d.Generation, d.Sequence).Scan(&caseID, &state); err != nil {
-			return err
-		}
-		if state != investigating {
+		if captured.state != investigating {
 			return ErrQuarantineClosed
 		}
 		return nil
@@ -67,7 +62,7 @@ func (h Handler) CaptureMissing(ctx context.Context, pool *pgxpool.Pool, d Deliv
 	if err != nil {
 		return uuid.Nil(), err
 	}
-	return caseID, nil
+	return captured.id, nil
 }
 
 func CaptureTx(ctx context.Context, tx pgx.Tx, d Delivery, reason Reason) error {
@@ -77,32 +72,43 @@ func CaptureTx(ctx context.Context, tx pgx.Tx, d Delivery, reason Reason) error 
 		return errors.New("invalid quarantine reason")
 	}
 	id, _ := event.Parse(d.Message)
-	tag, err := tx.Exec(ctx, `INSERT INTO app.inbox_quarantine
-        (logical_consumer, stream, stream_generation, stream_sequence, subject,
-         original_payload, payload_sha256, event_id, traceparent, failure_code)
-        VALUES ($1,$2,$3,$4,$5,coalesce($6::bytea,''::bytea),encode(sha256(coalesce($6::bytea,''::bytea)),'hex'),NULLIF($7,'')::uuid,NULLIF($8,''),$9)
-        ON CONFLICT (logical_consumer, stream, stream_generation, stream_sequence)
-        DO NOTHING`,
+	_, err := d.captureTx(ctx, tx, id.ID, reason)
+	return err
+}
+
+type quarantineCase struct {
+	id    uuid.UUID
+	state string
+}
+
+func (d Delivery) captureTx(ctx context.Context, tx pgx.Tx, eventID string, reason Reason) (quarantineCase, error) {
+	payload := d.Message.Data
+	if payload == nil {
+		payload = []byte{}
+	}
+	var c quarantineCase
+	err := tx.QueryRow(ctx, `INSERT INTO app.inbox_quarantine
+		(logical_consumer, stream, stream_generation, stream_sequence, subject,
+		 original_payload, payload_sha256, event_id, traceparent, failure_code)
+		VALUES ($1, $2, $3, $4, $5, $6, encode(sha256($6), 'hex'),
+			NULLIF($7, '')::uuid, NULLIF($8, ''), $9)
+		ON CONFLICT (logical_consumer, stream, stream_generation, stream_sequence) DO NOTHING
+		RETURNING quarantine_id, resolution_state`,
 		d.LogicalConsumer, d.Stream, d.Generation, d.Sequence, d.Message.Subject,
-		d.Message.Data, id.ID, correlation.Traceparent(ctx), string(reason))
-	if err != nil {
-		return err
+		payload, eventID, correlation.Traceparent(ctx), string(reason)).Scan(&c.id, &c.state)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return c, err
 	}
-	if tag.RowsAffected() == 1 {
-		return nil
+
+	err = tx.QueryRow(ctx, `SELECT quarantine_id, resolution_state FROM app.inbox_quarantine
+		WHERE logical_consumer=$1 AND stream=$2 AND stream_generation=$3 AND stream_sequence=$4
+		AND subject=$5 AND original_payload=$6
+		AND payload_sha256=encode(sha256(original_payload), 'hex')`,
+		d.LogicalConsumer, d.Stream, d.Generation, d.Sequence, d.Message.Subject, payload).Scan(&c.id, &c.state)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return quarantineCase{}, ErrQuarantineMismatch
 	}
-	var same bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM app.inbox_quarantine
- WHERE logical_consumer=$1 AND stream=$2 AND stream_generation=$3 AND stream_sequence=$4
- AND subject=$5 AND original_payload=coalesce($6::bytea,''::bytea)
- AND payload_sha256=encode(sha256(original_payload),'hex'))`, d.LogicalConsumer, d.Stream, d.Generation, d.Sequence, d.Message.Subject, d.Message.Data).Scan(&same)
-	if err != nil {
-		return err
-	}
-	if !same {
-		return ErrQuarantineMismatch
-	}
-	return nil
+	return c, err
 }
 
 type redriveTarget struct {
