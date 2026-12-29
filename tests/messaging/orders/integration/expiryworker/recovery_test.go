@@ -70,8 +70,7 @@ func runChild(t *testing.T, cfg postgres.Config) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	pool := workerPool(t, cfg)
-	r := jobs.NewRegistry()
-	jobs.RegisterWorker(r, 2, &claimant{Worker: &expiryworker.Worker{Pool: pool}})
+	r := jobregistry.Local(&claimant{Worker: &expiryworker.Worker{Pool: pool}})
 	err := jobs.Run(ctx, pool, r)
 	if errors.Is(err, jobs.ErrDrainTimeout) {
 		os.Exit(42) //nolint:gocritic // exitAfterDefer: child exits immediately on drain timeout without closing stuck pool
@@ -355,6 +354,8 @@ func (l *lab) start(t *testing.T, worker river.Worker[expiry.DraftExpiryCheck]) 
 		worker = &expiryworker.Worker{Pool: pool}
 	}
 	r := jobs.NewRegistry()
+	r.SetStopBudget(time.Second, 3*time.Second)
+	r.RequireLocalCompletion()
 	jobs.RegisterWorker(r, 1, worker)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
