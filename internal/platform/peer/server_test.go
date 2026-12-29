@@ -1589,7 +1589,7 @@ func TestServerEnforcesMaxRecvAndSendMsgSizeWithBareClient(t *testing.T) {
 		_ = lis.Close()
 		t.Fatal(err)
 	}
-	startPeerServer(t, srv, lis)
+	stop := startPeerServer(t, srv, lis)
 
 	bareConn, err := grpc.NewClient(
 		"passthrough:///"+addr,
@@ -1629,12 +1629,15 @@ func TestServerEnforcesMaxRecvAndSendMsgSizeWithBareClient(t *testing.T) {
 		t.Fatalf("MaxBytes send = (%dB, %v), want %dB payload", len(exactReply.GetService()), err, len(exactPayload))
 	}
 
-	logs.Reset()
 	if err := bareConn.Invoke(t.Context(), echoFullMethod, &healthpb.HealthCheckRequest{Service: "send-over"}, new(healthpb.HealthCheckRequest)); status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("MaxBytes+1 send = %v, want ResourceExhausted", err)
 	}
+	stop()
 	if out := logs.String(); strings.Contains(out, `"code":"OK"`) || !strings.Contains(out, `"handler_code":"OK"`) {
 		t.Errorf("handler success must be scoped to the handler: %s", out)
+	}
+	if out := logs.String(); strings.Count(out, `"grpc_code":"ResourceExhausted"`) != 2 || strings.Contains(out, overPayload) {
+		t.Errorf("expected both size refusals without message contents: %s", out)
 	}
 }
 

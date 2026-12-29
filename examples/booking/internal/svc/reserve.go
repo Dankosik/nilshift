@@ -80,6 +80,7 @@ func accessRow[T any](ctx context.Context, pool *pgxpool.Pool, sql string, args 
 			identity.RecordAuthSourceError(ctx, identity.AuthSourceTimeout)
 		case postgres.Unavailable, postgres.Target:
 			identity.RecordAuthSourceError(ctx, identity.AuthSourceUnavailable)
+		case postgres.Other, postgres.Canceled, postgres.UniqueViolation:
 		}
 	}
 	return value, err

@@ -74,7 +74,7 @@ func RequestCanceled(w http.ResponseWriter) {
 
 func interruptedRequest(w http.ResponseWriter, err error) {
 	resetHeaders(w.Header())
-	if err == context.Canceled {
+	if errors.Is(err, context.Canceled) {
 		RequestCanceled(w)
 		return
 	}

@@ -32,17 +32,29 @@ type tapStatsHandler struct {
 	unaryMethods map[string]bool
 }
 
+type handlerStatusKey struct{}
+
 func (h tapStatsHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
 	if !h.unaryMethods[info.FullMethodName] {
 		info = &stats.RPCTagInfo{FullMethodName: "/_OTHER"}
+	} else {
+		ctx = context.WithValue(ctx, handlerStatusKey{}, new(codes.Code))
 	}
 	return h.Handler.TagRPC(ctx, info)
 }
 
 func (h tapStatsHandler) HandleRPC(ctx context.Context, st stats.RPCStats) {
-	if _, end := st.(*stats.End); end {
+	if end, ok := st.(*stats.End); ok {
 		if cancel, ok := ctx.Value(tapCancelKey{}).(context.CancelFunc); ok {
 			defer cancel()
+		}
+		if recorded, ok := ctx.Value(handlerStatusKey{}).(*codes.Code); ok && end.Error != nil && *recorded != status.Code(end.Error) {
+			method, _ := grpc.Method(ctx)
+			slog.LogAttrs(ctx, slog.LevelInfo, "rpc transport failure",
+				slog.String("method", method),
+				slog.String("grpc_code", status.Code(end.Error).String()),
+				slog.Duration("duration", end.EndTime.Sub(end.BeginTime)),
+			)
 		}
 	}
 	h.Handler.HandleRPC(ctx, st)
@@ -70,6 +82,9 @@ func unaryServer(slots chan struct{}, isDraining func() bool, allowedPeers *rpct
 		defer func() {
 			if recover() != nil {
 				reply, err = nil, status.Error(codes.Internal, "internal error")
+			}
+			if recorded, ok := ctx.Value(handlerStatusKey{}).(*codes.Code); ok {
+				*recorded = status.Code(err)
 			}
 			slog.LogAttrs(ctx, slog.LevelInfo, "rpc",
 				slog.String("method", info.FullMethod),

@@ -237,7 +237,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 			reject(w, r, "exchange", http.StatusBadRequest)
 			return
 		}
-		if context.Cause(exchangeCtx) == errTokenTimeout {
+		if errors.Is(context.Cause(exchangeCtx), errTokenTimeout) {
 			record(ctx, "exchange", "timeout")
 			web.DependencyUnavailable(w)
 			return

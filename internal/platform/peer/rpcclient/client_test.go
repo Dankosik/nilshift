@@ -728,7 +728,7 @@ func TestClientReportsLocalDeadlineObservation(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	client := localHealthClient(t, func(_ context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
-		if req.(*healthpb.HealthCheckRequest).GetService() == "wait" {
+		if check, ok := req.(*healthpb.HealthCheckRequest); ok && check.GetService() == "wait" {
 			close(started)
 			<-release
 		}
