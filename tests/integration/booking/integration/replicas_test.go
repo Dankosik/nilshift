@@ -203,7 +203,7 @@ func observeReservationReads(t *testing.T) func(string, []string) {
 func newReservationSet(t *testing.T) reservationSet {
 	t.Helper()
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "..", "booking", "app")
+	cluster.Provision(t, "..")
 	owner, err := pgx.Connect(t.Context(), cluster.DSN("booking_migrator"))
 	check(t, err)
 	t.Cleanup(func() {

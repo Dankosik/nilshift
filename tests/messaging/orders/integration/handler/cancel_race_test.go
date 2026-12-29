@@ -241,7 +241,7 @@ func (e *cancelEnv) awaitCommitPID(t *testing.T, usename string) int32 {
 
 func TestDraftCancelTransition(t *testing.T) {
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../..", "orders", "app,worker")
+	cluster.Provision(t, "../..")
 	env := &cancelEnv{cluster: cluster}
 	env.observer = env.connectAdmin(t)
 	installTransitionCounter(t, env.observer)

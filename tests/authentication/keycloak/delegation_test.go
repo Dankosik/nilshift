@@ -38,6 +38,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/correlation"
 	"example.com/backend/internal/platform/web"
@@ -88,12 +89,17 @@ func serveKCBookingRPC(t *testing.T) {
 	defer cancel()
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	check(t, err)
-	defer pool.Close()
+	var trust *identity.Trust
+	var runErr error
+	defer func() {
+		if proc.CanReleaseDependencies(runErr, peer.ErrDrainTimeout) {
+			trust.Close()
+			pool.Close()
+		}
+	}()
 
-	trust := loadKCTrust(t, os.Getenv("TEST_KC_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
-	defer trust.Close()
-
-	run, err := bookingrpc.NewServer(ctx, bookingrpc.ServerConfig{
+	trust = loadKCTrust(t, os.Getenv("TEST_KC_ISSUER"), filepath.Join(dir, "oidc-ca.pem"))
+	run, runErr := bookingrpc.NewIntegrationServer(ctx, bookingrpc.ServerConfig{
 		Server: service.Server{
 			ListenOn: os.Getenv("TEST_KC_LISTEN"), TimeoutMillis: 3000,
 			MaxBytes: 4096, MaxConcurrent: 8, ShutdownWaitMillis: 6000,
@@ -122,10 +128,11 @@ func serveKCBookingRPC(t *testing.T) {
 			},
 		},
 	}, trust, pool)
-	check(t, err)
+	check(t, runErr)
 	runCtx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	check(t, run(runCtx))
+	runErr = run(runCtx)
+	check(t, runErr)
 }
 
 func serveKCPortal(t *testing.T) {
