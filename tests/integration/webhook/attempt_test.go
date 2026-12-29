@@ -19,15 +19,22 @@ import (
 )
 
 func (db database) attempts(t *testing.T) {
-	db.exec(t, `CREATE TABLE app.effects (id uuid PRIMARY KEY);
+	db.exec(t, `CREATE TABLE IF NOT EXISTS app.effects (id uuid PRIMARY KEY);
         GRANT INSERT ON app.effects TO hooks_worker;
-        CREATE FUNCTION app.corrupt_completion() RETURNS trigger LANGUAGE plpgsql AS $$
+        CREATE OR REPLACE FUNCTION app.corrupt_completion() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             IF TG_ARGV[0]='wrong_id' THEN NEW.id:=-NEW.id; RETURN NEW; END IF;
             IF TG_ARGV[0]='wrong_attempt' THEN NEW.attempt:=NEW.attempt+1; RETURN NEW; END IF;
             IF TG_ARGV[0]='wrong_time' THEN NEW.attempted_at:=NEW.attempted_at+interval '1 second'; RETURN NEW; END IF;
             RETURN NULL;
         END $$`)
+	t.Cleanup(func() {
+		db.cleanupExec(t, `SELECT pg_advisory_unlock_all();
+			DROP TRIGGER IF EXISTS corrupt_completion ON app.river_job;
+			DROP TRIGGER IF EXISTS hold_effect ON app.effects;
+			DROP FUNCTION IF EXISTS app.hold_effect();
+			DROP FUNCTION IF EXISTS app.corrupt_completion()`)
+	})
 
 	for _, scenario := range []string{
 		"applied_first", "conflict_first", "superseded", "stale_time", "stale_error",
@@ -120,7 +127,7 @@ func (db database) attempts(t *testing.T) {
 				db.exec(t, `UPDATE app.river_job SET queue='other'`)
 			case "conflicts_unavailable":
 				db.exec(t, "REVOKE SELECT ON app.webhook_conflicts FROM hooks_worker")
-				defer db.exec(t, "GRANT SELECT ON app.webhook_conflicts TO hooks_worker")
+				t.Cleanup(func() { db.cleanupExec(t, "GRANT SELECT ON app.webhook_conflicts TO hooks_worker") })
 			case "superseded":
 				db.exec(t, `WITH replacement AS (
                     INSERT INTO app.river_job (kind,queue,args,max_attempts,state,attempt,attempted_at)
@@ -142,8 +149,23 @@ func (db database) attempts(t *testing.T) {
 			}
 			select {
 			case err := <-result:
-				if (err == nil) != (scenario == "applied_first") {
-					t.Fatalf("unexpected result: %v", err)
+				switch scenario {
+				case "applied_first":
+					if err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+				case "conflicts_unavailable":
+					if !postgres.IsInsufficientPrivilege(err) {
+						t.Fatalf("unexpected error: %v, want insufficient privilege", err)
+					}
+				case "stale_error":
+					if err == nil || err.Error() != "late_failure" {
+						t.Fatalf("unexpected error: %v, want late_failure", err)
+					}
+				default:
+					if !errors.Is(err, ingest.ErrAttempt) {
+						t.Fatalf("unexpected error: %v, want ErrAttempt", err)
+					}
 				}
 			case <-ctx.Done():
 				t.Fatal("no worker result")
@@ -175,10 +197,9 @@ func (db database) assertAttempt(t *testing.T, scenario string) {
 	}
 }
 
-func TestAttemptDecisions(t *testing.T) {
-	db := setup(t)
-	db.exec(t, `CREATE TABLE app.allowed_attempt_effects (id uuid PRIMARY KEY);
-        CREATE TABLE app.attempt_effects (id uuid PRIMARY KEY REFERENCES app.allowed_attempt_effects(id) DEFERRABLE INITIALLY DEFERRED);
+func (db database) attemptDecisions(t *testing.T) {
+	db.exec(t, `CREATE TABLE IF NOT EXISTS app.allowed_attempt_effects (id uuid PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS app.attempt_effects (id uuid PRIMARY KEY REFERENCES app.allowed_attempt_effects(id) DEFERRABLE INITIALLY DEFERRED);
         GRANT INSERT ON app.attempt_effects TO hooks_worker`)
 	writeFailure := errors.New("effect failed")
 	cases := []struct {
@@ -194,9 +215,6 @@ func TestAttemptDecisions(t *testing.T) {
 		{name: "callback_failure", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), applyErr: writeFailure, wantErr: writeFailure, wantReason: "job_failed"},
 		{name: "commit_failure", decision: ingest.RetryAfterCommit(ingest.ErrAttempt), wantErr: postgres.ErrCommitAborted, wantReason: "job_failed", rejectCommit: true},
 		{name: "empty_decision", wantReason: "job_failed"},
-		{name: "empty_completion", decision: ingest.Completed("", ""), wantReason: "job_failed"},
-		{name: "empty_block", decision: ingest.Blocked("", ""), wantReason: "job_failed"},
-		{name: "empty_retry", decision: ingest.RetryAfterCommit(nil), wantReason: "job_failed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

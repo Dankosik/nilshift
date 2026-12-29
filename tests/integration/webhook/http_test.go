@@ -113,6 +113,14 @@ func (db database) exec(t *testing.T, query string) {
 	check(t, err)
 }
 
+func (db database) cleanupExec(t *testing.T, query string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+	defer cancel()
+	_, err := db.admin.Exec(ctx, query)
+	check(t, err)
+}
+
 func (db database) missingEventTime(t *testing.T) {
 	db.reset(t)
 	key := []byte("test signing key")
@@ -177,6 +185,7 @@ func (db database) matrix(t *testing.T) {
 	unsigned.Header.Del("Stripe-Signature")
 	expect(t, s, unsigned, 400, "invalid_request")
 	db.exec(t, "REVOKE SELECT ON app.webhook_events FROM hooks_app")
+	t.Cleanup(func() { db.cleanupExec(t, "GRANT SELECT ON app.webhook_events TO hooks_app") })
 	expect(t, s, request(ctx, s, unknown), 200, "")
 	expect(t, s, request(ctx, s, body), 503, "unavailable")
 	db.exec(t, "GRANT SELECT ON app.webhook_events TO hooks_app")

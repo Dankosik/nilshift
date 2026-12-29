@@ -35,6 +35,10 @@ func (db database) failure(t *testing.T) {
 	ctx := t.Context()
 	s := mounted(t, db.app, "acct_a")
 	db.exec(t, `REVOKE USAGE ON SEQUENCE app.river_job_id_seq FROM hooks_app`)
+	t.Cleanup(func() {
+		db.cleanupExec(t, `GRANT USAGE ON SEQUENCE app.river_job_id_seq TO hooks_app;
+			GRANT INSERT (reason) ON app.webhook_conflicts TO hooks_app`)
+	})
 	expect(t, s, request(ctx, s, body), 503, "unavailable")
 	db.assert(t, empty)
 	db.exec(t, `GRANT USAGE ON SEQUENCE app.river_job_id_seq TO hooks_app`)
