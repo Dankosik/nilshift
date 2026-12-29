@@ -1,11 +1,7 @@
 package identitytest
 
 import (
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json/v2"
@@ -24,16 +20,11 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"golang.org/x/oauth2"
 
+	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/web"
 )
 
 const Secret = "client-secret-canary"
-
-type signingKey struct {
-	private any
-	public  jose.JSONWebKey
-	alg     jose.SignatureAlgorithm
-}
 
 type Provider struct {
 	Issuer string
@@ -41,7 +32,7 @@ type Provider struct {
 
 	basePath, endpointPrefix string
 	client, audience, scope  string
-	key                      atomic.Pointer[signingKey]
+	key                      atomic.Pointer[bearertest.Key]
 	clock                    atomic.Int64
 	down                     atomic.Bool
 	disableEndSession        atomic.Bool
@@ -154,44 +145,17 @@ func (p *Provider) nextKID() string {
 
 func (p *Provider) RetireSigningKey(t testing.TB) {
 	t.Helper()
-	private, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kid := p.nextKID()
-	p.key.Store(&signingKey{
-		private: private,
-		alg:     jose.RS256,
-		public:  jose.JSONWebKey{Key: &private.PublicKey, KeyID: kid, Algorithm: string(jose.RS256), Use: "sig"},
-	})
+	p.key.Store(new(bearertest.NewRSAKey(t, p.nextKID())))
 }
 
 func (p *Provider) UseECDSAKey(t testing.TB) {
 	t.Helper()
-	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kid := p.nextKID()
-	p.key.Store(&signingKey{
-		private: private,
-		alg:     jose.ES256,
-		public:  jose.JSONWebKey{Key: &private.PublicKey, KeyID: kid, Algorithm: string(jose.ES256), Use: "sig"},
-	})
+	p.key.Store(new(bearertest.NewECDSAKey(t, p.nextKID())))
 }
 
 func (p *Provider) UseEdDSAKey(t testing.TB) {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kid := p.nextKID()
-	p.key.Store(&signingKey{
-		private: priv,
-		alg:     jose.EdDSA,
-		public:  jose.JSONWebKey{Key: pub, KeyID: kid, Algorithm: string(jose.EdDSA), Use: "sig"},
-	})
+	p.key.Store(new(bearertest.NewEdDSAKey(t, p.nextKID())))
 }
 
 func (p *Provider) Certificate() *x509.Certificate { return p.server.Certificate() }
@@ -320,7 +284,7 @@ func (p *Provider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == p.endpointPrefix+"/certs" && r.Method == http.MethodGet {
-		web.JSON(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{p.key.Load().public}})
+		web.JSON(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{p.key.Load().Public}})
 		return
 	}
 	if r.Method != http.MethodPost || r.ParseForm() != nil {
@@ -442,22 +406,7 @@ func (p *Provider) sign(typ string, overrides map[string]any) (string, error) {
 	if key == nil {
 		return "", errors.New("signing key unavailable")
 	}
-	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: key.alg, Key: &jose.JSONWebKey{Key: key.private, KeyID: key.public.KeyID, Algorithm: string(key.alg)}},
-		(&jose.SignerOptions{}).WithType(jose.ContentType(typ)),
-	)
-	if err != nil {
-		return "", err
-	}
-	payload, err := json.Marshal(claims)
-	if err != nil {
-		return "", err
-	}
-	jws, err := signer.Sign(payload)
-	if err != nil {
-		return "", err
-	}
-	return jws.CompactSerialize()
+	return key.SignToken(typ, claims)
 }
 
 func (p *Provider) serveTokenExchange(w http.ResponseWriter, r *http.Request) {
@@ -496,13 +445,13 @@ func (p *Provider) serveTokenExchange(w http.ResponseWriter, r *http.Request) {
 	raw := r.PostForm.Get("subject_token")
 	key := p.key.Load()
 	now := p.Now()
-	jws, err := jose.ParseSignedCompact(raw, []jose.SignatureAlgorithm{key.alg})
+	jws, err := jose.ParseSignedCompact(raw, []jose.SignatureAlgorithm{key.Alg})
 	if err != nil || len(jws.Signatures) != 1 || jws.Signatures[0].Header.ExtraHeaders[jose.HeaderType] != "at+jwt" {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"Invalid token"}`))
 		return
 	}
-	payload, err := jws.Verify(&key.public)
+	payload, err := jws.Verify(&key.Public)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"Invalid token"}`))
