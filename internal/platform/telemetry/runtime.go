@@ -22,129 +22,122 @@ import (
 
 const runtimeScopeName = "example.com/backend/internal/platform/telemetry/runtime"
 
+var runtimeGauges = [...]struct {
+	source, name, description string
+}{
+	{
+		source:      "/gc/heap/live:bytes",
+		name:        "go_memory_heap_live_bytes",
+		description: "Heap memory occupied by live objects marked by the previous GC cycle.",
+	},
+	{
+		source:      "/gc/limiter/last-enabled:gc-cycle",
+		name:        "go_gc_limiter_last_enabled_cycle",
+		description: "GC cycle when the Go GC CPU limiter was last enabled (0 if never enabled).",
+	},
+	{
+		source:      "/sched/threads/total:threads",
+		name:        "go_threads",
+		description: "Current count of live OS threads owned by the Go runtime.",
+	},
+	{
+		source:      "/sched/goroutines/runnable:goroutines",
+		name:        "go_goroutines_runnable",
+		description: "Count of runnable goroutines waiting for CPU execution.",
+	},
+}
+
 func ObserveRuntime(provider metric.MeterProvider) (unregister func(), err error) {
 	if provider == nil {
 		return nil, fmt.Errorf("%w: missing meter provider", configerr.ErrAssembly)
 	}
 	meter := provider.Meter(runtimeScopeName, metric.WithSchemaURL(semconv.SchemaURL))
 
+	memoryUsed, err := goconv.NewMemoryUsed(meter)
+	if err != nil {
+		return nil, err
+	}
+	memoryLimit, err := goconv.NewMemoryLimit(meter)
+	if err != nil {
+		return nil, err
+	}
+	memoryGCGoal, err := goconv.NewMemoryGCGoal(meter)
+	if err != nil {
+		return nil, err
+	}
+	memoryAllocated, err := goconv.NewMemoryAllocated(meter)
+	if err != nil {
+		return nil, err
+	}
+	gcCycles, err := goconv.NewMemoryGCCyclesObservable(meter)
+	if err != nil {
+		return nil, err
+	}
+	cpuTime, err := goconv.NewCPUTimeObservable(meter)
+	if err != nil {
+		return nil, err
+	}
+	goroutineCount, err := goconv.NewGoroutineCount(meter)
+	if err != nil {
+		return nil, err
+	}
+	processorLimit, err := goconv.NewProcessorLimit(meter)
+	if err != nil {
+		return nil, err
+	}
+	configGOGC, err := goconv.NewConfigGogc(meter)
+	if err != nil {
+		return nil, err
+	}
+
 	samples := make([]metrics.Sample, 0, 18)
 	addSample := func(name string) int {
 		samples = append(samples, metrics.Sample{Name: name})
 		return len(samples) - 1
 	}
-	instruments := make([]metric.Observable, 0, 13)
-
-	memoryUsed, err := goconv.NewMemoryUsed(meter)
-	if err != nil {
-		return nil, err
-	}
-	instruments = append(instruments, memoryUsed.Inst())
 	idxMemTotal := addSample("/memory/classes/total:bytes")
 	idxMemHeapReleased := addSample("/memory/classes/heap/released:bytes")
 	idxMemHeapStacks := addSample("/memory/classes/heap/stacks:bytes")
-
-	memoryLimit, err := goconv.NewMemoryLimit(meter)
-	if err != nil {
-		return nil, err
-	}
-	instruments = append(instruments, memoryLimit.Inst())
 	idxMemLimit := addSample(service.MetricGOMEMLIMIT)
-
-	memoryGCGoal, err := goconv.NewMemoryGCGoal(meter)
-	if err != nil {
-		return nil, err
-	}
-	instruments = append(instruments, memoryGCGoal.Inst())
-	idxMemGCGoal := addSample("/gc/heap/goal:bytes")
-
-	memoryAllocated, err := goconv.NewMemoryAllocated(meter)
-	if err != nil {
-		return nil, err
-	}
-	instruments = append(instruments, memoryAllocated.Inst())
-	idxMemAllocated := addSample("/gc/heap/allocs:bytes")
-
-	gcCycles, err := goconv.NewMemoryGCCyclesObservable(meter)
-	if err != nil {
-		return nil, err
-	}
-	instruments = append(instruments, gcCycles.Inst())
-	idxGCCycles := addSample("/gc/cycles/total:gc-cycles")
-
-	cpuTime, err := goconv.NewCPUTimeObservable(meter)
-	if err != nil {
-		return nil, err
-	}
-	instruments = append(instruments, cpuTime.Inst())
-	idxCPUUser := addSample("/cpu/classes/user:cpu-seconds")
-	idxCPUGCTotal := addSample("/cpu/classes/gc/total:cpu-seconds")
-	idxCPUScavengeTotal := addSample("/cpu/classes/scavenge/total:cpu-seconds")
-	idxCPUIdle := addSample("/cpu/classes/idle:cpu-seconds")
-
-	goroutineCount, err := goconv.NewGoroutineCount(meter)
-	if err != nil {
-		return nil, err
-	}
-	instruments = append(instruments, goroutineCount.Inst())
-	idxGoroutines := addSample("/sched/goroutines:goroutines")
-
-	processorLimit, err := goconv.NewProcessorLimit(meter)
-	if err != nil {
-		return nil, err
-	}
-	instruments = append(instruments, processorLimit.Inst())
 	idxProcessorLimit := addSample(service.MetricGOMAXPROCS)
-
-	configGOGC, err := goconv.NewConfigGogc(meter)
-	if err != nil {
-		return nil, err
-	}
-	instruments = append(instruments, configGOGC.Inst())
 	idxConfigGOGC := addSample(service.MetricGOGC)
-
-	gauges := [...]struct {
-		sample            int
-		name, description string
-		gauge             metric.Int64ObservableGauge
-	}{
-		{
-			sample:      addSample("/gc/heap/live:bytes"),
-			name:        "go_memory_heap_live_bytes",
-			description: "Heap memory occupied by live objects marked by the previous GC cycle.",
-		},
-		{
-			sample:      addSample("/gc/limiter/last-enabled:gc-cycle"),
-			name:        "go_gc_limiter_last_enabled_cycle",
-			description: "GC cycle when the Go GC CPU limiter was last enabled (0 if never enabled).",
-		},
-		{
-			sample:      addSample("/sched/threads/total:threads"),
-			name:        "go_threads",
-			description: "Current count of live OS threads owned by the Go runtime.",
-		},
-		{
-			sample:      addSample("/sched/goroutines/runnable:goroutines"),
-			name:        "go_goroutines_runnable",
-			description: "Count of runnable goroutines waiting for CPU execution.",
-		},
-	}
-	for i := range gauges {
-		g := &gauges[i]
-		g.gauge, err = meter.Int64ObservableGauge(g.name, metric.WithDescription(g.description))
-		if err != nil {
-			return nil, err
-		}
-		instruments = append(instruments, g.gauge)
-	}
 
 	memStackOpt := metric.WithAttributes(memoryUsed.AttrMemoryType(goconv.MemoryTypeStack))
 	memOtherOpt := metric.WithAttributes(memoryUsed.AttrMemoryType(goconv.MemoryTypeOther))
-	cpuUserOpt := metric.WithAttributes(cpuTime.AttrCPUState(goconv.CPUStateUser))
-	cpuGCOpt := metric.WithAttributes(cpuTime.AttrCPUState(goconv.CPUStateGC))
-	cpuScavengeOpt := metric.WithAttributes(cpuTime.AttrCPUState(goconv.CPUStateScavenge))
-	cpuIdleOpt := metric.WithAttributes(cpuTime.AttrCPUState(goconv.CPUStateIdle))
+	cpuStates := [...]struct {
+		sample int
+		state  metric.ObserveOption
+	}{
+		{addSample("/cpu/classes/user:cpu-seconds"), metric.WithAttributes(cpuTime.AttrCPUState(goconv.CPUStateUser))},
+		{addSample("/cpu/classes/gc/total:cpu-seconds"), metric.WithAttributes(cpuTime.AttrCPUState(goconv.CPUStateGC))},
+		{addSample("/cpu/classes/scavenge/total:cpu-seconds"), metric.WithAttributes(cpuTime.AttrCPUState(goconv.CPUStateScavenge))},
+		{addSample("/cpu/classes/idle:cpu-seconds"), metric.WithAttributes(cpuTime.AttrCPUState(goconv.CPUStateIdle))},
+	}
 
+	type reading struct {
+		sample     int
+		instrument metric.Int64Observable
+	}
+	readings := []reading{
+		{addSample("/gc/heap/goal:bytes"), memoryGCGoal.Inst()},
+		{addSample("/gc/heap/allocs:bytes"), memoryAllocated.Inst()},
+		{addSample("/gc/cycles/total:gc-cycles"), gcCycles.Inst()},
+		{addSample("/sched/goroutines:goroutines"), goroutineCount.Inst()},
+	}
+	for _, g := range runtimeGauges {
+		gauge, err := meter.Int64ObservableGauge(g.name, metric.WithDescription(g.description))
+		if err != nil {
+			return nil, err
+		}
+		readings = append(readings, reading{addSample(g.source), gauge})
+	}
+
+	instruments := []metric.Observable{
+		memoryUsed.Inst(), memoryLimit.Inst(), cpuTime.Inst(), processorLimit.Inst(), configGOGC.Inst(),
+	}
+	for _, r := range readings {
+		instruments = append(instruments, r.instrument)
+	}
 	var mu sync.Mutex
 	reg, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		mu.Lock()
@@ -154,36 +147,24 @@ func ObserveRuntime(provider metric.MeterProvider) (unregister func(), err error
 		total := readUint64(samples[idxMemTotal])
 		released := readUint64(samples[idxMemHeapReleased])
 		stacks := readUint64(samples[idxMemHeapStacks])
-		var used, other uint64
-		if total > released {
-			used = total - released
-		}
-		if used > stacks {
-			other = used - stacks
-		}
+		used := total - min(total, released)
+		other := used - min(used, stacks)
 		o.ObserveInt64(memoryUsed.Inst(), clampInt64(stacks), memStackOpt)
 		o.ObserveInt64(memoryUsed.Inst(), clampInt64(other), memOtherOpt)
 
 		if limit, configured := service.ConfiguredMemoryLimit(samples[idxMemLimit].Value); configured {
 			o.ObserveInt64(memoryLimit.Inst(), limit)
 		}
-		o.ObserveInt64(memoryGCGoal.Inst(), clampInt64(readUint64(samples[idxMemGCGoal])))
-		o.ObserveInt64(memoryAllocated.Inst(), clampInt64(readUint64(samples[idxMemAllocated])))
-		o.ObserveInt64(gcCycles.Inst(), clampInt64(readUint64(samples[idxGCCycles])))
-
-		o.ObserveFloat64(cpuTime.Inst(), readFloat64(samples[idxCPUUser]), cpuUserOpt)
-		o.ObserveFloat64(cpuTime.Inst(), readFloat64(samples[idxCPUGCTotal]), cpuGCOpt)
-		o.ObserveFloat64(cpuTime.Inst(), readFloat64(samples[idxCPUScavengeTotal]), cpuScavengeOpt)
-		o.ObserveFloat64(cpuTime.Inst(), readFloat64(samples[idxCPUIdle]), cpuIdleOpt)
-
-		o.ObserveInt64(goroutineCount.Inst(), clampInt64(readUint64(samples[idxGoroutines])))
 		o.ObserveInt64(processorLimit.Inst(), service.ProcessorLimit(samples[idxProcessorLimit].Value))
 		if percent, ok := service.GOGCPercent(samples[idxConfigGOGC].Value); ok {
 			o.ObserveInt64(configGOGC.Inst(), percent)
 		}
 
-		for _, g := range gauges {
-			o.ObserveInt64(g.gauge, clampInt64(readUint64(samples[g.sample])))
+		for _, cpu := range cpuStates {
+			o.ObserveFloat64(cpuTime.Inst(), readFloat64(samples[cpu.sample]), cpu.state)
+		}
+		for _, r := range readings {
+			o.ObserveInt64(r.instrument, clampInt64(readUint64(samples[r.sample])))
 		}
 		return nil
 	}, instruments...)

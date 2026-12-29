@@ -189,17 +189,12 @@ func finishServer(cfg service.Server, handler http.Handler, o options) *Server {
 		withoutProbes: o.withoutProbes,
 		shutdownDelay: shutdownDelay,
 	}
-	otelOpts := []otelhttp.Option{
+	s.otel = otelhttp.NewHandler(otelhttp.RouteMiddleware(http.HandlerFunc(s.handle)), "",
 		otelhttp.WithPropagators(correlation.TraceparentOnly{}),
 		otelhttp.WithRouteTracking(),
-	}
-	if o.meterProvider != nil {
-		otelOpts = append(otelOpts, otelhttp.WithMeterProvider(o.meterProvider))
-	}
-	if o.tracerProvider != nil {
-		otelOpts = append(otelOpts, otelhttp.WithTracerProvider(o.tracerProvider))
-	}
-	s.otel = otelhttp.NewHandler(otelhttp.RouteMiddleware(http.HandlerFunc(s.handle)), "", otelOpts...)
+		otelhttp.WithMeterProvider(o.meterProvider),
+		otelhttp.WithTracerProvider(o.tracerProvider),
+	)
 	return s
 }
 
