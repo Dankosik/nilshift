@@ -52,7 +52,11 @@ var (
 )
 
 func (c *Client) Ready() bool {
-	return c != nil && c.Conn != nil && c.Conn.IsConnected() && !c.denied.Load()
+	return c != nil && c.Conn != nil && c.Conn.IsConnected() && !c.permissionDenied()
+}
+
+func (c *Client) permissionDenied() bool {
+	return c.denied.Load() || errors.Is(c.Conn.LastError(), nats.ErrPermissionViolation)
 }
 
 func Open(parent context.Context, cfg Config) (*Client, error) {
@@ -256,6 +260,8 @@ func (c *Client) Drain(ctx context.Context) error {
 		return ErrDrain
 	}
 	c.draining.Store(true)
+	disconnected := c.Conn.StatusChanged(nats.DISCONNECTED)
+	defer c.Conn.RemoveStatusListener(disconnected)
 	if err := c.Conn.Drain(); err != nil {
 		c.Conn.Close()
 		return ErrDrain
@@ -265,7 +271,7 @@ func (c *Client) Drain(ctx context.Context) error {
 		c.Conn.Close()
 		return ctx.Err()
 	case <-c.closed:
-		if c.failed.Load() {
+		if c.failed.Load() || len(disconnected) != 0 {
 			return ErrDrain
 		}
 		return nil

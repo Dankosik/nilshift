@@ -41,7 +41,7 @@ func (c *Client) Bind(ctx context.Context, spec ConsumerSpec) (js.Consumer, erro
 			return nil, ErrConsumer
 		case errors.Is(err, context.Canceled):
 			return nil, context.Canceled
-		case c.denied.Load():
+		case c.permissionDenied():
 			return nil, ErrPermission
 		case errors.Is(err, context.DeadlineExceeded):
 			return nil, context.DeadlineExceeded

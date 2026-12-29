@@ -162,6 +162,22 @@ func waitStatus(t *testing.T, changes <-chan nats.Status, want nats.Status) {
 func TestScopedIdentities(t *testing.T) {
 	s := broker.StartProjection(t)
 	ctx := t.Context()
+	t.Run("denied_lookup_before_error_callback", func(t *testing.T) {
+		c := open(t, s, broker.Subscriber)
+		resume := make(chan struct{})
+		defer close(resume)
+		handler := c.Conn.ErrorHandler()
+		c.Conn.SetErrorHandler(func(conn *nats.Conn, sub *nats.Subscription, err error) {
+			<-resume
+			handler(conn, sub, err)
+		})
+		lookup, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := c.Bind(lookup, jetstream.ConsumerSpec{Stream: stream, Durable: "SECOND_ORDER_DRAFTED", Subject: subject, HandlerBudget: time.Second})
+		if !errors.Is(err, jetstream.ErrPermission) {
+			t.Fatalf("denied lookup = %v, want permission denial", err)
+		}
+	})
 	cfg := s.Config(broker.Publisher)
 	cfg.InboxPrefix = s.Config(broker.Subscriber).InboxPrefix
 	if err := failedOpen(t, ctx, cfg); !errors.Is(err, jetstream.ErrPermission) {
@@ -415,12 +431,14 @@ func TestDrain(t *testing.T) {
 		drain       func(*jetstream.Client, context.Context) error
 		cancelDrain bool
 		waitForCap  bool
+		dropBroker  bool
 		want        error
 	}{
 		{name: "graceful", drain: (*jetstream.Client).Drain},
 		{name: "forced", drain: (*jetstream.Client).Drain, cancelDrain: true, want: context.Canceled},
 		{name: "bounded_canceled", drain: (*jetstream.Client).DrainBounded, cancelDrain: true, want: jetstream.ErrDrain},
 		{name: "bounded_timeout", drain: (*jetstream.Client).DrainBounded, waitForCap: true, want: jetstream.ErrDrain},
+		{name: "disconnect", drain: (*jetstream.Client).Drain, dropBroker: true, want: jetstream.ErrDrain},
 		{name: "after_run", drain: func(pub *jetstream.Client, ctx context.Context) error {
 			ended, cancel := context.WithCancel(ctx)
 			cancel()
@@ -486,7 +504,10 @@ func TestDrain(t *testing.T) {
 			if tc.cancelDrain {
 				cancelDrain()
 			}
-			if !tc.cancelDrain && !tc.waitForCap {
+			if tc.dropBroker {
+				s.Stop(t)
+				defer s.Restart(t)
+			} else if !tc.cancelDrain && !tc.waitForCap {
 				releaseGate()
 			}
 			select {
