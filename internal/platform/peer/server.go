@@ -254,25 +254,30 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 	case <-served:
 	case <-time.After(wrapUpWait):
 	}
-	stop := func(shutdown func(), wait time.Duration) bool {
-		done := make(chan struct{})
-		go func() {
-			shutdown()
-			<-served
-			close(done)
-		}()
-		select {
-		case <-done:
-			return true
-		case <-time.After(wait):
-			return false
-		}
-	}
+	drained := make(chan struct{})
+	go func() {
+		g.GracefulStop()
+		<-served
+		close(drained)
+	}()
 	timeout := time.Duration(s.cfg.TimeoutMillis) * time.Millisecond
 	remaining := max(wrapUpWait, timeout) - time.Since(start)
-	if !stop(g.GracefulStop, max(remaining, 0)+minForceStopWait) {
+	select {
+	case <-drained:
+	case <-time.After(max(remaining, 0) + minForceStopWait):
 		unfinished := len(s.slots) != 0
-		if !stop(g.Stop, minForceStopWait) || unfinished {
+		stopped := make(chan struct{})
+		go func() {
+			g.Stop()
+			<-drained
+			close(stopped)
+		}()
+		select {
+		case <-stopped:
+		case <-time.After(minForceStopWait):
+			return errors.Join(ErrServe, ErrDrainTimeout)
+		}
+		if unfinished {
 			return errors.Join(ErrServe, ErrDrainTimeout)
 		}
 	}

@@ -660,6 +660,9 @@ func TestCompletedCallSurvivesCancellationAtFinish(t *testing.T) {
 		if check, ok := req.(*healthpb.HealthCheckRequest); ok && check.GetService() == "occupied" {
 			return nil, status.Error(codes.AlreadyExists, "private")
 		}
+		if check, ok := req.(*healthpb.HealthCheckRequest); ok && check.GetService() == "canceled" {
+			return nil, status.Error(codes.Canceled, "private")
+		}
 		return next(ctx, req)
 	})
 	ctx, cancel := context.WithCancel(t.Context())
@@ -676,6 +679,15 @@ func TestCompletedCallSurvivesCancellationAtFinish(t *testing.T) {
 	}, &healthpb.HealthCheckRequest{})
 	if read.Err() == nil || err != nil || reply.GetStatus() != healthpb.HealthCheckResponse_SERVING {
 		t.Errorf("completed read = %v, %v, caller = %v", reply, err, read.Err())
+	}
+
+	timed, expire := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer expire()
+	_, err = Read(timed, func(ctx context.Context, req *healthpb.HealthCheckRequest, opts ...grpc.CallOption) (*healthpb.HealthCheckResponse, error) {
+		return client.Check(ctx, req, append(opts, grpc.OnFinish(func(error) { <-ctx.Done() }))...)
+	}, &healthpb.HealthCheckRequest{Service: "canceled"})
+	if !errors.Is(timed.Err(), context.DeadlineExceeded) || status.Code(err) != codes.Canceled {
+		t.Errorf("owner cancellation = %v, caller = %v", err, timed.Err())
 	}
 }
 

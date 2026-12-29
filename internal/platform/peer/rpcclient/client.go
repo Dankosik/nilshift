@@ -250,8 +250,8 @@ func Read[Q, R any](ctx context.Context, invoke func(context.Context, *Q, ...grp
 
 func readError(ctx context.Context, err error, trailer metadata.MD) error {
 	code := status.Code(err)
-	if code == codes.Canceled && ctx.Err() != nil {
-		return ctx.Err()
+	if code == codes.Canceled && errors.Is(ctx.Err(), context.Canceled) {
+		return context.Canceled
 	}
 	if code == codes.DeadlineExceeded {
 		return context.DeadlineExceeded

@@ -788,11 +788,12 @@ func TestServerLifecycleAndErrors(t *testing.T) {
 }
 
 func TestForcedDrainReturnsBeforeBlockedHandler(t *testing.T) {
-	t.Run("business_operation", func(t *testing.T) { testBlockedDrain(t, false) })
-	t.Run("completion_log", func(t *testing.T) { testBlockedDrain(t, true) })
+	t.Run("business_operation", func(t *testing.T) { testBlockedDrain(t, workRunFullMethod, false) })
+	t.Run("completion_log", func(t *testing.T) { testBlockedDrain(t, workRunFullMethod, true) })
+	t.Run("unsupported_log", func(t *testing.T) { testBlockedDrain(t, "/unknown.v1.Ghost/Call", true) })
 }
 
-func testBlockedDrain(t *testing.T, blockLog bool) {
+func testBlockedDrain(t *testing.T, method string, blockLog bool) {
 	discardLogs(t)
 	lis := listenLocal(t)
 	addr := lis.Addr().String()
@@ -802,20 +803,21 @@ func testBlockedDrain(t *testing.T, blockLog bool) {
 		<-release
 		close(exited)
 	})
+	if blockLog {
+		slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
+			ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+				if attr.Key == slog.MessageKey && attr.Value.String() == "rpc" {
+					block()
+				}
+				return attr
+			},
+		})))
+	}
 	srv, err := NewServer(service.LocalConfig{
 		Profile: "local", ListenOn: addr, TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 1,
 	}, func(g *grpc.Server) {
 		g.RegisterService(&workServiceDesc, unaryHandler[healthpb.HealthCheckRequest, healthpb.HealthCheckResponse](func(context.Context, *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
-			if blockLog {
-				slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
-					ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
-						if attr.Key == slog.MessageKey {
-							block()
-						}
-						return attr
-					},
-				})))
-			} else {
+			if !blockLog {
 				block()
 			}
 			return &healthpb.HealthCheckResponse{}, nil
@@ -838,14 +840,14 @@ func testBlockedDrain(t *testing.T, blockLog bool) {
 	defer conn.Close()
 	call := make(chan error, 1)
 	go func() {
-		call <- conn.Invoke(t.Context(), workRunFullMethod, &healthpb.HealthCheckRequest{}, new(healthpb.HealthCheckResponse), grpc.WaitForReady(true))
+		call <- conn.Invoke(t.Context(), method, &healthpb.HealthCheckRequest{}, new(healthpb.HealthCheckResponse), grpc.WaitForReady(true))
 	}()
 	select {
 	case <-entered:
 	case <-time.After(3 * time.Second):
 		t.Fatal("RPC never entered")
 	}
-	if blockLog {
+	if blockLog && method == workRunFullMethod {
 		for range 2 {
 			short, expire := context.WithTimeout(t.Context(), 250*time.Millisecond)
 			err := conn.Invoke(short, workRunFullMethod, &healthpb.HealthCheckRequest{}, new(healthpb.HealthCheckResponse))
