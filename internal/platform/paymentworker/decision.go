@@ -13,7 +13,7 @@ const defaultProcessingPollInterval = 30 * time.Second
 type DecisionKind string
 
 const (
-	DecisionReady          DecisionKind = "ready"
+	decisionReady          DecisionKind = "ready"
 	DecisionApplied        DecisionKind = "applied"
 	DecisionAlreadyApplied DecisionKind = "already_applied"
 	DecisionStale          DecisionKind = "stale"
@@ -48,7 +48,7 @@ func (p lockedPayment) decide(res ChargeResult, source string) DecisionKind {
 		if !p.beforeFirstDispatch() || p.underReview || hasOutcome {
 			return DecisionStale
 		}
-		return DecisionReady
+		return decisionReady
 	}
 	if !res.hasProviderEvidence() {
 		if hasOutcome {
@@ -63,7 +63,7 @@ func (p lockedPayment) decide(res ChargeResult, source string) DecisionKind {
 	case !sameCharge && (hasOutcome || p.status == paymentstate.StatusProcessing):
 		return DecisionConflict
 	case !hasOutcome:
-		return DecisionReady
+		return decisionReady
 	case res.Status == StatusProcessing:
 		return DecisionStale
 	case p.status == paymentstate.Status(res.Status) && p.declineCode == res.DeclineCode:

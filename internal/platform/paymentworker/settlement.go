@@ -131,7 +131,7 @@ func (write settlementWrite) applyTx(ctx context.Context, tx pgx.Tx, record *Set
 	case DecisionInsufficient:
 		decision.insufficientReason = insufficientReason(write.result)
 		err = write.recordInsufficientTx(ctx, tx, p, decision.insufficientReason)
-	case DecisionReady:
+	case decisionReady:
 		if write.result.Status == StatusProcessing {
 			decision.pollAfter = write.result.PollAfter
 			decision.pollUntil, err = write.processingTx(ctx, tx)

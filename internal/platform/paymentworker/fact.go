@@ -9,6 +9,7 @@ import (
 
 	"example.com/backend/internal/platform/jobs"
 	"example.com/backend/internal/platform/paymentstate"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 type Outcome struct {
@@ -25,13 +26,43 @@ type Outcome struct {
 	DecidedAt        time.Time
 }
 
+func (o Outcome) Valid() bool {
+	if !strict.ValidUUID(o.EventID) || !strict.ValidUUID(o.TenantID) || !strict.ValidUUID(o.PaymentID) ||
+		!strict.ValidUUID(o.ReservationID) || !strict.ValidUUID(o.OrderID) || o.DecidedAt.IsZero() {
+		return false
+	}
+	switch o.Status {
+	case StatusSucceeded:
+		if o.DeclineCode != "" {
+			return false
+		}
+	case StatusDeclined:
+		if !strict.CleanBounded(o.DeclineCode, MaxDeclineCodeBytes) {
+			return false
+		}
+	default:
+		return false
+	}
+	switch o.EvidenceSource {
+	case EvidenceProviderDirect, EvidenceProviderInquiry, EvidenceOperatorVerified:
+		return ValidProviderProof(o.ProviderName, o.ProviderChargeID)
+	case EvidencePreSendRejected, EvidenceOperatorAsserted:
+		return o.Status == StatusDeclined && o.ProviderName == "" && o.ProviderChargeID == ""
+	default:
+		return false
+	}
+}
+
 type SettlementRecorder struct {
 	publish func(context.Context, pgx.Tx, Outcome) error
 	after   func(context.Context, pgx.Tx, Outcome) error
 }
 
-func (r *SettlementRecorder) RecordTx(ctx context.Context, tx pgx.Tx, o Outcome) error {
+func (r *SettlementRecorder) recordTx(ctx context.Context, tx pgx.Tx, o Outcome) error {
 	o.DecidedAt = o.DecidedAt.UTC().Truncate(time.Microsecond)
+	if !o.Valid() {
+		return ErrInvalidReply
+	}
 	mode := paymentstate.SettlementLocal
 	if r.publish != nil {
 		mode = paymentstate.SettlementEvents

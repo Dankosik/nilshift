@@ -112,7 +112,7 @@ func (write settlementWrite) finalizeTx(ctx context.Context, tx pgx.Tx, record *
 	if err != nil {
 		return "", err
 	}
-	if err := record.RecordTx(ctx, tx, o); err != nil {
+	if err := record.recordTx(ctx, tx, o); err != nil {
 		return "", err
 	}
 	return o.EventID, nil

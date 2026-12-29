@@ -64,7 +64,7 @@ func (p *Producer) validToken(token string) bool {
 	if p != nil && p.stripeAccount != "" {
 		return token == StripeTestToken
 	}
-	return ValidPaymentToken(token)
+	return validPaymentToken(token)
 }
 
 func (p *Producer) StartTx(ctx context.Context, tx pgx.Tx, spec Spec) (string, error) {

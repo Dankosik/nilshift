@@ -71,6 +71,9 @@ func (p Publication) Verifier() func(context.Context, *pgxpool.Pool, outbox.Publ
 		if err != nil {
 			return err
 		}
+		if !fact.Valid() {
+			return outbox.ErrInvalid
+		}
 		return p.Verify(fact, pub)
 	}
 }

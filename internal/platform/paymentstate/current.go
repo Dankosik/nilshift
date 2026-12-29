@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const currentSQL = `SELECT reservation_id::text, COALESCE(order_id::text,''), amount_minor, currency, status,
@@ -17,25 +19,34 @@ func CheckCurrentAccess(ctx context.Context, pool *pgxpool.Pool) error {
 	return err
 }
 
+type Reference struct {
+	PaymentID   string
+	TenantID    string
+	PrincipalID string
+}
+
 type Payment struct {
 	ReservationID string
 	OrderID       string
 	AmountMinor   int64
 	Currency      string
-	Status        Status
-	UnderReview   bool
+	status        Status
+	underReview   bool
 	CreatedAt     time.Time
 	FinalizedAt   *time.Time
 }
 
 func Current(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, paymentID, tenantID, principalID string,
+}, ref Reference,
 ) (Payment, error) {
+	if !strict.ValidUUID(ref.PaymentID) || !strict.ValidUUID(ref.TenantID) || !strict.ValidUUID(ref.PrincipalID) {
+		return Payment{}, pgx.ErrNoRows
+	}
 	var p Payment
 	err := db.QueryRow(ctx, currentSQL,
-		paymentID, tenantID, principalID, ReviewCode).Scan(
-		&p.ReservationID, &p.OrderID, &p.AmountMinor, &p.Currency, &p.Status, &p.UnderReview, &p.CreatedAt, &p.FinalizedAt)
+		ref.PaymentID, ref.TenantID, ref.PrincipalID, ReviewCode).Scan(
+		&p.ReservationID, &p.OrderID, &p.AmountMinor, &p.Currency, &p.status, &p.underReview, &p.CreatedAt, &p.FinalizedAt)
 	if err != nil {
 		return Payment{}, err
 	}
@@ -43,11 +54,11 @@ func Current(ctx context.Context, db interface {
 }
 
 func (p Payment) OwnerStatus() string {
-	switch p.Status {
+	switch p.status {
 	case StatusPending, StatusSucceeded, StatusDeclined:
-		return string(p.Status)
+		return string(p.status)
 	case StatusUncertain, StatusProcessing:
-		if !p.UnderReview {
+		if !p.underReview {
 			return string(StatusProcessing)
 		}
 	}
