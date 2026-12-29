@@ -39,10 +39,10 @@ const (
 )
 
 type lab struct {
-	pg                  *pgtest.Cluster
-	broker              *broker.Server
-	bin, catalog, calls string
-	peer                *process
+	pg           *pgtest.Cluster
+	broker       *broker.Server
+	bin, catalog string
+	peer         *process
 }
 
 func check(t *testing.T, err error) {
@@ -113,16 +113,16 @@ func buildCommands(t *testing.T, packages ...string) string {
 
 func newLab(t *testing.T) *lab {
 	t.Helper()
-	bin := buildCommands(t, "../../examples/http/cmd/api", shopRoot+"/integration/cmd/catalog",
+	bin := buildCommands(t, shopRoot+"/integration/cmd/catalog",
 		shopRoot+"/orders/integration/cmd/orders", shopRoot+"/orders/integration/cmd/orders-worker",
 		"../../examples/audit/cmd/subscriber")
-	l := &lab{bin: bin, calls: t.TempDir() + "/calls"}
+	l := &lab{bin: bin}
 	l.pg = pgtest.Start(t)
 	l.pg.Provision(t, shopRoot+"/orders", "orders", "app,worker")
 	l.pg.Provision(t, "../../examples/audit", "audit", "worker")
 	l.broker = broker.Start(t)
 	l.catalog = freeAddr(t)
-	l.peer = l.start(t, "catalog", map[string]string{"CATALOG_ADDR": l.catalog, "CATALOG_CALLS": l.calls})
+	l.peer = l.start(t, "catalog", map[string]string{"CATALOG_ADDR": l.catalog})
 	l.peer.listening(t, l.catalog)
 	return l
 }
@@ -302,15 +302,6 @@ func (l *lab) auditConfig(t *testing.T, cfg postgres.Config, role string) string
 	return config(t, map[string]any{"Postgres": cfg, "JetStream": l.broker.Config(role), "LogicalConsumer": name, "Durable": durable, "Generation": "g1"})
 }
 
-func (l *lab) startStandalone(t *testing.T) string {
-	t.Helper()
-	addr := freeAddr(t)
-	path := config(t, map[string]any{"Profile": "local", "ListenOn": addr, "TimeoutMillis": 1000, "MaxBytes": 4096, "MaxConcurrent": 32})
-	p := l.start(t, "api", nil, "-f", path)
-	p.listening(t, addr)
-	return addr
-}
-
 func (l *lab) admin(t *testing.T, owner string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), l.pg.AdminDSN(owner))
@@ -338,16 +329,12 @@ func (r reply) expect(t *testing.T, status int, contains string) {
 }
 
 func request(ctx context.Context, address, key, body string) reply {
-	return requestAs(ctx, address, key, body, buyer)
-}
-
-func requestAs(ctx context.Context, address, key, body, token string) reply {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/v1/drafts", strings.NewReader(body))
 	if err != nil {
 		return reply{err: err}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", "Bearer "+buyer)
 	req.Header.Set("Cookie", "secret="+probe.Marker)
 	req.Header.Set("Traceparent", "00-"+untrustedTrace+"-00f067aa0ba902b7-01")
 	req.Header.Set("Tracestate", "test="+probe.Marker)
@@ -358,15 +345,4 @@ func requestAs(ctx context.Context, address, key, body, token string) reply {
 		return reply{err: errors.New("sensitive Orders response")}
 	}
 	return reply{res.Status, string(res.Body), res.Err, res.Header.Get("Traceparent")}
-}
-
-func standalone(ctx context.Context, address string) reply {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/v1/shipping", strings.NewReader(`{"grams":1001}`))
-	if err != nil {
-		return reply{err: err}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	probe.Mark(req)
-	r := probe.Send(req, 4096)
-	return reply{status: r.Status, body: string(r.Body), err: r.Err}
 }

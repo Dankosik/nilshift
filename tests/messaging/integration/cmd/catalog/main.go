@@ -4,20 +4,15 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/service"
@@ -25,41 +20,6 @@ import (
 	"example.com/backend/tests/contract/rpc/catalog"
 	"example.com/backend/tests/contract/rpc/gen/catalogv1"
 )
-
-type counted struct {
-	catalog.Service
-	calls *os.File
-	hold  string
-}
-
-func (c counted) GetOffer(ctx context.Context, req *catalogv1.GetOfferRequest) (*catalogv1.GetOfferResponse, error) {
-	if c.calls != nil {
-		if _, err := c.calls.WriteString("lookup\n"); err != nil {
-			return nil, status.Error(codes.Unavailable, "counter unavailable")
-		}
-	}
-	if c.hold != "" {
-		if _, err := os.Stat(c.hold); err == nil {
-			ticker := time.NewTicker(5 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-ticker.C:
-				}
-				if _, err := os.Stat(c.hold); errors.Is(err, fs.ErrNotExist) {
-					break
-				} else if err != nil {
-					return nil, status.Error(codes.Unavailable, "hold unavailable")
-				}
-			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return nil, status.Error(codes.Unavailable, "hold unavailable")
-		}
-	}
-	return c.Service.GetOffer(ctx, req)
-}
 
 func main() {
 	slog.SetDefault(service.NewLogger(os.Stdout))
@@ -95,17 +55,9 @@ func run(file string) error {
 	if addr := os.Getenv("CATALOG_ADDR"); addr != "" {
 		c.ListenOn = addr
 	}
-	server := counted{AmountMinor: 100, hold: os.Getenv("CATALOG_HOLD")}
-	if path := os.Getenv("CATALOG_CALLS"); path != "" {
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = f.Close() }()
-		server.calls = f
-	}
+	server := catalog.Service{AmountMinor: 100}
 	s, err := peer.NewServer(c, func(g *grpc.Server) {
-		catalogv1.RegisterCatalogServiceServer(g, &server)
+		catalogv1.RegisterCatalogServiceServer(g, server)
 	})
 	if err != nil {
 		return err
