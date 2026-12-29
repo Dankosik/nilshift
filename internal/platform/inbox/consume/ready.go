@@ -35,7 +35,7 @@ func checkAccess(ctx context.Context, pool *pgxpool.Pool, phase, query string) e
 	}
 	obs := postgres.Observer{Pool: pool, Message: "inbox_database"}
 	err := obs.CheckAccess(ctx, phase, query)
-	if errors.Is(err, postgres.ErrTarget) || postgres.IsInsufficientPrivilege(err) {
+	if postgres.IsRequiredAccessFailure(err) {
 		return ErrAccess
 	}
 	return err

@@ -105,14 +105,27 @@ func (p Profile) checks(pool *pgxpool.Pool, product Checks) Checks {
 
 type Mount[C any] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (Checks, error)
 
+type Prepare[C any] func(config C, life *proc.Scope) (Mount[C], error)
+
+func (mount Mount[C]) prepare() Prepare[C] {
+	if mount == nil {
+		return nil
+	}
+	return func(C, *proc.Scope) (Mount[C], error) { return mount, nil }
+}
+
 func MainPublicHTTPS[C interface{ base() Config }](profile Profile, mount Mount[C]) {
+	MainPublicHTTPSPrepared(profile, mount.prepare())
+}
+
+func MainPublicHTTPSPrepared[C interface{ base() Config }](profile Profile, prepareBeforePool Prepare[C]) {
 	Command(profile.Owner, func(ctx context.Context, c C) error {
 		cfg := c.base()
 		tls, err := httpassembly.PrepareHTTPS(cfg.Server, cfg.TLS)
 		if err != nil {
 			return err
 		}
-		return serve(ctx, profile, cfg, c, mount, tls)
+		return serve(ctx, profile, cfg, c, prepareBeforePool, tls)
 	})
 }
 
@@ -139,11 +152,11 @@ func local[C LocalSettings](ctx context.Context, profile Profile, c C, mount Mou
 		Postgres:  cfg.Postgres,
 		Telemetry: cfg.Telemetry,
 	}
-	return serve(ctx, profile, base, c, mount, nil)
+	return serve(ctx, profile, base, c, mount.prepare(), nil)
 }
 
-func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C], tls web.Option) error {
-	if mount == nil {
+func serve[C any](ctx context.Context, p Profile, cfg Config, c C, prepare Prepare[C], tls web.Option) error {
+	if prepare == nil {
 		return configerr.ErrAssembly
 	}
 	if err := p.validate(cfg.TimeoutMillis); err != nil {
@@ -157,17 +170,25 @@ func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C
 		Postgres:       cfg.Postgres,
 		Telemetry:      cfg.Telemetry,
 	}
-	build := func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
-		mux := http.NewServeMux()
-		product, err := mount(mux, pool, c, life)
+	return runPrepared(ctx, opts, func(life *proc.Scope) (BuildServer, error) {
+		mount, err := prepare(c, life)
 		if err != nil {
 			return nil, err
 		}
-		checks := p.checks(pool, product)
-		if err := checks.Startup(startup); err != nil {
-			return nil, err
+		if mount == nil {
+			return nil, configerr.ErrAssembly
 		}
-		return web.New(cfg.Server, mux, tls, web.WithReady(checks.Ready))
-	}
-	return runPrepared(ctx, opts, func(*proc.Scope) (BuildServer, error) { return build, nil })
+		return func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+			mux := http.NewServeMux()
+			product, err := mount(mux, pool, c, life)
+			if err != nil {
+				return nil, err
+			}
+			checks := p.checks(pool, product)
+			if err := checks.Startup(startup); err != nil {
+				return nil, err
+			}
+			return web.New(cfg.Server, mux, tls, web.WithReady(checks.Ready))
+		}, nil
+	})
 }

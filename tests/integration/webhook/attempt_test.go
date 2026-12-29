@@ -24,17 +24,20 @@ func (db database) attempts(t *testing.T) {
         CREATE FUNCTION app.corrupt_completion() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             IF TG_ARGV[0]='wrong_id' THEN NEW.id:=-NEW.id; RETURN NEW; END IF;
+            IF TG_ARGV[0]='wrong_attempt' THEN NEW.attempt:=NEW.attempt+1; RETURN NEW; END IF;
+            IF TG_ARGV[0]='wrong_time' THEN NEW.attempted_at:=NEW.attempted_at+interval '1 second'; RETURN NEW; END IF;
             RETURN NULL;
         END $$`)
 
 	for _, scenario := range []string{
 		"applied_first", "conflict_first", "superseded", "stale_time", "stale_error",
 		"changed_args", "changed_queue", "conflicts_unavailable", "wrong_state", "wrong_id",
+		"wrong_attempt", "wrong_time",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			db.reset(t)
 			db.exec(t, `TRUNCATE app.effects; DROP TRIGGER IF EXISTS corrupt_completion ON app.river_job`)
-			if scenario == "wrong_id" || scenario == "wrong_state" {
+			if strings.HasPrefix(scenario, "wrong_") {
 				db.exec(t, `CREATE TRIGGER corrupt_completion BEFORE UPDATE ON app.river_job FOR EACH ROW
                     WHEN (NEW.state='completed') EXECUTE FUNCTION app.corrupt_completion('`+scenario+`')`)
 			}
@@ -162,7 +165,7 @@ func (db database) assertAttempt(t *testing.T, scenario string) {
 	case "changed_args", "changed_queue":
 		db.assert(t, `SELECT e.state='pending' AND j.state='cancelled' AND NOT EXISTS(SELECT FROM app.effects)
                 FROM app.webhook_events e JOIN app.river_job j ON e.river_job_id=j.id`)
-	case "conflicts_unavailable", "wrong_id", "wrong_state":
+	case "conflicts_unavailable", "wrong_id", "wrong_state", "wrong_attempt", "wrong_time":
 		db.assert(t, `SELECT e.state='pending' AND j.state IN ('available','retryable','scheduled') AND NOT EXISTS(SELECT FROM app.effects)
                 FROM app.webhook_events e JOIN app.river_job j ON e.river_job_id=j.id`)
 	default:

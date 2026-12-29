@@ -15,6 +15,22 @@ import (
 
 type Assemble func(context.Context, *pgxpool.Pool, *proc.Scope) (*Registry, error)
 
+type Registration func(registry *Registry, pool *pgxpool.Pool) error
+
+func (register Registration) Assemble(ctx context.Context, pool *pgxpool.Pool, _ *proc.Scope) (*Registry, error) {
+	if register == nil || pool == nil {
+		return nil, ErrRegistry
+	}
+	r := NewRegistry()
+	if err := register(r, pool); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
 func Prepared(prepare func(context.Context, *proc.Scope) (Assemble, error)) Assemble {
 	if prepare == nil {
 		return nil

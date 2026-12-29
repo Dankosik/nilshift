@@ -11,6 +11,6 @@ const (
                        ('app.webhook_operators'::regclass)) AS tables(relation)`
 
 	VerifyRecoverySQL          = `SELECT (` + VerifySQL + `) AND (` + recoveryPrefix + recoverySuffix + `)`
-	VerifyDedicatedRecoverySQL = `SELECT (` + verifyDedicated + `) AND ` + appReceiptsDenied +
+	VerifyDedicatedRecoverySQL = `SELECT (` + verifyDedicated + `) AND ` + AppReceiptsDeniedSQL +
 		` AND (` + recoveryPrefix + `, ((current_database() || '_webhook')::regrole)` + recoverySuffix + `)`
 )

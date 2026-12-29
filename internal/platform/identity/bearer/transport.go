@@ -37,7 +37,7 @@ func (t trustTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, ErrUnavailable
 	}
-	resp, err := t.base.RoundTrip(r)
+	resp, err := httpclient.RoundTripHTTPS(t.base, r)
 	if err != nil {
 		return nil, err
 	}

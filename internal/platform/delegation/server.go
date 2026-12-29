@@ -19,6 +19,7 @@ import (
 	"example.com/backend/internal/platform/endpoint"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/peer"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 )
 
@@ -128,6 +129,25 @@ func (s *Server) AllowedPeers() []string {
 		return nil
 	}
 	return slices.Sorted(maps.Keys(s.peers))
+}
+
+func (s *Server) NewTLSServer(cfg service.Server, files peer.TLS, register func(*grpc.Server), opts ...peer.ServerOption) (*peer.Server, error) {
+	allowed := s.AllowedPeers()
+	if len(allowed) == 0 {
+		return nil, configerr.ErrAssembly
+	}
+	var methods []string
+	for _, policy := range s.peers {
+		for method := range policy.methods {
+			methods = append(methods, method)
+		}
+	}
+	policy := []peer.ServerOption{
+		peer.WithUnaryInterceptors(s.UnaryServerInterceptor()),
+		peer.WithRequiredUnaryMethods(methods...),
+		peer.WithReadiness(func(ctx context.Context) bool { return s.Ready(ctx) == nil }),
+	}
+	return peer.NewTLSServer(cfg, files, allowed, register, append(policy, opts...)...)
 }
 
 func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {

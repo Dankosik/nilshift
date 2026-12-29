@@ -170,10 +170,11 @@ func newCollectorClient(host string, roots *x509.CertPool) (*http.Client, error)
 			MinVersion: tls.VersionTLS13,
 			RootCAs:    roots,
 		},
-		TLSHandshakeTimeout: 500 * time.Millisecond,
-		MaxIdleConns:        4,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     30 * time.Second,
+		TLSHandshakeTimeout:   500 * time.Millisecond,
+		ResponseHeaderTimeout: exportTimeout,
+		MaxIdleConns:          4,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       30 * time.Second,
 	}
 	return httpclient.Restrict(url.URL{Scheme: "https", Host: host}, transport, httpclient.Limits{
 		Timeout:          exportTimeout,

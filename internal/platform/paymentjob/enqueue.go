@@ -88,6 +88,8 @@ type Spec struct {
 	PayBy         time.Time
 }
 
+func (Spec) String() string       { return "[redacted]" }
+func (Spec) GoString() string     { return "payenqueue.Spec{[redacted]}" }
 func (Spec) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 func (s Spec) Validate() error {

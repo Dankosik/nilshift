@@ -45,6 +45,28 @@ func TestBrowserPreflight(t *testing.T) {
 	c.Identity.AttemptTTL = time.Minute
 	c.Identity.IdleTTL = time.Hour
 	c.Identity.AbsoluteTTL = time.Hour
+	if err := service.ValidateConfig(&c); err != nil {
+		t.Fatalf("valid session settings require no secret files: %v", err)
+	}
+	for _, test := range []struct {
+		field  string
+		mutate func(*browserapi.Config)
+	}{
+		{"Issuer", func(c *browserapi.Config) { c.Identity.Issuer = "" }},
+		{"Origin", func(c *browserapi.Config) { c.Identity.Origin = "http://staff.example" }},
+		{"Audience", func(c *browserapi.Config) { c.Identity.Scope = "staff.read" }},
+		{"IdleTTL", func(c *browserapi.Config) { c.Identity.IdleTTL = 0 }},
+		{"AbsoluteTTL", func(c *browserapi.Config) { c.Identity.AbsoluteTTL = time.Minute }},
+	} {
+		bad := c
+		test.mutate(&bad)
+		if d, ok := configerr.Details(service.ValidateConfig(&bad)); !ok || d.Field != test.field {
+			t.Errorf("expected invalid %s before reading secrets, got %+v", test.field, d)
+		}
+		if d, ok := configerr.Details(site.Run(t.Context(), opts, bad)); !ok || d.Field != test.field {
+			t.Errorf("expected startup to reject %s before reading secrets, got %+v", test.field, d)
+		}
+	}
 	if err := os.WriteFile(c.Identity.CookieKeyFile, make([]byte, 32), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -69,9 +91,6 @@ func TestBrowserPreflight(t *testing.T) {
 		field  string
 		mutate func(*browserapi.Config)
 	}{
-		{"Origin", func(c *browserapi.Config) { c.Identity.Origin = "http://staff.example" }},
-		{"IdleTTL", func(c *browserapi.Config) { c.Identity.IdleTTL = 0 }},
-		{"AbsoluteTTL", func(c *browserapi.Config) { c.Identity.AbsoluteTTL = time.Minute }},
 		{"ClientSecretFile", func(c *browserapi.Config) { c.Identity.ClientSecretFile = c.Identity.CookieKeyFile }},
 		{"CookieKeyFile", func(c *browserapi.Config) { c.Identity.CookieKeyFile = fix.PasswordFile }},
 		{"PreviousCookieKeyFiles", func(c *browserapi.Config) { c.Identity.PreviousCookieKeyFiles = []string{fix.PasswordFile} }},

@@ -27,7 +27,7 @@ const tablePrivilegesSQL = `WITH target AS (
         coalesce($5::text[], '{}') AS update_columns
     FROM pg_catalog.pg_class c
     WHERE c.oid = $1::regclass AND c.relnamespace = 'app'::regnamespace
-        AND ` + ownedTableSQL + `
+        AND ` + postgres.OwnedTableSQL + `
 ), columns AS (
     SELECT attnum, attname, attacl FROM pg_catalog.pg_attribute
     WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped

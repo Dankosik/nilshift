@@ -46,6 +46,7 @@ func TestBlockedRiverStartupRetainsBothCauses(t *testing.T) {
 	}{
 		{"ordinary", func(*Registry) {}, 3 * time.Second},
 		{"full_attempt", func(r *Registry) { r.RequireDrainReserve(time.Second) }, 13 * time.Second},
+		{"long_confirmation", func(r *Registry) { r.RequireDrainReserve(3 * time.Second) }, 14 * time.Second},
 		{"process_override", func(r *Registry) {
 			r.SetStopBudget(time.Second, 4*time.Second)
 			r.RequireDrainReserve(time.Second)

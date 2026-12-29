@@ -20,11 +20,14 @@ type config struct {
 
 func main() {
 	logging.Disable()
-	pgapi.MainPublicHTTPS(display.Profile, func(mux *http.ServeMux, pool *pgxpool.Pool, c config, life *proc.Scope) (pgapi.Checks, error) {
+	pgapi.MainPublicHTTPSPrepared(display.Profile, func(c config, life *proc.Scope) (pgapi.Mount[config], error) {
 		client, err := valkeyview.AttachWithTimeouts(life, &c.Cache, valkeyview.Timeouts{Get: 200 * time.Millisecond, Write: 200 * time.Millisecond})
 		if err != nil {
-			return pgapi.Checks{}, err
+			return nil, err
 		}
-		return display.Mount(mux, pool, c.Config, life, valkeyview.JSON[display.Card](client, time.Minute))
+		copies := valkeyview.JSON[display.Card](client, time.Minute)
+		return func(mux *http.ServeMux, pool *pgxpool.Pool, c config, life *proc.Scope) (pgapi.Checks, error) {
+			return display.Mount(mux, pool, c.Config, life, copies)
+		}, nil
 	})
 }

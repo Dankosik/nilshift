@@ -28,6 +28,8 @@ type IDBinding struct {
 	AccessToken string
 }
 
+func (IDBinding) String() string       { return "[redacted]" }
+func (IDBinding) GoString() string     { return "identity.IDBinding{[redacted]}" }
 func (IDBinding) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
 type verifiedPayloadKeySet []byte

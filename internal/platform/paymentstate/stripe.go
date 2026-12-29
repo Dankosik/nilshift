@@ -17,9 +17,6 @@ const (
 const StripeWebhookAccessSQL = `
     (WITH roles(login, worker, enqueue) AS (VALUES ('paystripe_webhook'::regrole, false, true))
     ` + privileges.VerifyRolesSQL + `)
-    AND NOT EXISTS (SELECT FROM (VALUES ('app.webhook_events'),('app.webhook_conflicts')) AS receipts(rel)
-        WHERE has_any_column_privilege('paystripe_app',rel,'SELECT,INSERT,UPDATE,REFERENCES')
-           OR has_table_privilege('paystripe_app',rel,'DELETE,TRUNCATE,TRIGGER,MAINTAIN'))
     AND has_table_privilege('paystripe_webhook','app.stripe_profile','SELECT')
     AND NOT has_any_column_privilege('paystripe_webhook','app.stripe_profile','INSERT,UPDATE,REFERENCES')
     AND NOT has_table_privilege('paystripe_webhook','app.stripe_profile','DELETE,TRUNCATE,TRIGGER,MAINTAIN')

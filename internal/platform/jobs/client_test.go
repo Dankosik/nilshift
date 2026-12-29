@@ -265,6 +265,20 @@ func TestRoutedLocalRegistrationAndNilRegistrySafety(t *testing.T) {
 	apply := func(context.Context, pgx.Tx, routedArgs) error { return nil }
 	confirm := func(context.Context, pgx.Tx, routedArgs) (bool, error) { return true, nil }
 
+	for _, reserve := range []time.Duration{249 * time.Millisecond, 250 * time.Millisecond} {
+		r := jobs.NewRegistry()
+		r.SetStopBudget(time.Second, time.Second+reserve)
+		jobs.RegisterLocal(r, pool, 1, apply, confirm)
+		err := r.Validate()
+		if reserve == 250*time.Millisecond {
+			if err != nil {
+				t.Fatalf("full confirmation reserve: %v", err)
+			}
+		} else if !errors.Is(err, jobs.ErrRegistry) || jobs.StartupReason(err) != "job_registry_invalid reason=invalid_stop_budget" {
+			t.Fatalf("insufficient confirmation reserve: %v", err)
+		}
+	}
+
 	var nilReg *jobs.Registry
 	nilReg.SetStopBudget(time.Second, 2*time.Second)
 	jobs.Register(nilReg, "default", 1, noopWork[args]())
@@ -307,6 +321,40 @@ func TestRoutedLocalRegistrationAndNilRegistrySafety(t *testing.T) {
 				t.Fatalf("Validate = %v (%s), want reason=%s", err, jobs.StartupReason(err), tc.want)
 			}
 		})
+	}
+}
+
+func TestStandaloneRegistration(t *testing.T) {
+	pool := postgrestest.ClosedPool(t)
+	var register jobs.Registration
+	if r, err := register.Assemble(t.Context(), pool, nil); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("missing registration: %v, %v", r, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	refused := errors.New("source not configured")
+	var problem error
+	register = func(r *jobs.Registry, borrowed *pgxpool.Pool) error {
+		if borrowed != pool {
+			t.Fatal("expected the supplied pool")
+		}
+		jobs.Register(r, "work", 1, noopWork[args]())
+		return problem
+	}
+	if r, err := register.Assemble(ctx, nil, nil); r != nil || !errors.Is(err, jobs.ErrRegistry) {
+		t.Fatalf("missing pool: %v, %v", r, err)
+	}
+	if r, err := register.Assemble(ctx, pool, nil); err != nil || r.Validate() != nil {
+		t.Fatalf("standalone worker: %v, %v", r, err)
+	}
+	problem = refused
+	if r, err := register.Assemble(ctx, pool, nil); r != nil || !errors.Is(err, refused) {
+		t.Fatalf("partially registered worker: %v, %v", r, err)
+	}
+	problem = nil
+	cancel()
+	if r, err := register.Assemble(ctx, pool, nil); r != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled registration: %v, %v", r, err)
 	}
 }
 
@@ -405,6 +453,7 @@ func TestRequiredCheckNormalizesTableAccessErrors(t *testing.T) {
 	}{
 		{"target", postgres.ErrTarget},
 		{"insufficient_privilege", permErr},
+		{"missing_table", &pgconn.PgError{Code: pgerrcode.UndefinedTable}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := jobs.NewRegistry()

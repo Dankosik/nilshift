@@ -11,17 +11,15 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/jackc/pgx/v5"
-
 	"example.com/backend/examples/invitations"
 	"example.com/backend/internal/platform/bearerapi"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/postgres"
+	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web/webtest"
-	"example.com/backend/tests/fixtures/pgtest"
 )
 
 func TestLostReply(t *testing.T) {
@@ -33,18 +31,15 @@ func TestLostReply(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	cluster := pgtest.Start(t)
-	cluster.Provision(t, "..", "invitations", "app,worker")
-	admin, err := pgx.Connect(ctx, cluster.AdminDSN("invitations"))
-	check(err)
-	defer admin.Close(ctx)
+	db := postgrestest.Start(t, "../cmd/migrate")
+	control := db.MigratorConn(t)
 	issuer := bearertest.NewIssuer(t)
 	team := uuid.New().String()
-	_, err = admin.Exec(ctx, "INSERT INTO app.invitation_accounts VALUES ($1,'admin',$2)", issuer.URL, uuid.New().String())
+	_, err := control.Exec(ctx, "INSERT INTO app.invitation_accounts VALUES ($1,'admin',$2)", issuer.URL, uuid.New().String())
 	check(err)
-	_, err = admin.Exec(ctx, "INSERT INTO app.team_members(team_id,account_id,active,can_invite,can_read_invitations) SELECT $1,account_id,true,true,true FROM app.invitation_accounts", team)
+	_, err = control.Exec(ctx, "INSERT INTO app.team_members(team_id,account_id,active,can_invite,can_read_invitations) SELECT $1,account_id,true,true,true FROM app.invitation_accounts", team)
 	check(err)
-	pool, err := postgres.NewPool(ctx, "invitations", cluster.Config("invitations_app"))
+	pool, err := postgres.NewPool(ctx, "invitations", db.App)
 	check(err)
 	defer pool.Close()
 	cfg := invitations.Config{
@@ -87,7 +82,7 @@ func TestLostReply(t *testing.T) {
 		t.Helper()
 		var ok bool
 		var saved snapshot
-		check(admin.QueryRow(ctx, `SELECT
+		check(control.QueryRow(ctx, `SELECT
  (SELECT count(*) FROM app.invitations)=$1 AND (SELECT count(*) FROM app.request_receipt)=$1
  AND (SELECT count(*) FROM app.mail_deliveries)=$1 AND (SELECT count(*) FROM app.river_job)=$1
  AND count(*)=$1, coalesce(min(i.id::text),''), coalesce(min(d.delivery_id::text),''), coalesce(min(j.id),0)
@@ -122,7 +117,7 @@ func TestLostReply(t *testing.T) {
 	changed.JSON = `{"email":"bob@example.test"}`
 	t.Logf("Lost reply recovered with the same ID %s and one queued email", saved.id)
 	send(changed, 422)
-	exec := func(sql string) { t.Helper(); _, err := admin.Exec(ctx, sql); check(err) }
+	exec := func(sql string) { t.Helper(); _, err := control.Exec(ctx, sql); check(err) }
 	exec("UPDATE app.invitations SET access_revoked=true")
 	if strings.Contains(send(changed, 403), saved.id) {
 		t.Fatal("revoked target disclosed")
@@ -135,7 +130,11 @@ func TestLostReply(t *testing.T) {
 	if !strings.Contains(send(invite, 500), `"outcome_unknown"`) {
 		t.Fatal("unknown comparison version was not reported to the authorized caller")
 	}
-	exec("UPDATE app.request_receipt SET comparison_version=1")
+	exec(`UPDATE app.request_receipt SET comparison_version=1, intent='"bob@example.test"'`)
+	if !strings.Contains(send(changed, 500), `"outcome_unknown"`) || state(1) != saved {
+		t.Fatal("a receipt inconsistent with the invitation was trusted")
+	}
+	exec(`UPDATE app.request_receipt SET intent='"alex@example.test"'`)
 	exec("UPDATE app.team_members SET active=false")
 	if strings.Contains(send(invite, 403), saved.id) {
 		t.Fatal("revoked caller received invitation")
@@ -159,7 +158,7 @@ func TestLostReply(t *testing.T) {
 		outcomes[phase.AsString()+"/"+outcome.AsString()] += point.Value
 	}
 	for phase, want := range map[string]int64{
-		"authorize/denied": 1, "replay/denied": 2, "replay/outcome_unknown": 1,
+		"authorize/denied": 1, "replay/denied": 2, "replay/outcome_unknown": 2,
 		"replay/mismatch": 1, "write/unavailable": 1,
 	} {
 		if outcomes[phase] != want {

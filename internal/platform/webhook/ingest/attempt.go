@@ -8,9 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 
+	"example.com/backend/internal/platform/jobs/attempt"
 	"example.com/backend/internal/platform/postgres"
 )
 
@@ -171,12 +171,9 @@ func finalizeAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], d D
 	if tag.RowsAffected() != 1 {
 		return ErrAttempt
 	}
-	completed, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)
-	if err != nil {
-		return err
-	}
-	if completed == nil || completed.ID != job.ID || completed.State != rivertype.JobStateCompleted {
+	err = attempt.CompleteTx(ctx, tx, job)
+	if errors.Is(err, attempt.ErrInactive) {
 		return ErrAttempt
 	}
-	return nil
+	return err
 }

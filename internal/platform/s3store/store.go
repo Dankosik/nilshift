@@ -80,11 +80,16 @@ func New(cfg Config) (*Store, error) {
 		return nil, ErrConfig.File("SecretAccessKeyFile", err, secretfile.ErrInvalid)
 	}
 	transport := &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: timeout}).DialContext,
-		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
-		IdleConnTimeout:     time.Minute,
-		TLSHandshakeTimeout: timeout,
-		DisableCompression:  true,
+		DialContext:           (&net.Dialer{Timeout: timeout}).DialContext,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+		IdleConnTimeout:       time.Minute,
+		TLSHandshakeTimeout:   min(timeout, 5*time.Second),
+		ResponseHeaderTimeout: timeout,
+		DisableCompression:    true,
+	}
+	pinned, err := httpclient.StreamingTransport(*u, transport)
+	if err != nil {
+		return nil, ErrConfig.Field("Endpoint", configerr.Invalid)
 	}
 	sdk := s3.New(s3.Options{
 		BaseEndpoint: aws.String("https://" + u.Host),
@@ -94,7 +99,7 @@ func New(cfg Config) (*Store, error) {
 		Retryer:      aws.NopRetryer{},
 		Logger:       logging.Nop{},
 		HTTPClient: &http.Client{
-			Transport:     boundedResponses{transport},
+			Transport:     boundedResponses{pinned},
 			Timeout:       timeout,
 			CheckRedirect: httpclient.NoRedirect,
 		},
@@ -102,10 +107,10 @@ func New(cfg Config) (*Store, error) {
 	return &Store{sdk: sdk, transport: transport, bucket: cfg.Bucket, timeout: timeout}, nil
 }
 
-type boundedResponses struct{ *http.Transport }
+type boundedResponses struct{ base http.RoundTripper }
 
 func (t boundedResponses) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.Transport.RoundTrip(req)
+	resp, err := t.base.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}

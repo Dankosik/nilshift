@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	sdk "github.com/stripe/stripe-go/v87"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -196,7 +197,28 @@ func (db database) matrix(t *testing.T) {
 	var data string
 	check(t, db.admin.QueryRow(ctx, `SELECT string_agg(to_jsonb(e)::text || to_jsonb(c)::text || to_jsonb(j)::text,'')
         FROM app.webhook_events e, app.webhook_conflicts c, app.river_job j`).Scan(&data))
-	points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, metrics), "webhook_receipts_total")
+	collected := oteltest.CollectMetrics(t, metrics)
+	hist, ok := collected["db_operation_duration_seconds"].Data.(metricdata.Histogram[float64])
+	if !ok {
+		t.Fatal("missing database operation histogram")
+	}
+	var startup bool
+	for _, point := range hist.DataPoints {
+		phase, _ := point.Attributes.Value("db.phase")
+		outcome, _ := point.Attributes.Value("db.outcome")
+		if phase.AsString() == "webhook_access" && outcome.AsString() == "ok" {
+			startup = true
+		}
+		if phase.AsString() == "acquire" && outcome.AsString() == "ok" {
+			if minSeconds, defined := point.Min.Value(); !defined || minSeconds < 0.01 {
+				t.Errorf("unexpected minimum checkout duration %g", minSeconds)
+			}
+		}
+	}
+	if !startup {
+		t.Error("missing webhook access check")
+	}
+	points := oteltest.IntSumPoints(t, collected, "webhook_receipts_total")
 	diagnostics := fmt.Sprint(points)
 	if !strings.Contains(diagnostics, "incompatible") || strings.Contains(diagnostics, "evt_probe") || len(spans.Ended()) == 0 {
 		t.Fatalf("unexpected intake diagnostics: %s", diagnostics)

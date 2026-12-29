@@ -87,19 +87,29 @@ func RequiredAccessError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
+	if IsRequiredAccessFailure(err) {
+		return ErrTarget
+	}
+	return err
+}
+
+func IsRequiredAccessFailure(err error) bool {
+	if errors.Is(err, ErrTarget) {
+		return true
+	}
 	if _, connecting := errors.AsType[*pgconn.ConnectError](err); connecting {
-		return err
+		return false
 	}
 	pg, _ := errors.AsType[*pgconn.PgError](err)
 	if pg == nil {
-		return err
+		return false
 	}
 	switch pg.Code {
 	case pgerrcode.InsufficientPrivilege, pgerrcode.ReadOnlySQLTransaction, pgerrcode.InvalidColumnReference,
 		pgerrcode.UndefinedColumn, pgerrcode.UndefinedObject, pgerrcode.UndefinedFunction,
 		pgerrcode.UndefinedTable, pgerrcode.InvalidSchemaName, pgerrcode.DatatypeMismatch:
-		return ErrTarget
+		return true
 	default:
-		return err
+		return false
 	}
 }
