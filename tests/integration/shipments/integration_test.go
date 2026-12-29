@@ -172,7 +172,7 @@ func TestShipmentOwner(t *testing.T) {
 	link := probe.StartCountingProxy(t, cfg.Server.ListenOn)
 	start(t, func(ctx context.Context) error {
 		return delegatedrpc.Run(ctx, cfg, opts, owner.Check, func(pool *pgxpool.Pool, _ *proc.Scope) (func(*grpc.Server), error) {
-			handler := &disconnectAfterCommit{Server: owner.Server{Pool: pool}, link: link}
+			handler := &disconnectAfterCommit{Pool: pool, link: link}
 			return func(g *grpc.Server) {
 				shipmentsv1.RegisterShipmentServiceServer(g, handler)
 			}, nil

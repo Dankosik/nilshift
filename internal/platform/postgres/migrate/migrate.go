@@ -52,23 +52,24 @@ type Plan struct {
 }
 
 func (o Options) prepare() ([]source, []Check, error) {
+	profile := o
 	privileges := o.River.Privileges
 	if o.River.Apply != nil {
 		if privileges.Requires == "" {
 			return nil, nil, fmt.Errorf("missing required role for River privileges: %w", ErrSources)
 		}
-		o.Checks = slices.Concat([]Check{privileges}, o.Checks)
+		profile.Checks = slices.Concat([]Check{privileges}, o.Checks)
 	} else if privileges.Name != "" || privileges.SQL != "" || privileges.Requires != "" || len(privileges.args) != 0 {
 		return nil, nil, fmt.Errorf("River privileges without Apply: %w", ErrSources)
 	}
-	if err := o.validateProfile(); err != nil {
+	if err := profile.validateProfile(); err != nil {
 		return nil, nil, err
 	}
-	sources, err := o.collectSources()
+	sources, err := profile.collectSources()
 	if err != nil {
 		return nil, nil, err
 	}
-	return sources, o.postconditions(), nil
+	return sources, profile.postconditions(), nil
 }
 
 func (o Options) Plan() (Plan, error) {

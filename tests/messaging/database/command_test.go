@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -35,9 +36,12 @@ func TestCommandReplyAfterCommit(t *testing.T) {
 	sql(t, admin, `CREATE TABLE app.effects (id uuid PRIMARY KEY, quantity int NOT NULL);
 		GRANT SELECT, INSERT ON app.effects TO calc_app`)
 	gate := pg.Gate(t, "calc_app")
-	writer, err := postgres.NewPool(t.Context(), "calc", gate.Config)
+	parent, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	writer, err := postgres.NewPool(parent, "calc", gate.Config)
 	check(t, err)
 	defer writer.Close()
+	check(t, writer.Ping(parent))
 	type reply struct {
 		ID    string `json:"id"`
 		Extra any    `json:"extra,omitzero"`
@@ -63,7 +67,7 @@ func TestCommandReplyAfterCommit(t *testing.T) {
 			return quantity, err
 		},
 	}
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(parent)
 	var pending sync.WaitGroup
 	var result command.Result[*reply]
 	pending.Go(func() {
@@ -75,7 +79,7 @@ func TestCommandReplyAfterCommit(t *testing.T) {
 		pending.Wait()
 	}()
 	gate.Wait(t)
-	assertSQL(t, t.Context(), admin, `SELECT count(*)=1 FROM app.effects e JOIN app.request_receipt r
+	assertSQL(t, parent, admin, `SELECT count(*)=1 FROM app.effects e JOIN app.request_receipt r
 		ON r.response->>'id'=e.id::text WHERE e.id=$1 AND e.quantity=7 AND r.idempotency_key=$2`, attempt.Candidate.ID, attempt.Key)
 	cancel()
 	gate.Drop()
@@ -89,7 +93,7 @@ func TestCommandReplyAfterCommit(t *testing.T) {
 	}
 
 	reader := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: openPool(t, pg, "calc_app")})
-	recovered, err := reserve.Do(t.Context(), reader, attempt)
+	recovered, err := reserve.Do(parent, reader, attempt)
 	check(t, err)
 	if !recovered.Replayed() || recovered.Body().ID != attempt.Candidate.ID {
 		t.Fatal("retry did not recover the committed result")
@@ -108,7 +112,7 @@ func TestCommandReplyAfterCommit(t *testing.T) {
 	}, Policies: map[string]web.RoutePolicy{"reserve": policy.Route()}})
 	check(t, err)
 	server, err := web.New(web.LocalServer(service.LocalConfig{
-		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 64, MaxConcurrent: 1,
+		Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 1000, MaxBytes: 256, MaxConcurrent: 1,
 	}), mux)
 	check(t, err)
 	for _, extra := range []any{func() {}, panicOnMarshal{}, nil} {
