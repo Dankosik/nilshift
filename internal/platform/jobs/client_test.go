@@ -477,6 +477,20 @@ func TestRoutedRegistrationLocalWorkerAndValidateReuse(t *testing.T) {
 	apply := func(context.Context, pgx.Tx, routedArgs) error { return nil }
 	confirm := func(context.Context, pgx.Tx, routedArgs) (bool, error) { return true, nil }
 
+	for _, reserve := range []time.Duration{249 * time.Millisecond, 250 * time.Millisecond} {
+		r := jobs.NewRegistry()
+		r.SetStopBudget(time.Second, time.Second+reserve)
+		jobs.RegisterLocal(r, pool, 1, apply, confirm)
+		err := r.Validate()
+		if reserve == 250*time.Millisecond {
+			if err != nil {
+				t.Fatalf("full confirmation reserve: %v", err)
+			}
+		} else if !errors.Is(err, jobs.ErrRegistry) || jobs.StartupReason(err) != "job_registry_invalid reason=invalid_stop_budget" {
+			t.Fatalf("insufficient confirmation reserve: %v", err)
+		}
+	}
+
 	var nilReg *jobs.Registry
 	jobs.RegisterLocal(nilReg, pool, 1, apply, confirm)
 	if err := nilReg.Validate(); !errors.Is(err, jobs.ErrRegistry) {

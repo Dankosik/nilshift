@@ -31,6 +31,7 @@ func RegisterLocal[T RoutedArgs](r *Registry, pool *pgxpool.Pool, maxWorkers int
 		return
 	}
 	r.RequireAttemptGuard()
+	r.RequireDrainReserve(LocalConfirmationTimeout)
 	RegisterWorker(r, maxWorkers, river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
 		return CompleteLocal(ctx, pool, job, apply, confirm)
 	}))
