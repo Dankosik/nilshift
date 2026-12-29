@@ -38,6 +38,8 @@ Specify stable operation ID, one explicit OAuth or OpenID Connect scope requirem
 
 Publish replay windows before automation. Before dispatch save key, account, tenant, parameters, preconditions and the deadline derived from first send. Recheck expiry before each replay. Preserve stops across restarts and sign-ins. Without keys reconcile lost or uncertain replies before resubmitting. Identical content can represent distinct decisions.
 
+Give each saved intent one writer at a time. If an interrupted writer may have lost a stop decision, reconcile before resuming. After verifying an acceptance link, a temporary read failure may pause polling. Resume with that link and keep creation closed.
+
 Use status and problem code together. Titles are display-only. A 5xx alone never permits retry.
 
 | Observation | Client action |

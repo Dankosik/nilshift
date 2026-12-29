@@ -1,4 +1,4 @@
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -30,11 +30,22 @@ function uuid(value: unknown): value is string {
     && value !== "00000000-0000-0000-0000-000000000000";
 }
 
+let lockToRelease: string | undefined;
+
 async function run() {
   const [action, dir, api, tenant, issuer, subject, budget = "10000"] = process.argv.slice(2);
   if (!dir || !api || !tenant || !issuer || !subject || new URL(api).origin !== api) return "reconcile";
   const owner = { api, tenant, issuer, subject };
   const path = join(dir, "intent.json");
+  const lock = path + ".lock";
+  try {
+    writeFileSync(lock, "", { flag: "wx", mode: 0o600, flush: true });
+    lockToRelease = lock;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") return "reconcile";
+    throw error;
+  }
+
   let intent: Intent;
   if (action === "start") {
     const now = Date.now();
@@ -52,12 +63,21 @@ async function run() {
 
   function stop() {
     intent.decision = "stopped";
-    replace(path, JSON.stringify(intent));
+    try {
+      replace(path, JSON.stringify(intent));
+    } catch (error) {
+      lockToRelease = undefined;
+      throw error;
+    }
     return "reconcile";
   }
 
   function refused(response: Response, error?: components["schemas"]["Problem"]) {
     if (response.status === 401 && error?.status === 401 && error.code === "unauthorized") return "authenticate";
+    if (intent.decision === "linked" && error?.status === response.status) {
+      if (error.status === 503 && (error.code === "unavailable" || error.code === "dependency_unavailable")) return "paused";
+      if (error.status === 504 && error.code === "timeout") return "paused";
+    }
     return stop();
   }
 
@@ -168,7 +188,10 @@ async function run() {
 }
 
 try {
-  console.log(await run());
+  const result = await run().finally(() => {
+    if (lockToRelease) unlinkSync(lockToRelease);
+  });
+  console.log(result);
 } catch (error) {
   if (error instanceof TypeError || error instanceof DOMException ||
       (error instanceof Error && error.name === "AbortError")) console.log("paused");

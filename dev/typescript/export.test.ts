@@ -51,7 +51,7 @@ async function setup(t: TestContext, handle: RequestListener) {
     });
   }
 
-  return { dir, file, requests, identity, run, cancel: () => cancel(),
+  return { dir, file, requests, identity, run, server, cancel: () => cancel(),
     read: () => JSON.parse(readFileSync(file, "utf8")),
     write: (record: unknown) => writeFileSync(file, JSON.stringify(record)),
   };
@@ -93,6 +93,35 @@ test("a broken 202 permits the original replay, a 410 on the saved path preserve
     "POST /v1/ticket-exports", "POST /v1/ticket-exports", "GET " + location, "GET " + location + "/file",
   ]);
   assert.ok(!existsSync(join(site.dir, "tickets.csv")));
+});
+
+test("overlapping resume cannot replace the accepted link", { timeout: 15000 }, async (t) => {
+  const site = await setup(t, (_, res) => {
+    if (site.requests.length > 1) reply(res, 503, { status: 503, code: "dependency_unavailable" });
+  });
+  const first = once(site.server, "request");
+  const running = site.run("start");
+  const [, res] = await first;
+  const other = await site.run("resume");
+  reply(res, 202, { export_id: id }, "60");
+  assert.equal(await running, "paused");
+  assert.equal(other, "reconcile");
+  assert.deepEqual(site.requests, ["POST /v1/ticket-exports"]);
+  assert.equal(site.read().location, location);
+});
+
+test("a failed stop write cannot revive a refused POST after repair", async (t) => {
+  const site = await setup(t, (_, res) => {
+    if (site.requests.length === 1) {
+      mkdirSync(site.file + ".tmp");
+      return reply(res, 403, { status: 403, code: "forbidden" });
+    }
+    reply(res, 202, { export_id: id }, "60");
+  });
+  assert.equal(await site.run("start"), "local-error");
+  rmSync(site.file + ".tmp", { recursive: true });
+  assert.equal(await site.run("resume"), "reconcile");
+  assert.deepEqual(site.requests, ["POST /v1/ticket-exports"]);
 });
 
 test("interrupted replacement keeps the old intent, cancellation after replacement keeps the link", async (t) => {
@@ -225,6 +254,23 @@ function ready(res: ServerResponse, download_path: string) {
     result: { availability: "available", expires_at: "2026-12-27T14:00:10Z", download_path },
   });
 }
+
+test("a temporary read failure can resume by GET without reopening creation", async (t) => {
+  const site = await setup(t, (req, res) => {
+    if (req.method === "POST") return reply(res, 202, { export_id: id }, "1");
+    if (site.requests.length === 2) return reply(res, 504, { status: 504, code: "timeout" });
+    if (req.url === location) return ready(res, location + "/file");
+    if (site.requests.length === 4) return reply(res, 503, { status: 503, code: "dependency_unavailable" });
+    reply(res, 410, { status: 410, code: "gone" });
+  });
+  assert.equal(await site.run("start"), "paused");
+  assert.equal(await site.run("resume"), "paused");
+  assert.equal(await site.run("resume"), "succeeded expired");
+  assert.deepEqual(site.requests, [
+    "POST /v1/ticket-exports", "GET " + location, "GET " + location, "GET " + location + "/file",
+    "GET " + location, "GET " + location + "/file",
+  ]);
+});
 
 test("a conflicting download re-reads state, a truncated transfer leaves no CSV", async (t) => {
   const site = await setup(t, (req, res) => {
