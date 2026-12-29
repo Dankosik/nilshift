@@ -81,6 +81,12 @@ func (p *previewTrace) setAfterSelect(fn func()) {
 	p.mu.Unlock()
 }
 
+func (p *previewTrace) setAfterUpdate(fn func()) {
+	p.mu.Lock()
+	p.afterUpdate = fn
+	p.mu.Unlock()
+}
+
 func (p *previewTrace) appendEvent(ev string) {
 	p.mu.Lock()
 	p.events = append(p.events, ev)
@@ -101,8 +107,11 @@ func (p *previewTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.T
 }
 
 func (p *previewTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if data.Err == nil && data.CommandTag.Update() && p.afterUpdate != nil {
-		p.afterUpdate()
+	p.mu.Lock()
+	onUpdate := p.afterUpdate
+	p.mu.Unlock()
+	if data.Err == nil && data.CommandTag.Update() && onUpdate != nil {
+		onUpdate()
 	}
 	p.mu.Lock()
 	run := p.afterSelect
