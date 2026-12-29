@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -81,63 +80,6 @@ func configYAML(profile, addr, peer string) []byte {
 		config += fmt.Sprintf("Peers:\n  Rates:\n    Target: %s\n    TimeoutMillis: %d\n", peer, peerBudget.Milliseconds())
 	}
 	return []byte(config)
-}
-
-func checkStandaloneBind(t *testing.T, bin string) {
-	t.Helper()
-	l := listen(t)
-	defer l.Close()
-	addr := l.Addr().String()
-	file := filepath.Join(t.TempDir(), marker+".yaml")
-	if err := os.WriteFile(file, configYAML("local", addr, ""), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "-f", file)
-	out, err := cmd.CombinedOutput()
-	exitErr, ok := errors.AsType[*exec.ExitError](err)
-	if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 || !bytes.Contains(out, []byte("shipping listen_failed")) ||
-		bytes.Contains(out, []byte(addr)) || bytes.Contains(out, []byte(marker)) {
-		t.Fatal("missing or unsafe standalone bind error")
-	}
-}
-
-func checkInvalidStartup(t *testing.T, bin string) {
-	t.Run("namedPipe", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), marker+".yaml")
-		if err := syscall.Mkfifo(path, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, bin, "-f", path)
-		out, err := cmd.CombinedOutput()
-		exitErr, ok := errors.AsType[*exec.ExitError](err)
-		if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 || bytes.Contains(out, []byte(marker)) {
-			t.Fatalf("configuration pipe did not fail safely before startup: %v", err)
-		}
-	})
-	t.Run("invalidConfig", func(t *testing.T) {
-		addr, target := address(t), address(t)
-		path := filepath.Join(t.TempDir(), marker+".yaml")
-		if err := os.WriteFile(path, configYAML(marker, addr, target), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, bin, "-f", path)
-		cmd.Env = []string{}
-		output, err := cmd.CombinedOutput()
-		exitErr, ok := errors.AsType[*exec.ExitError](err)
-		if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 {
-			t.Fatalf("want startup refusal with status 1, got %v (context: %v)", err, ctx.Err())
-		}
-		logs := string(output)
-		if strings.TrimSpace(logs) == "" || strings.Contains(logs, marker) || strings.Contains(logs, addr) || strings.Contains(logs, target) {
-			t.Error("startup diagnostic missing or disclosed private configuration")
-		}
-	})
 }
 
 func start(t *testing.T, bin, addr, peer string) *process {

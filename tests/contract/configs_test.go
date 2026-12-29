@@ -28,6 +28,7 @@ func TestCheckedInExampleYAMLConfigsDecode(t *testing.T) {
 	checkExampleConfig[jobs.Config](t, "tests/messaging/orders/etc/orders-jobs.yaml")
 	checkExampleConfig[relay.Config](t, "tests/messaging/orders/etc/orders-worker.yaml")
 	checkExampleConfig[runner.Config](t, "examples/audit/etc/audit.yaml")
+	checkExampleConfig[service.LocalConfig](t, "tests/contract/rpc/rates/etc/rates.yaml")
 }
 
 func checkExampleConfig[T any](t *testing.T, rel string) {
