@@ -9,6 +9,7 @@ import (
 	"example.com/backend/internal/platform/fileflow"
 	"example.com/backend/internal/platform/idempotency"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/tests/integration/attachments/internal/api"
 )
@@ -57,25 +58,28 @@ func contentUploadExpired(state api.UploadStatusState, due bool) bool {
 func (s *server) finishUpload(parent context.Context, caller identity.Access, id string, seen fileflow.Observation) error {
 	ctx, cancel := s.db.OperationContext(parent)
 	defer cancel()
-	_, err := s.db.Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (struct{}, bool, error) {
+	_, err := s.db.Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (struct{}, postgres.Decision, error) {
 		current, err := lockedTarget(ctx, tx, caller, id)
 		if err != nil {
-			return struct{}{}, false, err
+			return struct{}{}, 0, err
 		}
 		bind, err := seen.ShouldBind(current)
-		if err != nil || !bind {
-			return struct{}{}, false, err
+		if err != nil {
+			return struct{}{}, 0, err
+		}
+		if !bind {
+			return struct{}{}, postgres.ReturnExisting, nil
 		}
 		tag, err := tx.Exec(ctx, `UPDATE app.attachment_upload
  SET state='verified'
  WHERE upload_id=$1 AND state='open' AND expires_at > clock_timestamp()`, id)
 		if err != nil {
-			return struct{}{}, false, err
+			return struct{}{}, 0, err
 		}
 		if tag.RowsAffected() == 0 {
-			return struct{}{}, false, errUploadExpired
+			return struct{}{}, 0, errUploadExpired
 		}
-		return struct{}{}, true, nil
+		return struct{}{}, postgres.CommitChanges, nil
 	})
 	return err
 }

@@ -71,7 +71,8 @@ func (s Reservations) CheckSchema(ctx context.Context) error {
 	if err == nil {
 		_, err = s.Pool.Exec(ctx, "EXPLAIN "+insertReservationSQL, nil, nil, nil, nil)
 	}
-	return postgres.RequiredAccessError(ctx, bookingDB(s.Pool).Observe(ctx, "schema", start, err))
+	_ = bookingDB(s.Pool).Observe(ctx, "schema", start, err)
+	return postgres.RequiredAccessError(ctx, err)
 }
 
 func (s Reservations) CheckAccess(ctx context.Context) error {
@@ -81,7 +82,8 @@ func (s Reservations) CheckAccess(ctx context.Context) error {
 		AND has_column_privilege('reservations', 'request_key', 'INSERT')
 		AND has_column_privilege('reservations', 'room', 'INSERT')
 		AND NOT EXISTS (`+ReservationProjection+` FOR UPDATE OF m)`)
-	return postgres.RequiredAccessError(ctx, bookingDB(s.Pool).Observe(ctx, "ready", start, err))
+	_ = bookingDB(s.Pool).Observe(ctx, "ready", start, err)
+	return postgres.RequiredAccessError(ctx, err)
 }
 
 type ServiceContext struct {

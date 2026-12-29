@@ -40,13 +40,19 @@ func (n Notes) Rename(parent context.Context, who Identity, edit Edit) (EditResu
 	scope := idempotency.Scope{TenantID: who.Issuer, PrincipalID: who.Subject, Operation: "notes.rename", Key: edit.Op.String()}
 	obs := command.Observation{LogMessage: "rename note", Denied: []error{ErrPermission}, Unknown: ErrOutcomeUnknown, TimedOut: ErrTimeout, Unavailable: ErrUnavailable}
 	result, _, err := command.Observe(op, scope, obs, func(op context.Context) (EditResult, idempotency.Outcome, error) {
-		result, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (EditResult, bool, error) {
+		result, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (EditResult, postgres.Decision, error) {
 			member, err := who.LockEditor(ctx, tx)
 			if err != nil {
-				return EditResult{}, false, err
+				return EditResult{}, 0, err
 			}
 			result, err := save(ctx, tx, member, edit)
-			return result, result.Changed, err
+			if err != nil {
+				return EditResult{}, 0, err
+			}
+			if result.Changed {
+				return result, postgres.CommitChanges, nil
+			}
+			return result, postgres.ReturnExisting, nil
 		})
 		outcome := idempotency.OutcomeReplayed
 		if result.Changed {

@@ -159,40 +159,40 @@ func (s Reservations) Reserve(parent context.Context, member Staff, key, room st
 	scope := idempotency.Scope{TenantID: member.Office, PrincipalID: member.ID.String(), Operation: OperationReserve, Key: key}
 	obs := command.Observation{LogMessage: "reserve room", Denied: []error{ErrRoomDenied}}
 	id, _, err := command.Observe(op, scope, obs, func(op context.Context) (string, idempotency.Outcome, error) {
-		res, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (reserveResult, bool, error) {
+		res, err := db.Write(op, nil, func(ctx context.Context, tx pgx.Tx) (reserveResult, postgres.Decision, error) {
 			rooms, err := lockRoomAccess(ctx, tx, member, room)
 			if err != nil {
-				return reserveResult{}, false, err
+				return reserveResult{}, 0, err
 			}
 			var id, original string
 			err = tx.QueryRow(ctx, `SELECT reservation_id, room FROM reservations
 			WHERE customer_id = $1 AND office = $2 AND request_key = $3`, member.ID, member.Office, key).Scan(&id, &original)
 			if err == nil {
 				if !slices.Contains(rooms, original) {
-					return reserveResult{}, false, ErrRoomDenied
+					return reserveResult{}, 0, ErrRoomDenied
 				}
 				if original != room {
-					return reserveResult{}, false, idempotency.ErrMismatch
+					return reserveResult{}, 0, idempotency.ErrMismatch
 				}
-				return reserveResult{id: id, outcome: idempotency.OutcomeReplayed}, false, nil
+				return reserveResult{id: id, outcome: idempotency.OutcomeReplayed}, postgres.ReturnExisting, nil
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
-				return reserveResult{}, false, err
+				return reserveResult{}, 0, err
 			}
 			err = tx.QueryRow(ctx, insertReservationSQL,
 				member.ID, member.Office, key, room).Scan(&id)
 			if errors.Is(err, pgx.ErrNoRows) {
-				return reserveResult{}, false, ErrOccupied
+				return reserveResult{}, 0, ErrOccupied
 			}
 			if err != nil {
-				return reserveResult{}, false, err
+				return reserveResult{}, 0, err
 			}
 			if s.enqueue != nil {
 				if err := s.enqueue(ctx, tx, id); err != nil {
-					return reserveResult{}, false, err
+					return reserveResult{}, 0, err
 				}
 			}
-			return reserveResult{id: id, outcome: idempotency.OutcomeCreated}, true, nil
+			return reserveResult{id: id, outcome: idempotency.OutcomeCreated}, postgres.CommitChanges, nil
 		})
 		return res.id, res.outcome, err
 	})
