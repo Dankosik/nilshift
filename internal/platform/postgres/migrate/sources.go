@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -16,6 +17,13 @@ var fileName = regexp.MustCompile(`^([0-9]{5})_[a-z][a-z0-9_]*\.sql$`)
 type Input struct {
 	FS        fs.FS
 	VerifySQL string
+}
+
+type source struct {
+	Version int64
+	Name    string
+	SHA256  string
+	Data    []byte
 }
 
 func (o Options) collectSources() ([]source, error) {
@@ -48,13 +56,17 @@ func readSourcesFS(fsys fs.FS) ([]source, error) {
 	if fsys == nil {
 		return nil, fmt.Errorf("missing migration filesystem: %w", ErrSources)
 	}
-	dirFS, err := unwrapMigrationsDir(fsys)
+	dir := "."
+	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
 		return nil, fmt.Errorf("open migration directory: %w", ErrSources)
 	}
-	entries, err := fs.ReadDir(dirFS, ".")
-	if err != nil {
-		return nil, fmt.Errorf("read migration directory: %w", ErrSources)
+	if len(entries) == 1 && entries[0].IsDir() && entries[0].Name() == "migrations" {
+		dir = "migrations"
+		entries, err = fs.ReadDir(fsys, dir)
+		if err != nil {
+			return nil, fmt.Errorf("read migration directory: %w", ErrSources)
+		}
 	}
 	if len(entries) == 0 {
 		return nil, fmt.Errorf("no migration files: %w", ErrSources)
@@ -73,7 +85,7 @@ func readSourcesFS(fsys fs.FS) ([]source, error) {
 		if len(sources) > 0 && sources[len(sources)-1].Version == version {
 			return nil, fmt.Errorf("duplicate version %s: %w", match[1], ErrSources)
 		}
-		data, err := fs.ReadFile(dirFS, name)
+		data, err := fs.ReadFile(fsys, path.Join(dir, name))
 		if err != nil {
 			return nil, fmt.Errorf("read migration file %s: %w", name, ErrSources)
 		}
@@ -88,22 +100,4 @@ func readSourcesFS(fsys fs.FS) ([]source, error) {
 		})
 	}
 	return sources, nil
-}
-
-func unwrapMigrationsDir(fsys fs.FS) (fs.FS, error) {
-	entries, err := fs.ReadDir(fsys, ".")
-	if err != nil {
-		return nil, err
-	}
-	if len(entries) == 1 && entries[0].IsDir() && entries[0].Name() == "migrations" {
-		return fs.Sub(fsys, "migrations")
-	}
-	return fsys, nil
-}
-
-type source struct {
-	Version int64
-	Name    string
-	SHA256  string
-	Data    []byte
 }

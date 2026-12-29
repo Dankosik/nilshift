@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -218,7 +219,15 @@ func TestMigrationChecksumsAndPostconditions(t *testing.T) {
 	if hasDriverError || (err != nil && strings.Contains(err.Error(), privateTable)) {
 		t.Errorf("postcondition leaked a PostgreSQL error: %v", err)
 	}
-	for _, query := range []string{"SELECT true WHERE false", "SELECT true UNION ALL SELECT true", "SELECT true, true", "SELECT 'true'::text", "SELECT NULL::boolean"} {
+	for _, query := range []string{
+		"SELECT true WHERE false",
+		"SELECT true UNION ALL SELECT true",
+		"SELECT true, true",
+		"SELECT 'true'::text",
+		"SELECT NULL::boolean",
+		"SELECT true; SELECT false",
+		"SELECT 1 / i = 1 FROM (VALUES (1), (0)) AS input(i)",
+	} {
 		badCheck.Checks = []migrate.Check{{Name: "invalid", SQL: query}}
 		if n, err := migrate.Run(t.Context(), badCheck); n != 0 || !errors.Is(err, migrate.ErrPostconditions) {
 			t.Errorf("invalid predicate %q returned (%d, %v), want no changes and ErrPostconditions", query, n, err)
@@ -466,18 +475,13 @@ func TestPlatformSnapshots(t *testing.T) {
 		"00003_sessions.sql":     snapshot("identity/browser/schema.sql"),
 		"00004_sessions_app.sql": snapshot("identity/browser/grant_app.sql"),
 	}
-	checks := func(extra ...string) []migrate.Check {
-		all := []migrate.Check{{Name: "receipts", SQL: migrate.VerifyReceiptSQL}, {Name: "inbox", SQL: migrate.VerifyInboxSQL}, {Name: "sessions", SQL: migrate.VerifySessionsSQL}}
-		if len(extra) > 0 {
-			all = append(all, migrate.Check{Name: "river", SQL: extra[0]}, migrate.Check{Name: "mail", SQL: extra[1]}, migrate.Check{Name: "mail.schema", SQL: mailmigrate.VerifySchemaSQL})
-		}
-		return all
-	}
 	o := migrate.Options{
 		Owner: "service", Roles: []string{"app", "worker"}, Config: c.Config("service_migrator"),
-		Base:   migrate.Input{FS: files},
-		Checks: checks(),
+		Base: migrate.Input{FS: files},
 	}
+	o = migrate.WithReceiptVerification(o)
+	o = migrate.WithInboxVerification(o)
+	o = migrate.WithSessionVerification(o)
 	if n, err := migrate.Run(t.Context(), o); n != 4 || err != nil {
 		t.Fatalf("install without River: applied=%d err=%v", n, err)
 	}
@@ -492,6 +496,14 @@ func TestPlatformSnapshots(t *testing.T) {
 	deny(t, app, "SELECT * FROM app.inbox")
 	deny(t, app, "DELETE FROM app.request_receipt")
 
+	baseChecks := o.Checks
+	checks := func(river, mail string) []migrate.Check {
+		return slices.Concat(baseChecks, []migrate.Check{
+			{Name: "river", SQL: river},
+			{Name: "mail", SQL: mail},
+			{Name: "mail.schema", SQL: mailmigrate.VerifySchemaSQL},
+		})
+	}
 	files["00005_river.sql"] = snapshot("jobs/migrate/schema.sql")
 	files["00006_mail.sql"] = snapshot("mail/enqueue/schema.sql")
 	o.River = jobsmigrate.Apply
