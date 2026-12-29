@@ -11,21 +11,20 @@ import (
 	"example.com/backend/internal/platform/regfile"
 )
 
+func writeFile(t *testing.T, dir, name string, data []byte) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestReadAcceptsRegularFilesAndSymlinks(t *testing.T) {
 	dir := t.TempDir()
-	write := func(name string, data []byte) string {
-		t.Helper()
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-
 	payload := []byte(" \tliteral+\x00binary\r\n")
-	regular := write("regular file.dat", payload)
-	empty := write("empty.dat", nil)
-	exact := write("exact.dat", bytes.Repeat([]byte("a"), 32))
+	regular := writeFile(t, dir, "regular file.dat", payload)
+	exact := bytes.Repeat([]byte("a"), 32)
 	link := filepath.Join(dir, "symlink.dat")
 	if err := os.Symlink(regular, link); err != nil {
 		t.Fatal(err)
@@ -38,8 +37,8 @@ func TestReadAcceptsRegularFilesAndSymlinks(t *testing.T) {
 		want     []byte
 	}{
 		{"regular", regular, 1024, payload},
-		{"empty", empty, 1, nil},
-		{"exact_limit", exact, 32, bytes.Repeat([]byte("a"), 32)},
+		{"empty", writeFile(t, dir, "empty.dat", nil), 1, nil},
+		{"exact_limit", writeFile(t, dir, "exact.dat", exact), 32, exact},
 		{"symlink_to_regular", link, 1024, payload},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,16 +56,7 @@ func TestReadAcceptsRegularFilesAndSymlinks(t *testing.T) {
 func TestReadRejectsInvalidInputsAndFilesWithoutDisclosure(t *testing.T) {
 	const canary = "RegfileCanaryValue814"
 	dir := t.TempDir()
-	write := func(name string, data []byte) string {
-		t.Helper()
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-
-	valid := write("valid_"+canary, []byte("ok"))
+	valid := writeFile(t, dir, "valid_"+canary, []byte("ok"))
 	if got, err := regfile.Read(valid, 2); err != nil || string(got) != "ok" {
 		t.Fatalf("positive control Read(valid) = (%q, %v), want (\"ok\", nil)", got, err)
 	}
@@ -79,8 +69,8 @@ func TestReadRejectsInvalidInputsAndFilesWithoutDisclosure(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "absent_"+canary), dangling); err != nil {
 		t.Fatal(err)
 	}
-	oversizeOne := write("over_one_"+canary, bytes.Repeat([]byte("x"), 33))
-	oversizeLarge := write("over_large_"+canary, bytes.Repeat([]byte("y"), 4096))
+	oversizeOne := writeFile(t, dir, "over_one_"+canary, bytes.Repeat([]byte("x"), 33))
+	oversizeLarge := writeFile(t, dir, "over_large_"+canary, bytes.Repeat([]byte("y"), 4096))
 
 	for _, tc := range []struct {
 		name     string

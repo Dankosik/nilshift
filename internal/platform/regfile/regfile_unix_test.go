@@ -18,10 +18,7 @@ func TestReadRejectsFIFODeviceAndUnreadableWithoutBlockingOrDisclosure(t *testin
 	const canary = "RegfileUnixCanary627"
 	dir := t.TempDir()
 
-	valid := filepath.Join(dir, "valid_"+canary)
-	if err := os.WriteFile(valid, []byte("ok"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	valid := writeFile(t, dir, "valid_"+canary, []byte("ok"))
 	if got, err := regfile.Read(valid, 16); err != nil || string(got) != "ok" {
 		t.Fatalf("positive control Read(valid) = (%q, %v), want (\"ok\", nil)", got, err)
 	}
@@ -64,10 +61,7 @@ func TestReadRejectsFIFODeviceAndUnreadableWithoutBlockingOrDisclosure(t *testin
 	}
 
 	if os.Geteuid() != 0 {
-		unreadable := filepath.Join(dir, "unreadable_"+canary)
-		if err := os.WriteFile(unreadable, []byte(canary), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		unreadable := writeFile(t, dir, "unreadable_"+canary, []byte(canary))
 		if err := os.Chmod(unreadable, 0o000); err != nil {
 			t.Fatal(err)
 		}

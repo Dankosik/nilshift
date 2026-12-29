@@ -16,9 +16,9 @@ func Read(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	secret := string(data)
-	if line, ok := strings.CutSuffix(secret, "\n"); ok {
-		secret = strings.TrimSuffix(line, "\r")
+	secret, hasLF := strings.CutSuffix(string(data), "\n")
+	if hasLF {
+		secret = strings.TrimSuffix(secret, "\r")
 	}
 	if strings.TrimSpace(secret) == "" || strings.ContainsAny(secret, "\x00\r\n") {
 		return "", ErrInvalid

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,16 +21,24 @@ import (
 )
 
 func TestLoadFileRejectsPartiallyDamagedBundle(t *testing.T) {
-	_, valid := testCertPEM(t, 1, true)
+	cert, valid := testCertPEM(t, 1, true)
 	damaged := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{0x30, 4, 2}})
+	withHeader := pem.EncodeToMemory(&pem.Block{
+		Type:    "CERTIFICATE",
+		Headers: map[string]string{"Label": "next"},
+		Bytes:   cert.Raw,
+	})
 	file := filepath.Join(t.TempDir(), "roots.pem")
-	withHeader := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: map[string]string{"Label": "next"}, Bytes: []byte{0}})
-	for _, bundle := range [][]byte{append(bytes.Clone(valid), damaged...), append(damaged, valid...), append(valid, withHeader...)} {
+	for name, bundle := range map[string][]byte{
+		"damaged last":  slices.Concat(valid, damaged),
+		"damaged first": slices.Concat(damaged, valid),
+		"PEM header":    slices.Concat(valid, withHeader),
+	} {
 		if err := os.WriteFile(file, bundle, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if roots, err := tlsroots.LoadFile(file); roots != nil || !errors.Is(err, tlsroots.ErrInvalid) {
-			t.Errorf("accepted partially damaged CA bundle: %v", err)
+			t.Errorf("%s: returned roots %t, error %v, want no roots and ErrInvalid", name, roots != nil, err)
 		}
 	}
 }
@@ -63,30 +72,8 @@ func TestLoadFileAcceptsPEMBundles(t *testing.T) {
 	ca2, pem2 := testCertPEM(t, 2, true)
 	leaf, leafPEM := testCertPEM(t, 3, false)
 
-	dir := t.TempDir()
-	single := filepath.Join(dir, "ca 1.pem")
-	if err := os.WriteFile(single, pem1, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bundle := filepath.Join(dir, "bundle.pem")
-	if err := os.WriteFile(bundle, append(bytes.Clone(pem1), pem2...), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	selfSigned := filepath.Join(dir, "leaf.pem")
-	if err := os.WriteFile(selfSigned, leafPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	large := filepath.Join(dir, "large.pem")
-	padded := append(bytes.Repeat([]byte("# comment\n"), 110000), []byte("-----\n- next root\n")...)
-	padded = append(padded, pem2...)
-	if err := os.WriteFile(large, append(bytes.Clone(pem1), padded...), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mixed := filepath.Join(dir, "mixed.pem")
+	padding := bytes.Repeat([]byte("# comment\n"), 110000)
 	other := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: ca1.RawSubjectPublicKeyInfo})
-	if err := os.WriteFile(mixed, append(other, pem1...), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	wantSingle := x509.NewCertPool()
 	wantSingle.AddCert(ca1)
@@ -97,18 +84,22 @@ func TestLoadFileAcceptsPEMBundles(t *testing.T) {
 	wantLeaf.AddCert(leaf)
 
 	for _, tc := range []struct {
-		name string
-		path string
-		want *x509.CertPool
+		name   string
+		bundle []byte
+		want   *x509.CertPool
 	}{
-		{"single", single, wantSingle},
-		{"bundle", bundle, wantBundle},
-		{"self_signed", selfSigned, wantLeaf},
-		{"long_bundle", large, wantBundle},
-		{"unrelated_pem", mixed, wantSingle},
+		{"single", pem1, wantSingle},
+		{"bundle", slices.Concat(pem1, pem2), wantBundle},
+		{"self_signed", leafPEM, wantLeaf},
+		{"long_bundle", slices.Concat(pem1, padding, []byte("-----\n- next root\n"), pem2), wantBundle},
+		{"unrelated_pem", slices.Concat(other, pem1), wantSingle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := tlsroots.LoadFile(tc.path)
+			path := filepath.Join(t.TempDir(), "ca roots.pem")
+			if err := os.WriteFile(path, tc.bundle, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := tlsroots.LoadFile(path)
 			if err != nil {
 				t.Fatalf("LoadFile(%s) = %v", tc.name, err)
 			}
@@ -149,7 +140,7 @@ func TestLoadFileRejectsDamagedRotation(t *testing.T) {
 		"-----BEGIN\tCERTIFICATE-----\nAQID\n-----END\tCERTIFICATE-----\n",
 		"  -----BEGIN CERTIFICATE-----\nAQID\n  -----END CERTIFICATE-----\n",
 	} {
-		if err := os.WriteFile(path, bytes.Join([][]byte{good, []byte(bad), good}, nil), 0o600); err != nil {
+		if err := os.WriteFile(path, slices.Concat(good, []byte(bad), good), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if pool, err := tlsroots.LoadFile(path); pool != nil || !errors.Is(err, tlsroots.ErrInvalid) {

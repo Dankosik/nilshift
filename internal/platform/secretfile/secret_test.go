@@ -11,56 +11,60 @@ import (
 	"example.com/backend/internal/platform/secretfile"
 )
 
-func TestReadAcceptsSingleLineSecretsAndPreservesSpaces(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name, content string, mode os.FileMode) string {
-		t.Helper()
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(content), mode); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-
-	const spaced = " \tliteral+%?&secret=value\t "
-	long := strings.Repeat("a", 64<<10) + "z"
-	regular := write("regular", spaced+"\r\n", 0o600)
-	groupReadable := write("readable", "api-key-value\n", 0o644)
-	if err := os.Chmod(groupReadable, 0o644); err != nil {
+func writeSecret(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(groupReadable); err != nil || info.Mode().Perm()&0o044 != 0o044 {
-		t.Fatalf("chmod 0644 did not persist: info=%v err=%v", info, err)
-	}
+}
 
+func TestReadAcceptsSingleLineSecretsAndPreservesSpaces(t *testing.T) {
+	const spaced = " \tliteral+%?&secret=value\t "
+	long := strings.Repeat("a", 64<<10) + "z"
 	for _, tc := range []struct {
-		name string
-		path string
-		want string
+		name, content, want string
 	}{
-		{"no_newline", write("plain", spaced, 0o600), spaced},
-		{"single_lf", write("lf", spaced+"\n", 0o600), spaced},
-		{"single_crlf", regular, spaced},
-		{"non_approval_file_mode", groupReadable, "api-key-value"},
-		{"long_line", write("long", long+"\r\n", 0o600), long},
+		{"no_newline", spaced, spaced},
+		{"single_lf", spaced + "\n", spaced},
+		{"single_crlf", spaced + "\r\n", spaced},
+		{"long_line", long + "\r\n", long},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := secretfile.Read(tc.path)
+			path := filepath.Join(t.TempDir(), "secret")
+			writeSecret(t, path, tc.content)
+			got, err := secretfile.Read(path)
 			if err != nil {
-				t.Fatalf("Read(%s) = %v", tc.name, err)
+				t.Fatal(err)
 			}
 			if got != tc.want {
-				t.Fatalf("Read(%s) = %q, want %q", tc.name, got, tc.want)
+				t.Fatalf("Read() = %q, want %q", got, tc.want)
 			}
 		})
 	}
 }
 
-func TestReadReportsSecretSizeLimit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "oversized-secret")
-	if err := os.WriteFile(path, make([]byte, (1<<20)+1), 0o600); err != nil {
+func TestReadAcceptsGroupAndWorldReadableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "readable")
+	writeSecret(t, path, "api-key-value\n")
+	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o044 != 0o044 {
+		t.Fatalf("chmod 0644 did not persist: info=%v err=%v", info, err)
+	}
+	if got, err := secretfile.Read(path); got != "api-key-value" || err != nil {
+		t.Fatalf("Read() = %q, %v", got, err)
+	}
+}
+
+func TestReadReportsSecretSizeLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secret")
+	secret := strings.Repeat("x", 1<<20)
+	writeSecret(t, path, secret)
+	if got, err := secretfile.Read(path); got != secret || err != nil {
+		t.Fatalf("secret at size limit: got %d bytes and %v", len(got), err)
+	}
+	writeSecret(t, path, secret+"\n")
 	got, err := secretfile.Read(path)
 	if got != "" || !errors.Is(err, regfile.ErrTooLarge) || strings.Contains(err.Error(), path) {
 		t.Fatalf("expected a redacted size limit and no secret, got %d bytes and %v", len(got), err)
@@ -69,45 +73,39 @@ func TestReadReportsSecretSizeLimit(t *testing.T) {
 
 func TestReadRejectsInvalidFilesAndContentsWithoutDisclosure(t *testing.T) {
 	const canary = "SecretCanaryValue441"
-	dir := t.TempDir()
-	write := func(name, content string) string {
+	checkFailure := func(t *testing.T, path string, want error) {
 		t.Helper()
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
+		got, err := secretfile.Read(path)
+		if got != "" || !errors.Is(err, want) {
+			t.Fatalf("Read() returned %d bytes and %v, want no secret and %v", len(got), err, want)
 		}
-		return p
+		if strings.Contains(err.Error(), canary) || strings.Contains(err.Error(), filepath.Dir(path)) {
+			t.Fatalf("Read() disclosed secret or path: %q", err)
+		}
 	}
 
-	cases := []struct {
-		name string
-		path string
-		want error
-	}{
-		{"missing", filepath.Join(dir, "missing_"+canary), regfile.ErrRead},
-		{"empty_file", write("empty_"+canary, ""), secretfile.ErrInvalid},
-		{"only_lf", write("only_lf_"+canary, "\n"), secretfile.ErrInvalid},
-		{"only_crlf", write("only_crlf_"+canary, "\r\n"), secretfile.ErrInvalid},
-		{"spaces_only", write("spaces_"+canary, " \t\r\n"), secretfile.ErrInvalid},
-		{"double_lf", write("double_lf_"+canary, canary+"\n\n"), secretfile.ErrInvalid},
-		{"double_crlf", write("double_crlf_"+canary, canary+"\r\n\r\n"), secretfile.ErrInvalid},
-		{"bare_trailing_cr", write("bare_cr_"+canary, canary+"\r"), secretfile.ErrInvalid},
-		{"double_cr_lf", write("double_cr_lf_"+canary, canary+"\r\r\n"), secretfile.ErrInvalid},
-		{"internal_lf", write("internal_lf_"+canary, canary+"\nsecond"), secretfile.ErrInvalid},
-		{"internal_cr", write("internal_cr_"+canary, canary+"\rsecond"), secretfile.ErrInvalid},
-		{"nul_byte", write("nul_"+canary, canary+"\x00tail"), secretfile.ErrInvalid},
-		{"late_nul", write("long_"+canary, strings.Repeat("x", 64<<10)+"\x00"+canary), secretfile.ErrInvalid},
-	}
+	t.Run("missing", func(t *testing.T) {
+		checkFailure(t, filepath.Join(t.TempDir(), canary), regfile.ErrRead)
+	})
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := secretfile.Read(tc.path)
-			if got != "" || !errors.Is(err, tc.want) {
-				t.Fatalf("Read(%s) = (%q, %v), want (%q, %v)", tc.name, got, err, "", tc.want)
-			}
-			if strings.Contains(err.Error(), canary) || strings.Contains(err.Error(), dir) {
-				t.Fatalf("Read(%s) disclosed secret or path: %q", tc.name, err.Error())
-			}
+	for name, content := range map[string]string{
+		"empty_file":       "",
+		"only_lf":          "\n",
+		"only_crlf":        "\r\n",
+		"spaces_only":      " \t\r\n",
+		"double_lf":        canary + "\n\n",
+		"double_crlf":      canary + "\r\n\r\n",
+		"bare_trailing_cr": canary + "\r",
+		"double_cr_lf":     canary + "\r\r\n",
+		"internal_lf":      canary + "\nsecond",
+		"internal_cr":      canary + "\rsecond",
+		"nul_byte":         canary + "\x00tail",
+		"late_nul":         strings.Repeat("x", 64<<10) + "\x00" + canary,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), canary)
+			writeSecret(t, path, content)
+			checkFailure(t, path, secretfile.ErrInvalid)
 		})
 	}
 }
