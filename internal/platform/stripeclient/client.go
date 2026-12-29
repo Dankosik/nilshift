@@ -139,43 +139,11 @@ func (c *Client) CloseIdleConnections() {
 	c.http.CloseIdleConnections()
 }
 
-func (c *Client) Retrieve(ctx context.Context, intentID string) (*stripe.PaymentIntent, error) {
-	if c == nil || c.sdk == nil || !stripehook.ValidPaymentIntentID(intentID) {
-		return nil, ErrAccount
-	}
-	intent, err := c.sdk.V1PaymentIntents.Retrieve(ctx, intentID, nil)
-	return intentResponse(ctx, intent, err)
-}
-
 func requestError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil && (errors.Is(err, ctxErr) || errors.Is(err, context.Cause(ctx))) {
 		return ctxErr
 	}
 	return ErrUnavailable
-}
-
-func writeResponse(ctx context.Context, intent *stripe.PaymentIntent, err error) (*stripe.PaymentIntent, error) {
-	if api, ok := errors.AsType[*stripe.Error](err); ok && api.LastResponse != nil {
-		switch api.HTTPStatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden:
-			return nil, ErrAccess
-		case http.StatusBadRequest:
-			if api.Type == stripe.ErrorTypeInvalidRequest && api.LastResponse.Header.Get("Stripe-Should-Retry") != "true" {
-				return nil, ErrInvalidRequest
-			}
-		}
-	}
-	return intentResponse(ctx, intent, err)
-}
-
-func intentResponse(ctx context.Context, intent *stripe.PaymentIntent, err error) (*stripe.PaymentIntent, error) {
-	if err != nil {
-		return nil, requestError(ctx, err)
-	}
-	if intent.LastResponse == nil || intent.LastResponse.StatusCode != http.StatusOK {
-		return nil, ErrUnavailable
-	}
-	return intent, nil
 }
 
 const (
@@ -213,4 +181,39 @@ func (c *Client) Confirm(ctx context.Context, paymentID, intentID string) (*stri
 	params.SetIdempotencyKey("confirm:" + paymentID)
 	intent, err := c.sdk.V1PaymentIntents.Confirm(ctx, intentID, params)
 	return writeResponse(ctx, intent, err)
+}
+
+func (c *Client) Retrieve(ctx context.Context, intentID string) (*stripe.PaymentIntent, error) {
+	if c == nil || c.sdk == nil || !stripehook.ValidPaymentIntentID(intentID) {
+		return nil, ErrAccount
+	}
+	intent, err := c.sdk.V1PaymentIntents.Retrieve(ctx, intentID, nil)
+	if err != nil {
+		return nil, requestError(ctx, err)
+	}
+	return checkedIntent(intent)
+}
+
+func writeResponse(ctx context.Context, intent *stripe.PaymentIntent, err error) (*stripe.PaymentIntent, error) {
+	if err == nil {
+		return checkedIntent(intent)
+	}
+	if api, ok := errors.AsType[*stripe.Error](err); ok && api.LastResponse != nil {
+		switch api.HTTPStatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return nil, ErrAccess
+		case http.StatusBadRequest:
+			if api.Type == stripe.ErrorTypeInvalidRequest && api.LastResponse.Header.Get("Stripe-Should-Retry") != "true" {
+				return nil, ErrInvalidRequest
+			}
+		}
+	}
+	return nil, requestError(ctx, err)
+}
+
+func checkedIntent(intent *stripe.PaymentIntent) (*stripe.PaymentIntent, error) {
+	if intent.LastResponse == nil || intent.LastResponse.StatusCode != http.StatusOK {
+		return nil, ErrUnavailable
+	}
+	return intent, nil
 }

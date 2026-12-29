@@ -56,26 +56,28 @@ func (e executor) work(ctx context.Context, job *river.Job[payenqueue.StripeArgs
 	}
 
 	var intent *stripe.PaymentIntent
-	var observation providerObservation
+	var attempt payworker.ProviderAttempt
 	switch d.action {
 	case confirm:
 		intent, err = e.client.Confirm(ctx, d.paymentID, d.intentID)
-		observation.attempt = payworker.DirectAttempt
+		attempt = payworker.DirectAttempt
 	case inquire:
 		intent, err = e.client.Retrieve(ctx, d.intentID)
-		observation.attempt = payworker.InquiryAttempt
+		attempt = payworker.InquiryAttempt
 	default:
 		return nil
 	}
 	if err != nil && !errors.Is(err, stripeclient.ErrUnavailable) {
 		return providerError(err)
 	}
-	observation.binding = Binding{
+	binding := Binding{
 		PaymentID: d.paymentID, AccountID: e.source.AccountID, IntentID: d.intentID,
 		AmountMinor: d.terms.amountMinor, Currency: d.terms.currency,
 	}
-	observation.result, observation.requiresAction = observe(observation.binding, intent)
-	return e.persist(ctx, job, observation)
+	result, requiresAction := observe(binding, intent)
+	return e.persist(ctx, job, providerObservation{
+		binding: binding, attempt: attempt, result: result, requiresAction: requiresAction,
+	})
 }
 
 func providerError(err error) error {

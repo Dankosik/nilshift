@@ -127,6 +127,7 @@ func TestStripeInquiry(t *testing.T) {
 		{"failed_attempt", reply{200, replace("succeeded", "requires_payment_method")}, insufficient, nil},
 		{"confirmation", reply{200, replace("succeeded", "requires_confirmation")}, insufficient, nil},
 		{"action", reply{200, replace("succeeded", "requires_action")}, insufficient, nil},
+		{"accepted", reply{202, success}, payworker.ChargeResult{}, stripeclient.ErrUnavailable},
 		{"redirect", reply{302, success}, payworker.ChargeResult{}, stripeclient.ErrUnavailable},
 		{"missing", reply{404, `{"error":{"message":"private_provider_details"}}`}, payworker.ChargeResult{}, stripeclient.ErrUnavailable},
 		{"unavailable", reply{503, `{"error":{"message":"private_provider_details"}}`}, payworker.ChargeResult{}, stripeclient.ErrUnavailable},
