@@ -44,28 +44,26 @@ func (s *Subscription) SignedPOST(pool *pgxpool.Pool, pattern string, maxBytes i
 		if s == nil || s.endpoint == nil {
 			return "", nil, ingest.ErrConfig
 		}
-		handler, err := ingest.New(ctx, pool, maxBytes, reserve, verify(s.endpoint), s.endpoint.Equivalent)
+		handler, err := ingest.New(ctx, pool, maxBytes, reserve, s.verify, s.endpoint.Equivalent)
 		return pattern, handler, err
 	}
 }
 
-func verify(endpoint *resendhook.Endpoint) func(http.Header, []byte) ingest.Notice[resendhook.Delivery] {
-	return func(h http.Header, body []byte) ingest.Notice[resendhook.Delivery] {
-		n, err := endpoint.Verify(h, body)
-		event := ingest.Notice[resendhook.Delivery]{SourceID: n.SourceID, EventID: n.EventID, Type: n.Type}
-		switch {
-		case errors.Is(err, resendhook.ErrIncompatible):
-			event.Status = ingest.Incompatible
-		case err != nil:
-			return ingest.Notice[resendhook.Delivery]{}
-		case n.Type != resendhook.Sent && n.Type != resendhook.Delivered:
-			event.Status = ingest.Unsubscribed
-		default:
-			event.Status = ingest.Supported
-			event.Version = resendhook.ProjectionVersion
-			event.OccurredAt = n.Delivery.OccurredAt
-			event.Projection = n.Delivery
-		}
-		return event
+func (s *Subscription) verify(h http.Header, body []byte) ingest.Notice[resendhook.Delivery] {
+	n, err := s.endpoint.Verify(h, body)
+	event := ingest.Notice[resendhook.Delivery]{SourceID: n.SourceID, EventID: n.EventID, Type: n.Type}
+	switch {
+	case errors.Is(err, resendhook.ErrIncompatible):
+		event.Status = ingest.Incompatible
+	case err != nil:
+		return ingest.Notice[resendhook.Delivery]{}
+	case !resendhook.SupportsEventType(n.Type):
+		event.Status = ingest.Unsubscribed
+	default:
+		event.Status = ingest.Supported
+		event.Version = resendhook.ProjectionVersion
+		event.OccurredAt = n.Delivery.OccurredAt
+		event.Projection = n.Delivery
 	}
+	return event
 }

@@ -18,6 +18,10 @@ const (
 	ProjectionVersion = 1
 )
 
+func SupportsEventType(eventType string) bool {
+	return eventType == Sent || eventType == Delivered
+}
+
 var (
 	ErrEnvelope     = errors.New("invalid Resend event envelope")
 	ErrIncompatible = errors.New("unsupported Resend delivery format")
@@ -72,7 +76,7 @@ func (e *Endpoint) Verify(headers http.Header, body []byte) (Notice, error) {
 		return Notice{}, ErrEnvelope
 	}
 	n := Notice{SourceID: id.SourceID, EventID: id.EventID, Type: envelope.Type}
-	if n.Type != Sent && n.Type != Delivered {
+	if !SupportsEventType(n.Type) {
 		return n, nil
 	}
 	n.Delivery, err = e.recipients.delivery(body)

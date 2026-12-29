@@ -2,18 +2,13 @@ package bearerhttp_test
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,7 +71,7 @@ MaxBytes: 4096
 MaxConcurrent: 8
 TLS: {CertFile: %q, KeyFile: %q}
 Identity: {Issuer: %q, CAFile: %q, ClientID: web, Audience: quotes}
-`, freeLoopbackAddress(t), dir+"/server.pem", dir+"/server.key", source.Issuer, source.CAFile)
+`, bearertest.LoopbackAddress(t), dir+"/server.pem", dir+"/server.key", source.Issuer, source.CAFile)
 		file := filepath.Join(dir, "quotes.yaml")
 		if err := os.WriteFile(file, []byte(cfg), 0o600); err != nil {
 			t.Fatal(err)
@@ -117,131 +112,11 @@ Identity: {Issuer: %q, CAFile: %q, ClientID: web, Audience: quotes}
 
 func TestRunEnforcesContractScopesBeforeCustomPolicy(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now())
-	issuer := bearertest.NewIssuer(t)
-	profile := identity.Profile{ClientID: "quotes-web", Audience: "quotes-api"}
-	addr := freeLoopbackAddress(t)
-	cfg := bearerhttp.Config{
-		ListenOn: addr, TimeoutMillis: 2000, ShutdownWaitMillis: 5000, MaxBytes: 4096, MaxConcurrent: 8,
-		TLS:      web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"},
-		Identity: identity.BearerConfig{TrustSource: issuer.TrustSource(t), Profile: profile},
-	}
-	var policyCalls atomic.Int32
-	customPolicy := web.RoutePolicy{
-		Scopes: []string{"quotes.read", "quotes.create"},
-		Protect: func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				policyCalls.Add(1)
-				next.ServeHTTP(w, r)
-			})
-		},
-	}
-	runCtx, stop := context.WithCancel(t.Context())
-	defer stop()
-	done := make(chan error, 1)
-	go func() {
-		done <- bearerhttp.Run(runCtx, "quotes", 5*time.Second, cfg, func(context.Context, *proc.Scope, *identity.Trust) ([]web.Routes, error) {
-			return []web.Routes{{
-				Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
-					register("POST /quotes", "create", []string{"quotes.create", "quotes.read"}, func(w http.ResponseWriter, _ *http.Request) {
-						w.WriteHeader(http.StatusNoContent)
-					})
-				},
-				Policies: map[string]web.RoutePolicy{"create": customPolicy},
-			}}, nil
+	tls := web.TLS{CertFile: dir + "/server.pem", KeyFile: dir + "/server.key"}
+	bearertest.CheckRouteScopes(t, dir+"/ca.pem", func(ctx context.Context, f bearertest.RouteFixture) error {
+		cfg := bearerhttp.Config{Server: f.Server, TLS: tls, Identity: f.Identity}
+		return bearerhttp.Run(ctx, "orders", 5*time.Second, cfg, func(context.Context, *proc.Scope, *identity.Trust) ([]web.Routes, error) {
+			return f.Routes, nil
 		})
-	}()
-	client := loopbackTLSClient(t, dir+"/ca.pem")
-	waitReady(t, client, "https://"+addr+"/readyz", done)
-
-	for _, tc := range []struct {
-		name      string
-		token     string
-		wantCode  int
-		wantCalls int32
-	}{
-		{"missing_token", "", http.StatusUnauthorized, 0},
-		{"missing_scope", issuer.AccessToken(t, profile, "alice", "quotes.read"), http.StatusForbidden, 0},
-		{"all_scopes", issuer.AccessToken(t, profile, "alice", "quotes.read", "quotes.create"), http.StatusNoContent, 1},
-	} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+addr+"/quotes", http.NoBody)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tc.token != "" {
-			req.Header.Set("Authorization", "Bearer "+tc.token)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		body, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode != tc.wantCode || policyCalls.Load() != tc.wantCalls {
-			t.Fatalf("%s: status=%d calls=%d body=%s", tc.name, resp.StatusCode, policyCalls.Load(), body)
-		}
-		if tc.wantCode == http.StatusForbidden && !strings.Contains(string(body), `"code":"forbidden"`) {
-			t.Fatalf("%s: body=%s", tc.name, body)
-		}
-	}
-	stop()
-	if err := <-done; err != nil {
-		t.Fatalf("shutdown = %v", err)
-	}
-}
-
-func freeLoopbackAddress(t *testing.T) string {
-	t.Helper()
-	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := lis.Addr().String()
-	if err := lis.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return addr
-}
-
-func loopbackTLSClient(t *testing.T, caFile string) *http.Client {
-	t.Helper()
-	pemBytes, err := os.ReadFile(caFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(pemBytes) {
-		t.Fatal("invalid test CA")
-	}
-	client := &http.Client{
-		Timeout:   2 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "server.test", MinVersion: tls.VersionTLS13}},
-	}
-	t.Cleanup(client.CloseIdleConnections)
-	return client
-}
-
-func waitReady(t *testing.T, client *http.Client, url string, done <-chan error) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-done:
-			t.Fatalf("server exited before ready: %v", err)
-		default:
-		}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := client.Do(req)
-		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return
-			}
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	t.Fatalf("server at %s did not become ready", url)
+	})
 }

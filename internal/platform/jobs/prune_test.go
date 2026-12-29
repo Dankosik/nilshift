@@ -16,6 +16,9 @@ import (
 
 func TestPruneCommandRefusesInvalidOperationBeforePool(t *testing.T) {
 	c := jobs.PruneCommand{Owner: "warehouse", Scope: jobs.CompletedScope{Queue: "work", Kind: "check"}}
+	if err := c.Run(t.Context(), nil); !errors.Is(err, jobs.ErrPruneConfig) {
+		t.Fatalf("missing operation returned %v, want ErrPruneConfig", err)
+	}
 	path := filepath.Join(t.TempDir(), "prune.yaml")
 	for _, bad := range []jobs.PruneCommand{
 		{Owner: "", Scope: c.Scope},

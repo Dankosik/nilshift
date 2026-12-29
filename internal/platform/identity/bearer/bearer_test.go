@@ -309,6 +309,28 @@ func TestAccessPolicyUsesVerifiedCaller(t *testing.T) {
 	}
 }
 
+func TestBearerPreservesOuterRoutePattern(t *testing.T) {
+	issuer := bearertest.NewIssuer(t)
+	profile := identity.Profile{ClientID: "shop", Audience: "orders"}
+	auth, err := identity.Bearer(issuer.Trust(t), profile, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := http.NewServeMux()
+	inner.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	outer := http.NewServeMux()
+	outer.Handle("/orders/", auth(inner))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/orders/42", http.NoBody)
+	req.Header.Set("Authorization", "Bearer "+issuer.AccessToken(t, profile, "alice", "read"))
+	w := httptest.NewRecorder()
+	outer.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent || req.Pattern != "/orders/" {
+		t.Fatalf("status = %d, outer pattern = %q", w.Code, req.Pattern)
+	}
+}
+
 func TestMultipartFormReachesServerThroughBearerAndActor(t *testing.T) {
 	issuer := bearertest.NewIssuer(t)
 	profile := identity.Profile{ClientID: "shop", Audience: "orders"}

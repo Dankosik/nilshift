@@ -430,6 +430,7 @@ func TestKnownKindsMatchQueueAndDecoderBeforeDatabaseAccess(t *testing.T) {
 			jobs.RegisterPeriodic[otherArgs](r, "remote", time.Minute)
 		}, true},
 		{"wrong_queue", func(r *jobs.Registry) { jobs.DeclareKind[args](r, "remote") }, false},
+		{"invalid_remote_queue", func(r *jobs.Registry) { jobs.DeclareKind[otherArgs](r, "remote queue") }, false},
 		{"wrong_decoder", func(r *jobs.Registry) { jobs.DeclareKind[alternateArgs](r, "work") }, false},
 		{"alias_collision", func(r *jobs.Registry) { jobs.DeclareKind[argsWithAlias](r, "remote") }, false},
 		{"missing_handler", func(r *jobs.Registry) { jobs.DeclareKind[otherArgs](r, "work") }, false},

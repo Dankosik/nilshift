@@ -75,7 +75,10 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 		return configerr.ErrAssembly
 	}
 	assemble := func(_ context.Context, pool *pgxpool.Pool, _ *proc.Scope) (Launch, error) {
-		return func(ctx context.Context, started func()) error { started(); return run(ctx, pool) }, nil
+		return func(ctx context.Context, started func()) error {
+			started()
+			return run(ctx, pool)
+		}, nil
 	}
 	return RunManaged(ctx, opts, func(context.Context, *proc.Scope) (Assemble, error) {
 		return assemble, nil
@@ -203,6 +206,7 @@ func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) err
 func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepare PrepareBeforePool) (err error) {
 	startup, cancel := StartupContext(ctx)
 	defer cancel()
+	managed := borrowed == nil
 	var p process
 	var run Launch
 	resources, err := proc.Assemble(func(life *proc.Scope) error {
@@ -214,7 +218,7 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 			return configerr.ErrAssembly
 		}
 		pool := borrowed
-		if pool == nil {
+		if managed {
 			if err := p.open(startup, opts); err != nil {
 				return err
 			}
@@ -231,55 +235,53 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 	if err == nil {
 		err = resources.CheckStartupAccess(startup)
 	}
-	if err == nil && borrowed == nil && opts.CheckAccess == nil {
+	if err == nil && managed && opts.CheckAccess == nil {
 		err = p.pool.Ping(startup)
 		if err == nil {
 			err = startup.Err()
 		}
 	}
 	if err != nil {
-		if borrowed != nil {
-			return proc.CheckStartup(startup, err)
+		if managed {
+			return classifyStartupError(ctx, startup, err)
 		}
-		return classifyStartupError(ctx, startup, err)
+		return proc.CheckStartup(startup, err)
 	}
+
 	stop := context.AfterFunc(ctx, resources.Stop)
 	defer stop()
 	err = run(ctx, func() {
 		starting = false
 		cancel()
-		if borrowed == nil {
+		if managed {
 			service.LogRuntime(ctx, "worker")
 		}
 	})
-	if starting {
-		if borrowed == nil && ctx.Err() == nil && startup.Err() == context.DeadlineExceeded {
-			return errors.Join(ErrStartupTimeout, err)
-		}
-		return proc.CheckStartup(startup, err)
+	if !starting {
+		return err
 	}
-	return err
+	if managed && ctx.Err() == nil && startup.Err() == context.DeadlineExceeded {
+		return errors.Join(ErrStartupTimeout, err)
+	}
+	return proc.CheckStartup(startup, err)
 }
 
 func classifyStartupError(parent, startup context.Context, err error) error {
-	timedOut := startup.Err() == context.DeadlineExceeded
 	if parent.Err() != nil {
 		return proc.CheckStartup(parent, err)
 	}
-	if _, joined := errors.AsType[interface {
+	timedOut := startup.Err() == context.DeadlineExceeded
+	_, joined := errors.AsType[interface {
 		error
 		Unwrap() []error
-	}](err); joined {
-		if timedOut {
-			return errors.Join(err, ErrStartupTimeout)
+	}](err)
+	if !joined {
+		if timedOut && errors.Is(err, context.DeadlineExceeded) {
+			return ErrStartupTimeout
 		}
-		return err
-	}
-	if timedOut && errors.Is(err, context.DeadlineExceeded) {
-		return ErrStartupTimeout
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return ErrStartup
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return ErrStartup
+		}
 	}
 	if timedOut {
 		return errors.Join(err, ErrStartupTimeout)

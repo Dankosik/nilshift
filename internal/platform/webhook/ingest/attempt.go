@@ -43,31 +43,23 @@ type Receipt struct {
 	Projection                  []byte
 }
 
-type decisionKind uint8
-
-const (
-	decisionCompleted decisionKind = iota + 1
-	decisionBlocked
-	decisionRetryAfterCommit
-)
-
 type Decision struct {
-	kind      decisionKind
-	code      string
-	reference string
-	retryErr  error
+	outcome       string
+	blockedReason string
+	reference     string
+	retryErr      error
 }
 
 func Completed(code, reference string) Decision {
-	return Decision{kind: decisionCompleted, code: code, reference: reference}
+	return Decision{outcome: code, reference: reference}
 }
 
 func Blocked(reason, reference string) Decision {
-	return Decision{kind: decisionBlocked, code: reason, reference: reference}
+	return Decision{blockedReason: reason, reference: reference}
 }
 
 func RetryAfterCommit(err error) Decision {
-	return Decision{kind: decisionRetryAfterCommit, retryErr: err}
+	return Decision{retryErr: err}
 }
 
 func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args]) (Receipt, error) {
@@ -125,7 +117,7 @@ func RunAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args], a
 		return ErrAttempt
 	}
 	var retryErr error
-	if err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+	err := postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
 		if err := checkAttemptTx(ctx, tx, job); err != nil {
 			return err
 		}
@@ -133,38 +125,33 @@ func RunAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args], a
 		if err != nil {
 			return err
 		}
-		if d.kind == decisionRetryAfterCommit {
-			if d.retryErr == nil {
-				return errInvalidDecision
-			}
-			retryErr = d.retryErr
-			return nil
+		if d.retryErr == nil {
+			return finalizeAttemptTx(ctx, tx, job, d)
 		}
-		return completeAttemptTx(ctx, tx, job, d)
-	}); err != nil {
+		retryErr = d.retryErr
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	return retryErr
 }
 
-func completeAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], d Decision) error {
-	if d.code == "" {
-		return errInvalidDecision
-	}
-	var outcome, blockedReason string
-	switch d.kind {
-	case decisionCompleted:
-		outcome = d.code
-	case decisionBlocked:
-		blockedReason = d.code
+func finalizeAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args], d Decision) error {
+	var state string
+	switch {
+	case d.outcome != "":
+		state = "completed"
+	case d.blockedReason != "":
+		state = "blocked"
 	default:
 		return errInvalidDecision
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.webhook_events SET
-        state=CASE WHEN $2='' THEN 'blocked' ELSE 'completed' END,
-        outcome=nullif($2,''),blocked_reason=nullif($3,''),reference=nullif($4,''),
-        completed_at=CASE WHEN $2<>'' THEN clock_timestamp() END
-        WHERE id=$1 AND state='pending' AND river_job_id=$5`, job.Args.ReceiptID, outcome, blockedReason, d.reference, job.ID)
+        state=$3, outcome=nullif($4,''), blocked_reason=nullif($5,''), reference=nullif($6,''),
+        completed_at=CASE WHEN $3='completed' THEN clock_timestamp() END
+        WHERE id=$1 AND river_job_id=$2 AND state='pending'`,
+		job.Args.ReceiptID, job.ID, state, d.outcome, d.blockedReason, d.reference)
 	if err != nil {
 		return err
 	}

@@ -267,17 +267,14 @@ func (t *Trust) snapshot(ctx context.Context) keySnapshot {
 	if err := ctx.Err(); err != nil {
 		return keySnapshot{refreshErr: err}
 	}
-	keys := t.keys
+	snap := keySnapshot{keys: t.keys, refreshErr: t.refreshErr}
 	if !now.Before(t.validUntil) {
-		keys = nil
+		snap.keys = nil
 	}
-	if t.refreshErr != nil {
-		return keySnapshot{keys: keys, refreshErr: t.refreshErr}
+	if len(snap.keys) == 0 && snap.refreshErr == nil {
+		snap.refreshErr = ErrUnavailable
 	}
-	if len(keys) == 0 {
-		return keySnapshot{keys: keys, refreshErr: ErrUnavailable}
-	}
-	return keySnapshot{keys: keys}
+	return snap
 }
 
 func (t *Trust) refresh(ep Endpoints) {
