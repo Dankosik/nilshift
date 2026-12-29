@@ -30,12 +30,20 @@ func CleanText(s string) bool {
 	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
+func CleanToken(s string) bool {
+	return s != "" && CleanText(s) && !strings.ContainsFunc(s, unicode.IsSpace)
+}
+
+func CleanTrimmed(s string) bool {
+	return s != "" && strings.TrimSpace(s) == s && CleanText(s)
+}
+
 func CleanBounded(s string, maxLen int) bool {
-	return s != "" && len(s) <= maxLen && strings.TrimSpace(s) == s && CleanText(s)
+	return len(s) <= maxLen && CleanTrimmed(s)
 }
 
 func ValidBareEmail(addr string) bool {
-	if addr == "" || strings.TrimSpace(addr) != addr || !CleanText(addr) {
+	if !CleanTrimmed(addr) {
 		return false
 	}
 	parsed, err := mail.ParseAddress(addr)

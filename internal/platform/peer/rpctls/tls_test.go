@@ -25,7 +25,7 @@ func standardPKI(t *testing.T, now time.Time) string {
 	return peertest.WritePKI(t, now,
 		peertest.CertSpec{Name: "server", SANs: []string{"server.test"}, EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}},
 		peertest.CertSpec{Name: "quotes.test", SANs: []string{"quotes.test"}, EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
-		peertest.CertSpec{Name: "legacy", EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
+		peertest.CertSpec{Name: "legacy", EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}},
 		peertest.CertSpec{Name: "ca-nosign", IsCA: true, KeyUsage: x509.KeyUsageDigitalSignature},
 	)
 }

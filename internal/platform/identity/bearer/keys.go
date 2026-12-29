@@ -19,6 +19,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const (
@@ -107,7 +108,7 @@ func parseJWKS(body []byte, allowed []jose.SignatureAlgorithm) (map[string]jose.
 			meta.ALG = string(allowed[0])
 		}
 		if meta.X5U != "" || (meta.USE != "" && meta.USE != "sig") ||
-			!slices.Contains(allowed, jose.SignatureAlgorithm(meta.ALG)) || !validName(meta.KID) ||
+			!slices.Contains(allowed, jose.SignatureAlgorithm(meta.ALG)) || !strict.CleanTrimmed(meta.KID) ||
 			(meta.KeyOps != nil && !slices.Equal(meta.KeyOps, []string{"verify"})) {
 			continue
 		}
@@ -186,7 +187,7 @@ func (t *Trust) verifyJWS(ctx context.Context, raw, wantType string) ([]byte, er
 }
 
 func validJWSHeader(hdr jose.Header, wantType string) bool {
-	if !validName(hdr.KeyID) || hdr.JSONWebKey != nil {
+	if !strict.CleanTrimmed(hdr.KeyID) || hdr.JSONWebKey != nil {
 		return false
 	}
 	for _, forbidden := range []jose.HeaderKey{"jku", "x5u", "crit", "b64"} {

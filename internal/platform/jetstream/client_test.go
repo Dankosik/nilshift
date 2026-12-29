@@ -79,6 +79,8 @@ func TestConfigRequiresOneTLSAuthorityAndRoleInbox(t *testing.T) {
 func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 	ca, cert, key := writeTestCertFiles(t)
 	_, _, otherKey := writeTestCertFiles(t)
+	_, expired, expiredKey := writeClientFiles(t, time.Now().Add(-time.Second), x509.ExtKeyUsageClientAuth)
+	_, server, serverKey := writeClientFiles(t, time.Now().Add(time.Hour), x509.ExtKeyUsageServerAuth)
 	oversized := func(src string) string {
 		t.Helper()
 		pemBytes, err := os.ReadFile(src)
@@ -102,6 +104,8 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 		{"malformed_roots", bad, cert, key, "CAFile", "invalid"},
 		{"malformed_certificate", ca, bad, key, "CertFile/KeyFile", "invalid"},
 		{"mismatched_key", ca, cert, otherKey, "CertFile/KeyFile", "invalid"},
+		{"expired", ca, expired, expiredKey, "CertFile", "invalid"},
+		{"server_only", ca, server, serverKey, "CertFile", "invalid"},
 		{"oversized_roots", oversized(ca), cert, key, "CAFile", "too_large"},
 		{"oversized_certificate", ca, oversized(cert), key, "CertFile", "too_large"},
 		{"oversized_key", ca, cert, oversized(key), "KeyFile", "too_large"},
@@ -118,7 +122,11 @@ func TestOpenRejectsInvalidLocalTrustBeforeDial(t *testing.T) {
 				t.Errorf("lost size cause: %v", err)
 			}
 			d, ok := configerr.Details(err)
-			if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field != tc.field || d.Reason != tc.reason || err.Error() != d.String() {
+			want := d.String()
+			if tc.name == "server_only" {
+				want = "invalid certificate key usage: " + want
+			}
+			if !errors.Is(err, ErrConfig) || !ok || d.Component != "jetstream" || d.Field != tc.field || d.Reason != tc.reason || err.Error() != want {
 				t.Fatalf("local TLS error = %v, want jetstream_config", err)
 			}
 		})
@@ -334,13 +342,19 @@ func TestBindValidation(t *testing.T) {
 
 func writeTestCertFiles(t *testing.T) (caFile, certFile, keyFile string) {
 	t.Helper()
+	return writeClientFiles(t, time.Now().Add(time.Hour), x509.ExtKeyUsageClientAuth)
+}
+
+func writeClientFiles(t *testing.T, expiry time.Time, usage x509.ExtKeyUsage) (caFile, certFile, keyFile string) {
+	t.Helper()
 	dir := t.TempDir()
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "test-client"},
 		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              now.Add(time.Hour),
+		NotAfter:              expiry,
+		ExtKeyUsage:           []x509.ExtKeyUsage{usage},
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 		IsCA:                  true,
 		BasicConstraintsValid: true,

@@ -18,6 +18,7 @@ import (
 	"example.com/backend/internal/platform/endpoint"
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/service/configerr"
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const (
@@ -108,7 +109,7 @@ func New(cfg Config, trust *identity.Trust, pool *pgxpool.Pool, accounts Account
 
 func (cfg Config) Validate() error {
 	switch {
-	case !identity.ValidStrictName(cfg.ClientID):
+	case !strict.CleanToken(cfg.ClientID):
 		return fmt.Errorf("browser auth requires a non-empty ClientID without whitespace or control characters: %w", identity.ErrConfig.Field("ClientID", configerr.Invalid))
 	case !validOrigin(cfg.Origin):
 		return fmt.Errorf("browser auth requires a canonical HTTPS Origin: %w", identity.ErrConfig.Field("Origin", configerr.Invalid))

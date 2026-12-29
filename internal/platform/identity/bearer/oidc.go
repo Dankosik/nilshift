@@ -8,6 +8,8 @@ import (
 	"log/slog"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+
+	"example.com/backend/internal/platform/service/strict"
 )
 
 const backchannelLogoutEvent = "http://schemas.openid.net/event/backchannel-logout"
@@ -38,7 +40,7 @@ func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (
 	if !t.initialized() {
 		return Principal{}, ErrUnavailable
 	}
-	if !ValidStrictName(want.ClientID) || want.Nonce == "" {
+	if !strict.CleanToken(want.ClientID) || want.Nonce == "" {
 		return Principal{}, ErrInvalid
 	}
 	claims, err := t.verifyOIDC(ctx, raw, loginJWTType, want.ClientID)
@@ -47,7 +49,7 @@ func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (
 	}
 	sub, sid := stringClaim(claims.Subject), stringClaim(claims.SessionID)
 	nonce := stringClaim(claims.Nonce)
-	if !ValidStrictName(sub) || !ValidStrictName(sid) ||
+	if !strict.CleanToken(sub) || !strict.CleanToken(sid) ||
 		subtle.ConstantTimeCompare([]byte(nonce), []byte(want.Nonce)) != 1 {
 		return Principal{}, ErrInvalid
 	}
@@ -69,7 +71,7 @@ func (t *Trust) VerifyLogout(ctx context.Context, raw, clientID string) (Princip
 	if !t.initialized() {
 		return Principal{}, ErrUnavailable
 	}
-	if !ValidStrictName(clientID) {
+	if !strict.CleanToken(clientID) {
 		return Principal{}, ErrInvalid
 	}
 	claims, err := t.verifyOIDC(ctx, raw, logoutJWTType, clientID)
@@ -80,10 +82,10 @@ func (t *Trust) VerifyLogout(ctx context.Context, raw, clientID string) (Princip
 		return Principal{}, ErrInvalid
 	}
 	sub, sid := stringClaim(claims.Subject), stringClaim(claims.SessionID)
-	if !ValidStrictName(stringClaim(claims.TokenID)) || !ValidStrictName(sid) {
+	if !strict.CleanToken(stringClaim(claims.TokenID)) || !strict.CleanToken(sid) {
 		return Principal{}, ErrInvalid
 	}
-	if claims.Subject != nil && !ValidStrictName(sub) {
+	if claims.Subject != nil && !strict.CleanToken(sub) {
 		return Principal{}, ErrInvalid
 	}
 	var events map[string]jsontext.Value
