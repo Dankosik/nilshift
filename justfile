@@ -116,7 +116,7 @@ test-keycloak:
 audit:
     go tool -modfile=dev/tools/go.mod govulncheck -tags=integration,keycloak,typescript ./...
     go -C dev/tools list tool | xargs go -C dev/tools tool govulncheck
-    osv-scanner scan source -r .
+    bash dev/audit-osv.sh
 
 [parallel]
 check: test lint _build
