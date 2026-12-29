@@ -41,7 +41,7 @@ func (w *Worker) CheckPermissions(ctx context.Context) error {
 	if w == nil || w.Pool == nil {
 		return jobs.ErrAccess
 	}
-	return jobs.CheckAccess(ctx, w.Pool, `SELECT has_column_privilege('app.order_draft', 'tenant_id', 'SELECT')
+	err := jobs.CheckAccess(ctx, w.Pool, `SELECT has_column_privilege('app.order_draft', 'tenant_id', 'SELECT')
 		AND has_column_privilege('app.order_draft', 'draft_id', 'SELECT')
 		AND has_column_privilege('app.order_draft', 'status', 'SELECT')
 		AND has_column_privilege('app.order_draft', 'revision', 'SELECT')
@@ -49,6 +49,7 @@ func (w *Worker) CheckPermissions(ctx context.Context) error {
 		AND has_column_privilege('app.order_draft', 'status', 'UPDATE')
 		AND has_column_privilege('app.order_draft', 'revision', 'UPDATE')
 		AND `+enqueue.InsertAccess)
+	return jobs.RequiredAccessError(err)
 }
 
 func (w *Worker) Work(ctx context.Context, job *river.Job[expiry.DraftExpiryCheck]) error {

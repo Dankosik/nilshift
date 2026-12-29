@@ -48,7 +48,7 @@ func Settlement(ctx context.Context, pool *pgxpool.Pool, accountID string, plan 
 		return nil
 	}
 	if err := access(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, jobs.RequiredAccessError(err)
 	}
 	r.Require(access)
 	settle, err := plan.Recorder()
