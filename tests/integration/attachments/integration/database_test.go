@@ -78,7 +78,7 @@ func TestAttachments(t *testing.T) {
 			tc.run(t)
 		})
 	}
-	t.Run("attachment_restore", func(t *testing.T) { testAttachmentRestore(t, bucket) })
+	t.Run("attachment_restore", func(t *testing.T) { testAttachmentRestore(t, db, bucket) })
 	t.Run("upgrade_objects", func(t *testing.T) { testUpgradeObjects(t, bucket) })
 }
 
