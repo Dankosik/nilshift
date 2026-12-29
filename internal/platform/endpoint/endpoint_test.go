@@ -18,6 +18,7 @@ func TestTarget(t *testing.T) {
 		{"db:443", "db", 443},
 		{"db:65535", "db", 65535},
 		{"postgres:5432", "postgres", 5432},
+		{"42.internal:8443", "42.internal", 8443},
 		{"peer-2.internal:8443", "peer-2.internal", 8443},
 	} {
 		host, port, err := Target(tc.address)
