@@ -55,7 +55,7 @@ type Registry struct {
 	periodic     []*river.PeriodicJob
 	queues       map[string]river.QueueConfig
 	kinds        map[string]binding
-	checks       []func() error
+	checks       []func(context.Context) error
 	invalid      error
 	budgetSet    bool
 	drainReserve time.Duration
@@ -94,12 +94,13 @@ func RegisterPeriodic[T river.JobArgs](r *Registry, queue string, every time.Dur
 			}},
 		}
 	}
-	r.checks = append(r.checks, func() error {
+	r.checks = append(r.checks, func(ctx context.Context) error {
 		local, known := r.kinds[args.Kind()]
 		if !known || queue == "" || every < time.Second || local.decoder != reflect.TypeFor[T]() || local.queue != queue {
 			return registryError("invalid_periodic_binding")
 		}
-		return validatePeriodicInsert(construct())
+		jobArgs, opts := construct()
+		return validatePeriodicInsert(ctx, jobArgs, opts)
 	})
 	job := river.NewPeriodicJob(river.PeriodicInterval(every), construct, &river.PeriodicJobOpts{ID: args.Kind(), RunOnStart: true})
 	r.periodic = append(r.periodic, job)

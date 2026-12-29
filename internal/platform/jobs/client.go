@@ -137,11 +137,11 @@ func (r *Registry) checkJobBindings(ctx context.Context, pool *pgxpool.Pool) err
 }
 
 func (r *Registry) Validate() error {
-	_, err := r.newProcess(new(pgxpool.Pool))
+	_, err := r.newProcess(context.Background(), new(pgxpool.Pool))
 	return err
 }
 
-func validatePeriodicInsert(args river.JobArgs, opts *river.InsertOpts) error {
+func validatePeriodicInsert(ctx context.Context, args river.JobArgs, opts *river.InsertOpts) error {
 	validated := errors.New("stop before insert")
 	stop := river.HookInsertBeginFunc(func(_ context.Context, job *rivertype.JobInsertParams) error {
 		if job.MaxAttempts < 1 || job.MaxAttempts > math.MaxInt16 {
@@ -155,13 +155,13 @@ func validatePeriodicInsert(args river.JobArgs, opts *river.InsertOpts) error {
 	if err != nil {
 		return registryError("invalid_river_config")
 	}
-	if _, err := client.InsertTx(context.Background(), nil, args, opts); !errors.Is(err, validated) {
+	if _, err := client.InsertTx(ctx, nil, args, opts); !errors.Is(err, validated) {
 		return registryError("invalid_periodic_options")
 	}
 	return nil
 }
 
-func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
+func (r *Registry) newProcess(ctx context.Context, pool *pgxpool.Pool) (*riverProcess, error) {
 	if r == nil || pool == nil {
 		return nil, ErrRegistry
 	}
@@ -186,7 +186,7 @@ func (r *Registry) newProcess(pool *pgxpool.Pool) (*riverProcess, error) {
 		}
 	}
 	for _, check := range r.checks {
-		if err := check(); err != nil {
+		if err := check(ctx); err != nil {
 			return nil, err
 		}
 	}
