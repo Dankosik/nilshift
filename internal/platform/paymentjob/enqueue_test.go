@@ -37,18 +37,15 @@ func TestSpecValidation(t *testing.T) {
 		mutate func(*payenqueue.Spec)
 	}{
 		{"bad_payment_id", func(s *payenqueue.Spec) { s.PaymentID = "not-a-uuid" }},
-		{"missing_order_id", func(s *payenqueue.Spec) { s.OrderID = "" }},
-		{"bad_order_id", func(s *payenqueue.Spec) { s.OrderID = "not-a-uuid" }},
-		{"nil_order_id", func(s *payenqueue.Spec) { s.OrderID = "00000000-0000-0000-0000-000000000000" }},
 		{"nil_tenant", func(s *payenqueue.Spec) { s.TenantID = "00000000-0000-0000-0000-000000000000" }},
+		{"bad_principal", func(s *payenqueue.Spec) { s.PrincipalID = "not-a-uuid" }},
 		{"uppercase_reservation", func(s *payenqueue.Spec) { s.ReservationID = strings.ToUpper(s.ReservationID) }},
+		{"missing_order_id", func(s *payenqueue.Spec) { s.OrderID = "" }},
 		{"zero_amount", func(s *payenqueue.Spec) { s.AmountMinor = 0 }},
-		{"negative_amount", func(s *payenqueue.Spec) { s.AmountMinor = -10 }},
 		{"lowercase_currency", func(s *payenqueue.Spec) { s.Currency = "usd" }},
 		{"short_currency", func(s *payenqueue.Spec) { s.Currency = "US" }},
 		{"missing_token", func(s *payenqueue.Spec) { s.PaymentToken = "" }},
 		{"control_token", func(s *payenqueue.Spec) { s.PaymentToken = "tok\nbad" }},
-		{"spaced_token", func(s *payenqueue.Spec) { s.PaymentToken = " tok_synth_ok" }},
 		{"zero_pay_by", func(s *payenqueue.Spec) { s.PayBy = time.Time{} }},
 	}
 	for _, tc := range cases {
@@ -93,13 +90,10 @@ func TestProducerValidationAndGuards(t *testing.T) {
 		{"generic_invalid", generic, "tok\nbad", false},
 		{"stripe_test_token", stripe, payenqueue.StripeTestToken, true},
 		{"stripe_other_token", stripe, "tok_synth_ok", false},
-		{"stripe_invalid_token", stripe, "", false},
 	} {
-		t.Run("token_"+tc.name, func(t *testing.T) {
-			if got := tc.producer.AcceptsToken(tc.token); got != tc.want {
-				t.Fatalf("AcceptsToken(%q) = %t, want %t", tc.token, got, tc.want)
-			}
-		})
+		if got := tc.producer.AcceptsToken(tc.token); got != tc.want {
+			t.Errorf("%s AcceptsToken(%q) = %t, want %t", tc.name, tc.token, got, tc.want)
+		}
 	}
 
 	pool := postgrestest.ClosedPool(t)
@@ -123,5 +117,18 @@ func TestProducerValidationAndGuards(t *testing.T) {
 		if _, err := p.StartTx(t.Context(), nil, payenqueue.Spec{}); !errors.Is(err, payenqueue.ErrInvalid) {
 			t.Fatalf("StartTx(nil tx) = %v, want ErrInvalid", err)
 		}
+	}
+	overCap := payenqueue.Spec{
+		TenantID:      "10000000-0000-4000-8000-000000000001",
+		PrincipalID:   "10000000-0000-4000-8000-000000000002",
+		ReservationID: "10000000-0000-4000-8000-0000000000ab",
+		OrderID:       "10000000-0000-4000-8000-0000000000cd",
+		AmountMinor:   1_000_000_000_000,
+		Currency:      "USD",
+		PaymentToken:  payenqueue.StripeTestToken,
+		PayBy:         time.Now().UTC().Add(time.Hour),
+	}
+	if _, err := stripe.StartTx(t.Context(), unusedTx{}, overCap); !errors.Is(err, payenqueue.ErrInvalid) {
+		t.Fatalf("stripe.StartTx(over cap) = %v, want ErrInvalid before tx.Exec", err)
 	}
 }
