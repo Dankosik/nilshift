@@ -3,6 +3,8 @@ package inboxmail_test
 import (
 	"errors"
 	"testing"
+	"time"
+	"uuid"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,7 +19,7 @@ type stubTx struct{ pgx.Tx }
 
 func TestSubscriptionRequiresDecoderAndIntent(t *testing.T) {
 	decode := func(event.Message) (event.Identity, string, error) {
-		return event.Identity{}, "", event.ErrInvalid
+		return event.Identity{}, "", event.ErrUnsupported
 	}
 	spec := func(string) mailenqueue.Spec { return mailenqueue.Spec{} }
 	for _, consumer := range []string{"", " ", "receipts "} {
@@ -45,7 +47,16 @@ func TestSubscriptionRequiresDecoderAndIntent(t *testing.T) {
 		t.Fatalf("mismatched consumer match returned %v", err)
 	}
 	if _, err := d.Match(t.Context(), stubTx{}, inbox.Delivery{LogicalConsumer: "receipts"}); !errors.Is(err, event.ErrInvalid) {
-		t.Fatalf("valid match assembly returned %v, want ErrInvalid", err)
+		t.Fatalf("missing envelope returned %v, want ErrInvalid", err)
+	}
+	msg, err := event.Subject("parcels.issued.v2").Encode(uuid.NewV7().String(), event.Occurrence{
+		Entity: "parcel-1", OccurredAt: time.Now(),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := d.Match(t.Context(), stubTx{}, inbox.Delivery{LogicalConsumer: "receipts", Message: msg}); found || !errors.Is(err, event.ErrUnsupported) {
+		t.Fatalf("unsupported event: found=%t err=%v", found, err)
 	}
 	sub := inboxmail.Subscriber("mail", "mail-subscriber", "PARCELS", "parcels.issued.v1", func() (inboxmail.Delivery, error) {
 		return inboxmail.New("receipts", decode, spec)

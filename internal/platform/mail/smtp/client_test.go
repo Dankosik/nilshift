@@ -51,6 +51,13 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 	if _, err := smtp.New(boundary); err != nil {
 		t.Fatalf("sender with a 256-byte queue Message-ID rejected: %v", err)
 	}
+	for _, port := range []int{0, 65535} {
+		relay := valid
+		relay.Port = port
+		if _, err := smtp.New(relay); err != nil {
+			t.Errorf("New with port %d: %v", port, err)
+		}
+	}
 	for _, host := range []string{"unix-relay.internal", "2001:db8::1"} {
 		relay := valid
 		relay.Host = host
@@ -78,7 +85,8 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		{"embedded_port", "Host", func(c *smtp.Config) { c.Host = "smtp.example.test:587" }},
 		{"control_in_host", "Host", func(c *smtp.Config) { c.Host = "smtp\x00.test" }},
 		{"unix_socket_rejected", "Host", func(c *smtp.Config) { c.Host = "unix:///tmp/mail.sock" }},
-		{"port_out_of_range", "Port", func(c *smtp.Config) { c.Port = 70000 }},
+		{"negative_port", "Port", func(c *smtp.Config) { c.Port = -1 }},
+		{"port_out_of_range", "Port", func(c *smtp.Config) { c.Port = 65536 }},
 		{"username_without_password", "PasswordFile", func(c *smtp.Config) { c.PasswordFile = "" }},
 		{"password_without_username", "Username", func(c *smtp.Config) { c.Username = "" }},
 		{"invalid_from", "From", func(c *smtp.Config) { c.From = "not-valid" }},
