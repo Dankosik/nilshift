@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 
 	"example.com/backend/internal/platform/exportjob"
 	"example.com/backend/internal/platform/exportworker"
@@ -21,13 +22,20 @@ type otherArgs struct{}
 
 func (otherArgs) Kind() string { return "other_work" }
 
-func validProfile() exportjob.Profile[string] {
-	return exportjob.Profile[string]{
-		Queue:          "statements",
-		IntentVersion:  1,
-		MaxResultBytes: 1024,
-		ResultTTL:      time.Hour,
-		Validate:       func(s string) bool { return s != "" },
+func testWorkers(t *testing.T) exportworker.Workers[string] {
+	t.Helper()
+	return exportworker.Workers[string]{
+		Pool: postgrestest.ClosedPool(t),
+		Profile: exportjob.Profile[string]{
+			Queue: "statements", IntentVersion: 1, MaxResultBytes: 1024, ResultTTL: time.Hour,
+			Validate: func(s string) bool { return s != "" },
+		},
+		Snapshot: func(context.Context, exportjob.Actor, string, io.Writer) (time.Time, error) {
+			return time.Now(), nil
+		},
+		LockPermission: func(context.Context, pgx.Tx, exportjob.Actor, string) (bool, error) {
+			return true, nil
+		},
 	}
 }
 
@@ -40,20 +48,8 @@ func assertRegistryPassed(t *testing.T, err error) {
 }
 
 func TestWorkersRegisterAndMaintain(t *testing.T) {
-	pool := postgrestest.ClosedPool(t)
-	profile := validProfile()
-	snapshot := func(context.Context, exportjob.Actor, string, io.Writer) (time.Time, error) {
-		return time.Now(), nil
-	}
-	allow := func(context.Context, pgx.Tx, exportjob.Actor, string) (bool, error) {
-		return true, nil
-	}
-	base := exportworker.Workers[string]{
-		Pool:           pool,
-		Profile:        profile,
-		Snapshot:       snapshot,
-		LockPermission: allow,
-	}
+	base := testWorkers(t)
+	pool, profile := base.Pool, base.Profile
 
 	if err := base.Register(nil); !errors.Is(err, jobs.ErrRegistry) {
 		t.Fatalf("nil registry = %v, want %v", err, jobs.ErrRegistry)
@@ -114,13 +110,16 @@ func TestWorkersRegisterAndMaintain(t *testing.T) {
 	})
 
 	t.Run("maintain_on_other_leader", func(t *testing.T) {
-		other := jobs.NewRegistry()
-		jobs.Register(other, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
+		newLeader := func() *jobs.Registry {
+			r := jobs.NewRegistry()
+			jobs.Register(r, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
+			return r
+		}
+		other := newLeader()
 		exportworker.Workers[string]{Profile: profile}.Maintain(other)
 		assertRegistryPassed(t, jobs.Run(t.Context(), pool, other))
 
-		malformed := jobs.NewRegistry()
-		jobs.Register(malformed, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
+		malformed := newLeader()
 		badQueue := profile
 		badQueue.Queue = "reports.daily"
 		exportworker.Workers[string]{Profile: badQueue}.Maintain(malformed)
@@ -128,60 +127,42 @@ func TestWorkersRegisterAndMaintain(t *testing.T) {
 			t.Fatalf("malformed maintenance queue: %v", err)
 		}
 
-		wrongGen := jobs.NewRegistry()
-		jobs.Register(wrongGen, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
+		wrongGen := newLeader()
 		jobs.DeclareKind[exportjob.GenerateArgs](wrongGen, "other_queue")
 		exportworker.Workers[string]{Profile: profile}.Maintain(wrongGen)
 		if err := jobs.Run(t.Context(), pool, wrongGen); !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("conflicting GenerateArgs queue = %v, want %v", err, jobs.ErrRegistry)
 		}
 
-		wrongRec := jobs.NewRegistry()
-		jobs.Register(wrongRec, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
+		wrongRec := newLeader()
 		jobs.DeclareKind[exportjob.ReconcileArgs](wrongRec, "other_queue")
 		exportworker.Workers[string]{Profile: profile}.Maintain(wrongRec)
 		if err := jobs.Run(t.Context(), pool, wrongRec); !errors.Is(err, jobs.ErrRegistry) {
 			t.Fatalf("conflicting ReconcileArgs queue = %v, want %v", err, jobs.ErrRegistry)
 		}
 
-		badEvery := jobs.NewRegistry()
-		jobs.Register(badEvery, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
-		exportworker.Workers[string]{Profile: profile, Every: 500 * time.Millisecond}.Maintain(badEvery)
-		if err := jobs.Run(t.Context(), pool, badEvery); !errors.Is(err, jobs.ErrRegistry) {
-			t.Fatalf("subsecond Maintain = %v, want %v", err, jobs.ErrRegistry)
-		}
-
-		emptyQueue := jobs.NewRegistry()
-		jobs.Register(emptyQueue, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
-		exportworker.Workers[string]{}.Maintain(emptyQueue)
-		if err := jobs.Run(t.Context(), pool, emptyQueue); !errors.Is(err, jobs.ErrRegistry) {
-			t.Fatalf("empty queue Maintain = %v, want %v", err, jobs.ErrRegistry)
-		}
-
-		negativeEvery := jobs.NewRegistry()
-		jobs.Register(negativeEvery, "other", 1, river.WorkFunc(func(context.Context, *river.Job[otherArgs]) error { return nil }))
-		exportworker.Workers[string]{Profile: profile, Every: -time.Second}.Maintain(negativeEvery)
-		if err := jobs.Run(t.Context(), pool, negativeEvery); !errors.Is(err, jobs.ErrRegistry) {
-			t.Fatalf("negative Maintain = %v, want %v", err, jobs.ErrRegistry)
+		for _, tc := range []struct {
+			name string
+			w    exportworker.Workers[string]
+		}{
+			{"subsecond_interval", exportworker.Workers[string]{Profile: profile, Every: 500 * time.Millisecond}},
+			{"empty_queue", exportworker.Workers[string]{}},
+			{"negative_interval", exportworker.Workers[string]{Profile: profile, Every: -time.Second}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := newLeader()
+				tc.w.Maintain(r)
+				if err := jobs.Run(t.Context(), pool, r); !errors.Is(err, jobs.ErrRegistry) {
+					t.Fatalf("Maintain = %v, want %v", err, jobs.ErrRegistry)
+				}
+			})
 		}
 	})
 }
 
 func TestWorkersFailClosedOnInvalidConfig(t *testing.T) {
-	pool := postgrestest.ClosedPool(t)
-	profile := validProfile()
-	snapshot := func(context.Context, exportjob.Actor, string, io.Writer) (time.Time, error) {
-		return time.Now(), nil
-	}
-	allow := func(context.Context, pgx.Tx, exportjob.Actor, string) (bool, error) {
-		return true, nil
-	}
-	valid := exportworker.Workers[string]{
-		Pool:           pool,
-		Profile:        profile,
-		Snapshot:       snapshot,
-		LockPermission: allow,
-	}
+	valid := testWorkers(t)
+	pool, profile := valid.Pool, valid.Profile
 
 	for _, tc := range []struct {
 		name string
@@ -198,21 +179,27 @@ func TestWorkersFailClosedOnInvalidConfig(t *testing.T) {
 		})
 	}
 
-	job := &river.Job[exportjob.GenerateArgs]{Args: exportjob.GenerateArgs{ExportID: "019a0000-0000-7000-8000-000000000001"}}
+	job := &river.Job[exportjob.GenerateArgs]{
+		JobRow: &rivertype.JobRow{ID: 1, Queue: profile.Queue, Attempt: 1, State: rivertype.JobStateRunning},
+		Args:   exportjob.GenerateArgs{ExportID: "019a0000-0000-7000-8000-000000000001"},
+	}
 	target := exportworker.ExhaustedAttempt{
 		Owner:    exportjob.Actor{TenantID: "019a0000-0000-7000-8000-000000000002", UserID: "019a0000-0000-7000-8000-000000000003"},
-		ExportID: job.Args.ExportID, JobID: 1, Attempt: 1,
+		ExportID: job.Args.ExportID, JobID: job.ID, Attempt: job.Attempt,
 	}
 	if err := valid.RetryExhausted(t.Context(), target, nil); !errors.Is(err, postgres.ErrTarget) {
 		t.Fatalf("missing snapshot approval: %v", err)
 	}
 	approve := func(context.Context, pgx.Tx, string) error { return nil }
 	for _, incomplete := range []exportworker.ExhaustedAttempt{
+		{Owner: exportjob.Actor{UserID: target.Owner.UserID}, ExportID: target.ExportID, JobID: target.JobID, Attempt: target.Attempt},
+		{Owner: exportjob.Actor{TenantID: target.Owner.TenantID}, ExportID: target.ExportID, JobID: target.JobID, Attempt: target.Attempt},
+		{Owner: target.Owner, JobID: target.JobID, Attempt: target.Attempt},
 		{Owner: target.Owner, ExportID: target.ExportID, JobID: target.JobID},
 		{Owner: target.Owner, ExportID: target.ExportID, Attempt: target.Attempt},
 	} {
 		if err := valid.RetryExhausted(t.Context(), incomplete, approve); !errors.Is(err, postgres.ErrTarget) {
-			t.Fatalf("missing job or attempt: %v", err)
+			t.Fatalf("incomplete retry target %+v: %v", incomplete, err)
 		}
 	}
 	noAccess := valid
@@ -225,12 +212,12 @@ func TestWorkersFailClosedOnInvalidConfig(t *testing.T) {
 		w    exportworker.Workers[string]
 		job  *river.Job[exportjob.GenerateArgs]
 	}{
-		{"nil_pool", exportworker.Workers[string]{Profile: profile, Snapshot: snapshot, LockPermission: allow}, job},
-		{"missing_profile", exportworker.Workers[string]{Pool: pool, Snapshot: snapshot, LockPermission: allow}, job},
-		{"nil_snapshot", exportworker.Workers[string]{Pool: pool, Profile: profile, LockPermission: allow}, job},
-		{"nil_lock_permission", exportworker.Workers[string]{Pool: pool, Profile: profile, Snapshot: snapshot}, job},
+		{"nil_pool", exportworker.Workers[string]{Profile: profile, Snapshot: valid.Snapshot, LockPermission: valid.LockPermission}, job},
+		{"missing_profile", exportworker.Workers[string]{Pool: pool, Snapshot: valid.Snapshot, LockPermission: valid.LockPermission}, job},
+		{"nil_snapshot", exportworker.Workers[string]{Pool: pool, Profile: profile, LockPermission: valid.LockPermission}, job},
+		{"nil_lock_permission", noAccess, job},
 		{"nil_job", valid, nil},
-		{"nil_job_row", valid, job},
+		{"nil_job_row", valid, &river.Job[exportjob.GenerateArgs]{Args: job.Args}},
 	} {
 		t.Run("generate_"+tc.name, func(t *testing.T) {
 			if err := tc.w.Generate(t.Context(), tc.job); !errors.Is(err, postgres.ErrTarget) {
