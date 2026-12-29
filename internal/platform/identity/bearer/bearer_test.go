@@ -596,7 +596,7 @@ func TestBearerTelemetry(t *testing.T) {
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	api.server.Config.Handler.ServeHTTP(w, r)
-	if w.Code != http.StatusInternalServerError || strings.Contains(logs.String(), `"msg":"bearer authentication"`) {
+	if w.Code != 499 || strings.Contains(logs.String(), `"msg":"bearer authentication"`) {
 		t.Fatalf("canceled request produced status %d and logs %s", w.Code, logs.String())
 	}
 }
