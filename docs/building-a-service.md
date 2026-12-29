@@ -320,7 +320,7 @@ Share one budget across startup and execution. Leave work time after commit, res
 | Database time, locks or authorization before intent decoding | Use the explicit receipt command. Prepare the candidate without effects and control the order of replay checks |
 | Remote read for new decisions | Authorize stored results first. Release connection before calling, reserve persistence time and arbitrate locally |
 
-The JSON codec in `idempotency` only encodes and decodes receipts. The runners in `idempotency/command` own lookup and transaction control. On success return the runner's result, which may replace the candidate. On error the result is zero and the outcome is empty. Check the error for an unknown outcome before handling timeouts.
+The JSON codec in `idempotency` only encodes and decodes receipts. Compare the typed method and the explicit function with `go doc -all ./internal/platform/idempotency/command`. Both own lookup and transaction control. On success return the runner's result, which may replace the candidate. On error the result is zero and the outcome is empty. Check the error for an unknown outcome before handling timeouts.
 
 Scope keys by tenant, caller and operation. Standard receipt commands require canonical lowercase, nonzero UUIDs for the tenant, caller and key. Define intent fields, equality, success status and format versions together for [readability across releases](architecture/conditional-editing.md#retention-and-release). Share status with the HTTP writer. Use value equality only for canonical fields. Exclude rollout settings.
 
@@ -407,11 +407,11 @@ go test -tags=integration -race -count=1 -run '^TestMuseumUpgrade$' -v ./tests/a
 
 Reuse mail, export, webhook or publication workflows where appropriate. Otherwise use delayed jobs for deadlines or periodic scans for maintenance. Record periods owed and completed when missed ticks matter.
 
-Attach the producer at startup, record the obligation in the business transaction and execute it in a worker. Verify the writing role against the migration. For example, the standard export schema lets the application create runs. A payment worker cannot create one in its settlement transaction. Opening an application connection there would lose atomicity.
+Verify the writing role against the migration. For example, the standard export schema lets the application create runs. A payment worker cannot create one in its settlement transaction. Opening an application connection there would lose atomicity.
 
 1. Set stable River kind and queue defaults available on zero-value arguments. Reuse for registration, scheduling and selective cleanup. Pass profile-selected queues consistently.
 2. Migrate queue and grant producer access. Attach producer to process and writing pool for startup and readiness checks including product grants. Check enqueue rights only on new writes if replay must survive their loss.
-3. Insert request-specific fields such as due time in the business transaction. Propagate errors. Schedule each renewal with reservation revision. For short writes register transactional revision and deadline checks plus a confirmation read for uncertain commits. Reconcile external effects with providers before retry. Plan for exhausted attempts.
+3. Enqueue in the business transaction. Propagate errors. Include the due time and reservation revision for each renewal. For short writes register transactional revision and deadline checks plus a confirmation read for uncertain commits. Reconcile external effects with providers before retry. Plan for exhausted attempts.
 4. Configure PostgreSQL jobs with extra clients, handlers, queue concurrency, product checks and optional diagnostics. Failed readiness may leave workers consuming. Ordinary workers can interrupt an attempt during shutdown. Mail and export workers can share one registry in either order. Both reserve enough time by default for a full standard attempt. Set any override once per process, allowing time after cancellation for the longest confirmation or delivery update.
 5. Share one [maintenance plan](architecture/messaging.md#starting-a-worker) across workers and relays before enabling writers. Include retained kinds, queues and schedules. Decode old arguments through rollout and recovery. Verify leadership changes, success and rollback. Decide [what can expire](#choose-what-can-expire) separately.
 
