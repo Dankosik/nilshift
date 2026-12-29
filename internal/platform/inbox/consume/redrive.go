@@ -80,7 +80,7 @@ func redriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 	if parent := correlation.ParseTraceparent(target.parent); parent.IsValid() {
 		trace.SpanFromContext(ctx).AddLink(trace.Link{SpanContext: parent})
 	}
-	if err := apply.apply(ctx, tx, d, &id); err != nil {
+	if err := apply.redrive(ctx, tx, d, id); err != nil {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.inbox_quarantine
