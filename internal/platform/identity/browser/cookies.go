@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	identity "example.com/backend/internal/platform/identity/bearer"
@@ -46,15 +47,28 @@ func (s *Server) sealState(w http.ResponseWriter, st authState) error {
 }
 
 func stateCookie(r *http.Request) (string, error) {
-	cookies := r.CookiesNamed(authCookie)
-	switch len(cookies) {
-	case 0:
+	lines := r.Header.Values("Cookie")
+	if len(lines) == 0 {
 		return "", nil
-	case 1:
-		return cookies[0].Value, nil
-	default:
+	}
+	cookies, err := http.ParseCookie(strings.Join(lines, "; "))
+	if err != nil {
 		return "", identity.ErrInvalid
 	}
+	var state *http.Cookie
+	for _, cookie := range cookies {
+		if cookie.Name != authCookie {
+			continue
+		}
+		if state != nil {
+			return "", identity.ErrInvalid
+		}
+		state = cookie
+	}
+	if state == nil {
+		return "", nil
+	}
+	return state.Value, nil
 }
 
 func (s *Server) unsealState(value string, flow authFlow) *authState {

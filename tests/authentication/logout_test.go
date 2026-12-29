@@ -111,6 +111,8 @@ func (s authSuite) testSSOReturnAndGracefulDegradationWithoutEndSession(t *testi
 	path := "/auth/signed-out?state=" + url.QueryEscape(q.Get("state"))
 	expect(t, peer, get("/auth/signed-out?state=wrong", binding), 400)
 	expect(t, peer, get(path), 400)
+	expect(t, peer, get(path+"&state=second", binding), 400)
+	expect(t, peer, get(path+"&extra=%ZZ", binding), 400)
 	expect(t, peer, get(path+"&error=denied", binding), 400)
 	expect(t, peer, get("https://outside.invalid"+path, binding), 400)
 	expect(t, peer, get("http://app.example.com"+path, binding), 400)
@@ -496,6 +498,12 @@ func (s authSuite) testLogoutRejectsAmbiguousCredentials(t *testing.T) {
 			ambiguous.AddCookie(pending)
 			if w := expect(t, f.api, ambiguous, http.StatusUnauthorized); len(w.Result().Cookies()) != 0 {
 				t.Fatal("ambiguous logout changed browser cookies")
+			}
+
+			overflow := post(path, c, "")
+			overflow.Header.Add("Cookie", strings.Repeat("x=1; ", 3000)+"y=2")
+			if w := expect(t, f.api, overflow, http.StatusUnauthorized); len(w.Result().Cookies()) != 0 {
+				t.Fatal("unreadable cookie header changed browser cookies")
 			}
 
 			empty := post(path, &http.Cookie{Name: "__Host-session", Value: ""}, "")
