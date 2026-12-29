@@ -5,7 +5,6 @@ package legacy
 import (
 	"context"
 	"encoding/json/v2"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -20,7 +19,6 @@ type phaseLog struct {
 	mu          sync.Mutex
 	cancelAfter string
 	cancel      context.CancelFunc
-	events      []string
 }
 
 func (l *phaseLog) Write(p []byte) (int, error) {
@@ -33,7 +31,6 @@ func (l *phaseLog) Write(p []byte) (int, error) {
 	}
 	var cancel context.CancelFunc
 	l.mu.Lock()
-	l.events = append(l.events, event.Phase+"="+event.Outcome)
 	if event.Phase == l.cancelAfter && event.Outcome == "ok" {
 		cancel = l.cancel
 	}
@@ -42,10 +39,4 @@ func (l *phaseLog) Write(p []byte) (int, error) {
 		cancel()
 	}
 	return len(p), nil
-}
-
-func (l *phaseLog) snapshot() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.events)
 }

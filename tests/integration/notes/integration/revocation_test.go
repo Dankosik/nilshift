@@ -17,10 +17,10 @@ import (
 	"example.com/backend/tests/fixtures/probe"
 )
 
-func TestEditRevocation(t *testing.T) {
-	s := newSite(t)
+func (s *site) editRevocation(t *testing.T) {
 	s.exec(t, "INSERT INTO app.note(space_id,id,title) VALUES (1,42,'first')")
 	p := s.serve(t)
+	t.Cleanup(func() { check(t, p.Stop()) })
 	get := call{method: "GET", path: "/v2/notes/42", token: s.issuer.Access(t, "alice", "session", "notes-api")}
 	edit := call{
 		method: "POST", path: get.path + "/rename", token: get.token,
