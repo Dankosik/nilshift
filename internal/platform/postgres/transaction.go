@@ -223,7 +223,8 @@ func commit(ctx context.Context, tx pgx.Tx) error {
 	if errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err) {
 		return commitError{outcome: ErrCommitAborted, cause: err}
 	}
-	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil && (pg.Code == pgerrcode.SerializationFailure || pg.Code == pgerrcode.DeadlockDetected) {
+	if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg != nil &&
+		(pg.Code == pgerrcode.SerializationFailure || pg.Code == pgerrcode.DeadlockDetected || pgerrcode.IsIntegrityConstraintViolation(pg.Code)) {
 		return commitError{outcome: ErrCommitAborted, cause: err}
 	}
 	return commitError{outcome: ErrCommitUnknown, cause: err}

@@ -14,8 +14,21 @@ import (
 var errQuery = errors.New("invitation query failed")
 
 func mapError(ctx context.Context, err error) postgres.Result {
-	if errors.Is(err, idempotency.ErrUnresolved) {
+	switch {
+	case errors.Is(err, idempotency.ErrUnresolved):
 		return postgres.Result{Outcome: "outcome_unknown", Cause: "unresolved", Err: idempotency.ErrUnresolved}
+	case errors.Is(err, idempotency.ErrMismatch):
+		return postgres.Result{Outcome: "mismatch", Cause: "mismatch", Err: idempotency.ErrMismatch}
+	case errors.Is(err, ErrReplayDenied):
+		return postgres.Result{Outcome: "denied", Cause: "replay_denied", Err: ErrReplayDenied}
+	case errors.Is(err, ErrResendLimited):
+		return postgres.Result{Outcome: "denied", Cause: "rate_limit", Err: ErrResendLimited}
+	case errors.Is(err, errResendDisabled):
+		return postgres.Result{Outcome: "denied", Cause: "resend_disabled", Err: ErrForbidden}
+	case errors.Is(err, ErrForbidden):
+		return postgres.Result{Outcome: "denied", Cause: "denied", Err: ErrForbidden}
+	case errors.Is(err, ErrNotFound), errors.Is(err, pgx.ErrNoRows):
+		return postgres.Result{Outcome: "not_found", Cause: "not_found", Err: ErrNotFound}
 	}
 	kind, outcome, cause := postgres.TechnicalOutcome(ctx, err)
 	switch kind {
@@ -41,18 +54,6 @@ func mapError(ctx context.Context, err error) postgres.Result {
 	default:
 	}
 	switch {
-	case errors.Is(err, idempotency.ErrMismatch):
-		return postgres.Result{Outcome: "mismatch", Cause: "mismatch", Err: idempotency.ErrMismatch}
-	case errors.Is(err, ErrReplayDenied):
-		return postgres.Result{Outcome: "denied", Cause: "replay_denied", Err: ErrReplayDenied}
-	case errors.Is(err, ErrResendLimited):
-		return postgres.Result{Outcome: "denied", Cause: "rate_limit", Err: ErrResendLimited}
-	case errors.Is(err, errResendDisabled):
-		return postgres.Result{Outcome: "denied", Cause: "resend_disabled", Err: ErrForbidden}
-	case errors.Is(err, ErrForbidden):
-		return postgres.Result{Outcome: "denied", Cause: "denied", Err: ErrForbidden}
-	case errors.Is(err, ErrNotFound), errors.Is(err, pgx.ErrNoRows):
-		return postgres.Result{Outcome: "not_found", Cause: "not_found", Err: ErrNotFound}
 	case errors.Is(err, ErrSourceTimeout):
 		return postgres.Result{Outcome: "timeout", Cause: "deadline", Err: ErrSourceTimeout}
 	case errors.Is(err, ErrSourceUnavailable):
