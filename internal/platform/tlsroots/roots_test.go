@@ -77,7 +77,8 @@ func TestLoadFileAcceptsPEMBundles(t *testing.T) {
 		t.Fatal(err)
 	}
 	large := filepath.Join(dir, "large.pem")
-	padded := append(bytes.Repeat([]byte("# comment\n"), 110000), pem2...)
+	padded := append(bytes.Repeat([]byte("# comment\n"), 110000), []byte("-----\n- next root\n")...)
+	padded = append(padded, pem2...)
 	if err := os.WriteFile(large, append(bytes.Clone(pem1), padded...), 0o600); err != nil {
 		t.Fatal(err)
 	}

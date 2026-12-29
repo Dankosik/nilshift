@@ -43,23 +43,32 @@ func TestServeOnWildcardTCP(t *testing.T) {
 	if lis.Addr().String() == c.ListenOn {
 		return
 	}
-	v6, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp6", "[::]:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v6.Close()
-	_, port, err = net.SplitHostPort(v6.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.ListenOn = "0.0.0.0:" + port
-	other, err := NewTLSServer(c, peertest.TLSFiles(dir, "server"), []string{"quotes.test"}, func(*grpc.Server) {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	if err := other.ServeOn(ctx, v6); !errors.Is(err, configerr.ErrAssembly) {
-		t.Fatalf("IPv6-only listener accepted for IPv4: %v", err)
+	for _, tc := range []struct{ network, bind, configured string }{
+		{"tcp6", "[::]:0", "0.0.0.0"},
+		{"tcp", "[::]:0", "127.0.0.1"},
+		{"tcp", "[::1]:0", "0.0.0.0"},
+	} {
+		t.Run(tc.network+"_"+tc.bind, func(t *testing.T) {
+			other, err := (&net.ListenConfig{}).Listen(t.Context(), tc.network, tc.bind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			_, port, err := net.SplitHostPort(other.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := c
+			cfg.ListenOn = net.JoinHostPort(tc.configured, port)
+			srv, err := NewTLSServer(cfg, peertest.TLSFiles(dir, "server"), []string{"quotes.test"}, func(*grpc.Server) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if err := srv.ServeOn(ctx, other); !errors.Is(err, configerr.ErrAssembly) {
+				t.Fatalf("accepted %s for %s: %v", other.Addr(), cfg.ListenOn, err)
+			}
+		})
 	}
 }
