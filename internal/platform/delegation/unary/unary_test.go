@@ -589,15 +589,27 @@ func TestRefusalsBeforeClient(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("expired", func(t *testing.T) {
-		capture(t, func(line string) {
-			if strings.Contains(line, `"msg":"delegation exchange"`) && strings.Contains(line, `"outcome":"accepted"`) {
-				f.iss.Clock.Add(30)
-			}
+	for _, tc := range []struct {
+		name    string
+		elapsed int64
+		want    int
+		code    string
+	}{
+		{"expired_delegate", 30, 503, "dependency_unavailable"},
+		{"expired_subject", 600, 401, "unauthorized"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := f.iss.Clock.Load()
+			defer f.iss.Clock.Store(now)
+			capture(t, func(line string) {
+				if strings.Contains(line, `"msg":"delegation exchange"`) && strings.Contains(line, `"outcome":"accepted"`) {
+					f.iss.Clock.Add(tc.elapsed)
+				}
+			})
+			err := invoke(f.ctx, target, "create", "before_invoke")
+			checkProblem(t, r, err, tc.want, tc.code)
 		})
-		err := invoke(f.ctx, target, "create", "before_invoke")
-		checkProblem(t, r, err, 401, "unauthorized")
-	})
+	}
 }
 
 func TestReceiverAndExpirySnapshot(t *testing.T) {
@@ -635,7 +647,8 @@ func TestReceiverAndExpirySnapshot(t *testing.T) {
 	}
 	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
 	checkProblem(t, r, liveErr, 503, "dependency_unavailable")
-	checkProblem(t, r, expiredErr, 401, "unauthorized")
+	f.iss.Clock.Add(600)
+	checkProblem(t, r, expiredErr, 503, "dependency_unavailable")
 }
 
 func TestMountedCancellation(t *testing.T) {
@@ -776,6 +789,14 @@ func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 			t.Errorf("recorded %d failure events, want one", events)
 		}
 	}
+	t.Run("canceled_before_exchange", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(f.ctx, 350*time.Millisecond)
+		cancel()
+		_, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{}, serving)
+		if status.Code(err) != codes.Canceled || f.iss.TokenRequests.Load() != 0 {
+			t.Fatalf("canceled write: %v, exchanges=%d", err, f.iss.TokenRequests.Load())
+		}
+	})
 	t.Run("deadline_exhausted", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(f.ctx, budget.CallerReserve)
 		defer cancel()

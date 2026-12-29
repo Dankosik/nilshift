@@ -48,6 +48,7 @@ type CallError struct {
 	Kind                      operation
 	OwnerConfirmedUncommitted bool
 	Expired                   bool
+	subjectExpired            bool
 	cause                     error
 	syntheticStatus           bool
 	insufficientOwnerBudget   ownerBudgetCheck
@@ -59,6 +60,10 @@ func (f *CallError) Error() string {
 func (f *CallError) Unwrap() error { return f.cause }
 
 func (t *Target[C]) reportFailure(ctx context.Context, f *CallError) error {
+	if f.Expired && f.Stage != exchange {
+		subject, ok := identity.Caller(ctx)
+		f.subjectExpired = ok && t.exchanger.Expired(subject)
+	}
 	evidence := "none"
 	if f.Stage == exchange || f.Stage == beforeDispatch {
 		evidence = "local"
@@ -109,6 +114,9 @@ func call[C, Q, R any](ctx context.Context, target *Target[C], scopes []string, 
 		end, ok := stage.Deadline()
 		if !ok || kind != writeOperation || target.minWriteBudget <= 0 {
 			return nil
+		}
+		if err := stage.Err(); err != nil {
+			return target.reportFailure(ctx, &CallError{Kind: kind, Stage: beforeDispatch, cause: status.FromContextError(err).Err()})
 		}
 		remaining := time.Until(end)
 		if remaining <= target.minWriteBudget {

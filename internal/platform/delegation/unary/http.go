@@ -72,7 +72,7 @@ func (rejections Rejections) problem(ctx context.Context, w http.ResponseWriter,
 	case code == codes.PermissionDenied:
 		web.Problem(w, http.StatusForbidden)
 		return
-	case code == codes.Unauthenticated && f.Expired:
+	case code == codes.Unauthenticated && f.subjectExpired:
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		web.Problem(w, http.StatusUnauthorized)
 		return
