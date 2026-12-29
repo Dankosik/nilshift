@@ -28,8 +28,8 @@ func retry(id string) ingest.Review {
 	return ingest.Review{OperationID: uuid.NewV7().String(), ReceiptID: id, EvidenceID: uuid.NewV7().String(), Action: ingest.Retry}
 }
 
-func TestRedrive(t *testing.T) {
-	db := setup(t)
+func (db database) redrive(t *testing.T) {
+	db.reset(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	migrator, err := pgxpool.New(ctx, db.cluster.DSN("hooks_migrator"))
@@ -61,6 +61,29 @@ func TestRedrive(t *testing.T) {
 	reader := pgtest.DiagnosticReader(t, db.admin, "webhook.sql")
 	s := mounted(t, db.app, "acct_a")
 	expect(t, s, request(ctx, s, body), 200, "")
+	var id string
+	check(t, db.admin.QueryRow(ctx, "SELECT id FROM app.webhook_events").Scan(&id))
+	t.Run("gap_check", func(t *testing.T) {
+		base := ingest.Gap{
+			SourceID:        scope,
+			Start:           time.Date(2026, 3, 9, 12, 0, 0, 0, time.UTC),
+			End:             time.Date(2026, 3, 9, 14, 0, 0, 0, time.UTC),
+			HistoryVerified: true,
+		}
+		existing := base
+		existing.EventID = "evt_probe"
+		if err := existing.Check(ctx, db.worker, scope); !errors.Is(err, ingest.ErrReceived) || !strings.Contains(err.Error(), id) {
+			t.Fatalf("existing gap check = %v, want ErrReceived with %s", err, id)
+		}
+		if err := existing.Check(ctx, operator, scope); !postgres.IsInsufficientPrivilege(err) {
+			t.Fatalf("operator gap check = %v, want insufficient privilege", err)
+		}
+		missing := base
+		missing.EventID = "evt_missing"
+		if err := missing.Check(ctx, db.worker, scope); err != nil {
+			t.Fatalf("missing gap check = %v, want nil", err)
+		}
+	})
 	db.exec(t, `UPDATE app.river_job SET state='cancelled', finalized_at=now()`)
 	var ok bool
 	check(t, reader.QueryRow(ctx, `SELECT count(*)=1 AND max(age)=
@@ -69,8 +92,6 @@ func TestRedrive(t *testing.T) {
 	if !ok {
 		t.Fatal("missing cancelled receipt or wrong age")
 	}
-	var id string
-	check(t, db.admin.QueryRow(ctx, "SELECT id FROM app.webhook_events").Scan(&id))
 	command := retry(id)
 	for _, pool := range []*pgxpool.Pool{db.app, db.worker, migrator} {
 		if _, err := ingest.Redrive(ctx, pool, scope, command); !errors.Is(err, ingest.ErrReview) {
@@ -239,7 +260,8 @@ func TestRedrive(t *testing.T) {
 			}
 		}
 	})
-	db.exec(t, `CREATE TABLE app.effects (id uuid PRIMARY KEY);
+	db.exec(t, `CREATE TABLE IF NOT EXISTS app.effects (id uuid PRIMARY KEY);
+        TRUNCATE app.effects;
         GRANT INSERT ON app.effects TO hooks_worker`)
 	for _, mode := range []string{"retried", "replaced"} {
 		t.Run("late_"+mode, func(t *testing.T) {
