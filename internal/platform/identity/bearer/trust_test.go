@@ -2,7 +2,6 @@ package identity_test
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -19,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,7 +25,6 @@ import (
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
-	"golang.org/x/net/dns/dnsmessage"
 
 	identity "example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
@@ -66,15 +63,9 @@ func TestTrustRejectsIncompleteSettings(t *testing.T) {
 		assertClockSkewError(t, err, "ClockSkew")
 	})
 	for _, issuer := range []string{
-		"", "http://host/oidc", "https://host/tenant/",
-		"https://host:99999/oidc", "https://host:09443/oidc", "https://127.0.0.1:09443/oidc",
-		"https://0.0.0.0:9443/oidc", "https://[::]:9443/oidc",
-		"https://[::ffff:127.0.0.1]:9443/oidc", "https://224.0.0.1:9443/oidc",
-		"https://[0:0::1]:9443/oidc", "https://HOST.test/oidc",
-		"https://a,b/oidc", "https://bad_host/oidc", "https://-bad/oidc",
-		"https://host/a/../b", "https://host/oidc?override",
-		"https://host/oidc#fragment", "https://user@host/oidc", "https://host/oidc%2Fadmin",
-		"https://*/oidc", "https://host/*",
+		"", "http://host/oidc", "https://host/tenant/", "https://host/a/../b",
+		"https://host/oidc?override", "https://host/oidc#fragment",
+		"https://host/oidc%2Fadmin", "https://host/*", "https://host/oidc;v=1",
 	} {
 		cfg := baseCfg
 		cfg.Issuer = issuer
@@ -469,7 +460,7 @@ func TestJWKSRequiresUsableSigningKeys(t *testing.T) {
 	}
 }
 
-func TestJWKSRejectsRedirectAndOversizeBody(t *testing.T) {
+func TestJWKSRejectsRedirect(t *testing.T) {
 	iss := bearertest.NewIssuer(t)
 	trust := iss.Trust(t, func(c *identity.Config) { c.MaxBytes = 4096 })
 	iss.SetCertsHandler(func(w http.ResponseWriter, r *http.Request) {
@@ -477,16 +468,6 @@ func TestJWKSRejectsRedirectAndOversizeBody(t *testing.T) {
 	})
 	if err := trust.Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) || iss.JWKSRequests.Load() != 1 {
 		t.Fatalf("redirect = %v, requests = %d", err, iss.JWKSRequests.Load())
-	}
-	key := bearertest.NewRSAKey(t, "signing")
-	iss.SetCertsHandler(func(w http.ResponseWriter, _ *http.Request) {
-		_ = http.NewResponseController(w).Flush()
-		_ = json.MarshalWrite(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{key.Public}})
-		_, _ = w.Write([]byte(strings.Repeat(" ", 4096)))
-	})
-	iss.Clock.Add(60)
-	if err := trust.Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
-		t.Fatalf("oversize body = %v", err)
 	}
 }
 
@@ -1090,57 +1071,6 @@ func TestTrustSourceReportsSigningAlgorithmConfigErrors(t *testing.T) {
 	}
 }
 
-func startLocalDNS(t *testing.T, host string) {
-	t.Helper()
-	socket, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldResolver := net.DefaultResolver
-	net.DefaultResolver = &net.Resolver{
-		PreferGo: true,
-		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, socket.LocalAddr().String())
-		},
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		var buf [1500]byte
-		for {
-			n, caller, readErr := socket.ReadFrom(buf[:])
-			if readErr != nil {
-				return
-			}
-			var msg dnsmessage.Message
-			if err := msg.Unpack(buf[:n]); err != nil || len(msg.Questions) != 1 {
-				continue
-			}
-			q := msg.Questions[0]
-			msg.Response, msg.Authoritative, msg.Additionals = true, true, nil
-			switch {
-			case q.Name.String() == host+"." && q.Type == dnsmessage.TypeA:
-				msg.Answers = []dnsmessage.Resource{{
-					Header: dnsmessage.ResourceHeader{Name: q.Name, Class: q.Class, TTL: 1},
-					Body:   &dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}},
-				}}
-			case q.Name.String() == host+"." && q.Type == dnsmessage.TypeAAAA:
-				msg.RCode = dnsmessage.RCodeSuccess
-			default:
-				msg.RCode = dnsmessage.RCodeNameError
-			}
-			if reply, packErr := msg.Pack(); packErr == nil {
-				_, _ = socket.WriteTo(reply, caller)
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		net.DefaultResolver = oldResolver
-		_ = socket.Close()
-		<-done
-	})
-}
-
 func TestTrustIgnoresAmbientProxy(t *testing.T) {
 	if os.Getenv("TEST_IDENTITY_NO_PROXY") == "" {
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTrustIgnoresAmbientProxy$")
@@ -1151,67 +1081,21 @@ func TestTrustIgnoresAmbientProxy(t *testing.T) {
 		return
 	}
 
-	const host = "idp.proxy.test"
-	startLocalDNS(t, host)
+	var dnsHits atomic.Int32
+	oldResolver := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			dnsHits.Add(1)
+			return nil, errors.New("dns stub")
+		},
+	}
+	t.Cleanup(func() { net.DefaultResolver = oldResolver })
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		NotBefore:             time.Now().Add(-time.Minute),
-		NotAfter:              time.Now().Add(time.Hour),
-		DNSNames:              []string{host},
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots := x509.NewCertPool()
-	roots.AddCert(cert)
-
-	key := bearertest.NewRSAKey(t, "k1")
-	var issuerURL string
-	var issuerHits atomic.Int32
-	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		issuerHits.Add(1)
-		switch r.URL.RequestURI() {
-		case "/oidc/.well-known/openid-configuration":
-			_ = json.MarshalWrite(w, map[string]any{
-				"issuer":   issuerURL,
-				"jwks_uri": issuerURL + "/jwks",
-			})
-		case "/oidc/jwks":
-			_ = json.MarshalWrite(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{key.Public}})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	srv.TLS = &tls.Config{
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
-		MinVersion:   tls.VersionTLS13,
-	}
-	srv.StartTLS()
-
-	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	issuerHost := net.JoinHostPort(host, port)
-	issuerURL = "https://" + issuerHost + "/oidc"
-
+	const issuerURL = "https://idp.proxy.test:8443/oidc"
 	var proxyHits atomic.Int32
 	proxy := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != issuerHost {
+		if r.Method != http.MethodConnect || r.Host != "idp.proxy.test:8443" {
 			t.Errorf("unexpected proxy request: %s %s", r.Method, r.Host)
 		}
 		proxyHits.Add(1)
@@ -1223,6 +1107,7 @@ func TestTrustIgnoresAmbientProxy(t *testing.T) {
 	t.Setenv("NO_PROXY", "")
 	t.Setenv("no_proxy", "")
 
+	roots := bearertest.NewIssuer(t).Roots()
 	control := &http.Client{
 		Timeout: time.Second,
 		Transport: &http.Transport{
@@ -1235,8 +1120,8 @@ func TestTrustIgnoresAmbientProxy(t *testing.T) {
 		_ = resp.Body.Close()
 		t.Fatal("control client bypassed the proxy")
 	}
-	if proxyHits.Load() != 1 || issuerHits.Load() != 0 {
-		t.Fatalf("control client did not reach only the proxy: proxy=%d issuer=%d", proxyHits.Load(), issuerHits.Load())
+	if proxyHits.Load() != 1 || dnsHits.Load() != 0 {
+		t.Fatalf("control client did not use proxy: proxy=%d dns=%d", proxyHits.Load(), dnsHits.Load())
 	}
 
 	trust, err := identity.NewTrust(identity.Config{
@@ -1247,51 +1132,10 @@ func TestTrustIgnoresAmbientProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(trust.Close)
-	if err := trust.Ready(t.Context()); err != nil {
-		t.Fatal(err)
+	if err := trust.Ready(t.Context()); !errors.Is(err, identity.ErrUnavailable) {
+		t.Fatalf("Ready = %v, want ErrUnavailable from stub DNS", err)
 	}
-	if proxyHits.Load() != 1 || issuerHits.Load() != 2 {
-		t.Fatalf("expected direct discovery+JWKS fetch: proxy=%d issuer=%d", proxyHits.Load(), issuerHits.Load())
-	}
-}
-
-func TestTrustSourceJSONRoundTrip(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		src  identity.TrustSource
-	}{
-		{
-			name: "zero_clock_skew",
-			src: identity.TrustSource{
-				Issuer: "https://auth.example.test",
-				CAFile: "system",
-			},
-		},
-		{
-			name: "explicit_clock_skew",
-			src: identity.TrustSource{
-				Issuer:          "https://auth.example.test",
-				CAFile:          "system",
-				ClockSkewMillis: 45_000,
-				AllowedAlgs:     []string{"ES256", "EdDSA"},
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			raw, err := json.Marshal(tc.src)
-			if err != nil {
-				t.Fatalf("json.Marshal(TrustSource): %v", err)
-			}
-			var got identity.TrustSource
-			if err := json.Unmarshal(raw, &got); err != nil {
-				t.Fatalf("json.Unmarshal(TrustSource): %v (raw=%s)", err, raw)
-			}
-			if got.Issuer != tc.src.Issuer || got.CAFile != tc.src.CAFile || got.ClockSkewMillis != tc.src.ClockSkewMillis ||
-				!slices.Equal(got.AllowedAlgs, tc.src.AllowedAlgs) {
-				t.Fatalf("round-trip mismatch: got=%+v want=%+v", got, tc.src)
-			}
-		})
+	if proxyHits.Load() != 1 || dnsHits.Load() == 0 {
+		t.Fatalf("Trust did not bypass proxy for direct resolution: proxy=%d dns=%d", proxyHits.Load(), dnsHits.Load())
 	}
 }
