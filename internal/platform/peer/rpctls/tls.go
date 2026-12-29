@@ -54,10 +54,6 @@ func NewPeerSet(names []string) (*PeerSet, error) {
 	return &PeerSet{names: peers}, nil
 }
 
-func (p PeerSet) Match(state tls.ConnectionState) (string, bool) {
-	return MatchPeer(state, p.names)
-}
-
 func NormalizePeers(names []string) ([]string, error) {
 	if len(names) == 0 {
 		return nil, fmt.Errorf("RPC requires at least one explicit peer DNS name: %w", ErrConfig.Field("AllowedPeers", configerr.Required))
@@ -75,13 +71,13 @@ func NormalizePeers(names []string) ([]string, error) {
 	return peers, nil
 }
 
-func MatchPeer(state tls.ConnectionState, allowed []string) (string, bool) {
+func (p PeerSet) Match(state tls.ConnectionState) (string, bool) {
 	if state.Version != tls.VersionTLS13 || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
 		return "", false
 	}
 	var matched string
 	for _, san := range state.VerifiedChains[0][0].DNSNames {
-		if !slices.Contains(allowed, san) {
+		if !slices.Contains(p.names, san) {
 			continue
 		}
 		if matched != "" && matched != san {
@@ -96,7 +92,7 @@ func (f TLS) ClientCredentials(serverName string) (credentials.TransportCredenti
 	if !endpoint.ValidDNSName(serverName) {
 		return nil, fmt.Errorf("RPC requires an explicit peer DNS name: %w", ErrConfig.Field("ServerName", configerr.Invalid))
 	}
-	cfg, roots, err := f.baseConfig([]string{serverName}, x509.ExtKeyUsageClientAuth)
+	cfg, roots, err := f.baseConfig(PeerSet{names: []string{serverName}}, x509.ExtKeyUsageClientAuth)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +113,7 @@ func (p PeerSet) ServerCredentials(f TLS) (credentials.TransportCredentials, err
 	if len(p.names) == 0 {
 		return nil, ErrConfig.Field("AllowedPeers", configerr.Required)
 	}
-	cfg, roots, err := f.baseConfig(p.names, x509.ExtKeyUsageServerAuth)
+	cfg, roots, err := f.baseConfig(p, x509.ExtKeyUsageServerAuth)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +122,7 @@ func (p PeerSet) ServerCredentials(f TLS) (credentials.TransportCredentials, err
 	return credentials.NewTLS(cfg), nil
 }
 
-func (f TLS) baseConfig(peers []string, usage x509.ExtKeyUsage) (*tls.Config, *x509.CertPool, error) {
+func (f TLS) baseConfig(peers PeerSet, usage x509.ExtKeyUsage) (*tls.Config, *x509.CertPool, error) {
 	if f.CAFile == tlsroots.System {
 		return nil, nil, fmt.Errorf("RPC requires an explicit CA file: %w", ErrConfig.Field("CAFile", configerr.Unsupported))
 	}
@@ -150,7 +146,7 @@ func (f TLS) baseConfig(peers []string, usage x509.ExtKeyUsage) (*tls.Config, *x
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{pair},
 		VerifyConnection: func(state tls.ConnectionState) error {
-			if _, ok := MatchPeer(state, peers); !ok {
+			if _, ok := peers.Match(state); !ok {
 				return errors.New("unauthorized RPC identity")
 			}
 			return nil

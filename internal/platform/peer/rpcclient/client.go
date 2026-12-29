@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
@@ -34,6 +35,8 @@ var (
 )
 
 type clientOptions struct {
+	peerName       string
+	reserve        time.Duration
 	meterProvider  metric.MeterProvider
 	tracerProvider trace.TracerProvider
 }
@@ -52,11 +55,11 @@ func WithTracerProvider(tp trace.TracerProvider) Option {
 	}
 }
 
-func parseOptions(peerName string, opts []Option) (clientOptions, error) {
+func parseOptions(peerName string, reserve time.Duration, opts []Option) (clientOptions, error) {
 	if !peerNamePattern.MatchString(peerName) {
 		return clientOptions{}, rpctls.ErrConfig.Field("PeerName", configerr.Invalid)
 	}
-	var parsed clientOptions
+	parsed := clientOptions{peerName: peerName, reserve: reserve}
 	for _, opt := range opts {
 		if opt == nil {
 			return clientOptions{}, configerr.ErrAssembly
@@ -71,29 +74,29 @@ type Target = service.Peer
 type Caller = service.Caller
 
 func ConnectLocal(peerName string, caller Caller, target Target, opts ...Option) (*grpc.ClientConn, error) {
-	parsed, err := parseOptions(peerName, opts)
+	parsed, err := parseOptions(peerName, budget.CallerReserve, opts)
 	if err != nil {
 		return nil, err
 	}
 	if err := target.ValidateLocalCaller(caller); err != nil {
 		return nil, err
 	}
-	return connect(peerName, caller.MaxBytes, target, true, parsed, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	return parsed.connect(target, caller.MaxBytes, insecure.NewCredentials())
 }
 
 func ConnectTLS(peerName string, caller Caller, target Target, files rpctls.TLS, serverName string, opts ...Option) (*grpc.ClientConn, error) {
-	parsed, err := parseOptions(peerName, opts)
+	parsed, err := parseOptions(peerName, budget.CallerReserve, opts)
 	if err != nil {
 		return nil, err
 	}
 	if err := target.ValidateCaller(caller); err != nil {
 		return nil, err
 	}
-	return connectTLS(peerName, caller.MaxBytes, target, files, serverName, true, parsed)
+	return parsed.connectTLS(target, caller.MaxBytes, files, serverName)
 }
 
 func ConnectWorkerTLS(peerName string, maxBytes int64, target Target, files rpctls.TLS, serverName string, opts ...Option) (*grpc.ClientConn, error) {
-	parsed, err := parseOptions(peerName, opts)
+	parsed, err := parseOptions(peerName, 0, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -106,22 +109,21 @@ func ConnectWorkerTLS(peerName string, maxBytes int64, target Target, files rpct
 	if target.TimeoutMillis <= 0 || target.TimeoutMillis > math.MaxInt64/int64(time.Millisecond) {
 		return nil, rpctls.ErrConfig.Field("TimeoutMillis", configerr.OutOfRange)
 	}
-	return connectTLS(peerName, maxBytes, target, files, serverName, false, parsed)
+	return parsed.connectTLS(target, maxBytes, files, serverName)
 }
 
-func connectTLS(peerName string, maxBytes int64, target Target, files rpctls.TLS, serverName string, reserveCaller bool, parsed clientOptions) (*grpc.ClientConn, error) {
+func (o clientOptions) connectTLS(target Target, maxBytes int64, files rpctls.TLS, serverName string) (*grpc.ClientConn, error) {
 	creds, err := files.ClientCredentials(serverName)
 	if err != nil {
 		return nil, err
 	}
-	return connect(peerName, maxBytes, target, reserveCaller, parsed,
-		grpc.WithTransportCredentials(creds),
-		grpc.WithAuthority(serverName),
-	)
+	return o.connect(target, maxBytes, creds)
 }
 
-func connect(peerName string, maxBytes int64, target Target, reserveCaller bool, parsed clientOptions, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
-	opts = append(opts,
+func (o clientOptions) connect(target Target, maxBytes int64, creds credentials.TransportCredentials) (*grpc.ClientConn, error) {
+	timeout := time.Duration(target.TimeoutMillis) * time.Millisecond
+	conn, err := grpc.NewClient("dns:///"+target.Target,
+		grpc.WithTransportCredentials(creds),
 		grpc.WithNoProxy(),
 		grpc.WithDisableRetry(),
 		grpc.WithDisableServiceConfig(),
@@ -130,10 +132,9 @@ func connect(peerName string, maxBytes int64, target Target, reserveCaller bool,
 			grpc.MaxCallSendMsgSize(int(maxBytes)),
 			grpc.MaxCallRecvMsgSize(int(maxBytes)),
 		),
-		grpc.WithStatsHandler(rpcotel.Client(peerName, parsed.meterProvider, parsed.tracerProvider)),
-		grpc.WithUnaryInterceptor(callBudget(peerName, time.Duration(target.TimeoutMillis)*time.Millisecond, reserveCaller)),
+		grpc.WithStatsHandler(rpcotel.Client(o.peerName, o.meterProvider, o.tracerProvider)),
+		grpc.WithUnaryInterceptor(callBudget(o.peerName, timeout, o.reserve)),
 	)
-	conn, err := grpc.NewClient("dns:///"+target.Target, opts...)
 	if err != nil {
 		return nil, errors.New("RPC client initialization failed")
 	}
@@ -164,31 +165,34 @@ func StoppedBeforeDispatch(err error) bool {
 	return ok
 }
 
-func callBudget(peerName string, timeout time.Duration, reserveCaller bool) grpc.UnaryClientInterceptor {
+func callBudget(peerName string, timeout, reserve time.Duration) grpc.UnaryClientInterceptor {
 	return func(parent context.Context, fullMethod string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		start := time.Now()
 		var ctx context.Context
 		var cancel context.CancelFunc
 		unreserved, reserved := parent.Value(unreservedContextKey{}).(context.Context)
-		if !reserveCaller || reserved {
+		if reserve == 0 || reserved {
 			ctx, cancel = context.WithTimeout(parent, timeout)
 		} else {
-			ctx, cancel = budget.OperationContext(parent, timeout)
+			ctx, cancel = budget.OperationContextWithReserve(parent, timeout, reserve)
 		}
 		defer cancel()
-		if ctx.Err() != nil {
-			err := status.FromContextError(ctx.Err()).Err()
-			budgetExhausted := parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded)
+		if cause := ctx.Err(); cause != nil {
+			st := status.FromContextError(cause)
+			callerActive := parent.Err() == nil
 			if reserved && errors.Is(context.Cause(ctx), errCallerReserve) {
-				budgetExhausted = unreserved.Err() == nil
+				callerActive = unreserved.Err() == nil
 			}
-			code := status.Code(err)
-			logClientCall(parent, peerName, fullMethod, code, rpcOutcome(code, budgetExhausted), time.Since(start), false)
-			return stoppedBeforeDispatchError{err}
+			outcome := rpcOutcome(st.Code())
+			if st.Code() == codes.DeadlineExceeded && callerActive {
+				outcome = "budget_exhausted"
+			}
+			logClientCall(parent, peerName, fullMethod, st.Code(), outcome, time.Since(start), false)
+			return stoppedBeforeDispatchError{st.Err()}
 		}
 		err := rpcstatus.Public(invoke(ctx, fullMethod, req, reply, conn, opts...))
 		code := status.Code(err)
-		outcome := rpcOutcome(code, false)
+		outcome := rpcOutcome(code)
 		if code == codes.OK && fullMethod == health.Health_Check_FullMethodName {
 			probe, ok := reply.(*health.HealthCheckResponse)
 			if !ok || probe.GetStatus() == health.HealthCheckResponse_SERVING {
@@ -203,14 +207,10 @@ func callBudget(peerName string, timeout time.Duration, reserveCaller bool) grpc
 	}
 }
 
-func rpcOutcome(code codes.Code, budgetExhausted bool) string {
-	if code == codes.OK {
-		return "ok"
-	}
-	if budgetExhausted {
-		return "budget_exhausted"
-	}
+func rpcOutcome(code codes.Code) string {
 	switch code {
+	case codes.OK:
+		return "ok"
 	case codes.DeadlineExceeded:
 		return "timeout"
 	case codes.Unavailable:
