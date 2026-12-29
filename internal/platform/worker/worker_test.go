@@ -312,6 +312,26 @@ func TestBorrowedPoolKeepsAssemblyFailureOnCancel(t *testing.T) {
 	}
 }
 
+func TestRequiredCheckPanicUnwindsStartup(t *testing.T) {
+	pool := postgrestest.UnreachablePool(t)
+	released := 0
+	err := worker.RunWithPool(t.Context(), pool, func(_ context.Context, _ *pgxpool.Pool, life *proc.Scope) (worker.Launch, error) {
+		if err := life.OwnClose(func() { released++ }); err != nil {
+			return nil, err
+		}
+		if err := life.Require(func(context.Context) error { panic("private-canary") }); err != nil {
+			return nil, err
+		}
+		return func(context.Context, func()) error {
+			t.Fatal("launched after a failed dependency check")
+			return nil
+		}, nil
+	})
+	if !errors.Is(err, proc.ErrAssembly) || err.Error() != "assembly_failed" || released != 1 || postgrestest.IsClosedPool(t.Context(), pool) {
+		t.Fatalf("check panic: err=%v released=%d", err, released)
+	}
+}
+
 func TestManagedStartupAndCleanup(t *testing.T) {
 	isolateTelemetry(t)
 	fix := postgrestest.WriteFixture(t, "valid-test-password\n")

@@ -229,7 +229,7 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 	starting := true
 	defer func() { err = p.finish(ctx, resources, starting, err) }()
 	if err == nil {
-		err = resources.CheckAccess(startup)
+		err = resources.CheckStartupAccess(startup)
 	}
 	if err == nil && borrowed == nil && opts.CheckAccess == nil {
 		err = p.pool.Ping(startup)
