@@ -86,7 +86,11 @@ func Classify(ctx context.Context, err error) (kind Kind, cause string) {
 }
 
 func IsConnectionTimeout(err error) bool {
-	return pgconn.Timeout(err) || errors.Is(err, errSessionTimeout)
+	if errors.Is(err, errSessionTimeout) {
+		return true
+	}
+	connect, ok := errors.AsType[*pgconn.ConnectError](err)
+	return ok && connect != nil && pgconn.Timeout(connect)
 }
 
 func StartupCause(err error) string {
