@@ -49,7 +49,7 @@ func Mount(pool *pgxpool.Pool, c Config, life *proc.Scope) (bearerapi.API, error
 	if err != nil {
 		return bearerapi.API{}, err
 	}
-	observer := postgres.Observer{Pool: pool, Message: "invitations"}
+	observer := postgres.Observer{Pool: pool, Message: "invitations", MapError: databaseError}
 	s := &server{team: c.TeamID, limit: c.MaxBytes, db: postgres.DefaultWriteBudget().Operation(observer), enqueue: enqueue}
 	s.policy = identity.ActorPolicy([]string{"invitations.get", "invitations.create"}, s.authorize, pgproblem.WithFallback(nil))
 	routes := web.Routes{Register: api.Register(s), Policies: map[string]web.RoutePolicy{api.OperationCreateInvitation: s.policy.Route()}}

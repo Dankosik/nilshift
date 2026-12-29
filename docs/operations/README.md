@@ -109,16 +109,6 @@ Verify authoritative state before repair. Never edit jobs manually or automatica
 | Subscriber failure | Separate processing and broker errors. Restore missing grants. After lost commit replies or ACKs check receipts and consumer position. Temporary failures, including serialization rollbacks, leave messages unacknowledged. Check ACK deadlines and delivery limits |
 | Quarantine | Monitor unresolved age. Check obligations and retained stream for missed or exhausted deliveries. Preserve bytes and coordinates. Investigate uncertainty on primary. Fix cause, authorize replay and verify subscriber decision and work before closure. Discard cannot prevent live delivery |
 
-### Ticket reassignment recovery
-
-Deploy export workers supporting narrower grants before expanding schema and updating roles. Install compatible readers, switch all assignment writers including manual changes and record coverage start. Earlier authors may be unknown. On rollback retain compatible writers or close both HTTP and RPC reassignment. Preserve all retained formats.
-
-After reply loss or `500 outcome_unknown` reuse tenant, employee, key, ticket, recipient and expected revision. Convert quoted HTTP keys to unquoted lowercase canonical UUIDs for RPC. The example never auto-expires. Replay requires current access, receipts and facts in the same deployment. Version conflicts require rereading and a new decision.
-
-Verify authorized receipt and intent on primary against history by tenant, ticket, resulting revision, actor and transition. Replay returns the original assignment decision. An `op_ref` only locates candidates. Absence or denial cannot prove rollback. Exclude keys, tokens and personal data from diagnostics.
-
-Stop automatic writes on uncertain retention, gaps or contradictions. Reconcile on primary. Restore state, receipts and facts together and reapply later deletions before reopening. Restart and lost-reply tests cannot prove backup recovery.
-
 ### Ticket export recovery
 
 Both upgrades require downtime, stopped writers and workers and a recoverable backup.

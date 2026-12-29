@@ -24,6 +24,19 @@ var create = command.JSON[string, api.Created]{
 	Observation: command.Observation{Denied: []error{forbidden}},
 }
 
+func databaseError(ctx context.Context, err error) postgres.Result {
+	kind, outcome, cause := postgres.TechnicalOutcome(ctx, err)
+	if kind == postgres.Other {
+		switch {
+		case errors.Is(err, forbidden):
+			outcome, cause = "denied", "denied"
+		case errors.Is(err, idempotency.ErrMismatch):
+			outcome, cause = "mismatch", "mismatch"
+		}
+	}
+	return postgres.Result{Outcome: outcome, Cause: cause, Err: err}
+}
+
 func (s *server) invite(ctx context.Context, account, key string, body api.CreateInvitationRequest) (api.Created, error) {
 	if body.Email == nil || !strict.ValidBareEmail(*body.Email) {
 		return api.Created{}, web.StatusError(http.StatusBadRequest)

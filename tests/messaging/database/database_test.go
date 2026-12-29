@@ -3,6 +3,7 @@
 package database_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os/exec"
@@ -296,6 +297,15 @@ func TestWorkerWriteTimeouts(t *testing.T) {
 	check(t, postgres.Transact(ctx, pool, settings("75ms", "250ms")))
 }
 
+type cancelOnAcquireLog func()
+
+func (cancel cancelOnAcquireLog) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"phase":"acquire"`)) {
+		cancel()
+	}
+	return len(p), nil
+}
+
 func TestOperationSingleConnection(t *testing.T) {
 	c := pgtest.Start(t)
 	c.Prepare(t, "orders", "app")
@@ -309,6 +319,46 @@ func TestOperationSingleConnection(t *testing.T) {
 	check(t, err)
 	defer pool.Close()
 	db := postgres.Operation{Pool: pool, AcquireTimeout: time.Second, CommitReserve: time.Second}
+	t.Run("late acquisition", func(t *testing.T) {
+		config := pool.Config()
+		delay := false
+		config.PrepareConn = func(wait context.Context, _ *pgx.Conn) (bool, error) {
+			if delay {
+				delay = false
+				<-wait.Done()
+			}
+			return true, nil
+		}
+		single, err := pgxpool.NewWithConfig(ctx, config)
+		check(t, err)
+		defer func() { check(t, postgres.ClosePool(ctx, single)) }()
+		check(t, single.Ping(ctx))
+		delay = true
+		conn, err := (postgres.Observer{Pool: single}).Acquire(ctx, 50*time.Millisecond, 0)
+		if conn != nil {
+			conn.Release()
+			t.Fatal("received a connection after the wait budget expired")
+		}
+		if delay || !errors.Is(err, postgres.ErrAcquireTimeout) || ctx.Err() != nil || single.Stat().AcquiredConns() != 0 {
+			t.Fatalf("late acquisition: %v, caller: %v, held: %d", err, ctx.Err(), single.Stat().AcquiredConns())
+		}
+		check(t, single.Ping(ctx))
+	})
+	t.Run("canceled after acquisition", func(t *testing.T) {
+		call, cancel := context.WithCancel(ctx)
+		defer cancel()
+		oteltest.SetLogOutput(t, cancelOnAcquireLog(cancel))
+		reader := db
+		reader.Message = "read"
+		_, err := reader.Read(call, "read", func(*pgx.Conn) (int, error) {
+			t.Fatal("canceled read reached the query")
+			return 0, nil
+		})
+		if !errors.Is(err, context.Canceled) || pool.Stat().AcquiredConns() != 0 {
+			t.Fatalf("canceled read: %v, held: %d", err, pool.Stat().AcquiredConns())
+		}
+		check(t, pool.Ping(ctx))
+	})
 	lookup := func(work context.Context, conn *pgx.Conn) (int, bool, error) {
 		var id int
 		err := conn.QueryRow(work, "SELECT id FROM app.effects WHERE id = 1").Scan(&id)
