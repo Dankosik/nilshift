@@ -106,4 +106,19 @@ func TestInvitationRelayReadiness(t *testing.T) {
 	if stream.CachedInfo().State.Msgs != 1 {
 		t.Fatal("expected one invitation after reconnect")
 	}
+
+	cfg.JetStream = server.Config(broker.Recovery)
+	done, runErr, stop = startBackground(t, ctx, func(ctx context.Context) error { return r.Run(ctx, cfg) })
+	select {
+	case ready = <-prepared:
+	case <-done:
+		t.Fatal(runErr())
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	awaitCondOrDone(t, ctx, "relay startup with read-only broker role", done, runErr, connected)
+	id = uuid.NewV7().String()
+	check(t, pgx.BeginFunc(ctx, writer, func(tx pgx.Tx) error { return record(ctx, tx, id) }))
+	awaitCondOrDone(t, ctx, "withdrawal after denied publish", done, runErr, func() bool { return !ready(ctx) })
+	check(t, stop())
 }

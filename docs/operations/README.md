@@ -45,6 +45,8 @@ Restrict diagnostic access. Workers default to no listener. Required listeners m
 
 Lost grants or broker connections may fail readiness without stopping consumption. Check API and worker independently. Verify publish rights beyond connectivity. After repair check the same process, trace new work and reconcile backlog. Check attempts, deadlines and provider evidence before retrying uncertain effects.
 
+A broker permission refusal withdraws subscriber and relay readiness for that connection. Restore the grant and reconnect or restart the worker. Verify actual delivery after reconnect. A connected client alone cannot prove authorization.
+
 ## Database and pool failures
 
 Budget cluster connections across overlapping replicas, workers, dedicated listeners, migrations and operator reserve. Never exceed that budget.
