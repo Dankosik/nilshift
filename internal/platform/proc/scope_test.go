@@ -374,6 +374,7 @@ func TestBlockedStepCannotResumeShutdown(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				release := make(chan struct{})
+				calls := 0
 				var closed bool
 				r, err := proc.Assemble(func(s *proc.Scope) error {
 					if err := s.OnClose(func(context.Context) error { closed = true; return nil }); err != nil {
@@ -383,7 +384,11 @@ func TestBlockedStepCannotResumeShutdown(t *testing.T) {
 					if step == "close" {
 						register = s.OnClose
 					}
-					return register(func(context.Context) error { <-release; return nil })
+					return register(func(context.Context) error {
+						calls++
+						<-release
+						return nil
+					})
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -393,8 +398,11 @@ func TestBlockedStepCannotResumeShutdown(t *testing.T) {
 				err = r.Close(ctx)
 				close(release)
 				synctest.Wait()
-				if !errors.Is(err, proc.ErrCleanupTimeout) || errors.Is(err, proc.ErrDrain) != (step == "drain") || closed {
-					t.Fatalf("close=%v, closed=%t", err, closed)
+				if calls != 1 || !errors.Is(err, proc.ErrCleanupTimeout) || errors.Is(err, proc.ErrDrain) != (step == "drain") || closed {
+					t.Fatalf("close=%v, calls=%d, closed=%t", err, calls, closed)
+				}
+				if again := r.Close(t.Context()); !errors.Is(again, proc.ErrCleanupTimeout) || calls != 1 || closed {
+					t.Fatalf("second close=%v, calls=%d, closed=%t", again, calls, closed)
 				}
 			})
 		})
