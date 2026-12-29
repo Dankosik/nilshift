@@ -46,37 +46,38 @@ func (s *Server) sealState(w http.ResponseWriter, st authState) error {
 	return nil
 }
 
-func (s *Server) openState(r *http.Request, state string, flow authFlow) (authState, bool) {
-	st, ok := s.readState(r)
-	if !ok || state == "" || st.Flow != flow || subtle.ConstantTimeCompare([]byte(state), []byte(st.State)) != 1 {
-		return authState{}, false
+func (s *Server) openState(r *http.Request, state string, flow authFlow) *authState {
+	st := s.readState(r, flow)
+	if st == nil || state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(st.State)) != 1 {
+		return nil
 	}
-	return st, true
+	return st
 }
 
-func (s *Server) readState(r *http.Request) (authState, bool) {
+func (s *Server) readState(r *http.Request, flow authFlow) *authState {
 	cookies := r.CookiesNamed(authCookie)
 	if len(cookies) != 1 || cookies[0].Value == "" {
-		return authState{}, false
+		return nil
 	}
 	ct, err := base64.RawURLEncoding.DecodeString(cookies[0].Value)
 	if err != nil {
-		return authState{}, false
+		return nil
 	}
-	var plain []byte
 	for _, aead := range s.aeads {
-		if plain, err = aead.Open(nil, nil, ct, s.aad); err == nil {
-			break
+		plain, err := aead.Open(nil, nil, ct, s.aad)
+		if err != nil {
+			continue
 		}
+		var st authState
+		if json.Unmarshal(plain, &st) != nil || st.Flow != flow || st.State == "" || st.expired(s.trust.Now()) {
+			return nil
+		}
+		if flow == loginFlow && st.Session == "" {
+			return nil
+		}
+		return &st
 	}
-	var st authState
-	if plain == nil || json.Unmarshal(plain, &st) != nil || st.State == "" || st.expired(s.trust.Now()) {
-		return authState{}, false
-	}
-	if st.Flow == loginFlow && st.Session == "" {
-		return authState{}, false
-	}
-	return st, true
+	return nil
 }
 
 func setSessionCookie(w http.ResponseWriter, value string) {
@@ -93,7 +94,13 @@ func hostCookie(name, value string, maxAge int) *http.Cookie {
 		sameSite = http.SameSiteLaxMode
 	}
 	return &http.Cookie{ //nolint:gosec // G124: sets Secure, HttpOnly, and SameSite Strict (or Lax for OIDC redirect binding)
-		Name: name, Value: value, Path: "/", HttpOnly: true, Secure: true, SameSite: sameSite, MaxAge: maxAge,
+		Name:     name,
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: sameSite,
+		MaxAge:   maxAge,
 	}
 }
 

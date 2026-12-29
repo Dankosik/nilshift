@@ -175,26 +175,26 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		rejectUnavailable(w, r, "login", err)
 		return
 	}
-	if st, ok := s.readState(r); ok && st.Flow == loginFlow {
-		if err := s.cancelLogin(r.Context(), st, ""); err != nil {
-			rejectErr(w, r, "login", err)
-			return
-		}
+	pending := s.readState(r, loginFlow)
+	if err := s.clearSessions(r.Context(), pending, ""); err != nil {
+		rejectErr(w, r, "login", err)
+		return
 	}
-	state, verifier, nonce := rand.Text(), oauth2.GenerateVerifier(), rand.Text()
-	var prev []byte
-	if previous != "" {
-		prev = cookieHash(previous)
+	attempt := authState{
+		Flow:                      loginFlow,
+		State:                     rand.Text(),
+		Verifier:                  oauth2.GenerateVerifier(),
+		Nonce:                     rand.Text(),
+		Session:                   rand.Text(),
+		PreviousSessionCookieHash: cookieHash(previous),
 	}
-	if err := s.sealState(w, authState{
-		Flow: loginFlow, State: state, Verifier: verifier, Nonce: nonce,
-		Session: rand.Text(), PreviousSessionCookieHash: prev,
-	}); err != nil {
+	if err := s.sealState(w, attempt); err != nil {
 		reject(w, r, "login", http.StatusServiceUnavailable)
 		return
 	}
 	oauthCfg := s.oauthConfig(ep)
-	w.Header().Set("Location", oauthCfg.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("nonce", nonce)))
+	location := oauthCfg.AuthCodeURL(attempt.State, oauth2.S256ChallengeOption(attempt.Verifier), oauth2.SetAuthURLParam("nonce", attempt.Nonce))
+	w.Header().Set("Location", location)
 	w.WriteHeader(http.StatusFound)
 	record(r.Context(), "login", "started")
 }
@@ -212,8 +212,8 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		reject(w, r, "callback", http.StatusBadRequest)
 		return
 	}
-	st, ok := s.openState(r, one(q["state"]), loginFlow)
-	if !ok {
+	attempt := s.openState(r, one(q["state"]), loginFlow)
+	if attempt == nil {
 		reject(w, r, "callback", http.StatusBadRequest)
 		return
 	}
@@ -229,7 +229,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	exchangeCtx, cancel := context.WithTimeoutCause(ctx, s.settings.TokenTimeout, errTokenTimeout)
 	defer cancel()
 	oauthCfg := s.oauthConfig(ep)
-	token, err := oauthCfg.Exchange(context.WithValue(exchangeCtx, oauth2.HTTPClient, s.client), authorizationCode, oauth2.VerifierOption(st.Verifier))
+	token, err := oauthCfg.Exchange(context.WithValue(exchangeCtx, oauth2.HTTPClient, s.client), authorizationCode, oauth2.VerifierOption(attempt.Verifier))
 	if err != nil {
 		if e, ok := errors.AsType[*oauth2.RetrieveError](err); ok && e.ErrorCode == "invalid_grant" {
 			reject(w, r, "exchange", http.StatusBadRequest)
@@ -243,7 +243,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		rejectUnavailable(w, r, "exchange", err)
 		return
 	}
-	principal, ok := s.verifyCallbackTokens(w, r, token, st.Nonce)
+	principal, ok := s.verifyCallbackTokens(w, r, token, attempt.Nonce)
 	if !ok {
 		return
 	}
@@ -259,13 +259,12 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		rejectErr(w, r, "account", err)
 		return
 	}
-	cookie, err := s.createSession(ctx, st, account, principal)
-	if err != nil {
+	if err := s.createSession(ctx, attempt, account, principal); err != nil {
 		rejectErr(w, r, "callback", err)
 		return
 	}
 	clearCookie(w, authCookie)
-	setSessionCookie(w, cookie)
+	setSessionCookie(w, attempt.Session)
 	w.Header().Set("Location", "/")
 	w.WriteHeader(http.StatusSeeOther)
 	record(ctx, "callback", "accepted")
@@ -337,12 +336,8 @@ func (s *Server) endSession(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	web.CloseUnread(w, r)
-	if st, ok := s.readState(r); ok && st.Flow == loginFlow {
-		err = s.cancelLogin(r.Context(), st, cookie)
-	} else {
-		err = s.deleteSession(r.Context(), cookie)
-	}
-	if err != nil {
+	pending := s.readState(r, loginFlow)
+	if err := s.clearSessions(r.Context(), pending, cookie); err != nil {
 		rejectErr(w, r, "logout", err)
 		return false
 	}
@@ -399,7 +394,7 @@ func (s *Server) signedOut(w http.ResponseWriter, r *http.Request) {
 		reject(w, r, "sso", http.StatusBadRequest)
 		return
 	}
-	if _, ok := s.openState(r, one(query["state"]), logoutFlow); !ok {
+	if s.openState(r, one(query["state"]), logoutFlow) == nil {
 		reject(w, r, "sso", http.StatusBadRequest)
 		return
 	}
