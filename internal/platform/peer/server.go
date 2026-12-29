@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -178,7 +179,7 @@ func (s *Server) Serve(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, ErrListen
+			return nil, service.ListenerFailure(ErrListen, err)
 		}
 		return lis, nil
 	})
@@ -262,6 +263,7 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 	}()
 	timeout := time.Duration(s.cfg.TimeoutMillis) * time.Millisecond
 	remaining := max(wrapUpWait, timeout) - time.Since(start)
+	var stopErr error
 	select {
 	case <-drained:
 	case <-time.After(max(remaining, 0) + minForceStopWait):
@@ -275,16 +277,20 @@ func (s *Server) serve(ctx context.Context, open func() (net.Listener, error)) e
 		select {
 		case <-stopped:
 		case <-time.After(minForceStopWait):
-			return errors.Join(ErrServe, ErrDrainTimeout)
+			unfinished = true
 		}
 		if unfinished {
-			return errors.Join(ErrServe, ErrDrainTimeout)
+			stopErr = errors.Join(ErrServe, ErrDrainTimeout)
 		}
 	}
-	if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-		return ErrServe
+	select {
+	case <-served:
+		if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			return service.ListenerFailure(cmp.Or(stopErr, ErrServe), err)
+		}
+	default:
 	}
-	return nil
+	return stopErr
 }
 
 func (s *Server) registerServices(g *grpc.Server) (err error) {

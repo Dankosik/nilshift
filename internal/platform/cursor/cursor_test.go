@@ -106,6 +106,22 @@ func TestBinding(t *testing.T) {
 	}
 }
 
+type displayPosition struct {
+	ID int
+}
+
+func (p displayPosition) MarshalJSON() ([]byte, error) {
+	return fmt.Appendf(nil, `{"ID":%d,"display":"#%d"}`, p.ID, p.ID), nil
+}
+
+func TestIssueRejectsPositionWithUnknownMembers(t *testing.T) {
+	c := newCodec[displayPosition](t, bytes.Repeat([]byte{1}, 32))
+	token, err := c.Issue(displayPosition{ID: 7}, binding{}, time.Now().Add(time.Hour))
+	if token != "" || !errors.Is(err, cursor.ErrIssue) {
+		t.Fatalf("issued unreadable position: token length %d, error %v", len(token), err)
+	}
+}
+
 func TestLossyValuesAndDiagnostics(t *testing.T) {
 	type partial struct {
 		Public string

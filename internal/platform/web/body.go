@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -60,6 +61,12 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		case errors.Is(err, os.ErrDeadlineExceeded):
 			return reject(http.StatusRequestTimeout)
 		case r.Context().Err() != nil:
+			transport, _ := r.Context().Value(transportContextKey{}).(context.Context)
+			if errors.Is(err, io.ErrUnexpectedEOF) && int64(len(body)) < r.ContentLength &&
+				r.Context().Err() == context.Canceled && transport != nil && transport.Err() == context.Canceled {
+				resetHeaders(w.Header())
+				return reject(http.StatusBadRequest)
+			}
 			return rejectInterrupted()
 		default:
 			return reject(http.StatusBadRequest)
@@ -72,12 +79,6 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		return rejectInterrupted()
 	}
 	return body, true
-}
-
-func preserveMultipartForm(original, handled *http.Request) {
-	if handled.MultipartForm != nil {
-		original.MultipartForm = handled.MultipartForm
-	}
 }
 
 func RequirePathOnly(w http.ResponseWriter, r *http.Request) bool {

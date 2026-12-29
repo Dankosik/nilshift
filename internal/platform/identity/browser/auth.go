@@ -83,11 +83,9 @@ func (s *Server) Handler(protected http.Handler) http.Handler {
 		if account, ok := s.authorize(w, r, extendIdleDeadline); ok {
 			req := r.WithContext(context.WithValue(r.Context(), accountKey{}, account))
 			defer func() {
+				r.MultipartForm = req.MultipartForm
 				if r.Pattern == "" && req.Pattern != "" {
 					r.Pattern = req.Pattern
-				}
-				if req.MultipartForm != nil {
-					r.MultipartForm = req.MultipartForm
 				}
 			}()
 			protected.ServeHTTP(w, req)
