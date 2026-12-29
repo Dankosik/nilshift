@@ -119,12 +119,44 @@ func TestStripeReconciliationRechecksBinding(t *testing.T) {
 	}
 }
 
+func (f *webhookFlow) changedAmountDuringInquiry(t *testing.T) {
+	f.reset(t)
+	ctx := t.Context()
+	id := f.payment(t, "pi_order")
+	transport, started, resume := heldInquiry(t)
+	f.serve(t, payworker.LocalSettlement(), transport)
+	f.post(t, stripeBody("evt_price", "succeeded", "pi_order"))
+	started()
+
+	tx, err := f.db.Begin(ctx)
+	check(t, err)
+	defer func() { _ = postgres.Rollback(ctx, tx) }()
+	_, err = tx.Exec(ctx, "UPDATE app.payments SET amount_minor=1500 WHERE payment_id=$1", id)
+	check(t, err)
+	resume()
+	pgtest.AwaitSQL(t, f.db, 4*time.Second, 10*time.Millisecond,
+		"SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))")
+	check(t, tx.Commit(ctx))
+
+	pgtest.AwaitSQL(t, f.db, 10*time.Second, 10*time.Millisecond,
+		"SELECT state<>'pending' FROM app.webhook_events WHERE provider_event_id='evt_price'")
+	var reason, status string
+	var settled bool
+	check(t, f.db.QueryRow(ctx, `SELECT COALESCE(e.blocked_reason,''), p.status, EXISTS(TABLE app.payment_facts)
+		FROM app.webhook_events e CROSS JOIN app.payments p WHERE e.provider_event_id='evt_price' AND p.payment_id=$1`,
+		id).Scan(&reason, &status, &settled))
+	if reason != "binding_changed" || status != "uncertain" || settled {
+		t.Fatalf("payment changed from 1200 to 1500 during inquiry: blocked_reason=%q status=%s settled=%t", reason, status, settled)
+	}
+}
+
 func TestStripeNoticeSettlement(t *testing.T) {
 	for mode, publish := range map[string]payworker.SettlementPlan{"local": payworker.LocalSettlement(), "events": outcome.Settlement()} {
 		t.Run(mode, func(t *testing.T) {
 			events := mode == "events"
 			f := stripeWebhook(t, events)
 			if !events {
+				t.Run("changed_amount_during_inquiry", f.changedAmountDuringInquiry)
 				t.Run("conflict_during_inquiry", f.conflictDuringInquiry)
 				t.Run("conflict_after_settlement", f.conflictAfterSettlement)
 				t.Run("exhausted", f.exhausted)

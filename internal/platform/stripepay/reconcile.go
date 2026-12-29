@@ -34,7 +34,7 @@ func (w reconciler) observe(ctx context.Context, expected payworker.Inquiry) (pa
 }
 
 func checkBindingTx(ctx context.Context, tx pgx.Tx, binding Binding) error {
-	err := binding.checkTx(ctx, tx)
+	err := binding.LockAndCheckTx(ctx, tx)
 	if errors.Is(err, ErrBindingConflict) {
 		return river.JobCancel(err)
 	}

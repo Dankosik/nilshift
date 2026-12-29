@@ -163,7 +163,7 @@ func (o providerObservation) checkedResultTx(ctx context.Context, tx pgx.Tx) (pa
 	if o.binding.IntentID == "" {
 		return o.result, nil
 	}
-	err := o.binding.checkTx(ctx, tx)
+	err := o.binding.LockAndCheckTx(ctx, tx)
 	if errors.Is(err, ErrBindingConflict) {
 		return bindingConflict(), nil
 	}

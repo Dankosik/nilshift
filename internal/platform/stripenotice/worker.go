@@ -83,8 +83,8 @@ func (w worker) block(ctx context.Context, job *river.Job[ingest.Args], reason s
 func (w worker) apply(ctx context.Context, tx pgx.Tx, b stripepay.Binding, result payworker.ChargeResult,
 	eventType, reason string, canRetry bool,
 ) (ingest.Decision, error) {
-	current, err := stripepay.Lookup(ctx, tx, w.source, b.IntentID)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && current != b) {
+	err := b.LockAndCheckTx(ctx, tx)
+	if errors.Is(err, stripepay.ErrBindingConflict) {
 		return ingest.Blocked("binding_changed", b.PaymentID), nil
 	}
 	if err != nil {
