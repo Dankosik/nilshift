@@ -209,7 +209,7 @@ func testAttachmentJourney(t *testing.T, db database, bucket *seaweed.Server) {
 	a, b := signals.upload(t, r), signals.upload(t, r)
 	at := a.lostConfirmation(t, r)
 	a, b = a.age(t, r), b.age(t, r)
-	report, err := openCleanup(t, cfg).Run(t.Context(), 8)
+	report, err := openCleanup(t, cfg)(t.Context(), 8)
 	check(t, err)
 	if report.Expired != 0 || report.Deleted != 0 || report.Candidates != 1 {
 		t.Fatal("preview should select only the abandoned upload")

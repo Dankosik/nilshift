@@ -180,8 +180,8 @@ func TestRegisterAndBindValidation(t *testing.T) {
 		{"nil pool", opened, nil},
 	} {
 		t.Run("bind/"+tc.name, func(t *testing.T) {
-			if err := tc.worker.Bind(t.Context(), tc.pool); !errors.Is(err, jobs.ErrRegistry) {
-				t.Fatalf("want ErrRegistry, got %v", err)
+			if batch, err := tc.worker.Bind(t.Context(), tc.pool); batch != nil || !errors.Is(err, jobs.ErrRegistry) {
+				t.Fatalf("bind: batch=%t err=%v, want nil and ErrRegistry", batch != nil, err)
 			}
 		})
 	}
@@ -193,33 +193,12 @@ func TestRegisterAndBindValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rejected.Bind(t.Context(), pool); !errors.Is(err, denied) {
-		t.Fatalf("want policy check error, got %v", err)
-	}
-	if _, err := rejected.Run(t.Context(), 1); !errors.Is(err, jobs.ErrConfig) {
-		t.Fatalf("failed Bind left worker bound: %v", err)
+	if batch, err := rejected.Bind(t.Context(), pool); batch != nil || !errors.Is(err, denied) {
+		t.Fatalf("bind: batch=%t err=%v, want nil and policy denial", batch != nil, err)
 	}
 }
 
-func TestRunValidationAndReason(t *testing.T) {
-	opened, err := filecleanup.Open(nil, filecleanup.Config{HistoryVerified: true}, validPolicy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name   string
-		worker *filecleanup.Worker
-	}{
-		{"nil worker", nil},
-		{"unbound worker", opened},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := tc.worker.Run(t.Context(), 1); !errors.Is(err, jobs.ErrConfig) {
-				t.Fatalf("want ErrConfig, got %v", err)
-			}
-		})
-	}
-
+func TestDeletionFailureReason(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		want string

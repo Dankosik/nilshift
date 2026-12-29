@@ -193,19 +193,17 @@ func TestUploadValidation(t *testing.T) {
 	}
 	finalizeOK := func(context.Context, string, string, fileflow.Observation) error { return nil }
 	problemOK := func(_ context.Context, w http.ResponseWriter, _ error) { w.WriteHeader(http.StatusBadGateway) }
-	for _, h := range []fileflow.Handler[string]{
-		fileflow.Upload(nil, loadOK, finalizeOK, problemOK),
-		fileflow.Upload(&fileflow.Files{}, loadOK, finalizeOK, problemOK),
-		fileflow.Upload[string](files, nil, finalizeOK, problemOK),
-		fileflow.Upload(files, loadOK, nil, problemOK),
-		fileflow.Upload(files, loadOK, finalizeOK, nil),
-	} {
-		w := httptest.NewRecorder()
-		h(w, httptest.NewRequest(http.MethodPut, "/", strings.NewReader("abc")), "owner", "a")
-		if w.Code != http.StatusInternalServerError {
-			t.Fatalf("miswired upload handler returned %d", w.Code)
+	reject := func(h fileflow.Handler[string], err error) {
+		t.Helper()
+		if h != nil || !errors.Is(err, configerr.ErrAssembly) {
+			t.Fatalf("incomplete upload: handler=%t err=%v", h != nil, err)
 		}
 	}
+	reject(fileflow.Upload(nil, loadOK, finalizeOK, problemOK))
+	reject(fileflow.Upload(&fileflow.Files{}, loadOK, finalizeOK, problemOK))
+	reject(fileflow.Upload[string](files, nil, finalizeOK, problemOK))
+	reject(fileflow.Upload(files, loadOK, nil, problemOK))
+	reject(fileflow.Upload(files, loadOK, finalizeOK, nil))
 	for name, invalid := range map[string]fileflow.Target{
 		"missing key":   {Object: s3store.Object{Size: 3, SHA256: obj.SHA256}},
 		"empty file":    {Object: s3store.Object{Key: "acts/empty", SHA256: sha256.Sum256(nil)}},
@@ -216,7 +214,7 @@ func TestUploadValidation(t *testing.T) {
 		},
 	} {
 		var gotErr error
-		upload := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
+		upload, err := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
 			return invalid, nil
 		}, func(context.Context, string, string, fileflow.Observation) error {
 			t.Errorf("%s: finalized invalid target", name)
@@ -225,6 +223,9 @@ func TestUploadValidation(t *testing.T) {
 			gotErr = err
 			w.WriteHeader(http.StatusServiceUnavailable)
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader("abc"))
 		req.Header.Set("Content-Type", "application/octet-stream")
 		w := httptest.NewRecorder()
@@ -275,7 +276,7 @@ func TestUploadDecision(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			before := puts.Load()
 			var checked, bind bool
-			upload := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
+			upload, err := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
 				return tc.target, nil
 			}, func(_ context.Context, _, _ string, seen fileflow.Observation) error {
 				var log strings.Builder
@@ -300,6 +301,9 @@ func TestUploadDecision(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
+			if err != nil {
+				t.Fatal(err)
+			}
 			req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/octet-stream")
 			w := httptest.NewRecorder()
@@ -319,7 +323,7 @@ func TestUploadReservesFinalWrite(t *testing.T) {
 	})
 	obj := s3store.Object{Key: "acts/a", Size: 3, SHA256: sha256.Sum256([]byte("abc"))}
 	var finalized atomic.Int32
-	upload := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
+	upload, err := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
 		return fileflow.Target{Object: obj}, nil
 	}, func(context.Context, string, string, fileflow.Observation) error {
 		finalized.Add(1)
@@ -330,6 +334,9 @@ func TestUploadReservesFinalWrite(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusGatewayTimeout)
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/", strings.NewReader("abc"))
@@ -356,13 +363,16 @@ func TestUploadRechecksBeforeDisclosingMismatch(t *testing.T) {
 	files := attach(t, func(http.ResponseWriter, *http.Request) { requests.Add(1) })
 	for _, body := range []string{"abc", "bad"} {
 		var checked bool
-		upload := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
+		upload, err := fileflow.Upload(files, func(context.Context, string, string) (fileflow.Target, error) {
 			obj := s3store.Object{Key: "acts/a", Size: 3, SHA256: sha256.Sum256([]byte("abc"))}
 			return fileflow.Target{Object: obj, AlreadyAccepted: true}, nil
 		}, func(_ context.Context, actor, id string, seen fileflow.Observation) error {
 			checked = actor == "owner" && id == "a"
 			return errors.New("hidden")
 		}, func(_ context.Context, w http.ResponseWriter, _ error) { w.WriteHeader(http.StatusNotFound) })
+		if err != nil {
+			t.Fatal(err)
+		}
 		mux := http.NewServeMux()
 		mux.HandleFunc("PUT /acts/{id}", func(w http.ResponseWriter, r *http.Request) { upload(w, r, "owner", r.PathValue("id")) })
 		req := httptest.NewRequest(http.MethodPut, "/acts/a", strings.NewReader(body))

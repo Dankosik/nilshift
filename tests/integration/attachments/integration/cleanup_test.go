@@ -45,7 +45,7 @@ func cleanupConfig(t *testing.T, db database, s *seaweed.Server) filecleanup.Con
 	}
 }
 
-func openCleanup(t *testing.T, cfg filecleanup.Config) *filecleanup.Worker {
+func openCleanup(t *testing.T, cfg filecleanup.Config) filecleanup.Batch {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -60,8 +60,9 @@ func openCleanup(t *testing.T, cfg filecleanup.Config) *filecleanup.Worker {
 	})
 	t.Cleanup(func() { check(t, life.Close(context.WithoutCancel(t.Context()))) })
 	check(t, err)
-	check(t, worker.Bind(ctx, pool))
-	return worker
+	batch, err := worker.Bind(ctx, pool)
+	check(t, err)
+	return batch
 }
 
 func cleanupHTTPConfig(t *testing.T, db database, server *httptest.Server) filecleanup.Config {
@@ -95,7 +96,7 @@ func testExpiryCommitUnknown(t *testing.T, db database) {
 	cfg.Postgres.LockTimeoutMillis = 8000
 	cfg.Postgres.StatementTimeoutMillis = 8000
 	cfg.Postgres.ConnectTimeoutMillis = 3000
-	w := openCleanup(t, cfg)
+	runBatch := openCleanup(t, cfg)
 	db.exec(t, `CREATE FUNCTION app.hold_expiry() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN PERFORM pg_advisory_xact_lock(73); RETURN NEW; END $$;
         CREATE CONSTRAINT TRIGGER hold_expiry AFTER UPDATE ON app.attachment_upload
@@ -111,7 +112,7 @@ func testExpiryCommitUnknown(t *testing.T, db database) {
 	done := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	go func() { _, err := w.Run(ctx, 1); done <- err }()
+	go func() { _, err := runBatch(ctx, 1); done <- err }()
 	pgtest.AwaitSQL(t, observer, 5*time.Second, 5*time.Millisecond, `SELECT EXISTS(SELECT FROM pg_stat_activity
         WHERE usename='attachments_worker' AND lower(query)='commit' AND $1::bigint=ANY(pg_blocking_pids(pid)))`, int64(db.admin.PgConn().PID()))
 	gate.Hold()
@@ -122,7 +123,7 @@ func testExpiryCommitUnknown(t *testing.T, db database) {
 		t.Fatalf("expected unknown commit, got %v", err)
 	}
 	pgtest.AwaitSQL(t, observer, time.Second, time.Millisecond, `SELECT count(*)=1 FROM app.attachment_upload WHERE state='expired'`)
-	if _, err := w.Run(ctx, 1); err == nil || requests.Load() != 0 {
+	if _, err := runBatch(ctx, 1); err == nil || requests.Load() != 0 {
 		t.Fatal("cleanup continued without the primary")
 	}
 }
@@ -282,7 +283,7 @@ func testAttachmentCleanup(t *testing.T, db database, bucket *seaweed.Server) {
 	unknown := uploadObject(t, bucket, "attachments/unknown")
 	due := uploadObject(t, bucket, "attachments/abandoned")
 	due.seed(t, db, "verified", true)
-	preview, err := openCleanup(t, cfg).Run(ctx, 5)
+	preview, err := openCleanup(t, cfg)(ctx, 5)
 	check(t, err)
 	if preview.Candidates != 1 || preview.Expired != 0 || preview.Deleted != 0 {
 		t.Fatal("preview changed state or reported the wrong candidates")
@@ -302,7 +303,7 @@ func testAttachmentCleanup(t *testing.T, db database, bucket *seaweed.Server) {
 		return nil
 	})
 	cfg.S3.Endpoint, cfg.S3.CAFile = proxy.Endpoint, proxy.CAFile
-	failed, err := openCleanup(t, cfg).Run(ctx, 5)
+	failed, err := openCleanup(t, cfg)(ctx, 5)
 	if !errors.Is(err, filecleanup.ErrDeleteUnknown) || failed.Expired != 1 || failed.Deleted != 0 || !dropped.Load() {
 		t.Fatalf("missing uncertain deletion: %+v %v", failed, err)
 	}
@@ -311,7 +312,7 @@ func testAttachmentCleanup(t *testing.T, db database, bucket *seaweed.Server) {
 	retry := func() {
 		t.Helper()
 		db.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now() WHERE object_key=$1", due.key)
-		result, err := openCleanup(t, cfg).Run(ctx, 5)
+		result, err := openCleanup(t, cfg)(ctx, 5)
 		check(t, err)
 		if result.Deleted != 1 || result.Candidates != 1 {
 			t.Fatalf("wrong retry: %+v", result)
@@ -343,8 +344,8 @@ func testCleanupDenialAfterLostReply(t *testing.T, db database) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	t.Cleanup(srv.Close)
-	worker := openCleanup(t, cleanupHTTPConfig(t, db, srv))
-	report, err := worker.Run(t.Context(), 2)
+	runBatch := openCleanup(t, cleanupHTTPConfig(t, db, srv))
+	report, err := runBatch(t.Context(), 2)
 	if !errors.Is(err, filecleanup.ErrDeleteUnknown) || report.Candidates != 2 || report.Deleted != 0 || requests.Load() != 2 {
 		t.Fatalf("lost reply followed by denial: %+v requests=%d err=%v", report, requests.Load(), err)
 	}
@@ -382,14 +383,14 @@ func testCleanupClaims(t *testing.T, db database) {
 	cfg := cleanupHTTPConfig(t, db, srv)
 	a, b := openCleanup(t, cfg), openCleanup(t, cfg)
 	done := make(chan error, 1)
-	go func() { _, err := a.Run(ctx, 1); done <- err }()
+	go func() { _, err := a(ctx, 1); done <- err }()
 	select {
 	case <-started:
 	case err := <-done:
 		t.Fatalf("first claim: %v", err)
 	}
 	db.exec(t, "UPDATE app.attachment_upload SET next_cleanup_at=now()-interval '1 hour' WHERE object_key=$1", stalled.key)
-	report, err := b.Run(ctx, 2)
+	report, err := b(ctx, 2)
 	close(release)
 	check(t, <-done)
 	if !errors.Is(err, filecleanup.ErrDeleteDenied) || report.Deleted != 1 || report.Candidates != 2 || report.OldestDueSeconds < 3600 {

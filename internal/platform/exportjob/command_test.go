@@ -115,26 +115,24 @@ func TestAttachCommandValidationAndInvalidFilter(t *testing.T) {
 		t.Fatalf("invalid filter = (%q, %q, %v) authCalled=%v, want %v", id, outcome, err, authCalled, command.ErrInvalid)
 	}
 
-	var nilRuns *exportjob.Runs[filter]
-	if err := nilRuns.VerifyReceipt(t.Context(), pool, actor, runID, func(filter) bool { return true }); !errors.Is(err, idempotency.ErrUnresolved) {
-		t.Fatalf("nil runs VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	matches := func(filter) bool { return true }
+	var zero exportjob.Profile[filter]
+	if err := zero.CheckSubmittedFilter(t.Context(), pool, actor, runID, matches); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("zero profile = %v, want %v", err, idempotency.ErrUnresolved)
 	}
-	runs, err := exportjob.Open(pool, profile, func(context.Context, pgx.Tx, exportjob.Actor, filter) (exportjob.Access, error) {
-		return exportjob.Access{Status: true, Download: true}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
+	if err := profile.CheckSubmittedFilter(t.Context(), nil, actor, runID, matches); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("nil querier = %v, want %v", err, idempotency.ErrUnresolved)
 	}
-	if err := runs.VerifyReceipt(t.Context(), nil, actor, runID, func(filter) bool { return true }); !errors.Is(err, idempotency.ErrUnresolved) {
-		t.Fatalf("nil querier VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	if err := profile.CheckSubmittedFilter(t.Context(), pool, actor, runID, nil); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("nil matcher = %v, want %v", err, idempotency.ErrUnresolved)
 	}
-	if err := runs.VerifyReceipt(t.Context(), pool, actor, runID, nil); !errors.Is(err, idempotency.ErrUnresolved) {
-		t.Fatalf("nil matcher VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	if err := profile.CheckSubmittedFilter(t.Context(), pool, actor, "not-a-uuid", matches); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("invalid id = %v, want %v", err, idempotency.ErrUnresolved)
 	}
-	if err := runs.VerifyReceipt(t.Context(), pool, actor, "not-a-uuid", func(filter) bool { return true }); !errors.Is(err, idempotency.ErrUnresolved) {
-		t.Fatalf("invalid id VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	if err := profile.CheckSubmittedFilter(t.Context(), pool, exportjob.Actor{}, runID, matches); !errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("invalid actor = %v, want %v", err, idempotency.ErrUnresolved)
 	}
-	if err := runs.VerifyReceipt(t.Context(), pool, exportjob.Actor{}, runID, func(filter) bool { return true }); !errors.Is(err, idempotency.ErrUnresolved) {
-		t.Fatalf("invalid actor VerifyReceipt = %v, want %v", err, idempotency.ErrUnresolved)
+	if err := profile.CheckSubmittedFilter(t.Context(), pool, actor, runID, matches); err == nil || errors.Is(err, idempotency.ErrUnresolved) {
+		t.Fatalf("unreachable database: want technical error, got %v", err)
 	}
 }

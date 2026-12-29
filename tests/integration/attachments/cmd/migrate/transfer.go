@@ -5,14 +5,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/jackc/pgx/v5"
 
 	"example.com/backend/internal/platform/postgres"
@@ -73,17 +70,13 @@ func copyObjects(ctx context.Context, path string) error {
 		if !strings.HasPrefix(key, objectkey.Prefix) || !fs.ValidPath(key) || version == "" || version == "null" || size < 1 || size > 1<<20 || len(digest) != sha256.Size {
 			return s3store.ErrInvalid
 		}
-		res, err := source.Client().GetObject(ctx, &s3.GetObjectInput{Bucket: &cfg.Source.Bucket, Key: &key, VersionId: &version})
-		if err != nil {
-			return fmt.Errorf("read: %w", s3store.Classify(ctx, err))
-		}
-		data, readErr := io.ReadAll(io.LimitReader(res.Body, size+1))
-		_ = res.Body.Close()
-		if readErr != nil {
-			return fmt.Errorf("read: %w", s3store.Classify(ctx, readErr))
-		}
-		if aws.ToString(res.VersionId) != version || int64(len(data)) != size || sha256.Sum256(data) != [sha256.Size]byte(digest) {
+		expected := s3store.Object{Key: key, Size: size, SHA256: [sha256.Size]byte(digest)}
+		data, err := source.ReadVersionVerified(ctx, expected, version, 1<<20)
+		if errors.Is(err, s3store.ErrIntegrity) {
 			return errors.New("source_integrity")
+		}
+		if err != nil {
+			return fmt.Errorf("read: %w", err)
 		}
 		obj, err := target.PutVerified(ctx, key, data)
 		if err != nil {

@@ -37,7 +37,7 @@ func testUpgradeObjects(t *testing.T, bucket *seaweed.Server) {
 		files[name] = &fstest.MapFile{Data: data}
 	}
 	old.Base = migrate.Input{FS: files}
-	old.Checks = append([]migrate.Check{{Name: "legacy.cleanup", SQL: "SELECT has_table_privilege('attachments_worker','app.river_job','DELETE')"}}, old.Checks[1:]...)
+	old.River.Privileges = migrate.Check{Name: "legacy.cleanup", Requires: "worker", SQL: "SELECT has_table_privilege('attachments_worker','app.river_job','DELETE')"}
 	old.Config = cluster.Config("attachments_migrator")
 	_, err := migrate.Run(ctx, old)
 	check(t, err)
@@ -91,6 +91,17 @@ func testUpgradeObjects(t *testing.T, bucket *seaweed.Server) {
 	if out, err := copyFrom(src); err == nil || string(out) != "attachment_copy_failed read: storage unavailable\n" {
 		t.Fatalf("unavailable source: %v %s", err, out)
 	}
+	wrong := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Amz-Version-Id", "wrong")
+		_, _ = w.Write([]byte(file.body))
+	}))
+	t.Cleanup(wrong.Close)
+	src = cleanupHTTPConfig(t, db, wrong).S3
+	src.Bucket = source
+	if out, err := copyFrom(src); err == nil || string(out) != "attachment_copy_failed source_integrity\n" {
+		t.Fatalf("wrong source version: %v %s", err, out)
+	}
+	file.expect(t, bucket, false)
 	for range 2 {
 		if out, err := copyFrom(from); err != nil {
 			t.Fatalf("copy: %v %s", err, out)
