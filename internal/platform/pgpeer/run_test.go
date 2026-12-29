@@ -116,7 +116,7 @@ func TestRPCExportsOnDrain(t *testing.T) {
 		},
 		Telemetry: collector,
 	}
-	opts := pgpeer.ServerOptions{Name: "schedule", Open: postgres.NewReaderPool, Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}
+	opts := pgpeer.ServerOptions{Name: "schedule", Role: pgpeer.ReaderRole, Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}
 	creds, err := peertest.TLSFiles(dir, "worker.test").ClientCredentials("server.test")
 	if err != nil {
 		t.Fatal(err)
@@ -317,13 +317,17 @@ func TestCanceledPreflightSkipsReadinessAndReleasesPool(t *testing.T) {
 }
 
 func TestRequiredCheckPanicReleasesPool(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
 	opts := pgpeer.ServerOptions{
-		Name: "orders", Open: postgres.NewPool,
+		Name: "orders", Role: pgpeer.AppRole,
 		Postgres: postgrestest.WriteFixture(t, "private-password").Config("orders", "orders_app"),
 	}
 	var pool *pgxpool.Pool
 	err := pgpeer.RunServer(t.Context(), opts, func(_ context.Context, p *pgxpool.Pool) error {
 		pool = p
+		if _, ok := oteltest.CollectMetrics(t, reader)["db_pool_connections"]; !ok {
+			t.Error("pool observation missing with an external meter")
+		}
 		t.Cleanup(p.Close)
 		return nil
 	}, func(*grpc.Server, *pgxpool.Pool) { t.Error("registered after a failed access check") },
@@ -338,14 +342,14 @@ func TestRequiredCheckPanicReleasesPool(t *testing.T) {
 	if !errors.Is(err, proc.ErrAssembly) || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
 		t.Fatalf("check panic: err=%v pool=%p", err, pool)
 	}
+	if _, ok := oteltest.CollectMetrics(t, reader)["db_pool_connections"]; ok {
+		t.Error("pool observation survived cleanup")
+	}
 }
 
 func TestServerBuildBeforePool(t *testing.T) {
 	opts := pgpeer.ServerOptions{
-		Open: func(context.Context, string, postgres.Config) (*pgxpool.Pool, error) {
-			t.Fatal("opened database after failed server assembly")
-			return nil, nil
-		},
+		Name: "orders", Role: pgpeer.AppRole,
 	}
 	check := func(context.Context, *pgxpool.Pool) error { t.Fatal("checked without pool"); return nil }
 	register := func(*grpc.Server, *pgxpool.Pool) { t.Fatal("registered without pool") }
@@ -377,6 +381,10 @@ func TestReasonRedactsAndPrioritizesDrain(t *testing.T) {
 		{errors.Join(peer.ErrServe, proc.ErrCleanupTimeout), "cleanup_timeout"},
 		{peer.ErrServe, "serve_failed"},
 		{peer.ErrListen, "listen_failed"},
+		{proc.ErrRegistration, proc.ErrRegistration.Error()},
+		{service.ErrListen, "listen_failed"},
+		{service.ErrServe, "serve_failed"},
+		{errors.Join(proc.ErrAssembly, configerr.ErrInvalid), "configuration_invalid"},
 		{context.Canceled, "startup_canceled"},
 		{context.DeadlineExceeded, "startup_timeout"},
 		{postgres.ErrTarget, "postgres_target"},

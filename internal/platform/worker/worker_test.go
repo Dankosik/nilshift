@@ -128,6 +128,19 @@ func offlineWorker(fix postgrestest.Fixture) worker.Options {
 	}
 }
 
+func TestInvalidDatabaseLeavesTelemetryAlone(t *testing.T) {
+	isolateTelemetry(t)
+	before := otel.GetTracerProvider()
+	opts := worker.Options{Owner: "orders", ServiceName: "orders-worker"}
+	err := worker.Run(t.Context(), opts, func(context.Context, *pgxpool.Pool) error {
+		t.Fatal("started without database configuration")
+		return nil
+	})
+	if !errors.Is(err, postgres.ErrConfig) || !errors.Is(err, worker.ErrConfig) || otel.GetTracerProvider() != before {
+		t.Fatalf("invalid database: %v, tracer replaced=%t", err, otel.GetTracerProvider() != before)
+	}
+}
+
 func TestRunLifecycleAndDrainTimeoutLeakGuard(t *testing.T) {
 	isolateTelemetry(t)
 	fix := postgrestest.WriteFixture(t, "worker-pass-canary\n")

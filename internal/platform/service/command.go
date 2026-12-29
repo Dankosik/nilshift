@@ -91,8 +91,8 @@ func ParseFlags(flags *flag.FlagSet, args []string) error {
 	return nil
 }
 
-func LocalStartupReason(err, listenErr error) string {
-	if errors.Is(err, listenErr) {
+func LocalStartupReason(err error) string {
+	if errors.Is(err, ErrListen) {
 		return "listen_failed"
 	}
 	if reason, ok := configerr.Diagnostic(err); ok {

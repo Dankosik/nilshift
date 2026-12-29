@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/service/configerr"
 )
 
 type StartupError struct{ Primary, Cleanup error }
@@ -56,4 +59,22 @@ func FormatFailure(err error, classify func(error) (phase, cause string)) string
 		cleanup = " cleanup=" + secondary
 	}
 	return fmt.Sprintf("phase=%s outcome=failed cause=%s%s", phase, cause, cleanup)
+}
+
+func ServerStartupCause(err error) (string, bool) {
+	if diagnostic, ok := configerr.Diagnostic(err); ok {
+		return diagnostic, true
+	}
+	for _, cause := range []error{service.ErrListen, service.ErrTrust, ErrAssembly, ErrRegistration} {
+		if errors.Is(err, cause) {
+			return cause.Error(), true
+		}
+	}
+	if errors.Is(err, context.Canceled) {
+		return "startup_canceled", true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "startup_timeout", true
+	}
+	return "", false
 }

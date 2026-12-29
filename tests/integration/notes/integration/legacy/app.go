@@ -14,9 +14,7 @@ func Main(allowed func() bool) {
 	service.RunConfigured("notes", "", func(ctx context.Context, c Config) error {
 		s := ServiceContext{Config: c, allowed: allowed}
 		return s.run(ctx)
-	}, func(err error) string {
-		return service.LocalStartupReason(err, web.ErrListen)
-	})
+	}, service.LocalStartupReason)
 }
 
 func (s *ServiceContext) server() (*web.Server, error) {

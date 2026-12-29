@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/internal/pgrun"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
@@ -20,9 +21,8 @@ import (
 )
 
 const (
-	StartupTimeout           = 5 * time.Second
-	poolCloseTimeout         = time.Second
-	telemetryShutdownTimeout = 500 * time.Millisecond
+	StartupTimeout   = 5 * time.Second
+	poolCloseTimeout = time.Second
 )
 
 var (
@@ -85,11 +85,7 @@ func Run(ctx context.Context, opts Options, run func(context.Context, *pgxpool.P
 	})
 }
 
-type process struct {
-	pool        *pgxpool.Pool
-	tel         *telemetry.Handle
-	stopMetrics func()
-}
+type process struct{ db pgrun.Resources }
 
 func (p *process) open(ctx context.Context, opts Options) error {
 	if err := ctx.Err(); err != nil {
@@ -99,48 +95,23 @@ func (p *process) open(ctx context.Context, opts Options) error {
 	if opts.Telemetry != nil {
 		telCfg = *opts.Telemetry
 	}
-	var err error
-	p.tel, err = telemetry.Start(ctx, opts.ServiceName, telCfg)
+	start, err := telemetry.Prepare(opts.ServiceName, telCfg)
 	if err != nil {
-		if errors.Is(err, telemetry.ErrConfig) {
-			return fmt.Errorf("%w: %w", ErrConfig, err)
-		}
-		return err
+		return ConfigError(err)
 	}
-	p.pool, err = postgres.NewWorkerPool(ctx, opts.Owner, opts.Postgres)
+	pool, err := postgres.NewWorkerPool(ctx, opts.Owner, opts.Postgres)
 	if err != nil {
-		if errors.Is(err, postgres.ErrConfig) {
-			return fmt.Errorf("%w: %w", ErrConfig, err)
-		}
-		return err
+		return ConfigError(err)
 	}
-	p.stopMetrics = postgres.ObservePool(p.pool, "worker")
+	if err := p.db.Start(ctx, pool, "worker", start); err != nil {
+		return ConfigError(err)
+	}
 	if opts.CheckAccess != nil {
-		if err := opts.CheckAccess(ctx, p.pool); err != nil {
+		if err := opts.CheckAccess(ctx, p.db.Pool); err != nil {
 			return err
 		}
 	}
 	return ctx.Err()
-}
-
-func (p *process) cleanup(ctx context.Context, resources *proc.Resources) error {
-	err := resources.Close(ctx)
-	if !proc.CanReleaseDependencies(err) {
-		return err
-	}
-	deadline, _ := ctx.Deadline()
-	if budget := min(telemetryShutdownTimeout, time.Until(deadline)/2); budget > 0 && p.tel != nil {
-		if shutdownErr := p.tel.Shutdown(ctx, budget); shutdownErr != nil {
-			slog.WarnContext(ctx, "worker shutdown", "phase", "telemetry_stopped", "outcome", "failed")
-		}
-	}
-	if p.stopMetrics != nil {
-		p.stopMetrics()
-	}
-	if p.pool != nil && (ctx.Err() != nil || postgres.ClosePool(ctx, p.pool) != nil) {
-		return errors.Join(err, proc.ErrCleanupTimeout)
-	}
-	return err
 }
 
 func (p *process) finish(ctx context.Context, resources *proc.Resources, starting bool, err error) error {
@@ -149,13 +120,14 @@ func (p *process) finish(ctx context.Context, resources *proc.Resources, startin
 		p.reportTimeout(ctx, ErrDrainTimeout)
 		return err
 	}
-	budget := poolCloseTimeout
-	if p.tel != nil {
-		budget += telemetryShutdownTimeout
-	}
+	budget := poolCloseTimeout + p.db.FlushReserve()
 	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), budget)
 	defer stop()
-	closeErr := p.cleanup(cleanup, resources)
+	result := p.db.Close(cleanup, resources.Close(cleanup))
+	if result.TelemetryFailed {
+		slog.WarnContext(cleanup, "worker shutdown", "phase", "telemetry_stopped", "outcome", "failed")
+	}
+	closeErr := result.Err
 	if closeErr == nil {
 		return err
 	}
@@ -171,11 +143,7 @@ func (p *process) finish(ctx context.Context, resources *proc.Resources, startin
 }
 
 func (p *process) reportTimeout(ctx context.Context, reason error) {
-	var acquired int32
-	if p.pool != nil {
-		acquired = p.pool.Stat().AcquiredConns()
-	}
-	slog.ErrorContext(ctx, "worker shutdown", "reason", reason.Error(), "acquired", acquired)
+	slog.ErrorContext(ctx, "worker shutdown", "reason", reason.Error(), "acquired", p.db.Acquired())
 }
 
 func RunManaged(ctx context.Context, opts Options, prepare PrepareBeforePool) error {
@@ -225,7 +193,7 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 			if err := p.open(startup, opts); err != nil {
 				return err
 			}
-			pool = p.pool
+			pool = p.db.Pool
 		}
 		run, err = assemble(startup, pool, life)
 		if err == nil && run == nil {
@@ -239,7 +207,7 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 		err = resources.CheckStartupAccess(startup)
 	}
 	if err == nil && managed && opts.CheckAccess == nil {
-		err = p.pool.Ping(startup)
+		err = p.db.Pool.Ping(startup)
 		if err == nil {
 			err = startup.Err()
 		}

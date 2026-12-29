@@ -19,7 +19,7 @@ func TestPaymentsStandaloneAdoption(t *testing.T) {
 		write(t, filepath.Join(dir, file), read(t, filepath.Join(root, file)))
 	}
 	for _, pkg := range []string{
-		"endpoint", "event", "httpclient", "outbox/record", "idempotency", "jobs", "pgapi", "internal/httpassembly", "proc",
+		"endpoint", "event", "httpclient", "outbox/record", "idempotency", "jobs", "pgapi", "internal/httpassembly", "internal/pgrun", "proc",
 		"paymentstate", "paymentworker", "paymentjob", "paymentschema", "postgres", "regfile", "service", "secretfile",
 		"telemetry", "tlsroots", "web", "webhook/ingest/schema", "worker",
 	} {

@@ -30,9 +30,7 @@ func (c config) Validate() error {
 }
 
 func main() {
-	service.RunConfigured("orders", "tests/messaging/orders/etc/orders.yaml", run, func(err error) string {
-		return service.LocalStartupReason(err, web.ErrListen)
-	})
+	service.RunConfigured("orders", "tests/messaging/orders/etc/orders.yaml", run, service.LocalStartupReason)
 }
 
 func run(runCtx context.Context, c config) (err error) {

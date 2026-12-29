@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"example.com/backend/internal/platform/internal/httpassembly"
+	"example.com/backend/internal/platform/internal/pgrun"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service/configerr"
@@ -67,9 +68,7 @@ type process struct {
 	opts              Options
 	prepareBeforePool func(*proc.Scope) (BuildServer, error)
 
-	pool        *pgxpool.Pool
-	tel         *telemetry.Handle
-	stopMetrics func()
+	db pgrun.Resources
 }
 
 func runPrepared(ctx context.Context, opts Options, prepareBeforePool func(*proc.Scope) (BuildServer, error)) error {
@@ -85,7 +84,7 @@ func runPrepared(ctx context.Context, opts Options, prepareBeforePool func(*proc
 	err := app.Run(ctx, p.assemble)
 	if err == nil {
 		fmt.Fprintln(os.Stderr, opts.Owner, "phase=stopped")
-	} else if errors.Is(err, web.ErrDrainTimeout) && p.pool != nil {
+	} else if errors.Is(err, web.ErrDrainTimeout) && p.db.Pool != nil {
 		p.reportPool("drain_timeout")
 	}
 	return err
@@ -112,54 +111,29 @@ func (p *process) assemble(startup context.Context, life *proc.Scope) (*web.Serv
 		return nil, configerr.ErrAssembly
 	}
 
-	p.pool, err = openPool()
+	pool, err := openPool()
 	if err != nil {
 		return nil, err
 	}
-	p.tel, err = startTelemetry(startup)
-	if err != nil {
+	if err := p.db.Start(startup, pool, string(p.opts.Role), startTelemetry); err != nil {
 		return nil, err
 	}
-	p.stopMetrics = postgres.ObservePool(p.pool, string(p.opts.Role))
-	return build(startup, p.pool, life)
+	return build(startup, p.db.Pool, life)
 }
 
-func (p *process) cleanup(ctx context.Context, err error) error {
-	if !proc.CanReleaseDependencies(err) {
-		phase := "release_timeout"
-		if errors.Is(err, proc.ErrDrain) {
-			phase = "resource_drain_failed"
-		}
-		p.reportPool(phase)
-		return err
+func (p *process) cleanup(ctx context.Context, release error) error {
+	result := p.db.Close(ctx, release)
+	if result.TelemetryFailed {
+		fmt.Fprintln(os.Stderr, p.opts.Owner, "phase=telemetry_stopped outcome=failed")
 	}
-	if p.pool == nil {
-		return err
+	if result.Phase == "telemetry_skipped" {
+		fmt.Fprintf(os.Stderr, "%s phase=telemetry_skipped cause=cleanup_timeout acquired=%d\n", p.opts.Owner, p.db.Acquired())
+	} else if result.Phase != "" {
+		p.reportPool(result.Phase)
 	}
-	deadline, _ := ctx.Deadline()
-	if p.tel != nil {
-		wait := time.Until(deadline) / 2
-		if wait <= 0 {
-			fmt.Fprintf(os.Stderr, "%s phase=telemetry_skipped cause=cleanup_timeout acquired=%d\n", p.opts.Owner, p.pool.Stat().AcquiredConns())
-			return errors.Join(err, proc.ErrCleanupTimeout)
-		}
-		shutdownErr := p.tel.Shutdown(ctx, wait)
-		p.stopMetrics()
-		if shutdownErr != nil {
-			fmt.Fprintln(os.Stderr, p.opts.Owner, "phase=telemetry_stopped outcome=failed")
-		}
-	}
-	if time.Until(deadline) <= 0 || postgres.ClosePool(ctx, p.pool) != nil {
-		p.reportPool("postgres_close_timeout")
-		return errors.Join(err, proc.ErrCleanupTimeout)
-	}
-	return err
+	return result.Err
 }
 
 func (p *process) reportPool(phase string) {
-	var acquired int32
-	if p.pool != nil {
-		acquired = p.pool.Stat().AcquiredConns()
-	}
-	fmt.Fprintf(os.Stderr, "%s phase=%s acquired=%d\n", p.opts.Owner, phase, acquired)
+	fmt.Fprintf(os.Stderr, "%s phase=%s acquired=%d\n", p.opts.Owner, phase, p.db.Acquired())
 }
