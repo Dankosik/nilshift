@@ -36,7 +36,7 @@ func TestRetainExistingTrackingHistory(t *testing.T) {
 	if n, err := migrate.Run(t.Context(), previous); err != nil || n != 9 {
 		t.Fatalf("previous tracking release: applied=%d err=%v", n, err)
 	}
-	for _, want := range []string{"applied=1\n", "applied=0\n"} {
+	for _, want := range []string{"applied=2\n", "applied=0\n"} {
 		out, err := c.Migration(t, "../jobs/webhooks/existing", "invitations").CombinedOutput()
 		if err != nil || string(out) != want {
 			t.Fatalf("tracking upgrade: %v %s", err, out)
@@ -55,6 +55,33 @@ func TestRetainExistingTrackingHistory(t *testing.T) {
 	fresh.Config = opts.Config
 	if n, err := migrate.Run(t.Context(), fresh); n != 0 || !errors.Is(err, migrate.ErrHistory) {
 		t.Fatalf("accepted incompatible history: applied=%d err=%v", n, err)
+	}
+}
+
+func TestTrackingAfterRetentionUpgrade(t *testing.T) {
+	c := pgtest.Start(t)
+	c.Prepare(t, "invitations", "app,worker")
+	opts := webhooks.RetainedTrackingMigrations()
+	opts.Config = c.Config("invitations_migrator")
+	previous := fstest.MapFS{}
+	for _, name := range []string{"00003_river.sql", "00004_delivery_only.sql", "00005_resends.sql", "00010_retain_jobs.sql"} {
+		data, err := os.ReadFile("../jobs/migrations/" + name)
+		check(t, err)
+		previous[name] = &fstest.MapFile{Data: data}
+	}
+	opts.Extra[0].FS = previous
+	if n, err := migrate.Run(t.Context(), opts); err != nil || n != 10 {
+		t.Fatalf("previous tracking release: applied=%d err=%v", n, err)
+	}
+	admin := connectConn(t, c.AdminDSN("invitations"))
+	expect(t, admin, `SELECT array_agg(filename ORDER BY version) = ARRAY[
+		'00011_delivery.sql','00012_webhooks.sql','00013_webhook_recovery.sql','00014_request_witness.sql']
+		FROM migrations.applied_checksums WHERE version>10`)
+	for _, want := range []string{"applied=1\n", "applied=0\n"} {
+		out, err := c.Migration(t, "../jobs/webhooks/retained", "invitations").CombinedOutput()
+		if err != nil || string(out) != want {
+			t.Fatalf("tracking upgrade: %v %s", err, out)
+		}
 	}
 }
 

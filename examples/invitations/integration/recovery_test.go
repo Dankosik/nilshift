@@ -371,15 +371,12 @@ func (s *dispatchSuite) testSupersededRefusal(t *testing.T) {
 	}
 	close(refuse)
 	check(t, stopOld())
+	s.assertSQL(t, "SELECT state='running' AND attempt=2 FROM app.river_job WHERE id=$1", old.ID)
 	s.assertSQL(t, "SELECT status='pending' AND attempt_count=0 AND last_error_code IS NULL FROM app.mail_deliveries WHERE delivery_id=$1", id)
 	close(accept)
 	check(t, stopCurrent())
-	s.assertSQL(t, "SELECT status='sent' AND provider_message_id=delivery_id::text AND attempt_count=1 FROM app.mail_deliveries WHERE delivery_id=$1", id)
-	s.runUntil(t, s.client, `SELECT d.status='sent' AND d.provider_message_id=d.delivery_id::text AND d.attempt_count=1 AND j.state='completed'
+	s.assertSQL(t, `SELECT d.status='sent' AND d.provider_message_id=d.delivery_id::text AND d.attempt_count=1 AND j.state='completed' AND j.attempt=2
 		FROM app.mail_deliveries d JOIN app.river_job j ON j.id=d.river_job_id WHERE d.delivery_id=$1`, id)
-	if s.mailSrv.callsFor(id) != 0 {
-		t.Fatal("recovery resubmitted confirmed mail")
-	}
 }
 
 type resettingSender struct{}
@@ -920,6 +917,12 @@ func (s *dispatchSuite) testSchemaAndAccessGuards(t *testing.T) {
 	}
 	s.exec(t, "ALTER TABLE app.mail_deliveries RENAME COLUMN created_on TO created_at")
 	check(t, mailworker.CheckAccess(ctx, s.pool))
+
+	s.exec(t, "ALTER TABLE app.river_job DISABLE TRIGGER job_attempt_guard")
+	if err := s.mailWorker.Run(ctx, s.pool, s.client, 1, time.Second); !errors.Is(err, platform.ErrAccess) {
+		t.Fatalf("disabled job attempt guard: %v", err)
+	}
+	s.exec(t, "ALTER TABLE app.river_job ENABLE TRIGGER job_attempt_guard")
 
 	const rollbackID = "3e5cd30f-cea4-4c33-9bbc-247cd68a0533"
 	s.exec(t, "REVOKE INSERT (send_by) ON app.mail_deliveries FROM invitations_app")

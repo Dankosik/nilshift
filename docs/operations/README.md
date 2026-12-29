@@ -96,7 +96,7 @@ Browser uses the application role and primary database clock. Prune expired sess
 
 Rollback preserves deletions. Fence builds that expire evidence or reject retained kinds. Repair forward.
 
-Check Invitations migration history before enabling tracking. Keep the existing plan if tracking predates the worker grant correction. Use the standard plan for fresh databases and new tracking after correction. Preserve checksums and never switch installed tracking plans.
+Check Invitations migration history before enabling tracking. Use the existing plan if tracking predates the worker grant correction, the retained plan if tracking followed that correction but preceded the job attempt guard, and the standard plan for new tracking. Preserve checksums and never switch installed tracking plans.
 
 ## Jobs and delivery recovery
 
@@ -153,7 +153,7 @@ Configure lowercase DNS or canonical IP, separate SMTP host and port or Resend H
 
 Before enabling a new template for [transactional email](../building-a-service.md#send-transactional-email) verify worker compatibility. Preserve queued templates during rollback. Bound submission by delivery deadline even without source expiry. SMTP connection, greeting, authentication and submission share one deadline. Worker readiness checks the source and queue database. Verify relay access separately before retiring a working sender.
 
-**What acceptance proves.** `sent` records provider or relay acceptance only. Pending, failed or cancelled deliveries may already be accepted. Delivery counts include recorded preparation failures. A rolled-back source transaction or a crash after sending can leave the count unchanged. River can reschedule a rescued job after a late result from its previous worker. Check both histories and verify delivery independently.
+**What acceptance proves.** `sent` records provider or relay acceptance only. Pending, failed or cancelled deliveries may already be accepted. Delivery counts include recorded preparation failures. A rolled-back source transaction or a crash after sending can leave the count unchanged. Install the [job attempt guard](../architecture/messaging.md#starting-a-worker) before the mail worker upgrade. Check both histories and verify delivery independently.
 
 * **Resend.** Key by delivery ID. [Resend documents a 24-hour window](https://resend.com/docs/dashboard/emails/idempotency-keys) for identical submissions. Ordinary workers stop at the earlier of product expiry or that window from creation, including queue time. [Tracked local delivery](resend-delivery.md) measures from first authorization and checks request evidence. Direct clients own retry horizons. Review expired mandatory notices after outages.
 * **SMTP.** Message-ID derives from an ASCII delivery ID and the sender domain in ASCII form. Internationalized mailboxes require relay support for SMTPUTF8. Check credentials and relay policy on authentication refusals before retries run out. An interrupted wait for acceptance counts as an unconfirmed submission. [SMTP acceptance](https://www.rfc-editor.org/rfc/rfc5321.html#section-6.1) cannot prevent duplicate copies with the same ID after reply loss. Choose transport by duplicate tolerance.
