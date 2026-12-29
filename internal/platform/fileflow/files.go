@@ -2,7 +2,6 @@ package fileflow
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -154,7 +153,7 @@ func Upload[A any](files *Files,
 			problem(ctx, w, err)
 			return
 		}
-		if target.Key == "" || target.Size <= 0 {
+		if !s3store.ValidKey(target.Key) || target.Size <= 0 {
 			problem(ctx, w, errors.Join(ErrStorage, s3store.ErrInvalid))
 			return
 		}
@@ -162,10 +161,7 @@ func Upload[A any](files *Files,
 		if !ok {
 			return
 		}
-		seen := Observation{
-			target:  target,
-			matches: int64(len(body)) == target.Size && sha256.Sum256(body) == target.SHA256,
-		}
+		seen := Observation{target: target, matches: target.MatchesContent(body)}
 		if seen.matches && !target.AlreadyAccepted {
 			if err := files.putBeforeBinding(ctx, target.Key, body); err != nil {
 				problem(ctx, w, errors.Join(ErrStorage, err))
