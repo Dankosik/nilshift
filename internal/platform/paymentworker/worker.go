@@ -33,9 +33,10 @@ func (e reasonError) Error() string     { return string(e) }
 func (e reasonError) JobReason() string { return string(e) }
 
 const (
-	ErrRejected     reasonError = "payment_rejected"
-	ErrUnconfirmed  reasonError = "payment_unconfirmed"
-	ErrInvalidReply reasonError = "payment_invalid_reply"
+	ErrRejected       reasonError = "payment_rejected"
+	ErrProviderAccess reasonError = "payment_provider_access"
+	ErrUnconfirmed    reasonError = "payment_unconfirmed"
+	ErrInvalidReply   reasonError = "payment_invalid_reply"
 )
 
 type Worker struct {
@@ -97,6 +98,9 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 	s := w.settlement()
 	if row.status == paymentstate.StatusUncertain || row.status == paymentstate.StatusProcessing {
 		res, exists, err := inquire(ctx, s.callTimeout, Inquiry{PaymentID: row.id, AmountMinor: row.amountMinor, Currency: row.currency}, s.status)
+		if jobs.Interrupted(ctx, err) {
+			return context.Canceled
+		}
 		if err != nil || !exists {
 			res = ChargeResult{Status: StatusInsufficient}
 		}
@@ -125,6 +129,9 @@ func (w *Worker) Work(ctx context.Context, job *river.Job[payenqueue.Args]) erro
 		PaymentToken:  row.token,
 	})
 	cancel()
+	if jobs.Interrupted(ctx, chargeErr) {
+		return context.Canceled
+	}
 	if chargeErr != nil {
 		res = ChargeResult{Status: StatusInsufficient}
 	}
