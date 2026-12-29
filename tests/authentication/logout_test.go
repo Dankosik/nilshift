@@ -275,7 +275,52 @@ func (s authSuite) testAttemptExpiresDuringReplacement(t *testing.T) {
 	checkSession(t, f.replica(t), old)
 }
 
+func (s authSuite) testDirectHandlerDeadline(t *testing.T) {
+	f := s.setup(t)
+	auth, err := browser.New(f.cfg, f.trust(t), f.pool, browser.Accounts{
+		Lookup: func(context.Context, browser.Identity) (uuid.UUID, error) { return uuid.Parse(account) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := auth.Handler(nil)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	cb := f.idp.Callback(t, api, origin, "employee", "current")
+	expect(t, api, cb.WithContext(ctx), http.StatusServiceUnavailable)
+	response := expect(t, api, cb, http.StatusSeeOther)
+	current := cookie(t, response, http.SameSiteStrictMode)
+	expect(t, api, post(logout, current, "").WithContext(ctx), http.StatusServiceUnavailable)
+	expect(t, api, f.idp.LogoutRequest(t, origin, "employee", "current").WithContext(ctx), http.StatusServiceUnavailable)
+	checkSession(t, api, current)
+	expect(t, api, f.idp.LogoutRequest(t, origin, "employee", "current"), http.StatusOK)
+	expect(t, api, get(session, current), http.StatusUnauthorized)
+}
+
 func (s authSuite) testPendingLoginCancellation(t *testing.T) {
+	t.Run("issuer_window", func(t *testing.T) {
+		f := s.setup(t)
+		f.cfg.AttemptTTL = 30 * time.Minute
+		issuer := f.replica(t)
+		start := expect(t, issuer, get("/auth/login"), http.StatusFound)
+		for _, c := range start.Result().Cookies() {
+			if c.Name == "__Host-authorization" {
+				expect(t, f.api, post(logout, c, ""), http.StatusNoContent)
+			}
+		}
+		f.count(t, "SELECT count(*) FROM identity_session_revocations WHERE expires_at > clock_timestamp()+interval '29 minutes'", 1)
+	})
+	t.Run("one_completion_per_login", func(t *testing.T) {
+		f := s.setup(t)
+		location, binding := begin(t, f.api)
+		first := f.idp.Authorize(t, location, "employee", "first")
+		second := f.idp.Authorize(t, location, "employee", "second")
+		w := expect(t, f.api, get(first, binding), http.StatusSeeOther)
+		current := cookie(t, w, http.SameSiteStrictMode)
+		expect(t, f.api, post(logout, current, ""), http.StatusNoContent)
+		expect(t, f.replica(t), get(second, binding), http.StatusForbidden)
+		expect(t, f.api, get(session, current), http.StatusUnauthorized)
+	})
 	t.Run("committed_before_cookie_delivery", func(t *testing.T) {
 		f := s.setup(t)
 		location, binding := begin(t, f.api)
