@@ -86,11 +86,13 @@ func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
 		name       string
 		prepareErr error
 		build      bool
+		buildErr   error
 		want       error
 	}{
 		{name: "preparation refused", prepareErr: refused, want: refused},
 		{name: "missing builder", want: configerr.ErrAssembly},
-		{name: "build refused", build: true, want: web.ErrTrust},
+		{name: "missing server", build: true, want: configerr.ErrAssembly},
+		{name: "build refused", build: true, buildErr: web.ErrTrust, want: web.ErrTrust},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var pool *pgxpool.Pool
@@ -113,7 +115,7 @@ func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
 					if buildScope != life {
 						t.Error("preparation and build did not share a scope")
 					}
-					return nil, web.ErrTrust
+					return nil, test.buildErr
 				}, nil
 			})
 			if !errors.Is(err, test.want) || released != 1 {

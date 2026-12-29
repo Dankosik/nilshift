@@ -16,10 +16,11 @@ func Main(name, defaultFile string, mount func(*http.ServeMux, service.LocalConf
 		if mount == nil {
 			return configerr.ErrAssembly
 		}
-		return httpassembly.Managed{}.Run(ctx, func(context.Context, *proc.Scope) (*web.Server, error) {
+		build := func(context.Context, *proc.Scope) (*web.Server, error) {
 			mux := http.NewServeMux()
 			mount(mux, c)
 			return web.New(web.LocalServer(c), mux)
-		})
+		}
+		return httpassembly.Managed{}.Run(ctx, build)
 	})
 }

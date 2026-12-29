@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"example.com/backend/internal/platform/internal/httpassembly"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
@@ -107,10 +108,7 @@ type Mount[C any] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (Checks, e
 func MainPublicHTTPS[C interface{ base() Config }](profile Profile, mount Mount[C]) {
 	Command(profile.Owner, func(ctx context.Context, c C) error {
 		cfg := c.base()
-		if err := web.ValidateHTTPS(cfg.Server); err != nil {
-			return err
-		}
-		tls, err := web.PrepareTLS(cfg.TLS)
+		tls, err := httpassembly.PrepareHTTPS(cfg.Server, cfg.TLS)
 		if err != nil {
 			return err
 		}

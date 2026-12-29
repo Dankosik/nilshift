@@ -66,6 +66,11 @@ func TestProfileValidationAndPartialStartup(t *testing.T) {
 	if err := managedhttp.RunLocal(t.Context(), "schedule", invalid, mount); !errors.Is(err, configerr.ErrInvalid) || mounted {
 		t.Fatalf("invalid product settings: err=%v mounted=%v", err, mounted)
 	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if err := managedhttp.RunLocal(stopped, "schedule", c, mount); !errors.Is(err, context.Canceled) || mounted {
+		t.Fatalf("canceled before startup: err=%v mounted=%v", err, mounted)
+	}
 	err := managedhttp.RunLocal(ctx, "schedule", c, mount)
 	if failure, ok := errors.AsType[*proc.StartupError](err); !ok || !errors.Is(failure.Primary, rejected) || !errors.Is(failure.Primary, context.Canceled) || !errors.Is(failure.Cleanup, proc.ErrCleanup) || !closed {
 		t.Fatalf("startup: err=%v closed=%v", err, closed)
