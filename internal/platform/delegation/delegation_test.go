@@ -221,8 +221,6 @@ func TestDelegationClientIDValidation(t *testing.T) {
 func TestDelegationEndToEndOverMTLS(t *testing.T) {
 	iss := bearertest.NewIssuer(t)
 	var gotExchangeScope atomic.Value
-	releaseCerts := make(chan struct{})
-	t.Cleanup(func() { close(releaseCerts) })
 
 	iss.SetTokenHandler(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -253,6 +251,7 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 	serverTrust := iss.Trust(t, func(c *identity.Config) {
 		c.RefreshInterval = 5 * time.Second
 		c.MaxAge = time.Hour
+		c.Timeout = time.Second
 	})
 
 	methods := []string{health.Health_Check_FullMethodName}
@@ -291,9 +290,18 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 
 	spans := oteltest.RecordSpans(t)
 	var portalHandled atomic.Int32
+	var shortReceiverBudget atomic.Bool
 	srv, err := peer.NewTLSServer(service.Server{
-		ListenOn: addr, TimeoutMillis: 250, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 4000,
+		ListenOn: addr, TimeoutMillis: 2000, MaxBytes: 4096, MaxConcurrent: 4, ShutdownWaitMillis: 4000,
 	}, peertest.TLSFiles(dir, "server"), guard.AllowedPeers(), func(*grpc.Server) {}, peer.WithUnaryInterceptors(
+		func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+			if shortReceiverBudget.Load() {
+				bounded, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+				defer cancel()
+				return handle(bounded, req)
+			}
+			return handle(ctx, req)
+		},
 		guard.UnaryServerInterceptor(),
 		func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 			if id, _ := peer.Identity(ctx); id == "portal.test" {
@@ -472,39 +480,72 @@ func TestDelegationEndToEndOverMTLS(t *testing.T) {
 		checkSourceFailure(t, "source_unavailable")
 	})
 
-	t.Run("receiver_deadline_then_jwks_timeout", func(t *testing.T) {
+	t.Run("receiver_deadline_during_jwks_refresh", func(t *testing.T) {
 		reader := oteltest.RecordMetrics(t)
 		t.Cleanup(func() { iss.SetCertsHandler(nil) })
+		shortReceiverBudget.Store(true)
+		defer shortReceiverBudget.Store(false)
 		iss.Clock.Add(5)
-		iss.SetCertsHandler(func(_ http.ResponseWriter, r *http.Request) {
+		release := make(chan struct{})
+		before := iss.JWKSRequests.Load()
+		iss.SetCertsHandler(func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-r.Context().Done():
-			case <-releaseCerts:
+			case <-release:
+				_ = json.MarshalWrite(w, map[string]any{"keys": []any{iss.Key.Public}})
 			}
 		})
 		logs.Reset()
+		spans.Reset()
 		var timeoutTrailer metadata.MD
-		if _, err := portalClient.Check(unknownCtx, &health.HealthCheckRequest{}, grpc.Trailer(&timeoutTrailer)); status.Code(err) != codes.DeadlineExceeded || !peer.Uncommitted(timeoutTrailer) {
+		_, err := portalClient.Check(unknownCtx, &health.HealthCheckRequest{}, grpc.Trailer(&timeoutTrailer))
+		close(release)
+		if status.Code(err) != codes.DeadlineExceeded || !peer.Uncommitted(timeoutTrailer) {
 			t.Fatalf("receiver deadline returned %v trailer=%v, want DeadlineExceeded+uncommitted", err, timeoutTrailer)
 		}
+		if iss.JWKSRequests.Load() != before+1 {
+			t.Fatal("receiver deadline did not occur during a JWKS refresh")
+		}
 		if _, ok := oteltest.CollectMetrics(t, reader)["auth_source_errors_total"]; ok {
-			t.Error("receiver deadline reported a source failure")
+			t.Error("receiver deadline counted as an authentication source error")
+		}
+		if strings.Contains(logs.String(), `"msg":"delegated authentication"`) {
+			t.Errorf("receiver deadline logged as an authentication source error")
+		}
+		for _, span := range spans.Started() {
+			for _, event := range span.Events() {
+				if event.Name == "delegated authentication" {
+					t.Errorf("receiver deadline recorded as an authentication source event: %v", event)
+				}
+			}
+		}
+		if _, err := serverTrust.DelegatedAccess(t.Context(), unknownKeyRaw, identity.DelegatedProfile{
+			DelegatorClientID: "portal-api", Audience: "target-rpc",
+		}); !errors.Is(err, identity.ErrInvalid) {
+			t.Fatalf("shared refresh did not complete successfully: %v", err)
+		}
+	})
+
+	t.Run("receiver_jwks_source_timeout", func(t *testing.T) {
+		reader := oteltest.RecordMetrics(t)
+		t.Cleanup(func() { iss.SetCertsHandler(nil) })
+		iss.Clock.Add(5)
+		iss.SetCertsHandler(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+		logs.Reset()
+		spans.Reset()
+		var trailer metadata.MD
+		if _, err := portalClient.Check(unknownCtx, &health.HealthCheckRequest{}, grpc.Trailer(&trailer)); status.Code(err) != codes.DeadlineExceeded || !peer.Uncommitted(trailer) {
+			t.Fatalf("receiver JWKS source timeout returned %v trailer=%v, want DeadlineExceeded+uncommitted", err, trailer)
 		}
 		if err := serverTrust.Ready(t.Context()); err != nil {
 			t.Fatalf("warm keys unavailable after refresh timeout: %v", err)
 		}
-		var unavailableTrailer metadata.MD
-		if _, err := portalClient.Check(unknownCtx, &health.HealthCheckRequest{}, grpc.Trailer(&unavailableTrailer)); status.Code(err) != codes.Unavailable || !peer.Uncommitted(unavailableTrailer) {
-			t.Fatalf("JWKS timeout returned %v trailer=%v, want Unavailable+uncommitted", err, unavailableTrailer)
+		points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "auth_source_errors_total")
+		if len(points) != 1 || points[0].Value != 1 {
+			t.Fatal("expected one authentication source error")
 		}
-		var timeoutCount int64
-		for _, dp := range oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "auth_source_errors_total") {
-			if reason, ok := dp.Attributes.Value(attribute.Key("access.reason")); ok && reason.AsString() == "source_timeout" {
-				timeoutCount += dp.Value
-			}
-		}
-		if timeoutCount != 1 {
-			t.Fatalf("auth_source_errors_total{access.reason=source_timeout} = %d, want 1", timeoutCount)
+		if got, ok := points[0].Attributes.Value("access.reason"); !ok || got.AsString() != "source_timeout" {
+			t.Errorf("expected access.reason source_timeout, got %v", got)
 		}
 		checkSourceFailure(t, "source_timeout")
 	})

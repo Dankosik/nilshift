@@ -114,7 +114,7 @@ func stageRoute(seen map[string]bool, check func(context.Context, []string) erro
 		required := slices.Clone(scopes)
 		inner := h
 		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if err := check(r.Context(), required); err != nil {
+			if err := check(r.Context(), slices.Clone(required)); err != nil {
 				Error(w, err)
 				return
 			}

@@ -42,11 +42,12 @@ var (
 )
 
 type serverOptions struct {
-	onDrain        func(shutdownDeadline time.Time)
-	ready          []func(context.Context) bool
-	unary          []grpc.UnaryServerInterceptor
-	meterProvider  metric.MeterProvider
-	tracerProvider trace.TracerProvider
+	onDrain              func(shutdownDeadline time.Time)
+	ready                []func(context.Context) bool
+	unary                []grpc.UnaryServerInterceptor
+	requiredUnaryMethods []string
+	meterProvider        metric.MeterProvider
+	tracerProvider       trace.TracerProvider
 }
 
 type ServerOption func(*serverOptions) error
@@ -79,6 +80,18 @@ func WithUnaryInterceptors(interceptors ...grpc.UnaryServerInterceptor) ServerOp
 			}
 		}
 		o.unary = append(o.unary, interceptors...)
+		return nil
+	}
+}
+
+func WithRequiredUnaryMethods(methods ...string) ServerOption {
+	return func(o *serverOptions) error {
+		for _, method := range methods {
+			if !ValidFullMethod(method) {
+				return rpctls.ErrConfig.Field("AllowedMethods", configerr.Invalid)
+			}
+		}
+		o.requiredUnaryMethods = append(o.requiredUnaryMethods, methods...)
 		return nil
 	}
 }
@@ -143,6 +156,9 @@ func NewServiceServer(c service.Server, files TLS, access ServiceAccess, registe
 		return nil, err
 	}
 	s.access = grants
+	for _, methods := range grants {
+		s.options.requiredUnaryMethods = append(s.options.requiredUnaryMethods, methods...)
+	}
 	return s, nil
 }
 
@@ -307,7 +323,12 @@ func (s *Server) registerServices(g *grpc.Server) (err error) {
 			}
 		}
 	}
-	return s.access.checkRegistration(s.unaryMethods)
+	for _, method := range s.options.requiredUnaryMethods {
+		if !s.unaryMethods[method] {
+			return rpctls.ErrConfig.Field("AllowedMethods", configerr.Conflict)
+		}
+	}
+	return nil
 }
 
 func (s *Server) newGRPCServer(ctx context.Context) *grpc.Server {

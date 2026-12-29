@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -32,6 +33,7 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peer/rpcclient"
+	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -85,6 +87,26 @@ func TestOpen(t *testing.T) {
 	if _, _, err := unary.Open(ex, d, func(grpc.ClientConnInterface) health.HealthClient { return nil }); err == nil {
 		t.Fatal("accepted missing client")
 	}
+	t.Run("constructor_panic", func(t *testing.T) {
+		var opened *grpc.ClientConn
+		resources, err := proc.Assemble(func(*proc.Scope) error {
+			_, _, err := unary.Open(ex, d, func(cc grpc.ClientConnInterface) health.HealthClient {
+				opened, _ = cc.(*grpc.ClientConn)
+				panic("client setup failed")
+			})
+			return err
+		})
+		if !errors.Is(err, proc.ErrAssembly) || opened == nil {
+			t.Fatalf("constructor failure: %v", err)
+		}
+		if err := resources.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := opened.GetState(); got != connectivity.Shutdown {
+			_ = opened.Close()
+			t.Fatalf("channel after failed assembly: %v", got)
+		}
+	})
 	target, conn, err := unary.Open(ex, d, health.NewHealthClient)
 	if err != nil {
 		t.Fatal(err)
@@ -249,6 +271,25 @@ func serving(reply *health.HealthCheckResponse) bool {
 	return reply.GetStatus() == health.HealthCheckResponse_SERVING
 }
 
+func TestWriteRequestLimit(t *testing.T) {
+	f := setup(t, func(context.Context, string) error { return nil })
+	f.dest.Caller.MaxBytes = 256
+	target := f.open(t, nil)
+	write := func(n int) (*health.HealthCheckResponse, error) {
+		return unary.Write(f.ctx, target, []string{"create"}, health.HealthClient.Check,
+			&health.HealthCheckRequest{Service: strings.Repeat("x", n)}, serving)
+	}
+	reply, err := write(254)
+	failure, ok := errors.AsType[*unary.CallError](err)
+	if !ok || failure.Stage != "before_invoke" || status.Code(err) != codes.ResourceExhausted || reply != nil || f.received.Load() != 0 {
+		t.Fatalf("oversized request: %v, received=%d", err, f.received.Load())
+	}
+	checkProblem(t, httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil), err, 413, "too_large")
+	if reply, err := write(253); err != nil || !serving(reply) || f.calls.Load() != 1 {
+		t.Fatalf("exact limit: %v, calls=%d", err, f.calls.Load())
+	}
+}
+
 func TestReplyValidation(t *testing.T) {
 	f := setup(t, func(context.Context, string) error { return nil })
 	target := f.open(t, nil)
@@ -282,6 +323,22 @@ func TestReplyValidation(t *testing.T) {
 	checkProblem(t, r, err, 500, "outcome_unknown")
 }
 
+func TestPortalRejectsNonDelegablePolicies(t *testing.T) {
+	for _, scope := range []string{"openid", "offline_access"} {
+		scopes := []string{"read", scope}
+		mux := http.NewServeMux()
+		err := identity.Protect(mux, web.Routes{
+			Register: func(register web.RegisterRoute, _ web.BindingErrorHandler) {
+				register("GET /items", "items", scopes, func(http.ResponseWriter, *http.Request) {})
+			},
+			Policies: map[string]web.RoutePolicy{"items": unary.Policy(scopes...).Route()},
+		})
+		if err == nil {
+			t.Errorf("registered non-delegable scope %q", scope)
+		}
+	}
+}
+
 func TestPortalCommand(t *testing.T) {
 	f := setup(t, func(_ context.Context, name string) error {
 		switch name {
@@ -301,6 +358,7 @@ func TestPortalCommand(t *testing.T) {
 	}.Policy("create")
 	type input struct{ Name string }
 	create := func(ctx context.Context, scopes []string, _ string, body input) (*health.HealthCheckResponse, error) {
+		defer clear(scopes)
 		if body.Name == "" {
 			return nil, web.StatusError(http.StatusBadRequest)
 		}
@@ -588,15 +646,27 @@ func TestRefusalsBeforeClient(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("expired", func(t *testing.T) {
-		capture(t, func(line string) {
-			if strings.Contains(line, `"msg":"delegation exchange"`) && strings.Contains(line, `"outcome":"accepted"`) {
-				f.iss.Clock.Add(30)
-			}
+	for _, tc := range []struct {
+		name    string
+		elapsed int64
+		want    int
+		code    string
+	}{
+		{"expired_delegate", 30, 503, "dependency_unavailable"},
+		{"expired_subject", 600, 401, "unauthorized"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := f.iss.Clock.Load()
+			defer f.iss.Clock.Store(now)
+			capture(t, func(line string) {
+				if strings.Contains(line, `"msg":"delegation exchange"`) && strings.Contains(line, `"outcome":"accepted"`) {
+					f.iss.Clock.Add(tc.elapsed)
+				}
+			})
+			err := invoke(f.ctx, target, "create", "before_invoke")
+			checkProblem(t, r, err, tc.want, tc.code)
 		})
-		err := invoke(f.ctx, target, "create", "before_invoke")
-		checkProblem(t, r, err, 401, "unauthorized")
-	})
+	}
 }
 
 func TestReceiverAndExpirySnapshot(t *testing.T) {
@@ -634,7 +704,8 @@ func TestReceiverAndExpirySnapshot(t *testing.T) {
 	}
 	r := httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/", nil)
 	checkProblem(t, r, liveErr, 503, "dependency_unavailable")
-	checkProblem(t, r, expiredErr, 401, "unauthorized")
+	f.iss.Clock.Add(600)
+	checkProblem(t, r, expiredErr, 503, "dependency_unavailable")
 }
 
 func TestMountedCancellation(t *testing.T) {
@@ -775,6 +846,14 @@ func TestOwnerReserveBeforeWriteDispatch(t *testing.T) {
 			t.Errorf("recorded %d failure events, want one", events)
 		}
 	}
+	t.Run("canceled_before_exchange", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(f.ctx, 350*time.Millisecond)
+		cancel()
+		_, err := unary.Write(ctx, target, []string{"create"}, health.HealthClient.Check, &health.HealthCheckRequest{}, serving)
+		if status.Code(err) != codes.Canceled || f.iss.TokenRequests.Load() != 0 {
+			t.Fatalf("canceled write: %v, exchanges=%d", err, f.iss.TokenRequests.Load())
+		}
+	})
 	t.Run("deadline_exhausted", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(f.ctx, budget.CallerReserve)
 		defer cancel()

@@ -72,7 +72,7 @@ func (rejections Rejections) problem(ctx context.Context, w http.ResponseWriter,
 	case code == codes.PermissionDenied:
 		web.Problem(w, http.StatusForbidden)
 		return
-	case code == codes.Unauthenticated && f.Expired:
+	case code == codes.Unauthenticated && f.subjectExpired:
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		web.Problem(w, http.StatusUnauthorized)
 		return
@@ -87,6 +87,9 @@ func (rejections Rejections) problem(ctx context.Context, w http.ResponseWriter,
 		switch {
 		case code == codes.DeadlineExceeded:
 			web.Problem(w, http.StatusGatewayTimeout)
+			return
+		case code == codes.ResourceExhausted && f.Stage == beforeDispatch && f.Kind == writeOperation && !f.OwnerConfirmedUncommitted:
+			web.Problem(w, http.StatusRequestEntityTooLarge)
 			return
 		case code == codes.ResourceExhausted && !f.OwnerConfirmedUncommitted:
 			web.Problem(w, http.StatusBadGateway)

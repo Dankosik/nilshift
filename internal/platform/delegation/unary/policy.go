@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 
+	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/identity/bearer"
 	"example.com/backend/internal/platform/web"
 )
@@ -19,8 +20,13 @@ type Rejections struct {
 }
 
 func (rejections Rejections) Policy(scopes ...string) *web.ActorPolicy[[]string] {
+	for _, scope := range scopes {
+		if !delegation.ValidScope(scope) {
+			return nil
+		}
+	}
 	required := slices.Clone(scopes)
 	return identity.ActorPolicy(required, func(context.Context, identity.Access) ([]string, error) {
-		return required, nil
+		return slices.Clone(required), nil
 	}, rejections.problem)
 }

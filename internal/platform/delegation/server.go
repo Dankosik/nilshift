@@ -155,8 +155,12 @@ func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 				peer.MarkUncommitted(ctx)
 				return nil, status.Error(codes.DeadlineExceeded, "deadline exceeded")
 			case errors.Is(err, identity.ErrUnavailable):
-				recordAuthSourceError(ctx, identity.AuthSourceFailure(err), peerDNS, info.FullMethod)
+				reason := identity.AuthSourceFailure(err)
+				recordAuthSourceError(ctx, reason, peerDNS, info.FullMethod)
 				peer.MarkUncommitted(ctx)
+				if reason == identity.AuthSourceTimeout {
+					return nil, status.Error(codes.DeadlineExceeded, "deadline exceeded")
+				}
 				return nil, status.Error(codes.Unavailable, "unavailable")
 			default:
 				return nil, status.Error(codes.Unauthenticated, "unauthorized")

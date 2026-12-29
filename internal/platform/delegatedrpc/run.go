@@ -77,7 +77,11 @@ func Run(ctx context.Context, cfg Config, opts Options, readinessCheck pgpeer.Ch
 		}); err != nil {
 			return nil, err
 		}
-		serverOpts = append(serverOpts, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()))
+		var methods []string
+		for _, policy := range opts.Peers {
+			methods = append(methods, policy.Methods...)
+		}
+		serverOpts = append(serverOpts, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithRequiredUnaryMethods(methods...))
 		return peer.NewTLSServer(cfg.Server, cfg.TLS, guard.AllowedPeers(), mount, serverOpts...)
 	})
 }

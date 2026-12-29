@@ -3,6 +3,9 @@ package delegatedrpc_test
 import (
 	"context"
 	"errors"
+	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,12 +16,88 @@ import (
 	"example.com/backend/internal/platform/delegatedrpc"
 	"example.com/backend/internal/platform/delegation"
 	"example.com/backend/internal/platform/identity/bearer"
+	"example.com/backend/internal/platform/identity/bearer/bearertest"
+	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 )
+
+func TestDelegatedMethodsMustBeRegisteredUnaryBeforeListen(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test")
+	files := peertest.TLSFiles(dir, "server")
+	password := filepath.Join(dir, "postgres-password")
+	if err := os.WriteFile(password, []byte("test-password"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	issuer := bearertest.NewIssuer(t)
+	cfg := delegatedrpc.Config{
+		Server:   service.Server{ListenOn: occupied.Addr().String(), TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
+		TLS:      files,
+		Audience: "shipping",
+		Trust:    issuer.TrustSource(t),
+		Postgres: postgres.Config{Address: occupied.Addr().String(), Database: "shipping", User: "shipping_app", PasswordFile: password, CAFile: files.CAFile, MaxConns: 1},
+	}
+	desc := grpc.ServiceDesc{
+		ServiceName: "shipping.ShipmentService",
+		HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{{
+			MethodName: "CreateShipment",
+			Handler: func(any, context.Context, func(any) error, grpc.UnaryServerInterceptor) (any, error) {
+				return &health.HealthCheckResponse{}, nil
+			},
+		}},
+		Streams: []grpc.StreamDesc{
+			{StreamName: "UploadShipments", ClientStreams: true, Handler: func(any, grpc.ServerStream) error { return nil }},
+			{StreamName: "WatchShipments", ServerStreams: true, Handler: func(any, grpc.ServerStream) error { return nil }},
+		},
+	}
+	for _, tc := range []struct {
+		method string
+		valid  bool
+	}{
+		{method: "CancelShipment"},
+		{method: "UploadShipments"},
+		{method: "WatchShipments"},
+		{method: "CreateShipment", valid: true},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			method := "/shipping.ShipmentService/" + tc.method
+			methods := []string{method}
+			opts := delegatedrpc.Options{
+				Name: "shipping", Writes: postgres.DefaultWriteBudget(),
+				Peers: map[string]delegation.PeerPolicy{
+					"portal.test": {ClientID: "portal", Methods: methods},
+					"worker.test": {ClientID: "worker", Methods: methods},
+					"probe.test":  {CheckHealth: true},
+				},
+				Scopes: map[string][]string{method: {"shipping.write"}},
+			}
+			err := delegatedrpc.Run(t.Context(), cfg, opts,
+				func(context.Context, *pgxpool.Pool) error { return nil },
+				func(g *grpc.Server, _ *pgxpool.Pool) {
+					g.RegisterService(&desc, struct{}{})
+					methods[0] = "/shipping.ShipmentService/IrrelevantChange"
+				})
+			if tc.valid {
+				if !errors.Is(err, peer.ErrListen) {
+					t.Fatalf("valid registration must reach occupied listener: %v", err)
+				}
+				return
+			}
+			if got, _ := configerr.Diagnostic(err); got != "configuration_invalid component=rpc field=AllowedMethods reason=conflict" {
+				t.Fatalf("invalid registration must precede listen: %v", err)
+			}
+		})
+	}
+}
 
 func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
 	dir := peertest.WriteStandardPKI(t, time.Now(), "portal.test")
