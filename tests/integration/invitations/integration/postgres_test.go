@@ -804,11 +804,50 @@ func (s *invitationsDBSuite) testPhaseDurations(t *testing.T) {
 
 func (s *invitationsDBSuite) testOwnership(t *testing.T) {
 	t.Run("lookupPanicReleasesSlot", s.testLookupPanicReleasesSlot)
+	t.Run("rollbackPanicReleasesSlot", s.testRollbackPanicReleasesSlot)
 	t.Run("singleAcquireHandoffAndContention", s.testSingleAcquireHandoffAndContention)
 	t.Run("busyCancelAbortAndLostCommit", s.testBusyCancelAbortAndLostCommit)
 	t.Run("revocationBetweenLookupAndWrite", s.testRevocationBetweenLookupAndWrite)
 	t.Run("afterConnectTargetAndClosedPool", s.testAfterConnectTargetAndClosedPool)
 	t.Run("acquireDiagnosticPanicReleasesSlot", s.testAcquireDiagnosticPanicReleasesSlot)
+}
+
+func (s *invitationsDBSuite) testRollbackPanicReleasesSlot(t *testing.T) {
+	s.trace.setOnRollback(func() { panic("rollback tracer") })
+	defer s.trace.setOnRollback(nil)
+	for _, tc := range []struct {
+		name string
+		run  func(context.Context, *pgxpool.Pool)
+	}{
+		{"write", func(ctx context.Context, pool *pgxpool.Pool) {
+			db := postgres.Operation{Pool: pool, AcquireTimeout: time.Second}
+			_, _ = db.Write(ctx, nil, func(context.Context, pgx.Tx) (int, bool, error) {
+				return 0, false, nil
+			})
+		}},
+		{"transact", func(ctx context.Context, pool *pgxpool.Pool) {
+			_ = postgres.Transact(ctx, pool, func(pgx.Tx) error { return errors.New("reject write") })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			pool, err := pgxpool.NewWithConfig(ctx, s.db.Config())
+			check(t, err)
+			defer func() { check(t, postgres.ClosePool(ctx, pool)) }()
+			var caught any
+			func() {
+				defer func() { caught = recover() }()
+				tc.run(ctx, pool)
+			}()
+			if caught != "rollback tracer" {
+				t.Fatalf("rollback panic = %v, want rollback tracer", caught)
+			}
+			if err := pool.Ping(ctx); err != nil {
+				t.Fatalf("could not reuse single-slot pool after rollback panic: %T", err)
+			}
+		})
+	}
 }
 
 func (s *invitationsDBSuite) testLookupPanicReleasesSlot(t *testing.T) {
