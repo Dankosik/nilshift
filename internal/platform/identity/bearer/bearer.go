@@ -149,7 +149,7 @@ func BearerForRoutes(trust *Trust, profile Profile) (func(http.Handler) http.Han
 }
 
 func bearer(trust *Trust, profile Profile, scope string) (func(http.Handler) http.Handler, error) {
-	if trust == nil || trust.Issuer() == "" {
+	if !trust.initialized() {
 		return nil, fmt.Errorf("bearer requires a trust source: %w", configerr.ErrAssembly)
 	}
 	if err := profile.Validate(); err != nil {

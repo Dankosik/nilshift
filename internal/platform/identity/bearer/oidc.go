@@ -41,13 +41,9 @@ func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (
 	if !ValidStrictName(want.ClientID) || want.Nonce == "" {
 		return Principal{}, ErrInvalid
 	}
-	payload, err := t.verifyJWS(ctx, raw, loginJWTType)
+	claims, err := t.verifyOIDC(ctx, raw, loginJWTType, want.ClientID)
 	if err != nil {
 		return Principal{}, err
-	}
-	claims, ok := t.parseOIDCClaims(payload, want.ClientID)
-	if !ok {
-		return Principal{}, ErrInvalid
 	}
 	sub, sid := stringClaim(claims.Subject), stringClaim(claims.SessionID)
 	nonce := stringClaim(claims.Nonce)
@@ -56,7 +52,7 @@ func (t *Trust) VerifyLoginID(ctx context.Context, raw string, want IDBinding) (
 		return Principal{}, ErrInvalid
 	}
 	if claims.AccessHash != nil {
-		tok, err := oidc.NewVerifier(t.cfg.Issuer, verifiedPayloadKeySet(payload), &oidc.Config{
+		tok, err := oidc.NewVerifier(t.cfg.Issuer, verifiedPayloadKeySet(claims.payload), &oidc.Config{
 			ClientID:             want.ClientID,
 			SupportedSigningAlgs: t.cfg.AllowedAlgs,
 			SkipExpiryCheck:      true,
@@ -76,12 +72,11 @@ func (t *Trust) VerifyLogout(ctx context.Context, raw, clientID string) (Princip
 	if !ValidStrictName(clientID) {
 		return Principal{}, ErrInvalid
 	}
-	payload, err := t.verifyJWS(ctx, raw, logoutJWTType)
+	claims, err := t.verifyOIDC(ctx, raw, logoutJWTType, clientID)
 	if err != nil {
 		return Principal{}, err
 	}
-	claims, ok := t.parseOIDCClaims(payload, clientID)
-	if !ok || claims.Nonce != nil {
+	if claims.Nonce != nil {
 		return Principal{}, ErrInvalid
 	}
 	sub, sid := stringClaim(claims.Subject), stringClaim(claims.SessionID)
@@ -98,16 +93,16 @@ func (t *Trust) VerifyLogout(ctx context.Context, raw, clientID string) (Princip
 	return Principal{Issuer: t.cfg.Issuer, Subject: sub, SID: sid}, nil
 }
 
-func (t *Trust) parseOIDCClaims(payload []byte, clientID string) (*tokenClaims, bool) {
-	claims, ok := decodeBoundClaims(payload, t.cfg.Issuer, clientID)
-	if !ok {
-		return nil, false
+func (t *Trust) verifyOIDC(ctx context.Context, raw, tokenType, clientID string) (*tokenClaims, error) {
+	claims, err := t.verifyClaims(ctx, raw, tokenType, clientID)
+	if err != nil {
+		return nil, err
 	}
 	if claims.AuthorizedParty != nil && stringClaim(claims.AuthorizedParty) != clientID {
-		return nil, false
+		return nil, ErrInvalid
 	}
-	if _, err := evaluateClaimTimes(claims, t.cfg.Now(), t.cfg.ClockSkew); err != nil {
-		return nil, false
+	if _, err := claims.validateTimes(t.cfg.Now(), t.cfg.ClockSkew); err != nil {
+		return nil, ErrInvalid
 	}
-	return claims, true
+	return claims, nil
 }

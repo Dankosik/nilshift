@@ -12,7 +12,11 @@ func (t *Trust) Access(ctx context.Context, raw string, p Profile) (Access, erro
 	if p.Validate() != nil {
 		return Access{}, ErrInvalid
 	}
-	return t.access(ctx, raw, p.ClientID, p.Audience, false)
+	claims, err := t.verifyClaims(ctx, raw, accessJWTType, p.Audience)
+	if err != nil {
+		return Access{}, err
+	}
+	return t.access(claims, p.ClientID)
 }
 
 func (t *Trust) DelegatedAccess(ctx context.Context, raw string, p DelegatedProfile) (Access, error) {
@@ -22,28 +26,27 @@ func (t *Trust) DelegatedAccess(ctx context.Context, raw string, p DelegatedProf
 	if p.Validate() != nil {
 		return Access{}, ErrInvalid
 	}
-	return t.access(ctx, raw, p.DelegatorClientID, p.Audience, true)
-}
-
-func (t *Trust) access(ctx context.Context, raw, clientID, audience string, delegated bool) (Access, error) {
-	payload, err := t.verifyJWS(ctx, raw, accessJWTType)
+	claims, err := t.verifyClaims(ctx, raw, accessJWTType, p.Audience)
 	if err != nil {
 		return Access{}, err
 	}
-	claims, ok := decodeBoundClaims(payload, t.cfg.Issuer, audience)
-	if !ok {
+	if claims.SessionID == nil || claims.AuthorizedParty == nil {
 		return Access{}, ErrInvalid
 	}
+	return t.access(claims, p.DelegatorClientID)
+}
+
+func (t *Trust) access(claims *tokenClaims, clientID string) (Access, error) {
 	now := t.cfg.Now()
 	sub := stringClaim(claims.Subject)
 	if !validName(sub) || !validName(stringClaim(claims.TokenID)) || stringClaim(claims.ClientID) != clientID {
 		return Access{}, ErrInvalid
 	}
 	sid := stringClaim(claims.SessionID)
-	if (delegated || claims.SessionID != nil) && !validName(sid) {
+	if claims.SessionID != nil && !validName(sid) {
 		return Access{}, ErrInvalid
 	}
-	if (delegated || claims.AuthorizedParty != nil) && stringClaim(claims.AuthorizedParty) != clientID {
+	if claims.AuthorizedParty != nil && stringClaim(claims.AuthorizedParty) != clientID {
 		return Access{}, ErrInvalid
 	}
 	scope := stringClaim(claims.Scope)
@@ -54,7 +57,7 @@ func (t *Trust) access(ctx context.Context, raw, clientID, audience string, dele
 			}
 		}
 	}
-	exp, err := evaluateClaimTimes(claims, now, t.cfg.ClockSkew)
+	exp, err := claims.validateTimes(now, t.cfg.ClockSkew)
 	if err != nil {
 		return Access{}, err
 	}
