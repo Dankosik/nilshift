@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"net/http"
@@ -65,6 +66,19 @@ func VersionConflict(w http.ResponseWriter) {
 
 func DependencyUnavailable(w http.ResponseWriter) {
 	WriteProblem(w, http.StatusServiceUnavailable, "dependency_unavailable", "A dependency is unavailable")
+}
+
+func RequestCanceled(w http.ResponseWriter) {
+	WriteProblem(w, 499, "request_canceled", "Request canceled")
+}
+
+func interruptedRequest(w http.ResponseWriter, err error) {
+	resetHeaders(w.Header())
+	if errors.Is(err, context.Canceled) {
+		RequestCanceled(w)
+		return
+	}
+	Problem(w, http.StatusInternalServerError)
 }
 
 func resetHeaders(h http.Header) {

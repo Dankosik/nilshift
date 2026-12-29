@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/codes"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -299,7 +300,7 @@ func TestCallerCancellationReachesHandler(t *testing.T) {
 	logs := oteltest.CaptureLogs(t)
 	w := httptest.NewRecorder()
 	serve.ServeHTTP(w, request("{}").WithContext(ctx))
-	checkProblem(t, w, 500, "internal")
+	checkProblem(t, w, 499, "request_canceled")
 	if w.Header().Get("Content-Length") != "" || w.Header().Get("X-Private") != "" {
 		t.Fatal("cancellation published pending response headers")
 	}
@@ -312,22 +313,57 @@ func TestCallerCancellationReachesHandler(t *testing.T) {
 	}
 }
 
+func TestCancellationPreservesIndependentFailures(t *testing.T) {
+	for _, outcome := range []struct {
+		name string
+		fail func(http.ResponseWriter)
+		code string
+	}{
+		{"explicit_500", func(w http.ResponseWriter) { web.Problem(w, http.StatusInternalServerError) }, "internal"},
+		{"uncertain_outcome", web.OutcomeUnknown, "outcome_unknown"},
+		{"panic", func(http.ResponseWriter) { panic("private panic") }, "internal"},
+	} {
+		t.Run(outcome.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			recorder := recordSpans(t)
+			serve := mounted(t, nil, func(mux *http.ServeMux) {
+				mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, _ *http.Request) {
+					cancel()
+					outcome.fail(w)
+				})
+			})
+			w := httptest.NewRecorder()
+			serve.ServeHTTP(w, request("{}").WithContext(ctx))
+			checkProblem(t, w, 500, outcome.code)
+			spans := recorder.Ended()
+			if len(spans) != 1 || spans[0].Status().Code != codes.Error {
+				t.Fatalf("expected one error span, got %v", spans)
+			}
+		})
+	}
+}
+
 func TestCanceledUploadDoesNotPublishDecodedInput(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer stop()
-	for _, parent := range []context.Context{ctx, expired} {
+	for _, tc := range []struct {
+		parent context.Context
+		status int
+		code   string
+	}{{ctx, 499, "request_canceled"}, {expired, 500, "internal"}} {
 		w := httptest.NewRecorder()
 		const payload = `{"count":1}`
 		body := strings.NewReader(payload)
-		r := httptest.NewRequestWithContext(parent, "POST", "/", body)
+		r := httptest.NewRequestWithContext(tc.parent, "POST", "/", body)
 		r.Header.Set("Content-Type", "application/json")
 		var dst input
 		if web.Decode(w, r, config().MaxBytes, &dst) || dst.Count != nil || body.Len() != len(payload) {
-			t.Errorf("read or published input after %v", parent.Err())
+			t.Errorf("read or published input after %v", tc.parent.Err())
 		}
-		checkProblem(t, w, 500, "internal")
+		checkProblem(t, w, tc.status, tc.code)
 	}
 }
 
@@ -348,9 +384,9 @@ func TestCancellationDuringBodyRead(t *testing.T) {
 		status        int
 		code          string
 	}{
-		{256, -1, io.EOF, 500, "internal"},
-		{256, -1, io.ErrUnexpectedEOF, 500, "internal"},
-		{256, 64, io.ErrUnexpectedEOF, 500, "internal"},
+		{256, -1, io.EOF, 499, "request_canceled"},
+		{256, -1, io.ErrUnexpectedEOF, 499, "request_canceled"},
+		{256, 64, io.ErrUnexpectedEOF, 499, "request_canceled"},
 		{256, -1, os.ErrDeadlineExceeded, 408, "request_timeout"},
 		{10, -1, io.EOF, 413, "too_large"},
 	} {
@@ -770,7 +806,7 @@ func TestRecordedSpansExcludeUntrustedRequestData(t *testing.T) {
 		}
 	}
 	spans := recorder.Ended()
-	if strings.Contains(logs.String(), marker) || !strings.Contains(logs.String(), "telemetry delivery failed") {
+	if strings.Contains(logs.String(), marker) || !strings.Contains(logs.String(), "telemetry SDK reported an issue") {
 		t.Fatal("expected a classified export failure without private data")
 	}
 	if len(spans) != 4 {
@@ -887,6 +923,71 @@ func TestOtelHTTPMetricsCardinalityAndErrorType(t *testing.T) {
 	}
 }
 
+func TestConnectApplicationRedirectKeepsRoute(t *testing.T) {
+	logs := oteltest.CaptureLogs(t)
+	serve := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("/connect/{tenant}", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+		})
+	})
+	w := httptest.NewRecorder()
+	serve.ServeHTTP(w, httptest.NewRequest(http.MethodConnect, "/connect/private-tenant", http.NoBody))
+	checkCompletion(t, logs.Bytes(), "CONNECT", "/connect/{tenant}", 307, "", false)
+}
+
+func TestConnectSlashRedirectRedactsRoute(t *testing.T) {
+	recorder := recordSpans(t)
+	metrics := oteltest.RecordMetrics(t)
+	logs := oteltest.CaptureLogs(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("CONNECT /connect/{tenant}/", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	serve, err := web.NewWithAuth(t.Context(), web.LocalServer(config()), mux,
+		func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				req := r.Clone(r.Context())
+				req.URL.Path = strings.TrimPrefix(req.URL.Path, "/api")
+				next.ServeHTTP(w, req)
+			})
+		}, func(context.Context) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewTestServer(t, serve)
+	server.Start()
+	const marker = "private-tenant"
+	const path = "/connect/" + marker
+	header := checkResponses(t, server, "CONNECT /api"+path+" HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{307, ""})
+	if got := header.Get("Location"); got != path+"/" {
+		t.Fatalf("redirect Location = %q, want %q", got, path+"/")
+	}
+	checkResponses(t, server, "CONNECT /api"+path+"/ HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{204, ""})
+	server.Close()
+	entries := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(entries) != 2 || strings.Contains(logs.String(), marker) {
+		t.Fatalf("expected two redacted completion logs, got %s", logs.String())
+	}
+	checkCompletion(t, []byte(entries[0]), "CONNECT", "unmatched", 307, "", false)
+	checkCompletion(t, []byte(entries[1]), "CONNECT", "/connect/{tenant}/", 204, "", false)
+	spans := recorder.Ended()
+	if len(spans) != 2 || spans[0].Name() != "CONNECT" || spans[1].Name() != "CONNECT /connect/{tenant}/" ||
+		strings.Contains(fmt.Sprint(spans[0].Attributes(), spans[1].Attributes()), marker) {
+		t.Fatalf("expected unrouted redirect and matched CONNECT spans, got %v", spans)
+	}
+	points := oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, metrics), "http.server.request.duration")
+	routes := make(map[int64]string)
+	for _, point := range points {
+		status, _ := point.Attributes.Value("http.response.status_code")
+		route, _ := point.Attributes.Value("http.route")
+		routes[status.AsInt64()] = route.AsString()
+	}
+	redirectRoute, redirectRecorded := routes[307]
+	if len(points) != 2 || !redirectRecorded || redirectRoute != "" || routes[204] != "/connect/{tenant}/" {
+		t.Fatalf("expected unrouted redirect and matched CONNECT metrics, got %v", routes)
+	}
+}
+
 func TestOtelHTTPConsecutiveRecordMetricsIsolation(t *testing.T) {
 	discardLogs(t)
 	for _, name := range []string{"first_run", "second_run"} {
@@ -989,6 +1090,54 @@ func TestResetDuringJSONResponse(t *testing.T) {
 		if strings.Contains(observed, private) {
 			t.Errorf("private data %q in telemetry after disconnect: %s", private, observed)
 		}
+	}
+}
+
+func TestDisconnectDuringBodyRead(t *testing.T) {
+	recorder := recordSpans(t)
+	metrics := oteltest.RecordMetrics(t)
+	logs := oteltest.CaptureLogs(t)
+	reading := make(chan struct{})
+	c := config()
+	c.TimeoutMillis = 2000
+	serve := mountConfig(t, c, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /items/{id}", func(w http.ResponseWriter, r *http.Request) {
+			close(reading)
+			if web.Decode(w, r, c.MaxBytes, &input{}) {
+				t.Error("accepted an incomplete upload")
+			}
+			if r.Context().Err() != context.Canceled {
+				t.Error("request did not observe the TCP disconnect")
+			}
+		})
+	})
+	server := httptest.NewTestServer(t, serve)
+	web.ConfigureServerForTest(server.Config, c.Server())
+	server.Start()
+	conn := connect(t, server)
+	defer conn.Close()
+	send(t, conn, "POST /items/private-path HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{")
+	select {
+	case <-reading:
+	case <-time.After(time.Second):
+		t.Fatal("handler did not start reading the upload")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server.Close()
+	checkCompletion(t, logs.Bytes(), "POST", "/items/{id}", 499, "request_canceled", false)
+	spans := recorder.Ended()
+	if len(spans) != 1 || spans[0].Status().Code != codes.Unset ||
+		!slices.Contains(spans[0].Attributes(), attribute.Int("http.response.status_code", 499)) ||
+		!slices.Contains(spans[0].Attributes(), attribute.String("error.type", "request_canceled")) {
+		t.Fatalf("expected one span recording the canceled request, got %v", spans)
+	}
+	points := oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, metrics), "http.server.request.duration")
+	if len(points) != 1 || points[0].Count != 1 ||
+		!slices.Contains(points[0].Attributes.ToSlice(), attribute.Int("http.response.status_code", 499)) ||
+		!slices.Contains(points[0].Attributes.ToSlice(), attribute.String("error.type", "request_canceled")) {
+		t.Fatalf("expected one canceled request duration, got %+v", points)
 	}
 }
 
@@ -1405,7 +1554,7 @@ func TestReadJSONBodyBeforeParsing(t *testing.T) {
 	r.ContentLength = -1
 	w = httptest.NewRecorder()
 	serve.ServeHTTP(w, r)
-	checkProblem(t, w, 500, "internal")
+	checkProblem(t, w, 499, "request_canceled")
 
 	spans := recorder.Ended()
 	if len(spans) != 5 || strings.Count(logs.String(), "http request") != 5 || strings.Contains(logs.String(), "private-marker") {

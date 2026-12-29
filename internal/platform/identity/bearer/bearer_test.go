@@ -491,11 +491,15 @@ func TestBearerTrustFailuresAndRecovery(t *testing.T) {
 }
 
 func TestBearerReadinessDuringSlowRefresh(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
 	issuer := newBearerIssuer(t)
 	trust := issuer.Trust(t, func(c *identity.Config) {
 		c.Timeout = time.Second
 		c.MaxAge = time.Hour
 	})
+	if err := trust.Ready(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	api := mountBearer(t, trust, "a")
 	api.request(t, 200, "GET", "/readyz", "", nil)
 
@@ -505,21 +509,43 @@ func TestBearerReadinessDuringSlowRefresh(t *testing.T) {
 	issuer.SetCertsHandler(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-release:
-			w.WriteHeader(http.StatusServiceUnavailable)
+			http.Error(w, "private-jwks-error", http.StatusServiceUnavailable)
 		case <-r.Context().Done():
 			t.Error("JWKS refresh ended before the probe returned")
 		}
 	})
 	issuer.Clock.Add(61)
 	api.request(t, 503, "GET", "/readyz", "", nil)
+	pipe, writer := io.Pipe()
+	defer pipe.Close()
+	defer writer.Close()
+	oteltest.SetLogOutput(t, writer)
 	unblock()
-	if err := trust.Ready(t.Context()); err != nil {
-		t.Fatal(err)
+	probe, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	stop := context.AfterFunc(probe, func() { _ = pipe.Close() })
+	defer stop()
+	if err := trust.Ready(probe); err != nil {
+		t.Fatalf("cached trust waited for the diagnostic sink: %v", err)
 	}
+	line, err := bufio.NewReader(pipe).ReadString('\n')
+	if err != nil || !strings.Contains(line, `"msg":"identity trust refresh","outcome":"source_unavailable"`) ||
+		strings.Contains(line, issuer.URL) || strings.Contains(line, "private-jwks-error") {
+		t.Fatalf("unexpected refresh telemetry: %s (%v)", line, err)
+	}
+	logs := oteltest.CaptureLogs(t)
 	api.request(t, 200, "GET", "/readyz", "", nil)
-	api.post(t, 200, issuer.signBearer(t, issuer.claims("a")))
+	auth := issuer.signBearer(t, issuer.claims("a"))
+	api.post(t, 200, auth)
+	api.post(t, 200, auth)
 	if got := issuer.JWKSRequests.Load(); got != 2 {
 		t.Fatalf("JWKS requests = %d, want warmup and one failed refresh", got)
+	}
+	if strings.Contains(logs.String(), "identity trust refresh") {
+		t.Fatal("cached requests repeated the refresh warning")
+	}
+	if got, ok := oteltest.CollectMetrics(t, reader)["auth_source_errors_total"]; ok {
+		t.Fatalf("successful cached access recorded a request source error: %+v", got)
 	}
 }
 
@@ -621,7 +647,7 @@ func TestBearerTelemetry(t *testing.T) {
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	api.server.Config.Handler.ServeHTTP(w, r)
-	if w.Code != http.StatusInternalServerError || strings.Contains(logs.String(), `"msg":"bearer authentication"`) {
+	if w.Code != 499 || strings.Contains(logs.String(), `"msg":"bearer authentication"`) {
 		t.Fatalf("canceled request produced status %d and logs %s", w.Code, logs.String())
 	}
 }

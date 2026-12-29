@@ -6,15 +6,18 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"example.com/backend/internal/platform/service"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/worker"
 	"example.com/backend/internal/platform/workerhttp"
 )
 
 func TestLocalDiagnostics(t *testing.T) {
+	logs := oteltest.CaptureLogs(t)
 	type config struct{ Diagnostics *service.LocalConfig }
 	local := workerhttp.Local(func(c config) *service.LocalConfig { return c.Diagnostics })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -78,6 +81,9 @@ func TestLocalDiagnostics(t *testing.T) {
 		probe("/readyz", 503)
 		r.Start(func(context.Context) bool { return true })
 		probe("/readyz", 200)
+		if strings.Contains(logs.String(), "process_runtime") {
+			t.Fatal("diagnostics listener emitted a second process startup event")
+		}
 		cancel()
 		return nil
 	})

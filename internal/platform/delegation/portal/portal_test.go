@@ -17,6 +17,7 @@ import (
 	"example.com/backend/internal/platform/identity/bearer/bearertest"
 	"example.com/backend/internal/platform/peer/peertest"
 	"example.com/backend/internal/platform/peerclient"
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/budget"
 	"example.com/backend/internal/platform/service/configerr"
@@ -48,13 +49,22 @@ func TestPortalRequiresTokenEndpointBeforePeerHealth(t *testing.T) {
 		ClientID: "portal", ClientSecretFile: secret, Timeout: time.Second, MaxBytes: 4096,
 	}
 	owner := portal.Endpoint{Name: "owner", Audience: "owner-rpc", Peer: service.Peer{Target: "127.0.0.1:1", TimeoutMillis: 3000}, TLS: peertest.TLSFiles(dir, "portal.test"), ServerName: "server.test"}
+	badExchange := exchange
+	badExchange.ClientSecretFile = dir
+	err := p.Run(t.Context(), cfg, badExchange, owner)
+	if !errors.Is(err, identity.ErrConfig) || !errors.Is(err, regfile.ErrNotRegular) || err.Error() != "configuration_invalid component=identity field=ClientSecretFile reason=not_regular" {
+		t.Fatalf("credential directory did not produce safe file diagnostics: %v", err)
+	}
+	if iss.JWKSRequests.Load() != 0 {
+		t.Fatal("loaded remote trust before rejecting the credential directory")
+	}
 	iss.SetDiscoveryHandler(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.MarshalWrite(w, map[string]string{"issuer": iss.URL, "jwks_uri": iss.JWKSURL})
 	})
 	missingCA := owner
 	missingCA.TLS.CAFile = dir + "/missing.pem"
-	err := p.Run(t.Context(), cfg, exchange, missingCA)
+	err = p.Run(t.Context(), cfg, exchange, missingCA)
 	if detail, ok := configerr.Details(err); !ok || detail.Field != "CAFile" || iss.JWKSRequests.Load() != 0 {
 		t.Fatalf("owner credentials before discovery: %v, key fetches %d", err, iss.JWKSRequests.Load())
 	}

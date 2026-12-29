@@ -36,7 +36,8 @@ const (
 )
 
 type authSuite struct {
-	dsn string
+	dsn     string
+	cluster *pgtest.Cluster
 }
 
 type fixture struct {
@@ -47,22 +48,27 @@ type fixture struct {
 }
 
 func TestAuthentication(t *testing.T) {
-	s := authSuite{dsn: pgtest.Start(t).AdminDSN("postgres")}
+	cluster := pgtest.Start(t)
+	s := authSuite{dsn: cluster.AdminDSN("postgres"), cluster: cluster}
 	t.Run("BrowserTelemetryDistinguishesDenialOutageAndRecovery", s.testBrowserTelemetryDistinguishesDenialOutageAndRecovery)
+	t.Run("BrowserCountsJWKSFailures", s.testBrowserCountsJWKSFailures)
 	t.Run("SessionProtectionAndCheckConstraints", s.testSessionProtectionAndCheckConstraints)
 	t.Run("SessionTableRejectsUnrelatedRole", s.testSessionTableRejectsUnrelatedRole)
 	t.Run("PruneSkipsLockedRowsAndDeletesInBatches", s.testPruneSkipsLockedRowsAndDeletesInBatches)
 	t.Run("ReadyRequiresEveryBrowserPrivilege", s.testReadyRequiresEveryBrowserPrivilege)
 	t.Run("CallbackBindsOneAttemptToOneBrowser", s.testCallbackBindsOneAttemptToOneBrowser)
-	t.Run("CallbackRejectsNonBearerTokenType", s.testCallbackRejectsNonBearerTokenType)
+	t.Run("CallbackRejectsInvalidTokenReplies", s.testCallbackRejectsInvalidTokenReplies)
 	t.Run("NewLoginSupersedesOutstandingBrowserAttempt", s.testNewLoginSupersedesOutstandingBrowserAttempt)
 	t.Run("ConcurrentCallbacksConsumeCodeOnceAcrossReplicas", s.testConcurrentCallbacksConsumeCodeOnceAcrossReplicas)
 	t.Run("StaleTabCannotReplaceNewSession", s.testStaleTabCannotReplaceNewSession)
 	t.Run("SessionRechecksEmployeeMapping", s.testSessionRechecksEmployeeMapping)
 	t.Run("CrossOriginProtectionAndUnambiguousCredentials", s.testCrossOriginProtectionAndUnambiguousCredentials)
 	t.Run("CallbackReturns503OnProviderOrAccountLookupOutage", s.testCallbackReturns503OnProviderOrAccountLookupOutage)
+	t.Run("CallbackDistinguishesTokenTimeoutFromOutage", s.testCallbackDistinguishesTokenTimeoutFromOutage)
 	t.Run("Browser503ClosesUnreadRequestBodyOverTCP", s.testBrowser503ClosesUnreadRequestBodyOverTCP)
+	t.Run("SessionReturns503AfterPoolWaitExpires", s.testSessionReturns503AfterPoolWaitExpires)
 	t.Run("BrowserRouteReturnsWithout503OrUnavailableLogOnCanceledContext", s.testBrowserRouteReturnsWithout503OrUnavailableLogOnCanceledContext)
+	t.Run("BrowserAuthorizationPreservesMultipartCleanup", s.testBrowserAuthorizationPreservesMultipartCleanup)
 	t.Run("NonKeycloakOIDCDiscoveryMultiAlgAndClockSkew", s.testNonKeycloakOIDCDiscoveryMultiAlgAndClockSkew)
 	t.Run("CookieKeyRotationAcrossReplicas", s.testCookieKeyRotationAcrossReplicas)
 	t.Run("StoredSessionsContainNoOAuthTokens", s.testStoredSessionsContainNoOAuthTokens)
@@ -71,6 +77,8 @@ func TestAuthentication(t *testing.T) {
 	t.Run("LocalLogoutSurvivesUnavailableProviderAndStoreRecovery", s.testLocalLogoutSurvivesUnavailableProviderAndStoreRecovery)
 	t.Run("LoginSucceedsAfterPriorSessionPrunedOrRevoked", s.testLoginSucceedsAfterPriorSessionPrunedOrRevoked)
 	t.Run("FailedReplacementPreservesSession", s.testFailedReplacementPreservesSession)
+	t.Run("BrowserReportsUnknownCommit", s.testBrowserReportsUnknownCommit)
+	t.Run("CallbackPreservesAccountFailureOnCancel", s.testCallbackPreservesAccountFailureOnCancel)
 	t.Run("SSOReturnAndGracefulDegradationWithoutEndSession", s.testSSOReturnAndGracefulDegradationWithoutEndSession)
 	t.Run("InvalidBackchannelLogoutCannotChangeASession", s.testInvalidBackchannelLogoutCannotChangeASession)
 	t.Run("BackchannelRevokesOnlyMatchingSessionsEvenOnRetry", s.testBackchannelRevokesOnlyMatchingSessionsEvenOnRetry)

@@ -391,6 +391,7 @@ func TestExchangeClassifiesHeadersWithoutWaitingForBody(t *testing.T) {
 }
 
 func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
 	p := newExchangeProvider(t)
 	trust := p.trust(t)
 	ex, err := delegation.NewExchanger(t.Context(), trust, delegation.ExchangerConfig{
@@ -599,6 +600,10 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 	})
 
 	t.Run("jwks_outage_during_exchange_returns_unavailable", func(t *testing.T) {
+		const metricName = "auth_source_errors_total"
+		if _, ok := oteltest.CollectMetrics(t, reader)[metricName]; ok {
+			t.Fatal("token reply failures recorded a verification source error")
+		}
 		logs := oteltest.CaptureLogs(t)
 		rotatedKey := bearertest.NewRSAKey(t, "k2-rotated")
 		subjectLong := p.signSubject(t, "openid invitations.get", 300)
@@ -632,6 +637,11 @@ func TestExchangerRejectsBadRepliesAndClassifiesErrors(t *testing.T) {
 		}
 		if !strings.Contains(logs.String(), `"outcome":"unavailable"`) || strings.Contains(logs.String(), `"invalid_reply"`) {
 			t.Fatalf("unexpected exchange logs during JWKS outage: %s", logs.String())
+		}
+		points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), metricName)
+		wantLabels := attribute.NewSet(attribute.String("access.reason", "source_unavailable"))
+		if len(points) != 1 || points[0].Value != 2 || !points[0].Attributes.Equals(&wantLabels) {
+			t.Fatalf("%s = %+v, want two source_unavailable observations", metricName, points)
 		}
 	})
 }

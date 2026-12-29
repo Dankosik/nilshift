@@ -921,7 +921,7 @@ func (e *cancelEnv) observabilityLogsSpansAndMetrics(t *testing.T) {
 	wg.Go(func() { cancelDone <- cancelDraft(cancelCtx, replica, draftContended.DraftID, 1, canceledKey) })
 	awaitSQL(t, e.observer, "SELECT "+waiting, blockerPID)
 	cancelReq()
-	problem(t, <-cancelDone, http.StatusInternalServerError, "internal")
+	problem(t, <-cancelDone, 499, "request_canceled")
 	check(t, tx.Rollback(t.Context()))
 
 	check(t, orderSvc.Drafts.Store.Pool.Ping(t.Context()))
@@ -1025,7 +1025,7 @@ func (e *cancelEnv) observabilityLogsSpansAndMetrics(t *testing.T) {
 		"forbidden":                    1,
 		"outcome_unknown":              1,
 		"dependency_unavailable":       2,
-		"internal":                     1,
+		"request_canceled":             1,
 		"timeout":                      1,
 	}
 	if totalCount != uint64(len(expected)) || !maps.Equal(gotErrors, wantErrors) {

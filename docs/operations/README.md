@@ -26,7 +26,7 @@ Long-running processes use native container scheduling and GC without cgroup ove
 * **Memory.** Keep `GOGC` at `100` unless measured GC CPU and steady headroom justify tuning. Derive `GOMEMLIMIT` from container limit `L` in deployment templates using `min(0.90 * L, L - R_fixed)`. Reserve space for binary pages, socket buffers, page tables and GC overshoot. Start around `64–128 MiB` for static pure Go and account for extra buffers or FIPS. Never pass `100%` of `limits.memory` through Kubernetes Downward API. Kubernetes uses `Mi`, Go uses `MiB`.
 * **CPU.** With CPU limits or sets, leave `GOMAXPROCS` unset for dynamic scheduling across pod resizes. Explicit values disable updates. On large nodes, pods with CPU requests alone see host CPUs. Override `GOMAXPROCS` or pin CPUs on large nodes only for measured scheduler or memory overhead. Compare `GOMAXPROCS=1` only for CPU-bound containers limited to one CPU or less with measured CFS throttling.
 * **Nodes.** Prefer `madvise` or `never` for Linux Transparent Huge Pages. If forced `THP=always` inflates RSS, temporarily set `GODEBUG=disablethp=1` at deployment, never in images. Static pure-Go DNS lacks caching. Use Kubernetes `ndots:2` or node-local caching to curb search-path amplification. Set PID and file hard limits above expected concurrency and `terminationGracePeriodSeconds` above shutdown plus ingress drain time. Reserve `GODEBUG=tlsmlkem=0,tlssecpmlkem=0` for emergency deployment when legacy TLS middleboxes reject post-quantum handshakes.
-* **Signals.** A GC CPU limiter alert means GC hit its cap defending `GOMEMLIMIT`, allowing heap growth toward OOMKill. Compare live heap, Go-managed memory and RSS before raising limits or fixing allocation or retention. Rising runnable counts with high scheduler waits suggest CPU saturation or CFS throttling over downstream I/O. Check cgroup throttling alongside runtime metrics.
+* **Signals.** The GC CPU limiter can activate even without a memory limit. Compare GC CPU share, allocations, live heap, Go-managed memory and RSS before attributing an alert to memory pressure. Rising runnable counts with high scheduler waits suggest CPU saturation or CFS throttling over downstream I/O. Check cgroup throttling alongside runtime metrics.
 
 ## HTTP and RPC failures
 
@@ -34,6 +34,8 @@ Long-running processes use native container scheduling and GC without cgroup ove
 | --- | --- |
 | Access denied before execution | Verify token profile, issuer, scopes, mTLS identity and membership. Never mask denial by restarting or weakening access |
 | Saturation or drain | Check drain status, pools and peers. Shed new writes while preserving replay |
+| RPC resource exhaustion | Check request and reply sizes as well as admission. A handler can succeed before sending its reply fails. Use the owner's transaction evidence to determine the write outcome |
+| HTTP 499 after cancellation | The caller left before the service produced a response. Check the operation outcome separately. A disconnect cannot establish rollback |
 | Dependency or trust outage | Compare upstream latency with remaining time before blaming peers, identity providers or authorization stores. Explicitly degrade optional previews. Fail closed elsewhere |
 | Write interrupted after commit dispatch or during downstream call | Timeout or disconnect cannot prove rollback. Match logged reference to primary receipts. Retry unchanged request and key only under guaranteed retention. Otherwise [reconcile the original operation](../decisions/004-contracts.md#client-recovery) |
 

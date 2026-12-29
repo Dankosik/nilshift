@@ -290,7 +290,6 @@ func (t *Trust) refresh(ep Endpoints) {
 		keys, err = t.fetchKeys(t.ctx, ep.JWKSURL)
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	now := t.cfg.Now()
 	t.nextAttempt = now.Add(t.cfg.RefreshInterval)
 	t.refreshErr = err
@@ -301,4 +300,8 @@ func (t *Trust) refresh(ep Endpoints) {
 	}
 	close(t.refreshPending)
 	t.refreshPending = nil
+	t.mu.Unlock()
+	if reason := AuthSourceFailure(err); reason != "" && t.ctx.Err() == nil {
+		slog.LogAttrs(t.ctx, slog.LevelWarn, "identity trust refresh", slog.String("outcome", string(reason)))
+	}
 }

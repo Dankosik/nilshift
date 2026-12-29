@@ -181,7 +181,7 @@ Test the mounted site with an isolated migrated database and test provider (logi
 
 Pass request context through calls and logs. Platform telemetry covers latency, status, trace correlation, transport spans, auth failures and pools. Add business metrics such as capacity refusals. Use standard technical responses and fixed public codes for actionable outcomes. Codes appear in logs, traces and metrics. Never derive them from requests, IDs or errors.
 
-Managed HTTP, PostgreSQL RPC and workers support optional OTLP export. Enable it per process with a trusted collector endpoint, CA bundle and sampling ratio. Flush traces and metrics within the shutdown deadline. Missing traces cannot prove commit status.
+Managed HTTP, PostgreSQL RPC and workers support optional OTLP export. Enable it per process with a trusted collector endpoint, CA bundle and sampling ratio. Remove inherited `OTEL_EXPORTER_OTLP_*` settings first. Enabled export rejects conflicting configuration sources before the SDK can read local files or override transport settings. Flush traces and metrics within the shutdown deadline. Missing traces cannot prove commit status.
 
 ### Keep credentials out of diagnostics
 

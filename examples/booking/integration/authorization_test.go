@@ -34,6 +34,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/internal/platform/web"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/pgtest"
@@ -428,10 +429,11 @@ func TestBookingContention(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		duringCommit bool
+		status       int
 		code         string
 	}{
-		{"Cancellation", false, "internal"},
-		{"CommitCancellation", true, "outcome_unknown"},
+		{"Cancellation", false, 499, "request_canceled"},
+		{"CommitCancellation", true, 500, string(api.KnownProblemCodeOutcomeUnknown)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := newOffice(t, dsn)
@@ -449,10 +451,10 @@ func TestBookingContention(t *testing.T) {
 			defer func() { _ = postgres.Rollback(ctx, tx) }()
 			_, err = tx.Exec(ctx, lock)
 			check(t, err)
-			w := o.waitingPost(t, tx, "R1", 500, nil)
+			w := o.waitingPost(t, tx, "R1", tc.status, nil)
 			var problem api.Problem
 			check(t, json.Unmarshal(w.Body.Bytes(), &problem, json.RejectUnknownMembers(true)))
-			if int(problem.Status) != w.Code || problem.Code != tc.code || !api.KnownProblemCode(problem.Code).Valid() || w.Header().Get("Location") != "" {
+			if int(problem.Status) != w.Code || problem.Code != tc.code || w.Header().Get("Location") != "" {
 				t.Fatalf("canceled POST gave %q, want %q without Location", problem.Code, tc.code)
 			}
 			check(t, tx.Commit(ctx))
@@ -464,6 +466,7 @@ func TestBookingContention(t *testing.T) {
 	}
 	t.Run("BusyPool", func(t *testing.T) {
 		o := newOffice(t, dsn)
+		reader := oteltest.RecordMetrics(t)
 		ctx := t.Context()
 		var custID uuid.UUID
 		check(t, o.owner.QueryRow(ctx, `SELECT account_id FROM customers WHERE subject = 'employee'`).Scan(&custID))
@@ -505,12 +508,28 @@ func TestBookingContention(t *testing.T) {
 		readStart := time.Now()
 		_, readErr := service.OfficeStaff(ctx, custID)
 		readElapsed := time.Since(readStart)
+		_, customerErr := bookingsvc.CustomerID(ctx, oneSlot, o.provider.Issuer, "employee")
 		releaseHeld()
+		if !errors.Is(customerErr, postgres.ErrAcquireTimeout) {
+			t.Fatalf("blocked customer lookup returned %v", customerErr)
+		}
 		if !errors.Is(readErr, postgres.ErrAcquireTimeout) || readElapsed >= 500*time.Millisecond {
 			t.Fatalf("busy pool OfficeStaff returned %v in %v, want ErrAcquireTimeout under 500ms", readErr, readElapsed)
 		}
 		if oneSlot.Stat().AcquiredConns() != 0 {
 			t.Fatalf("busy pool Reserve leaked %d connections", oneSlot.Stat().AcquiredConns())
+		}
+		if _, err := service.OfficeStaff(ctx, uuid.New()); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("missing staff returned %v", err)
+		}
+		_, err = service.OfficeStaff(ctx, custID)
+		check(t, err)
+		points := oteltest.IntSumPoints(t, oteltest.CollectMetrics(t, reader), "auth_source_errors_total")
+		if len(points) != 1 || points[0].Value != 2 {
+			t.Fatalf("expected only the two blocked access checks, got %v", points)
+		}
+		if reason, ok := points[0].Attributes.Value("access.reason"); !ok || reason.AsString() != "source_unavailable" {
+			t.Fatalf("unexpected access source reason %v", reason)
 		}
 		id, err := service.Reserve(ctx, member, requestKey, "R1")
 		if err != nil || id == "" {

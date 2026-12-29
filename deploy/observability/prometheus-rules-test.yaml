@@ -76,7 +76,7 @@ tests:
         alertname: BackendRPCResourceExhausted
         exp_alerts: []
       - eval_time: 5m
-        alertname: BackendRPCClientDependencyFailure
+        alertname: BackendRPCClientFailure
         exp_alerts: []
       - eval_time: 5m
         alertname: BackendDBPoolAcquireRejected
@@ -256,7 +256,7 @@ tests:
         alertname: BackendReadinessFailing
         exp_alerts: []
 
-  - name: rpc_resource_exhaustion_and_client_dependency_failure_fire_and_resolve
+  - name: rpc_resource_limits_and_client_failures_fire_and_resolve
     interval: 1m
     input_series:
       - series: 'rpc_server_call_duration_seconds_count{job="invitations-rpc", instance="r1", rpc_system_name="grpc", rpc_method="invitations.v1.InvitationsService/Create", rpc_status_code="RESOURCE_EXHAUSTED"}'
@@ -275,8 +275,8 @@ tests:
               signal_class: capacity
               tuning_required: product
             exp_annotations:
-              summary: "RPC resource exhausted in invitations-rpc invitations.v1.InvitationsService/Create"
-              description: "invitations-rpc reported RESOURCE_EXHAUSTED on invitations.v1.InvitationsService/Create. Check message sizes and concurrency limits. This status alone cannot establish whether the handler ran or a write committed."
+              summary: "RPC resource limit in invitations-rpc invitations.v1.InvitationsService/Create"
+              description: "invitations-rpc reported RESOURCE_EXHAUSTED on invitations.v1.InvitationsService/Create. Check admission capacity and request and reply size limits. A handler can finish before its reply exceeds the limit. Verify the write outcome separately."
               runbook_section: "docs/operations/README.md#http-and-rpc-failures"
       - eval_time: 3m
         alertname: BackendAccessSourceUnavailable
@@ -291,7 +291,7 @@ tests:
               description: "invitations-rpc failed access verification because the trust or permission source returned source_timeout. This is a dependency outage, not a caller 401/403 permission denial. Tune threshold and for-duration to your product traffic."
               runbook_section: "docs/operations/README.md#http-and-rpc-failures"
       - eval_time: 3m
-        alertname: BackendRPCClientDependencyFailure
+        alertname: BackendRPCClientFailure
         exp_alerts:
           - exp_labels:
               job: portal
@@ -301,7 +301,7 @@ tests:
               tuning_required: product
             exp_annotations:
               summary: "Outbound RPC failure from portal to invitations (DEADLINE_EXCEEDED)"
-              description: "Outbound RPC calls from portal to peer invitations reported DEADLINE_EXCEEDED. Check client budgets, message sizes and peer availability. Tune threshold and for-duration to your product traffic."
+              description: "Outbound RPC calls from portal to peer invitations reported DEADLINE_EXCEEDED. Check both endpoints, message sizes and caller budgets. The local_deadline_expired field records whether the local deadline had expired when the call returned."
               runbook_section: "docs/operations/README.md#http-and-rpc-failures"
       - eval_time: 11m
         alertname: BackendRPCResourceExhausted
@@ -310,7 +310,7 @@ tests:
         alertname: BackendAccessSourceUnavailable
         exp_alerts: []
       - eval_time: 11m
-        alertname: BackendRPCClientDependencyFailure
+        alertname: BackendRPCClientFailure
         exp_alerts: []
 
   - name: postgres_pool_acquire_saturation_vs_operation_error
@@ -440,7 +440,7 @@ tests:
               tuning_required: "no"
             exp_annotations:
               summary: "Go GC CPU limiter triggered in invitations (a1)"
-              description: "The Go GC CPU limiter tripped in invitations instance a1, meaning GC hit its CPU cap trying to defend GOMEMLIMIT and is allowing heap growth toward OOMKill. Compare live heap, Go-managed memory, GOMEMLIMIT, and container RSS."
+              description: "The Go GC CPU limiter tripped in invitations instance a1. Check GC CPU share, allocations, live heap, memory limits and container RSS to identify the cause."
               runbook_section: "docs/operations/README.md#go-runtime-and-container-resources"
       - eval_time: 8m
         alertname: BackendGoGCLimiterTriggered
@@ -455,7 +455,7 @@ tests:
               tuning_required: "no"
             exp_annotations:
               summary: "Go GC CPU limiter triggered in invitations (a1)"
-              description: "The Go GC CPU limiter tripped in invitations instance a1, meaning GC hit its CPU cap trying to defend GOMEMLIMIT and is allowing heap growth toward OOMKill. Compare live heap, Go-managed memory, GOMEMLIMIT, and container RSS."
+              description: "The Go GC CPU limiter tripped in invitations instance a1. Check GC CPU share, allocations, live heap, memory limits and container RSS to identify the cause."
               runbook_section: "docs/operations/README.md#go-runtime-and-container-resources"
       - eval_time: 16m
         alertname: BackendGoGCLimiterTriggered

@@ -194,8 +194,17 @@ func TestRunUnwindsPartialStartup(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || !errors.Is(err, web.ErrTrust) || released != 2 || !postgrestest.IsClosedPool(t.Context(), pool) {
 		t.Fatalf("canceled startup = %v, released %d times", err, released)
 	}
-	if phase, cause := pgapi.Failure(err); phase != "startup" || cause != "startup_canceled" {
+	if phase, cause := pgapi.Failure(err); phase != "startup" || cause != "trust_unavailable" {
 		t.Fatalf("canceled startup reported as %s %s", phase, cause)
+	}
+}
+
+func TestFailureRetainsPostgresTargetAtStartupDeadline(t *testing.T) {
+	ctx, cancel := context.WithDeadline(t.Context(), time.Time{})
+	defer cancel()
+	err := proc.CheckStartup(ctx, errors.Join(postgres.ErrTarget, errors.New("private database name")))
+	if phase, cause := pgapi.Failure(err); phase != "startup" || cause != "postgres_target" {
+		t.Fatalf("startup deadline with a rejected PostgreSQL target reported as %s %s", phase, cause)
 	}
 }
 

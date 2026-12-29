@@ -710,6 +710,7 @@ func TestReceiverAndExpirySnapshot(t *testing.T) {
 
 func TestMountedCancellation(t *testing.T) {
 	f := setup(t, func(context.Context, string) error { return status.Error(codes.Canceled, "canceled") })
+	spans := oteltest.RecordSpans(t)
 	target := f.open(t, nil)
 	mux := http.NewServeMux()
 	ctx, cancel := context.WithCancel(f.ctx)
@@ -736,7 +737,11 @@ func TestMountedCancellation(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	srv.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/cancel", nil))
-	assertProblem(t, w, 500, "internal")
+	assertProblem(t, w, 499, "request_canceled")
+	ended := spans.Ended()
+	if len(ended) == 0 || ended[len(ended)-1].Status().Description != "outcome_unknown" {
+		t.Fatal("cancellation hid the unconfirmed owner write")
+	}
 	w = httptest.NewRecorder()
 	srv.ServeHTTP(w, httptest.NewRequestWithContext(f.ctx, http.MethodPost, "/deadline", nil))
 	assertProblem(t, w, 500, "outcome_unknown")

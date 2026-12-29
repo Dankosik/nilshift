@@ -414,7 +414,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Unary gRPC server non-OK calls. RESOURCE_EXHAUSTED can mean a message size limit or admission overload. Use explicit outcome evidence to assess writes.",
+      "description": "Unary gRPC server failures by status. RESOURCE_EXHAUSTED can indicate admission or message size limits. A reply can exceed the limit after a successful write. Verify the outcome separately.",
       "fieldConfig": {
         "defaults": {
           "unit": "ops"
@@ -456,7 +456,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Outbound unary RPC failures by peer, method and gRPC status. Check caller budgets and message sizes before attributing failures to the peer.",
+      "description": "Outbound unary RPC failures by peer, method and status. Compare caller budgets, message sizes and peer logs. Check local_deadline_expired for timeouts after dispatch and budget_exhausted for pre-dispatch refusals.",
       "fieldConfig": {
         "defaults": {
           "unit": "ops"
@@ -946,7 +946,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Share of Go runtime CPU spent in garbage collection alongside firing GC CPU limiter alerts. A firing limiter alert means GC hit its CPU cap defending GOMEMLIMIT.",
+      "description": "Go runtime CPU spent on garbage collection and GC CPU limiter alerts. Compare allocation rate and memory usage before attributing a limiter event to memory pressure.",
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit"

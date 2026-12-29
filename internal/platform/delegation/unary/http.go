@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 
+	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -34,10 +36,13 @@ func writeExchangeProblem(ctx context.Context, w http.ResponseWriter, err error)
 }
 
 func (rejections Rejections) problem(ctx context.Context, w http.ResponseWriter, err error) {
-	if errors.Is(ctx.Err(), context.Canceled) {
+	f, ok := errors.AsType[*CallError](err)
+	if ctx.Err() == context.Canceled && (errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled) {
+		if ok && f.Stage == rpc && f.Kind == writeOperation && !f.OwnerConfirmedUncommitted {
+			trace.SpanFromContext(ctx).SetStatus(otelcodes.Error, "outcome_unknown")
+		}
 		return
 	}
-	f, ok := errors.AsType[*CallError](err)
 	if !ok {
 		web.Error(w, err)
 		return

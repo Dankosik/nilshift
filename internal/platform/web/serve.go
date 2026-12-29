@@ -142,6 +142,7 @@ func (s *Server) ServeManaged(ctx context.Context, stopping func(shutdownDeadlin
 	if err != nil {
 		return err
 	}
+	service.LogRuntime(ctx, "http")
 	return s.serveBound(ctx, s.httpServer(), listener, shutdownBudget(s.config), stopping)
 }
 
@@ -227,7 +228,6 @@ func (s *Server) serveBound(ctx context.Context, server *http.Server, listener n
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s.serveCtx.Store(&serveCtx)
-	service.LogRuntime(ctx, "http")
 
 	done := make(chan struct{})
 	var serveErr error

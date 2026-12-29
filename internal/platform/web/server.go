@@ -289,6 +289,10 @@ func (s *Server) handle(w http.ResponseWriter, obsReq *http.Request) {
 			r = state.routed
 		}
 		obsReq.Pattern = r.Pattern
+		if obsReq.Method == http.MethodConnect && rw.status == http.StatusTemporaryRedirect &&
+			strings.HasPrefix(obsReq.Pattern, "/") && strings.HasSuffix(obsReq.Pattern, "/") {
+			obsReq.Pattern = ""
+		}
 		interrupted := ctx.Err()
 		abort := explicitAbort || rw.finalize(interrupted, panicked)
 		rw.recordObservation(obsReq, time.Since(start), interrupted, panicked, abort)
@@ -509,10 +513,13 @@ func (w *response) finalize(interrupted error, panicked bool) (abort bool) {
 	if w.status != 0 {
 		return panicked
 	}
-	if panicked || interrupted != nil {
+	switch {
+	case panicked:
 		resetHeaders(w.Header())
 		Problem(w, http.StatusInternalServerError)
-	} else {
+	case interrupted != nil:
+		interruptedRequest(w, interrupted)
+	default:
 		w.WriteHeader(http.StatusOK)
 	}
 	return false

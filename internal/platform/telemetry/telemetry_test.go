@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,6 +36,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	colmetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
@@ -44,6 +46,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	"example.com/backend/internal/platform/regfile"
 	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
@@ -137,6 +140,14 @@ func TestConfigValidation(t *testing.T) {
 	valid := telemetry.Config{Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("rejected valid config: %v", err)
+	}
+	dir := t.TempDir()
+	wrongType := valid
+	wrongType.CAFile = dir
+	err := wrongType.Validate()
+	if diagnostic, ok := configerr.Diagnostic(err); !ok || diagnostic != "configuration_invalid component=telemetry field=CAFile reason=not_regular" ||
+		!errors.Is(err, regfile.ErrNotRegular) || strings.Contains(err.Error(), dir) {
+		t.Fatalf("unexpected CA directory diagnostic %q, err=%v", diagnostic, err)
 	}
 	if err := (telemetry.Config{}).Validate(); err != nil {
 		t.Fatalf("rejected disabled config: %v", err)
@@ -315,7 +326,7 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 	if !strings.Contains(logOut, `"mailer":"[redacted]"`) || !strings.Contains(logOut, `"login":"[redacted]"`) {
 		t.Fatal("expected redacted mailer and login values in logs")
 	}
-	if !strings.Contains(logOut, `"phase":"write"`) || !strings.Contains(logOut, `"op_ref":"`+opRef+`"`) || !strings.Contains(logOut, `"trace_id":"`+traceID+`"`) || !strings.Contains(logOut, `"telemetry delivery failed"`) {
+	if !strings.Contains(logOut, `"phase":"write"`) || !strings.Contains(logOut, `"op_ref":"`+opRef+`"`) || !strings.Contains(logOut, `"trace_id":"`+traceID+`"`) || !strings.Contains(logOut, `"telemetry SDK reported an issue"`) {
 		t.Fatalf("expected safe structured fields in logs: %s", logOut)
 	}
 	all := combined.String()
@@ -323,6 +334,41 @@ func TestOTLPExportMarkerGate(t *testing.T) {
 		if strings.Contains(all, secret) {
 			t.Fatalf("exported telemetry or logs leaked %q", secret)
 		}
+	}
+}
+
+func TestOTLPAcceptedTraceWarningIsRedacted(t *testing.T) {
+	saveGlobals(t)
+	logs := oteltest.CaptureLogs(t)
+	const warning = "collector-warning-secret"
+	response, err := proto.Marshal(&coltracepb.ExportTraceServiceResponse{
+		PartialSuccess: &coltracepb.ExportTracePartialSuccess{ErrorMessage: warning},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/traces" {
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(response)
+		}
+	}))
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
+	srv.StartTLS()
+	tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
+		Enabled: true, Endpoint: strings.TrimPrefix(srv.URL, "https://"), CAFile: writeCertPEM(t, srv.Certificate()), SampleRatio: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, span := otel.Tracer("telemetry-test").Start(t.Context(), "accepted.span")
+	span.End()
+	if err := tel.Shutdown(t.Context(), time.Second); err != nil {
+		t.Fatalf("collector accepted the trace with a warning: %v", err)
+	}
+	logOut := logs.String()
+	if strings.Contains(logOut, warning) || !strings.Contains(logOut, `"level":"WARN","msg":"telemetry SDK reported an issue"`) {
+		t.Fatalf("expected a redacted SDK warning, got %q", logOut)
 	}
 }
 
@@ -565,8 +611,8 @@ func TestCollectorOutageNeverBlocksRequestsOrShutdown(t *testing.T) {
 	}
 
 	waitUntil(t, 2*time.Second, func() bool {
-		return strings.Contains(logs.String(), "telemetry delivery failed")
-	}, "expected telemetry delivery failed log during collector blackhole")
+		return strings.Contains(logs.String(), "telemetry SDK reported an issue")
+	}, "expected a telemetry diagnostic during collector blackhole")
 
 	startStop := time.Now()
 	_ = tel.Shutdown(context.WithoutCancel(t.Context()), 300*time.Millisecond)
@@ -574,7 +620,7 @@ func TestCollectorOutageNeverBlocksRequestsOrShutdown(t *testing.T) {
 		t.Fatalf("telemetry shutdown was not bounded: %v", elapsed)
 	}
 	logOut := logs.String()
-	if !strings.Contains(logOut, "telemetry delivery failed") {
+	if !strings.Contains(logOut, "telemetry SDK reported an issue") {
 		t.Fatalf("missing classified delivery failure log: %s", logOut)
 	}
 	for _, secret := range []string{ln.Addr().String(), "127.0.0.1", "handshake", "EOF"} {
@@ -623,8 +669,8 @@ func TestOTLPCollectorRestartRecovery(t *testing.T) {
 	outageSpan.End()
 
 	waitUntil(t, 2*time.Second, func() bool {
-		return strings.Contains(logs.String(), "telemetry delivery failed")
-	}, "expected telemetry delivery failed while collector was down")
+		return strings.Contains(logs.String(), "telemetry SDK reported an issue")
+	}, "expected a telemetry diagnostic while the collector was down")
 
 	outageLogs := logs.String()
 	for _, secret := range []string{addr, "127.0.0.1", "connection refused"} {
@@ -699,7 +745,7 @@ func TestOTLPRejectsTLS12Collector(t *testing.T) {
 	span.End()
 
 	waitUntil(t, 2*time.Second, func() bool {
-		return strings.Contains(logs.String(), "telemetry delivery failed")
+		return strings.Contains(logs.String(), "telemetry SDK reported an issue")
 	}, "expected delivery failure against TLS 1.2 collector")
 
 	_ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second)
@@ -714,9 +760,53 @@ func TestOTLPRejectsTLS12Collector(t *testing.T) {
 	}
 }
 
-func TestOTLPRejectsPlainHTTPFromEnvironment(t *testing.T) {
+func TestOTLPRefusesInheritedExporterSettings(t *testing.T) {
+	const canary = "inherited-collector-secret"
+	const testEnv = "NILSHIFT_TEST_INHERITED_OTLP"
+	if os.Getenv(testEnv) == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestOTLPRefusesInheritedExporterSettings$")
+		cmd.Env = append(os.Environ(), testEnv+"=1")
+		out, err := cmd.CombinedOutput()
+		if bytes.Contains(out, []byte(canary)) {
+			t.Errorf("inherited value leaked in process output:\n%s", out)
+		}
+		if err != nil {
+			t.Fatalf("test subprocess failed: %v\n%s", err, out)
+		}
+		return
+	}
+	for _, tc := range []struct{ name, key, value string }{
+		{"stale_ca", "OTEL_EXPORTER_OTLP_CERTIFICATE", filepath.Join(t.TempDir(), canary+".pem")},
+		{"http_endpoint", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://" + canary + ".example:4318/private"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saveGlobals(t)
+			t.Setenv(tc.key, tc.value)
+			srv, caFile, _ := newTLSCollector(t, http.StatusOK)
+			tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
+				Enabled: true, Endpoint: strings.TrimPrefix(srv.URL, "https://"), CAFile: caFile, SampleRatio: 1,
+			})
+			if tel != nil {
+				_ = tel.Shutdown(context.WithoutCancel(t.Context()), time.Second)
+				t.Fatal("started telemetry with inherited exporter settings")
+			}
+			want := configerr.Detail{Component: "telemetry", Field: "ExporterEnvironment", Reason: "conflict"}
+			if detail, ok := configerr.Details(err); !errors.Is(err, telemetry.ErrConfig) || !ok || detail != want {
+				t.Fatalf("expected safe exporter environment conflict, got %v", err)
+			}
+			disabled, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{})
+			if err != nil {
+				t.Fatalf("inherited exporter settings affected disabled telemetry: %v", err)
+			}
+			if err := disabled.Shutdown(t.Context(), time.Second); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestOTLPRejectsPlainHTTPCollector(t *testing.T) {
 	saveGlobals(t)
-	t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
 	_, caFile := newLoopbackCert(t)
 	var hits atomic.Int32
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -779,7 +869,7 @@ func TestOTLPDoesNotFollowRedirects(t *testing.T) {
 	span.End()
 
 	waitUntil(t, 2*time.Second, func() bool {
-		return redirectHits.Load() > 0 && strings.Contains(logs.String(), "telemetry delivery failed")
+		return redirectHits.Load() > 0 && strings.Contains(logs.String(), "telemetry SDK reported an issue")
 	}, "expected redirect response to trigger delivery failure")
 
 	_ = tel.Shutdown(context.WithoutCancel(t.Context()), 2*time.Second)
@@ -851,7 +941,7 @@ func TestOTLPBoundsCollectorResponseSize(t *testing.T) {
 			if traceHits.Load() == 0 || metricHits.Load() == 0 {
 				t.Fatalf("%s: collector did not receive both trace (%d) and metric (%d) exports", tc.name, traceHits.Load(), metricHits.Load())
 			}
-			failed := shutdownErr != nil || strings.Contains(logs.String(), "telemetry delivery failed")
+			failed := shutdownErr != nil || strings.Contains(logs.String(), "telemetry SDK reported an issue")
 			if failed != tc.wantReject {
 				t.Fatalf("%s: rejected=%v (shutdownErr=%v, logs=%q), want %v", tc.name, failed, shutdownErr, logs.String(), tc.wantReject)
 			}
@@ -918,8 +1008,8 @@ func TestOTLPPostTLSHangRespectsExportTimeoutAndShutdown(t *testing.T) {
 		t.Fatal("stalled post-TLS export did not time out within exportTimeout")
 	}
 	waitUntil(t, 2*time.Second, func() bool {
-		return strings.Contains(logs.String(), "telemetry delivery failed")
-	}, "expected telemetry delivery failed log after post-TLS export timeout")
+		return strings.Contains(logs.String(), "telemetry SDK reported an issue")
+	}, "expected a telemetry diagnostic after post-TLS export timeout")
 
 	ctx2, span2 := tracer.Start(t.Context(), "hang.shutdown")
 	counter.Add(ctx2, 1)
@@ -991,26 +1081,6 @@ func TestStartFailureLeavesGlobalsUntouched(t *testing.T) {
 		})
 	}
 
-	t.Run("metric_exporter_failure_stops_trace_processor", func(t *testing.T) {
-		t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://"+endpoint)
-		t.Setenv("OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE", caFile)
-		synctest.Test(t, func(t *testing.T) {
-			tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
-				Enabled: true, Endpoint: endpoint, CAFile: caFile, SampleRatio: 1,
-			})
-			if tel != nil {
-				_ = tel.Shutdown(context.WithoutCancel(t.Context()), time.Second)
-				t.Fatal("accepted conflicting metric exporter settings")
-			}
-			if !errors.Is(err, telemetry.ErrConfig) || !strings.Contains(err.Error(), "metric exporter") {
-				t.Fatalf("expected metric exporter failure, got %v", err)
-			}
-			if otel.GetTracerProvider() != sentinelTP || otel.GetMeterProvider() != sentinelMP || otel.GetTextMapPropagator() != sentinelProp {
-				t.Fatal("partial startup published global providers")
-			}
-		})
-	})
-
 	t.Run("valid_start_installs_providers", func(t *testing.T) {
 		tel, err := telemetry.Start(t.Context(), "invitations", telemetry.Config{
 			Enabled:              true,
@@ -1027,4 +1097,54 @@ func TestStartFailureLeavesGlobalsUntouched(t *testing.T) {
 			t.Fatal("valid Start did not install global OTel providers")
 		}
 	})
+}
+
+func TestStartCancellationDuringExporterInitialization(t *testing.T) {
+	srv, caFile, _ := newTLSCollector(t, http.StatusOK)
+	cfg := telemetry.Config{Enabled: true, Endpoint: strings.TrimPrefix(srv.URL, "https://"), CAFile: caFile, SampleRatio: 1}
+	for _, tc := range []struct{ name, instrument, field string }{
+		{"trace_exporter_fault", "otel.sdk.exporter.span.inflight", "TraceExporter"},
+		{"metric_exporter_fault", "otel.sdk.exporter.metric_data_point.inflight", "MetricExporter"},
+		{"successful_setup", "otel.sdk.exporter.metric_data_point.inflight", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saveGlobals(t)
+			t.Setenv("OTEL_GO_X_OBSERVABILITY", "true")
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				view := func(i sdkmetric.Instrument) (sdkmetric.Stream, bool) {
+					if i.Name == tc.instrument {
+						cancel()
+						if tc.field != "" {
+							return sdkmetric.Stream{Name: i.Name, Aggregation: sdkmetric.AggregationLastValue{}}, true
+						}
+					}
+					return sdkmetric.Stream{}, false
+				}
+				mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(sdkmetric.NewManualReader()), sdkmetric.WithView(view))
+				t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+				otel.SetMeterProvider(mp)
+				tp, propagator := otel.GetTracerProvider(), otel.GetTextMapPropagator()
+				tel, err := telemetry.Start(ctx, "invitations", cfg)
+				if tel != nil {
+					_ = tel.Shutdown(context.WithoutCancel(t.Context()), time.Second)
+					t.Fatal("startup published a handle after cancellation")
+				}
+				if !errors.Is(ctx.Err(), context.Canceled) {
+					t.Fatal("exporter did not initialize the observed instrument")
+				}
+				if tc.field == "" {
+					if !errors.Is(err, context.Canceled) || errors.Is(err, telemetry.ErrConfig) {
+						t.Fatalf("expected cancellation for successful initialization, got %v", err)
+					}
+				} else if detail, ok := configerr.Details(err); errors.Is(err, context.Canceled) || !ok || detail.Field != tc.field {
+					t.Fatalf("expected %s initialization failure despite cancellation, got %v", tc.field, err)
+				}
+				if otel.GetTracerProvider() != tp || otel.GetMeterProvider() != mp || otel.GetTextMapPropagator() != propagator {
+					t.Fatal("interrupted startup published global providers")
+				}
+			})
+		})
+	}
 }

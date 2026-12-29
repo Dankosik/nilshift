@@ -104,7 +104,7 @@ Telemetry:
 `)...))
 		app := l.prepareService(t, path)
 		docker(t, "start", app)
-		waitLog(t, app, "telemetry delivery failed")
+		waitLog(t, app, "telemetry SDK reported an issue")
 		l.probe(t, "TestNotesCollectorOutage")
 		logs := stop(t, app)
 		assertLogsRedacted(t, logs, probe.Marker, "collector-offline-title", "127.0.0.1:4318")

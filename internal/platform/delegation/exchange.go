@@ -198,6 +198,7 @@ func (e *Exchanger) Exchange(ctx context.Context, scopes ...string) (Credentials
 			e.recordExchange(ctx, "timeout")
 			return Credentials{}, context.DeadlineExceeded
 		case errors.Is(err, identity.ErrUnavailable):
+			identity.RecordAuthSourceError(ctx, identity.AuthSourceFailure(err))
 			e.recordExchange(ctx, "unavailable")
 			return Credentials{}, identity.ErrUnavailable
 		default:

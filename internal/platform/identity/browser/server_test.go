@@ -171,16 +171,29 @@ func TestClosedByDefault(t *testing.T) {
 		canceled, cancel := context.WithCancel(t.Context())
 		cancel()
 		for _, tc := range []struct {
-			ctx  context.Context
-			want int
-		}{{deadline, http.StatusServiceUnavailable}, {canceled, http.StatusInternalServerError}} {
-			r := httptest.NewRequestWithContext(tc.ctx, http.MethodGet, "/auth/session", http.NoBody)
-			r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "session"})
-			w := httptest.NewRecorder()
-			auth.Handler(nil).ServeHTTP(w, r)
-			if w.Code != tc.want || w.Header().Get("Content-Type") != "application/problem+json" {
-				t.Errorf("interrupted session check returned %d, want problem %d", w.Code, tc.want)
-			}
+			name, method, path, body string
+			ctx                      context.Context
+			want                     int
+			code                     string
+		}{
+			{"session_deadline", http.MethodGet, "/auth/session", "", deadline, http.StatusServiceUnavailable, "dependency_unavailable"},
+			{"session_canceled", http.MethodGet, "/auth/session", "", canceled, 499, "request_canceled"},
+			{"unread_post_canceled", http.MethodPost, "/mutate", "unread", canceled, 499, "request_canceled"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := httptest.NewRequestWithContext(tc.ctx, tc.method, tc.path, strings.NewReader(tc.body))
+				r.AddCookie(&http.Cookie{Name: identity.SessionCookie, Value: "session"})
+				r.Header.Set("Origin", cfg.Origin)
+				w := httptest.NewRecorder()
+				auth.Handler(nil).ServeHTTP(w, r)
+				if w.Code != tc.want || w.Header().Get("Content-Type") != "application/problem+json" ||
+					!bytes.Contains(w.Body.Bytes(), []byte(`"code":"`+tc.code+`"`)) {
+					t.Errorf("interrupted session check returned %d, want problem %d", w.Code, tc.want)
+				}
+				if tc.body != "" && w.Header().Get("Connection") != "close" {
+					t.Error("canceled request left the unread body on the connection")
+				}
+			})
 		}
 	})
 	wantBasic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(cfg.ClientID) + ":" + url.QueryEscape(cfg.ClientSecret)))

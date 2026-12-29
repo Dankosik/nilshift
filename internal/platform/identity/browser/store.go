@@ -148,7 +148,7 @@ func (s *Server) cancelLogin(ctx context.Context, attempt authState, cookie stri
 		return err
 	})
 	if err != nil {
-		return dbErr(ctx)
+		return writeErr(ctx, err)
 	}
 	return nil
 }
@@ -157,9 +157,13 @@ func (s *Server) deleteSession(ctx context.Context, cookie string) error {
 	if cookie == "" {
 		return nil
 	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM identity_sessions WHERE cookie_hash=$1 AND issuer=$2 AND client_id=$3`,
-		cookieHash(cookie), s.trust.Issuer(), s.settings.ClientID); err != nil {
-		return dbErr(ctx)
+	err := postgres.TransactWithWriteTimeouts(ctx, s.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM identity_sessions WHERE cookie_hash=$1 AND issuer=$2 AND client_id=$3`,
+			cookieHash(cookie), s.trust.Issuer(), s.settings.ClientID)
+		return err
+	})
+	if err != nil {
+		return writeErr(ctx, err)
 	}
 	return nil
 }
@@ -194,9 +198,19 @@ func (s *Server) withSID(ctx context.Context, principal identity.Principal, work
 		return work(tx)
 	})
 	if err != nil && !errors.Is(err, identity.ErrInvalid) && !errors.Is(err, ErrForbidden) {
-		return dbErr(ctx)
+		return writeErr(ctx, err)
 	}
 	return err
+}
+
+func writeErr(ctx context.Context, err error) error {
+	if errors.Is(err, postgres.ErrCommitUnknown) {
+		return postgres.ErrCommitUnknown
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+		return ctxErr
+	}
+	return identity.ErrUnavailable
 }
 
 func dbErr(ctx context.Context) error {

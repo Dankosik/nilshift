@@ -184,8 +184,8 @@ func (i *invitations) faults(t *testing.T) {
 		expectExit(t, app, 0)
 		logs := i.output(t, app)
 		assertShutdownPhases(t, logs, "invitations", "stopping", "telemetry_stopped outcome=failed", "stopped")
-		if !strings.Contains(logs, "telemetry delivery failed") {
-			t.Fatal("expected redacted telemetry delivery failure diagnostic during collector outage")
+		if !strings.Contains(logs, "telemetry SDK reported an issue") {
+			t.Fatal("expected a redacted telemetry diagnostic during collector outage")
 		}
 		ref := idempotency.Scope{
 			TenantID:    "10000000-0000-4000-8000-000000000001",
