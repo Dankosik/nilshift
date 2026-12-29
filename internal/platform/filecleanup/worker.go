@@ -1,7 +1,6 @@
 package filecleanup
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"io/fs"
@@ -70,6 +69,9 @@ func Register[T river.JobArgs](registry *jobs.Registry, queue string, pool *pgxp
 	registry.Require(func(ctx context.Context) error { return w.checkAccess(ctx, pool) })
 	jobs.Register(registry, queue, 1, river.WorkFunc(func(ctx context.Context, job *river.Job[T]) error {
 		report, err := w.run(ctx, 64, jobs.DefaultJobTimeout)
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = errTimeout
+		}
 		outcome := "ok"
 		if err != nil {
 			outcome = err.Error()
@@ -116,6 +118,7 @@ func (e failure) JobReason() string { return string(e) }
 
 const (
 	errDatabase      failure = "attachment_database_failure"
+	errTimeout       failure = "attachment_cleanup_timeout"
 	ErrDeleteDenied  failure = "attachment_delete_denied"
 	ErrDeleteUnknown failure = "attachment_delete_unknown"
 )
@@ -200,9 +203,15 @@ func databaseFailure(ctx context.Context, err error) error {
 func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Report, error) {
 	deadline, _ := ctx.Deadline()
 	var outcome error
+	stop := func(err error) (Report, error) {
+		if errors.Is(outcome, ErrDeleteUnknown) {
+			return report, outcome
+		}
+		return report, err
+	}
 	for range limit {
 		if ctx.Err() != nil {
-			return report, cmp.Or(outcome, ctx.Err())
+			return stop(ctx.Err())
 		}
 		if report.Candidates > 0 && time.Until(deadline) < w.store.RequestTimeout() {
 			break
@@ -220,7 +229,7 @@ func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Repor
 			break
 		}
 		if err != nil {
-			return report, cmp.Or(outcome, databaseFailure(ctx, err))
+			return stop(databaseFailure(ctx, err))
 		}
 		report.Candidates++
 		if err := w.store.Delete(ctx, key); err != nil {
@@ -239,7 +248,7 @@ func (w *Worker) deleteDue(ctx context.Context, report Report, limit int) (Repor
 		report.Deleted++
 		if _, err := w.pool.Exec(ctx, `UPDATE app.file_cleanup SET next_cleanup_at=clock_timestamp()+interval '1 day'
     WHERE object_key=$1 AND next_cleanup_at=$2`, key, retry); err != nil {
-			return report, cmp.Or(outcome, databaseFailure(ctx, err))
+			return stop(databaseFailure(ctx, err))
 		}
 	}
 	return report, outcome

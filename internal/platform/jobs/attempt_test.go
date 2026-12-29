@@ -193,7 +193,6 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 			{"commit_unknown", t.Context(), fmt.Errorf("%s: %w", secret, postgres.ErrCommitUnknown), "job_commit_unknown", "failed", otelcodes.Error},
 			{"pg_target", t.Context(), postgres.ErrTarget, "job_target_rejected", "failed", otelcodes.Error},
 			{"pg_timeout", t.Context(), &pgconn.PgError{Code: pgerrcode.QueryCanceled}, "job_db_timeout", "failed", otelcodes.Error},
-			{"operation_deadline", t.Context(), fmt.Errorf("storage: %w", context.DeadlineExceeded), "job_timeout", "failed", otelcodes.Error},
 			{"pg_unavailable", t.Context(), &pgconn.PgError{Code: pgerrcode.TooManyConnections}, "job_db_unavailable", "failed", otelcodes.Error},
 			{"raw_secret", t.Context(), errors.New("raw " + secret), "job_failed", "failed", otelcodes.Error},
 			{"context_canceled", canceled, fmt.Errorf("wait: %w", context.Canceled), "context canceled", "interrupted", otelcodes.Unset},

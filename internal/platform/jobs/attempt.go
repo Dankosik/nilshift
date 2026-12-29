@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"go.opentelemetry.io/otel/attribute"
@@ -27,7 +26,6 @@ var (
 	errCommitUnknown  = errors.New("job_commit_unknown")
 	errTargetRejected = errors.New("job_target_rejected")
 	errDBUnavailable  = errors.New("job_db_unavailable")
-	errTimeout        = errors.New("job_timeout")
 	errDBTimeout      = errors.New("job_db_timeout")
 	errRemoteCancel   = errors.New("job_cancelled_remotely")
 )
@@ -203,9 +201,6 @@ func failureReason(ctx context.Context, err error) error {
 	case postgres.Unavailable:
 		return errDBUnavailable
 	case postgres.Timeout:
-		if errors.Is(err, context.DeadlineExceeded) && !pgconn.Timeout(err) {
-			return errTimeout
-		}
 		return errDBTimeout
 	default:
 		return errFailed
