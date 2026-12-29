@@ -54,11 +54,11 @@ func decodeStrictMapping(data []byte, target any) error {
 	if err := yaml.Load(data, &doc); err != nil {
 		return configerr.Validation(errors.Join(errConfigInput.WithReason("invalid_document"), err))
 	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 ||
-		doc.Content[0].Kind != yaml.MappingNode || len(doc.Content[0].Content) == 0 {
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode || len(root.Content) == 0 {
 		return errConfigInput.WithReason("expected_nonempty_mapping")
 	}
-	if err := validateMappingKeys(doc.Content[0]); err != nil {
+	if err := validateMappingKeys(root); err != nil {
 		return err
 	}
 	if err := doc.Load(target, yaml.WithKnownFields()); err != nil {
@@ -67,37 +67,35 @@ func decodeStrictMapping(data []byte, target any) error {
 	return nil
 }
 
-func validateMappingKeys(n *yaml.Node) error {
-	switch n.Kind {
-	case yaml.SequenceNode:
-		for _, child := range n.Content {
+func validateMappingKeys(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		for _, child := range node.Content {
 			if err := validateMappingKeys(child); err != nil {
 				return err
 			}
 		}
-	case yaml.MappingNode:
-		seen := make(map[string]struct{}, len(n.Content)/2)
-		for i := 0; i < len(n.Content); i += 2 {
-			k := n.Content[i]
-			line := k.Line
-			if k.Kind == yaml.AliasNode && k.Alias != nil {
-				k = k.Alias
-			}
-			if k.Value == "<<" {
-				return errConfigInput.AtLine("merge_key", line)
-			}
-			if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
-				return errConfigInput.AtLine("non_string_key", line)
-			}
-			if _, dup := seen[k.Value]; dup {
-				return errConfigInput.AtLine("duplicate_key", line)
-			}
-			seen[k.Value] = struct{}{}
-			if err := validateMappingKeys(n.Content[i+1]); err != nil {
-				return err
-			}
+		return nil
+	}
+
+	seen := make(map[string]bool, len(node.Content)/2)
+	for i := 0; i < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		line := key.Line
+		if key.Alias != nil {
+			key = key.Alias
 		}
-	default:
+		switch {
+		case key.Value == "<<":
+			return errConfigInput.AtLine("merge_key", line)
+		case key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str":
+			return errConfigInput.AtLine("non_string_key", line)
+		case seen[key.Value]:
+			return errConfigInput.AtLine("duplicate_key", line)
+		}
+		seen[key.Value] = true
+		if err := validateMappingKeys(value); err != nil {
+			return err
+		}
 	}
 	return nil
 }
