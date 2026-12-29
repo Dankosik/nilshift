@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -135,13 +136,14 @@ func TestShipmentOwner(t *testing.T) {
 	schema, err := os.ReadFile("../../../internal/platform/idempotency/schema.sql")
 	check(t, err)
 	_, err = admin.Exec(ctx, string(schema)+`
-		CREATE TABLE app.dispatchers (issuer text, subject text, id uuid PRIMARY KEY, active boolean NOT NULL, UNIQUE(issuer,subject));
+		CREATE TABLE app.dispatchers (issuer text, subject text, id uuid PRIMARY KEY, active boolean NOT NULL,
+			lock_anchor boolean GENERATED ALWAYS AS (true) VIRTUAL, UNIQUE(issuer,subject));
 		CREATE TABLE app.shipments (id uuid PRIMARY KEY, dispatcher uuid REFERENCES app.dispatchers(id), description text NOT NULL);
 		GRANT SELECT ON app.dispatchers TO shipments_app;
 		GRANT SELECT, INSERT ON app.shipments TO shipments_app;`)
 	check(t, err)
 	provider := identitytest.New(t, "customer", clientID, "shipments.read shipments.write")
-	_, err = admin.Exec(ctx, "INSERT INTO app.dispatchers VALUES ($1,'operator',$2,true)", provider.Issuer, uuid.New().String())
+	_, err = admin.Exec(ctx, "INSERT INTO app.dispatchers(issuer,subject,id,active) VALUES ($1,'operator',$2,true)", provider.Issuer, uuid.New().String())
 	check(t, err)
 	dir := t.TempDir()
 	check(t, mtls.Write(dir, peerName))
@@ -153,6 +155,13 @@ func TestShipmentOwner(t *testing.T) {
 		Trust: identity.TrustSource{Issuer: provider.Issuer, CAFile: dir + "/issuer.pem"}, Audience: audience,
 	}
 	opts := owner.Options()
+	startup, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	if err := delegatedrpc.Run(startup, cfg, opts, owner.Check, owner.Register); !errors.Is(err, postgres.ErrTarget) {
+		t.Fatalf("owner startup without dispatcher lock privilege: %v", err)
+	}
+	_, err = admin.Exec(ctx, "GRANT UPDATE (lock_anchor) ON app.dispatchers TO shipments_app")
+	check(t, err)
 	provider.Down(true)
 	err = delegatedrpc.Run(ctx, cfg, opts, owner.Check, owner.Register)
 	if _, cause := pgpeer.Failure(err); !errors.Is(err, identity.ErrUnavailable) || cause != "trust_unavailable" {
@@ -168,7 +177,10 @@ func TestShipmentOwner(t *testing.T) {
 		})
 	})
 	waitOwner(t, dir, cfg.Server.ListenOn)
-	replica := startReplica(t, dir, cfg)
+	replicaConfig := cfg
+	replicaConfig.Postgres.LockTimeoutMillis = 650
+	replicaConfig.Postgres.StatementTimeoutMillis = 750
+	replica := startReplica(t, dir, replicaConfig)
 	token := provider.Access(t, "operator", "device", clientID)
 	trust, err := identity.OpenTrust(cfg.Trust)
 	check(t, err)
@@ -178,6 +190,9 @@ func TestShipmentOwner(t *testing.T) {
 	pool, err := postgres.NewPool(ctx, "shipments", cfg.Postgres)
 	check(t, err)
 	defer pool.Close()
+	if _, err := pool.Exec(ctx, "UPDATE app.dispatchers SET active=true"); !postgres.IsInsufficientPrivilege(err) {
+		t.Fatalf("dispatcher update did not fail with insufficient privilege: %v", err)
+	}
 	key := uuid.New().String()
 	roots, err := tlsroots.LoadFile(cfg.TLS.CAFile)
 	check(t, err)
@@ -218,12 +233,72 @@ func TestShipmentOwner(t *testing.T) {
 	if provider.TokenExchanges() != 0 {
 		t.Fatal("insufficient scope reached exchange")
 	}
-	createShipment(t, client, first, token, key, "pallet", 500)
+	var requests sync.WaitGroup
+	defer requests.Wait()
+	begin := func(endpoint, description string) <-chan probe.HTTPResult {
+		req := shipmentRequest(t, endpoint, token, key, description)
+		done := make(chan probe.HTTPResult, 1)
+		requests.Go(func() { done <- probe.SendWith(client, req, 4096) })
+		return done
+	}
+	const waiting = `SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`
+	revokeDuringRequest := func(revoke, description string, hidden ...string) {
+		t.Helper()
+		_, err := admin.Exec(ctx, revoke)
+		check(t, err)
+		denied := begin(second, description)
+		pgtest.AwaitSQL(t, admin, time.Second, 5*time.Millisecond, waiting)
+		_, err = admin.Exec(ctx, "COMMIT")
+		check(t, err)
+		resp := <-denied
+		check(t, resp.Err)
+		probe.CheckDelegationProblem(t, resp.Status, resp.Header, resp.Body, 403, "forbidden", append(hidden, description, key)...)
+	}
+	for _, revoke := range []string{
+		"BEGIN; UPDATE app.dispatchers SET active=false",
+		"BEGIN; UPDATE app.dispatchers SET subject='replacement'",
+	} {
+		revokeDuringRequest(revoke, "pallet")
+		var empty bool
+		check(t, admin.QueryRow(ctx, `SELECT NOT EXISTS(TABLE app.shipments) AND NOT EXISTS(TABLE app.request_receipt)`).Scan(&empty))
+		if !empty {
+			t.Fatal("revocation left a shipment or receipt")
+		}
+		_, err = admin.Exec(ctx, "UPDATE app.dispatchers SET active=true, subject='operator'")
+		check(t, err)
+	}
+
+	_, err = admin.Exec(ctx, `CREATE FUNCTION app.pause_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM pg_advisory_xact_lock(1); RETURN NEW; END $$;
+		CREATE CONSTRAINT TRIGGER pause_commit AFTER INSERT ON app.shipments
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.pause_commit();
+		SELECT pg_advisory_lock(1)`)
+	check(t, err)
+	lost := begin(first, "pallet")
+	pgtest.AwaitSQL(t, admin, time.Second, 5*time.Millisecond, waiting)
+	tag, err := admin.Exec(ctx, `UPDATE app.dispatchers SET active=false
+		WHERE id IN (SELECT id FROM app.dispatchers FOR NO KEY UPDATE SKIP LOCKED)`)
+	check(t, err)
+	if tag.RowsAffected() != 0 {
+		t.Fatal("dispatcher revoked before shipment commit")
+	}
+	_, err = admin.Exec(ctx, "SELECT pg_advisory_unlock(1)")
+	check(t, err)
+	resp := <-lost
+	check(t, resp.Err)
+	probe.CheckDelegationProblem(t, resp.Status, resp.Header, resp.Body, 500, "outcome_unknown", "pallet", key)
 	var committed string
 	check(t, admin.QueryRow(ctx, "SELECT id FROM app.shipments").Scan(&committed))
+	for _, description := range []string{"pallet", "parcel"} {
+		revokeDuringRequest(`BEGIN; LOCK TABLE app.request_receipt IN ACCESS EXCLUSIVE MODE;
+			UPDATE app.dispatchers SET issuer='replacement'`, description, committed)
+		_, err = admin.Exec(ctx, "UPDATE app.dispatchers SET issuer=$1", provider.Issuer)
+		check(t, err)
+	}
 	_, err = admin.Exec(ctx, "UPDATE app.dispatchers SET active=false")
 	check(t, err)
 	createShipment(t, client, second, token, key, "pallet", 403)
+	createShipment(t, client, second, token, key, "parcel", 403)
 	_, err = admin.Exec(ctx, "UPDATE app.dispatchers SET active=true")
 	check(t, err)
 	recovered := createShipment(t, client, second, token, key, "pallet", 201)

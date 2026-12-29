@@ -15,7 +15,7 @@ import (
 	"example.com/backend/tests/integration/shipments/internal/api"
 )
 
-func createShipment(t *testing.T, client *http.Client, url, token, key, description string, want int) string {
+func shipmentRequest(t *testing.T, url, token, key, description string) *http.Request {
 	t.Helper()
 	body, err := json.Marshal(api.CreateShipmentJSONRequestBody{Description: description})
 	if err != nil {
@@ -28,23 +28,21 @@ func createShipment(t *testing.T, client *http.Client, url, token, key, descript
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", `"`+strings.ToUpper(key)+`"`)
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
+	return req
+}
+
+func createShipment(t *testing.T, client *http.Client, url, token, key, description string, want int) string {
+	t.Helper()
+	resp := probe.SendWith(client, shipmentRequest(t, url, token, key, description), 4096)
+	check(t, resp.Err)
 	if want != http.StatusCreated {
-		codes := map[int]string{500: "outcome_unknown", 403: "forbidden", 422: "idempotency_payload_mismatch"}
-		probe.CheckDelegationProblem(t, resp.StatusCode, resp.Header, data, want, codes[want], description, key)
+		codes := map[int]string{403: "forbidden", 422: "idempotency_payload_mismatch"}
+		probe.CheckDelegationProblem(t, resp.Status, resp.Header, resp.Body, want, codes[want], description, key)
 		return ""
 	}
 	var created api.Created
-	if resp.StatusCode != want || json.Unmarshal(data, &created) != nil || !strict.ValidUUID(created.ID) || resp.Header.Get("Location") != "/v1/shipments/"+created.ID {
-		t.Fatalf("shipment returned HTTP %d with invalid creation receipt", resp.StatusCode)
+	if resp.Status != want || json.Unmarshal(resp.Body, &created) != nil || !strict.ValidUUID(created.ID) || resp.Header.Get("Location") != "/v1/shipments/"+created.ID {
+		t.Fatalf("shipment returned HTTP %d with invalid creation receipt", resp.Status)
 	}
 	return created.ID
 }

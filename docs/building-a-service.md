@@ -26,6 +26,8 @@ Checks regenerate in temporary storage without modifying the product. Review une
 
 A single-transaction PostgreSQL file importer needs only a pool and separate migrator. Skip HTTP, gRPC, caching, messaging and identity providers.
 
+Find import paths and the names to use in Go with `go list -f '{{.ImportPath}} {{.Name}}' ./internal/platform/...` from the product root. For example, `identity/bearer` declares `identity` and `inbox/consume` declares `inbox`.
+
 | Need | Assembly |
 | --- | --- |
 | External API | OpenAPI bindings, hardened HTTP, strict JSON, RFC 9457, structured logs and optional OTLP |
@@ -80,6 +82,7 @@ Workers retain finalized jobs. Keep publication originals and acknowledgements. 
 | Loopback routes | `httpapi` | Service name, default configuration path and routes. Handlers receive configured limits |
 | Managed HTTP without PostgreSQL | `managedhttp` | Product settings, clients or telemetry export. For public HTTPS add startup deadline, certificate, key and required dependencies |
 | Local or public API with PostgreSQL | `pgapi` | Role, settings, routes on the supplied pool, write budgets and schema/access checks |
+| Bearer API without PostgreSQL | `bearerhttp` | Token profile, protected routes and required dependencies |
 | [Bearer API](#protect-an-api-with-bearer-tokens) or browser site with PostgreSQL | `bearerapi` or `browserapi` | Permissions or account policy and storage checks |
 | Unary RPC | `peerapi` locally or `pgpeer` with PostgreSQL | Methods, permitted callers and access checks |
 | River worker | `jobs` or delivery adapter | Handlers, business checks and client preparation |
@@ -87,7 +90,9 @@ Workers retain finalized jobs. Keep publication originals and acknowledgements. 
 
 A [portal](architecture/delegated-portals.md) publishes only selected operations over protected HTTP with managed peers. RPC-only owners check method permissions. Dedicated sources can use [read access to a single projection](operations/reader.md). Use [service-to-service RPC](#call-another-service-as-a-workload) for workloads and the [delegated profile](#delegate-one-unary-rpc-on-behalf-of-a-user) for users. A [browser application](#sign-in-with-a-browser-session) protects all product routes. Size command bodies independently of provider logout.
 
-Prepare local material before connecting. Assign one owner per resource. Build a fresh server for each launch attempt and give process-wide telemetry one owner. On direct open immediately register cleanup, then required access checks. Managed HTTPS and PostgreSQL runners check dependencies before listening and on readiness. Use each check's context because startup ends before serving.
+Choose the profile by caller and data access. Use the single-projection profile for a dedicated reader. For a custom PostgreSQL server, supply a builder that borrows the open pool. Choose two-stage startup when local preparation must finish before the runner opens that pool.
+
+Build a fresh server for each launch attempt and give process-wide telemetry one owner. Register cleanup as soon as you acquire a resource, then register required access checks. When assembling directly, arrange cleanup even if assembly returns resources with an error. Managed HTTPS and PostgreSQL runners check dependencies before listening and on readiness. Use each check's context because startup ends before serving.
 
 Runners stop admission, drain handlers and await autonomous work before closing clients and pools. Never defer client cleanup outside the runner. Exit on drain failure.
 
@@ -150,7 +155,7 @@ Managed HTTPS with or without PostgreSQL handles trust, protected registration, 
 
 1. Configure the provider's [access token profile](decisions/004-contracts.md) with one HTTPS issuer, explicit system roots or private CA, requesting client and API audience. Test a real access token from that client. Login and opaque tokens cannot substitute.
 2. Copy the Bearer generator profile beside the contract with its template. Adjust nested paths. Give each operation a unique ID and explicit OpenID Connect or OAuth `bearerAuth` with nonempty scopes. Regenerate.
-3. Return registration and independent matching policies per document. Exclude owner-only extensions from portals. Registration checks complete agreement. Required scopes precede product authorization and binding. PostgreSQL APIs can also require a service-wide scope. When configured, it applies before routing, even on unknown paths.
+3. Keep public reads outside the protected document. Exclude owner-only extensions from portals. Declare the required scopes independently for each operation. Registration checks complete agreement. Store one policy instance per operation and reuse it in the handler. Rebuilding it with identical scopes loses the grant. Required scopes precede product authorization and binding. PostgreSQL APIs can also require a service-wide scope. When configured, it applies before routing, even on unknown paths.
 4. Use issuer and subject directly in owner queries or resolve account or membership first. Check current tenant and resource access on reads, writes and replay. Test mounted access, one missing scope and a different tenant.
 
 On PostgreSQL APIs reserve an exact notification path outside Bearer. Use a clean, literal path that needs no URL escaping and has no trailing slash. Verify provider signatures before acceptance.
@@ -187,7 +192,7 @@ Managed HTTP, PostgreSQL RPC and workers support optional OTLP export. Enable it
 
 Log event name, operation reference and bounded outcome. Keys and groups pass through verbatim. Naming a string `access_token` cannot mask it. Give credentials safe structured representations. Formatting, extraction and enclosing maps may bypass redaction. Never log whole requests, provider replies or arbitrary errors.
 
-Use platform helpers with production views. Verify a useful field survives and a synthetic credential stays out of responses, logs, spans and metrics. Serialize global provider or logger replacements.
+Install collectors with production views before building the server. Exercise the layer that emits the signal. A mounted handler alone misses the server's HTTP access log. Verify a useful field survives and a synthetic credential stays out of responses, logs, spans and metrics. Serialize global provider or logger replacements.
 
 For optional CodeQL copy log check and model pack together. Models resolve against the scanned module. Update moved packages, model new credentials and test deliberate leakage in a disposable copy ([ADR 006](decisions/006-observability.md)).
 
@@ -238,7 +243,7 @@ For lag-tolerant public projections ([ADR 008](decisions/008-cache.md)) follow t
 1. **Identify.** Normalize environment, service, source and history, format, tenant, visibility, locale, object and other result inputs into one comparable key. Encode namespace and key together with platform component encoding. Validate embedded identity on hits. Concurrent typed collisions fail closed. Exclude personal fields and reader credentials. Keep keys and projections immutable, including nested values. Avoid pointers, slices and maps.
 2. **Authorize.** Authorize before decoding protected input and lookup rights before invoking the view. The view checks delivery per reader even for absence or authorized source reads. Allow unconditional delivery only for permanently public data.
 3. **Size.** Assume cold caches across overlapping replicas. Where possible keep pool loads below display slots below HTTP concurrency. Reserve separately for per-reader checks, writes, direct reads and readiness. One connection or HTTP slot leaves no reserve. Limits bound occupancy without guaranteeing admission or preventing locks.
-4. **Share.** Create one source per pool at startup. Per-view sources multiply projection allowances. Even with a reserve, allow at least one load and bound participants per view. Readers leave independently. Each replica coalesces locally and awaits unfinished work on shutdown.
+4. **Share.** Create one source per pool at startup. Per-view sources multiply projection allowances. Even with a reserve, allow at least one load and bound participants per view. Readers leave independently. Without an external cache a later reader can still join an older load. Each replica awaits unfinished work on shutdown.
 5. **Cache.** Disable raw Redis driver logs at process startup or install a redacting logger for all Redis clients in the process. Attach Valkey once with standard timeouts and only `GET` and `SET` in the display namespace. Leave time after lookup for fallback reads. Fill within remaining time. Budget final authorization and response separately. Expire after positive whole milliseconds. Writes leave copies intact and late fills can follow commits.
 
 ### Choose what to limit
@@ -273,8 +278,8 @@ Workload certificates grant no user rights. The data owner authorizes tenant, ob
 Serve HTTP directly when one process owns contract and data. For separate user-facing services configure a [delegated portal](architecture/delegated-portals.md). Workload-only calls need no delegation.
 
 1. Bind one generated client per owner to address, exclusive TLS identity and audience. Require issuer discovery with token endpoint. The process owns readiness, drain and cleanup. Define [evidence required for a delegated command](architecture/delegated-commands.md) before mapping failures.
-2. For writes allow more HTTP time than portal response plus owner write reserves. RPC must also exceed the owner reserve. Measure under load. Exchange and RPC share remaining HTTP time.
-3. Use the direct typed JSON adapter with portal policy. Forward admitted scopes and normalized operation key. Preserve call errors. Declare only promised business rejections. Choose writes whenever commit is possible.
+2. Both portal and owner validate a write budget at startup even for read-only routes. For writes allow more HTTP time than portal response plus owner write reserves. RPC must also exceed the owner reserve. Exchange and RPC share remaining HTTP time.
+3. Forward the scopes admitted by the operation policy. For reads validate parameters and call the read method. Whenever commit is possible, use the keyed command adapter and forward the normalized key. Preserve call errors. Declare only promised business rejections.
 4. Owners grant methods per workload and share mandatory user scopes across entry points. Enforce all scopes before handlers. Resolve the product principal and check current access before acting or disclosing results or conflicts.
 5. Supply success checks such as matching object or usable ID. Layer 2 exchanges tokens, isolates metadata, makes one logical call and checks replies. Invalid reads mean bad gateway. Unusable write replies leave outcomes unknown.
 
@@ -311,14 +316,16 @@ Share one budget across startup and execution. Leave work time after commit, res
 | Decision | Recovery path |
 | --- | --- |
 | Business row proves outcome or mutation generates result | Transact directly with one authoritative record per scoped key |
-| New ID or predictable revision | Supply cheap candidate, winning change and replay check. Return the typed JSON runner's result even when replay replaces the candidate |
-| Database time, locks or authorization before intent decoding | Explicit effect-free preparation and receipt decoding |
+| New ID or predictable revision | Use the typed JSON command when both saved values can be decoded before authorization. Supply a candidate, winning change and replay check |
+| Database time, locks or authorization before intent decoding | Use the explicit receipt command. Prepare the candidate without effects and control the order of replay checks |
 | Remote read for new decisions | Authorize stored results first. Release connection before calling, reserve persistence time and arbitrate locally |
+
+The JSON codec in `idempotency` only encodes and decodes receipts. Compare the typed method and the explicit function with `go doc -all ./internal/platform/idempotency/command`. Both own lookup and transaction control. On success return the runner's result, which may replace the candidate. On error the result is zero and the outcome is empty. Check the error for an unknown outcome before handling timeouts.
 
 Scope keys by tenant, caller and operation. Standard receipt commands require canonical lowercase, nonzero UUIDs for the tenant, caller and key. Define intent fields, equality, success status and format versions together for [readability across releases](architecture/conditional-editing.md#retention-and-release). Share status with the HTTP writer. Use value equality only for canonical fields. Exclude rollout settings.
 
 1. Validate common input before lookup. Concurrent inserts may wait within budget. Require evidence of matching execution for `409 idempotency_in_progress`. Lock timeout alone proves nothing.
-2. On hits and lost insert races validate response and current access before comparing intent. Skip feature and quota checks.
+2. On hits and lost insert races verify the saved result and current access before comparing intent. If denial must take precedence over an unreadable intent, recover the original target from the saved response, authorize it, then decode the intent. If the target cannot be established, preserve uncertainty. Skip feature and quota checks.
 3. Only winners check revision, feature availability and quota. Protect access through commit. Atomically save receipt, quota, changes and required jobs with frozen choices, versions and inputs. Refusals leave keys unused unless explicitly recorded.
 4. Choose local delivery plus job or publication for independent subscribers at assembly. Check local queue and delivery access at startup and readiness. Workers recheck expiry and eligibility per attempt. Keep provider and broker calls outside transactions and credentials with their users.
 
@@ -372,7 +379,7 @@ go doc -all ./internal/platform/web/webtest
 ```
 
 1. **Authorize.** Match test issuer, client and audience across handler and token. Configure routes, subject, scopes and issuer-specific database grants. Rebuild each request from method, target, unquoted UUID key and optional JSON. Missing credentials and insufficient scopes must leave no effects.
-2. **Disconnect.** The loopback helper captures a fresh protected request's reply, waits for one normal handler return and requires disconnect. Relative targets use HTTP. Use HTTPS to prove TLS beyond direct calls.
+2. **Disconnect.** Ignoring a successful response misses transport failures. The loopback helper captures a fresh protected request's reply, waits for one normal handler return and requires disconnect. Relative targets use HTTP. Use HTTPS to prove TLS beyond direct calls.
 3. **Replay.** Compare status and resource ID with a consistent control snapshot. Count rows before checking links. Expect one invitation, receipt, pending delivery and available job targeting it. Repeat within retention and compare response and full snapshot including job IDs.
 4. **Contend.** Give the HTTP helper a deadline, pool, control connection, table, handler and two fresh requests sharing a new key. Observe both sessions blocked before releasing the table barrier. Check replies in order and committed effects. Outside HTTP use the barrier directly. Test row guarantees separately by locking the row and observing blockers.
 5. **Revoke.** Retry with a valid token. Verify refusal without disclosure or change.
@@ -400,9 +407,11 @@ go test -tags=integration -race -count=1 -run '^TestMuseumUpgrade$' -v ./tests/a
 
 Reuse mail, export, webhook or publication workflows where appropriate. Otherwise use delayed jobs for deadlines or periodic scans for maintenance. Record periods owed and completed when missed ticks matter.
 
+Verify the writing role against the migration. For example, the standard export schema lets the application create runs. A payment worker cannot create one in its settlement transaction. Opening an application connection there would lose atomicity.
+
 1. Set stable River kind and queue defaults available on zero-value arguments. Reuse for registration, scheduling and selective cleanup. Pass profile-selected queues consistently.
 2. Migrate queue and grant producer access. Attach producer to process and writing pool for startup and readiness checks including product grants. Check enqueue rights only on new writes if replay must survive their loss.
-3. Insert request-specific fields such as due time in the business transaction. Propagate errors. Schedule each renewal with reservation revision. For short writes register transactional revision and deadline checks plus a confirmation read for uncertain commits. Reconcile external effects with providers before retry. Plan for exhausted attempts.
+3. Enqueue in the business transaction. Propagate errors. Include the due time and reservation revision for each renewal. For short writes register transactional revision and deadline checks plus a confirmation read for uncertain commits. Reconcile external effects with providers before retry. Plan for exhausted attempts.
 4. Configure PostgreSQL jobs with extra clients, handlers, queue concurrency, product checks and optional diagnostics. Failed readiness may leave workers consuming. Ordinary workers can interrupt an attempt during shutdown. Mail and export workers can share one registry in either order. Both reserve enough time by default for a full standard attempt. Set any override once per process, allowing time after cancellation for the longest confirmation or delivery update.
 5. Share one [maintenance plan](architecture/messaging.md#starting-a-worker) across workers and relays before enabling writers. Include retained kinds, queues and schedules. Decode old arguments through rollout and recovery. Verify leadership changes, success and rollback. Decide [what can expire](#choose-what-can-expire) separately.
 
@@ -495,6 +504,7 @@ Choose one topology before release. Local settlement commits terminal fact and l
 
 * **Accept.** The producer checks table shape, receipt key and reservation uniqueness before traffic. Bind Stripe to the approved account at startup and check access on readiness. Authorize before validation or intent comparison. In the winning transaction authorize reservation, recheck ownership and price and compute dispatch deadline. Keep token and deadline outside receipts. Preserve both on authorized replay. Reservation uniqueness alone cannot recover replies.
 * **Execute.** The generic executor may submit one charge on the first authorized attempt. After dispatch authorization, retries only check status by the original payment reference. Supply identity, amount and currency for verification without database queries. Hold reservations on missing replies or empty lookups. Use specialized executors for multistage authorization and the [Stripe profile](operations/stripe-test.md) only in test mode.
+* **Interpret the reply.** Distinguish an accepted request, an attempted charge and a confirmed result. A provider decline such as insufficient funds needs a charge identity and reason. Insufficient evidence means the result is unconfirmed. Report a missing record separately from a record with incomplete evidence. Neither permits another charge.
 * **Settle.** Use one plan for direct replies, polling, periodic or targeted reconciliation and signed notifications. Apply consequences once per new terminal fact. Roll back changes and publication together on error. Record external obligations in PostgreSQL. Keep network calls outside transactions.
 
 | Need | Action |

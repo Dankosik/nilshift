@@ -141,7 +141,7 @@ func (l *lab) partialStartup(t *testing.T) {
 	_ = early.wait(t)
 	gate.Drop()
 	log := early.output(t)
-	if !strings.Contains(log, "audit_stopping") || strings.Contains(log, "audit_ready") || early.cmd.ProcessState.ExitCode() < 0 {
+	if strings.Count(log, "audit_stopping") != 1 || strings.Contains(log, "audit_ready") || early.cmd.ProcessState.ExitCode() < 0 {
 		t.Fatal("subscriber started after shutdown or failed to unwind partial startup")
 	}
 	db := l.admin(t, "audit")
@@ -228,8 +228,9 @@ func (l *lab) overlap(t *testing.T, addr string, sub jetstream.Consumer) {
 	replacement.await(t, "inbox_redelivery")
 	acknowledged(t, sub, 2)
 	replacement.stop(t)
-	if !strings.Contains(replacement.output(t), "audit_drained") {
-		t.Fatal("replacement did not drain")
+	log = replacement.output(t)
+	if strings.Count(log, "audit_stopping") != 1 || strings.Index(log, "audit_drained") < strings.Index(log, "audit_stopping") {
+		t.Fatal("replacement did not report stopping once before draining")
 	}
 	await(t, "all outstanding pulls to expire", func() bool {
 		info, err := sub.Info(t.Context())

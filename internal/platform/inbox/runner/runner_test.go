@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -196,6 +197,68 @@ func TestRunPreservesStartupCancellationAndDependencyErrors(t *testing.T) {
 	}
 }
 
+type delayedCancellation struct {
+	context.Context
+	release          <-chan struct{}
+	cancelOnRegister context.CancelFunc
+}
+
+func (delayedCancellation) Value(any) any { return nil }
+
+func (c delayedCancellation) AfterFunc(f func()) func() bool {
+	if c.cancelOnRegister != nil {
+		c.cancelOnRegister()
+	}
+	return context.AfterFunc(c.Context, func() {
+		<-c.release
+		f()
+	})
+}
+
+func TestStopBeforeCancellationReachesSubscriber(t *testing.T) {
+	cfg := validYAMLFile(t)
+	for _, phase := range []string{"startup", "drain"} {
+		t.Run(phase, func(t *testing.T) {
+			logs := oteltest.CaptureLogs(t)
+			synctest.Test(t, func(t *testing.T) {
+				parent, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				release := make(chan struct{})
+				ctx := delayedCancellation{Context: parent, release: release}
+				if phase == "startup" {
+					ctx.cancelOnRegister = cancel
+				}
+				go func() {
+					<-parent.Done()
+					synctest.Wait()
+					close(release)
+				}()
+				var stderr bytes.Buffer
+				code := validSpec().execute(ctx, execEnv{
+					defaultConfig: cfg,
+					stderr:        &stderr,
+					run: func(context.Context, Config) error {
+						cancel()
+						return nil
+					},
+				})
+				log := logs.String()
+				if strings.Count(log, "orders_subscriber_stopping") != 1 {
+					t.Fatalf("exit %d, expected one stop notice: %s", code, log)
+				}
+				drained := strings.Index(log, "orders_subscriber_drained")
+				if phase == "startup" {
+					if code != 1 || drained >= 0 || stderr.String() != "orders subscriber failed startup_canceled\n" {
+						t.Fatalf("startup cancellation: exit %d, %s %s", code, &stderr, log)
+					}
+				} else if code != 0 || drained < strings.Index(log, "orders_subscriber_stopping") {
+					t.Fatalf("exit %d, expected stop before drain: %s", code, log)
+				}
+			})
+		})
+	}
+}
+
 func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 	spec := validSpec()
 	cfgPath := validYAMLFile(t)
@@ -210,11 +273,11 @@ func TestExecuteReleasesStopAndClassifiesReasons(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var buf bytes.Buffer
-		env.waitStopNotice = func() { wrapped = true }
+		logs := oteltest.CaptureLogs(t)
 		env.run = func(runCtx context.Context, cfg Config) error { return runFn(runCtx, cancel, cfg) }
 		env.stderr = &buf
 		code = s.execute(ctx, env)
-		return code, wrapped, buf.String()
+		return code, strings.Contains(logs.String(), "_stopping"), buf.String()
 	}
 
 	for _, tc := range []struct {

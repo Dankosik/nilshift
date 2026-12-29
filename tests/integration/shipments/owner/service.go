@@ -44,6 +44,7 @@ func Options() delegatedrpc.Options {
 
 func Check(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := postgres.CheckAccess(ctx, pool, `SELECT has_table_privilege('app.dispatchers','SELECT')
+		AND has_column_privilege('app.dispatchers','lock_anchor','UPDATE')
 		AND has_table_privilege('app.shipments','SELECT')
 		AND has_table_privilege('app.shipments','INSERT')`); err != nil {
 		return err
@@ -62,12 +63,17 @@ func Register(g *grpc.Server, pool *pgxpool.Pool) {
 
 var errDenied = errors.New("inactive dispatcher")
 
+const (
+	activeDispatcher = `FROM app.dispatchers WHERE issuer=$1 AND subject=$2 AND active`
+	sameDispatcher   = activeDispatcher + ` AND id=$3`
+)
+
 func dispatcher(ctx context.Context, pool *pgxpool.Pool, access identity.Access) (string, error) {
 	if !access.HasScope("shipments.read") {
 		return "", errDenied
 	}
 	var id string
-	err := pool.QueryRow(ctx, `SELECT id FROM app.dispatchers WHERE issuer=$1 AND subject=$2 AND active`,
+	err := pool.QueryRow(ctx, "SELECT id "+activeDispatcher,
 		access.Issuer, access.Subject).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", errDenied
@@ -111,30 +117,30 @@ func Create(ctx context.Context, pool *pgxpool.Pool, access identity.Access, key
 	}
 	scope := idempotency.Scope{TenantID: "019a0000-0000-7000-8000-000000000101", PrincipalID: user, Key: key}
 	db := postgres.DefaultWriteBudget().Operation(postgres.Observer{Pool: pool})
-	id, _, err := create.Run(ctx, db, scope, description, uuid.New().String(),
-		func(ctx context.Context, tx pgx.Tx, id string) error {
-			tag, err := tx.Exec(ctx, `INSERT INTO app.shipments
-				SELECT $1,id,$3 FROM app.dispatchers WHERE id=$2 AND active`, id, user, description)
-			if err == nil && tag.RowsAffected() != 1 {
-				return errDenied
-			}
-			return err
-		},
-		func(ctx context.Context, q idempotency.RowQuerier, original, id string) error {
-			if !strict.ValidUUID(id) || original == "" {
-				return idempotency.ErrUnresolved
-			}
-			var matches bool
-			err := q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.shipments WHERE id=$1 AND dispatcher=$2 AND description=$3)
-				FROM app.dispatchers WHERE id=$2 AND active`, id, user, original).Scan(&matches)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return errDenied
-			}
-			if err == nil && !matches {
-				return idempotency.ErrUnresolved
-			}
-			return err
-		})
+	apply := func(ctx context.Context, tx pgx.Tx, id string) error {
+		tag, err := tx.Exec(ctx, `INSERT INTO app.shipments(id,dispatcher,description)
+			SELECT $4,id,$5 `+sameDispatcher+` FOR SHARE`, access.Issuer, access.Subject, user, id, description)
+		if err == nil && tag.RowsAffected() != 1 {
+			return errDenied
+		}
+		return err
+	}
+	replay := func(ctx context.Context, q idempotency.RowQuerier, original, id string) error {
+		if !strict.ValidUUID(id) || original == "" {
+			return idempotency.ErrUnresolved
+		}
+		var matches bool
+		err := q.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.shipments WHERE id=$4 AND dispatcher=$3 AND description=$5) `+
+			sameDispatcher, access.Issuer, access.Subject, user, id, original).Scan(&matches)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errDenied
+		}
+		if err == nil && !matches {
+			return idempotency.ErrUnresolved
+		}
+		return err
+	}
+	id, _, err := create.Run(ctx, db, scope, description, uuid.New().String(), apply, replay)
 	return id, err
 }
 
