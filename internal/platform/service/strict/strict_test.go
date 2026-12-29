@@ -55,6 +55,8 @@ func TestValidBareEmail(t *testing.T) {
 		"",
 		" alice@example.test",
 		"alice@example.test ",
+		"\u00a0alice@example.test",
+		"al\u0085ice@example.test",
 		"Alice <alice@example.test>",
 		"<alice@example.test>",
 		"\"a\tb\"@example.test",
