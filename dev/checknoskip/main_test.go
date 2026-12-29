@@ -166,7 +166,6 @@ func TestResolveShard(t *testing.T) {
 		"tests/authentication",
 		"tests/e2e",
 		"tests/integration/jetstream",
-		"tests/resilience",
 	}
 	adoptionTests := []string{"TestA", "TestB", "TestC", "TestD", "TestInvitationObligations"}
 	var listed []string
