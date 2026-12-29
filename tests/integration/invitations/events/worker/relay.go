@@ -9,7 +9,7 @@ func Relay() relay.Setup {
 	return relay.Setup{
 		Owner:       "invitations",
 		ServiceName: "invitations-relay",
-		Verify:      relay.Validate(producer.Created),
+		Verify:      relay.ContractOnly(producer.Created),
 		MaxWorkers:  1,
 	}
 }

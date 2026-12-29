@@ -144,25 +144,6 @@ func NewConsumerApply(logicalConsumer string) (inbox.Handler, error) {
 	}, matchDecision), nil
 }
 
-func Verify(ctx context.Context, tx pgx.Tx, d inbox.Delivery) error {
-	id, fact, err := Decode(d.Message)
-	if err != nil {
-		return err
-	}
-	found, err := d.Match(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if !found || d.LogicalConsumer != LogicalConsumer {
-		return inbox.ErrConflict
-	}
-	matched, err := matchDecision(ctx, tx, fact)
-	if err == nil && !matched {
-		return inbox.ErrConflict
-	}
-	return err
-}
-
 func matchDecision(ctx context.Context, tx pgx.Tx, fact Outcome) (bool, error) {
 	var matched bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (
