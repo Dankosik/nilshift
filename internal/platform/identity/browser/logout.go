@@ -17,12 +17,13 @@ func (s *Server) endSession(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	cookie, err := sessionCookie(r)
-	if err != nil {
+	state, stateErr := stateCookie(r)
+	if err != nil || stateErr != nil {
 		reject(w, r, "logout", http.StatusUnauthorized)
 		return false
 	}
 	web.CloseUnread(w, r)
-	pending := s.readState(r, loginFlow)
+	pending := s.unsealState(state, loginFlow)
 	if err := s.clearSessions(r.Context(), pending, cookie); err != nil {
 		rejectErr(w, r, "logout", err)
 		return false
@@ -75,12 +76,7 @@ func (s *Server) signedOut(w http.ResponseWriter, r *http.Request) {
 	if !web.NoBody(w, r) {
 		return
 	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || query.Has("error") {
-		reject(w, r, "sso", http.StatusBadRequest)
-		return
-	}
-	if s.openState(r, one(query["state"]), logoutFlow) == nil {
+	if _, attempt := s.providerReturn(r, logoutFlow); attempt == nil {
 		reject(w, r, "sso", http.StatusBadRequest)
 		return
 	}

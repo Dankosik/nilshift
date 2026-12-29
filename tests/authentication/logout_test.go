@@ -80,6 +80,14 @@ func (s authSuite) testSiteBodyLimits(t *testing.T) {
 	if upload.MultipartForm == nil || len(upload.MultipartForm.File["file"]) != 1 {
 		t.Fatal("server cannot clean up the authenticated upload")
 	}
+	c.MaxBytes = 128 << 10
+	large, err := site.Local(c, f.cfg, f.trust(t), f.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Repeat("x", 128<<10)
+	expect(t, large, post("/data", sessionCookie, payload), http.StatusNoContent)
+	expect(t, large, post("/data", sessionCookie, payload+"x"), http.StatusRequestEntityTooLarge)
 	expect(t, api, f.idp.LogoutRequest(t, origin, "employee", "device-a"), 200)
 	expect(t, api, get(session, sessionCookie), 401)
 }
@@ -481,6 +489,14 @@ func (s authSuite) testLogoutRejectsAmbiguousCredentials(t *testing.T) {
 			dup := post(path, c, "")
 			dup.AddCookie(other)
 			expect(t, f.api, dup, http.StatusUnauthorized)
+
+			_, pending := begin(t, f.api)
+			ambiguous := post(path, c, "")
+			ambiguous.AddCookie(pending)
+			ambiguous.AddCookie(pending)
+			if w := expect(t, f.api, ambiguous, http.StatusUnauthorized); len(w.Result().Cookies()) != 0 {
+				t.Fatal("ambiguous logout changed browser cookies")
+			}
 
 			empty := post(path, &http.Cookie{Name: "__Host-session", Value: ""}, "")
 			expect(t, f.api, empty, http.StatusUnauthorized)

@@ -110,19 +110,25 @@ func (s Site) server(c service.Server, cfg browser.Config, trust *identity.Trust
 	if err := s.Mount(mux, pool, c); err != nil {
 		return nil, err
 	}
-	productLimit := c.MaxBytes
-	c.MaxBytes = max(productLimit, browser.BackchannelMaxBytes)
-	protected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Body != nil && r.Body != http.NoBody {
-			r.Body = http.MaxBytesReader(w, r.Body, productLimit)
-		}
-		mux.ServeHTTP(w, r)
-	})
-	handler := auth.Handler(protected)
+	var product http.Handler = mux
+	if c.MaxBytes < browser.BackchannelMaxBytes {
+		product = limitBody(mux, c.MaxBytes)
+		c.MaxBytes = browser.BackchannelMaxBytes
+	}
+	handler := auth.Handler(product)
 	if s.Home != nil {
 		handler = withHome(s.Home, handler)
 	}
 	return web.New(c, handler, options...)
+}
+
+func limitBody(next http.Handler, limit int64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func withHome(home, protected http.Handler) http.Handler {

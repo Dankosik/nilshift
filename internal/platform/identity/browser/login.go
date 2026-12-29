@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"golang.org/x/oauth2"
@@ -18,7 +17,8 @@ var errTokenTimeout = errors.New("browser token exchange timeout")
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	previous, err := sessionCookie(r)
-	if err != nil || r.URL.RawQuery != "" || len(r.CookiesNamed(authCookie)) > 1 {
+	state, stateErr := stateCookie(r)
+	if err != nil || stateErr != nil || r.URL.RawQuery != "" {
 		reject(w, r, "login", http.StatusBadRequest)
 		return
 	}
@@ -30,7 +30,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		rejectUnavailable(w, r, "login", err)
 		return
 	}
-	pending := s.readState(r, loginFlow)
+	pending := s.unsealState(state, loginFlow)
 	if err := s.clearSessions(r.Context(), pending, ""); err != nil {
 		rejectErr(w, r, "login", err)
 		return
@@ -62,16 +62,11 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	q, err := url.ParseQuery(r.URL.RawQuery)
+	q, attempt := s.providerReturn(r, loginFlow)
 	_, cookieErr := sessionCookie(r)
 	authorizationCode, issuer := one(q["code"]), one(q["iss"])
-	if err != nil || cookieErr != nil || authorizationCode == "" || q.Has("error") ||
+	if attempt == nil || cookieErr != nil || authorizationCode == "" ||
 		(q.Has("iss") && issuer != s.trust.Issuer()) {
-		reject(w, r, "callback", http.StatusBadRequest)
-		return
-	}
-	attempt := s.openState(r, one(q["state"]), loginFlow)
-	if attempt == nil {
 		reject(w, r, "callback", http.StatusBadRequest)
 		return
 	}
@@ -109,7 +104,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clearCookie(w, authCookie)
-	setSessionCookie(w, attempt.Session)
+	http.SetCookie(w, hostCookie(identity.SessionCookie, attempt.Session, 0))
 	w.Header().Set("Location", "/")
 	w.WriteHeader(http.StatusSeeOther)
 	record(ctx, "callback", "accepted")

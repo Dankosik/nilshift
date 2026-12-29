@@ -1,7 +1,6 @@
 package browser
 
 import (
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json/v2"
 	"math"
@@ -46,20 +45,23 @@ func (s *Server) sealState(w http.ResponseWriter, st authState) error {
 	return nil
 }
 
-func (s *Server) openState(r *http.Request, state string, flow authFlow) *authState {
-	st := s.readState(r, flow)
-	if st == nil || state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(st.State)) != 1 {
-		return nil
+func stateCookie(r *http.Request) (string, error) {
+	cookies := r.CookiesNamed(authCookie)
+	switch len(cookies) {
+	case 0:
+		return "", nil
+	case 1:
+		return cookies[0].Value, nil
+	default:
+		return "", identity.ErrInvalid
 	}
-	return st
 }
 
-func (s *Server) readState(r *http.Request, flow authFlow) *authState {
-	cookies := r.CookiesNamed(authCookie)
-	if len(cookies) != 1 || cookies[0].Value == "" {
+func (s *Server) unsealState(value string, flow authFlow) *authState {
+	if value == "" {
 		return nil
 	}
-	ct, err := base64.RawURLEncoding.DecodeString(cookies[0].Value)
+	ct, err := base64.RawURLEncoding.DecodeString(value)
 	if err != nil {
 		return nil
 	}
@@ -78,10 +80,6 @@ func (s *Server) readState(r *http.Request, flow authFlow) *authState {
 		return &st
 	}
 	return nil
-}
-
-func setSessionCookie(w http.ResponseWriter, value string) {
-	http.SetCookie(w, hostCookie(identity.SessionCookie, value, 0))
 }
 
 func clearCookie(w http.ResponseWriter, name string) {
