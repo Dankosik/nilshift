@@ -23,7 +23,6 @@ func (c Config) local() Config { return c }
 
 type Settings interface {
 	local() Config
-	Validate() error
 }
 
 type Mount[C any] func(*http.ServeMux, C, *proc.Scope) error
@@ -35,8 +34,8 @@ func MainLocal[C Settings](name, file string, mount Mount[C]) {
 }
 
 func RunLocal[C Settings](ctx context.Context, name string, c C, mount Mount[C]) error {
-	if err := c.Validate(); err != nil {
-		return configerr.Validation(err)
+	if err := service.ValidateConfig(&c); err != nil {
+		return err
 	}
 	return local(ctx, name, c, mount)
 }
@@ -80,10 +79,7 @@ func (c HTTPSConfig) prepare(timeout time.Duration) (web.Option, error) {
 	return web.PrepareTLS(c.TLS)
 }
 
-func MainPublicHTTPS[C interface {
-	https() HTTPSConfig
-	Validate() error
-}](name, file string, startupTimeout time.Duration, mount Mount[C]) {
+func MainPublicHTTPS[C interface{ https() HTTPSConfig }](name, file string, startupTimeout time.Duration, mount Mount[C]) {
 	httpassembly.Command(name, file, func(ctx context.Context, c C) error {
 		if mount == nil {
 			return configerr.ErrAssembly

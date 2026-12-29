@@ -160,6 +160,15 @@ func (r *Resources) Stop() {
 	r.stop.Do(func() { close(r.stopping) })
 }
 
+func (r *Resources) CheckStartupAccess(ctx context.Context) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = ErrAssembly
+		}
+	}()
+	return r.CheckAccess(ctx)
+}
+
 func (r *Resources) CheckAccess(ctx context.Context) error {
 	for _, check := range r.checks {
 		if err := r.accessErr(ctx); err != nil {

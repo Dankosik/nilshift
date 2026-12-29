@@ -14,6 +14,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/postgrestest"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/service"
 	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/telemetry"
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -35,6 +36,16 @@ func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
 	})
 	if !errors.Is(err, postgres.ErrConfig) {
 		t.Fatalf("missing role = %v", err)
+	}
+	reader := opts
+	reader.Role = pgapi.Reader
+	reader.Postgres = fix.Config("orders", "orders_reader")
+	err = pgapi.RunPrepared(t.Context(), reader, func(*proc.Scope) (pgapi.BuildServer, error) {
+		t.Fatal("prepared a reader without a projection")
+		return nil, nil
+	})
+	if _, cause := pgapi.Failure(err); cause != "configuration_invalid component=api field=Role reason=unsupported" {
+		t.Fatalf("reader without projection: %s", cause)
 	}
 	webhookWrongUser := opts
 	webhookWrongUser.Role = pgapi.Webhook
@@ -108,6 +119,33 @@ func TestRunPreparedUnwindsPartialStartup(t *testing.T) {
 				t.Fatal("build failure left pool open")
 			}
 		})
+	}
+}
+
+func TestRequiredCheckPanicUnwindsStartup(t *testing.T) {
+	oteltest.IsolateGlobals(t)
+	fix := postgrestest.WriteFixture(t, "app-pass-canary\n")
+	opts := pgapi.Options{
+		Owner: "orders", ServiceName: "orders-api", Role: pgapi.App, StartupTimeout: time.Second,
+		Postgres: fix.Config("orders", "orders_app"),
+	}
+	var pool *pgxpool.Pool
+	released := 0
+	err := pgapi.Run(t.Context(), opts, func(_ context.Context, p *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+		pool = p
+		t.Cleanup(p.Close)
+		if err := life.OwnClose(func() { released++ }); err != nil {
+			return nil, err
+		}
+		if err := life.Require(func(context.Context) error { panic("private-canary") }); err != nil {
+			return nil, err
+		}
+		return web.New(web.LocalServer(service.LocalConfig{
+			Profile: "local", ListenOn: "127.0.0.1:8080", TimeoutMillis: 500, MaxBytes: 4096, MaxConcurrent: 2,
+		}), http.NewServeMux())
+	})
+	if err != proc.ErrAssembly || released != 1 || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
+		t.Fatalf("check panic: err=%v released=%d pool=%p", err, released, pool)
 	}
 }
 

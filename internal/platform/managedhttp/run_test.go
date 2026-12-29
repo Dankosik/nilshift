@@ -28,12 +28,21 @@ import (
 	"example.com/backend/internal/platform/tlsroots"
 )
 
-type settings struct{ managedhttp.Config }
+type settings struct {
+	managedhttp.Config
+	Limit int
+}
 
-func (settings) Validate() error { return nil }
+func (s *settings) Validate() error {
+	if s.Limit < 1 {
+		return configerr.New("schedule").Field("Limit", configerr.OutOfRange)
+	}
+	return nil
+}
 
 func TestProfileValidationAndPartialStartup(t *testing.T) {
 	c := settings{
+		Limit:   1,
 		Profile: "local", ListenOn: "0.0.0.0:1234", TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2,
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -52,6 +61,11 @@ func TestProfileValidationAndPartialStartup(t *testing.T) {
 		t.Fatalf("public bind: err=%v mounted=%v", err, mounted)
 	}
 	c.ListenOn = "127.0.0.1:1234"
+	invalid := c
+	invalid.Limit = 0
+	if err := managedhttp.RunLocal(t.Context(), "schedule", invalid, mount); !errors.Is(err, configerr.ErrInvalid) || mounted {
+		t.Fatalf("invalid product settings: err=%v mounted=%v", err, mounted)
+	}
 	err := managedhttp.RunLocal(ctx, "schedule", c, mount)
 	if failure, ok := errors.AsType[*proc.StartupError](err); !ok || !errors.Is(failure.Primary, rejected) || !errors.Is(failure.Primary, context.Canceled) || !errors.Is(failure.Cleanup, proc.ErrCleanup) || !closed {
 		t.Fatalf("startup: err=%v closed=%v", err, closed)

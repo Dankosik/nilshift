@@ -140,7 +140,7 @@ func RunServer(ctx context.Context, opts ServerOptions, readinessCheck Check, re
 		return readinessCheck(startup, pool)
 	})
 	if err == nil {
-		err = resources.CheckAccess(startup)
+		err = resources.CheckStartupAccess(startup)
 	}
 	err = proc.CheckStartup(startup, err)
 	cancel()

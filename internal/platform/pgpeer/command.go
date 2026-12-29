@@ -50,15 +50,8 @@ func classifyPrimary(err error) (phase, cause string) {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "startup", "startup_canceled"
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded) && !postgres.IsConnectionTimeout(err):
 		return "startup", "startup_timeout"
 	}
-	switch kind, _ := postgres.Classify(context.Background(), err); kind {
-	case postgres.Timeout:
-		return "startup", "postgres_timeout"
-	case postgres.Unavailable:
-		return "startup", "postgres_unavailable"
-	default:
-		return "startup", "unexpected_error"
-	}
+	return "startup", postgres.StartupCause(err)
 }

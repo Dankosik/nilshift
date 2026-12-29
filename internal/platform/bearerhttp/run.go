@@ -25,10 +25,7 @@ type Config struct {
 
 func (c Config) base() Config { return c }
 
-func Main[C interface {
-	base() Config
-	Validate() error
-}](name string, startup time.Duration, mount func(C, *proc.Scope) ([]web.Routes, error)) {
+func Main[C interface{ base() Config }](name string, startup time.Duration, mount func(C, *proc.Scope) ([]web.Routes, error)) {
 	httpassembly.Command(name, "", func(ctx context.Context, c C) error {
 		if mount == nil {
 			return configerr.ErrAssembly

@@ -75,10 +75,7 @@ func ValidateWrites(timeoutMillis int64, writes []postgres.WriteBudget) error {
 
 type Mount[C any] func(*http.ServeMux, *pgxpool.Pool, C, *proc.Scope) (Checks, error)
 
-func MainPublicHTTPS[C interface {
-	base() Config
-	Validate() error
-}](profile Profile, mount Mount[C]) {
+func MainPublicHTTPS[C interface{ base() Config }](profile Profile, mount Mount[C]) {
 	Command(profile.Owner, func(ctx context.Context, c C) error {
 		cfg := c.base()
 		if err := web.ValidateHTTPS(cfg.Server); err != nil {
@@ -132,7 +129,7 @@ func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C
 		Owner: p.Owner, ServiceName: p.ServiceName, StartupTimeout: p.StartupTimeout,
 		Role: p.Role, Postgres: cfg.Postgres, Telemetry: cfg.Telemetry,
 	}
-	return Run(ctx, opts, func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
+	build := func(startup context.Context, pool *pgxpool.Pool, life *proc.Scope) (*web.Server, error) {
 		mux := http.NewServeMux()
 		checks, err := mount(mux, pool, c, life)
 		if err != nil {
@@ -154,5 +151,6 @@ func serve[C any](ctx context.Context, p Profile, cfg Config, c C, mount Mount[C
 			return nil, err
 		}
 		return web.New(cfg.Server, mux, append(options, web.WithReady(checks.Ready))...)
-	})
+	}
+	return runPrepared(ctx, opts, func(*proc.Scope) (BuildServer, error) { return build, nil })
 }

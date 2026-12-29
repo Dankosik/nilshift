@@ -66,6 +66,7 @@ var (
 	ErrConfig         = configerr.New("postgres")
 	ErrTarget         = errors.New("postgres_target")
 	ErrAcquireTimeout = errors.New("postgres acquire wait exceeded")
+	errSessionTimeout = fmt.Errorf("postgres session check: %w", context.DeadlineExceeded)
 	ownerName         = regexp.MustCompile("^[a-z][a-z0-9]{0,30}$")
 )
 
@@ -370,7 +371,7 @@ func connectionConfig(ctx context.Context, owner, user string, cfg Config) (*pgx
 
 func checkTarget(database, user string, profile sessionProfile) func(context.Context, *pgx.Conn) error {
 	return func(parent context.Context, conn *pgx.Conn) error {
-		ctx, cancel := context.WithTimeout(parent, 250*time.Millisecond)
+		ctx, cancel := context.WithTimeoutCause(parent, 250*time.Millisecond, errSessionTimeout)
 		defer cancel()
 		var ok bool
 		err := conn.QueryRow(ctx, `SELECT current_database()::text = $1
@@ -394,8 +395,11 @@ func checkTarget(database, user string, profile sessionProfile) func(context.Con
 			FROM pg_catalog.pg_roles r
 			JOIN pg_catalog.pg_database d ON d.datname = current_database()
 			WHERE r.rolname = session_user`, database, user, profile == migratePrimary, profile == readPrimary).Scan(&ok)
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if errors.Is(context.Cause(ctx), errSessionTimeout) {
+				return errSessionTimeout
+			}
+			return ctxErr
 		}
 		if err != nil {
 			return err
