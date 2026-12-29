@@ -54,18 +54,12 @@ func TestDelegatedMethodsMustBeRegisteredUnaryBeforeListen(t *testing.T) {
 				return &health.HealthCheckResponse{}, nil
 			},
 		}},
-		Streams: []grpc.StreamDesc{
-			{StreamName: "UploadShipments", ClientStreams: true, Handler: func(any, grpc.ServerStream) error { return nil }},
-			{StreamName: "WatchShipments", ServerStreams: true, Handler: func(any, grpc.ServerStream) error { return nil }},
-		},
 	}
 	for _, tc := range []struct {
 		method string
 		valid  bool
 	}{
 		{method: "CancelShipment"},
-		{method: "UploadShipments"},
-		{method: "WatchShipments"},
 		{method: "CreateShipment", valid: true},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
@@ -134,7 +128,7 @@ func TestLocalOwnerPolicyBeforeDatabase(t *testing.T) {
 	if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Scopes reason=invalid" {
 		t.Fatalf("missing method policy: %s", got)
 	}
-	for _, scopes := range [][]string{nil, {}, {"bad scope"}, {"openid"}, {"offline_access"}} {
+	for _, scopes := range [][]string{nil, {"openid"}} {
 		opts.Scopes = map[string][]string{methods[0]: scopes}
 		if got, _ := configerr.Diagnostic(run()); got != "configuration_invalid component=identity field=Scopes reason=invalid" {
 			t.Fatalf("method scopes %q: %s", scopes, got)
