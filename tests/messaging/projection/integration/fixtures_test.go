@@ -77,7 +77,7 @@ func messageWithProduct(t *testing.T, draft, product string, revision int64, qua
 func db(t *testing.T) *pgtest.Cluster {
 	t.Helper()
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "..", "snapshots", "worker")
+	cluster.Provision(t, "..")
 	return cluster
 }
 

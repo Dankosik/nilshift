@@ -28,6 +28,7 @@ func (s authSuite) testCallbackBindsOneAttemptToOneBrowser(t *testing.T) {
 	cases := []struct {
 		name         string
 		subject      string
+		access       identitytest.AccessChanges
 		mutateLoc    func(t *testing.T, loc string) string
 		mutateCall   func(t *testing.T, f *fixture, cb string, binding *http.Cookie) (string, *http.Cookie)
 		wantStatus   int
@@ -114,29 +115,26 @@ func (s authSuite) testCallbackBindsOneAttemptToOneBrowser(t *testing.T) {
 			wantExchange: 1,
 		},
 		{
-			name: "subjects",
-			mutateCall: func(t *testing.T, f *fixture, cb string, b *http.Cookie) (string, *http.Cookie) {
-				f.idp.ChangeAccessSubject(parse(t, cb).Query().Get("code"), "other")
-				return cb, b
-			},
+			name:         "subjects",
+			access:       identitytest.AccessChanges{Subject: new("other")},
 			wantStatus:   http.StatusBadRequest,
 			wantExchange: 1,
 		},
 		{
-			name: "sids",
-			mutateCall: func(t *testing.T, f *fixture, cb string, b *http.Cookie) (string, *http.Cookie) {
-				f.idp.ChangeAccessSID(parse(t, cb).Query().Get("code"), "other-sid")
-				return cb, b
-			},
+			name:         "sids",
+			access:       identitytest.AccessChanges{SID: new("other-sid")},
 			wantStatus:   http.StatusBadRequest,
 			wantExchange: 1,
 		},
 		{
-			name: "missing-scope",
-			mutateCall: func(t *testing.T, f *fixture, cb string, b *http.Cookie) (string, *http.Cookie) {
-				f.idp.ChangeAccessScope(parse(t, cb).Query().Get("code"), "openid")
-				return cb, b
-			},
+			name:         "empty-scope",
+			access:       identitytest.AccessChanges{Scope: new("")},
+			wantStatus:   http.StatusBadRequest,
+			wantExchange: 1,
+		},
+		{
+			name:         "missing-scope",
+			access:       identitytest.AccessChanges{Scope: new("openid")},
 			wantStatus:   http.StatusForbidden,
 			wantExchange: 1,
 		},
@@ -158,6 +156,7 @@ func (s authSuite) testCallbackBindsOneAttemptToOneBrowser(t *testing.T) {
 				subject = "employee"
 			}
 			callback := f.idp.Authorize(t, location, subject, "device-a")
+			f.idp.ChangeAccess(t, parse(t, callback).Query().Get("code"), tc.access)
 			if tc.mutateCall != nil {
 				callback, binding = tc.mutateCall(t, f, callback, binding)
 			}
@@ -170,6 +169,7 @@ func (s authSuite) testCallbackBindsOneAttemptToOneBrowser(t *testing.T) {
 			f.count(t, "SELECT count(*) FROM employees", 1)
 		})
 	}
+	checkSession(t, f.api, f.login(t, "device-a"))
 }
 
 func (s authSuite) testNewLoginSupersedesOutstandingBrowserAttempt(t *testing.T) {

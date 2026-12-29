@@ -118,8 +118,8 @@ func newLab(t *testing.T) *lab {
 		"../../examples/audit/cmd/subscriber")
 	l := &lab{bin: bin}
 	l.pg = pgtest.Start(t)
-	l.pg.Provision(t, shopRoot+"/orders", "orders", "app,worker")
-	l.pg.Provision(t, "../../examples/audit", "audit", "worker")
+	l.pg.Provision(t, shopRoot+"/orders")
+	l.pg.Provision(t, "../../examples/audit")
 	l.broker = broker.Start(t)
 	l.catalog = freeAddr(t)
 	l.peer = l.start(t, "catalog", map[string]string{"CATALOG_ADDR": l.catalog})

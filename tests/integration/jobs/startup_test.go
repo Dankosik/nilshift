@@ -947,10 +947,10 @@ type telemetryEnv struct {
 func newTelemetryEnv(t *testing.T) *telemetryEnv {
 	t.Helper()
 	c := pgtest.Start(t)
-	c.Provision(t, ordersRoot, "orders", "app,worker")
+	roles := c.Provision(t, ordersRoot)
 	db := adminConn(t, c)
 	appStartup, appCancel := context.WithTimeout(t.Context(), 5*time.Second)
-	appPool, err := postgres.NewPool(appStartup, "orders", c.Config("orders_app"))
+	appPool, err := postgres.NewPool(appStartup, "orders", roles.App)
 	appCancel()
 	check(t, err)
 	t.Cleanup(appPool.Close)

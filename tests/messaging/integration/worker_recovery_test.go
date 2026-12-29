@@ -79,10 +79,10 @@ func TestWorkerRecovery(t *testing.T) {
 		}
 	}
 	c := pgtest.Start(t)
-	c.Provision(t, shop, "orders", "app,worker")
+	roles := c.Provision(t, shop)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	pool, err := postgres.NewPool(ctx, "orders", c.Config("orders_app"))
+	pool, err := postgres.NewPool(ctx, "orders", roles.App)
 	checkWorker(t, err)
 	t.Cleanup(pool.Close)
 	ins, err := enqueue.NewInserter()
@@ -141,7 +141,7 @@ func TestWorkerRecovery(t *testing.T) {
 		ON j.id=d.publication_job_id AND j.args->>'event_id'=d.event_id::text`).Scan(&publication, &pub))
 	b := broker.Start(t)
 	for _, name := range []string{local, relay} {
-		config := map[string]any{"Postgres": c.Config("orders_worker")}
+		config := map[string]any{"Postgres": roles.Worker}
 		if name == relay {
 			config["JetStream"] = b.Config(broker.Publisher)
 		}
@@ -308,7 +308,7 @@ func TestWorkerRecovery(t *testing.T) {
 		FROM app.river_job WHERE id=$1`, publication, pub)
 	record("relay leader recovered both queues")
 	stop(replacement)
-	workerPool, err := postgres.NewWorkerPool(ctx, "orders", c.Config("orders_worker"))
+	workerPool, err := postgres.NewWorkerPool(ctx, "orders", roles.Worker)
 	checkWorker(t, err)
 	t.Cleanup(workerPool.Close)
 	aged, err := db.Exec(ctx, `UPDATE app.river_job SET finalized_at=now()-interval '30 days'

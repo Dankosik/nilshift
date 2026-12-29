@@ -105,16 +105,9 @@ func (c *Cluster) Migration(t *testing.T, source, owner string) *exec.Cmd {
 	return c.migration(t, c.build(t, filepath.Join(source, "cmd", "migrate")), owner)
 }
 
-func (c *Cluster) Provision(t *testing.T, source, owner, roles string) {
+func (c *Cluster) Provision(t *testing.T, source string) *Database {
 	t.Helper()
-	c.provision(t, c.build(t, filepath.Join(source, "cmd", "migrate")), owner, roles)
-}
-
-func (c *Cluster) provision(t *testing.T, path, owner, roles string) {
-	t.Helper()
-	c.initialize(t, owner, roles)
-	runMigration(t, c.migration(t, path, owner), owner)
-	c.login(t, owner, roles)
+	return c.provision(t, c.build(t, filepath.Join(source, "cmd", "migrate")))
 }
 
 func runMigration(t *testing.T, cmd *exec.Cmd, owner string) string {

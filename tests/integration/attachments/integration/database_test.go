@@ -109,7 +109,7 @@ func connect(t *testing.T, dsn string) *pgx.Conn {
 func newDatabase(t *testing.T) database {
 	t.Helper()
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "..", "attachments", "app,worker")
+	cluster.Provision(t, "..")
 	return database{cluster, connect(t, cluster.AdminDSN("attachments"))}
 }
 

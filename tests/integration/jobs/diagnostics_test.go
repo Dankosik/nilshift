@@ -24,7 +24,7 @@ func assertDiagnostic(t *testing.T, db *pgx.Conn, sql string) {
 
 func TestRiverHistoryDiagnostics(t *testing.T) {
 	c := pgtest.Start(t)
-	c.Provision(t, ordersRoot, "orders", "app,worker")
+	c.Provision(t, ordersRoot)
 	db := adminConn(t, c)
 	reader := pgtest.DiagnosticReader(t, db, "river_backlog.sql")
 	ctx := t.Context()

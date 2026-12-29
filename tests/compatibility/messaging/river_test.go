@@ -137,14 +137,14 @@ func elect(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, r *jobs.Registry) (st
 
 func TestRetainedRiverHistory(t *testing.T) {
 	c := pgtest.Start(t)
-	c.Provision(t, shop+"/orders", "orders", "app,worker")
+	roles := c.Provision(t, shop+"/orders")
 	db := inspect(t, c, "orders")
 	startup, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	app, err := postgres.NewPool(startup, "orders", c.Config("orders_app"))
+	app, err := postgres.NewPool(startup, "orders", roles.App)
 	check(t, err)
 	t.Cleanup(app.Close)
-	pool, err := postgres.NewWorkerPool(startup, "orders", c.Config("orders_worker"))
+	pool, err := postgres.NewWorkerPool(startup, "orders", roles.Worker)
 	check(t, err)
 	t.Cleanup(pool.Close)
 	client, err := enqueue.NewInserter()

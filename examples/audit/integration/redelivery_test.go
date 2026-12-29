@@ -31,12 +31,11 @@ func TestRedelivery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cluster := pgtest.Start(t)
-	cluster.Provision(t, "..", "audit", "worker")
+	db := pgtest.Start(t).Provision(t, "..")
 	b := broker.Start(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	cfg := runner.Config{Postgres: cluster.Config("audit_worker"), JetStream: b.Config(broker.Subscriber), Generation: "g1", LogicalConsumer: "audit.order_drafted", Durable: "AUDIT_ORDER_DRAFTED"}
+	cfg := runner.Config{Postgres: db.Worker, JetStream: b.Config(broker.Subscriber), Generation: "g1", LogicalConsumer: "audit.order_drafted", Durable: "AUDIT_ORDER_DRAFTED"}
 	pool, err := postgres.NewWorkerPool(ctx, "audit", cfg.Postgres)
 	check(err)
 	defer pool.Close()

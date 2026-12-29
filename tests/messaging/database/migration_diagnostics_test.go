@@ -87,7 +87,7 @@ func TestMigrationDiagnostics(t *testing.T) {
 
 func TestRiverMigrationDiagnostics(t *testing.T) {
 	c := pgtest.Start(t)
-	c.Provision(t, fixture+"/orders", "orders", "app,worker")
+	c.Provision(t, fixture+"/orders")
 	admin := connect(t, c.AdminDSN("orders"))
 	sql(t, admin, "REVOKE SELECT ON app.river_migration FROM orders_migrator")
 	migration(t, c.Migration(t, fixture+"/orders", "orders"), "migration_failed stage=river sqlstate=42501")

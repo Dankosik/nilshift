@@ -29,7 +29,7 @@ import (
 
 func TestOrdersRelay(t *testing.T) {
 	c := pgtest.Start(t)
-	c.Provision(t, "..", "orders", "app,worker")
+	roles := c.Provision(t, "..")
 	server := broker.Start(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
@@ -42,10 +42,10 @@ func TestOrdersRelay(t *testing.T) {
 	db, err := pgx.Connect(ctx, c.AdminDSN("orders"))
 	check(t, err)
 	defer func() { _ = db.Close(context.WithoutCancel(ctx)) }()
-	app, err := postgres.NewPool(ctx, "orders", c.Config("orders_app"))
+	app, err := postgres.NewPool(ctx, "orders", roles.App)
 	check(t, err)
 	defer app.Close()
-	pool, err := postgres.NewWorkerPool(ctx, "orders", c.Config("orders_worker"))
+	pool, err := postgres.NewWorkerPool(ctx, "orders", roles.Worker)
 	check(t, err)
 	defer pool.Close()
 	pub, err := jetstream.Open(ctx, server.Config(broker.Publisher))
@@ -169,7 +169,7 @@ func TestOrdersRelay(t *testing.T) {
 	t.Run("publication_binding_access", func(t *testing.T) {
 		exec(t, "TRUNCATE app.order_draft, app.draft_request, app.river_job RESTART IDENTITY CASCADE")
 		r := relayworker.Relay().Command("")
-		cfg := relay.Config{Postgres: c.Config("orders_worker"), JetStream: server.Config(broker.Publisher)}
+		cfg := relay.Config{Postgres: roles.Worker, JetStream: server.Config(broker.Publisher)}
 		const (
 			revoke = "REVOKE SELECT (event_id) ON app.draft_request FROM orders_worker"
 			grant  = "GRANT SELECT (event_id) ON app.draft_request TO orders_worker"

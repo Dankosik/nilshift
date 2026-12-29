@@ -152,7 +152,7 @@ func serveCatalog(t *testing.T) (*controlledCatalog, string) {
 
 func TestOrdersHandler(t *testing.T) {
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../..", "orders", "app,worker")
+	cluster.Provision(t, "../..")
 	admin, err := pgx.Connect(t.Context(), cluster.AdminDSN("orders"))
 	check(t, err)
 	t.Cleanup(func() {

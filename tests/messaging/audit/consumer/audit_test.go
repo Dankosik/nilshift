@@ -45,7 +45,7 @@ func cleanupContext(t *testing.T) (context.Context, context.CancelFunc) {
 func database(t *testing.T) (*pgtest.Cluster, *pgxpool.Pool, *pgx.Conn) {
 	t.Helper()
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../../../../examples/audit", "audit", "worker")
+	cluster.Provision(t, "../../../../examples/audit")
 	pool, err := pgxpool.New(t.Context(), cluster.DSN("audit_worker"))
 	check(t, err)
 	t.Cleanup(pool.Close)

@@ -166,7 +166,7 @@ func TestBrokerlessExpiryRecovery(t *testing.T) {
 		return
 	}
 	c := pgtest.Start(t)
-	c.Provision(t, "../..", "orders", "app,worker")
+	roles := c.Provision(t, "../..")
 	db, err := pgx.Connect(t.Context(), c.AdminDSN("orders"))
 	check(t, err)
 	t.Cleanup(func() {
@@ -176,7 +176,7 @@ func TestBrokerlessExpiryRecovery(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	app, err := postgres.NewPool(ctx, "orders", c.Config("orders_app"))
+	app, err := postgres.NewPool(ctx, "orders", roles.App)
 	check(t, err)
 	t.Cleanup(app.Close)
 	client, err := enqueue.NewInserter()

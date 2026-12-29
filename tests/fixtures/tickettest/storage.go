@@ -58,7 +58,7 @@ func Start(t *testing.T) *pgtest.Cluster {
 	Check(t, err)
 	root := filepath.Dir(strings.TrimSpace(string(mod)))
 	db := pgtest.StartFrom(t, root)
-	db.Provision(t, filepath.Join(root, "tests", "integration", "tickets"), "tickets", "app,worker")
+	db.Provision(t, filepath.Join(root, "tests", "integration", "tickets"))
 	SeedExports(t, Connect(t, db.AdminDSN("tickets")))
 	return db
 }
