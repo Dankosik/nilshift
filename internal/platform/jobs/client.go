@@ -86,18 +86,18 @@ func checkWorkerAccess(ctx context.Context, pool *pgxpool.Pool, periodic bool) e
 }
 
 func (r *Registry) access(ctx context.Context, pool *pgxpool.Pool) error {
-	if r.guardAttempts {
-		if err := CheckAccess(ctx, pool, `SELECT EXISTS (SELECT FROM pg_trigger
-			WHERE tgrelid='app.river_job'::regclass AND tgname='job_attempt_guard' AND tgenabled IN ('O','A'))`); err != nil {
-			return err
-		}
-	}
 	for _, check := range r.required {
 		if err := check(ctx); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return mapAccessError(err)
+		}
+	}
+	if r.guardAttempts {
+		if err := CheckAccess(ctx, pool, `SELECT EXISTS (SELECT FROM pg_trigger
+			WHERE tgrelid='app.river_job'::regclass AND tgname='job_attempt_guard' AND tgenabled IN ('O','A'))`); err != nil {
+			return err
 		}
 	}
 	if err := checkWorkerAccess(ctx, pool, len(r.periodic) != 0); err != nil {

@@ -256,8 +256,8 @@ func (s *dispatchSuite) awaitDispatch(t *testing.T, run func(context.Context) er
 
 func TestInvitationDispatch(t *testing.T) {
 	s := newDispatchSuite(t)
-	t.Run("supersededSnooze", s.testSupersededSnooze)
 	t.Run("schemaAndAccessGuards", s.testSchemaAndAccessGuards)
+	t.Run("supersededSnooze", s.testSupersededSnooze)
 	t.Run("retryAfterLostReply", s.testRetryAfterLostReply)
 	t.Run("defaultMailConcurrency", s.testDefaultMailConcurrency)
 	t.Run("smtpDispatch", s.testSMTPDispatch)
