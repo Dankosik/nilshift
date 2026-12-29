@@ -147,6 +147,9 @@ func (s *Server) UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 			return nil, status.Error(codes.Unauthenticated, "unauthorized")
 		}
 		access, err := s.trust.DelegatedAccess(ctx, raw, policy.profile)
+		if err == nil {
+			err = ctx.Err()
+		}
 		if err != nil {
 			switch {
 			case ctx.Err() != nil && errors.Is(err, context.Canceled):
