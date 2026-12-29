@@ -27,7 +27,10 @@ func (db database) attempts(t *testing.T) {
             RETURN NULL;
         END $$`)
 
-	for _, scenario := range []string{"applied_first", "conflict_first", "superseded", "stale_time", "stale_error", "wrong_state", "wrong_id"} {
+	for _, scenario := range []string{
+		"applied_first", "conflict_first", "superseded", "stale_time", "stale_error",
+		"changed_args", "changed_queue", "conflicts_unavailable", "wrong_state", "wrong_id",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			db.reset(t)
 			db.exec(t, `TRUNCATE app.effects; DROP TRIGGER IF EXISTS corrupt_completion ON app.river_job`)
@@ -108,6 +111,13 @@ func (db database) attempts(t *testing.T) {
 				db.exec(t, `UPDATE app.river_job SET attempted_at=attempted_at+interval '1 second'`)
 			case "stale_error":
 				db.exec(t, `UPDATE app.river_job SET attempt=attempt+1`)
+			case "changed_args":
+				db.exec(t, `UPDATE app.river_job SET args=args || '{"version":2}'::jsonb`)
+			case "changed_queue":
+				db.exec(t, `UPDATE app.river_job SET queue='other'`)
+			case "conflicts_unavailable":
+				db.exec(t, "REVOKE SELECT ON app.webhook_conflicts FROM hooks_worker")
+				defer db.exec(t, "GRANT SELECT ON app.webhook_conflicts TO hooks_worker")
 			case "superseded":
 				db.exec(t, `WITH replacement AS (
                     INSERT INTO app.river_job (kind,queue,args,max_attempts,state,attempt,attempted_at)
@@ -149,7 +159,10 @@ func (db database) assertAttempt(t *testing.T, scenario string) {
                 JOIN app.webhook_conflicts c ON e.id=c.receipt_id`)
 	case "conflict_first":
 		db.assert(t, `SELECT state='blocked' AND NOT EXISTS(SELECT FROM app.effects) FROM app.webhook_events`)
-	case "wrong_id", "wrong_state":
+	case "changed_args", "changed_queue":
+		db.assert(t, `SELECT e.state='pending' AND j.state='cancelled' AND NOT EXISTS(SELECT FROM app.effects)
+                FROM app.webhook_events e JOIN app.river_job j ON e.river_job_id=j.id`)
+	case "conflicts_unavailable", "wrong_id", "wrong_state":
 		db.assert(t, `SELECT e.state='pending' AND j.state IN ('available','retryable','scheduled') AND NOT EXISTS(SELECT FROM app.effects)
                 FROM app.webhook_events e JOIN app.river_job j ON e.river_job_id=j.id`)
 	default:

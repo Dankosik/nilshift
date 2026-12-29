@@ -62,6 +62,19 @@ func RetryAfterCommit(err error) Decision {
 	return Decision{retryErr: err}
 }
 
+const (
+	jobMatch       = `kind=@kind AND queue=@queue AND args=jsonb_build_object('receipt_id',@receipt::uuid)`
+	runningAttempt = `id=@job AND ` + jobMatch + `
+        AND state='running' AND attempt=@attempt AND attempted_at=@started`
+)
+
+func attemptArgs(job *river.Job[Args]) pgx.StrictNamedArgs {
+	return pgx.StrictNamedArgs{
+		"job": job.ID, "kind": Kind, "queue": Queue, "receipt": job.Args.ReceiptID,
+		"attempt": job.Attempt, "started": job.AttemptedAt,
+	}
+}
+
 func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args]) (Receipt, error) {
 	if job == nil || job.JobRow == nil || job.AttemptedAt == nil {
 		return Receipt{}, ErrAttempt
@@ -75,7 +88,9 @@ func LoadForAttempt(ctx context.Context, pool *pgxpool.Pool, job *river.Job[Args
 	}
 	var r Receipt
 	err := pool.QueryRow(ctx, `SELECT id,source_id,provider_event_id,event_type,occurred_at,projection_version,projection
-        FROM app.webhook_events WHERE id=$1 AND river_job_id=$2 AND state='pending'`, job.Args.ReceiptID, job.ID).
+        FROM app.webhook_events
+        WHERE id=@receipt AND river_job_id=@job AND state='pending'
+            AND EXISTS (SELECT FROM app.river_job WHERE `+runningAttempt+`)`, attemptArgs(job)).
 		Scan(&r.ID, &r.SourceID, &r.EventID, &r.Type, &r.OccurredAt, &r.Version, &r.Projection)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Receipt{}, river.JobCancel(ErrAttempt)
@@ -100,13 +115,11 @@ func checkAttemptTx(ctx context.Context, tx pgx.Tx, job *river.Job[Args]) error 
 		return err
 	}
 
-	var current bool
+	var conflictFree bool
 	err = tx.QueryRow(ctx, `SELECT NOT EXISTS (
-            SELECT FROM app.webhook_conflicts WHERE receipt_id=$1 AND resolved_at IS NULL
-        ) FROM app.river_job WHERE id=$2 AND kind=$3 AND state='running'
-              AND attempt=$4 AND attempted_at=$5 AND args->>'receipt_id'=$1::uuid::text
-        FOR UPDATE`, job.Args.ReceiptID, job.ID, Kind, job.Attempt, job.AttemptedAt).Scan(&current)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !current) {
+            SELECT FROM app.webhook_conflicts WHERE receipt_id=@receipt AND resolved_at IS NULL
+        ) FROM app.river_job WHERE `+runningAttempt+` FOR UPDATE`, attemptArgs(job)).Scan(&conflictFree)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !conflictFree) {
 		return river.JobCancel(ErrAttempt)
 	}
 	return err
