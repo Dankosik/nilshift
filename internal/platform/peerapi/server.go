@@ -73,5 +73,5 @@ func failure(err error) string {
 			return cause.Error()
 		}
 	}
-	return service.LocalStartupReason(err, peer.ErrListen)
+	return service.LocalStartupReason(err)
 }

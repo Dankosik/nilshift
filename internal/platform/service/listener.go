@@ -5,6 +5,7 @@ import "errors"
 var (
 	ErrListen = errors.New("listen_failed")
 	ErrServe  = errors.New("serve_failed")
+	ErrTrust  = errors.New("trust_unavailable")
 )
 
 type listenerError struct{ category, cause error }

@@ -503,7 +503,7 @@ func TestParseConfigFlag(t *testing.T) {
 }
 
 func TestLocalStartupReason(t *testing.T) {
-	listenErr := errors.New("private listener cause")
+	listenErr := ListenerFailure(ErrListen, errors.New("private listener cause"))
 	configErr := configerr.New("server").Field("ListenOn", configerr.Invalid)
 	for _, tc := range []struct {
 		name string
@@ -518,7 +518,7 @@ func TestLocalStartupReason(t *testing.T) {
 		{"fallback", errors.New("private startup cause"), "startup or shutdown failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := LocalStartupReason(tc.err, listenErr); got != tc.want {
+			if got := LocalStartupReason(tc.err); got != tc.want {
 				t.Errorf("LocalStartupReason = %q, want %q", got, tc.want)
 			}
 		})

@@ -91,7 +91,7 @@ func TestRPCExportsOnDrain(t *testing.T) {
 			}
 			for _, point := range exportedMetric(&batch, "db_pool_connections").GetGauge().GetDataPoints() {
 				for _, attr := range point.GetAttributes() {
-					if attr.GetKey() == "db.pool.role" && attr.GetValue().GetStringValue() == "reader" {
+					if attr.GetKey() == "db.pool.role" && attr.GetValue().GetStringValue() == "app" {
 						poolMetrics.Store(true)
 					}
 				}
@@ -109,14 +109,14 @@ func TestRPCExportsOnDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := pgpeer.Config{
-		Postgres: postgrestest.WriteFixture(t, "db-password").Config("schedule", "schedule_reader"),
+		Postgres: postgrestest.WriteFixture(t, "db-password").Config("schedule", "schedule_app"),
 		RPC: peerapi.Config{
 			Server:       service.Server{ListenOn: addr, TimeoutMillis: 1000, MaxBytes: 4096, MaxConcurrent: 2, ShutdownWaitMillis: 4000},
 			AllowedPeers: []string{"worker.test"}, TLS: peertest.TLSFiles(dir, "server"),
 		},
 		Telemetry: collector,
 	}
-	opts := pgpeer.ServerOptions{Name: "schedule", Open: postgres.NewReaderPool, Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}
+	opts := pgpeer.ServerOptions{Name: "schedule", Database: pgpeer.Application(postgres.DefaultWriteBudget()), Postgres: cfg.Postgres, Telemetry: cfg.Telemetry}
 	creds, err := peertest.TLSFiles(dir, "worker.test").ClientCredentials("server.test")
 	if err != nil {
 		t.Fatal(err)
@@ -317,13 +317,17 @@ func TestCanceledPreflightSkipsReadinessAndReleasesPool(t *testing.T) {
 }
 
 func TestRequiredCheckPanicReleasesPool(t *testing.T) {
+	reader := oteltest.RecordMetrics(t)
 	opts := pgpeer.ServerOptions{
-		Name: "orders", Open: postgres.NewPool,
+		Name: "orders", Database: pgpeer.Application(postgres.DefaultWriteBudget()),
 		Postgres: postgrestest.WriteFixture(t, "private-password").Config("orders", "orders_app"),
 	}
 	var pool *pgxpool.Pool
 	err := pgpeer.RunServer(t.Context(), opts, func(_ context.Context, p *pgxpool.Pool) error {
 		pool = p
+		if _, ok := oteltest.CollectMetrics(t, reader)["db_pool_connections"]; !ok {
+			t.Error("pool observation missing with an external meter")
+		}
 		t.Cleanup(p.Close)
 		return nil
 	}, func(*grpc.Server, *pgxpool.Pool) { t.Error("registered after a failed access check") },
@@ -338,17 +342,26 @@ func TestRequiredCheckPanicReleasesPool(t *testing.T) {
 	if !errors.Is(err, proc.ErrAssembly) || pool == nil || !postgrestest.IsClosedPool(t.Context(), pool) {
 		t.Fatalf("check panic: err=%v pool=%p", err, pool)
 	}
+	if _, ok := oteltest.CollectMetrics(t, reader)["db_pool_connections"]; ok {
+		t.Error("pool observation survived cleanup")
+	}
 }
 
 func TestServerBuildBeforePool(t *testing.T) {
 	opts := pgpeer.ServerOptions{
-		Open: func(context.Context, string, postgres.Config) (*pgxpool.Pool, error) {
-			t.Fatal("opened database after failed server assembly")
-			return nil, nil
-		},
+		Name: "orders", Database: pgpeer.Application(postgres.DefaultWriteBudget()),
 	}
 	check := func(context.Context, *pgxpool.Pool) error { t.Fatal("checked without pool"); return nil }
 	register := func(*grpc.Server, *pgxpool.Pool) { t.Fatal("registered without pool") }
+	missing := opts
+	missing.Database = pgpeer.Reader("")
+	err := pgpeer.RunServer(t.Context(), missing, check, register, func(*proc.Scope, func(*grpc.Server), ...peer.ServerOption) (*peer.Server, error) {
+		t.Error("built a reader without a projection")
+		return nil, pgpeer.ErrTrust
+	})
+	if !errors.Is(err, configerr.ErrAssembly) {
+		t.Fatalf("missing reader projection: %v", err)
+	}
 	for _, tc := range []struct{ buildErr, want error }{
 		{pgpeer.ErrTrust, pgpeer.ErrTrust},
 		{nil, configerr.ErrAssembly},
@@ -377,6 +390,10 @@ func TestReasonRedactsAndPrioritizesDrain(t *testing.T) {
 		{errors.Join(peer.ErrServe, proc.ErrCleanupTimeout), "cleanup_timeout"},
 		{peer.ErrServe, "serve_failed"},
 		{peer.ErrListen, "listen_failed"},
+		{proc.ErrRegistration, proc.ErrRegistration.Error()},
+		{service.ErrListen, "listen_failed"},
+		{service.ErrServe, "serve_failed"},
+		{errors.Join(proc.ErrAssembly, configerr.ErrInvalid), "configuration_invalid"},
 		{context.Canceled, "startup_canceled"},
 		{context.DeadlineExceeded, "startup_timeout"},
 		{postgres.ErrTarget, "postgres_target"},

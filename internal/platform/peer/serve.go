@@ -20,8 +20,8 @@ const (
 )
 
 var (
-	ErrListen       = errors.New("listen_failed")
-	ErrServe        = errors.New("serve_failed")
+	ErrListen       = service.ErrListen
+	ErrServe        = service.ErrServe
 	ErrDrainTimeout = errors.New("rpc_drain_timeout")
 )
 

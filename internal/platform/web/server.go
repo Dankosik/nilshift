@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -39,7 +38,7 @@ type TLS struct {
 	KeyFile  string `yaml:"KeyFile"`
 }
 
-var ErrTrust = errors.New("trust_unavailable")
+var ErrTrust = service.ErrTrust
 
 type options struct {
 	identity       *tls.Certificate

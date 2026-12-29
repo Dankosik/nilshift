@@ -6,7 +6,6 @@ import (
 
 	"example.com/backend/internal/platform/proc"
 	"example.com/backend/internal/platform/service"
-	"example.com/backend/internal/platform/service/configerr"
 	"example.com/backend/internal/platform/web"
 )
 
@@ -24,26 +23,8 @@ func Failure(err error) string {
 	if errors.Is(err, web.ErrServe) {
 		return web.ErrServe.Error()
 	}
-	if cause, ok := StartupCause(err); ok {
+	if cause, ok := proc.ServerStartupCause(err); ok {
 		return cause
 	}
 	return "unexpected_error"
-}
-
-func StartupCause(err error) (string, bool) {
-	if diagnostic, ok := configerr.Diagnostic(err); ok {
-		return diagnostic, true
-	}
-	for _, cause := range []error{web.ErrListen, web.ErrTrust, proc.ErrAssembly, proc.ErrRegistration} {
-		if errors.Is(err, cause) {
-			return cause.Error(), true
-		}
-	}
-	if errors.Is(err, context.Canceled) {
-		return "startup_canceled", true
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "startup_timeout", true
-	}
-	return "", false
 }
