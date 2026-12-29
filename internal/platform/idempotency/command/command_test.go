@@ -104,6 +104,36 @@ func TestMissingPreflight(t *testing.T) {
 	}
 }
 
+func TestRunRequiresCanonicalReceiptScope(t *testing.T) {
+	const (
+		tenant    = "10000000-0000-4000-8000-000000000001"
+		principal = "20000000-0000-4000-8000-000000000001"
+		key       = "30000000-0000-4000-8000-0000000000ab"
+	)
+	op := command.Op[int]{
+		CheckBeforeLookup:  func() error { return nil },
+		PrepareCandidateTx: func(context.Context, pgx.Tx) (int, idempotency.Receipt, error) { return 7, idempotency.Receipt{}, nil },
+		ApplyWinnerTx:      func(context.Context, pgx.Tx, int) error { return nil },
+		Replay:             func(context.Context, idempotency.RowQuerier, idempotency.Receipt) (int, error) { return 7, nil },
+	}
+	for _, tc := range []struct {
+		tenant, principal, operation, key string
+		want                              error
+	}{
+		{tenant, principal, "museum.rename", key, postgres.ErrTarget},
+		{"", principal, "museum.rename", key, command.ErrInvalid},
+		{tenant, "00000000-0000-0000-0000-000000000000", "museum.rename", key, command.ErrInvalid},
+		{tenant, principal, "", key, command.ErrInvalid},
+		{tenant, principal, "museum.rename", "30000000-0000-4000-8000-0000000000AB", command.ErrInvalid},
+	} {
+		op.Scope = idempotency.Scope{TenantID: tc.tenant, PrincipalID: tc.principal, Operation: tc.operation, Key: tc.key}
+		got, outcome, err := command.Run(t.Context(), postgres.Operation{}, op)
+		if !errors.Is(err, tc.want) || got != 0 || outcome != "" {
+			t.Errorf("scope %+v returned %d %q %v, want %v", op.Scope, got, outcome, err, tc.want)
+		}
+	}
+}
+
 func TestJSONRequiresExplicitComparisonAndCompleteCallbacks(t *testing.T) {
 	op := command.JSON[int, int]{
 		Operation: "museum.rename",

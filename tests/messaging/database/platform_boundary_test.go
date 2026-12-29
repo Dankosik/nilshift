@@ -32,6 +32,7 @@ import (
 	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/postgres/migrate"
 	"example.com/backend/internal/platform/proc"
+	"example.com/backend/internal/platform/telemetry/oteltest"
 	"example.com/backend/tests/fixtures/pgtest"
 )
 
@@ -252,6 +253,21 @@ func TestReceiptChecks(t *testing.T) {
 	}
 	sql(t, admin, "GRANT SELECT ON app.request_receipt TO calc_app")
 	check(t, command.CheckAccess(ctx, pool))
+	sql(t, admin, "ALTER TABLE app.request_receipt SET UNLOGGED")
+	if !errors.Is(command.CheckSchema(ctx, pool), postgres.ErrTarget) {
+		t.Fatal("accepted unlogged receipts")
+	}
+	sql(t, admin, "ALTER TABLE app.request_receipt SET LOGGED")
+	check(t, command.CheckSchema(ctx, pool))
+	sql(t, admin, `ALTER TABLE app.request_receipt RENAME TO original_receipt;
+		CREATE TABLE app.request_receipt (LIKE app.original_receipt INCLUDING ALL) PARTITION BY LIST (tenant_id);
+		CREATE UNLOGGED TABLE app.volatile_receipts PARTITION OF app.request_receipt DEFAULT;
+		GRANT SELECT, INSERT ON app.request_receipt TO calc_app`)
+	if !errors.Is(command.CheckSchema(ctx, pool), postgres.ErrTarget) {
+		t.Fatal("accepted a permanent parent with unlogged receipt storage")
+	}
+	sql(t, admin, "DROP TABLE app.request_receipt; ALTER TABLE app.original_receipt RENAME TO request_receipt")
+	check(t, command.CheckSchema(ctx, pool))
 	sql(t, admin, "ALTER TABLE app.request_receipt ALTER COLUMN response DROP NOT NULL")
 	sql(t, admin, "ALTER TABLE app.request_receipt ADD CONSTRAINT required_response NOT NULL response NOT VALID")
 	if !errors.Is(command.CheckSchema(ctx, pool), postgres.ErrTarget) {
@@ -312,12 +328,7 @@ func TestReceiptReplay(t *testing.T) {
 	begin := func() pgx.Tx {
 		tx, err := writer.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		check(t, err)
-		committed := false
-		defer func() {
-			if !committed {
-				_ = postgres.Rollback(ctx, tx)
-			}
-		}()
+		t.Cleanup(func() { _ = postgres.Rollback(ctx, tx) })
 		_, inserted, err := idempotency.SaveTx(ctx, tx, scope, candidate)
 		check(t, err)
 		if !inserted {
@@ -325,13 +336,15 @@ func TestReceiptReplay(t *testing.T) {
 		}
 		_, err = tx.Exec(ctx, "INSERT INTO app.effects VALUES (1)")
 		check(t, err)
-		committed = true
 		return tx
 	}
+	reader := oteltest.RecordMetrics(t)
 	check(t, postgres.Rollback(ctx, begin()))
 	assertSQL(t, ctx, observer, "SELECT NOT EXISTS(TABLE app.effects) AND NOT EXISTS(TABLE app.request_receipt)")
 	winner := begin()
-	defer func() { _ = postgres.Rollback(ctx, winner) }()
+	if _, recorded := oteltest.CollectMetrics(t, reader)["idempotency_outcomes_total"]; recorded {
+		t.Fatal("receipt insert reported a command outcome before commit")
+	}
 	if _, err := idempotency.Lookup(ctx, peer, scope); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal("uncommitted receipt visible to another replica")
 	}

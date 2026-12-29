@@ -1,14 +1,11 @@
 package idempotency
 
 import (
-	"context"
 	"encoding/json/jsontext"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"example.com/backend/internal/platform/telemetry/oteltest"
@@ -58,38 +55,6 @@ func TestJSONValueEncodesRawJSONAndNull(t *testing.T) {
 			t.Fatalf("Encode(nil) = %q, want SQL NULL (nil)", string(encoded))
 		}
 	})
-}
-
-type stubInsertTx struct {
-	pgx.Tx
-}
-
-func (stubInsertTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
-	return pgconn.NewCommandTag("INSERT 0 1"), nil
-}
-
-func TestSaveTxDoesNotRecordOutcomeBeforeCommit(t *testing.T) {
-	reader := oteltest.RecordMetrics(t)
-	scope := Scope{
-		TenantID:    "10000000-0000-4000-8000-000000000001",
-		PrincipalID: "20000000-0000-4000-8000-000000000001",
-		Operation:   "invitations.create",
-		Key:         "30000000-0000-4000-8000-000000000001",
-	}
-	candidate := Receipt{
-		ComparisonVersion: 1,
-		Intent:            jsontext.Value(`{"email":"a@example.test"}`),
-		ResponseVersion:   1,
-		HTTPStatus:        201,
-		Response:          jsontext.Value(`{"id":"1"}`),
-	}
-	_, inserted, err := SaveTx(t.Context(), stubInsertTx{}, scope, candidate)
-	if err != nil || !inserted {
-		t.Fatalf("SaveTx = (inserted=%t, err=%v), want (true, nil)", inserted, err)
-	}
-	if _, recorded := oteltest.CollectMetrics(t, reader)["idempotency_outcomes_total"]; recorded {
-		t.Fatal("SaveTx recorded idempotency_outcomes_total before transaction commit")
-	}
 }
 
 func TestRecordOutcomeValidationAndMeterProviderIsolation(t *testing.T) {
