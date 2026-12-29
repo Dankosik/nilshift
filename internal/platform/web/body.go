@@ -61,9 +61,9 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64, supported boo
 		case errors.Is(err, os.ErrDeadlineExceeded):
 			return reject(http.StatusRequestTimeout)
 		case r.Context().Err() != nil:
-			state, _ := r.Context().Value(requestKey{}).(*requestState)
+			transport, _ := r.Context().Value(transportContextKey{}).(context.Context)
 			if errors.Is(err, io.ErrUnexpectedEOF) && int64(len(body)) < r.ContentLength &&
-				state != nil && state.original.Context().Err() == context.Canceled {
+				r.Context().Err() == context.Canceled && transport != nil && transport.Err() == context.Canceled {
 				resetHeaders(w.Header())
 				return reject(http.StatusBadRequest)
 			}

@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"crypto/x509"
 	"encoding/json/v2"
@@ -362,7 +363,13 @@ func TestCancellationDuringBodyRead(t *testing.T) {
 			w.Header().Set("X-Private", "secret")
 		}
 		var dst input
-		ok := web.Decode(w, r, tc.limit, &dst)
+		var ok bool
+		server := mounted(t, nil, func(mux *http.ServeMux) {
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				ok = web.Decode(w, r, tc.limit, &dst)
+			})
+		})
+		server.ServeHTTP(w, r)
 		cancel()
 		if ok || dst.Count != nil || w.Header().Get("X-Private") != "" {
 			t.Fatalf("published canceled input or pending headers on %v with limit %d", tc.err, tc.limit)
@@ -528,6 +535,7 @@ func TestImplicitOKAfterEarlyHints(t *testing.T) {
 }
 
 func TestExplicitAbortBeforeResponse(t *testing.T) {
+	recorder := recordSpans(t)
 	server := httptest.NewTestServer(t, mounted(t, nil, func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /abort", func(http.ResponseWriter, *http.Request) {
 			panic(http.ErrAbortHandler)
@@ -539,6 +547,9 @@ func TestExplicitAbortBeforeResponse(t *testing.T) {
 	send(t, conn, "GET /abort HTTP/1.1\r\nHost: local\r\n\r\n")
 	if b, err := bufio.NewReader(conn).ReadByte(); !errors.Is(err, io.EOF) {
 		t.Fatalf("abort wrote a response or failed to close: byte=%q err=%v", b, err)
+	}
+	if spans := recorder.Ended(); len(spans) != 1 || spans[0].Status().Description == "panic" {
+		t.Fatal("expected an abort span without a handler panic")
 	}
 	checkResponses(t, server, "GET /readyz HTTP/1.1\r\nHost: local\r\n\r\n", wantReply{200, ""})
 }
@@ -1117,6 +1128,41 @@ func TestSlowUploadStopsBeforeWriteDeadline(t *testing.T) {
 		t.Errorf("unexpected Cache-Control on upload timeout: %q", got)
 	}
 	checkResponses(t, server, request+"}", wantReply{500, "internal"})
+}
+
+type gzipResponse struct {
+	http.ResponseWriter
+	body *gzip.Writer
+}
+
+func (w gzipResponse) Write(p []byte) (int, error) { return w.body.Write(p) }
+
+func TestProblemFallbackPreservesCompression(t *testing.T) {
+	server := httptest.NewTestServer(t, mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Encoding", "gzip")
+			body := gzip.NewWriter(w)
+			web.WriteProblem(gzipResponse{w, body}, 422, "invalid", "truncated \xc3")
+			if err := body.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	}))
+	server.Start()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil || !resp.Uncompressed {
+		t.Fatalf("client could not decompress problem: %v", err)
+	}
+	checkProblemParts(t, resp.StatusCode, resp.Header, raw, 500, "internal")
 }
 
 func TestHandlerPlainTextErrorNormalization(t *testing.T) {

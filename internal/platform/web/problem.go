@@ -94,7 +94,6 @@ func WriteProblem(w http.ResponseWriter, status int, code, title string) {
 		Title  string `json:"title"`
 	}{Status: status, Code: code, Title: title})
 	if err != nil {
-		resetHeaders(w.Header())
 		Problem(w, http.StatusInternalServerError)
 		return
 	}

@@ -83,6 +83,8 @@ func (redactedTransportLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+type transportContextKey struct{}
+
 func configureServer(server *http.Server, c service.Server) {
 	t := timeouts(c)
 	server.ErrorLog = log.New(redactedTransportLog{}, "", 0)
@@ -98,6 +100,7 @@ func configureServer(server *http.Server, c service.Server) {
 		ctx, cancel := context.WithTimeout(r.Context(), t.request)
 		defer cancel()
 		if r.ContentLength != 0 {
+			ctx = context.WithValue(ctx, transportContextKey{}, r.Context())
 			deadline, _ := ctx.Deadline()
 			_ = http.NewResponseController(w).SetReadDeadline(deadline)
 		}
