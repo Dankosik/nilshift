@@ -185,24 +185,21 @@ func TestMissingClient(t *testing.T) {
 
 type stubJS struct {
 	js.JetStream
-	consumerFn func(context.Context, string, string) (js.Consumer, error)
+	consumer js.Consumer
+	err      error
 }
 
-func (s *stubJS) Consumer(ctx context.Context, stream, consumer string) (js.Consumer, error) {
-	return s.consumerFn(ctx, stream, consumer)
+func (s *stubJS) Consumer(context.Context, string, string) (js.Consumer, error) {
+	return s.consumer, s.err
 }
 
 type stubConsumer struct {
 	js.Consumer
-	cfg     js.ConsumerConfig
-	nilInfo bool
+	info *js.ConsumerInfo
 }
 
 func (s *stubConsumer) CachedInfo() *js.ConsumerInfo {
-	if s.nilInfo {
-		return nil
-	}
-	return &js.ConsumerInfo{Config: s.cfg}
+	return s.info
 }
 
 func TestBindValidation(t *testing.T) {
@@ -242,9 +239,7 @@ func TestBindValidation(t *testing.T) {
 		{"unavailable", io.ErrUnexpectedEOF, ErrUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &Client{JS: &stubJS{consumerFn: func(context.Context, string, string) (js.Consumer, error) {
-				return nil, tc.cause
-			}}}
+			c := &Client{JS: &stubJS{err: tc.cause}}
 			if _, err := c.Bind(t.Context(), baseSpec()); !errors.Is(err, tc.want) {
 				t.Fatalf("Bind lookup error = %v, want %v", err, tc.want)
 			}
@@ -252,9 +247,7 @@ func TestBindValidation(t *testing.T) {
 	}
 
 	t.Run("nil_cached_info", func(t *testing.T) {
-		c := &Client{JS: &stubJS{consumerFn: func(context.Context, string, string) (js.Consumer, error) {
-			return &stubConsumer{nilInfo: true}, nil
-		}}}
+		c := &Client{JS: &stubJS{consumer: &stubConsumer{}}}
 		if _, err := c.Bind(t.Context(), baseSpec()); !errors.Is(err, ErrConsumer) {
 			t.Fatalf("Bind nil cached info = %v, want ErrConsumer", err)
 		}
@@ -284,10 +277,8 @@ func TestBindValidation(t *testing.T) {
 			spec := baseSpec()
 			cfg := baseCfg()
 			tc.modify(&spec, &cfg)
-			want := &stubConsumer{cfg: cfg}
-			c := &Client{JS: &stubJS{consumerFn: func(context.Context, string, string) (js.Consumer, error) {
-				return want, nil
-			}}}
+			want := &stubConsumer{info: &js.ConsumerInfo{Stream: spec.Stream, Config: cfg}}
+			c := &Client{JS: &stubJS{consumer: want}}
 			got, err := c.Bind(t.Context(), spec)
 			if err != nil || got != want {
 				t.Fatalf("Bind(%s) = (%v, %v), want (%v, nil)", tc.name, got, err, want)
@@ -330,9 +321,8 @@ func TestBindValidation(t *testing.T) {
 			spec := baseSpec()
 			cfg := baseCfg()
 			tc.modify(&spec, &cfg)
-			c := &Client{JS: &stubJS{consumerFn: func(context.Context, string, string) (js.Consumer, error) {
-				return &stubConsumer{cfg: cfg}, nil
-			}}}
+			consumer := &stubConsumer{info: &js.ConsumerInfo{Stream: spec.Stream, Config: cfg}}
+			c := &Client{JS: &stubJS{consumer: consumer}}
 			if _, err := c.Bind(t.Context(), spec); !errors.Is(err, ErrConsumer) {
 				t.Fatalf("Bind(%s) = %v, want ErrConsumer", tc.name, err)
 			} else if detail, ok := configerr.Details(err); !ok || detail.Component != "jetstream" || detail.Field != tc.wantField || detail.Reason != tc.wantReason {

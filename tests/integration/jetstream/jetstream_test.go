@@ -280,6 +280,40 @@ func TestStreamCapacity(t *testing.T) {
 	}
 }
 
+func TestBindRejectsConsumerFromAnotherStream(t *testing.T) {
+	s := broker.Start(t)
+	path := filepath.Join(filepath.Dir(s.Config(broker.Subscriber).CAFile), "nats.conf")
+	cfg, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const mapping = `
+mappings {
+  "$JS.API.CONSUMER.INFO.ARCHIVE.AUDIT_ORDER_DRAFTED": "$JS.API.CONSUMER.INFO.ORDERS.AUDIT_ORDER_DRAFTED"
+}
+`
+	if err := os.WriteFile(path, append(cfg, mapping...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.Restart(t)
+	sub := open(t, s, broker.Subscriber)
+	spec := jetstream.ConsumerSpec{Stream: stream, Durable: durable, Subject: subject, HandlerBudget: time.Second}
+	if _, err := sub.Bind(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	spec.Stream = "ARCHIVE"
+	mapped, err := sub.JS.Consumer(t.Context(), spec.Stream, spec.Durable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mapped.CachedInfo().Stream; got != stream {
+		t.Fatalf("mapped stream = %q, want %q", got, stream)
+	}
+	if consumer, err := sub.Bind(t.Context(), spec); consumer != nil || !errors.Is(err, jetstream.ErrConsumer) {
+		t.Fatalf("bound %s consumer as %s, error = %v", stream, spec.Stream, err)
+	}
+}
+
 func TestConsumerDrift(t *testing.T) {
 	s := broker.Start(t)
 	ctx := t.Context()
