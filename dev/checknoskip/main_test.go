@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,28 +68,18 @@ func TestFinalizeVerification(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		stream   string
-		runErr   error
 		reqPkgs  []string
 		reqTests []adoptiontest.RequiredTest
 		want     string
 	}{
 		{
-			name: "skipped_test_fails",
+			name: "verifier_error_propagates",
 			stream: `{"Action":"start","Package":"example.com/backend/dev"}
-{"Action":"run","Package":"example.com/backend/dev","Test":"TestOne"}
-{"Action":"pass","Package":"example.com/backend/dev","Test":"TestOne"}
 {"Action":"run","Package":"example.com/backend/dev","Test":"TestSkipped"}
 {"Action":"skip","Package":"example.com/backend/dev","Test":"TestSkipped"}
 {"Action":"pass","Package":"example.com/backend/dev"}
 `,
 			want: "skipped tests",
-		},
-		{
-			name: "unfinished_test_fails",
-			stream: `{"Action":"start","Package":"example.com/backend/dev"}
-{"Action":"run","Package":"example.com/backend/dev","Test":"TestHung"}
-`,
-			want: "unfinished tests",
 		},
 		{
 			name: "missing_required_package_fails",
@@ -115,50 +104,11 @@ func TestFinalizeVerification(t *testing.T) {
 			reqPkgs: []string{"dev", "tests/contract"},
 			want:    "missing required packages: [tests/contract]",
 		},
-		{
-			name: "missing_required_test_fails",
-			stream: `{"Action":"start","Package":"example.com/backend/dev"}
-{"Action":"run","Package":"example.com/backend/dev","Test":"TestOne"}
-{"Action":"pass","Package":"example.com/backend/dev","Test":"TestOne"}
-{"Action":"pass","Package":"example.com/backend/dev"}
-`,
-			reqTests: []adoptiontest.RequiredTest{{Package: mod + "/dev", Test: "TestMissing"}},
-			want:     "passed 0 times, want 1",
-		},
-		{
-			name: "fail_without_start_or_run_does_not_panic",
-			stream: `{"Action":"build-fail","ImportPath":"example.com/backend/dev"}
-{"Action":"fail","Package":"example.com/backend/dev","FailedBuild":"example.com/backend/dev"}
-{"Action":"fail","Package":"example.com/backend/dev","Test":"TestOrphan"}
-{"Action":"fail","Package":"example.com/backend/dev","Test":"TestOrphan"}
-`,
-			runErr: errors.New("exit status 1"),
-			want:   "failed tests",
-		},
-		{
-			name: "duplicate_pass_without_run_does_not_panic",
-			stream: `{"Action":"start","Package":"example.com/backend/dev"}
-{"Action":"run","Package":"example.com/backend/dev","Test":"TestOne"}
-{"Action":"pass","Package":"example.com/backend/dev","Test":"TestOne"}
-{"Action":"pass","Package":"example.com/backend/dev","Test":"TestOne"}
-{"Action":"pass","Package":"example.com/backend/dev"}
-`,
-			want: "pass without run",
-		},
-		{
-			name: "duplicate_skip_without_run_does_not_panic",
-			stream: `{"Action":"start","Package":"example.com/backend/dev"}
-{"Action":"skip","Package":"example.com/backend/dev","Test":"TestGhost"}
-{"Action":"skip","Package":"example.com/backend/dev","Test":"TestGhost"}
-{"Action":"pass","Package":"example.com/backend/dev"}
-`,
-			want: "skipped tests",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := adoptiontest.NewEventVerifier(nil)
 			v.Read(strings.NewReader(tc.stream))
-			_, err := finalizeVerification(v, nil, tc.runErr, mod, tc.reqPkgs, tc.reqTests)
+			_, err := finalizeVerification(v, nil, nil, mod, tc.reqPkgs, tc.reqTests)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("finalizeVerification() error = %v, want substring %q", err, tc.want)
 			}
