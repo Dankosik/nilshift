@@ -640,6 +640,36 @@ func TestPanicAfterCommitAbortsWithoutAppendingProblem(t *testing.T) {
 	}
 }
 
+func TestPanicAfterProblemPreservesPublicOutcome(t *testing.T) {
+	recorder := recordSpans(t)
+	reader := oteltest.RecordMetrics(t)
+	serve := mounted(t, nil, func(mux *http.ServeMux) {
+		mux.HandleFunc("POST /orders", func(w http.ResponseWriter, _ *http.Request) {
+			web.OutcomeUnknown(w)
+			panic("private order detail")
+		})
+	})
+	w := httptest.NewRecorder()
+	defer func() {
+		if got, ok := recover().(error); !ok || !errors.Is(got, http.ErrAbortHandler) {
+			t.Fatalf("expected HTTP abort, got %v", got)
+		}
+		checkProblem(t, w, http.StatusInternalServerError, "outcome_unknown")
+		spans := recorder.Ended()
+		if len(spans) != 1 || spans[0].Status().Code != codes.Error ||
+			!slices.ContainsFunc(spans[0].Events(), func(e sdktrace.Event) bool { return e.Name == "panic" }) ||
+			strings.Contains(fmt.Sprint(spans[0].Events()), "private order detail") {
+			t.Error("expected a redacted panic event on the failed span")
+		}
+		points := oteltest.HistogramPoints(t, oteltest.CollectMetrics(t, reader), "http.server.request.duration")
+		if len(points) != 1 || points[0].Count != 1 ||
+			!slices.Contains(points[0].Attributes.ToSlice(), attribute.String("error.type", "outcome_unknown")) {
+			t.Errorf("lost the public outcome needed for alerting: %v", points)
+		}
+	}()
+	serve.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/orders", http.NoBody))
+}
+
 type brokenReply struct{}
 
 func (brokenReply) MarshalJSON() ([]byte, error) { return nil, errors.New("secret") }

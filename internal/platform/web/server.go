@@ -530,6 +530,7 @@ func (w *response) recordObservation(obsReq *http.Request, elapsed time.Duration
 	errorType := w.code
 	if abort && panicked {
 		span.SetStatus(codes.Error, "panic")
+		span.AddEvent("panic")
 		errorType = cmp.Or(errorType, "panic")
 	}
 	if errorType != "" {
