@@ -158,6 +158,49 @@ func TestTLSTrust(t *testing.T) {
 	}
 }
 
+type trailerBody struct {
+	io.ReadCloser
+	trailer http.Header
+}
+
+func (b trailerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		b.trailer.Set("X-Upload-Status", "complete")
+	}
+	return n, err
+}
+
+func TestRequestTrailerSetDuringUpload(t *testing.T) {
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != "payload" {
+			t.Errorf("upload = %q, %v", body, err)
+		}
+		if got := r.Trailer.Get("X-Upload-Status"); got != "complete" {
+			t.Errorf("upload trailer = %q, want complete", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.StartTLS()
+	c := newClient(t, parseURL(t, server.URL), trust(server), limits())
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = -1
+	req.Trailer = http.Header{"X-Upload-Status": nil}
+	req.Body = trailerBody{req.Body, req.Trailer}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if req.GetBody == nil {
+		t.Fatal("caller lost GetBody")
+	}
+}
+
 func TestProtocolSwitch(t *testing.T) {
 	closed := make(chan struct{})
 	var reached atomic.Bool

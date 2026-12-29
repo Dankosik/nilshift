@@ -98,8 +98,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("HTTP destination not allowed")
 	}
 	if req.GetBody != nil {
-		req = req.Clone(req.Context())
-		req.GetBody = nil
+		out := *req
+		out.GetBody = nil
+		req = &out
 	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
