@@ -61,4 +61,25 @@ func TestPlanChecks(t *testing.T) {
 			t.Errorf("run accepted %q: %v", c.Name, err)
 		}
 	}
+
+	worker := migrate.Options{Owner: "lab", Roles: []string{"worker"}, Base: opts.Base}
+	for _, invalid := range []migrate.Options{
+		migrate.WithReceiptVerification(worker),
+		migrate.WithSessionVerification(worker),
+		migrate.WithInboxVerification(opts),
+	} {
+		if _, err := invalid.Plan(); !errors.Is(err, migrate.ErrSources) {
+			t.Errorf("invalid profile plan: %v", err)
+		}
+		if _, err := migrate.Run(t.Context(), invalid); !errors.Is(err, migrate.ErrSources) {
+			t.Errorf("invalid profile startup: %v", err)
+		}
+	}
+	combined := migrate.WithSessionVerification(migrate.WithReceiptVerification(opts))
+	combined.Roles[0] = "worker"
+	combined.Extra[0].VerifySQL = "SELECT false"
+	combined.Checks[0].SQL = "SELECT false"
+	if opts.Roles[0] != "app" || opts.Extra[0].VerifySQL != " " || opts.Checks[0].SQL == "SELECT false" {
+		t.Fatal("editing one profile changed another")
+	}
 }
