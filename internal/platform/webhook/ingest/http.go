@@ -36,11 +36,24 @@ type Notice[T any] struct {
 	Status                  Status
 }
 
+func (n Notice[T]) validEnvelope() bool {
+	return n.SourceID != "" && n.EventID != "" && n.Type != "" &&
+		(n.Status == Supported || n.Status == Unsubscribed || n.Status == Incompatible)
+}
+
 var ErrConfig = errors.New("webhook_config_invalid")
 
 var receipts = otelmetric.Bind("webhook", func(m metric.Meter) (metric.Int64Counter, error) {
 	return m.Int64Counter("webhook_receipts_total")
 })
+
+func observeReceipt(ctx context.Context, outcome string) {
+	label := attribute.String("webhook.outcome", outcome)
+	trace.SpanFromContext(ctx).SetAttributes(label)
+	if counter, err := receipts(); err == nil {
+		counter.Add(ctx, 1, metric.WithAttributes(label))
+	}
+}
 
 func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitReserve time.Duration,
 	verify func(http.Header, []byte) Notice[T], equivalent func(a, b T) bool,
@@ -55,23 +68,22 @@ func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitR
 	if err != nil {
 		return nil, err
 	}
-	db := postgres.Operation{Pool: pool, CommitReserve: commitReserve, AcquireTimeout: postgres.DefaultWriteBudget().AcquireTimeout}
+	db := postgres.Operation{
+		Pool:           pool,
+		CommitReserve:  commitReserve,
+		AcquireTimeout: postgres.DefaultWriteBudget().AcquireTimeout,
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		outcome := "transport"
-		defer func() {
-			label := attribute.String("webhook.outcome", outcome)
-			trace.SpanFromContext(ctx).SetAttributes(label)
-			if counter, err := receipts(); err == nil {
-				counter.Add(ctx, 1, metric.WithAttributes(label))
-			}
-		}()
+		defer func() { observeReceipt(ctx, outcome) }()
+
 		body, ok := web.ReadJSONBody(w, r, maxBytes)
 		if !ok {
 			return
 		}
 		n := verify(r.Header, body)
-		if n.SourceID == "" || n.EventID == "" || n.Type == "" || (n.Status != Supported && n.Status != Unsubscribed && n.Status != Incompatible) {
+		if !n.validEnvelope() {
 			outcome = "invalid"
 			web.Problem(w, http.StatusBadRequest)
 			return
@@ -81,15 +93,15 @@ func New[T any](ctx context.Context, pool *pgxpool.Pool, maxBytes int64, commitR
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if n.Version < 1 || n.OccurredAt.IsZero() {
+		if n.Status == Incompatible || n.Version < 1 || n.OccurredAt.IsZero() {
 			n.Status = Incompatible
-		}
-		if n.Status == Incompatible {
 			n.Version = 0
 		}
+
 		fingerprint := sha256.Sum256(body)
+		incoming := delivery[T]{Notice: n, hash: fingerprint[:], equivalent: equivalent}
 		result, err := db.Write(ctx, nil, func(ctx context.Context, tx pgx.Tx) (string, bool, error) {
-			return register(ctx, tx, client, n, fingerprint[:], equivalent)
+			return incoming.register(ctx, tx, client)
 		})
 		switch {
 		case errors.Is(err, postgres.ErrCommitUnknown):

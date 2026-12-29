@@ -11,80 +11,79 @@ import (
 	"github.com/riverqueue/river"
 )
 
-func register[T any](ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], n Notice[T], hash []byte, equivalent func(a, b T) bool) (string, bool, error) {
+type delivery[T any] struct {
+	Notice[T]
+	hash       []byte
+	equivalent func(a, b T) bool
+}
+
+func (d *delivery[T]) register(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx]) (outcome string, shouldCommit bool, err error) {
 	var projection []byte
-	if n.Status == Supported {
-		encoded, err := json.Marshal(n.Projection)
+	if d.Status == Supported {
+		projection, err = json.Marshal(d.Projection)
 		if err != nil {
 			return "", false, err
 		}
-		projection = encoded
 		id := uuid.NewV7().String()
 		tag, err := tx.Exec(ctx, `INSERT INTO app.webhook_events
             (id,source_id,provider_event_id,event_type,body_hash,occurred_at,projection_version,projection)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (source_id,provider_event_id) DO NOTHING`,
-			id, n.SourceID, n.EventID, n.Type, hash, n.OccurredAt, n.Version, projection)
+			id, d.SourceID, d.EventID, d.Type, d.hash, d.OccurredAt, d.Version, projection)
 		if err != nil {
 			return "", false, err
 		}
 		if tag.RowsAffected() == 1 {
-			return "accepted", true, enqueueTx(ctx, tx, client, id)
+			if err := enqueueTx(ctx, tx, client, id); err != nil {
+				return "", false, err
+			}
+			return "accepted", true, nil
 		}
 	}
 
 	var id, eventType string
 	var prior evidence
-	err := tx.QueryRow(ctx, `SELECT id,event_type,body_hash,projection_version,projection FROM app.webhook_events
-        WHERE source_id=$1 AND provider_event_id=$2 FOR UPDATE`, n.SourceID, n.EventID).
+	err = tx.QueryRow(ctx, `SELECT id,event_type,body_hash,projection_version,projection FROM app.webhook_events
+        WHERE source_id=$1 AND provider_event_id=$2 FOR UPDATE`, d.SourceID, d.EventID).
 		Scan(&id, &eventType, &prior.hash, &prior.version, &prior.projection)
-	if errors.Is(err, pgx.ErrNoRows) && n.Status != Supported {
-		return "ignored", false, nil
+	if errors.Is(err, pgx.ErrNoRows) && d.Status == Incompatible {
+		return "incompatible", false, nil
 	}
 	if err != nil {
 		return "", false, err
 	}
 	reason := "type_changed"
-	if eventType == n.Type {
-		if n.Status == Incompatible {
+	if eventType == d.Type {
+		if d.Status == Incompatible {
 			return "incompatible", false, nil
 		}
-		if matches(prior, n, hash, equivalent) {
+		if d.matches(prior) {
 			return "duplicate", false, nil
 		}
 		reason = "projection_changed"
 	}
 
-	rows, err := tx.Query(ctx, `SELECT body_hash,coalesce(projection_version,0),projection
-        FROM app.webhook_conflicts WHERE receipt_id=$1 AND event_type=$2`, id, n.Type)
+	known, err := d.knownConflict(ctx, tx, id)
 	if err != nil {
 		return "", false, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var c evidence
-		if err := rows.Scan(&c.hash, &c.version, &c.projection); err != nil {
-			return "", false, err
-		}
-		if matches(c, n, hash, equivalent) {
-			return "conflict_repeat", false, nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", false, err
+	if known {
+		return "conflict_repeat", false, nil
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO app.webhook_conflicts
         (id,receipt_id,reason,event_type,body_hash,projection_version,projection)
         VALUES ($1,$2,$3,$4,$5,nullif($6::bigint,0),$7)`,
-		uuid.NewV7().String(), id, reason, n.Type, hash, n.Version, projection)
+		uuid.NewV7().String(), id, reason, d.Type, d.hash, d.Version, projection)
 	if err != nil {
 		return "", false, err
 	}
 	if tag.RowsAffected() != 1 {
 		return "", false, ErrAttempt
 	}
-	_, err = tx.Exec(ctx, `UPDATE app.webhook_events SET state='blocked', blocked_reason='conflict'
-        WHERE id=$1 AND state='pending'`, id)
-	return "conflict", true, err
+	if _, err := tx.Exec(ctx, `UPDATE app.webhook_events SET state='blocked', blocked_reason='conflict'
+        WHERE id=$1 AND state='pending'`, id); err != nil {
+		return "", false, err
+	}
+	return "conflict", true, nil
 }
 
 func enqueueTx(ctx context.Context, tx pgx.Tx, client *river.Client[pgx.Tx], id string) error {
@@ -109,11 +108,32 @@ type evidence struct {
 	projection []byte
 }
 
-func matches[T any](previous evidence, n Notice[T], hash []byte, equivalent func(a, b T) bool) bool {
-	if bytes.Equal(previous.hash, hash) {
+func (d *delivery[T]) matches(previous evidence) bool {
+	if bytes.Equal(previous.hash, d.hash) {
 		return true
 	}
+	if d.Status != Supported || previous.version != d.Version {
+		return false
+	}
 	var stored T
-	return previous.version == n.Version && n.Status == Supported &&
-		json.Unmarshal(previous.projection, &stored) == nil && equivalent(stored, n.Projection)
+	return json.Unmarshal(previous.projection, &stored) == nil && d.equivalent(stored, d.Projection)
+}
+
+func (d *delivery[T]) knownConflict(ctx context.Context, tx pgx.Tx, receiptID string) (bool, error) {
+	rows, err := tx.Query(ctx, `SELECT body_hash,coalesce(projection_version,0),projection
+        FROM app.webhook_conflicts WHERE receipt_id=$1 AND event_type=$2`, receiptID, d.Type)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var conflict evidence
+		if err := rows.Scan(&conflict.hash, &conflict.version, &conflict.projection); err != nil {
+			return false, err
+		}
+		if d.matches(conflict) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
