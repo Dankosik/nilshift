@@ -121,7 +121,7 @@ func (s *Subscriber) consume(parent context.Context, msg js.Msg, d Delivery, att
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), HandlerBudget)
 	defer cancel()
 	retry := attempt > 1
-	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{Scope: "messaging", Name: "inbox.receive", Parent: msg.Headers().Get("traceparent"), Retry: retry})
+	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{Scope: "messaging", Name: "inbox.receive", Parent: msg.Headers().Get("traceparent"), LinkParent: retry})
 	defer span.End()
 	log := deliveryLogger(d).With(slog.Uint64("attempt", attempt))
 	defer func() {

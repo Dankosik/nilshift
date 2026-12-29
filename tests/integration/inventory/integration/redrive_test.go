@@ -22,7 +22,7 @@ import (
 
 func TestRedriveVerifiesExistingEffect(t *testing.T) {
 	cluster := pgtest.Start(t)
-	cluster.Provision(t, "../events", "inventory", "app,worker")
+	cluster.Provision(t, "../events")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	check := func(err error) {

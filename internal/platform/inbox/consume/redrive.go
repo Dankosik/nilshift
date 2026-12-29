@@ -44,7 +44,7 @@ func RedriveTx(ctx context.Context, tx pgx.Tx, quarantineID uuid.UUID, apply Han
 }
 
 func traceRedrive(ctx context.Context, work func(context.Context) error) error {
-	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{Scope: "messaging", Name: "inbox.redrive", Retry: true})
+	ctx, span := correlation.StartAttempt(ctx, correlation.Attempt{Scope: "messaging", Name: "inbox.redrive"})
 	failed := true
 	defer func() {
 		if failed {
