@@ -44,11 +44,38 @@ func TestPaymentDecisions(t *testing.T) {
 			_, err := migrate.Run(ctx, opts)
 			check(t, err)
 			db := connectAdmin(t, ctx, cluster.AdminDSN("payments"))
+			_, err = db.Exec(ctx, `ALTER TABLE app.payments ADD CONSTRAINT decision_clock
+				CHECK (finalized_at IS NULL OR finalized_at >= statement_timestamp())`)
+			check(t, err)
 			cfg := cluster.Config("payments_worker")
 			cfg.LockTimeoutMillis, cfg.StatementTimeoutMillis = 3000, 4000
 			pool := openWorkerPool(t, "payments", cfg)
 			t.Run("missing_recorder", func(t *testing.T) {
 				assertIncompleteSettlement(t, db, pool, nil, jobs.ErrRegistry)
+			})
+			t.Run("dispute_during_targeted_claim", func(t *testing.T) {
+				id, _ := seedDispatched(t, db)
+				tx, err := pool.Begin(ctx)
+				check(t, err)
+				defer func() { _ = postgres.Rollback(ctx, tx) }()
+				_, err = payworker.ApplyInquiryTx(ctx, tx, id, payworker.ChargeResult{Status: payworker.StatusConflict, ProviderName: "stub"}, onSettled)
+				check(t, err)
+				target := &river.Job[payenqueue.ReconcileArgs]{Args: payenqueue.ReconcileArgs{PaymentID: id}}
+				done, wait, stop := startBackground(t, ctx, func(ctx context.Context) error {
+					return payworker.Reconcile(ctx, pool, target, onSettled, func(context.Context, payworker.Inquiry) (payworker.Observation[string], bool, error) {
+						return payworker.Observation[string]{}, false, errors.New("unexpected inquiry")
+					}, func(context.Context, pgx.Tx, string) error { return errors.New("unexpected proof") })
+				})
+				defer func() { _ = stop() }()
+				awaitSQLOrDone(t, ctx, db, done, wait, 2*time.Second, 10*time.Millisecond,
+					"SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1::int=ANY(pg_blocking_pids(pid)))", tx.Conn().PgConn().PID())
+				check(t, tx.Commit(ctx))
+				check(t, wait())
+				var inquiries int
+				check(t, db.QueryRow(ctx, "SELECT inquiry_count FROM app.payments WHERE payment_id=$1", id).Scan(&inquiries))
+				if inquiries != 1 {
+					t.Fatalf("disputed payment received %d inquiries, want only the original", inquiries)
+				}
 			})
 			if mode == "events" {
 				t.Run("without_publication", func(t *testing.T) {
@@ -107,6 +134,7 @@ func TestPaymentDecisions(t *testing.T) {
 				var settled bool
 				check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.dispatch_count=1 AND p.inquiry_count=1
 					AND j.state='scheduled' AND p.outcome_event_id=f.event_id
+					AND p.finalized_at>=p.created_at AND f.decided_at=p.finalized_at
 					AND (SELECT count(*) FROM app.river_job WHERE kind='publish_event' AND args->>'event_id'=f.event_id::text)=$2
 					FROM app.payments p JOIN app.payment_facts f USING(payment_id)
 					JOIN app.river_job j ON j.id=p.river_job_id WHERE p.payment_id=$1`, id, wantPublications).Scan(&settled))
@@ -234,6 +262,18 @@ func raceDecisions(t *testing.T, db *pgx.Conn, pool *pgxpool.Pool, id string, jo
 	check(t, runErr())
 	if second.Kind != payworker.DecisionAlreadyApplied || second.EventID != decision.EventID {
 		t.Fatalf("second decision = %+v, want original event %s", second, decision.EventID)
+	}
+	for _, missing := range []payworker.ChargeResult{{Status: payworker.StatusInsufficient}, {Status: payworker.StatusSucceeded}} {
+		check(t, postgres.Transact(ctx, pool, func(tx pgx.Tx) error {
+			late, err := payworker.ApplyProviderResultForJobTx(ctx, tx, id, missing, onSettled, jobID, payworker.InquiryAttempt)
+			if err != nil {
+				return err
+			}
+			if late.Kind != payworker.DecisionStale || late.EventID != decision.EventID {
+				t.Errorf("inconclusive reply after settlement = %+v, want stale with original event", late)
+			}
+			return late.JobResult()
+		}))
 	}
 	var once bool
 	check(t, db.QueryRow(ctx, `SELECT p.status='succeeded' AND p.outcome_event_id=$2 AND p.river_job_id=$3 AND p.inquiry_count=$6

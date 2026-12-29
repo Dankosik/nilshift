@@ -192,6 +192,9 @@ func RunWithPool(ctx context.Context, pool *pgxpool.Pool, assemble Assemble) err
 	if pool == nil || assemble == nil {
 		return configerr.ErrAssembly
 	}
+	if ctx.Value(startupDeadline{}) == nil {
+		ctx = WithStartupBudget(ctx, StartupTimeout)
+	}
 	return runProcess(ctx, Options{}, pool, func(context.Context, *proc.Scope) (Assemble, error) {
 		return assemble, nil
 	})
@@ -242,19 +245,35 @@ func runProcess(ctx context.Context, opts Options, borrowed *pgxpool.Pool, prepa
 	}
 	stop := context.AfterFunc(ctx, resources.Stop)
 	defer stop()
-	return run(ctx, func() {
+	err = run(ctx, func() {
 		starting = false
 		cancel()
 		if borrowed == nil {
 			service.LogRuntime(ctx, "worker")
 		}
 	})
+	if starting {
+		if borrowed == nil && ctx.Err() == nil && startup.Err() == context.DeadlineExceeded {
+			return errors.Join(ErrStartupTimeout, err)
+		}
+		return proc.CheckStartup(startup, err)
+	}
+	return err
 }
 
 func classifyStartupError(parent, startup context.Context, err error) error {
 	timedOut := startup.Err() == context.DeadlineExceeded
 	if parent.Err() != nil {
 		return proc.CheckStartup(parent, err)
+	}
+	if _, joined := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); joined {
+		if timedOut {
+			return errors.Join(err, ErrStartupTimeout)
+		}
+		return err
 	}
 	if timedOut && errors.Is(err, context.DeadlineExceeded) {
 		return ErrStartupTimeout

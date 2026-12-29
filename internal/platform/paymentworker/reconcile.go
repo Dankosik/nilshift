@@ -11,6 +11,7 @@ import (
 	"example.com/backend/internal/platform/jobs"
 	payenqueue "example.com/backend/internal/platform/paymentjob"
 	"example.com/backend/internal/platform/paymentstate"
+	"example.com/backend/internal/platform/postgres"
 	"example.com/backend/internal/platform/service/strict"
 )
 
@@ -65,7 +66,13 @@ func reconcilePayment[T any](ctx context.Context, s settlement, job *river.Job[p
 
 func (s settlement) beginReviewInquiry(ctx context.Context, args payenqueue.ReconcileArgs) (Inquiry, error) {
 	var payment Inquiry
-	err := s.pool.QueryRow(ctx, `UPDATE app.payments p
+	err := postgres.Transact(ctx, s.pool, func(tx pgx.Tx) error {
+		if args.PaymentID != "" {
+			if err := tx.QueryRow(ctx, paymentstate.LockForReconciliationSQL, args.PaymentID).Scan(); err != nil {
+				return err
+			}
+		}
+		return tx.QueryRow(ctx, `UPDATE app.payments p
 		SET last_error_code = '`+paymentstate.ReviewCode+`', inquiry_count = inquiry_count + 1
 		WHERE `+paymentstate.ReconcilableStatusSQL+`
 		AND `+paymentstate.NoDisputeSQL+`
@@ -77,6 +84,7 @@ func (s settlement) beginReviewInquiry(ctx context.Context, args payenqueue.Reco
 			ORDER BY p.created_at, p.payment_id LIMIT 1 FOR UPDATE SKIP LOCKED
 		))
 		RETURNING payment_id::text, amount_minor, currency`, nullableText(args.PaymentID), args.OverdueOnly).
-		Scan(&payment.PaymentID, &payment.AmountMinor, &payment.Currency)
+			Scan(&payment.PaymentID, &payment.AmountMinor, &payment.Currency)
+	})
 	return payment, err
 }

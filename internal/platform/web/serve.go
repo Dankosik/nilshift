@@ -18,8 +18,8 @@ import (
 
 var (
 	ErrConfig       = configerr.New("http")
-	ErrListen       = errors.New("listen_failed")
-	ErrServe        = errors.New("serve_failed")
+	ErrListen       = service.ErrListen
+	ErrServe        = service.ErrServe
 	ErrDrainTimeout = errors.New("http_drain_timeout")
 )
 

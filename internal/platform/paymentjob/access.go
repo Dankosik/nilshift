@@ -25,7 +25,7 @@ const paymentSchemaSQL = `WITH required(rel, col, kind) AS (VALUES
 		('app.payments'::regclass, 'created_at', 'timestamptz'::regtype),
 		('app.payments'::regclass, 'finalized_at', 'timestamptz'::regtype)
 	)
-	SELECT count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
+	SELECT ` + paymentstate.InitialPaymentDefaultsSQL + ` AND count(*) = (SELECT count(*) FROM required) FROM pg_catalog.pg_attribute
 		WHERE NOT attisdropped AND (
 			(attrelid = 'app.payments'::regclass AND attname IN ('payment_token','last_error_code','finalized_at'))
 			OR EXISTS (

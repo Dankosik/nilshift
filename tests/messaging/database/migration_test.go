@@ -568,8 +568,8 @@ func TestLocalMailPrivilegesUpgrade(t *testing.T) {
 	for _, tc := range []struct {
 		owner, base, wantUpgrade string
 	}{
-		{"booking", "booking/schema", "applied=2"},
-		{"invitations", "invitations", "applied=3"},
+		{"booking", "booking/schema", "applied=3"},
+		{"invitations", "invitations", "applied=4"},
 	} {
 		owner := tc.owner
 		t.Run(owner, func(t *testing.T) {

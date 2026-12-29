@@ -44,7 +44,7 @@ func TestPruneReasonAndRedactedExecution(t *testing.T) {
 		t.Fatalf("execute returned %d, want 1", code)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "reason=job_prune_invalid") || strings.Contains(out, canary) {
+	if !strings.Contains(out, "reason=job_prune_invalid") || !strings.Contains(out, "cause=unreadable") || strings.Contains(out, canary) {
 		t.Fatalf("unexpected execute log: %q", out)
 	}
 }

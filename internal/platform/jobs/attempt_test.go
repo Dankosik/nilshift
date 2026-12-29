@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +172,22 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 		}
 	})
 
+	t.Run("last_attempt_commit_unknown", func(t *testing.T) {
+		logs := oteltest.CaptureLogs(t)
+		oteltest.RecordMetrics(t)
+		spans := oteltest.RecordSpans(t)
+		row := *job
+		row.Attempt = row.MaxAttempts
+		err := mw.Work(t.Context(), &row, func(context.Context) error { return postgres.ErrCommitUnknown })
+		if err == nil || err.Error() != "job_commit_unknown" || !strings.Contains(logs.String(), `"exhausted":true`) {
+			t.Fatalf("unknown commit on last attempt: %v, %s", err, logs.String())
+		}
+		attrs := attribute.NewSet(spans.Ended()[0].Attributes()...)
+		if got, _ := attrs.Value("job.exhausted"); got != attribute.BoolValue(true) {
+			t.Fatalf("exhausted = %v", got)
+		}
+	})
+
 	t.Run("error_classification", func(t *testing.T) {
 		oteltest.CaptureLogs(t)
 		oteltest.RecordMetrics(t)
@@ -196,6 +213,13 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 			{"pg_unavailable", t.Context(), &pgconn.PgError{Code: pgerrcode.TooManyConnections}, "job_db_unavailable", "failed", otelcodes.Error},
 			{"raw_secret", t.Context(), errors.New("raw " + secret), "job_failed", "failed", otelcodes.Error},
 			{"context_canceled", canceled, fmt.Errorf("wait: %w", context.Canceled), "context canceled", "interrupted", otelcodes.Unset},
+			{"joined_stop", canceled, errors.Join(canceled.Err(), nil), "context canceled", "interrupted", otelcodes.Unset},
+			{"parallel_stop", canceled, fmt.Errorf("workers: %w", errors.Join(canceled.Err(), canceled.Err())), "context canceled", "interrupted", otelcodes.Unset},
+			{"joined_snooze", t.Context(), errors.Join(river.JobSnooze(time.Minute), nil), "job_snoozed", "snoozed", otelcodes.Unset},
+			{"snooze_commit_unknown", t.Context(), errors.Join(river.JobSnooze(time.Minute), postgres.ErrCommitUnknown), "job_commit_unknown", "failed", otelcodes.Error},
+			{"snooze_cleanup_failure", t.Context(), errors.Join(river.JobSnooze(time.Minute), errors.New(secret)), "job_failed", "failed", otelcodes.Error},
+			{"work_budget", t.Context(), context.DeadlineExceeded, "job_failed", "failed", otelcodes.Error},
+			{"non_database_eof", t.Context(), io.EOF, "job_failed", "failed", otelcodes.Error},
 			{"aborted_before_commit", canceled, postgres.Commit(canceled, nil), "context canceled", "interrupted", otelcodes.Unset},
 			{"remote_before_commit", remoteCtx, postgres.Commit(remoteCtx, nil), "job_cancelled_remotely", "cancelled", otelcodes.Unset},
 			{"aborted_with_cleanup_failure", canceled, errors.Join(postgres.Commit(canceled, nil), errors.New(secret)), "job_failed", "failed", otelcodes.Error},
@@ -242,6 +266,12 @@ func TestAttemptMiddlewareOutcomesAndRedaction(t *testing.T) {
 				}
 				if strings.Contains(got.Error(), secret) {
 					t.Fatalf("secret leaked in error %q", got.Error())
+				}
+				if tc.wantOutcome == "snoozed" {
+					if s, ok := errors.AsType[*river.JobSnoozeError](got); !ok || s.Duration != time.Minute {
+						t.Fatalf("snooze with successful cleanup returned %v", got)
+					}
+					return
 				}
 				if tc.wantOutcome == "cancelled" {
 					c, ok := errors.AsType[*river.JobCancelError](got)
