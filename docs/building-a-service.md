@@ -239,7 +239,7 @@ For lag-tolerant public projections ([ADR 008](decisions/008-cache.md)) follow t
 2. **Authorize.** Authorize before decoding protected input and lookup rights before invoking the view. The view checks delivery per reader even for absence or authorized source reads. Allow unconditional delivery only for permanently public data.
 3. **Size.** Assume cold caches across overlapping replicas. Where possible keep pool loads below display slots below HTTP concurrency. Reserve separately for per-reader checks, writes, direct reads and readiness. One connection or HTTP slot leaves no reserve. Limits bound occupancy without guaranteeing admission or preventing locks.
 4. **Share.** Create one source per pool at startup. Per-view sources multiply projection allowances. Even with a reserve, allow at least one load and bound participants per view. Readers leave independently. Each replica coalesces locally and awaits unfinished work on shutdown.
-5. **Cache.** Attach Valkey once with standard timeouts and only `GET` and `SET` in the display namespace. Leave time after lookup for fallback reads. Fill within remaining time. Budget final authorization and response separately. Expire after positive whole milliseconds. Writes leave copies intact and late fills can follow commits.
+5. **Cache.** Disable raw Redis driver logs at process startup or install a redacting logger for all Redis clients in the process. Attach Valkey once with standard timeouts and only `GET` and `SET` in the display namespace. Leave time after lookup for fallback reads. Fill within remaining time. Budget final authorization and response separately. Expire after positive whole milliseconds. Writes leave copies intact and late fills can follow commits.
 
 ### Choose what to limit
 
