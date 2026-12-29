@@ -96,11 +96,13 @@ type Options struct {
 	StartupTimeout time.Duration
 }
 
-type ProtectedMount func(
-	startup context.Context,
-	mux *http.ServeMux,
-	life *proc.Scope,
-) (middleware func(http.Handler) http.Handler, trustReady func(context.Context) bool, err error)
+type Protected struct {
+	Mux        *http.ServeMux
+	Middleware func(http.Handler) http.Handler
+	TrustReady func(context.Context) bool
+}
+
+type ProtectedMount func(startup context.Context, life *proc.Scope) (Protected, error)
 
 func RunProtectedHTTPS(ctx context.Context, opts Options, mount ProtectedMount) error {
 	if mount == nil {
@@ -111,12 +113,14 @@ func RunProtectedHTTPS(ctx context.Context, opts Options, mount ProtectedMount) 
 		return err
 	}
 	build := func(startup context.Context, life *proc.Scope) (*web.Server, error) {
-		mux := http.NewServeMux()
-		middleware, trustReady, err := mount(startup, mux, life)
+		api, err := mount(startup, life)
 		if err != nil {
 			return nil, err
 		}
-		return web.NewWithAuth(startup, opts.Server, mux, middleware, trustReady, secure)
+		if api.Mux == nil {
+			return nil, configerr.ErrAssembly
+		}
+		return web.NewWithAuth(startup, opts.Server, api.Mux, api.Middleware, api.TrustReady, secure)
 	}
 	return run(ctx, opts.ServiceName, opts.StartupTimeout, opts.Telemetry, build)
 }

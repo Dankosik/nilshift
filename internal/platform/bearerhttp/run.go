@@ -2,7 +2,6 @@ package bearerhttp
 
 import (
 	"context"
-	"net/http"
 	"time"
 
 	"example.com/backend/internal/platform/identity/bearer"
@@ -47,18 +46,19 @@ func Run(ctx context.Context, name string, startup time.Duration, c Config, moun
 	}
 	return managedhttp.RunProtectedHTTPS(ctx, managedhttp.Options{
 		ServiceName: name, StartupTimeout: startup, Server: c.Server, TLS: c.TLS, Telemetry: c.Telemetry,
-	}, func(start context.Context, mux *http.ServeMux, life *proc.Scope) (func(http.Handler) http.Handler, func(context.Context) bool, error) {
+	}, func(start context.Context, life *proc.Scope) (managedhttp.Protected, error) {
 		auth, err := trustassembly.AttachBearer(life, c.Identity, "")
 		if err != nil {
-			return nil, nil, err
+			return managedhttp.Protected{}, err
 		}
 		routes, err := mount(start, life, auth.Trust)
 		if err != nil {
-			return nil, nil, err
+			return managedhttp.Protected{}, err
 		}
-		if err := identity.Protect(mux, routes...); err != nil {
-			return nil, nil, err
+		mux, err := identity.Protect(routes...)
+		if err != nil {
+			return managedhttp.Protected{}, err
 		}
-		return auth.Middleware, auth.Ready, nil
+		return managedhttp.Protected{Mux: mux, Middleware: auth.Middleware, TrustReady: auth.Ready}, nil
 	})
 }
