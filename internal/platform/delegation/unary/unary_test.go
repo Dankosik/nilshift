@@ -301,6 +301,7 @@ func TestPortalCommand(t *testing.T) {
 	}.Policy("create")
 	type input struct{ Name string }
 	create := func(ctx context.Context, scopes []string, _ string, body input) (*health.HealthCheckResponse, error) {
+		defer clear(scopes)
 		if body.Name == "" {
 			return nil, web.StatusError(http.StatusBadRequest)
 		}

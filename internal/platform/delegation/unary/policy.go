@@ -21,6 +21,6 @@ type Rejections struct {
 func (rejections Rejections) Policy(scopes ...string) *web.ActorPolicy[[]string] {
 	required := slices.Clone(scopes)
 	return identity.ActorPolicy(required, func(context.Context, identity.Access) ([]string, error) {
-		return required, nil
+		return slices.Clone(required), nil
 	}, rejections.problem)
 }

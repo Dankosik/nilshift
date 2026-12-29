@@ -195,6 +195,7 @@ func TestProtectCheckClonesScopesAndPassesBindingError(t *testing.T) {
 	mux := http.NewServeMux()
 	err := web.Protect(mux, func(_ context.Context, required []string) error {
 		checked = slices.Clone(required)
+		clear(required)
 		return checkErr
 	}, web.Routes{
 		Register: func(register web.RegisterRoute, bindingError web.BindingErrorHandler) {
@@ -232,7 +233,7 @@ func TestProtectCheckClonesScopesAndPassesBindingError(t *testing.T) {
 
 	ok := httptest.NewRecorder()
 	mux.ServeHTTP(ok, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/orders", nil))
-	if ok.Code != http.StatusCreated || policyCalls != 2 {
-		t.Fatalf("allowed = %d calls=%d", ok.Code, policyCalls)
+	if ok.Code != http.StatusCreated || policyCalls != 2 || !slices.Equal(checked, []string{"orders.read", "orders.write"}) {
+		t.Fatalf("allowed = %d calls=%d scopes=%v", ok.Code, policyCalls, checked)
 	}
 }
