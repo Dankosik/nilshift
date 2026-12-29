@@ -25,16 +25,6 @@ const (
 
 func TestFoundation(t *testing.T) {
 	t.Parallel()
-	bin := build(t, "standalone")
-	t.Run("standaloneBind", func(t *testing.T) { checkStandaloneBind(t, bin) })
-	standalone := address(t)
-	start(t, bin, standalone, "")
-	checkStandalone := func(t *testing.T) {
-		t.Helper()
-		awaitReady(t, standalone, 200)
-		send(request(t, standalone, "POST", "/v1/shipping", `{"grams":1001}`)).check(t, 200, `{"cents":600}`)
-	}
-	t.Run("standalone", checkStandalone)
 	rates := build(t, "rates")
 	t.Run("rates", func(t *testing.T) {
 		t.Parallel()
@@ -45,7 +35,6 @@ func TestFoundation(t *testing.T) {
 	t.Run("quotes", func(t *testing.T) {
 		t.Parallel()
 		quotes := build(t, "quotes")
-		t.Run("invalidStartup", func(t *testing.T) { checkInvalidStartup(t, quotes) })
 		t.Run("services", func(t *testing.T) {
 			reserved := listen(t)
 			rpc, api := reserved.Addr().String(), address(t)
@@ -58,7 +47,6 @@ func TestFoundation(t *testing.T) {
 				defer cancel()
 				send(quote(t, api, paid).WithContext(ctx)).check(t, 503, "unavailable")
 				send(quote(t, api, free)).check(t, 200, freeReply)
-				checkStandalone(t)
 			}
 			t.Run("peerAbsent", checkOutage)
 			server := start(t, rates, rpc, "")

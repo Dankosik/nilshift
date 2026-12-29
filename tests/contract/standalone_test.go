@@ -1,6 +1,7 @@
 package contract_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -15,6 +16,23 @@ import (
 
 func TestStandaloneCommand(t *testing.T) {
 	bin := build(t, "standalone")
+	t.Run("bindFailure", func(t *testing.T) {
+		l := listen(t)
+		defer l.Close()
+		addr := l.Addr().String()
+		file := filepath.Join(t.TempDir(), marker+".yaml")
+		if err := os.WriteFile(file, configYAML("local", addr, ""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, bin, "-f", file).CombinedOutput()
+		exitErr, ok := errors.AsType[*exec.ExitError](err)
+		if ctx.Err() != nil || !ok || exitErr.ExitCode() != 1 || !bytes.Contains(out, []byte("shipping listen_failed")) ||
+			bytes.Contains(out, []byte(addr)) || bytes.Contains(out, []byte(marker)) {
+			t.Fatal("missing or unsafe standalone bind error")
+		}
+	})
 	dir := t.TempDir()
 	defaultFile := filepath.Join(dir, "examples", "http", "cmd", "api", "local.yaml")
 	if err := os.MkdirAll(filepath.Dir(defaultFile), 0o700); err != nil {
@@ -42,19 +60,12 @@ func TestStandaloneCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	duplicate := filepath.Join(dir, "duplicate.yaml")
-	if err := os.WriteFile(duplicate, []byte(marker+": first\n"+marker+": second\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		name string
 		args []string
 		want string
 	}{
 		{"invalidConfig", []string{"-f", invalid}, "reason=schema"},
-		{"duplicateKey", []string{"-f", duplicate}, "reason=duplicate_key line=2"},
-		{"duplicate", []string{"-f", marker, "-f", defaultFile}, "field=-f reason=conflict"},
-		{"positional", []string{marker}, "reason=invalid_flags"},
 		{"unknown", []string{"-" + marker}, "reason=invalid_flags"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

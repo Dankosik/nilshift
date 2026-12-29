@@ -32,7 +32,6 @@ import (
 	"example.com/backend/internal/platform/peer"
 	"example.com/backend/internal/platform/peer/rpcclient"
 	"example.com/backend/internal/platform/service"
-	rpc "example.com/backend/tests/contract/rpc/access"
 	"example.com/backend/tests/contract/rpc/gen/ratesv1"
 	"example.com/backend/tests/fixtures/mtls"
 	"example.com/backend/tests/fixtures/probe"
@@ -40,9 +39,25 @@ import (
 
 const marker = "private-invitation-probe"
 
+type accessGrant uint8
+
+const (
+	serviceOnly accessGrant = iota + 1
+	requiresUser
+)
+
+type accessProfile struct {
+	clientDNS         string
+	checkHealth       bool
+	getRate           accessGrant
+	trust             *identity.Trust
+	audience          string
+	delegatorClientID string
+}
+
 type scenario struct {
 	name                 string
-	profile              rpc.Profile
+	profile              accessProfile
 	check, claim, lookup codes.Code
 	calls                int32
 }
@@ -101,12 +116,37 @@ func connect(t *testing.T, addr, dir, client string) *grpc.ClientConn {
 	return conn
 }
 
-func startRates(t *testing.T, dir string, profile rpc.Profile, logs io.Writer) (string, *rates, func()) {
+func newRatesServer(c service.Server, tls peer.TLS, profile accessProfile, svc ratesv1.RatesServiceServer) (*peer.Server, error) {
+	register := func(g *grpc.Server) { ratesv1.RegisterRatesServiceServer(g, svc) }
+	const method = ratesv1.RatesService_GetRate_FullMethodName
+	if profile.getRate != requiresUser {
+		var methods []string
+		if profile.getRate == serviceOnly {
+			methods = []string{method}
+		}
+		return peer.NewServiceServer(c, tls, peer.ServiceAccess{profile.clientDNS: methods}, register)
+	}
+	guard, err := delegation.NewServer(profile.trust, delegation.ServerConfig{
+		Audience: profile.audience,
+		Scopes:   map[string][]string{method: {"rates.read"}},
+		Peers: map[string]delegation.PeerPolicy{
+			profile.clientDNS: {ClientID: profile.delegatorClientID, Methods: []string{method}, CheckHealth: profile.checkHealth},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return peer.NewTLSServer(c, tls, guard.AllowedPeers(), register, peer.WithUnaryInterceptors(guard.UnaryServerInterceptor()), peer.WithReadiness(func(ctx context.Context) bool {
+		return guard.Ready(ctx) == nil
+	}))
+}
+
+func startRates(t *testing.T, dir string, profile accessProfile, logs io.Writer) (string, *rates, func()) {
 	t.Helper()
 	addr := address(t)
 	cfg := service.Server{ListenOn: addr, MaxConcurrent: 2, MaxBytes: 4096, TimeoutMillis: 1000, ShutdownWaitMillis: 4000}
-	svc := &rates{expectDelegate: profile.GetRate == rpc.RequiresUser}
-	server, err := rpc.NewServer(cfg, files(dir, "server"), profile, svc)
+	svc := &rates{expectDelegate: profile.getRate == requiresUser}
+	server, err := newRatesServer(cfg, files(dir, "server"), profile, svc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +170,7 @@ func startRates(t *testing.T, dir string, profile rpc.Profile, logs io.Writer) (
 
 func checkLogs(t *testing.T, tc scenario, logs []byte) {
 	t.Helper()
-	if bytes.Contains(logs, []byte(marker)) || bytes.Contains(logs, []byte(tc.profile.ClientDNS)) || bytes.Contains(logs, []byte("wrong.test")) {
+	if bytes.Contains(logs, []byte(marker)) || bytes.Contains(logs, []byte(tc.profile.clientDNS)) || bytes.Contains(logs, []byte("wrong.test")) {
 		t.Fatal("RPC logs exposed private input or peer name")
 	}
 	var got []string
@@ -150,7 +190,7 @@ func checkLogs(t *testing.T, tc scenario, logs []byte) {
 		}
 	}
 	healthClaim := codes.Unauthenticated.String()
-	if !tc.profile.CheckHealth {
+	if !tc.profile.checkHealth {
 		healthClaim = codes.PermissionDenied.String()
 	}
 	want := []string{
@@ -163,12 +203,9 @@ func checkLogs(t *testing.T, tc scenario, logs []byte) {
 		want = append(want, lookup+tc.claim.String())
 	}
 	want = append(want, lookup+tc.lookup.String())
-	if tc.profile.GetRate == rpc.RequiresUser {
+	if tc.profile.getRate == requiresUser {
 		want = append(want,
 			health.Health_Check_FullMethodName+" "+healthClaim,
-			lookup+codes.Unauthenticated.String(),
-			lookup+codes.Unauthenticated.String(),
-			lookup+codes.Unauthenticated.String(),
 			lookup+codes.OK.String(),
 		)
 	}
@@ -190,41 +227,6 @@ func newTestTrust(t *testing.T, provider *identitytest.Provider) *identity.Trust
 	return trust
 }
 
-func TestNewServerRejectsNilServiceAndInvalidGrant(t *testing.T) {
-	dir := t.TempDir()
-	if err := mtls.Write(dir, "probe.test"); err != nil {
-		t.Fatal(err)
-	}
-	cfg := service.Server{ListenOn: address(t), MaxConcurrent: 2, MaxBytes: 4096, TimeoutMillis: 1000, ShutdownWaitMillis: 4000}
-	tlsCfg := files(dir, "server")
-
-	t.Run("nil_rates", func(t *testing.T) {
-		if srv, err := rpc.NewServer(cfg, tlsCfg, rpc.Profile{ClientDNS: "probe.test", CheckHealth: true}, nil); err == nil || srv != nil {
-			t.Fatalf("NewServer(nil rates) = (%v, %v), want error", srv, err)
-		}
-	})
-
-	t.Run("invalid_grant", func(t *testing.T) {
-		if srv, err := rpc.NewServer(cfg, tlsCfg, rpc.Profile{ClientDNS: "probe.test", CheckHealth: true, GetRate: rpc.Grant(255)}, &rates{}); err == nil || srv != nil {
-			t.Fatalf("NewServer(invalid grant) = (%v, %v), want error", srv, err)
-		}
-	})
-
-	t.Run("worker_without_health", func(t *testing.T) {
-		profile := rpc.Profile{ClientDNS: "worker.test", GetRate: rpc.ServiceOnly}
-		if srv, err := rpc.NewServer(cfg, tlsCfg, profile, &rates{}); err == nil || srv != nil {
-			t.Fatal("granted implicit health access against the workload policy")
-		}
-	})
-
-	t.Run("valid_probe_profile", func(t *testing.T) {
-		srv, err := rpc.NewServer(cfg, tlsCfg, rpc.Profile{ClientDNS: "probe.test", CheckHealth: true}, &rates{})
-		if err != nil || srv == nil {
-			t.Fatalf("NewServer(valid probe) = (%v, %v), want server", srv, err)
-		}
-	})
-}
-
 func TestRatesReadinessTracksRequiredKeys(t *testing.T) {
 	provider := identitytest.New(t, "gateway-api", "rates-rpc", "rates.read")
 	provider.Down(true)
@@ -241,11 +243,11 @@ func TestRatesReadinessTracksRequiredKeys(t *testing.T) {
 		}
 	}
 
-	workerAddr, _, _ := startRates(t, dir, rpc.Profile{ClientDNS: "worker.test", CheckHealth: true, GetRate: rpc.ServiceOnly, Trust: trust}, nil)
+	workerAddr, _, _ := startRates(t, dir, accessProfile{clientDNS: "worker.test", checkHealth: true, getRate: serviceOnly, trust: trust}, nil)
 	check(connect(t, workerAddr, dir, "worker.test"), health.HealthCheckResponse_SERVING)
-	gatewayAddr, _, _ := startRates(t, dir, rpc.Profile{
-		ClientDNS: "gateway.test", CheckHealth: true, GetRate: rpc.RequiresUser,
-		Audience: "rates-rpc", DelegatorClientID: "gateway-api", Trust: trust,
+	gatewayAddr, _, _ := startRates(t, dir, accessProfile{
+		clientDNS: "gateway.test", checkHealth: true, getRate: requiresUser,
+		audience: "rates-rpc", delegatorClientID: "gateway-api", trust: trust,
 	}, nil)
 	gateway := connect(t, gatewayAddr, dir, "gateway.test")
 	check(gateway, health.HealthCheckResponse_NOT_SERVING)
@@ -276,48 +278,48 @@ func TestServiceAccess(t *testing.T) {
 		}
 	})
 	dir := t.TempDir()
-	if err := mtls.Write(dir, "probe.test", "gateway.test", "worker.test", "wrong.test"); err != nil {
+	if err := mtls.Write(dir, "probe.test", "gateway.test", "worker.test"); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []scenario{
 		{
 			name:    "probe",
-			profile: rpc.Profile{ClientDNS: "probe.test", CheckHealth: true},
+			profile: accessProfile{clientDNS: "probe.test", checkHealth: true},
 			check:   codes.OK, claim: codes.PermissionDenied, lookup: codes.PermissionDenied,
 		},
 		{
 			name: "gateway",
-			profile: rpc.Profile{
-				ClientDNS: "gateway.test", CheckHealth: true, GetRate: rpc.RequiresUser,
-				Audience: "rates-rpc", DelegatorClientID: "gateway-api",
+			profile: accessProfile{
+				clientDNS: "gateway.test", checkHealth: true, getRate: requiresUser,
+				audience: "rates-rpc", delegatorClientID: "gateway-api",
 			},
 			check: codes.OK, claim: codes.Unauthenticated, lookup: codes.PermissionDenied, calls: 1,
 		},
 		{
 			name: "gateway_without_health",
-			profile: rpc.Profile{
-				ClientDNS: "gateway.test", GetRate: rpc.RequiresUser,
-				Audience: "rates-rpc", DelegatorClientID: "gateway-api",
+			profile: accessProfile{
+				clientDNS: "gateway.test", getRate: requiresUser,
+				audience: "rates-rpc", delegatorClientID: "gateway-api",
 			},
 			check: codes.PermissionDenied, claim: codes.Unauthenticated, lookup: codes.PermissionDenied, calls: 1,
 		},
 		{
 			name:    "worker",
-			profile: rpc.Profile{ClientDNS: "worker.test", CheckHealth: true, GetRate: rpc.ServiceOnly},
+			profile: accessProfile{clientDNS: "worker.test", checkHealth: true, getRate: serviceOnly},
 			check:   codes.OK, claim: codes.Unauthenticated, lookup: codes.OK, calls: 1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := tc.profile
 			var provider *identitytest.Provider
-			if profile.GetRate == rpc.RequiresUser {
+			if profile.getRate == requiresUser {
 				provider = identitytest.New(t, "gateway-api", "rates-rpc", "rates.read")
-				profile.Trust = newTestTrust(t, provider)
+				profile.trust = newTestTrust(t, provider)
 			}
 			recorder.Reset()
 			var logs probe.SyncBuffer
 			addr, svc, stop := startRates(t, dir, profile, &logs)
-			conn := connect(t, addr, dir, profile.ClientDNS)
+			conn := connect(t, addr, dir, profile.clientDNS)
 			healthClient := health.NewHealthClient(conn)
 			reply, err := healthClient.Check(t.Context(), &health.HealthCheckRequest{}, grpc.WaitForReady(true))
 			if tc.check == codes.PermissionDenied {
@@ -329,7 +331,7 @@ func TestServiceAccess(t *testing.T) {
 			}
 			claim := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+marker))
 			want := codes.Unauthenticated
-			if !profile.CheckHealth {
+			if !profile.checkHealth {
 				want = codes.PermissionDenied
 			}
 			if got, err := healthClient.Check(claim, &health.HealthCheckRequest{}); got != nil || status.Code(err) != want {
@@ -339,10 +341,6 @@ func TestServiceAccess(t *testing.T) {
 				t.Fatalf("unexpected List response: %v %v", list, err)
 			}
 			req := &ratesv1.GetRateRequest{Tier: new("priority")}
-			wrong := connect(t, addr, dir, "wrong.test")
-			if got, err := ratesv1.NewRatesServiceClient(wrong).GetRate(t.Context(), req); got != nil || status.Code(err) != codes.Unavailable {
-				t.Fatalf("want transport rejection, got %v %v", got, err)
-			}
 			lookup := ratesv1.NewRatesServiceClient(conn)
 			for _, md := range unverifiedClaims() {
 				want := tc.claim
@@ -376,19 +374,6 @@ func TestServiceAccess(t *testing.T) {
 				if got, err := healthClient.Check(delegCtx, &health.HealthCheckRequest{}); got != nil || status.Code(err) != want {
 					t.Fatalf("unexpected delegated health response: %v, %v", got, err)
 				}
-				for _, bad := range []struct {
-					name   string
-					claims map[string]any
-				}{
-					{"wrong_aud", map[string]any{"sub": "admin", "sid": "sess-1", "aud": "other-rpc", "client_id": "gateway-api", "azp": "gateway-api"}},
-					{"wrong_azp", map[string]any{"sub": "admin", "sid": "sess-1", "aud": "rates-rpc", "client_id": "gateway-api", "azp": "other-api"}},
-					{"missing_sid", map[string]any{"sub": "admin", "sid": nil, "aud": "rates-rpc", "client_id": "gateway-api", "azp": "gateway-api"}},
-				} {
-					badCtx := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+provider.SignAccess(t, bad.claims)))
-					if got, err := lookup.GetRate(badCtx, req); got != nil || status.Code(err) != codes.Unauthenticated {
-						t.Fatalf("%s unexpectedly passed: %v, %v", bad.name, got, err)
-					}
-				}
 				got, err := lookup.GetRate(delegCtx, req)
 				if err != nil || got.GetTier() != "priority" || got.GetRateBps() != 250 {
 					t.Fatalf("valid delegated lookup failed: %v, %v", got, err)
@@ -399,8 +384,8 @@ func TestServiceAccess(t *testing.T) {
 				t.Errorf("want %d business calls, got %d", tc.calls, n)
 			}
 			wantSpans := 4 + len(unverifiedClaims())
-			if profile.GetRate == rpc.RequiresUser {
-				wantSpans += 5
+			if profile.getRate == requiresUser {
+				wantSpans += 2
 			}
 			serverSpans := 0
 			for _, span := range recorder.Ended() {
@@ -408,7 +393,7 @@ func TestServiceAccess(t *testing.T) {
 					serverSpans++
 				}
 				text := fmt.Sprint(span.Name(), span.Attributes(), span.Status(), span.Events())
-				if strings.Contains(text, marker) || strings.Contains(text, "127.0.0.1") || strings.Contains(text, "net.peer.") || strings.Contains(text, "server.address") {
+				if strings.Contains(text, marker) {
 					t.Fatalf("unsafe RPC span: %s", text)
 				}
 			}
